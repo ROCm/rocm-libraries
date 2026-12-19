@@ -453,6 +453,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         ${GPU_GENERAL_TENSOR_REORDER_KERNEL_HIP_INCLUDE}
         kernels/vector_types.hpp
         kernels/static_unroll.hpp
+        kernels/MIOpenRNNBiasReduction.hpp
         kernels/activation_functions.hpp
         kernels/batchnorm_functions.hpp
         kernels/bnorm_spatial_activation_functions.hpp
@@ -667,6 +668,7 @@ if( MIOPEN_BACKEND STREQUAL "HIPOC" OR MIOPEN_BACKEND STREQUAL "HIP" OR MIOPEN_B
         kernels/MIOpenConvFwd_LxL_11.cpp
 
         kernels/MIOpenConvFFT.cpp
+        kernels/MIOpenRNNBiasReduction.cpp
         kernels/MIOpenRNNHiddenStateUpdate.cpp
         kernels/MIOpenRNNFusedInference.cpp
         kernels/bugzilla_34765_detect.s
@@ -1013,8 +1015,10 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
         set_target_properties(hipdnn_frontend_dynamic PROPERTIES SYSTEM TRUE)
     endif()
     target_sources(MIOpen PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/private/hipdnn_batchnorm.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_conv.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
+        ${PROJECT_SOURCE_DIR}/src/private/hipdnn_tensor.cpp
         ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
     target_link_libraries(MIOpen PRIVATE hipdnn_frontend_dynamic)
 
@@ -1213,8 +1217,8 @@ if(MIOPEN_ENABLE_AI_KERNEL_TUNING OR MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK)
     endif()
     # Test-only golden-vector fixtures for the LGBM forest walker parity gates
     # (test/gtest/lgbm_picker.cpp, lgbm_pcfg_picker.cpp). Copied next to the
-    # model assets so the tests find them via GetSystemDbPath(), but NOT
-    # installed into the package.
+    # model assets so the tests find them via GetSystemDbPath() in the build
+    # tree. test/gtest/CMakeLists.txt installs them with miopen_gtest.
     if(BUILD_TESTING)
         configure_file("kernels/lgbm_rank_golden.json"
             "${KERNELS_BINARY_DIR}/lgbm_rank_golden.json" COPYONLY)

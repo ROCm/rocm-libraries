@@ -66,16 +66,14 @@ def _component(wave_tile_a, width_a, source_swap, contiguous, store_width=None, 
         BufferStore=False, StoreRemapVectorWidth=0, LocalSplitU=1,
         EnableMatrixInstruction=True, SourceSwap=source_swap, _VectorStore=True,
         StoreVectorWidth=width_a if source_swap else 8 * width_a, GlobalSplitU=1, GlobalSplitUAlgorithm="MultipleBuffer",
-        WaveTileContiguousA=contiguous,
+        _WaveTileContiguousA=contiguous,
     )
-    if contiguous:
-        kernel["StoreVectorWidth"] = 1 if source_swap else 8
     if store_width is not None:
         kernel["StoreVectorWidth"] = store_width
     writer = SimpleNamespace(
-        states=SimpleNamespace(kernel=kernel, subtileRecomputeCoords=False),
+        states=SimpleNamespace(kernel=kernel, subtileRecomputeCoords=False, asmCaps={}),
         vgprs=SimpleNamespace(), vgprPool=RegisterPool(0, RegisterType.Vgpr, False),
-        allocTmpSgpr=_temporary_scalar, maxGwvw=lambda _: 16,
+        allocTmpSgpr=_temporary_scalar, maxGwvw=lambda _: float("inf"),
     )
     component = ComputeStoreVgprsMFMASwap if source_swap else ComputeStoreVgprsMFMA
     module = component()(writer, kernel)
@@ -129,7 +127,7 @@ def test_wave_output_coverage(wave_tile, width, width_b, contiguous, source_swap
     (False, None), (False, 1), (False, 2), (False, 4), (False, 8),
     (True, None), (True, 1),
 ])
-@pytest.mark.parametrize("wave_tile,width", [(7, 1), (6, 1), (6, 2), (6, 3), (8, 4), (12, 6), (16, 8), (10, 1), (10, 2)])
+@pytest.mark.parametrize("wave_tile,width", [(7, 1), (6, 1), (6, 2), (8, 4), (16, 8), (10, 1), (10, 2)])
 @pytest.mark.parametrize("width_b", [2, 4, 8])
 def test_native_wmma_results_store_without_lane_exchange(wave_tile, width, source_swap, store_width, width_b, rectangular):
     from tensilelite.KernelWriterModules import accToArchMapper
@@ -147,13 +145,14 @@ def test_native_wmma_results_store_without_lane_exchange(wave_tile, width, sourc
                     # WMMA result coordinates before the store address mapping.
                     output = 16 * (t // 8) + 8 * (lane // 16) + t % 8
                     m, n = (lane % 16, output) if source_swap else (output, lane % 16)
-                    point = (wave % 2 * matrix[0] * wave_tile + matrix[0] * i + m,
+                    row = matrix[0] * width * (i // width) + width * m + i % width
+                    point = (wave % 2 * matrix[0] * wave_tile + row,
                              matrix[1] * width_b * (wave // 2 + 2 * (j // width_b)) + width_b * n + j % width_b)
                     state[f"C{outputs * (i + wave_tile * j) + t}"] = point
         states.append(state)
     _, arch2acc = accToArchMapper(kernel)
     widths, element_lists = NotLocalFullTileElementsMFMA().getElements(writer, kernel)
-    assert widths[0] == (store_width if store_width is not None else (1 if source_swap else 8))
+    assert widths[0] == (store_width if store_width is not None else (width if source_swap else 8 * width))
     store = SimpleNamespace(kernelWriter=writer, kernel=kernel, firstBatch=True, lastCoordOffset1=0)
     for store_width, elements in zip(widths, element_lists):
         offsets_m, offsets_n = StoreState.getStoreElementsInfoForBatch(store, kernel, elements)

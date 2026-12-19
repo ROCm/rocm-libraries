@@ -357,6 +357,40 @@ public:
             HIPDNN_CHECK_ERROR(validateLastStrideIsOne(stats, "Stats"));
         }
 
+        const auto ioDataType = graph_attributes.get_io_data_type();
+
+        // Rule 14: attention sink and its gradient: [1, H_q, 1, 1], FLOAT, or BFLOAT16/HALF equal to
+        // Q's data type set on the tensor itself; the gradient has the sink's data type and needs the sink (cuDNN).
+        const auto sink = attributes.get_sink_token();
+        const auto dSink = attributes.get_dsink_token();
+        const auto qDataType = detail::effectiveTensorDataType(q, ioDataType);
+        HIPDNN_CHECK_ERROR(detail::validateSdpaSinkTensor(
+            sink, "SdpaBwdNode", "sink_token", numHeads, qDataType, ioDataType));
+        HIPDNN_CHECK_ERROR(detail::validateSdpaSinkTensor(
+            dSink, "SdpaBwdNode", "dsink_token", numHeads, qDataType, ioDataType));
+        HIPDNN_RETURN_IF_TRUE(dSink && !sink,
+                              ErrorCode::ATTRIBUTE_NOT_SET,
+                              "SdpaBwdNode: dsink_token requires sink_token");
+        HIPDNN_RETURN_IF_TRUE(dSink && sink
+                                  && detail::effectiveTensorDataType(dSink, ioDataType)
+                                         != detail::effectiveTensorDataType(sink, ioDataType),
+                              ErrorCode::INVALID_VALUE,
+                              "SdpaBwdNode: dsink_token data type must equal the sink_token "
+                              "data type");
+
+        // Rule 15: max_total_seq_len_q/kv are the physical token span of the packed Q (K/V)
+        // buffer; an engine may read them to size buffers. Any ragged Q, K, V or O is required
+        // when either is set (cuDNN). The values are not compared with the dims: Q's and K's
+        // dims[2] may be a padded or bucketed bound above the packed token count.
+        const bool isRagged = q->has_ragged_offset() || k->has_ragged_offset()
+                              || v->has_ragged_offset() || o->has_ragged_offset();
+        HIPDNN_RETURN_IF_TRUE(
+            (attributes.max_total_seq_len_q.has_value()
+             || attributes.max_total_seq_len_kv.has_value())
+                && !isRagged,
+            ErrorCode::GRAPH_NOT_SUPPORTED,
+            "SdpaBwdNode: max_total_seq_len_q/kv require a ragged (packed) Q, K, V or O");
+
         return {};
     }
 
@@ -457,12 +491,14 @@ private:
         const auto& dims = grad->get_dim();
         if(!dims.empty())
         {
-            HIPDNN_RETURN_IF_NE(dims.size(),
-                                sourceDims.size(),
-                                ErrorCode::INVALID_VALUE,
-                                "SdpaBwdNode: " + gradName + " rank must equal " + sourceName
-                                    + " rank (" + std::to_string(sourceDims.size()) + "), got "
-                                    + std::to_string(dims.size()));
+            if(dims.size() != sourceDims.size())
+            {
+                std::string message = "SdpaBwdNode: ";
+                message.append(gradName).append(" rank must equal ").append(sourceName);
+                message.append(" rank (").append(std::to_string(sourceDims.size()));
+                message.append("), got ").append(std::to_string(dims.size()));
+                return {ErrorCode::INVALID_VALUE, message};
+            }
             for(size_t i = 0; i < dims.size(); ++i)
             {
                 if(dims[i] != sourceDims[i])

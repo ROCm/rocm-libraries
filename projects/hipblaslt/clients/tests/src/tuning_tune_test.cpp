@@ -15,6 +15,7 @@
 // process, so each test starts by calling hipblaslt_tuning_reset_for_test().
 // Without it, only the first mode set in the binary would ever take effect.
 
+#include "client_process.hpp"
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt-ext.hpp>
@@ -42,12 +43,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#ifdef WIN32
-#include <process.h>
-#else
-#include <unistd.h>
-#endif
 
 extern "C" void   hipblaslt_tuning_reset_for_test();
 extern "C" int    hipblaslt_tuning_last_launch_for_test();
@@ -87,17 +82,6 @@ extern "C" size_t hipblaslt_tuning_candidates_for_test(void*  handle,
                                                        size_t workspaceBytes,
                                                        int*   indexes,
                                                        size_t count);
-
-#ifdef WIN32
-static int setenv(const char* name, const char* value, int overwrite)
-{
-    return _putenv_s(name, value);
-}
-static int unsetenv(const char* name)
-{
-    return _putenv_s(name, "");
-}
-#endif
 
 namespace
 {
@@ -144,11 +128,7 @@ namespace
     std::string tempCachePath(const char* stem)
     {
         std::ostringstream oss;
-#ifdef WIN32
-        const auto pid = _getpid();
-#else
-        const auto pid = getpid();
-#endif
+        const auto         pid = hipblaslt_clients::processId();
         oss << ::testing::TempDir() << "hipblaslt_" << stem << "_" << static_cast<long long>(pid)
             << ".tuning";
         return oss.str();
@@ -157,36 +137,36 @@ namespace
     void enterMode(const char* mode, const std::string& path)
     {
         if(mode)
-            setenv("HIPBLASLT_TUNING_MODE", mode, 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", mode, 1);
         else
-            unsetenv("HIPBLASLT_TUNING_MODE");
+            hipblaslt_clients::unsetEnv("HIPBLASLT_TUNING_MODE");
 
         if(path.empty())
-            unsetenv("HIPBLASLT_TUNING_CACHE_PATH");
+            hipblaslt_clients::unsetEnv("HIPBLASLT_TUNING_CACHE_PATH");
         else
-            setenv("HIPBLASLT_TUNING_CACHE_PATH", path.c_str(), 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_CACHE_PATH", path.c_str(), 1);
 
         // These tests check the cache mechanism, not tuning quality, so keep the
         // search small. The shipping defaults measure every kernel over 2000
         // launches apiece, which costs minutes across the suite for no extra
         // coverage here.
-        setenv("HIPBLASLT_TUNING_ALL_KERNELS", "0", 1);
-        setenv("HIPBLASLT_TUNING_MAX_CANDIDATES", "16", 1);
-        setenv("HIPBLASLT_TUNING_COLD_ITERS", "2", 1);
-        setenv("HIPBLASLT_TUNING_HOT_ITERS", "5", 1);
-        setenv("HIPBLASLT_TUNING_BUDGET_MS_PER_SHAPE", "0", 1);
-        setenv("HIPBLASLT_TUNING_SCRATCH_MAX_BYTES", "1073741824", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_ALL_KERNELS", "0", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MAX_CANDIDATES", "16", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_COLD_ITERS", "2", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_HOT_ITERS", "5", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_BUDGET_MS_PER_SHAPE", "0", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_SCRATCH_MAX_BYTES", "1073741824", 1);
 
         // Left at the shipping default so the flush path is exercised, but the
         // per-device calibration burst is the dominant cost at these tiny
         // iteration counts, so it is measured once and reused across tests.
-        setenv("HIPBLASLT_TUNING_FLUSH_ICACHE", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_FLUSH_ICACHE", "1", 1);
 
         // Large enough to rotate over several blocks rather than collapsing to
         // one, so the seeding and per-block pointer arithmetic are exercised;
         // the launch counts above bound the rotation at five blocks. Still far
         // below the 512 MiB default.
-        setenv("HIPBLASLT_TUNING_ROTATING_MB", "160", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_ROTATING_MB", "160", 1);
 
         hipblaslt_tuning_reset_for_test();
     }
@@ -1398,7 +1378,7 @@ namespace
                 GTEST_SKIP() << "No GPU available";
 
             // A user's legacy override must not leak into a cache-mode test.
-            unsetenv("HIPBLASLT_TUNING_OVERRIDE_FILE");
+            hipblaslt_clients::unsetEnv("HIPBLASLT_TUNING_OVERRIDE_FILE");
             m_path = tempCachePath(::testing::UnitTest::GetInstance()->current_test_info()->name());
             std::remove(m_path.c_str());
         }
@@ -1409,9 +1389,9 @@ namespace
             for(const auto& [name, value] : m_savedEnv)
             {
                 if(value)
-                    setenv(name.c_str(), value->c_str(), 1);
+                    hipblaslt_clients::setEnv(name.c_str(), value->c_str(), 1);
                 else
-                    unsetenv(name.c_str());
+                    hipblaslt_clients::unsetEnv(name.c_str());
             }
             hipblaslt_tuning_reset_for_test();
         }
@@ -1429,12 +1409,12 @@ namespace
         void enterModeForLogging(const char* mode, const std::string& path)
         {
             enterMode(mode, path);
-            setenv("HIPBLASLT_TUNING_ALL_KERNELS", "0", 1);
-            setenv("HIPBLASLT_TUNING_MAX_CANDIDATES", "2", 1);
-            setenv("HIPBLASLT_TUNING_COLD_ITERS", "0", 1);
-            setenv("HIPBLASLT_TUNING_HOT_ITERS", "1", 1);
-            setenv("HIPBLASLT_TUNING_FLUSH_ICACHE", "0", 1);
-            setenv("HIPBLASLT_TUNING_ROTATING_MB", "0", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_ALL_KERNELS", "0", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MAX_CANDIDATES", "2", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_COLD_ITERS", "0", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_HOT_ITERS", "1", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_FLUSH_ICACHE", "0", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_ROTATING_MB", "0", 1);
             hipblaslt_tuning_reset_for_test();
         }
 
@@ -1497,10 +1477,10 @@ namespace
     TEST_F(TuningTune_pre_checkin, ExhaustiveEnumerationWritesEntry)
     {
         enterMode("tune", m_path);
-        setenv("HIPBLASLT_TUNING_ALL_KERNELS", "1", 1);
-        setenv("HIPBLASLT_TUNING_COLD_ITERS", "0", 1);
-        setenv("HIPBLASLT_TUNING_HOT_ITERS", "1", 1);
-        setenv("HIPBLASLT_TUNING_ROTATING_MB", "0", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_ALL_KERNELS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_COLD_ITERS", "0", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_HOT_ITERS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_ROTATING_MB", "0", 1);
         hipblaslt_tuning_reset_for_test();
 
         ASSERT_TRUE(runGemm(64, 64, 64));
@@ -1519,7 +1499,8 @@ namespace
         for(int cap : {1, 16, 256})
         {
             SCOPED_TRACE(cap);
-            setenv("HIPBLASLT_TUNING_MAX_CANDIDATES", std::to_string(cap).c_str(), 1);
+            hipblaslt_clients::setEnv(
+                "HIPBLASLT_TUNING_MAX_CANDIDATES", std::to_string(cap).c_str(), 1);
             hipblaslt_tuning_reset_for_test();
 
             const auto offered = problem.offered(cap);
@@ -1921,7 +1902,7 @@ namespace
         ASSERT_GT(before, 0u) << "tune mode recorded nothing";
 
         enterMode("tune", m_path);
-        setenv("HIPBLASLT_TUNING_BUDGET_MS_PER_SHAPE", "1000", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_BUDGET_MS_PER_SHAPE", "1000", 1);
         hipblaslt_tuning_reset_for_test();
         ASSERT_TRUE(runGemm(1024, 512, 1024));
 
@@ -2077,7 +2058,7 @@ namespace
     TEST_F(TuningTune_pre_checkin, NarrowerFinishedSearchIsWidenedButNotRepeated)
     {
         enterMode("tune", m_path);
-        setenv("HIPBLASLT_TUNING_MAX_CANDIDATES", "2", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MAX_CANDIDATES", "2", 1);
         hipblaslt_tuning_reset_for_test();
         ASSERT_TRUE(runGemm(1024, 512, 1024));
         ASSERT_EQ(valueRowCount(m_path), 1u) << "tune mode did not record exactly one row";
@@ -2088,7 +2069,7 @@ namespace
             << "a finished two-candidate search stopped a sixteen-candidate run from tuning";
 
         enterMode("tune", m_path);
-        setenv("HIPBLASLT_TUNING_MAX_CANDIDATES", "2", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MAX_CANDIDATES", "2", 1);
         hipblaslt_tuning_reset_for_test();
         ASSERT_TRUE(runGemm(1024, 512, 1024));
         EXPECT_EQ(valueRowCount(m_path), 2u)
@@ -2102,7 +2083,7 @@ namespace
     TEST_F(TuningTune_pre_checkin, BudgetExhaustedShapeIsNotRetried)
     {
         enterMode("tune", m_path);
-        setenv("HIPBLASLT_TUNING_BUDGET_MS_PER_SHAPE", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_BUDGET_MS_PER_SHAPE", "1", 1);
         hipblaslt_tuning_reset_for_test();
         // Read as spent at once, however quickly this machine runs the search,
         // so it stops before measuring anything: a skip that records no row.
@@ -2220,7 +2201,7 @@ namespace
         for(const char* checkNumerics : {"0", "2"})
         {
             SCOPED_TRACE(std::string("HIPBLASLT_CHECK_NUMERICS=") + checkNumerics);
-            setenv("HIPBLASLT_CHECK_NUMERICS", checkNumerics, 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_CHECK_NUMERICS", checkNumerics, 1);
             std::remove(m_path.c_str());
             enterMode("tune", m_path);
             hipblaslt_tuning_inject_failure_for_test(6);
@@ -3316,7 +3297,7 @@ namespace
             for(const char* name : {"HIPBLASLT_TUNING_MODE",
                                     "HIPBLASLT_TUNING_CACHE_PATH",
                                     "HIPBLASLT_TUNING_MAX_EVENT_PAIRS"})
-                unsetenv(name);
+                hipblaslt_clients::unsetEnv(name);
             hipblaslt_tuning_reset_for_test();
         }
 
@@ -3326,11 +3307,13 @@ namespace
          */
         void enterOnline(const std::string& path)
         {
-            setenv("HIPBLASLT_TUNING_MODE", "online", 1);
-            setenv("HIPBLASLT_TUNING_CACHE_PATH", path.c_str(), 1);
-            setenv("HIPBLASLT_TUNING_MAX_CANDIDATES", std::to_string(kOnlineTopK).c_str(), 1);
-            setenv("HIPBLASLT_TUNING_HOT_ITERS", std::to_string(kOnlineRepeats).c_str(), 1);
-            setenv("HIPBLASLT_TUNING_COLD_ITERS", "0", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", "online", 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_CACHE_PATH", path.c_str(), 1);
+            hipblaslt_clients::setEnv(
+                "HIPBLASLT_TUNING_MAX_CANDIDATES", std::to_string(kOnlineTopK).c_str(), 1);
+            hipblaslt_clients::setEnv(
+                "HIPBLASLT_TUNING_HOT_ITERS", std::to_string(kOnlineRepeats).c_str(), 1);
+            hipblaslt_clients::setEnv("HIPBLASLT_TUNING_COLD_ITERS", "0", 1);
             hipblaslt_tuning_reset_for_test();
         }
 
@@ -3393,7 +3376,7 @@ namespace
         }
         EXPECT_EQ(counters().hits, hits + 5) << "calls after resolution were not replay hits";
 
-        setenv("HIPBLASLT_TUNING_MODE", "cache", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MODE", "cache", 1);
         hipblaslt_tuning_reset_for_test();
 
         int launched = -1;
@@ -3441,7 +3424,7 @@ namespace
         const int pick = hipblaslt_ext::getIndexFromAlgo(top[0]);
 
         enterOnline(m_path);
-        unsetenv("HIPBLASLT_TUNING_COLD_ITERS");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_TUNING_COLD_ITERS");
         hipblaslt_tuning_reset_for_test();
 
         for(int call = 0; call < 3; call++)
@@ -3754,7 +3737,7 @@ namespace
             return noAdaptive || ::testing::ExitedWithCode(0)(status);
         };
         GTEST_FLAG_SET(death_test_style, "threadsafe");
-        setenv("HIPBLASLT_ADAPTIVE_SM_COUNT", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_ADAPTIVE_SM_COUNT", "1", 1);
         EXPECT_EXIT(
             {
                 const char* failed = exercise(/*adaptive=*/true);
@@ -3765,7 +3748,7 @@ namespace
             exitedWell,
             "")
             << "with adaptive mode on";
-        unsetenv("HIPBLASLT_ADAPTIVE_SM_COUNT");
+        hipblaslt_clients::unsetEnv("HIPBLASLT_ADAPTIVE_SM_COUNT");
         if(noAdaptive)
             GTEST_SKIP() << "adaptive mode could not be enabled";
 
@@ -3794,7 +3777,7 @@ namespace
                 GTEST_SKIP() << "the heuristic offers one solution for a shape";
         }
 
-        setenv("HIPBLASLT_TUNING_MAX_EVENT_PAIRS", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MAX_EVENT_PAIRS", "1", 1);
         enterOnline(m_path);
 
         for(int round = 0; round < kRounds; round++)
@@ -3843,7 +3826,7 @@ namespace
         ASSERT_TRUE(problem.dispatch(&untuned));
 
         enterOnline(m_path);
-        setenv("HIPBLASLT_TUNING_MAX_CANDIDATES", "1", 1);
+        hipblaslt_clients::setEnv("HIPBLASLT_TUNING_MAX_CANDIDATES", "1", 1);
         hipblaslt_tuning_reset_for_test();
 
         EXPECT_EQ(runToResolution(problem), std::set<int>{untuned})

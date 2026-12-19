@@ -89,9 +89,9 @@ and [packed FP6 input contract](../examples/gfx1250/gemm/FP6.md).
 `universal_gemm`, `batched_gemm` and `grouped_gemm` also accept fp64 on gfx90a,
 gfx942 and gfx950 (A/B/C fp64, fp64 accumulation, warp tile 16x16x4): pipelines
 `mem`, `compv3` and `compv4`, `default` and `cshuffle` epilogues, and
-`pad_m`/`pad_n`/`pad_k`. `split_k > 1`, fused epilogues and `direct_to_lds` with
-`pad_k` are rejected for fp64, and so is `direct_to_lds` on gfx90a, which has no
-DRAM->LDS DMA. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
+`pad_m`/`pad_n`/`pad_k`. `split_k > 1` and fused epilogues are rejected for fp64,
+and so is `direct_to_lds` on gfx90a, which has no DRAM->LDS DMA. `direct_to_lds`
+with `pad_k` is rejected for every dtype: the direct-to-LDS loader has no K mask. With `direct_to_lds`, global byte offsets are 32-bit, so A and B must each
 be smaller than 2 GiB.
 
 ---
@@ -160,6 +160,7 @@ be smaller than 2 GiB.
 | `unified_attention_reduce` | ✅ | ✅ | ✅ | scalar |
 | `attention_dense` | ✅ | ✅ | ❌ | dense (non-paged) flash prefill, separate per-arch bodies; bf16/fp16 D64/D128. gfx950 grid body also takes fp8 e4m3 (OCP) K/V with per-tensor scales (aligned contiguous KV, no sinks). Lives in `library/kernels/{gfx942,gfx950}/attention_dense.py` |
 | tiled 3D `kv_layout="strided"` | ✅ | ✅ | ❌ | non-paged Sq=1, fp16/bf16 D64/128/256, aligned unit-D KV views; existing tiled segment/reduce pipeline |
+| tiled 2D/3D `use_attn_bias=True` | ❌ | ✅ | ❌ | f32 additive bias only, added as `bias * log2e` to the log2-domain score; every gfx950 tiled geometry except the non-transposed wide32 2D path (see `dispatch.attention.gfx950_unified._variant_features`) |
 | `mla_prefill_fwd` | ✅ | ❌ | ❌ | bf16 only; paged compressed KV, `W_UK` absorbed into the query and `W_UV` applied in the epilogue (the latent KV is never expanded). Takes an already projected, RoPE-rotated query. Lives in `library/kernels/mla/`, dispatched by the separate `dispatch.mla` registry (not `dispatch.attention`). gfx950 is a later phase. |
 
 ---
@@ -247,7 +248,7 @@ parity runs on the matching device and is not implied by the ✅ here.
   parity emitter builds unmerged configs exclusively, so merged *wgrad* specs
   carry no structural parity coverage and are verified by on-GPU numerics
   alone. That gap predates the forward port and is tracked as follow-up work.
-- **GPU-numeric verification on gfx1151** (launched on the Radeon 8060S,
+- **GPU-numeric verification on gfx1151** (launched on a 40-CU gfx1151,
   output compared against a numpy reference). **Verified PASS:**
   `elementwise`, `reduce2d`, `rmsnorm2d`, `layernorm2d`, `transpose2d`,
   `batched_transpose2d`, `transpose_bc`, `permute_nd`, `pooling2d`,
