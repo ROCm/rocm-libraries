@@ -154,9 +154,8 @@ def test_gate_fails_a_mutated_record(mutate, expected):
 def test_gate_fails_a_compiled_instance_with_a_planted_spill():
     """A real code object's record, with a spill planted, fails the gate; the
     same record with a matching allowance passes."""
-    ref = next(r for r in _SELECTED if r.arch == "gfx950") if _SELECTED else None
-    if ref is None:
-        pytest.skip("no gfx950 instance selected")
+    # Any gfx950 instance will do, whatever ROCKE_CONV_HEALTH_IDS selects.
+    ref = next(r for r in collect.all_instances() if r.arch == "gfx950")
     require_hsaco_tools()
     require_comgr_target(ref.arch)
     record = collect.analyse(ref.id)
