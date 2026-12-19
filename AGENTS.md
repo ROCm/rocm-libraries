@@ -79,7 +79,9 @@ All under [`projects/hipdnn/tools/ai/skills/`](projects/hipdnn/tools/ai/skills/)
 | `hipdnn-ingestor-engine` | Creating or extending a generic-kernel-ingestor integration. |
 | `hipdnn-ingestor-impact` | Checking whether a kernel ingestor change breaks kernel ABI or dispatch at run time while the build stays green, without a full review. |
 | `hipdnn-uhd` | Taking a hipDNN engine through the UHD heuristic lifecycle on the local GPU: generating, training, judging, validating, installing, and triaging heuristics and their training data. |
-| `hipdnn-deep-review` | Reviewing a hipDNN or provider change in depth with parallel agents until its findings close. Its `IMPACT` lane runs the `hipdnn-ingestor-impact` scripts. |
+|`hipdnn-deep-review`|Reviewing a hipDNN or provider change in depth with parallel agents until its findings close. Its `IMPACT` lane runs the `hipdnn-ingestor-impact` scripts.|
+|`hipdnn-backlog-intake`|Deferring out-of-scope, non-blocking `hipdnn-deep-review` findings into the shared knowledge-base `deferred-intake/` queue and running pre-flight collision checks before coding.|
+|`hipdnn-backlog-triage`|Running weekly freshness checks, deduplication, single-risk-tier work-block grouping, and promote-only Jira triage over `<KB>/deferred-intake/`.|
 | `hipdnn-aiter-asm-sdpa-fwd-sync` | Updating the ASM SDPA engine's forward and backward kernels from an AITER release for the GPU archs and directions you choose: tiered plan, apply with generated provenance, engine follow-up and validation. ASM kernels only, never CK. |
 | `hipdnn-codegen` (at [`projects/hipdnn/tools/DescriptorGenerator/.claude/skills/`](projects/hipdnn/tools/DescriptorGenerator/.claude/skills/hipdnn-codegen/SKILL.md)) | Generating operation boilerplate from a YAML config. |
 | `rfc-review` | Reviewing a technical RFC across the structured perspectives. Follow-ups: `rfc-review-compatibility`, `rfc-review-ops`, `rfc-review-security`. |

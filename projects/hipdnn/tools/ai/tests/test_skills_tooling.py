@@ -296,7 +296,13 @@ def test_validate_skill_ignores_claude_fields_outside_frontmatter(
 
 @pytest.mark.parametrize(
     "skill",
-    ["hipdnn-deep-review", "hipdnn-ingestor-impact", "hipdnn-aiter-asm-sdpa-fwd-sync"],
+    [
+        "hipdnn-deep-review",
+        "hipdnn-ingestor-impact",
+        "hipdnn-aiter-asm-sdpa-fwd-sync",
+        "hipdnn-backlog-intake",
+        "hipdnn-backlog-triage",
+    ],
 )
 def test_expected_scripts_cover_every_script_of_a_fully_listed_skill(
     validate_mod, skill

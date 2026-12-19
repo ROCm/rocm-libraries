@@ -50,6 +50,8 @@ THREAD_COLS = [
 ]
 # The web URL of a review comment (REST `html_url`), the key of a thread: never the API URL.
 COMMENT_URL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+#discussion_r\d+")
+# A deferred backlog item ID (`UNFILED` when offline/skipped, or a store/tracker ID).
+DEFERRED_STATUS = re.compile(r"^DEFERRED:(?:UNFILED|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$")
 M_OWNERS = {1: "TESTQ", 2: "TESTB", 3: "TESTQ", 4: "AUTH", 5: "AUTH"}
 BLOCKING_TIERS = ("BLOCKING", "IMPORTANT")
 FINDINGS_DOC = Path(__file__).resolve().parent.parent / "findings.md"
@@ -464,7 +466,10 @@ def cmd_verdicts(a):
     bad, updated, pending = [], 0, 0
     for row in ft.rows:
         status, fid = row["Status"], row["ID"]
-        if status.startswith(("SUPERSEDED-BY", "FIXED")) or status == "ACCEPTED-RISK":
+        if (
+            status.startswith(("SUPERSEDED-BY", "FIXED", "DEFERRED:"))
+            or status == "ACCEPTED-RISK"
+        ):
             continue
         first_path = rp / "verify" / f"{fid}.md"
         if not first_path.is_file():
@@ -615,15 +620,22 @@ def cmd_counts(a):
 def cmd_set(a):
     """Set one finding's status by hand: `FIXED@<sha>` (needs --class, the evidence class of
     the proof that it no longer holds), `ACCEPTED-RISK` (needs --note, the human decision;
-    also appends a Decisions row) or `OPEN` (reopen a closed row and clear its verdict, so `verdicts` lists it as missing until it is re-verified). Sets or clears the row's Round closed. `verdicts` never touches FIXED or
-    ACCEPTED-RISK rows."""
+    also appends a Decisions row), `DEFERRED:<ID>` (including `DEFERRED:UNFILED`; closes a
+    non-blocking finding routed to the deferred backlog, requires --note for IMPORTANT and
+    rejects BLOCKING) or `OPEN` (reopen a closed row and clear its verdict, so `verdicts`
+    lists it as missing until it is re-verified). Sets or clears the row's Round closed.
+    `verdicts` never touches FIXED, ACCEPTED-RISK or DEFERRED rows."""
     status = a.status
+    is_deferred = bool(DEFERRED_STATUS.fullmatch(status))
     if (
         status != "OPEN"
         and status != "ACCEPTED-RISK"
+        and not is_deferred
         and not re.fullmatch(r"FIXED@[0-9a-f]{7,40}", status)
     ):
-        raise rl.Fail(f"status must be FIXED@<sha>, ACCEPTED-RISK or OPEN: {status}")
+        raise rl.Fail(
+            f"status must be FIXED@<sha>, ACCEPTED-RISK, DEFERRED:<ID> or OPEN: {status}"
+        )
     if status.startswith("FIXED") and a.evidence_class not in (
         "rerun",
         "text-read",
@@ -637,6 +649,16 @@ def cmd_set(a):
     if not rows:
         raise rl.Fail(f"no finding row {a.id}")
     row = rows[0]
+    final_tier = rl.tier_pair(row["Tier"])[1]
+    if is_deferred:
+        if final_tier == "BLOCKING":
+            raise rl.Fail(
+                f"{a.id}: BLOCKING findings cannot be DEFERRED; fix or record ACCEPTED-RISK"
+            )
+        if final_tier == "IMPORTANT" and not a.note:
+            raise rl.Fail(
+                f"{a.id}: DEFERRED on an IMPORTANT finding needs --note with the human decision"
+            )
     row["Status"] = status
     row["Round closed"] = "" if status == "OPEN" else str(a.round)
     if status == "OPEN":
@@ -650,6 +672,15 @@ def cmd_set(a):
             **{
                 "Round": a.round,
                 "Question": f"Accept the risk of {a.id}?",
+                "Decision": collapse(a.note),
+                "Findings affected": a.id,
+            }
+        )
+    elif is_deferred and final_tier == "IMPORTANT":
+        rl.find_table(tables, "Decisions").add(
+            **{
+                "Round": a.round,
+                "Question": f"Defer {a.id} ({status})?",
                 "Decision": collapse(a.note),
                 "Findings affected": a.id,
             }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "hipDNN Backlog Triage"
+  short_description: "Weekly freshness check, dedup, block grouping and promote-only Jira triage over deferred-intake/"
+  default_prompt: "Use $hipdnn-backlog-triage to scan the shared knowledge-base deferred-intake queue against develop, produce a 1-page weekly triage brief with ranked work blocks and shift-left candidates, and record human-approved promotions or closures."

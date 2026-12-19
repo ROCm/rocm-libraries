@@ -621,6 +621,9 @@ def test_set_closes_accepts_and_reopens_and_verdicts_skip_closed_rows(
     [
         ("CORR-1", "FIXED@abcdef1"),
         ("CORR-1", "ACCEPTED-RISK"),
+        ("CORR-1", "DEFERRED:"),
+        ("CORR-1", "DEFERRED:bad id"),
+        ("CORR-1", "DEFERRED:20261215-a7c3"),  # IMPORTANT requires --note
         ("CORR-1", "DONE"),
         ("CORR-9", "OPEN"),
     ],
@@ -629,6 +632,59 @@ def test_set_rejects_incomplete_or_unknown(ledger, ev, args, capsys):
     make_candidates(ledger, ev, "IMPORTANT")
     capsys.readouterr()
     assert run(ledger, "set", ev, 1, *args) == 1
+
+
+def test_set_deferred_rules_across_tiers_and_reopen(ledger, rl, ev, capsys):
+    make_candidates(ledger, ev, "BLOCKING", "IMPORTANT", "FUTURE WORK")
+    write_verify(ev, "CORR-1", "CONFIRMED", "BLOCKING")
+    write_verify(ev, "CORR-2", "CONFIRMED", "IMPORTANT")
+    write_verify(ev, "CORR-3", "CONFIRMED", "FUTURE WORK")
+    run(ledger, "verdicts", ev)
+    # BLOCKING cannot be deferred directly.
+    assert (
+        run(ledger, "set", ev, 1, "CORR-1", "DEFERRED:20261215-a7c3", "--note", "x")
+        == 1
+    )
+    # FUTURE WORK defers without --note, including offline UNFILED.
+    assert run(ledger, "set", ev, 1, "CORR-3", "DEFERRED:UNFILED") == 0
+    # IMPORTANT requires --note and appends a Decisions row.
+    assert (
+        run(
+            ledger,
+            "set",
+            ev,
+            1,
+            "CORR-2",
+            "DEFERRED:20261215-a7c3",
+            "--note",
+            "tracked for weekly triage",
+        )
+        == 0
+    )
+    rows = {r["ID"]: r for r in table(rl, ev, "Findings").rows}
+    assert (rows["CORR-2"]["Status"], rows["CORR-2"]["Round closed"]) == (
+        "DEFERRED:20261215-a7c3",
+        "1",
+    )
+    assert (rows["CORR-3"]["Status"], rows["CORR-3"]["Round closed"]) == (
+        "DEFERRED:UNFILED",
+        "1",
+    )
+    decisions = table(rl, ev, "Decisions").rows
+    assert len(decisions) == 1 and decisions[0]["Findings affected"] == "CORR-2"
+    # verdicts skips DEFERRED rows and counts treats them as closed.
+    assert run(ledger, "verdicts", ev) == 0
+    rows = {r["ID"]: r for r in table(rl, ev, "Findings").rows}
+    assert rows["CORR-2"]["Status"] == "DEFERRED:20261215-a7c3"
+    capsys.readouterr()
+    run(ledger, "counts", ev)
+    out = capsys.readouterr().out
+    assert "IMPORTANT: OPEN 0 UNVERIFIED 0 candidate 0 REFUTED 0 closed 1" in out
+    assert "FUTURE WORK: OPEN 0 UNVERIFIED 0 candidate 0 REFUTED 0 closed 1" in out
+    # OPEN reopens a DEFERRED row.
+    assert run(ledger, "set", ev, 2, "CORR-3", "OPEN") == 0
+    rows = {r["ID"]: r for r in table(rl, ev, "Findings").rows}
+    assert (rows["CORR-3"]["Status"], rows["CORR-3"]["Round closed"]) == ("OPEN", "")
 
 
 def test_mlines_newest_follow_up_wins(ledger, ev, capsys):

@@ -36,6 +36,8 @@ SLASH_SKILL_PATTERN = re.compile(r"(?<![\w:/.])/(?:hipdnn|pr-summary)[A-Za-z0-9_
 
 EXPECTED_SCRIPTS = {
     "hipdnn-aiter-asm-sdpa-fwd-sync": ("aiter_fwd_sync.py",),
+    "hipdnn-backlog-intake": ("backlog_intake.py",),
+    "hipdnn-backlog-triage": ("backlog_triage.py",),
     "hipdnn-superbuild": ("windows_rocm_setup.py",),
     "hipdnn-superbuild-test": (
         "cmake_run.py",
@@ -68,6 +70,8 @@ REQUIRED_CLAUDE_COMMAND_FIELDS = ("argument-hint", "allowed-tools")
 CLAUDE_COMMAND_SKILLS = frozenset(
     {
         "hipdnn-aiter-asm-sdpa-fwd-sync",
+        "hipdnn-backlog-intake",
+        "hipdnn-backlog-triage",
         "hipdnn-deep-review",
         "hipdnn-ingestor-engine",
         "hipdnn-ingestor-impact",
