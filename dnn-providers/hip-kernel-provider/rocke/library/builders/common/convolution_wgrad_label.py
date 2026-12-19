@@ -2,7 +2,7 @@
 
 The wgrad AOT spec (:class:`Gfx950ConvWgradAotSpec`) carries the knobs of
 ``direct_wgrad_tiled`` / ``direct_wgrad_gather`` / ``direct_wgrad_grouped_mfma``
-of its own catalog. rocKE's tiled wgrad has five more:
+of its own catalog. rocKE's tiled wgrad has seven more:
 
 * ``pp_sched`` selects code only (scheduling fences): launched as its base;
 * ``pk16`` adds packed 16-bit pairs straight into dW: one launch bound to dW,
@@ -12,7 +12,9 @@ of its own catalog. rocKE's tiled wgrad has five more:
 * ``kpad`` launches as its base, admitted only where kpg is below the wave
   tile's K (ungrouped): the small-K rows the plain tile refuses;
 * ``cw`` (with ``slab``) plans the split count from the runtime shape, so the
-  (channel tile, split) cells fill whole rounds of the device's block slots.
+  (channel tile, split) cells fill whole rounds of the device's block slots;
+* ``nhw_cap`` / ``nhw_floor`` launch as their base, admitted only where
+  N * Ho * Wo is at most the cap and above the floor (0: no bound).
 
 A label-carried instance is the engine's own spec of the *base* identity (the
 label with those knobs removed), except that
@@ -24,8 +26,8 @@ label with those knobs removed), except that
   the pack carry an ordinal too (the engine drops a pack whose metadata tuple
   repeats one of another pack).
 
-The engine reads the label's ``pk16`` / ``slab`` / ``cw`` tokens for the launch plan
-(``ConvWgradAotGeometry.hpp``). A slab-fold helper is packaged as a fold helper
+The engine reads the label's ``pk16`` / ``slab`` / ``cw`` / ``nhw_cap`` /
+``nhw_floor`` tokens for the launch plan (``ConvWgradAotGeometry.hpp``). A slab-fold helper is packaged as a fold helper
 whose ``instance_id`` is its rocKE label (``taps`` = its slices); the engine
 files it as the slab fold, never as a tap fold.
 
@@ -46,7 +48,15 @@ from builders.common import convolution_backward_filter as _cbf
 _ARCH = "gfx950"
 
 #: Knobs a label may carry beyond the engine's spec, and their off value.
-LABEL_CARRIED = {"pp_sched": False, "pk16": False, "slab": False, "kpad": False, "cw": False}
+LABEL_CARRIED = {
+    "pp_sched": False,
+    "pk16": False,
+    "slab": False,
+    "kpad": False,
+    "cw": False,
+    "nhw_cap": 0,
+    "nhw_floor": 0,
+}
 #: Direct algorithms served label-carried.
 LABEL_ALGORITHMS = (
     _cbf.DIRECT_VARIANT_WGRAD_TILED,

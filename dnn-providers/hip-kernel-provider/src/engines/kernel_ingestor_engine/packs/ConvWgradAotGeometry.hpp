@@ -334,6 +334,10 @@ struct DirectInstance
     /// Label-carried cw (with slab): the split count comes from cellWalkSplits on the
     /// runtime shape (DirectWgradTiledSpec.cw), not from targetBlocks / tiles.
     bool cw = false;
+    /// Label-carried nhw_cap / nhw_floor: the instance serves only problems with
+    /// N * Ho * Wo at most nhwCap and above nhwFloor (DirectWgradTiledSpec); 0: no bound.
+    int64_t nhwCap = 0;
+    int64_t nhwFloor = 0;
 
     // direct_wgrad_dw (DwWgradLdsSpec)
     int64_t lanesC = 8;
@@ -1386,6 +1390,11 @@ inline std::optional<DirectGeometry>
     if(nWaves <= 0 || i.qGroups <= 0)
     {
         return std::nullopt;
+    }
+    if((i.nhwCap > 0 && p.n * g.ho * g.wo > i.nhwCap)
+       || (i.nhwFloor > 0 && p.n * g.ho * g.wo <= i.nhwFloor))
+    {
+        return std::nullopt; // nhw_cap / nhw_floor: outside the instance's reductions
     }
     const auto blockK = waveK * (i.gpack ? nWaves : i.wavesK);
     const auto blockC = waveC * (i.gpack ? nWaves : i.wavesC);
@@ -3054,6 +3063,33 @@ inline bool labelFlag(std::string_view label, std::string_view knob)
     return label.find(token) != std::string_view::npos;
 }
 
+/// The value of the integer knob @p knob in @p label ("-<knob>=<digits>-"); 0 if absent,
+/// -1 if malformed.
+inline int64_t labelInt(std::string_view label, std::string_view knob)
+{
+    const auto token = "-" + std::string(knob) + "=";
+    const auto at = label.find(token);
+    if(at == std::string_view::npos)
+    {
+        return 0;
+    }
+    int64_t v = 0;
+    auto i = at + token.size();
+    if(i >= label.size() || label[i] < '0' || label[i] > '9')
+    {
+        return -1;
+    }
+    for(; i < label.size() && label[i] >= '0' && label[i] <= '9'; ++i)
+    {
+        if(v > (int64_t{1} << 40))
+        {
+            return -1;
+        }
+        v = v * 10 + (label[i] - '0');
+    }
+    return (i < label.size() && label[i] == '-') ? v : -1;
+}
+
 /// A label-carried entry (convolution_wgrad_label.py): @p instance (parsed from the entry's
 /// fields, which hold the base identity) gains the label's launch-changing knobs; a slab fold
 /// becomes HELPER_SLAB_FOLD keyed by its slices (its taps field). An entry whose instance_id
@@ -3103,6 +3139,13 @@ inline std::optional<AotInstance>
     if(d.cw && !d.slab)
     {
         return std::nullopt; // is_valid_wgrad_tiled_spec: cw needs slab
+    }
+    d.nhwCap = labelInt(instanceId, "nhw_cap");
+    d.nhwFloor = labelInt(instanceId, "nhw_floor");
+    if(d.nhwCap < 0 || d.nhwFloor < 0 || (d.nhwCap > 0 && d.nhwFloor >= d.nhwCap)
+       || ((d.nhwCap > 0 || d.nhwFloor > 0) && d.variant != DirectVariant::DIRECT_WGRAD_TILED))
+    {
+        return std::nullopt;
     }
     if((d.pk16 || d.slab || d.kpad) && d.variant != DirectVariant::DIRECT_WGRAD_TILED)
     {
