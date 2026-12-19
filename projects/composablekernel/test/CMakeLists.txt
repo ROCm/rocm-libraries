@@ -440,6 +440,11 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx12")
     add_subdirectory(s_prefetch_op)
     add_subdirectory(s_prefetch_inst_op)
 endif()
+# Host only (no compiler, no GPU), so on every target.
+add_test(NAME test_patch_prefetch_normalize
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/s_prefetch_inst_op/test_patch_prefetch_normalize.py -v)
+set_tests_properties(test_patch_prefetch_normalize PROPERTIES LABELS "SMOKE_TEST")
 
 if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     add_subdirectory(prefetch_op)
