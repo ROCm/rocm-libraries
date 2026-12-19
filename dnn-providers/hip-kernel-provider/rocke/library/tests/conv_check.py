@@ -35,10 +35,25 @@ when no test failed and no skip was unexpected (``--allow-unexpected-skips``
 relaxes the second; ``tests/_conv_check_report.py`` says which skips are
 expected).
 
-``--cache DIR`` exports ``ROCKE_HSACO_CACHE=DIR`` to the test processes (a
-compile cache, when the tree has one; ``full`` always compiles cold).
-``--forecast`` runs ``rocke/tools/ci_forecast.py --json`` when that tool
-exists and carries its verdict into the summary.
+The preflight names the loaded compiler (LLVM version and commit) and says
+whether it is the build the kernel health budgets are blessed for (the
+CI-matched one, ``tools/setup_dev_env.py``); under another compiler the
+per-instance budget check runs with the strict rule.
+
+``gate`` and ``full`` also run ``conv_health diff --base BASE --changed-only``
+(BASE as ``--changed`` resolves it; ``--no-health-diff`` skips it): the
+static health findings of the instances whose IR the change touched, kept in
+the run folder (``health/diff.md``, ``health/diff.json``) and counted in the
+attestation. They do not change the verdict; the L1 budget test does. With
+``--changed``, the ids of the touched instances also select the per-instance
+cases of L1 and L3 (``ROCKE_CONV_HEALTH_IDS``, ``ROCKE_CONV_INSTANCE_IDS``).
+
+``--cache DIR`` exports ``ROCKE_HSACO_CACHE=DIR`` to the test processes and
+loads ``rocke.tests.hsaco_cache_report`` in them; the summary counts the hits
+and misses (``full`` always compiles cold). ``--forecast --install PREFIX
+[--base-install PREFIX]`` runs ``rocke/tools/ci_forecast.py`` against a
+provider install of this tree while the tests run; a finding the change
+introduces makes the verdict RED.
 """
 
 from __future__ import annotations
@@ -96,8 +111,10 @@ from tests._conv_check_plan import (  # noqa: E402
 from tests._conv_check_report import (  # noqa: E402
     FAILED_STATES,
     attestation,
+    compiler_note,
     entry_counts,
     file_flags,
+    health_findings,
     outcomes,
     skip_groups,
 )
@@ -113,6 +130,30 @@ _CACHE_ENV = "ROCKE_HSACO_CACHE"
 _CACHE_ENVS = (_CACHE_ENV, "ROCKE_BWD_HSACO_CACHE", "AMD_COMGR_CACHE_DIR")
 _NO_TESTS = 5  # pytest: nothing collected or selected
 _PLUGINS = "rocke.tests.run_records,_conv_check_timing"
+_CACHE_PLUGIN = "rocke.tests.hsaco_cache_report"
+_CACHE_STATS_ENV = "ROCKE_HSACO_CACHE_STATS_DIR"
+# The per-instance tests (L3 numeric, L1 health) and the variables that select
+# their instances.
+_INSTANCE_TESTS = {
+    "library/tests/test_conv_instance_numeric.py": "ROCKE_CONV_INSTANCE_IDS",
+    "library/tests/test_conv_instance_health.py": "ROCKE_CONV_HEALTH_IDS",
+}
+_HEALTH = [sys.executable, "-m", "benchmarks.common.conv_health"]
+# The loaded compiler and the health budgets' verdict on it.
+_COMPILER_PROBE = """
+import json
+from benchmarks.common.conv_health import collect, rules
+compiler = collect.compiler_identity()
+budgets = rules.budgets_for(rules.load_budgets(), compiler)
+print(json.dumps({
+    "llvm_version": (compiler or {}).get("llvm_version"),
+    "commit": ((compiler or {}).get("llvm_commit") or "")[:12] or None,
+    "key": budgets.key,
+    "blessed": budgets.known,
+    "blessed_for": sorted(rules.load_budgets().get("compilers", {})),
+    "fix": rules.CI_COMPILER_COMMAND,
+}))
+"""
 
 
 # ------------------------------------------------------------------ helpers
@@ -247,6 +288,10 @@ def preflight(devices: list[str], cache: str | None, size: str) -> dict:
                 if p.with_suffix("").exists()
             ],
         }
+    try:
+        compiler = json.loads(_python(_COMPILER_PROBE, _child_environment()))
+    except ValueError:
+        compiler = None
     caches = {name: os.environ.get(name, "") for name in _CACHE_ENVS}
     if cache:
         caches[_CACHE_ENV] = cache
@@ -259,6 +304,7 @@ def preflight(devices: list[str], cache: str | None, size: str) -> dict:
         "tools": tools,
         "engine_modules": engine_modules,
         "shared_engine": shared_engine,
+        "compiler": compiler,
         "reference_bundles": bundles,
         "caches": caches,
     }
@@ -314,6 +360,18 @@ def _print_preflight(pre: dict, entries: list[Entry]) -> None:
             "with ROCKE_BUILD_PYBIND=ON to run them)"
         )
     )
+    _say("compiler: " + compiler_note(pre["compiler"]))
+    if pre["compiler"] and not pre["compiler"]["blessed"]:
+        _say(
+            "  the per-instance budget check (L1) runs with the strict rule and fails "
+            "for the instances that carry an allowance, and what this run measures "
+            "is not CI's compiler's; the budgets are blessed for "
+            + (", ".join(pre["compiler"]["blessed_for"]) or "no compiler")
+        )
+        _say(
+            f"  fix: `{pre['compiler']['fix']}` from rocke/ and run under the "
+            'environment it makes (BUILDING.md, "CI-matched environment")'
+        )
     for arch, bundle in pre["reference_bundles"].items():
         absent = sorted(set(bundle["published"]) - set(bundle["installed"]))
         _say(
@@ -433,10 +491,20 @@ class _Collected:
     log: str = ""
 
 
-def collect(entries: list[Entry], out: Path, device: str | None) -> dict:
+def collect(
+    entries: list[Entry],
+    out: Path,
+    device: str | None,
+    environment_extra: dict[str, str] | None = None,
+) -> dict:
     """Each entry's selection, collected in its own pytest process (all at
-    once), from the run records."""
-    extra = {RECORDS_DIR_ENV: "", "PYTEST_PLUGINS": "rocke.tests.run_records"}
+    once), from the run records. ``environment_extra`` is what the run
+    exports too (the instance id files of ``--changed``)."""
+    extra = {
+        **(environment_extra or {}),
+        RECORDS_DIR_ENV: "",
+        "PYTEST_PLUGINS": "rocke.tests.run_records",
+    }
     if device is not None:
         extra["HIP_VISIBLE_DEVICES"] = device
     processes = []
@@ -537,9 +605,22 @@ def _parser() -> argparse.ArgumentParser:
         "--cache", default=None, help=f"export {_CACHE_ENV}=DIR to the tests"
     )
     parser.add_argument(
+        "--no-health-diff",
+        action="store_true",
+        help="gate, full: do not run the kernel health diff against the base",
+    )
+    parser.add_argument(
         "--forecast",
         action="store_true",
-        help="run tools/ci_forecast.py --json when it exists and record its verdict",
+        help="run tools/ci_forecast.py against --install; introduced findings fail the run",
+    )
+    parser.add_argument(
+        "--install", default=None, help="the forecast: a provider install of this tree"
+    )
+    parser.add_argument(
+        "--base-install",
+        default=None,
+        help="the forecast: a provider install of the base (exact base findings)",
     )
     parser.add_argument("--allow-unexpected-skips", action="store_true")
     parser.add_argument(
@@ -548,18 +629,26 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _base_for_changed(requested: str) -> str:
+def resolve_base(requested: str | None) -> tuple[str | None, str]:
+    """The base a change is measured against: ``requested`` when given, else
+    the merge-base of HEAD with its upstream; or None and why not."""
     if requested:
-        return requested
+        return requested, ""
     upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
     if not upstream:
-        raise SystemExit(
-            "--changed: this branch has no upstream; name the base, e.g. "
-            "--changed origin/develop"
+        return None, (
+            "this branch has no upstream; name the base, e.g. --changed origin/develop"
         )
     base = _git("merge-base", "HEAD", upstream)
     if not base:
-        raise SystemExit(f"--changed: no merge-base of HEAD and {upstream}")
+        return None, f"no merge-base of HEAD and {upstream}"
+    return base, ""
+
+
+def _base_for_changed(requested: str) -> str:
+    base, why = resolve_base(requested)
+    if base is None:
+        raise SystemExit(f"--changed: {why}")
     return base
 
 
@@ -589,6 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         smoke_files = {p.split("::", 1)[0] for p in scope.smoke_prefixes}
         planned = restrict_entries(planned, smoke_files)
         selection_note = "smoke: the gate selection cut to conv_check_scope.json smoke"
+    base = None
     if args.changed is not None:
         base = _base_for_changed(args.changed)
         changed = changed_paths(base, _ROCKE)
@@ -611,6 +701,39 @@ def main(argv: list[str] | None = None) -> int:
                 f"tests the change does not reach through imports (--changed {base[:12]})"
             )
 
+    (out / "logs").mkdir(parents=True, exist_ok=True)
+    health = None
+    touched = None  # the ids of the instances the change touched, when known
+    findings = args.size != "smoke" and not (args.no_health_diff or args.list)
+    narrow = args.changed is not None and any(
+        file in entry.files for entry in planned for file in _INSTANCE_TESTS
+    )
+    if findings or narrow:
+        health_base, why = (base, "") if base else resolve_base(None)
+        _say("\n== kernel health ==")
+        if health_base is None:
+            health = {"ran": False, "note": f"not run: no base ({why})"}
+        else:
+            health, touched = health_diff(out, health_base, findings)
+        if not findings:
+            health = {"ran": False, "note": "not run (--no-health-diff or --list)"}
+        _say(_health_text(health, touched))
+    instance_extra: dict[str, str] = {}
+    if narrow and touched is not None:
+        ids_file = out / "health" / "touched.txt"
+        instance_extra = {name: str(ids_file) for name in _INSTANCE_TESTS.values()}
+        selection_note += (
+            f"; per-instance L1 and L3: the {len(touched)} catalog instance(s) "
+            "whose IR the change touched"
+            if touched
+            else "; per-instance L1 and L3: none (the change touched no catalog "
+            "instance's IR)"
+        )
+    elif narrow:
+        selection_note += (
+            "; per-instance L1 and L3: every instance (changed ids unknown)"
+        )
+
     unselected_files = sorted(
         conv - set().union(*(e.files for e in entries)) if entries else conv
     )
@@ -622,7 +745,7 @@ def main(argv: list[str] | None = None) -> int:
             not_proven.append(f"GPU entries (no GPU here): {', '.join(skipped_gpu)}")
 
     _say(f"\n== plan ({label_note}) ==")
-    collected = collect(planned, out, devices[0] if devices else None)
+    collected = collect(planned, out, devices[0] if devices else None, instance_extra)
     selections = {key: c.selected for key, c in collected.items()}
     if args.size == "smoke":
         selections = {
@@ -684,13 +807,18 @@ def main(argv: list[str] | None = None) -> int:
     for directory in (records, times, logs, out / "nodeids"):
         directory.mkdir(parents=True, exist_ok=True)
     base_extra = {
+        **instance_extra,
         RECORDS_DIR_ENV: str(records),
         TIMES_DIR_ENV: str(times),
         "PYTEST_PLUGINS": _PLUGINS,
     }
-    for name in _CACHE_ENVS:
-        base_extra.pop(name, None)
-    cache_extra = {_CACHE_ENV: args.cache} if args.cache else {}
+    cache_extra = {}
+    if args.cache:
+        cache_extra = {
+            _CACHE_ENV: args.cache,
+            _CACHE_STATS_ENV: str(out / "hsaco_cache"),
+            "PYTEST_PLUGINS": f"{_PLUGINS},{_CACHE_PLUGIN}",
+        }
 
     host_processes: list[_Process] = []
     gpu_queues: dict[str, list[_Process]] = {d: [] for d in devices}
@@ -756,6 +884,16 @@ def main(argv: list[str] | None = None) -> int:
         f"{jobs} workers, {sum(len(q) for q in gpu_queues.values())} GPU process(es) "
         f"on {len(devices)} device(s) =="
     )
+    forecast: dict | None = None
+    forecast_thread = None
+    if args.forecast:
+        forecast_result: dict = {}
+        forecast_thread = threading.Thread(
+            target=lambda: forecast_result.update(
+                _forecast(out, args.install, args.base_install, base)
+            )
+        )
+        forecast_thread.start()
     finished: list[_Process] = []
     lock = threading.Lock()
 
@@ -779,6 +917,9 @@ def main(argv: list[str] | None = None) -> int:
     for thread in threads:
         thread.join()
     run_wall = time.monotonic() - run_started
+    if forecast_thread is not None:
+        forecast_thread.join()
+        forecast = forecast_result
 
     # Outcomes.
     selected = [n for nodes in groups.values() for n in nodes]
@@ -795,6 +936,10 @@ def main(argv: list[str] | None = None) -> int:
     counts = entry_counts(results, entry_of)
     planned_files = set().union(*(e.files for e in planned)) if planned else set()
     flags = file_flags(results, planned_files, local, patterns)
+    if instance_extra and not touched:
+        # The change touched no instance: these select nothing, as they should.
+        for flag in ("no tests", "all skipped"):
+            flags[flag] = [f for f in flags[flag] if f not in _INSTANCE_TESTS]
     failures = [
         {"node_id": n, "state": o.state, "entry": entry_of.get(n, "?")}
         for n, o in sorted(results.items())
@@ -885,16 +1030,26 @@ def main(argv: list[str] | None = None) -> int:
             "C++ engine Python modules not importable: byte-identity and differential cases"
         )
 
-    forecast = None
-    if args.forecast:
-        forecast = _forecast(out)
+    if pre["compiler"] and not pre["compiler"]["blessed"]:
+        not_proven.append(
+            "the health budgets under the compiler they are blessed for (this run: "
+            f"{compiler_note(pre['compiler'])}; `{pre['compiler']['fix']}`)"
+        )
+    launched = _instances_launched(records, local, not_proven)
+    cache = _cache_totals(out / "hsaco_cache") if args.cache else None
     unexpected = [g for g in groups_of_skips if not g["expected"]]
     flagged = flags["no tests"] or flags["all skipped"]
     failed = bool(failures or broken_processes)
+    forecast_red = bool(forecast and forecast.get("ran") and forecast["introduced"])
+    forecast_missing = bool(forecast is not None and not forecast.get("ran"))
     verdict = (
         "RED"
-        if failed or (unexpected and not args.allow_unexpected_skips)
-        else ("GREEN" if not unexpected and not flagged else "GREEN with warnings")
+        if failed or forecast_red or (unexpected and not args.allow_unexpected_skips)
+        else (
+            "GREEN"
+            if not unexpected and not flagged and not forecast_missing
+            else "GREEN with warnings"
+        )
     )
     per_entry = {}
     for entry in planned:
@@ -936,6 +1091,7 @@ def main(argv: list[str] | None = None) -> int:
             "host": f"{host_platform.system()} {host_platform.machine()}",
             "gpus": dict(gpus),
             "devices": pre["devices"],
+            "compiler": pre["compiler"],
         },
         "preflight": pre,
         "selection": selection_note,
@@ -946,6 +1102,14 @@ def main(argv: list[str] | None = None) -> int:
         "skip_groups": groups_of_skips,
         "file_flags": flags,
         "not_proven": not_proven,
+        "instances_launched": launched,
+        "health_diff": health,
+        "changed_instances": (
+            {"count": len(touched), "ids_file": str(out / "health" / "touched.txt")}
+            if touched is not None
+            else None
+        ),
+        "cache": cache,
         "forecast": forecast,
         "durations": {
             "wall_s": round(time.monotonic() - started, 1),
@@ -987,6 +1151,26 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("no tests", "all skipped"):
         for file in flags[flag]:
             _say(f"!!! {flag.upper()}: {file}")
+    regressions = [
+        f"{f['name']} {f['count']}"
+        for f in (health or {}).get("findings", ())
+        if f["class"] == "regression"
+    ]
+    if regressions:
+        _say(
+            f"!!! KERNEL HEALTH REGRESSIONS: {', '.join(regressions)} "
+            f"(see {health['markdown']})"
+        )
+    if forecast_red:
+        _say(
+            f"!!! CI FORECAST: {forecast['introduced']} finding(s) introduced "
+            f"(see {forecast['log']})"
+        )
+    if cache:
+        _say(
+            f"compile cache: {cache['hits']} hits, {cache['misses']} misses of "
+            f"{cache['requests']} requests in {cache['processes']} process(es)"
+        )
     _say(f"\nsummary: {out / 'summary.json'}\n")
     _say(block)
     return 1 if verdict == "RED" else 0
@@ -1009,14 +1193,34 @@ def _environment_for(extra: dict[str, str], size: str) -> dict[str, str]:
     return environment
 
 
-def _forecast(out: Path) -> str:
+def _forecast(
+    out: Path, install: str | None, base_install: str | None, base: str | None
+) -> dict:
+    """Run ``tools/ci_forecast.py`` against ``install``: how many findings
+    the change introduces and how many the base has, and its exit status."""
     if not _FORECAST_TOOL.is_file():
-        return "not run: tools/ci_forecast.py is not in this tree"
+        return {
+            "ran": False,
+            "note": "not run: tools/ci_forecast.py is not in this tree",
+        }
+    if not install:
+        return {
+            "ran": False,
+            "note": "not run: the forecast needs a provider install of this tree "
+            "(build and install the provider, BUILDING.md, then pass --install "
+            "<prefix>; --base-install <prefix> of the base judges the base exactly)",
+        }
     report = out / "forecast.json"
-    _run(
+    command = [sys.executable, str(_FORECAST_TOOL), "--install", install]
+    command += ["--json", str(report)]
+    if base_install:
+        command += ["--base-install", base_install]
+    if base:
+        command += ["--base", base]
+    process = _run(
         _Process(
             "forecast",
-            [sys.executable, str(_FORECAST_TOOL), "--json", str(report)],
+            command,
             _ROCKE,
             _child_environment(),
             out / "logs" / "forecast.log",
@@ -1025,9 +1229,134 @@ def _forecast(out: Path) -> str:
     try:
         data = json.loads(report.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return f"no verdict (see {out / 'logs' / 'forecast.log'})"
-    verdict = data.get("verdict", "unknown") if isinstance(data, dict) else "unknown"
-    return str(verdict)
+        return {
+            "ran": False,
+            "note": f"could not run (exit status {process.code}, see {process.log})",
+            "log": str(process.log),
+        }
+    introduced = data.get("introduced", [])
+    return {
+        "ran": True,
+        "exit_status": data.get("exit_status", process.code),
+        "introduced": len(introduced),
+        "already_on_base": len(data.get("already_on_base", [])),
+        "base_comparison": data.get("base_comparison"),
+        "shown": [f"{f.get('kind')}: {f.get('key')}" for f in introduced[:5]],
+        "json": str(report),
+        "log": str(process.log),
+    }
+
+
+def health_diff(out: Path, base: str, findings: bool) -> tuple[dict, list[str] | None]:
+    """``conv_health diff --changed-only`` against ``base`` into
+    ``<out>/health`` (``findings`` False: only ``conv_health changed``):
+    the summary of its findings and the ids of the instances whose IR the
+    change touched (None when the tool failed)."""
+    folder = out / "health"
+    folder.mkdir(parents=True, exist_ok=True)
+    touched = folder / "touched.txt"
+    markdown, document = folder / "diff.md", folder / "diff.json"
+    if findings:
+        command = [*_HEALTH, "diff", "--base", base, "--changed-only"]
+        command += ["--format", "md", "--fail-on", "none", "-o", str(markdown)]
+        command += ["--json", str(document), "--touched", str(touched)]
+    else:
+        command = [*_HEALTH, "changed", "--base", base, "-o", str(touched)]
+    process = _run(
+        _Process(
+            "kernel health",
+            command,
+            _LIBRARY,
+            _child_environment(),
+            out / "logs" / "health.log",
+        )
+    )
+    result = {
+        "ran": False,
+        "base": base,
+        "seconds": round(process.seconds, 1),
+        "log": str(process.log),
+    }
+    if process.code != 0 or not touched.is_file():
+        result["note"] = f"FAILED (exit status {process.code}, see {process.log})"
+        return result, None
+    ids = [line for line in touched.read_text(encoding="utf-8").split() if line]
+    result["touched"] = len(ids)
+    if findings:
+        result.update(
+            ran=True,
+            findings=health_findings(json.loads(document.read_text(encoding="utf-8"))),
+            markdown=str(markdown),
+            json=str(document),
+        )
+    return result, ids
+
+
+def _health_text(health: dict, touched: list[str] | None) -> str:
+    if health.get("ran"):
+        shown = ", ".join(
+            f"{f['name']} {f['count']} ({f['class']})" for f in health["findings"]
+        )
+        return (
+            f"health diff against {health['base'][:12]} ({health['seconds']:.0f} s): "
+            f"IR of {health['touched']} catalog instance(s) changed; "
+            f"findings: {shown or 'none'}; {health['markdown']}"
+        )
+    text = f"health diff: {health.get('note', 'not run')}"
+    if touched is not None:
+        text += f"; IR of {len(touched)} catalog instance(s) changed"
+    return text
+
+
+def _instances_launched(
+    records: Path, arches: list[str], not_proven: list[str]
+) -> dict | None:
+    """Per local arch and direction, ``[launched individually, shipped]``
+    catalog instances, from the kernel records of the run (in a child
+    process, which has the library's packages first on its path)."""
+    code = (
+        "import json, sys\n"
+        "from tests.conv_coverage import instances_launched\n"
+        "print(json.dumps(instances_launched([sys.argv[1]])))\n"
+    )
+    try:
+        found = subprocess.run(
+            [sys.executable, "-c", code, str(records)],
+            cwd=str(_LIBRARY),
+            env=_child_environment(),
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=True,
+        ).stdout
+        launched = json.loads(found)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        detail = getattr(error, "stderr", "") or str(error)
+        not_proven.append(
+            "which catalog instances were launched: "
+            + (detail.strip().splitlines() or ["unknown error"])[-1]
+        )
+        return None
+    return {arch: launched.get(arch, {}) for arch in arches} or None
+
+
+def _cache_totals(folder: Path) -> dict:
+    """The compile-cache counters every test session of the run wrote."""
+    total = Counter()
+    for path in folder.glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        total.update({k: v for k, v in data.items() if isinstance(v, (int, float))})
+    return {
+        "requests": int(total["requests"]),
+        "hits": int(total["hits"]),
+        "misses": int(total["misses"]),
+        "compile_s": round(total["compile_seconds"], 1),
+        "processes": int(total["processes"]),
+        "sessions": len(list(folder.glob("*.json"))),
+    }
 
 
 if __name__ == "__main__":
