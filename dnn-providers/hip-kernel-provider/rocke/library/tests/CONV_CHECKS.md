@@ -70,20 +70,34 @@ The run folder holds the logs of every process, the run records,
 request description, one per platform the change targets:
 
 ```text
-#### conv_check `gate`: GREEN with warnings
+#### conv_check `gate`: RED
 
 - commit: `<sha>` on `<branch>`
 - platform: gfx950 x4; host Linux x86_64; compiler LLVM 24.0.0 (22f991168c27), the build the health budgets are blessed for
 - selection: gate: registered conv entries
-- tests: 11179 passed, 0 failed, 2188 skipped, 42 deselected; wall 152 s
+- tests: 11190 passed, 0 failed, 2188 skipped, 42 deselected; wall 141 s
 - unexpected skips (3):
   - 3 x skip stride > 1 is not supported (got 2)
 - catalog instances launched individually by a passing test: gfx950 dgrad 406/406, fwd 466/466, wgrad 468/468
 - kernel health diff (static, against `02105dd74eaf`): the change touched the IR of no catalog instance
-- compile cache: 11800 hits, 91 misses of 11891 requests
-- CI forecast (exact): 0 finding(s) introduced, 12 already on the base; exit status 0
+- compile cache: 11891 hits, 0 misses of 11891 requests
+- CI forecast (base-install): 2 finding(s) introduced, 11 already on the base; exit status 1
+  - introduced: shard_over_limit:linux:standard:1
+  - introduced: grown_entry:linux:rocke_pytest_runtime_tools
 - not proven on this machine:
   - 1132 tests skipped as another arch, e.g. ...
+```
+
+That run is RED twice over: three skips declare no lane, and the forecast
+found two CI findings the branch introduces (`logs/forecast.log` in the run
+folder has the fix commands for each). A change to a kernel adds the health
+findings under the health line, for example:
+
+```text
+- kernel health diff (static, against `<base>`): the change touched the IR of 48 catalog instance(s)
+  - **regression: occupancy down 10**
+  - change: LDS bytes up 22, registers down 12, registers up 10, barriers/waits changed 8
+  - context: code changed 48
 ```
 
 - **Verdict.** RED: a test failed or errored, a test process died, a skip was

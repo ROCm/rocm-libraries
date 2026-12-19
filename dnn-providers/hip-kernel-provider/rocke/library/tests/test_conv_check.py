@@ -487,7 +487,7 @@ def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypa
     assert not note["ran"] and "--install" in note["note"]
     (tmp_path / "logs").mkdir()
     report = {
-        "introduced": [{"kind": "grew", "key": "rocke_x"}],
+        "introduced": [{"kind": "grown_entry", "key": "grown_entry:linux:rocke_x"}],
         "already_on_base": [{}, {}],
         "exit_status": 1,
         "base_comparison": "exact",
@@ -497,7 +497,8 @@ def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypa
     )
     found = conv_check._forecast(tmp_path, "install", "base-install", "abc")
     assert (found["introduced"], found["already_on_base"]) == (1, 2)
-    assert found["exit_status"] == 1 and found["shown"] == ["grew: rocke_x"]
+    assert found["exit_status"] == 1
+    assert found["shown"] == ["grown_entry:linux:rocke_x"]
 
 
 def test_only_per_instance_skips_count_as_idle():
