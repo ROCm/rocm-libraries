@@ -1400,24 +1400,26 @@ double compute_cvt_overhead(const problem_t& problem,
   // 3) Modeled transfer quanta (LDS->VGPR transfer width)
   //      dsA = bytesA / (LDS_XFER * MI_M)
   //      dsB = bytesB / (LDS_XFER * MI_N)
-  //      GR  = dsA  (global->LDS modeled equal to A-side DS)
   constexpr double lds_xfer = static_cast<double>(heuristic_defaults_t::LDS_XFER_BYTES);
   const double dsA = (bytesA / lds_xfer) / static_cast<double>(config.mi.m);  // LDS->VGPR for A
   const double dsB = (bytesB / lds_xfer) / static_cast<double>(config.mi.n);  // LDS->VGPR for B
-  const double GR  = dsA;                                                  // Global->LDS reads
-  const double LR  = dsA + dsB;                                            // total DS->VGPR
+  const double wg_m = static_cast<double>(std::max(tparams(config).wave_group_m, 1));
+  const double wg_n = static_cast<double>(std::max(tparams(config).wave_group_n, 1));
+  const double GR   = dsA / wg_n + dsB / wg_m; // Global->LDS reads
+  const double LR   = dsA + dsB;  // total DS->VGPR
 
   // 4) Heuristic weights, scaled to MI latency (calibrated at L_MI_bf16 == 16 to
-  //    A = 26 vector-ALU instructions, B = 8 and C = 4 cycles).
-  // CVT per LR-sized chunk (DS->VGPR).
+  //    A = 13 vector-ALU instructions, B = 8 and C = 4 cycles).
+  // CVT per DS->VGPR read (LR).  Both operands are converted after their DS->VGPR read, so the
+  // conversion work is proportional to LR = dsA + dsB.
   const double A =
-      (26.0 / 16.0) * L_MI_bf16 * static_cast<double>(kernel_valu_cycles(hardware, config));
+      (13.0 / 16.0) * L_MI_bf16 * static_cast<double>(kernel_valu_cycles(hardware, config));
   const double B = (8.0 / 16.0) * L_MI_bf16;    // hidden per spare MFMA slot
   const double C = (4.0 / 16.0) * L_MI_bf16;    // hidden per (LR+GR) slot
 
   // 5) Exposed vs hidden CVT
   const double spare_mfma = std::max(0.0, num_mfma - LR - GR);
-  const double cvt        = A * dsA;                         // only DS->VGPR contributes CVT
+  const double cvt        = A * LR;
   const double H          = B * spare_mfma + C * (LR + GR);  // hidden cycles
   const double overhead   = std::max(cvt - H, 0.0);
 
@@ -2912,8 +2914,6 @@ double compute_tile_latency(const problem_t& problem,
     L_main *= cluster_lockstep_factor(
         static_cast<double>(std::max(config.cluster_dim.m, config.cluster_dim.n)), static_cast<double>(k_iters));
   L_main *= eff_scale;
-  // Every K iteration converts its operands, not only the steady-state ones: the drain and last iterations
-  // (disassembled gfx1250 XF32 kernels convert in LoopEndL / toPGR1 too) pay it as well.
   L_main += L_cvt * static_cast<double>(k_iters) * compute_tile_penalty;
 
   // L_ngll — drain iters (compute while consuming in-flight prefetches).
