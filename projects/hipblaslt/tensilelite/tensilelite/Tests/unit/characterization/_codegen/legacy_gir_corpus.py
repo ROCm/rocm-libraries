@@ -58,22 +58,30 @@ ARCH = "gfx1250"
 _DESIGNED = os.path.join(_HERE, "data", "test_data", "_designed", ARCH)
 CORPUS_CONFIG = os.path.join(_DESIGNED, "legacy_gir_corpus.yaml")
 
-Entry = collections.namedtuple("Entry", "config problem limit expect")
+Entry = collections.namedtuple("Entry", "config problem limit expect overrides", defaults=(None,))
 
 _NONE, _SK = Families.NOT_PERSISTENT, Families.STREAM_K
 
-#: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels)`, one
-#: problem of `CORPUS_CONFIG` each: the production shape, persistent StreamK at PGR2, its
-#: PrefetchAcrossPersistent variant, three LDS buffers, which the default GIR frame mode hands to
-#: `GirContract.py`, decoupled PGR, ExpandPointerSwap, and a kernel without TDM, whose token writes
-#: move to the recorder although it is in no family.
+#: Under a forced Observe the recorder describes a legacy tdm3 kernel, whose third LDS buffer
+#: `Mode.keepsLegacyTripleBuffer` keeps, so the designed tdm3 entries emit in Observe; in the
+#: default mode develop's GIR frame contract (GirContract.py) would order them instead.
+_OBSERVE = {"StinkyTofuGirFrameMode": "observe"}
+
+#: `(config, problem index, kernel limit, the (family, persistence) pairs of its kernels, the
+#: global overrides it emits with)`. The shipped configs give the common shapes; `CORPUS_CONFIG`
+#: adds the production shape, persistent StreamK at PGR2, the families no shipped config reaches in
+#: its first fork permutations, and a kernel without TDM, whose token writes move to the recorder
+#: although it is in no family. tdm2_pgr1 comes with one and four waves and PGR0, tdm2_pgr2 with
+#: fp32, and tdm3 with MX. GirContract.py orders the three LDS buffers of one kernel each of
+#: tdmpluslds_tdm_gfx1250 and tdm_advanced, so they give tdm3 kernels too.
 MANIFEST = (
     Entry(CORPUS_CONFIG, 0, 1, {(Families.TDM2_PGR2, _SK)}),
     Entry(CORPUS_CONFIG, 1, 1, {(Families.TDM2_PAP, _SK)}),
-    Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}),
+    Entry(CORPUS_CONFIG, 2, 1, {(Families.TDM3, _SK)}, _OBSERVE),
     Entry(CORPUS_CONFIG, 3, 1, {(Families.DCP, _NONE)}),
     Entry(CORPUS_CONFIG, 4, 1, {(Families.TDM2_EPS, _NONE)}),
     Entry(CORPUS_CONFIG, 5, 1, {(Families.OUT_OF_SCOPE, _NONE)}),
+    Entry(CORPUS_CONFIG, 6, 1, {(Families.TDM3, _NONE)}, _OBSERVE),
 )
 
 
@@ -164,13 +172,14 @@ def _digestEntries(entries, emit, dumpRoot, tokens, source):
 def digestManifest(manifest=MANIFEST, dumpRoot=None, tokens=True, overrides=None,
                    source="manifest", arch=ARCH):
     """Emit `manifest` for `arch` and digest every kernel (`_digestEntries`). `overrides` sets
-    further `globalParameters` entries for every emit."""
+    further `globalParameters` entries for every emit, over an entry's own."""
     from config_harness import emit_kernels_from_config
 
     def emit(entry, dumpDir):
+        settings = {**(entry.overrides or {}), **(overrides or {})}
         return emit_kernels_from_config(entry.config, limit=entry.limit, arch=arch,
                                         canonical=False, problem_index=entry.problem,
-                                        global_overrides=_overrides(dumpDir, overrides),
+                                        global_overrides=_overrides(dumpDir, settings),
                                         with_kernels=True)
 
     return _digestEntries(((entryName(entry), entry) for entry in manifest), emit, dumpRoot,
