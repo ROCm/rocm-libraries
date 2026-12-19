@@ -778,22 +778,29 @@ class TestUnifiedCodegenGolden(unittest.TestCase):
         tdm_pc = [n for n in names if "_comp_tdm_pc_tdm_" in n]
         tdm_ra = [n for n in names if "_comp_tdm_ra_tdm_" in n]
         async_ = [n for n in names if "_comp_async_" in n]
-        # comp_tdm: 2 wave layouts, non-persistent, unpadded only.
-        self.assertEqual(len(tdm), 2)
-        # comp_tdm_v2: 4 waves only.
-        self.assertEqual(len(tdm_v2), 1)
-        self.assertIn("2x2x1", tdm_v2[0])
-        # comp_tdm_pc: both wave layouts (128x128 stays under the accumulator cap).
-        self.assertEqual(len(tdm_pc), 2)
-        # comp_tdm_ra: both wave layouts, tdm epilogue only.
-        self.assertEqual(len(tdm_ra), 2)
+        # comp_tdm: 2 wave layouts x persistent on/off, unpadded only.
+        self.assertEqual(len(tdm), 4)
+        # comp_tdm_v2: 4 waves only, persistent on/off.
+        self.assertEqual(len(tdm_v2), 2)
+        for n in tdm_v2:
+            self.assertIn("2x2x1", n)
+        # comp_tdm_pc: both wave layouts (128x128 stays under the accumulator cap)
+        # x persistent on/off.
+        self.assertEqual(len(tdm_pc), 4)
+        # comp_tdm_ra: both wave layouts x persistent on/off, tdm epilogue only.
+        self.assertEqual(len(tdm_ra), 4)
         self.assertFalse(any("_comp_tdm_ra_cshuffle_" in n for n in names))
-        # Plain GEMM also pairs comp_tdm_pc with cshuffle (unpadded, non-persistent);
-        # comp_tdm and comp_tdm_v2 never.
+        # Plain GEMM also pairs comp_tdm_pc with cshuffle (unpadded, persistent
+        # on/off); comp_tdm and comp_tdm_v2 never.
         tdm_pc_cshuffle = [n for n in names if "_comp_tdm_pc_cshuffle_" in n]
-        self.assertEqual(len(tdm_pc_cshuffle), 2)
+        self.assertEqual(len(tdm_pc_cshuffle), 4)
         for n in tdm_pc_cshuffle:
-            self.assertIn("_cshuffle_intrawave_False_False_False_False_", n)
+            self.assertIn("_cshuffle_intrawave_False_False_False_", n)
+        # Standard GEMM takes the persistent kernel with every TDM pipeline: each
+        # group has as many persistent kernels as non-persistent ones.
+        for group in (tdm, tdm_v2, tdm_pc, tdm_ra, tdm_pc_cshuffle):
+            persistent = [n for n in group if "_False_False_False_True_" in n]
+            self.assertEqual(2 * len(persistent), len(group), group)
         self.assertFalse(
             any(
                 "_comp_tdm_cshuffle_" in n or "_comp_tdm_v2_cshuffle_" in n
@@ -806,7 +813,7 @@ class TestUnifiedCodegenGolden(unittest.TestCase):
         for n in async_:
             self.assertIn("_comp_async_cshuffle_intrawave_True_True_True_", n)
         for n in tdm + tdm_v2 + tdm_pc + tdm_ra:
-            self.assertIn("_tdm_intrawave_False_False_False_False_", n)
+            self.assertIn("_tdm_intrawave_False_False_False_", n)
         self.assertFalse(
             any("_compv3_tdm_" in n or "_comp_async_tdm_" in n for n in names)
         )
@@ -859,6 +866,45 @@ class TestUnifiedCodegenGolden(unittest.TestCase):
         ).read_text()
         self.assertIn("Pipeline::CompTDMPC", wrapper)
         self.assertIn("Epilogue::CShuffle", wrapper)
+
+    def test_gfx1250_batched_tdm_persistent_headers(self):
+        # Batched GEMM takes the persistent kernel with every TDM pipeline it accepts
+        # (comp_tdm_ra is plain GEMM only). A persistent header passes
+        # UsePersistentKernel through the traits and launches on MaxOccupancyGridSize,
+        # so the workgroups loop over tile x batch x K split; its twin keeps the short
+        # traits and one workgroup per work item.
+        out, names = self._gen("gfx1250", "batched")
+        tdm = [n for n in names if "_tdm_intrawave_" in n]
+        self.assertEqual(
+            {n.split("_intrawave_")[0].split("_rcr_")[1] for n in tdm},
+            {"comp_tdm_tdm", "comp_tdm_v2_tdm", "comp_tdm_pc_tdm"},
+        )
+        self.assertFalse(any("_comp_tdm_ra_" in n for n in names))
+        persistent = [n for n in tdm if "_tdm_intrawave_False_False_False_True_" in n]
+        self.assertEqual(2 * len(persistent), len(tdm))
+        # Persistent batched is TDM-only: compv3 and comp_async are built
+        # non-persistent only (batched_persistent_reject_reason).
+        for pipe in ("compv3", "comp_async"):
+            other = [n for n in names if f"_{pipe}_cshuffle_intrawave_" in n]
+            self.assertTrue(other, pipe)
+            for n in other:
+                self.assertEqual(n.split("_intrawave_")[1].split("_")[3], "False", n)
+        for n in tdm:
+            text = (out / n).read_text()
+            if n in persistent:
+                self.assertIn(
+                    "CLayout, TransposeC, UseStructuredSparsity, UsePersistentKernel>;", text
+                )
+                self.assertIn("static_assert(GemmKernel::PersistentKernel,", text)
+                self.assertIn("grids = GemmKernel::MaxOccupancyGridSize(stream);", text)
+            else:
+                self.assertIn("CLayout, TransposeC>;", text)
+                self.assertNotIn("PersistentKernel,", text)
+                self.assertIn(
+                    "grids = GemmKernel::GridSize(args.M, args.N, args.k_batch, "
+                    "args.batch_count);",
+                    text,
+                )
 
     def test_gfx1250_tdm_ra_header_contents(self):
         out, names = self._gen("gfx1250", "standard")
@@ -1368,7 +1414,13 @@ class TestCompTdmRaRing(unittest.TestCase):
             "not supported for grouped",
             self._reason(variant_supported=False, variant_name="grouped"),
         )
-        self.assertIn("persistent", self._reason(persistent=True))
+        # Persistent: standard GEMM only.
+        self.assertEqual(self._reason(persistent=True), "")
+        self.assertEqual(self._reason(persistent=True, variant_name="standard"), "")
+        self.assertIn(
+            "persistent kernel only for standard",
+            self._reason(persistent=True, variant_name="preshuffle"),
+        )
         for pads in ((True, False, False), (False, True, False), (False, False, True)):
             self.assertEqual(self._reason(pads=pads), TDM_PAD_REJECT_REASON, pads)
         self.assertEqual(self._reason(warp_k=2), COMP_TDM_RA_WARP_K_REJECT_REASON)
@@ -1601,10 +1653,10 @@ class TestCtypesValidateCompTdmRa(unittest.TestCase):
             pipeline="comp_tdm_ra_s2r2",
         )
         self.assertRejected(TDM_PAD_REJECT_REASON, pad_m=True)
-        self.assertRejected(
-            "pipeline=comp_tdm_ra does not support the persistent kernel",
-            persistent=True,
-        )
+        # The persistent kernel is accepted: comp_tdm_ra is plain GEMM only, and
+        # plain GEMM takes the persistent kernel with every TDM pipeline.
+        result = self._validate(persistent=True)
+        self.assertTrue(result.is_valid, result.errors)
         self.assertRejected(
             "pipeline=comp_tdm_ra requires epilogue=tdm or tdmstaged",
             epilogue="cshuffle",
@@ -1851,8 +1903,10 @@ class TestCompTdmV3(unittest.TestCase):
             cc.comp_tdm_v3_reject_reason("fp8", "fp8", tile_k=384, warp_tile_k=128),
         )
         self.assertIn("requires epilogue=cshuffle", self._gate(epi="tdm"))
-        self.assertIn("persistent", self._gate(persist=True))
-        # Batched GEMM runs it like plain GEMM.
+        # Persistent: standard and batched GEMM.
+        self.assertEqual(self._gate(persist=True), "")
+        self.assertEqual(self._gate(persist=True, variant="batched"), "")
+        # Batched GEMM runs it like plain GEMM otherwise.
         self.assertEqual(self._gate(variant="batched"), "")
         self.assertEqual(self._gate(waves=(4, 4, 1), variant="batched"), "")
         self.assertIn("requires gfx1250", self._gate(arch="gfx950"))
@@ -1932,7 +1986,8 @@ class TestCompTdmV3(unittest.TestCase):
                         kernels = expand_sweep(
                             str(config), "gfx1250", dtype, layout, variant
                         )
-                        self.assertEqual(len(kernels), 2 if expected else 0, variant)
+                        # 2 K tiles (64, 128) x persistent on/off.
+                        self.assertEqual(len(kernels), 4 if expected else 0, variant)
 
     def test_maps_lds_and_flags(self):
         m = CommonTypeMappings
@@ -1953,9 +2008,15 @@ class TestCompTdmV3(unittest.TestCase):
             cfg.write_text(json.dumps(self.CONFIG))
             out = Path(td) / "std"
             names = _run_codegen(out, "gfx1250", "standard", cfg)
-            # Plain GEMM: CShuffle, non-persistent, on 2x2x1 and 4x4x1 only.
-            self.assertEqual(len(names), 2, names)
+            # Plain GEMM: CShuffle, persistent on/off, on 2x2x1 and 4x4x1 only.
+            self.assertEqual(len(names), 4, names)
             self.assertTrue(any("_4x4x1_" in n for n in names), names)
+            for persistent in ("True", "False"):
+                self.assertEqual(
+                    sum(f"_False_False_False_{persistent}_" in n for n in names),
+                    2,
+                    names,
+                )
             text = (out / names[0]).read_text()
             self.assertIn("GemmPipelineAgBgCrCompTDMV3<", text)
             self.assertIn("GemmTile1DPartitioner<TileShape>", text)
@@ -1963,6 +2024,34 @@ class TestCompTdmV3(unittest.TestCase):
             self.assertIn("static constexpr bool DoubleSmemBuffer = true;", text)
             wrapper = (out / "dispatcher_wrappers" / f"dispatcher_wrapper_{names[0]}")
             self.assertIn("Pipeline::CompTDMV3", wrapper.read_text())
+            # Batched GEMM: the same four kernels. A persistent one passes
+            # UsePersistentKernel through the traits and launches on
+            # MaxOccupancyGridSize, so the workgroups loop over tile x batch x K split;
+            # its twin keeps the short traits and one workgroup per work item.
+            out = Path(td) / "batched"
+            names = _run_codegen(out, "gfx1250", "batched", cfg)
+            self.assertEqual(len(names), 4, names)
+            persistent = [n for n in names if "_False_False_False_True_" in n]
+            self.assertEqual(len(persistent), 2, names)
+            for n in names:
+                text = (out / n).read_text()
+                self.assertIn("GemmPipelineAgBgCrCompTDMV3<", text)
+                self.assertIn("ck_tile::BatchedGemmKernel<", text)
+                if n in persistent:
+                    self.assertIn(
+                        "CLayout, TransposeC, UseStructuredSparsity, UsePersistentKernel>;",
+                        text,
+                    )
+                    self.assertIn("static_assert(GemmKernel::PersistentKernel,", text)
+                    self.assertIn("grids = GemmKernel::MaxOccupancyGridSize(stream);", text)
+                else:
+                    self.assertIn("CLayout, TransposeC>;", text)
+                    self.assertNotIn("PersistentKernel,", text)
+                    self.assertIn(
+                        "grids = GemmKernel::GridSize(args.M, args.N, args.k_batch, "
+                        "args.batch_count);",
+                        text,
+                    )
             out = Path(td) / "sk"
             names = _run_codegen(out, "gfx1250", "stream_k", cfg)
             # 2 wave maps x persistent on/off x (CShuffle atomic/linear/tree + TDM
@@ -2013,7 +2102,13 @@ class TestGemmUtilsSweepGate(unittest.TestCase):
         self.assertTrue(self._ok("comp_tdm_v2", "tdm"))
         self.assertFalse(self._ok("comp_tdm", "tdm", arch="gfx950"))
         self.assertFalse(self._ok("comp_tdm", "cshuffle"))
-        self.assertFalse(self._ok("comp_tdm", "tdm", persist=True))
+        # Persistent: standard and batched GEMM, not preshuffle.
+        self.assertTrue(self._ok("comp_tdm", "tdm", persist=True))
+        self.assertTrue(self._ok("comp_tdm", "tdm", persist=True, variant="batched"))
+        self.assertTrue(self._ok("comp_tdm", "tdm", variant="preshuffle"))
+        self.assertFalse(
+            self._ok("comp_tdm", "tdm", persist=True, variant="preshuffle")
+        )
         self.assertFalse(self._ok("comp_tdm", "tdm", sched="interwave"))
         for variant in ("multi_d", "grouped", "multi_abd"):
             self.assertFalse(self._ok("comp_tdm", "tdm", variant=variant), variant)
@@ -2033,13 +2128,15 @@ class TestGemmUtilsSweepGate(unittest.TestCase):
         self.assertTrue(self._ok("comp_tdm_pc", "tdm", waves=(4, 2, 1)))
         # BatchedGemmKernel arms the producer/consumer named barriers.
         self.assertTrue(self._ok("comp_tdm_pc", "tdm", variant="batched"))
-        # Plain GEMM also takes cshuffle (split-K), still not batched or persistent.
+        # Plain GEMM also takes cshuffle (split-K), persistent or not; batched does not.
         self.assertTrue(self._ok("comp_tdm_pc", "cshuffle"))
+        self.assertTrue(self._ok("comp_tdm_pc", "cshuffle", persist=True))
         self.assertFalse(self._ok("comp_tdm_pc", "cshuffle", variant="batched"))
-        self.assertFalse(self._ok("comp_tdm_pc", "cshuffle", persist=True))
         self.assertFalse(self._ok("comp_tdm_pc", "default"))
         self.assertFalse(self._ok("comp_tdm_pc", "tdm", arch="gfx950"))
-        self.assertFalse(self._ok("comp_tdm_pc", "tdm", persist=True))
+        # Persistent: standard and batched GEMM.
+        self.assertTrue(self._ok("comp_tdm_pc", "tdm", persist=True))
+        self.assertTrue(self._ok("comp_tdm_pc", "tdm", persist=True, variant="batched"))
         self.assertFalse(self._ok("comp_tdm_pc", "tdm", sched="interwave"))
         self.assertFalse(self._ok("comp_tdm_pc", "tdm", waves=(1, 2, 2)))
         self.assertTrue(self._ok("comp_tdm_pc", "tdm", tile_mn=(256, 128)))
@@ -2310,7 +2407,15 @@ class TestTdmStagedEpilogue(unittest.TestCase):
             )
         self.assertIn("requires gfx1250", self._reason(arch="gfx950"))
         self.assertIn("intrawave", self._reason(scheduler="interwave"))
-        self.assertIn("persistent", self._reason(persistent=True))
+        # Persistent: standard and batched GEMM, not preshuffle.
+        self.assertEqual(self._reason(persistent=True), "")
+        self.assertEqual(
+            self._reason(persistent=True, batched=True, variant_name="batched"), ""
+        )
+        self.assertIn(
+            "persistent kernel only for standard",
+            self._reason(persistent=True, variant_name="preshuffle"),
+        )
         self.assertEqual(self._reason(pads=(False, True, False)), TDM_PAD_REJECT_REASON)
         self.assertIn(
             "not supported",
@@ -2379,9 +2484,11 @@ class TestTdmStagedEpilogue(unittest.TestCase):
             }
             self.assertTrue(staged, variant)
             self.assertEqual(staged, tdm, variant)
-            # Unpadded, non-persistent only, like tdm.
+            # Unpadded only, like tdm; persistent on standard and batched GEMM only.
             for n in staged:
-                self.assertIn("_tdmstaged_intrawave_False_False_False_False_", n)
+                self.assertIn("_tdmstaged_intrawave_False_False_False_", n)
+                if variant not in ("standard", "batched"):
+                    self.assertIn("_tdmstaged_intrawave_False_False_False_False_", n)
 
     def test_header_contents(self):
         for variant in self.VARIANTS:

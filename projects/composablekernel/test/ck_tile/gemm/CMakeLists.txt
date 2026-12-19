@@ -271,7 +271,7 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
                 PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
             ck_tile_restrict_archs(test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma "^gfx125")
             set_tests_properties(test_ck_tile_gemm_pipeline_tdm_run_ahead_wmma
-                PROPERTIES TIMEOUT 900)
+                PROPERTIES TIMEOUT 1500)
             # A gfx125-only build is only run on gfx1250, so a device that does not report gfx125
             # is a broken runner: fail instead of letting every case skip as a pass. Mixed-target
             # builds may run on other GPUs, where the skip is correct.

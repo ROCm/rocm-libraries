@@ -131,9 +131,11 @@ def test_gfx1250_fp32_ci_config_adds_a_tdm_kernel_and_keeps_the_gates():
         (16, 16, 4)
     }
     tdm = [c for c in cfgs if c.pipeline == "comp_tdm_v2"]
-    # comp_tdm_v2 survives only as tdm epilogue + intrawave + non-persistent.
-    assert [(c.epilogue, c.scheduler, c.persistent) for c in tdm] == [
-        ("tdm", "intrawave", False)
+    # comp_tdm_v2 survives only as tdm epilogue + intrawave, persistent on and off
+    # (standard GEMM takes the persistent kernel with TDM pipelines).
+    assert sorted((c.epilogue, c.scheduler, c.persistent) for c in tdm) == [
+        ("tdm", "intrawave", False),
+        ("tdm", "intrawave", True),
     ]
     assert all(c.epilogue != "tdm" for c in cfgs if c.pipeline != "comp_tdm_v2")
     assert all(c.wave_m * c.wave_n * c.wave_k == 4 for c in cfgs)

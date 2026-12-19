@@ -130,6 +130,26 @@ def tdm_staged_layout_reject_reason(epilogue, layout):
     return ""
 
 
+# BatchedGemmKernel's persistent loop (tile x batch x K split) is generic, but it is
+# validated on hardware only with the TDM pipelines. Batched Stream-K builds with
+# its own prefix ("gemm_streamk") and is not affected. Mirrors
+# BATCHED_PERSISTENT_REJECT_REASON in dispatcher/codegen/codegen_common.py.
+BATCHED_PERSISTENT_REJECT_REASON = (
+    "the persistent batched GEMM kernel is enabled only for the TDM pipelines "
+    f"{', '.join(GEMM_TDM_PIPELINES)}"
+)
+
+
+def batched_persistent_reject_reason(pipeline, persistent):
+    """Reason string if a batched_gemm kernel is persistent with a non-TDM
+    pipeline, else "". ``pipeline`` may carry a ring suffix."""
+    if _is_true(persistent) and split_pipeline_ring(pipeline)[0] not in (
+        GEMM_TDM_PIPELINES
+    ):
+        return BATCHED_PERSISTENT_REJECT_REASON
+    return ""
+
+
 def gfx1250_tdm_v3_reject_reason(
     pipeline,
     a_datatype,
@@ -1059,14 +1079,26 @@ def is_trait_combination_valid(
                     f"got {_base_gfx_arch(gpu_target)!r}"
                 )
                 return False
+            if kernel_name_prefix == "batched_gemm" and (
+                batched_persistent_reject_reason(
+                    pipeline, persistent_or_preshuffle_quant
+                )
+            ):
+                logging.debug(f"{pipeline}: {BATCHED_PERSISTENT_REJECT_REASON}")
+                return False
             if pipeline in GEMM_TDM_PIPELINES:
                 # TDM: intrawave only, one of the pipeline's own epilogues (a TDM
                 # epilogue; CShuffle for comp_tdm_v3, see tdm_pipeline_epilogues) or
                 # cshuffle for GEMM_TDM_CSHUFFLE_PIPELINES (see tdm_epilogue_allowed),
-                # no persistent kernel (the TDM epilogues have no split-K / persistent
-                # write path), no padding, which would only duplicate the unpadded
-                # kernel (see TDM_PAD_REJECT_REASON), and only the ops listed in
-                # GFX1250_PIPELINE_ONLY_OPS for comp_tdm_v3 / comp_tdm_ra.
+                # the persistent kernel on gemm_universal and batched_gemm only, no
+                # padding, which would
+                # only duplicate the unpadded kernel (see TDM_PAD_REJECT_REASON), and
+                # only the ops listed in GFX1250_PIPELINE_ONLY_OPS for comp_tdm_v3 /
+                # comp_tdm_ra.
+                # Split-K is not a trait (k_batch is a runtime argument), so it is not
+                # checked here: the TDM epilogues cannot accumulate, and the generated
+                # instance rejects k_batch > 1 for them (the instance builder's
+                # _tdm_k_batch_guard), as does the kernel's IsSupportedArgument.
                 if tdm_pad_reject_reason(pipeline, epilogue, pad_m, pad_n, pad_k):
                     logging.debug(f"{pipeline}: {TDM_PAD_REJECT_REASON}")
                     return False
@@ -1078,7 +1110,23 @@ def is_trait_combination_valid(
                 return (
                     scheduler == "intrawave"
                     and tdm_epilogue_allowed(pipeline, epilogue, kernel_name_prefix)
-                    and persistent_or_preshuffle_quant not in (True, "true")
+                    # The persistent kernel only loops over work items; each tile
+                    # still runs the whole pipeline and epilogue, and the epilogues
+                    # retire their own TDM ops before the next tile reuses LDS. It is
+                    # enabled, and validated on hardware, for gemm_universal and
+                    # batched_gemm (whose kernel loops over tile x batch x K split;
+                    # bridge mode only, the Old-TE batched build has no persistent
+                    # name field; non-TDM pipelines are rejected above, see
+                    # batched_persistent_reject_reason). grouped_gemm static_asserts
+                    # it, and the others (preshuffle, multi_d, multi_abd) run on
+                    # UniversalGemmKernel but
+                    # are not validated persistent with TDM. An empty prefix (op
+                    # unknown) is not checked, like the other op rules.
+                    and not (
+                        _is_true(persistent_or_preshuffle_quant)
+                        and kernel_name_prefix
+                        not in ("gemm_universal", "batched_gemm", "")
+                    )
                 )
             if epilogue in TDM_EPILOGUES:
                 return False
