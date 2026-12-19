@@ -37,6 +37,9 @@
 #endif
 #include <dlfcn.h>
 #include <link.h>
+#ifdef HIPBLASLT_COVERAGE_EXE_LIB_DIR
+#include <sys/auxv.h>
+#endif
 #include <unistd.h>
 #include <cstring>
 #endif
@@ -4316,7 +4319,28 @@ std::optional<std::filesystem::path> rocblaslt_find_library_relative_path(
             return sibling;
     }
 
-    return probeLibDir(so_path);
+    if(auto p = probeLibDir(so_path))
+        return p;
+
+#ifdef HIPBLASLT_COVERAGE_EXE_LIB_DIR
+    // Coverage tests link the library objects into the executable. For an
+    // installed test, use the library directory relative to that executable.
+    // Keep the build-tree Tensile layout and the shared-library probes above.
+    // Identify the main image by its mapped program headers, not argv[0],
+    // which dladdr can return as a bare filename for an executable.
+    Dl_info main_image, lookup_image;
+    if(dladdr(reinterpret_cast<void*>(getauxval(AT_PHDR)), &main_image)
+       && dladdr(reinterpret_cast<void*>(&rocblaslt_internal_get_so_path), &lookup_image)
+       && main_image.dli_fbase == lookup_image.dli_fbase)
+    {
+        std::error_code ec;
+        auto            executable = std::filesystem::read_symlink("/proc/self/exe", ec);
+        if(!ec)
+            return probeLibDir(
+                (executable.parent_path() / HIPBLASLT_COVERAGE_EXE_LIB_DIR).lexically_normal());
+    }
+#endif
+    return std::nullopt;
 }
 
 void rocblaslt_log_error(const char* func, const char* var, const char* msg)
