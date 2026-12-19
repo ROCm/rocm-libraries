@@ -13195,16 +13195,31 @@ class KernelWriterAssembly(KernelWriter):
 
         # For multi-trip loops, prefetch after decrementing to one and return
         # here before entering the final trip.
-        if loopIdx == self.states.unrollIdx and loopCopy >= 0:
-          module.add(self.callHalfPlrPrefetchAcrossPersistent(kernel, loopCopy+1))
-        if loopIdx == self.states.unrollIdx:
-          module.add(self.a2aSwitchInLoop(kernel, tPA, tPB))
+        papFoldsExit = jumpNeeded and not rapNoBackEdge \
+            and self.halfPlrPapFoldsLoopExit(kernel, loopIdx, loopCopy, endCounter)
+        if papFoldsExit and not finalLoop:
+          # One hoistable test per trip instead of a PAP test plus an exit test
+          # that cannot be scheduled ahead of the PAP return label.
+          module.add(self.callHalfPlrPrefetchAcrossPersistentOrExit(kernel, loopCopy+1, loopLabelEnd))
+          jumpNeeded = False
+        else:
+          if papFoldsExit:
+            # The final copy keeps its hot back edge; only the last trips reach
+            # the PAP test and the exit test below.
+            module.add(SCmpGtU32(src0=loopCounter, src1=1,
+                                 comment="counter%s above the HalfPLR PAP trip" % loopChar))
+            module.add(SCBranchSCC1(labelName=loopLabelBegin.getLabelName(),
+                                    comment="restart Loop%s" % loopChar))
+          if loopIdx == self.states.unrollIdx and loopCopy >= 0:
+            module.add(self.callHalfPlrPrefetchAcrossPersistent(kernel, loopCopy+1))
+          if loopIdx == self.states.unrollIdx:
+            module.add(self.a2aSwitchInLoop(kernel, tPA, tPB))
 
-        if not rapNoBackEdge:
-          module.add(SCmpEQI32(
-              src0=loopCounter, \
-              src1=hex(endCounter), \
-              comment="counter%s==%d"%(loopChar,endCounter) ))
+          if not rapNoBackEdge:
+            module.add(SCmpEQI32(
+                src0=loopCounter, \
+                src1=hex(endCounter), \
+                comment="counter%s==%d"%(loopChar,endCounter) ))
 
     jumpLabel = loopLabelEnd
     if not tailLoop and not kernel["SuppressNoLoadLoop"] and kernel["ExpandPointerSwap"]:
@@ -17156,7 +17171,8 @@ class KernelWriterAssembly(KernelWriter):
         self.graSilenceLastPrefetch(
             kernel, imod.header,
             tdm=bool(kernel["_HalfPLR"] or kernel["ReuseAcrossPersistent"]),
-            metadata=bool(kernel["_HalfPLR"]))
+            metadata=bool(kernel["_HalfPLR"]),
+            papLastTrip=self.halfPlrPapIssuesInLastTrip(kernel))
 
     if tc == "A" and kernel["enableTDMA"]:
       comp: TensorDataMoverLoad = TensorDataMoverLoad.find(self)
@@ -31244,7 +31260,7 @@ class KernelWriterAssembly(KernelWriter):
       comment="no increment on the last iters"))
     return mod
 
-  def graSilenceLastPrefetch(self, kernel, mod, *, tdm: bool, metadata: bool) -> None:
+  def graSilenceLastPrefetch(self, kernel, mod, *, tdm: bool, metadata: bool, papLastTrip: bool = False) -> None:
     """Zero the last PGR iterations' loads, appended to ``mod``.
 
     ``tdm`` selects the mover. A TDM kernel zeroes the descriptor enable word. A buffer-load
@@ -31254,6 +31270,9 @@ class KernelWriterAssembly(KernelWriter):
     is a second caller decision for the same reason ``tdm`` is: the legacy arm silences it
     only under HalfPLR, which repairs the descriptor afterwards, while the loop model silences
     every descriptor its body loads through and rebuilds them all for the tail.
+
+    ``papLastTrip`` keeps the descriptors enabled in a last trip the HalfPLR PAP block primed
+    (halfPlrPapIssuesInLastTrip). Only the legacy arm has that block.
     """
     loopIdx = self.states.unrollIdx
     if tdm:
@@ -31266,6 +31285,12 @@ class KernelWriterAssembly(KernelWriter):
         if kernel["NumWaves"] > 1:
           for name in self.tdmLastIterDisableSgprs(kernel):
             mod.add(SCMovB32(dst=sgpr(name), src=0, comment=""))
+          if papLastTrip:
+            # Only the HalfPLR PAP block primes inside the loop, right before the last trip.
+            mod.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0,
+                                comment="PAP primed: the last trip issues the next tile's first group"))
+            for name in self.tdmLastIterDisableSgprs(kernel):
+              mod.add(SCMovB32(dst=sgpr(name), src=1, comment="PAP: keep the refreshed descriptor enabled"))
         else:
           mod.add(SCMovB32(dst=sgpr("tdmAGroup0+0"), src=0, comment=""))
           mod.add(SCMovB32(dst=sgpr("tdmBGroup0+0"), src=0, comment=""))
@@ -31340,6 +31365,9 @@ class KernelWriterAssembly(KernelWriter):
     if not snll and self.hplrMasksLoopIncrement(kernel, 0):
       # tdmIncrementAB masks each single-wave increment itself.
       return mod
+    if not snll and self.halfPlrPapMasksLastTripOutOfLine(kernel):
+      # papMaskLastTripIncrements masks once per tile, ahead of the last trip.
+      return mod
     if snll:
       mod.add(SCmpLeI32(src0=self.loopCounter(kernel, self.states.unrollIdx),
                         src1=kernel["PrefetchGlobalRead"],
@@ -31349,33 +31377,40 @@ class KernelWriterAssembly(KernelWriter):
         mod.add(self.hplrLastIterCompare(kernel, tmpSgprRes.idx))
     else:
       mod.add(self.hplrLastIterCompare(kernel, None))
+    for target in self.graIncrementMaskTargets(kernel, tPA, tPB):
+      mod.add(SCMovB32(dst=sgpr(target), src=0, comment=""))
+    return mod
+
+  def graIncrementMaskTargets(self, kernel, tPA, tPB) -> list:
+    """The increment SGPRs HalfPLR zeroes in place for the last unrolled trip."""
     if kernel["NumWaves"] > 1 and tdmSharedScaleSetActive(kernel):
       # Shared set zeros tdmABIncs; the separate data tensor (not tdmSharedScaleSetOwner) zeros its own GlobalReadIncs.
       sep = "B" if tdmSharedScaleSetOwner(kernel) == "A" else "A"
-      mod.add(SCMovB32(dst=sgpr("tdmABIncs"), src=0, comment=""))
-      mod.add(SCMovB32(dst=sgpr(f"GlobalReadIncs{sep}"), src=0, comment=""))
       # A stashed scale advances its stash by its own increment.
-      for tc in tdmStashedMembers(kernel):
-        mod.add(SCMovB32(dst=sgpr(f"GlobalReadIncs{tc}"), src=0, comment=""))
-    elif kernel["NumWaves"] > 1 and self.tdmPairOnEveryWave(kernel, tPA, tPB):
-      mod.add(SCMovB32(dst=sgpr("GlobalReadIncsA"), src=0, comment=""))
-      mod.add(SCMovB32(dst=sgpr("GlobalReadIncsB"), src=0, comment=""))
-    elif kernel["NumWaves"] > 1 and tdmFusedGroups(kernel):
-      mod.add(SCMovB32(dst=sgpr("tdmABIncs"), src=0, comment=""))
+      return ["tdmABIncs", f"GlobalReadIncs{sep}"] + [f"GlobalReadIncs{tc}" for tc in tdmStashedMembers(kernel)]
+    if kernel["NumWaves"] > 1 and self.tdmPairOnEveryWave(kernel, tPA, tPB):
+      return ["GlobalReadIncsA", "GlobalReadIncsB"]
+    if kernel["NumWaves"] > 1 and tdmFusedGroups(kernel):
       if kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"]:
-        mod.add(SCMovB32(dst=sgpr("tdmMXSAMXSBIncs"), src=0, comment=""))
-      else:
-        # A lone scale has no tdmMXSAMXSBIncs; it advances by its own increment.
-        for mxs in ("MXSA", "MXSB"):
-          if kernel["ProblemType"][f"MXBlock{mxs[-1]}"]:
-            mod.add(SCMovB32(dst=sgpr(f"GlobalReadIncs{mxs}"), src=0, comment=""))
-    else:
-      mod.add(SCMovB32(dst=sgpr("GlobalReadIncsA"), src=0, comment=""))
-      mod.add(SCMovB32(dst=sgpr("GlobalReadIncsB"), src=0, comment=""))
-      if kernel["ProblemType"]["MXBlockA"]:
-        mod.add(SCMovB32(dst=sgpr("GlobalReadIncsMXSA"), src=0, comment=""))
-      if kernel["ProblemType"]["MXBlockB"]:
-        mod.add(SCMovB32(dst=sgpr("GlobalReadIncsMXSB"), src=0, comment=""))
+        return ["tdmABIncs", "tdmMXSAMXSBIncs"]
+      # A lone scale has no tdmMXSAMXSBIncs; it advances by its own increment.
+      return ["tdmABIncs"] + [f"GlobalReadIncs{mxs}" for mxs in ("MXSA", "MXSB")
+                              if kernel["ProblemType"][f"MXBlock{mxs[-1]}"]]
+    return ["GlobalReadIncsA", "GlobalReadIncsB"] + [f"GlobalReadIncs{mxs}" for mxs in ("MXSA", "MXSB")
+                                                     if kernel["ProblemType"][f"MXBlock{mxs[-1]}"]]
+
+  def papMaskLastTripIncrements(self, kernel, tPA, tPB) -> Module:
+    """graIncrementMask for the last unrolled trip, applied once after its PAP block.
+
+    A primed tile keeps the increments live: the tail rebuilds its descriptor from them.
+    """
+    mod = Module("papMaskLastTripIncrements")
+    if not self.halfPlrPapMasksLastTripOutOfLine(kernel):
+      return mod
+    mod.add(SBitcmp1B32(src0=sgpr("PersistentPrefetchState"), src1=0, comment="PAP primed the next tile?"))
+    for target in self.graIncrementMaskTargets(kernel, tPA, tPB):
+      mod.add(SCSelectB32(dst=sgpr(target), src0=sgpr(target), src1=0,
+                          comment="no increment on the last iters unless primed"))
     return mod
 
 def _tdmEmitWaveCarriesSCC(mod, kernel, tc) -> bool:

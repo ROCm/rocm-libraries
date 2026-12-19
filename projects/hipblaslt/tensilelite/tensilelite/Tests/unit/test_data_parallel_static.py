@@ -113,6 +113,7 @@ class _SKWriter:
             unrollIdx=0,
             indexChars=["I", "J", "K", "L", "M"],
             persistentConstVgprs={},
+            papIssueInLastTrip=False,
             # loopDepthUBytes is the whole iteration's K extent and depthUBytes
             # the owning LocalSplitU group's; they coincide at LocalSplitU=1,
             # which is what this stub models.
