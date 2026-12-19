@@ -63,6 +63,8 @@ LABEL_CARRIED = {
     "lds_acc": False,
     "sflush": False,
     "seg_tail": False,
+    "ndy": False,
+    "ndyw": 0,
 }
 #: Direct algorithms served label-carried.
 LABEL_ALGORITHMS = (
