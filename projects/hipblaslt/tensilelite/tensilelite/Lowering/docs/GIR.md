@@ -455,12 +455,18 @@ map. They do not come from label text.
 ## 11. Dumps
 
 `render_gir(prog)` prints the blocks, roles, terminators, phis, per-Gen edge
-transfers, and the projected contract. `gir_text(prog)` adds the emit plan.
+transfers, and the projected contract, which `contract=False` leaves out.
+`gir_text(prog)` adds the emit plan.
 `gir_counts(prog)` gives the instruction counts for each block.
 
 Set `OutputLoopIR: True` to write the dumps to the `ir/` directory. The dumps
 are for people and tests. They are not a round-trip format. A match with an
 older dump text is not a goal.
+
+A kernel written without the loop model that the GIR frame recorder
+describes (in GIR frame mode Observe) writes only a `.gir`:
+`Components/GirFrame/LegacyDump.girText` renders the frame `Finalize`
+derived from its body, with `contract=False`.
 
 ## 12. Development workflow
 

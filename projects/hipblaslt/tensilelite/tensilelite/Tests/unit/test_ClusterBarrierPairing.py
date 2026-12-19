@@ -24,7 +24,7 @@ from rocisa.instruction import DSLoadB64, DSStoreB32, Instruction, SAndB32, SBar
 
 from tensilelite.Components.DecouplePGR import dcpThickGateFromTokenPasses
 from tensilelite.Components.Subtile.ClusterBarrier import insertClusterBarrier
-from tensilelite.KernelWriter import KernelWriter
+from tensilelite.KernelWriter import SCAFFOLD_OWNED_SYNC, KernelWriter
 
 
 pytestmark = pytest.mark.unit
@@ -107,11 +107,18 @@ class _Writer:
             self.scheduleIterAlg = 0
             self.kernelName = "unit_test_kernel"
             self.overflowedResources = 0
-            # No fixture builds the three-buffer TDM path; the real method returns {}.
+            # No fixture builds the three-buffer TDM path, so LdsCursor.backEdgeMap is {}.
             self.kernel = {}
             # Nor the GIR frame contract, so the pass plans every tagged access itself.
             self.useGirFrame = False
             self.unrollLoopCopies = 1
+            # The two-buffer tables LdsStorageMap.install writes; the storage check looks each
+            # barrier token up in them.
+            self.memTokenLdsBuffer0, self.memTokenLdsBuffer1, self.memTokenLdsBufferMeta = 0, 1, 4
+            self.memTokenLdsSplit = [[0, 2], [1, 6]]
+            self.memTokenEpilogue = 0
+            self.numLDSBlk = 2
+            self.dcpTokenGate = False
 
     class _DebugConfig:
         printSolutionRejectionReason = False
@@ -119,10 +126,6 @@ class _Writer:
     def __init__(self):
         self.states = _Writer._States()
         self.debugConfig = _Writer._DebugConfig()
-
-    def _ldsTokenBackEdgeMap(self):
-        """Delegate to KernelWriter._ldsTokenBackEdgeMap."""
-        return KernelWriter._ldsTokenBackEdgeMap(self)
 
     def setOverflowedResources(self, kernel, code):
         """Record the code only; test_overflowed_resources_fail_fast tests stopping on it."""
@@ -350,16 +353,17 @@ def test_the_pass_does_not_run_below_optlevel_3():
 
 
 def test_the_pass_preserves_the_single_loop_pgr_edge_barrier():
-    """The taken bypass edge owns synchronization that the linear walk cannot rebuild."""
+    """The taken bypass edge owns synchronization that the linear walk cannot rebuild; the writer
+    marks it as a scaffold-owned sync."""
     toPGR1 = Label("toPGR1", "")
     edgeBarrier = SBarrier(comment="single-loop PGR bypass sync")
-    escape = Module("pgrEscapeBarrier")
-    escape.add(edgeBarrier)
+    edgeSync = Module(SCAFFOLD_OWNED_SYNC)
+    edgeSync.add(edgeBarrier)
     authored = SBarrier(comment="ordinary writer barrier")
     root = Module("kernelBody")
     loop = Module("main loop")
     loop.add(_fill())
-    loop.add(escape)
+    loop.add(edgeSync)
     loop.add(_branchTo(toPGR1, "single-loop bypass"))
     loop.add(_fill())
     loop.add(authored)

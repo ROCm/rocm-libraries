@@ -269,7 +269,9 @@ globalParameters["CMakeCFlags"] = ""  # pass flags to cmake
 globalParameters["AsanBuild"] = False  # build with asan
 #globalParameters["SaveTemps"] = False  # Generate intermediate results of hip kernels
 globalParameters["KeepBuildTmp"] = False  # If true, do not remove artifacts in build_tmp
-globalParameters["OutputLoopIR"] = False  # If true, also dump the LoopModel θ-IR to a sibling ir/ dir
+# If true, also dump a LoopModel kernel's θ-IR and GIR to a sibling ir/ dir, and the GIR view of the
+# frame of a kernel the GIR frame recorder describes (Components/GirFrame/LegacyDump.girText).
+globalParameters["OutputLoopIR"] = False
 globalParameters["LoopModelIRVerify"] = False  # Set True for verifying LoopModel IR.
 globalParameters["LoopModelIRVerifyOnly"] = False  # Verify LoopModel IR without emitting assembly.
 globalParameters["GIRScheduleDumpPath"] = ""  # Directory for editable per-kernel GIR schedules.
@@ -495,6 +497,17 @@ globalParameters["StinkyTofuCostOutputDir"] = ""
 # Changes no code, so it is global rather than part of the kernel name.
 globalParameters["StinkyTofuRegisterAllocationDump"] = False
 
+# GIR frame differential dump, for the kernels the GIR frame recorder describes. Each kernel writes
+# the frame TensileLite derived to <dir>/<kernel>.frontend.gfd, and StinkyTofu writes what it
+# derived from the contract to <dir>/<kernel>.backend.gfd; Components/GirFrame/FrameDiff.py
+# compares the two. Changes no code, so it is global rather than part of the kernel name.
+globalParameters["StinkyTofuGirFrameDumpDir"] = ""
+
+# Memory-token stream dump. Each kernel writes <dir>/<kernel>.tokens: every LDS instruction, with
+# or without a token, and every other instruction carrying one, in program order. The baseline for
+# moving token writes behind the GIR frame recorder. Changes no code.
+globalParameters["StinkyTofuMemTokenDumpDir"] = ""
+
 # GIR frame mode (Components/GirFrame/Mode.py). Empty: GIR owns LDS ordering for UseLoopModel kernels
 # and for the legacy 3-LDS TDM kernels GirContract.py orders, and is off for the rest. "off" or
 # "observe" forces that mode on every kernel, and a legacy kernel keeps two LDS buffers; Observe imports,
@@ -502,6 +515,11 @@ globalParameters["StinkyTofuRegisterAllocationDump"] = False
 # UseLoopModel kernel without the LDS barriers its writer leaves to GIR, so it races on hardware:
 # compare its code, do not run it (Mode.warnForcedLoopModel).
 globalParameters["StinkyTofuGirFrameMode"] = ""
+
+# Storage check of the GIR frame recorder (Components/GirFrame/Recorder.py): every memory token is
+# checked against the LDS storage its call site names, and a mismatch raises. Off in production;
+# the unit suite turns it on with TENSILELITE_GIR_FRAME_CHECK=1. Changes no code.
+globalParameters["StinkyTofuGirFrameCheck"] = False
 
 globalParameters["DisableSTWaitCnt"] = True
 

@@ -353,6 +353,17 @@ def test_solution_keeps_three_lds_buffers_only_under_the_frame_contract(
     assert (sol["TDMPlusLdsBuf"], sol["NumLdsBlk"]) == (kept, 2 + kept)
 
 
+@pytest.mark.parametrize("scheduleIterAlg", [1, 3])
+def test_a_legacy_schedule_falls_back_to_two_lds_buffers_instead_of_rejecting_the_third(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, scheduleIterAlg):
+    # No frame contract orders a third buffer under a legacy schedule, so library logic that
+    # selected a triple kernel builds it with two.
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMPlusLdsBuf=1,
+                       ScheduleIterAlg=scheduleIterAlg)
+    assert sol.get("Valid") is True, out
+    assert (sol["TDMPlusLdsBuf"], sol["NumLdsBlk"]) == (0, 2)
+
+
 def test_solution_auto_lds_buffers_give_way_to_requested_segment_interleave(
         _gp_gfx1250, gfx1250_iim, assembler, capsys):
     # LDSSegmentInterleave=1 pairs 2 buffers; auto TDMPlusLdsBuf must not reject it with a third.
