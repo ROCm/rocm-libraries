@@ -54,9 +54,10 @@ jobs:
     # trigger: a run for an unrelated label would post a passing summary that
     # hides the real result for the same commit.
     if: >-
-      github.event_name != 'pull_request' ||
-      !github.event.pull_request.draft ||
-      contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft')
+      github.repository == 'ROCm/rocm-libraries' &&
+      (github.event_name != 'pull_request' ||
+       !github.event.pull_request.draft ||
+       contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft'))
     runs-on: ubuntu-24.04
     outputs:
       # Use the same TheRock revision as rocm-libraries' Multi-Arch CI so
@@ -378,7 +379,7 @@ jobs:
     # A newer PR event cancels the superseded run through the concurrency
     # group above. Do not convert that cancellation into a second red summary;
     # genuine build or test failures still reach the gate below.
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && github.repository == 'ROCm/rocm-libraries' }}
     needs:
       - setup
       - build
