@@ -701,7 +701,6 @@ CACHE_FWD_WIDE_LDS_K_PAD_PREFETCH_GLOBAL_REGS_GEOMETRIES: Tuple[
 # shorter. Reached through the label path (job_for_identity) only: the sweep grid
 # (_geometries) does not walk them.
 CACHE_FWD_DEEP_K_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
-    (64, 64, 256, 4, 2, 16),
     (64, 64, 256, 2, 4, 16),
     (64, 64, 512, 4, 4, 16),
 )
