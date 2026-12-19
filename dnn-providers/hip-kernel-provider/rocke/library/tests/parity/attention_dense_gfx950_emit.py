@@ -42,6 +42,10 @@ _PAGED = dict(
     sliding_window=256,
 )
 
+# Packed sequences over a paged cache; the lengths are per-sequence maxima.
+_PAGED_VARLEN = dict(paged=True, block_size=16, num_kv_blocks=64, varlen=True, batch=2)
+_I64 = dict(use_i64_kv_addr=True)
+
 _CONFIGS = (
     # ---- grid body: problem shape and dtype ----
     {},  # 0: default (runtime-shape cohort)
@@ -197,6 +201,46 @@ _CONFIGS = (
         scalar_dma_offset=True,
         **_PERSIST,
     ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    # ---- grid body: paged varlen, varlen bottom-right, i64 pages ----
+    dict(_PAGED_VARLEN),  # 111: top-left, KV-tail clamp
+    dict(_PAGED_VARLEN, block_size=64, num_kv_blocks=16),  # 112
+    dict(_PAGED_VARLEN, causal_bottom_right=True),  # 113: per-sequence diagonal
+    dict(varlen=True, batch=2, causal_bottom_right=True),  # 114: contiguous
+    dict(varlen=True, batch=2, causal_bottom_right=True, emit_lse=True),  # 115
+    dict(_PAGED, **_I64),  # 116: one resource per page
+    dict(_PAGED_VARLEN, **_I64),  # 117
+    dict(_PAGED, sliding_window=0),  # 118: runtime shape, plain causal
+    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True),  # 119: baked cache size
+    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_I64),  # 120
+    dict(_PAGED_VARLEN, head_size=64),  # 121
+    dict(_PAGED_VARLEN, use_sinks=True),  # 122
+    dict(_PAGED_VARLEN, dtype="fp16"),  # 123
+    dict(_PAGED_VARLEN, sliding_window=256),  # 124: start-tile clamp at kv_len 0
+    dict(_PAGED_VARLEN, causal_bottom_right=True, scalar_mask_key=True),  # 125
+    # ---- persistent body: paged K/V (single sequence; varlen is grid-only) ----
+    dict(_PAGED, sliding_window=0, **_PERSIST),  # 126: runtime shape, plain causal
+    dict(_PAGED, **_PERSIST),  # 127: window
+    dict(_PAGED, sliding_window=0, **_I64, **_PERSIST),  # 128: one resource per page
+    dict(_PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_PERSIST),  # 129: baked
+    dict(
+        _PAGED, sliding_window=0, seqlen_q=500, ragged=True, **_I64, **_PERSIST
+    ),  # 130
+    dict(_PAGED, sliding_window=0, block_size=64, num_kv_blocks=16, **_PERSIST),  # 131
+    dict(
+        _PAGED, sliding_window=0, block_size=64, num_kv_blocks=16, **_WIDE
+    ),  # 132: wide DMA
+    dict(
+        _PAGED, sliding_window=0, block_size=64, num_kv_blocks=16, **_I64, **_WIDE
+    ),  # 133
+    dict(_PAGED, sliding_window=0, head_size=64, **_PERSIST),  # 134: D64 packed rows
+    dict(
+        _PAGED,
+        sliding_window=0,
+        dtype="fp16",
+        use_sinks=True,
+        emit_lse=True,
+        **_PERSIST,
+    ),  # 135
 )
 
 

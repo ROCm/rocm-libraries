@@ -30,8 +30,8 @@ extern "C" {
 #endif
 
 #define ROCKE_GFX950_DENSE_MAX_TILES 7
-/* The shape and fast-division kernargs (at most 11), then the 12 strides. */
-#define ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS 23
+/* The shape and fast-division kernargs (at most 12), then the 12 strides. */
+#define ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS 24
 
 typedef struct rocke_gfx950_attention_dense_spec
 {
@@ -89,9 +89,13 @@ int rocke_gfx950_attention_dense_resolved_iglp_mode(
 const char* rocke_gfx950_attention_dense_resolved_pv_loop_order(
     const rocke_gfx950_attention_dense_spec_t* spec);
 bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_dense_spec_t* spec);
+/* Whether the body addresses Q, K, V and O through its 12 stride kernargs
+ * (_reads_dense_strides). The launch passes packed strides to such a body and 0 to
+ * every other one, which ignores them. */
+bool rocke_gfx950_attention_dense_reads_strides(const rocke_gfx950_attention_dense_spec_t* spec);
 
-/* Names refer to static strings. runtime_param_fields are the five fields
- * excluded from binary identity; shape_kernarg_fields lists only shape scalars,
+/* Names refer to static strings. runtime_param_fields are the five shape fields
+ * (plus num_kv_blocks for paged K/V) excluded from binary identity; shape_kernarg_fields lists only shape scalars,
  * including fastdiv pairs (or the three baked-grid scalars). They follow scale
  * and, for FP8 K/V, the f32 k_scale and v_scale in the signature. */
 typedef struct rocke_gfx950_dense_fields

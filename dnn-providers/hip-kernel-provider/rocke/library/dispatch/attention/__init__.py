@@ -18,6 +18,7 @@ arch modules, and adding an arch touches exactly one line here.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import Dict, Iterator, Mapping, Optional, Sequence, Tuple
 
@@ -377,7 +378,9 @@ def priority_ranker(
     return candidates
 
 
-# Per-arch dense candidate order for unpinned dense-layout requests.
+# Per-arch dense candidate order for unpinned dense- and paged-layout requests.
+# The persistent bodies have no varlen path, so they refuse paged requests (every
+# dispatched paged spec is varlen), which fall through to the grid body.
 _DENSE_AUTO_ORDER = {
     # One candidate whose default spec already picks its body.
     "gfx942": lambda req: (gfx942_dense.CANDIDATE_NAME,),
@@ -388,24 +391,27 @@ _DENSE_AUTO_ORDER = {
 def _dense_auto_route(
     req: AttentionRequest,
 ) -> tuple[Optional[AttentionRequest], dict[str, list[str]]]:
-    """Pin an unpinned ``layout='dense'`` request with more than one query row
-    to the first dense candidate of its arch's order that admits it. A
-    ``layout='ragged'`` request is considered the same way: a dense candidate
-    admits it only as one packed sequence (see
+    """Pin an unpinned ``layout='dense'`` or ``layout='paged'`` request with
+    more than one query row to the first dense candidate of its arch's order
+    that admits it. A ``layout='ragged'`` request is considered the same way: a
+    dense candidate admits it only as one packed sequence (see
     :func:`.candidate._dense_packed_precheck`).
 
     Returns ``(pinned request or None, refusals)``. ``refusals`` maps each
-    dense candidate's reason to the candidates that gave it, and is filled only
-    for a ``layout='ragged'`` request no dense candidate admits: the caller
-    raises it once the registry has found nothing either (see
-    :func:`dispatch_attention`), so a non-dense candidate that serves the
-    request is never shadowed.
+    dense candidate's reason to the candidates that gave it, so the route that
+    follows can say why dense did not take the request. A ``layout='ragged'``
+    request no dense candidate admits raises them once the registry has found
+    nothing either (see :func:`dispatch_attention`), so a non-dense candidate
+    that serves the request is never shadowed.
 
-    The dense kernels read ``[B, S, H, D]`` tensors (any strides the runner
-    admits, see :func:`kernels.common._attention_dense_strides.dense_strides_admit`),
-    so a paged (or unspecified) layout never reaches them. Single-row
-    ``layout='dense'`` requests go to the strided split-KV decode kernel, which
-    reads K/V as a strided view.
+    An unspecified layout never reaches the dense kernels. Dense requests may
+    use any ``[B, S, H, D]`` strides the runner admits (see
+    :func:`kernels.common._attention_dense_strides.dense_strides_admit`); paged
+    bodies read packed tensors only. A paged request no candidate of its arch's
+    order admits keeps the unified route, which reads paged K/V too and refuses
+    it where it would compute another mask. Single-row ``layout='dense'``
+    requests go to the strided split-KV decode kernel, which reads K/V as a
+    strided view; single-row paged requests to unified.
     """
     if any(
         str(getattr(req, field, "auto")).strip().lower() not in ("auto", "")
@@ -414,9 +420,9 @@ def _dense_auto_route(
         return None, {}
     layout = req.layout.strip().lower() if isinstance(req.layout, str) else ""
     order = _DENSE_AUTO_ORDER.get(req.arch)
-    if layout not in ("dense", "ragged") or order is None:
+    if layout not in ("dense", "paged", "ragged") or order is None:
         return None, {}
-    if layout == "dense" and int(req.seqlen_q) <= 1:
+    if layout in ("dense", "paged") and int(req.seqlen_q) <= 1:
         return None, {}
     refusals: dict[str, list[str]] = {}
     for name in order(req):
@@ -426,7 +432,7 @@ def _dense_auto_route(
         if admitted:
             return pinned, {}
         refusals.setdefault(why, []).append(name)
-    return None, refusals if layout == "ragged" else {}
+    return None, refusals
 
 
 def dispatch_attention(
@@ -436,15 +442,17 @@ def dispatch_attention(
 
     Unpinned (``algorithm`` / ``spec_id`` left at ``auto``) it returns the
     unified 2D-tiled or 3D split-KV path, a pure function of the problem whose
-    CTA geometry the instance builder resolves (see :mod:`.common`). The one
-    exception is a request for dense tensors (``layout='dense'``), or for one
-    packed sequence (``layout='ragged'``, ``batch=1``): with more than one
-    query row on an arch with a dense kernel it gets that kernel's default
-    spec (see :func:`_dense_auto_route`). A single-row ``layout='dense'``
-    request on gfx942/gfx950 gets the strided split-KV decode kernel; decode
-    routing is for ``layout='dense'`` only, and a single-row packed request
-    (``layout='ragged'``) is refused. A ragged request no candidate serves
-    raises ``ValueError`` with the dense candidates' reasons. Otherwise a tuned
+    CTA geometry the instance builder resolves (see :mod:`.common`). The
+    exceptions are prefill on an arch with a dense kernel: a request for dense
+    tensors (``layout='dense'``), or for one packed sequence
+    (``layout='ragged'``, ``batch=1``), with more than one query row gets that
+    kernel's default spec, and a ``layout='paged'`` request the first dense
+    paged candidate that admits it (see :func:`_dense_auto_route`). A
+    single-row ``layout='dense'`` request on gfx942/gfx950 gets the strided
+    split-KV decode kernel; decode routing is for ``layout='dense'`` only, and
+    a single-row packed request (``layout='ragged'``) is refused. A ragged
+    request no candidate serves raises ``ValueError`` with the dense
+    candidates' reasons. Otherwise a tuned
     kernel -- a dense candidate or a unified tuning geometry -- is selected only
     by pinning ``algorithm`` + ``spec_id``; ``tuning_id`` (with the knobs
     recorded next to it in ``tuning_knobs``) then names one configuration of
@@ -464,15 +472,32 @@ def dispatch_attention(
     req = pinned or req
     try:
         candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
+    except PinRefused:
+        raise
     except ValueError as error:
         if not dense_refusals:
             raise
-        raise ValueError(
-            "no dense candidate admits this layout='ragged' request: "
-            + "; ".join(
-                f"{', '.join(names)}: {why}" for why, names in dense_refusals.items()
-            )
-        ) from error
+        if req.layout == "ragged":
+            raise ValueError(
+                "no dense candidate admits this layout='ragged' request: "
+                + "; ".join(
+                    f"{', '.join(names)}: {why}"
+                    for why, names in dense_refusals.items()
+                )
+            ) from error
+        if not str(error).startswith("no candidate supports request"):
+            raise
+        # ``select`` reports a dense candidate that auto routing declined as
+        # "opt-in: pin ...", which hides why the request was refused.
+        message = str(error)
+        for why, names in dense_refusals.items():
+            for name in names:
+                message = re.sub(
+                    re.escape(name) + r": opt-in: pin [^;]*",
+                    lambda _m, line=f"{name}: {why}": line,
+                    message,
+                )
+        raise ValueError(message) from error
     spec = candidate.select_spec(req)
     request = (
         pin_to_spec(req, candidate, spec)
@@ -483,13 +508,24 @@ def dispatch_attention(
     # no `path` -- selecting one *is* the decision, with nothing left to route.
     path = getattr(spec, "path", "")
     selected = f"{path} path" if path else candidate.algorithm
-    return make_dispatch_result(
+    result = make_dispatch_result(
         request,
         candidate,
         spec,
         kernel_id=_kernel_id(request, candidate, spec),
         headline=f"selected {candidate.name} ({selected}) on {req.arch}",
     )
+    if dense_refusals:
+        result = replace(
+            result,
+            explanation=result.explanation
+            + tuple(
+                f"dense declined: {name}: {why}"
+                for why, names in dense_refusals.items()
+                for name in names
+            ),
+        )
+    return result
 
 
 def dispatch_for_arches(

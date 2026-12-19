@@ -158,6 +158,8 @@ DENSE_PROBLEM_FIELDS = frozenset(
         "paged",
         "block_size",
         "num_kv_blocks",
+        # Set from the cache size at selection; binding raises it from the real cache, never clears it.
+        "use_i64_kv_addr",
         "use_sinks",
         "causal_bottom_right",
         # A fact of the target GPU, not a tuning choice: the base spec keeps

@@ -99,6 +99,21 @@ def test_no_window_allows_q_longer_than_kv():
     _check(_spec(), _offsets(512, 256), _offsets(256, 256))
 
 
+def test_bottom_right_accepts_queries_up_to_their_keys():
+    """Bottom-right shifts each diagonal by kv_len - q_len, which may be zero."""
+    spec = _spec(seqlen_q=256, seqlen_kv=512, causal_bottom_right=True)
+    _check(spec, _offsets(256, 256), _offsets(512, 256))
+
+
+@pytest.mark.parametrize("use_sinks", [False, True])
+def test_bottom_right_rejects_a_query_longer_than_its_keys(use_sinks):
+    spec = _spec(
+        seqlen_q=256, seqlen_kv=512, causal_bottom_right=True, use_sinks=use_sinks
+    )
+    with pytest.raises(ValueError, match="sequence 1: q_len=256 > kv_len=128"):
+        _check(spec, _offsets(256, 256), _offsets(512, 128))
+
+
 def test_window_accepts_sequences_that_all_keep_a_key():
     """q_len - kv_len = W - block_n < W: the last row still sees a key."""
     window = 2 * _BLOCK_N
@@ -137,6 +152,18 @@ def test_accepts_an_idle_slot_with_no_queries_and_no_keys(path, q_lengths, kv_le
     so a slot with q_len 0 never reads its (empty) keys: accepted with LSE and the
     bias too, though they refuse every other empty KV sequence."""
     _check(_spec(**_PATHS[path]), _offsets(*q_lengths), _offsets(*kv_lengths))
+
+
+@pytest.mark.parametrize("windowed", [False, True], ids=["empty_kv", "window"])
+def test_sinks_accept_keyless_rows(windowed):
+    """The sink seeds each row's softmax (SEM-010), so a keyless row comes out as
+    0: the refusals of the plain launch do not apply."""
+    window = 2 * _BLOCK_N
+    if windowed:
+        spec = _spec(use_sinks=True, sliding_window=window)
+        _check(spec, _offsets(256, 256), _offsets(256, 256 - window))
+    else:
+        _check(_spec(use_sinks=True), _offsets(256, 256), _offsets(256, 0))
 
 
 def test_window_rejects_a_sequence_that_leaves_rows_without_a_key():
@@ -311,6 +338,50 @@ def test_launcher_rejects_a_last_kv_offset_past_the_kv_tokens_without_lse():
         )
 
 
+def test_launcher_refuses_a_bottom_right_query_longer_than_its_keys():
+    """The packed (non-paged) body shifts each diagonal by kv_len - q_len and
+    divides that shift by the tile size, which rounds a negative shift toward
+    zero: the row would see keys past its diagonal, so the launch is refused."""
+    with pytest.raises(ValueError, match="sequence 1: q_len=256 > kv_len=128"):
+        _launch(
+            _spec(seqlen_q=256, seqlen_kv=512, causal_bottom_right=True),
+            _offsets(256, 256),
+            _offsets(512, 128),
+            q_tokens=512,
+            kv_tokens=640,
+        )
+
+
+@pytest.mark.parametrize(
+    "q_lengths", [(200, 256), (512, -256)], ids=["not-tile-aligned", "decreasing"]
+)
+def test_default_launch_refuses_malformed_q_offsets(q_lengths):
+    """Without the opt-out the launcher refuses offsets the kernel would follow
+    out of the sequence's rows."""
+    with pytest.raises(ValueError, match="cu_seqlens_q"):
+        _launch(
+            _spec(),
+            _offsets(*q_lengths),
+            _offsets(256, 256),
+            q_tokens=sum(q_lengths),
+            kv_tokens=512,
+        )
+
+
+def test_skip_flag_must_be_a_bool():
+    with pytest.raises(
+        ValueError, match=r"unsafe_skip_varlen_validation=1, expected a bool"
+    ):
+        _launch(
+            _spec(),
+            _offsets(256, 256),
+            _offsets(256, 256),
+            q_tokens=512,
+            kv_tokens=512,
+            unsafe_skip_varlen_validation=1,
+        )
+
+
 class _LaunchStopped(Exception):
     """Raised in place of the launcher's step after its host checks."""
 
@@ -380,7 +451,7 @@ def test_launcher_lets_an_idle_slot_past_the_check(path, offset_checks):
 def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
     validate, path, offset_checks
 ):
-    """``validate_varlen=False`` skips the host check (it reads the offsets, a device
+    """``unsafe_skip_varlen_validation=True`` skips the host check (it reads the offsets, a device
     sync) of a plain launch only. The LSE contract depends on the offsets, and an
     additive bias is loaded unmasked by in-sequence position, so with either the
     check runs whatever the flag says. A launch checks its offsets at most once."""
@@ -393,7 +464,7 @@ def test_launcher_skips_the_check_only_when_nothing_depends_on_it(
             cu_kv,
             q_tokens=512,
             kv_tokens=512,
-            validate_varlen=validate,
+            unsafe_skip_varlen_validation=not validate,
             **_path_operands(spec, 512),
         )
     checked = validate or spec.emit_lse or spec.use_additive_bias

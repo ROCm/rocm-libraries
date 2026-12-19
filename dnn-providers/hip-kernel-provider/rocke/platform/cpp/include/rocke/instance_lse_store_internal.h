@@ -87,26 +87,15 @@ static inline rocke_value_t* rocke_unified_lse_offset(rocke_ir_builder_t* b,
     return rocke_b_add(b, row_base, pos);
 }
 
-/* dense_row_has_key(b, query_row, kv_length, *, causal, diagonal, window,
- * right_bound=0): i1, true iff the row's visible key range [lower, upper] is
- * non-empty. diagonal / window / right_bound are compile-time ints; 0 skips
- * the corresponding op exactly as the Python truthiness tests do. */
-static inline rocke_value_t* rocke_dense_row_has_key(rocke_ir_builder_t* b,
-                                                     rocke_value_t* query_row,
-                                                     rocke_value_t* kv_length,
-                                                     bool causal,
-                                                     int diagonal,
-                                                     int window,
-                                                     int right_bound)
+/* dense_row_has_key's ops past the diagonal shift: shifted_q is query_row
+ * shifted by the diagonal, last_key is kv_length - 1. */
+static inline rocke_value_t* rocke_i_dense_row_has_key_shifted(rocke_ir_builder_t* b,
+                                                               rocke_value_t* shifted_q,
+                                                               rocke_value_t* last_key,
+                                                               bool causal,
+                                                               int window,
+                                                               int right_bound)
 {
-    rocke_value_t* one = rocke_b_const_i32(b, 1);
-    rocke_value_t* last_key = rocke_b_sub(b, kv_length, one);
-    rocke_value_t* shifted_q = query_row;
-    if(diagonal)
-    {
-        rocke_value_t* diag = rocke_b_const_i32(b, diagonal);
-        shifted_q = rocke_b_add(b, query_row, diag);
-    }
     rocke_value_t* upper_q = shifted_q;
     if(right_bound)
     {
@@ -127,6 +116,45 @@ static inline rocke_value_t* rocke_dense_row_has_key(rocke_ir_builder_t* b,
         lower = rocke_b_const_i32(b, 0);
     }
     return rocke_b_cmp_le(b, lower, upper);
+}
+
+/* dense_row_has_key(b, query_row, kv_length, *, causal, diagonal, window,
+ * right_bound=0): i1, true iff the row's visible key range [lower, upper] is
+ * non-empty. diagonal / window / right_bound are compile-time ints; 0 skips
+ * the corresponding op exactly as the Python truthiness tests do. */
+static inline rocke_value_t* rocke_dense_row_has_key(rocke_ir_builder_t* b,
+                                                     rocke_value_t* query_row,
+                                                     rocke_value_t* kv_length,
+                                                     bool causal,
+                                                     int diagonal,
+                                                     int window,
+                                                     int right_bound)
+{
+    rocke_value_t* one = rocke_b_const_i32(b, 1);
+    rocke_value_t* last_key = rocke_b_sub(b, kv_length, one);
+    rocke_value_t* shifted_q = query_row;
+    if(diagonal)
+    {
+        rocke_value_t* diag = rocke_b_const_i32(b, diagonal);
+        shifted_q = rocke_b_add(b, query_row, diag);
+    }
+    return rocke_i_dense_row_has_key_shifted(b, shifted_q, last_key, causal, window, right_bound);
+}
+
+/* dense_row_has_key with an i32 diagonal value, the per-sequence shift of
+ * varlen bottom-right. */
+static inline rocke_value_t* rocke_dense_row_has_key_runtime_diagonal(rocke_ir_builder_t* b,
+                                                                      rocke_value_t* query_row,
+                                                                      rocke_value_t* kv_length,
+                                                                      bool causal,
+                                                                      rocke_value_t* diagonal,
+                                                                      int window,
+                                                                      int right_bound)
+{
+    rocke_value_t* one = rocke_b_const_i32(b, 1);
+    rocke_value_t* last_key = rocke_b_sub(b, kv_length, one);
+    rocke_value_t* shifted_q = rocke_b_add(b, query_row, diagonal);
+    return rocke_i_dense_row_has_key_shifted(b, shifted_q, last_key, causal, window, right_bound);
 }
 
 /* zero_keyless_row(b, packed, row_has_key, dtype, width=4): zero the packed

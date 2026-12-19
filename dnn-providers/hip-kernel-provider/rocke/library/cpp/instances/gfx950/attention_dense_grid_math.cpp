@@ -57,6 +57,8 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
     V q = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
     if(DIAG_OFF)
         q = DENSE_OP(add, q, DENSE_OP(const_i32, DIAG_OFF));
+    else if(BR_RUNTIME)
+        q = DENSE_OP(add, q, diag_off_rt);
     if(spec.scalar_mask_key)
     {
         V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
@@ -84,6 +86,8 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
     }
     V lo = lower ? DENSE_OP(sub, q, DENSE_OP(const_i32, W)) : nullptr;
     V hi = RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q;
+    if(KV_CLAMP)
+        hi = DENSE_OP(smin, hi, DENSE_OP(sub, seqlen_kv_b, DENSE_OP(const_i32, 1)));
     for(int n = 0; n < N_SUB; ++n)
     {
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));

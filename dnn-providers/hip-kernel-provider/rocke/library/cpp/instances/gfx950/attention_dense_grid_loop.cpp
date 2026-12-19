@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "attention_dense_grid.hpp"
 #include <algorithm>
+#include <cassert>
 #include <cstdio>
 
 namespace rocke_dense_gfx950::grid
@@ -141,7 +142,7 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
         if(causal && DIAG_TILES)
             diag_start = DENSE_OP(add, diag_start, c(DIAG_TILES));
         V mid_lo = clamp(left_end, a, n_upper);
-        V mid_hi = causal ? clamp(diag_start, mid_lo, n_upper) : n_upper;
+        V mid_hi = causal ? clamp(below_kv_tail(diag_start), mid_lo, n_upper) : n_upper;
         phase(a, mid_lo, "swl", "", true, causal, false);
         phase(mid_lo, mid_hi, "swm", "_m", false, false, false);
         if(causal)
@@ -150,8 +151,14 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
     else if(causal && spec.causal_diag_split)
     {
         V diag_start = DENSE_OP(mul, qb, c(n_per));
+        // The spec refuses right_bound with varlen, so the runtime shift is the only
+        // term under BR_RUNTIME.
+        assert(!(BR_RUNTIME && DIAG_TILES));
         if(DIAG_TILES)
             diag_start = DENSE_OP(add, diag_start, c(DIAG_TILES));
+        else if(BR_RUNTIME)
+            diag_start = DENSE_OP(add, diag_start, DENSE_OP(div, diag_off_rt, c(BN)));
+        diag_start = below_kv_tail(diag_start);
         V body_upper
             = KVS > 1
                   ? clamp(diag_start, seg_lo1, seg_hi)

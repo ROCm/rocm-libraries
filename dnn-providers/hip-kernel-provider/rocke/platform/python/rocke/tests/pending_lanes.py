@@ -1452,6 +1452,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
         "library/tests/test_attention_dense_bias_gfx950_gpu.py",
         "library/tests/test_attention_dense_gfx950_numeric.py",
+        "library/tests/test_attention_dense_paged_gfx950_gpu.py",
         "library/tests/test_attention_dense_strided_numeric.py",
         "library/tests/test_attention_kv_tail_numeric.py",
         "library/tests/test_attention_tiled_2d_gfx950_biased_numeric.py",
@@ -1804,12 +1805,25 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     *_measured(
         _ATTENTION_BUILDS,
         _LLVM_20,
-        "gfx942 fp16 D128 paged prefill at the BN=64 tile (wpe2; paged V takes the "
-        f"DMA path): {_COMPILER_20} caps VGPR at 256 and spills this many bytes; "
-        f"{_COMPILER_24} compiles it with no scratch",
+        "gfx942 bf16 D128 paged (single sequence and varlen, i32 and i64 page "
+        f"bases): conflict-free V, where {_COMPILER_20} caps VGPR at 256 and spills "
+        f"56-72 B, as on contiguous bf16 D128; {_COMPILER_24} compiles them with "
+        "no scratch",
         (
-            "rocke_attention_dense_d128_hq32_kv8_bn64_fp16_sq8192_sk8192_causal_swa4096_pgd16_nb512_lazyrs_gfx942_b1_wpe2",
-            28,
+            "rocke_attention_dense_d128_bn64_bf16_causal_swa4096_pgd16_lazyrs_gfx942_wpe2",
+            80,
+        ),
+        (
+            "rocke_attention_dense_d128_bn64_bf16_causal_swa4096_pgd16_i64kv_lazyrs_gfx942_wpe2",
+            80,
+        ),
+        (
+            "rocke_attention_dense_d128_bn64_bf16_causal_varlen_pgd16_lazyrs_nphqminswz_gfx942_wpe2",
+            80,
+        ),
+        (
+            "rocke_attention_dense_d128_bn64_bf16_causal_varlen_pgd16_i64kv_lazyrs_nphqminswz_gfx942_wpe2",
+            80,
         ),
     ),
     *_measured(
@@ -1819,11 +1833,11 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         f"{_COMPILER_24} caps VGPR at 256 for its 2-wave tuning and spills this "
         "many bytes (fp16, bf16); ROCm 7.1 (LLVM 20) compiles both with no scratch",
         (
-            "rocke_attention_dense_d128_hq16_kv4_bn32_fp16_bm128_sq1024_sk1024_causal_swa256_pgd16_nb128_lazyrs_gfx942_b1_wpe2_wskip",
+            "rocke_attention_dense_d128_bn32_fp16_bm128_causal_swa256_pgd16_lazyrs_gfx942_wpe2_wskip",
             44,
         ),
         (
-            "rocke_attention_dense_d128_hq16_kv4_bn32_bf16_bm128_sq1024_sk1024_causal_swa256_pgd16_nb128_lazyrs_gfx942_b1_wpe2_wskip",
+            "rocke_attention_dense_d128_bn32_bf16_bm128_causal_swa256_pgd16_lazyrs_gfx942_wpe2_wskip",
             24,
         ),
     ),

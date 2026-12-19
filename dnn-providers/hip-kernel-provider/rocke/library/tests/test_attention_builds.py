@@ -122,11 +122,22 @@ _MIN_WAVES_PER_SIMD = {
     # gfx942 fp16 D128 tiled-2d (shipped default geometry): 2 waves/EU caps VGPR at
     # 256.
     "rocke_uattn2d_tiled_d128_b64_g4_fp16_w4_wpe2_mw32_mfma32x8_stqk_s1_mask1_hoist_mlim_kvcpall_cfvst_ksring_rd2": 2,
-    # gfx942 fp16 D128 paged prefill at the BN=64 tile (wpe2).
-    "rocke_attention_dense_d128_hq32_kv8_bn64_fp16_sq8192_sk8192_causal_swa4096_pgd16_nb512_lazyrs_gfx942_b1_wpe2": 2,
+    # gfx942 bf16 D128 paged (single sequence and varlen, i32 and i64 page bases),
+    # conflict-free V.
+    "rocke_attention_dense_d128_bn64_bf16_causal_swa4096_pgd16_lazyrs_gfx942_wpe2": 2,
+    "rocke_attention_dense_d128_bn64_bf16_causal_swa4096_pgd16_i64kv_lazyrs_gfx942_wpe2": 2,
+    "rocke_attention_dense_d128_bn64_bf16_causal_varlen_pgd16_lazyrs_nphqminswz_gfx942_wpe2": 2,
+    "rocke_attention_dense_d128_bn64_bf16_causal_varlen_pgd16_i64kv_lazyrs_nphqminswz_gfx942_wpe2": 2,
+    # gfx950 D128 paged on the persistent body: the page lookup leaves it within a few
+    # VGPRs of the 256 ceiling on every comgr, so pin the 2-wave occupancy it shares
+    # with the contiguous persistent body.
+    "rocke_attention_dense_d128_bn64_fp16_causal_swa4096_pgd16_lazyrs_persist256": 2,
+    "rocke_attention_dense_d128_bn64_fp16_causal_swa4096_pgd16_i64kv_lazyrs_persist256": 2,
+    "rocke_attention_dense_d128_bn64_bf16_causal_swa4096_pgd16_lazyrs_persist256": 2,
+    "rocke_attention_dense_d128_bn64_bf16_causal_swa4096_pgd16_i64kv_lazyrs_persist256": 2,
     # gfx942 D128 paged prefill at the smaller BN=32 tile (wpe2, window skip).
-    "rocke_attention_dense_d128_hq16_kv4_bn32_fp16_bm128_sq1024_sk1024_causal_swa256_pgd16_nb128_lazyrs_gfx942_b1_wpe2_wskip": 2,
-    "rocke_attention_dense_d128_hq16_kv4_bn32_bf16_bm128_sq1024_sk1024_causal_swa256_pgd16_nb128_lazyrs_gfx942_b1_wpe2_wskip": 2,
+    "rocke_attention_dense_d128_bn32_fp16_bm128_causal_swa256_pgd16_lazyrs_gfx942_wpe2_wskip": 2,
+    "rocke_attention_dense_d128_bn32_bf16_bm128_causal_swa256_pgd16_lazyrs_gfx942_wpe2_wskip": 2,
 }
 
 # This file's path in rocke.tests.pending_lanes.MEASURED_BUDGETS.
@@ -493,39 +504,124 @@ def _gfx942_dispatched_dense_budget_cases() -> list[_BudgetCase]:
     ]
 
 
-def _dense_paged_prefill_budget_cases() -> list[_BudgetCase]:
-    """The paged dense prefill (fp16/bf16 D128 sliding window, single
-    sequence) on gfx942 and gfx950."""
+def _paged_dense_spec(arch, **overrides):
+    """A paged dense spec (D128 sliding window, block_n 64, 16-row pages) on
+    ``arch``'s dense module, with ``overrides``; also returns the module."""
+    dense_module = importlib.import_module(f"kernels.{arch}.attention_dense")
+    fields = dict(
+        batch=1,
+        seqlen_q=8192,
+        seqlen_kv=8192,
+        num_query_heads=32,
+        num_kv_heads=8,
+        head_size=128,
+        causal=True,
+        dtype="fp16",
+        sliding_window=4096,
+        block_n=64,
+        paged=True,
+        block_size=16,
+        num_kv_blocks=512,
+    )
+    fields.update(overrides)
+    return dense_module, dense_arch_spec_class(dense_module)(**fields)
 
-    def build(arch, dtype):
-        dense_module = importlib.import_module(f"kernels.{arch}.attention_dense")
-        spec = dense_arch_spec_class(dense_module)(
-            batch=1,
-            seqlen_q=8192,
-            seqlen_kv=8192,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
-            causal=True,
-            dtype=dtype,
-            sliding_window=4096,
-            block_n=64,
-            paged=True,
-            block_size=16,
-            num_kv_blocks=512,
+
+def _paged_budget_cases(variants) -> list[_BudgetCase]:
+    """One case per ``(arch, params, overrides)``, each also with per-page i64 K/V
+    resources, whose spec the arch's dense predicate must admit."""
+
+    def build(arch, overrides, i64):
+        dense_module, spec = _paged_dense_spec(arch, **overrides)
+        assert "pgd" in spec.kernel_name(), spec.kernel_name()
+        return dense_module.build_attention_dense(
+            replace(spec, use_i64_kv_addr=i64), arch=arch
         )
-        assert "pgd16" in spec.kernel_name(), spec.kernel_name()
-        return dense_module.build_attention_dense(spec, arch=arch)
 
     return [
         _BudgetCase(
-            dict(arch=arch, dtype=dtype),
+            dict(arch=arch, i64=i64, **params),
             arch,
-            lambda arch=arch, dtype=dtype: build(arch, dtype),
+            lambda arch=arch, overrides=overrides, i64=i64: build(arch, overrides, i64),
+        )
+        for arch, params, overrides in variants
+        for i64 in (False, True)
+    ]
+
+
+def _dense_paged_prefill_budget_cases() -> list[_BudgetCase]:
+    """The paged dense prefill (fp16/bf16 D128 sliding window, single
+    sequence) on gfx942 and gfx950, with i32 and i64 page bases."""
+    return _paged_budget_cases(
+        (arch, dict(dtype=dtype), dict(dtype=dtype))
+        for arch in ("gfx942", "gfx950")
+        for dtype in ("fp16", "bf16")
+    )
+
+
+def _dense_paged_persistent_budget_cases() -> list[_BudgetCase]:
+    """Paged K/V on the persistent body (one sequence): fp16/bf16 D128 and D64
+    on both arches, and on gfx950 also the wide-DMA body with tile-sized pages."""
+    variants = [
+        (
+            arch,
+            dict(dtype=dtype, head_size=head_size),
+            dict(
+                dtype=dtype,
+                head_size=head_size,
+                persistent=True,
+            ),
         )
         for arch in ("gfx942", "gfx950")
         for dtype in ("fp16", "bf16")
+        for head_size in (128, 64)
     ]
+    variants += [
+        (
+            "gfx950",
+            dict(dtype=dtype, head_size=128, wide=True),
+            dict(
+                dtype=dtype,
+                persistent=True,
+                block_size=64,
+                num_kv_blocks=128,
+                wide_lds_dma=True,
+            ),
+        )
+        for dtype in ("fp16", "bf16")
+    ]
+    return _paged_budget_cases(variants)
+
+
+def _dense_paged_varlen_budget_cases() -> list[_BudgetCase]:
+    """Paged varlen (D128 / D64, causal / sliding window, fp16 / bf16) on both
+    arches: the Q tail handling, the V tail select and the guarded store must
+    still fit without spilling."""
+    return _paged_budget_cases(
+        (
+            arch,
+            dict(head_size=head_size, window=window, dtype=dtype),
+            dict(
+                batch=3,
+                seqlen_q=1000,
+                seqlen_kv=1000,
+                num_query_heads=16,
+                num_kv_heads=4,
+                head_size=head_size,
+                dtype=dtype,
+                sliding_window=window,
+                varlen=True,
+                num_kv_blocks=256,
+            ),
+        )
+        for arch in ("gfx942", "gfx950")
+        for head_size, window, dtype in (
+            (128, 0, "fp16"),
+            (128, 256, "fp16"),
+            (64, 256, "fp16"),
+            (128, 0, "bf16"),
+        )
+    )
 
 
 def _dense_paged_smaller_tile_budget_cases() -> list[_BudgetCase]:
@@ -611,6 +707,8 @@ _BUDGET_CASE_SETS = (
     _gfx950_dense_prefill_budget_cases,
     _gfx942_dispatched_dense_budget_cases,
     _dense_paged_prefill_budget_cases,
+    _dense_paged_persistent_budget_cases,
+    _dense_paged_varlen_budget_cases,
     _dense_paged_smaller_tile_budget_cases,
 )
 
@@ -1724,18 +1822,17 @@ class TestAttentionHelpers(unittest.TestCase):
                 paged=True, block_size=16, num_kv_blocks=512, **base
             ).kernel_name(),
         )
-        # num_kv_blocks is IR-live (sets the paged buffer-rsrc bound) so it MUST be part
-        # of the kernel identity -- else two cache sizes collide in the launcher cache and
-        # the larger reads later blocks as 0. Assert distinctness.
+        # num_kv_blocks is a kernarg (the paged buffer bound), so one binary serves
+        # every cache size: no nb token (test_attention_dense_paged_launch.py checks
+        # the IR).
         n512 = AttentionDenseSpec(
             paged=True, block_size=16, num_kv_blocks=512, **base
         ).kernel_name()
         n1024 = AttentionDenseSpec(
             paged=True, block_size=16, num_kv_blocks=1024, **base
         ).kernel_name()
-        self.assertNotEqual(n512, n1024)
-        self.assertIn("nb512", n512)
-        self.assertIn("nb1024", n1024)
+        self.assertEqual(n512, n1024)
+        self.assertNotRegex(n512, r"_nb\d+")
         # Accept: bf16 too -- the paged mechanism is dtype-generic (both 2-byte).
         ok_bf, why_bf = supports_attention_dense(
             AttentionDenseSpec(
@@ -1755,10 +1852,11 @@ class TestAttentionHelpers(unittest.TestCase):
             ),  # non-power-of-two (shift/mask gate)
             dict(block_size=4, num_kv_blocks=512),  # < ROWS_PER_WAVE (8)
             dict(block_size=16, num_kv_blocks=0),  # num_kv_blocks 0
-            dict(block_size=16, num_kv_blocks=70000),  # cache > 2 GiB (i32 overflow)
-            dict(block_size=16, num_kv_blocks=512, batch=2),  # multi-seq
-            dict(block_size=16, num_kv_blocks=512, varlen=True),
-            dict(block_size=16, num_kv_blocks=512, persistent=True),
+            # Cache past the i32 range without use_i64_kv_addr.
+            dict(block_size=16, num_kv_blocks=70000),
+            dict(block_size=16, num_kv_blocks=512, batch=2),  # multi-seq, not varlen
+            # Wide DMA needs the KV tile in one page (block_size >= block_n).
+            dict(block_size=16, num_kv_blocks=512, persistent=True, wide_lds_dma=True),
             dict(
                 block_size=16, num_kv_blocks=512, causal=False, sliding_window=0
             ),  # causal-only
@@ -1768,19 +1866,135 @@ class TestAttentionHelpers(unittest.TestCase):
         ):
             with self.subTest(kw=kw), self.assertRaises(ValueError):
                 AttentionDenseSpec(paged=True, **{**base, **kw})
-        # Accept: plain causal (no window) and D64.
-        for kw in (dict(sliding_window=0), dict(head_size=64)):
+        # Accept: plain causal (no window), D64, the persistent body, and wide DMA
+        # with tile-sized pages.
+        for kw in (
+            dict(sliding_window=0),
+            dict(head_size=64),
+            dict(persistent=True, num_persistent=256),
+            dict(
+                block_size=64,
+                num_kv_blocks=128,
+                persistent=True,
+                num_persistent=256,
+                wide_lds_dma=True,
+            ),
+        ):
             with self.subTest(kw=kw):
+                kw = {"block_size": 16, "num_kv_blocks": 512, **kw}
                 ok, why = supports_attention_dense(
-                    AttentionDenseSpec(
-                        paged=True, block_size=16, num_kv_blocks=512, **{**base, **kw}
-                    )
+                    AttentionDenseSpec(paged=True, **{**base, **kw})
                 )
                 self.assertTrue(ok, why)
         # 0-cost when off: a non-paged spec is unaffected.
         s = AttentionDenseSpec(**base)
         self.assertFalse(s.paged)
         self.assertNotIn("pgd", s.kernel_name())
+
+    def test_dense_paged_varlen_spec_admission(self):
+        """Paged varlen: any number of packed sequences, maxima that need not be tile
+        multiples (each sequence's tails are handled in the kernel), unequal maxima
+        under top-left too; sinks admitted; LSE and persistent stay refused."""
+        for arch in ("gfx942", "gfx950"):
+            with self.subTest(arch=arch):
+                self._check_dense_paged_varlen_spec_admission(arch)
+
+    def _check_dense_paged_varlen_spec_admission(self, arch):
+        ad = importlib.import_module(f"kernels.{arch}.attention_dense")
+        AttentionDenseSpec = dense_arch_spec_class(ad)
+        supports_attention_dense = ad.supports_attention_dense
+
+        base = dict(
+            batch=3,
+            seqlen_q=1000,
+            seqlen_kv=1000,
+            num_query_heads=16,
+            num_kv_heads=4,
+            head_size=128,
+            causal=True,
+            dtype="fp16",
+            varlen=True,
+            paged=True,
+            block_size=16,
+            num_kv_blocks=256,
+        )
+        for kw in (
+            dict(),
+            dict(batch=1),
+            dict(batch=8),
+            dict(head_size=64),
+            dict(dtype="bf16"),
+            dict(sliding_window=256),
+            dict(seqlen_q=4096, seqlen_kv=4096),
+            dict(seqlen_kv=1024),
+            dict(seqlen_q=2048, sliding_window=256),
+            dict(block_size=64),
+            dict(use_sinks=True),
+        ):
+            with self.subTest(accept=kw):
+                ok, why = supports_attention_dense(AttentionDenseSpec(**{**base, **kw}))
+                self.assertTrue(ok, why)
+        for kw, error in (
+            (dict(emit_lse=True), "emit_lse"),
+            (dict(persistent=True), "persistent"),
+            (dict(causal=False), "causal"),
+            (dict(varlen=False, seqlen_q=1024, seqlen_kv=1024), "needs varlen"),
+            (dict(ragged=True), "ragged"),
+        ):
+            with self.subTest(reject=kw), self.assertRaisesRegex(ValueError, error):
+                AttentionDenseSpec(**{**base, **kw})
+        # Non-paged varlen keeps its tile-aligned maxima.
+        with self.assertRaisesRegex(ValueError, "multiple of block_m"):
+            AttentionDenseSpec(**{**base, "paged": False, "block_size": 0})
+        if arch == "gfx942":
+            # gfx942 has no contiguous varlen body.
+            aligned = {**base, "seqlen_q": 1024, "seqlen_kv": 1024}
+            ok, why = supports_attention_dense(
+                AttentionDenseSpec(**{**aligned, "paged": False, "block_size": 0})
+            )
+            self.assertFalse(ok)
+            self.assertIn("only supported with paged", why)
+
+    def test_dense_byte_addressed_q_stays_below_2_gib(self):
+        """Paged varlen must keep its Q bytes (not only elements) within i32, as
+        ragged does: gfx950 addresses Q in bytes for its bounded loads, and gfx942
+        paged varlen keeps the same limit. The aligned body keeps the element
+        bound."""
+        base = dict(
+            seqlen_q=8000,
+            seqlen_kv=8000,
+            num_query_heads=64,
+            num_kv_heads=8,
+            head_size=128,
+            causal=True,
+            dtype="fp16",
+        )
+        paged_varlen = dict(varlen=True, paged=True, block_size=16, num_kv_blocks=256)
+        for arch in ("gfx942", "gfx950"):
+            ad = importlib.import_module(f"kernels.{arch}.attention_dense")
+            AttentionDenseSpec = dense_arch_spec_class(ad)
+            supports_attention_dense = ad.supports_attention_dense
+            with self.subTest(arch=arch, mode="paged_varlen"):
+                ok, why = supports_attention_dense(
+                    AttentionDenseSpec(batch=32, **base, **paged_varlen)
+                )
+                self.assertFalse(ok)
+                self.assertIn("Q/O extent is 4194304000 B", why)
+                ok, why = supports_attention_dense(
+                    AttentionDenseSpec(batch=16, **base, **paged_varlen)
+                )
+                self.assertTrue(ok, why)
+            aligned = {**base, "seqlen_q": 7936, "seqlen_kv": 7936}
+            with self.subTest(arch=arch, mode="aligned"):
+                ok, why = supports_attention_dense(
+                    AttentionDenseSpec(batch=32, **aligned)
+                )
+                self.assertTrue(ok, why)
+
+    def test_dense_paged_varlen_compiles_and_fits_budget(self):
+        """comgr build + resource budget for paged varlen (D128 / D64, causal /
+        sliding window, fp16 / bf16, i32 / i64 page bases)."""
+        _check_budget_cases(self, _dense_paged_varlen_budget_cases())
 
     def test_gfx950_signature_matches_the_built_kernels_params(self):
         """gfx950 ``attention_dense_signature`` matches the built kernel's params.
@@ -1800,15 +2014,17 @@ class TestAttentionHelpers(unittest.TestCase):
             build_attention_dense,
         )
 
-        # The i32 shape/head scalars; every other kernarg is a pointer, scale, the
-        # paged block-table stride, or one of the 12 trailing Q/K/V/O strides: the
-        # launcher reads the shape scalars and the strides off the spec, not the rest.
+        # The i32 shape/head scalars and the paged cache size; every other kernarg
+        # is a pointer, scale, the paged block-table stride, or one of the 12
+        # trailing Q/K/V/O strides: the launcher reads the shape scalars and the
+        # strides off the spec, not the rest.
         shape_scalars = (
             "batch",
             "seqlen_q",
             "seqlen_kv",
             "num_query_heads",
             "num_kv_heads",
+            "num_kv_blocks",
         )
 
         def type_str(param):
@@ -1855,6 +2071,28 @@ class TestAttentionHelpers(unittest.TestCase):
                 num_kv_blocks=128,
             ),
             "fp8-kv": AttentionDenseSpec(**base, kv_storage_dtype="fp8e4m3"),
+            # Paged varlen takes no cu_seqlens_kv: kv_lens holds the KV lengths.
+            "paged-varlen": AttentionDenseSpec(
+                **base, varlen=True, paged=True, block_size=16, num_kv_blocks=256
+            ),
+            # sink_ptr sits between the shape kernargs and the paged params.
+            "paged-varlen-sinks": AttentionDenseSpec(
+                **base,
+                varlen=True,
+                paged=True,
+                block_size=16,
+                num_kv_blocks=256,
+                use_sinks=True,
+            ),
+            "persistent-paged-sinks": AttentionDenseSpec(
+                **{**base, "batch": 1},
+                persistent=True,
+                num_persistent=256,
+                paged=True,
+                block_size=16,
+                num_kv_blocks=128,
+                use_sinks=True,
+            ),
         }
         for arm, spec in arms.items():
             with self.subTest(arm=arm):
@@ -2191,6 +2429,12 @@ class TestAttentionHelpers(unittest.TestCase):
         budget test; the block_tables indirection adds a load but must still fit."""
         _check_budget_cases(self, _dense_paged_prefill_budget_cases())
 
+    def test_dense_paged_persistent_compiles_and_fits_budget(self):
+        """comgr build + resource-budget net for paged K/V on the persistent body
+        (one sequence): fp16/bf16 D128 with i32 and i64 page bases, and D64; on
+        gfx950 also the wide-DMA body with tile-sized pages."""
+        _check_budget_cases(self, _dense_paged_persistent_budget_cases())
+
     def test_dense_paged_smaller_tiles_compile_and_fit_budget(self):
         """comgr build + resource-budget net for paged K/V on the smaller dense
         tiles, at each tile's page limit."""
@@ -2328,62 +2572,6 @@ class TestAttentionHelpers(unittest.TestCase):
                     sinks=sinks,
                 )
             self.assertIs(ok.exception, sentinel)
-
-    def test_gfx950_dense_sinks_rejected_with_paged(self):
-        """AttentionDenseSpec.__post_init__ rejects use_sinks with paged."""
-        from kernels.gfx950.attention_dense import AttentionDenseSpec
-
-        base = dict(
-            batch=1,
-            seqlen_q=256,
-            seqlen_kv=256,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
-            causal=True,
-            dtype="bf16",
-            use_sinks=True,
-        )
-
-        # Valid: sinks without paged
-        spec = AttentionDenseSpec(**base)
-        self.assertTrue(spec.use_sinks)
-
-        # Reject: use_sinks + paged
-        with self.assertRaises(ValueError) as ctx:
-            AttentionDenseSpec(
-                paged=True, block_size=16, num_kv_blocks=512, sliding_window=128, **base
-            )
-        self.assertEqual(
-            str(ctx.exception), "use_sinks is not yet supported with paged KV"
-        )
-
-    def test_gfx950_dense_sinks_rejected_with_varlen(self):
-        """AttentionDenseSpec.__post_init__ rejects use_sinks with varlen."""
-        from kernels.gfx950.attention_dense import AttentionDenseSpec
-
-        base = dict(
-            batch=1,
-            seqlen_q=256,
-            seqlen_kv=256,
-            num_query_heads=32,
-            num_kv_heads=8,
-            head_size=128,
-            causal=True,
-            dtype="bf16",
-            use_sinks=True,
-        )
-
-        # Valid: sinks without varlen
-        spec = AttentionDenseSpec(**base)
-        self.assertTrue(spec.use_sinks)
-
-        # Reject: use_sinks + varlen
-        with self.assertRaises(ValueError) as ctx:
-            AttentionDenseSpec(varlen=True, **base)
-        self.assertEqual(
-            str(ctx.exception), "use_sinks is not yet supported with varlen"
-        )
 
     def test_attention_3d_workspace_size_matches_shapes(self):
         p = UnifiedAttentionProblem(
@@ -4830,7 +5018,7 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
 
         from kernels.common._attention_dense_strides import (
             DENSE_STRIDE_NAMES,
-            packed_launch_strides,
+            unread_launch_strides,
         )
         from kernels.common.attention_dense_spec import attention_dense_cache_key
         from kernels.gfx950.attention_dense import (
@@ -4857,9 +5045,10 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
                 self.assertFalse(spec.runtime_shape)
                 self.assertEqual(spec.runtime_param_fields, ())
                 self.assertEqual(spec.fastdiv_divisors, ())
-                # No shape kernargs: the only runtime args are the 12 packed strides.
+                # No shape kernargs: the only runtime args are the 12 stride slots,
+                # which these baked bodies ignore.
                 self.assertEqual(
-                    attention_dense_runtime_args(spec), packed_launch_strides(spec)
+                    attention_dense_runtime_args(spec), unread_launch_strides()
                 )
                 self.assertEqual(
                     [a["name"] for a in attention_dense_signature(spec)],
@@ -5568,6 +5757,8 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         with ``use_sinks``, which appends ``sink_ptr`` after all of those; the 12
         stride i32s close every arm.
         """
+        from dataclasses import replace
+
         from rocke.core.ir import PtrType
         from rocke.helpers.spec import ptr_type_str
         from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
@@ -5601,11 +5792,23 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
             for v, (kw, _) in self._PERSIST_VARIANTS.items()
         }
 
+        paged_kw = dict(paged=True, block_size=16, num_kv_blocks=256)
+        paged = self._spec(**self._BASE_KWARGS, **paged_kw)
+        # Paged varlen adds cu_seqlens_q only: kv_lens holds the KV lengths.
+        paged_varlen = self._spec(
+            **{**self._BASE_KWARGS, "batch": 3}, varlen=True, **paged_kw
+        )
+
         for arm, spec in (
             ("runtime-shape", rt),
             *persist.items(),
             ("runtime-shape+sinks", rt_sinks),
             *((f"{v}+sinks", s) for v, s in persist_sinks.items()),
+            ("paged", paged),
+            ("paged-varlen", paged_varlen),
+            # sink_ptr sits between the shape kernargs and the paged params.
+            ("paged+sinks", replace(paged, use_sinks=True)),
+            ("paged-varlen+sinks", replace(paged_varlen, use_sinks=True)),
         ):
             with self.subTest(arm=arm):
                 params = build_attention_dense(spec, arch="gfx942").params
@@ -5658,6 +5861,18 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
                     f"{variant}: persistent ABI is not the default ABI plus its "
                     "decode's magic/shift pairs before the strides",
                 )
+
+        # Paged is runtime-shape too: the shape args, then the cache size, and the
+        # strides last.
+        paged_names = [a["name"] for a in attention_dense_signature(paged)]
+        self.assertEqual(paged_names[: len(rt_head) + 1], rt_head + ["num_kv_blocks"])
+        self.assertEqual(paged_names[-len(strides) :], strides)
+        self.assertEqual(
+            [a["name"] for a in attention_dense_signature(paged_varlen)],
+            paged_names[: len(rt_head) + 1]
+            + ["cu_seqlens_q"]
+            + paged_names[len(rt_head) + 1 :],
+        )
 
         # Sinks append exactly one kernarg, after any fast-division pairs and before
         # the 12 strides, which stay last.

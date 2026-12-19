@@ -2,43 +2,11 @@
 // SPDX-License-Identifier: MIT
 #include "attention_dense_grid.hpp"
 #include "rocke/helper_rocke.helpers.attention.h"
-#include <bit>
+#include "rocke/instance_attention_kv_seq_tail_internal.h"
 #include <cassert>
 
 namespace rocke_dense_gfx950::grid
 {
-namespace
-{
-// Port of the addressing helpers in kernels/common/_attention_dense_paged.py.
-std::pair<V, V> paged_seq_setup(Builder* b, V bt, V kv_lens, V bt_stride, int block_size)
-{
-    V seq_base = rocke_b_mul(b, bt, bt_stride);
-    V kv_len = rocke_b_global_load_i32(b, kv_lens, bt, 4);
-    V rounded = DENSE_OP(add, kv_len, rocke_b_const_i32(b, block_size - 1));
-    return {seq_base, DENSE_OP(div, rounded, rocke_b_const_i32(b, block_size))};
-}
-
-V paged_wave_row_base(
-    Builder* b, V block_tables, V seq_base, V n_pages, V wave_key0, int block_size)
-{
-    const int shift = std::bit_width(static_cast<unsigned>(block_size)) - 1;
-    V page = DENSE_OP(lshr, wave_key0, rocke_b_const_i32(b, shift));
-    V block = DENSE_OP(masked_global_load,
-                       block_tables,
-                       DENSE_OP(add, seq_base, page),
-                       DENSE_OP(cmp_lt, page, n_pages),
-                       rocke_b_const_i32(b, 0),
-                       rocke_i32(),
-                       4);
-    return DENSE_OP(mul, block, rocke_b_const_i32(b, block_size));
-}
-
-V paged_kv_row(Builder* b, V row_base, V key, int block_size)
-{
-    return DENSE_OP(add, row_base, DENSE_OP(land, key, rocke_b_const_i32(b, block_size - 1)));
-}
-} // namespace
-
 void Grid::prepare_loads()
 {
     auto c = [&](int64_t i) { return rocke_b_const_i32(b, i); };
@@ -76,14 +44,24 @@ void Grid::prepare_loads()
     }
     else
     {
-        V q_rsrc = RAGGED ? DENSE_OP(buffer_rsrc, q, c(int64_t(B) * Sq * Hq * D * 2)) : nullptr;
+        V q_rsrc = nullptr;
+        if(RAGGED)
+            q_rsrc = DENSE_OP(buffer_rsrc, q, c(int64_t(B) * Sq * Hq * D * 2));
+        else if(PAGED_VARLEN)
+        {
+            // Bounded by the packed total cu_seqlens_q[batch]: a sequence's tail rows
+            // read the next sequence's queries or zeros.
+            V total_q = DENSE_OP(global_load_i32, cu_q, batch_p, 4);
+            q_rsrc
+                = DENSE_OP(buffer_rsrc, q, DENSE_OP(mul, total_q, DENSE_OP(mul, stride_q(), c(2))));
+        }
         V q_tok = rocke_b_add(b, q_tok0, lane_m);
         for(int ks = 0; ks < K_STEPS; ++ks)
         {
             V col = DENSE_OP(add, c(ks * 16), d_base);
             V addr = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
             q_packs[ks]
-                = RAGGED
+                = q_rsrc
                       ? DENSE_OP(buffer_load_vN, q_rsrc, DENSE_OP(mul, addr, c(2)), c(0), dtype, 8)
                       : rocke_b_global_load_vN(b, q, addr, dtype, 8, 16);
         }
@@ -117,16 +95,27 @@ void Grid::prepare_loads()
     // num_records counts bytes. Emit its expression afresh for each resource;
     // sharing the equivalent K/V bounds changes SSA numbering in the golden IR.
     auto make_resource = [&](V ptr, V& out_bound) {
-        V bound;
-        if(spec.base.paged)
-            bound = c(int64_t(spec.base.num_kv_blocks) * spec.base.block_size * Hkv * D * 2);
-        else if(varlen)
-            bound = DENSE_OP(mul, kv_seq1, row_bytes()); // End of this packed sequence.
-        else
-            bound = DENSE_OP(mul, DENSE_OP(mul, batch_p, seqlen_kv_p), row_bytes());
+        V bound = varlen ? DENSE_OP(mul, kv_seq1, row_bytes()) // End of this packed sequence.
+                         : DENSE_OP(mul, DENSE_OP(mul, batch_p, seqlen_kv_p), row_bytes());
         out_bound = bound;
         return rocke_b_buffer_rsrc(b, ptr, bound);
     };
+    V num_kv_blocks = nullptr, page_bytes = nullptr;
+    if(spec.base.paged)
+    {
+        // Paged + ragged bakes the shape, and with it the cache size.
+        if(runtime_shape)
+        {
+            page_bytes = paged_page_bytes_ir(b, spec.base.block_size, row_bytes());
+            num_kv_blocks = num_kv_blocks_p;
+        }
+        else
+        {
+            page_bytes = c(paged_page_bytes(spec));
+            num_kv_blocks = c(spec.base.num_kv_blocks);
+        }
+    }
+    k_num_records = v_num_records = nullptr;
     if(KV_FP8)
     {
         k_rsrc = v_rsrc = nullptr;
@@ -154,6 +143,13 @@ void Grid::prepare_loads()
                 = dense_kv_lane_offsets(b, s_k, s_v, lane, wave, ROWS_PER_WAVE, ROWS_PER_INSTR, D);
         }
     }
+    else if(spec.base.paged)
+    {
+        const PagedKvRsrcs rsrcs = paged_kv_rsrcs(b, k, v, num_kv_blocks, page_bytes, PAGED_I64);
+        k_rsrc = rsrcs.k_rsrc;
+        v_rsrc = rsrcs.v_rsrc;
+        page_bounds = rsrcs.page_bounds;
+    }
     else
     {
         k_rsrc = make_resource(k, k_num_records);
@@ -162,8 +158,11 @@ void Grid::prepare_loads()
     // Dead in the Python body, but its IR nodes survive lowering.
     DENSE_OP(zext, DENSE_OP(to_sgpr_u32, DENSE_OP(mul, wave, c(64 * 16))), rocke_i64());
     if(spec.base.paged)
-        std::tie(pg_seq_base, pg_n_pages)
-            = paged_seq_setup(b, bt, kv_lens, bt_stride, spec.base.block_size);
+    {
+        paged_seq = paged_seq_setup(b, bt, kv_lens, bt_stride, spec.base.block_size);
+        if(PAGED_VARLEN)
+            seqlen_kv_b = paged_seq.kv_len;
+    }
 }
 
 void Grid::load_tile(V buf_val, V tile_idx)
@@ -290,17 +289,26 @@ void Grid::load_tile(V buf_val, V tile_idx)
                           int bytes_per_buf,
                           int group_bytes,
                           V base_ptr,
-                          V num_records) {
+                          V num_records,
+                          V tail_len) {
         V buf_off = DENSE_OP(
             mul, DENSE_OP(zext, buf_val, rocke_i64()), rocke_b_const_i64(b, bytes_per_buf));
-        V phys_base = nullptr;
+        PagedWaveView view{};
         if(spec.base.paged)
         {
             // Admission places each wave's entire stripe (including packed
             // sub-rows) within one page; only one table lookup per K or V DMA stripe.
             V wave_key0 = DENSE_OP(add, tk0, DENSE_OP(mul, wave, c(ROWS_PER_WAVE)));
-            phys_base = paged_wave_row_base(
-                b, block_tables, pg_seq_base, pg_n_pages, wave_key0, block_size);
+            view = paged_wave_view(b,
+                                   base_ptr,
+                                   rsrc,
+                                   block_tables,
+                                   paged_seq.seq_base,
+                                   paged_seq.n_pages,
+                                   wave_key0,
+                                   block_size,
+                                   page_bounds);
+            rsrc = view.rsrc;
         }
         const bool packed = ROWS_PER_INSTR != 1;
         const int groups_per_wave = ROWS_PER_WAVE / ROWS_PER_INSTR;
@@ -373,20 +381,31 @@ void Grid::load_tile(V buf_val, V tile_idx)
                 if(packed)
                     key = rocke_b_add(b, key, sub_row);
                 V col = packed ? packed_col : lane_pos.column();
-                if(spec.base.paged)
-                    key = paged_kv_row(b, phys_base, key, block_size);
-                V voff = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, key, stride_k())), col);
+                V kv_row = spec.base.paged ? view.row_of(b, key) : key;
+                V voff
+                    = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, kv_row, stride_k())), col);
+                V voff_bytes = DENSE_OP(mul, voff, c(2));
+                if(tail_len)
+                    voff_bytes = rocke_kv_buffer_offset_in_sequence(b, voff_bytes, key, tail_len);
                 DENSE_OP(async_buffer_load_lds_addr,
                          rsrc,
                          dst,
-                         DENSE_OP(mul, voff, c(2)),
+                         voff_bytes,
                          zero_soff,
                          DMA_DWORDS.narrow,
                          0);
             }
         }
     };
-    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, k, k_num_records);
-    async_load(v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES, v, v_num_records);
+    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, k, k_num_records, nullptr);
+    // Paged varlen V keys past kv_len copy zeros: their scores are masked, but P = 0
+    // times a NaN in a stale page row is still NaN in P*V.
+    async_load(v_rsrc,
+               V_lds_addr,
+               V_BYTES_PER_BUF,
+               V_GROUP_BYTES,
+               v,
+               v_num_records,
+               PAGED_VARLEN ? paged_seq.kv_len : nullptr);
 }
 } // namespace rocke_dense_gfx950::grid

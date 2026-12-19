@@ -184,6 +184,62 @@ inline auto lds_group_destination(Builder* b, V lds_base, V buf_off, V first_gro
     };
 }
 
+// Paged K/V helpers (kernels/common/_attention_dense_paged.py), one per Python
+// helper with its name.
+int64_t page_bytes_of(int block_size, int num_kv_heads, int head_size, int kv_elem_bytes);
+int64_t paged_page_bytes(const Spec& spec);
+struct PagedSeq
+{
+    V seq_base, n_pages, kv_len;
+};
+PagedSeq paged_seq_setup(Builder* b, V bt, V kv_lens, V bt_stride, int block_size);
+V paged_wave_block_id(
+    Builder* b, V block_tables, V seq_base, V n_pages, V wave_key0, int block_size);
+V paged_wave_row_base(
+    Builder* b, V block_tables, V seq_base, V n_pages, V wave_key0, int block_size);
+V paged_page_bytes_ir(Builder* b, int block_size, V kv_row_bytes);
+// page_bounds of paged_kv_rsrcs: both null on the i32 (whole-cache resource) form.
+struct PageBounds
+{
+    V num_kv_blocks = nullptr, page_bytes = nullptr;
+};
+struct PagedKvRsrcs
+{
+    V k_rsrc, v_rsrc;
+    PageBounds page_bounds;
+};
+PagedKvRsrcs paged_kv_rsrcs(Builder* b, V k, V v, V num_kv_blocks, V page_bytes, bool use_i64);
+V paged_page_rsrc(Builder* b, V base_ptr, V block_id, V num_kv_blocks, V page_bytes);
+V paged_wave_page_rsrc(Builder* b,
+                       V base_ptr,
+                       V block_tables,
+                       V seq_base,
+                       V n_pages,
+                       V wave_key0,
+                       int block_size,
+                       const PageBounds& bounds);
+V paged_in_page_row(Builder* b, V key, int block_size);
+V paged_kv_row(Builder* b, V row_base, V key, int block_size);
+// paged_wave_view's (rsrc, row_of): row_of emits the key's row at each call, a
+// cache row (row_base set) or a row within the page's own resource (i64).
+struct PagedWaveView
+{
+    V rsrc, row_base;
+    int block_size;
+    V row_of(Builder* b, V key) const;
+};
+PagedWaveView paged_wave_view(Builder* b,
+                              V src,
+                              V rsrc,
+                              V block_tables,
+                              V seq_base,
+                              V n_pages,
+                              V wave_key0,
+                              int block_size,
+                              const PageBounds& bounds);
+V paged_ceil_tiles(Builder* b, V kv_len, int block_n);
+V paged_kv_tail_tile(Builder* b, V tile, V kv_len, int block_n);
+
 // Unset extents are emitted as fresh constants at each use, as in DecodeShape.
 struct FastDivPair
 {

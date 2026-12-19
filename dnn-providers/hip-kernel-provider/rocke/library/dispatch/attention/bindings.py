@@ -138,6 +138,8 @@ def validate_tuning_attention_tensors(
     Each tensor is anything :func:`rocke.runtime.device_array.array_info`
     describes (a torch tensor or a ``DeviceArray``).
     """
+    from kernels.common._attention_kv_addr_checks import check_block_table_rows
+
     required = (
         "q",
         "k",
@@ -226,8 +228,9 @@ def validate_tuning_attention_tensors(
     row_stride, inner_stride = table.strides
     if inner_stride != 1:
         raise ValueError("block_table innermost stride must be 1")
-    if row_stride < table_shape[1] or row_stride > 0x7FFF_FFFF:
-        raise ValueError("block_table row stride must be non-overlapping and fit int32")
+    check_block_table_rows(
+        table_shape[0], table_shape[1], row_stride, name="block_table"
+    )
     if info["cu_seqlens_q"].shape != (int(problem.num_seqs) + 1,):
         raise ValueError("cu_seqlens_q must have shape [num_seqs + 1]")
     if info["seqused_k"].shape != (int(problem.num_seqs),):
@@ -345,6 +348,23 @@ def _resolve_fp8_scale(name: str, kwargs: Mapping[str, Any], label: str) -> floa
     return require_fp8_kv_scale(name, kwargs.get(name), label)
 
 
+def _one_sequence_cu_seqlens_q(q):
+    """``cu_seqlens_q`` of one packed sequence ``q`` [total_q, Hq, D]: an i32
+    array of ``q``'s kind on its device."""
+    import numpy as np
+    from rocke.runtime.device_array import device_values
+
+    return device_values(np.array([0, _shape(q, "q")[0]], dtype=np.int32), like=q)
+
+
+def _without_batch_axis(array):
+    """``array`` [1, ...] as [...], a view of the same kind."""
+    from rocke.runtime.device_array import array_info, strided_view
+
+    info = array_info(array)
+    return strided_view(array, info.shape[1:], info.strides[1:])
+
+
 def _dense_views_of_packed_sequence(request, tensors: Mapping[str, Any]) -> dict:
     """The tensors of a ``layout='ragged'`` request for one sequence, as the
     ``[1, S, H, D]`` views the dense kernels read.
@@ -408,11 +428,17 @@ def bind_dense_attention_torch(
     An ``emit_lse`` spec also needs ``tensors["lse"]``: a caller-owned FP32
     buffer the kernel fills in place (the runner validates it). An additive-bias
     spec needs ``tensors["attn_bias"]``, the fp32 ``[B|1, Hq|1, Sq|1, Skv]`` bias
-    (the runner derives its strides). For a paged spec,
+    (the runner derives its strides). A paged spec (varlen) takes
+    ``q``/``out`` packed ``[total_q, Hq, D]`` plus ``cu_seqlens_q`` as the unified
+    binding does (optional for one sequence, which also accepts
+    ``[1, Sq, Hq, D]``; it is then built once, at bind time, on the Q device).
     ``unsafe_skip_paged_value_validation=True`` skips the runner's synchronized
-    block-table/kv_lens value checks (graph capture, hot paths), as for the
-    unified binding; the structural checks stay. Only for callers that guarantee
-    ``kv_lens[i] == seqlen_kv`` and in-range block ids: the kernel trusts both.
+    block-table/length value checks (graph capture, hot paths), as for the
+    unified binding; the structural checks stay. Only for
+    callers that meet the rules of ``validate_paged`` (see the dispatch README):
+    the kernel trusts them, and an out-of-range id reads a wrong
+    page (zeros or a wrapped i32 offset; clamped to the last block with
+    ``use_i64_kv_addr``).
 
     A ``layout='ragged'`` request (one packed sequence, see
     :func:`_dense_views_of_packed_sequence`) takes packed ``q`` / ``k`` / ``v`` /
@@ -425,6 +451,12 @@ def bind_dense_attention_torch(
         else frozenset()
     )
     _refuse_unknown_keywords("bind_torch()", kwargs, _DENSE_BIND_OPTIONS | fp8_scales)
+    unsafe_skip = kwargs.get("unsafe_skip_paged_value_validation", False)
+    require_bool(
+        "unsafe_skip_paged_value_validation",
+        unsafe_skip,
+        what="bind_dense_attention_torch",
+    )
     if str(getattr(request, "layout", "")).strip().lower() == "ragged":
         tensors = _dense_views_of_packed_sequence(request, tensors)
     run = _dense_runner(str(getattr(request, "arch", "")))
@@ -435,16 +467,31 @@ def bind_dense_attention_torch(
         from kernels.common.attention_dense_spec import require_ocp_fp8_kv
 
         require_ocp_fp8_kv((name, tensors[name]) for name in ("k", "v"))
+    if spec.paged and not spec.varlen:
+        raise ValueError(
+            "the dense binding takes paged specs on the varlen body only; launch a "
+            "single-sequence paged spec with run_attention_dense_torch"
+        )
+    q, out = tensors["q"], tensors["out"]
+    # One paged sequence: its [1, Sq, Hq, D] form is the packed layout, and its
+    # offsets are known here.
+    one_seq_cu_q = None
+    if spec.paged and spec.varlen and spec.batch == 1:
+        if len(_shape(q, "q")) == 4:
+            for name, tensor in (("q", q), ("out", out)):
+                shape = _shape(tensor, name)
+                if len(shape) != 4 or shape[0] != 1:
+                    raise ValueError(
+                        f"{name}.shape={shape}: a one-sequence paged spec takes "
+                        "q and out as [1, Sq, Hq, D] or packed [Sq, Hq, D]"
+                    )
+            q, out = _without_batch_axis(q), _without_batch_axis(out)
+        if tensors.get("cu_seqlens_q") is None:
+            one_seq_cu_q = _one_sequence_cu_seqlens_q(q)
     scale = kwargs.get("scale")
     if scale is None:
         scale = 1.0 / math.sqrt(int(getattr(request, "hdim_q", spec.head_size)))
     stream = kwargs.get("stream", 0)
-    unsafe_skip = kwargs.get("unsafe_skip_paged_value_validation", False)
-    require_bool(
-        "unsafe_skip_paged_value_validation",
-        unsafe_skip,
-        what="bind_dense_attention_torch",
-    )
     bind_k_scale = bind_v_scale = None
     if getattr(spec, "kv_storage_dtype", None) is not None:
         bind_k_scale = _resolve_fp8_scale("k_scale", kwargs, "fp8 dense")
@@ -454,10 +501,10 @@ def bind_dense_attention_torch(
         _refuse_unknown_keywords("launch()", _kw, _DENSE_LAUNCH_OPTIONS | fp8_scales)
         call = {
             "spec": spec,
-            "q": tensors["q"],
+            "q": q,
             "k": tensors["k"],
             "v": tensors["v"],
-            "out": tensors["out"],
+            "out": out,
             "scale": float(_kw.get("scale", scale)),
             "stream": int(_kw.get("stream", stream)),
             "arch": str(request.arch),
@@ -476,6 +523,8 @@ def bind_dense_attention_torch(
             "lse": _kw.get("lse", tensors.get("lse")),
             "additive_bias": _kw.get("additive_bias", tensors.get("attn_bias")),
         }
+        if optional["cu_seqlens_q"] is None:
+            optional["cu_seqlens_q"] = one_seq_cu_q
         accepted = _DENSE_OPTIONAL_INPUTS[str(request.arch)]
         for name, value in optional.items():
             if value is None:
