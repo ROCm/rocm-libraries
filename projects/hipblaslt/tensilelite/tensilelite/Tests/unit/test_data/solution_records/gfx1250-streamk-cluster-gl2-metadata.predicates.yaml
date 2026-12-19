@@ -52,6 +52,8 @@ problem:
     value: 0
   - type: Sparse
     value: 2
+  - type: MetadataLayout
+    value: 0
   - type: F32XdlMathOp
     value: Float
   - type: SupportDeviceUserArguments
