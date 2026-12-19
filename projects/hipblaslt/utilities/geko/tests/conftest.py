@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from geko.concurrency.utils import stale_devices
 from geko.constants import SUPPORTED_ARCH
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +94,14 @@ def pytest_collection_modifyitems(config, items) -> None:
         for item in items:
             if item.get_closest_marker("geko_bin"):
                 item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _forget_stale_devices():
+    """Stale devices are process-wide; keep one test's hang out of the next."""
+    stale_devices.clear()
+    yield
+    stale_devices.clear()
 
 
 @pytest.fixture

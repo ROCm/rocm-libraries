@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
+import joblib
 import pandas as pd
 import pytest
 import yaml
 
 from geko.bench import bench as bcore
+from geko.concurrency.utils import DEFAULT_STALL_TIMEOUT, STALL_TIMEOUT_ENV, MonitoredResult, stale_devices
 
 
 def _bench_row(**overrides):
@@ -111,13 +115,15 @@ def test_run_single_device_sets_custom_lib_env_and_calls_subprocess(
 
     seen = {}
 
-    def _run(cmd, stdout, stderr, env, check, text):
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
         seen["cmd"] = cmd
         seen["env"] = env
-        stdout.write("ok\n")
-        return 0
+        seen["stall_timeout"] = stall_timeout
+        Path(log_file).write_text("ok\n")
+        return MonitoredResult(returncode=0, stalled=False, stopped=False)
 
-    monkeypatch.setattr(bcore.subprocess, "run", _run)
+    monkeypatch.setattr(bcore, "run_monitored", _run_monitored)
+    monkeypatch.delenv(STALL_TIMEOUT_ENV, raising=False)
 
     out = bcore.run(
         hip,
@@ -134,6 +140,64 @@ def test_run_single_device_sets_custom_lib_env_and_calls_subprocess(
     assert seen["cmd"][4] == "2"
     assert seen["env"]["HIPBLASLT_BENCH_FREQ"] == "true"
     assert Path(seen["env"]["HIPBLASLT_TENSILE_LIBPATH"]).parts[-2:] == ("library", "gfx950")
+    assert seen["stall_timeout"] == DEFAULT_STALL_TIMEOUT, "hang detection must be on by default"
+
+
+def _single_device_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, result=None, **run_kwargs):
+    """Call bench.run on one device with run_monitored replaced; return what it was given."""
+    hip = tmp_path / "hip"
+    (hip / "build/release/clients").mkdir(parents=True, exist_ok=True)
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n")
+
+    monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: False)
+    monkeypatch.setattr(bcore, "parse_benchmark_output", lambda _p: pd.DataFrame([{"ok": 1}]))
+
+    seen = {}
+
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
+        seen["stall_timeout"] = stall_timeout
+        return result or MonitoredResult(returncode=0, stalled=False, stopped=False)
+
+    monkeypatch.setattr(bcore, "run_monitored", _run_monitored)
+    bcore.run(hip, bench_file, tmp_path / "bench.out", devices=[0], **run_kwargs)
+    return seen
+
+
+@pytest.mark.parametrize(
+    "result, message",
+    [
+        (MonitoredResult(returncode=-15, stalled=True, stopped=False), "hung on device 0"),
+        (MonitoredResult(returncode=-15, stalled=False, stopped=True), "was stopped"),
+        (MonitoredResult(returncode=None, stalled=False, stopped=True), "was stopped"),
+        (MonitoredResult(returncode=1, stalled=False, stopped=False), "failed to run"),
+    ],
+)
+def test_run_raises_when_hipblaslt_bench_hangs_stops_or_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, result: MonitoredResult, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _single_device_run(monkeypatch, tmp_path, result=result)
+
+
+def test_run_stall_timeout_comes_from_argument_then_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(STALL_TIMEOUT_ENV, "42")
+    assert _single_device_run(monkeypatch, tmp_path)["stall_timeout"] == 42.0
+    assert _single_device_run(monkeypatch, tmp_path, stall_timeout=7)["stall_timeout"] == 7.0
+    assert _single_device_run(monkeypatch, tmp_path, stall_timeout=0)["stall_timeout"] == 0.0
+
+
+def test_run_rejects_invalid_stall_timeout_before_benchmarking(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="stall_timeout must be >= 0"):
+        _single_device_run(monkeypatch, tmp_path, stall_timeout=-1)
+
+    monkeypatch.setenv(STALL_TIMEOUT_ENV, "fifteen minutes")
+    with pytest.raises(ValueError, match=STALL_TIMEOUT_ENV):
+        _single_device_run(monkeypatch, tmp_path)
 
 
 def test_run_raises_for_unbuilt_custom_library(tmp_path: Path) -> None:
@@ -168,6 +232,7 @@ def test_run_multi_device_chunk_path_aggregates_outputs(monkeypatch: pytest.Monk
             self.items = items
             self.worker_impl = worker_impl
             self.devices = devices
+            self.not_run = []
 
         def __call__(self, workdir, silent=False):
             for i, item in enumerate(self.items):
@@ -182,11 +247,11 @@ def test_run_multi_device_chunk_path_aggregates_outputs(monkeypatch: pytest.Monk
     monkeypatch.setattr(bcore, "Runner", _FakeRunner)
     monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: True)
 
-    def _subprocess_run(cmd, stdout, stderr, env, check, text):
-        stdout.write("bench output\n")
-        return 0
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
+        Path(log_file).write_text("bench output\n")
+        return MonitoredResult(returncode=0, stalled=False, stopped=False)
 
-    monkeypatch.setattr(bcore.subprocess, "run", _subprocess_run)
+    monkeypatch.setattr(bcore, "run_monitored", _run_monitored)
 
     monkeypatch.setattr(
         bcore,
@@ -198,6 +263,100 @@ def test_run_multi_device_chunk_path_aggregates_outputs(monkeypatch: pytest.Monk
     assert len(out) == 1
     combined = out_file.read_text()
     assert "bench output" in combined
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shell script as hipblaslt-bench")
+def test_run_multi_device_kills_hung_chunk_and_keeps_the_others(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End to end with a real subprocess: device 1 hangs, device 0 still delivers."""
+    hip = tmp_path / "hip"
+    clients = hip / "build/release/clients"
+    clients.mkdir(parents=True)
+    fake_bench = clients / "hipblaslt-bench"
+    # Called as: hipblaslt-bench --yaml FILE --device N
+    fake_bench.write_text(
+        "#!/bin/sh\n"
+        'if [ "$4" = "1" ]; then sleep 120; fi\n'
+        'echo "bench output from device $4"\n'
+    )
+    fake_bench.chmod(0o755)
+
+    bench_file = tmp_path / "bench.yaml"
+    yaml.safe_dump([_bench_row(m=16), _bench_row(m=32)], bench_file.open("w"), sort_keys=False)
+    out_file = tmp_path / "bench.out"
+
+    monkeypatch.setattr(bcore, "verify_output", lambda out, _bench: "bench output" in Path(out).read_text())
+    monkeypatch.setattr(bcore, "parse_benchmark_output", lambda p: pd.DataFrame([{"text": Path(p).read_text()}]))
+
+    t0 = time.monotonic()
+    with joblib.parallel_config(backend="sequential"):
+        out = bcore.run(hip, bench_file, out_file, devices=[0, 1], silent=True, stall_timeout=1.0)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 60, "the hung chunk must be killed at the stall timeout, not waited for"
+
+    # The hung device is marked stale.
+    assert stale_devices.reasons().keys() == {1}
+
+    # The hung chunk's GEMMs were automatically retried on device 0, so the
+    # merged output includes results from both the original chunk and the retry.
+    assert "bench output from device 0" in out["text"].iloc[0]
+    retry_file = bcore.incomplete_file(out_file)
+    assert not retry_file.exists(), "auto-retry should have resolved all GEMMs"
+
+    # A rerun still uses only the healthy device.
+    with joblib.parallel_config(backend="sequential"):
+        out = bcore.run(hip, bench_file, out_file, devices=[0, 1], silent=True, stall_timeout=1.0)
+    assert out["text"].iloc[0].strip() == "bench output from device 0"
+    assert not retry_file.exists()
+
+    with pytest.raises(ValueError, match="every requested device .* stale"):
+        bcore.run(hip, bench_file, out_file, devices=[1], silent=True, stall_timeout=1.0)
+
+
+def test_run_single_device_hang_marks_the_device_stale(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """bench.run passes its device to run_monitored, which is what records the hang."""
+    seen = {}
+
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
+        seen["device"] = device
+        return MonitoredResult(returncode=0, stalled=False, stopped=False)
+
+    hip = tmp_path / "hip"
+    (hip / "build/release/clients").mkdir(parents=True)
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n")
+    monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: False)
+    monkeypatch.setattr(bcore, "parse_benchmark_output", lambda _p: pd.DataFrame([{"ok": 1}]))
+    monkeypatch.setattr(bcore, "run_monitored", _run_monitored)
+
+    bcore.run(hip, bench_file, tmp_path / "bench.out", devices=[5])
+    assert seen["device"] == 5
+
+
+def test_run_refuses_to_start_on_a_stale_device(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    stale_devices.mark(0, "hung earlier")
+    with pytest.raises(ValueError, match="every requested device .* stale"):
+        _single_device_run(monkeypatch, tmp_path)
+
+
+def test_run_cache_hit_clears_a_leftover_retry_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    bench_file = tmp_path / "bench.yaml"
+    bench_file.write_text("[]\n")
+    out_file = tmp_path / "bench.out"
+    out_file.write_text("cached\n")
+    retry_file = bcore.incomplete_file(out_file)
+    retry_file.write_text("[]\n")
+
+    monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: True)
+    monkeypatch.setattr(bcore, "parse_benchmark_output", lambda _p: pd.DataFrame([{"ok": 1}]))
+    bcore.run(hip, bench_file, out_file, devices=[0], cache=True)
+    assert not retry_file.exists(), "complete cached results leave nothing to retry"
 
 
 def test_standard_benchmark_validation_and_scaling(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -480,6 +639,49 @@ def _compare_with_runs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, make_df)
     return bcore.compare(
         hip, lib_dir, custom_lib_dir=custom, benchmark_dir=tmp_path / "bench", verify=False, devices=[0]
     )
+
+
+def test_compare_benchmarks_every_library_then_fails_when_one_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hip = tmp_path / "hip"
+    (hip / "build/release/device-library").mkdir(parents=True)
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    custom = tmp_path / "custom"
+    (custom / "library").mkdir(parents=True)
+
+    class _Lib:
+        def __init__(self, name):
+            self.name = name
+
+        def create_bench_input(self, benchmark_dir, **_k):
+            bf = Path(benchmark_dir) / f"{self.name}_bench.yaml"
+            bf.write_text("[]\n")
+            return bf, None
+
+    outputs = []
+
+    def _run(_hip, _bench_file, output_file, **_k):
+        outputs.append(Path(output_file).name)
+        if Path(output_file).name == "libA_bench-reference.out":
+            # What run leaves behind when a device hung part way through.
+            bcore.incomplete_file(output_file).write_text("[]\n")
+        return pd.DataFrame([_result_row(False)])
+
+    monkeypatch.setattr(bcore.library, "load_collection", lambda _p: [_Lib("libA"), _Lib("libB")])
+    monkeypatch.setattr(bcore.library.operations, "create", lambda *_a, **_k: None)
+    monkeypatch.setattr(bcore, "update_lib_source", lambda df, _m: df.assign(lib_source="default"))
+    monkeypatch.setattr(bcore, "run", _run)
+
+    with pytest.raises(RuntimeError, match="1 benchmarks are incomplete.*libA_bench-reference_incomplete.yaml"):
+        bcore.compare(
+            hip, lib_dir, custom_lib_dir=custom, benchmark_dir=tmp_path / "bench", verify=False, devices=[0, 1]
+        )
+    assert outputs == [
+        "libA_bench-reference.out", "libA_bench-tuned.out",
+        "libB_bench-reference.out", "libB_bench-tuned.out",
+    ], "the remaining libraries must still be benchmarked"
 
 
 def _result_row(is_tuned: bool, **extra) -> dict:

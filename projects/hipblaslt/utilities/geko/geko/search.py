@@ -531,6 +531,11 @@ def run(
         if mute_for_progress:
             logger.setLevel(prev_level)
 
+    # Chunks that were never started (every device went stale) count as failed,
+    # so their GEMMs reach the retry pass and failed_gemms.yaml.
+    for item in runner.not_run:
+        failed_configs.extend(item["configs"])
+
     if failed_configs:
         retry_candidates = list(failed_configs)
         retry_total = len(retry_candidates)
@@ -556,6 +561,9 @@ def run(
         finally:
             if mute_for_progress:
                 logger.setLevel(prev_level)
+
+        for item in retry_runner.not_run:
+            failed_configs.extend(item["configs"])
 
         logger.info(
             f"Retry summary: passed {retry_total - len(failed_configs)} out of {retry_total} GEMMs"

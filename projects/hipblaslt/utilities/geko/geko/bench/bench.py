@@ -19,7 +19,6 @@ import copy
 import math
 import yaml
 import glob
-import subprocess
 import logging
 import pandas as pd
 import numpy as np
@@ -35,11 +34,12 @@ from geko.constants import GEMM_FIELDS, GEMM_LOG_FIELDS
 from geko.bench import log
 from geko.bench.log import verify_output, dump as dump_bench_yaml, read as read_bench_yaml
 from geko.concurrency.runner import Runner, Worker
+from geko.concurrency.utils import resolve_stall_timeout, run_monitored, stale_devices
 from geko.utils import parse_devices
 
 logger = logging.getLogger("GEKO")
 
-__all__ = ["run", "standard_benchmark", "compare"]
+__all__ = ["run", "standard_benchmark", "compare", "incomplete_file"]
 
 
 UNIQ_COLS = (
@@ -68,6 +68,17 @@ UNIQ_COLS = (
 )
 
 
+def incomplete_file(output_file: str | Path) -> Path:
+    """Return the path of the retry file that run keeps next to output_file.
+
+    The file exists only while the results in output_file are incomplete. It is
+    a benchmark YAML with the GEMMs that still have to be benchmarked, and can
+    be passed to run or used as a workload to retry them.
+    """
+    output_file = Path(output_file)
+    return output_file.with_name(f"{output_file.stem}_incomplete.yaml")
+
+
 def run(
     hipblaslt_path: str | Path,
     bench_file: str | Path,
@@ -78,11 +89,24 @@ def run(
     bench_freq: bool = False,
     min_chunk_size: int = 1,
     silent: bool = False,
+    stall_timeout: float | None = None,
 ) -> pd.DataFrame:
     """Execute hipBLASLt benchmark and parse results.
 
     Runs hipblaslt-bench with specified configuration and parses
     the output into a structured DataFrame.
+
+    Every hipblaslt-bench process is monitored: it is killed when its output
+    file has not changed for stall_timeout seconds (a hang), or when the
+    workflow is asked to stop (SIGINT / SIGTERM / SIGHUP).
+
+    A device on which hipblaslt-bench hung is marked stale and is not used
+    again in this process, by this or any later call. With several devices the
+    other chunks carry on, and the GEMMs of every chunk that did not finish are
+    automatically retried as single-GEMM items on the remaining healthy
+    devices. Only GEMMs that still fail after the retry are written to
+    incomplete_file(output_file); that file is removed once output_file is
+    complete.
 
     Args:
         hipblaslt_path (str | Path): Path to hipBLASLt installation.
@@ -99,13 +123,23 @@ def run(
             False to avoid the small collection/output overhead; enable when
             you actually want the frequency data. Defaults to False.
         silent (bool, optional): If True, disable progress logging. Defaults to False.
+        stall_timeout (float, optional): Seconds hipblaslt-bench may leave its
+            output file unchanged before it is killed as hung. 0 disables the
+            check. Defaults to None, which reads GEKO_STALL_TIMEOUT and falls
+            back to 900 seconds.
 
     Returns:
         pd.DataFrame: DataFrame with benchmark results including performance metrics.
+            With several devices it holds only the rows that were produced
+            when a chunk did not finish; check incomplete_file(output_file).
 
     Raises:
-        ValueError: If hipblaslt-bench execution fails.
+        ValueError: If hipblaslt-bench fails, hangs, or is stopped on a
+            single device, if every requested device is stale, or if
+            stall_timeout is invalid.
         FileNotFoundError: If hipBLASLt path or benchmark file does not exist.
+        SystemExit: With code 130 if the workflow is interrupted while
+            hipblaslt-bench runs outside a concurrency runner.
 
     Note:
         Sets HIPBLASLT_TENSILE_LIBPATH environment variable when using custom library.
@@ -113,6 +147,7 @@ def run(
     if devices is None:
         devices = [0]
     devices = parse_devices(devices)
+    stall_timeout = resolve_stall_timeout(stall_timeout)
 
     hipblaslt_path = Path(hipblaslt_path)
     if not hipblaslt_path.is_dir():
@@ -144,29 +179,53 @@ def run(
                 lib_path = arch_dirs[0]
             env["HIPBLASLT_TENSILE_LIBPATH"] = str(lib_path)
 
-        with open(_output_file, "w") as f:
-            try:
-                subprocess.run(
-                    [cmd, "--yaml", _bench_file, "--device", str(_device)],
-                    stdout=f,
-                    stderr=subprocess.STDOUT,
-                    env=env,
-                    check=True,
-                    text=True,
-                )
-            except subprocess.CalledProcessError:
-                raise ValueError(f"hipblaslt-bench failed to run, check '{_output_file}' for more information")
+        result = run_monitored(
+            [cmd, "--yaml", _bench_file, "--device", str(_device)],
+            _output_file,
+            env=env,
+            stall_timeout=stall_timeout,
+            name=Path(_bench_file).name,
+            device=_device,
+        )
+        if result.stalled:
+            raise ValueError(
+                f"hipblaslt-bench hung on device {_device}: no output for {stall_timeout:.0f}s, "
+                f"so it was killed and the device marked stale. "
+                f"Check '{_output_file}' for the last GEMM it reached"
+            )
+        if result.stopped:
+            raise ValueError(f"hipblaslt-bench was stopped before it finished '{_bench_file}'")
+        if not result.ok:
+            raise ValueError(f"hipblaslt-bench failed to run, check '{_output_file}' for more information")
     
     prev_level = logger.level
     mute_for_progress = (logger.getEffectiveLevel() > logging.DEBUG) and silent
     if mute_for_progress:
         logger.setLevel(logging.WARNING)
 
+    retry_file = incomplete_file(output_file)
+
     using_cache = cache and verify_output(output_file, bench_file)
     if using_cache:  # Using an old benchmark
         logger.info(f"Using cached output in '{output_file}'")
+        retry_file.unlink(missing_ok=True)
         return parse_benchmark_output(output_file)
-    
+
+    # Devices that hung earlier in this process are left out, so the work is
+    # split over the healthy ones only.
+    requested_devices = devices
+    devices = stale_devices.healthy(requested_devices)
+    if len(devices) == 0:
+        if mute_for_progress:
+            logger.setLevel(prev_level)
+        raise ValueError(
+            f"Cannot benchmark '{bench_file}': every requested device {requested_devices} "
+            "was marked stale after a hang"
+        )
+    if len(devices) < len(requested_devices):
+        skipped = [d for d in requested_devices if d not in devices]
+        logger.warning(f"Not benchmarking on stale devices {skipped}; using {devices}")
+
     if len(devices) == 1:
         logger.info(
             f"Running hipblaslt-bench for '{bench_file}' in device {devices[0]}, output will be saved in '{output_file}'"
@@ -176,6 +235,7 @@ def run(
         finally:
             if mute_for_progress:
                 logger.setLevel(prev_level)
+        retry_file.unlink(missing_ok=True)
         return parse_benchmark_output(output_file)
 
     workdir = output_file.parent / f"{output_file.stem}_chunks"
@@ -235,14 +295,82 @@ def run(
     logger.info(f"Running benchmark with {len(chunks)} chunks across devices {devices[:len(chunks)]}")
 
     try:
-        runner(workdir, silent=silent)
+        completed = runner(workdir, silent=silent)
     finally:
         if mute_for_progress:
             logger.setLevel(prev_level)
 
+    # Collect the GEMMs from chunks that failed or were never started, and
+    # retry them as single-GEMM items on the healthy devices — same pattern
+    # as search.run(). This avoids leaving partial results when only one
+    # device in a multi-device run is bad.
+    unfinished = [item for item in items if item not in completed]
+    for item in runner.not_run:
+        if item not in unfinished:
+            unfinished.append(item)
+
+    healthy = stale_devices.healthy(devices)
+    if len(unfinished) > 0 and len(healthy) > 0:
+        retry_rows = [row for item in unfinished for row in read_bench_yaml(item)]
+        retry_total = len(retry_rows)
+        retry_items = []
+        for j, row in enumerate(retry_rows):
+            retry_file_j = workdir / f"retry_{j}.yaml"
+            dump_bench_yaml([row], retry_file_j)
+            retry_items.append(retry_file_j)
+
+        logger.info(
+            f"Retrying {retry_total} GEMMs from {len(unfinished)} failed chunks "
+            f"as single-GEMM items on healthy devices {healthy}"
+        )
+
+        retry_runner = Runner(
+            items=retry_items,
+            worker_impl=BenchWorker,
+            devices=healthy,
+            n_slots=1,
+            estimate_workload_fn=None,
+            job_logger_fn=None,
+        )
+
+        prev_level = logger.level
+        mute_for_progress = (logger.getEffectiveLevel() > logging.DEBUG) and silent
+        if mute_for_progress:
+            logger.setLevel(logging.WARNING)
+        try:
+            retry_completed = retry_runner(workdir, silent=silent)
+        finally:
+            if mute_for_progress:
+                logger.setLevel(prev_level)
+
+        retry_failed = len(retry_items) - len(retry_completed)
+        logger.info(
+            f"Retry summary: passed {len(retry_completed)} out of {retry_total} GEMMs"
+            + (f", {retry_failed} still failed" if retry_failed else "")
+        )
+
+        # Recompute unfinished from the retry: only GEMMs that still failed.
+        unfinished_retry = [item for item in retry_items if item not in retry_completed]
+        for item in retry_runner.not_run:
+            if item not in unfinished_retry:
+                unfinished_retry.append(item)
+        unfinished = unfinished_retry
+
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with open(output_file, "w") as f:
         f.write("\n".join(output_file_data))
+
+    # GEMMs that still failed after the retry pass are kept for a manual retry.
+    if len(unfinished) > 0:
+        rows = [row for item in unfinished for row in read_bench_yaml(item)]
+        dump_bench_yaml(rows, retry_file)
+        logger.warning(
+            f"Benchmark of '{bench_file}' is incomplete: {len(unfinished)} item(s) "
+            f"({len(rows)} of {len(data)} GEMMs) did not finish. "
+            f"They are saved in '{retry_file}' to be retried later"
+        )
+    else:
+        retry_file.unlink(missing_ok=True)
 
     return parse_benchmark_output(output_file)
 
@@ -484,6 +612,9 @@ def compare(
 
     Raises:
         ValueError: If no valid libraries found in lib_dir.
+        RuntimeError: If a benchmark did not produce a result for every GEMM,
+            for example because a device hung. Raised after all libraries
+            were benchmarked.
 
     Note:
         - Creates TensileLite library if not cached.
@@ -522,6 +653,7 @@ def compare(
 
     try:
         ref, tuned, error = [], [], []
+        incomplete: List[Path] = []
         for lib in tqdm(libs, desc=f"Benchmarking libraries in '{lib_dir}'"):
             logger.debug(f"Benchmarking library {lib.name}")
             bench_file, verif_file = lib.create_bench_input(
@@ -543,6 +675,7 @@ def compare(
                 bench_freq=bench_freq,
                 silent=True
             )
+            incomplete.append(incomplete_file(log_file))
 
             # add lib_source column
             res = update_lib_source(res, match_table_path)
@@ -558,6 +691,7 @@ def compare(
                 custom_lib_dir=custom_lib_dir, devices=devices, cache=cache, bench_freq=bench_freq,
                 silent=True
             )
+            incomplete.append(incomplete_file(log_file))
             res.rename({c: c + "_tuned" for c in UNIQ_COLS}, axis=1, inplace=True)
             tuned.append(res)
 
@@ -570,6 +704,7 @@ def compare(
                     custom_lib_dir=custom_lib_dir, devices=devices, cache=cache, bench_freq=bench_freq,
                     silent=True
                 )
+                incomplete.append(incomplete_file(log_file))
                 res.rename({c: c + "_tuned" for c in UNIQ_COLS}, axis=1, inplace=True)
                 error.append(res)
 
@@ -580,6 +715,15 @@ def compare(
     finally:
         if mute_for_progress:
             logger.setLevel(prev_level)
+
+    # Every library was still benchmarked, so with cache=True a rerun only
+    # repeats the benchmarks listed here.
+    incomplete = [f for f in incomplete if f.is_file()]
+    if len(incomplete) > 0:
+        raise RuntimeError(
+            f"{len(incomplete)} benchmarks are incomplete, so the libraries were not compared. "
+            f"The GEMMs without a result are in: {', '.join(str(f) for f in incomplete)}"
+        )
 
     dfr = pd.concat(ref, ignore_index=True).reset_index(drop=True)
     dft = pd.concat(tuned, ignore_index=True).reset_index(drop=True)

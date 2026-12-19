@@ -1292,6 +1292,38 @@ pip install .
 pip install -e .
 ```
 
+#### 4. Hung or Interrupted Runs
+
+GEKO watches the output file of every subprocess that uses a GPU. If the file does not change for the stall timeout, the process is treated as hung and killed together with its children. The job it belonged to is reported as failed (see `failed_jobs.log`), and the GPU it ran on is marked stale: it gets no more jobs for the rest of the run, and the remaining jobs carry on with the other GPUs. A step with nothing else to run, such as a single-device benchmark, ends with an error instead of waiting forever.
+
+| Step | Process watched | Stall timeout | How to change it |
+|------|-----------------|---------------|------------------|
+| `--bench`, `--search`, analysis, duplicate-size benchmarks, `prune_library` | `hipblaslt-bench` | 900 s | `GEKO_STALL_TIMEOUT=<seconds>`, or `stall_timeout=` on `bench.run` |
+| `--tune` optimization | `Tensile` | 900 s | `--stall_timeout` on `scripts/optimize.py`, or `stall_timeout=` on `optim.run` |
+
+A value of `0` disables the check. Time before the first line of output counts, so raise the timeout if loading the library alone takes longer than it on your system:
+
+```bash
+GEKO_STALL_TIMEOUT=1800 ./bin/geko --search ...
+```
+
+A killed process can take up to 30 more seconds to go away, because GEKO sends `SIGTERM` first and `SIGKILL` only if that is ignored.
+
+Work that a hang left unfinished is recorded so it can be retried:
+
+| Step | What happens to the unfinished work |
+|------|-------------------------------------|
+| `--bench` on several devices | The GEMMs from failed chunks are automatically retried as single-GEMM items on the remaining healthy devices. Only GEMMs that still fail are written to `<workload>_incomplete.yaml` and `geko` exits with a non-zero code. Pass that file to `--bench` to retry them. |
+| `--search` | The GEMMs of the failed chunk are retried one at a time on the healthy GPUs. Those that fail again, or that no healthy GPU is left to run, are saved in `search/failed_gemms.yaml`. |
+| `--tune` optimization | The shape is reported in `failed_jobs.log` and is tuned again when the command is repeated with the same `--workdir`. |
+| Workload summary, library comparison, `prune_library` | These need a result for every GEMM, so they stop with an error that names the `*_incomplete.yaml` file. Repeating the command reruns only the incomplete benchmarks. |
+
+If every GPU of a run goes stale, the jobs that were never started are listed in `incomplete_jobs.log` next to `failed_jobs.log`.
+
+A stale GPU is not checked again or brought back during the run, and a job that hangs for its own reasons takes its GPU out as well. The list is not kept between runs: leave a GPU that keeps hanging out of `--devices`.
+
+`Ctrl-C` or `SIGTERM` stops every running subprocess and exits with code 130. Losing the terminal (`SIGHUP`), for example when an SSH session drops, stops them the same way, so no subprocess is left behind on a GPU. A run started with `nohup` ignores the hangup and carries on, and a run inside `tmux` or `screen` is not affected by a dropped connection. To resume a `--tune` or `--search` run, repeat the command with the same `--workdir`.
+
 
 ### Debug Mode
 

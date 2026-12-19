@@ -190,7 +190,7 @@ def test_install_stop_handlers_noop_off_main_thread(monkeypatch):
     monkeypatch.setattr(cutils, "current_thread", lambda: object())
     monkeypatch.setattr(cutils, "main_thread", lambda: object())
     prev = cutils.install_stop_handlers(_StopEvent([]))
-    assert prev == (None, None)
+    assert prev == (None, None, None)
 
 
 def test_install_and_restore_stop_handlers_main_thread(monkeypatch):
@@ -227,5 +227,41 @@ def test_install_and_restore_stop_handlers_main_thread(monkeypatch):
 def test_restore_stop_handlers_noop_for_none(monkeypatch):
     called = {"n": 0}
     monkeypatch.setattr(cutils.signal, "signal", lambda *_a, **_k: called.__setitem__("n", called["n"] + 1))
-    cutils.restore_stop_handlers((None, None))
+    cutils.restore_stop_handlers((None, None, None))
     assert called["n"] == 0
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="platform has no SIGHUP")
+@pytest.mark.parametrize("ignored", [False, True])
+def test_stop_handlers_take_sighup_unless_it_is_ignored(monkeypatch, ignored):
+    """A hangup stops the workflow, but a run started with nohup keeps ignoring it."""
+    token = object()
+    monkeypatch.setattr(cutils, "current_thread", lambda: token)
+    monkeypatch.setattr(cutils, "main_thread", lambda: token)
+
+    previous = {
+        signal.SIGINT: "prev-int",
+        signal.SIGTERM: "prev-term",
+        signal.SIGHUP: signal.SIG_IGN if ignored else signal.SIG_DFL,
+    }
+    installed = {}
+    monkeypatch.setattr(cutils.signal, "getsignal", lambda sig: previous[sig])
+    monkeypatch.setattr(cutils.signal, "signal", lambda sig, handler: installed.__setitem__(sig, handler))
+
+    stop_event = _StopEvent([])
+    prev = cutils.install_stop_handlers(stop_event)
+
+    if ignored:
+        assert signal.SIGHUP not in installed, "an ignored SIGHUP must stay ignored"
+        assert prev == ("prev-int", "prev-term", None)
+    else:
+        installed[signal.SIGHUP](signal.SIGHUP, None)
+        assert stop_event.was_set is True
+        assert prev == ("prev-int", "prev-term", signal.SIG_DFL)
+
+    installed.clear()
+    cutils.restore_stop_handlers(prev)
+    assert installed.get(signal.SIGINT) == "prev-int"
+    assert (signal.SIGHUP in installed) is (not ignored), "only a handler that was replaced is put back"
+    if not ignored:
+        assert installed[signal.SIGHUP] == signal.SIG_DFL

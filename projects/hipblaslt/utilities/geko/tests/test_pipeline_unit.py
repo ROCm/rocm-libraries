@@ -76,6 +76,31 @@ def test_run_bench_happy_path_invokes_standard_benchmark(monkeypatch: pytest.Mon
     assert called["kwargs"]["custom_lib_dir"] is None
 
 
+def test_run_bench_fails_but_keeps_results_when_the_benchmark_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    workload = _make_workload(tmp_path / "wkld.yaml")
+    out_dir = tmp_path / "out"
+
+    monkeypatch.setattr(pipeline.bench.log, "parse", lambda *_args, **_kwargs: [{"M": 16}, {"M": 32}])
+    monkeypatch.setattr(pipeline.bench.log, "update", lambda rows, **_k: (rows, None))
+    monkeypatch.setattr(pipeline.bench.log, "dump", lambda _data, out_file: Path(out_file).write_text("[]\n"))
+
+    def _fake_standard(_hip, _bench_yaml, bench_out, **_kwargs):
+        # What bench.run leaves behind when a device hung part way through.
+        pipeline.bench.incomplete_file(bench_out).write_text("[]\n")
+        return pd.DataFrame([{"m": 16}])
+
+    monkeypatch.setattr(pipeline.bench, "standard_benchmark", _fake_standard)
+
+    rc = pipeline.run_bench(str(hip), str(workload), out_dir, devices=[0, 1])
+    assert rc == 1, "a benchmark with missing GEMMs must not report success"
+    assert len(pd.read_csv(out_dir / "wkld.csv")) == 1, "the results that were produced are still saved"
+    assert (out_dir / "wkld_incomplete.yaml").is_file()
+
+
 def test_run_bench_device_alias_overrides_devices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     hip = tmp_path / "hip"
     hip.mkdir()
