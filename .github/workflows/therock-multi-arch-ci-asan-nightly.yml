@@ -45,7 +45,7 @@ jobs:
       actions: read
       id-token: write
     # Keep this ref and `ref:` below on the same TheRock commit.
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@751be1d134c944d71b14aea7c2b795c31763e39b # 2026-12-18
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@991709fb9431154032e415a2132522a728a0c79e # 2026-12-18
     with:
       build_variant: "asan-debug"
       # Families with an asan-debug variant and an ASAN sandbox runner
