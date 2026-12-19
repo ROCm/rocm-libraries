@@ -96,6 +96,48 @@ with hb.Handle() as handle:
 
 `matmul()` passes alpha and beta in the descriptor's scale type (`float`, `double` or `int32`), and refuses a descriptor whose scale type isn't the one its compute type reads them as. It refuses a workspace smaller than the solution needs, and checks that each operand matches its layout's type and is big enough for it. Pointer attributes, such as the bias pointer, aren't checked. `Algo.heuristic_rank` is the solution's position in the heuristic's results, not hipBLASLt's catalog index.
 
+## OCP fp8
+
+`DeviceArray` holds OCP fp8 (`ml_dtypes.float8_e4m3fn` and `float8_e5m2`), and `heuristic()` and `matmul()` run fp8 GEMMs on GPUs with fp8 kernels: gfx950 and gfx1250 (MI455), not most others. hipBLASLt's fp8 kernels take A transposed (`TRANSA = T`, so A is stored k × m). Per-tensor scales are one float32 each on the device, passed by address through `A_SCALE_POINTER` and `B_SCALE_POINTER`; keep those arrays alive until the GEMM is done. `gemm()` doesn't do fp8, since an fp8 GEMM needs choices (output type, scales) it won't guess.
+
+<!-- fp8-example -->
+```python
+import ml_dtypes
+import numpy as np
+import hipblaslt
+from hipblaslt import _core as hb
+
+# D (bf16, m x n) = scale_a * scale_b * A^T @ B, with OCP fp8 A (k x m) and B (k x n).
+m, n, k = 128, 96, 256
+rng = np.random.default_rng(0)
+a = rng.uniform(-4, 4, (m, k)).astype(ml_dtypes.float8_e4m3fn)
+b = rng.uniform(-4, 4, (k, n)).astype(ml_dtypes.float8_e4m3fn)
+f8, bf16 = hb.DataType.R_8F_E4M3, hb.DataType.R_16BF
+la, lb, ld = hb.MatrixLayout(f8, k, m, k), hb.MatrixLayout(f8, k, n, k), hb.MatrixLayout(bf16, m, n, m)
+desc = hb.MatmulDesc(hb.ComputeType.COMPUTE_32F, hb.DataType.R_32F)
+desc.set_attribute(hb.MatmulDescAttr.TRANSA, hb.Operation.T)
+scale_a = hipblaslt.from_numpy(np.array([0.5], np.float32))
+scale_b = hipblaslt.from_numpy(np.array([3.0], np.float32))
+desc.set_attribute(hb.MatmulDescAttr.A_SCALE_POINTER, scale_a.ptr)
+desc.set_attribute(hb.MatmulDescAttr.B_SCALE_POINTER, scale_b.ptr)
+pref = hb.Preference()
+pref.set_attribute(hb.PreferenceAttr.MAX_WORKSPACE_BYTES, 64 << 20)
+
+with hb.Handle() as handle:
+    results = hb.heuristic(handle, desc, la, lb, ld, ld, pref)
+    if not results:
+        raise RuntimeError("no OCP fp8 solution on this GPU; gfx950 and gfx1250 have them")
+    pick = results[0]
+    workspace = hb.DeviceArray.empty([pick.workspace_size], hb.DataType.R_8I) if pick.workspace_size else None
+    d = hb.DeviceArray.empty([n, m], bf16)  # column-major m x n
+    # Column-major A (k x m) has the bytes of row-major a (m x k); B's are b.T's.
+    hb.matmul(handle, desc, 1.0, hipblaslt.from_numpy(a), la,
+              hipblaslt.from_numpy(np.ascontiguousarray(b.T)), lb, 0.0, d, ld, d, ld, pick, workspace)
+    out = d.to_numpy().T.astype(np.float32)
+    want = 0.5 * 3.0 * (a.astype(np.float32) @ b.astype(np.float32))
+    np.testing.assert_allclose(out, want, rtol=1e-2, atol=1e-1)
+```
+
 ## Every solution, and finding one again
 
 The heuristic offers a short list. `hipblaslt.all_algos_for()` lists every solution hipBLASLt has for the problem type, and `hipblaslt._core.ext` has the underlying calls one-for-one. `ext.matmul_is_algo_supported()` says whether a solution fits a problem and what workspace it needs, and `matmul()` checks the same thing before it runs one. Save a solution by its `solution_uid`, not its `solution_index`: the index is a position in the library's catalog and moves when kernels are retuned.
