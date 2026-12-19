@@ -26,6 +26,10 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - The standalone handle and backend-macro tests under `test/` have been merged into the GoogleTest suite in `utilities/test/`, and the `test/` directory has been removed. The HIP allocation-failure fault-injection cases were not carried over.
 - `rppGetKernelTime()` and `rppEnableProfiling()` have been removed from `rpp.h`. They were declared for HIP builds but never defined, so any caller that used them failed at link time. Use `rocprofv3` for kernel timing instead.
 
+### Resolved issues
+
+- Fixed HIP grid and filter-coefficient sizes in Gamma Correction, Emboss, and Gaussian filter that were taken from the handle batch instead of the descriptor batch. When the two batch sizes differ, the kernel can cover the wrong number of images while still returning `RPP_SUCCESS`.
+
 ## RPP 3.2.0 for ROCm 10.2.0
 
 ### Added
