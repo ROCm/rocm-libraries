@@ -1550,6 +1550,140 @@ TEST(rocfft_UnitTest, DISABLED_plan_capacity_1m)
 
 #endif
 
+TEST(rocfft_UnitTest, null_api_arguments)
+{
+    PROB_SKIP_UNITTEST();
+
+    try
+    {
+        // Create functions with null output pointer
+        EXPECT_EQ(rocfft_plan_description_create(nullptr), rocfft_status_invalid_arg_value);
+        EXPECT_EQ(rocfft_execution_info_create(nullptr), rocfft_status_invalid_arg_value);
+        EXPECT_EQ(rocfft_field_create(nullptr), rocfft_status_invalid_arg_value);
+
+        // Description / plan functions with null handle
+        EXPECT_EQ(rocfft_plan_description_set_scale_factor(nullptr, 1.0),
+                  rocfft_status_invalid_arg_value);
+        EXPECT_EQ(rocfft_plan_description_set_data_layout(nullptr,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          rocfft_array_type_complex_interleaved,
+                                                          nullptr,
+                                                          nullptr,
+                                                          0,
+                                                          nullptr,
+                                                          0,
+                                                          0,
+                                                          nullptr,
+                                                          0),
+                  rocfft_status_invalid_arg_value);
+        EXPECT_EQ(rocfft_plan_description_set_comm(nullptr, rocfft_comm_none, nullptr),
+                  rocfft_status_invalid_arg_value);
+        EXPECT_EQ(rocfft_plan_get_print(nullptr), rocfft_status_invalid_arg_value);
+
+        // rocfft_plan_create with null lengths (1-D and 3-D)
+        rocfft_plan bad_plan = nullptr;
+        EXPECT_EQ(rocfft_plan_create(&bad_plan,
+                                     rocfft_placement_inplace,
+                                     rocfft_transform_type_complex_forward,
+                                     rocfft_precision_single,
+                                     1,
+                                     nullptr,
+                                     1,
+                                     nullptr),
+                  rocfft_status_invalid_arg_value);
+        EXPECT_EQ(bad_plan, nullptr);
+        EXPECT_EQ(rocfft_plan_create(&bad_plan,
+                                     rocfft_placement_inplace,
+                                     rocfft_transform_type_complex_forward,
+                                     rocfft_precision_single,
+                                     3,
+                                     nullptr,
+                                     1,
+                                     nullptr),
+                  rocfft_status_invalid_arg_value);
+        EXPECT_EQ(bad_plan, nullptr);
+
+        // rocfft_execute with null buffer arrays and null device pointers
+        const size_t length = 64;
+        gpubuf       dev_buf;
+        ASSERT_EQ(dev_buf.alloc(length * sizeof(float) * 2), hipSuccess);
+        void* valid_ptr = dev_buf.data();
+        void* null_ptr  = nullptr;
+
+        // In-place interleaved
+        rocfft_plan ip_plan = nullptr;
+        ASSERT_EQ(rocfft_plan_create(&ip_plan,
+                                     rocfft_placement_inplace,
+                                     rocfft_transform_type_complex_forward,
+                                     rocfft_precision_single,
+                                     1,
+                                     &length,
+                                     1,
+                                     nullptr),
+                  rocfft_status_success);
+        LocalCleanup ip_cleanup([&ip_plan]() { rocfft_plan_destroy(ip_plan); });
+
+        EXPECT_EQ(rocfft_execute(ip_plan, nullptr, nullptr, nullptr),
+                  rocfft_status_invalid_arg_value);
+        EXPECT_EQ(rocfft_execute(ip_plan, &null_ptr, nullptr, nullptr),
+                  rocfft_status_invalid_arg_value);
+        // Valid in-place execute with out_buffer == nullptr still succeeds
+        EXPECT_EQ(rocfft_execute(ip_plan, &valid_ptr, nullptr, nullptr), rocfft_status_success);
+
+        // Out-of-place interleaved
+        rocfft_plan op_plan = nullptr;
+        ASSERT_EQ(rocfft_plan_create(&op_plan,
+                                     rocfft_placement_notinplace,
+                                     rocfft_transform_type_complex_forward,
+                                     rocfft_precision_single,
+                                     1,
+                                     &length,
+                                     1,
+                                     nullptr),
+                  rocfft_status_success);
+        LocalCleanup op_cleanup([&op_plan]() { rocfft_plan_destroy(op_plan); });
+
+        EXPECT_EQ(rocfft_execute(op_plan, &valid_ptr, nullptr, nullptr),
+                  rocfft_status_invalid_arg_value);
+        EXPECT_EQ(rocfft_execute(op_plan, &valid_ptr, &null_ptr, nullptr),
+                  rocfft_status_invalid_arg_value);
+
+        // Planar in-place with null second (imaginary) device pointer
+        rocfft_plan_description planar_desc = nullptr;
+        ASSERT_EQ(rocfft_plan_description_create(&planar_desc), rocfft_status_success);
+        LocalCleanup pdesc_cleanup(
+            [&planar_desc]() { rocfft_plan_description_destroy(planar_desc); });
+        ASSERT_EQ(rocfft_plan_description_set_data_layout(planar_desc,
+                                                          rocfft_array_type_complex_planar,
+                                                          rocfft_array_type_complex_planar,
+                                                          nullptr,
+                                                          nullptr,
+                                                          0,
+                                                          nullptr,
+                                                          0,
+                                                          0,
+                                                          nullptr,
+                                                          0),
+                  rocfft_status_success);
+        rocfft_plan planar_plan = nullptr;
+        ASSERT_EQ(rocfft_plan_create(&planar_plan,
+                                     rocfft_placement_inplace,
+                                     rocfft_transform_type_complex_forward,
+                                     rocfft_precision_single,
+                                     1,
+                                     &length,
+                                     1,
+                                     planar_desc),
+                  rocfft_status_success);
+        LocalCleanup pplan_cleanup([&planar_plan]() { rocfft_plan_destroy(planar_plan); });
+
+        void* planar_ptrs[2] = {valid_ptr, nullptr};
+        EXPECT_EQ(rocfft_execute(planar_plan, planar_ptrs, nullptr, nullptr),
+                  rocfft_status_invalid_arg_value);
+    }
+    ROCFFT_CATCH_TEST_EXCEPTIONS;
+}
+
 // Test calling rocfft_destroy after any library singletons are torn down
 TEST(rocfft_DeathTest, plan_destroyed_at_exit)
 {

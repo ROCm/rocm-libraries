@@ -258,6 +258,8 @@ catch(...)
 rocfft_status rocfft_get_offline_tuner_handle(void** offline_tuner)
 try
 {
+    if(!offline_tuner)
+        return rocfft_status_invalid_arg_value;
     TuningBenchmarker::GetSingleton().SetBindingSolutionMap(&solution_map::get_solution_map());
     *offline_tuner = &(TuningBenchmarker::GetSingleton());
     return rocfft_status_success;

@@ -99,6 +99,8 @@ rocfft_status rocfft_plan_description_set_scale_factor(rocfft_plan_description d
 try
 {
     log_trace(__func__, "description", description, "scale", scale_factor);
+    if(!description)
+        return rocfft_status_invalid_arg_value;
     if(!std::isfinite(scale_factor))
         return rocfft_status_invalid_arg_value;
     description->storeOps.scale_factor = scale_factor;
@@ -220,6 +222,9 @@ try
     log_trace(
         __func__, "description", description, "comm_type", comm_type, "comm_handle", comm_handle);
 
+    if(!description)
+        return rocfft_status_invalid_arg_value;
+
     // If you say that you're going to give us a communicator, please don't give us a null
     // pointer.
     if(comm_type != rocfft_comm_none && comm_handle == nullptr)
@@ -293,6 +298,9 @@ try
               "out_distance",
               out_distance);
 
+    if(!description)
+        return rocfft_status_invalid_arg_value;
+
     for(auto io : {io_data_label::INPUT, io_data_label::OUTPUT})
     {
         // object's I/O member to (re)set
@@ -342,6 +350,8 @@ catch(...)
 rocfft_status rocfft_plan_description_create(rocfft_plan_description* description)
 try
 {
+    if(!description)
+        return rocfft_status_invalid_arg_value;
     rocfft_plan_description desc = new rocfft_plan_description_t;
     *description                 = desc;
     log_trace(__func__, "description", *description);
@@ -370,6 +380,8 @@ catch(...)
 rocfft_status rocfft_field_create(rocfft_field* field)
 try
 {
+    if(!field)
+        return rocfft_status_invalid_arg_value;
     *field = new rocfft_field_t;
     log_trace(__func__, "field", *field);
     return rocfft_status_success;
@@ -4784,6 +4796,10 @@ try
 {
     if(!plan)
         return rocfft_status_invalid_arg_value;
+    if(dimensions == 0 || dimensions > 3)
+        return rocfft_status_invalid_dimensions;
+    if(!lengths)
+        return rocfft_status_invalid_arg_value;
 
     // Alloc plan internally, don't assign it to the user's pointer
     // until we're sure we've succeeded
@@ -4870,6 +4886,8 @@ rocfft_status rocfft_plan_get_print(const rocfft_plan plan)
 try
 {
     log_trace(__func__, "plan", plan);
+    if(!plan)
+        return rocfft_status_invalid_arg_value;
     rocfft_cout << std::endl;
     rocfft_cout << "precision: " << precision_name(plan->precision) << std::endl;
 
