@@ -949,6 +949,7 @@ set(_ROCKE_LIBRARY_ATTENTION_GPU_TESTS
     "test_extended_parity_attention.py"
     "test_attention_unified_mask_gfx950_numeric.py"
     "test_attention_unified_swa_sink_gfx950_numeric.py"
+    "test_attention_unified_swa_sink_gfx942_numeric.py"
     # Each score modifier and each transposed 32x32 route once; the mixes run
     # in rocke_library_attention_biased_mixes_gpu_pytest below.
     "test_attention_tiled_2d_gfx950_biased_numeric.py::test_each_modifier_on_each_route")

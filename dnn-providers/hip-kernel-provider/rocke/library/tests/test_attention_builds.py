@@ -2866,12 +2866,6 @@ class TestAttentionHelpers(unittest.TestCase):
                         (2, 4),
                     )
 
-            # Without a window, sinks now reach the transposed path at every
-            # block size; only block_size 64 takes the cohort geometry.
-            bs16 = _make_problem(block_size=16)
-            self.assertTrue(au._enable_transposed_qk_32x32(bs16, "gfx950"))
-            self.assertFalse(au._gfx950_multibatch_sink_prefill(bs16, "gfx950"))
-
             for label, p in (
                 ("window", _make_problem(sliding_window=128)),
                 ("no_sinks", _make_problem(use_sinks=False)),
@@ -2879,10 +2873,24 @@ class TestAttentionHelpers(unittest.TestCase):
                 ("short_q", _make_problem(max_seqlen_q=256)),
                 ("softcap", _make_problem(softcap=50.0)),
                 ("alibi", _make_problem(use_alibi=True)),
-                ("block_size_16", bs16),
+                ("block_size_16", _make_problem(block_size=16)),
+                ("block_size_32", _make_problem(block_size=32)),
+                ("fp8", _make_problem(use_fp8=True)),
             ):
                 with self.subTest(near_miss=label):
                     self.assertFalse(au._gfx950_multibatch_sink_prefill(p, "gfx950"))
+            # Multi-batch sinks outside the cohort keep the previous pick: off the
+            # transposed path, built spec included.
+            for label, p in (
+                ("alibi", _make_problem(use_alibi=True)),
+                ("block_size_16", _make_problem(block_size=16)),
+                ("block_size_32", _make_problem(block_size=32)),
+            ):
+                with self.subTest(previous_pick=label):
+                    self.assertFalse(au._enable_transposed_qk_32x32(p, "gfx950"))
+                    spec = _tiled_spec_from_problem(p, "gfx950")
+                    self.assertFalse(spec.use_transposed_qk_32x32)
+                    self.assertFalse(spec.use_softmax_mfma_interleave)
             # A window still keeps sinks off the transposed path.
             self.assertFalse(
                 au._enable_transposed_qk_32x32(
@@ -2893,6 +2901,61 @@ class TestAttentionHelpers(unittest.TestCase):
             self.assertFalse(
                 au._gfx950_multibatch_sink_prefill(_make_problem(), "gfx942")
             )
+
+    def test_gfx950_d128_window_prefill_cohort(self):
+        """Single-batch head_size-128 sliding-window prefill on gfx950 takes K
+        single-buffer, Q straight to registers and the 16-half K LDS pad. Near
+        misses keep their previous picks."""
+        import kernels.common.attention_unified as au
+        from kernels.common.attention_unified import (
+            UnifiedAttentionProblem,
+            _tiled_spec_from_problem,
+        )
+
+        def _make_problem(**overrides):
+            base = dict(
+                total_q=2048,
+                num_seqs=1,
+                num_query_heads=32,
+                num_kv_heads=8,
+                head_size=128,
+                block_size=64,
+                max_seqlen_q=2048,
+                max_seqlen_k=2048,
+                dtype="bf16",
+                sliding_window=256,
+            )
+            base.update(overrides)
+            return UnifiedAttentionProblem(**base)
+
+        pins = ("use_k_single_buffer", "use_q_direct_reg", "use_kq_lds_pad")
+        with _patch_resolved_arch("gfx950"):
+            for label, p in (
+                ("bf16_w256", _make_problem()),
+                (
+                    "fp16_w4096_sinks",
+                    _make_problem(dtype="fp16", sliding_window=4096, use_sinks=True),
+                ),
+                ("bs16_w128", _make_problem(block_size=16, sliding_window=128)),
+            ):
+                with self.subTest(cohort=label):
+                    self.assertTrue(au._gfx950_d128_window_prefill(p, "gfx950"))
+                    spec = _tiled_spec_from_problem(p, "gfx950")
+                    self.assertTrue(all(getattr(spec, f) for f in pins))
+                    self.assertEqual(spec.kq_lds_pad_halves, 16)
+            for label, p in (
+                ("no_window", _make_problem(sliding_window=0)),
+                ("head_size_64", _make_problem(head_size=64)),
+                ("multi_batch", _make_problem(num_seqs=2, total_q=4096)),
+            ):
+                with self.subTest(near_miss=label):
+                    self.assertFalse(au._gfx950_d128_window_prefill(p, "gfx950"))
+                    spec = _tiled_spec_from_problem(p, "gfx950")
+                    self.assertFalse(
+                        spec.use_k_single_buffer
+                        and spec.use_q_direct_reg
+                        and spec.use_kq_lds_pad
+                    )
 
     def test_gfx950_d64_window_prefill_cohort(self):
         """Single-batch head_size-64 sliding-window prefill at GQA >= 4 takes the

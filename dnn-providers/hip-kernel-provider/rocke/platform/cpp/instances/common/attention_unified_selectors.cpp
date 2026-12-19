@@ -400,10 +400,14 @@ static bool enable_transposed_qk_32x32(const rocke_unified_attention_problem_t* 
     {
         return false;
     }
-    /* Only softcap is gated here: the transposed softmax body applies ALiBi and
-       QQ bias per score, and sinks take the scalar-state layout (with a sliding
-       window they stay off, the SW check below). */
+    /* Softcap is gated here; the transposed softmax body applies ALiBi and QQ
+       bias per score. Sinks stay off except the measured multi-batch sink
+       cohort, which takes the scalar-state layout. */
     if(p->softcap > 0)
+    {
+        return false;
+    }
+    if(p->use_sinks && !gfx950_multibatch_sink_prefill(p, arch))
     {
         return false;
     }
@@ -549,6 +553,28 @@ bool rocke_unified_attn_enable_i64_kv_addr(const rocke_unified_attention_problem
     return enable_i64_kv_addr(p);
 }
 
+/* Python: _GFX942_RING_PINS. The sliced-K ring both gfx942 cohorts take. */
+static const int k_gfx942_cohort_ring_depth = 2;
+static const int k_gfx942_cohort_k_slice_hd = 32;
+
+/* Python: _gfx942_cohort_spec_overrides(problem, arch) != {}. Whether the problem
+ * falls in the gfx942 window-ring or sink-prefill cohort (disjoint on sinks), and
+ * in *ring whether that cohort takes the sliced-K ring. */
+static bool gfx942_cohort(const rocke_unified_attention_problem_t* p, const char* arch, bool* ring)
+{
+    if(gfx942_window_ring_prefill(p, arch))
+    {
+        *ring = true;
+        return true;
+    }
+    if(gfx942_sink_prefill(p, arch))
+    {
+        *ring = gfx942_sink_ring(p);
+        return true;
+    }
+    return false;
+}
+
 bool rocke_unified_attn_gfx942_cohort_x8(const rocke_unified_attention_problem_t* p,
                                          const char* arch,
                                          bool* use_cfvst,
@@ -557,16 +583,12 @@ bool rocke_unified_attn_gfx942_cohort_x8(const rocke_unified_attention_problem_t
                                          int* k_slice_hd)
 {
     bool ring;
-    if(gfx942_window_ring_prefill(p, arch))
-        ring = true;
-    else if(gfx942_sink_prefill(p, arch))
-        ring = gfx942_sink_ring(p);
-    else
+    if(!gfx942_cohort(p, arch, &ring))
         return false;
     *use_cfvst = ring;
     *use_ring = ring;
-    *ring_depth = ring ? 2 : 3;
-    *k_slice_hd = 32;
+    *ring_depth = ring ? k_gfx942_cohort_ring_depth : 3;
+    *k_slice_hd = k_gfx942_cohort_k_slice_hd;
     return true;
 }
 
@@ -1440,38 +1462,33 @@ static rocke_attention_tiled_2d_spec_t
     spec_generic_2d_non_gfx950(const rocke_unified_attention_problem_t* p, const char* arch)
 {
     rocke_attention_tiled_2d_spec_t s = spec_base_2d_generic(p, arch);
-    /* Sliding-window ring prefill: transposed-x8 with the conflict-free V store
-     * and the depth-2 sliced-K ring, plus the scalar softmax state on bf16
-     * (Python _gfx942_window_ring_spec_overrides). */
-    if(gfx942_window_ring_prefill(p, arch))
+    /* Python _gfx942_cohort_spec_overrides: both cohorts run transposed-x8. The
+     * window ring adds the scalar softmax state on bf16; sink prefill adds the
+     * sink sub-flags, with the mask limit only off the ring or at head size 128.
+     * The ring pins are shared (_GFX942_RING_PINS). */
+    bool ring;
+    if(gfx942_cohort(p, arch, &ring))
     {
         s.use_mfma_32x32x8 = true;
         s.use_transposed_qk_32x32 = true;
-        s.use_conflict_free_v_store = true;
-        s.use_k_sliced_ring = true;
-        s.ring_depth = 2;
-        s.k_slice_hd = 32;
-        s.use_transposed_scalar_state = strcmp(p->dtype, "bf16") == 0;
-    }
-    /* Sink prefill: transposed-x8 with the scalar softmax state; the larger
-     * problems add the depth-2 sliced-K ring (Python
-     * _gfx942_sink_prefill_spec_overrides). */
-    if(gfx942_sink_prefill(p, arch))
-    {
-        bool no_window = p->sliding_window == 0;
-        s.use_mfma_32x32x8 = true;
-        s.use_transposed_qk_32x32 = true;
-        s.use_transposed_scalar_state = true;
-        s.use_transposed_invariant_hoist = true;
-        s.use_transposed_mask_once = true;
-        s.use_transposed_mask_limit = no_window;
-        if(gfx942_sink_ring(p))
+        if(p->use_sinks)
         {
-            s.use_transposed_mask_limit = no_window && p->head_size == 128;
+            bool no_window = p->sliding_window == 0;
+            s.use_transposed_scalar_state = true;
+            s.use_transposed_invariant_hoist = true;
+            s.use_transposed_mask_once = true;
+            s.use_transposed_mask_limit = no_window && (!ring || p->head_size == 128);
+        }
+        else
+        {
+            s.use_transposed_scalar_state = strcmp(p->dtype, "bf16") == 0;
+        }
+        if(ring)
+        {
             s.use_conflict_free_v_store = true;
             s.use_k_sliced_ring = true;
-            s.ring_depth = 2;
-            s.k_slice_hd = 32;
+            s.ring_depth = k_gfx942_cohort_ring_depth;
+            s.k_slice_hd = k_gfx942_cohort_k_slice_hd;
         }
     }
     return s;

@@ -201,11 +201,37 @@ static void test_shared_and_gfx950(void)
         check_spec_flag(c.name, "use_softmax_mfma_interleave", s.use_softmax_mfma_interleave, true);
         check_int(c.name, "softmax_interleave_mode", s.softmax_interleave_mode, 2);
     }
-    /* Block size 16 reaches the transposed path but not the cohort geometry. */
-    c.name = "multi-batch sinks bs16";
-    c.p.block_size = 16;
-    c.tile_size = 32;
-    run_case(&c);
+    /* Outside the cohort (block size 16 or 32, or a score bias) multi-batch sinks
+       keep the previous pick, off the transposed path. */
+    {
+        const struct
+        {
+            const char* name;
+            int block_size;
+            bool alibi;
+            int tile_size;
+            int num_warps;
+        } near[] = {
+            {"multi-batch sinks bs16", 16, false, 32, 4},
+            {"multi-batch sinks bs32", 32, false, 64, 2},
+            {"multi-batch sinks bs64 alibi", 64, true, 128, 1},
+        };
+        for(const auto& n : near)
+        {
+            c.name = n.name;
+            c.p.block_size = n.block_size;
+            c.p.use_alibi = n.alibi;
+            c.tile_size = n.tile_size;
+            c.num_warps = n.num_warps;
+            c.block_m_per_warp = 16;
+            c.waves_per_eu = 2;
+            run_case(&c);
+            rocke_attention_tiled_2d_spec_t s
+                = rocke_unified_attn_tiled_spec_from_problem(&c.p, "gfx950");
+            check_spec_flag(c.name, "use_transposed_qk_32x32", s.use_transposed_qk_32x32, false);
+        }
+        c.p.use_alibi = false;
+    }
 
     /* Single-batch D64 sliding window at GQA >= 4: 64-key tile, wpe=4. MHA keeps
        the 128-key tile at wpe=2. */

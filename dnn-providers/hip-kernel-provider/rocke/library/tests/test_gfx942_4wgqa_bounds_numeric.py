@@ -58,35 +58,47 @@ _TAIL_MIN_BYTES = 12 << 20
 _TAIL_ALIGN_BYTES = 2 << 20
 
 
-def _tail_array(values, dtype: str) -> DeviceArray:
-    """``values`` (float32, exact in ``dtype``) as a device array at the very end of its own
-    allocation. Allocate it before anything else in the process."""
-    host = encode_half(values, dtype)
+def _tail_device(host: np.ndarray, dtype: str | None = None) -> DeviceArray:
+    """``host`` as a device array at the very end of its own allocation. Allocate it
+    before anything else in the process."""
     span = (
         -(-max(_TAIL_MIN_BYTES, host.nbytes) // _TAIL_ALIGN_BYTES) * _TAIL_ALIGN_BYTES
     )
     buffer = np.zeros(span // host.itemsize, host.dtype)
     buffer[buffer.size - host.size :] = host.reshape(-1)
-    return DeviceArray(buffer, dtype).view(host.shape, offset=buffer.size - host.size)
+    device = DeviceArray(buffer) if dtype is None else DeviceArray(buffer, dtype)
+    return device.view(host.shape, offset=buffer.size - host.size)
+
+
+def _tail_array(values, dtype: str) -> DeviceArray:
+    """``values`` (float32, exact in ``dtype``) as a device array at the very end of its own
+    allocation. Allocate it before anything else in the process."""
+    return _tail_device(encode_half(values, dtype), dtype)
 
 
 def _paged_inputs(c):
     """Q at the end of its allocation (made first), random K/V (float32 values exact in the
     dtype), each sequence's own blocks in a poisoned block table, and the sequence lengths.
+    With ``exact_table`` the block table is made first instead, at the end of its
+    allocation, one entry per block of the longest sequence and no padding: a page-id read
+    past the last sequence's blocks leaves the allocation.
     """
     seqs, hq, hkv, d, bs, dt = c["seqs"], c["hq"], c["hkv"], c["d"], c["bs"], c["dt"]
     rng = np.random.default_rng(c["seed"])
     total_q = sum(s for s, _ in seqs)
-    q = round_to_half(rng.standard_normal((total_q, hq, d), dtype=np.float32), dt)
-    q_device = _tail_array(q, dt)
     kv_lens = [k for _, k in seqs]
     pages = [-(-k // bs) for k in kv_lens]
     nblocks = sum(pages) + 3
+    bt = own_blocks(kv_lens, bs, nblocks, rng)
+    bt_device = _tail_device(bt) if c.get("exact_table") else None
+    q = round_to_half(rng.standard_normal((total_q, hq, d), dtype=np.float32), dt)
+    q_device = DeviceArray(encode_half(q, dt), dt) if bt_device else _tail_array(q, dt)
     kc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
     vc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
-    bt = own_blocks(kv_lens, bs, nblocks, rng)
     k_store, v_store = encode_half(kc, dt), encode_half(vc, dt)
     poisoned = poison(k_store, v_store, bt, kv_lens, bs, c["poison"], dt)
+    if bt_device is None:
+        bt_device = DeviceArray(poisoned)
     return SimpleNamespace(
         q=q,
         q_device=q_device,
@@ -95,7 +107,7 @@ def _paged_inputs(c):
         k_device=DeviceArray(k_store, dt),
         v_device=DeviceArray(v_store, dt),
         bt=bt,
-        bt_device=DeviceArray(poisoned),
+        bt_device=bt_device,
         pages=pages,
         nblocks=nblocks,
         dtype=dt,
@@ -313,7 +325,25 @@ D128_SWA_RING = [
         ("kv_far", [(232, 232)], 16, "far"),
         ("ragged_kv_nan", [(100, 100), (232, 232)], 16, "nan"),
         ("bs64_kv_nan", [(232, 232)], 64, "nan"),
+        ("bs32_kv_nan", [(232, 232)], 32, "nan"),
+        ("bs32_kv_far", [(232, 232)], 32, "far"),
     ]
+]
+# The last 64-key tile spans 4 (bs16) or 2 (bs32) block-table entries, the last ones
+# past the sequence's blocks and past the table's allocation.
+D128_SWA_RING += [
+    _case(
+        f"ring_exact_table_bs{bs}",
+        [(2001, 2001)],
+        8,
+        2,
+        128,
+        bs,
+        _RING,
+        window=64,
+        exact_table=True,
+    )
+    for bs in (16, 32)
 ]
 
 # KV lengths in (4064, 4096) that are not tile multiples: the gfx942 decode tuning shape that

@@ -1204,6 +1204,16 @@ def _gfx942_window_ring_prefill(problem: "UnifiedAttentionProblem", arch: str) -
     )
 
 
+# The sliced-K ring both gfx942 cohorts take: the conflict-free V store and a
+# depth-2 ring of 32-wide K slices.
+_GFX942_RING_PINS = dict(
+    use_conflict_free_v_store=True,
+    use_k_sliced_ring=True,
+    ring_depth=2,
+    k_slice_hd=32,
+)
+
+
 def _gfx942_window_ring_spec_overrides(problem: "UnifiedAttentionProblem") -> dict:
     """Codegen pins for :func:`_gfx942_window_ring_prefill`. bf16 adds the
     scalar softmax state, faster on every measured bf16 shape; fp16 is mixed
@@ -1211,10 +1221,7 @@ def _gfx942_window_ring_spec_overrides(problem: "UnifiedAttentionProblem") -> di
     return dict(
         use_mfma_32x32x8=True,
         use_transposed_qk_32x32=True,
-        use_conflict_free_v_store=True,
-        use_k_sliced_ring=True,
-        ring_depth=2,
-        k_slice_hd=32,
+        **_GFX942_RING_PINS,
         use_transposed_scalar_state=problem.dtype == "bf16",
     )
 
@@ -1270,10 +1277,7 @@ def _gfx942_sink_prefill_spec_overrides(problem: "UnifiedAttentionProblem") -> d
     if _gfx942_sink_ring(problem):
         overrides.update(
             use_transposed_mask_limit=no_window and problem.head_size == 128,
-            use_conflict_free_v_store=True,
-            use_k_sliced_ring=True,
-            ring_depth=2,
-            k_slice_hd=32,
+            **_GFX942_RING_PINS,
         )
     return overrides
 
@@ -1492,8 +1496,11 @@ def _d128_gfx942_swa_fast(problem: "UnifiedAttentionProblem", arch: str) -> bool
     natural-QK (``S = Q @ K^T``) paged kernel (``build_gfx942_4warp_gqa``), ported
     from the D256 fast path.
 
-    Scope: **D128, sliding-window (``sliding_window > 0``), bf16 + fp16.** The
-    4-warp kernel applies the windowed mask + windowed KV-skip in-kernel.
+    Scope: **D128, sliding-window (``sliding_window > 0``), bf16 + fp16,
+    outside the window ring** (:func:`_gfx942_window_ring_prefill` takes GQA
+    windows up to 512 without sinks), so MHA, windows over 512 and windowed
+    sinks. The 4-warp kernel applies the windowed mask + windowed KV-skip
+    in-kernel.
 
     Perf (4-warp vs the non-ring wide flash it replaces; both routes, same
     inputs/node/HIP-event timer; gfx942, GQA 32/8, window 4096; every
@@ -1635,6 +1642,12 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # kernel. T=64 fits the narrow 16x16x16 path (nw<=2 after the LDS step-down).
     if arch == "gfx942" and problem.head_size == 128:
         return 64
+    # gfx950 single-batch D64 windows (the combo cohort and its small-work
+    # narrow path): the 64-key tile.
+    if _gfx950_d64_window_prefill(problem, arch) or _gfx950_d64_window_narrow(
+        problem, arch
+    ):
+        return 64
     # bf16 transposed-combo sliding-window. Paired with the combo's
     # ``num_warps=2`` (BLOCK_M=64) prelude-light geometry, the smaller
     # ``T = block_size`` tile prunes the window finer (less compute on
@@ -1643,10 +1656,6 @@ def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
     # (bit-exact). This
     # supersedes the older T=64 SW choice, which assumed num_warps=4 / no
     # combo and a much heavier prelude.
-    if _gfx950_d64_window_prefill(problem, arch) or _gfx950_d64_window_narrow(
-        problem, arch
-    ):
-        return 64
     if _enable_combo_2d(problem, arch) and problem.sliding_window > 0:
         return problem.block_size
     # fp16 & bf16 D128 single-batch sliding-window: force T=64. The generic
@@ -2253,13 +2262,9 @@ def _select_2d_waves_per_eu(
         return problem.waves_per_eu
     if problem.waves_per_eu is not None:
         return problem.waves_per_eu
-    # Single-batch (num_seqs == 1) d128/d64 prefill full-combo cohort
-    # (re-tuned by the joint num_warps x schedule sweep): wpe=2 across all
-    # seqlens. The prior wpe=3-at-S>=4096 rule REGRESSED the single-batch
-    # cohort (d128 S4096: nw=4 wpe=2 = 0.881 vs nw=4 wpe=3 = 0.856). Checked
-    # before the combo wpe=4 rule because the single-batch geometry is
-    # smaller-grid and prefers fewer waves. (The small-tile lever uses nw=2 + T=32
-    # which is 2 WG/CU at wpe=2; wpe=2 is correct for that cohort too.)
+    # The window and sink cohorts: wpe=4 (gfx950 single-batch D64 windows and
+    # small-work sinks, the gfx942 window ring), and on gfx942 sinks wpe=4 on the
+    # ring, 2 on the two-warp body.
     if (
         _gfx950_d64_window_prefill(problem, arch)
         or _gfx950_d64_window_narrow(problem, arch)
@@ -2269,6 +2274,13 @@ def _select_2d_waves_per_eu(
         return 4
     if _gfx942_sink_prefill(problem, arch):
         return 4 if _gfx942_sink_ring(problem) else 2
+    # Single-batch (num_seqs == 1) d128/d64 prefill full-combo cohort
+    # (re-tuned by the joint num_warps x schedule sweep): wpe=2 across all
+    # seqlens. The prior wpe=3-at-S>=4096 rule REGRESSED the single-batch
+    # cohort (d128 S4096: nw=4 wpe=2 = 0.881 vs nw=4 wpe=3 = 0.856). Checked
+    # before the combo wpe=4 rule because the single-batch geometry is
+    # smaller-grid and prefers fewer waves. (The small-tile lever uses nw=2 + T=32
+    # which is 2 WG/CU at wpe=2; wpe=2 is correct for that cohort too.)
     if _enable_single_batch_combo(problem, arch):
         return 2
     # Combo (incl. fp8 combo) wants wpe=4 -- handled below; check it before
@@ -2593,11 +2605,13 @@ def _enable_transposed_qk_32x32(problem: UnifiedAttentionProblem, arch: str) -> 
         fp8 K/V cache path still uses the default kernel.
       * no FP8 K/V (transposed path doesn't dequant K/V from fp8 yet)
       * head_size in {64, 128} (hd=256 not benchmarked yet)
-      * no softcap; sinks take the scalar-state layout, without a sliding window
+      * no softcap; no sinks outside :func:`_gfx950_multibatch_sink_prefill`
+        (which takes the scalar-state layout)
       * ALiBi / QQ bias ARE admitted: ``_enable_combo_2d`` and
         ``_enable_single_batch_combo`` short-circuit to True for biased
         problems, routing them onto the transposed path (whose softmax body
-        applies bias per-score). Only softcap stays excluded below.
+        applies bias per-score). Softcap and sinks outside that cohort stay
+        excluded below.
 
     The validated ``_enable_combo_2d`` family is a superset that DOES wire
     sinks (and sliding window) through the transposed softmax, so it
@@ -2621,10 +2635,12 @@ def _enable_transposed_qk_32x32(problem: UnifiedAttentionProblem, arch: str) -> 
         return False
     if problem.use_fp8:
         return False
-    # Only softcap is gated here: alibi/qq_bias are handled by the transposed
-    # softmax body, and sinks take the scalar-state layout, which seeds the sink
-    # on the right rows. Sinks with a sliding window stay off (the SW check below).
+    # Softcap is gated here; alibi/qq_bias are handled by the transposed softmax
+    # body. Sinks stay off except the measured multi-batch sink cohort, which takes
+    # the scalar-state layout (it seeds the sink on the right rows).
     if problem.softcap > 0:
+        return False
+    if problem.use_sinks and not _gfx950_multibatch_sink_prefill(problem, arch):
         return False
     if problem.head_size not in (64, 128):
         return False

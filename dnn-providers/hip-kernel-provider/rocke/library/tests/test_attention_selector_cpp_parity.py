@@ -368,6 +368,7 @@ def _matrix_problems():
         p(2048, 4, 128, 8, 128, 64, 512, 512, use_sinks=True),
         p(2048, 2, 64, 8, 64, 64, 1024, 1024, dtype="fp16", use_sinks=True),
         p(2048, 4, 128, 8, 128, 16, 512, 512, use_sinks=True),
+        p(2048, 4, 128, 8, 128, 32, 512, 512, use_sinks=True),
         p(2048, 4, 128, 8, 128, 64, 512, 512, use_sinks=True, sliding_window=128),
         p(2048, 4, 128, 8, 128, 64, 256, 256, use_sinks=True),
         p(2048, 4, 128, 8, 128, 64, 512, 512, use_sinks=True, use_alibi=True),

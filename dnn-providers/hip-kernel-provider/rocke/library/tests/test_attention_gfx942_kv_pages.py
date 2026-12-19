@@ -307,11 +307,12 @@ _CASES = {
     "prefill_phase_split": _Case(
         lens=_PREFILL_LENS, overrides=(("use_causal_mask_phase_split", True),)
     ),
-    # MHA: GQA D128 windows up to 512 take the K-sliced ring body, which reads
-    # page ids per copy instead of carrying them.
+    # MHA keeps the page-copy body. GQA D128 windows up to 512 take the K-sliced
+    # ring, whose K slices read a page id per copy (_RING_CASES).
     "prefill_sliding_window": _Case(
         lens=_PREFILL_LENS, sliding_window=100, num_query_heads=8, num_kv_heads=8
     ),
+    "prefill_sliding_window_ring": _Case(lens=_PREFILL_LENS, sliding_window=100),
     "prefill_softcap": _Case(lens=_PREFILL_LENS, softcap=30.0),
     "prefill_alibi": _Case(lens=_PREFILL_LENS, alibi=True),
     "prefill_lse": _Case(lens=_PREFILL_LENS, lse=True),
@@ -337,6 +338,13 @@ _CASES = {
 
 _ADDRESSING = pytest.mark.parametrize("i64", [False, True], ids=["i32", "i64"])
 _CASE_IDS = pytest.mark.parametrize("case_id", list(_CASES))
+# Cases on the K-sliced ring. Its K slices stay on the paged-KV descriptor and read
+# a page id per copy: page copies measured slower there (see the kernel's
+# _issue_k_slice_load_runtime), so the ring carries no page ids.
+_RING_CASES = ("prefill_sliding_window_ring",)
+_PAGE_COPY_CASE_IDS = pytest.mark.parametrize(
+    "case_id", [c for c in _CASES if c not in _RING_CASES]
+)
 
 
 def _num_blocks(case):
@@ -392,14 +400,30 @@ def _tuning_spec(case, i64):
 
 
 @_ADDRESSING
-@_CASE_IDS
+@_PAGE_COPY_CASE_IDS
 def test_numeric_cases_take_page_copies(case_id, i64):
-    """Every numeric case launches a kernel whose K/V copies read per-page
-    resources and whose loop carries page ids, so none passes vacuously."""
+    """Every numeric case off the ring launches a kernel whose K/V copies read
+    per-page resources and whose loop carries page ids, so none passes
+    vacuously."""
     _, tuning = _tuning_spec(_CASES[case_id], i64)
     counts = _counts(_ir(tuning.kernel_spec))
     assert counts["carried"] == tuning.kernel_spec.n_blocks_per_tile
     assert counts["resources"] > 2
+
+
+@_ADDRESSING
+@pytest.mark.parametrize("case_id", _RING_CASES)
+def test_ring_cases_read_a_page_id_per_copy(case_id, i64):
+    """The ring cases run the K-sliced ring, which reads its page ids per copy
+    (bounded by the sequence's own entries) and carries none; under i64 each K
+    slice copy takes its page's own resource."""
+    _, tuning = _tuning_spec(_CASES[case_id], i64)
+    spec = tuning.kernel_spec
+    assert spec.use_k_sliced_ring and spec.n_blocks_per_tile > 1
+    counts = _counts(_ir(spec))
+    assert counts["carried"] == 0
+    assert counts["page_loads"] >= counts["copies"] > 0
+    assert (counts["resources"] > 2) == i64
 
 
 def _alibi_slopes(num_heads):

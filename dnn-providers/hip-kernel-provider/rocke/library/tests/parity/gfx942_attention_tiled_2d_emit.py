@@ -1259,7 +1259,7 @@ _CONFIGS[64] = dict(
     use_transposed_mask_once=True,
     use_transposed_mask_limit=True,
 )
-# bf16 window ring: cfg56 with the scalar softmax state
+# bf16 window ring: cfg61 with the scalar softmax state
 _CONFIGS[65] = dict(_CONFIGS[61], dtype="bf16", use_transposed_scalar_state=True)
 
 
