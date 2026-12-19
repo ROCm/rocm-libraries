@@ -5,12 +5,13 @@
 
 Defines the argparse parser (build_parser), runs validation / normalization
 (parse_cli_args), and dispatches into the high-level pipeline functions in
-geko.pipeline (run_configure, run_optimize, run_search, run_bench).
+geko.pipeline (run_configure, run_optimize, run_search, run_bench, run_deploy).
 
 Workload may be supplied as a hipBLASLt log YAML, a generator-style tuning
 YAML (via load_prepared_config_from_yaml), or a single inline GEMM
 description. The three top-level modes -- --tune, --search, and --bench --
-are mutually exclusive.
+are mutually exclusive. --deploy adds a final step to --tune and --search
+that deploys the tuned kernels as hipBLASLt local kernels.
 """
 
 from __future__ import annotations
@@ -24,12 +25,13 @@ from typing import Any, Dict, List, Sequence, Tuple
 import yaml
 
 from geko import logger, _set_log_level
+import geko.deploy as deploy
 import geko.device as device
 from geko.config_generator.load_input_config import load_prepared_config_from_yaml, validate_mx_arch_support
 from geko.config_generator.constants import LIST_FORWARDED_KEYS, mx_format, mx_scale_code
 from geko.constants import SUPPORTED_ARCH, canonical_arch
 from geko.paths import resolve_hipblaslt_path
-from geko.pipeline import run_bench, run_configure, run_optimize, run_search
+from geko.pipeline import run_bench, run_configure, run_deploy, run_optimize, run_search
 from geko.schemas import GemmConfig, GemmType
 from geko.search import SEARCH_PROFILES
 from geko.utils import parse_devices
@@ -244,6 +246,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not retry failed operations (used with --tune)",
     )
     parser.add_argument(
+        "--deploy",
+        action="store_true",
+        default=False,
+        help=(
+            "Used with --tune and --search: when the run completes, build "
+            "final_libs/ and deploy it as hipBLASLt local kernels in "
+            "<workdir>/deploy, registered through the lowest of --devices. "
+            "Setting HIPBLASLT_LOCAL_KERNEL_LIBRARY to that directory then "
+            "makes the tuned sizes use their tuned kernels. Requires "
+            "hipBLASLt built with HIPBLASLT_ENABLE_LOCAL_KERNELS=ON."
+        ),
+    )
+    parser.add_argument(
         "--bench-freq",
         dest="bench_freq",
         action="store_true",
@@ -299,6 +314,7 @@ class CliArgs:
     skip_gpu_check: bool = False
     search_profile: str = "thorough"
     adaptive_benchmark: bool = True
+    deploy: bool = False
 
 
 def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
@@ -348,6 +364,9 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
     if ns.tune and ns.arch is None:
         parser.error("--arch is required with --tune")
 
+    if ns.deploy and ns.bench:
+        parser.error("--deploy is only used with --tune or --search")
+
     try:
         devices = parse_devices(ns.devices)
     except ValueError as e:
@@ -380,6 +399,26 @@ def parse_cli_args(argv: Sequence[str] | None) -> CliArgs:
         bench_freq=ns.bench_freq,
         skip_gpu_check=ns.skip_gpu_check,
         adaptive_benchmark=ns.adaptive_benchmark,
+        deploy=ns.deploy,
+    )
+
+
+def _deploy_final_libs(hipblaslt_path: Path, run_root: Path, args: CliArgs) -> int:
+    """Deploy run_root/final_libs into run_root/deploy after --tune or --search.
+
+    A run that found no kernel better than the shipped library writes no
+    final_libs; there is then nothing to deploy, which is not an error.
+    """
+    final_libs = run_root / "final_libs"
+    if not any(final_libs.glob("*.yaml")):
+        logger.warning(f"No tuned libraries in '{final_libs}'; nothing to deploy")
+        return 0
+    return run_deploy(
+        hipblaslt_path,
+        final_libs,
+        run_root / "deploy",
+        device=min(args.devices),
+        verbose=args.verbose,
     )
 
 
@@ -411,6 +450,14 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
         if gpu_check_rc == 2:
             logger.error("GPU check: insufficient GPU devices found; aborting.")
             return 2
+
+    if args.deploy:
+        # Checked now so that a run which cannot deploy fails before it tunes.
+        try:
+            deploy.preflight(hipblaslt_path, Path(run_root_str) / "deploy")
+        except deploy.DeployError as e:
+            logger.error(f"--deploy: {e}")
+            return 1
 
     log_path: Path
     config_overrides: Dict[str, Any] = {}
@@ -470,6 +517,8 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
             custom_lib_src=args.custom_lib_src,
         )
         logger.info(f"Search outputs under '{run_root_str}'")
+        if args.deploy:
+            return _deploy_final_libs(hipblaslt_path, Path(run_root_str), args)
         return 0
     if args.tune:
         run_configure(
@@ -496,6 +545,8 @@ def dispatch(args: CliArgs, anchor: str | None = None) -> int:
             bench_freq=args.bench_freq,
         )
         logger.info(f"Tuning outputs under '{run_root_str}'")
+        if args.deploy:
+            return _deploy_final_libs(hipblaslt_path, Path(run_root_str), args)
         return 0
     raise NotImplementedError("Expected --tune, --search, or --bench (parser bug?)")
 

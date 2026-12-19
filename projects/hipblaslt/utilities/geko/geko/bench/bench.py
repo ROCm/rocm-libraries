@@ -41,6 +41,29 @@ logger = logging.getLogger("GEKO")
 
 __all__ = ["run", "standard_benchmark", "compare"]
 
+_LOCAL_KERNEL_ENV_WARNED = False
+
+
+def _clean_bench_env() -> dict:
+    """Return a copy of os.environ without HIPBLASLT_LOCAL_KERNEL_LIBRARY.
+
+    Deployed local kernels use exact-match selection that outranks both the
+    shipped heuristic and a custom library given through HIPBLASLT_TENSILE_LIBPATH.
+    Leaving the variable set during a benchmark run would measure the deployed
+    kernel instead of the candidate, and the reference run would report local
+    kernel indices that are not in the shipped MatchTable.
+    """
+    global _LOCAL_KERNEL_ENV_WARNED
+    env = os.environ.copy()
+    if env.pop("HIPBLASLT_LOCAL_KERNEL_LIBRARY", None):
+        if not _LOCAL_KERNEL_ENV_WARNED:
+            logger.warning(
+                "HIPBLASLT_LOCAL_KERNEL_LIBRARY is set; removing it from the "
+                "benchmark environment so deployed kernels do not affect results"
+            )
+            _LOCAL_KERNEL_ENV_WARNED = True
+    return env
+
 
 UNIQ_COLS = (
     "hipblaslt-Gflops", 
@@ -134,7 +157,7 @@ def run(
     def hipblaslt_bench(_bench_file: Path, _output_file: Path, _device: int):
         cmd = hipblaslt_path / "build/release/clients/hipblaslt-bench"
 
-        env = os.environ.copy()
+        env = _clean_bench_env()
         if bench_freq:
             env["HIPBLASLT_BENCH_FREQ"] = "true"
         if custom_lib_dir:

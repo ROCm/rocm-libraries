@@ -13,6 +13,7 @@ A comprehensive Python framework for optimizing General Matrix Multiply (GEMM) k
   - [Ductile-based Optimization](#1-ductile-based-optimization)
   - [Dense Search (Offline Tuning)](#2-dense-search-offline-tuning)
   - [Benchmark](#3-benchmark)
+  - [Deploy as Local Kernels](#4-deploy-as-local-kernels)
 - [Module Reference](#module-reference)
 - [Common Usage Patterns](#common-usage-patterns)
 - [Troubleshooting](#troubleshooting)
@@ -30,7 +31,7 @@ Generates the most optimized kernels for individual sizes and datatypes. There a
 
 2. **Optimization Phase** (`scripts/optimize.py`): Run GEMM kernel optimization → Benchmark → Filter → Create final library. There are different options to use (Genetic Algorithm for the best performance, or exhaustive kernel search across all possible kernel based on the yaml configuration file parameters for experiments).
 
-3. **Integration Phase**: Merge the optimized libraries into hipBLASLt → Install
+3. **Integration Phase**: Merge the optimized libraries into hipBLASLt → Install. Or skip the rebuild: `--deploy` loads the tuned kernels into an existing hipBLASLt (see [Deploy as Local Kernels](#4-deploy-as-local-kernels)).
 
 Note that the CLI merges steps 1 and 2 in one command. While we recommend the two-step approach (to review configurations before running optimization), you can use the CLI for a faster method. The instruction is in the following sections. 
 
@@ -63,7 +64,7 @@ hipBLASLt Logs → Search → Extract → Benchmark → Filter → Merge
                Benchmark  Kernels    Analysis   Library Integration
 ```
 
-2. **Integration Phase**: Merge the optimized libraries into hipBLASLt → Install
+2. **Integration Phase**: Merge the optimized libraries into hipBLASLt → Install, or use `--deploy` ([Deploy as Local Kernels](#4-deploy-as-local-kernels)).
 
 ### Benchmark Mode
 Runs hipblaslt-bench on a workload log without any tuning. Useful for measuring baseline performance or verifying results after integration.
@@ -127,6 +128,8 @@ geko/
 ├── concurrency/        # Multi-GPU concurrency management
 │   ├── runner.py       # Concurrent job execution
 │   └── utils.py        # Concurrency utilities
+├── deploy.py           # Deploy library logic as hipBLASLt local kernels
+├── _deploy_worker.py   # Child process that calls the hipBLASLt local kernel API
 ├── cli.py              # Command-line interface entry point
 ├── pipeline.py         # Workflow orchestration pipeline
 ├── schemas.py          # Data structures (GemmType, GemmConfig, etc.)
@@ -164,8 +167,10 @@ workdir/
 ├── results/                       # Performance analysis
 │   ├── raw_results.csv            # All benchmark data
 │   └── final_results.csv          # Filtered results
-└── final_libs/                    # Filtered optimized libraries
-    └── *.yaml                     # Individual libraries for integration
+├── final_libs/                    # Filtered optimized libraries
+│   └── *.yaml                     # Individual libraries for integration
+└── deploy/                        # With --deploy: local kernel library
+                                   # (see Deploy as Local Kernels)
 ```
 
 **Search Workflow Output:**
@@ -189,8 +194,10 @@ workdir/
 ├── results/                       # Performance analysis
 │   ├── raw_results.csv            # All benchmark data
 │   └── final_results.csv          # Filtered results
-└── final_libs/                    # Filtered optimized libraries
-    └── *.yaml                     # Individual libraries for integration
+├── final_libs/                    # Filtered optimized libraries
+│   └── *.yaml                     # Individual libraries for integration
+└── deploy/                        # With --deploy: local kernel library
+                                   # (see Deploy as Local Kernels)
 ```
 
 ---
@@ -416,6 +423,11 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 | `--search-profile {fast,balanced,thorough}` | `thorough` | Search profile bundling the `hipblaslt-bench --adaptive` timing knobs: `fast` (single dense pass, cheapest), `balanced` (two-stage: cheap screen + strict re-verify of its top-K candidates), or `thorough` (tightest convergence/ceiling knobs, most expensive). See `geko.search.SEARCH_PROFILES`. |
 | `--custom-lib-src PATH` | _none_ | Optional source logic directory used to build a reference custom library (`workdir/ref_build`) for summarize/search/analyze comparisons. |
 
+### `--tune` and `--search` option
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--deploy` | off | When the run completes, build `final_libs/` and deploy it as hipBLASLt local kernels in `<workdir>/deploy`, registered through the lowest of `--devices`. Needs hipBLASLt built with `HIPBLASLT_ENABLE_LOCAL_KERNELS=ON`; this is checked before the run starts. See [Deploy as Local Kernels](#4-deploy-as-local-kernels). |
+
 ### `--bench` options
 | Flag | Default | Description |
 |------|---------|-------------|
@@ -429,6 +441,7 @@ See [`tests/README.md`](tests/README.md) for further details on the test layout.
 - `--workload-log` and `--list` paths must exist.
 - `--inline` requires integer M, N, batch, K and `transA`/`transB` ∈ {`N`, `T`}.
 - `--arch` is required with `--tune`.
+- `--deploy` is only accepted with `--tune` or `--search`.
 - `--arch` is also required whenever `--inline ... MX` is used (needed to resolve the correct MX scale value).
 - `MX: True` (or an MX-only data type such as F4) combined with an ARCH that doesn't support Microscaling (e.g. the gfx942 family) raises an error.
 
@@ -596,6 +609,8 @@ cd "${HIPBLASLT_PATH}"
 invoke build --install-deps --clients --architecture gfx950 --skip-rocroller
 ```
 
+To use the tuned kernels without merging and rebuilding, see [Deploy as Local Kernels](#4-deploy-as-local-kernels).
+
 `TensileMergeLibrary` arguments: `--no_eff` skips efficiency calculations; `--force_merge True` forces merge on conflicts; the three positional args are original dir, new libs dir, output dir (same as original to update in place).
 
 `final_libs` and `full_libs` give every solution a new `SolutionUID`, including one copied from Origami. `merge_solutions`, which tune runs and which can also be run on its own, makes UIDs unique in the libraries it returns. After it merges solutions with the same `SolutionNameMin`, it keeps a unique, non-zero UID and replaces a missing, zero, malformed, or repeated one. It does not edit its input files. All three use `tensilelite.SolutionIdGen` from the installed `tensilelite` package. If that package cannot be imported, the step fails instead of keeping a copied UID. Tune and `prune_library` check for it before they start, so a missing package fails before any benchmark. `TensileMergeLibrary` matches `SolutionNameMin`. An existing Equality solution keeps its UID when that UID is unique and non-zero, and the incoming UID is ignored. A missing, zero, malformed, or duplicate base UID is replaced in the merged file. A new name, including an Origami copy, keeps its UID unless that value is already used in that merged file.
@@ -676,7 +691,7 @@ my_search/
 
 #### Integrate
 
-Same steps as Ductile Optimization — run `TensileMergeLibrary` then rebuild hipBLASLt with the contents of `my_search/final_libs`.
+Same steps as Ductile Optimization — run `TensileMergeLibrary` then rebuild hipBLASLt with the contents of `my_search/final_libs`. Or deploy `my_search/final_libs` as local kernels, with no rebuild: [Deploy as Local Kernels](#4-deploy-as-local-kernels).
 
 ---
 
@@ -707,6 +722,115 @@ Runs hipblaslt-bench on a workload without any tuning. Useful for measuring base
 ./bin/geko --bench --hipblaslt /path/to/rocm-libraries/projects/hipblaslt \
   --list my_gemm_config.yaml --devices=0
 ```
+
+---
+
+### 4. Deploy as Local Kernels
+
+Loads tuned kernels into an existing hipBLASLt, with no merge into the library logic and no rebuild. hipBLASLt keeps them in a directory, the local kernel library, and every process that sets `HIPBLASLT_LOCAL_KERNEL_LIBRARY` to that directory uses the tuned kernel for each tuned size. Other sizes are unaffected.
+
+**Requirement:** hipBLASLt built with `-DHIPBLASLT_ENABLE_LOCAL_KERNELS=ON`. The option is off by default and `invoke build` does not set it. To turn it on in an existing build tree:
+
+```bash
+cd /path/to/rocm-libraries/projects/hipblaslt
+cmake -DHIPBLASLT_ENABLE_LOCAL_KERNELS=ON build/release
+cmake --build build/release -j 64
+```
+
+The application must run with that same build.
+
+#### Option A: Deploy at the end of a tune or search run
+
+Add `--deploy` to `--tune` or `--search`:
+
+```bash
+./bin/geko --search --deploy --hipblaslt /path/to/rocm-libraries/projects/hipblaslt \
+  --workload-log hipblaslt-log-mask64.yaml --devices=0,1,2,3 --workdir my_search
+```
+
+When the run completes, `my_search/final_libs/` is deployed into `my_search/deploy/`, and the last lines printed are:
+
+```
+Tuned kernels deployed. To use them, set:
+
+    export HIPBLASLT_LOCAL_KERNEL_LIBRARY=/abs/path/to/my_search/deploy
+```
+
+Before the run starts, GEKO checks that hipBLASLt has local kernel support, so a run that could not deploy stops at once and not after hours of tuning. A run that finds no kernel better than the shipped ones writes no `final_libs/`; it then deploys nothing and says so.
+
+#### Option B: Deploy existing library logic (`scripts/integrate.py`)
+
+Deploys any directory of Equality library logic YAMLs, such as a `final_libs/` or `full_libs/` from an earlier run:
+
+```bash
+python scripts/integrate.py \
+    --hipblaslt /path/to/rocm-libraries/projects/hipblaslt \
+    --lib-logic my_search/final_libs/ \
+    --deploy-dir /path/to/local_kernel_library/ \
+    --device 0
+```
+
+**Options:**
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--lib-logic` | Directory of Equality library logic YAMLs, searched recursively | _required_ |
+| `--deploy-dir` | Local kernel library directory; created if missing | _required_ |
+| `--hipblaslt` | hipBLASLt checkout root, built with local kernel support | auto-detected, or `$GEKO_HIPBLASLT_PATH` |
+| `-d, --device` | HIP device index to register through | 0 |
+| `-v, --verbose` | Logging verbosity (0=WARNING, 1=INFO, 2=DEBUG) | 1 |
+
+The exit status is 0 only if every size was mapped and saved.
+
+#### What it does
+
+1. **Build**: `TensileCreateLibrary` builds the logic into `<deploy-dir>/geko_build/`, one `.dat` and `.co` pair per logic file.
+2. **Register**: each pair is passed to `hipblasLtLocalKernelRegister`, which returns one kernel index per solution.
+3. **Map**: for each `[M, N, batch, K]` in a file's `ExactLogic`, `hipblasLtLocalKernelSetExactMatch` maps the size to the kernel index of the solution that entry names.
+
+Steps 2 and 3 run in a child process with `HIPBLASLT_LOCAL_KERNEL_LIBRARY` set to the deploy directory, which is what makes hipBLASLt save them there.
+
+```
+deploy-dir/
+├── geko_build/                            # Replaced on each deploy
+│   ├── .geko_deploy                       # Marker so geko knows this is its directory
+│   ├── plan.json                          # What was sent to the registration worker
+│   ├── result.json                        # What the worker reported back
+│   └── 0_<stem>/                          # One subdirectory per library logic YAML
+│       ├── input/<stem>.yaml              # Copy of the source YAML
+│       ├── MatchTable.yaml                # Global index → SolutionIndex mapping
+│       └── library/library/<arch>/*.{dat.zlib,co}  # Built payload
+├── objects/                               # hipBLASLt: kernel libraries, named by content hash
+└── <arch>_CU<n>_ID<chip>/                 # hipBLASLt: one directory per kind of device
+    └── journal-<hipBLASLt build>          # Registrations and size mappings
+```
+
+`geko_build/` is not read by hipBLASLt and can be deleted after a deploy.
+
+#### Using the deployed kernels
+
+```bash
+export HIPBLASLT_LOCAL_KERNEL_LIBRARY=/abs/path/to/deploy-dir
+python my_application.py
+```
+
+To check that a size uses its tuned kernel, run it in `hipblaslt-bench` with `--print_kernel_info`: a local kernel has a solution index of 1610612736 (`0x60000000`) or higher.
+
+```bash
+HIPBLASLT_LOCAL_KERNEL_LIBRARY=/abs/path/to/deploy-dir \
+  /path/to/hipblaslt/build/release/clients/hipblaslt-bench -f matmul -r bf16_r --compute_type f32_r \
+  --transA T --transB N -m 4096 -n 1024 -k 8192 --print_kernel_info
+```
+
+#### Notes
+
+- **Kind of device.** Kernels are saved for the kind of device they were registered through: architecture, compute unit count and chip ID. One device of each kind is enough; on a machine with two kinds of GPU, deploy once per kind into the same directory.
+- **hipBLASLt build.** The journal is named after the hipBLASLt version and commit. A different build of hipBLASLt ignores it, so deploy again after rebuilding or upgrading hipBLASLt.
+- **Directory permissions.** hipBLASLt only uses a local kernel library that the running user owns and that is not group- or world-writable. GEKO creates the directory with mode 0755 whatever the umask, and refuses an existing one hipBLASLt would not accept. The variable must hold an absolute path; GEKO prints one.
+- **Deploying again.** Deploying the same logic again changes nothing. Deploying other logic into the same directory adds to it, and a size deployed before takes the newer kernel. Logic whose solutions have no `SolutionUID` (written by an older GEKO) is given new UIDs each time it is built, so each deploy of it adds another copy of its kernels; the newest is used.
+- **Input.** Only Equality logic can be deployed, since only it names a kernel for an exact size. Every YAML under `--lib-logic` must be Equality logic for one architecture.
+- **Grouped GEMM** is not served by local kernels yet. Grouped logic is deployed, with a warning, but grouped calls do not use it.
+- **Removing.** Unset the variable, or delete the directory.
+
 ---
 
 ## Module Reference
