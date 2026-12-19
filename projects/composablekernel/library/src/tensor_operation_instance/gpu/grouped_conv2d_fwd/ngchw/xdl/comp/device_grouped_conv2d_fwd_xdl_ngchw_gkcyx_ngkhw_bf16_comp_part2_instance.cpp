@@ -29,11 +29,11 @@ void add_device_grouped_conv2d_fwd_xdl_ngchw_gkcyx_ngkhw_bf16_comp_part2_instanc
 #if 0 // TODO: Improve compilation time and enable these instances
         add_device_operation_instances(
             instances,
-            device_grouped_conv_fwd_xdl_bf16_comp_instances_part2<2,
+            device_grouped_conv_fwd_xdl_comp_instances_part2<2,
                                                                   NGCHW,
                                                                   GKCYX,
                                                                   Empty_Tuple,
-                                                                  NGKHW,
+                                                                  NGKHW, BF16,
                                                                   ConvFwdDefault>{});
 #endif
     }
