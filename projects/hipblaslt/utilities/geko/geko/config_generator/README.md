@@ -154,9 +154,9 @@ python3 scripts/generate_buildable_mis.py --hipblaslt /path/to/hipblaslt --arch 
   --types B:B:S H:H:S F8:B:S --layouts TN NN NT TT --workers 64
 ```
 
-An MI for which TensileLite refused every setting before code generation was never measured, so the list keeps
-it (`Verdict.unmeasured`) rather than risking a false exclusion. MI Designer warns when a list is older than
-7 days (`BUILDABLE_LIST_MAX_AGE_DAYS`) and ignores a list whose `Architecture`/`GemmType` headers do not match.
+An MI for which TensileLite refused every setting without native resource-overflow evidence is kept (`uncertain`)
+rather than risking a false exclusion. MI Designer warns when a list is older than 7 days
+(`BUILDABLE_LIST_MAX_AGE_DAYS`) and ignores a list whose `Architecture`/`GemmType` headers do not match.
 
 ---
 
@@ -193,7 +193,7 @@ flowchart LR
 | [`sizes.py`](sizes.py) | Size list vs grid sources |
 | [`mi_designer.py`](mi_designer.py) | MI / macro-tile exploration for each size |
 | [`mi_candidates.py`](mi_candidates.py) | Candidate MIs: geko's tiling rules, and the buildable-MI lists MI Designer reads |
-| [`buildability/`](buildability/__init__.py) | TensileLite code-generation check behind the buildable-MI lists (used by `scripts/generate_buildable_mis.py`) |
+| [`mi_probe.py`](mi_probe.py), [`mi_grid.py`](mi_grid.py) | CPU-only TensileLite source-generation probe and deterministic two-tier witness grid behind the buildable-MI lists (used by `scripts/generate_buildable_mis.py`) |
 | [`fork_params/`](fork_params/) | Per-`ARCH` (and generic vs heuristic) parameter and post-process implementations |
 | [`fork_param_generator.py`](fork_param_generator.py) | Combines MI design, optimization params, post-processor |
 | [`cluster_sizes.py`](cluster_sizes.py), [`config_merger.py`](config_merger.py) | Clustering and merging fork params under kernel limits |

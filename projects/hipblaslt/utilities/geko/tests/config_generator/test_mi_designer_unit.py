@@ -103,32 +103,28 @@ def test_list_whose_headers_name_another_gemm_type_is_not_used(monkeypatch, tmp_
 
 
 def test_generated_lists_read_back_even_when_no_mi_builds(tmp_path: Path) -> None:
-    from geko.config_generator import buildability as B
+    from geko.config_generator import mi_grid
 
     mi = (16, 16, 4, 1, 1, 1, 1, 4, 1)
-    built = B.Verdict(mi, True, "core", 1)
-    rejected = B.Verdict((16, 16, 4, 1, 1, 1, 2, 4, 1), False, "", 9, overflow=0.1, reason="too many vgprs")
-    for verdicts, listed in (([built, rejected], [mi]), ([rejected], [])):
+    rejected = (16, 16, 4, 1, 1, 1, 2, 4, 1)
+    for verdicts, listed in (({mi: "built", rejected: "excluded"}, [mi]), ({rejected: "excluded"}, [])):
         path = tmp_path / "SSS_NN.yaml"
-        B.write_buildable_list(path, verdicts, arch="gfx950", gemm_name="SSS_NN",
-                               source="rocm-libraries 0123456789, 2026-12-18")
+        result = mi_grid.Classification("gfx950", "SSS_NN", verdicts, 1, 1)
+        mi_grid.write_mi_list(path, result, source="rocm-libraries 0123456789, 2026-12-18")
         bl = mi_candidates.load_buildable_list(path)
         assert bl.mis == listed
         assert bl.generated == datetime.date(2026, 12, 18)
 
 
 def test_mi_refused_without_a_measured_kernel_stays_listed(tmp_path: Path) -> None:
-    from geko.config_generator import buildability as B
+    from geko.config_generator import mi_grid
 
     built, refused, over = (16, 16, 4, 1, 1, 1, 1, 4, 1), (16, 16, 4, 1, 1, 1, 2, 4, 1), (16, 16, 4, 1, 1, 1, 3, 4, 1)
-    verdicts = [
-        B.Verdict(refused, False, "", 0, reason="TDMFuse=1 needs more than one wave: use TDMFuse=0"),
-        B.Verdict(built, True, "core", 1),
-        B.Verdict(over, False, "", 9, overflow=0.1, reason="too many vgprs"),
-    ]
+    result = mi_grid.Classification(
+        "gfx950", "SSS_NN", {refused: "uncertain", built: "built", over: "excluded"}, 1, 1,
+    )
     path = tmp_path / "SSS_NN.yaml"
-    B.write_buildable_list(path, verdicts, arch="gfx950", gemm_name="SSS_NN",
-                           source="rocm-libraries 0123456789, 2026-12-18")
+    mi_grid.write_mi_list(path, result, source="rocm-libraries 0123456789, 2026-12-18")
     bl = mi_candidates.load_buildable_list(path)
     assert bl.mis == [refused, built]
 
