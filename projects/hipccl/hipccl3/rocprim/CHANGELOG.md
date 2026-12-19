@@ -50,6 +50,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+* Fixed an issue where host and device compilation passes instantiated different `trampoline_kernel` specializations, which could cause aborts or LLVM profile errors when compiling with `-fprofile-instr-generate -fcoverage-mapping`.
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
 * Fixed a race in `rocprim::topk` and `rocprim::topk_pairs` with `Stable = false` where the last block could read an incomplete global histogram, which could return a wrong result and write past the `K` output elements. The histogram is now published and read with device-scope fences.
