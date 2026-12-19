@@ -81,7 +81,7 @@ from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
-    emitFusedA2ADirectPrologue
+    emitFusedA2ADirectPrologue, emitFusedRSGate, emitFusedRSRecvWait
 from .Components.Subtile import SubtileModTileStore
 from .Components.Subtile.SubtileScaleEmit import modTileDim, modTileRequire, OddScaleSchemeError
 from .Components.Signature import FUSED_A2A_A2AGEMM_DONE_OFFSET, FUSED_A2A_A2AGEMM_FLAG_OFFSET, \
@@ -129,7 +129,7 @@ from .Common.Utilities import complexWmmaSplitSupported as _complexWmmaSplitSupp
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
 from .Common.RegisterPool import RegisterPool, allocTmpGpr, allocTmpGprList, tmpGprStart
 from .Components.WorkGroupMappingAlgos import DefaultWGM, wgmXCC, SpaceFillingCurveWalk, \
-  FusedA2AWgRemap, clusterRemapEnabled
+  FusedA2AWgRemap, FusedRSWgRemap, clusterRemapEnabled
 
 from .KernelWriter import KernelWriter, ABMatrixInfo, StateValues, numVgprBufferFor
 from .SolutionStructs.Naming import getKernelFileBase, getKernelNameMin
@@ -5609,7 +5609,9 @@ class KernelWriterAssembly(KernelWriter):
 
     # Start of WGM algos
     sgprWGM = "WGM"
-    if len(kernel["SpaceFillingAlgo"]):
+    if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+      module.add(FusedRSWgRemap(self, kernel))
+    elif len(kernel["SpaceFillingAlgo"]):
       module.addComment0("Start of Generic WGM algo")
       self.states.WGMTransformLevels = len(kernel["SpaceFillingAlgo"])
       module.add(SpaceFillingCurveWalk(self, kernel, sgprWGM))
@@ -5623,12 +5625,14 @@ class KernelWriterAssembly(KernelWriter):
     # up host-side, but those padded work-groups s_endpgm in the prologue
     # (clusterPadEarlyExit).
     if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
-      from .Components.GlobalWriteBatch import emitFusedA2ACounterPtrLatch, \
-        emitFusedA2ANShardLatch
       module.add(FusedA2AWgRemap(self, kernel))
+    if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
       module.add(SMulI32(dst=sgpr("FusedTotalWGs"), src0=sgpr("NumWorkGroups0"),
                          src1=sgpr("NumWorkGroups1"),
                          comment="FusedTotalWGs = NumWorkGroups0 * NumWorkGroups1 (counter3 election target)"))
+    if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+      from .Components.GlobalWriteBatch import emitFusedA2ACounterPtrLatch, \
+        emitFusedA2ANShardLatch
       emitFusedA2ACounterPtrLatch(module, self, "FusedCounterPtr", "FusedTokenTiles")
       emitFusedA2ANShardLatch(module, self, "FusedNShard")
 
@@ -23187,6 +23191,8 @@ class KernelWriterAssembly(KernelWriter):
         module.add(VMovB32(dst=vgpr("AmaxOut"), src="0"))
     if self.states.numStoreSgprToLoad or self.states.numStoreSgprToLoad2: # Wait for kernel args
       module.add(SWaitCnt(kmcnt=0, comment="wait for %u bytes of kern args."%((self.states.numStoreSgprToLoad+self.states.numStoreSgprToLoad2) * 4)))
+    if kernel["ProblemType"]["FusedA2A"] == "GemmRS":
+      self.states.fusedRSRecvSgprs = emitFusedRSRecvWait(module, self)
 
     if not noGSUBranch:
       labelMB = Label(self.labels.getNameInc("GW_MB"), comment="Global Write MB")
@@ -24333,6 +24339,10 @@ class KernelWriterAssembly(KernelWriter):
     kernel["GlobalSplitU"] = gsuBackup
     kernel["_GlobalAccumulation"] = gsuAccumBackup
     self.states.bpeCexternal = bpeCexternalBackup
+    if self.states.fusedRSRecvSgprs is not None:
+      for sgprIdx in self.states.fusedRSRecvSgprs:
+        self.sgprPool.checkIn(sgprIdx)
+      self.states.fusedRSRecvSgprs = None
     return module, deferredGSU0
 
   def getMBSKGSUTotal(self, kernel):
@@ -24657,6 +24667,10 @@ class KernelWriterAssembly(KernelWriter):
     ss = StoreState(self, kernel, gwvw, edge, beta, atomic, element,
                     vectorDataTypes, dim=factorDim,
                     emitGateResidual=emitGateResidual)
+    ssRecv = None
+    if kernel["ProblemType"]["FusedA2A"] == "GemmRS" and kernel["GlobalSplitU"] == 1:
+      ssRecv = StoreState(self, kernel, gwvw, edge, beta, atomic, element, vectorDataTypes, dim=factorDim,
+                          emitGateResidual=emitGateResidual, fusedRSRecv=True)
     # New store arm: any dwordx4 base hoisted in a previous arm is unreachable from here.
     self.states.subtileStoreArmId += 1
     # Each arm re-derives SrdD from the tile origin, so the rows an absolutely
@@ -24671,6 +24685,10 @@ class KernelWriterAssembly(KernelWriter):
 
     numElementsPerBatch, nBatchesPerRow, numBatches, numSgprs = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ss, beta, edge,
                                                                                        storeRemap)
+    if ssRecv is not None:
+      recvBatching = self.refineOccupancy(kernel, atomic, element, actPCMaxTempSgpr_, gwvw, maxVgprs, ssRecv, beta, edge,
+                                          storeRemap)
+      numSgprs = max(numSgprs, recvBatching[3])
 
     # set atomicW after we potentially resize GWVW
     atomicW = min(gwvw, self.getVectorAtomicWidth(kernel))
@@ -24809,7 +24827,10 @@ class KernelWriterAssembly(KernelWriter):
         # single hoisted runtime gate, so factor the body into a closure that returns
         # a Module (rather than adding directly to actLoopModule) and can be replayed
         # from the same codegen-state after an explicit ss/biasLocalBarrierInit reset.
-        def _emit_batch_loop():
+        def _emit_batch_loop(ss=ss, numElementsPerBatch=numElementsPerBatch, nBatchesPerRow=nBatchesPerRow,
+                             numBatches=numBatches, numBatchesCLS=numBatchesCLS,
+                             next_firing_per_batch=next_firing_per_batch,
+                             next_rowInc_per_batch=next_rowInc_per_batch):
           nonlocal biasLocalBarrierInit
           m = Module("storeBatchLoop")
           # codeAccVgprRead / codeMulAlpha are consumed in-place (popFirstItem) by
@@ -24842,19 +24863,28 @@ class KernelWriterAssembly(KernelWriter):
             biasLocalBarrierInit = True
           return m
 
-        if kernel["ProblemType"]["FusedA2A"] == "GemmA2A":
+        if kernel["ProblemType"]["FusedA2A"] in ("GemmA2A", "GemmRS"):
           # Hoist the PUSH/local dispatch gate out of the per-store body: emit ONE
           # runtime gate, then the whole store body twice -- once with only the PUSH
           # version (mode "PUSH"), once with only the local version (mode "LOCAL").
           # Between the two passes, roll back the codegen-time StoreState (ss) and
           # biasLocalBarrierInit to the batch-loop start so the LOCAL pass regenerates
           # identical addresses/waitcnts from the same starting state.
-          localLabel = Label(self.labels.getNameInc("fusedA2A_hoist_local"),
-                             "fused-A2A hoisted: WG>=AM_tiles -> local")
-          afterLabel = Label(self.labels.getNameInc("fusedA2A_hoist_after"),
-                             "fused-A2A hoisted: after PUSH/local")
-          direct = self._fusedA2ADirectEligible(kernel, edge, vectorWidth)
-          emitFusedA2AGate(actLoopModule, self, localLabel.getLabelName())
+          # GemmRS: the gate reads FusedRSDst and the second pass is "RECV".
+          gemmRS = kernel["ProblemType"]["FusedA2A"] == "GemmRS"
+          if gemmRS:
+            localLabel = Label(self.labels.getNameInc("fusedRS_hoist_recv"), "")
+            afterLabel = Label(self.labels.getNameInc("fusedRS_hoist_after"), "")
+            emitFusedRSGate(actLoopModule, localLabel.getLabelName())
+            self.states.fusedRSTallyLabel = Label(self.labels.getNameInc("fusedRS_counter3"), "")
+            direct = False
+          else:
+            localLabel = Label(self.labels.getNameInc("fusedA2A_hoist_local"),
+                               "fused-A2A hoisted: WG>=AM_tiles -> local")
+            afterLabel = Label(self.labels.getNameInc("fusedA2A_hoist_after"),
+                               "fused-A2A hoisted: after PUSH/local")
+            direct = self._fusedA2ADirectEligible(kernel, edge, vectorWidth)
+            emitFusedA2AGate(actLoopModule, self, localLabel.getLabelName())
           # self.states outlives this call, so a mid-pass raise would otherwise leak
           # "PUSH"/"LOCAL" into a subsequent kernel.
           try:
@@ -24878,14 +24908,21 @@ class KernelWriterAssembly(KernelWriter):
             biasLocalBarrierInit = False
             actLoopModule.add(localLabel)
             # LOCAL pass
-            self.states.fusedA2ADispatchMode = "LOCAL"
-            actLoopModule.add(_emit_batch_loop())
+            self.states.fusedA2ADispatchMode = "RECV" if gemmRS else "LOCAL"
+            if ssRecv is not None:
+              recvEPB, recvBPR, recvBatches, _ = recvBatching
+              actLoopModule.add(_emit_batch_loop(ssRecv, recvEPB, recvBPR, recvBatches, recvBatches,
+                                                 [0] * recvBatches, [0] * recvBatches))
+            else:
+              actLoopModule.add(_emit_batch_loop())
             actLoopModule.add(afterLabel)
+            assert self.states.fusedRSTallyLabel is None, "the GemmRS RECV pass placed no counter3 tally"
           finally:
             self.states.fusedA2ADispatchMode = "BOTH"
             if self.states.fusedA2ADirect is not None:
               self.states.fusedA2ADirect.checkIn(self)
               self.states.fusedA2ADirect = None
+            self.states.fusedRSTallyLabel = None
         else:
           actLoopModule.add(_emit_batch_loop())
 
