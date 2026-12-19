@@ -14,6 +14,9 @@
 namespace hipblaslt_py
 {
 
+    // Bytes per element of a type DeviceArray holds, or 0 for one it doesn't.
+    size_t host_itemsize(hipDataType dtype);
+
     // A block of device memory holding one hipDataType. Every copy checks the host buffer's
     // byte count against it; the dtype checks happen where the host array arrives.
     class DeviceArray
@@ -25,6 +28,12 @@ namespace hipblaslt_py
         DeviceArray& operator=(const DeviceArray&) = delete;
 
         void free();
+        // Holds the array against free() (and copies) while a call outside the bindings uses its
+        // memory.
+        std::mutex& mutex() const
+        {
+            return mu_;
+        }
         void copy_from_host(const void* src, std::size_t nbytes);
         void copy_to_host(void* dst, std::size_t nbytes) const;
 
