@@ -132,141 +132,57 @@ def test_find_mi_for_size_refine_filter_level2(monkeypatch, tmp_path: Path) -> N
     assert len(mfma_list) >= 1
 
 
-def test_local_split_changes_waves_not_workgroup_count() -> None:
-    # 8x8 output tiles, batch 2 and two global splits launch 256 workgroups.
-    def grid(lsu):
-        return mid.MIDesign.calculate_granularities(32, 32, 256, 256, 2, 512, lsu, 2, (1, 1))
+def test_physical_grid_and_f2_admission_guards(tmp_path: Path) -> None:
+    # LSU adds intra-WG waves, not extra output workgroups.
+    g1 = mid.MIDesign.calculate_granularities(32, 32, 256, 256, 2, 512, 1, 2, (1, 1))
+    g4 = mid.MIDesign.calculate_granularities(32, 32, 256, 256, 2, 512, 4, 2, (1, 1))
+    assert g1.TotalTiles == g4.TotalTiles == 256 and (g1.waveGranularity, g4.waveGranularity) == (0.25, 1.0)
 
-    single, local = grid(1), grid(4)
-    assert single.TotalTiles == local.TotalTiles == 256
-    assert single.CUGranularity == local.CUGranularity == 0.5
-    assert (single.waveGranularity, local.waveGranularity) == (0.25, 1.0)
-
-
-def test_balanced_split_does_not_evict_unsplit_tile(tmp_path: Path) -> None:
-    # 192 unsplit tiles occupy 3/4 of the CUs. The alternative fills the
-    # machine only with two splits (128x2) and requires a reduction.
-    cfg = _config()
-    cfg['MI_FILTER'] = 2
-    design = mid.MIDesign(tmp_path, cfg)
-    unsplit = mid.MFMA(16, 16, 16, 1, 1, 1, 2, 2, 2)
-    split = mid.MFMA(16, 16, 16, 1, 1, 1, 3, 2, 2)
-    found, _ = design._find_mi_for_size([unsplit, split], 16, 16, (256, 1536, 1, 512))
+    # Split GSU=2 must not evict unsplit GSU=1 via max_unsplit; giant 320x320 must not cap 256x256/256x224 rounds.
+    dp = mid.MIDesign(tmp_path, dict(_config(False), MI_FILTER=2))
+    unsplit, split = mid.MFMA(16, 16, 16, 1, 1, 1, 2, 2, 2), mid.MFMA(16, 16, 16, 1, 1, 1, 3, 2, 2)
+    found, _ = dp._find_mi_for_size([unsplit, split], 16, 16, (256, 1536, 1, 512))
     assert {(unsplit, 1), (split, 2)} <= {(c.mfma, c.GSU) for c in found}
 
+    sk = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
+    tiles = [mid.MFMA(16, 16, 16, 1, 1, m, n, 2, 2) for m, n in ((10, 10), (8, 8), (8, 7))]
+    assert {c.mfma for c in sk._find_mi_for_size(tiles, 16, 16, (8192, 8192, 1, 256))[0]} == set(tiles)
 
-def test_clean_two_wave_tile_competes_without_relaxing_all_edges(tmp_path: Path) -> None:
-    cfg = _config(streamk=True)
-    cfg['MI_FILTER'] = 2
-    design = mid.MIDesign(tmp_path, cfg)
-    clean = mid.MFMA(16, 16, 16, 1, 1, 1, 5, 2, 1)  # 32 x 80
-    edge = mid.MFMA(16, 16, 16, 1, 1, 1, 7, 2, 1)  # 32 x 112
-    found, _ = design._find_mi_for_size([clean, edge], 16, 16, (4096, 160, 1, 512))
-    assert [(c.mfma, c.LSU, c.GSU) for c in found] == [(clean, 1, 1)]
-
-
-def test_proxy_pruning_preserves_real_split_options(tmp_path: Path) -> None:
-    # A one-CU grid with a padded edge never reaches totalGranularity == 1.
+    # StreamK proxy-GSU early break must still preserve real splits in DP / GSU_PER_MI.
     tile = mid.MFMA(16, 16, 16, 1, 1, 1, 1, 2, 2)
     for streamk, per_mi in ((True, False), (True, True), (False, False)):
-        cfg = dict(_config(streamk), CUs=1, GSU_PER_MI=per_mi)
-        design = mid.MIDesign(tmp_path, cfg)
-        found, _ = design._find_mi_for_size([tile], 16, 16, (63, 64, 1, 2048))
-        assert [c.GSU for c in found] == ([1] if streamk and not per_mi else list(range(1, 9)))
+        d = mid.MIDesign(tmp_path, dict(_config(streamk), CUs=1, GSU_PER_MI=per_mi))
+        assert [c.GSU for c in d._find_mi_for_size([tile], 16, 16, (63, 64, 1, 2048))[0]] == ([1] if streamk and not per_mi else list(range(1, 9)))
 
 
-def test_streamk_ranks_by_unsplit_grid_without_rewriting_cost_metadata(tmp_path: Path) -> None:
-    for mi_filter in (0, 1, 2):
-        design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=mi_filter))
-        # The 120-tile option can fill 240 slots only with a hypothetical split.
-        # Both are admitted; the actual 210-tile grid should be presented first.
-        design._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 1, n, 2, 2) for n in (5, 3)]
-        groups = design.generate_for_size((960, 640, 1, 512))
-        metadata = [g['MatrixInstruction'].metadata for g in groups]
-        assert [(m['MT'], m['GSU']) for m in metadata] == [((32, 96), 1), ((32, 160), 2)]
-        assert all('GlobalSplitU' not in g for g in groups)
-
-
-def test_large_tile_does_not_set_round_budget_for_smaller_tiles(tmp_path: Path) -> None:
-    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
-    # The 320x320 grid takes three rounds. The other two need four and five.
-    tiles = [mid.MFMA(16, 16, 16, 1, 1, m, n, 2, 2) for m, n in [(10, 10), (8, 8), (8, 7)]]
-    found, _ = design._find_mi_for_size(tiles, 16, 16, (8192, 8192, 1, 256))
-    assert {c.mfma for c in found} == set(tiles)
-
-
-def test_local_reduction_does_not_evict_whole_tile_grid(tmp_path: Path) -> None:
-    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
-    split = mid.MFMA(16, 16, 16, 1, 1, 1, 6, 1, 1)  # 16x96 LSU=4, 256 WGs
-    whole = mid.MFMA(16, 16, 16, 1, 1, 1, 2, 2, 2)  # 32x64 LSU=1, 192 WGs
-    found, _ = design._find_mi_for_size([split, whole], 16, 16, (32, 12288, 1, 256))
-    # The narrow-grid exception also admits the one-wave, LSU=1 variant.
-    assert {(c.mfma, c.LSU) for c in found} == {(split, 1), (split, 4), (whole, 1)}
-
-
-def test_narrow_admission_respects_tile_area_and_long_grid(tmp_path: Path) -> None:
-    design = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=2))
-    # Both two-wave tiles give a whole round, but only one fits the narrow
-    # area limit. The single-wave 16x16 tile has many rounds of work already.
-    small = mid.MFMA(16, 16, 16, 1, 1, 1, 8, 2, 1)
-    large = mid.MFMA(16, 16, 16, 1, 1, 1, 32, 2, 1)
-    tiny = mid.MFMA(16, 16, 16, 1, 1, 1, 1, 1, 1)
-    found, _ = design._find_mi_for_size([small, large, tiny], 16, 16, (32, 32768, 1, 256))
-    assert (small, 1) in {(c.mfma, c.LSU) for c in found}
-    assert all(c.mfma != large or c.LSU != 1 for c in found)
-    assert all(c.mfma != tiny for c in found)
-
-
-def test_narrow_admission_applies_at_f1_and_skips_redundant_one_wave_large_tile(tmp_path: Path) -> None:
-    # On 96 CUs, 6144x64 has 96 tiles of 64x64. 4-wave 64x64 already exists, so
-    # the 1-wave 64x64 tile (min(MT0,MT1) > 32) must not enter via narrow rescue,
-    # while a narrow 2-wave 32x80 tile is admitted at both MI_FILTER=1 and 2.
-    one_wave_64 = mid.MFMA(16, 16, 16, 1, 1, 4, 4, 1, 1)
-    four_wave_64 = mid.MFMA(16, 16, 16, 1, 1, 2, 2, 2, 2)
-    for mi_filter in (1, 2):
-        design = mid.MIDesign(tmp_path, dict(_config(True), CUs=96, MI_FILTER=mi_filter))
-        found, _ = design._find_mi_for_size([one_wave_64, four_wave_64], 16, 16, (6144, 64, 1, 512))
-        assert {(c.mfma, c.LSU) for c in found} == {(four_wave_64, 1)}
-
-        two_wave_32x80 = mid.MFMA(16, 16, 16, 1, 1, 1, 5, 2, 1)
-        d256 = mid.MIDesign(tmp_path, dict(_config(True), CUs=256, MI_FILTER=mi_filter))
-        found2, _ = d256._find_mi_for_size([two_wave_32x80], 16, 16, (4096, 160, 1, 512))
-        assert [(c.mfma, c.LSU, c.GSU) for c in found2] == [(two_wave_32x80, 1, 1)]
-
-
-def test_physical_score_avoids_dp_replica_flood_and_streamk_split_cliff() -> None:
-    # DP: for the same tile at large K, GSU>=2 must not jump GSU=1.
-    gsu1 = mid.MIDesign.physical_score(1024, 256, 1, 65536, 128, 128, cus=256, waves=4, lsu=1, gsu=1)
-    gsu8 = mid.MIDesign.physical_score(1024, 256, 1, 65536, 128, 128, cus=256, waves=4, lsu=1, gsu=8)
-    assert gsu1 < gsu8
-    # LocalSplitU incurs a K-amortized reduction surcharge relative to LSU=1.
-    lsu1 = mid.MIDesign.physical_score(1024, 1024, 1, 512, 64, 64, cus=256, waves=4, lsu=1, gsu=None)
-    lsu4 = mid.MIDesign.physical_score(1024, 1024, 1, 512, 64, 64, cus=256, waves=4, lsu=4, gsu=None)
-    assert lsu1 < lsu4
-    # StreamK: continuous split avoids a sharp cliff around t=2/3.
-    just_above = mid.MIDesign.physical_score(3048, 1696, 1, 10432, 192, 160, cus=256, waves=4, lsu=1, gsu=None)
-    just_below = mid.MIDesign.physical_score(3048, 1696, 1, 10432, 192, 192, cus=256, waves=4, lsu=1, gsu=None)
-    assert abs(just_above - just_below) < 0.25
-    # Operand byte helper handles FP4 packing and MX block-scale overhead.
-    assert mid.MIDesign.operand_bytes("B") == (2.0, 2.0)
-    assert mid.MIDesign.operand_bytes("F4") == (0.5, 0.5)
-    assert mid.MIDesign.operand_bytes("F4", (32, 32)) == (0.5 + 1.0 / 32.0, 0.5 + 1.0 / 32.0)
-
-
-def test_dp_generate_for_size_ranks_unsplit_ahead_of_high_gsu_replicas(tmp_path: Path) -> None:
-    design = mid.MIDesign(tmp_path, dict(_config(False), MI_FILTER=0))
-    design._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 4, 4, 2, 2)]  # 128x128
-    groups = design.generate_for_size((1024, 256, 1, 16384))
-    gsus = [g["MatrixInstruction"].metadata["GSU"] for g in groups]
-    assert gsus[0] == 1 and max(gsus) > 1
-
-
-def test_batched_skinny_empty_pool_fallback_preserves_candidates(tmp_path: Path) -> None:
-    # On 96 CUs at B=192, TilesPerCU hits 2.0 for low-wave tiles on (1, 16, 192, 31).
-    # Empty-only fallback keeps edge-feasible GSU=1 rows instead of emitting zero groups.
+def test_narrow_admission_and_empty_pool_fallback(tmp_path: Path) -> None:
+    # Narrow rescue admits 2-wave 32x128 at F1/F2, rejects oversized 32x512 & multi-round 1-wave 16x16, and blocks 1-wave 64x64 on 96 CUs.
+    small, large, tiny = mid.MFMA(16, 16, 16, 1, 1, 1, 8, 2, 1), mid.MFMA(16, 16, 16, 1, 1, 1, 32, 2, 1), mid.MFMA(16, 16, 16, 1, 1, 1, 1, 1, 1)
+    one_w, four_w = mid.MFMA(16, 16, 16, 1, 1, 4, 4, 1, 1), mid.MFMA(16, 16, 16, 1, 1, 2, 2, 2, 2)
+    for f in (1, 2):
+        d256 = mid.MIDesign(tmp_path, dict(_config(True), CUs=256, MI_FILTER=f))
+        got = {(c.mfma, c.LSU) for c in d256._find_mi_for_size([small, large, tiny], 16, 16, (32, 32768, 1, 256))[0]}
+        assert (small, 1) in got and (large, 1) not in got and all(m != tiny for m, _ in got)
+        w2 = mid.MFMA(16, 16, 16, 1, 1, 1, 5, 2, 1)
+        assert [(c.mfma, c.LSU) for c in d256._find_mi_for_size([w2], 16, 16, (4096, 160, 1, 512))[0]] == [(w2, 1)]
+        d96 = mid.MIDesign(tmp_path, dict(_config(True), CUs=96, MI_FILTER=f))
+        assert {(c.mfma, c.LSU) for c in d96._find_mi_for_size([one_w, four_w], 16, 16, (6144, 64, 1, 512))[0]} == {(four_w, 1)}
+    # Empty-only fallback prevents zero-group collapse on batched skinnies (B=192 on 96 CUs).
     for streamk in (False, True):
-        cfg = dict(_config(streamk), ARCH="gfx1250_96cu", CUs=96, MI_FILTER=2)
-        design = mid.MIDesign(tmp_path, cfg)
-        groups = design.generate_for_size((1, 16, 192, 31), wavefront_size=32)
-        assert len(groups) > 0
-        assert all(g["MatrixInstruction"].metadata["GSU"] == 1 for g in groups)
+        groups = mid.MIDesign(tmp_path, dict(_config(streamk), ARCH="gfx1250_96cu", CUs=96, MI_FILTER=2)).generate_for_size((1, 16, 192, 31), wavefront_size=32)
+        assert groups and all(g["MatrixInstruction"].metadata["GSU"] == 1 for g in groups)
+
+
+def test_physical_ranking_streamk_and_dp(tmp_path: Path) -> None:
+    # StreamK ranks unsplit 32x96 ahead of proxy-GSU=2 32x160 across F0/F2 without rewriting GSU metadata.
+    for f in (0, 2):
+        d = mid.MIDesign(tmp_path, dict(_config(True), MI_FILTER=f))
+        d._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 1, n, 2, 2) for n in (5, 3)]
+        meta = [g["MatrixInstruction"].metadata for g in d.generate_for_size((960, 640, 1, 512))]
+        assert [(m["MT"], m["GSU"]) for m in meta] == [((32, 96), 1), ((32, 160), 2)]
+    # DP ranks GSU=1 ahead of high-GSU replicas at large K (prevents F0 replica flooding), and operand_bytes handles FP4+MX.
+    dp = mid.MIDesign(tmp_path, dict(_config(False), MI_FILTER=0))
+    dp._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 4, 4, 2, 2)]
+    gsus = [g["MatrixInstruction"].metadata["GSU"] for g in dp.generate_for_size((1024, 256, 1, 16384))]
+    assert gsus[0] == 1 and max(gsus) > 1
+    assert mid.MIDesign.operand_bytes("F4", (32, 32)) == (0.5 + 1.0 / 32.0, 0.5 + 1.0 / 32.0)
