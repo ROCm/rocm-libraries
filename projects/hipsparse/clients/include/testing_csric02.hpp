@@ -235,6 +235,7 @@ void testing_csric02(Arguments argus)
     hipsparseStatus_t status_solve_1;
     hipsparseStatus_t status_solve_2;
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // csric02 analysis - host mode
@@ -295,10 +296,10 @@ void testing_csric02(Arguments argus)
 
 #ifndef __HIP_PLATFORM_NVIDIA__
         // Do not check pivots in cusparse
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1);
-        unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1);
-        unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_analysis_pivot_gold, &h_analysis_pivot_2));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &h_solve_pivot_gold, &h_solve_pivot_2));
 #endif
 
         if(h_analysis_pivot_gold == -1 && h_solve_pivot_gold == -1)
@@ -308,8 +309,9 @@ void testing_csric02(Arguments argus)
                 = (std::is_same<T, double>::value || std::is_same<T, hipDoubleComplex>::value)
                       ? 2e-10
                       : -1.0;
-            unit_check_near(1, nnz, 1, hcsr_val.data(), result_1.data(), rtol);
-            unit_check_near(1, nnz, 1, hcsr_val.data(), result_2.data(), rtol);
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result_1.data(), rtol));
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz, 1, hcsr_val.data(), result_2.data(), rtol));
+            verified = true;
         }
     }
 
@@ -353,16 +355,17 @@ void testing_csric02(Arguments argus)
         double gbyte_count = csric0_gbyte_count<T>(m, nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::solve_policy,
-                            hipsparse_solvepolicy2string(policy),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(argus,
+                                              verified,
+                                              p::csric02,
+                                              {{p::M, m}},
+                                              display_key_t::nnz,
+                                              nnz,
+                                              display_key_t::bandwidth,
+                                              gpu_gbyte,
+                                              display_key_t::time_ms,
+                                              get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

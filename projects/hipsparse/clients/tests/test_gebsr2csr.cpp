@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,13 +24,4 @@
 #include "test.hpp"
 #include "testing_gebsr2csr.hpp"
 
-TEST_ROUTINE(gebsr2csr,
-             conversion,
-             arg.M,
-             arg.N,
-             arg.row_block_dimA,
-             arg.col_block_dimA,
-             arg.baseA,
-             arg.baseB,
-             arg.dirA,
-             arg.graph_test);
+TEST_ROUTINE(gebsr2csr, conversion, arg, hipsparse_parameters::gebsr2csr.fields);

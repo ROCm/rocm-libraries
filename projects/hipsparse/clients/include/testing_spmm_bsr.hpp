@@ -453,8 +453,8 @@ void testing_spmm_bsr(Arguments argus)
                             ldc,
                             idx_base);
 
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)

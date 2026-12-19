@@ -23,6 +23,7 @@
 * ************************************************************************ */
 #pragma once
 
+#include "hipsparse_routine_parameters.hpp"
 #include "hipsparse_test_call.hpp"
 #include "hipsparse_test_check.hpp"
 #include "hipsparse_test_dispatch.hpp"
@@ -139,29 +140,21 @@ namespace
                 {
                 case hipsparse_test_dispatch_enum::t:
                 {
-                    s << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::t);
                     break;
                 }
 
                 case hipsparse_test_dispatch_enum::it:
-                {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
-                    break;
-                }
-                case hipsparse_test_dispatch_enum::ijt:
-                {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_indextype2string(arg.index_type_J) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
-                    break;
-                }
                 case hipsparse_test_dispatch_enum::spvv:
                 case hipsparse_test_dispatch_enum::gather:
                 case hipsparse_test_dispatch_enum::scatter:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::it);
+                    break;
+                }
+                case hipsparse_test_dispatch_enum::ijt:
+                {
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::ijt);
                     break;
                 }
                 case hipsparse_test_dispatch_enum::axpby:
@@ -172,23 +165,26 @@ namespace
                       << hipsparse_datatype2string(arg.compute_type);
                     break;
                 }
-                case hipsparse_test_dispatch_enum::ijabct_spmv:
+                case hipsparse_test_dispatch_enum::ijaxyt_spmv:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_indextype2string(arg.index_type_J) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.x_type) << '_'
-                      << hipsparse_datatype2string(arg.y_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::ijaxyt);
                     break;
                 }
-                case hipsparse_test_dispatch_enum::iabct_spmv:
+                case hipsparse_test_dispatch_enum::iaxyt_spmv:
                 {
-                    s << hipsparse_indextype2string(arg.index_type_I) << '_'
-                      << hipsparse_datatype2string(arg.a_type) << '_'
-                      << hipsparse_datatype2string(arg.x_type) << '_'
-                      << hipsparse_datatype2string(arg.y_type) << '_'
-                      << hipsparse_datatype2string(arg.compute_type);
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::iaxyt);
+                    break;
+                }
+                case hipsparse_test_dispatch_enum::ijabct_spmm:
+                case hipsparse_test_dispatch_enum::ijabct_sddmm:
+                {
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::ijabct);
+                    break;
+                }
+                case hipsparse_test_dispatch_enum::iabct_spmm:
+                case hipsparse_test_dispatch_enum::iabct_sddmm:
+                {
+                    hipsparse_test_name_suffix_generator(s, arg, hipsparse_parameters::iabct);
                     break;
                 }
                 }
@@ -384,65 +380,16 @@ namespace
     };
 
     template <hipsparse_test_enum::value_type ROUTINE>
-    struct hipsparse_test_ijabct_spmv_template
+    struct hipsparse_test_product_template
     {
         using check_t = hipsparse_test_check<ROUTINE>;
 
-        template <typename I      = int32_t,
-                  typename J      = int32_t,
-                  typename A      = float,
-                  typename X      = float,
-                  typename Y      = float,
-                  typename T      = float,
-                  typename ENABLE = void>
-        struct test_call : hipsparse_test_invalid
-        {
-        };
-
-        template <typename I, typename J, typename A, typename X, typename Y, typename T>
-        struct test_call<
-            I,
-            J,
-            A,
-            X,
-            Y,
-            T,
-            typename std::enable_if<check_t::template is_valid_type<I, J, A, X, Y, T>()>::type>
-            : hipsparse_test_template<ROUTINE>::template test_call_proxy<I, J, A, X, Y, T>
-        {
-        };
-
-        struct test : hipsparse_test_template<ROUTINE>::template test_proxy<test, test_call>
-        {
-        };
-    };
-
-    template <hipsparse_test_enum::value_type ROUTINE>
-    struct hipsparse_test_iabct_spmv_template
-    {
-        using check_t = hipsparse_test_check<ROUTINE>;
-
-        template <typename I      = int32_t,
-                  typename A      = float,
-                  typename X      = float,
-                  typename Y      = float,
-                  typename T      = float,
-                  typename ENABLE = void>
-        struct test_call : hipsparse_test_invalid
-        {
-        };
-
-        template <typename I, typename A, typename X, typename Y, typename T>
-        struct test_call<
-            I,
-            A,
-            X,
-            Y,
-            T,
-            typename std::enable_if<check_t::template is_valid_type<I, A, X, Y, T>()>::type>
-            : hipsparse_test_template<ROUTINE>::template test_call_proxy<I, A, X, Y, T>
-        {
-        };
+        // Forward I[, J], A, X, Y, T or I[, J], A, B, C, T in dispatch order.
+        template <typename... P>
+        using test_call = std::conditional_t<
+            check_t::template is_valid_type<P...>(),
+            typename hipsparse_test_template<ROUTINE>::template test_call_proxy<P...>,
+            hipsparse_test_invalid>;
 
         struct test : hipsparse_test_template<ROUTINE>::template test_proxy<test, test_call>
         {

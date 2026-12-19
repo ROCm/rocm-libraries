@@ -31,6 +31,7 @@ Tests:
   function: sddmm_csr_bad_arg
   indextype: *i32_i64
   precision: *single_double_precisions_complex_real
+  call_preprocess: true
 
 - name: sddmm_csr
   category: quick
@@ -50,6 +51,19 @@ Tests:
   orderB: [HIPSPARSE_ORDER_COL, HIPSPARSE_ORDER_ROW]
   baseC: [HIPSPARSE_INDEX_BASE_ZERO, HIPSPARSE_INDEX_BASE_ONE]
   sddmm_alg: [HIPSPARSE_SDDMM_ALG_DEFAULT]
+  call_preprocess: true
+
+- name: sddmm_csr_no_preprocess
+  category: quick
+  function: sddmm_csr
+  indextype: *i32
+  precision: *single_only_precisions
+  M: 50
+  N: 84
+  K: 5
+  alpha: 2.0
+  beta: 1.0
+  call_preprocess: false
 
 - name: sddmm_csr
   category: pre_checkin
@@ -69,6 +83,7 @@ Tests:
   orderB: [HIPSPARSE_ORDER_COL, HIPSPARSE_ORDER_ROW]
   baseC: [HIPSPARSE_INDEX_BASE_ZERO, HIPSPARSE_INDEX_BASE_ONE]
   sddmm_alg: [HIPSPARSE_SDDMM_ALG_DEFAULT]
+  call_preprocess: true
   filename: [nos1,
              nos2,
              nos3,
@@ -95,4 +110,5 @@ Tests:
   orderB: [HIPSPARSE_ORDER_COL, HIPSPARSE_ORDER_ROW]
   baseC: [HIPSPARSE_INDEX_BASE_ONE]
   sddmm_alg: [HIPSPARSE_SDDMM_ALG_DEFAULT]
+  call_preprocess: true
   filename: [shipsec1]

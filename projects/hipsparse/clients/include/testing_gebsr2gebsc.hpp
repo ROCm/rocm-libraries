@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -556,15 +556,17 @@ void testing_gebsr2gebsc(Arguments argus)
                                action,
                                base);
 
-        unit_check_general(1, nb + 1, 1, hbsc_from_device_col_ptr.data(), hbsc_col_ptr.data());
-        unit_check_general(1, nnzb, 1, hbsc_from_device_row_ind.data(), hbsc_row_ind.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nb + 1, 1, hbsc_col_ptr.data(), hbsc_from_device_col_ptr.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, nnzb, 1, hbsc_row_ind.data(), hbsc_from_device_row_ind.data()));
         if(action == HIPSPARSE_ACTION_NUMERIC)
         {
-            unit_check_general(1,
-                               nnzb * row_block_dim * col_block_dim,
-                               1,
-                               hbsc_from_device_val.data(),
-                               hbsc_val.data());
+            CHECK_UNIT_ERROR(unit_check_general(1,
+                                                nnzb * row_block_dim * col_block_dim,
+                                                1,
+                                                hbsc_val.data(),
+                                                hbsc_from_device_val.data()));
         }
     }
 
@@ -621,22 +623,20 @@ void testing_gebsr2gebsc(Arguments argus)
             = gebsr2gebsc_gbyte_count<T>(mb, nb, nnzb, row_block_dim, col_block_dim, action);
         double gpu_gbyte = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::Mb,
-                            mb,
-                            display_key_t::Nb,
-                            nb,
-                            display_key_t::nnzb,
-                            nnzb,
-                            display_key_t::row_block_dim,
-                            row_block_dim,
-                            display_key_t::col_block_dim,
-                            col_block_dim,
-                            display_key_t::action,
-                            hipsparse_action2string(action),
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::gebsr2gebsc,
+                                            {{p::M, m}, {p::N, n}},
+                                            display_key_t::Mb,
+                                            mb,
+                                            display_key_t::Nb,
+                                            nb,
+                                            display_key_t::nnzb,
+                                            nnzb,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 }
 

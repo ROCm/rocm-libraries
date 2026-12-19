@@ -221,8 +221,8 @@ static void call_spsm(hipsparseHandle_t&     handle,
     // or numerical pivot was encountered by the host reference).
     if(struct_pivot == -1 && numeric_pivot == -1)
     {
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
     }
 }
 
@@ -399,7 +399,8 @@ static void call_spsm_shared_buffer(hipsparseHandle_t&                       han
 
                         if(struct_pivot == -1 && numeric_pivot == -1)
                         {
-                            unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_out.data());
+                            CHECK_UNIT_ERROR(
+                                unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_out.data()));
                         }
                     }
                 }

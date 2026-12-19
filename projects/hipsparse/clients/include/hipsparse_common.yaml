@@ -217,6 +217,12 @@ Real precisions: &real_precisions
     { a_type: i8_r, b_type: i8_r, c_type: f32_r, compute_type: f32_r }
   - &float16_float16_float32_float32_abct_precision
     { a_type: f16_r, b_type: f16_r, c_type: f32_r, compute_type: f32_r }
+  - &float16_float16_float16_float32_abct_precision
+    { a_type: f16_r, b_type: f16_r, c_type: f16_r, compute_type: f32_r }
+  - &bfloat16_bfloat16_float32_float32_abct_precision
+    { a_type: bf16_r, b_type: bf16_r, c_type: f32_r, compute_type: f32_r }
+  - &bfloat16_bfloat16_bfloat16_float32_abct_precision
+    { a_type: bf16_r, b_type: bf16_r, c_type: bf16_r, compute_type: f32_r }
   - &int8_precision
     { a_type: i8_r, b_type: i8_r, c_type: i8_r, x_type: i8_r, y_type: i8_r, compute_type: i8_r }
   - &half_precision
@@ -330,6 +336,20 @@ SpMV mixed precisions: &spmv_mixed_precisions
   - *float32_cmplx32_cmplx32_cmplx32_axyt_precision
   - *float64_cmplx64_cmplx64_cmplx64_axyt_precision
 
+SpMM mixed precisions: &spmm_mixed_precisions
+  - *int8_int8_int32_int32_abct_precision
+  - *int8_int8_float32_float32_abct_precision
+  - *float16_float16_float32_float32_abct_precision
+  - *float16_float16_float16_float32_abct_precision
+  - *bfloat16_bfloat16_float32_float32_abct_precision
+  - *bfloat16_bfloat16_bfloat16_float32_abct_precision
+
+SDDMM mixed precisions: &sddmm_mixed_precisions
+  - *float16_float16_float32_float32_abct_precision
+  - *float16_float16_float16_float32_abct_precision
+  - *bfloat16_bfloat16_float32_float32_abct_precision
+  - *bfloat16_bfloat16_bfloat16_float32_abct_precision
+
 # The Arguments struct passed directly to C++. See hipsparse_arguments.hpp.
 # The order of the entries is significant, so it can't simply be a dictionary.
 # The types on the RHS are eval'd for Python-recognized types including ctypes
@@ -351,6 +371,8 @@ Arguments:
   - index_type_I: hipsparseIndexType_t
   - index_type_J: hipsparseIndexType_t
   - a_type: hipDataType
+  - b_type: hipDataType
+  - c_type: hipDataType
   - x_type: hipDataType
   - y_type: hipDataType
   - compute_type: hipDataType
@@ -462,11 +484,11 @@ Defaults:
   index_type_I: i32
   index_type_J: i32
   a_type: f32_r
+  b_type: f32_r
+  c_type: f32_r
   x_type: f32_r
   y_type: f32_r
   compute_type: f32_r
-  x_type: f32_r
-  y_type: f32_r
   alpha: 1.0
   alphai: 0.0
   beta: 0.0

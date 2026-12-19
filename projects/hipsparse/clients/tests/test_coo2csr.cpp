@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -24,4 +24,4 @@
 #include "test.hpp"
 #include "testing_coo2csr.hpp"
 
-TEST_ROUTINE(coo2csr, conversion, arg.M, arg.N, arg.baseA, arg.graph_test);
+TEST_ROUTINE(coo2csr, conversion, arg, hipsparse_parameters::coo2csr.fields);

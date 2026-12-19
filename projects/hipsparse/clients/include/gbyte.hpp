@@ -31,10 +31,13 @@
 #ifndef GBYTE_HPP
 #define GBYTE_HPP
 
+#include <hipsparse.h>
+
 // Compute gbytes
 inline double get_gpu_gbyte(double gpu_time_used, double gbyte_count)
 {
-    return gbyte_count / gpu_time_used * 1e6;
+    // A quick return can finish within a single timer tick.
+    return gpu_time_used > 0.0 ? gbyte_count / gpu_time_used * 1e6 : 0.0;
 }
 
 template <typename F, typename... Ts>
@@ -151,17 +154,17 @@ constexpr double coosv_gbyte_count(I M, int64_t nnz)
 }
 
 template <typename A, typename X, typename Y, typename I, typename J>
-constexpr double csrmv_gbyte_count(J M, J N, I nnz, bool beta = false)
+constexpr double csrmv_gbyte_count(J rows, J x_size, J y_size, I nnz, bool beta)
 {
-    return (sizeof(I) * (M + 1) + sizeof(J) * nnz + sizeof(A) * nnz
-            + sizeof(Y) * (M + (beta ? M : 0)) + sizeof(X) * N)
+    return (sizeof(I) * (size_t(rows) + 1) + sizeof(J) * nnz + sizeof(A) * nnz
+            + sizeof(Y) * y_size * (beta ? 2 : 1) + sizeof(X) * x_size)
            / 1e9;
 }
 
 template <typename T, typename I, typename J>
 constexpr double csrmv_gbyte_count(J M, J N, I nnz, bool beta = false)
 {
-    return csrmv_gbyte_count<T, T, T>(M, N, nnz, beta);
+    return csrmv_gbyte_count<T, T, T>(M, N, M, nnz, beta);
 }
 
 template <typename A, typename X, typename Y, typename I, typename J>
@@ -225,6 +228,22 @@ constexpr double csrmm_gbyte_count(J M, I nnz_A, I nnz_B, I nnz_C, bool beta = f
 {
     return ((M + 1) * sizeof(I) + nnz_A * sizeof(J)
             + (nnz_A + nnz_B + nnz_C + (beta ? nnz_C : 0)) * sizeof(T))
+           / 1e9;
+}
+
+template <typename TA, typename TB, typename TC, typename I, typename J>
+constexpr double spmm_csr_gbyte_count(J M, I nnz_A, size_t nnz_B, size_t nnz_C, bool beta = false)
+{
+    return ((size_t(M) + 1) * sizeof(I) + size_t(nnz_A) * (sizeof(J) + sizeof(TA))
+            + nnz_B * sizeof(TB) + nnz_C * sizeof(TC) * (beta ? 2 : 1))
+           / 1e9;
+}
+
+template <typename TA, typename TB, typename TC, typename I>
+constexpr double spmm_coo_gbyte_count(size_t nnz_A, size_t nnz_B, size_t nnz_C, bool beta = false)
+{
+    return (nnz_A * (2 * sizeof(I) + sizeof(TA)) + nnz_B * sizeof(TB)
+            + nnz_C * sizeof(TC) * (beta ? 2 : 1))
            / 1e9;
 }
 
@@ -324,27 +343,50 @@ constexpr double gemmi_gbyte_count(J N, I nnz_B, I nnz_A, I nnz_C, bool beta = f
            / 1e9;
 }
 
-template <typename T, typename I, typename J>
+template <typename TA, typename TB, typename TC, typename I, typename J>
 constexpr double sddmm_csr_gbyte_count(J M, J N, J K, I nnz, bool beta = false)
 {
     return ((size_t(M) + 1) * sizeof(I) + size_t(nnz) * sizeof(J)
-            + (size_t(nnz) * (K * 2 + ((beta) ? 1 : 0)) * sizeof(T)))
+            + size_t(nnz) * (K * (sizeof(TA) + sizeof(TB)) + (beta ? 2 : 1) * sizeof(TC)))
            / 1e9;
+}
+
+template <typename TA, typename TB, typename TC, typename I, typename J>
+constexpr double sddmm_csc_gbyte_count(J M, J N, J K, I nnz, bool beta = false)
+{
+    return sddmm_csr_gbyte_count<TA, TB, TC, I, J>(N, M, K, nnz, beta);
+}
+
+template <typename TA, typename TB, typename TC, typename I, typename J>
+constexpr double sddmm_coo_gbyte_count(J M, J N, J K, I nnz, bool beta = false)
+{
+    return (size_t(nnz) * 2 * sizeof(I)
+            + size_t(nnz) * (K * (sizeof(TA) + sizeof(TB)) + (beta ? 2 : 1) * sizeof(TC)))
+           / 1e9;
+}
+
+template <typename TA, typename TB, typename TC, typename I, typename J>
+constexpr double sddmm_coo_aos_gbyte_count(J M, J N, J K, I nnz, bool beta = false)
+{
+    return sddmm_coo_gbyte_count<TA, TB, TC, I, J>(M, N, K, nnz, beta);
+}
+
+template <typename T, typename I, typename J>
+constexpr double sddmm_csr_gbyte_count(J M, J N, J K, I nnz, bool beta = false)
+{
+    return sddmm_csr_gbyte_count<T, T, T, I, J>(M, N, K, nnz, beta);
 }
 
 template <typename T, typename I, typename J>
 constexpr double sddmm_csc_gbyte_count(J M, J N, J K, I nnz, bool beta = false)
 {
-    return ((size_t(N) + 1) * sizeof(I) + size_t(nnz) * sizeof(J)
-            + (size_t(nnz) * (K * 2 + ((beta) ? 1 : 0)) * sizeof(T)))
-           / 1e9;
+    return sddmm_csc_gbyte_count<T, T, T, I, J>(M, N, K, nnz, beta);
 }
 
 template <typename T, typename I, typename J>
 constexpr double sddmm_coo_gbyte_count(J M, J N, J K, I nnz, bool beta = false)
 {
-    return (size_t(nnz) * 2 * sizeof(I) + size_t(nnz) * (K * 2 + ((beta) ? 1 : 0)) * sizeof(T))
-           / 1e9;
+    return sddmm_coo_gbyte_count<T, T, T, I, J>(M, N, K, nnz, beta);
 }
 
 template <typename T, typename I, typename J>

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
-* Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights Reserved.
+* Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -36,6 +36,16 @@ public:
     std::string function_name{};
 
 private:
+    std::string b_index_type_I{};
+    std::string b_index_type_J{};
+    std::string b_a_type{};
+    std::string b_b_type{};
+    std::string b_c_type{};
+    std::string b_x_type{};
+    std::string b_y_type{};
+    std::string b_compute_type{};
+    int         b_graph_test{};
+    int         b_call_preprocess{};
     std::string b_filename{};
     char        b_transA{};
     char        b_transB{};
@@ -66,9 +76,12 @@ private:
     char b_uplo{};
     char b_spol{};
 
+    void validate_values(const variables_map& vm);
+
 public:
     hipsparse_arguments_config();
-    void set_description(options_description& desc);
-    int  parse(int& argc, char**& argv, options_description& desc);
-    int  parse_no_default(int& argc, char**& argv, options_description& desc);
+    void        set_description(options_description& desc, const std::string& routine = {});
+    static void print_help(const std::string& routine);
+    int         parse(int& argc, char**& argv, options_description& desc);
+    int         parse_no_default(int& argc, char**& argv, options_description& desc);
 };

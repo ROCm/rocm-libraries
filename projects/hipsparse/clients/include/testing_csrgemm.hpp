@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -701,7 +701,6 @@ void testing_csrgemm(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
     int                  M          = argus.M;
-    int                  N          = argus.N;
     int                  K          = argus.K;
     hipsparseOperation_t trans_A    = argus.transA;
     hipsparseOperation_t trans_B    = argus.transB;
@@ -739,7 +738,7 @@ void testing_csrgemm(Arguments argus)
         filename, M, K, nnz_A, hcsr_row_ptr_A, hcsr_col_ind_A, hcsr_val_A, idx_base_A));
 
     // B = A^T so that we can compute the square of A
-    N                      = M;
+    const int        N     = M;
     int              nnz_B = nnz_A;
     std::vector<int> hcsr_row_ptr_B(K + 1, 0);
     std::vector<int> hcsr_col_ind_B(nnz_B);
@@ -917,13 +916,16 @@ void testing_csrgemm(Arguments argus)
                      idx_base_C);
 
         // Check nnz of C
-        unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_1);
-        unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_2);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_1));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &nnz_C_gold, &hnnz_C_2));
 
         // Check structure and entries of C
-        unit_check_general(1, M + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data());
-        unit_check_general(1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data());
-        unit_check_near(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, M + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, nnz_C_gold, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_near(1, nnz_C_gold, 1, hcsr_val_C_gold.data(), hcsr_val_C.data()));
     }
 
     if(argus.timing)
@@ -994,28 +996,24 @@ void testing_csrgemm(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::transA,
-                            hipsparse_operation2string(trans_A),
-                            display_key_t::transB,
-                            hipsparse_operation2string(trans_B),
-                            display_key_t::M,
-                            M,
-                            display_key_t::N,
-                            N,
-                            display_key_t::K,
-                            K,
-                            display_key_t::nnzA,
-                            nnz_A,
-                            display_key_t::nnzB,
-                            nnz_B,
-                            display_key_t::nnzC,
-                            hnnz_C_1,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::csrgemm,
+                                            {{p::M, M}, {p::K, K}},
+                                            display_key_t::N,
+                                            N,
+                                            display_key_t::nnzA,
+                                            nnz_A,
+                                            display_key_t::nnzB,
+                                            nnz_B,
+                                            display_key_t::nnzC,
+                                            hnnz_C_1,
+                                            display_key_t::gflops,
+                                            gpu_gflops,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

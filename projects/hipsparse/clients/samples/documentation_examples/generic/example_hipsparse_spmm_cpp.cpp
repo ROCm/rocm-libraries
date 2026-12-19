@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2025-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -128,7 +128,7 @@ int main(int argc, char* argv[])
     void* buffer;
     HIP_CHECK(hipMalloc(&buffer, bufferSize));
 
-    // Preprocess operation (Optional)
+    // Preprocess the sparse matrix before computing the product.
     HIPSPARSE_CHECK(hipsparseSpMM_preprocess(handle,
                                              transA,
                                              transB,

@@ -403,8 +403,8 @@ void testing_gemmi(Arguments argus)
                    hC_gold.data(),
                    ldc);
 
-        unit_check_near(M, N, ldc, hC_gold.data(), hC_1.data());
-        unit_check_near(M, N, ldc, hC_gold.data(), hC_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(M, N, ldc, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(M, N, ldc, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)
@@ -463,28 +463,23 @@ void testing_gemmi(Arguments argus)
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            M,
-                            display_key_t::N,
-                            N,
-                            display_key_t::K,
-                            K,
-                            display_key_t::nnzA,
-                            M * K,
-                            display_key_t::nnzB,
-                            nnz,
-                            display_key_t::nnzC,
-                            M * N,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::gemmi,
+            {{p::M, M}, {p::N, N}, {p::K, K}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::nnzA,
+            M * K,
+            display_key_t::nnzB,
+            nnz,
+            display_key_t::nnzC,
+            M * N,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -47,10 +47,17 @@ extern "C" {
 *  \f[
 *    op(A) = \left\{
 *    \begin{array}{ll}
-*        A,   & \text{if trans == rocsparse_operation_none}
+*        A,   & \text{if trans == rocsparse_operation_none} \\
+*        A^T, & \text{if trans == rocsparse_operation_transpose} \\
+*        A^H, & \text{if trans == rocsparse_operation_conjugate_transpose}
 *    \end{array}
 *    \right.
 *  \f]
+*
+*  \note
+*  For transpose and conjugate transpose, entries in the same column contribute to
+*  the same output element using atomic additions. The order of these additions is
+*  not deterministic, so floating-point results can vary between runs.
 *
 *  \note
 *  This function is non-blocking and executed asynchronously with respect to the host.
@@ -66,8 +73,8 @@ extern "C" {
 *  @param[in]
 *  alpha       scalar \f$\alpha\f$.
 *  @param[in]
-*  descr       descriptor of the sparse HYB matrix. Currently, only
-*              \ref rocsparse_matrix_type_general is supported.
+*  descr       descriptor of the sparse HYB matrix. Only \ref rocsparse_matrix_type_general
+*              with \ref rocsparse_storage_mode_sorted is supported.
 *  @param[in]
 *  hyb         matrix in HYB storage format.
 *  @param[in]
@@ -85,14 +92,13 @@ extern "C" {
 *              valid matrix sizes.
 *  \retval     rocsparse_status_invalid_pointer \p descr, \p alpha, \p hyb, \p x,
 *              \p beta, or \p y pointer is invalid.
-*  \retval     rocsparse_status_invalid_value \p hyb structure was not initialized
-*              with a valid partitioning type.
+*  \retval     rocsparse_status_invalid_value \p trans is not a valid operation.
+*  \retval     rocsparse_status_requires_sorted_storage \p descr specifies unsorted storage.
 *  \retval     rocsparse_status_arch_mismatch the device is not supported.
 *  \retval     rocsparse_status_memory_error the buffer could not be allocated.
 *  \retval     rocsparse_status_internal_error an internal error occurred.
-*  \retval     rocsparse_status_not_implemented
-*              \p trans != \ref rocsparse_operation_none or
-*              \ref rocsparse_matrix_type != \ref rocsparse_matrix_type_general.
+*  \retval     rocsparse_status_not_implemented \p descr specifies a matrix type other
+*              than \ref rocsparse_matrix_type_general.
 *
 *  \par Example
 *  This example performs a sparse matrix vector multiplication in HYB format and

@@ -127,7 +127,7 @@ void testing_sctr(Arguments argus)
         host_sctr(nnz, hx_val.data(), hx_ind.data(), hy_gold.data(), idx_base);
         // enable unit check, notice unit check is not invasive, but norm check is,
         // unit check and norm check can not be interchanged their order
-        unit_check_general(1, N, 1, hy_gold.data(), hy.data());
+        CHECK_UNIT_ERROR(unit_check_general(1, N, 1, hy_gold.data(), hy.data()));
     }
 
     if(argus.timing)
@@ -158,12 +158,14 @@ void testing_sctr(Arguments argus)
         double gbyte_count = sctr_gbyte_count<T>(nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::nnz,
-                            nnz,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::sctr,
+                                            {},
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

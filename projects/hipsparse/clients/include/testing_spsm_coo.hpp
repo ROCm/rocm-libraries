@@ -213,7 +213,8 @@ void testing_spsm_coo(Arguments argus)
 
     if(m != n)
     {
-        // Skip non-square matrices
+        if(argus.timing)
+            throw std::invalid_argument("Triangular solve requires a square matrix");
         return;
     }
 
@@ -328,6 +329,7 @@ void testing_spsm_coo(Arguments argus)
     CHECK_HIPSPARSE_ERROR(hipsparseSpSM_analysis(
         handle, transA, transB, d_alpha, A, B, C2, typeT, alg, descr, buffer));
 
+    bool verified = false;
     if(argus.unit_check)
     {
         // HIPSPARSE pointer mode host
@@ -369,8 +371,9 @@ void testing_spsm_coo(Arguments argus)
 
         if(struct_pivot == -1 && numeric_pivot == -1)
         {
-            unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-            unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
+            verified = true;
         }
     }
 
@@ -405,24 +408,20 @@ void testing_spsm_coo(Arguments argus)
         double gbyte_count = coosv_gbyte_count<T>(m, nnz) * k;
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::K,
-                            k,
-                            display_key_t::nnz,
-                            nnz,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::algorithm,
-                            hipsparse_spsmalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_verification(
+            argus,
+            verified,
+            p::coosm,
+            {{p::M, m}, {p::N, n}, {p::K, k}, {p::alpha, h_alpha}},
+            display_key_t::nnz,
+            nnz,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

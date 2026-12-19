@@ -44,7 +44,7 @@
 using namespace hipsparse;
 using namespace hipsparse_test;
 
-template <typename I, typename T>
+template <typename I, typename TA, typename TB, typename TC, typename T>
 void testing_spmm_coo_bad_arg(const Arguments& argus)
 {
 #if(!defined(CUDART_VERSION))
@@ -177,7 +177,7 @@ void testing_spmm_coo_bad_arg(const Arguments& argus)
 #endif
 }
 
-template <typename I, typename T>
+template <typename I, typename TA, typename TB, typename TC, typename T>
 void testing_spmm_coo(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION >= 11000)
@@ -203,15 +203,18 @@ void testing_spmm_coo(Arguments argus)
 
     // Index and data type
     hipsparseIndexType_t typeI = getIndexType<I>();
+    hipDataType          typeA = getDataType<TA>();
+    hipDataType          typeB = getDataType<TB>();
+    hipDataType          typeC = getDataType<TC>();
     hipDataType          typeT = getDataType<T>();
 
     // hipSPARSE handle
     hipsparseLocalHandle_t handle(argus);
 
     // Host structures
-    std::vector<I> hrow_ptr;
-    std::vector<I> hcol_ind;
-    std::vector<T> hval;
+    std::vector<I>  hrow_ptr;
+    std::vector<I>  hcol_ind;
+    std::vector<TA> hval;
 
     // Initial Data on CPU
     srand(12345ULL);
@@ -225,10 +228,11 @@ void testing_spmm_coo(Arguments argus)
                             hrow_ptr,
                             hcol_ind,
                             hval,
-                            idx_base));
+                            idx_base,
+                            HIPSPARSE_ACTION_SYMBOLIC));
 
     // Redefine sparse matrix values
-    hipsparseInit<T>(hval, hval.size(), 1);
+    hipsparseInit(hval);
 
     std::vector<I> hrow_ind(nnz_A);
 
@@ -273,13 +277,13 @@ void testing_spmm_coo(Arguments argus)
     int64_t nnz_B = nrowB * ncolB;
     int64_t nnz_C = nrowC * ncolC;
 
-    std::vector<T> hB(nnz_B);
-    std::vector<T> hC_1(nnz_C);
-    std::vector<T> hC_2(nnz_C);
-    std::vector<T> hC_gold(nnz_C);
+    std::vector<TB> hB(nnz_B);
+    std::vector<TC> hC_1(nnz_C);
+    std::vector<TC> hC_2(nnz_C);
+    std::vector<TC> hC_gold(nnz_C);
 
-    hipsparseInit<T>(hB, nnz_B, 1);
-    hipsparseInit<T>(hC_1, nnz_C, 1);
+    hipsparseInit(hB);
+    hipsparseInit(hC_1);
 
     // copy vector is easy in STL; hC_gold = hB: save a copy in hy_gold which will be output of CPU
     hC_2    = hC_1;
@@ -288,39 +292,39 @@ void testing_spmm_coo(Arguments argus)
     // allocate memory on device
     auto drow_managed    = hipsparse_unique_ptr{device_malloc(sizeof(I) * nnz_A), device_free};
     auto dcol_managed    = hipsparse_unique_ptr{device_malloc(sizeof(I) * nnz_A), device_free};
-    auto dval_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_A), device_free};
-    auto dB_managed      = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_B), device_free};
-    auto dC_1_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_C), device_free};
-    auto dC_2_managed    = hipsparse_unique_ptr{device_malloc(sizeof(T) * nnz_C), device_free};
+    auto dval_managed    = hipsparse_unique_ptr{device_malloc(sizeof(TA) * nnz_A), device_free};
+    auto dB_managed      = hipsparse_unique_ptr{device_malloc(sizeof(TB) * nnz_B), device_free};
+    auto dC_1_managed    = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz_C), device_free};
+    auto dC_2_managed    = hipsparse_unique_ptr{device_malloc(sizeof(TC) * nnz_C), device_free};
     auto d_alpha_managed = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
     auto d_beta_managed  = hipsparse_unique_ptr{device_malloc(sizeof(T)), device_free};
 
-    I* drow    = (I*)drow_managed.get();
-    I* dcol    = (I*)dcol_managed.get();
-    T* dval    = (T*)dval_managed.get();
-    T* dB      = (T*)dB_managed.get();
-    T* dC_1    = (T*)dC_1_managed.get();
-    T* dC_2    = (T*)dC_2_managed.get();
-    T* d_alpha = (T*)d_alpha_managed.get();
-    T* d_beta  = (T*)d_beta_managed.get();
+    I*  drow    = (I*)drow_managed.get();
+    I*  dcol    = (I*)dcol_managed.get();
+    TA* dval    = (TA*)dval_managed.get();
+    TB* dB      = (TB*)dB_managed.get();
+    TC* dC_1    = (TC*)dC_1_managed.get();
+    TC* dC_2    = (TC*)dC_2_managed.get();
+    T*  d_alpha = (T*)d_alpha_managed.get();
+    T*  d_beta  = (T*)d_beta_managed.get();
 
     // copy data from CPU to device
     CHECK_HIP_ERROR(hipMemcpy(drow, hrow_ind.data(), sizeof(I) * nnz_A, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dcol, hcol_ind.data(), sizeof(I) * nnz_A, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dval, hval.data(), sizeof(T) * nnz_A, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dB, hB.data(), sizeof(T) * nnz_B, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dC_1, hC_1.data(), sizeof(T) * nnz_C, hipMemcpyHostToDevice));
-    CHECK_HIP_ERROR(hipMemcpy(dC_2, hC_2.data(), sizeof(T) * nnz_C, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dval, hval.data(), sizeof(TA) * nnz_A, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dB, hB.data(), sizeof(TB) * nnz_B, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dC_1, hC_1.data(), sizeof(TC) * nnz_C, hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(dC_2, hC_2.data(), sizeof(TC) * nnz_C, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_alpha, &h_alpha, sizeof(T), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
     // Create matrices
-    hipsparseLocalCoo A(A_m, A_n, nnz_A, drow, dcol, dval, typeI, idx_base, typeT);
+    hipsparseLocalCoo A(A_m, A_n, nnz_A, drow, dcol, dval, typeI, idx_base, typeA);
 
     // Create dense matrices
-    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeT, orderB);
-    hipsparseLocalDnMat C1(C_m, C_n, ldc, dC_1, typeT, orderC);
-    hipsparseLocalDnMat C2(C_m, C_n, ldc, dC_2, typeT, orderC);
+    hipsparseLocalDnMat B(B_m, B_n, ldb, dB, typeB, orderB);
+    hipsparseLocalDnMat C1(C_m, C_n, ldc, dC_1, typeC, orderC);
+    hipsparseLocalDnMat C2(C_m, C_n, ldc, dC_2, typeC, orderC);
 
     // Query SpMM buffer
     size_t bufferSize;
@@ -366,31 +370,60 @@ void testing_spmm_coo(Arguments argus)
             handle, transA, transB, d_alpha, A, B, d_beta, C2, typeT, alg, buffer));
 
         // copy output from device to CPU
-        CHECK_HIP_ERROR(hipMemcpy(hC_1.data(), dC_1, sizeof(T) * nnz_C, hipMemcpyDeviceToHost));
-        CHECK_HIP_ERROR(hipMemcpy(hC_2.data(), dC_2, sizeof(T) * nnz_C, hipMemcpyDeviceToHost));
+        CHECK_HIP_ERROR(hipMemcpy(hC_1.data(), dC_1, sizeof(TC) * nnz_C, hipMemcpyDeviceToHost));
+        CHECK_HIP_ERROR(hipMemcpy(hC_2.data(), dC_2, sizeof(TC) * nnz_C, hipMemcpyDeviceToHost));
 
-        // CPU
-        host_coomm(A_m,
-                   n,
-                   A_n,
-                   nnz_A,
-                   transA,
-                   transB,
-                   h_alpha,
-                   hrow_ind.data(),
-                   hcol_ind.data(),
-                   hval.data(),
-                   hB.data(),
-                   (I)ldb,
-                   orderB,
-                   h_beta,
-                   hC_gold.data(),
-                   (I)ldc,
-                   orderC,
-                   idx_base);
+        if constexpr(std::is_same_v<T, int32_t>)
+        {
+            host_spmm_i32(A_m,
+                          A_n,
+                          n,
+                          transA != HIPSPARSE_OPERATION_NON_TRANSPOSE,
+                          transB,
+                          h_alpha,
+                          hrow_ptr.data(),
+                          hcol_ind.data(),
+                          hval.data(),
+                          hB.data(),
+                          ldb,
+                          orderB,
+                          h_beta,
+                          hC_gold.data(),
+                          ldc,
+                          orderC,
+                          idx_base);
+        }
+        else
+        {
+            // CPU, the reference runs in the compute type
+            const auto& hA_T      = testing_cast_vector<T>(hval);
+            const auto& hB_T      = testing_cast_vector<T>(hB);
+            auto&&      hC_gold_T = testing_cast_vector<T>(hC_gold);
 
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-        unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+            host_coomm(A_m,
+                       n,
+                       A_n,
+                       nnz_A,
+                       transA,
+                       transB,
+                       h_alpha,
+                       hrow_ind.data(),
+                       hcol_ind.data(),
+                       hA_T.data(),
+                       hB_T.data(),
+                       ldb,
+                       orderB,
+                       h_beta,
+                       hC_gold_T.data(),
+                       ldc,
+                       orderC,
+                       idx_base);
+
+            testing_cast_back(hC_gold, hC_gold_T);
+        }
+
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
     }
 
     if(argus.timing)
@@ -419,33 +452,26 @@ void testing_spmm_coo(Arguments argus)
         gpu_time_used = (get_time_us() - gpu_time_used) / number_hot_calls;
 
         double gflop_count
-            = spmm_gflop_count<I>(n, nnz_A, (I)C_m * (I)C_n, h_beta != make_DataType<T>(0));
-        double gbyte_count = coomm_gbyte_count<T, I>(
-            nnz_A, (I)B_m * (I)B_n, (I)C_m * (I)C_n, h_beta != make_DataType<T>(0));
+            = spmm_gflop_count<int64_t>(n, nnz_A, nnz_C, h_beta != make_DataType<T>(0));
+        double gbyte_count = spmm_coo_gbyte_count<TA, TB, TC, I>(
+            nnz_A, nnz_B, nnz_C, h_beta != make_DataType<T>(0));
 
         double gpu_gbyte  = get_gpu_gbyte(gpu_time_used, gbyte_count);
         double gpu_gflops = get_gpu_gflops(gpu_time_used, gflop_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::K,
-                            k,
-                            display_key_t::nnzA,
-                            nnz_A,
-                            display_key_t::alpha,
-                            h_alpha,
-                            display_key_t::beta,
-                            h_beta,
-                            display_key_t::algorithm,
-                            hipsparse_spmmalg2string(alg),
-                            display_key_t::gflops,
-                            gpu_gflops,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(
+            argus,
+            p::coomm,
+            {{p::M, m}, {p::N, n}, {p::K, k}, {p::alpha, h_alpha}, {p::beta, h_beta}},
+            display_key_t::nnzA,
+            nnz_A,
+            display_key_t::gflops,
+            gpu_gflops,
+            display_key_t::bandwidth,
+            gpu_gbyte,
+            display_key_t::time_ms,
+            get_gpu_time_msec(gpu_time_used));
     }
 
 #endif

@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -30,12 +30,21 @@
 #ifndef DISPLAY_HPP
 #define DISPLAY_HPP
 
+#include "hipsparse_arguments.hpp"
+#include "hipsparse_routine_parameters.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cstring>
 #include <fstream>
 #include <hip/hip_complex.h>
 #include <hip/hip_runtime_api.h>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
 #include <vector>
 
 #include <hipsparse.h>
@@ -75,10 +84,16 @@ struct display_key_t
         bandwidth,
         time_ms,
         iters,
+        verified,
         function,
-        ctype,
         itype,
         jtype,
+        a_type,
+        b_type,
+        c_type,
+        x_type,
+        y_type,
+        compute_type,
         size,
         M,
         N,
@@ -155,13 +170,13 @@ struct display_key_t
         {
             return "iters";
         }
+        case verified:
+        {
+            return "verified";
+        }
         case function:
         {
             return "function";
-        }
-        case ctype:
-        {
-            return "ctype";
         }
         case itype:
         {
@@ -170,6 +185,30 @@ struct display_key_t
         case jtype:
         {
             return "jtype";
+        }
+        case a_type:
+        {
+            return "a_type";
+        }
+        case b_type:
+        {
+            return "b_type";
+        }
+        case c_type:
+        {
+            return "c_type";
+        }
+        case x_type:
+        {
+            return "x_type";
+        }
+        case y_type:
+        {
+            return "y_type";
+        }
+        case compute_type:
+        {
+            return "compute_type";
         }
         case size:
         {
@@ -406,80 +445,64 @@ inline const char* display_to_string(display_key_t::key_t s)
     return display_key_t::to_str(s);
 };
 
-//
-// Template to display timing information.
-//
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_legend(std::ostream& out, int n, S name, T t)
+// Use the shortest decimal representation that round-trips to the input scalar.
+template <typename T>
+inline std::string display_scalar(T value)
 {
-    out << std::setw(n) << display_to_string(name);
+    char       buffer[64];
+    const auto result
+        = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::general);
+    return std::string(buffer, result.ptr);
 }
 
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_legend(std::ostream& out, int n, S name, T t, Ts... ts)
+template <typename T>
+inline std::string display_timing_info_value(T value, bool is_result)
 {
-    out << std::setw(n) << display_to_string(name);
-    display_timing_info_legend(out, n, ts...);
-}
-
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_values(std::ostream& out, int n, S name, T t)
-{
-    out << std::setw(n) << t;
-}
-
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_values(std::ostream& out, int n, S name, T t, Ts... ts)
-{
-    out << std::setw(n) << t;
-    display_timing_info_values(out, n, ts...);
-}
-
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_legend_noresults(std::ostream& out, int n, S name_, T t)
-{
-    const char* name = display_to_string(name_);
-    if(strcmp(name, s_timing_info_perf) && strcmp(name, s_timing_info_bandwidth)
-       && strcmp(name, s_timing_info_time))
+    if constexpr(std::is_same_v<T, hipComplex> || std::is_same_v<T, hipDoubleComplex>)
     {
-        out << " " << name;
+        return "(" + display_scalar(value.x) + "," + display_scalar(value.y) + ")";
     }
+    else if constexpr(std::is_floating_point_v<T>)
+    {
+        if(!is_result)
+            return display_scalar(value);
+    }
+
+    std::ostringstream out;
+    if(is_result)
+        out << std::fixed << std::setprecision(2);
+    out << value;
+    return out.str();
 }
 
 template <typename S, typename T, typename... Ts>
-inline void display_timing_info_legend_noresults(std::ostream& out, int n, S name_, T t, Ts... ts)
+inline void display_timing_info_columns(std::ostream& legend,
+                                        std::ostream& values,
+                                        int           min_width,
+                                        bool          params_only,
+                                        S             key,
+                                        T             value,
+                                        Ts... ts)
 {
-    const char* name = display_to_string(name_);
-    if(strcmp(name, s_timing_info_perf) && strcmp(name, s_timing_info_bandwidth)
-       && strcmp(name, s_timing_info_time))
+    const char* name      = display_to_string(key);
+    const bool  is_result = !strcmp(name, s_timing_info_perf)
+                           || !strcmp(name, s_timing_info_bandwidth)
+                           || !strcmp(name, s_timing_info_time);
+    if(!params_only)
     {
-        out << " " << name;
+        const auto text  = display_timing_info_value(value, is_result);
+        const int  width = std::max(min_width, static_cast<int>(text.size()) + 4);
+        legend << std::left << std::setw(width) << name;
+        values << std::left << std::setw(width) << text;
     }
-    display_timing_info_legend_noresults(out, n, ts...);
-}
-
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_values_noresults(std::ostream& out, int n, S name_, T t)
-{
-    const char* name = display_to_string(name_);
-
-    if(strcmp(name, s_timing_info_perf) && strcmp(name, s_timing_info_bandwidth)
-       && strcmp(name, s_timing_info_time))
+    else if(!is_result)
     {
-        out << " " << t;
+        legend << ' ' << name;
+        values << ' ' << display_timing_info_value(value, false);
     }
-}
 
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_values_noresults(std::ostream& out, int n, S name_, T t, Ts... ts)
-{
-    const char* name = display_to_string(name_);
-    if(strcmp(name, s_timing_info_perf) && strcmp(name, s_timing_info_bandwidth)
-       && strcmp(name, s_timing_info_time))
-    {
-        out << " " << t;
-    }
-    display_timing_info_values_noresults(out, n, ts...);
+    if constexpr(sizeof...(ts) != 0)
+        display_timing_info_columns(legend, values, min_width, params_only, ts...);
 }
 
 template <typename T>
@@ -540,26 +563,6 @@ inline void display_timing_info_grab_results(double values[3], S name, T t, Ts..
     display_timing_info_grab_results(values, ts...);
 }
 
-//bool display_timing_info_is_stdout_disabled();
-
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_generate(std::ostream& out, int n, S name, T t, Ts... ts)
-{
-    double values[3]{};
-    display_timing_info_grab_results(values, name, t, ts...);
-    hipsparse_record_timing(values[0], values[1], values[2]);
-    display_timing_info_values(out, n, name, t, ts...);
-}
-
-template <typename S, typename T, typename... Ts>
-inline void display_timing_info_generate_params(std::ostream& out, int n, S name, T t, Ts... ts)
-{
-    double values[3]{};
-    display_timing_info_grab_results(values, name, t, ts...);
-    hipsparse_record_timing(values[0], values[1], values[2]);
-    display_timing_info_values_noresults(out, n, name, t, ts...);
-}
-
 template <typename S, typename T, typename... Ts>
 inline void display_timing_info_max_size_strings(int mx[1], S name_, T t)
 {
@@ -577,56 +580,140 @@ inline void display_timing_info_max_size_strings(int mx[1], S name_, T t, Ts... 
     display_timing_info_max_size_strings(mx, ts...);
 }
 
-template <typename S, typename... Ts>
-inline void display_timing_info_main(S name, Ts... ts)
+// Most inputs can be printed directly from Arguments. Matrix loaders can change
+// dimensions, and the API sees scalars converted to the compute type. Supply
+// those values at the call site without repeating the rest of the declaration.
+struct benchmark_column
 {
-    //
-    // To configure the size of std::setw.
-    //
-    int n = 0;
-    display_timing_info_max_size_strings(&n, name, ts...);
+    const char* name;
+    std::string text;
 
-    //
-    //
-    //
-    n += 4;
-
-    //
-    // Legend
-    //
+    template <typename T>
+    benchmark_column(hipsparse_parameters::parameter field, T value)
+        : name(field.label)
+        , text(display_timing_info_value(value, false))
     {
-        std::ostringstream out_legend;
-        out_legend.precision(2);
-        out_legend.setf(std::ios::fixed);
-        out_legend.setf(std::ios::left);
-        if(!display_timing_info_is_stdout_disabled())
-        {
-            display_timing_info_legend(out_legend, n, name, ts...);
-            std::cout << out_legend.str() << std::endl;
-        }
-        else
-        {
-            // store the string.
-            display_timing_info_legend_noresults(out_legend, n, name, ts...);
-            hipsparse_record_output_legend(out_legend.str());
-        }
     }
+};
 
-    std::ostringstream out;
-    out.precision(2);
-    out.setf(std::ios::fixed);
-    out.setf(std::ios::left);
-    if(!display_timing_info_is_stdout_disabled())
+struct benchmark_columns
+{
+    std::vector<benchmark_column> inputs, types;
+
+    benchmark_columns() = default;
+
+    benchmark_columns(const Arguments&                        arg,
+                      const hipsparse_parameters::routine&    routine,
+                      std::initializer_list<benchmark_column> resolved)
     {
-        display_timing_info_generate(out, n, name, ts...);
-        std::cout << out.str() << std::endl;
+        const auto append = [&](auto& columns, hipsparse_parameters::list fields) {
+            for(const auto& field : fields)
+            {
+                if(!field.label)
+                    continue;
+                const auto it
+                    = std::find_if(resolved.begin(), resolved.end(), [&](const auto& col) {
+                          return std::strcmp(field.label, col.name) == 0;
+                      });
+                if(it != resolved.end())
+                    columns.push_back(*it);
+                else
+                    std::visit(
+                        [&](auto value) {
+                            if constexpr(std::is_same_v<decltype(value), bool>)
+                                columns.emplace_back(field, value ? "yes" : "no");
+                            else
+                                columns.emplace_back(field, value);
+                        },
+                        field.get(arg));
+            }
+        };
+        append(inputs, routine.fields);
+        append(types, routine.types);
+    }
+};
+
+template <typename S, typename... Ts>
+inline void display_benchmark_columns(std::ostream&            legend,
+                                      std::ostream&            values,
+                                      int                      min_width,
+                                      bool                     params_only,
+                                      const benchmark_columns& columns,
+                                      S                        name,
+                                      Ts... ts)
+{
+    const auto print = [&](const auto& fields) {
+        for(const auto& col : fields)
+            display_timing_info_columns(legend, values, min_width, params_only, col.name, col.text);
+    };
+    print(columns.inputs);
+    display_timing_info_columns(legend, values, min_width, params_only, name, ts...);
+    print(columns.types);
+}
+
+// Some test drivers return early (e.g. on a zero pivot). Distinguish that
+// from a completed benchmark whose measured duration rounds to zero.
+inline thread_local size_t hipsparse_timing_count = 0;
+
+template <typename S, typename... Ts>
+inline void display_timing_info_impl(const benchmark_columns& columns, S name, Ts... ts)
+{
+    double results[3]{};
+    display_timing_info_grab_results(results, name, ts...);
+    if(hipsparse_record_timing(results[0], results[1], results[2]) != HIPSPARSE_STATUS_SUCCESS)
+        throw std::runtime_error("Failed to record benchmark timing");
+    ++hipsparse_timing_count;
+
+    const bool params_only = display_timing_info_is_stdout_disabled();
+    int        max_label   = 0;
+    display_timing_info_max_size_strings(&max_label, name, ts...);
+    for(const auto* fields : {&columns.inputs, &columns.types})
+        for(const auto& col : *fields)
+            max_label = std::max(max_label, static_cast<int>(std::strlen(col.name)));
+
+    std::ostringstream legend, values;
+    display_benchmark_columns(legend, values, max_label + 4, params_only, columns, name, ts...);
+    if(params_only)
+    {
+        hipsparse_record_output_legend(legend.str());
+        hipsparse_record_output(values.str());
     }
     else
     {
-        display_timing_info_generate_params(out, n, name, ts...);
-        // store the string.
-        hipsparse_record_output(out.str());
+        std::cout << legend.str() << '\n' << values.str() << std::endl;
     }
+}
+
+template <typename... Ts>
+inline void display_timing_info_main(Ts... args)
+{
+    display_timing_info_impl({}, args...);
+}
+
+template <typename... Ts>
+inline void display_timing_info_with_verification(const Arguments&                        arg,
+                                                  bool                                    verified,
+                                                  const hipsparse_parameters::routine&    routine,
+                                                  std::initializer_list<benchmark_column> resolved,
+                                                  Ts... measurements)
+{
+    display_timing_info_impl(benchmark_columns(arg, routine, resolved),
+                             measurements...,
+                             display_key_t::iters,
+                             arg.iters,
+                             display_key_t::verified,
+                             !arg.unit_check ? "no" : (verified ? "yes" : "skipped"),
+                             display_key_t::function,
+                             arg.function);
+}
+
+template <typename... Ts>
+inline void display_timing_info_with_parameters(const Arguments&                        arg,
+                                                const hipsparse_parameters::routine&    routine,
+                                                std::initializer_list<benchmark_column> resolved,
+                                                Ts... measurements)
+{
+    display_timing_info_with_verification(arg, arg.unit_check, routine, resolved, measurements...);
 }
 
 inline void hipsparse_get_matrixname(const char* f, char* name)
@@ -663,26 +750,32 @@ inline void hipsparse_get_matrixname(const char* f, char* name)
     name[ddir - cdir] = '\0';
 }
 
-#define display_timing_info(...)                                                \
-    do                                                                          \
-    {                                                                           \
-        const char* ctypename = hipsparse_datatype2string(argus.compute_type);  \
-        const char* itypename = hipsparse_indextype2string(argus.index_type_I); \
-        const char* jtypename = hipsparse_indextype2string(argus.index_type_J); \
-                                                                                \
-        display_timing_info_main(__VA_ARGS__,                                   \
-                                 display_key_t::iters,                          \
-                                 argus.iters,                                   \
-                                 "verified",                                    \
-                                 (argus.unit_check ? "yes" : "no"),             \
-                                 display_key_t::function,                       \
-                                 &argus.function[0],                            \
-                                 display_key_t::ctype,                          \
-                                 ctypename,                                     \
-                                 display_key_t::itype,                          \
-                                 itypename,                                     \
-                                 display_key_t::jtype,                          \
-                                 jtypename);                                    \
+#define display_timing_info(...)                                                 \
+    do                                                                           \
+    {                                                                            \
+        display_timing_info_main(__VA_ARGS__,                                    \
+                                 display_key_t::iters,                           \
+                                 argus.iters,                                    \
+                                 display_key_t::verified,                        \
+                                 (argus.unit_check ? "yes" : "no"),              \
+                                 display_key_t::function,                        \
+                                 &argus.function[0],                             \
+                                 display_key_t::itype,                           \
+                                 hipsparse_indextype2string(argus.index_type_I), \
+                                 display_key_t::jtype,                           \
+                                 hipsparse_indextype2string(argus.index_type_J), \
+                                 display_key_t::a_type,                          \
+                                 hipsparse_datatype2string(argus.a_type),        \
+                                 display_key_t::b_type,                          \
+                                 hipsparse_datatype2string(argus.b_type),        \
+                                 display_key_t::c_type,                          \
+                                 hipsparse_datatype2string(argus.c_type),        \
+                                 display_key_t::x_type,                          \
+                                 hipsparse_datatype2string(argus.x_type),        \
+                                 display_key_t::y_type,                          \
+                                 hipsparse_datatype2string(argus.y_type),        \
+                                 display_key_t::compute_type,                    \
+                                 hipsparse_datatype2string(argus.compute_type)); \
     } while(false)
 
 #endif // DISPLAY_HPP

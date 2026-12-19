@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
 *
 * Permission is hereby granted, free of charge, to any person obtaining a copy
 * of this software and associated documentation files (the "Software"), to deal
@@ -737,8 +737,8 @@ void testing_prune_csr2csr_by_percentage(Arguments argus)
 
     if(argus.unit_check)
     {
-        unit_check_general<int>(
-            1, 1, 1, h_nnz_total_dev_host_ptr.data(), h_nnz_total_copied_from_device.data());
+        CHECK_UNIT_ERROR(unit_check_general<int>(
+            1, 1, 1, h_nnz_total_dev_host_ptr.data(), h_nnz_total_copied_from_device.data()));
     }
 
     auto d_csr_col_ind_C_managed = hipsparse_unique_ptr{
@@ -804,12 +804,14 @@ void testing_prune_csr2csr_by_percentage(Arguments argus)
                                             csr_idx_base_C,
                                             percentage);
 
-        unit_check_general<int>(1, 1, 1, h_nnz_C_cpu.data(), h_nnz_total_dev_host_ptr.data());
-        unit_check_general<int>(1, (M + 1), 1, h_csr_row_ptr_cpu.data(), h_csr_row_ptr_C.data());
-        unit_check_general<int>(
-            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_col_ind_cpu.data(), h_csr_col_ind_C.data());
-        unit_check_general<T>(
-            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_val_cpu.data(), h_csr_val_C.data());
+        CHECK_UNIT_ERROR(
+            unit_check_general<int>(1, 1, 1, h_nnz_C_cpu.data(), h_nnz_total_dev_host_ptr.data()));
+        CHECK_UNIT_ERROR(unit_check_general<int>(
+            1, (M + 1), 1, h_csr_row_ptr_cpu.data(), h_csr_row_ptr_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general<int>(
+            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_col_ind_cpu.data(), h_csr_col_ind_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general<T>(
+            1, h_nnz_total_dev_host_ptr[0], 1, h_csr_val_cpu.data(), h_csr_val_C.data()));
     }
 
     if(argus.timing)

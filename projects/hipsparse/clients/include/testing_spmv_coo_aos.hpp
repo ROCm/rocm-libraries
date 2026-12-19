@@ -276,8 +276,8 @@ void testing_spmv_coo_aos(Arguments argus)
         host_coomv_aos<I, A, X, Y, T>(
             m, nnz, h_alpha, hind.data(), hval.data(), hx.data(), h_beta, hy_gold.data(), idx_base);
 
-        unit_check_near(1, m, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, m, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, m, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)

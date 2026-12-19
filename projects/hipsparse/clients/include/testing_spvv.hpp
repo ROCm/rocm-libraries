@@ -194,8 +194,8 @@ void testing_spvv(Arguments argus)
             nnz, hx_val.data(), hx_ind.data(), hy.data(), &hresult_gold, trans, idxBase);
 
         // Verify results against host
-        unit_check_general(1, 1, 1, &hresult_gold, &hresult);
-        unit_check_general(1, 1, 1, &hresult_gold, &hresult_copied_from_device);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hresult_gold, &hresult));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hresult_gold, &hresult_copied_from_device));
     }
 
     if(argus.timing)

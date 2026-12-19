@@ -108,6 +108,23 @@ static void print_cuda_10_0_0_to_10_2_0_support_string()
                         "|<---------supported---------->|                   ";
     std::cout << table << std::endl;
 }
+
+static void print_cuda_12_0_0_and_later_support_string()
+{
+    std::cout << "Warning: You are using CUDA version: " << TOSTRING(CUDART_VERSION)
+              << " but this routine is not supported. See CUDA support table for this"
+              << " routine below: " << std::endl;
+    std::string table = "                      CUDA Version                    \n"
+                        "|11.7.1|11.8.0|12.0.0|12.0.1|...|13.0.0|...|13.3.1|...|\n"
+                        "              |<--------------supported------------->|  ";
+    std::cout << table << std::endl;
+}
+
+static void print_rocsparse_backend_only_support_string()
+{
+    std::cout << "Warning: You are using CUDA version: " << TOSTRING(CUDART_VERSION)
+              << " but this routine is only supported with the rocSPARSE backend." << std::endl;
+}
 #undef STRINGIFY
 #undef TOSTRING
 #endif
@@ -305,6 +322,38 @@ struct routine_support
         return false;
 #endif
     }
+    static bool is_sddmm_coo_supported()
+    {
+#if(!defined(CUDART_VERSION))
+        return true;
+#else
+        return false;
+#endif
+    }
+    static bool is_sddmm_coo_aos_supported()
+    {
+#if(!defined(CUDART_VERSION))
+        return true;
+#else
+        return false;
+#endif
+    }
+    static bool is_sddmm_csc_supported()
+    {
+#if(!defined(CUDART_VERSION))
+        return true;
+#else
+        return false;
+#endif
+    }
+    static bool is_sddmm_csr_supported()
+    {
+#if(!defined(CUDART_VERSION) || CUDART_VERSION >= 12000)
+        return true;
+#else
+        return false;
+#endif
+    }
     // Extra
     static bool is_csrgeam_supported()
     {
@@ -386,11 +435,19 @@ struct routine_support
     }
     static bool is_csr2csc_supported()
     {
+#if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
         return true;
+#else
+        return false;
+#endif
     }
     static bool is_csr2hyb_supported()
     {
+#if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
         return true;
+#else
+        return false;
+#endif
     }
     static bool is_csr2bsr_supported()
     {
@@ -410,7 +467,11 @@ struct routine_support
     }
     static bool is_hyb2csr_supported()
     {
+#if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
         return true;
+#else
+        return false;
+#endif
     }
     static bool is_csr2dense_supported()
     {
@@ -590,6 +651,30 @@ struct routine_support
         print_cuda_10_0_0_to_11_8_0_support_string();
 #endif
     }
+    static void print_sddmm_coo_support_warning()
+    {
+#if(defined(CUDART_VERSION))
+        print_rocsparse_backend_only_support_string();
+#endif
+    }
+    static void print_sddmm_coo_aos_support_warning()
+    {
+#if(defined(CUDART_VERSION))
+        print_rocsparse_backend_only_support_string();
+#endif
+    }
+    static void print_sddmm_csc_support_warning()
+    {
+#if(defined(CUDART_VERSION))
+        print_rocsparse_backend_only_support_string();
+#endif
+    }
+    static void print_sddmm_csr_support_warning()
+    {
+#if(defined(CUDART_VERSION))
+        print_cuda_12_0_0_and_later_support_string();
+#endif
+    }
     // Extra
     static void print_csrgeam_support_warning()
     {
@@ -674,13 +759,13 @@ struct routine_support
     static void print_csr2csc_support_warning()
     {
 #if(defined(CUDART_VERSION))
-        print_cuda_10_0_0_to_12_5_1_support_string();
+        print_cuda_10_0_0_to_10_2_0_support_string();
 #endif
     }
     static void print_csr2hyb_support_warning()
     {
 #if(defined(CUDART_VERSION))
-        print_cuda_10_0_0_to_12_5_1_support_string();
+        print_cuda_10_0_0_to_10_2_0_support_string();
 #endif
     }
     static void print_csr2bsr_support_warning()
@@ -710,7 +795,7 @@ struct routine_support
     static void print_hyb2csr_support_warning()
     {
 #if(defined(CUDART_VERSION))
-        print_cuda_10_0_0_to_12_5_1_support_string();
+        print_cuda_10_0_0_to_10_2_0_support_string();
 #endif
     }
     static void print_csr2dense_support_warning()

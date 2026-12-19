@@ -218,12 +218,20 @@ not comparable across GFX targets.
 |---|---|
 | Stack layer | Portability layer above the Core SDK |
 | Metrics measured | Time / GFLOP/s / bandwidth per routine (as forwarded to the backend) |
-| How benchmarks are run | `hipsparse-bench` from `clients/staging/`, e.g. `./hipsparse-bench -f csrmv --bench-x -M 10 20 30 40` |
+| How benchmarks are run | `hipsparse-bench` from `clients/staging/`, e.g. `./hipsparse-bench -f csrmv --bench-x -m 10 20 30 40` |
 | Baseline — stored per architecture | Not stored/aggregated in this repo; comparison is manual. Backend perf regression is tracked outside this repo. Must not be aggregated across GFX |
 | Where results are stored | Benchmark output files; no centralized DB in this repo |
 | Regression threshold | Not automated in this repo; the backend (rocSPARSE) perf regression is tracked outside this repo |
 | Gating approach | Manual in-repo; backend perf regression tracked outside this repo |
 | GPU profiling | Not integrated |
+
+`--precision` sets both storage and compute precision. No benchmark routine currently supports
+FP16 compute, so `--precision h` does not work for FP16 storage with FP32 compute. For mixed
+precision, omit `--precision` and specify the types individually, for example:
+
+```bash
+./hipsparse-bench -f csrmm --a_type f16_r --b_type f16_r --c_type f16_r --compute_type f32_r
+```
 
 **Gating:**
 

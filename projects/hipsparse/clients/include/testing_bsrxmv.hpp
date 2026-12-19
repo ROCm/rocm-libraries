@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2021 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2021-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -393,8 +393,8 @@ void testing_bsrxmv(Arguments argus)
     int                  m         = argus.M;
     int                  n         = argus.N;
     int                  block_dim = argus.block_dim;
-    T                    h_alpha   = make_DataType<T>(argus.alpha);
-    T                    h_beta    = make_DataType<T>(argus.beta);
+    T                    h_alpha   = argus.get_alpha<T>();
+    T                    h_beta    = argus.get_beta<T>();
     hipsparseOperation_t trans     = argus.transA;
     hipsparseIndexBase_t idx_base  = argus.baseA;
     hipsparseDirection_t dir       = argus.dirA;
@@ -636,8 +636,8 @@ void testing_bsrxmv(Arguments argus)
                     hy_gold.data(),
                     idx_base);
 
-        unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_1.data());
-        unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_2.data());
+        CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_1.data()));
+        CHECK_UNIT_ERROR(unit_check_near(1, mb * block_dim, 1, hy_gold.data(), hy_2.data()));
     }
 
     if(argus.timing)

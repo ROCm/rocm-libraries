@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <hipsparse.h>
+#include <stdexcept>
 #include <string>
 
 using namespace hipsparse;
@@ -148,11 +149,6 @@ void testing_csr2hyb(Arguments argus)
     CHECK_GENERATE_MATRIX_ERROR(
         generate_csr_matrix(filename, m, n, nnz, hcsr_row_ptr, hcsr_col_ind, hcsr_val, idx_base));
 
-    if(m == 0 || n == 0)
-    {
-        return;
-    }
-
     // Allocate memory on the device
     auto dcsr_row_ptr_managed
         = hipsparse_unique_ptr{device_malloc(sizeof(int) * (m + 1)), device_free};
@@ -170,66 +166,70 @@ void testing_csr2hyb(Arguments argus)
         hipMemcpy(dcsr_col_ind, hcsr_col_ind.data(), sizeof(int) * nnz, hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(dcsr_val, hcsr_val.data(), sizeof(T) * nnz, hipMemcpyHostToDevice));
 
-    // User given ELL width check
-    hipsparseStatus_t status;
-    if(part == HIPSPARSE_HYB_PARTITION_USER)
+    // A zero dimension clears the HYB matrix regardless of the requested partition or width.
+    const bool empty     = m == 0 || n == 0;
+    int        ell_width = 0;
+    int        coo_nnz   = 0;
+    if(part == HIPSPARSE_HYB_PARTITION_USER && user_ell_width == -33)
+        user_ell_width = empty ? 0 : nnz / m;
+
+    if(!empty)
     {
-        // ELL width -33 means we take a reasonable pre-computed width
-        if(user_ell_width == -33)
+        if(part == HIPSPARSE_HYB_PARTITION_AUTO)
         {
-            user_ell_width = nnz / m;
+            ell_width = (nnz - 1) / m + 1;
+        }
+        else if(part == HIPSPARSE_HYB_PARTITION_USER)
+        {
+            ell_width = user_ell_width;
+        }
+        else if(part == HIPSPARSE_HYB_PARTITION_MAX)
+        {
+            for(int i = 0; i < m; ++i)
+                ell_width = std::max(hcsr_row_ptr[i + 1] - hcsr_row_ptr[i], ell_width);
         }
 
-        // Test invalid user_ell_width
-        int64_t max_allowed_ell_nnz_per_row = (2 * static_cast<int64_t>(nnz) - 1) / m + 1;
-        if(user_ell_width < 0 || user_ell_width > max_allowed_ell_nnz_per_row)
+        const int64_t width_limit = (2 * static_cast<int64_t>(nnz) - 1) / m + 1;
+        if(part != HIPSPARSE_HYB_PARTITION_AUTO && (ell_width < 0 || ell_width > width_limit))
         {
-            status = hipsparseXcsr2hyb(handle,
-                                       m,
-                                       n,
-                                       descr,
-                                       dcsr_val,
-                                       dcsr_row_ptr,
-                                       dcsr_col_ind,
-                                       hyb,
-                                       user_ell_width,
-                                       part);
+            if(argus.timing)
+            {
+                const char* partition = part == HIPSPARSE_HYB_PARTITION_USER ? "USER" : "MAX";
+                throw std::invalid_argument(
+                    std::string("csr2hyb: invalid ELL width ") + std::to_string(ell_width) + " for "
+                    + partition + " partition; expected 0 to " + std::to_string(width_limit));
+            }
 
-            verify_hipsparse_status_invalid_value(
-                status, "Error: user_ell_width < 0 || user_ell_width > max_ell_width");
-
+            const auto status = hipsparseXcsr2hyb(handle,
+                                                  m,
+                                                  n,
+                                                  descr,
+                                                  dcsr_val,
+                                                  dcsr_row_ptr,
+                                                  dcsr_col_ind,
+                                                  hyb,
+                                                  user_ell_width,
+                                                  part);
+            if(status != HIPSPARSE_STATUS_INVALID_VALUE)
+            {
+                throw std::runtime_error(
+                    std::string("hipsparseXcsr2hyb: expected HIPSPARSE_STATUS_INVALID_VALUE for an "
+                                "invalid ELL width, received ")
+                    + hipsparseStatusToString(status));
+            }
             return;
         }
-    }
 
-    // Max width check
-    if(part == HIPSPARSE_HYB_PARTITION_MAX)
-    {
-        // Compute max ELL width
-        int ell_max_width = 0;
-        for(int i = 0; i < m; ++i)
+        if(part != HIPSPARSE_HYB_PARTITION_MAX)
         {
-            ell_max_width = std::max(hcsr_row_ptr[i + 1] - hcsr_row_ptr[i], ell_max_width);
-        }
-
-        int64_t width_limit = (2 * static_cast<int64_t>(nnz) - 1) / m + 1;
-        if(ell_max_width > width_limit)
-        {
-            status = hipsparseXcsr2hyb(handle,
-                                       m,
-                                       n,
-                                       descr,
-                                       dcsr_val,
-                                       dcsr_row_ptr,
-                                       dcsr_col_ind,
-                                       hyb,
-                                       user_ell_width,
-                                       part);
-
-            verify_hipsparse_status_invalid_value(status, "ell_max_width > width_limit");
-            return;
+            for(int i = 0; i < m; ++i)
+            {
+                const int row_nnz = hcsr_row_ptr[i + 1] - hcsr_row_ptr[i];
+                coo_nnz += std::max(0, row_nnz - ell_width);
+            }
         }
     }
+    const int64_t ell_nnz = static_cast<int64_t>(ell_width) * m;
 
     // Host structures for verification
     std::vector<int> hhyb_ell_col_ind_gold;
@@ -237,47 +237,6 @@ void testing_csr2hyb(Arguments argus)
     std::vector<int> hhyb_coo_row_ind_gold;
     std::vector<int> hhyb_coo_col_ind_gold;
     std::vector<T>   hhyb_coo_val_gold;
-
-    // Host csr2hyb conversion
-    int     ell_width = 0;
-    int64_t ell_nnz   = 0;
-    int     coo_nnz   = 0;
-
-    if(part == HIPSPARSE_HYB_PARTITION_AUTO || part == HIPSPARSE_HYB_PARTITION_USER)
-    {
-        if(part == HIPSPARSE_HYB_PARTITION_AUTO)
-        {
-            // ELL width is average nnz per row
-            ell_width = (nnz - 1) / m + 1;
-        }
-        else
-        {
-            // User given ELL width
-            ell_width = user_ell_width;
-        }
-
-        ell_nnz = static_cast<int64_t>(ell_width) * m;
-
-        // Determine COO nnz
-        for(int i = 0; i < m; ++i)
-        {
-            int row_nnz = hcsr_row_ptr[i + 1] - hcsr_row_ptr[i];
-            if(row_nnz > ell_width)
-            {
-                coo_nnz += row_nnz - ell_width;
-            }
-        }
-    }
-    else if(part == HIPSPARSE_HYB_PARTITION_MAX)
-    {
-        // Determine max nnz per row
-        for(int i = 0; i < m; ++i)
-        {
-            int row_nnz = hcsr_row_ptr[i + 1] - hcsr_row_ptr[i];
-            ell_width   = (row_nnz > ell_width) ? row_nnz : ell_width;
-        }
-        ell_nnz = static_cast<int64_t>(ell_width) * m;
-    }
 
     // Allocate host memory
     // ELL
@@ -318,13 +277,13 @@ void testing_csr2hyb(Arguments argus)
         testhyb* dhyb = (testhyb*)hyb;
 
         // Check if sizes match
-        unit_check_general(1, 1, 1, &m, &dhyb->m);
-        unit_check_general(1, 1, 1, &n, &dhyb->n);
-        unit_check_general(1, 1, 1, &ell_width, &dhyb->ell_width);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &m, &dhyb->m));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &n, &dhyb->n));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &ell_width, &dhyb->ell_width));
         // The mirrored hyb struct exposes rocSPARSE's 32-bit ell_nnz, clamped to INT32_MAX.
         int ell_nnz_32 = static_cast<int>(std::min<int64_t>(ell_nnz, INT32_MAX));
-        unit_check_general(1, 1, 1, &ell_nnz_32, &dhyb->ell_nnz);
-        unit_check_general(1, 1, 1, &coo_nnz, &dhyb->coo_nnz);
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &ell_nnz_32, &dhyb->ell_nnz));
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &coo_nnz, &dhyb->coo_nnz));
 
         CHECK_HIP_ERROR(hipMemcpy(hhyb_ell_col_ind.data(),
                                   dhyb->ell_col_ind,
@@ -344,11 +303,16 @@ void testing_csr2hyb(Arguments argus)
             hhyb_coo_val.data(), dhyb->coo_val, sizeof(T) * coo_nnz, hipMemcpyDeviceToHost));
 
         // Unit check
-        unit_check_general(1, ell_nnz, 1, hhyb_ell_col_ind_gold.data(), hhyb_ell_col_ind.data());
-        unit_check_general(1, ell_nnz, 1, hhyb_ell_val_gold.data(), hhyb_ell_val.data());
-        unit_check_general(1, coo_nnz, 1, hhyb_coo_row_ind_gold.data(), hhyb_coo_row_ind.data());
-        unit_check_general(1, coo_nnz, 1, hhyb_coo_col_ind_gold.data(), hhyb_coo_col_ind.data());
-        unit_check_general(1, coo_nnz, 1, hhyb_coo_val_gold.data(), hhyb_coo_val.data());
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, ell_nnz, 1, hhyb_ell_col_ind_gold.data(), hhyb_ell_col_ind.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, ell_nnz, 1, hhyb_ell_val_gold.data(), hhyb_ell_val.data()));
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, coo_nnz, 1, hhyb_coo_row_ind_gold.data(), hhyb_coo_row_ind.data()));
+        CHECK_UNIT_ERROR(unit_check_general(
+            1, coo_nnz, 1, hhyb_coo_col_ind_gold.data(), hhyb_coo_col_ind.data()));
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, coo_nnz, 1, hhyb_coo_val_gold.data(), hhyb_coo_val.data()));
     }
 
     if(argus.timing)
@@ -390,21 +354,21 @@ void testing_csr2hyb(Arguments argus)
 
         gpu_time_used = (get_time_us() - gpu_time_used) / number_hot_calls;
 
-        double gbyte_count = csr2hyb_gbyte_count<T>(m, nnz, ell_nnz, coo_nnz);
+        double gbyte_count = empty ? 0.0 : csr2hyb_gbyte_count<T>(m, nnz, ell_nnz, coo_nnz);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::ell_nnz,
-                            ell_nnz,
-                            display_key_t::coo_nnz,
-                            coo_nnz,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::csr2hyb,
+                                            {{p::M, m}, {p::N, n}, {p::ell_width, user_ell_width}},
+                                            display_key_t::ell_nnz,
+                                            ell_nnz,
+                                            display_key_t::coo_nnz,
+                                            coo_nnz,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 #endif
 }

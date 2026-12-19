@@ -42,14 +42,17 @@ endif()
 # calls in them are guarded to match the public headers.
 set(_hipsparse_test_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/hipsparse_gtest_main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../benchmarks/hipsparse_arguments_config.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_arguments.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_matrix_readers.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_device_malloc.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_check_error.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/test_get_version.cpp")
 
-# These standalone pre_checkin tests check the status codes of the rocSPARSE
-# backend, so only the HIP build compiles them.
+# Standalone pre_checkin tests for rocSPARSE-specific behavior.
 if(HIPSPARSE_ENABLE_HIP)
   list(APPEND _hipsparse_test_sources
+      "${CMAKE_CURRENT_SOURCE_DIR}/test_ilu0_numeric_boost.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_status_handling.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_datatype_validation.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_validation.cpp")
@@ -99,6 +102,14 @@ set_target_properties(mtx2csr PROPERTIES
     OUTPUT_NAME "mtx2csr.exe"
     RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/clients"
 )
+
+set(hipsparse_converter_cases rectangular_non_general missing_diagonal_hermitian row_pointer_count_overflow)
+foreach(case IN LISTS hipsparse_converter_cases)
+    add_test(NAME hipsparse-mtx2csr-${case}
+             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_mtx2csr.py"
+                     "$<TARGET_FILE:mtx2csr>" "ConverterTest.test_${case}")
+    set_tests_properties(hipsparse-mtx2csr-${case} PROPERTIES LABELS "standard;pr")
+endforeach()
 
 set(HIPSPARSE_CLIENTMATRICES "${PROJECT_SOURCE_DIR}/cmake/hipsparse_clientmatrices.cmake")
 
@@ -184,6 +195,24 @@ else()
 endif()
 
 if(HIPSPARSE_CTEST_INSTALL_FILE)
+    install(TARGETS mtx2csr
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse"
+            COMPONENT tests)
+    rocm_install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/test_mtx2csr.py"
+                 DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse" COMPONENT tests)
+    foreach(case IN LISTS hipsparse_converter_cases)
+        file(APPEND "${HIPSPARSE_CTEST_INSTALL_FILE}"
+            "add_test(hipsparse-mtx2csr-${case} python3 test_mtx2csr.py ./mtx2csr.exe${CMAKE_EXECUTABLE_SUFFIX} ConverterTest.test_${case})\n"
+            "set_tests_properties(hipsparse-mtx2csr-${case} PROPERTIES LABELS \"standard;pr\")\n")
+    endforeach()
+
+    # Benchmarks are a separate package; the tests package can be installed alone.
+    get_property(bench_tests GLOBAL PROPERTY HIPSPARSE_INSTALLED_BENCH_TESTS)
+    if(bench_tests)
+        file(APPEND "${HIPSPARSE_CTEST_INSTALL_FILE}"
+            "if(EXISTS \"../hipsparse-bench${CMAKE_EXECUTABLE_SUFFIX}\")\n"
+            "${bench_tests}endif()\n")
+    endif()
     rocm_install(
       FILES "${HIPSPARSE_CTEST_INSTALL_FILE}"
       DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse"

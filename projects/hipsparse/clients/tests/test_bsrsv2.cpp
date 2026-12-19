@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2020-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,17 +25,5 @@
 #include "testing_bsrsv2.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 13000)
-TEST_ROUTINE(bsrsv2,
-             level2,
-             arg.M,
-             arg.block_dim,
-             arg.alpha,
-             arg.alphai,
-             arg.diag_type,
-             arg.fill_mode,
-             arg.solve_policy,
-             arg.transA,
-             arg.dirA,
-             arg.baseA,
-             arg.graph_test);
+TEST_ROUTINE(bsrsv2, level2, arg, hipsparse_parameters::bsrsv2.fields);
 #endif

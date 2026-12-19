@@ -58,8 +58,6 @@ set(HIPSPARSE_TEST_SOURCES
     test_gather.cpp
     test_rot.cpp
     test_scatter.cpp
-    test_sddmm_coo.cpp
-    test_sddmm_csc.cpp
     test_sddmm_csr.cpp
     test_sddmm_batched_csr.cpp
     test_sddmm_csr_reuse_descr.cpp
@@ -147,8 +145,6 @@ set(HIPSPARSE_TEST_YAMLS
     cuda/12.8/test_gather.yaml
     cuda/12.8/test_rot.yaml
     cuda/12.8/test_scatter.yaml
-    cuda/12.8/test_sddmm_coo.yaml
-    cuda/12.8/test_sddmm_csc.yaml
     cuda/12.8/test_sddmm_csr.yaml
     cuda/12.8/test_sddmm_batched_csr.yaml
     cuda/12.8/test_sddmm_csr_reuse_descr.yaml

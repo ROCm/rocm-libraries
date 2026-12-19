@@ -357,8 +357,8 @@ void testing_spsm_ex_csr(Arguments argus)
 
         if(struct_pivot == -1 && numeric_pivot == -1)
         {
-            unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data());
-            unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data());
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_1.data()));
+            CHECK_UNIT_ERROR(unit_check_near(1, nnz_C, 1, hC_gold.data(), hC_2.data()));
         }
     }
 

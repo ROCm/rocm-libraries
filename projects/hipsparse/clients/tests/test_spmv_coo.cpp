@@ -24,16 +24,5 @@
 #include "test.hpp"
 #include "testing_spmv_coo.hpp"
 
-TEST_ROUTINE_WITH_CONFIG(spmv_coo,
-                         generic,
-                         hipsparse_test_config_iabct_spmv,
-                         arg.M,
-                         arg.N,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.beta,
-                         arg.betai,
-                         arg.transA,
-                         arg.baseA,
-                         arg.spmv_alg,
-                         arg.call_preprocess);
+TEST_ROUTINE_WITH_CONFIG(
+    spmv_coo, generic, hipsparse_test_config_iaxyt_spmv, arg, hipsparse_parameters::coomv.fields);

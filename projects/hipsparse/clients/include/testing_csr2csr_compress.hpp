@@ -313,7 +313,7 @@ void testing_csr2csr_compress(Arguments argus)
 {
     int                  m        = argus.M;
     int                  n        = argus.N;
-    T                    tol      = make_DataType<T>(argus.alpha, argus.alphai);
+    T                    tol      = argus.get_alpha<T>();
     hipsparseIndexBase_t idx_base = argus.baseA;
     std::string          filename = argus.filename;
 
@@ -381,12 +381,7 @@ void testing_csr2csr_compress(Arguments argus)
         CHECK_HIP_ERROR(
             hipMemcpy(&hnnz_C_copied_from_device, dnnz_C, sizeof(int), hipMemcpyDeviceToHost));
 
-        unit_check_general(1, 1, 1, &hnnz_C_copied_from_device, &hnnz_C);
-
-        if(hnnz_C == 0)
-        {
-            return;
-        }
+        CHECK_UNIT_ERROR(unit_check_general(1, 1, 1, &hnnz_C_copied_from_device, &hnnz_C));
 
         // Allocate device memory for compressed CSR columns indices and values
         auto dcsr_col_ind_C_managed
@@ -423,7 +418,7 @@ void testing_csr2csr_compress(Arguments argus)
         CHECK_HIP_ERROR(
             hipMemcpy(hcsr_val_C.data(), dcsr_val_C, sizeof(T) * hnnz_C, hipMemcpyDeviceToHost));
 
-        // Host csr2csc conversion
+        // Host CSR compression
         std::vector<int> hcsr_row_ptr_C_gold;
         std::vector<int> hcsr_col_ind_C_gold;
         std::vector<T>   hcsr_val_gold;
@@ -440,10 +435,15 @@ void testing_csr2csr_compress(Arguments argus)
                                     idx_base,
                                     tol);
 
-        // Unit check
-        unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data());
-        unit_check_general(1, hnnz_C, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data());
-        unit_check_general(1, hnnz_C, 1, hcsr_val_gold.data(), hcsr_val_C.data());
+        // Zero dimensions are a quick return, but an empty result still has valid row offsets.
+        if(m > 0 && n > 0)
+        {
+            CHECK_UNIT_ERROR(
+                unit_check_general(1, m + 1, 1, hcsr_row_ptr_C_gold.data(), hcsr_row_ptr_C.data()));
+        }
+        CHECK_UNIT_ERROR(
+            unit_check_general(1, hnnz_C, 1, hcsr_col_ind_C_gold.data(), hcsr_col_ind_C.data()));
+        CHECK_UNIT_ERROR(unit_check_general(1, hnnz_C, 1, hcsr_val_gold.data(), hcsr_val_C.data()));
     }
 
     if(argus.timing)
@@ -509,18 +509,18 @@ void testing_csr2csr_compress(Arguments argus)
         double gbyte_count = csr2csr_compress_gbyte_count<T>(m, hnnz_A, hnnz_C);
         double gpu_gbyte   = get_gpu_gbyte(gpu_time_used, gbyte_count);
 
-        display_timing_info(display_key_t::M,
-                            m,
-                            display_key_t::N,
-                            n,
-                            display_key_t::nnzA,
-                            hnnz_A,
-                            display_key_t::nnzC,
-                            hnnz_C,
-                            display_key_t::bandwidth,
-                            gpu_gbyte,
-                            display_key_t::time_ms,
-                            get_gpu_time_msec(gpu_time_used));
+        namespace p = hipsparse_parameters;
+        display_timing_info_with_parameters(argus,
+                                            p::csr2csr_compress,
+                                            {{p::M, m}, {p::N, n}, {p::alpha, tol}},
+                                            display_key_t::nnzA,
+                                            hnnz_A,
+                                            display_key_t::nnzC,
+                                            hnnz_C,
+                                            display_key_t::bandwidth,
+                                            gpu_gbyte,
+                                            display_key_t::time_ms,
+                                            get_gpu_time_msec(gpu_time_used));
     }
 }
 

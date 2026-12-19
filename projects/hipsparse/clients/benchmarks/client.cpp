@@ -123,23 +123,18 @@ int main(int argc, char* argv[])
         //
         try
         {
-            hipsparse_bench bench(argc, argv);
-
-            //
-            // Print info devices.
-            //
-            bench.info_devices(std::cout);
-
-            //
-            // Run benchmark.
-            //
-            hipsparseStatus_t status = bench.run();
+            hipsparse_bench   bench;
+            hipsparseStatus_t status = bench.preflight(argc, argv);
             if(status != HIPSPARSE_STATUS_SUCCESS)
-            {
                 return status;
-            }
+            bench.print_help_if_requested();
+            status = bench.check_backend();
+            if(status != HIPSPARSE_STATUS_SUCCESS)
+                return status;
 
-            return status;
+            bench.select_device();
+            bench.info_devices(std::cout);
+            return bench.run();
         }
         catch(const std::exception& e)
         {

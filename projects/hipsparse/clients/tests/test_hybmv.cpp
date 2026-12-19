@@ -25,16 +25,5 @@
 #include "testing_hybmv.hpp"
 
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)
-TEST_ROUTINE(hybmv,
-             level2,
-             arg.M,
-             arg.N,
-             arg.ell_width,
-             arg.alpha,
-             arg.alphai,
-             arg.beta,
-             arg.betai,
-             arg.part,
-             arg.baseA,
-             arg.graph_test);
+TEST_ROUTINE(hybmv, level2, arg, hipsparse_parameters::hybmv.fields);
 #endif
