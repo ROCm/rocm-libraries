@@ -7,6 +7,9 @@ Full documentation for rocSOLVER is available at the [rocSOLVER documentation](h
 
 ### Added
 ### Changed
+
+* The GESVDJ entry point that hipSOLVER calls reports non-convergence as `info = min(m,n) + 1`, the value cuSOLVER's gesvdj documents, instead of 1. For min(m,n) <= 58 it still returns 0, because SYEVJ's small-matrix kernel does not report non-convergence. The public GESVDJ API is unchanged.
+
 ### Removed
 ### Optimized
 ### Resolved issues
