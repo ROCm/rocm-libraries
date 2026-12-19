@@ -24,6 +24,12 @@ Documentation for rocWMMA is available at
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
 * Fixed uint8 WMMA with an int32 accumulator at BlockK 8 on gfx1170, gfx1171, gfx1200, gfx1201 and gfx1250. It was reported as unsupported, while a uint32 accumulator was reported as supported but failed to compile.
+* Fixed a compilation error when `rocwmma_transforms.hpp` is included before `rocwmma.hpp`, or on its own.
+* Fixed compilation with `HIP_NO_HALF` defined. The MFMA backend referred to `hfloat16_t`, which is not available in that configuration.
+* Fixed a `-Wc++11-narrowing` compilation error in `fill_fragment` when the value type differs from the fragment data type, for example an `int` value for a `float32_t` fragment. This error appeared with hipRTC and when the rocWMMA headers are not system headers.
+* Fixed a compilation error in the host pass for `mma_sync` with mixed `float8_t` and `bfloat8_t` inputs on gfx12 when the kernel is not guarded by an architecture check.
+* Fixed `float8_t` and `bfloat8_t` operators and `rocwmma::numeric_limits` with hipRTC on gfx950 and gfx12. Comparisons failed to compile as ambiguous, and `numeric_limits` failed to link.
+* Added missing `<cstddef>` and `<ostream>` includes to rocWMMA headers that use `size_t` and `std::ostream`.
 
 ### Upcoming changes
 
