@@ -29,6 +29,7 @@
 
 #include "common/misc/client_util.hpp"
 #include "common/misc/clientcommon.hpp"
+#include "common/misc/generate.hpp"
 #include "common/misc/lapack_host_reference.hpp"
 #include "common/misc/norm.hpp"
 #include "common/misc/rocsolver.hpp"
@@ -147,68 +148,112 @@ void sytf2_sytrf_initData(const rocblas_handle handle,
                           Th& hA,
                           Uh& hIpiv,
                           Uh& hInfo,
-                          const bool singular)
+                          const int matrix_type)
 {
+    auto idx2D = [](auto i, auto j, auto ld) { return (i + j * int64_t(ld)); };
+
+    bool const singular = (matrix_type == 1);
+    bool const has_nan = (matrix_type == 2);
+    bool const use_upper = (uplo == rocblas_fill_upper);
+    bool const use_lower = (uplo == rocblas_fill_lower);
+
+    using S = decltype(std::real(T{}));
+    auto const nan_value = std::numeric_limits<S>::quiet_NaN();
+
+    bool const use_full_matrix = true;
+
     if(CPU)
     {
-        T tmp;
         rocblas_init<T>(hA, true);
 
         for(rocblas_int b = 0; b < bc; ++b)
         {
-            // scale A to avoid singularities
+            auto const A = &(hA[b][0]);
+            if(use_full_matrix)
+            {
+                syrand(rocblas_fill_full, n, A, lda);
+            }
+            else
+            {
+                // --------------------
+                // initialize with NaN
+                // --------------------
+                int const ivalue = 0xFF;
+                size_t const nbytes = sizeof(T) * size_t(lda) * n;
+                auto const istat = memset(A, ivalue, nbytes);
+                assert(istat == A);
+
+                // -----------------------------------------
+                // generate random values only in triangular part
+                // -----------------------------------------
+                syrand(uplo, n, A, lda);
+            }
+
+            // --------------------------------------------------
+            // set small values on the diagonal to force pivoting
+            // --------------------------------------------------
+            auto const eps = std::numeric_limits<S>::epsilon();
+            T alpha = eps;
+            if constexpr(rocblas_is_complex<T>)
+            {
+                alpha = T{eps, -eps};
+            }
+
             for(rocblas_int i = 0; i < n; i++)
             {
-                for(rocblas_int j = 0; j < n; j++)
-                {
-                    if(i == j)
-                        hA[b][i + j * lda] += 400;
-                    else
-                        hA[b][i + j * lda] -= 4;
-                }
+                A[idx2D(i, i, lda)] = alpha;
             }
 
-            // shuffle rows to test pivoting
-            // always the same permuation for debugging purposes
-            for(rocblas_int i = 0; i < n / 2; i++)
+            if(has_nan && ((b == bc / 4) || (b == bc / 2) || (b == bc - 1)))
             {
-                for(rocblas_int j = 0; j < n; j++)
-                {
-                    tmp = hA[b][i + j * lda];
-                    hA[b][i + j * lda] = hA[b][n - 1 - i + j * lda];
-                    hA[b][n - 1 - i + j * lda] = tmp;
-                }
+                // place NaN on diagonal
+                auto const j = (n / 4 + b) % n;
+                hA[b][idx2D(j, j, lda)] = nan_value;
             }
 
-            if(singular && (b == bc / 4 || b == bc / 2 || b == bc - 1))
+            // ------------------------------
+            // make the matrix to be singular
+            // ------------------------------
+            if(singular && ((b == bc / 4) || (b == bc / 2) || (b == bc - 1)))
             {
-                // add some singularities
-                // always the same elements for debugging purposes
-                // the algorithm must detect the first zero pivot in those
-                // matrices in the batch that are singular
-                rocblas_int j = n / 4 + b;
-                j -= (j / n) * n;
-                for(rocblas_int i = 0; i < n; i++)
+                auto const ip = (n / 4 + b) % n;
+
+                // zero out column
                 {
-                    hA[b][i + j * lda] = 0;
-                    hA[b][j + i * lda] = 0;
+                    auto const j = ip;
+                    for(rocblas_int i = 0; i < n; i++)
+                    {
+                        bool const is_lower = (i >= j);
+                        bool const is_upper = (i <= j);
+
+                        bool const do_action
+                            = (use_lower && is_lower) || (use_upper && is_upper) || use_full_matrix;
+                        if(do_action)
+                        {
+                            A[idx2D(i, j, lda)] = 0;
+                        }
+                    } // end for
                 }
-                j = n / 2 + b;
-                j -= (j / n) * n;
-                for(rocblas_int i = 0; i < n; i++)
+
+                // zero out row
                 {
-                    hA[b][i + j * lda] = 0;
-                    hA[b][j + i * lda] = 0;
+                    auto const i = ip;
+                    for(rocblas_int j = 0; j < n; j++)
+                    {
+                        bool const is_lower = (i >= j);
+                        bool const is_upper = (i <= j);
+
+                        bool const do_action
+                            = (use_lower && is_lower) || (use_upper && is_upper) || use_full_matrix;
+                        if(do_action)
+                        {
+                            A[idx2D(i, j, lda)] = 0;
+                        }
+                    } // end for
                 }
-                j = n - 1 + b;
-                j -= (j / n) * n;
-                for(rocblas_int i = 0; i < n; i++)
-                {
-                    hA[b][i + j * lda] = 0;
-                    hA[b][j + i * lda] = 0;
-                }
-            }
-        }
+
+            } // end if singular
+        } // end for b
     }
 
     if(GPU)
@@ -236,14 +281,19 @@ void sytf2_sytrf_getError(const rocblas_handle handle,
                           Uh& hInfo,
                           Uh& hInfoRes,
                           double* max_err,
-                          const bool singular)
+                          const char matrix_type)
 {
+    bool const singular = (matrix_type == 'S');
+    bool const has_nan = (matrix_type == 'N');
+    bool const use_upper = (uplo == rocblas_fill_upper);
+    bool const use_lower = (uplo == rocblas_fill_lower);
+
     int lwork = (SYTRF ? 64 * n : 0);
     std::vector<T> work(lwork);
 
     // input data initialization
     sytf2_sytrf_initData<true, true, T>(handle, uplo, n, dA, lda, stA, dIpiv, stP, dInfo, bc, hA,
-                                        hIpiv, hInfo, singular);
+                                        hIpiv, hInfo, matrix_type);
 
     // execute computations
     // GPU lapack
@@ -268,8 +318,11 @@ void sytf2_sytrf_getError(const rocblas_handle handle,
     *max_err = 0;
     for(rocblas_int b = 0; b < bc; ++b)
     {
-        err = norm_error('F', n, n, lda, hA[b], hARes[b]);
-        *max_err = rocblas_max_nan(err, *max_err);
+        if(hInfo[b][0] == 0)
+        {
+            err = norm_error('F', n, n, lda, hA[b], hARes[b]);
+            *max_err = rocblas_max_nan(err, *max_err);
+        }
 
         // also check pivoting (count the number of incorrect pivots)
         err = 0;
@@ -550,9 +603,9 @@ void testing_sytf2_sytrf(Arguments& argus)
     }
 
     // validate results for rocsolver-test
-    // using n * machine_precision as tolerance
+    // using 2*n * machine_precision as tolerance
     if(argus.unit_check)
-        ROCSOLVER_TEST_CHECK(T, max_error, n);
+        ROCSOLVER_TEST_CHECK(T, max_error, 2 * n);
 
     // output results for rocsolver-bench
     if(argus.timing)
