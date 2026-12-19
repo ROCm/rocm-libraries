@@ -444,18 +444,12 @@ class StreamKMemoryOrderingDevScopeFences(StreamKMemoryOrdering):
 
 
 def _partialsNamedAbsolute(kernel) -> bool:
-    """The partials block of this kernel names every vgpr operand from ValuC base 0.
+    """Subtile partials use absolute pool indices for staging and D sources.
 
-    The staging registers of the block come from the register pool, and a
-    subtile kernel writes them "vgprValuC + absolute index", so vgprValuC has
-    to be 0 for the block.  That is possible where the accumulators are read
-    with absolute operands (accN, or a pool vgpr for a D tile kept in the
-    vgprs).  With MIArchVgpr the accumulators are vgprs that mapAcctoArchRegs
-    names "vgprValuC + n" from the D-tile base, so the symbol must keep that
-    base: those kernels stage and store one base above the checked-out
-    registers, both sides alike.
+    mapAcctoArchRegs names D by its persistent base, including MIArchVgpr,
+    so vgprValuC can be 0 while staging into checked-out pool registers.
     """
-    return bool(kernel.get("UseSubtileImpl")) and not kernel["MIArchVgpr"]
+    return bool(kernel.get("UseSubtileImpl"))
 
 
 class StreamK(TileProcessingStrategy):
@@ -1878,7 +1872,6 @@ class StreamK(TileProcessingStrategy):
             # store checked out.  The shifted window lands on a live accumulator
             # when D tiles spilled from the agpr pool into the vgpr pool, and past
             # the last vgpr when the staging registers sit at the top of the pool.
-            # Not with MIArchVgpr (see _partialsNamedAbsolute).
             if _partialsNamedAbsolute(kernel):
                 partialsModule.add(RegSet("v", "vgprValuC", 0))
                 writer.states.deferredPartialsValuCPinned = True
@@ -1961,7 +1954,7 @@ class StreamK(TileProcessingStrategy):
     def partialsWriteProcedureInPlace(self, writer, kernel, vectorWidths, elements, edge, tmpVgpr, cvtVgprStruct, endLabel):
         """partialsWriteProcedure emitted where it runs, inside the post-loop code.
 
-        A subtile kernel without MIArchVgpr names the staging registers of the
+        A subtile kernel names the staging registers of the
         block from ValuC base 0 (see writePartialsCommon, which defers the block
         and pins the base there), so the base is 0 for the block here as well
         and the post-loop base again behind it.
@@ -2511,9 +2504,8 @@ class StreamK(TileProcessingStrategy):
                         # A subtile kernel names the staging register by its absolute
                         # index.  That is the register itself where vgprValuC is 0 for
                         # this block (_partialsNamedAbsolute; deferred: writePartialsCommon,
-                        # in place: partialsWriteProcedureInPlace); with MIArchVgpr the
-                        # base stays and the WS store below adds it as well.  The
-                        # regular path keeps the assembler macro's base.
+                        # in place: partialsWriteProcedureInPlace). The regular path
+                        # keeps the assembler macro's base.
                         startVgprValuOffset = 0 if kernel.get("UseSubtileImpl") else writer.states.c.startVgprValu
                         holder = ss.elementSumIdx[elementIdx]*regsPerScalar + regsPerScalar*vi + rIdx - startVgprValuOffset
                         if _partialsNamedAbsolute(kernel):
@@ -2588,15 +2580,9 @@ class StreamK(TileProcessingStrategy):
             element = batchElements[elementIdx]
             addrCalc: AddrCalculation = ss.elementAddr[elementIdx]
             addr = addrCalc.addrDVgpr
-            # elementSumIdx is an absolute vgpr index (vgprPool checkOut) and
-            # chooseGlobalWrite renders it as a raw register: the WS store reads
-            # the registers the accumulators were staged in.  A subtile kernel
-            # with MIArchVgpr staged them one ValuC base higher (the base cannot
-            # be 0 for its block, see _partialsNamedAbsolute), so its store
-            # follows them there.
+            # elementSumIdx is an absolute vgpr index (vgprPool checkOut).
+            # chooseGlobalWrite reads the same checked-out staging registers.
             sumIdx = ss.elementSumIdx[elementIdx]
-            if kernel.get("UseSubtileImpl") and not _partialsNamedAbsolute(kernel):
-                sumIdx += writer.states.c.startVgprValu
             if _partialsNamedAbsolute(kernel):
                 writer.assertNotSpilledDTile(sumIdx, gwvw * (writer.states.bpeCinternal // writer.states.bpr),
                                              "writePartials WS store")
