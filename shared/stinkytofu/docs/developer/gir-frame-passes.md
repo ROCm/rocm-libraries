@@ -115,8 +115,7 @@ kernels its `GirContract.py` orders, and Off for the others; its
 `StinkyTofuGirFrameMode` global forces Off or Observe, either of which hands
 `GirContract.py` no kernel. Under Observe it also hands a contract for the
 kernels written without the loop model that its GIR frame recorder describes
-(the families `RECORDED_FAMILIES` names, none yet), derived from the LDS-address
-swaps the recorder marked; see
+(the `tdm3` family), derived from the LDS-address swaps the recorder marked; see
 [Contracts from the TensileLite recorder](gir-frame-contract.md#28-contracts-from-the-tensilelite-recorder).
 
 `Gfx1250Backend.cpp` runs fence placement and GIR wait insertion only when all

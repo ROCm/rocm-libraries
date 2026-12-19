@@ -3,8 +3,9 @@
 """The GIR frame mode StinkyTofu runs a kernel in: its `GirFrameMode` module option.
 
 Off imports no contract. Observe imports the contract, dumps it and checks its edges, then drops
-it before anything could read it, so the kernel comes out exactly as with Off. Own hands LDS
-ordering to GIR: its hazards order the schedule, and it places the fences and waits.
+it before anything could read it, so the kernel comes out exactly as with Off; only a forced
+Observe keeps TDMPlusLdsBuf's third LDS buffer (`keepsLegacyTripleBuffer`). Own hands LDS ordering
+to GIR: its hazards order the schedule, and it places the fences and waits.
 
 A legacy kernel with three LDS buffers that `GirContract.py` orders is owned too: KernelWriter sets
 Own for it once that contract exists, and a forced mode turns the contract off (`forced`).
@@ -28,6 +29,14 @@ def forcedMode():
         raise ValueError("StinkyTofuGirFrameMode must be empty, 'off' or 'observe', not %r"
                          % globalParameters.get("StinkyTofuGirFrameMode"))
     return _FORCED[value]
+
+
+def keepsLegacyTripleBuffer(state):
+    """Whether `state`, a solution written without the loop model, may keep TDMPlusLdsBuf's third
+    LDS buffer. Its memory tokens cannot follow a three-buffer rotation: the main loop then waits on
+    no tensor fill, and a wave reads a buffer before the fill lands. Only a forced Observe keeps it,
+    so that the recorder can describe a tdm3 kernel; that kernel serves analysis only."""
+    return forcedMode() == OBSERVE
 
 
 def girFrameMode(kernel):
