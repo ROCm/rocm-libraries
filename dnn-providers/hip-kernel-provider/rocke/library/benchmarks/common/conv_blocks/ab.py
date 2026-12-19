@@ -231,9 +231,6 @@ def export_main(argv: Sequence[str] | None = None) -> int:
     for one shape in the imported tree and write its launch plan."""
     import importlib
 
-    import numpy as np
-    from rocke.numeric import storage
-
     harness = importlib.import_module(_HARNESS)
     parser = argparse.ArgumentParser(prog="conv_blocks ab export")
     parser.add_argument("--instance", required=True)
@@ -267,16 +264,9 @@ def export_main(argv: Sequence[str] | None = None) -> int:
         getattr(plan, "zero_workspaces", ())
     )
     shapes = _operand_shapes(shape)
-    elem = storage.host_dtype(instance.dtype).itemsize
-    sizes = {
-        name: int(np.prod(shapes[name])) * elem for name in _INPUTS[instance.direction]
-    }
-    sizes[out_name] = (
-        int(np.prod(shapes[out_name])) * storage.host_dtype(out_dtype).itemsize
-    )
-    sizes.update({name: int(n) for name, n in plan.workspaces.items()})
-    if plan.num_sub_gemms:
-        sizes["sub_gemms"] = 4 * len(plan.sub_gemm_table)
+    # The harness is this checkout's (bound by path), so it sizes every tree's
+    # plan the way its own run() allocates it.
+    sizes = harness.buffer_sizes(built)
     bases = {
         name: _SENTINEL_BASE + (i + 1) * _SENTINEL_SPAN
         for i, name in enumerate(sorted(sizes))
