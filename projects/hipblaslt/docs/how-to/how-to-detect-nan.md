@@ -161,18 +161,23 @@ and the `sed` lookup will silently return the wrong matmul; adjust the line
 offset accordingly, or grep for the `call_id` directly instead.
 
 This prints one line with the matmul's shape, data types, transpose modes,
-and `solution_index`. Example:
+and the solution it ran: `--solution_uid` with its SolutionUID, or
+`--solution_index` for a solution without one (a JIT or locally registered
+kernel). Example:
 
 ```
 -m 128 -n 128 -k 1280 --transA T --transB N
-  --a_type R_32F --b_type R_32F --d_type R_32F --solution_index 482365 ...
+  --a_type R_32F --b_type R_32F --d_type R_32F --algo_method uid --solution_uid 0uR2gHnO8VzV ...
 ```
 
 ### Step 3 — Get the kernel name
 
 ```bash
-grep 'solution_index: 482365,' /tmp/hipblaslt.log | head -1
+grep 'solution_uid: 0uR2gHnO8VzV,' /tmp/hipblaslt.log | head -1
 ```
+
+For a bench line that names `--solution_index 482365`, grep
+`'solution_index: 482365,'` instead.
 
 ### All three steps in one line
 
@@ -191,7 +196,7 @@ that the scanner reports. With `CID=132000`, that's lines `131001..132000`:
 ```bash
 CID=132000
 sed -n "$((CID - 999)),${CID}p" /tmp/hipblaslt.log \
-  | grep -oP -- '--solution_index \K[0-9]+' \
+  | grep -oP -- '--solution_(uid|index) \K[0-9A-Za-z]+' \
   | sort | uniq -c | sort -rn
 ```
 
@@ -263,7 +268,7 @@ This is a non-deterministic bug — see [§3](#3-narrowing-down-deterministic-vs
 The narrowed-window bisect only works for bugs that fire at the same
 `call_id` every run. For non-deterministic bugs, run the full 1000-call
 window enumeration (§2 last code block) across multiple trials and look
-for `solution_index` values that recur.
+for `--solution_uid` (or `--solution_index`) values that recur.
 
 ### "The log file is too big."
 
@@ -276,11 +281,10 @@ export HIPBLASLT_LOG_MASK=32
 ```
 
 The workflow in this doc still works with `mask=32` because Step 2 (`sed
--n '${CID}p'`) only needs the bench line. Step 3 (the `solution_index:
+-n '${CID}p'`) only needs the bench line. Step 3 (the `solution_uid:
 ${SOL},` kernel-name grep) reads the profile line that bit 7 emits and
-will return no result with `mask=32`; you'll still know the
-`solution_index` from the bench line, just not the human-readable kernel
-name. If you need the kernel name, keep `mask=160` and rotate /
+will return no result with `mask=32`; you'll still know the solution
+from the bench line, just not the human-readable kernel name. If you need the kernel name, keep `mask=160` and rotate /
 compress logs out-of-band instead (e.g. with `logrotate` or
 `gzip --rsyncable`).
 
@@ -312,10 +316,11 @@ LOG=/tmp/hipblaslt.log   # match what you set HIPBLASLT_LOG_FILE to
 CID=$(grep -oP 'matmul call #\K[0-9]+' "$LOG" | head -1)
 echo "Call ID: $CID"
 
-# 2. Print the matmul shape + dtype + solution_index for that call
+# 2. Print the matmul shape + dtype + solution for that call
 sed -n "${CID}p" "$LOG"
 
-# 3. Extract solution_index and find the kernel-name line
-SOL=$(sed -n "${CID}p" "$LOG" | grep -oP -- '--solution_index \K[0-9]+')
-grep "solution_index: ${SOL}," "$LOG" | head -1
+# 3. Extract the solution UID (or index) and find the kernel-name line
+KEY=$(sed -n "${CID}p" "$LOG" | grep -oP -- '--solution_\K(uid|index)')
+SOL=$(sed -n "${CID}p" "$LOG" | grep -oP -- '--solution_(uid|index) \K[0-9A-Za-z]+')
+grep "solution_${KEY}: ${SOL}," "$LOG" | head -1
 ```

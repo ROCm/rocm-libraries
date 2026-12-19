@@ -50,6 +50,7 @@
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
+#include "solution_uid_text.hpp"
 #include "tensile_host.hpp"
 #include "utility.hpp"
 
@@ -269,65 +270,166 @@ namespace
     }
 
     /**
-     * Whether an entry's recorded name still matches what its index resolves to.
-     *
-     * The index only locates a solution in the running build; the recorded
-     * name is what authorizes using it. A row with no name was already accepted
-     * or refused on the file's build stamp when it was loaded.
+     * The name an entry records and the one `resolved` has now, or nothing
+     * when the entry records no name.
      */
-    bool tuned_entry_identity_matches(rocblaslt_handle                         handle,
-                                      const TensileLite::ProblemOverride&      key,
-                                      const TensileLite::TunedEntry&           entry,
-                                      const rocblaslt_matmul_heuristic_result& resolved)
+    std::optional<std::pair<std::string, std::string>>
+        recorded_and_current_name(rocblaslt_handle                         handle,
+                                  const TensileLite::TunedEntry&           entry,
+                                  const rocblaslt_matmul_heuristic_result& resolved)
     {
         // Each name is compared against the accessor it was written from. Both
         // give the bare name: getSolutionNameFromData appends GSU/WGM notes when
         // they differ from the solution's defaults, which could never match.
-        std::string recorded;
-        std::string current;
         if(entry.kernelName)
-        {
-            recorded = *entry.kernelName;
-            current  = getKernelNameFromAlgoIndex(handle, resolved.algo);
-        }
-        else if(entry.solutionName)
-        {
-            recorded = *entry.solutionName;
-            current  = getSolutionNameFromAlgoIndex(handle, resolved.algo);
-        }
-        else
-        {
-            return true;
-        }
+            return std::make_pair(*entry.kernelName,
+                                  getKernelNameFromAlgoIndex(handle, resolved.algo));
+        if(entry.solutionName)
+            return std::make_pair(*entry.solutionName,
+                                  getSolutionNameFromAlgoIndex(handle, resolved.algo));
+        return std::nullopt;
+    }
 
-        if(current == recorded)
-            return true;
-
-        auto& counters = TensileLite::TuningCounters::instance();
-        if(TensileLite::recordTuningInvalidation(key, entry))
-            counters.invalidated++;
-
-        // Replay meets a stale row on every call for its shape, so cache mode
-        // reports it once per key.
+    /**
+     * Report why an entry is not used: in the override file's wording with no
+     * tuning mode set, and once per key in cache mode, where replay meets the
+     * same row on every call for its shape. `why` follows the entry's index.
+     */
+    void log_ignored_entry(const char*                         func,
+                           const TensileLite::ProblemOverride& key,
+                           const TensileLite::TunedEntry&      entry,
+                           const std::string&                  why)
+    {
         if(override_file_in_play())
         {
             if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
             {
                 std::ostringstream msg;
-                msg << "Ignoring tuning file entry: index " << entry.solutionIndex
-                    << " now resolves to '" << current << "', recorded '" << recorded << "'";
-                log_info(__func__, msg.str());
+                msg << "Ignoring tuning file entry: index " << entry.solutionIndex << " " << why;
+                log_info(func, msg.str());
             }
         }
         else if(TensileLite::shouldLogTuningKeyEvent(TensileLite::TuningKeyEvent::Invalid, key))
         {
             std::ostringstream msg;
-            msg << "tuning-cache: cache-invalid index=" << entry.solutionIndex
-                << " now resolves to '" << current << "', recorded '" << recorded << "' ["
-                << counters.summary() << "]";
-            log_info(__func__, msg.str());
+            msg << "tuning-cache: cache-invalid index=" << entry.solutionIndex << " " << why << " ["
+                << TensileLite::TuningCounters::instance().summary() << "]";
+            log_info(func, msg.str());
         }
+    }
+
+    /**
+     * Whether an entry's recorded name still matches what its index resolves to.
+     *
+     * The index only locates a solution in the running build; the recorded
+     * name is what authorizes using it. A row with no name was already accepted
+     * or refused on the file's build stamp when it was loaded. `uidNote` says
+     * why the entry's UID was not used, and is empty when it has none.
+     */
+    bool tuned_entry_identity_matches(rocblaslt_handle                         handle,
+                                      const TensileLite::ProblemOverride&      key,
+                                      const TensileLite::TunedEntry&           entry,
+                                      const rocblaslt_matmul_heuristic_result& resolved,
+                                      const std::string&                       uidNote)
+    {
+        const auto names = recorded_and_current_name(handle, entry, resolved);
+        if(!names || names->first == names->second)
+            return true;
+        const std::string& recorded = names->first;
+        const std::string& current  = names->second;
+
+        auto& counters = TensileLite::TuningCounters::instance();
+        if(TensileLite::recordTuningInvalidation(key, entry))
+            counters.invalidated++;
+
+        log_ignored_entry(__func__,
+                          key,
+                          entry,
+                          "now resolves to '" + current + "', recorded '" + recorded + "'"
+                              + uidNote);
         return false;
+    }
+
+    /**
+     * Resolve an entry to a solution of the running library, in resolved[0].
+     *
+     * By UID first for a row that records a name: a UID names the same
+     * solution in every build that has it, so a row whose index a rebuild
+     * moved still finds its solution, and the recorded name, compared with
+     * that solution, authorizes it. By index, exactly as for a row without a
+     * UID, when the entry has no UID, the library does not know it or has no
+     * UID map for this device, or the name differs; that counts only while the recorded name still matches the
+     * index. A row without a name was accepted on its file's build stamp, so
+     * its index decides, as it always has; its UID is used only when the index
+     * no longer resolves. When neither resolves, one line says why.
+     */
+    bool resolve_tuned_entry(rocblaslt_handle                                handle,
+                             const TensileLite::ProblemOverride&             key,
+                             const TensileLite::TunedEntry&                  entry,
+                             size_t                                          max_workspace_bytes,
+                             std::vector<rocblaslt_matmul_heuristic_result>& resolved)
+    {
+        // Both lookups append.
+        resolved.clear();
+        std::string                                    uidNote;
+        std::vector<rocblaslt_matmul_heuristic_result> byUid;
+        if(entry.solutionUid != 0)
+        {
+            const std::string uidText = rocblaslt::formatSolutionUid(entry.solutionUid);
+            // Without a map for this device no UID resolves, and getSolutionsFromUid
+            // would log that for every row on every query.
+            const rocblaslt_status mapStatus = solutionUidMapStatus(handle);
+            if(mapStatus == rocblaslt_status_not_supported)
+                uidNote = "; no SolutionUID map is loaded, so its SolutionUID " + uidText
+                          + " was not looked up";
+            else if(mapStatus == rocblaslt_status_arch_mismatch)
+                uidNote = "; the SolutionUID map is for another architecture, so its SolutionUID "
+                          + uidText + " was not looked up";
+            else if(mapStatus == rocblaslt_status_success
+                    && rocblaslt_status_success
+                           == getSolutionsFromUid(
+                               handle, {entry.solutionUid}, byUid, max_workspace_bytes)
+                    && !byUid.empty())
+            {
+                const auto names = recorded_and_current_name(handle, entry, byUid[0]);
+                if(names && names->first == names->second)
+                {
+                    resolved = std::move(byUid);
+                    return true;
+                }
+                if(names)
+                {
+                    uidNote = "; its SolutionUID " + uidText + " names '" + names->second + "'";
+                    byUid.clear();
+                }
+            }
+            else
+                uidNote = "; its SolutionUID " + uidText + " is not in this library";
+        }
+
+        std::vector<int> index{entry.solutionIndex};
+        if(rocblaslt_status_success
+               != getSolutionsFromIndex(handle, index, resolved, max_workspace_bytes)
+           || resolved.empty())
+        {
+            resolved.clear();
+            // Only a nameless row's UID is left here, and its index is gone.
+            if(!byUid.empty())
+            {
+                resolved = std::move(byUid);
+                return true;
+            }
+            if(!uidNote.empty())
+                log_ignored_entry(__func__, key, entry, "is not in this library" + uidNote);
+            return false;
+        }
+        return tuned_entry_identity_matches(handle, key, entry, resolved[0], uidNote);
+    }
+
+    /** The solution index an algo from getSolutionsFromIndex or getSolutionsFromUid holds. */
+    int resolved_index(const rocblaslt_matmul_heuristic_result& resolved)
+    {
+        return rocblaslt::algo::buildIndex(resolved.algo);
     }
 
     void log_lookup(const char*                         func,
@@ -381,7 +483,23 @@ namespace
     {
         const auto& map     = TensileLite::OverrideMap::getMap();
         auto        entries = map.find(key);
-        const auto  legacy  = map.findLegacy(key);
+        auto        legacy  = map.findLegacy(key);
+
+        // Legacy rows that record this device come first, then rows that record
+        // none, then rows tuned on another device, each in file order.
+        auto rank = [&key](const TensileLite::TunedEntry& entry) {
+            const bool hasArch = !entry.recordedArchName.empty();
+            const bool hasCus  = entry.recordedCuCount > 0;
+            if(!hasArch && !hasCus)
+                return 1;
+            const bool matches = (!hasArch || entry.recordedArchName == key.archName)
+                                 && (!hasCus || entry.recordedCuCount == key.cuCount);
+            return matches ? 0 : 2;
+        };
+        std::stable_sort(legacy.begin(),
+                         legacy.end(),
+                         [&rank](const TensileLite::TunedEntry& a,
+                                 const TensileLite::TunedEntry& b) { return rank(a) < rank(b); });
         entries.insert(entries.end(), legacy.begin(), legacy.end());
         return entries;
     }
@@ -406,38 +524,31 @@ bool problem_override_from_file(rocblaslt_handle&                 handle,
         // only in cache mode, where it is tallied.
         TensileLite::TuningCounters::instance().misses++;
         if(!override_file_in_play())
-            TensileLite::recordTuningLookup(RocblasltContractionProblem2ProblemOverride(problem),
+            TensileLite::recordTuningLookup(RocblasltContractionProblem2ProblemOverride(problem, handle->device),
                                             false);
 
         if(override_file_in_play())
             log_info(__func__, "No valid entries found in override file.");
         else
-            log_lookup(__func__, RocblasltContractionProblem2ProblemOverride(problem), false, -1);
+            log_lookup(__func__, RocblasltContractionProblem2ProblemOverride(problem, handle->device), false, -1);
     }
     else
     {
         std::vector<rocblaslt_matmul_heuristic_result> overrideResults;
-        std::vector<int>                               solutionIndex(1);
+        int                                            solutionIndex = 0;
         const TensileLite::ProblemOverride             prob_key
-            = RocblasltContractionProblem2ProblemOverride(problem);
+            = RocblasltContractionProblem2ProblemOverride(problem, handle->device);
 
         for(const auto& entry : tuned_entries_for(prob_key))
         {
             if(success)
                 break;
 
-            solutionIndex[0] = entry.solutionIndex;
+            solutionIndex = entry.solutionIndex;
 
-            // getSolutionsFromIndex appends, and everything below reads [0].
-            overrideResults.clear();
-
-            if(rocblaslt_status_success
-                   == getSolutionsFromIndex(
-                       handle, solutionIndex, overrideResults, max_workspace_bytes)
-               && !overrideResults.empty())
+            if(resolve_tuned_entry(handle, prob_key, entry, max_workspace_bytes, overrideResults))
             {
-                if(!tuned_entry_identity_matches(handle, prob_key, entry, overrideResults[0]))
-                    continue;
+                solutionIndex = resolved_index(overrideResults[0]);
 
                 size_t required_workspace_size = 0;
                 auto&  tensile_data            = matmul_desc->m_data;
@@ -482,7 +593,7 @@ bool problem_override_from_file(rocblaslt_handle&                 handle,
             }
         }
 
-        record_lookup(__func__, prob_key, success, solutionIndex[0]);
+        record_lookup(__func__, prob_key, success, solutionIndex);
     }
 
     return success;
@@ -523,7 +634,7 @@ bool problem_override_from_file_cpp(
     else
     {
         std::vector<rocblaslt_matmul_heuristic_result> overrideResults;
-        std::vector<int>                               solutionIndex(1);
+        int                                            solutionIndex = 0;
         const TensileLite::ProblemOverride prob_key = TensileDataGemm2ProblemOverride(gemmData);
 
         for(const auto& entry : tuned_entries_for(prob_key))
@@ -531,18 +642,11 @@ bool problem_override_from_file_cpp(
             if(success)
                 break;
 
-            solutionIndex[0] = entry.solutionIndex;
+            solutionIndex = entry.solutionIndex;
 
-            // getSolutionsFromIndex appends, and everything below reads [0].
-            overrideResults.clear();
-
-            if(rocblaslt_status_success
-                   == getSolutionsFromIndex(
-                       handle, solutionIndex, overrideResults, max_workspace_bytes)
-               && !overrideResults.empty())
+            if(resolve_tuned_entry(handle, prob_key, entry, max_workspace_bytes, overrideResults))
             {
-                if(!tuned_entry_identity_matches(handle, prob_key, entry, overrideResults[0]))
-                    continue;
+                solutionIndex = resolved_index(overrideResults[0]);
 
                 size_t                  required_workspace_size = 0;
                 rocblaslt::RocTuningV2* tuning                  = nullptr;
@@ -592,7 +696,7 @@ bool problem_override_from_file_cpp(
             }
         }
 
-        record_lookup(__func__, prob_key, success, solutionIndex[0]);
+        record_lookup(__func__, prob_key, success, solutionIndex);
     }
 
     return success;
@@ -600,18 +704,24 @@ bool problem_override_from_file_cpp(
 
 namespace
 {
+    struct ReplayCandidate
+    {
+        TensileLite::TunedEntry entry;
+        int                     index = -1; // where the entry resolved in this build
+    };
+
     /**
-     * A key's entries that still name the kernel their index resolves to, in
-     * the order lookups try them. Neither resolving an index nor comparing
-     * names depends on the call, so replay does both once per key, again only
-     * after the loaded entries change. Support is still checked on every call:
-     * it also depends on values the key leaves out, such as beta and C/D
-     * aliasing.
+     * A key's entries that still resolve to a solution, by UID or by an index
+     * that still names the recorded kernel, in the order lookups try them.
+     * Neither resolving an entry nor comparing names depends on the call, so
+     * replay does both once per key, again only after the loaded entries
+     * change. Support is still checked on every call: it also depends on
+     * values the key leaves out, such as beta and C/D aliasing.
      */
     struct ReplayCandidates
     {
-        uint64_t                             generation = 0;
-        std::vector<TensileLite::TunedEntry> entries;
+        uint64_t                     generation = 0;
+        std::vector<ReplayCandidate> entries;
 
         // What the lookup tally has been told about this key: 0 nothing, 1
         // that it fell back, 2 that it matched. Replay asks on every call; the
@@ -645,18 +755,9 @@ namespace
             fresh->generation = generation;
 
             std::vector<rocblaslt_matmul_heuristic_result> resolved;
-            std::vector<int>                               index(1);
             for(const auto& entry : tuned_entries_for(key))
-            {
-                index[0] = entry.solutionIndex;
-
-                // getSolutionsFromIndex appends, and the check below reads [0].
-                resolved.clear();
-                if(rocblaslt_status_success == getSolutionsFromIndex(handle, index, resolved, 0)
-                   && !resolved.empty()
-                   && tuned_entry_identity_matches(handle, key, entry, resolved[0]))
-                    fresh->entries.push_back(entry);
-            }
+                if(resolve_tuned_entry(handle, key, entry, 0, resolved))
+                    fresh->entries.push_back({entry, resolved_index(resolved[0])});
 
             std::unique_lock<std::shared_mutex> lock(m_mutex);
             m_byKey[key] = fresh;
@@ -727,10 +828,10 @@ namespace
                                   size_t                             max_workspace_bytes,
                                   rocblaslt_matmul_algo*             algo)
     {
-        for(const auto& entry : candidates.entries)
+        for(const auto& candidate : candidates.entries)
             if(index_supports_call(
-                   handle, entry.solutionIndex, problem, gemmData, max_workspace_bytes, algo))
-                return entry.solutionIndex;
+                   handle, candidate.index, problem, gemmData, max_workspace_bytes, algo))
+                return candidate.index;
         return -1;
     }
 } // namespace
@@ -745,15 +846,15 @@ bool tuning_cache_entry_is_usable(rocblaslt_handle                    handle,
     // Matched on the whole identity: after a rebuild two rows can share an
     // index while naming different kernels, and only one of them still holds.
     const auto candidates = ReplayCandidatesByKey::instance().find(handle, key);
-    const bool named      = std::any_of(
-        candidates->entries.begin(),
-        candidates->entries.end(),
-        [&](const TensileLite::TunedEntry& valid) { return valid.sameIdentity(entry); });
+    const auto named      = std::find_if(
+        candidates->entries.begin(), candidates->entries.end(), [&](const ReplayCandidate& valid) {
+            return valid.entry.sameIdentity(entry);
+        });
 
     rocblaslt_matmul_algo algo;
-    return named
+    return named != candidates->entries.end()
            && index_supports_call(
-               handle, entry.solutionIndex, problem, gemmData, max_workspace_bytes, &algo);
+               handle, named->index, problem, gemmData, max_workspace_bytes, &algo);
 }
 
 int tuning_cache_find_valid_entry(rocblaslt_handle                    handle,
