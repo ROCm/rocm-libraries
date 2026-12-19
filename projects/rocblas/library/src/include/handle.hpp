@@ -48,6 +48,8 @@ struct rocblas_hipblaslt_plan_cache;
 // forcing early cleanup
 extern "C" ROCBLAS_EXPORT void rocblas_shutdown();
 
+ROCBLAS_NO_EXPORT const char* read_env(const char* env_var);
+
 // Round up size to the nearest MIN_CHUNK_SIZE
 constexpr size_t roundup_device_memory_size(size_t size)
 {

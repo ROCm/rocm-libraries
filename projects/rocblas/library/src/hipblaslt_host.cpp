@@ -874,9 +874,9 @@ struct rocblas_hipblaslt_plan_cache
     static rocblas_hipblaslt_plan_cache* get_plan_cache(rocblas_handle handle)
     {
         static const bool enabled = [] {
-            const char* disable   = getenv("ROCBLAS_HIPBLASLT_PLAN_CACHE_DISABLE");
-            const char* tuning    = getenv("HIPBLASLT_TUNING_MODE");
+            const char* disable   = read_env("ROCBLAS_HIPBLASLT_PLAN_CACHE_DISABLE");
             const bool  cache_off = disable && disable[0] == '1';
+            const char* tuning    = read_env("HIPBLASLT_TUNING_MODE");
             const bool  tuning_on = tuning && tuning[0] && strcmp(tuning, "off") != 0;
             return !cache_off && !tuning_on;
         }();
