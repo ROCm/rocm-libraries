@@ -141,9 +141,7 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
                                        const int stride_w,
                                        const int dilation_h,
                                        const int dilation_w,
-                                       data_t* col,
-                                       const int channels,
-                                       const int num_groups)
+                                       data_t* col)
 {
     const int lid    = threadIdx.x;
     const int lsize  = blockDim.x;
@@ -151,13 +149,14 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
     const int tile_h = blockIdx.y;
     const int tile_w = blockIdx.z;
 
-    const int channels_per_group = channels / num_groups;
+    const int num_groups         = GROUPS;
+    const int channels_per_group = CHANNELS / GROUPS;
     const int current_group      = chan / channels_per_group;
 
     data_t* im_off = im + im_offset;
 
     // One column per output pixel: rows = wei_h * wei_w * num_ch
-    const int patch_size               = wei_h * wei_w * channels_per_group;
+    const int patch_size               = WEI_H * WEI_W * channels_per_group;
     const index_t col_group_total_size = (index_t)patch_size * out_h * out_w;
 
     const int base_oh = tile_h * TILE_OUT_H;
@@ -171,8 +170,8 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
     const int out_cols_wg = min((int)TILE_OUT_W, out_w - base_ow);
 
     // Input region needed for this output tile (including halo from stride/dilation).
-    const int im_rows_wg = (out_rows_wg - 1) * stride_h + (wei_h - 1) * dilation_h + 1;
-    const int im_cols_wg = (out_cols_wg - 1) * stride_w + (wei_w - 1) * dilation_w + 1;
+    const int im_rows_wg = (out_rows_wg - 1) * stride_h + (WEI_H - 1) * dilation_h + 1;
+    const int im_cols_wg = (out_cols_wg - 1) * stride_w + (WEI_W - 1) * dilation_w + 1;
 
     for(int idx = lid; idx < im_rows_wg * im_cols_wg; idx += lsize)
     {
@@ -188,7 +187,7 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
         {
             const int ih            = im_y_off - pad_h; // 0..h-1
             const int iw            = im_x_off - pad_w; // 0..w-1
-            const index_t input_idx = ((index_t)ih * w + iw) * channels + chan;
+            const index_t input_idx = ((index_t)ih * w + iw) * CHANNELS + chan;
             v                       = im_off[input_idx];
         }
         lds[r * im_cols_wg + c] = v;
@@ -209,17 +208,19 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
 
 // For each kernel position, pick the corresponding element from LDS
 // at (oy*stride + kh*dilation, ox*stride + kw*dilation) in the staged tile.
-            for(int kh = 0; kh < wei_h; ++kh)
+#pragma clang loop unroll(full)
+            for(int kh = 0; kh < WEI_H; ++kh)
             {
                 const int im_r = oy * stride_h + kh * dilation_h;
-                for(int kw = 0; kw < wei_w; ++kw)
+#pragma clang loop unroll(full)
+                for(int kw = 0; kw < WEI_W; ++kw)
                 {
                     const int im_c = ox * stride_w + kw * dilation_w;
 
                     const data_t v                   = lds[im_r * im_cols_wg + im_c];
                     const int group_relative_channel = chan - (current_group * channels_per_group);
                     const index_t col_idx            = patch_offset +
-                                            ((index_t)kh * wei_w + kw) * channels_per_group +
+                                            ((index_t)kh * WEI_W + kw) * channels_per_group +
                                             group_relative_channel;
                     col[col_group_total_size * current_group + col_idx] = v;
                 }
@@ -245,18 +246,14 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
                                        const int stride_w,
                                        const int dilation_h,
                                        const int dilation_w,
-                                       data_t* col,
-                                       const int channels,
-                                       const int num_groups)
+                                       data_t* col)
 {
-    (void)num_groups;
     data_t* im_off = im + im_offset;
 
-    const int threads_per_ch = channels / ITEMS_PER_THREAD;
-    const index_t idx        = (index_t)blockIdx.x * blockDim.x + threadIdx.x;
-    const index_t grp_id     = idx / threads_per_ch;
-    const int base_c         = idx % threads_per_ch * ITEMS_PER_THREAD;
-    const int out_x          = grp_id % out_w;
+    const index_t idx    = (index_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const index_t grp_id = idx / THREADS_PER_CH;
+    const int base_c     = idx % THREADS_PER_CH * ITEMS_PER_THREAD;
+    const int out_x      = grp_id % out_w;
     const int out_y      = grp_id / out_w;
 
     if(grp_id >= (index_t)out_w * out_h)
@@ -264,14 +261,15 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
         return;
     }
 
-    const index_t patch_size   = (index_t)wei_h * wei_w * channels;
+    const index_t patch_size   = (index_t)WEI_H * WEI_W * CHANNELS;
     const index_t patch_offset = grp_id * patch_size;
 
 #ifdef FLATTEN_WEI_H
     const int k_y = blockIdx.z;
-    if(k_y < wei_h)
+    if(k_y < WEI_H)
 #else
-    for(int k_y = 0; k_y < wei_h; ++k_y)
+#pragma clang loop unroll(full)
+    for(int k_y = 0; k_y < WEI_H; ++k_y)
 #endif
     {
         const int src_y    = out_y * stride_h + k_y * dilation_h - pad_h;
@@ -279,9 +277,10 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
 
 #ifdef FLATTEN_WEI_W
         const int k_x = blockIdx.y;
-        if(k_x < wei_w)
+        if(k_x < WEI_W)
 #else
-        for(int k_x = 0; k_x < wei_w; ++k_x)
+#pragma clang loop unroll(full)
+        for(int k_x = 0; k_x < WEI_W; ++k_x)
 #endif
         {
             const int src_x    = out_x * stride_w + k_x * dilation_w - pad_w;
@@ -289,7 +288,7 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
             data_t channel_data[ITEMS_PER_THREAD];
             if(src_x_ok & src_y_ok)
             {
-                const index_t base_input = ((index_t)src_y * w + src_x) * channels + base_c;
+                const index_t base_input = ((index_t)src_y * w + src_x) * CHANNELS + base_c;
 
 #pragma clang loop unroll(full)
                 for(int i = 0; i < ITEMS_PER_THREAD; ++i)
@@ -307,7 +306,7 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
             }
 
             const index_t base_col =
-                patch_offset + ((index_t)k_y * wei_w + k_x) * channels + base_c;
+                patch_offset + ((index_t)k_y * WEI_W + k_x) * CHANNELS + base_c;
 
 #pragma clang loop unroll(full)
             for(int i = 0; i < ITEMS_PER_THREAD; ++i)
@@ -335,9 +334,7 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
                                        const int stride_w,
                                        const int dilation_h,
                                        const int dilation_w,
-                                       data_t* col,
-                                       const int channels,
-                                       const int num_groups)
+                                       data_t* col)
 {
     const int lid        = threadIdx.x;
     const index_t grp_id = blockIdx.x; // patch id (one output pixel)
@@ -353,17 +350,18 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
     const int oh = grp_id / out_w;
     const int ow = grp_id % out_w;
 
-    const int channels_per_group = channels / num_groups;
+    const int num_groups         = GROUPS;
+    const int channels_per_group = CHANNELS / GROUPS;
 
     // The size of the "K" dimension in the GEMM for a single group
-    const int patch_size_per_group = wei_h * wei_w * channels_per_group;
-    const int patch_size           = wei_h * wei_w * channels;
+    const int patch_size_per_group = WEI_H * WEI_W * channels_per_group;
+    const int patch_size           = WEI_H * WEI_W * CHANNELS;
 
     for(int patch_idx = lid; patch_idx < patch_size; patch_idx += local_size)
     {
-        const int c  = patch_idx % channels;
-        const int kw = (patch_idx / channels) % wei_w;
-        const int kh = patch_idx / (channels * wei_w);
+        const int c  = patch_idx % CHANNELS;
+        const int kw = (patch_idx / CHANNELS) % WEI_W;
+        const int kh = patch_idx / (CHANNELS * WEI_W);
 
         const int current_group            = c / channels_per_group;
         const int channel_in_current_group = c % channels_per_group;
@@ -377,12 +375,12 @@ extern "C" __global__ void Im2d2Col_v2(const int data_size_off,
         data_t v = (data_t)0;
         if(ok)
         {
-            const index_t input_idx = ((index_t)src_h * w + src_w) * channels + c;
+            const index_t input_idx = ((index_t)src_h * w + src_w) * CHANNELS + c;
             v                       = im_off[input_idx];
         }
 
         const index_t col_idx = group_offset + patch_offset +
-                                ((index_t)kh * wei_w + kw) * channels_per_group +
+                                ((index_t)kh * WEI_W + kw) * channels_per_group +
                                 channel_in_current_group;
         col[col_idx] = v;
     }
