@@ -429,3 +429,68 @@ TEST(HostUnitSolutionIndexCase, smoke_GroupedDeviceUserArgs)
         s.sizeMapping.globalSplitU       = 1;
     }));
 }
+
+// Partial tiles: M and N are one and a half macro tiles each, so one workgroup
+// stores a whole tile and three store partial tiles.
+TEST(HostUnitSolutionIndexCase, smoke_PartialTiles)
+{
+    namespace C = Predicates::Contraction;
+    TensileLite::ContractionSolution solution;
+    makeHalfSolution(solution);
+    SolutionCaseOptions options;
+    options.tiles = hipblaslt_client::TileCoverage::PartialTiles;
+    auto arg      = made(solution, options);
+    EXPECT_EQ(arg.M[0], 96);
+    EXPECT_EQ(arg.N[0], 192);
+    EXPECT_EQ(arg.K[0], 256);
+
+    // Size predicates keep precedence: a fixed N stays fixed.
+    requireSizes(solution, {std::make_shared<C::SizeEqual>(1, 128)});
+    arg = made(solution, options);
+    EXPECT_EQ(arg.M[0], 96);
+    EXPECT_EQ(arg.N[0], 128);
+}
+
+// A K tail adds about half a DepthU block, while K still divides among the
+// splits, covers whole MX scale blocks and meets the size predicates.
+TEST(HostUnitSolutionIndexCase, smoke_ReductionTail)
+{
+    namespace C = Predicates::Contraction;
+    TensileLite::ContractionSolution solution;
+    makeHalfSolution(solution);
+    SolutionCaseOptions options;
+    options.reductionTail = hipblaslt_client::ReductionTail::Partial;
+    EXPECT_EQ(made(solution, options).K[0], 256 + 16);
+
+    // Three splits: K moves to the nearest multiple of 3.
+    solution.sizeMapping.globalSplitU = 3;
+    EXPECT_EQ(made(solution, options).K[0], 783);
+    solution.sizeMapping.globalSplitU = 1;
+
+    // MX blocks of 32 under DepthU 64: K keeps whole MX blocks but not whole
+    // DepthU blocks.
+    auto& p = solution.problemType;
+    p.aType = p.bType = p.computeInputTypeA = p.computeInputTypeB = rocisa::DataType::Float8;
+    p.mxBlockA = p.mxBlockB     = 32;
+    solution.sizeMapping.depthU = 64;
+    EXPECT_EQ(made(solution, options).K[0], 512 + 32);
+
+    // A required K multiple wins over the tail.
+    p.aType = p.bType = p.computeInputTypeA = p.computeInputTypeB = rocisa::DataType::Half;
+    p.mxBlockA = p.mxBlockB     = 0;
+    solution.sizeMapping.depthU = 32;
+    requireSizes(solution, {std::make_shared<C::BoundSizeMultiple>(-1, 32)});
+    EXPECT_EQ(made(solution, options).K[0] % 32, 0);
+}
+
+TEST(HostUnitSolutionIndexCase, smoke_BetaNeedsASolutionWithBeta)
+{
+    TensileLite::ContractionSolution solution;
+    makeHalfSolution(solution);
+    solution.problemType.useBeta = false;
+    SolutionCaseOptions options;
+    options.beta = 2;
+    EXPECT_EQ(unsupported(solution, options), "nonzero beta for a solution without beta");
+    options.beta = 0;
+    EXPECT_EQ(made(solution, options).beta, 0);
+}
