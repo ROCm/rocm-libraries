@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2019-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -32,6 +32,13 @@
 
 namespace rocsparse
 {
+    // At INT32_MAX rows the final offset still needs a slot. Widen before
+    // adding it, both when sizing the workspace and when scanning the rows.
+    constexpr size_t csrgemm_row_ptr_count(int64_t m)
+    {
+        return static_cast<size_t>(m) + 1;
+    }
+
     template <typename I, typename J, typename T>
     rocsparse_status csrgemm_buffer_size_template(rocsparse_handle          handle,
                                                   rocsparse_operation       trans_A,

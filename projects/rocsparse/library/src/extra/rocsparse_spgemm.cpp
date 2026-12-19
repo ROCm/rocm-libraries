@@ -714,13 +714,6 @@ namespace rocsparse
         }
         }
 
-        //
-        //    if(alpha == nullptr && beta == nullptr)
-        //    {
-        //        return rocsparse_status_invalid_pointer;
-        //    }
-        //
-
         ROCSPARSE_CHECKARG(4, A, (A->init == false), rocsparse_status_not_initialized);
         ROCSPARSE_CHECKARG(5, B, (B->init == false), rocsparse_status_not_initialized);
         ROCSPARSE_CHECKARG(7, D, (D->init == false), rocsparse_status_not_initialized);
@@ -747,6 +740,37 @@ namespace rocsparse
         ROCSPARSE_CHECKARG(5, B, (B->col_type != A->col_type), rocsparse_status_type_mismatch);
         ROCSPARSE_CHECKARG(7, D, (D->col_type != A->col_type), rocsparse_status_type_mismatch);
         ROCSPARSE_CHECKARG(8, C, (C->col_type != A->col_type), rocsparse_status_type_mismatch);
+
+        // Buffer size selects the terms. Only the stages that compute values
+        // need the corresponding scalars; nnz and symbolic use the saved flags.
+        const auto* info = C->info != nullptr ? C->info->csrgemm_info : nullptr;
+        if(info != nullptr
+           && (stage == rocsparse_spgemm_stage_compute
+               || (stage == rocsparse_spgemm_stage_numeric && A->format == rocsparse_format_csr)))
+        {
+            if(info->mul)
+            {
+                ROCSPARSE_CHECKARG_POINTER(3, alpha);
+            }
+            if(info->add)
+            {
+                ROCSPARSE_CHECKARG_POINTER(6, beta);
+            }
+        }
+
+        // A shared index array cannot represent both bases. In particular,
+        // symbolic writes C's columns before numeric reads them as D's.
+        const bool shared_indices
+            = (C->const_row_data != nullptr && C->const_row_data == D->const_row_data)
+              || (C->const_col_data != nullptr && C->const_col_data == D->const_col_data);
+        if(shared_indices && D->nnz != 0)
+        {
+            const bool add = (stage == rocsparse_spgemm_stage_buffer_size || info == nullptr)
+                                 ? beta != nullptr
+                                 : info->add;
+            ROCSPARSE_CHECKARG(
+                8, C, (add && C->descr->base != D->descr->base), rocsparse_status_invalid_value);
+        }
 
         ROCSPARSE_CHECKARG(
             1, trans_A, (trans_A != rocsparse_operation_none), rocsparse_status_not_implemented);

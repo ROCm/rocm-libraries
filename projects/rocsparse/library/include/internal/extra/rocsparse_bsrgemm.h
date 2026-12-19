@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -250,6 +250,11 @@ rocsparse_status rocsparse_zbsrgemm_buffer_size(rocsparse_handle                
 *  \note
 *  Currently, only \ref rocsparse_matrix_type_general is supported.
 *  \note
+*  Passing the same array for \p bsr_row_ptr_C and \p bsr_row_ptr_D is not supported
+*  for multiply-add (see \ref rocsparse_status_invalid_value below). If \f$D\f$ is
+*  empty and only the product is computed, its block row offsets replace those of
+*  \f$D\f$ in the shared array.
+*  \note
 *  This routine does not support execution in a hipGraph context.
 *
 *  @param[in]
@@ -331,6 +336,9 @@ rocsparse_status rocsparse_zbsrgemm_buffer_size(rocsparse_handle                
 *          \p bsr_col_ind_A, \p descr_B, \p bsr_row_ptr_B, \p bsr_col_ind_B,
 *          \p descr_D, \p bsr_row_ptr_D, \p bsr_col_ind_D, \p descr_C,
 *          \p bsr_row_ptr_C, \p nnzb_C, \p info_C, or \p temp_buffer is invalid.
+*  \retval rocsparse_status_invalid_value the same array is passed for \p bsr_row_ptr_C
+*          and \p bsr_row_ptr_D, and in the buffer size call, \p alpha and \p beta were
+*          not null and \p kb, \p nnzb_A, \p nnzb_B, and \p nnzb_D were all nonzero.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be
 *          allocated.
 *  \retval rocsparse_status_not_implemented
@@ -410,9 +418,20 @@ rocsparse_status rocsparse_bsrgemm_nnzb(rocsparse_handle          handle,
 *  required buffer size for the computation can be obtained by
 *  \ref rocsparse_sbsrgemm_buffer_size "rocsparse_Xbsrgemm_buffer_size()".
 *
-*  \note If \f$\alpha == 0\f$, then \f$C = \beta \cdot D\f$ will be computed.
-*  \note If \f$\beta == 0\f$, then \f$C = \alpha \cdot op(A) \cdot op(B)\f$ will be computed.
-*  \note \f$\alpha == beta == 0\f$ is invalid.
+*  \note In the buffer size call, a null \p alpha pointer omits the product and a
+*  null \p beta pointer omits \f$D\f$. The pointers cannot both be null. A pointer
+*  to a zero scalar does not omit the term from the sparsity pattern.
+*  \note When adding or scaling a nonempty \f$D\f$, sharing \p bsr_col_ind_C
+*  and \p bsr_col_ind_D requires matching index bases and sparsity patterns.
+*  For multiply-add with separate value arrays, \f$D\f$ must also be sorted.
+*  Otherwise, sorting the shared block columns would reorder them without
+*  moving the corresponding blocks of \f$D\f$.
+*  \note The multipass algorithm requires sorted \f$B\f$ and, if added, sorted
+*  \f$D\f$ only if \p nb exceeds the chunk width selected for any block row.
+*  When all block columns fit in one chunk, the algorithm reads the entire
+*  row before writing it. For \p block_dim equal to one, the CSR bitmap
+*  algorithm still requires sorted inputs. These checks precede any writes
+*  to \f$C\f$. Scaling \f$D\f$ alone preserves its block column order.
 *  \note Currently, only \p trans_A == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \p trans_B == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \ref rocsparse_matrix_type_general is supported.
@@ -513,8 +532,15 @@ rocsparse_status rocsparse_bsrgemm_nnzb(rocsparse_handle          handle,
 *          is valid, \p descr_D, \p bsr_val_D, \p bsr_row_ptr_D, or \p bsr_col_ind_D is
 *          invalid if \p beta is valid, or \p bsr_val_C, \p bsr_row_ptr_C,
 *          \p bsr_col_ind_C, or \p info_C or \p temp_buffer are invalid.
+*  \retval rocsparse_status_invalid_value a nonempty \f$D\f$ is added or scaled,
+*          \p bsr_col_ind_C and \p bsr_col_ind_D are the same array, and
+*          \p descr_C and \p descr_D specify different index bases.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be
 *          allocated.
+*  \retval rocsparse_status_requires_sorted_storage \f$B\f$ or \f$D\f$ (if added)
+*          is unsorted and a row uses the CSR bitmap algorithm or a multipass
+*          chunk narrower than \p nb; or, for multiply-add, \f$C\f$ shares the
+*          block columns but not the values of an unsorted \f$D\f$.
 *  \retval rocsparse_status_not_implemented
 *          \p trans_A != \ref rocsparse_operation_none,
 *          \p trans_B != \ref rocsparse_operation_none, or

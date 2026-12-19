@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2019-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -263,6 +263,13 @@ namespace rocsparse
         {
             ROCSPARSE_CHECKARG_POINTER(23, temp_buffer);
         }
+
+        // The legacy API first receives C's column array at this stage.
+        ROCSPARSE_CHECKARG(
+            21,
+            csr_col_ind_C,
+            (add && nnz_D != 0 && csr_col_ind_C == csr_col_ind_D && descr_C->base != descr_D->base),
+            rocsparse_status_invalid_value);
 
         return rocsparse_status_continue;
     }

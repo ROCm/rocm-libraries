@@ -41,6 +41,27 @@
 
 namespace rocsparse
 {
+    // Block columns per pass, shared by the launchers and the sorted-storage
+    // check. Zero denotes a hash group. Blocks larger than 8 use only group 0.
+    constexpr int bsrgemm_chunk_size(int64_t block_dim, int group)
+    {
+        if(block_dim == 2)
+        {
+            return group == 7 ? 256 : 0;
+        }
+        if(block_dim <= 4)
+        {
+            constexpr int widths[BSRGEMM_MAXGROUPS] = {0, 0, 32, 64, 128, 128, 128, 128};
+            return widths[group];
+        }
+        if(block_dim <= 8)
+        {
+            constexpr int widths[BSRGEMM_MAXGROUPS] = {0, 16, 32, 32, 32, 32, 32, 32};
+            return widths[group];
+        }
+        return block_dim <= 16 ? 8 : 2;
+    }
+
     template <uint32_t BLOCKSIZE,
               uint32_t WF_SIZE,
               uint32_t HASHSIZE,
@@ -64,11 +85,11 @@ namespace rocsparse
                                      const T* __restrict__ bsr_val_B,
                                      ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                      const I* __restrict__ bsr_row_ptr_D,
-                                     const J* __restrict__ bsr_col_ind_D,
-                                     const T* __restrict__ bsr_val_D,
+                                     const J* bsr_col_ind_D,
+                                     const T* bsr_val_D,
                                      const I* __restrict__ bsr_row_ptr_C,
-                                     J* __restrict__ bsr_col_ind_C,
-                                     T* __restrict__ bsr_val_C,
+                                     J*                   bsr_col_ind_C,
+                                     T*                   bsr_val_C,
                                      rocsparse_index_base idx_base_A,
                                      rocsparse_index_base idx_base_B,
                                      rocsparse_index_base idx_base_C,
@@ -149,11 +170,11 @@ namespace rocsparse
                                         const T* __restrict__ bsr_val_B,
                                         ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                         const I* __restrict__ bsr_row_ptr_D,
-                                        const J* __restrict__ bsr_col_ind_D,
-                                        const T* __restrict__ bsr_val_D,
+                                        const J* bsr_col_ind_D,
+                                        const T* bsr_val_D,
                                         const I* __restrict__ bsr_row_ptr_C,
-                                        J* __restrict__ bsr_col_ind_C,
-                                        T* __restrict__ bsr_val_C,
+                                        J*                   bsr_col_ind_C,
+                                        T*                   bsr_val_C,
                                         rocsparse_index_base idx_base_A,
                                         rocsparse_index_base idx_base_B,
                                         rocsparse_index_base idx_base_C,
@@ -232,11 +253,11 @@ namespace rocsparse
                                  const T* __restrict__ bsr_val_B,
                                  ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                  const I* __restrict__ bsr_row_ptr_D,
-                                 const J* __restrict__ bsr_col_ind_D,
-                                 const T* __restrict__ bsr_val_D,
+                                 const J* bsr_col_ind_D,
+                                 const T* bsr_val_D,
                                  const I* __restrict__ bsr_row_ptr_C,
-                                 J* __restrict__ bsr_col_ind_C,
-                                 T* __restrict__ bsr_val_C,
+                                 J*                   bsr_col_ind_C,
+                                 T*                   bsr_val_C,
                                  rocsparse_index_base idx_base_A,
                                  rocsparse_index_base idx_base_B,
                                  rocsparse_index_base idx_base_C,
@@ -324,11 +345,11 @@ namespace rocsparse
                                     const T* __restrict__ bsr_val_B,
                                     ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                     const I* __restrict__ bsr_row_ptr_D,
-                                    const J* __restrict__ bsr_col_ind_D,
-                                    const T* __restrict__ bsr_val_D,
+                                    const J* bsr_col_ind_D,
+                                    const T* bsr_val_D,
                                     const I* __restrict__ bsr_row_ptr_C,
-                                    J* __restrict__ bsr_col_ind_C,
-                                    T* __restrict__ bsr_val_C,
+                                    J*                   bsr_col_ind_C,
+                                    T*                   bsr_val_C,
                                     rocsparse_index_base idx_base_A,
                                     rocsparse_index_base idx_base_B,
                                     rocsparse_index_base idx_base_C,
@@ -406,11 +427,11 @@ namespace rocsparse
                                                 const T* __restrict__ bsr_val_B,
                                                 ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                                 const I* __restrict__ bsr_row_ptr_D,
-                                                const J* __restrict__ bsr_col_ind_D,
-                                                const T* __restrict__ bsr_val_D,
+                                                const J* bsr_col_ind_D,
+                                                const T* bsr_val_D,
                                                 const I* __restrict__ bsr_row_ptr_C,
-                                                J* __restrict__ bsr_col_ind_C,
-                                                T* __restrict__ bsr_val_C,
+                                                J*                   bsr_col_ind_C,
+                                                T*                   bsr_val_C,
                                                 I*                   workspace_B,
                                                 rocsparse_index_base idx_base_A,
                                                 rocsparse_index_base idx_base_B,
@@ -485,11 +506,11 @@ namespace rocsparse
                                          const T* __restrict__ bsr_val_B,
                                          ROCSPARSE_DEVICE_HOST_SCALAR_PARAMS(T, beta),
                                          const I* __restrict__ bsr_row_ptr_D,
-                                         const J* __restrict__ bsr_col_ind_D,
-                                         const T* __restrict__ bsr_val_D,
+                                         const J* bsr_col_ind_D,
+                                         const T* bsr_val_D,
                                          const I* __restrict__ bsr_row_ptr_C,
-                                         J* __restrict__ bsr_col_ind_C,
-                                         T* __restrict__ bsr_val_C,
+                                         J*                   bsr_col_ind_C,
+                                         T*                   bsr_val_C,
                                          I*                   workspace_B,
                                          rocsparse_index_base idx_base_A,
                                          rocsparse_index_base idx_base_B,
@@ -1094,7 +1115,7 @@ namespace rocsparse
         if(group_size[7] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 256
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(2, 7)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[7],
@@ -1312,7 +1333,7 @@ namespace rocsparse
         if(group_size[2] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 32
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(4, 2)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[2],
@@ -1366,7 +1387,7 @@ namespace rocsparse
         if(group_size[3] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 64
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(4, 3)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[3],
@@ -1420,7 +1441,7 @@ namespace rocsparse
         if(group_size[4] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 128
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(4, 4)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[4],
@@ -1474,7 +1495,7 @@ namespace rocsparse
         if(group_size[5] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 128
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(4, 5)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[5],
@@ -1528,7 +1549,7 @@ namespace rocsparse
         if(group_size[6] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 128
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(4, 6)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[6],
@@ -1582,7 +1603,7 @@ namespace rocsparse
         if(group_size[7] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 128
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(4, 7)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[7],
@@ -1744,7 +1765,7 @@ namespace rocsparse
         if(group_size[1] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 16
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(8, 1)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[1],
@@ -1798,7 +1819,7 @@ namespace rocsparse
         if(group_size[2] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 32
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(8, 2)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[2],
@@ -1852,7 +1873,7 @@ namespace rocsparse
         if(group_size[3] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 32
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(8, 3)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[3],
@@ -1906,7 +1927,7 @@ namespace rocsparse
         if(group_size[4] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 32
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(8, 4)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[4],
@@ -1960,7 +1981,7 @@ namespace rocsparse
         if(group_size[5] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 32
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(8, 5)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[5],
@@ -2014,7 +2035,7 @@ namespace rocsparse
         if(group_size[6] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 32
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(8, 6)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[6],
@@ -2068,7 +2089,7 @@ namespace rocsparse
         if(group_size[7] > 0)
         {
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 32
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(8, 7)
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
                 handle,
                 group_size[7],
@@ -2171,7 +2192,7 @@ namespace rocsparse
             = info_C->csrgemm_info->add ? descr_D->base : rocsparse_index_base_zero;
 
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 8
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(16, 0)
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
             handle,
             group_size[0],
@@ -2272,7 +2293,7 @@ namespace rocsparse
             = info_C->csrgemm_info->add ? descr_D->base : rocsparse_index_base_zero;
 
 #define BSRGEMM_BLOCKSIZE 256
-#define BSRGEMM_CHUNKSIZE 2
+#define BSRGEMM_CHUNKSIZE bsrgemm_chunk_size(32, 0)
         RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
             handle,
             group_size[0],
@@ -2521,6 +2542,24 @@ rocsparse_status rocsparse::bsrgemm_calc_template_dispatch(rocsparse_handle    h
         // First group processes all rows
         h_group_size[0] = mb;
         RETURN_IF_HIP_ERROR(rocsparse_hipMemsetAsync(d_group_offset, 0, sizeof(J), stream));
+    }
+
+    // Multipass stops at the first column beyond the chunk. When all nb
+    // columns fit, even unsorted rows are read in full before C is written.
+    // Check every populated group before any group can overwrite D.
+    if(block_dim <= 32
+       && (descr_B->storage_mode == rocsparse_storage_mode_unsorted
+           || (info_C->csrgemm_info->add
+               && descr_D->storage_mode == rocsparse_storage_mode_unsorted)))
+    {
+        for(int group = 0; group < BSRGEMM_MAXGROUPS; ++group)
+        {
+            const int width = rocsparse::bsrgemm_chunk_size(block_dim, group);
+            if(h_group_size[group] > 0 && width != 0 && nb > width)
+            {
+                return rocsparse_status_requires_sorted_storage;
+            }
+        }
     }
 
     I* workspace2 = reinterpret_cast<I*>(buffer);

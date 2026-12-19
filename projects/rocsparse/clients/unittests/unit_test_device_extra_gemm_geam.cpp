@@ -37,6 +37,7 @@
 //
 #include "unit_test_extra_common.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <type_traits>
@@ -624,6 +625,119 @@ namespace
     class ExtraGemmGeam : public HandleTest
     {
     };
+}
+
+// Legacy symbolic takes C's column array directly, bypassing rocsparse_spgemm.
+// A = [1], B = [1 0], D = [1 1]. C has its own row pointer.
+TEST_F(ExtraGemmGeam, csrgemm_symbolic_shared_columns)
+{
+    const rocsparse_operation    op  = rocsparse_operation_none;
+    const float                  one = 1.0f;
+    device_vector<rocsparse_int> rows{std::vector<rocsparse_int>{0, 1}};
+    device_vector<rocsparse_int> col{std::vector<rocsparse_int>{0}};
+    device_vector<rocsparse_int> rows_D{std::vector<rocsparse_int>{0, 2}};
+    ASSERT_TRUE(rows.ptr && col.ptr && rows_D.ptr);
+
+    const rocsparse_index_base Z = rocsparse_index_base_zero, O = rocsparse_index_base_one;
+    struct Case
+    {
+        const float*         alpha;
+        bool                 unsorted_D;
+        rocsparse_index_base base_C;
+        rocsparse_status     shared_status;
+    };
+    const Case cases[] = {{&one, false, Z, rocsparse_status_success},
+                          {&one, true, Z, rocsparse_status_requires_sorted_storage},
+                          {&one, false, O, rocsparse_status_invalid_value},
+                          {&one, true, O, rocsparse_status_invalid_value},
+                          {nullptr, false, Z, rocsparse_status_success},
+                          {nullptr, true, Z, rocsparse_status_success},
+                          {nullptr, false, O, rocsparse_status_invalid_value},
+                          {nullptr, true, O, rocsparse_status_invalid_value}};
+    for(const auto& c : cases)
+    {
+        SCOPED_TRACE(testing::Message() << (c.alpha ? "multiply-add" : "add only") << " unsorted_D="
+                                        << c.unsorted_D << " base_C=" << c.base_C);
+        const std::vector<rocsparse_int> columns_D
+            = c.unsorted_D ? std::vector<rocsparse_int>{1, 0} : std::vector<rocsparse_int>{0, 1};
+        device_vector<rocsparse_int> col_D{columns_D};
+        MatDescrH                    descr, descr_D, descr_C(c.base_C);
+        MatInfoH                     info;
+        ASSERT_TRUE(col_D.ptr && descr.d && descr_D.d && descr_C.d && info.i);
+        if(c.unsorted_D)
+            ASSERT_EQ(rocsparse_set_mat_storage_mode(descr_D.d, rocsparse_storage_mode_unsorted),
+                      rocsparse_status_success);
+
+        size_t bsz = 0;
+        ASSERT_EQ(rocsparse_scsrgemm_buffer_size(handle,
+                                                 op,
+                                                 op,
+                                                 1,
+                                                 2,
+                                                 1,
+                                                 c.alpha,
+                                                 descr.d,
+                                                 1,
+                                                 rows,
+                                                 col,
+                                                 descr.d,
+                                                 1,
+                                                 rows,
+                                                 col,
+                                                 &one,
+                                                 descr_D.d,
+                                                 2,
+                                                 rows_D,
+                                                 col_D,
+                                                 info.i,
+                                                 &bsz),
+                  rocsparse_status_success);
+        const rocsparse_int          first = static_cast<rocsparse_int>(c.base_C);
+        device_vector<char>          tmp{bsz ? bsz : size_t{1}};
+        device_vector<rocsparse_int> rows_C{std::vector<rocsparse_int>{first, first + 2}};
+        device_vector<rocsparse_int> col_C{std::vector<rocsparse_int>{-1, -1}};
+        ASSERT_TRUE(tmp.ptr && rows_C.ptr && col_C.ptr);
+        auto symbolic = [&](rocsparse_int* columns) {
+            return rocsparse_csrgemm_symbolic(handle,
+                                              op,
+                                              op,
+                                              1,
+                                              2,
+                                              1,
+                                              descr.d,
+                                              1,
+                                              rows,
+                                              col,
+                                              descr.d,
+                                              1,
+                                              rows,
+                                              col,
+                                              descr_D.d,
+                                              2,
+                                              rows_D,
+                                              col_D,
+                                              descr_C.d,
+                                              2,
+                                              rows_C,
+                                              columns,
+                                              info.i,
+                                              tmp.ptr);
+        };
+        ASSERT_EQ(symbolic(col_D.ptr), c.shared_status);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        ASSERT_EQ(to_host(col_D), columns_D);
+
+        // With separate columns, multiply-add sorts and add-only preserves D's order.
+        ASSERT_EQ(symbolic(col_C.ptr), rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        auto expected = columns_D;
+        if(c.alpha)
+            std::sort(expected.begin(), expected.end());
+        for(auto& j : expected)
+            j += first;
+        EXPECT_EQ(to_host(col_D), columns_D);
+        EXPECT_EQ(to_host(col_C), expected);
+    }
 }
 
 TEST_F(ExtraGemmGeam, csrgemm_numeric_groups)

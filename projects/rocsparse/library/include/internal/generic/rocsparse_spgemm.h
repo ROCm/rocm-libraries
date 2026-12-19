@@ -116,24 +116,64 @@ extern "C" {
 *  resulting \f$C\f$ matrix. If the sparsity pattern of \f$C\f$ is already known, this
 *  stage can be skipped. In the final stage, \ref rocsparse_spgemm_stage_compute, the actual
 *  computation is performed.
-*  \note If \f$\alpha == 0\f$, then \f$C = \beta \cdot D\f$ will be computed.
-*  \note If \f$\beta == 0\f$, then \f$C = \alpha \cdot op(A) \cdot op(B)\f$ will be
-*  computed.
+*  \note At the buffer size stage, pass a null \p alpha pointer to compute only
+*  \f$C = \beta \cdot D\f$, or a null \p beta pointer to compute only
+*  \f$C = \alpha \cdot op(A) \cdot op(B)\f$. The pointers cannot both be null.
+*  A pointer to a scalar whose value is zero does not exclude that term from
+*  the sparsity pattern or disable the storage checks below.
+*  The buffer size stage also omits the product if the inner dimension is
+*  zero or either factor has no stored entries, and omits \f$D\f$ if it has
+*  no stored entries. The compute and numeric stages require a non-null scalar
+*  pointer for each remaining term. The nnz and symbolic stages ignore both scalars.
 *  \note Currently only CSR and BSR formats are supported.
 *  \note If \ref rocsparse_spgemm_stage_symbolic is selected, then only the symbolic computation is performed.
 *  \note If \ref rocsparse_spgemm_stage_numeric is selected, then only the numeric computation is performed.
 *  \note For the \ref rocsparse_spgemm_stage_symbolic and \ref rocsparse_spgemm_stage_numeric stages, only the
 *  CSR matrix format is currently supported.
-*  \note \f$\alpha == beta == 0\f$ is invalid.
-*  \note It is permissible to pass the same sparse matrix for \f$C\f$ and \f$D\f$ if both
-*  matrices have the same sparsity pattern.
+*  \note You may pass the same sparse matrix for \f$C\f$ and \f$D\f$ when the result
+*  has the same sparsity pattern as \f$D\f$ and \f$D\f$ has no duplicate entries.
+*  If \p beta is null or \f$D\f$ is empty at the buffer size stage, \f$D\f$ is not
+*  an input. You may reuse its descriptor for a different result pattern by running
+*  \ref rocsparse_spgemm_stage_nnz and providing storage for the resulting column
+*  indices and values. If you skip that stage, the stored entry count and row
+*  offsets of \f$C\f$ must already match the product exactly.
+*  \note The buffer size stage selects the multiply-add path when \p alpha and \p beta
+*  are not null, the inner dimension is nonzero, and \f$A\f$, \f$B\f$, and \f$D\f$ each
+*  have at least one stored entry. For BSR, the dimension and entries are counted in
+*  blocks. On this path, the result has the pattern of \f$D\f$ exactly when the
+*  pattern of \f$op(A) \cdot op(B)\f$ is contained in that of \f$D\f$.
+*  Separate descriptors that share storage must also have matching patterns.
+*  The following checks apply even to separate descriptors:
+*  - If \f$C\f$ and \f$D\f$ share their row pointer array, \ref rocsparse_spgemm_stage_nnz
+*    checks the sparsity pattern. If the product's pattern is not contained in that of
+*    \f$D\f$, it returns \ref rocsparse_status_invalid_value and leaves the matrix
+*    unchanged. The other stages do not check the pattern.
+*  - If \f$C\f$ and \f$D\f$ share their column index array, the CSR symbolic
+*    stage requires a sorted \f$D\f$. The CSR and BSR compute stages also
+*    require a sorted \f$D\f$ if their value arrays are separate. Otherwise,
+*    sorting the shared columns would pair the values of \f$D\f$ with the
+*    wrong columns.
+*
+*  \note If \p beta is not null and \f$D\f$ has stored entries at the buffer size
+*  stage, \f$C\f$ and \f$D\f$ must use the same index base when they share either
+*  the row pointer array or the column index array. Every stage checks for such
+*  sharing and returns \ref rocsparse_status_invalid_value if the bases differ.
 *  \note Currently, only \p trans_A == \ref rocsparse_operation_none is supported.
 *  \note Currently, only \p trans_B == \ref rocsparse_operation_none is supported.
 *  \note This function is non-blocking and executed asynchronously with respect to the
 *        host. It can return before the actual computation has finished.
-*  \note Note that for rows of \f$C\f$ whose hash table does not fit in shared
-*  memory, the algorithm allocates additional device memory during the call.
+*  \note The nnz stage sizes each row's hash table from the number of intermediate
+*  products plus the entries of \f$D\f$ being added, before combining equal columns.
+*  The CSR compute, symbolic, and numeric stages use the output row length instead.
+*  The symbolic table holds only indices, so a row that fits in shared memory in
+*  symbolic may require the bitmap algorithm in numeric. The bitmap algorithm
+*  requires sorted storage and allocates additional device memory during the call.
 *  \ref rocsparse_status_memory_error is returned if it cannot be allocated.
+*  \note In BSR compute, the multipass algorithm stops at the first block
+*  column beyond each chunk. It requires sorted \f$B\f$ and, if added,
+*  sorted \f$D\f$ only if the number of block columns of \f$C\f$ exceeds
+*  the chunk width selected for any block row. When all block columns fit
+*  in one chunk, the algorithm reads the entire row before writing it.
 *
 *  \note
 *  This routine does not support execution in a hipGraph context.
@@ -148,13 +188,15 @@ extern "C" {
 *  @param[in]
 *  trans_B      sparse matrix \f$B\f$ operation type.
 *  @param[in]
-*  alpha        scalar \f$\alpha\f$.
+*  alpha        pointer to the scalar \f$\alpha\f$. Pass null at the buffer size
+*               stage to omit the product.
 *  @param[in]
 *  A            sparse matrix \f$A\f$ descriptor.
 *  @param[in]
 *  B            sparse matrix \f$B\f$ descriptor.
 *  @param[in]
-*  beta         scalar \f$\beta\f$.
+*  beta         pointer to the scalar \f$\beta\f$. Pass null at the buffer size
+*               stage to omit \f$D\f$.
 *  @param[in]
 *  D            sparse matrix \f$D\f$ descriptor.
 *  @param[out]
@@ -175,13 +217,25 @@ extern "C" {
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are invalid, or the
+*  \retval rocsparse_status_invalid_pointer \p alpha and \p beta are both null at the
+*          buffer size stage, a required scalar pointer is null at compute or numeric, or the
 *          \p A, \p B, \p D, \p C, or \p buffer_size pointer is invalid.
+*  \retval rocsparse_status_invalid_value in the \ref rocsparse_spgemm_stage_nnz stage
+*          on the multiply-add path described above, \f$C\f$ and \f$D\f$
+*          share their row pointer array and the sparsity pattern of
+*          \f$op(A) \cdot op(B)\f$ is not contained in that of \f$D\f$; or, in any stage,
+*          \f$D\f$ is added and \f$C\f$ and \f$D\f$ have different index bases
+*          but share a row pointer or column index array.
 *  \retval rocsparse_status_memory_error additional buffer for long rows could not be
 *          allocated.
-*  \retval rocsparse_status_requires_sorted_storage \f$B\f$ or \f$D\f$ is unsorted, or
-*          \f$C\f$ in the numeric stage, and a row of \f$C\f$ has a hash table that does not
-*          fit in shared memory.
+*  \retval rocsparse_status_requires_sorted_storage a row uses the bitmap algorithm
+*          or a BSR multipass chunk narrower than the number of block columns,
+*          and \f$B\f$, \f$D\f$ (if added), or
+*          \f$C\f$ (numeric stage only) is unsorted; or, on the multiply-add
+*          path, \f$C\f$ shares the columns of an unsorted \f$D\f$ in CSR
+*          symbolic or shares its columns but not its values in CSR or BSR compute.
+*          The compute, symbolic, and numeric stages return this status before
+*          writing any row of \f$C\f$.
 *  \retval rocsparse_status_not_implemented
 *          \p trans_A != \ref rocsparse_operation_none or
 *          \p trans_B != \ref rocsparse_operation_none.
