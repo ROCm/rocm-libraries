@@ -6,6 +6,9 @@ Documentation for hipSPARSE is available at
 
 ## (Unreleased) hipSPARSE 4.10.0
 
+### Changed
+* Linux `Release` builds now strip the host symbol table (`.symtab`) and any host DWARF debug sections from the shared library by default. Dynamic exports (`.dynsym`) are unchanged. To keep the symbols and debug information, pass `-DHIPSPARSE_STRIP_SYMBOLS=OFF` to CMake. AddressSanitizer builds and TheRock builds with sanitizers or split debug info skip stripping.
+
 ### Resolved issues
 * With the ROCm backend, `hipsparseSpMM_bufferSize`, `hipsparseSpMM_preprocess`, and `hipsparseSpMM` now return `HIPSPARSE_STATUS_NOT_SUPPORTED` for a BSR matrix when the batch count of A, B, or C is not 1. Previously, all three calls could return `HIPSPARSE_STATUS_SUCCESS` even when `hipsparseSpMM` computed only the first batch. The `hipsparseSpMM` documentation no longer lists Blocked ELL as supporting batched computation.
 * Fixed the routines that take an enumeration (`hipDataType`, `hipsparseOperation_t`, `hipsparseFillMode_t`, `hipsparseOrder_t`, the algorithm enumerations, and the others), which could throw a C++ exception out of the C API when the value was not a valid enumerator. They now validate each enumeration in parameter order. A value outside the enumeration returns `HIPSPARSE_STATUS_INVALID_VALUE`. A valid value that the backend does not support, such as `HIPSPARSE_INDEX_16U` with the rocSPARSE backend, returns `HIPSPARSE_STATUS_NOT_SUPPORTED`.
