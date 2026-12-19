@@ -131,6 +131,11 @@ class DirectWgradTiledSpec:
     # plus a tail of nested row tests, instead of rounding H up to the
     # unroll (a 15-row unroll on a 32-row strip runs 13 empty rows).
     row_tail: bool = False
+    # WIP (fixed rows_per_seg only): the strip's rows are split evenly over the
+    # same number of segments (ceil(H / rows_per_seg)), each running
+    # ceil(H / segments) rows as whole unrolled blocks plus nested row tests
+    # (as row_tail), instead of full segments with empty rows in the last.
+    seg_tail: bool = False
     # WIP (small images): one block per channel tile walks every segment, so
     # nothing else adds into its dW tile and the epilogue stores instead of
     # adding atomically (dW-bound layers: big C x K, few pixels).
@@ -319,6 +324,8 @@ class DirectWgradTiledSpec:
             flags["ppt"] = True
         if self.row_tail:
             flags["rt"] = True
+        if self.seg_tail:
+            flags["stl"] = True
         if self.one_split:
             flags["os"] = True
         if self.dw16:
@@ -474,6 +481,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "lds_acc: q_groups 2 or 4, not with acc2 / gpack"
     if spec.row_tail and spec.rows_per_seg:
         return False, "row_tail needs the auto launch (rows_per_seg 0)"
+    if spec.seg_tail and (not spec.rows_per_seg or spec.row_tail):
+        return False, "seg_tail needs a fixed rows_per_seg (and not row_tail)"
     if (
         spec.l64
         and spec.unfold_n * 2 * max(p.Ho * p.Wo * p.total_k, p.H * p.W * p.total_c)
@@ -696,6 +705,11 @@ def build_direct_wgrad_tiled(
     else:
         n_hb = b.div(b.add(p_H, ci(HPB - 1)), ci(HPB))
         total_segs = b.mul(b.mul(n_ng, n_q), n_hb)
+        if spec.seg_tail:
+            # Even cover: the same segment count, each with ceil(H / n_hb)
+            # rows (never above rows_per_seg), the last one short. Every
+            # segment runs that many rows, so the q groups stay in step.
+            seg_rows = b.div(b.add(p_H, b.sub(n_hb, c1)), n_hb)
     # Same formula as DirectWgradTiledSpec.n_splits, which sizes the grid.
     seg_splits = b.div(b.add(total_segs, ci(spec.q_groups - 1)), ci(spec.q_groups))
     if AUTO:
@@ -1088,9 +1102,16 @@ def build_direct_wgrad_tiled(
         n_iter_args += [
             (f"r{j}_m{mi}", ring[j][mi]) for j in range(1, KH) for mi in range(WK16)
         ]
+        if spec.seg_tail:
+            n_rb_s = b.div(seg_rows, ci(U))
+            n_tail_s = b.sub(seg_rows, b.mul(n_rb_s, ci(U)))
+        elif AUTO:
+            n_rb_s, n_tail_s = n_rb, (n_tail if spec.row_tail else None)
+        else:
+            n_rb_s = n_tail_s = None
         row_loop = b.scf_for_iter(
             c0,
-            n_rb if AUTO else ci(HPB // U),
+            n_rb_s if (AUTO or spec.seg_tail) else ci(HPB // U),
             c1,
             n_iter_args,
             iv_name="rb",
@@ -1109,18 +1130,18 @@ def build_direct_wgrad_tiled(
                 )
             b.scf_yield(*accs_i, *[v for j in range(1, KH) for v in ring_i[j]])
         accs_out = list(row_loop.results[:n_acc])
-        if spec.row_tail and U > 1:
+        if (spec.row_tail or spec.seg_tail) and U > 1:
             ring_t = [[zero_frag] * WK16] + [
                 list(row_loop.results[n_acc + (j - 1) * WK16 : n_acc + j * WK16])
                 for j in range(1, KH)
             ]
-            t_tail = b.add(b.mul(n_rb, ci(U)), ci(T_PRO))
+            t_tail = b.add(b.mul(n_rb_s, ci(U)), ci(T_PRO))
             acc_type = zero_acc.type
 
             def tail(u, ring_u, accs_u):
                 """Tail rows u.. of the strip, each nested in the previous
                 row's test (one straight path with exits off it)."""
-                branch = b.scf_if_else(b.cmp_lt(ci(u), n_tail), [acc_type] * n_acc)
+                branch = b.scf_if_else(b.cmp_lt(ci(u), n_tail_s), [acc_type] * n_acc)
                 with branch as (then_ctx, else_ctx):
                     with then_ctx:
                         ring_n, accs_n = step(
@@ -1157,10 +1178,14 @@ def build_direct_wgrad_tiled(
         else:
             hb = b.mod(seg, n_hb)
             rest = b.div(seg, n_hb)
-            h0 = b.mul(hb, ci(HPB))
+            h0 = b.mul(hb, seg_rows if spec.seg_tail else ci(HPB))
         n0 = b.mul(b.div(rest, n_q), ci(UN))
         q = b.mod(rest, n_q)
-        h_end = p_H if AUTO else b.smin(b.add(h0, ci(HPB)), p_H)
+        h_end = (
+            p_H
+            if AUTO
+            else b.smin(b.add(h0, seg_rows if spec.seg_tail else ci(HPB)), p_H)
+        )
         return n0, q, h0, h_end
 
     # Ping-pong group: the q group, or the half of the block's waves.
