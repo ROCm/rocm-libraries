@@ -75,17 +75,12 @@ TEST_F(checkin_misc_AlgModeArgCheck, get_null_mode_pointer)
 TEST_F(checkin_misc_AlgModeArgCheck, get_null_mode_pointer_all_selectors)
 {
     const rocsolver_function selectors[] = {
-        rocsolver_function_gesvd,
-        rocsolver_function_bdsqr,
-        rocsolver_function_sterf,
-        rocsolver_function_steqr,
-        rocsolver_function_syev_heev,
-        rocsolver_function_sytrd_hetrd,
+        rocsolver_function_gesvd, rocsolver_function_bdsqr,     rocsolver_function_sterf,
+        rocsolver_function_steqr, rocsolver_function_syev_heev, rocsolver_function_sytrd_hetrd,
     };
     for(auto sel : selectors)
     {
-        EXPECT_EQ(rocsolver_get_alg_mode(handle, sel, nullptr),
-                  rocblas_status_invalid_pointer)
+        EXPECT_EQ(rocsolver_get_alg_mode(handle, sel, nullptr), rocblas_status_invalid_pointer)
             << "selector=" << int(sel);
     }
 }
@@ -93,7 +88,6 @@ TEST_F(checkin_misc_AlgModeArgCheck, get_null_mode_pointer_all_selectors)
 // rocsolver_set_alg_mode must return rocblas_status_invalid_handle for a null handle.
 TEST_F(checkin_misc_AlgModeArgCheck, set_null_handle)
 {
-    EXPECT_EQ(
-        rocsolver_set_alg_mode(nullptr, rocsolver_function_sytrd_hetrd, rocsolver_alg_mode_gpu),
-        rocblas_status_invalid_handle);
+    EXPECT_EQ(rocsolver_set_alg_mode(nullptr, rocsolver_function_sytrd_hetrd, rocsolver_alg_mode_gpu),
+              rocblas_status_invalid_handle);
 }
