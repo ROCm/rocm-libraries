@@ -18,9 +18,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
+#include "../../shared/device_properties.h"
+#include "rtc_bluestein_gen.h"
+#include "rtc_realcomplex_gen.h"
 #include "rtc_stockham_gen.h"
 #include "tree_node.h"
-
 #include <gtest/gtest.h>
 #include <stdexcept>
 
@@ -115,4 +117,115 @@ TEST(rocfft_internal, stockham_grid_y_kernel_has_its_own_name)
                                         std::nullopt);
     };
     EXPECT_NE(name(specs), name(split_specs));
+}
+
+static hipDeviceProp_t prop_with_grid(int max_x, int max_y)
+{
+    hipDeviceProp_t prop{};
+    prop.maxThreadsDim[0]   = 1024;
+    prop.maxThreadsDim[1]   = 1024;
+    prop.maxThreadsDim[2]   = 1024;
+    prop.maxThreadsPerBlock = 1024;
+    prop.maxGridSize[0]     = max_x;
+    prop.maxGridSize[1]     = max_y;
+    prop.maxGridSize[2]     = 65535;
+    return prop;
+}
+
+TEST(rocfft_internal, flat_grid_dim_leaves_launches_that_fit_unsplit)
+{
+    const auto prop = prop_with_grid(2147483647, 65535);
+    const auto g1   = flat_grid_dim(1024, 256, prop);
+    EXPECT_EQ(g1.x, 4u);
+    EXPECT_EQ(g1.y, 1u);
+    EXPECT_EQ(g1.z, 1u);
+
+    // 16777215 * 256 = 2^32 - 256 <= UINT32_MAX: stays 1-D
+    const auto at_limit = flat_grid_dim(16777215ull * 256ull, 256, prop);
+    EXPECT_EQ(at_limit.x, 16777215u);
+    EXPECT_EQ(at_limit.y, 1u);
+    EXPECT_EQ(at_limit.z, 1u);
+    EXPECT_NO_THROW(launch_limits_check("at_limit", at_limit, {256, 1, 1}, prop));
+}
+
+TEST(rocfft_internal, flat_grid_dim_splits_oversized_launches_into_2d)
+{
+    const auto prop = prop_with_grid(2147483647, 65535);
+
+    // One block past the 1-D limit (16777216 * 256 = 2^32 > UINT32_MAX)
+    const auto g2 = flat_grid_dim(16777216ull * 256ull, 256, prop);
+    EXPECT_GT(g2.y, 1u);
+    EXPECT_EQ(g2.z, 1u);
+    EXPECT_GE(static_cast<size_t>(g2.x) * g2.y * 256ull, 16777216ull * 256ull);
+    EXPECT_NO_THROW(launch_limits_check("one_past", g2, {256, 1, 1}, prop));
+
+    // Prime block count (unlike Stockham, rounded-up 2-D grids are tolerated)
+    const size_t prime_blocks = 16777259ull;
+    const auto   gp           = flat_grid_dim_for_blocks(prime_blocks, 256, prop);
+    EXPECT_GT(gp.y, 1u);
+    EXPECT_EQ(gp.z, 1u);
+    EXPECT_GE(static_cast<size_t>(gp.x) * gp.y, prime_blocks);
+    EXPECT_NO_THROW(launch_limits_check("prime", gp, {256, 1, 1}, prop));
+
+    // Exceeding 2-D capacity throws
+    const auto tiny = prop_with_grid(10, 4);
+    EXPECT_NO_THROW(flat_grid_dim_for_blocks(40, 1, tiny));
+    EXPECT_THROW(flat_grid_dim_for_blocks(41, 1, tiny), std::runtime_error);
+}
+
+TEST(rocfft_internal, flat_grid_split_kernels_have_distinct_names)
+{
+    RealComplexSpecs copy_unsplit{KIntType::U64,
+                                  CS_KERNEL_COPY_R_TO_CMPLX,
+                                  1,
+                                  1,
+                                  rocfft_precision_single,
+                                  rocfft_array_type_real,
+                                  rocfft_array_type_complex_interleaved,
+                                  CallbackType::NONE,
+                                  {},
+                                  {},
+                                  false,
+                                  false};
+    auto             copy_split = copy_unsplit;
+    copy_split.splitGrid        = true;
+    EXPECT_NE(realcomplex_rtc_kernel_name(copy_unsplit), realcomplex_rtc_kernel_name(copy_split));
+
+    RealComplexEvenSpecs even_unsplit{{KIntType::U64,
+                                       CS_KERNEL_R_TO_CMPLX,
+                                       1,
+                                       1,
+                                       rocfft_precision_single,
+                                       rocfft_array_type_complex_interleaved,
+                                       rocfft_array_type_hermitian_interleaved,
+                                       CallbackType::NONE,
+                                       {},
+                                       {},
+                                       false,
+                                       false},
+                                      true};
+    auto                 even_split = even_unsplit;
+    even_split.splitGrid            = true;
+    EXPECT_NE(realcomplex_even_rtc_kernel_name(even_unsplit),
+              realcomplex_even_rtc_kernel_name(even_split));
+
+    BluesteinSingleSpecs blue_unsplit{KIntType::U64,
+                                      19,
+                                      1,
+                                      {4, 4, 4},
+                                      64,
+                                      16,
+                                      -1,
+                                      rocfft_precision_single,
+                                      rocfft_placement_inplace,
+                                      rocfft_array_type_complex_interleaved,
+                                      rocfft_array_type_complex_interleaved,
+                                      CallbackType::NONE,
+                                      {},
+                                      {},
+                                      false};
+    auto                 blue_split = blue_unsplit;
+    blue_split.splitGrid            = true;
+    EXPECT_NE(bluestein_single_rtc_kernel_name(blue_unsplit),
+              bluestein_single_rtc_kernel_name(blue_split));
 }

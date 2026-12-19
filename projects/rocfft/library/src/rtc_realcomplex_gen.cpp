@@ -54,10 +54,10 @@ std::string realcomplex_rtc_kernel_name(const RealComplexSpecs& specs)
     kernel_name += rtc_precision_name(specs.precision);
     kernel_name += rtc_array_type_name(specs.inArrayType);
     kernel_name += rtc_array_type_name(specs.outArrayType);
-
+    if(specs.splitGrid)
+        kernel_name += "_gridxy";
     kernel_name += load_store_name_suffix(specs.loadOps, specs.storeOps);
     kernel_name += rtc_cbtype_name(specs.cbtype);
-
     return kernel_name;
 }
 
@@ -125,14 +125,13 @@ std::string r2c_copy_rtc(const std::string& kernel_name, const RealComplexSpecs&
 
     Variable dim_var{"dim", "const " + std::string(rtc_kint_type(KIntType::U32))};
 
-    Variable global_idx{"global_idx", "integer_type"};
-    func.body += Declaration{global_idx, "blockIdx.x * blockDim.x + threadIdx.x"};
+    Variable global_idx{"global_idx", specs.splitGrid ? "size_t" : "integer_type"};
+    func.body += Declaration{global_idx, Literal{flat_grid_thread_index(specs.splitGrid)}};
 
     Variable idx_0{"idx_0", "const integer_type"};
     Variable idx_1{"idx_1", "const integer_type"};
     Variable idx_2{"idx_2", "const integer_type"};
-    Variable idx_batch{"idx_batch", "const integer_type"};
-
+    Variable idx_batch{"idx_batch", specs.splitGrid ? "const size_t" : "const integer_type"};
     // variable to divide by when counting lengths0 - herm2c
     // allocates threads along hermitian length, but other kernels
     // allocate threads along FFT length
@@ -356,10 +355,10 @@ std::string realcomplex_even_rtc_kernel_name(const RealComplexEvenSpecs& specs)
     kernel_name += rtc_precision_name(specs.precision);
     kernel_name += rtc_array_type_name(specs.inArrayType);
     kernel_name += rtc_array_type_name(specs.outArrayType);
-
+    if(specs.splitGrid)
+        kernel_name += "_gridxy";
     kernel_name += load_store_name_suffix(specs.loadOps, specs.storeOps);
     kernel_name += rtc_cbtype_name(specs.cbtype);
-
     return kernel_name;
 }
 
@@ -425,13 +424,13 @@ std::string realcomplex_even_rtc(const std::string& kernel_name, const RealCompl
     for(const auto& arg : get_callback_args().arguments)
         func.arguments.append(arg);
 
-    Variable global_idx{"global_idx", "integer_type"};
-    func.body += Declaration{global_idx, "blockIdx.x * blockDim.x + threadIdx.x"};
+    Variable global_idx{"global_idx", specs.splitGrid ? "size_t" : "integer_type"};
+    func.body += Declaration{global_idx, Literal{flat_grid_thread_index(specs.splitGrid)}};
 
     Variable idx_p{"idx_p", "const auto"};
     Variable idx_q{"idx_q", "const auto"};
-    Variable idx_batch{"idx_batch", "const integer_type"};
-    Variable remaining{"remaining", "integer_type"};
+    Variable idx_batch{"idx_batch", specs.splitGrid ? "const size_t" : "const integer_type"};
+    Variable remaining{"remaining", specs.splitGrid ? "size_t" : "integer_type"};
     Variable index_along_d{"index_along_d", "integer_type"};
 
     func.body += Declaration{idx_p, global_idx % half_N};

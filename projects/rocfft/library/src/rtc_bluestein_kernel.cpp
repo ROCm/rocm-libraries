@@ -47,10 +47,11 @@ RTCKernel::RTCGenerator RTCKernelBluesteinSingle::generate_from_node(const LeafN
         leafNode.kernelFactors.begin(), leafNode.kernelFactors.end(), std::back_inserter(factors));
 
     // allocate enough blocks for all higher dims + batch
-    unsigned int batch_accum = product(node.length.begin() + 1, node.length.end()) * node.batch;
-    auto         bwd         = config.transforms_per_block;
-    generator.gridDim        = {DivRoundingUp(batch_accum, bwd)};
-    generator.blockDim       = config.workgroup_size;
+    size_t batch_accum = product(node.length.begin() + 1, node.length.end()) * node.batch;
+    auto   bwd         = config.transforms_per_block;
+    generator.blockDim = {static_cast<unsigned int>(config.workgroup_size), 1, 1};
+    generator.gridDim  = flat_grid_dim_for_blocks(
+        DivRoundingUp<size_t>(batch_accum, bwd), config.workgroup_size, node.deviceProp);
 
     const KIntType itype = node.GetKIntType();
 
@@ -68,8 +69,8 @@ RTCKernel::RTCGenerator RTCKernelBluesteinSingle::generate_from_node(const LeafN
                                node.outArrayType,
                                cbtype,
                                node.loadOps,
-                               node.storeOps};
-
+                               node.storeOps,
+                               generator.gridDim.y > 1};
     generator.generate_name = [=]() { return bluestein_single_rtc_kernel_name(specs); };
 
     generator.generate_src
@@ -158,43 +159,16 @@ RTCKernel::RTCGenerator RTCKernelBluesteinMulti::generate_from_node(const LeafNo
     // Lay out a flat work item count as a grid of blocks, for kernels that
     // assign one thread per element.
     //
-    // Total work items along a grid dimension is counted in uint32_t in the
-    // dispatch packet, so one dimension cannot dispatch more than that many
-    // work items.  The block count stays well inside the grid size limits
-    // long before that point, so exceeding it truncates the dispatch instead
-    // of failing the launch.  Spill into Y once X alone can no longer cover
-    // the range.
-    //
-    // Kernels using this must derive their thread index as
-    //   threadIdx.x + blockIdx.x * blockDim.x + blockIdx.y * gridDim.x * blockDim.x
-    // computed in 64 bits, and must tolerate a grid that rounds up past the
-    // work item count.
-    auto flat_grid_dim = [](size_t work_items, unsigned int block_size) -> dim3 {
-        // whole blocks a single dimension can dispatch
-        const size_t max_blocks = std::numeric_limits<uint32_t>::max() / block_size;
-
-        auto num_blocks = DivRoundingUp<size_t>(work_items, block_size);
-
-        if(num_blocks <= max_blocks)
-            return {static_cast<unsigned int>(num_blocks), 1, 1};
-
-        // fewest Y rows that leave X able to cover the rest
-        auto grid_y = DivRoundingUp<size_t>(num_blocks, max_blocks);
-        if(grid_y > std::numeric_limits<uint32_t>::max())
-            throw std::runtime_error("work item count too large to dispatch as a 2D grid");
-        auto grid_x = DivRoundingUp<size_t>(num_blocks, grid_y);
-
-        return {static_cast<unsigned int>(grid_x), static_cast<unsigned int>(grid_y), 1};
-    };
-
     if(scheme == CS_KERNEL_CHIRP)
     {
-        generator.gridDim  = flat_grid_dim(M - N + 1, LAUNCH_BOUNDS_BLUESTEIN_MULTI_KERNEL);
+        generator.gridDim
+            = flat_grid_dim(M - N + 1, LAUNCH_BOUNDS_BLUESTEIN_MULTI_KERNEL, node.deviceProp);
         generator.blockDim = {LAUNCH_BOUNDS_BLUESTEIN_MULTI_KERNEL};
     }
     else
     {
-        generator.gridDim  = flat_grid_dim(count, LAUNCH_BOUNDS_BLUESTEIN_MULTI_KERNEL);
+        generator.gridDim
+            = flat_grid_dim(count, LAUNCH_BOUNDS_BLUESTEIN_MULTI_KERNEL, node.deviceProp);
         generator.blockDim = {LAUNCH_BOUNDS_BLUESTEIN_MULTI_KERNEL};
     }
 
