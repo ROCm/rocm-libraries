@@ -274,14 +274,17 @@ struct GenericAttentionMask
         //                      should under causality / right-window.
         //   y < y_total      : the local window doesn't already span everything
         //                      (otherwise sink un-mask is meaningless).
-        //   i_y < x_total    : the query row is in-range vs. the key sequence
-        //                      (handles seqlen_q > seqlen_k padding).
+        //   i_y < y_total    : the query row is a valid row (not out-of-range padding).
+        //                      Must compare against y_total (seqlen_q), not x_total
+        //                      (seqlen_k): with bottom-right alignment and sq > sk,
+        //                      the rows i_y >= x_total are real query rows that align
+        //                      with real keys and must still see the sink prefix.
 #if defined(__gfx1250__)
         // Branch-free: short-circuiting these divergent clauses emits an exec-mask
         // save/branch/restore each. gfx1250 only -- on wave64 the extra live masks
         // are SGPR pairs and overflow the file. bool locals keep the deduced return
         // type bool, since bool & bool yields int.
-        const bool in_sink = (i_x < sink) & (i_x < i_y + x) & (y < y_total) & (i_y < x_total);
+        const bool in_sink = (i_x < sink) & (i_x < i_y + x) & (y < y_total) & (i_y < y_total);
         if constexpr(IsLocal)
         {
             const bool out = (!in_sink) & ((i_x < x_start) | (i_x >= x_end));
@@ -293,7 +296,7 @@ struct GenericAttentionMask
             return out;
         }
 #else
-        if((i_x < sink) && (i_x < i_y + x) && (y < y_total) && i_y < x_total)
+        if((i_x < sink) && (i_x < i_y + x) && (y < y_total) && i_y < y_total)
             return false;
         else if constexpr(IsLocal)
             return i_x < x_start || i_x >= x_end;
