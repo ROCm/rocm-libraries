@@ -13,7 +13,8 @@ comparator, so a newly added flavor fails here until the fixture is
 re-blessed.
 
 Covers the representative convolution cases: implicit-GEMM forward
-(``conv``, with its split-K Stage-2 ``conv_fwd_split_k_reduce``), wgrad
+(``conv``, with its split-K Stage-2 ``conv_fwd_split_k_reduce``), the scalar
+FMA implicit-GEMM forward (``conv_fwd_fma_igemm``), wgrad
 (``conv_wgrad``, ``conv_wgrad_two_stage``, ``conv_wgrad_reduce``) and dgrad
 (``conv_dgrad``); the deep fused conv+pool arch shims (``deep``, including the
 gfx11/gfx12 generic targets); the direct conv kernels (``conv_direct*``),
@@ -316,6 +317,20 @@ def build_conv_fwd_split_k_reduce(arch, **spec_kw):
         )
 
         return build_conv_fwd_split_k_reduce(FwdSplitKReduceSpec(**spec_kw), arch=arch)
+
+    return _build
+
+
+def build_conv_fwd_fma_igemm(arch, **spec_kw):
+    """Build the scalar FMA implicit-GEMM forward (no matrix-multiply atom)."""
+
+    def _build():
+        from kernels.common.conv_fwd_fma_igemm import (
+            ConvFwdFmaIgemmSpec,
+            build_conv_fwd_fma_igemm,
+        )
+
+        return build_conv_fwd_fma_igemm(ConvFwdFmaIgemmSpec(**spec_kw), arch=arch)
 
     return _build
 
@@ -1387,6 +1402,31 @@ def cases():
             f"conv_fwd_split_k_reduce/gfx1250/{tag}",
             "gfx1250",
             build_conv_fwd_split_k_reduce("gfx1250", **kw),
+        )
+
+    # Scalar FMA implicit-GEMM forward: the plain kernel, and the fused
+    # bias + activation + residual epilogue on the other layout.
+    for arch, tag, kw in (
+        ("gfx1151", "fp32_nhwc_n128", dict(dtype="fp32")),
+        (
+            "gfx1151",
+            "bf16_nchw_n32_bias_act_res",
+            dict(
+                dtype="bf16",
+                channels_last=False,
+                tile_n=32,
+                has_bias=True,
+                has_act=True,
+                has_residual=True,
+            ),
+        ),
+        ("gfx1201", "fp16_nhwc_n64_bias", dict(dtype="fp16", tile_n=64, has_bias=True)),
+    ):
+        add(
+            "conv_fwd_fma_igemm",
+            f"conv_fwd_fma_igemm/{arch}/{tag}",
+            arch,
+            build_conv_fwd_fma_igemm(arch, **kw),
         )
 
     # Conv wgrad: implicit-GEMM backward-weight direction (NHWK x NHWC -> KYXC).

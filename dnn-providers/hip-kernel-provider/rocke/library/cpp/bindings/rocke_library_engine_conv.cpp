@@ -46,6 +46,7 @@ extern "C" {
 #include "rocke/instance_conv_direct_fwd_wmma.h"
 #include "rocke/instance_conv_direct_grouped.h"
 #include "rocke/instance_conv_direct_nongrouped.h"
+#include "rocke/instance_conv_fwd_fma_igemm.h"
 #include "rocke/instance_conv_fwd_small_mfma.h"
 #include "rocke/instance_conv_fwd_small_wmma.h"
 #include "rocke/instance_conv_fwd_split_k_reduce.h"
@@ -2169,6 +2170,67 @@ std::vector<std::string> conv_fwd_split_k_reduce_verify(const py::dict& d, const
                              rocke_build_conv_fwd_split_k_reduce_new(&b, &s, arch.c_str()));
 }
 
+/* ================= conv_fwd_fma_igemm (scalar FMA implicit-GEMM forward) ======== */
+
+rocke_conv_fwd_fma_igemm_spec_t conv_fwd_fma_igemm_build_spec(const py::dict& d,
+                                                              std::deque<std::string>& store)
+{
+    auto keep = [&](const std::string& s) -> const char* {
+        store.push_back(s);
+        return store.back().c_str();
+    };
+    rocke_conv_fwd_fma_igemm_spec_t s = rocke_conv_fwd_fma_igemm_spec_default();
+    /* An explicit dtype=None is a malformed spec (Python validate() rejects
+     * it), not a request for the fp32 default: pass NULL so the builder
+     * rejects it. Only an absent key keeps the default. */
+    if(d.contains("dtype") && d["dtype"].is_none())
+        s.dtype = NULL;
+    s.channels_last = dict_bool(d, "channels_last", s.channels_last);
+    s.tile_n = dict_int(d, "tile_n", s.tile_n);
+    s.has_bias = dict_bool(d, "has_bias", s.has_bias);
+    s.has_act = dict_bool(d, "has_act", s.has_act);
+    s.has_residual = dict_bool(d, "has_residual", s.has_residual);
+    {
+        std::string v;
+        if(dict_str(d, "dtype", v))
+            s.dtype = keep(v);
+        if(dict_str(d, "name", v))
+            s.name = keep(v);
+    }
+    return s;
+}
+
+std::string conv_fwd_fma_igemm_lower_llvm(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    std::deque<std::string> store;
+    rocke_conv_fwd_fma_igemm_spec_t s = conv_fwd_fma_igemm_build_spec(d, store);
+    char* ll = nullptr;
+    char err[ROCKE_ERR_MSG_CAP];
+    err[0] = '\0';
+    rocke_status_t st = rocke_conv_fwd_fma_igemm_lower_to_llvm(
+        &s, arch.c_str(), resolve_python_llvm_flavor(), &ll, err, sizeof err);
+    return take_lowered(st, ll, err, "rocke_library_engine.conv_fwd_fma_igemm_lower_llvm");
+}
+
+std::string conv_fwd_fma_igemm_serialize_ir(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_SERIALIZE_BODY("rocke_library_engine.conv_fwd_fma_igemm_serialize_ir",
+                                rocke_conv_fwd_fma_igemm_spec_t,
+                                conv_fwd_fma_igemm_build_spec,
+                                rocke_build_conv_fwd_fma_igemm_new(&b, &s, arch.c_str()));
+}
+
+std::vector<std::string> conv_fwd_fma_igemm_verify(const py::dict& d, const std::string& arch)
+{
+    require_arch(arch);
+    ROCKE_FAMILY_VERIFY_BODY("rocke_library_engine.conv_fwd_fma_igemm_verify",
+                             rocke_conv_fwd_fma_igemm_spec_t,
+                             conv_fwd_fma_igemm_build_spec,
+                             rocke_build_conv_fwd_fma_igemm_new(&b, &s, arch.c_str()));
+}
+
 } // namespace
 
 void register_conv(py::module_& m)
@@ -2330,6 +2392,11 @@ void register_conv(py::module_& m)
          conv_fwd_split_k_reduce_lower_llvm,
          conv_fwd_split_k_reduce_serialize_ir,
          conv_fwd_split_k_reduce_verify);
+    /* ---- scalar FMA implicit-GEMM forward (no matrix-multiply atom) ---- */
+    reg3("conv_fwd_fma_igemm",
+         conv_fwd_fma_igemm_lower_llvm,
+         conv_fwd_fma_igemm_serialize_ir,
+         conv_fwd_fma_igemm_verify);
     m.def(
         "conv_wgrad_workspace_bytes",
         [](const py::dict& d) -> size_t {
