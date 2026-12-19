@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include <limits>
+
 #include "../auxiliary/rocauxiliary_larfg.hpp"
 #include "asan_helpers.hpp"
 #include "lib_device_helpers.hpp"
@@ -74,31 +76,70 @@ ROCSOLVER_KERNEL void __launch_bounds__(MAX_THDS) larfg_kernel_small(const I n,
     // shared variables
     __shared__ T sval[MAX_THDS / WarpSize];
 
-    // dot
-    T norm2 = 0;
-    for(I i = tid; i < n - 1; i += MAX_THDS)
+    // A common power-of-two scale leaves tau and the normalized tail
+    // unchanged. Only beta has to be converted back to the original units.
+    __shared__ S scale;
+    for(int pass = 0; pass < 2; ++pass)
     {
-        T temp = x[i * incX];
-        norm2 += temp * conj(temp);
+        T norm2 = 0;
+        for(I i = tid; i < n - 1; i += MAX_THDS)
+        {
+            T temp = x[i * incX];
+            if(pass)
+            {
+                temp *= scale;
+                x[i * incX] = temp;
+            }
+            norm2 += temp * conj(temp);
+        }
+
+        reduce_wave_sum(norm2);
+        if(tid % warpSize == 0)
+            sval[tid / warpSize] = norm2;
+        __syncthreads();
+        if(tid == 0)
+        {
+            for(I k = 1; k < MAX_THDS / warpSize; k++)
+                norm2 += sval[k];
+            sval[0] = norm2;
+
+            if(!pass)
+            {
+                // Leave room for n underflowing squares and for the squared
+                // denominator in the complex reciprocal. Shifting by 3/4 of
+                // the exponent range also brings subnormal inputs into range.
+                constexpr S up = sizeof(S) == sizeof(float) ? 0x1p96 : 0x1p768;
+                const S sum = std::real(norm2) + std::real(*a) * std::real(*a)
+                    + std::imag(*a) * std::imag(*a);
+                scale = 1;
+                if(sum < n * std::numeric_limits<S>::min())
+                    scale = up;
+                else if(sum > std::numeric_limits<S>::max() / 8)
+                    scale = 1 / up;
+            }
+        }
+        __syncthreads();
+        if(scale == 1)
+            break;
     }
 
-    // reduce squared entries to find squared norm of x
-    reduce_wave_sum(norm2);
-    if(tid % warpSize == 0)
-        sval[tid / warpSize] = norm2;
-    __syncthreads();
     if(tid == 0)
     {
-        for(I k = 1; k < MAX_THDS / warpSize; k++)
-            norm2 += sval[k];
-        sval[0] = norm2;
-    }
-    __syncthreads();
-
-    // set tau, beta, and put scaling factor into sval[0]
-    if(tid == 0)
-    {
-        run_set_taubeta<T>(tau, sval, a, b);
+        if(scale == 1)
+            run_set_taubeta<T>(tau, sval, a, b);
+        else
+        {
+            T alpha_scaled = *a * scale;
+            S beta_scaled;
+            run_set_taubeta<T>(tau, sval, &alpha_scaled, b ? &beta_scaled : nullptr);
+            if(b)
+            {
+                *b = beta_scaled / scale;
+                *a = alpha_scaled;
+            }
+            else
+                *a = alpha_scaled / scale;
+        }
     }
     __syncthreads();
 
