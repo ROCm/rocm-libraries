@@ -297,6 +297,13 @@ HIP_LOWERED = [
 ]
 
 
+def _llvm_lowering_target(name: str) -> str:
+    """The target a case's LLVM lowering is checked for: gfx942, except the
+    LDS transposed read, an instruction only gfx950 has (the arch-domain lane
+    warns when a kernel demands it for gfx942)."""
+    return "gfx950" if name == "lds_transposed_read_value" else "gfx942"
+
+
 @pytest.mark.parametrize("name", ACCEPTED)
 def test_accepted_cases_verify_clean(name):
     kernel = _build(name).kernel
@@ -407,7 +414,9 @@ def test_optimize_kernel_keeps_the_check():
 @pytest.mark.parametrize("name", ACCEPTED)
 @pytest.mark.parametrize("flavor", LLVM_FLAVORS)
 def test_a_false_fact_stores_to_the_word_and_returns(name, flavor):
-    ir = lower_kernel_to_llvm(_build(name).kernel, arch="gfx942", llvm_flavor=flavor)
+    ir = lower_kernel_to_llvm(
+        _build(name).kernel, arch=_llvm_lowering_target(name), llvm_flavor=flavor
+    )
     assert "llvm.trap" not in ir
     if name != "param_value_bound":
         word = f"@rocke_gpu_check_failed_{name}"
@@ -886,10 +895,11 @@ def _cpp_lowering(kernel, *mode: str) -> subprocess.CompletedProcess:
 @pytest.mark.parametrize("flavor", LLVM_FLAVORS)
 def test_cpp_lowers_every_checked_kernel_to_the_same_llvm(name, flavor):
     kernel = _build(name).kernel
-    lowered = _cpp_lowering(kernel, "--lower-llvm", "gfx942", flavor)
+    target = _llvm_lowering_target(name)
+    lowered = _cpp_lowering(kernel, "--lower-llvm", target, flavor)
     assert lowered.returncode == 0, lowered.stderr
     assert lowered.stdout == lower_kernel_to_llvm(
-        kernel, arch="gfx942", llvm_flavor=flavor
+        kernel, arch=target, llvm_flavor=flavor
     )
 
 

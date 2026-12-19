@@ -128,9 +128,9 @@ int rocke_ll_lds_access_align(const rocke_op_t* op)
     return natural < ROCKE_SMEM_POOL_ALIGN ? (int)natural : ROCKE_SMEM_POOL_ALIGN;
 }
 
-/* Emit the leading "i32 0, i32 <idx>, ..." gep index string used by every smem
+/* The leading "i32 0, i32 <idx>, ..." gep index string used by every smem
  * gep. Returns an arena-owned string. indices come from op->operands[lo..hi). */
-static const char* ll_smem_gidx(rocke_lower_t* L, const rocke_op_t* op, int lo, int hi)
+const char* rocke_ll_smem_gep_indices(rocke_lower_t* L, const rocke_op_t* op, int lo, int hi)
 {
     /* "i32 0" + ", i32 <op>" per index. Build incrementally into the arena. */
     const char* acc = "i32 0";
@@ -649,7 +649,7 @@ static void op_tile_smem_store(rocke_lower_t* L, const rocke_op_t* op)
     const char* gname = rocke_ll_smem_global_name(L, smem, &stype);
     const char* base_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
     const char* gep = rocke_ll_fresh(L, "gep");
-    const char* gidx = ll_smem_gidx(L, op, 1, op->num_operands - 1);
+    const char* gidx = rocke_ll_smem_gep_indices(L, op, 1, op->num_operands - 1);
     const char* agg_ty = rocke_ll_smem_storage_type(L, stype);
     int align = rocke_ll_lds_access_align(op);
     rocke_ll_emitf(L,
@@ -676,7 +676,7 @@ static void op_tile_lds_atomic_add(rocke_lower_t* L, const rocke_op_t* op)
     const char* base_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
     const char* agg_ty = rocke_ll_smem_storage_type(L, stype);
     const char* gep = rocke_ll_fresh(L, "gep");
-    const char* gidx = ll_smem_gidx(L, op, 1, op->num_operands - 1);
+    const char* gidx = rocke_ll_smem_gep_indices(L, op, 1, op->num_operands - 1);
     const char* ordering = ll_attr_str(op, "ordering", "monotonic");
     const char* rmw_op = (val->type->name && strcmp(val->type->name, "f32") == 0) ? "fadd" : "add";
     rocke_ll_emitf(L,
@@ -711,7 +711,7 @@ static void op_tile_smem_store_vN(rocke_lower_t* L, const rocke_op_t* op)
     const char* base_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
     const char* agg_ty = rocke_ll_smem_storage_type(L, stype);
     const char* gep = rocke_ll_fresh(L, "gep");
-    const char* gidx = ll_smem_gidx(L, op, 1, op->num_operands - 1);
+    const char* gidx = rocke_ll_smem_gep_indices(L, op, 1, op->num_operands - 1);
     const char* elem_ty = rocke_ll_llvm_type(L, value->type->elem);
     int64_t align = rocke_ll_lds_access_align(op);
     rocke_ll_emitf(L,
@@ -784,7 +784,7 @@ static void op_tile_smem_load_vN(rocke_lower_t* L, const rocke_op_t* op)
     const char* base_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
     const char* agg_ty = rocke_ll_smem_storage_type(L, stype);
     const char* base = rocke_ll_fresh(L, "smem.base");
-    const char* idx_strs = ll_smem_gidx(L, op, 1, op->num_operands);
+    const char* idx_strs = rocke_ll_smem_gep_indices(L, op, 1, op->num_operands);
     const char* elem_ty = rocke_ll_llvm_type(L, op->results[0]->type->elem);
     /* The vector alignment, bounded by what every row start of a padded tile
      * guarantees (96-bit widths claim only element alignment). */
@@ -889,7 +889,7 @@ static void op_tile_smem_store_vN_f32(rocke_lower_t* L, const rocke_op_t* op)
     const char* base_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
     const char* agg_ty = rocke_ll_smem_storage_type(L, stype);
     const char* gep = rocke_ll_fresh(L, "gep");
-    const char* gidx = ll_smem_gidx(L, op, 1, op->num_operands - 1);
+    const char* gidx = rocke_ll_smem_gep_indices(L, op, 1, op->num_operands - 1);
     int64_t align = rocke_ll_lds_access_align(op);
     rocke_ll_emitf(L,
                    "  %s = getelementptr inbounds %s, ptr addrspace(3) %s, %s",
@@ -939,7 +939,7 @@ static void op_tile_smem_load_vN_f32(rocke_lower_t* L, const rocke_op_t* op)
     const char* base_ptr = rocke_ll_emit_smem_base_ptr(L, gname, stype);
     const char* agg_ty = rocke_ll_smem_storage_type(L, stype);
     const char* base = rocke_ll_fresh(L, "smem.base");
-    const char* idx_strs = ll_smem_gidx(L, op, 1, op->num_operands);
+    const char* idx_strs = rocke_ll_smem_gep_indices(L, op, 1, op->num_operands);
     int64_t align = rocke_ll_lds_access_align(op);
     rocke_ll_emitf(L,
                    "  %s = getelementptr inbounds %s, ptr addrspace(3) %s, %s",
