@@ -128,8 +128,11 @@ struct BlockSageAttnPipelineQRCustomPolicy</* QLoadOnce = */ true>
                 static_assert(Problem::BlockSageAttnShape::Gemm0WarpTile::at(number<1>{}) == 32);
                 static_assert(Problem::BlockSageAttnShape::Gemm0WarpTile::at(number<2>{}) == 32);
 
-                // Use special int8 MFMA with K iteration (similar to FP8)
-                constexpr index_t swizzle_factor = 4;
+                // Use special int8 MFMA with K iteration (similar to FP8). The swizzle factor
+                // makes the S / P lane layout match the A operand of the PV gemm: 16 consecutive
+                // K per lane for the FP8 32x32x32 MFMA pair, 8 for the fp16 / bf16 32x32x16 MFMA.
+                constexpr index_t swizzle_factor =
+                    std::is_same_v<remove_cvref_t<typename Problem::VDataType>, fp8_t> ? 4 : 2;
                 return WarpGemmMfmaI8I8I32M32N32K32SwizzleBTransposedCDistribution<
                     swizzle_factor>{};
             }
@@ -374,6 +377,19 @@ struct BlockSageAttnPipelineQRKSVSCustomPolicy : BlockSageAttnPipelineQRCustomPo
         return max(SingleKSize, SingleVSize);
     }
 
+    // Bytes of one shared K/V LDS buffer. K and V may differ in element size (e.g. int8 K with
+    // bf16 V), so the buffer pitch is fixed in bytes and each descriptor converts it to its own
+    // element count.
+    template <typename Problem>
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSingleSmemSizeInBytes()
+    {
+        using KLdsDataType             = SageAttnQKGemmKDataType<Problem>;
+        using VDataType                = remove_cvref_t<typename Problem::VDataType>;
+        constexpr index_t kElementSize = max(static_cast<index_t>(sizeof(KLdsDataType)),
+                                             static_cast<index_t>(sizeof(VDataType)));
+        return GetSingleSmemElementSpaceSize<Problem>() * kElementSize;
+    }
+
     // TODO: this is used for non async copy desc. unify in the future
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeKLdsBlockDescriptor()
@@ -435,7 +451,8 @@ struct BlockSageAttnPipelineQRKSVSCustomPolicy : BlockSageAttnPipelineQRCustomPo
                        number<WarpSize * KVector + kPad>{},
                        number<KVector>{},
                        number<1>{}),
-            number<IBuf * GetSingleSmemElementSpaceSize<Problem>()>{},
+            number<IBuf*(GetSingleSmemSizeInBytes<Problem>() /
+                         sizeof(SageAttnQKGemmKDataType<Problem>))>{},
             number<KVector>{},
             number<1>{});
 
@@ -476,7 +493,7 @@ struct BlockSageAttnPipelineQRKSVSCustomPolicy : BlockSageAttnPipelineQRCustomPo
         // constexpr index_t SingleVSize =
         // MakeVLdsBlockDescriptor<Problem>().get_element_space_size();
         constexpr index_t BufferSize =
-            GetSingleSmemElementSpaceSize<Problem>(); //  max(SingleKSize, SingleVSize);
+            GetSingleSmemSizeInBytes<Problem>() / sizeof(SageAttnQKGemmKDataType<Problem>);
 
         constexpr auto k_lds_block_desc_0 =
             make_naive_tensor_descriptor(make_tuple(number<NumKVLdsBuffers>{},    // num_buffers
@@ -529,7 +546,7 @@ struct BlockSageAttnPipelineQRKSVSCustomPolicy : BlockSageAttnPipelineQRCustomPo
                        number<kNPerBlock / NPerRow>{},
                        number<NPerRow>{},
                        number<kKPack>{}),
-            make_tuple(number<GetSingleSmemElementSpaceSize<Problem>()>{},
+            make_tuple(number<GetSingleSmemSizeInBytes<Problem>() / sizeof(VDataType)>{},
                        number<(kNPerBlock / NPerRow) * (PixelsPerRow + kKPack)>{},
                        number<PixelsPerRow + kKPack>{},
                        number<kKPack>{},
@@ -554,9 +571,7 @@ struct BlockSageAttnPipelineQRKSVSCustomPolicy : BlockSageAttnPipelineQRCustomPo
     {
         // TODO: assume Q is in register
         // TODO: assume K and V share smem buffers
-        using KLdsDataType = SageAttnQKGemmKDataType<Problem>;
-        constexpr index_t single_smem_size =
-            GetSingleSmemElementSpaceSize<Problem>() * sizeof(KLdsDataType);
+        constexpr index_t single_smem_size = GetSingleSmemSizeInBytes<Problem>();
 
         return QXPolicy::template GetSmemSizeQ<Problem>() + single_smem_size * NumKVLdsBuffers;
     }
