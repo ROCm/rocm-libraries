@@ -103,13 +103,31 @@ namespace hiptensor
                        || hasSameLayout(in.modes, in.strides, out.modes, out.extents, out.strides);
             }
 
+            // Tells whether a scale removes its term from the result: a term with a sero scale does
+            // not take part in it. Reads the host scalar in the plan's compute type; a complex
+            // scalar is zero when both of its parts are. A null scalar is not zero.
+            bool isZero(void const* value, hiptensorComputeDescriptor_t compute)
+            {
+                if(value == nullptr)
+                {
+                    return false;
+                }
+                auto const scalar    = readVal<ScalarData>(value, compute);
+                bool const isComplex = compute == HIPTENSOR_COMPUTE_DESC_C32F
+                                       || compute == HIPTENSOR_COMPUTE_DESC_C64F;
+                return isComplex ? scalar.mComplex.x == 0.0 && scalar.mComplex.y == 0.0
+                                 : scalar.mReal == 0.0;
+            }
+
             // Stops a call that would read its additive input after overwriting it. A kernel reads
             // the input (C; D of a trinary contraction) while it writes the output, so the two may
             // share a buffer only when each element is read and written at the same offset.
             // Returns NOT_SUPPORTED when the input is in the output's buffer and their strides
-            // differ, on every backend. A null output is left to the backend's argument checks.
+            // differ, on every backend. A zero beta is accepted, because the input then doesn't
+            // take part in the result. A null output is left to the backend's argument checks.
             hiptensorStatus_t checkAdditiveBuffer(char const*             apiName,
                                                   PlanBackendState const& state,
+                                                  Scalars const&          scalars,
                                                   Buffers const&          buffers)
             {
                 if(state.additiveMatchesOutput)
@@ -118,7 +136,8 @@ namespace hiptensor
                 }
                 bool const  trinary = state.problem.kind == OpKind::ContractionTrinary;
                 void const* in      = trinary ? buffers.D : buffers.C;
-                if(in != buffers.out || buffers.out == nullptr)
+                if(in != buffers.out || buffers.out == nullptr
+                   || isZero(scalars.beta, state.problem.compute))
                 {
                     return HIPTENSOR_STATUS_SUCCESS;
                 }
@@ -747,7 +766,7 @@ namespace hiptensor
                 return HIPTENSOR_STATUS_ARCH_MISMATCH;
             }
 
-            if(auto status = checkAdditiveBuffer(apiName, state, buffers);
+            if(auto status = checkAdditiveBuffer(apiName, state, scalars, buffers);
                status != HIPTENSOR_STATUS_SUCCESS)
             {
                 return status;
