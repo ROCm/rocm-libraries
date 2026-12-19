@@ -27,7 +27,7 @@ import pandas as pd
 
 from geko import bench, library, logger, optim, search, _set_log_level
 from geko.config_generator.load_input_config import gemm_configs_from_gemm_dataframe, validate_mx_arch_support
-from geko.bench.utils import update_lib_source
+from geko.bench.utils import resolve_match_table_path, update_lib_source
 from geko.config_generator.constants import VALID_BACKENDS
 from geko.constants import SUPPORTED_ARCH, canonical_arch
 from geko.library.uid_uniqueness import require_solution_id_gen
@@ -239,7 +239,6 @@ def run_search(
     logger.info(f"Performance threshold: {up_thr}")
     logger.info(f"Search profile: {profile}")
 
-    match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
     if custom_lib_src is not None:
         custom_lib_src = Path(custom_lib_src)
         if not custom_lib_src.is_dir():
@@ -260,6 +259,8 @@ def run_search(
         match_table_path = workdir / "ref_matchtable.yaml"
         shutil.copyfile(cwd_match_table, match_table_path)
         logger.info(f"Copied reference MatchTable to '{match_table_path}'")
+    else:
+        match_table_path = resolve_match_table_path(hipblaslt_path)
 
     summary_df, uniq_df = bench.log.summarize(
         hipblaslt_path,
@@ -272,6 +273,7 @@ def run_search(
         custom_lib_dir=ref_custom_lib_dir,
         force_benchmark=True,
         adaptive=False,  # fast probe to rank GEMMs, not an accurate measurement
+        match_table_path=match_table_path,
     )
     if uniq_df.empty:
         logger.warning("No GEMM operations found after filtering. Consider lowering keep_thr")
@@ -450,6 +452,7 @@ def run_configure(
         cache=True,
         bench_freq=bench_freq,
         adaptive=False,  # fast probe to rank GEMMs, not an accurate measurement
+        arch=arch,
     )
 
     if uniq_df.empty:
@@ -666,7 +669,13 @@ def run_optimize(
         logger.info(f"Final optimized library available in: '{final_output_dir}'")
 
     logger.info("Creating full optimized libraries...")
-    match_table_path = hipblaslt_path / "build/release/device-library/MatchTable.yaml"
+    lib_archs = {
+        getattr(lib, "arch", None)
+        for lib in (merged_libs or [])
+        if getattr(lib, "arch", None)
+    }
+    lib_arch = next(iter(lib_archs)) if len(lib_archs) == 1 else None
+    match_table_path = resolve_match_table_path(hipblaslt_path, arch=lib_arch)
     library.from_full_dataframe(
         full_df, 
         lib_dir,

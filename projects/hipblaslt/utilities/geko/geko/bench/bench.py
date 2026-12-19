@@ -29,7 +29,12 @@ from tqdm import tqdm
 from pathlib import Path
 from typing import List, Sequence
 
-from geko.bench.utils import parse_benchmark_output, update_lib_source, is_built_custom_library
+from geko.bench.utils import (
+    parse_benchmark_output,
+    resolve_match_table_path,
+    update_lib_source,
+    is_built_custom_library,
+)
 from geko import library
 from geko.constants import GEMM_FIELDS, GEMM_LOG_FIELDS
 from geko.bench import log
@@ -500,10 +505,12 @@ def compare(
     custom_lib_dir = Path(custom_lib_dir)
     benchmark_dir = Path(benchmark_dir)
     ref_custom_lib_dir = Path(ref_custom_lib_dir) if ref_custom_lib_dir is not None else None
+    lib_archs = {getattr(lib, "arch", None) for lib in libs if getattr(lib, "arch", None)}
+    lib_arch = next(iter(lib_archs)) if len(lib_archs) == 1 else None
     match_table_path = (
         Path(match_table_path)
         if match_table_path is not None
-        else Path(hipblaslt_path) / "build/release/device-library/MatchTable.yaml"
+        else resolve_match_table_path(hipblaslt_path, arch=lib_arch)
     )
     if ref_custom_lib_dir is not None and not is_built_custom_library(ref_custom_lib_dir):
         raise ValueError(f"Reference custom library not built in '{ref_custom_lib_dir}'")
