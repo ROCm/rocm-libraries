@@ -65,6 +65,13 @@ You can install rocFFT using pre-built packages or building from source.
     Clients are not built by default. To build them, use `-DBUILD_CLIENTS=on`. The build process
     downloads and builds GoogleTest and FFTW if they are not already installed.
 
+    `rocfft-test` compares rocFFT against a CPU reference FFT library, which is FFTW by default.
+    On Linux, [AOCL-FFTZ](https://github.com/amd/aocl-fftz) can be used instead of FFTW with
+    `-DROCFFT_REFERENCE_FFT=FFTZ`. An installed AOCL-FFTZ is located with `-DAOCL_FFTZ_ROOT=/path/to/aocl-fftz`;
+    if none is found (or with `-DBUILD_FFTZ=ON`), AOCL-FFTZ is downloaded and built, which requires
+    CMake 3.26 or later. FFTW is then not needed. `-DBUILD_FFTZ=ON` is recommended with
+    AOCL-FFTZ 6.0.0: see [testing.md](testing.md#accuracy-tests).
+
     Clients can be built separately from the main library. For example, you can build all the clients with
     an existing rocFFT library by invoking CMake from within the `rocFFT-src/clients` folder:
 

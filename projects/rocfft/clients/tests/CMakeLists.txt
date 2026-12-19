@@ -140,11 +140,25 @@ endif()
 
 add_executable( rocfft-test ${rocfft-test_source} ${rocfft-test_includes} )
 
+# CPU FFT library that provides the reference results of the accuracy tests.
+# FFTW is the default.  AOCL-FFTZ is an alternative, which is permissively
+# licensed (BSD-3-Clause) and optimized for AMD CPUs.
+set( ROCFFT_REFERENCE_FFT "FFTW" CACHE STRING
+  "CPU reference FFT library for the accuracy tests: FFTW or FFTZ (AOCL-FFTZ)" )
+set_property( CACHE ROCFFT_REFERENCE_FFT PROPERTY STRINGS FFTW FFTZ )
+if( NOT ROCFFT_REFERENCE_FFT MATCHES "^(FFTW|FFTZ)$" )
+  message( FATAL_ERROR
+    "Invalid ROCFFT_REFERENCE_FFT '${ROCFFT_REFERENCE_FFT}': must be FFTW or FFTZ" )
+endif()
+message( STATUS "Reference FFT library for rocfft-test: ${ROCFFT_REFERENCE_FFT}" )
+# targets that build the reference FFT library, if we build it
+set( REFERENCE_FFT_DEPENDS "" )
+
 option( BUILD_FFTW "Download and build FFTW" OFF )
 
 
 # look for installed FFTW if we weren't asked to build it
-if( NOT BUILD_FFTW )
+if( ROCFFT_REFERENCE_FFT STREQUAL "FFTW" AND NOT BUILD_FFTW )
   # searching FFTW with FindFFTW.cmake that is provided by project
   # because distro versions of FFTW does not include the cmake specific
   # helper files
@@ -206,7 +220,11 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
 endif()
 
 # also try to build FFTW if FFTW isn't present
-if( BUILD_FFTW OR NOT FFTW_FOUND )
+if( NOT ROCFFT_REFERENCE_FFT STREQUAL "FFTW" )
+  # FFTW is not used at all: see the AOCL-FFTZ configuration below
+  set( FFTW_INCLUDE_DIRS "" )
+  set( FFTW_LIBRARIES "" )
+elseif( BUILD_FFTW OR NOT FFTW_FOUND )
   set(FFTW_LIBRARIES_DOUBLE
       ${CMAKE_CURRENT_BINARY_DIR}/src/fftw_double-build/${CMAKE_SHARED_LIBRARY_PREFIX}fftw3_threads${CMAKE_SHARED_LIBRARY_SUFFIX}
       ${CMAKE_CURRENT_BINARY_DIR}/src/fftw_double-build/${CMAKE_SHARED_LIBRARY_PREFIX}fftw3${CMAKE_SHARED_LIBRARY_SUFFIX})
@@ -256,6 +274,7 @@ if( BUILD_FFTW OR NOT FFTW_FOUND )
   # FFTW we build is always threaded
   set( FFTW_MULTITHREAD TRUE )
 
+  set( REFERENCE_FFT_DEPENDS fftw_double fftw_single )
   add_dependencies( rocfft-test fftw_double fftw_single )
   rocm_install(
     FILES ${FFTW_LIBRARIES}
@@ -302,6 +321,23 @@ if( BUILD_CLIENTS_TESTS_OPENMP )
   set_target_properties( rocfft-test PROPERTIES
     INSTALL_RPATH "${INSTALL_RPATH}"
   )
+endif()
+
+# AOCL-FFTZ as reference FFT, instead of FFTW
+if( ROCFFT_REFERENCE_FFT STREQUAL "FFTZ" )
+  include( ${CMAKE_CURRENT_LIST_DIR}/cmake/aocl-fftz.cmake )
+  set( REFERENCE_FFT_DEPENDS ${AOCL_FFTZ_DEPENDS} )
+  set( REFERENCE_FFT_LIBRARIES ${AOCL_FFTZ_LIBRARIES} )
+  # selects the AOCL-FFTZ implementation in shared/fftw_transform.h
+  set( REFERENCE_FFT_DEFINITIONS REFERENCE_FFT_AOCL_FFTZ )
+  if( AOCL_FFTZ_DEPENDS )
+    add_dependencies( rocfft-test ${AOCL_FFTZ_DEPENDS} )
+  endif()
+  target_link_libraries( rocfft-test PRIVATE ${REFERENCE_FFT_LIBRARIES} )
+  target_compile_definitions( rocfft-test PRIVATE ${REFERENCE_FFT_DEFINITIONS} )
+else()
+  set( REFERENCE_FFT_LIBRARIES ${FFTW_LIBRARIES} )
+  set( REFERENCE_FFT_DEFINITIONS "" )
 endif()
 
 find_package( GTest QUIET )
@@ -496,8 +532,8 @@ if( ROCFFT_MPI_ENABLE )
         INSTALL_RPATH "${INSTALL_RPATH}"
       )
     endif()
-    if( BUILD_FFTW OR NOT FFTW_FOUND )
-      add_dependencies( ${worker} fftw_double fftw_single )
+    if( REFERENCE_FFT_DEPENDS )
+      add_dependencies( ${worker} ${REFERENCE_FFT_DEPENDS} )
     endif()
     target_include_directories( ${worker}
       PRIVATE
@@ -515,7 +551,7 @@ if( ROCFFT_MPI_ENABLE )
         hip::device
         hiprtc::hiprtc
         MPI::MPI_CXX
-        ${FFTW_LIBRARIES}
+        ${REFERENCE_FFT_LIBRARIES}
         "mpi_gtl_hsa"
       )
         get_filename_component( MPI_LIBDIR ${MPI_LIBRARY} DIRECTORY )
@@ -529,11 +565,11 @@ if( ROCFFT_MPI_ENABLE )
         hip::device
         hiprtc::hiprtc
         MPI::MPI_CXX
-        ${FFTW_LIBRARIES}
+        ${REFERENCE_FFT_LIBRARIES}
       )    
     endif()
 
-    target_compile_definitions( ${worker} PRIVATE USE_HIPRAND )
+    target_compile_definitions( ${worker} PRIVATE USE_HIPRAND ${REFERENCE_FFT_DEFINITIONS} )
 
     set_target_properties(${worker}
                           PROPERTIES 
