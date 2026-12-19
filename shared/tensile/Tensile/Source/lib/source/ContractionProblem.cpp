@@ -302,7 +302,7 @@ namespace Tensile
         batchIndices.push_back({2, 2, 2, 2});
 
         return ContractionProblem(
-            a, aOps, b, bOps, c, cOps, d, cOps, freeIndices, batchIndices, boundIndices, beta);
+            a, aOps, b, bOps, c, cOps, d, dOps, freeIndices, batchIndices, boundIndices, beta);
     }
 
     void ContractionProblem::IdentifierToIndices(std::string const& identifier,
