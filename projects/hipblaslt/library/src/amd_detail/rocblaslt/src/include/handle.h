@@ -245,9 +245,12 @@ struct _rocblaslt_handle
     // turn. The TilesKPartials custom kernels keep their counters there.
     static constexpr size_t c_syncSkStreamBlockElements
         = c_syncSkSlotsPerStream * c_syncSkSlotElements;
-    // Distinct streams one handle can serve. A block is claimed on a stream's
-    // first Stream-K matmul and held until the handle is destroyed, so this
-    // bounds distinct streams per handle rather than concurrent ones. PyTorch
+    // Distinct streams one handle can serve with kernels that keep flags in the
+    // per-stream block (Stream-K, and the K-split custom kernels). A block is
+    // claimed on a stream's first such matmul and held until the handle is
+    // destroyed, so this bounds distinct streams per handle rather than
+    // concurrent ones; a matmul whose kernel does not read the block claims
+    // nothing and runs on any number of streams. PyTorch
     // draws streams from a fixed pool that tops out at 32 distinct hipStream_t
     // however many it is asked for, and a 32-way fan-out needs 33 (the streams
     // plus the default one it forks from); 64 is that working set doubled.
@@ -267,8 +270,12 @@ struct _rocblaslt_handle
     // a problem index past the block. Handing back a shared region instead would
     // silently reintroduce the cross-stream deadlock this separation exists to
     // prevent, and the caller would report success while a workgroup spins
-    // forever.
-    rocblaslt_status streamKFlagsForStream(hipStream_t stream, size_t problemIndex, void** out)
+    // forever. With `claim` false a stream that owns no block gets the same
+    // error and claims nothing.
+    rocblaslt_status streamKFlagsForStream(hipStream_t stream,
+                                           size_t      problemIndex,
+                                           void**      out,
+                                           bool        claim = true)
     {
         *out = nullptr;
         if(StreamKFlags.get() == nullptr)
@@ -277,7 +284,7 @@ struct _rocblaslt_handle
         if(problemIndex >= c_syncSkSlotsPerStream)
             return rocblaslt_status_internal_error;
 
-        const int i = streamSlot(stream);
+        const int i = streamSlot(stream, claim);
         if(i < 0)
             return rocblaslt_status_internal_error;
 
@@ -287,8 +294,9 @@ struct _rocblaslt_handle
     }
 
     // Index of the per-stream block owned by `stream`, claiming a free one on
-    // first use; -1 once all c_syncSkStreamSlots are taken.
-    int streamSlot(hipStream_t stream)
+    // first use when `claim` is set; -1 once all c_syncSkStreamSlots are taken,
+    // or when `claim` is false and `stream` owns none.
+    int streamSlot(hipStream_t stream, bool claim = true)
     {
         // hipStreamPerThread is a sentinel that resolves to a different stream
         // for every host thread, so every thread would present the same key and
@@ -311,6 +319,10 @@ struct _rocblaslt_handle
         for(size_t i = 0; i < c_syncSkStreamSlots; ++i)
         {
             const void* owner = m_skSlotOwner[i].load(std::memory_order_acquire);
+            // Blocks are claimed in index order and never released, so the
+            // first free one ends the owned ones.
+            if(owner == nullptr && !claim)
+                return -1;
             if(owner == nullptr)
             {
                 const void* expected = nullptr;

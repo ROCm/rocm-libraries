@@ -6491,19 +6491,11 @@ static bool readsStreamKFlags(const TensileLite::ContractionSolution& solution)
 // Stream-K needs one flag per workgroup; GSU reduction needs a much larger
 // region. Reuse the existing input pointer: adding a ContractionInputs field
 // would change a layout also exported by other libraries embedding TensileLite.
-// Direct dispatch already has both regions. Inputs may outlive the solution
-// that selected them, so the caller must assign the result on every solve.
-static void* synchronizerForSolution(const TensileLite::ContractionSolution& solution,
-                                     void*                                   streamKRegion,
-                                     void*                                   gsuRegion)
-{
-    if(readsStreamKFlags(solution) && streamKRegion != nullptr)
-        return streamKRegion;
-    return gsuRegion;
-}
-
-// The object API learns its stream at initialize(). Bind one input or a
-// contiguous group before solve() embeds these pointers in kernel arguments.
+// Inputs may outlive the solution that selected them, so the caller must bind
+// them on every solve. Bind one input or a contiguous group once the stream and
+// the solution are known, before solve() embeds these pointers in kernel
+// arguments. Only a solution that reads the Stream-K flags claims the stream's
+// block.
 static rocblaslt_status bindSynchronizers(rocblaslt_handle                        handle,
                                           const TensileLite::ContractionSolution& solution,
                                           hipStream_t                             stream,
@@ -7315,15 +7307,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         data->algoIndex    = *solutionIndex;
         data->inputs       = GetTensileInputs(prob);
 
-        // A Stream-K solution reads these flags as one int per workgroup, and
-        // needs a region nobody else is touching; everything else reads them as
-        // the GSU reduction area, which is far larger and stays shared. The two
-        // never coincide in one kernel, so a single pointer serves both and the
-        // choice is made here, where the solution is finally known.
         auto solution = solutionAt(*solutionIndex);
-        if(solution)
-            data->inputs.Synchronizer
-                = synchronizerForSolution(*solution, prob.streamKFlags, prob.Synchronizer);
 
         if((get_logger_layer_mode() & rocblaslt_layer_mode_log_bench)
            || rocblaslt::Debug::Instance().printLogAsMarker()
@@ -7452,13 +7436,23 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                     return st;
             }
 
-            // Build the inputs here rather than inline, so the flag pointer can
-            // be pointed at this solution's region before the kernel arguments
-            // are packed. Passing GetTensileInputs(prob) straight in would use
-            // the problem's original pointer and drop the choice.
+            // A solution that reads the per-stream flags (Stream-K, or a
+            // TilesKPartials custom kernel) needs a region nobody else is touching;
+            // everything else reads them as the GSU reduction area, which is far
+            // larger and stays shared. The two never coincide in one kernel, so a
+            // single pointer serves both. Build the inputs here rather than inline,
+            // so the flag pointer can be pointed at this solution's region before
+            // the kernel arguments are packed. The stream's block is claimed only
+            // here, where the solution is known and about to run: a stream whose
+            // GEMMs never read the flags must not use up one of the handle's
+            // c_syncSkStreamSlots.
             auto skInputs = GetTensileInputs(prob);
-            skInputs.Synchronizer
-                = synchronizerForSolution(*solution, prob.streamKFlags, prob.Synchronizer);
+            if(auto s = bindSynchronizers(handle, *solution, prob.stream, &skInputs);
+               s != rocblaslt_status_success)
+            {
+                log_error(__func__, "no Stream-K flag region left for this stream");
+                return s;
+            }
             auto kernels = solution->solve(data->problem, skInputs, *hardware);
             // Remove this after supports getting comgr buffers from hip.
             bool isPreloaded = false;

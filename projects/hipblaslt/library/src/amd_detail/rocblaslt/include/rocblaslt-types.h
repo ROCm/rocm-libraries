@@ -672,15 +672,10 @@ struct RocblasltContractionProblem
 
     hipStream_t stream;
     void*       Synchronizer;
-    // Stream-K flag region, private to this (stream, problem index) pair. Not a
-    // constructor parameter: the object API builds the problem before it knows
-    // its stream, so this is assigned once the stream is available rather than
-    // threaded through a 60-argument constructor that every caller spells out.
-    // HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT. Set after construction, like streamKFlags.
+    // HIPBLASLT_MATMUL_DESC_A_INT4_ENCODING_EXT. Set after construction.
     int32_t     int4EncodingA = 0;
     // Second D buffer: every D tile is also stored there (OutputPeerD kernels only).
     void*       dPeer = nullptr;
-    void*       streamKFlags = nullptr;
     bool        swizzleA;
     bool        swizzleB;
     hipblasLtBatchMode_t batchMode;   

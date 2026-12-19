@@ -36,6 +36,7 @@
 
 #include "streamk_test_util.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -332,8 +333,9 @@ namespace
     }
 
     // A handle owns a fixed number of Stream-K flag blocks, one per distinct
-    // stream, claimed on that stream's first matmul and held until the handle
-    // is destroyed. Past that the library reports an error.
+    // stream, claimed on that stream's first matmul whose kernel reads the
+    // flags and held until the handle is destroyed. Past that such a matmul
+    // is refused with an error.
     //
     // Refusing is the deliberate choice: handing back an already-claimed block
     // would put two streams back on shared flags, which is the deadlock this
@@ -345,95 +347,153 @@ namespace
     // matched here.
     constexpr int kStreamCapacity = 64;
 
+    // Streams past the capacity, for the tests that step beyond it.
+    constexpr int kExtraStreams = 6;
+
+    // Fixed so that the operands of every stream fit comfortably; only the
+    // claims in front of the launches are measured.
+    constexpr int64_t kCapacitySize = 1024;
+
+    // Allocates A, B, one workspace of `bytesWs`, and `streams` D buffers and
+    // streams. Skips on failure, so callers check IsSkipped().
+    void allocateStreams(Resources& r, int streams, size_t bytesWs)
+    {
+        const size_t bytes = static_cast<size_t>(kCapacitySize * kCapacitySize) * sizeof(uint16_t);
+        void*        ws    = nullptr;
+        if(hipMalloc(&r.dA, bytes) != hipSuccess || hipMalloc(&r.dB, bytes) != hipSuccess
+           || (bytesWs > 0 && hipMalloc(&ws, bytesWs) != hipSuccess))
+            GTEST_SKIP() << "Insufficient device memory";
+        r.dWs.push_back(ws);
+        static_cast<void>(hipMemset(r.dA, 0, bytes));
+        static_cast<void>(hipMemset(r.dB, 0, bytes));
+
+        // One D per stream so concurrent launches are not racing each other's
+        // output.
+        for(int i = 0; i < streams; ++i)
+        {
+            void* d = nullptr;
+            if(hipMalloc(&d, bytes) != hipSuccess)
+                GTEST_SKIP() << "Insufficient device memory for " << streams << " outputs";
+            r.dD.push_back(d);
+
+            hipStream_t s = nullptr;
+            if(hipStreamCreate(&s) != hipSuccess)
+                GTEST_SKIP() << "Could not create " << streams << " streams";
+            r.streams.push_back(s);
+        }
+    }
+
+    // Waits for the launch: the streams share one workspace, and the claim is
+    // host-side bookkeeping that overlapping launches would not exercise more.
+    hipblasStatus_t matmulOnStream(Resources&                              r,
+                                   const hipblasLtMatmulHeuristicResult_t& heuristic,
+                                   int                                     i)
+    {
+        const float           alpha  = 1.0f, beta = 0.0f;
+        const hipblasStatus_t status = hipblasLtMatmul(r.handle,
+                                                       r.desc,
+                                                       &alpha,
+                                                       r.dA,
+                                                       r.layA,
+                                                       r.dB,
+                                                       r.layB,
+                                                       &beta,
+                                                       r.dD[i],
+                                                       r.layD,
+                                                       r.dD[i],
+                                                       r.layD,
+                                                       &heuristic.algo,
+                                                       r.dWs[0],
+                                                       heuristic.workspaceSize,
+                                                       r.streams[i]);
+        EXPECT_EQ(hipStreamSynchronize(r.streams[i]), hipSuccess);
+        return status;
+    }
+
     TEST(StreamKMultiStream, StreamsBeyondCapacityAreRejected)
     {
         if(!gpuAvailable())
             GTEST_SKIP() << "No GPU available";
 
-        // A block is claimed on any matmul, not only a Stream-K one, so this
-        // can stay small and fast.
-        constexpr int64_t m = 1024, n = 1024, k = 1024;
-
         Resources r;
-        createProblem(r, m, n, k);
+        createProblem(r, kCapacitySize, kCapacitySize, kCapacitySize);
         if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
             return;
 
-        hipblasLtMatmulHeuristicResult_t heuristic{};
-        int                              returned = 0;
-        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(r.handle,
-                                                  r.desc,
-                                                  r.layA,
-                                                  r.layB,
-                                                  r.layD,
-                                                  r.layD,
-                                                  r.pref,
-                                                  1,
-                                                  &heuristic,
-                                                  &returned),
-                  HIPBLAS_STATUS_SUCCESS);
-        if(returned == 0)
-            GTEST_SKIP() << "No solution for " << m << "x" << n << "x" << k << " on this device";
+        // Only a kernel that reads the flags claims a block, so the test needs
+        // one; the other kernel shows that streams it ran on claimed nothing.
+        hipblasLtMatmulHeuristicResult_t streamK{}, plain{};
+        if(!findAlgo(r, true, streamK))
+            GTEST_SKIP() << "No Stream-K kernel that reads the flag blocks supports "
+                         << kCapacitySize << "^3 BF16 on this device";
+        const bool havePlain = findAlgo(r, false, plain);
+        SCOPED_TRACE(hipblaslt_ext::getKernelNameFromAlgo(r.handle, streamK.algo));
 
-        const size_t bytesA  = static_cast<size_t>(m * k) * sizeof(uint16_t);
-        const size_t bytesB  = static_cast<size_t>(k * n) * sizeof(uint16_t);
-        const size_t bytesD  = static_cast<size_t>(m * n) * sizeof(uint16_t);
-        const size_t bytesWs = heuristic.workspaceSize;
+        const int total = kExtraStreams + kStreamCapacity;
+        allocateStreams(r, total, std::max(streamK.workspaceSize, plain.workspaceSize));
+        if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+            return;
 
-        void* ws = nullptr;
-        if(hipMalloc(&r.dA, bytesA) != hipSuccess || hipMalloc(&r.dB, bytesB) != hipSuccess
-           || (bytesWs > 0 && hipMalloc(&ws, bytesWs) != hipSuccess))
-            GTEST_SKIP() << "Insufficient device memory";
-        r.dWs.push_back(ws);
-        static_cast<void>(hipMemset(r.dA, 0, bytesA));
-        static_cast<void>(hipMemset(r.dB, 0, bytesB));
+        // Streams [0, kExtraStreams) first run only matmuls that do not read
+        // the flags, which must leave every block free for the Stream-K
+        // matmuls on the kStreamCapacity streams after them.
+        if(havePlain)
+            for(int i = 0; i < kExtraStreams; ++i)
+                EXPECT_EQ(matmulOnStream(r, plain, i), HIPBLAS_STATUS_SUCCESS)
+                    << "stream " << i << ": a matmul that does not read the Stream-K flags";
 
-        // One extra stream to step past the capacity, and one D per stream so
-        // concurrent launches are not racing each other's output.
-        const int total = kStreamCapacity + 1;
-        for(int i = 0; i < total; ++i)
+        for(int i = kExtraStreams; i < total; ++i)
+            EXPECT_EQ(matmulOnStream(r, streamK, i), HIPBLAS_STATUS_SUCCESS)
+                << "stream " << i << " is Stream-K stream " << i - kExtraStreams + 1 << " of the "
+                << kStreamCapacity << "-block capacity and should have been served";
+
+        // Every block is taken now, so a Stream-K matmul on any further stream
+        // is refused, while one that does not read the flags still runs there.
+        for(int i = 0; i < kExtraStreams; ++i)
         {
-            void* d = nullptr;
-            if(hipMalloc(&d, bytesD) != hipSuccess)
-                GTEST_SKIP() << "Insufficient device memory for " << total << " outputs";
-            r.dD.push_back(d);
-
-            hipStream_t s = nullptr;
-            if(hipStreamCreate(&s) != hipSuccess)
-                GTEST_SKIP() << "Could not create " << total << " streams";
-            r.streams.push_back(s);
+            EXPECT_EQ(matmulOnStream(r, streamK, i), HIPBLAS_STATUS_INTERNAL_ERROR)
+                << "stream " << i << " is past the " << kStreamCapacity
+                << "-block capacity, so it must be refused rather than handed a block "
+                   "another stream already owns";
+            if(havePlain)
+                EXPECT_EQ(matmulOnStream(r, plain, i), HIPBLAS_STATUS_SUCCESS)
+                    << "stream " << i << ": a matmul that does not read the Stream-K flags "
+                    << "must not depend on a free block";
         }
 
-        const float alpha = 1.0f, beta = 0.0f;
-        for(int i = 0; i < total; ++i)
-        {
-            const hipblasStatus_t status = hipblasLtMatmul(r.handle,
-                                                           r.desc,
-                                                           &alpha,
-                                                           r.dA,
-                                                           r.layA,
-                                                           r.dB,
-                                                           r.layB,
-                                                           &beta,
-                                                           r.dD[i],
-                                                           r.layD,
-                                                           r.dD[i],
-                                                           r.layD,
-                                                           &heuristic.algo,
-                                                           r.dWs[0],
-                                                           bytesWs,
-                                                           r.streams[i]);
-            if(i < kStreamCapacity)
-                EXPECT_EQ(status, HIPBLAS_STATUS_SUCCESS)
-                    << "stream " << i << " is within the " << kStreamCapacity
-                    << "-block capacity and should have been served";
-            else
-                EXPECT_EQ(status, HIPBLAS_STATUS_INTERNAL_ERROR)
-                    << "stream " << i << " is past the " << kStreamCapacity
-                    << "-block capacity, so it must be refused rather than handed a block "
-                       "another stream already owns";
-        }
+        // The streams that hold a block keep it.
+        EXPECT_EQ(matmulOnStream(r, streamK, total - 1), HIPBLAS_STATUS_SUCCESS);
 
         EXPECT_EQ(hipDeviceSynchronize(), hipSuccess);
+    }
+
+    // rocm-libraries#14298: a matmul whose kernel does not read the Stream-K
+    // flags claims no block, so one handle serves it on any number of streams.
+    TEST(StreamKMultiStream, NonStreamKMatmulsServeStreamsBeyondCapacity)
+    {
+        if(!gpuAvailable())
+            GTEST_SKIP() << "No GPU available";
+
+        Resources r;
+        createProblem(r, kCapacitySize, kCapacitySize, kCapacitySize);
+        if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+            return;
+
+        hipblasLtMatmulHeuristicResult_t plain{};
+        if(!findAlgo(r, false, plain))
+            GTEST_SKIP() << "No kernel that leaves the Stream-K flags alone supports "
+                         << kCapacitySize << "^3 BF16 on this device";
+        SCOPED_TRACE(hipblaslt_ext::getKernelNameFromAlgo(r.handle, plain.algo));
+
+        const int total = kStreamCapacity + kExtraStreams;
+        allocateStreams(r, total, plain.workspaceSize);
+        if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+            return;
+
+        for(int i = 0; i < total; ++i)
+            EXPECT_EQ(matmulOnStream(r, plain, i), HIPBLAS_STATUS_SUCCESS)
+                << "stream " << i + 1 << " of " << total
+                << ": the kernel does not read the Stream-K flags, so the number of streams "
+                   "the handle has served must not matter";
     }
 } // namespace
