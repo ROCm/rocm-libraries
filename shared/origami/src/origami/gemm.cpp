@@ -1953,6 +1953,13 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
   const cache_hit_rates_t hits = estimate_l2_hit_cdna5(problem, hardware, config, context, &load);
   double H_a = std::get<0>(hits);
   double H_b = std::get<1>(hits);
+  // Low-priority (NT/LU) loads evict early from L2 unless PrefetchGL2 pulls lines into L2.
+  const bool a_low = l2_low_priority_load(load_temporal_hint(config, false));
+  const bool b_low = l2_low_priority_load(load_temporal_hint(config, true));
+  if (tparams(config).prefetch_gl2 == 0) {
+    if (a_low) H_a *= 0.5;
+    if (b_low) H_b *= 0.5;
+  }
 
   // 2. Read times.  Per WG and K-iteration: DRAM bytes in 256 B blocks over the WG's K range
   //    (context traffic), L2 bytes in 128 B lines per K-iteration; cross-tile line sharing for
@@ -1983,8 +1990,6 @@ static double compute_memory_latency_cdna5(const problem_t& problem,
                                 (1.0 - H_b) * traffic.b_iter_bytes * traffic.b_cl_share);
   // A low-priority (NT, LU) tensor-DMA operand: a row narrower than the DRAM block leaves the rest
   // of the block for the next K-iterations, which L2 keeps only while little other traffic arrives.
-  const bool a_low = l2_low_priority_load(load_temporal_hint(config, false));
-  const bool b_low = l2_low_priority_load(load_temporal_hint(config, true));
   if (tdm && (tparams(config).tdm_inst & 3) == 3 && (a_low || b_low) && cus > 0.0) {
     const double block = static_cast<double>(h::GFX1250_DRAM_BLOCK_BYTES);
     const double D1    = cus * (a_l2_wg + b_l2_wg) / static_cast<double>(1 << 20);
@@ -2342,6 +2347,12 @@ static double compute_epilogue_latency_cdna5(const problem_t& problem,
         const double insts      = elems / (lanes * waves * (lane_bytes / elem_bytes));
         clk += insts * (m_path ? edge_extra_clk(lane_bytes) : h::GFX1250_EDGE_STORE_EXTRA_CLK_N);
       }
+      // SourceSwap D stores of 2 B lanes (SVW1) on an aligned tile: store_clk charges them bytes / wgp_rate with
+      // a 6 B/clk per-WGP rate, while the measured kernels run ~8% slower than their same-tile SS0 SVW8 twins
+      // (paired NN 8192 sweep).  Edge tiles are not scaled.
+      if (!nonswap && !m_path && tn == MT_N &&
+          std::min(static_cast<double>(vw_full) * elem_bytes, static_cast<double>(h::EPILOGUE_BYTES_PER_VECTORIZED_STORE)) <= 2.0)
+        clk *= h::GFX1250_SS1_NARROW_STORE_FACTOR;
       return clk;
     };
     const double t = store_path_clk(d_bytes);
