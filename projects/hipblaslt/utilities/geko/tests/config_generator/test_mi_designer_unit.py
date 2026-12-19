@@ -232,3 +232,41 @@ def test_narrow_admission_applies_at_f1_and_skips_redundant_one_wave_large_tile(
         d256 = mid.MIDesign(tmp_path, dict(_config(True), CUs=256, MI_FILTER=mi_filter))
         found2, _ = d256._find_mi_for_size([two_wave_32x80], 16, 16, (4096, 160, 1, 512))
         assert [(c.mfma, c.LSU, c.GSU) for c in found2] == [(two_wave_32x80, 1, 1)]
+
+
+def test_physical_score_avoids_dp_replica_flood_and_streamk_split_cliff() -> None:
+    # DP: for the same tile at large K, GSU>=2 must not jump GSU=1.
+    gsu1 = mid.MIDesign.physical_score(1024, 256, 1, 65536, 128, 128, cus=256, waves=4, lsu=1, gsu=1)
+    gsu8 = mid.MIDesign.physical_score(1024, 256, 1, 65536, 128, 128, cus=256, waves=4, lsu=1, gsu=8)
+    assert gsu1 < gsu8
+    # LocalSplitU incurs a K-amortized reduction surcharge relative to LSU=1.
+    lsu1 = mid.MIDesign.physical_score(1024, 1024, 1, 512, 64, 64, cus=256, waves=4, lsu=1, gsu=None)
+    lsu4 = mid.MIDesign.physical_score(1024, 1024, 1, 512, 64, 64, cus=256, waves=4, lsu=4, gsu=None)
+    assert lsu1 < lsu4
+    # StreamK: continuous split avoids a sharp cliff around t=2/3.
+    just_above = mid.MIDesign.physical_score(3048, 1696, 1, 10432, 192, 160, cus=256, waves=4, lsu=1, gsu=None)
+    just_below = mid.MIDesign.physical_score(3048, 1696, 1, 10432, 192, 192, cus=256, waves=4, lsu=1, gsu=None)
+    assert abs(just_above - just_below) < 0.25
+    # Operand byte helper handles FP4 packing and MX block-scale overhead.
+    assert mid.MIDesign.operand_bytes("B") == (2.0, 2.0)
+    assert mid.MIDesign.operand_bytes("F4") == (0.5, 0.5)
+    assert mid.MIDesign.operand_bytes("F4", (32, 32)) == (0.5 + 1.0 / 32.0, 0.5 + 1.0 / 32.0)
+
+
+def test_dp_generate_for_size_ranks_unsplit_ahead_of_high_gsu_replicas(tmp_path: Path) -> None:
+    design = mid.MIDesign(tmp_path, dict(_config(False), MI_FILTER=0))
+    design._valid_mfmas = [mid.MFMA(16, 16, 16, 1, 1, 4, 4, 2, 2)]  # 128x128
+    groups = design.generate_for_size((1024, 256, 1, 16384))
+    gsus = [g["MatrixInstruction"].metadata["GSU"] for g in groups]
+    assert gsus[0] == 1 and max(gsus) > 1
+
+
+def test_batched_skinny_empty_pool_fallback_preserves_candidates(tmp_path: Path) -> None:
+    # On 96 CUs at B=192, TilesPerCU hits 2.0 for low-wave tiles on (1, 16, 192, 31).
+    # Empty-only fallback keeps edge-feasible GSU=1 rows instead of emitting zero groups.
+    for streamk in (False, True):
+        cfg = dict(_config(streamk), ARCH="gfx1250_96cu", CUs=96, MI_FILTER=2)
+        design = mid.MIDesign(tmp_path, cfg)
+        groups = design.generate_for_size((1, 16, 192, 31), wavefront_size=32)
+        assert len(groups) > 0
+        assert all(g["MatrixInstruction"].metadata["GSU"] == 1 for g in groups)

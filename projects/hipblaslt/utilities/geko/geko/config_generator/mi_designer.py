@@ -135,6 +135,58 @@ class MIDesign:
       return GranularityMetrics(NumTile0, NumTile1, Tile0Granularity, Tile1Granularity, TotalTiles, TilesPerCU, CUGranularity, waveGranularity, totalGranularity)
 
   @staticmethod
+  def operand_bytes(
+      data_type: str,
+      mx_block: Optional[Tuple[int, int]] = None,
+  ) -> Tuple[float, float]:
+      """Logical operand bytes per element (including MX block-scale metadata)."""
+      base = 0.5 if data_type == "F4" else float(dataSize.get(data_type, 2))
+      if mx_block:
+          return base + 1.0 / mx_block[0], base + 1.0 / mx_block[1]
+      return base, base
+
+  @staticmethod
+  def physical_score(
+      m: int,
+      n: int,
+      batch: int,
+      k: int,
+      mt0: int,
+      mt1: int,
+      *,
+      cus: int,
+      waves: int,
+      lsu: int = 1,
+      gsu: Optional[int] = None,
+      a_bytes: float = 2.0,
+      b_bytes: float = 2.0,
+  ) -> float:
+      """Lower-is-better geometry score for emitted MI ranking (SK and DP).
+
+      Pass actual emitted ``gsu`` for DP or ``GSU_PER_MI`` StreamK; leave
+      ``gsu=None`` for ordinary StreamK where proxy GSU is not emitted.
+      """
+      tm, tn = m / float(mt0), n / float(mt1)
+      gm, gn = math.ceil(tm), math.ceil(tn)
+      t = gm * gn * batch / cus
+      pad = 1.0 / ((tm / gm) * (tn / gn))
+      k_eff = max(1.0, float(k))
+      real = gsu is not None
+      s = float(gsu) if real else (min(1.0 / t, max(1.0, k_eff / 1024.0)) if t < 1.0 else 1.0)
+      u = t * s
+      ab = (mt0 * a_bytes + mt1 * b_bytes) / (mt0 * mt1)
+      work = pad / min(1.0, u) * (1.0 + 32.0 * ab)
+      kfrac = min(1.0, 1024.0 / k_eff)
+      serial = (s - 1.0) * min(k_eff, 1024.0) / k_eff
+      pressure = 0.25 * max(0.0, mt0 * mt1 / (16384.0 * waves) - 1.0)
+      local = pad * (lsu - 1) * kfrac
+      if real:
+          tail = 1.0 - u / math.ceil(u) if u > 1.0 else 0.0
+          return work * (s + serial) + pressure + 2.0 * tail + local
+      tail = (math.ceil(t) / t - 1.0) * kfrac if t > 1.0 else 0.0
+      return work * (1.0 + serial) + pressure + 2.0 * tail + local
+
+  @staticmethod
   def calculate_mfma_parameters(MI: MFMA, waveFrontSize: int = 64) -> MFMAParameters:
       """Compute MFMA-derived parameters for a MatrixInstruction."""
       MatrixInstM = MI.M * MI.MIBlockM
@@ -271,6 +323,7 @@ class MIDesign:
     cus = self.config['CUs']
     mi_filter = self.config['MI_FILTER']
     narrow = []
+    edge_feasible: List[MFMACandidate] = []
     per_mi_gsu = self._per_mi_gsu
     maxGSU = max(size[3] // MinKGSU, 1)
     large = size[0] * size[1] > 65536 and min(size[0], size[1]) >= 64
@@ -329,9 +382,12 @@ class MIDesign:
 
             # Once the output grid has two rounds of work, prefer waves that
             # own distinct outputs to adding waves for a local K reduction.
-            if (self.config['MI_FILTER'] > 0 and not supplemental and waves < 4
+            blocked = (
+                self.config['MI_FILTER'] > 0 and not supplemental and waves < 4
                 and granular_metrics.TilesPerCU >= 2.0
-                and not (size[0] < smallest_M_in_MFMA and size[1] < smallest_N_in_MFMA)):
+                and not (size[0] < smallest_M_in_MFMA and size[1] < smallest_N_in_MFMA)
+            )
+            if blocked and (GSU != 1 or mfma_list or narrow):
                 break
 
             if self._per_mi_gsu:
@@ -348,7 +404,7 @@ class MIDesign:
                     break
                 
             max_TilesPerCU = max(max_TilesPerCU, granular_metrics.TilesPerCU)
-            if not supplemental:
+            if not supplemental and not blocked:
                 min_TotalTile = min(min_TotalTile, granular_metrics.TotalTiles)
                 if mfma_params.MT0 <= 256 and mfma_params.MT1 <= 256:
                     min_regular_tiles = min(min_regular_tiles, granular_metrics.TotalTiles)
@@ -377,6 +433,9 @@ class MIDesign:
                 WG1=mfma_params.WG1,
                 MIBlockM=mfma_params.MIBlockM
             )
+            if blocked:
+                edge_feasible.append(candidate)
+                break
             if supplemental:
                 narrow.append(candidate)
                 continue
@@ -391,6 +450,9 @@ class MIDesign:
                 and granular_metrics.waveGranularity == 1
             ):
                 break
+
+    if not mfma_list and not narrow:
+        narrow = edge_feasible
 
     logger.info(" # Total MIs for %s after level 1 filtering: %s              ", size, len(mfma_list))
     if not mfma_list and not narrow:
@@ -728,21 +790,23 @@ class MIDesign:
       mfma_list = self._sort_mfmas(mfma_list)
       # StreamK collapses candidates that differ only in GSU. GSU_PER_MI keeps
       # those values, so the dedup would throw away the split MIDesign just chose.
-      if self.config.get("StreamK", False) and not self.config.get("GSU_PER_MI"):
-        logger.debug("Removing GSU duplicates for StreamK")
-        mfma_list = self._remove_GSU_duplicates(mfma_list)
-        # Rank the emitted grid, not a hypothetical number of K splits.
-        # Keep the proxy metadata used by the existing Ductile cost model.
-        def physical_rank(candidate: MFMACandidate):
-            metrics = candidate
-            if candidate.GSU > 1:
-                metrics = self.calculate_granularities(
-                    candidate.MT0, candidate.MT1, size[0], size[1], size[2], self.config['CUs'],
-                    candidate.LSU, 1, (candidate.mfma.waveM, candidate.mfma.waveN))
-            return math.ceil(metrics.TilesPerCU), -metrics.TilesPerCU, -metrics.totalGranularity, candidate.LSU
+      per_mi_gsu = self._per_mi_gsu
+      if self.config.get("StreamK", False) and not per_mi_gsu:
+          logger.debug("Removing GSU duplicates for StreamK")
+          mfma_list = self._remove_GSU_duplicates(mfma_list)
 
-        mfma_list.sort(key=physical_rank)
-
+      # Stable-sort by geometry-only physical score while preserving proxy order
+      # on ties and keeping proxy metadata intact for existing Ductile configs.
+      a_bytes, b_bytes = self.operand_bytes(self._gt.data_type, self._mx_block)
+      cus = self.config["CUs"]
+      mfma_list.sort(
+          key=lambda c: self.physical_score(
+              size[0], size[1], size[2], size[3], c.MT0, c.MT1,
+              cus=cus, waves=c.mfma.waveM * c.mfma.waveN,
+              lsu=c.LSU, gsu=c.GSU if per_mi_gsu else None,
+              a_bytes=a_bytes, b_bytes=b_bytes,
+          )
+      )
       raw_groups, comments, metadata = self._create_mi_groups(
           size, mfma_list, depthu_values=depthu_values, wavefront_size=wavefront_size)
 
