@@ -14,10 +14,10 @@
 #include <cstdint>
 #include <fstream>
 #include <hipdnn_data_sdk/logging/Logger.hpp>
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/gbdt_model_generated.h>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/ScoreTransform.hpp>
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -466,7 +466,7 @@ inline std::unique_ptr<TreeDataAdapter>
     // fallback. Wording matches the sibling checks so one search finds them all.
     if(!expectedModelHash.empty())
     {
-        const std::string actualHash = sha256(buffer, size);
+        const std::string actualHash = hipdnn_data_sdk::utilities::sha256Hex(buffer, size);
         if(actualHash != expectedModelHash)
         {
             HIPDNN_SDK_LOG_ERROR(

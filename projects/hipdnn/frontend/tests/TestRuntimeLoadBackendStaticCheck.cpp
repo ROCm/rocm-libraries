@@ -46,6 +46,22 @@ namespace
     const std::vector<std::string> pluginPaths;
     HIPDNN_CHECK_ERROR(setEnginePluginPaths(pluginPaths, PluginLoadingMode::MODE_ABSOLUTE));
     HIPDNN_CHECK_ERROR(setHeuristicPluginPaths(pluginPaths, PluginLoadingMode::MODE_ABSOLUTE));
+    HIPDNN_CHECK_ERROR(setCachePluginPaths(pluginPaths, PluginLoadingMode::MODE_ABSOLUTE));
+    std::vector<std::filesystem::path> loadedCachePlugins;
+    HIPDNN_CHECK_ERROR(getLoadedCachePluginPaths(loadedCachePlugins));
+    auto [cacheBackends, cacheBackendsErr] = getAvailableCacheBackends();
+    (void)cacheBackends;
+    if(cacheBackendsErr.is_bad())
+    {
+        return cacheBackendsErr;
+    }
+    HIPDNN_CHECK_ERROR(setCacheConfig(CacheConfig{}));
+    auto [effectiveCache, effectiveCacheErr] = getCacheConfig();
+    (void)effectiveCache;
+    if(effectiveCacheErr.is_bad())
+    {
+        return effectiveCacheErr;
+    }
     // Logging APIs (Logging.hpp) -- the only headers besides the wrapper that
     // previously referenced backend symbols directly.
     hipdnnSeverity_t level = HIPDNN_SEV_OFF;

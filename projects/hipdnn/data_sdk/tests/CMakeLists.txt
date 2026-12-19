@@ -30,6 +30,8 @@ add_executable(
     types/TestPortableTypes.cpp
     types/TestUserDefinedLiterals.cpp
     utilities/TestAllocators.cpp
+    utilities/TestCacheEntryFraming.cpp
+    utilities/TestCacheKeyBuilder.cpp
     utilities/TestCacheRoot.cpp
     utilities/TestEngineNames.cpp
     utilities/TestFloats.cpp
@@ -45,6 +47,7 @@ add_executable(
     utilities/TestShallowRaggedTensor.cpp
     utilities/TestShallowTensor.cpp
     utilities/TestShapeUtilities.cpp
+    utilities/TestSha256.cpp
     utilities/TestStringUtil.cpp
     utilities/TestTensor.cpp
     utilities/TestTensorIterator.cpp

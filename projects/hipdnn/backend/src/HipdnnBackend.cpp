@@ -5,6 +5,9 @@
 #include "FlatbufferUtilities.hpp"
 #include "Helpers.hpp"
 #include "HipdnnException.hpp"
+#include "cache/CacheConfig.hpp"
+#include "cache/CacheStorePluginManager.hpp"
+#include "cache/UnifiedCache.hpp"
 #include "descriptors/BackendDescriptor.hpp"
 #include "descriptors/DescriptorFactory.hpp"
 #include "descriptors/ExecutionPlanDescriptor.hpp"
@@ -28,7 +31,10 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/SerializedGraphContainer.hpp>
 #include <hipdnn_plugin_sdk/FunctionNameMacro.hpp>
 
+#include <algorithm>
 #include <cstring>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace hipdnn_backend;
@@ -682,6 +688,39 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetHeuristicPluginPaths_ext(
     });
 }
 
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetCachePluginPaths_ext(
+    size_t numPaths, const char* const* pluginPaths, hipdnnPluginLoadingMode_ext_t loadingMode)
+{
+    LOG_API_ENTRY("numPaths={}, pluginPaths_ptr={:p}, loadingMode={}",
+                  numPaths,
+                  static_cast<const void*>(pluginPaths),
+                  loadingMode);
+
+    return hipdnn_backend::tryCatch([&, apiName = __func__] {
+        if(numPaths > 0)
+        {
+            throwIfNull(pluginPaths);
+        }
+
+        std::vector<std::filesystem::path> pathsVec;
+        pathsVec.reserve(numPaths);
+
+        for(size_t i = 0; i < numPaths; ++i)
+        {
+            throwIfNull(pluginPaths[i]);
+            pathsVec.emplace_back(pluginPaths[i]);
+        }
+
+        {
+            const std::lock_guard<std::mutex> handleLock(hipdnnHandle::lifecycleMutex());
+            hipdnn_backend::cache::CacheStorePluginManager::defaultInstance().setPluginPaths(
+                pathsVec, loadingMode, hipdnnHandle::hasActiveHandles());
+        }
+        LOG_API_SUCCESS(apiName, "set_cache_plugin_paths={}", loadingMode);
+        return HIPDNN_STATUS_SUCCESS;
+    });
+}
+
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t
     hipdnnSetPluginUnloadMode_ext(hipdnnPluginUnloadingMode_ext_t unloadingMode)
 {
@@ -716,6 +755,29 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetLoadedEnginePluginPaths_ext(hipdnn
         throwIfNull(maxStringLen);
 
         handle->getPluginResourceManager()->getLoadedPluginFiles(
+            numPluginPaths, pluginPaths, maxStringLen);
+
+        LOG_API_SUCCESS(apiName,
+                        "retrieved_numPluginPaths={}, retrieved_maxStringLen={}",
+                        *numPluginPaths,
+                        *maxStringLen);
+    });
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetLoadedCachePluginPaths_ext(size_t* numPluginPaths,
+                                                                         char** pluginPaths,
+                                                                         size_t* maxStringLen)
+{
+    LOG_API_ENTRY("numPluginPaths_ptr={:p}, pluginPaths_ptr={:p}, maxStringLen_ptr={:p}",
+                  static_cast<void*>(numPluginPaths),
+                  static_cast<const void*>(pluginPaths),
+                  static_cast<void*>(maxStringLen));
+
+    return hipdnn_backend::tryCatch([&, apiName = __func__] {
+        throwIfNull(numPluginPaths);
+        throwIfNull(maxStringLen);
+
+        hipdnn_backend::cache::CacheStorePluginManager::defaultInstance().getLoadedPluginFiles(
             numPluginPaths, pluginPaths, maxStringLen);
 
         LOG_API_SUCCESS(apiName,
@@ -1189,4 +1251,325 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetVersion_ext(const char** version)
 HIPDNN_BACKEND_EXPORT const char* hipdnnVersionString_ext()
 {
     return HIPDNN_BACKEND_VERSION_STRING;
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetCacheBackendCount_ext(size_t* count)
+{
+    LOG_API_ENTRY("count_ptr={:p}", static_cast<void*>(count));
+
+    return hipdnn_backend::tryCatch([&, apiName = __func__] {
+        throwIfNull(count);
+
+        const auto infos
+            = hipdnn_backend::cache::CacheStorePluginManager::defaultInstance().getBackendInfos();
+        *count = infos.size();
+
+        LOG_API_SUCCESS(apiName, "retrieved_count={}", *count);
+    });
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t
+    hipdnnBackendGetCacheBackendInfo_ext(size_t backendIndex, hipdnnCacheBackendInfo_ext_t* info)
+{
+    LOG_API_ENTRY("backendIndex={}, info_ptr={:p}", backendIndex, static_cast<void*>(info));
+
+    return hipdnn_backend::tryCatch([&, apiName = __func__] {
+        throwIfNull(info);
+
+        const size_t callerSize = info->structSize;
+        if(callerSize < HIPDNN_CACHE_BACKEND_INFO_EXT_V1_SIZE)
+        {
+            throw HipdnnException(
+                HIPDNN_STATUS_BAD_PARAM,
+                "hipdnnCacheBackendInfo_ext_t structSize is smaller than required.");
+        }
+        if(info->reserved != 0)
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
+                                  "hipdnnCacheBackendInfo_ext_t reserved field must be 0.");
+        }
+        if((info->schemes == nullptr && info->schemesBufLen != 0)
+           || (info->pluginName == nullptr && info->pluginNameLen != 0)
+           || (info->pluginVersion == nullptr && info->pluginVersionLen != 0)
+           || (info->apiVersion == nullptr && info->apiVersionLen != 0))
+        {
+            throw HipdnnException(
+                HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
+                "hipdnnCacheBackendInfo_ext_t has non-zero buffer length with a null buffer.");
+        }
+
+        const auto infos
+            = hipdnn_backend::cache::CacheStorePluginManager::defaultInstance().getBackendInfos();
+        if(backendIndex >= infos.size())
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
+                                  "Cache backend index " + std::to_string(backendIndex)
+                                      + " out of range (" + std::to_string(infos.size())
+                                      + " backends available).");
+        }
+
+        const auto& desc = infos[backendIndex];
+
+        std::string packedSchemes;
+        size_t schemeCount = 0;
+        const std::string_view rawSchemes(desc.schemes);
+        size_t start = 0;
+        while(start <= rawSchemes.size())
+        {
+            const auto end = std::min(rawSchemes.find(';', start), rawSchemes.size());
+            if(end > start)
+            {
+                packedSchemes.append(rawSchemes.substr(start, end - start));
+                packedSchemes.push_back('\0');
+                ++schemeCount;
+            }
+            start = end + 1;
+        }
+        if(packedSchemes.empty())
+        {
+            packedSchemes.push_back('\0');
+        }
+
+        const size_t requiredSchemesBufLen = packedSchemes.size();
+        const size_t requiredPluginNameLen = desc.pluginName.size() + 1;
+        const size_t requiredPluginVersionLen = desc.pluginVersion.size() + 1;
+        const size_t requiredApiVersionLen = desc.apiVersion.size() + 1;
+
+        const size_t inputSchemesCap = info->schemesBufLen;
+        const size_t inputPluginNameCap = info->pluginNameLen;
+        const size_t inputPluginVersionCap = info->pluginVersionLen;
+        const size_t inputApiVersionCap = info->apiVersionLen;
+
+        info->structSize = std::min(callerSize, sizeof(hipdnnCacheBackendInfo_ext_t));
+        info->isBuiltIn = desc.isBuiltIn ? 1 : 0;
+        info->schemeCount = schemeCount;
+        info->schemesBufLen = requiredSchemesBufLen;
+        info->pluginNameLen = requiredPluginNameLen;
+        info->pluginVersionLen = requiredPluginVersionLen;
+        info->apiVersionLen = requiredApiVersionLen;
+
+        if((info->schemes != nullptr && inputSchemesCap < requiredSchemesBufLen)
+           || (info->pluginName != nullptr && inputPluginNameCap < requiredPluginNameLen)
+           || (info->pluginVersion != nullptr && inputPluginVersionCap < requiredPluginVersionLen)
+           || (info->apiVersion != nullptr && inputApiVersionCap < requiredApiVersionLen))
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT,
+                                  "Insufficient buffer space provided.");
+        }
+
+        if(info->schemes != nullptr)
+        {
+            std::memcpy(info->schemes, packedSchemes.data(), requiredSchemesBufLen);
+        }
+        if(info->pluginName != nullptr)
+        {
+            std::memcpy(info->pluginName, desc.pluginName.c_str(), requiredPluginNameLen);
+        }
+        if(info->pluginVersion != nullptr)
+        {
+            std::memcpy(info->pluginVersion, desc.pluginVersion.c_str(), requiredPluginVersionLen);
+        }
+        if(info->apiVersion != nullptr)
+        {
+            std::memcpy(info->apiVersion, desc.apiVersion.c_str(), requiredApiVersionLen);
+        }
+
+        LOG_API_SUCCESS(apiName,
+                        "backend[{}]: schemes={}, pluginName={}",
+                        backendIndex,
+                        desc.schemes,
+                        desc.pluginName);
+    });
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t
+    hipdnnBackendSetCacheConfig_ext(const hipdnnCacheConfig_ext_t* config)
+{
+    LOG_API_ENTRY("config_ptr={:p}", static_cast<const void*>(config));
+
+    return hipdnn_backend::tryCatch([&, apiName = __func__] {
+        throwIfNull(config);
+        if(config->structSize < HIPDNN_CACHE_CONFIG_EXT_V1_SIZE)
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
+                                  "hipdnnCacheConfig_ext_t structSize is smaller than required.");
+        }
+        if(config->reserved != 0)
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
+                                  "hipdnnCacheConfig_ext_t reserved field must be 0.");
+        }
+        if((config->flags & ~HIPDNN_CACHE_CONFIG_V1_KNOWN_FLAGS) != 0)
+        {
+            throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
+                                  "hipdnnCacheConfig_ext_t contains unsupported flag bits.");
+        }
+
+        const bool hasPersistenceDisabled
+            = (config->flags & HIPDNN_CACHE_CONFIG_HAS_PERSISTENCE_DISABLED) != 0;
+        const bool hasStoreUrl = (config->flags & HIPDNN_CACHE_CONFIG_HAS_STORE_URL) != 0;
+        const bool hasMaxSizeBytes = (config->flags & HIPDNN_CACHE_CONFIG_HAS_MAX_SIZE_BYTES) != 0;
+        const bool hasMaxEntries = (config->flags & HIPDNN_CACHE_CONFIG_HAS_MAX_ENTRIES) != 0;
+
+        if((!hasPersistenceDisabled && config->persistenceDisabled != 0)
+           || (!hasStoreUrl && config->storeUrl != nullptr)
+           || (!hasMaxSizeBytes && config->maxSizeBytes != 0)
+           || (!hasMaxEntries && config->maxEntries != 0))
+        {
+            throw HipdnnException(
+                HIPDNN_STATUS_BAD_PARAM,
+                "hipdnnCacheConfig_ext_t specifies a non-zero/non-null field without its HAS_* "
+                "presence flag.");
+        }
+        if((hasMaxSizeBytes && config->maxSizeBytes == 0)
+           || (hasMaxEntries && config->maxEntries == 0))
+        {
+            throw HipdnnException(
+                HIPDNN_STATUS_BAD_PARAM,
+                "hipdnnCacheConfig_ext_t maxSizeBytes and maxEntries must be non-zero when their "
+                "HAS_* flag is set.");
+        }
+
+        hipdnn_backend::cache::ProgrammaticCacheConfig next;
+        if(hasPersistenceDisabled)
+        {
+            next.persistenceDisabled = (config->persistenceDisabled != 0);
+        }
+        if(hasStoreUrl && config->storeUrl != nullptr && config->storeUrl[0] != '\0')
+        {
+            next.storeUrl = hipdnn_data_sdk::utilities::trim(config->storeUrl);
+            if(!next.storeUrl.empty())
+            {
+                const auto sep = next.storeUrl.find("://");
+                if(sep != std::string::npos)
+                {
+                    const auto scheme = hipdnn_backend::cache::parseStoreScheme(next.storeUrl);
+                    if(scheme.empty())
+                    {
+                        throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
+                                              "Invalid cache store URL scheme.");
+                    }
+                    if(scheme == "file")
+                    {
+                        bool badAuthority = false;
+                        const auto parsed = hipdnn_backend::cache::parseFileStoreUrl(next.storeUrl,
+                                                                                     &badAuthority);
+                        if(!parsed || parsed->empty())
+                        {
+                            throw HipdnnException(
+                                HIPDNN_STATUS_BAD_PARAM,
+                                badAuthority
+                                    ? "Unsupported non-local authority in file:// cache store URL."
+                                    : "Empty or unexpandable path in file:// cache store URL.");
+                        }
+                    }
+                    else if(!next.persistenceDisabled
+                            && !hipdnn_backend::cache::CacheStorePluginManager::defaultInstance()
+                                    .hasSchemeForUrl(next.storeUrl))
+                    {
+                        throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
+                                              "No loaded cache-store plugin serves scheme '"
+                                                  + scheme + "'.");
+                    }
+                }
+            }
+        }
+        if(hasMaxSizeBytes)
+        {
+            next.maxBytes = config->maxSizeBytes;
+        }
+        if(hasMaxEntries)
+        {
+            next.maxEntries = config->maxEntries;
+        }
+
+        {
+            const std::lock_guard<std::mutex> handleLock(hipdnnHandle::lifecycleMutex());
+            hipdnn_backend::cache::setProgrammaticCacheConfig(next,
+                                                              hipdnnHandle::hasActiveHandles());
+        }
+
+        LOG_API_SUCCESS(apiName,
+                        "disabled={}, storeUrl={}",
+                        next.persistenceDisabled,
+                        hipdnn_backend::cache::redactStoreUrl(next.storeUrl));
+    });
+}
+
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t
+    hipdnnBackendGetCacheConfig_ext(hipdnnEffectiveCacheConfig_ext_t* config)
+{
+    LOG_API_ENTRY("config_ptr={:p}", static_cast<void*>(config));
+
+    return hipdnn_backend::tryCatch([&, apiName = __func__] {
+        throwIfNull(config);
+
+        const size_t callerSize = config->structSize;
+        if(callerSize < HIPDNN_EFFECTIVE_CACHE_CONFIG_EXT_V1_SIZE)
+        {
+            throw HipdnnException(
+                HIPDNN_STATUS_BAD_PARAM,
+                "hipdnnEffectiveCacheConfig_ext_t structSize is smaller than required.");
+        }
+        if((config->activeScheme == nullptr && config->activeSchemeLen != 0)
+           || (config->effectiveStoreUrl == nullptr && config->effectiveStoreUrlLen != 0))
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM_NULL_POINTER,
+                                  "hipdnnEffectiveCacheConfig_ext_t has non-zero buffer length "
+                                  "with a null buffer.");
+        }
+
+        const auto info = hipdnn_backend::cache::UnifiedCache::instance().info();
+
+        std::string scheme;
+        std::string resolvedUrl;
+        if(!info.persistenceDisabled && info.storeOpened)
+        {
+            if(!info.storeUrl.empty())
+            {
+                scheme = hipdnn_backend::cache::parseStoreScheme(info.storeUrl);
+                resolvedUrl = hipdnn_backend::cache::redactStoreUrl(info.storeUrl);
+            }
+            else if(info.l1Root.has_value())
+            {
+                scheme = "file";
+                resolvedUrl = "file://" + info.l1Root->u8string();
+            }
+        }
+
+        const size_t requiredSchemeLen = scheme.size() + 1;
+        const size_t requiredUrlLen = resolvedUrl.size() + 1;
+        const size_t inputSchemeCap = config->activeSchemeLen;
+        const size_t inputUrlCap = config->effectiveStoreUrlLen;
+
+        config->structSize = std::min(callerSize, sizeof(hipdnnEffectiveCacheConfig_ext_t));
+        config->flags = HIPDNN_CACHE_CONFIG_HAS_PERSISTENCE_DISABLED
+                        | HIPDNN_CACHE_CONFIG_HAS_MAX_SIZE_BYTES
+                        | HIPDNN_CACHE_CONFIG_HAS_MAX_ENTRIES
+                        | (resolvedUrl.empty() ? UINT64_C(0) : HIPDNN_CACHE_CONFIG_HAS_STORE_URL);
+        config->persistenceDisabled = info.persistenceDisabled ? 1 : 0;
+        config->overriddenByEnv = hipdnn_backend::cache::isCacheConfigOverriddenByEnv() ? 1 : 0;
+        config->maxSizeBytes = info.maxBytes;
+        config->maxEntries = info.maxEntries;
+        config->activeSchemeLen = requiredSchemeLen;
+        config->effectiveStoreUrlLen = requiredUrlLen;
+
+        if((config->activeScheme != nullptr && inputSchemeCap < requiredSchemeLen)
+           || (config->effectiveStoreUrl != nullptr && inputUrlCap < requiredUrlLen))
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT,
+                                  "Insufficient buffer space provided.");
+        }
+
+        if(config->activeScheme != nullptr)
+        {
+            std::memcpy(config->activeScheme, scheme.c_str(), requiredSchemeLen);
+        }
+        if(config->effectiveStoreUrl != nullptr)
+        {
+            std::memcpy(config->effectiveStoreUrl, resolvedUrl.c_str(), requiredUrlLen);
+        }
+
+        LOG_API_SUCCESS(apiName, "activeScheme={}, storeUrl={}", scheme, resolvedUrl);
+    });
 }

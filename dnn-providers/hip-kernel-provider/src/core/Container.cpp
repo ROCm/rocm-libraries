@@ -26,6 +26,9 @@
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #endif
 
+#include <mutex>
+#include <utility>
+
 #include <hipdnn_data_sdk/logging/Logger.hpp>
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_data_sdk/utilities/VersionUtils.hpp>
@@ -69,7 +72,11 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
              },
              // Reviewed against graph schema 1.4.0: isApplicable declines ragged tensors and
              // any alignment that is not a multiple of 16 bytes.
-             builtInEnginesGraphSchema()},
+             builtInEnginesGraphSchema(),
+             // No revisions of its own: its kernels are compiled into this plugin, which the
+             // digest of its sources would not cover (rocWMMA, HIP headers, the compiler), so
+             // hipDNN's fallback, the plugin's build ID, is the honest revision.
+             {}},
 #endif // HIPDNN_ENGINE_HIP_FLASH2
 #ifdef HIPDNN_ENGINE_ASM_SDPA
             // ASM_SDPA_ENGINE
@@ -87,7 +94,11 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
              // cu_seq_len_q/kv only in that mode, the backward declines ragged tensors and has
              // no cu_seq_len fields, and both decline alignments that are not a multiple of
              // 16 bytes.
-             Version{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION}},
+             Version{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION},
+             []() -> Revisions {
+                 return {asm_sdpa_engine::AsmSdpaEngine::selectorRevision(),
+                         asm_sdpa_engine::AsmSdpaEngine::codegenRevision()};
+             }},
 #endif
         };
 
@@ -144,7 +155,18 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
                      }
                  },
                  // The schema its matchers claim; the plan builder enforces it too.
-                 set.engine.sdkVersion});
+                 set.engine.sdkVersion,
+                 // Deferred until getEngineRevisions queries this engine, then memoized once
+                 // in a library-lifetime slot so copyEngineIds/getEngineName/Container() pay
+                 // no descriptor-digest cost.
+                 [&set]() -> Revisions {
+                     auto revisions = kernel_ingestor_engine::engineRevisions(set);
+                     if(!revisions.has_value())
+                     {
+                         return {};
+                     }
+                     return {std::move(revisions->selector), std::move(revisions->codegen)};
+                 }});
         }
 #endif
 
@@ -194,6 +216,62 @@ hipdnnPluginStatus_t Container::getEngineName(int64_t engineId, const char** nam
     }
 
     // The only penalty-free decline: any other failure status costs the engine.
+    return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+}
+
+hipdnnPluginStatus_t Container::getEngineRevisions(int64_t engineId,
+                                                   const char** selectorRevision,
+                                                   const char** codegenRevision)
+{
+    if(selectorRevision == nullptr || codegenRevision == nullptr)
+    {
+        // hipDNN never passes null, so reaching this is a defect on the calling side.
+        return HIPDNN_PLUGIN_STATUS_BAD_PARAM;
+    }
+
+    struct RevisionSlot
+    {
+        std::once_flag computed;
+        Revisions revisions;
+    };
+
+    const auto& definitions = getEngineDefinitions();
+    static const std::vector<std::unique_ptr<RevisionSlot>> s_revisionSlots = [&definitions] {
+        std::vector<std::unique_ptr<RevisionSlot>> slots;
+        slots.reserve(definitions.size());
+        for(size_t i = 0; i < definitions.size(); ++i)
+        {
+            slots.push_back(std::make_unique<RevisionSlot>());
+        }
+        return slots;
+    }();
+
+    for(size_t i = 0; i < definitions.size(); ++i)
+    {
+        const auto& engineDefinition = definitions[i];
+        if(engineDefinition.id == engineId)
+        {
+            if(!engineDefinition.computeRevisions)
+            {
+                return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+            }
+            auto& slot = *s_revisionSlots[i];
+            std::call_once(slot.computed, [&slot, &engineDefinition] {
+                slot.revisions = engineDefinition.computeRevisions();
+            });
+            // Both or neither: one revision without the other would key results on half of
+            // what can change them.
+            if(slot.revisions.selector.empty() || slot.revisions.codegen.empty())
+            {
+                return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
+            }
+            *selectorRevision = slot.revisions.selector.c_str();
+            *codegenRevision = slot.revisions.codegen.c_str();
+            return HIPDNN_PLUGIN_STATUS_SUCCESS;
+        }
+    }
+
+    // As getEngineName: the only penalty-free decline.
     return HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE;
 }
 

@@ -17,6 +17,23 @@
 namespace hip_kernel_provider::compilation
 {
 
+ProgramSources loadProgramSources(const std::string& programName)
+{
+    ProgramSources sources;
+    sources.source = hip_plugin::getKernelSrc(programName.c_str());
+
+    std::vector<std::string_view> includeTexts;
+    std::vector<const char*> includeNames;
+    hip_plugin::getKernelIncList(includeTexts, includeNames);
+
+    sources.headers.reserve(includeTexts.size());
+    for(size_t i = 0; i < includeTexts.size(); ++i)
+    {
+        sources.headers.push_back({includeNames[i], includeTexts[i]});
+    }
+    return sources;
+}
+
 Program::Program(const std::string& kernelFileName, const std::vector<std::string>& options)
     : Program(
           kernelFileName, compileBinary(kernelFileName, options), device::currentDeviceOrdinal())
@@ -35,6 +52,16 @@ Program::Program(std::string programName, Binary binary, int deviceOrdinal)
                                                            + _programName);
     }
 
+    // hipModuleLoadData takes no length, so reject sub-ELF-header buffers before touching HIP.
+    constexpr size_t K_MIN_CODE_OBJECT_BYTES = 64U;
+    if(_binary->size() < K_MIN_CODE_OBJECT_BYTES)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "Code object for " + _programName + " is too small (" + std::to_string(_binary->size())
+                + " bytes)");
+    }
+
     // Bound before the load, not after: the device current at hipModuleLoadData is the
     // one the module belongs to for the rest of its life. A refused bind fails the load,
     // because a module cached under one ordinal and resident on another is a wrong answer
@@ -42,10 +69,9 @@ Program::Program(std::string programName, Binary binary, int deviceOrdinal)
     const device::ScopedDevice binding(_deviceOrdinal);
     if(!binding.bound())
     {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                                                       "cannot make device "
-                                                           + std::to_string(_deviceOrdinal)
-                                                           + " current to load " + _programName);
+        throw DeviceBindException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                  "cannot make device " + std::to_string(_deviceOrdinal)
+                                      + " current to load " + _programName);
     }
 
     const hipError_t status = hipModuleLoadData(&_module, _binary->data());
@@ -63,31 +89,49 @@ Program::Program(std::string programName, Binary binary, int deviceOrdinal)
 Program::Binary Program::compileBinary(const std::string& kernelFileName,
                                        const std::vector<std::string>& options)
 {
-    // Load source/includes
-    const auto kernelSrc = hip_plugin::getKernelSrc(kernelFileName.c_str());
-    std::vector<std::string_view> includeTexts;
-    std::vector<const char*> includeNames;
-    hip_plugin::getKernelIncList(includeTexts, includeNames);
+    return std::make_shared<const std::vector<char>>(
+        compile(kernelFileName, loadProgramSources(kernelFileName), options));
+}
 
-    // Convert includes
+std::vector<char> Program::compile(const std::string& programName,
+                                   const ProgramSources& sources,
+                                   const std::vector<std::string>& options)
+{
     std::vector<const char*> headersData;
-    headersData.reserve(includeTexts.size());
-    for(const auto& h : includeTexts)
+    std::vector<const char*> headerNames;
+    headersData.reserve(sources.headers.size());
+    headerNames.reserve(sources.headers.size());
+    for(const auto& header : sources.headers)
     {
-        headersData.emplace_back(h.data());
+        // Embedded headers are generated from R-string literals (null-terminated) — see
+        // kernels/templates/kernel_includes.cpp.in.
+        // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
+        headersData.push_back(header.text.data());
+        headerNames.push_back(header.name);
     }
 
     // Create program
-    hiprtcProgram prog;
+    hiprtcProgram prog = nullptr;
     // Kernel sources are generated from R-string literals (null-terminated) — see
     // kernels/templates/kernel_sources.cpp.in.
     // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage)
     HIPRTC_CHECK(hiprtcCreateProgram(&prog,
-                                     kernelSrc.data(),
-                                     kernelFileName.c_str(),
+                                     sources.source.data(),
+                                     programName.c_str(),
                                      static_cast<int>(headersData.size()),
                                      headersData.data(),
-                                     includeNames.data()));
+                                     headerNames.data()));
+    struct HiprtcProgramGuard
+    {
+        hiprtcProgram* handle = nullptr;
+        ~HiprtcProgramGuard()
+        {
+            if(handle != nullptr && *handle != nullptr)
+            {
+                (void)hiprtcDestroyProgram(handle);
+            }
+        }
+    } const progGuard{&prog};
 
     // Compile
     std::vector<const char*> optPtrs;
@@ -113,21 +157,17 @@ Program::Binary Program::compileBinary(const std::string& kernelFileName,
                 log = "(failed to retrieve compilation log)";
             }
         }
-        hiprtcDestroyProgram(&prog);
         throw hipdnn_plugin_sdk::HipdnnPluginException(
             HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "hiprtcCompileProgram failed for " + kernelFileName + ": "
-                + hiprtcGetErrorString(result) + "\nCompilation log:\n" + log);
+            "hiprtcCompileProgram failed for " + programName + ": " + hiprtcGetErrorString(result)
+                + "\nCompilation log:\n" + log);
     }
 
     // Extract binary
-    size_t codeSize;
+    size_t codeSize = 0;
     HIPRTC_CHECK(hiprtcGetCodeSize(prog, &codeSize));
-    auto binary = std::make_shared<std::vector<char>>(codeSize);
-    HIPRTC_CHECK(hiprtcGetCode(prog, binary->data()));
-
-    // Cleanup rtc program (no longer needed)
-    hiprtcDestroyProgram(&prog);
+    std::vector<char> binary(codeSize);
+    HIPRTC_CHECK(hiprtcGetCode(prog, binary.data()));
 
     return binary;
 }

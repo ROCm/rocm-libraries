@@ -33,7 +33,7 @@ hipDNN supports a plugin architecture that allows for modular extensions to the 
 
 ## Plugin Types
 
-hipDNN will support three types of plugins, each serving a specific purpose:
+hipDNN supports four types of plugins, each serving a specific purpose:
 
 ### 1. Engine Heuristic and Selection Plugins (`hipdnn_plugins/heuristics/`)
 These plugins help determine the best execution strategy for a given operation or graph. They analyze the computation requirements and available resources to select optimal implementations.
@@ -44,9 +44,11 @@ These plugins focus on performance optimization by benchmarking different implem
 ### 3. Kernel Engine Plugins (`hipdnn_plugins/engines/`)
 These plugins provide the actual kernel implementations for operations. They contain the compute kernels that execute on the target hardware (GPUs, accelerators, etc.).
 
-> [!IMPORTANT]
-> 🕒 **Current Status**: Kernel engine plugins and engine heuristic/selection plugins are supported in hipDNN. Heuristic plugins implement [`HeuristicsPluginApi.h`](../plugin_sdk/include/hipdnn_plugin_sdk/HeuristicsPluginApi.h). hipDNN loads them from `hipdnn_plugins/heuristics/`. Use `HIPDNN_HEURISTIC_PLUGIN_DIR` or `hipdnnSetHeuristicPluginPaths_ext` to change this location. Support for benchmarking/tuning plugins will be added in future releases. See the [Roadmap](./Roadmap.md) for future development plans.
+### 4. Cache-Store Plugins (`hipdnn_plugins/cache/`)
+These plugins supply custom persistent or networked backing stores (`HIPDNN_PLUGIN_TYPE_CACHE`) for hipDNN's unified cache (such as PostgreSQL, Redis, or object stores) without linking external client libraries into `libhipdnn_backend`. Introduced in `hipdnn_plugin_sdk` `1.3.0` ([`CachePluginApi.h`](../plugin_sdk/include/hipdnn_plugin_sdk/CachePluginApi.h), cache plugin ABI `1.0.0`), each plugin exports the base `PluginApi.h` metadata symbols plus `hipdnnCachePluginGetSchemes(const char**)` and `hipdnnCachePluginOpen(const hipdnnCachePluginOpenOptions_t*, hipdnnCacheStoreTable_t*)` (using bidirectional `struct_size` checks across all ABI structs). Applications can configure plugin paths before handle creation with `hipdnnSetCachePluginPaths_ext`, inspect loaded plugins and registered schemes with `hipdnnGetLoadedCachePluginPaths_ext`, `hipdnnBackendGetCacheBackendCount_ext`, and `hipdnnBackendGetCacheBackendInfo_ext`, and configure or query the active store with `hipdnnBackendSetCacheConfig_ext` and `hipdnnBackendGetCacheConfig_ext`.
 
+> [!IMPORTANT]
+> 🕒 **Current Status**: Kernel engine plugins (`EnginePluginApi.h`), engine heuristic/selection plugins (`HeuristicsPluginApi.h`, loaded from `hipdnn_plugins/heuristics/` or `HIPDNN_HEURISTIC_PLUGIN_DIR` / `hipdnnSetHeuristicPluginPaths_ext`), and cache-store plugins ([`CachePluginApi.h`](../plugin_sdk/include/hipdnn_plugin_sdk/CachePluginApi.h), loaded from `hipdnn_plugins/cache/` or `HIPDNN_CACHE_PLUGIN_DIR` / `hipdnnSetCachePluginPaths_ext`) are supported in hipDNN. Support for benchmarking/tuning plugins will be added in future releases. See the [Roadmap](./Roadmap.md) for future development plans.
 ## SDK Libraries
 
 hipDNN provides several C++ SDK libraries for plugin development:
@@ -599,17 +601,16 @@ Your plugin's CMakeLists.txt should:
 
 #### Using hipDNN SDKs in External Plugins
 
-When building an external plugin, the hipDNN Data SDK provides CMake variables to help you install your plugin in the correct location:
+When building an external plugin, the hipDNN Data SDK provides CMake variables to help you install your plugin in the correct location (for `ENGINE`, `HEURISTIC`, and `CACHE` plugins):
 
-- **Absolute path** (`HIPDNN_FULL_INSTALL_PLUGIN_ENGINE_DIR`):
+- **Absolute path** (`HIPDNN_FULL_INSTALL_PLUGIN_ENGINE_DIR`, `HIPDNN_FULL_INSTALL_PLUGIN_HEURISTIC_DIR`, `HIPDNN_FULL_INSTALL_PLUGIN_CACHE_DIR`):
   - Computed at `find_package()` time relative to the installed hipDNN location
   - This is intended for **developer use only**
 
-- **Relative path** (`HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR`):
+- **Relative path** (`HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR`, `HIPDNN_RELATIVE_INSTALL_PLUGIN_HEURISTIC_DIR`, `HIPDNN_RELATIVE_INSTALL_PLUGIN_CACHE_DIR`):
   - **Recommended for installations**
   - Automatically prepends the `CMAKE_INSTALL_PREFIX` of the consumer
   - Remains correct when setting the prefix during the CMake install command
-
 ```cmake
 find_package(hipdnn_data_sdk CONFIG REQUIRED) # or hipdnn_frontend which includes hipdnn_data_sdk
 

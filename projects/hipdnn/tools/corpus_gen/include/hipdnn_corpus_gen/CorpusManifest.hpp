@@ -8,7 +8,7 @@
 #include <hipdnn_corpus_gen/PoolAssembly.hpp>
 #include <hipdnn_corpus_gen/RegimeLabel.hpp>
 
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -135,7 +135,7 @@ inline std::string digestOf(const std::filesystem::path& path)
     }
     const std::string bytes((std::istreambuf_iterator<char>(file)),
                             std::istreambuf_iterator<char>());
-    return hipdnn_plugin_sdk::uhd::sha256(bytes);
+    return hipdnn_data_sdk::utilities::sha256Hex(bytes);
 }
 
 } // namespace detail

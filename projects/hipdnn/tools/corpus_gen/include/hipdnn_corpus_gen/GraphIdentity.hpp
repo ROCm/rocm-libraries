@@ -7,7 +7,7 @@
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 
 #include <hipdnn_corpus_gen/CorpusOutput.hpp>
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_tools/GraphContentKey.hpp>
 
 #include <cstdint>
@@ -32,7 +32,7 @@ namespace fb = hipdnn_flatbuffers_sdk::data_objects;
 inline hipdnn_flatbuffers_sdk::utilities::UuidBytes graphIdentityBytes(const uint8_t* data,
                                                                        size_t size)
 {
-    const auto digest = hipdnn_plugin_sdk::uhd::sha256(data, size);
+    const auto digest = hipdnn_data_sdk::utilities::sha256Hex(data, size);
 
     const auto nibble = [&digest](size_t index) {
         const char character = digest[index];
@@ -128,7 +128,7 @@ inline std::string
     if(name.size() > MAX_GRAPH_NAME)
     {
         constexpr size_t HASH_LENGTH = 16;
-        const auto digest = hipdnn_plugin_sdk::uhd::sha256(
+        const auto digest = hipdnn_data_sdk::utilities::sha256Hex(
             reinterpret_cast<const uint8_t*>(name.data()), name.size());
         name = name.substr(0, MAX_GRAPH_NAME - HASH_LENGTH - 1) + "_"
                + digest.substr(0, HASH_LENGTH);

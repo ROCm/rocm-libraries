@@ -6,6 +6,7 @@
 #include "LastErrorManager.hpp"
 #include "PlatformUtils.hpp"
 #include "UserCallbackSink.hpp"
+#include "cache/CacheStorePluginManager.hpp"
 #include "plugin/EnginePluginResourceManager.hpp"
 
 #include <atomic>
@@ -741,7 +742,7 @@ hipdnnStatus_t setGlobalLogLevel(hipdnnSeverity_t level)
 
     // Notify all loaded plugins of the log level change
     plugin::EnginePluginResourceManager::setPluginLogLevel(level);
-
+    cache::CacheStorePluginManager::setPluginLogLevel(level);
     return HIPDNN_STATUS_SUCCESS;
 }
 

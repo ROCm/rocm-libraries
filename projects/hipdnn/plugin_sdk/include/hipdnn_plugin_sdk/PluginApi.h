@@ -11,7 +11,7 @@
  * @brief The hipDNN Plugin API - base interface for all plugins
  *
  * This file defines the base plugin API that ALL hipDNN plugins must implement,
- * regardless of plugin type (engine, heuristic, etc.).
+ * regardless of plugin type (engine, heuristic, cache-store, etc.).
  *
  * All plugins must export these functions:
  * - hipdnnPluginGetName - Returns the plugin name
@@ -105,8 +105,9 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
  *
  * @note The version returned by this function must be a version for which all plugin API functions have been
  * implemented for your class of plugin:
- * - Engine plugins need to implement PluginApi.h and EnginePluginApi.h
- * - Heuristic plugins need to implement PluginApi.h and HeuristicsPluginApi.h (once it exists)
+ * - Engine plugins implement `PluginApi.h` and `EnginePluginApi.h` (`HIPDNN_ENGINE_API_VERSION` in `engine_api_version.h`)
+ * - Heuristic plugins implement `PluginApi.h` and `HeuristicsPluginApi.h` (`HIPDNN_HEURISTIC_API_VERSION` in `heuristic_api_version.h`)
+ * - Cache-store plugins implement `PluginApi.h` and `CachePluginApi.h` (`HIPDNN_CACHE_API_VERSION` in `cache_api_version.h`)
  */
 HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnPluginGetApiVersion(const char** version);

@@ -199,6 +199,13 @@ public:
         return hipdnnSetHeuristicPluginPaths_ext(numPaths, pluginPaths, mode);
     }
 
+    hipdnnStatus_t setCachePluginPathsExt(size_t numPaths,
+                                          const char* const* pluginPaths,
+                                          hipdnnPluginLoadingMode_ext_t mode) override
+    {
+        return hipdnnSetCachePluginPaths_ext(numPaths, pluginPaths, mode);
+    }
+
     hipdnnStatus_t getLoadedEnginePluginPathsExt(hipdnnHandle_t handle,
                                                  size_t* numPluginPaths,
                                                  char** pluginPaths,
@@ -206,6 +213,13 @@ public:
     {
         return hipdnnGetLoadedEnginePluginPaths_ext(
             handle, numPluginPaths, pluginPaths, maxStringLen);
+    }
+
+    hipdnnStatus_t getLoadedCachePluginPathsExt(size_t* numPluginPaths,
+                                                char** pluginPaths,
+                                                size_t* maxStringLen) override
+    {
+        return hipdnnGetLoadedCachePluginPaths_ext(numPluginPaths, pluginPaths, maxStringLen);
     }
 
     hipdnnStatus_t getEngineNameByIdExt(hipdnnHandle_t handle,
@@ -244,6 +258,27 @@ public:
                                                 pluginVersionLen,
                                                 apiVersion,
                                                 apiVersionLen);
+    }
+
+    hipdnnStatus_t getCacheBackendCountExt(size_t* count) override
+    {
+        return hipdnnBackendGetCacheBackendCount_ext(count);
+    }
+
+    hipdnnStatus_t getCacheBackendInfoExt(size_t backendIndex,
+                                          hipdnnCacheBackendInfo_ext_t* info) override
+    {
+        return hipdnnBackendGetCacheBackendInfo_ext(backendIndex, info);
+    }
+
+    hipdnnStatus_t setCacheConfigExt(const hipdnnCacheConfig_ext_t* config) override
+    {
+        return hipdnnBackendSetCacheConfig_ext(config);
+    }
+
+    hipdnnStatus_t getCacheConfigExt(hipdnnEffectiveCacheConfig_ext_t* config) override
+    {
+        return hipdnnBackendGetCacheConfig_ext(config);
     }
 
     hipdnnStatus_t setUserLogCallbackExt(hipdnnUserLogCallback_t callback,

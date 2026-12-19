@@ -17,8 +17,8 @@
 #include <variant>
 #include <vector>
 
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/Expressions.hpp>
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
 
 namespace hipdnn_plugin_sdk::uhd
 {
@@ -379,7 +379,7 @@ public:
                 }
                 serialized += "|" + canonicalEncoding.dump();
             }
-            return "sha256:" + sha256(serialized).substr(0, 16);
+            return "sha256:" + hipdnn_data_sdk::utilities::sha256Hex(serialized).substr(0, 16);
         }
         catch(const nlohmann::json::exception& error)
         {

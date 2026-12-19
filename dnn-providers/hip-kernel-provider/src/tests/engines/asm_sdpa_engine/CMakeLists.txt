@@ -55,14 +55,15 @@ target_sources(hip_kernel_provider_tests PRIVATE
 )
 
 # ============================================================================
-# Selector revision fixtures
+# Selector and codegen revision fixtures
 # ============================================================================
-# The selector revision is a configure-time digest, so its recipe can only be run against
+# Both revisions are configure-time digests, so their recipes can only be run against
 # other trees here. TestAsmSdpaSelectorRevision asserts that LF and CRLF copies of the
 # engine tree agree with the built revision, and that each forward or backward input moves
-# it while doc and engine-class changes do not. The fixtures copy the tree and run the
-# recipe once per probe, so they are a build step that reruns only when an engine file, the
-# recipe or the script changes, not work every configure repeats.
+# it while doc and engine-class changes do not; TestAsmSdpaCodegenRevision asserts the same
+# of the codegen revision, which only a code object moves. The fixtures copy the tree and
+# run the recipes once per probe, so they are a build step that reruns only when an engine
+# file, the recipe or the script changes, not work every configure repeats.
 set(_hkp_asm_engine_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../../engines/asm_sdpa_engine")
 cmake_path(NORMAL_PATH _hkp_asm_engine_dir)
 set(_hkp_asm_fixtures_script "${CMAKE_CURRENT_SOURCE_DIR}/AsmSdpaSelectorRevisionFixtures.cmake")

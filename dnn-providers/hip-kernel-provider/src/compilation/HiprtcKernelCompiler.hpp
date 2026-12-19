@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "CodeObjectCache.hpp"
 #include "CompiledProgram.hpp"
 #include "HiprtcModuleCache.hpp"
 #include "IKernelCompiler.hpp"
@@ -34,8 +35,8 @@ public:
         {
             return std::make_unique<CompiledProgram>(program);
         }
-        return std::make_unique<CompiledProgram>(std::make_shared<Program>(
-            kernelFileName, Program::compileBinary(kernelFileName, options), deviceOrdinal));
+        return std::make_unique<CompiledProgram>(
+            loadProgram(kernelFileName, options, deviceOrdinal));
     }
 
     static HiprtcModuleCache& moduleCache()

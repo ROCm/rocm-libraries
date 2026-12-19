@@ -140,6 +140,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         IntegrationGpuKnobQueryConcurrency.cpp LayernormFwd
         IntegrationGpuBatchnorm.cpp
             BatchnormInference,BatchnormTraining,BatchnormBackward
+        IntegrationGpuHipMlopsCodeCacheAndCapture.cpp RmsNormFwd,LayernormFwd
     )
     while(_hip_mlops_suites)
         list(POP_FRONT _hip_mlops_suites _source _engines)
