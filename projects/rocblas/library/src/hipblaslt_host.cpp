@@ -524,25 +524,24 @@ namespace
         {
             heuristicResult = heuristicResults[0];
 
-            if(algo == rocblas_gemm_algo_solution_index && solution_index > 0)
+            // isAlgoSupported re-derives the workspace requirement from the full
+            // problem (every GEMM in a grouped GEMM), rather than trusting
+            // heuristicResult.workspaceSize, which for grouped GEMM only reflects
+            // gemms[0] (see getBestSolutions()'s grouped-GEMM branch in hipBLASLt).
+            // initialize(..., useUserArgs=false) requires the summed per-GEMM
+            // workspace, so the heuristic path must be checked the same way the
+            // explicit-solution-index path already is.
+            workspace_size = 0;
+            if(gemm.isAlgoSupported(heuristicResult.algo, workspace_size) != HIPBLAS_STATUS_SUCCESS)
             {
-                workspace_size = 0;
-                if(gemm.isAlgoSupported(heuristicResult.algo, workspace_size)
-                   != HIPBLAS_STATUS_SUCCESS)
+                if(!solution_query)
                 {
-                    if(!solution_query)
-                    {
-                        rocblas_internal_ostream msg;
-                        print_if_verbose(msg << "rocBLAS warning: hipBLASLt algo not supported.");
-                        return rocblas_status_invalid_value;
-                    }
-                    else
-                        query_failure = true;
+                    rocblas_internal_ostream msg;
+                    print_if_verbose(msg << "rocBLAS warning: hipBLASLt algo not supported.");
+                    return rocblas_status_invalid_value;
                 }
-            }
-            else
-            {
-                workspace_size = heuristicResult.workspaceSize;
+                else
+                    query_failure = true;
             }
 
             workspace_size += extra_malloc;
@@ -563,8 +562,8 @@ namespace
 
         if(query_failure)
             return rocblas_status_invalid_value;
-        else
-            return rocblas_status_success;
+
+        return rocblas_status_success;
     }
 
 } // namespace
@@ -901,7 +900,22 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
             return rocblas_status_memory_error;
         }
 
+        // When the handle already holds a GSU workspace, gsu_malloc_by_size reuses it
+        // as-is and ignores the requested size, so a successful allocation does not by
+        // itself mean the buffer is large enough for this problem.
+        if(prob.handle->gsu_workspace_size < workspace_size)
+        {
+            rocblas_internal_ostream msg;
+            print_if_verbose(msg << "rocBLAS error: hipBLASLt GSU workspace too small!");
+            return rocblas_status_memory_error;
+        }
+
         void* d_workspace = prob.handle->gsu_workspace;
+
+        // Use the size of the buffer gsu_malloc_by_size actually allocated, which can
+        // differ from workspace_size: a fresh allocation is rounded up, and a reused
+        // one is whatever an earlier call reserved.
+        gemm.setMaxWorkspaceBytes(prob.handle->gsu_workspace_size);
 
         if(gemm.initialize(heuristicResult.algo, d_workspace, false) != HIPBLAS_STATUS_SUCCESS)
         {
@@ -949,7 +963,27 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         {
             return rocblas_status_memory_error;
         }
+
+        // When the handle already holds a GSU workspace, gsu_malloc_by_size reuses it
+        // as-is and ignores the requested size, so a successful allocation does not by
+        // itself mean the buffer is large enough for this problem. workspace_size
+        // covers userArgsSize, so this also keeps the two subtractions below, which are
+        // on size_t, from underflowing into a huge budget and a wild d_userArgs.
+        if(prob.handle->gsu_workspace_size < workspace_size)
+        {
+            rocblas_internal_ostream msg;
+            print_if_verbose(msg << "rocBLAS error: hipBLASLt GSU workspace too small!");
+            return rocblas_status_memory_error;
+        }
+
         void* d_workspace = prob.handle->gsu_workspace;
+
+        // Use the size of the buffer gsu_malloc_by_size actually allocated, which can
+        // differ from workspace_size: a fresh allocation is rounded up, and a reused
+        // one is whatever an earlier call reserved. userArgsSize is reserved at the
+        // tail of the buffer for the host kernel args (see d_userArgs below) and
+        // must stay excluded from what initialize() is allowed to use for GEMMs.
+        gemm.setMaxWorkspaceBytes(prob.handle->gsu_workspace_size - userArgsSize);
 
         if(gemm.initialize(heuristicResult.algo, d_workspace, false) != HIPBLAS_STATUS_SUCCESS)
         {
@@ -961,14 +995,37 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
 
         hipblaslt_ext::UserArguments* userArgs;
         RETURN_IF_HIP_ERROR(hipHostMalloc(&userArgs, userArgsSize));
-        gemm.getDefaultValueForDeviceUserArguments(userArgs);
 
-        // Copy them to device memory
+        // The host buffer is only populated on success; on failure it still holds
+        // uninitialized memory, so the status must be checked before it is copied to
+        // the device and handed to the kernel as its argument structure.
+        rocblas_status user_args_status = rocblas_status_success;
+        if(gemm.getDefaultValueForDeviceUserArguments(userArgs) != HIPBLAS_STATUS_SUCCESS)
+        {
+            rocblas_internal_ostream msg;
+            print_if_verbose(
+                msg << "rocBLAS error: hipBLASLt user argument initialization failed!");
+            user_args_status = rocblas_status_internal_error;
+        }
+
+        // Copy them to device memory. The user arguments live in the tail of the GSU
+        // workspace that setMaxWorkspaceBytes above excluded from the GEMM workspace,
+        // so both must be measured against the same allocated size.
         hipblaslt_ext::UserArguments* d_userArgs
             = (hipblaslt_ext::UserArguments*)((char*)(prob.handle->gsu_workspace)
-                                              + (workspace_size - userArgsSize));
-        RETURN_IF_HIP_ERROR(hipMemcpy(d_userArgs, userArgs, userArgsSize, hipMemcpyHostToDevice));
+                                              + (prob.handle->gsu_workspace_size - userArgsSize));
+        if(user_args_status == rocblas_status_success)
+        {
+            hipError_t copy_status
+                = hipMemcpy(d_userArgs, userArgs, userArgsSize, hipMemcpyHostToDevice);
+            if(copy_status != hipSuccess)
+                user_args_status = rocblas_internal_convert_hip_to_rocblas_status(copy_status);
+        }
+
         RETURN_IF_HIP_ERROR(hipHostFree(userArgs));
+
+        if(user_args_status != rocblas_status_success)
+            return map_explicit_solution_index_status(user_args_status, algo, solution_index);
 
         if(gemm.run(d_userArgs, prob.handle->get_stream()) != HIPBLAS_STATUS_SUCCESS)
         {
