@@ -274,7 +274,9 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
                                       f13,
                                       f14,
                                       f15,
-                                      f16]
+                                      f16,
+                                      f17,
+                                      f18]
             = EngineDescriptor{};
     }
     {
@@ -443,6 +445,8 @@ EngineDescriptor populatedEngine()
     engine.revision = POPULATED_VERSION;
     engine.slots = {populatedSlot()};
     engine.sharedWorkspaceToken = "ws.bytes";
+    engine.operations = {"sdpa"};
+    engine.operationsMatch = OperationsMatch::ONLY;
     return engine;
 }
 
@@ -680,6 +684,19 @@ std::vector<EqualityCase> allEqualityCases()
                      true,
                      baseline,
                      [](auto& v) { v.sharedWorkspaceToken += "!"; }),
+            fieldRow(type,
+                     "Operations",
+                     true,
+                     baseline,
+                     [](auto& v) { v.operations.push_back("sdpa_bwd"); }),
+            // An untagged engine (key absent) is distinct from a tagged one.
+            fieldRow(
+                type, "OperationsAbsent", true, baseline, [](auto& v) { v.operations.clear(); }),
+            fieldRow(type,
+                     "OperationsMatch",
+                     true,
+                     baseline,
+                     [](auto& v) { v.operationsMatch = OperationsMatch::ANY; }),
         });
     }
     {

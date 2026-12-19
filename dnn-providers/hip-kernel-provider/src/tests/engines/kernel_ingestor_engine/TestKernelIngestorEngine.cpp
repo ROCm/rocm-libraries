@@ -171,14 +171,25 @@ TEST(TestKernelIngestorEngine, ACommittedScopeKeepsItsSymbols)
 
 TEST(TestKernelIngestorEngine, MakePointwiseAddEngineIsReachableWithTheDescriptorEngineId)
 {
-    Container container;
-    const auto& engineManager = container.getEngineManager();
+    // A fresh runtime, so the completion below is the first of this load.
+    resetLazyRuntimeForTesting();
+    const auto engineId = hipdnn_data_sdk::utilities::engineNameToId(POINTWISE_ADD.engineName);
 
+    Container container;
+    auto& engineManager = container.getEngineManager();
+
+    // Advertised and registered as a proxy that has not completed yet ...
     const auto allEngineIds = engineManager.getAllEngineIds();
-    EXPECT_NE(std::find(allEngineIds.begin(),
-                        allEngineIds.end(),
-                        hipdnn_data_sdk::utilities::engineNameToId(POINTWISE_ADD.engineName)),
-              allEngineIds.end());
+    EXPECT_NE(std::find(allEngineIds.begin(), allEngineIds.end(), engineId), allEngineIds.end());
+    EXPECT_EQ(lazyRuntime()->catalog().completionState(engineId),
+              hipdnn_plugin_sdk::ingestor::CompletionState::NOT_STARTED);
+
+    // ... that a pointwise graph completes, with or without a device to match on.
+    Handle handle;
+    const auto graph = buildPointwiseGraph();
+    static_cast<void>(engineManager.getApplicableEngineIds(handle, wrap(graph)));
+    EXPECT_EQ(lazyRuntime()->catalog().completionState(engineId),
+              hipdnn_plugin_sdk::ingestor::CompletionState::COMPLETED);
 }
 
 TEST(TestKernelIngestorEngine, IsApplicableAcceptsAGraphThisPacksMatchersAccept)
@@ -704,13 +715,12 @@ TEST(TestKernelIngestorEngine, ReportsTheSerializationNoteOnlyOnSaveableEngines)
         EXPECT_EQ(std::count(pointwiseNotes.begin(), pointwiseNotes.end(), SERIALIZATION_NOTE), 0);
     };
 
-    // Every Container reads the shared state discovery built, the first and a later one
-    // alike. Both must report the note.
+    // The first Container completes the engines and the later one builds its engines over
+    // the state that completion left. Both must report the note.
     rediscoverSharedStatesForTesting();
     {
         SCOPED_TRACE("first Container");
         Container container;
-        ASSERT_NE(discoveredSharedState(loadedSet(CONV_FWD.engineName).engine.id), nullptr);
         expectTheNoteOnlyOnConvFwd(container);
     }
     {

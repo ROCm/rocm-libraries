@@ -413,15 +413,20 @@ NEGATIVE_CASES = {
         {"prep.kdp": lambda doc: doc.update(version="1.0")},
         r"KDP prep.kdp.json declares version 1.0 but uses slot member 'slot'",
     ),
-    "ued_1_2_with_slots": (
-        _ued(lambda doc: doc.update(version="1.2")),
-        r"UED fixture.ued.json declares version 1.2 but uses slot member 'slots'; "
+    "kdp_1_2_with_slot": (
+        {"prep.kdp": lambda doc: doc.update(version="1.2")},
+        r"KDP prep.kdp.json declares version 1.2 but uses slot member 'slot'; "
         r"this packer supports slot members only at version 1.1",
+    ),
+    "ued_1_3_with_slots": (
+        _ued(lambda doc: doc.update(version="1.3")),
+        r"UED fixture.ued.json declares version 1.3 but uses slot member 'slots'; "
+        r"this packer supports slot members only at versions 1.1 and 1.2",
     ),
     "ued_2_1_with_slots": (
         _ued(lambda doc: doc.update(version="2.1")),
         r"UED fixture.ued.json declares version 2.1 but uses slot member 'slots'; "
-        r"this packer supports slot members only at version 1.1",
+        r"this packer supports slot members only at versions 1.1 and 1.2",
     ),
     "ued_1_0_shared_workspace": (
         _ued(lambda doc: (_unslotted(doc), doc.update(version="1.0"))),
@@ -790,6 +795,20 @@ def test_the_unedited_slotted_fixture_loads(tmp_path):
     # The control for every case above: each fails for its own rule only if the
     # fixture it edits loads.
     assert len(_load(_root(tmp_path)).kdps()) == 3
+
+
+def test_a_slotted_ued_at_1_2_loads(tmp_path):
+    # UED 1.2 (RFC 0028 § 2.2) keeps the slot members of 1.1; its packs stay KDP 1.1.
+    root = _root(tmp_path, **_ued(lambda doc: doc.update(version="1.2")))
+    assert len(_load(root).kdps()) == 3
+
+
+def test_a_slotted_ued_at_1_2_with_operations_loads(tmp_path):
+    root = _root(
+        tmp_path,
+        **_ued(lambda doc: doc.update(version="1.2", operations=["sdpa_bwd"])),
+    )
+    assert len(_load(root).kdps()) == 3
 
 
 # --- Unslotted output is unchanged -----------------------------------------------

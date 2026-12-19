@@ -282,8 +282,73 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_sources(hip_kernel_provider_integration_tests PRIVATE
         kernel_ingestor_engine/IntegrationGpuKernelIngestor.cpp
         kernel_ingestor_engine/IntegrationGpuKernelIngestorKpack.cpp
+        kernel_ingestor_engine/IntegrationGpuLazyEngineReload.cpp
         kernel_ingestor_engine/IntegrationGraphVerificationContext.cpp
     )
+    # The lazy runtime across plugin reloads (IntegrationGpuLazyEngineReload.cpp), with the
+    # LazyDecline fixture root the unit tests stage (HKP_LAZY_DECLINE_BUILD_DIR,
+    # ../tests/CMakeLists.txt) added to the descriptor path, so its decline case runs here and
+    # HKP_REQUIRE_LAZY_DECLINE_ROOT turns a missing root into a failure. Both the build tree
+    # and the installed CTest file (HIPKERNELPROVIDER_CTEST_INSTALL_FILE, which TheRock's GPU
+    # jobs run) carry the entry. On a GPU runner HKP_REQUIRE_RELOAD turns the skip for a
+    # provider that stays mapped after its last handle into a failure, so every case of this
+    # entry that passes on a device saw a reload. With no device every case skips in SetUp
+    # before anything else runs, and SKIP_REGULAR_EXPRESSION makes CTest report the entry
+    # Skipped rather than Passed, so GPU-less runners (superbuild CI) stay green without a
+    # skip being counted as a pass. Every other run of this binary skips the decline case and
+    # keeps the stays-mapped skips.
+    if(HKP_LAZY_DECLINE_BUILD_DIR)
+        add_test(NAME hip-kernel-provider-lazy-reload
+                 COMMAND hip_kernel_provider_integration_tests
+                         "--gtest_filter=IntegrationGpuLazyEngineReload.*"
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set(_hkp_lazy_reload_environment
+            ${TEST_ENVIRONMENT}
+            "HIPDNN_DESCRIPTOR_PATH=${HKP_LAZY_DECLINE_BUILD_DIR}"
+            "HKP_REQUIRE_LAZY_DECLINE_ROOT=1"
+            "HKP_REQUIRE_RELOAD=1")
+        set_tests_properties(hip-kernel-provider-lazy-reload PROPERTIES
+            LABELS "integration_test;hip-kernel-provider"
+            ENVIRONMENT "${_hkp_lazy_reload_environment}"
+            SKIP_REGULAR_EXPRESSION "No devices available\\. Skipping test\\.")
+        if(TEST_ENVIRONMENT_MODIFICATION)
+            set_tests_properties(hip-kernel-provider-lazy-reload PROPERTIES
+                ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+        endif()
+        # Its tier comes from HIP_KERNEL_PROVIDER_test_categories_external.yaml, applied here
+        # because the label pass must run in the directory scope of the add_test().
+        if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED AND COMMAND apply_ctest_category_labels)
+            apply_ctest_category_labels("${HIPKERNELPROVIDER_CTEST_CATEGORIES_YAML}"
+                                        EXPLICIT_TESTS hip-kernel-provider-lazy-reload)
+        endif()
+
+        # The installed entry (bin/hip_kernel_provider/CTestTestfile.cmake), staged into the
+        # property ../CMakeLists.txt drains into that file, as ONE value: several value
+        # arguments would be joined with ";", which ctest cannot parse. ctest runs it from that
+        # directory, so the binary and the fixture root installed with the test descriptors are
+        # named relative to it, and the environment is the forwarded subset of TEST_ENVIRONMENT,
+        # as for the installed hip-kernel-provider-lazy-decline entry (../tests/CMakeLists.txt).
+        # The labels are those the YAML pass gives this entry in either tree, written here so
+        # the entry is tiered when that pass does not run. The escaped dots reach the file as
+        # "\\." and ctest reads them back as the regex "\.", a literal dot.
+        set(_hkp_lazy_reload_installed_environment
+            ${HKP_INSTALLED_TEST_ENVIRONMENT}
+            "HIPDNN_DESCRIPTOR_PATH=${HKP_LAZY_DECLINE_INSTALLED_ROOT}"
+            "HKP_REQUIRE_LAZY_DECLINE_ROOT=1"
+            "HKP_REQUIRE_RELOAD=1")
+        string(CONCAT _hkp_lazy_reload_installed_entry
+            "\n# The lazy runtime across plugin reloads with the LazyDecline fixture root\n"
+            "add_test(hip-kernel-provider-lazy-reload \"../hip_kernel_provider_integration_tests\" "
+            "\"--gtest_filter=IntegrationGpuLazyEngineReload.*\")\n"
+            "set_tests_properties(hip-kernel-provider-lazy-reload PROPERTIES "
+            "LABELS \"standard;comprehensive;full;pr;precheckin;integration_test;hip-kernel-provider\" "
+            "TIMEOUT 600 "
+            "SKIP_REGULAR_EXPRESSION \"No devices available\\\\. Skipping test\\\\.\" "
+            "ENVIRONMENT \"${_hkp_lazy_reload_installed_environment}\")\n")
+        set_property(GLOBAL APPEND_STRING PROPERTY
+            "EXTERNAL_TEST_INSTALL_STAGING_hip_kernel_provider"
+            "${_hkp_lazy_reload_installed_entry}")
+    endif()
     # This target links only the SDKs, not hip_kernel_provider_private, so it does not
     # inherit the provider's gate and needs the definition set directly.
     target_compile_definitions(hip_kernel_provider_integration_tests

@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "45287a85-e1c7-5527-abdd-de421e715522",
   "name": "hipkernel:gfx1250_bwd_pitch_copy",
   "graph_match": {
@@ -8,5 +8,8 @@
   "sort_kernel_catalog": {
     "default": "be065338-6ad9-5b2d-aeb7-9f803557ae7f"
   },
-  "metadata": "a6facc5c-24eb-593e-87b5-1505f24711aa"
+  "metadata": "a6facc5c-24eb-593e-87b5-1505f24711aa",
+  "operations": [
+    "sdpa_bwd"
+  ]
 }

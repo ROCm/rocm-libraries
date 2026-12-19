@@ -243,6 +243,17 @@ def load_config(path: Path) -> IngestorConfig:
         shared_workspace=engine_raw.get("shared_workspace", ""),
         slug_override=engine_raw.get("slug"),
         heuristics=_load_heuristics(engine_raw, slotted),
+        operations=(
+            _require_sequence(
+                engine_raw["operations"],
+                "engine.operations",
+                "operation names",
+                allow_null=False,
+            )
+            if "operations" in engine_raw
+            else None
+        ),
+        operations_match=_optional_operations_match(engine_raw),
     )
 
     kmd_fields = _read_kmd_fields(raw.get("kmd_fields", []), "kmd_fields")
@@ -821,6 +832,21 @@ def _require_sequence(
             f"characters, which silently does nothing."
         )
     return list(value)
+
+
+def _optional_operations_match(engine_raw: dict) -> str | None:
+    """Read ``engine.operations_match``: absent is ``None``; a present key must be a
+    string, as the loader reads the UED key through ``requireString``. Its value is
+    checked with the rest of the engine (``_check_operations_match``)."""
+    if "operations_match" not in engine_raw:
+        return None
+    value = engine_raw["operations_match"]
+    if not isinstance(value, str):
+        raise ConfigError(
+            f"engine.operations_match must be a string; got "
+            f"{type(value).__name__} ({value!r})."
+        )
+    return value
 
 
 #: The UED roles `uhd_gen promote --role` binds per arch, in the order it accepts them.
@@ -1598,6 +1624,8 @@ _KNOWN_ENGINE = frozenset(
         "slug",
         "heuristics",
         "trained_catalog_sha256",
+        "operations",
+        "operations_match",
         "trained_codegen",
     }
 )
@@ -3112,6 +3140,50 @@ def _check_emitted_identifiers(config: IngestorConfig) -> None:
             )
 
 
+def _check_operations(operations: list | None) -> None:
+    """``engine.operations`` as ``parseEngineDescriptor`` reads the UED key (RFC 0028
+    § 2.2), in its order: an empty list, an opcode outside ``OPERATIONS``, a repeat.
+    Each drops the engine at load. ``None`` is an absent key: nothing to check."""
+    if operations is None:
+        return
+    from .models import OPERATIONS
+
+    if not operations:
+        raise ConfigError(
+            "engine.operations must not be empty. The loader drops an engine whose "
+            "`operations` is an empty list; leave the key out to have the engine "
+            "considered for every graph."
+        )
+    for operation in operations:
+        if operation not in OPERATIONS:
+            raise ConfigError(
+                f"engine.operations names '{operation}', which is not in the closed "
+                f"vocabulary {OPERATIONS}. The loader drops the engine for anything "
+                f"else, including a name in the wrong case or '*'."
+            )
+    _reject_repeats(operations, "operation", "engine.operations")
+
+
+def _check_operations_match(engine) -> None:
+    """``engine.operations_match`` as ``parseEngineDescriptor`` reads the UED key, after
+    the ``operations`` checks: the key needs ``operations``, and its value is one of
+    ``OPERATIONS_MATCH``. Each drops the engine at load. ``None`` is an absent key."""
+    if engine.operations_match is None:
+        return
+    from .models import OPERATIONS_MATCH
+
+    if engine.operations is None:
+        raise ConfigError(
+            "engine.operations_match requires engine.operations. The loader drops an "
+            "engine whose UED carries `operations_match` without `operations`."
+        )
+    if engine.operations_match not in OPERATIONS_MATCH:
+        raise ConfigError(
+            f"engine.operations_match is '{engine.operations_match}'; expected one of "
+            f"{OPERATIONS_MATCH}. The loader drops the engine for anything else."
+        )
+
+
 def _validate_config(config: IngestorConfig) -> list[str]:
     """Run every pre-mint check, in order.
 
@@ -3181,5 +3253,8 @@ def _validate_config(config: IngestorConfig) -> list[str]:
                 f"closed vocabulary {NUMERICAL_NOTES}. The loader hard-rejects "
                 f"anything else, including a name in the wrong case."
             )
+
+    _check_operations(config.engine.operations)
+    _check_operations_match(config.engine)
 
     return warnings_out

@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "283f0865-6948-510e-a906-bd4a9363a504",
   "name": "hipkernel:gfx1250_sdpa_grouped_bwd",
   "sdk_version": "1.4.0",
@@ -12,5 +12,8 @@
   "metadata": "3a725b95-c5c0-5534-ac12-9908f6e65705",
   "behavior_notes": [
     "supports_graph_capture"
+  ],
+  "operations": [
+    "sdpa_bwd"
   ]
 }

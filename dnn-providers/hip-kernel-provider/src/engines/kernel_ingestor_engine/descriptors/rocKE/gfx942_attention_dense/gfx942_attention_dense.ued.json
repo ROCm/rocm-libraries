@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "a74a5afb-30c0-41c2-8006-501d2961f808",
   "name": "hipkernel:Gfx942AttentionDense",
   "sdk_version": "1.0.0",
@@ -30,5 +30,8 @@
     "use_exp2_fast",
     "lds_k_group_pad"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "sdpa"
+  ]
 }

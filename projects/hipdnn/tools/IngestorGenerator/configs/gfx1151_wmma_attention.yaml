@@ -44,6 +44,7 @@ dialect: packaged
 authored_subpath: rocKE/gfx1151_wmma_attention
 engine:
   name: hipkernel:Gfx1151WmmaAttention
+  operations: [sdpa]
   # 1.4.0: ragged Q / O address each sequence through token-unit ragged offsets
   # (ragged_offset_multiplier, RFC 0014); 1.2.0 runtime pass-by-value scales.
   # The native matcher declines override-shape graphs (1.1.0).

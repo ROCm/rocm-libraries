@@ -328,7 +328,8 @@ def test_launch_surface_profile_checks():
 def test_bundle_shape():
     _require_artifacts()
     ued, slots, kdps = _bundle()
-    assert ued["version"] == "1.1" and ued["name"] == "hipkernel:AttentionGeneralBwd"
+    assert ued["version"] == "1.2" and ued["name"] == "hipkernel:AttentionGeneralBwd"
+    assert ued["operations"] == ["sdpa_bwd"] and "operations_match" not in ued
     assert ued["sdk_version"] == "1.4.0" and ued["shared_workspace"] == "ws.bytes"
     assert [s["name"] for s in ued["slots"]] == ["prep", "main"]
     expected = {

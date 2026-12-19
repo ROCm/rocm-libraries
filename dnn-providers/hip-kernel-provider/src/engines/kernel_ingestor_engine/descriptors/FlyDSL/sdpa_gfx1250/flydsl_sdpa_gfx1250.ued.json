@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "9a774861-27c9-50b1-8a96-773d831ce4aa",
   "name": "hipkernel:flydsl_sdpa_gfx1250",
   "sdk_version": "1.6.0",
@@ -23,5 +23,8 @@
   ],
   "behavior_notes": [
     "supports_graph_capture"
+  ],
+  "operations": [
+    "sdpa"
   ]
 }

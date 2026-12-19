@@ -1,0 +1,177 @@
+{
+  "description": "The id and name of every shipped UED under src/engines/kernel_ingestor_engine/descriptors, keyed by its path below that root, captured before the UEDs gained `operations` (at develop 832f980ffa99; PReLU at develop 534812a81f54; the gfx1250 SDPA engines and the FlyDSL backward decode, direct and selective engines at develop ec3e3ee3041a). test_shipped_ued_operations.py checks that tagging moved no id or name.",
+  "engines": {
+    "FlyDSL/rmsnorm/flydsl_rmsnorm.ued.json": {
+      "id": "1b43b24d-3bfb-506c-b915-8607ec08d614",
+      "name": "hipkernel:flydsl_rmsnorm"
+    },
+    "FlyDSL/rmsnorm_bwd/flydsl_rmsnorm_bwd.ued.json": {
+      "id": "07db0797-e7ec-5adc-942a-0208b7d1d265",
+      "name": "hipkernel:flydsl_rmsnorm_bwd"
+    },
+    "FlyDSL/sdpa_aiw/flydsl_sdpa_aiw.ued.json": {
+      "id": "348dbc9e-ce31-5d7f-994f-2fd2e49ddb06",
+      "name": "hipkernel:flydsl_sdpa_aiw"
+    },
+    "FlyDSL/sdpa_bwd_decode/flydsl_sdpa_bwd_decode.ued.json": {
+      "id": "35681313-09f4-50ad-85cf-0aeb0a98f523",
+      "name": "hipkernel:flydsl_sdpa_bwd_decode"
+    },
+    "FlyDSL/sdpa_bwd_direct/flydsl_sdpa_bwd_direct.ued.json": {
+      "id": "56a4bddf-652d-5192-80bd-5958edcc4109",
+      "name": "hipkernel:flydsl_sdpa_bwd_direct"
+    },
+    "FlyDSL/sdpa_bwd_merged/flydsl_sdpa_bwd_merged.ued.json": {
+      "id": "f7ea7021-d005-538d-8db5-22a9ea6d9cd3",
+      "name": "hipkernel:flydsl_sdpa_bwd_merged"
+    },
+    "FlyDSL/sdpa_bwd_selective/flydsl_sdpa_bwd_selective.ued.json": {
+      "id": "988abc5b-7caf-5521-8378-76cf9cc5ed91",
+      "name": "hipkernel:flydsl_sdpa_bwd_selective"
+    },
+    "FlyDSL/sdpa_bwd_split/flydsl_sdpa_bwd_split.ued.json": {
+      "id": "437b907a-6fb7-5ecd-8949-a4aab90c12ea",
+      "name": "hipkernel:flydsl_sdpa_bwd_split"
+    },
+    "FlyDSL/sdpa_cdna/flydsl_sdpa_cdna.ued.json": {
+      "id": "692d2b1e-2ab7-58b5-b07b-ed0e794e9b38",
+      "name": "hipkernel:flydsl_sdpa_cdna"
+    },
+    "FlyDSL/sdpa_cdna_decode/flydsl_sdpa_cdna_decode.ued.json": {
+      "id": "acf5db6b-0bbb-5bfc-9c26-9b20ab943de1",
+      "name": "hipkernel:flydsl_sdpa_cdna_decode"
+    },
+    "FlyDSL/sdpa_cdna_dualwave/flydsl_sdpa_cdna_dualwave.ued.json": {
+      "id": "56f88e77-7bb7-59a1-8090-1b303aa72edb",
+      "name": "hipkernel:flydsl_sdpa_cdna_dualwave"
+    },
+    "FlyDSL/sdpa_dropout_mask/flydsl_sdpa_dropout_mask.ued.json": {
+      "id": "8bc0c20d-b060-573c-9875-9a4bf85f3a0b",
+      "name": "hipkernel:flydsl_sdpa_dropout_mask"
+    },
+    "FlyDSL/sdpa_gfx1250/flydsl_sdpa_gfx1250.ued.json": {
+      "id": "9a774861-27c9-50b1-8a96-773d831ce4aa",
+      "name": "hipkernel:flydsl_sdpa_gfx1250"
+    },
+    "FlyDSL/sdpa_gfx1250_prefill/flydsl_sdpa_gfx1250_prefill.ued.json": {
+      "id": "082c705c-40cb-5522-9c07-87a8e063ae82",
+      "name": "hipkernel:flydsl_sdpa_gfx1250_prefill"
+    },
+    "FlyDSL/sdpa_head_pad/flydsl_sdpa_head_pad.ued.json": {
+      "id": "f88f5fc8-235c-5cda-b3f4-1dfae8b24d4a",
+      "name": "hipkernel:flydsl_sdpa_head_pad"
+    },
+    "FlyDSL/sdpa_rdna/flydsl_sdpa_rdna.ued.json": {
+      "id": "2a208217-b77d-53d8-a467-4970f47c4986",
+      "name": "hipkernel:flydsl_sdpa_rdna"
+    },
+    "FlyDSL/sdpa_rdna_decode/flydsl_sdpa_rdna_decode.ued.json": {
+      "id": "87d4a0b4-40c8-50a0-af07-cc6e88ecd20d",
+      "name": "hipkernel:flydsl_sdpa_rdna_decode"
+    },
+    "HipGfx1250Sdpa/bwd_pitch_copy/gfx1250_bwd_pitch_copy.ued.json": {
+      "id": "45287a85-e1c7-5527-abdd-de421e715522",
+      "name": "hipkernel:gfx1250_bwd_pitch_copy"
+    },
+    "HipGfx1250Sdpa/gfx1250_sdpa_grouped_bwd.ued.json": {
+      "id": "283f0865-6948-510e-a906-bd4a9363a504",
+      "name": "hipkernel:gfx1250_sdpa_grouped_bwd"
+    },
+    "HipGfx1250Sdpa/gfx1250_sdpa_split_kv.ued.json": {
+      "id": "1d187437-511c-58cb-b542-dc97fc000542",
+      "name": "hipkernel:gfx1250_sdpa_split_kv"
+    },
+    "HipMlops/batchnorm_backward/batchnorm_backward.ued.json": {
+      "id": "4ea145fe-0c4f-41ef-bfa3-63503fb030b5",
+      "name": "hipkernel:BatchnormBackward"
+    },
+    "HipMlops/batchnorm_inference/batchnorm_inference.ued.json": {
+      "id": "b7f3d553-d83a-4799-a7ea-488db476bea3",
+      "name": "hipkernel:BatchnormInference"
+    },
+    "HipMlops/batchnorm_training/batchnorm_training.ued.json": {
+      "id": "d99582eb-4ebc-49cc-9a3e-f1da8bb08c14",
+      "name": "hipkernel:BatchnormTraining"
+    },
+    "HipMlops/layernorm_bwd/layernorm_bwd.ued.json": {
+      "id": "9b809ca2-625f-46d7-a7de-65227a8772ab",
+      "name": "hipkernel:LayernormBwd"
+    },
+    "HipMlops/layernorm_fwd/layernorm_fwd.ued.json": {
+      "id": "fa25c852-31fa-4862-8766-0c4576e8b23f",
+      "name": "hipkernel:LayernormFwd"
+    },
+    "HipMlops/prelu/prelu.ued.json": {
+      "id": "e8f454f8-b477-4402-998b-792efb3eff5b",
+      "name": "hipkernel:PRelu"
+    },
+    "HipMlops/resample_bwd/resample_bwd.ued.json": {
+      "id": "b2b8b853-3c8d-49c1-b7fa-4900dacc3f3d",
+      "name": "hipkernel:ResampleBwd"
+    },
+    "HipMlops/resample_fwd/resample_fwd.ued.json": {
+      "id": "39c6896a-f226-434e-8db3-cb4c7ccc4745",
+      "name": "hipkernel:ResampleFwd"
+    },
+    "HipMlops/rms_norm_bwd/rms_norm_bwd.ued.json": {
+      "id": "bbe2040b-f220-4284-91b1-04dfc6e6606c",
+      "name": "hipkernel:RmsNormBwd"
+    },
+    "HipMlops/rms_norm_fwd/rms_norm_fwd.ued.json": {
+      "id": "0529eade-1762-45e9-9100-73d9ba71c6e4",
+      "name": "hipkernel:RmsNormFwd"
+    },
+    "hip/standalone_pointwise/standalone_pointwise.ued.json": {
+      "id": "78b79c44-802f-4f8b-8dd1-d9c20f2f2201",
+      "name": "hipkernel:StandalonePointwise"
+    },
+    "rocKE/attention_general_bwd/attention_general_bwd.ued.json": {
+      "id": "0bd5a4d5-70c4-4e48-9da8-6edc0f174b06",
+      "name": "hipkernel:AttentionGeneralBwd"
+    },
+    "rocKE/gfx1151_wmma_attention/gfx1151_wmma_attention.ued.json": {
+      "id": "820ef272-1eba-4b45-b285-b9052d41f147",
+      "name": "hipkernel:Gfx1151WmmaAttention"
+    },
+    "rocKE/gfx1151_wmma_attention_decode/gfx1151_wmma_attention_decode.ued.json": {
+      "id": "e4eb0bd2-2325-4326-b51a-50c657784041",
+      "name": "hipkernel:Gfx1151WmmaAttentionDecode"
+    },
+    "rocKE/gfx1250_conv_dgrad_aot/gfx1250_conv_dgrad_aot.ued.json": {
+      "id": "8b71d7d1-3dae-4b17-a4c0-0c438d3ba56c",
+      "name": "hipkernel:Gfx1250ConvDgradAot"
+    },
+    "rocKE/gfx942_attention_dense/gfx942_attention_dense.ued.json": {
+      "id": "a74a5afb-30c0-41c2-8006-501d2961f808",
+      "name": "hipkernel:Gfx942AttentionDense"
+    },
+    "rocKE/gfx942_attention_unified_2d/gfx942_attention_unified_2d.ued.json": {
+      "id": "7bd1634d-b1dc-4486-a2e6-7e576b327258",
+      "name": "hipkernel:Gfx942AttentionUnified2D"
+    },
+    "rocKE/gfx942_attention_unified_3d/gfx942_attention_unified3d.ued.json": {
+      "id": "4208dcf6-3128-4146-ab2a-affa5b6ab4eb",
+      "name": "hipkernel:Gfx942AttentionUnified3d"
+    },
+    "rocKE/gfx950_attention_dense/gfx950_attention_dense.ued.json": {
+      "id": "4b3a0123-578f-4e9c-a965-b010a18ff107",
+      "name": "hipkernel:Gfx950AttentionDense"
+    },
+    "rocKE/gfx950_attention_unified_2d/gfx950_attention_unified_2d.ued.json": {
+      "id": "800f4c70-d2e0-4a34-ab93-08fb527e2d82",
+      "name": "hipkernel:Gfx950AttentionUnified2D"
+    },
+    "rocKE/gfx950_attention_unified_3d/gfx950_attention_unified_3d.ued.json": {
+      "id": "14daee8f-98ca-491f-9497-c8ad4e7eefac",
+      "name": "hipkernel:Gfx950AttentionUnified3D"
+    },
+    "rocKE/gfx950_conv_dgrad_aot/gfx950_conv_dgrad_aot.ued.json": {
+      "id": "35ec9de9-6a96-4e8d-a369-b6fd9f14060c",
+      "name": "hipkernel:Gfx950ConvDgradAot"
+    },
+    "rocKE/gfx950_conv_fwd_aot/gfx950_conv_fwd_aot.ued.json": {
+      "id": "34778a01-acef-412d-b11b-cd2ce49c565e",
+      "name": "hipkernel:Gfx950ConvFwdAot"
+    }
+  }
+}

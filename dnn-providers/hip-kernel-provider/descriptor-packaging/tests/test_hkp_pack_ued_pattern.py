@@ -19,6 +19,8 @@ import pytest
 from pack_helpers import GENERIC_TARGETS
 
 from hkp_pack.descriptors import (
+    _OPERATIONS,
+    _OPERATIONS_MATCH,
     GRAPH_MATCH_ARMS,
     UED_KEYS,
     UED_REQUIRED_KEYS,
@@ -114,8 +116,9 @@ def test_valid_fixture_conforms_to_the_schema(fixture):
 
 
 # Invalid fixtures whose defect the schema expresses: a binding, node id or opcode form,
-# a `one_of` list's length or uniqueness, an unknown key, or a missing member. The rest
-# need the op-schema registry or the whole pattern, which the schema cannot see.
+# a `one_of` list's length or uniqueness, an unknown key, a missing member, or an
+# `operations`/`operations_match` value, dependency or version. The rest need the op-schema
+# registry or the whole pattern, which the schema cannot see.
 _SCHEMA_REJECTED_FIXTURES = [
     "bad_kind",
     "binding_empty_name",
@@ -148,6 +151,19 @@ _SCHEMA_REJECTED_FIXTURES = [
     "op_not_string_or_object",
     "op_object_without_one_of",
     "operands_not_object",
+    "operations_below_version_1_2",
+    "operations_duplicate_opcode",
+    "operations_empty_below_version_1_2",
+    "operations_empty_list",
+    "operations_match_below_version_1_2",
+    "operations_match_empty_string",
+    "operations_match_not_string",
+    "operations_match_unknown_value",
+    "operations_match_unknown_without_operations",
+    "operations_match_without_operations",
+    "operations_unknown_and_duplicate",
+    "operations_unknown_opcode",
+    "operations_wildcard",
     "optional_result",
     "result_question_mark_checked_before_form",
     "results_not_object",
@@ -193,6 +209,9 @@ def test_schema_member_lists_equal_the_packer_constants():
     assert set(node["properties"]) == set(NODE_KEYS)
     assert set(node["required"]) == set(NODE_REQUIRED_KEYS)
     assert graph_match["properties"]["nodes"]["maxItems"] == MAX_PATTERN_NODES
+    assert tuple(schema["properties"]["operations"]["items"]["enum"]) == _OPERATIONS
+    assert tuple(schema["properties"]["operations_match"]["enum"]) == _OPERATIONS_MATCH
+    assert schema["dependencies"] == {"operations_match": ["operations"]}
 
 
 @pytest.mark.quick

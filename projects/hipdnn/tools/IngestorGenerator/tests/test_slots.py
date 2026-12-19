@@ -54,6 +54,8 @@ def test_unslotted_output_is_byte_identical_to_the_pre_slot_generator(
 ):
     """The fixture holds one digest per reference config of the SHA-256 of every file
     the generator wrote for it before slots existed (UUIDs pinned), C++ stubs included.
+    The two shipped attention configs carry ``operations`` (RFC 0028), so their digests
+    include their UED at 1.2 with the tag; every other file they render is unchanged.
     """
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     configs = {

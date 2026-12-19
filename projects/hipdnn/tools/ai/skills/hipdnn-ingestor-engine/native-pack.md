@@ -80,15 +80,20 @@ rather than yielding a foreign module, which every later dispatch would reuse.
 A broken descriptor presents in one of two ways, depending on whether the fault is
 caught at load time or at plan time:
 
-- **Loader-time drop — silent, and indistinguishable from a decline.**
-  `loadValidatedDescriptorSets` pre-flights each set and drops it, logging at ERROR and
-  continuing, when any graph or kernel match symbol, the engine's `native` `graph_match`
-  symbol, a dispatch symbol or a `native` heuristic's score symbol is unregistered; when the
-  engine name collides on engine id with an already-registered engine; or when the probe
-  `makeStateManager` throws, logged as `does not validate: … dropping it`. A dropped set
-  never reaches `GenericPlanBuilder`: the engine is absent from the registry and the
-  graph gets a plain "no engine" outcome that nothing in the plan result distinguishes
-  from a legitimate decline.
+- **Loader-time drop or decline — silent at plan time, indistinguishable from a decline
+  there.** The provider reads only UEDs at plugin load (RFC 0028). A UED-stage failure
+  drops the engine before its id is advertised, logging at ERROR: an unregistered
+  `native` `graph_match` symbol, or an engine name that collides on engine id with an
+  already-registered engine (both logged with `; dropping it`). The engine is then absent
+  from the registry. Every other per-set check runs when the engine completes, on its first
+  graph that passes its `operations` tag or its first by-id call: an unregistered graph or
+  kernel match symbol or dispatch symbol, no loadable pack, or a state manager or engine
+  that throws. Such a failure declines the engine for the life of the loaded plugin
+  library: its id stays advertised, applicability omits it, a by-id call reports it not
+  found, and one ERROR names the cause (`engine '<name>' declined at completion: <cause>`).
+  An unregistered `native` score symbol disables only that model, and the engine stays. In
+  every case the graph gets a plain "no engine" outcome that nothing in the plan result
+  distinguishes from a legitimate decline.
 - **Plan-time rethrow — loud.** Once a set is loaded, `GenericPlanBuilder` rethrows
   `HIPDNN_PLUGIN_STATUS_INVALID_VALUE` instead of absorbing it and trying the next
   candidate — in plan build, in the filtered path and in benchmarking alike — because
@@ -97,9 +102,10 @@ caught at load time or at plan time:
   candidate list.
 
 Triage consequence: **never classify a missing engine as a supported decline from the
-plan outcome alone.** Check the loader diagnostics for `dropping it` at ERROR and
-confirm against the loaded-descriptor inventory that the engine is present. An
-unregistered native symbol is the common cause and produces no plan-time error.
+plan outcome alone.** Check the loader diagnostics at ERROR for `dropping it` and
+`declined at completion`, and confirm against the loaded-descriptor inventory that the
+engine is present; a listed engine id proves only that its UED loaded. An unregistered
+native symbol is the common cause and produces no plan-time error.
 
 Grid/block and workspace formulas must match current source and every deciding metadata
 field. A launch-surface declaration links Python source, C++ mirror, inputs, guard and

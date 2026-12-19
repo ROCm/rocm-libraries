@@ -1,0 +1,14 @@
+{
+  "description": "An opcode outside the vocabulary: the forward convolution is `convolution`.",
+  "valid": false,
+  "error": "unknown operation 'convolution_fwd'",
+  "ued": {
+    "version": "1.2",
+    "id": "020e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_unknown_opcode",
+    "metadata": "021e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "convolution_fwd"
+    ]
+  }
+}

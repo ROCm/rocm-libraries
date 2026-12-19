@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "800f4c70-d2e0-4a34-ab93-08fb527e2d82",
   "name": "hipkernel:Gfx950AttentionUnified2D",
   "sdk_version": "1.0.0",
@@ -21,5 +21,8 @@
     "use_mfma_32x32",
     "use_transposed_qk_32x32"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "sdpa"
+  ]
 }

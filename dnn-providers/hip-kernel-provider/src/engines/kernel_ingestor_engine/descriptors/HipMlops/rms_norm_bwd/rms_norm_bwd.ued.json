@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "bbe2040b-f220-4284-91b1-04dfc6e6606c",
   "name": "hipkernel:RmsNormBwd",
   "sdk_version": "1.4.0",
@@ -17,5 +17,8 @@
     "runtime_compilation",
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "rmsnorm_bwd"
+  ]
 }

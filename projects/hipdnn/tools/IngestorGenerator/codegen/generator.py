@@ -38,6 +38,28 @@ from .models import (
 #: RFC 0021 §9: UED and KDP files that use slot members are format 1.1; every
 #: other descriptor, and every unslotted engine's, stays 1.0.
 SLOT_FILE_VERSION = "1.1"
+#: RFC 0028 § 2.2: a UED that carries `operations` (and so any `operations_match`) is
+#: format 1.2 (slotted or not). A UED takes the lowest version its members need: 1.2
+#: with `operations`, else 1.1 when slotted, else 1.0. KDP versions do not change.
+OPERATIONS_FILE_VERSION = "1.2"
+
+
+def _ued_version(config: IngestorConfig) -> str:
+    if config.engine.operations is not None:
+        return OPERATIONS_FILE_VERSION
+    return SLOT_FILE_VERSION if config.is_slotted else "1.0"
+
+
+def _emit_operations(config: IngestorConfig, ued: dict) -> None:
+    """RFC 0028 § 2: the engine's operation families and, when set, how they match a
+    graph, after the notes and before any role `uhd_gen promote` appends, so a
+    regeneration keeps a promoted file's order. An unset `operations_match` is not
+    emitted: the loader reads the absent key as `any`."""
+    if config.engine.operations is not None:
+        ued["operations"] = list(config.engine.operations)
+    if config.engine.operations_match is not None:
+        ued["operations_match"] = config.engine.operations_match
+
 
 #: Header every emitted C++/CMake file opens with. It contains ©, so emitted
 #: files are written as UTF-8.
@@ -473,7 +495,7 @@ def build_ued(config: IngestorConfig, ids: dict) -> dict:
     if config.is_slotted:
         return _build_slotted_ued(config, ids)
     ued = {
-        "version": "1.0",
+        "version": _ued_version(config),
         "id": ids["ued"],
         "name": config.engine.name,
         "sdk_version": config.engine.sdk_version,
@@ -505,6 +527,7 @@ def build_ued(config: IngestorConfig, ids: dict) -> dict:
     # `is not None`, never truthiness: an explicit `[]` is a claim and is emitted.
     if config.engine.numerical_notes is not None:
         ued["numerical_notes"] = list(config.engine.numerical_notes)
+    _emit_operations(config, ued)
     # `promote` appends a new role at the end of the document.
     for role, arches in bindings.items():
         if role != "sort_kernel_catalog":
@@ -513,10 +536,10 @@ def build_ued(config: IngestorConfig, ids: dict) -> dict:
 
 
 def _build_slotted_ued(config: IngestorConfig, ids: dict) -> dict:
-    """The slotted engine descriptor (RFC 0021 §4): version 1.1, with the KMD,
-    ranker and knobs on each slot rather than the engine."""
+    """The slotted engine descriptor (RFC 0021 §4): version 1.1 (1.2 when tagged),
+    with the KMD, ranker and knobs on each slot rather than the engine."""
     ued = {
-        "version": SLOT_FILE_VERSION,
+        "version": _ued_version(config),
         "id": ids["ued"],
         "name": config.engine.name,
         "sdk_version": config.engine.sdk_version,
@@ -542,6 +565,7 @@ def _build_slotted_ued(config: IngestorConfig, ids: dict) -> dict:
     # `is not None`, never truthiness: an explicit `[]` is a claim and is emitted.
     if config.engine.numerical_notes is not None:
         ued["numerical_notes"] = list(config.engine.numerical_notes)
+    _emit_operations(config, ued)
     return ued
 
 

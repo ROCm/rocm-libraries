@@ -4,7 +4,11 @@
 # CTest categories for the two families descriptor-packaging/cmake/HkpPackaging.cmake
 # pre-registers via add_test() rather than through a GTest binary: the hkp pytest entries
 # (hkp_register_tests) and the census entries (hkp_register_census_tests). flydsl/ adds
-# two more pytest entries of the same kind, for its drift guards.
+# two more pytest entries of the same kind, for its drift guards, and src/tests/ adds three
+# filtered runs of hip_kernel_provider_tests: the FlyDSL backward host suites, the
+# lazy-decline fixture suite (hip-kernel-provider-lazy-decline) and the shipped-tree lazy
+# runtime suite (hip-kernel-provider-lazy-shipped-host). The last reads the staged product
+# root, so it runs from standard up, not in quick or ffm-quick.
 #
 # The two pytest entries of each family run DISJOINT sets -- quick is `-m quick` (the
 # basic device-free subset: no compile, DVC content or staged shard), standard is
@@ -34,12 +38,13 @@
 # dnn-providers/cmake/Tests.cmake falls back to `ctest -L unit_test`.
 test_categories:
   quick:
-    description: "hkp descriptor-packaging pytest (no-compile subset), the descriptor census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, the FlyDSL drift-guard quick tests and the FlyDSL backward host suites"
+    description: "hkp descriptor-packaging pytest (no-compile subset), the descriptor census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, the FlyDSL drift-guard quick tests, the FlyDSL backward host suites and the lazy-decline fixture suite"
     test_patterns:
       - "hip-kernel-provider-hkp-pack-quick"
       - "hip-kernel-provider-hkp-census-.*"
       - "hip-kernel-provider-flydsl-drift-guards-quick"
       - "hip-kernel-provider-flydsl-sdpa-bwd-host"
+      - "hip-kernel-provider-lazy-decline"
     exclude_tests:
       - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
       - "hip-kernel-provider-hkp-census-gfx12(0[01]|50)-TestFlydslSdpaBwd.*"
@@ -51,12 +56,13 @@ test_categories:
       - "host"
 
   ffm-quick:
-    description: "Fast-feedback mechanism (FFM) descriptor-packaging no-compile checks, census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, FlyDSL drift-guard quick tests and FlyDSL backward host suites"
+    description: "Fast-feedback mechanism (FFM) descriptor-packaging no-compile checks, census without the gfx12 FlyDSL SDPA backward, knob-tuple and shipped engine-predictor suites, FlyDSL drift-guard quick tests, FlyDSL backward host suites and the lazy-decline fixture suite"
     test_patterns:
       - "hip-kernel-provider-hkp-pack-quick"
       - "hip-kernel-provider-hkp-census-.*"
       - "hip-kernel-provider-flydsl-drift-guards-quick"
       - "hip-kernel-provider-flydsl-sdpa-bwd-host"
+      - "hip-kernel-provider-lazy-decline"
     exclude_tests:
       - "hip-kernel-provider-hkp-census-.*KnobTuples.*"
       - "hip-kernel-provider-hkp-census-gfx12(0[01]|50)-TestFlydslSdpaBwd.*"
@@ -66,13 +72,14 @@ test_categories:
       - "ffm-full"
 
   standard:
-    description: "hkp descriptor-packaging pytest: full suite (real compile), the FlyDSL drift-guard tests outside quick, the gfx12 FlyDSL SDPA backward census and the shipped engine-predictor census"
+    description: "hkp descriptor-packaging pytest: full suite (real compile), the FlyDSL drift-guard tests outside quick, the gfx12 FlyDSL SDPA backward census, the shipped engine-predictor census and the shipped-tree lazy runtime suite"
     test_patterns:
       - "hip-kernel-provider-hkp-pack"
       - "hip-kernel-provider-flydsl-drift-guards"
       - "hip-kernel-provider-hkp-census-gfx12(0[01]|50)-TestFlydslSdpaBwd.*"
       - "hip-kernel-provider-hkp-census-gfx1250-(TestFlydslSdpaGfx1250Packs|TestFlydslSdpaGfx1250PrefillPacks|TestFlydslSdpaRdnaDecodePacks|TestFlydslModelBinding).*"
       - "hip-kernel-provider-hkp-census-.*-TestShippedEnginePredictors.*"
+      - "hip-kernel-provider-lazy-shipped-host"
     labels:
       - "unit_test"
       - "hip-kernel-provider"

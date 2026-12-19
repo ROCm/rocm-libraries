@@ -8,6 +8,9 @@
 
 engine:
   name: hipkernel:BatchnormInference
+  # Both arms: the engine also serves BatchnormInferenceAttributesVarianceExt graphs
+  # (the batchnorm_inference_variance pack below).
+  operations: [batchnorm_inference, batchnorm_inference_variance_ext]
   sdk_version: "1.4.0"
   behavior_notes: [runtime_compilation, supports_graph_capture]
   # No kernel uses atomics, and each cross-workgroup reduction is a later launch in a

@@ -122,6 +122,42 @@ NUMERICAL_NOTES: tuple[str, ...] = (
     "strict_nan_prop",
 )
 
+#: ``OperationFamily.hpp``'s ``OPERATION_FAMILIES`` opcodes, the vocabulary of UED
+#: ``operations`` (RFC 0028 § 2.3), in ``NodeAttributes`` enumerator order.
+#: ``hkp_pack.descriptors._OPERATIONS`` is the packer's copy; tests pin both to the header.
+OPERATIONS: tuple[str, ...] = (
+    "batchnorm_inference",
+    "pointwise",
+    "batchnorm_bwd",
+    "batchnorm",
+    "convolution",
+    "convolution_bwd_data",
+    "convolution_bwd_filter",
+    "batchnorm_inference_variance_ext",
+    "matmul",
+    "rmsnorm",
+    "layernorm",
+    "sdpa",
+    "block_scale_dequantize",
+    "block_scale_quantize",
+    "sdpa_bwd",
+    "custom_op",
+    "rmsnorm_bwd",
+    "reduction",
+    "resample",
+    "layernorm_bwd",
+    "resample_bwd",
+    "moe_grouped_matmul",
+    "moe_grouped_matmul_bwd",
+    "gdn",
+    "kda",
+)
+
+#: ``Descriptors.hpp`` ``OperationsMatch``, the values of UED ``operations_match``:
+#: ``any`` (the loader's default) considers the engine when one graph node's family is
+#: in ``operations``, ``only`` when the graph holds a node and every node's is.
+OPERATIONS_MATCH: tuple[str, ...] = ("any", "only")
+
 #: RFC 0021 §4: a slot name is a lowercase identifier, unique within the engine.
 #: ``global`` is reserved, since RFC 0004 owns ``global.`` knobs.
 SLOT_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -504,6 +540,13 @@ class EngineSpec:
     #: that keeps them would leave a stale model ranking silently; the regeneration gates
     #: (tests/test_trained_rankers.py) fail instead.
     trained_catalog_sha256: dict[str, str] = field(default_factory=dict)
+    #: RFC 0028 § 2: the operation families (opcodes of ``OPERATIONS``) the engine
+    #: serves. ``None`` is an absent key: the UED carries no ``operations`` and the
+    #: engine is considered for every graph. A list is emitted and moves the UED to 1.2.
+    operations: list[str] | None = None
+    #: UED ``operations_match`` (``OPERATIONS_MATCH``); valid only with ``operations``.
+    #: ``None`` is an absent key, which the loader reads as ``any``; a value is emitted.
+    operations_match: str | None = None
     #: ``engine.trained_codegen``: arch -> ``{llvm_flavor, sha256}``, `tools/codegen_fingerprint.py`'s
     #: hash of the LLVM IR the catalog's kernels lowered to when those models were trained.
     #: The catalog fingerprint hashes descriptor fields only, so a builder or lowering edit

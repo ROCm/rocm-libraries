@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "b2b8b853-3c8d-49c1-b7fa-4900dacc3f3d",
   "name": "hipkernel:ResampleBwd",
   "sdk_version": "1.4.0",
@@ -17,5 +17,8 @@
     "runtime_compilation",
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "resample_bwd"
+  ]
 }

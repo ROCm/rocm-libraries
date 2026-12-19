@@ -67,7 +67,12 @@ two kinds. In short:
    prints the engine name. Descriptors reach the plugin directory through the `ALL` descriptor
    staging and packaging targets; a build restricted to a target list can register fewer
    engines than exist. The engine's packs must be staged through the normal packaging path,
-   under the descriptor root its build uses.
+   under the descriptor root its build uses. A listing proves only that the engine's UED
+   parsed: the provider reads the engine's other descriptors (KMD, packs, models) at its
+   first graph or by-id call, and a failure there declines the engine with one ERROR,
+   `engine '<engine>' declined at completion: <cause>` ([triage.md](triage.md)). When the
+   engine's UED carries `operations`, the operation families it serves, a graph with no node
+   of a listed family never reaches it.
 4. **Applicability.** The engine serves the corpus graphs: corpus_gen offers every proposed
    problem to it on the GPU, and keeps what it serves.
 5. **Correctness verdicts.** Every timed candidate carries `numerically_valid` (true, false or

@@ -1,0 +1,14 @@
+{
+  "description": "`operations` arrives in UED 1.2, so a 1.1 document that uses it is mislabelled.",
+  "valid": false,
+  "error": "declares version 1.1 but uses 'operations'; 'operations' requires version 1.2",
+  "ued": {
+    "version": "1.1",
+    "id": "060e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_below_version_1_2",
+    "metadata": "061e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "sdpa"
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "description": "`operations_match` is `any` or `only`; any other string is refused.",
+  "valid": false,
+  "error": "unknown operations_match 'none'",
+  "ued": {
+    "version": "1.2",
+    "id": "0b0e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_match_unknown_value",
+    "metadata": "0b1e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "pointwise"
+    ],
+    "operations_match": "none"
+  }
+}

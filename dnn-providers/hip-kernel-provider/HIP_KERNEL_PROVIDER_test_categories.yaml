@@ -14,14 +14,14 @@
 # category execution model.
 # Tier behaviour (cumulative — each tier is a superset of the ones below it):
 #   - quick: host unit tests only. Excludes Comprehensive* and Full* parameterised
-#     expansions, Standard*-prefixed expansions, and every FlyDSL device suite
+#     expansions, Standard*-prefixed expansions, every FlyDSL device suite
 #     (TestGpuFlydsl*, IntegrationGpuFlydsl*, with or without an instantiation prefix),
-#     plus the standalone-pointwise device suite.
-#   - standard: quick coverage plus the standalone-pointwise and FlyDSL device tests: the Standard*-prefixed
-#     expansions and the unprefixed TestGpuFlydsl* / IntegrationGpuFlydsl* cases, at
-#     small shapes that give per-feature signal on every PR, and the knob-query
-#     concurrency storm (IntegrationGpuKnobQueryConcurrency). Excludes Comprehensive*
-#     and Full* parameterised expansions.
+#     the standalone-pointwise device suite, and the named lazy-engine suites listed below.
+#   - standard: quick coverage plus the standalone-pointwise and FlyDSL device tests: the
+#     Standard*-prefixed expansions and the unprefixed TestGpuFlydsl* / IntegrationGpuFlydsl*
+#     cases, at small shapes that give per-feature signal on every PR, the knob-query
+#     concurrency storm (IntegrationGpuKnobQueryConcurrency), and the named lazy-engine
+#     suites. Excludes Comprehensive* and Full* parameterised expansions.
 #   - comprehensive: standard + quick coverage, plus Comprehensive* parameterised
 #     expansions and the long-running device tests and sweeps.
 #   - full: all tests (non-Full + Full* parameterised expansions), excluding
@@ -41,13 +41,22 @@
 # because they have different GTest naming conventions.
 #
 # Excluded from quick and ffm-quick: disabled tests, the higher tiers' expansions, every
-# FlyDSL device suite, the standalone-pointwise device suite, and the FlyDSL SDPA backward
-# Philox host suite, which reads the loaded aiw pack set and the staged shard and so is not
-# a basic test, and the knob-query concurrency storm (16 threads x 3000 queries on one
-# GPU graph), which runs from standard up.
-# A gtest full name is "Suite.Case" or "Prefix/Suite.Case/Param", so
-# "TestGpuFlydsl*" matches a bare suite and "*/TestGpuFlydsl*" a prefixed one; the same holds
-# for IntegrationGpuFlydsl*.
+# FlyDSL device suite, the standalone-pointwise device suite, the knob-query concurrency
+# storm (16 threads x 3000 queries on one GPU graph), which runs from standard up, and eight
+# suites that are not basic tests, excluded by name because a plain TEST/TEST_F suite carries
+# no instantiation prefix:
+# - TestFlydslSdpaBwdPhiloxForward, which reads the loaded aiw pack set and the staged shard;
+# - TestLazyShippedEngineSelection and TestLazyShippedIngestorEngine (RFC 0028 lazy engine
+#   loading), which load or complete engines across every descriptor root, the shipped
+#   descriptor tree included where the test binary adds it, and build engines for every
+#   architecture it claims, and TestAsmSdpaShippedL1Catalog, which reads every shipped L1;
+# - TestLazyHostOnlyCompletion, which calls the HIP runtime through its interposers and
+#   completes every engine a Container query considers, the shipped tree's included;
+# - TestGpuLazyPlanRestore, IntegrationGpuLazyEngineReload and TestGpuContainerAsmL1Roots,
+#   which need a device.
+# A gtest full name is "Suite.Case" or "Prefix/Suite.Case/Param", so "TestGpuFlydsl*" matches
+# a bare suite and "*/TestGpuFlydsl*" a prefixed one; the same holds for IntegrationGpuFlydsl*
+# and IntegrationGpuLazyEngineReload*.
 _quick_excludes: &quick_excludes
   - "*DISABLED*"
   - "Comprehensive*"
@@ -61,10 +70,17 @@ _quick_excludes: &quick_excludes
   - "TestFlydslSdpaBwdPhiloxForward*"
   - "*TestFlydslSdpaObjectGraphs*"
   - "IntegrationGpuKnobQueryConcurrency*"
+  - "TestLazyShipped*"
+  - "TestAsmSdpaShippedL1Catalog*"
+  - "TestGpuLazyPlanRestore*"
+  - "TestGpuContainerAsmL1Roots*"
+  - "TestLazyHostOnlyCompletion*"
+  - "IntegrationGpuLazyEngineReload*"
+  - "*/IntegrationGpuLazyEngineReload*"
 
 test_categories:
   quick:
-    description: "Fast sanity checks (target: < 5 min) - host unit tests only: excludes standalone-pointwise and FlyDSL device suites and Standard*, Comprehensive* and Full* parameterised expansions"
+    description: "Fast sanity checks (target: < 5 min) - host unit tests only: excludes standalone-pointwise and FlyDSL device suites, the named suites that read the shipped descriptor tree, call the HIP runtime or need a device, and Standard*, Comprehensive* and Full* parameterised expansions"
     test_patterns:
       - "*"
     exclude: *quick_excludes
@@ -74,7 +90,7 @@ test_categories:
       - "smoke"
 
   standard:
-    description: "Pre-checkin validation (cumulative: runs quick coverage plus standalone-pointwise and FlyDSL device tests and Standard* expansions) - excludes Comprehensive* and Full* parameterised expansions"
+    description: "Pre-checkin validation (cumulative: runs quick coverage plus standalone-pointwise and FlyDSL device tests, the named suites quick excludes and Standard* expansions) - excludes Comprehensive* and Full* parameterised expansions"
     test_patterns:
       - "*"
     exclude:

@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "87d4a0b4-40c8-50a0-af07-cc6e88ecd20d",
   "name": "hipkernel:flydsl_sdpa_rdna_decode",
   "sdk_version": "1.6.0",
@@ -34,5 +34,8 @@
   "behavior_notes": [
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "sdpa"
+  ]
 }

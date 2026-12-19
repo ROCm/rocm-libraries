@@ -865,16 +865,24 @@ jobs:
   # architecture a FlyDSL UED binds an L1 for. TestFlydslModelBinding, the trained kernel
   # rankers (L2) of the same shards, rides along.
   #
-  # The census is host-only: it reads the packed shards and runs no device code, so no GPU is
-  # needed. Only the census binary and the product shards it depends on are built, but they
-  # still compile the provider's HIP code once per architecture, hence the large runner. rocKE
-  # stays off (its default): its L1s are not gated here yet.
+  # The same shards carry the shipped-tree checks of lazy engine loading (RFC 0028 § 7.1): the
+  # hip-kernel-provider-lazy-shipped-host entry runs TestLazyShippedEngineSelection (census,
+  # operation-tag mis-tag guard, zero-non-UED-at-load) over the multi-arch production root,
+  # and hip-kernel-provider-hkp-pack-quick runs the descriptor-packaging pytest quick set,
+  # whose shipped-UED census reads the source tree. No other lane packs every architecture.
+  #
+  # Everything here is host-only: the checks read the packed shards and run no device code,
+  # so no GPU is needed. The census binary, hip_kernel_provider_tests and the product shards
+  # they depend on are built, and the shards still compile the provider's HIP code once per
+  # architecture, hence the large runner. rocKE stays off (its default): its L1s are not
+  # gated here yet.
   hipdnn-linux-l1-census:
     name: HipDNN Linux L1 Census
     needs: changes
     if: needs.changes.outputs.run == 'true'
     runs-on: az-linux-scale-rocm-default-prod
-    # The first run took 5 min 20 s (build 52 s); the margin covers a cold runner.
+    # The first run, census binary only, took 5 min 20 s (build 52 s); the margin covers a
+    # cold runner and the build of hip_kernel_provider_tests.
     timeout-minutes: 60
     steps:
       - name: Checkout repository
@@ -1006,10 +1014,11 @@ jobs:
             -DHIPKERNELPROVIDER_MIN_PACKAGING_PROBES=1
 
       # Configure registers a census entry only for an architecture whose product shard it
-      # wires, so an architecture it dropped would leave the run below green without it.
-      # Checked before the build, which is the expensive part, and counted from ctest's JSON
-      # listing rather than its human-readable summary.
-      - name: Check every L1 architecture has a census entry
+      # wires, and the lazy-loading entry only where the product pack is wired, so an entry
+      # it dropped would leave the run below green without it. Checked before the build,
+      # which is the expensive part, and counted from ctest's JSON listing rather than its
+      # human-readable summary.
+      - name: Check every L1 architecture has a census entry, and the lazy-loading and pytest entries exist
         run: |
           set -euo pipefail
           IFS=';' read -ra archs <<< "$L1_ARCHS"
@@ -1019,18 +1028,28 @@ jobs:
               | jq -e '.tests | length == 1' > /dev/null \
               || { echo "no TestShippedEnginePredictors census entry for $arch" >&2; exit 1; }
           done
+          for entry in hip-kernel-provider-lazy-shipped-host hip-kernel-provider-hkp-pack-quick; do
+            ctest --test-dir build -N --show-only=json-v1 -R "^${entry}\$" \
+              | jq -e '.tests | length == 1' > /dev/null \
+              || { echo "no $entry entry" >&2; exit 1; }
+          done
 
-      # The census binary depends on hkp_packaging_product, so this also packs every shard.
+      # The census binary and hip_kernel_provider_tests depend on hkp_packaging_product, so
+      # this also packs every shard. The pytest entry needs no build.
       - name: Build
-        run: cmake --build build --target hip_kernel_provider_census_tests
+        run: cmake --build build --target hip_kernel_provider_census_tests hip_kernel_provider_tests
 
       # Each architecture's census entries and the controls that show each entry can fail
       # (-control-unvisited, -absent-root, -unexpected-stamp, -unregistered-case), from
-      # _hkp_add_census_entry in descriptor-packaging/cmake/HkpPackaging.cmake.
+      # _hkp_add_census_entry in descriptor-packaging/cmake/HkpPackaging.cmake, and the pytest
+      # quick set. Then the lazy-loading entry, verbose so its gtest counts reach the log; it
+      # fails on any skipped case or an empty selection (src/tests/CMakeLists.txt).
       - name: Run tests
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error --parallel 16 \
-            -R '^hip-kernel-provider-hkp-census-gfx[0-9a-f]+-(TestShippedEnginePredictors|TestFlydslModelBinding)(-control-(unvisited|absent-root|unexpected-stamp|unregistered-case))?$'
+            -R '^(hip-kernel-provider-hkp-census-gfx[0-9a-f]+-(TestShippedEnginePredictors|TestFlydslModelBinding)(-control-(unvisited|absent-root|unexpected-stamp|unregistered-case))?|hip-kernel-provider-hkp-pack-quick)$'
+          ctest --test-dir build -V --no-tests=error \
+            -R '^hip-kernel-provider-lazy-shipped-host$'
 
   hipdnn_build_summary:
     name: hipDNN Superbuild Summary
