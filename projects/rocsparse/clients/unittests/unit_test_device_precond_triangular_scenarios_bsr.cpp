@@ -749,7 +749,7 @@ TEST_F(PrecondTriangularScenariosBsr, ic0_workflow_values)
 // ---------------------------------------------------------------------------
 
 // The pairs that compute correctly today. bsrsv and bsrsm take the analysis of the
-// other routines (and run without a zero pivot of their own, which a non unit solve
+// other routines (bsrsm then runs without a zero pivot of its own, which a non unit solve
 // without a zero does not touch); bsrilu0 never looks at the analysis of bsrsm, and
 // bsric0 at neither bsrsm nor bsrilu0, so these run a full analysis.
 TEST_F(PrecondTriangularScenariosBsr, reuse_of_another_analysis)
@@ -767,9 +767,9 @@ TEST_F(PrecondTriangularScenariosBsr, reuse_of_another_analysis)
         ASSERT_NO_FATAL_FAILURE(check_reuse(handle, producer, consumer));
 }
 
-// A reused analysis leaves the routine without a zero pivot of its own: the structural
-// zero that the analysis found is reported by the routine that made it only, in host and
-// in device memory.
+// A reused analysis leaves bsrsm without a zero pivot of its own: the structural zero
+// that the bsrsv analysis found is reported by bsrsv only, in host and in device memory.
+// bsrsv rebuilds its zero pivot from the reused bsrsm analysis.
 TEST_F(PrecondTriangularScenariosBsr, reused_analysis_loses_the_structural_pivot)
 {
     const int32_t r = 2;
@@ -789,12 +789,7 @@ TEST_F(PrecondTriangularScenariosBsr, reused_analysis_loses_the_structural_pivot
             device_vector<double> x(b), y(p.n());
             ASSERT_EQ(p.sv_solve(p.A, x, y), rocsparse_status_success);
             check(p.bsrsm_pivot(), is(r), "bsrsm_zero_pivot after its analysis");
-            check(p.bsrsv_pivot(),
-                  known_defect(no_pivot,
-                               r,
-                               "the reused analysis does not give bsrsv a zero pivot, so the "
-                               "structural zero stays with bsrsm"),
-                  "bsrsv_zero_pivot after the solve");
+            check(p.bsrsv_pivot(), is(r), "bsrsv_zero_pivot after the solve");
         }
         {
             SCOPED_TRACE("bsrsm reusing bsrsv");
@@ -1124,9 +1119,10 @@ TEST_F(PrecondTriangularScenariosBsr, first_of_several_zero_pivots)
 }
 
 // The numerical zero pivot belongs to the values solved with: once the zero on the
-// diagonal is replaced, the next solve reports none. A reused analysis finds the existing
-// one and returns without resetting it; a forced analysis of the new values resets it,
-// which is how a caller recovers today.
+// diagonal is replaced, the next solve reports none. bsrsv resets it in every reused
+// analysis and solve. A reused analysis of bsrsm finds the existing one and returns
+// without resetting it, and its non unit solve only lowers it; a forced analysis of the new values
+// resets it, which is how a bsrsm caller recovers today.
 TEST_F(PrecondTriangularScenariosBsr, numerical_pivot_of_older_values)
 {
     const auto regular = test_matrix();
@@ -1144,19 +1140,22 @@ TEST_F(PrecondTriangularScenariosBsr, numerical_pivot_of_older_values)
         ASSERT_NO_FATAL_FAILURE(p.set_values(&regular.val));
         ASSERT_EQ(solve(p, r, p.A), rocsparse_status_success);
         check(solve_pivot(p, r),
-              known_defect(1,
-                           no_pivot,
-                           "the solve only lowers the zero pivot, so the one of the earlier "
-                           "values stays"),
+              r == routine::bsrsv
+                  ? is(no_pivot)
+                  : known_defect(1,
+                                 no_pivot,
+                                 "the solve only lowers the zero pivot, so the one of the "
+                                 "earlier values stays"),
               "zero pivot of the solve with the zero replaced");
         ASSERT_EQ(analyse_triangle(p, r, p.A, rocsparse_analysis_policy_reuse),
                   rocsparse_status_success);
         ASSERT_EQ(solve(p, r, p.A), rocsparse_status_success);
         check(solve_pivot(p, r),
-              known_defect(1,
-                           no_pivot,
-                           "the reused analysis keeps the zero pivot, which the solve only "
-                           "lowers"),
+              r == routine::bsrsv ? is(no_pivot)
+                                  : known_defect(1,
+                                                 no_pivot,
+                                                 "the reused analysis keeps the zero pivot, "
+                                                 "which the solve only lowers"),
               "zero pivot after a reused analysis and solve");
         ASSERT_EQ(analyse_triangle(p, r, p.A, rocsparse_analysis_policy_force),
                   rocsparse_status_success);
@@ -1167,7 +1166,8 @@ TEST_F(PrecondTriangularScenariosBsr, numerical_pivot_of_older_values)
 
 // bsrsv and bsrsm keep one zero pivot for both triangles of the mat_info, and the
 // documentation makes it the pivot of the matrix: the structural zero of the upper
-// triangle is still reported after an analysis of the unit lower triangle.
+// triangle is still reported after an analysis of the unit lower triangle. bsrsv reports
+// it again because its solve with U rebuilds the structural zeros of U.
 TEST_F(PrecondTriangularScenariosBsr, pivot_of_one_triangle_survives_the_other)
 {
     const int32_t row = 2;
@@ -1184,10 +1184,12 @@ TEST_F(PrecondTriangularScenariosBsr, pivot_of_one_triangle_survives_the_other)
                   rocsparse_status_success);
         ASSERT_EQ(solve(p, r, p.U), rocsparse_status_success);
         check(solve_pivot(p, r),
-              known_defect(no_pivot,
-                           row,
-                           "the analysis of the unit lower triangle resets the zero pivot that "
-                           "the routine keeps for both triangles"),
+              r == routine::bsrsv
+                  ? is(row)
+                  : known_defect(no_pivot,
+                                 row,
+                                 "the analysis of the unit lower triangle resets the zero pivot "
+                                 "that the routine keeps for both triangles"),
               "zero pivot after the analysis of L and the solve with U");
     }
 }
@@ -1247,10 +1249,12 @@ TEST_F(PrecondTriangularScenariosBsr, unit_solve_keeps_the_non_unit_pivot)
                   rocsparse_status_success);
         ASSERT_EQ(solve(p, r, p.A), rocsparse_status_success);
         check(solve_pivot(p, r),
-              known_defect(no_pivot,
-                           row,
-                           "the unit diagonal solve resets the zero pivot, and the non unit "
-                           "solve does not record the missing block again"),
+              r == routine::bsrsv
+                  ? is(row)
+                  : known_defect(no_pivot,
+                                 row,
+                                 "the unit diagonal solve resets the zero pivot, and the non "
+                                 "unit solve does not record the missing block again"),
               "zero pivot after the unit and the non unit solve");
     }
 }
@@ -1688,6 +1692,73 @@ TEST_F(PrecondTriangularScenariosBsr, conjugate_transpose)
 }
 
 // ---------------------------------------------------------------------------
+// bsrsv after a reused analysis
+// ---------------------------------------------------------------------------
+
+// A reused analysis gives bsrsv a zero pivot of its own, which the unit diagonal solve
+// resets.
+TEST_F(PrecondTriangularScenariosBsr, bsrsv_unit_solve_after_a_reused_analysis)
+{
+    block_problem p(handle, test_matrix(), rocsparse_index_base_zero);
+    ASSERT_NO_FATAL_FAILURE(p.init());
+    ASSERT_EQ(p.ilu0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
+    ASSERT_EQ(p.sv_analysis(p.L, rocsparse_analysis_policy_reuse), rocsparse_status_success);
+    const auto            b = right_hand_side(p.n());
+    device_vector<double> x(b), y(sentinel(p.n()));
+    ASSERT_EQ(p.sv_solve(p.L, x, y), rocsparse_status_success);
+    expect_close(to_host(y),
+                 host_lower_solve(p.scalar, b, 1, rocsparse_diag_type_unit),
+                 tolerance<double>(max_row_length(p.scalar)));
+    check(p.bsrsv_pivot(), is(no_pivot), "bsrsv_zero_pivot after the solve with L");
+}
+
+// A zero on the diagonal of a diagonal block is recorded into the zero pivot that the
+// reused analysis gives bsrsv.
+TEST_F(PrecondTriangularScenariosBsr, bsrsv_numerical_zero_after_a_reused_analysis)
+{
+    const int32_t r = 1;
+    block_problem p(
+        handle, with_zero_in_diagonal_block(test_matrix(), r, 0), rocsparse_index_base_zero);
+    ASSERT_NO_FATAL_FAILURE(p.init());
+    ASSERT_EQ(p.sm_analysis(p.A, rocsparse_analysis_policy_force), rocsparse_status_success);
+    ASSERT_EQ(p.sv_analysis(p.A, rocsparse_analysis_policy_reuse), rocsparse_status_success);
+    const auto            b = right_hand_side(p.n());
+    device_vector<double> x(b), y(p.n());
+    ASSERT_EQ(p.sv_solve(p.A, x, y), rocsparse_status_success);
+    check(p.bsrsv_pivot(), is(r), "bsrsv_zero_pivot after the solve");
+}
+
+namespace
+{
+    // bsrsv reuses the analysis of `owner`, a forced analysis of `forced` (the owner or
+    // bsrsv) follows, and the other routine computes.
+    void
+        check_forced_analysis_of_shared_data(rocsparse_handle handle, routine owner, routine forced)
+    {
+        block_problem p(handle, test_matrix(), rocsparse_index_base_zero);
+        ASSERT_NO_FATAL_FAILURE(p.init());
+        ASSERT_EQ(analyse(p, owner, rocsparse_analysis_policy_force), rocsparse_status_success);
+        ASSERT_EQ(p.sv_analysis(p.A, rocsparse_analysis_policy_reuse), rocsparse_status_success);
+        ASSERT_EQ(analyse(p, forced, rocsparse_analysis_policy_force), rocsparse_status_success);
+        ASSERT_NO_FATAL_FAILURE(p.set_values());
+        ASSERT_NO_FATAL_FAILURE(
+            check_compute(p, forced == routine::bsrsv ? owner : routine::bsrsv));
+    }
+}
+
+// A forced analysis of bsrsv drops the analysis it reused instead of deleting it, so the
+// owner keeps computing with it.
+TEST_F(PrecondTriangularScenariosBsr, forced_bsrsv_analysis_after_reusing_bsrsm)
+{
+    check_forced_analysis_of_shared_data(handle, routine::bsrsm, routine::bsrsv);
+}
+
+TEST_F(PrecondTriangularScenariosBsr, forced_bsrsv_analysis_after_reusing_bsrilu0)
+{
+    check_forced_analysis_of_shared_data(handle, routine::bsrilu0, routine::bsrsv);
+}
+
+// ---------------------------------------------------------------------------
 // Sequences that crash or use freed memory
 // ---------------------------------------------------------------------------
 
@@ -1706,39 +1777,6 @@ TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsrilu0_reusing_a_bsric0_analysis
 TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsric0_reusing_a_bsrsv_analysis)
 {
     ASSERT_NO_FATAL_FAILURE(check_reuse(handle, routine::bsrsv, routine::bsric0));
-}
-
-// The unit diagonal solve of bsrsv resets the zero pivot, which the reused analysis
-// never allocated.
-TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsrsv_unit_solve_after_a_reused_analysis)
-{
-    block_problem p(handle, test_matrix(), rocsparse_index_base_zero);
-    ASSERT_NO_FATAL_FAILURE(p.init());
-    ASSERT_EQ(p.ilu0_analysis(rocsparse_analysis_policy_force), rocsparse_status_success);
-    ASSERT_EQ(p.sv_analysis(p.L, rocsparse_analysis_policy_reuse), rocsparse_status_success);
-    const auto            b = right_hand_side(p.n());
-    device_vector<double> x(b), y(sentinel(p.n()));
-    ASSERT_EQ(p.sv_solve(p.L, x, y), rocsparse_status_success);
-    expect_close(to_host(y),
-                 host_lower_solve(p.scalar, b, 1, rocsparse_diag_type_unit),
-                 tolerance<double>(max_row_length(p.scalar)));
-    check(p.bsrsv_pivot(), is(no_pivot), "bsrsv_zero_pivot after the solve with L");
-}
-
-// A zero on the diagonal of a diagonal block is recorded into the zero pivot of bsrsv,
-// which the reused analysis never allocated.
-TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsrsv_numerical_zero_after_a_reused_analysis)
-{
-    const int32_t r = 1;
-    block_problem p(
-        handle, with_zero_in_diagonal_block(test_matrix(), r, 0), rocsparse_index_base_zero);
-    ASSERT_NO_FATAL_FAILURE(p.init());
-    ASSERT_EQ(p.sm_analysis(p.A, rocsparse_analysis_policy_force), rocsparse_status_success);
-    ASSERT_EQ(p.sv_analysis(p.A, rocsparse_analysis_policy_reuse), rocsparse_status_success);
-    const auto            b = right_hand_side(p.n());
-    device_vector<double> x(b), y(p.n());
-    ASSERT_EQ(p.sv_solve(p.A, x, y), rocsparse_status_success);
-    check(p.bsrsv_pivot(), is(r), "bsrsv_zero_pivot after the solve");
 }
 
 // bsrsm dereferences the analysis it does not have, without an analysis and after
@@ -1772,44 +1810,16 @@ TEST_F(PrecondTriangularScenariosBsr, DISABLED_bsrsm_after_bsrsm_clear)
     EXPECT_EQ(to_host(X), sentinel(b.size()));
 }
 
-namespace
-{
-    // bsrsv reuses the analysis of `owner`; a forced analysis of `deleter` (the owner or
-    // bsrsv) then deletes it while the other routine still uses it, and the destructor
-    // of the mat_info deletes it again.
-    void check_forced_analysis_of_shared_data(rocsparse_handle handle,
-                                              routine          owner,
-                                              routine          deleter)
-    {
-        block_problem p(handle, test_matrix(), rocsparse_index_base_zero);
-        ASSERT_NO_FATAL_FAILURE(p.init());
-        ASSERT_EQ(analyse(p, owner, rocsparse_analysis_policy_force), rocsparse_status_success);
-        ASSERT_EQ(p.sv_analysis(p.A, rocsparse_analysis_policy_reuse), rocsparse_status_success);
-        ASSERT_EQ(analyse(p, deleter, rocsparse_analysis_policy_force), rocsparse_status_success);
-        ASSERT_NO_FATAL_FAILURE(p.set_values());
-        ASSERT_NO_FATAL_FAILURE(
-            check_compute(p, deleter == routine::bsrsv ? owner : routine::bsrsv));
-    }
-}
-
+// A forced analysis of the owner deletes the analysis that bsrsv still uses, and the
+// destructor of the mat_info deletes it again.
 TEST_F(PrecondTriangularScenariosBsr, DISABLED_forced_bsrsm_analysis_after_bsrsv_reused_it)
 {
     check_forced_analysis_of_shared_data(handle, routine::bsrsm, routine::bsrsm);
 }
 
-TEST_F(PrecondTriangularScenariosBsr, DISABLED_forced_bsrsv_analysis_after_reusing_bsrsm)
-{
-    check_forced_analysis_of_shared_data(handle, routine::bsrsm, routine::bsrsv);
-}
-
 TEST_F(PrecondTriangularScenariosBsr, DISABLED_forced_bsrilu0_analysis_after_bsrsv_reused_it)
 {
     check_forced_analysis_of_shared_data(handle, routine::bsrilu0, routine::bsrilu0);
-}
-
-TEST_F(PrecondTriangularScenariosBsr, DISABLED_forced_bsrsv_analysis_after_reusing_bsrilu0)
-{
-    check_forced_analysis_of_shared_data(handle, routine::bsrilu0, routine::bsrsv);
 }
 
 TEST_F(PrecondTriangularScenariosBsr, DISABLED_forced_bsric0_analysis_after_bsrsv_reused_it)

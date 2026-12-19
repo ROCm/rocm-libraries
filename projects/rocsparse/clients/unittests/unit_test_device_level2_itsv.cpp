@@ -1073,8 +1073,8 @@ namespace
                 {
                     SCOPED_TRACE(::testing::Message() << "device " << device << ", tolerance "
                                                       << with_tol << ", history " << history);
-                    device_csr<float>    dA(A);
-                    device_vector<float> dx(x), dy(std::vector<float>(m, 0.0f)),
+                    device_csr<float, int32_t, int32_t> dA(A);
+                    device_vector<float>                dx(x), dy(std::vector<float>(m, 0.0f)),
                         dalpha(std::vector<float>(1, alpha));
                     ASSERT_TRUE(dA.ok() && dx.ptr && dy.ptr && dalpha.ptr);
 

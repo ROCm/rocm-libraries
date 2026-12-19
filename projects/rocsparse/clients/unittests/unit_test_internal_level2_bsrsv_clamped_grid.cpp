@@ -42,12 +42,20 @@
 // LargeGrid caps a 100,000 block-row solve at 20,000 blocks, a grid larger
 // than the device holds resident, so each block owns more than one row group.
 // A grid-stride loop hangs on it; a hang shows up as the test timing out.
+// LargeGridWide runs the same chain through the bsrsv templates at
+// (int64_t, int32_t), which launch only the wide kernels, with rocsparse_int
+// of either width.
+//
+// Pivot puts a numerically zero diagonal block past the first chunk of a
+// one-block grid, so only the chunk walk reports it.
 //
 #include "unit_test_utils.hpp"
 
 #include "rocsparse.h"
 #include "rocsparse_bsrsv.hpp"
+#include "rocsparse_bsrsv_info.hpp"
 #include "rocsparse_handle.hpp"
+#include "rocsparse_mat_info.hpp"
 #include "unit_test_grid_clamp.hpp"
 
 #include <gtest/gtest.h>
@@ -55,6 +63,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 using namespace rocsparse_ut;
@@ -319,6 +328,113 @@ namespace
         }
     }
 
+    // Analyses and solves A through the bsrsv templates at (int64_t, int32_t)
+    // with maxGridSize[0] set to cap, and checks y against the host solve.
+    void check_clamped_wide_solve(rocsparse_handle       handle,
+                                  const BlockBidiagonal& A,
+                                  rocsparse_fill_mode    fill,
+                                  int64_t                cap)
+    {
+        const int32_t mb   = static_cast<int32_t>(A.mb);
+        const int64_t nnzb = A.nnzb();
+
+        device_vector<int64_t> d_row_ptr{std::vector<int64_t>(A.row_ptr.begin(), A.row_ptr.end())};
+        device_vector<int32_t> d_col_ind{std::vector<int32_t>(A.col_ind.begin(), A.col_ind.end())};
+        device_vector<double>  d_val{A.val};
+        ASSERT_TRUE(d_row_ptr.ptr && d_col_ind.ptr && d_val.ptr);
+
+        const size_t        n = static_cast<size_t>(A.mb) * A.bd;
+        std::vector<double> hx(n);
+        for(size_t i = 0; i < n; ++i)
+        {
+            hx[i] = static_cast<double>(i % 7 + 1);
+        }
+        device_vector<double> d_x{hx};
+        device_vector<double> d_y{std::vector<double>(n, -99.0)};
+        ASSERT_TRUE(d_x.ptr && d_y.ptr);
+
+        BsrsvDescriptors owner;
+        ASSERT_EQ(rocsparse_create_mat_descr(&owner.descr), rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_mat_info(&owner.info), rocsparse_status_success);
+        const rocsparse_mat_descr descr = owner.descr;
+        const rocsparse_mat_info  info  = owner.info;
+        ASSERT_EQ(rocsparse_set_mat_fill_mode(descr, fill), rocsparse_status_success);
+
+        size_t buffer_size = 0;
+        ASSERT_EQ((rocsparse::bsrsv_buffer_size_template<double, int64_t, int32_t>(
+                      handle,
+                      A.dir,
+                      rocsparse_operation_none,
+                      mb,
+                      nnzb,
+                      descr,
+                      d_val.ptr,
+                      d_row_ptr.ptr,
+                      d_col_ind.ptr,
+                      A.bd,
+                      info,
+                      &buffer_size)),
+                  rocsparse_status_success);
+        device_vector<char> buffer(std::max<size_t>(buffer_size, 1));
+        ASSERT_TRUE(buffer.ptr);
+
+        const ScopedMaxGridSizeX clamp(handle, static_cast<int>(cap));
+
+        ASSERT_EQ((rocsparse::bsrsv_analysis_template<double, int64_t, int32_t>(
+                      handle,
+                      A.dir,
+                      rocsparse_operation_none,
+                      mb,
+                      nnzb,
+                      descr,
+                      d_val.ptr,
+                      d_row_ptr.ptr,
+                      d_col_ind.ptr,
+                      A.bd,
+                      info,
+                      info->get_bsrsv_info(),
+                      rocsparse_analysis_policy_force,
+                      rocsparse_solve_policy_auto,
+                      buffer.ptr)),
+                  rocsparse_status_success);
+
+        const double               alpha     = 1.5;
+        const rocsparse_bsrsv_info container = info->get_bsrsv_info();
+        ASSERT_EQ((rocsparse::bsrsv_solve_core<double, int64_t, int32_t>(
+                      handle,
+                      A.dir,
+                      rocsparse_operation_none,
+                      mb,
+                      nnzb,
+                      &alpha,
+                      descr,
+                      d_val.ptr,
+                      d_row_ptr.ptr,
+                      d_col_ind.ptr,
+                      A.bd,
+                      info->get_bsrsv_info(rocsparse_operation_none, fill),
+                      container->get_indextype(),
+                      static_cast<int32_t*>(container->get_position()),
+                      d_x.ptr,
+                      d_y.ptr,
+                      rocsparse_solve_policy_auto,
+                      buffer.ptr)),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        ASSERT_EQ(container->get_indextype(), rocsparse_indextype_i32);
+        ASSERT_NE(container->get_position(), nullptr);
+        EXPECT_EQ(to_host(static_cast<const int32_t*>(container->get_position()), 1)[0],
+                  std::numeric_limits<int32_t>::max());
+
+        const std::vector<double> ref = A.solve(alpha, hx, rocsparse_operation_none);
+        const std::vector<double> got = to_host(d_y);
+        for(size_t i = 0; i < n; ++i)
+        {
+            ASSERT_NEAR(got[i], ref[i], 1e-12 * std::max(1.0, std::abs(ref[i]))) << "entry " << i;
+        }
+    }
+
     // Blocks of the unclamped solve grid: one wavefront per block row.
     int64_t solve_grid(rocsparse_handle handle, rocsparse_int mb)
     {
@@ -340,6 +456,11 @@ namespace
 
     class BsrsvClampedGridLarge : public HandleTest,
                                   public ::testing::WithParamInterface<rocsparse_fill_mode>
+    {
+    };
+
+    class BsrsvClampedGridLargeWide : public HandleTest,
+                                      public ::testing::WithParamInterface<rocsparse_fill_mode>
     {
     };
 }
@@ -419,3 +540,136 @@ TEST_P(BsrsvClampedGridLarge, matches_reference)
 INSTANTIATE_TEST_SUITE_P(BsrsvClampedGridLarge,
                          BsrsvClampedGridLarge,
                          ::testing::Values(rocsparse_fill_mode_lower, rocsparse_fill_mode_upper));
+
+TEST_P(BsrsvClampedGridLargeWide, matches_reference)
+{
+    constexpr rocsparse_int MB  = 100000;
+    constexpr int64_t       CAP = 20000;
+
+    const BlockBidiagonal A(MB, 2, rocsparse_direction_row, GetParam());
+
+    ASSERT_GT(solve_grid(handle, MB), CAP);
+    // A compute unit holds at most maxThreadsPerMultiProcessor threads, so
+    // some blocks of the capped grid only start once others have finished.
+    ASSERT_GT(CAP,
+              static_cast<int64_t>(handle->properties.multiProcessorCount)
+                  * handle->properties.maxThreadsPerMultiProcessor / SOLVE_BLOCKSIZE);
+
+    ASSERT_NO_FATAL_FAILURE(check_clamped_wide_solve(handle, A, GetParam(), CAP));
+}
+
+INSTANTIATE_TEST_SUITE_P(BsrsvClampedGridLargeWide,
+                         BsrsvClampedGridLargeWide,
+                         ::testing::Values(rocsparse_fill_mode_lower, rocsparse_fill_mode_upper));
+
+namespace
+{
+    class BsrsvClampedGridPivot : public HandleTest
+    {
+    };
+
+    // Block row singular_row of an 8 block-row matrix of 2-by-2 blocks has a
+    // numerically zero diagonal, which only the solve can find. Solves A with
+    // maxGridSize[0] = 1 and returns the zero pivot rocsparse_bsrsv_zero_pivot
+    // reports.
+    void clamped_zero_pivot(rocsparse_handle    handle,
+                            rocsparse_fill_mode fill,
+                            rocsparse_int       singular_row,
+                            rocsparse_int&      position)
+    {
+        BlockBidiagonal A(8, 2, rocsparse_direction_row, fill);
+        const size_t    blk  = static_cast<size_t>(A.bd) * A.bd;
+        const size_t    diag = (fill == rocsparse_fill_mode_lower)
+                                   ? static_cast<size_t>(A.row_ptr[singular_row + 1] - 1)
+                                   : static_cast<size_t>(A.row_ptr[singular_row]);
+        for(rocsparse_int bi = 0; bi < A.bd; ++bi)
+        {
+            A.val[diag * blk + static_cast<size_t>(bi) * A.bd + bi] = 0.0;
+        }
+
+        device_vector<rocsparse_int> d_row_ptr{A.row_ptr};
+        device_vector<rocsparse_int> d_col_ind{A.col_ind};
+        device_vector<double>        d_val{A.val};
+        const size_t                 n = static_cast<size_t>(A.mb) * A.bd;
+        device_vector<double>        d_x{std::vector<double>(n, 1.0)};
+        device_vector<double>        d_y{std::vector<double>(n, -99.0)};
+        ASSERT_TRUE(d_row_ptr.ptr && d_col_ind.ptr && d_val.ptr && d_x.ptr && d_y.ptr);
+
+        BsrsvDescriptors owner;
+        ASSERT_EQ(rocsparse_create_mat_descr(&owner.descr), rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_mat_info(&owner.info), rocsparse_status_success);
+        ASSERT_EQ(rocsparse_set_mat_fill_mode(owner.descr, fill), rocsparse_status_success);
+
+        size_t buffer_size = 0;
+        ASSERT_EQ(rocsparse_dbsrsv_buffer_size(handle,
+                                               A.dir,
+                                               rocsparse_operation_none,
+                                               A.mb,
+                                               A.nnzb(),
+                                               owner.descr,
+                                               d_val,
+                                               d_row_ptr,
+                                               d_col_ind,
+                                               A.bd,
+                                               owner.info,
+                                               &buffer_size),
+                  rocsparse_status_success);
+        device_vector<char> buffer(std::max<size_t>(buffer_size, 1));
+        ASSERT_TRUE(buffer.ptr);
+
+        const ScopedMaxGridSizeX clamp(handle, 1);
+        ASSERT_EQ(rocsparse_dbsrsv_analysis(handle,
+                                            A.dir,
+                                            rocsparse_operation_none,
+                                            A.mb,
+                                            A.nnzb(),
+                                            owner.descr,
+                                            d_val,
+                                            d_row_ptr,
+                                            d_col_ind,
+                                            A.bd,
+                                            owner.info,
+                                            rocsparse_analysis_policy_force,
+                                            rocsparse_solve_policy_auto,
+                                            buffer.ptr),
+                  rocsparse_status_success);
+
+        const double alpha = 1.0;
+        ASSERT_EQ(rocsparse_dbsrsv_solve(handle,
+                                         A.dir,
+                                         rocsparse_operation_none,
+                                         A.mb,
+                                         A.nnzb(),
+                                         &alpha,
+                                         owner.descr,
+                                         d_val,
+                                         d_row_ptr,
+                                         d_col_ind,
+                                         A.bd,
+                                         owner.info,
+                                         d_x,
+                                         d_y,
+                                         rocsparse_solve_policy_auto,
+                                         buffer.ptr),
+                  rocsparse_status_success);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        position = -2;
+        EXPECT_EQ(rocsparse_bsrsv_zero_pivot(handle, owner.info, &position),
+                  rocsparse_status_zero_pivot);
+    }
+}
+
+// With block_dim 2 a wave64 launch takes the shared kernel and a wave32 launch
+// the general one. A 128-thread block solves the first 4 map slots on wave32
+// and 2 on wave64, so the singular rows sit past them: lower row 6 is map slot
+// 6, and upper row 1 is map slot 6 as well. Only the walk over the later
+// chunks reaches them.
+TEST_F(BsrsvClampedGridPivot, zero_pivot_past_first_chunk)
+{
+    rocsparse_int position = -2;
+    ASSERT_NO_FATAL_FAILURE(clamped_zero_pivot(handle, rocsparse_fill_mode_lower, 6, position));
+    EXPECT_EQ(position, 6);
+    ASSERT_NO_FATAL_FAILURE(clamped_zero_pivot(handle, rocsparse_fill_mode_upper, 1, position));
+    EXPECT_EQ(position, 1);
+}

@@ -37,6 +37,12 @@ if(BUILD_CLIENTS_ONLY)
   return()
 endif()
 
+# Both unit-test binaries compile library translation units and call the
+# library, so rocsparse_int must have the library's width, as in clients/tests.
+if(BUILD_ROCSPARSE_ILP64)
+  add_compile_options(-Drocsparse_ILP64)
+endif()
+
 # Unit-test sources (the tests themselves + a minimal gtest main).
 #
 # Per-area host-only tests are added from cmake/unit_tests_<area>.cmake; see the
@@ -221,7 +227,8 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_SOURCES
   # ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES).
   unit_test_internal_level1_gthr_grids.cpp
   # --- AISPARSE-656: bsrsv solve with a clamped grid ------------------------
-  # Drives the public rocsparse_dbsrsv_* entry points; no compile-in TUs.
+  # Drives the public rocsparse_dbsrsv_* entry points, and the bsrsv templates
+  # compiled in through ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES.
   unit_test_internal_level2_bsrsv_clamped_grid.cpp
   # Residual in-scope internal-routine coverage: device __global__ wrappers for
   # collective/atomic/hash device helpers, plus host-path primitive helpers.
@@ -483,6 +490,19 @@ set(ROCSPARSE_UNIT_TEST_DEVICE_LIB_SOURCES
   # header, called by nothing in the library and hidden in librocsparse
   # (AISPARSE-921).
   ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_internal_spmat_print.cpp
+  # bsrsv analysis, buffer-size and solve templates are hidden in librocsparse.
+  # The analysis reuse test and L2DeviceBsrsv call them, so these TUs are
+  # compiled into the test instead of exporting the symbols. Their hidden
+  # callees (csrsv analysis and the gather / csr2coo helpers it uses) come
+  # along with them.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_bsrsv_analysis.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_bsrsv_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_bsrsv_solve.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_csrsv_analysis.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_csrsv_analysis_kernels.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level2/rocsparse_csrsv_buffer_size.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/level1/rocsparse_gthr.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../library/src/conversion/rocsparse_gcsr2coo.cpp
 )
 
 # Keep f32 subnormals in convert_array, as library/CMakeLists.txt does for the library.
