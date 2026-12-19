@@ -578,3 +578,146 @@ TEST(CachingLibraryTest, TopUpUpgradesAlreadyRetAllForEqualSizedResult)
     EXPECT_EQ(sub->calls.load(), callsAfterTopUp)
         << "repeating N+1 should reuse upgraded cache entry instead of rescanning sub-library";
 }
+
+
+namespace
+{
+    // Returns empty results for findTopSolutions / findTopSolutionsGroupedGemm
+    // and GEMM_TYPE_ONLY_NO_RANKING findAllSolutions, while returning one
+    // solution for a full GEMM_TYPE_ONLY findAllSolutions search.
+    class EmptyTopSolutionsSubLibrary : public ContractionLibrary
+    {
+    public:
+        mutable std::atomic<int> topCalls{0};
+        mutable std::atomic<int> groupedTopCalls{0};
+        mutable std::atomic<int> noRankingAllCalls{0};
+        mutable std::atomic<int> fullAllCalls{0};
+
+        std::shared_ptr<ContractionSolution> getSolutionByIndex(ContractionProblemGemm const&,
+                                                                 Hardware const&,
+                                                                 int) const override
+        {
+            return {};
+        }
+        std::shared_ptr<ContractionSolution>
+            findBestSolution(ContractionProblemGemm const&, Hardware const&, double*) const override
+        {
+            return {};
+        }
+        SolutionVector<ContractionSolution>
+            findTopSolutions(ContractionProblemGemm const&, Hardware const&, int) const override
+        {
+            topCalls.fetch_add(1, std::memory_order_relaxed);
+            return {};
+        }
+        SolutionVector<ContractionSolution>
+            findTopSolutionsGroupedGemm(std::vector<ContractionProblemGemm> const&,
+                                        Hardware const&,
+                                        int) const override
+        {
+            groupedTopCalls.fetch_add(1, std::memory_order_relaxed);
+            return {};
+        }
+        SolutionSet<ContractionSolution>
+            findAllSolutions(ContractionProblemGemm const&,
+                             Hardware const&,
+                             SolutionLibrarySearchType searchType
+                             = SolutionLibrarySearchType::DEFAULT) const override
+        {
+            if(searchType == SolutionLibrarySearchType::GEMM_TYPE_ONLY_NO_RANKING)
+            {
+                noRankingAllCalls.fetch_add(1, std::memory_order_relaxed);
+                return {};
+            }
+            fullAllCalls.fetch_add(1, std::memory_order_relaxed);
+            return {makeSolution("full_sol", 1)};
+        }
+        SolutionSet<ContractionSolution>
+            findAllSolutionsGroupedGemm(std::vector<ContractionProblemGemm> const&,
+                                        Hardware const&,
+                                        SolutionLibrarySearchType
+                                        = SolutionLibrarySearchType::DEFAULT) const override
+        {
+            return {};
+        }
+        std::string type() const override
+        {
+            return "EmptyTopSolutionsSub";
+        }
+        std::string description() const override
+        {
+            return "EmptyTopSolutionsSub";
+        }
+    };
+} // namespace
+
+TEST(CachingLibraryTest, FindTopSolutionsCachesEmptyResult)
+{
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = problemWithSmCountTarget(64);
+
+    auto sub     = std::make_shared<EmptyTopSolutionsSubLibrary>();
+    auto caching = std::make_shared<CachingLibrary<ContractionProblemGemm>>(sub);
+
+    EXPECT_TRUE(caching->findTopSolutions(problem, device, 1).empty());
+    EXPECT_TRUE(caching->findTopSolutions(problem, device, 1).empty());
+    EXPECT_TRUE(caching->findTopSolutions(problem, device, 8).empty());
+    EXPECT_EQ(sub->topCalls.load(), 1)
+        << "empty findTopSolutions result should be cached with alreadyRetAll=true";
+}
+
+TEST(CachingLibraryTest, FindTopSolutionsZeroRequestDoesNotPoisonCache)
+{
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = problemWithSmCountTarget(64);
+
+    auto sub     = std::make_shared<TenSolutionSubLibrary>();
+    auto caching = std::make_shared<CachingLibrary<ContractionProblemGemm>>(sub);
+
+    EXPECT_TRUE(caching->findTopSolutions(problem, device, 0).empty());
+    EXPECT_EQ(sub->calls.load(), 0);
+
+    auto found = caching->findTopSolutions(problem, device, 3);
+    EXPECT_EQ(found.size(), 3u);
+    EXPECT_EQ(sub->calls.load(), 1);
+}
+
+TEST(CachingLibraryTest, FindTopSolutionsGroupedGemmCachesEmptyResult)
+{
+    const AMDGPU                        device = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    std::vector<ContractionProblemGemm> problems{problemWithSmCountTarget(64)};
+
+    auto sub     = std::make_shared<EmptyTopSolutionsSubLibrary>();
+    auto caching = std::make_shared<CachingLibrary<ContractionProblemGemm>>(sub);
+
+    EXPECT_TRUE(caching->findTopSolutionsGroupedGemm(problems, device, 1).empty());
+    EXPECT_TRUE(caching->findTopSolutionsGroupedGemm(problems, device, 8).empty());
+    EXPECT_EQ(sub->groupedTopCalls.load(), 1)
+        << "empty grouped findTopSolutions result should be cached with alreadyRetAll=true";
+}
+
+TEST(CachingLibraryTest, FindAllSolutionsNoRankingCachesEmptyWithoutAffectingFullSearch)
+{
+    const AMDGPU device  = makeDevice(_MI350_CHIP_ID, _SPX_CU, "mi350spx");
+    auto         problem = problemWithSmCountTarget(64);
+
+    auto sub     = std::make_shared<EmptyTopSolutionsSubLibrary>();
+    auto caching = std::make_shared<CachingLibrary<ContractionProblemGemm>>(sub);
+
+    EXPECT_TRUE(caching
+                    ->findAllSolutions(
+                        problem, device, SolutionLibrarySearchType::GEMM_TYPE_ONLY_NO_RANKING)
+                    .empty());
+    EXPECT_TRUE(caching
+                    ->findAllSolutions(
+                        problem, device, SolutionLibrarySearchType::GEMM_TYPE_ONLY_NO_RANKING)
+                    .empty());
+    EXPECT_EQ(sub->noRankingAllCalls.load(), 1)
+        << "empty GEMM_TYPE_ONLY_NO_RANKING result should be cached";
+
+    // Full GEMM_TYPE_ONLY search must still query the sub-library and return its solutions.
+    auto full = caching->findAllSolutions(
+        problem, device, SolutionLibrarySearchType::GEMM_TYPE_ONLY);
+    EXPECT_EQ(full.size(), 1u);
+    EXPECT_EQ(sub->fullAllCalls.load(), 1);
+}
