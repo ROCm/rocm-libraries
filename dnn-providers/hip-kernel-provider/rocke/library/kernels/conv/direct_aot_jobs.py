@@ -2486,11 +2486,30 @@ _FWD_GR_SPLITC = tuple(
     for sc in (4, 8)
 )
 
+# Channel counts off the chunk (the 56-channel groups, c_tail): wider k tiles,
+# up to one 64-wide tile per group, so every staged X window feeds 2-4x the
+# MFMAs of the 16-wide tile and is fetched once per group instead of once per
+# k tile (the 16-wide cell spends about half of a workgroup's life waiting for
+# its first chunk). Stride 1, W % 8 == 0 forms only.
+_FWD_GR_WIDE_CT = tuple(
+    dict(_FWD_GR16, c_tail=True, **kw)
+    for kw in (
+        dict(tile_k=32),
+        dict(tile_k=64),
+        dict(tile_k=64, waves_m=2, waves_n=2),
+        dict(tile_k=64, waves_m=4, waves_n=1),
+        dict(tile_k=64, tile_i=4, waves_m=2, waves_n=2),
+        dict(tile_k=64, tile_i=16, waves_m=2, waves_n=4),
+        dict(tile_k=64, atom="32x32x16", lds_pad=8),
+    )
+)
+
 _NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
     DIRECT_NCHW_FWD: {
         (3, 3, 1, 1, 1): _with_w_tail(dict(_FWD_GR16, c_tail=True), _FWD_GR32)
         + (dict(_FWD_CM_K32, grouped=True),)
-        + _with_w_tail(*_FWD_GR_SPLITC),
+        + _with_w_tail(*_FWD_GR_SPLITC)
+        + _FWD_GR_WIDE_CT,
         (3, 3, 1, 1, 2): _with_w_tail(dict(_FWD_GR16_S2, c_tail=True), _FWD_GR32_S2),
     },
     DIRECT_NCHW_DGRAD: {
