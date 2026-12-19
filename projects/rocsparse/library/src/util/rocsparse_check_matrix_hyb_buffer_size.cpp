@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -244,6 +244,7 @@ rocsparse_status rocsparse_check_matrix_hyb_buffer_size(rocsparse_handle        
                                                         rocsparse_fill_mode     uplo,
                                                         rocsparse_storage_mode  storage,
                                                         size_t*                 buffer_size)
+try
 {
     ROCSPARSE_ROUTINE_TRACE;
 
@@ -288,4 +289,8 @@ rocsparse_status rocsparse_check_matrix_hyb_buffer_size(rocsparse_handle        
 
     *buffer_size = rocsparse::max(ell_buffer_size, coo_buffer_size);
     return rocsparse_status_success;
+}
+catch(...)
+{
+    RETURN_ROCSPARSE_EXCEPTION();
 }

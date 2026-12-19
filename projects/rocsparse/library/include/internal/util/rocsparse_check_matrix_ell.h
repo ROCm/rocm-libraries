@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -57,16 +57,21 @@ extern "C" {
 *  @param[in]
 *  idx_base    \ref rocsparse_index_base_zero or \ref rocsparse_index_base_one.
 *  @param[in]
-*  matrix_type \ref rocsparse_matrix_type_general, \ref rocsparse_matrix_type_symmetric,
-*              \ref rocsparse_matrix_type_hermitian, or \ref rocsparse_matrix_type_triangular.
+*  matrix_type \ref rocsparse_matrix_type_general. The other matrix types return
+*              \ref rocsparse_status_invalid_value.
 *  @param[in]
 *  uplo        \ref rocsparse_fill_mode_lower or \ref rocsparse_fill_mode_upper.
 *  @param[in]
-*  storage     \ref rocsparse_storage_mode_sorted or \ref rocsparse_storage_mode_sorted.
+*  storage     \ref rocsparse_storage_mode_sorted or \ref rocsparse_storage_mode_unsorted.
 *  @param[out]
 *  buffer_size number of bytes of the temporary storage buffer required by
 *              rocsparse_scheck_matrix_ell(), rocsparse_dcheck_matrix_ell(),
 *              rocsparse_ccheck_matrix_ell(), and rocsparse_zcheck_matrix_ell().
+*              The size depends on \p storage and can be larger for
+*              \ref rocsparse_storage_mode_unsorted, so query it with the storage mode
+*              that is passed to the check. The size can be 0, for example for an empty
+*              matrix; rocsparse_Xcheck_matrix_ell() still requires a non-null
+*              \p temp_buffer, and any valid device pointer works.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
@@ -74,6 +79,9 @@ extern "C" {
 *  \retval rocsparse_status_invalid_size \p m, \p n, or \p ell_width is invalid.
 *  \retval rocsparse_status_invalid_pointer \p ell_val, \p ell_col_ind, or \p buffer_size pointer
 *          is invalid.
+*  \retval rocsparse_status_not_implemented \p storage is \ref rocsparse_storage_mode_unsorted,
+*          \p m is at least 1, and \p ell_width is above 2^32 - 4096, which needs a 64-bit
+*          \c rocsparse_int.
 */
 /**@{*/
 
@@ -163,16 +171,18 @@ rocsparse_status rocsparse_zcheck_matrix_ell_buffer_size(rocsparse_handle       
 *  @param[in]
 *  idx_base    \ref rocsparse_index_base_zero or \ref rocsparse_index_base_one.
 *  @param[in]
-*  matrix_type \ref rocsparse_matrix_type_general, \ref rocsparse_matrix_type_symmetric,
-*              \ref rocsparse_matrix_type_hermitian, or \ref rocsparse_matrix_type_triangular.
+*  matrix_type \ref rocsparse_matrix_type_general. The other matrix types return
+*              \ref rocsparse_status_invalid_value.
 *  @param[in]
 *  uplo        \ref rocsparse_fill_mode_lower or \ref rocsparse_fill_mode_upper.
 *  @param[in]
-*  storage     \ref rocsparse_storage_mode_sorted or \ref rocsparse_storage_mode_sorted.
+*  storage     \ref rocsparse_storage_mode_sorted or \ref rocsparse_storage_mode_unsorted.
 *  @param[out]
 *  data_status modified to indicate the status of the data.
 *  @param[in]
-*  temp_buffer temporary storage buffer allocated by the user.
+*  temp_buffer temporary storage buffer allocated by the user, of the size returned by
+*              rocsparse_Xcheck_matrix_ell_buffer_size(). It must not be nullptr, even when
+*              that size is 0; any valid device pointer works then.
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
@@ -180,6 +190,9 @@ rocsparse_status rocsparse_zcheck_matrix_ell_buffer_size(rocsparse_handle       
 *  \retval rocsparse_status_invalid_size \p m, \p n, or \p ell_width is invalid.
 *  \retval rocsparse_status_invalid_pointer \p ell_val, \p ell_col_ind, \p temp_buffer, or \p data_status pointer
 *          is invalid.
+*  \retval rocsparse_status_not_implemented \p storage is \ref rocsparse_storage_mode_unsorted,
+*          \p m is at least 1, and \p ell_width is above 2^32 - 4096, which needs a 64-bit
+*          \c rocsparse_int.
 */
 /**@{*/
 
