@@ -869,14 +869,14 @@ struct rocblas_hipblaslt_plan_cache
     }
 
     // The cache of this handle, created on first use. nullptr when the cache is off:
-    // ROCBLAS_HIPBLASLT_PLAN_CACHE=0, or hipBLASLt runtime tuning, where the heuristic's answer
-    // can change between calls; or when there is no memory to create it.
+    // ROCBLAS_HIPBLASLT_PLAN_CACHE_DISABLE=1, or hipBLASLt runtime tuning, where the
+    // heuristic's answer can change between calls; or when there is no memory to create it.
     static rocblas_hipblaslt_plan_cache* get_plan_cache(rocblas_handle handle)
     {
         static const bool enabled = [] {
-            const char* cache     = getenv("ROCBLAS_HIPBLASLT_PLAN_CACHE");
+            const char* disable   = getenv("ROCBLAS_HIPBLASLT_PLAN_CACHE_DISABLE");
             const char* tuning    = getenv("HIPBLASLT_TUNING_MODE");
-            const bool  cache_off = cache && cache[0] == '0';
+            const bool  cache_off = disable && disable[0] == '1';
             const bool  tuning_on = tuning && tuning[0] && strcmp(tuning, "off") != 0;
             return !cache_off && !tuning_on;
         }();
