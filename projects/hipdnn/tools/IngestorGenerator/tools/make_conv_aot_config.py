@@ -138,6 +138,7 @@ DIRECT_KNOB_FIELDS = {
     "waves_per_eu": 0,
     "group_merge": 1,
     "split_c": 1,
+    "runtime_pad": 0,
     "prefetch_rows": 0,
     "w_fold": 0,
 }
@@ -236,6 +237,7 @@ ENGINE_KNOBS = (
     "waves_per_eu",
     "group_merge",
     "split_c",
+    "runtime_pad",
     "prefetch_rows",
     "w_fold",
 )
@@ -266,10 +268,11 @@ _DIRECT_VARIANT_NAMES = {
     "grouped_halo": "gfx950_conv_fwd_aot_groupedhalo_{dtype}_{instance_id}",
     "win": "gfx950_conv_fwd_aot_dwwin_{dtype}_{instance_id}",
 }
-#: The generator variant of a group-merged implicit-GEMM instance and of a
-#: split-C non-grouped one.
+#: The generator variant of a group-merged implicit-GEMM instance, of a split-C
+#: non-grouped one and of a runtime-pad non-grouped one.
 _MERGED_VARIANT_NAME = "gfx950_conv_fwd_aot_merged_{dtype}_{instance_id}"
 _SPLIT_C_VARIANT_NAME = "gfx950_conv_fwd_aot_nongroupedsplit_{dtype}_{instance_id}"
+_RUNTIME_PAD_VARIANT_NAME = "gfx950_conv_fwd_aot_nongroupedrp_{dtype}_{instance_id}"
 #: The dispatch a split-C pack names (``hipkernel.gfx950_conv_fwd_aot.split_c_dispatch``):
 #: its kernels launch twice, the conv pass and the fold, so its handler declares
 #: the launches ``conv`` and ``reduce`` and every other pack keeps the engine's
@@ -291,7 +294,11 @@ def spec_order(spec) -> tuple:
     if not spec.is_direct:
         return MERGED_SPEC_ORDER if spec.is_merged else SPEC_ORDER
     order = DIRECT_SPEC_ORDER + DIRECT_VARIANT_FIELDS[spec.direct_variant]
-    return order + ("split_c",) if spec.is_split_c else order
+    if spec.is_split_c:
+        return order + ("split_c",)
+    if spec.is_runtime_pad:
+        return order + ("runtime_pad",)
+    return order
 
 
 def instance_spec(identity_dict: dict):
@@ -428,7 +435,10 @@ def build_config(
             members = [
                 s
                 for s in shards[shard]
-                if s.is_direct and s.direct_variant in group and not s.is_split_c
+                if s.is_direct
+                and s.direct_variant in group
+                and not s.is_split_c
+                and not s.is_runtime_pad
             ]
             if members:
                 variants.append(
@@ -442,6 +452,11 @@ def build_config(
         if split:
             variants.append(
                 _variant(_SPLIT_C_VARIANT_NAME, spec_order(split[0]), split)
+            )
+        runtime = [s for s in shards[shard] if s.is_runtime_pad]
+        if runtime:
+            variants.append(
+                _variant(_RUNTIME_PAD_VARIANT_NAME, spec_order(runtime[0]), runtime)
             )
         defaults = {
             "kind": "rocke",

@@ -89,6 +89,15 @@ void rocke_dconv_emit_params(rocke_ir_builder_t* b,
                              const char* direction,
                              const rocke_type_t* io_type)
 {
+    rocke_dconv_emit_params_ex(b, params, direction, io_type, false);
+}
+
+void rocke_dconv_emit_params_ex(rocke_ir_builder_t* b,
+                                rocke_dconv_params_t* params,
+                                const char* direction,
+                                const rocke_type_t* io_type,
+                                bool runtime_pad)
+{
     dconv_ptr_decl_t decl;
     memset(params, 0, sizeof(*params));
     if(direction == NULL)
@@ -128,9 +137,11 @@ void rocke_dconv_emit_params(rocke_ir_builder_t* b,
         {"p_X_stride_n", &params->p_B_stride_n},
         {"p_X_stride_hi", &params->p_B_stride_hi},
         {"p_X_stride_wi", &params->p_B_stride_wi},
+        {"p_pH", &params->p_pH},
+        {"p_pW", &params->p_pW},
     };
     rocke_conv_arg_list_t abi;
-    if(!rocke_conv_direct_arg_names(direction, &abi))
+    if(!rocke_conv_direct_arg_names_ex(direction, runtime_pad, &abi))
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "direct conv has no %s kernel", direction);
         return;
