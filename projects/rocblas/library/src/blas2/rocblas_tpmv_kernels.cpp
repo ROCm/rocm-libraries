@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -23,18 +23,9 @@
 #include "../blas1/rocblas_copy.hpp"
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_tpmv.hpp"
 #include "utility.hpp"
-
-#ifdef tmpv_calc_upperat
-#error tmpv_calc_upperat is already defined
-#endif
-#define tmpv_calc_upperat(_i, _j) ((size_t(_j) * ((_j) + 1)) / 2 + (_i))
-
-#ifdef tmpv_calc_lowerat
-#error tmpv_calc_lowerat is already defined
-#endif
-#define tmpv_calc_lowerat(_i, _j) (size_t(_j) * n + ((_i) - (_j)) - ((size_t(_j) - 1) * (_j)) / 2)
 
 template <rocblas_int NB, typename T>
 ROCBLAS_KERNEL_ILF void rocblas_tpmvn_kernel_calc(bool        is_upper,
@@ -52,7 +43,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvn_kernel_calc(bool        is_upper,
         T res = x[tid * incx];
         if(is_upper)
         {
-            size_t index = tmpv_calc_upperat(tid, tid);
+            int64_t index = rocblas_packed_triangle_upper_index(tid, tid);
             if(!is_unit_diag)
             {
                 res *= AP[index];
@@ -68,9 +59,9 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvn_kernel_calc(bool        is_upper,
             if(!is_unit_diag)
             {
                 //cppcheck-suppress duplicateExpression
-                res *= AP[tmpv_calc_lowerat(tid, tid)];
+                res *= AP[rocblas_packed_triangle_lower_index(n, tid, tid)];
             }
-            size_t index = tid;
+            int64_t index = tid;
             for(rocblas_int col = 0; col < tid; ++col, index += n - col)
             {
                 res += AP[index] * x[col * incx];
@@ -97,7 +88,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvc_kernel_calc(bool        is_upper,
         T res = x[tid * incx];
         if(is_upper)
         {
-            size_t index = tmpv_calc_upperat(tid, tid);
+            int64_t index = rocblas_packed_triangle_upper_index(tid, tid);
             if(!is_unit_diag)
             {
                 res *= conj(AP[index]);
@@ -110,7 +101,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvc_kernel_calc(bool        is_upper,
         }
         else
         {
-            size_t index = tmpv_calc_lowerat(tid, tid);
+            int64_t index = rocblas_packed_triangle_lower_index(n, tid, tid);
             if(!is_unit_diag)
             {
                 //cppcheck-suppress duplicateExpression
@@ -145,7 +136,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvt_kernel_calc(bool        is_upper,
         res = x[tid * incx];
         if(is_upper)
         {
-            size_t index = tmpv_calc_upperat(tid, tid);
+            int64_t index = rocblas_packed_triangle_upper_index(tid, tid);
             if(!is_unit_diag)
             {
                 res *= AP[index];
@@ -159,7 +150,7 @@ ROCBLAS_KERNEL_ILF void rocblas_tpmvt_kernel_calc(bool        is_upper,
         }
         else
         {
-            size_t index = tmpv_calc_lowerat(tid, tid);
+            int64_t index = rocblas_packed_triangle_lower_index(n, tid, tid);
             if(!is_unit_diag)
             {
                 //cppcheck-suppress duplicateExpression
@@ -272,9 +263,6 @@ rocblas_tpmvc_kernel(bool           is_upper,
                                       load_ptr_batch(workspace, batch, shift_w, stride_w));
     }
 }
-
-#undef tmpv_calc_upperat
-#undef tmpv_calc_lowerat
 
 template <typename TConstPtr, typename TPtr, typename TWork>
 rocblas_status rocblas_internal_tpmv_launcher(rocblas_handle    handle,

@@ -410,11 +410,18 @@ class Compiler(Component):
             self.default_args.append("--save-temps")
         if os_name == "nt":                                                    # should we use fPIIC on all arches?
             self.default_args.extend(["-fms-extensions", "-fms-compatibility", "-fPIC", "-Wno-deprecated-declarations"])
-            # amdclang++ on Windows does not read ROCM_PATH from the environment;
-            # it requires --rocm-path on the command line to locate HIP headers.
-            rocm_path = environ.get("ROCM_PATH", "")
-            if rocm_path:
-                self.default_args.append(f"--rocm-path={rocm_path}")
+            bin_dir = Path(compiler_path).parent
+            # Python SDK launchers under Scripts handle SDK discovery themselves.
+            if bin_dir.name.lower() == "bin":
+                tool_root = bin_dir.parent
+                if tool_root.name.lower() == "llvm" and tool_root.parent.name.lower() == "lib":
+                    # Pin the staged HIP headers without overriding clang's
+                    # independent search for a complete device library.
+                    sdk_root = tool_root.parent.parent
+                    if (sdk_root / "include" / "hip" / "hip_runtime.h").is_file():
+                        self.default_args.append(f"--hip-path={sdk_root}")
+                else:
+                    self.default_args.append(f"--rocm-path={tool_root}")
 
 
     def _targetArgs(self, target_list: List[str]) -> List[str]:
