@@ -25,6 +25,7 @@ source =
     tensilelite
     rocisa
 source_pkgs =
+    tensilelite_cli
     tensilelite_verify_stinky_elf_text
 omit =
     */Tests/*
