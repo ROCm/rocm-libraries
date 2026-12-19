@@ -411,6 +411,19 @@ class FwdFlexMfmaSpec:
     # latency instead of one; cold HBM). bk 128 (wt: bk 128), not the bk 256
     # x256 plain kernel.
     cold_pf: int = 0
+    # WIP split-C item order (split_c > 1): the walk is piece-major (item u
+    # = piece * tiles + tile) and block b is renumbered so each of the 8 XCDs
+    # (blocks dealt round-robin) takes a contiguous run of u: the items that
+    # read one channel range (its weight slice of every K tile and its input
+    # of every X tile) share an L2. No per-round rotation. cs 1, no ds / grp.
+    spx: bool = False
+    # WIP cs 2 counted waits: both groups stage their half of step j + 2
+    # during step j (three stages: stage j + 2 = stage j - 1, read by both
+    # groups before step j) and each waits only for its copies of the step
+    # before (vmcnt = this step's copies, left in flight): group 0 at the end
+    # of its MFMA phase, group 1 at the end of its memory phase (no wait
+    # after its MFMAs). A filter tap count that is a multiple of 3.
+    hcw: bool = False
     name: str = "fwd_flex_mfma"
     wave_size: int = 64
 
@@ -457,6 +470,8 @@ class FwdFlexMfmaSpec:
                 "gr": self.grp,
                 "sw": self.sw,
                 "on": self.onchw,
+                "spx": self.spx,
+                "hcw": self.hcw,
             },
         )
 
@@ -725,6 +740,12 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     elif spec.cold_pf and (not spec.sw or spec.grp or spec.bk != 128):
         # (bk 128: three stages fit; wt keeps its weight stages below 64 KiB)
         return "cold_pf: sw with bk 128 only, no grp"
+    if spec.spx and (
+        spec.split_c < 2 or spec.cs != 1 or spec.ds or spec.grp or spec.xcd
+    ):
+        return "spx: split_c > 1, cs 1, no ds, grp or xcd"
+    if spec.hcw and (spec.cs != 2 or (p.KH * p.KW) % 3):
+        return "hcw: cs 2 with a tap count that is a multiple of 3"
     if spec.grp:
         if p.groups < 2:
             return "grp: grouped problems only"
@@ -954,10 +975,14 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         # grp: K tile = group * (K tiles per group) + tile
         nktg = nkt
         nkt = b.mul(nktg, NG)
-    TI = b.mul(b.mul(nxt, nkt), ci(SP))
+    SPX = spec.spx
+    TT = b.mul(nxt, nkt)  # tiles
+    TI = b.mul(TT, ci(SP))
     G = b.smin(TI, ci(PERSIST))
     # ds forms its pixel indices in ds_pix (no hw)
     dl = ([] if DS else [hw]) + [p_Wo, nkt] + ([] if P1_WALK & 2 else [G])
+    if SPX:
+        dl += [TT, nxt]
     if spec.flat:
         dl.append(b.div(C, ci(8)))
     if GRP:
@@ -973,6 +998,7 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     f_hw = None if DS else fd.pop(0)
     f_wo, f_nkt = fd.pop(0), fd.pop(0)
     f_g = None if P1_WALK & 2 else fd.pop(0)
+    f_tt, f_nxt = (fd.pop(0), fd.pop(0)) if SPX else (None, None)
     f_cg0 = fd.pop(0) if spec.flat else None
     f_nktg = fd.pop(0) if GRP else None
 
@@ -1004,6 +1030,17 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
         g8 = b.div(G, ci(8))
         xr = b.add(b.mul(b.mod(blk, ci(8)), g8), b.div(blk, ci(8)))
         blk = b.select(b.cmp_eq(b.mod(G, ci(8)), c0), xr, blk)
+    blk_raw = blk
+    if SPX:
+        # XCD x = b % 8 takes the contiguous slots [x (G / 8) + min(x, G % 8),
+        # + its block count): a bijection of [0, G) for any G (the full
+        # rounds; a partial last round takes the dealt order, so its items
+        # spread over every XCD)
+        x8 = b.land(blk, ci(7))
+        blk = b.add(
+            b.add(b.mul(x8, b.lshr(G, ci(3))), b.smin(x8, b.land(G, ci(7)))),
+            b.lshr(blk, ci(3)),
+        )
     if P1_WALK & 1:
         # G = PERSIST (a power of two) when TI >= PERSIST, else TI (one round)
         assert PERSIST & (PERSIST - 1) == 0
@@ -1024,6 +1061,8 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             return b.select(b.cmp_eq(b.mod(i, c2), c1), b.sub(b.sub(G, c1), blk), blk)
 
         last_ok = b.cmp_lt(slot(full), part)
+    elif SPX:
+        last_ok = b.cmp_lt(blk_raw, part)
     elif P1_WALK & 1:
         # part = 0 when G < PERSIST: the mask is then moot
         last_ok = b.cmp_lt(
@@ -1038,6 +1077,19 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     def tile_of(i: Value) -> Value:
         if DS:
             return b.add(b.mul(i, G), slot(i))
+        if SPX:
+            # u = i G + slot (no rotation), piece-major then K-tile-major:
+            # u = (piece * nkt + tk) * nxt + tx -> the item (tx * nkt + tk) *
+            # SP + piece (u past the last item stays past it)
+            u = b.add(
+                b.mul(i, G), b.select(b.cmp_eq(i, full), blk_raw, blk)
+            )
+            pcx = f_tt.div(u)
+            tl = b.sub(u, b.mul(pcx, TT))
+            tkx = f_nxt.div(tl)
+            txx = b.sub(tl, b.mul(tkx, nxt))
+            t = b.add(b.mul(b.add(b.mul(txx, nkt), tkx), ci(SP)), pcx)
+            return b.select(b.cmp_lt(u, TI), t, u)
         if P1_WALK & 2:
             # G = PERSIST: (b + i ROT) % G; G < PERSIST: one round, so i = 0
             # gives b and i >= 1 an item past the last (any slot)
@@ -3799,7 +3851,9 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
     zero = b.zero_vec_f32(4)
     vec4 = zero.type
 
-    def step(accs, tap: int, ops, ent_next):
+    HCW = spec.hcw
+
+    def step(accs, tap: int, ops, ent_next, g: int = 0):
         """One step on stage tap % 3: the fragment reads with this wave's
         copies (ops, or none) between them, the table entries of the next
         step's copies (tap ent_next, or None), then the MFMA phase."""
@@ -3836,7 +3890,12 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 bb[i] = b.smem_load_vN(
                     st_s[st], c0, b.add(h_xin, ci(i * 16 * _CK)), dtype=io_type, n=8
                 )
-        b.s_waitcnt(lgkmcnt=0)
+        if HCW and g == 1:
+            # hcw: group 1's copies of the step before land before the barrier
+            # that opens group 0's read of it (this step's stay in flight)
+            b.s_waitcnt(vmcnt=len(ops), lgkmcnt=0)
+        else:
+            b.s_waitcnt(lgkmcnt=0)
         b.sched_barrier(0)
         bar(1)
         accs = list(accs)
@@ -3845,8 +3904,12 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 i = xt * KT + kt
                 accs[i] = _mfma(b, dtype, "16x16x32", a[kt], bb[xt], accs[i])
         b.sched_barrier(0)
-        # this step's copies land before any wave's next memory phase
-        b.s_waitcnt(vmcnt=0)
+        if not HCW:
+            # this step's copies land before any wave's next memory phase
+            b.s_waitcnt(vmcnt=0)
+        elif g == 0:
+            # hcw: the copies of the step before (this step's stay in flight)
+            b.s_waitcnt(vmcnt=len(ops))
         bar(0)
         return accs, e2
 
@@ -3976,13 +4039,15 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             # free; a wave's table rows are its own
             build_tab(info["tx"])
             cb0 = b.mul(ch0, ci(_CK * 2))
-            pro = [0, 1] if g == 1 else [0]  # group 1 also stages its half of step 1
+            # group 1 (hcw: both) also stages its half of step 1
+            pro = [0, 1] if g == 1 or HCW else [0]
+            LA = 2 if HCW else 1 + g  # copies of step + LA during a step
             for m in pro:
                 e = ent_of(m)
                 b.s_waitcnt(lgkmcnt=0)
                 for op in dma_ops(e, cb0, m, wo, m):
                     _dma_lds_at(b, *op)
-            ent = ent_of(1 + g)  # the first step's copies (tap 1 + g of each chunk)
+            ent = ent_of(LA)  # the first step's copies (tap LA of each chunk)
             b.s_waitcnt(vmcnt=0, lgkmcnt=0)
             b.s_barrier_bare()
             if g == 1:
@@ -4003,10 +4068,10 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 chn = b.add(chb, ci(_CK * 2))
                 e = ent
                 for tp in range(RS):
-                    tt = tp + 1 + g
+                    tt = tp + LA
                     ops = dma_ops(e, chb if tt < RS else chn, tt % RS, wo, tt % 3)
                     la, e = step(
-                        la, tp, ops, (tp + 2 + g) % RS if tp + 1 < RS else None
+                        la, tp, ops, (tp + 1 + LA) % RS if tp + 1 < RS else None, g
                     )
                 b.scf_yield(*la)
             la = list(loop.results)
@@ -4014,9 +4079,11 @@ def _build_cs2(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
             chb = b.mul(b.sub(ch1, c1), ci(_CK * 2))
             e = ent
             for tp in range(RS):
-                tt = tp + 1 + g
+                tt = tp + LA
                 ops = dma_ops(e, chb, tt, wo, tt % 3) if tt < RS else []
-                la, e = step(la, tp, ops, tp + 2 + g if tp + 2 + g < RS else None)
+                la, e = step(
+                    la, tp, ops, tp + 1 + LA if tp + 1 + LA < RS else None, g
+                )
             b.s_setprio(0)
             if g == 0:
                 b.s_barrier_bare()  # wait out group 1's last MFMA phase

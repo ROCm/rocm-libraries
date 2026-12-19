@@ -94,6 +94,12 @@ struct Instance
     /// cold_pf: the emitter's cold-robust load schedule (a third LDS stage, two steps of DMA
     /// look-ahead); no effect on the geometry, the grid or the workspace.
     int64_t coldPf = 0;
+    /// spx: the emitter's split-C item order (XCD-local pieces); no effect on the geometry,
+    /// the grid or the workspace.
+    bool spx = false;
+    /// hcw: the emitter's cs 2 counted-wait schedule; no effect on the geometry, the grid or
+    /// the workspace.
+    bool hcw = false;
 };
 
 /// @p text as a flex instance of the gfx950 engines, or nullopt: a fp16 / bf16 wave64
@@ -140,6 +146,8 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.flag("onchw", instance.onchw);
     read.integer("rb", instance.rb);
     read.integer("cold_pf", instance.coldPf);
+    read.flag("spx", instance.spx);
+    read.flag("hcw", instance.hcw);
     if(!read.complete())
     {
         return std::nullopt;
