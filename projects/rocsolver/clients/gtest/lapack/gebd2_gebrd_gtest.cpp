@@ -1,5 +1,5 @@
 /* **************************************************************************
- * Copyright (C) 2020-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -69,6 +69,14 @@ const vector<vector<int>> large_matrix_size_range = {
 
 const vector<int> large_n_size_range = {64, 98, 130, 220};
 
+// weekly tests
+const vector<vector<int>> large_batch_matrix_size_range = {
+    {17, 17},
+    {65, 65},
+};
+
+const vector<int> large_batch_n_size_range = {17, 65};
+
 Arguments gebrd_setup_arguments(gebrd_tuple tup)
 {
     vector<int> matrix_size = std::get<0>(tup);
@@ -87,7 +95,7 @@ Arguments gebrd_setup_arguments(gebrd_tuple tup)
     return arg;
 }
 
-template <bool BLOCKED>
+template <bool BLOCKED, int BATCH_COUNT = 3>
 class GEBD2_GEBRD : public ::TestWithParam<gebrd_tuple>
 {
 protected:
@@ -104,7 +112,7 @@ protected:
         if(arg.peek<rocblas_int>("m") == 0 && arg.peek<rocblas_int>("n") == 0)
             testing_gebd2_gebrd_bad_arg<BATCHED, STRIDED, BLOCKED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         testing_gebd2_gebrd<BATCHED, STRIDED, BLOCKED, T>(arg);
     }
 };
@@ -114,6 +122,16 @@ class GEBD2 : public GEBD2_GEBRD<false>
 };
 
 class GEBRD : public GEBD2_GEBRD<true>
+{
+};
+
+int constexpr BCOUNT = (64 * 1024 + 1);
+
+class GEBD2_LARGE_BATCH : public GEBD2_GEBRD<false, BCOUNT>
+{
+};
+
+class GEBRD_LARGE_BATCH : public GEBD2_GEBRD<true, BCOUNT>
 {
 };
 
@@ -201,6 +219,47 @@ TEST_P(GEBRD, batched__double_complex)
     run_tests<true, true, rocblas_double_complex>();
 }
 
+// large batched cases
+
+TEST_P(GEBD2_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEBD2_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEBD2_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEBD2_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
 // strided_batched cases
 
 TEST_P(GEBD2, strided_batched__float)
@@ -243,6 +302,48 @@ TEST_P(GEBRD, strided_batched__double_complex)
     run_tests<false, true, rocblas_double_complex>();
 }
 
+// large strided-batched cases
+
+TEST_P(GEBD2_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEBD2_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEBD2_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEBD2_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GEBRD_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
 INSTANTIATE_TEST_SUITE_P(daily_lapack,
                          GEBD2,
                          Combine(ValuesIn(large_matrix_size_range), ValuesIn(large_n_size_range)));
@@ -258,3 +359,15 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          GEBRD,
                          Combine(ValuesIn(matrix_size_range), ValuesIn(n_size_range)));
+
+// weekly large batch  tests
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GEBD2_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range),
+                                 ValuesIn(large_batch_n_size_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+                         GEBRD_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range),
+                                 ValuesIn(large_batch_n_size_range)));

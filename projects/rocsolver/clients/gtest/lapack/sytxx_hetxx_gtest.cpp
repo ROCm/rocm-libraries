@@ -1,5 +1,5 @@
 /* **************************************************************************
- * Copyright (C) 2020-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
@@ -61,6 +61,16 @@ const vector<vector<int>> large_matrix_size_range = {
     {640, 640},
     {1000, 1024},
 };
+// for weekly_lapack tests
+const vector<vector<int>> large_batch_matrix_size_range = {
+    {17, 17},
+    {65, 65},
+};
+
+// value larger than  xxTRD_xxTD2_SWITCHSIZE
+const vector<vector<int>> medium_batch_matrix_size_range = {
+    {257, 257},
+};
 
 Arguments sytrd_setup_arguments(sytrd_tuple tup)
 {
@@ -81,7 +91,7 @@ Arguments sytrd_setup_arguments(sytrd_tuple tup)
     return arg;
 }
 
-template <bool BLOCKED>
+template <bool BLOCKED, int BATCH_COUNT = 3>
 class SYTXX_HETXX : public ::TestWithParam<sytrd_tuple>
 {
 protected:
@@ -98,7 +108,7 @@ protected:
         if(arg.peek<char>("uplo") == 'U' && arg.peek<rocblas_int>("n") == 0)
             testing_sytxx_hetxx_bad_arg<BATCHED, STRIDED, BLOCKED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         testing_sytxx_hetxx<BATCHED, STRIDED, BLOCKED, T>(arg);
     }
 };
@@ -116,6 +126,36 @@ class SYTRD : public SYTXX_HETXX<true>
 };
 
 class HETRD : public SYTXX_HETXX<true>
+{
+};
+
+// large batch count
+
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
+class SYTD2_LARGE_BATCH : public SYTXX_HETXX<false, BATCH_COUNT_LARGE>
+{
+};
+class HETD2_LARGE_BATCH : public SYTXX_HETXX<false, BATCH_COUNT_LARGE>
+{
+};
+class SYTRD_LARGE_BATCH : public SYTXX_HETXX<true, BATCH_COUNT_LARGE>
+{
+};
+class HETRD_LARGE_BATCH : public SYTXX_HETXX<true, BATCH_COUNT_LARGE>
+{
+};
+
+int constexpr BATCH_COUNT_MEDIUM = (10 * 1024 + 1);
+class SYTD2_MEDIUM_BATCH : public SYTXX_HETXX<false, BATCH_COUNT_MEDIUM>
+{
+};
+class HETD2_MEDIUM_BATCH : public SYTXX_HETXX<false, BATCH_COUNT_MEDIUM>
+{
+};
+class SYTRD_MEDIUM_BATCH : public SYTXX_HETXX<true, BATCH_COUNT_MEDIUM>
+{
+};
+class HETRD_MEDIUM_BATCH : public SYTXX_HETXX<true, BATCH_COUNT_MEDIUM>
 {
 };
 
@@ -203,6 +243,89 @@ TEST_P(HETRD, batched__double_complex)
     run_tests<true, true, rocblas_double_complex>();
 }
 
+// large batched cases
+
+TEST_P(SYTD2_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(SYTD2_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(HETD2_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(HETD2_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(SYTRD_LARGE_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(SYTRD_LARGE_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(HETRD_LARGE_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(HETRD_LARGE_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+// medium batched cases
+
+TEST_P(SYTD2_MEDIUM_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(SYTD2_MEDIUM_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(HETD2_MEDIUM_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(HETD2_MEDIUM_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(SYTRD_MEDIUM_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(SYTRD_MEDIUM_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(HETRD_MEDIUM_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(HETRD_MEDIUM_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
 // strided_batched cases
 
 TEST_P(SYTD2, strided_batched__float)
@@ -245,6 +368,90 @@ TEST_P(HETRD, strided_batched__double_complex)
     run_tests<false, true, rocblas_double_complex>();
 }
 
+// large strided-batched cases
+
+TEST_P(SYTD2_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(SYTD2_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(HETD2_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(HETD2_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(SYTRD_LARGE_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(SYTRD_LARGE_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(HETRD_LARGE_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(HETRD_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+// medium strided-batched cases
+
+TEST_P(SYTD2_MEDIUM_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(SYTD2_MEDIUM_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(HETD2_MEDIUM_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(HETD2_MEDIUM_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+TEST_P(SYTRD_MEDIUM_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(SYTRD_MEDIUM_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(HETRD_MEDIUM_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(HETRD_MEDIUM_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
 INSTANTIATE_TEST_SUITE_P(daily_lapack,
                          SYTD2,
                          Combine(ValuesIn(large_matrix_size_range), ValuesIn(uplo_range)));
@@ -276,3 +483,39 @@ INSTANTIATE_TEST_SUITE_P(daily_lapack,
 INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          HETRD,
                          Combine(ValuesIn(matrix_size_range), ValuesIn(uplo_range)));
+
+// weekly large batch tests
+
+INSTANTIATE_TEST_SUITE_P(weekly_large_batch,
+                         SYTD2_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range), ValuesIn(uplo_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_large_batch,
+                         HETD2_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range), ValuesIn(uplo_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_large_batch,
+                         SYTRD_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range), ValuesIn(uplo_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_large_batch,
+                         HETRD_LARGE_BATCH,
+                         Combine(ValuesIn(large_batch_matrix_size_range), ValuesIn(uplo_range)));
+
+// weekly medium batch tests
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         SYTD2_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_matrix_size_range), ValuesIn(uplo_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         HETD2_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_matrix_size_range), ValuesIn(uplo_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         SYTRD_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_matrix_size_range), ValuesIn(uplo_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         HETRD_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_matrix_size_range), ValuesIn(uplo_range)));
