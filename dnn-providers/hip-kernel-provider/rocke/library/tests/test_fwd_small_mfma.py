@@ -533,8 +533,13 @@ def _kernargs(p):
 
 
 def _model(spec, build, bid):
+    return _kernel_model(build(spec), spec, bid)
+
+
+def _kernel_model(kernel, spec, bid):
+    """Block ``bid`` of ``kernel``, built from ``spec``, run on the model."""
     return _BlockModel(
-        build(spec),
+        kernel,
         spec.threads_per_block,
         _kernargs(spec.problem),
         {"A": _x_value, "B": _x_value},
@@ -645,9 +650,14 @@ class TestSmallAddressing(unittest.TestCase):
             # The grid's first block meets the top / left image edges; small C
             # also walks every tile, so it meets each row's right edge.
             blocks = range(spec.grid()[0]) if build is build_fwd_smallc_mfma else (0,)
+            # One kernel serves every block of the spec: built in the first
+            # block's subtest (again in the next one if that build raised).
+            kernel = None
             for bx in blocks:
                 with self.subTest(name=spec.kernel_name(), block=bx):
-                    m = _model(spec, build, (bx, 0, 0))
+                    if kernel is None:
+                        kernel = build(spec)
+                    m = _kernel_model(kernel, spec, (bx, 0, 0))
                     self.assertIsNone(m.out_of_bounds(elems(spec)))
 
     def test_smallc_window_keeps_the_last_odd_element(self):
