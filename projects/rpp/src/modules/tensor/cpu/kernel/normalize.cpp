@@ -111,8 +111,10 @@ void compute_2D_inv_std_dev(Rpp32f* srcPtr, Rpp32f* meanPtr, Rpp32f* stdDevPtr, 
 }
 
 // Computes mean for 3D inputs
+// With isConsecutive = false, each output reduces dims[1] rows of dims[2] elements, repeated over
+// `planes` planes that are planeStride apart.
 void compute_3D_mean(Rpp32f* srcPtr, Rpp32f* meanPtr, Rpp32u* dims, Rpp32u* stride,
-                     bool isConsecutive = true) {
+                     bool isConsecutive = true, Rpp32u planes = 1, Rpp32u planeStride = 0) {
     Rpp32f* srcPtrTemp = srcPtr;
     if (isConsecutive) {
         Rpp32f normFactor = 1.0 / dims[2];
@@ -128,13 +130,15 @@ void compute_3D_mean(Rpp32f* srcPtr, Rpp32f* meanPtr, Rpp32u* dims, Rpp32u* stri
             srcPtrTemp += stride[2];
         }
     } else {
-        Rpp32f normFactor = 1.0 / (dims[1] * dims[2]);
+        Rpp32f normFactor = 1.0 / (planes * dims[1] * dims[2]);
         for (Rpp32u i = 0; i < dims[0]; i++) {
             meanPtr[i] = 0;
-            Rpp32f* srcPtrRow = srcPtrTemp;
-            for (Rpp32u j = 0; j < dims[1]; j++) {
-                compute_sum(meanPtr[i], srcPtrRow, stride[0], dims[2]);
-                srcPtrRow += stride[1];
+            for (Rpp32u p = 0; p < planes; p++) {
+                Rpp32f* srcPtrRow = srcPtrTemp + p * planeStride;
+                for (Rpp32u j = 0; j < dims[1]; j++) {
+                    compute_sum(meanPtr[i], srcPtrRow, stride[0], dims[2]);
+                    srcPtrRow += stride[1];
+                }
             }
             meanPtr[i] *= normFactor;
             srcPtrTemp += stride[2];
@@ -144,7 +148,8 @@ void compute_3D_mean(Rpp32f* srcPtr, Rpp32f* meanPtr, Rpp32u* dims, Rpp32u* stri
 
 // Computes inverse stddev for 3D inputs
 void compute_3D_inv_std_dev(Rpp32f* srcPtr, Rpp32f* meanPtr, Rpp32f* stdDevPtr, Rpp32u* dims,
-                            Rpp32u* stride, Rpp32f scale, bool isConsecutive = true) {
+                            Rpp32u* stride, Rpp32f scale, bool isConsecutive = true,
+                            Rpp32u planes = 1, Rpp32u planeStride = 0) {
     Rpp32f* srcPtrTemp = srcPtr;
     if (isConsecutive) {
         Rpp32f normFactor = (Rpp32f)(1.0 / dims[2]);
@@ -161,13 +166,16 @@ void compute_3D_inv_std_dev(Rpp32f* srcPtr, Rpp32f* meanPtr, Rpp32f* stdDevPtr, 
         }
         rpp_rsqrt_avx(stdDevPtr, (Rpp32s)(dims[0] * dims[1]), 0, normFactor, scale);
     } else {
-        Rpp32f normFactor = (Rpp32f)(1.0 / (dims[1] * dims[2]));
+        Rpp32f normFactor = (Rpp32f)(1.0 / (planes * dims[1] * dims[2]));
         for (Rpp32u i = 0; i < dims[0]; i++) {
             stdDevPtr[i] = 0;
-            Rpp32f* srcPtrRow = srcPtrTemp;
-            for (Rpp32u j = 0; j < dims[1]; j++) {
-                compute_diff_square_sum(stdDevPtr[i], srcPtrRow, stride[0], dims[2], meanPtr[i]);
-                srcPtrRow += stride[1];
+            for (Rpp32u p = 0; p < planes; p++) {
+                Rpp32f* srcPtrRow = srcPtrTemp + p * planeStride;
+                for (Rpp32u j = 0; j < dims[1]; j++) {
+                    compute_diff_square_sum(stdDevPtr[i], srcPtrRow, stride[0], dims[2],
+                                            meanPtr[i]);
+                    srcPtrRow += stride[1];
+                }
             }
             srcPtrTemp += stride[2];
         }
@@ -525,6 +533,9 @@ RppStatus normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGe
         {
             Rpp32u paramStride[2];
             Rpp32u srcReductionDims[2], srcStride[2];
+            // Both axes form one strided run only when the ROI covers whole rows
+            bool isFoldable =
+                srcGenericDescPtr->strides[1] == length[1] * srcGenericDescPtr->strides[2];
             if (axisMask == 3) {
                 srcStride[0] = srcStride[1] = srcGenericDescPtr->strides[2];
                 srcReductionDims[0] = 1;
@@ -546,11 +557,22 @@ RppStatus normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGe
                 paramStride[1] = 1;
             }
 
-            if (computeMeanStddev & 1)  // Check if mean is to be computed internally
-                compute_2D_mean(srcPtrTemp, meanTensor, srcReductionDims, srcStride);
-            if (computeMeanStddev & 2)  // Check if stddev is to be computed internally
-                compute_2D_inv_std_dev(srcPtrTemp, meanTensor, stdDevTensor, srcReductionDims,
-                                       srcStride, scale);
+            if ((axisMask == 3) && !isFoldable) {
+                Rpp32u rowDims[3] = {1, length[0], length[1]};
+                Rpp32u rowStride[3] = {srcGenericDescPtr->strides[2], srcGenericDescPtr->strides[1],
+                                       0};
+                if (computeMeanStddev & 1)
+                    compute_3D_mean(srcPtrTemp, meanTensor, rowDims, rowStride, false);
+                if (computeMeanStddev & 2)
+                    compute_3D_inv_std_dev(srcPtrTemp, meanTensor, stdDevTensor, rowDims, rowStride,
+                                           scale, false);
+            } else {
+                if (computeMeanStddev & 1)  // Check if mean is to be computed internally
+                    compute_2D_mean(srcPtrTemp, meanTensor, srcReductionDims, srcStride);
+                if (computeMeanStddev & 2)  // Check if stddev is to be computed internally
+                    compute_2D_inv_std_dev(srcPtrTemp, meanTensor, stdDevTensor, srcReductionDims,
+                                           srcStride, scale);
+            }
 
             normalize_2D_tensor(srcPtrTemp, srcGenericDescPtr, dstPtrTemp, dstGenericDescPtr,
                                 meanTensor, stdDevTensor, shift, length, paramStride);
@@ -559,6 +581,14 @@ RppStatus normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGe
             Rpp32u paramStride[3];
             Rpp32u srcReductionDims[3], srcStride[3];
             bool isConsecutive = true;
+            Rpp32u planes = 1, planeStride = 0;
+            // Reduced axes can be folded into one strided run only when the ROI covers the full
+            // extent of the inner axis: axis 0 into 1 when strides[1] == length[1] * strides[2],
+            // axis 1 into 2 when strides[2] == length[2] * strides[3]
+            bool isFoldable01 =
+                srcGenericDescPtr->strides[1] == length[1] * srcGenericDescPtr->strides[2];
+            bool isFoldable12 =
+                srcGenericDescPtr->strides[2] == length[2] * srcGenericDescPtr->strides[3];
             switch (axisMask) {
                 case 1:  // Normalize axes 0
                 {
@@ -588,12 +618,22 @@ RppStatus normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGe
                 {
                     paramStride[0] = paramStride[1] = 0;
                     paramStride[2] = 1;
-                    srcReductionDims[0] = 1;
-                    srcReductionDims[1] = length[2];
-                    srcReductionDims[2] = length[0] * length[1];
-                    srcStride[0] = srcGenericDescPtr->strides[2];
-                    srcStride[1] = srcGenericDescPtr->strides[3];
-                    srcStride[2] = srcGenericDescPtr->strides[3];
+                    if (isFoldable01) {
+                        srcReductionDims[0] = 1;
+                        srcReductionDims[1] = length[2];
+                        srcReductionDims[2] = length[0] * length[1];
+                        srcStride[0] = srcGenericDescPtr->strides[2];
+                        srcStride[1] = srcGenericDescPtr->strides[3];
+                        srcStride[2] = srcGenericDescPtr->strides[3];
+                    } else {
+                        srcReductionDims[0] = length[2];
+                        srcReductionDims[1] = length[0];
+                        srcReductionDims[2] = length[1];
+                        srcStride[0] = srcGenericDescPtr->strides[2];
+                        srcStride[1] = srcGenericDescPtr->strides[1];
+                        srcStride[2] = srcGenericDescPtr->strides[3];
+                        isConsecutive = false;
+                    }
                     break;
                 }
                 case 4:  // Normalize across 2
@@ -625,21 +665,43 @@ RppStatus normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGe
                 {
                     paramStride[1] = paramStride[2] = 0;
                     paramStride[0] = 1;
-                    srcReductionDims[0] = 1;
-                    srcReductionDims[1] = length[0];
-                    srcReductionDims[2] = length[1] * length[2];
-                    srcStride[0] = srcGenericDescPtr->strides[3];
-                    srcStride[1] = srcGenericDescPtr->strides[1];
-                    srcStride[2] = srcGenericDescPtr->strides[3];
+                    if (isFoldable12) {
+                        srcReductionDims[0] = 1;
+                        srcReductionDims[1] = length[0];
+                        srcReductionDims[2] = length[1] * length[2];
+                        srcStride[0] = srcGenericDescPtr->strides[3];
+                        srcStride[1] = srcGenericDescPtr->strides[1];
+                        srcStride[2] = srcGenericDescPtr->strides[3];
+                    } else {
+                        srcReductionDims[0] = length[0];
+                        srcReductionDims[1] = length[1];
+                        srcReductionDims[2] = length[2];
+                        srcStride[0] = srcGenericDescPtr->strides[3];
+                        srcStride[1] = srcGenericDescPtr->strides[2];
+                        srcStride[2] = srcGenericDescPtr->strides[1];
+                        isConsecutive = false;
+                    }
                     break;
                 }
                 case 7:  // Normalize across 0, 1, 2
                 {
                     paramStride[0] = paramStride[1] = paramStride[2] = 0;
-                    srcReductionDims[0] = 1;
-                    srcReductionDims[1] = 1;
-                    srcReductionDims[2] = length[0] * length[1] * length[2];
-                    srcStride[0] = srcStride[1] = srcStride[2] = srcGenericDescPtr->strides[3];
+                    if (isFoldable01 && isFoldable12) {
+                        srcReductionDims[0] = 1;
+                        srcReductionDims[1] = 1;
+                        srcReductionDims[2] = length[0] * length[1] * length[2];
+                        srcStride[0] = srcStride[1] = srcStride[2] = srcGenericDescPtr->strides[3];
+                    } else {
+                        srcReductionDims[0] = 1;
+                        srcReductionDims[1] = length[1];
+                        srcReductionDims[2] = length[2];
+                        srcStride[0] = srcGenericDescPtr->strides[3];
+                        srcStride[1] = srcGenericDescPtr->strides[2];
+                        srcStride[2] = 0;
+                        planes = length[0];
+                        planeStride = srcGenericDescPtr->strides[1];
+                        isConsecutive = false;
+                    }
                     break;
                 }
                 default:
@@ -652,14 +714,14 @@ RppStatus normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGe
 
             if (computeMeanStddev & 1)  // Check if mean is to be computed internally
                 compute_3D_mean(srcPtrChannel, meanTensor, srcReductionDims, srcStride,
-                                isConsecutive);
+                                isConsecutive, planes, planeStride);
             if (computeMeanStddev & 2)  // Check if stddev is to be computed internally
                 compute_3D_inv_std_dev(srcPtrChannel, meanTensor, stdDevTensor, srcReductionDims,
-                                       srcStride, scale, isConsecutive);
+                                       srcStride, scale, isConsecutive, planes, planeStride);
 
             if ((axisMask == 3) && (srcGenericDescPtr->layout == RpptLayout::NHWC) &&
                 (dstGenericDescPtr->layout == RpptLayout::NHWC) &&
-                (srcGenericDescPtr->dims[3] == 16))
+                (srcGenericDescPtr->dims[3] == 16) && (length[2] == 16))
                 normalize_3D_tensor_avx_axis3(srcPtrChannel, srcGenericDescPtr, dstPtrTemp,
                                               dstGenericDescPtr, meanTensor, stdDevTensor, shift,
                                               paramStride,
