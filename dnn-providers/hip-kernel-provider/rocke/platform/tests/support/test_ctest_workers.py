@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from rocke.tests import ci_shard
 from rocke.tests.ctest_workers import (
+    UNCOSTED_TEST_SECONDS,
     WORKERS_OPTION,
     combined_exit_status,
     worker_count,
@@ -544,6 +545,154 @@ def test_the_run_alone_process_runs_only_its_ci_shards_tests(tmp_path):
 
 
 @starts_two_workers
+def test_the_run_alone_process_imports_only_the_run_alone_tests_modules(tmp_path):
+    """Given the node ids worker 0 reported, the run-alone process collects
+    only the test files that hold them, and runs the same tests the CI shard
+    keeps for it."""
+    imports_log = """
+        from pathlib import Path
+        from rocke.tests.ci_shard import current_worker
+
+        with (Path(__file__).parent / "imports.txt").open("a") as log:
+            log.write(f"{Path(__file__).name} {current_worker()}\\n")
+    """
+    tree = _write_tree(
+        tmp_path,
+        imports_log
+        + """
+        import pytest
+
+        @pytest.mark.parametrize("index", range(8))
+        def test_shares(index):
+            pass
+        """,
+    )
+    (tree / "test_needs_the_device.py").write_text(
+        textwrap.dedent(
+            imports_log
+            + """
+            import pytest
+
+            @pytest.mark.parametrize("index", range(12))
+            def test_shares_too(index):
+                pass
+
+            @pytest.mark.rocke_run_alone
+            @pytest.mark.parametrize("size", ["2gib", "4gib", "8gib", "16gib"])
+            def test_alone(size):
+                pass
+            """
+        ),
+        encoding="utf-8",
+    )
+    one = _run(tree, tmp_path / "one", shard="1/2")
+    tree_imports = tree / "imports.txt"
+    tree_imports.unlink()
+    split = _run(tree, tmp_path / "split", WORKERS_OPTION, str(_WORKERS), shard="1/2")
+    assert one.returncode == split.returncode == 0, split.stdout[-3000:]
+    assert _ran(tmp_path / "split") == _ran(tmp_path / "one")
+    alone_process = str((_WORKERS, _WORKERS))
+    imports = tree_imports.read_text().splitlines()
+    assert f"test_needs_the_device.py {alone_process}" in imports
+    assert f"test_cases.py {alone_process}" not in imports
+
+
+@starts_two_workers
+def test_the_run_alone_process_keeps_where_the_ci_shard_placed_a_costed_test(
+    tmp_path,
+):
+    """The run-alone process runs without the variables a CI shard is taken
+    from: the CI shard placed its tests over the whole selection, and the
+    costed keys of the one file it collects would put the run-alone test in
+    the other shard."""
+    tree = _write_tree(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.mark.parametrize("index", range(8))
+        def test_shares(index):
+            pass
+
+        @pytest.mark.rocke_shard_cost(10)
+        @pytest.mark.parametrize("size", ["small"])
+        def test_heavy(size):
+            pass
+        """,
+    )
+    (tree / "test_needs_the_device.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+
+            @pytest.mark.rocke_run_alone
+            @pytest.mark.rocke_shard_cost(1)
+            def test_alone():
+                pass
+            """
+        ),
+        encoding="utf-8",
+    )
+    # The two keys share their hash shard of two, which the heavier one takes:
+    # CI shard 1/2 runs the run-alone test of the whole selection, and not
+    # that of a run of its own file alone.
+    one = _run(tree, tmp_path / "one", shard="1/2")
+    own_file = _run(
+        tree, tmp_path / "own_file", "test_needs_the_device.py", shard="1/2"
+    )
+    split = _run(tree, tmp_path / "split", WORKERS_OPTION, str(_WORKERS), shard="1/2")
+    for run in (one, own_file, split):
+        assert run.returncode == 0, run.stdout[-3000:]
+    assert _ran(tmp_path / "one")["test_alone"] == 1
+    assert "test_alone" not in _ran(tmp_path / "own_file")
+    assert _ran(tmp_path / "split") == _ran(tmp_path / "one")
+
+
+@starts_two_workers
+def test_a_reported_run_alone_test_the_process_does_not_keep_fails_the_run(
+    tmp_path,
+):
+    """A run-alone test worker 0 reported that the run-alone process does not
+    keep (here a hook of its own deselects it) fails the run instead of going
+    unrun."""
+    tree = _write_tree(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.mark.parametrize("index", range(4))
+        def test_shares(index):
+            pass
+
+        @pytest.mark.rocke_run_alone
+        @pytest.mark.parametrize("size", ["2gib", "4gib"])
+        def test_alone(size):
+            pass
+        """,
+    )
+    (tree / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+            from rocke.tests.ci_shard import current_worker
+
+            @pytest.hookimpl(tryfirst=True)
+            def pytest_collection_modifyitems(config, items):
+                if current_worker() == (2, 2):
+                    items[:] = [i for i in items if not i.name.endswith("[4gib]")]
+            """
+        ),
+        encoding="utf-8",
+    )
+    result = _run(tree, None, WORKERS_OPTION, str(_WORKERS))
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout[-3000:]
+    assert (
+        "rocke-ctest-workers failed - run-alone tests not kept="
+        "['test_cases.py::test_alone[4gib]']"
+    ) in result.stdout
+
+
+@starts_two_workers
 def test_run_alone_tests_run_when_worker_0_reports_nothing(tmp_path):
     """A worker 0 that ends before it reports its selection does not lose the
     run-alone tests: the run-alone process runs them all the same."""
@@ -560,7 +709,7 @@ def test_run_alone_tests_run_when_worker_0_reports_nothing(tmp_path):
     )
     result = _run(tree, tmp_path / "records", WORKERS_OPTION, str(_WORKERS))
     assert result.returncode == pytest.ExitCode.INTERNAL_ERROR, result.stdout[-3000:]
-    assert "worker 0 reported no count of run-alone tests" in result.stdout
+    assert "worker 0 reported no list of run-alone tests" in result.stdout
     ran = _ran(tmp_path / "records")
     assert {"test_alone[2gib]", "test_alone[4gib]", "test_alone_too"} <= ran.keys()
 
@@ -645,6 +794,45 @@ def test_costed_keys_go_heaviest_first_to_the_least_loaded_worker():
     placement = worker_keys(list(costs), costs, 2)
     assert placement["heavy[a]"] != placement["heavy[b]"]
     assert placement["heavy[c]"] == placement["heavy[b]"]
+
+
+def test_a_worker_that_runs_a_heavy_key_runs_fewer_of_the_others():
+    """Each test of a key without a cost counts as UNCOSTED_TEST_SECONDS: the
+    worker of a key that costs as much as fifty such tests gets almost none of
+    fifty others, and a key of fifty tests weighs as much as fifty keys of one."""
+    light = [f"test_cases.py[{index}]" for index in range(50)]
+    costs = {"test_cases.py[heavy]": 50 * UNCOSTED_TEST_SECONDS}
+    placement = worker_keys([*light, *costs], costs, 2)
+    heavy_worker = placement["test_cases.py[heavy]"]
+    assert sum(placement[key] == heavy_worker for key in light) <= 1
+    # A key of fifty tests, as worker_keys gets it: once per test.
+    placement = worker_keys([*light, *["test_cases.py[big]"] * 50], {}, 2)
+    big_worker = placement["test_cases.py[big]"]
+    assert sum(placement[key] == big_worker for key in light) <= 1
+
+
+@starts_two_workers
+def test_workers_that_select_different_tests_fail_the_run(tmp_path):
+    """A worker's share depends on the whole selection: when the workers
+    collect different tests, the run fails and says so."""
+    tree = _write_tree(
+        tmp_path,
+        """
+        import pytest
+        from rocke.tests.ci_shard import current_worker
+
+        @pytest.mark.parametrize("index", range(6 + current_worker()[0]))
+        def test_case(index):
+            pass
+        """,
+    )
+    result = _run(tree, None, WORKERS_OPTION, str(_WORKERS))
+    assert result.returncode == pytest.ExitCode.INTERNAL_ERROR, result.stdout[-3000:]
+    assert (
+        "rocke-ctest-workers: the workers selected different tests (workers 0; "
+        "workers 1 agree); each test may have run in no worker or in two, so the "
+        "run fails"
+    ) in result.stdout
 
 
 def test_the_worker_count_is_capped_by_the_usable_cpus():

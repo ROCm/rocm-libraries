@@ -899,7 +899,10 @@ in seconds with `@pytest.mark.rocke_shard_cost(seconds)`; the keys that carry
 a cost are then spread over the CI shards heaviest first, each onto the CI
 shard with the least declared cost so far (`rocke.tests.ci_shard.place_keys`).
 Keys without a cost keep the hash. Mark only the few groups that unbalance an
-entry, measured with `--durations`. Tests that share costly work by some of
+entry, with the seconds that `--durations` measures for them on a CI shard:
+the worker split below weighs a mark against `UNCOSTED_TEST_SECONDS` for each
+test of a key without one, so the size of a mark matters there, not only its
+rank. Tests that share costly work by some of
 their parameters, such as GPU tests that compile one kernel per value of the
 parameters that select it, or rows that check the same inputs against one
 memoized reference, say which with
@@ -909,7 +912,9 @@ worker, and the work is done once.
 
 **How an entry turns on sharding.** `platform/CMakeLists.txt` defines
 `_ROCKE_INSTALLED_PYTEST` as
-`python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env`;
+`python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env -p rocke.tests.collect_named_paths`
+(the last plugin makes each process collect only the test files the entry
+names: pytest alone collects their whole directory once for each named file);
 a build that installs the shared C++ engine beside the package appends
 `-p rocke.tests.require_cpp_engine` (the `ROCKE_REQUIRE_CPP_ENGINE` row of
 [`platform/AGENTS.md`](platform/AGENTS.md)'s environment table says what it does).
@@ -994,13 +999,23 @@ that takes more than a few seconds of a shard gives `WORKERS` to
 them, or when they compile their kernels on the CPU before they launch them (a
 GPU entry), which
 follows `_ROCKE_INSTALLED_PYTEST` with `_ROCKE_INSTALLED_PYTEST_WORKERS` (`-p
-rocke.tests.ctest_workers --rocke-workers 4`, `platform/CMakeLists.txt`). The
-entry's process then starts up to four pytest workers on its own command line,
+rocke.tests.ctest_workers --rocke-workers`, `platform/CMakeLists.txt`) and the
+entry's `WORKER_COUNT`, four when it gives none. The library entries whose
+tests spend most of their time on the CPU give
+`_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT`; its comment in
+`library/tests/ctest_lists.cmake` gives its value and what showed it. The
+entry's process then starts up to that many pytest workers on its own command line,
 each with an equal share of the CPUs the process may use (its own block of them
 on Linux, and `OMP_NUM_THREADS` and the like lowered to the share), and exits
 with their combined status. Each worker keeps the same items the CI shard keeps,
-then its own part of them: the costed keys heaviest first, the others by a hash
-salted apart from the shard's. Each item runs in exactly one worker. The entry's
+then its own part of them: the costed keys heaviest first, then the others,
+each counted as `UNCOSTED_TEST_SECONDS` per test, largest first and
+then in the order of a hash salted apart from the shard's, each to the worker
+with the least cost so far,
+so the worker of a heavy key runs fewer of the others. Each item runs in
+exactly one worker; since a key's worker depends on the whole selection, each
+worker reports a digest of what it selected, and the run fails when two
+workers selected different tests. The entry's
 log shows each worker's output as it comes, every line prefixed with
 `[w<index>]`. The GPU tests of such an entry share the shard's GPU among the
 workers. A GPU entry whose tests share a compiled kernel across parameter sets
@@ -1010,7 +1025,10 @@ another process using the device at the same time can change its result, as when
 it needs most of the device's memory or reads the free memory. No worker runs
 it: when the CI shard selects such tests, the entry runs them one after another
 in one more pytest process, started once every worker has exited, so no other
-process of this entry exists meanwhile; its lines are prefixed with `[alone]`. A
+process of this entry exists meanwhile; its lines are prefixed with `[alone]`.
+That process collects only the test files that hold the run-alone tests worker
+0 selected, not the whole entry again, and a reported test it does not keep
+fails the run. A
 run with `--collect-only`, `-x`, `--maxfail`, `--junitxml` or another option
 that needs one process runs in one process. The workers of entries that a
 parallel `ctest -j` runs at once take their CPU blocks from a rotation the entry

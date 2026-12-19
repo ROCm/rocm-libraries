@@ -41,9 +41,9 @@ from ._attention_paged_reference import (
     PAGED_OUTPUT_RTOL,
     alibi_score_bias,
     decode_half,
-    encode_half,
     paged_attention_reference,
     paged_attention_reference_with_lse,
+    random_half_storage,
     round_to_half,
 )
 from ._attention_tiled_launch import launch_unified
@@ -170,11 +170,6 @@ def gfx942():
 _BLOCK_SIZE = 16
 
 
-def _bf16(rng, *shape):
-    """Random normal values as bf16 bits."""
-    return encode_half(rng.standard_normal(shape, dtype=np.float32), "bf16")
-
-
 def _run_decode(q, k, v, block_table, lengths, num_kv_blocks, i64):
     """Launch bf16 decode on the 2D route and return the output; the spec must
     take the K/V page copies with the expected addressing. ``q``, ``k`` and ``v``
@@ -253,9 +248,9 @@ def test_i64_decode_reads_past_2gib(gfx942):
     # above.
     used = np.arange(num_blocks - batch * pages, num_blocks)
     assert used[0] < first_past <= used[-1]
-    k[used] = _bf16(rng, len(used), *shape[1:])
-    v[used] = _bf16(rng, len(used), *shape[1:])
-    q = _bf16(rng, batch, num_query_heads, head_size)
+    k[used] = random_half_storage(rng, (len(used), *shape[1:]), "bf16")
+    v[used] = random_half_storage(rng, (len(used), *shape[1:]), "bf16")
+    q = random_half_storage(rng, (batch, num_query_heads, head_size), "bf16")
     block_table = used[rng.permutation(batch * pages)].reshape(batch, pages)
     block_table = block_table.astype(np.int32)
     lengths = [seqlen] * batch
