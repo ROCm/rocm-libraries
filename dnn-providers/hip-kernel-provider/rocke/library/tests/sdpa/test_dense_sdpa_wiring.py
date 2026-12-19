@@ -14,9 +14,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
+from rocke.tests.host_arrays import HostArray
 
 from dispatch.sdpa.bind_dense import (
     _DECLINED,
+    _DensePlan,
     SDPA_DENSE_FEATURES,
     _dense_candidates,
     sdpa_dense_admits,
@@ -27,6 +29,7 @@ from dispatch.sdpa.common import (
     SdpaBias,
     SdpaDropout,
     SdpaFp8,
+    SdpaTensor,
 )
 from tests.sdpa.request_cases import (
     bhsd,
@@ -39,6 +42,18 @@ from tests.sdpa.request_cases import (
 
 ARCHES = ("gfx942", "gfx950")
 S = 256
+
+
+class _At(HostArray):
+    """A host-only array claiming the memory ``offset_bytes`` past ``base``'s
+    first byte, in any dtype: the aliasing a caller can hand over."""
+
+    def __init__(self, base, shape, dtype, *, offset_bytes=0, **kwargs):
+        super().__init__(shape, dtype, **kwargs)
+        self._at = base.info().data_ptr + offset_bytes
+
+    def info(self):
+        return replace(super().info(), data_ptr=self._at)
 
 
 def _dense_request(arch="gfx950", d=128, dtype="fp16", s_q=S, s_kv=S, **overrides):
@@ -90,18 +105,6 @@ def test_decline_reasons_start_with_their_feature():
         assert reason.startswith(f"{feature}: "), feature
 
 
-@pytest.mark.parametrize("arch", ARCHES)
-def test_bias_declines_do_not_deny_that_dense_candidates_declare_attn_bias(arch):
-    """The shared bias text says no candidate declares additive-bias support. Some
-    dense candidates do (``attn_bias``); the refusal is this binding's, so the dense
-    text must not deny it, and must stop saying "declare" if none ever does."""
-    assert any(
-        "attn_bias" in c.capability.supports_features for c in _dense_candidates(arch)
-    )
-    for feature in ("bias", "bias_broadcast"):
-        assert "no dense candidate declares" not in _DECLINED[feature]
-
-
 _BASE = _dense_request(right_bound=0)
 _LENS = packed((2, 1, 1, 1), "int32")
 _DECLINED_CASES = {
@@ -110,8 +113,6 @@ _DECLINED_CASES = {
     "dtype_mixed": replace(_BASE, o=bshd(2, 4, S, 128, "fp32")),
     "compute_dtype": replace(_BASE, compute_dtype="fp16"),
     "scale_tensor": replace(_BASE, scale_source="tensor", scale_tensor=packed((1,))),
-    "bias": replace(_BASE, bias=SdpaBias(packed((2, 4, S, S)))),
-    "bias_broadcast": replace(_BASE, bias=SdpaBias(packed((S, S)))),
     "alibi": replace(_BASE, alibi=True),
     "sinks": replace(_BASE, sink_token=packed((1, 4, 1, 1))),
     "padded": replace(_BASE, padding_mask=True, seq_len_q=_LENS, seq_len_kv=_LENS),
@@ -150,12 +151,10 @@ def test_declined_feature_is_declined_with_a_declined_features_reason(feature):
 # A NOT_YET_IMPLEMENTED decline names an implementation shortcut with its own
 # follow-on (a reference oracle, a schema), not a permanent kernel/ABI limit.
 # Same set as the unified gate (bind_shared.declined_table shares the
-# wording): nothing about the dense hardware or ABI rules out bias/alibi
-# either, so they are tagged here too, not called permanent.
+# wording): nothing about the dense hardware or ABI rules out alibi either, so
+# it is tagged here too, not called permanent.
 _NOT_YET_IMPLEMENTED_FEATURES = {
     "scale_tensor",
-    "bias",
-    "bias_broadcast",
     "alibi",
     "sinks",
     "dropout",
@@ -285,6 +284,97 @@ def test_layouts_and_gqa_are_admitted(req):
     _admitted(req)
 
 
+# --- bias --------------------------------------------------------------------
+
+
+def _biased(tensor, arch="gfx950"):
+    return _dense_request(arch=arch, right_bound=0, bias=SdpaBias(tensor))
+
+
+def _bias_reaching(max_idx):
+    """A ``(2, 4, S, S)`` bias whose largest element index is ``max_idx``."""
+    tail = 3 * S * S + (S - 1) * S + (S - 1)
+    return SdpaTensor("fp32", (2, 4, S, S), (max_idx - tail, S * S, S, 1))
+
+
+_BIAS_ADMITTED = {
+    "full": packed((2, 4, S, S)),
+    "batch_head_broadcast": packed((1, 1, S, S)),
+    "per_key": packed((1, 1, 1, S)),
+    "head_broadcast": packed((2, 1, S, S)),
+    "row_padded": SdpaTensor(
+        "fp32", (2, 4, S, S), (4 * S * (S + 8), S * (S + 8), S + 8, 1)
+    ),
+    "expanded": SdpaTensor("fp32", (2, 4, S, S), (0, 0, S, 1)),
+}
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize("bias", _BIAS_ADMITTED.values(), ids=list(_BIAS_ADMITTED))
+def test_an_fp32_bias_is_admitted_by_the_candidates_that_declare_attn_bias(arch, bias):
+    req = _biased(bias, arch)
+    assert "bias" in req.features()
+    declaring = {
+        c.name
+        for c in _dense_candidates(arch)
+        if "attn_bias" in c.capability.supports_features
+    }
+    assert set(_admitted(req)) <= declaring
+
+
+# id -> (bias, text its decline reason must carry, whether the decline is a
+# NOT_YET_IMPLEMENTED binding shortcut rather than a kernel limit)
+_BIAS_DECLINED = {
+    "fp16": (
+        packed((2, 4, S, S), "fp16"),
+        "fp32 bias in place; fp16 is not converted",
+        True,
+    ),
+    "bf16": (
+        packed((2, 4, S, S), "bf16"),
+        "fp32 bias in place; bf16 is not converted",
+        True,
+    ),
+    "key_broadcast": (
+        packed((2, 4, S, 1)),
+        f"key dim must equal seqlen_kv={S}, got 1",
+        True,
+    ),
+    # A [B, H, S_kv, S_q] tensor transposed to [B, H, S_q, S_kv].
+    "key_stride": (
+        SdpaTensor("fp32", (2, 4, S, S), (4 * S * S, S * S, 1, S)),
+        "contiguous along Skv",
+        True,
+    ),
+    "past_i32": (
+        _bias_reaching(2**31),
+        "exceeds the kernels' i32 bias addressing",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("arch", ARCHES)
+@pytest.mark.parametrize(
+    "bias,why,shortcut", _BIAS_DECLINED.values(), ids=list(_BIAS_DECLINED)
+)
+def test_a_bias_the_kernels_cannot_read_in_place_is_declined_with_its_reason(
+    arch, bias, why, shortcut
+):
+    reason = _declined(_biased(bias, arch))
+    assert reason.startswith("bias: ")
+    assert why in reason
+    assert ("NOT_YET_IMPLEMENTED" in reason) == shortcut
+
+
+def test_the_i32_bias_limit_is_on_the_largest_element_index():
+    _admitted(_biased(_bias_reaching(2**31 - 1)))
+
+
+def test_a_ragged_bias_is_declined_as_ragged():
+    assert _declined(_biased(_ragged(packed((2, 4, S, S))))).startswith("ragged:")
+
+
 # --- band ----------------------------------------------------------------------
 
 
@@ -354,3 +444,89 @@ def test_candidates_is_empty_exactly_when_admits_is_false():
     for req in cases:
         ok, _ = sdpa_dense_admits(req)
         assert bool(sdpa_dense_candidates(req)) == ok
+
+
+# --- the bias must not share memory with a caller-owned output ---------------
+#
+# The check compares byte spans, not dtypes, so an fp16 O and an fp32 bias that
+# alias one allocation pass the gate and reach ``_DensePlan``, which is the only
+# guard. Host-only arrays stand in for the device ones: no GPU or torch.
+
+
+@pytest.fixture
+def host_plan(monkeypatch):
+    """``_DensePlan`` over host arrays: the views and workspaces it would take
+    from the device are host stand-ins at the same address."""
+    monkeypatch.setattr(
+        "dispatch.sdpa.bind_dense.strided_view",
+        lambda array, shape, strides: _At(
+            array, shape, array.info().dtype, strides=strides
+        ),
+    )
+    monkeypatch.setattr(
+        "dispatch.sdpa.bind_dense.device_workspace",
+        lambda shape, dtype, *, like: HostArray(shape, dtype),
+    )
+    return _DensePlan
+
+
+def _host(desc):
+    return HostArray(desc.dims, desc.dtype, strides=desc.strides)
+
+
+def _biased_request(layout, **overrides):
+    req = _dense_request(
+        layout=layout, bias=SdpaBias(packed((2, 4, S, S))), **overrides
+    )
+    assert sdpa_dense_admits(req)[0]
+    return req
+
+
+def _tensors(req):
+    tensors = {n: _host(getattr(req, n)) for n in ("q", "k", "v", "o")}
+    if req.stats is not None:
+        tensors["stats"] = _host(req.stats)
+    return tensors
+
+
+def _bias_over(base, offset_bytes=0):
+    return _At(base, (2, 4, S, S), "fp32", offset_bytes=offset_bytes)
+
+
+# O is used in place for a BSHD request and copied through a workspace for BHSD.
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_over_o_is_refused(host_plan, layout):
+    req = _biased_request(layout)
+    tensors = _tensors(req)
+    tensors["bias"] = _bias_over(tensors["o"])
+    with pytest.raises(ValueError, match="bias shares memory with o"):
+        host_plan(req, tensors)
+
+
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_overlapping_o_by_one_element_is_refused(host_plan, layout):
+    req = _biased_request(layout)
+    tensors = _tensors(req)
+    start, end = tensors["o"].info().byte_span()
+    tensors["bias"] = _bias_over(tensors["o"], offset_bytes=end - start - 2)
+    with pytest.raises(ValueError, match="bias shares memory with o"):
+        host_plan(req, tensors)
+
+
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_after_o_is_accepted(host_plan, layout):
+    """The control: the same arrays, the bias starting at O's end, build."""
+    req = _biased_request(layout)
+    tensors = _tensors(req)
+    start, end = tensors["o"].info().byte_span()
+    tensors["bias"] = _bias_over(tensors["o"], offset_bytes=end - start)
+    assert host_plan(req, tensors).bias is tensors["bias"]
+
+
+@pytest.mark.parametrize("layout", [bshd, bhsd], ids=["o_in_place", "o_copied"])
+def test_a_bias_over_the_stats_is_refused(host_plan, layout):
+    req = _biased_request(layout, stats=packed((2, 4, S, 1)))
+    tensors = _tensors(req)
+    tensors["bias"] = _bias_over(tensors["stats"])
+    with pytest.raises(ValueError, match="bias shares memory with stats"):
+        host_plan(req, tensors)

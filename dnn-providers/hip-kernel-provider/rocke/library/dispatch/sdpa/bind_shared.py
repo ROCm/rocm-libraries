@@ -42,6 +42,7 @@ __all__ = [
     "Operand",
     "asked_band",
     "band_text",
+    "bias_rank4",
     "check_dtype",
     "declined_table",
     "host_ints",
@@ -210,8 +211,6 @@ _SHARED_DECLINE_REASONS = {
     "dtype_mixed": "the {family} kernels read and write one dtype",
     "compute_dtype": "the {family} kernels accumulate in fp32 only",
     "scale_tensor": "NOT_YET_IMPLEMENTED: the {family} kernels take only a scalar scale",
-    "bias": "NOT_YET_IMPLEMENTED: no {family} candidate declares additive-bias support",
-    "bias_broadcast": "NOT_YET_IMPLEMENTED: no {family} candidate declares additive-bias support",
     "alibi": "NOT_YET_IMPLEMENTED: no {family} candidate declares alibi support",
     "sinks": "NOT_YET_IMPLEMENTED: no reference oracle for sink tokens",
     "dropout": "NOT_YET_IMPLEMENTED: the {family} kernels have no dropout",
@@ -337,15 +336,26 @@ def check_dtype(name: str, array, desc: SdpaTensor) -> None:
 
 
 def require_one_device(tensors: Mapping[str, Any]) -> None:
-    """Refuse K, V, O or stats on another device than Q (``None``: host
+    """Refuse K, V, O, stats or bias on another device than Q (``None``: host
     memory)."""
     device = array_info(tensors["q"]).device
-    for name in ("k", "v", "o", "stats"):
+    for name in ("k", "v", "o", "stats", "bias"):
         if name in tensors and array_info(tensors[name]).device != device:
             raise ValueError(
                 f"{name}: expected an array on device {device}, got "
                 f"{array_info(tensors[name]).device}"
             )
+
+
+def bias_rank4(array):
+    """``array`` as the rank-4 ``[B|1, H|1, Sq|1, Skv]`` a request's bias
+    descriptor names: a lower rank is right-aligned with leading size-1 dims,
+    over the same memory."""
+    info = array_info(array)
+    pad = 4 - len(info.shape)
+    if pad <= 0:
+        return array
+    return strided_view(array, (1,) * pad + info.shape, (0,) * pad + info.strides)
 
 
 def usable_in_place(info: ArrayInfo) -> bool:

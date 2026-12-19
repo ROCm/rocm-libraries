@@ -37,7 +37,6 @@ from rocke.runtime.device_array import (
     device_values,
     device_workspace,
     host_values,
-    strided_view,
     zero_elements,
 )
 
@@ -49,7 +48,7 @@ from dispatch.attention import (
     attention_problem,
 )
 from dispatch.attention.common import Alignment, AttentionBand
-from kernels.common._attention_additive_bias import ADDITIVE_BIAS_INDEX_LIMIT
+from kernels.common._attention_additive_bias import check_additive_bias_index
 from kernels.common._attention_bias_convert import convert_bias_to_f32
 from kernels.common._sdpa_seqlen import validate_lengths
 
@@ -59,6 +58,7 @@ from .bind_shared import (
     Operand,
     asked_band,
     band_text,
+    bias_rank4,
     check_dtype,
     declined_table,
     keeps_asked_keys,
@@ -225,10 +225,17 @@ def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
             f"converted (supported: {', '.join(_BIAS_DTYPES)})"
         )
     b, h, sq, _ = bias.dims
-    if b * h * sq * req.s_kv >= ADDITIVE_BIAS_INDEX_LIMIT:
+    numel = b * h * sq * req.s_kv
+    # The bound is on the workspace's element count, not its largest index:
+    # ``convert_bias_to_f32`` passes the count as the i32 ``total`` kernarg and
+    # refuses ``numel >= 2**31``. The i32 limit is the helper's, shared with the
+    # dense gate (which bounds a largest index, ``numel - 1``).
+    try:
+        check_additive_bias_index(numel)
+    except NotImplementedError:
         return False, (
-            f"bias: dims {bias.dims} expand to {b * h * sq * req.s_kv} f32 "
-            f"elements, past the kernels' i32 bias addressing (2**31)"
+            f"bias: dims {bias.dims} expand to {numel} f32 elements, past the "
+            "kernels' i32 bias addressing (2**31)"
         )
     return None
 
@@ -365,13 +372,8 @@ class _BiasPlan:
 
         desc = req.bias.tensor
         check_dtype("bias", array, desc)
+        array = bias_rank4(array)
         info = array_info(array)
-        if len(info.shape) < 4:
-            pad = 4 - len(info.shape)
-            array = strided_view(
-                array, (1,) * pad + info.shape, (0,) * pad + info.strides
-            )
-            info = array_info(array)
         if info.shape != tuple(desc.dims):
             raise ValueError(
                 f"bias: array shape {info.shape} is not the request's dims {desc.dims}"
