@@ -44,10 +44,11 @@ consumer in a fresh build directory when testing another package installation.
 These standalone projects are not registered in the GPU test suite.
 When `ROCWMMA_BUILD_TESTS=ON`, their sources are installed in the `tests`
 component under `share/rocwmma/tests/package_consumer`. TheRock's
-`rocwmma_install` artifact-consumption job configures these installed sources
-in separate build directories, builds them, and runs CTest. It runs the FP16
-case on Linux and Windows and the FindOpenMP case on Linux, where TheRock
-ships LLVM OpenMP.
+proposed `rocwmma_install` artifact-consumption job configures these installed
+sources in separate build directories and runs the phases in `tests.json`.
+That integration is pending [TheRock #9602](https://github.com/ROCm/TheRock/pull/9602)
+and the corresponding CI pin update. Until it is enabled, run these consumers
+manually; a passing rocWMMA GPU test job does not establish their coverage.
 
 Each consumer has its own source directory:
 
@@ -58,10 +59,59 @@ package_consumer/
 ├── no_openmp/
 │   ├── CMakeLists.txt
 │   └── main.hip
-└── openmp/
+├── openmp/
+│   ├── CMakeLists.txt
+│   └── test_openmp_consumer.cpp
+└── type_traits/
     ├── CMakeLists.txt
-    └── test_openmp_consumer.cpp
+    └── test_type_traits.hip
 ```
+
+## Type-trait compatibility consumers
+
+The `type_traits` project compiles assertions against the installed public header
+in separate default, explicit-off, and explicit-on translation units. All five
+FP8/BF8/XF32 types must have true rocWMMA arithmetic, floating-point, and signed
+class and variable traits. The standard class traits must match the expected
+compatibility mode. Standard-library variable templates can bypass class
+specializations, so their answers are not asserted.
+
+The expected rocWMMA 3.0 default comes from a HIP compiler probe that attempts to
+specialize the standard traits without including rocWMMA. The probe treats the
+prohibition diagnostic as an error even when compiler flags suppress it. A
+separate control probe verifies that standard traits compile at all. This avoids
+deriving the expectation from the implementation being tested or duplicating its
+compiler/STL version checks. On an STL that prohibits specialization, the default
+must be off and the explicit-on positive target is unavailable. Configuration
+prints which targets will be built.
+
+These checks detect a lost legacy specialization and an incorrect shipped
+default. Defining the legacy selector globally is an error in the default-mode
+target. Deprecation attributes are suppressed for these value checks; warning
+behavior requires separate diagnostic tests.
+
+After the rocWMMA installation above, run the consumer manually:
+
+```sh
+cmake -S projects/rocwmma/test/cmake/package_consumer/type_traits \
+  -B build/rocwmma-traits-consumer -G Ninja \
+  -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
+  -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ \
+  -DCMAKE_PREFIX_PATH=/opt/rocm \
+  -Drocwmma_DIR="$PWD/build/rocwmma-install/lib/cmake/rocwmma" \
+  -DCMAKE_HIP_ARCHITECTURES=gfx1100
+cmake --build build/rocwmma-traits-consumer --verbose
+```
+
+The build compiles host and device assertions without linking an executable or
+requiring GPU hardware. There is no CTest execution phase: `tests.json` registers
+this consumer with `"phase": "build"`. Use a fresh build directory when changing
+the SDK, standard library, or compiler flags, since CMake caches probe results.
+The same commands accept the installed source directory under
+`share/rocwmma/tests/package_consumer/type_traits` as their `-S` argument when the
+SDK includes the `tests` component. On Windows, use the SDK's compiler paths and
+a Visual Studio developer environment. TheRock #9602 is not required for these
+direct CMake commands.
 
 ## Registering another consumer
 
@@ -117,10 +167,11 @@ such as `"ON"` rather than JSON booleans for CMake options.
 The test installation includes `CMakeLists.txt`, `*.cpp`, `*.hip`, `*.json`,
 `*.cmake`, `*.h`, `*.hpp`, `*.in`, and `README.md`. If a case needs another
 file type, extend the installation patterns in rocWMMA's main `CMakeLists.txt`.
-TheRock already includes this entire installed directory in its test artifact.
+The artifact definition proposed in TheRock #9602 includes this entire installed
+directory in the test artifact.
 
-To run the whole registered suite locally against a TheRock SDK, use the same
-runner as CI (from any working directory):
+To run the whole registered suite locally against a TheRock SDK, use the runner
+from TheRock #9602 (from any working directory):
 
 ```sh
 python /path/to/TheRock/build_tools/github_actions/test_executable_scripts/test_rocwmma_install.py \

@@ -205,6 +205,57 @@ def assign_gpu_to_worker(worker_id, worker_gpu_id):
     else:
         print(f"Warning: Could not parse worker_id '{worker_id}' for GPU assignment")
 
+@pytest.fixture(scope="session", autouse=True)
+def _clean_rocisa_collection_cache():
+    """Drop empty rocIsa cache entries inserted during collection before tests run."""
+    from rocisa_test_state import drop_empty_rocisa_cache_entries
+
+    drop_empty_rocisa_cache_entries()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolate_rocisa_state_module():
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
+def _needs_class_rocisa_guard(request):
+    if request.cls is not None:
+        return True
+    item = getattr(request, "_pyfuncitem", None)
+    finfo = getattr(item, "_fixtureinfo", None)
+    name2defs = getattr(finfo, "name2fixturedefs", None)
+    if name2defs is None:
+        return True
+    return any(
+        fd.scope == "class"
+        for name in request.fixturenames
+        if name != "_isolate_rocisa_state_class"
+        for fd in name2defs.get(name, ())
+    )
+
+
+@pytest.fixture(scope="class", autouse=True)
+def _isolate_rocisa_state_class(request):
+    if not _needs_class_rocisa_guard(request):
+        yield
+        return
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _isolate_rocisa_state():
+    from rocisa_test_state import preserve_rocisa_kernel_state
+
+    with preserve_rocisa_kernel_state():
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _restore_valid_parameters_isa():
     """Put ``validParameters["ISA"]`` back after each test.
