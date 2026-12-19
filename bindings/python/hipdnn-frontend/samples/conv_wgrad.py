@@ -5,25 +5,26 @@ import numpy as np
 import hipdnn_frontend as hipdnn
 
 
-def run_convolution_fprop():
+def run_convolution_wgrad():
     """
-    Demonstrates building and executing a convolution forward propagation graph using hipdnn_frontend.
-    This is the Python equivalent of samples/convolution/ConvFprop.cpp
+    Demonstrates building and executing a convolution backward weight gradient graph using hipdnn_frontend.
+    This is the Python equivalent of projects/hipdnn/samples/convolution/ConvWgrad.cpp
+    Computes dw (weight gradient) given dy (output gradient) and x (input).
     """
 
     print("=" * 70)
-    print("Convolution Forward Propagation Test")
+    print("Convolution Backward Weights (Wgrad) Test")
     print("=" * 70)
 
     # Define dimensions matching the C++ sample
     n = 16  # Batch size
 
-    # Input dimensions
+    # Input (x dimensions)
     c = 16  # Number of input channels
     h = 16  # Height
     w = 16  # Width
 
-    # Filter dimensions
+    # Filter (dw dimensions)
     k = 16  # Number of output channels
     r = 3  # Filter height
     s = 3  # Filter width
@@ -36,13 +37,13 @@ def run_convolution_fprop():
     dilH = 1  # Height dilation
     dilW = 1  # Width dilation
 
-    # Calculate output dimensions
+    # Calculate output gradient dimensions (dy dimensions)
     outH = (h + 2 * padH - dilH * (r - 1) - 1) // u + 1
     outW = (w + 2 * padW - dilW * (s - 1) - 1) // v + 1
 
-    print(f"\nInput dimensions: N={n}, C={c}, H={h}, W={w}")
-    print(f"Filter dimensions: K={k}, C={c}, R={r}, S={s}")
-    print(f"Output dimensions: N={n}, K={k}, H={outH}, W={outW}")
+    print(f"\nInput (x) dimensions: N={n}, C={c}, H={h}, W={w}")
+    print(f"Weight gradient (dw) dimensions: K={k}, C={c}, R={r}, S={s}")
+    print(f"Output gradient (dy) dimensions: N={n}, K={k}, H={outH}, W={outW}")
     print(
         f"Conv params: stride=({u},{v}), padding=({padH},{padW}), dilation=({dilH},{dilW})"
     )
@@ -53,7 +54,7 @@ def run_convolution_fprop():
 
     # Create a graph
     graph = hipdnn.Graph()
-    graph.set_name("convolution_fprop_graph")
+    graph.set_name("convolution_backward_weights_graph")
     graph.set_io_data_type(hipdnn.DataType.FLOAT)
     graph.set_intermediate_data_type(hipdnn.DataType.FLOAT)
     graph.set_compute_data_type(hipdnn.DataType.FLOAT)
@@ -61,30 +62,37 @@ def run_convolution_fprop():
 
     # Create tensors
     print("\nCreating tensors...")
+
+    # Output gradient (dy) - gradient from the next layer
+    dy = hipdnn.Tensor.create([n, k, outH, outW], hipdnn.DataType.FLOAT)
+    dy.set_name("output_gradient_dy")
+    print(
+        f"  Output gradient tensor (dy): shape={[n, k, outH, outW]}, uid={dy.get_uid()}"
+    )
+
+    # Input tensor (x) - activations from forward pass
     x = hipdnn.Tensor.create([n, c, h, w], hipdnn.DataType.FLOAT)
     x.set_name("input_x")
     print(f"  Input tensor (x): shape={[n, c, h, w]}, uid={x.get_uid()}")
 
-    weight = hipdnn.Tensor.create([k, c, r, s], hipdnn.DataType.FLOAT)
-    weight.set_name("weight")
-    print(f"  Weight tensor: shape={[k, c, r, s]}, uid={weight.get_uid()}")
-
-    # Set convolution attributes
-    conv_attributes = hipdnn.ConvFpropAttributes()
-    conv_attributes.set_name("conv_fprop_node")
-    conv_attributes.set_padding([padH, padW])
+    # Set convolution wgrad attributes
+    conv_attributes = hipdnn.ConvWgradAttributes()
+    conv_attributes.set_name("conv_backward_weights_node")
+    conv_attributes.set_pre_padding([padH, padW])
+    conv_attributes.set_post_padding([padH, padW])
     conv_attributes.set_stride([u, v])
     conv_attributes.set_dilation([dilH, dilW])
 
-    print("\nBuilding convolution forward operation...")
-    # Perform convolution forward propagation
-    y = graph.conv_fprop(x, weight, conv_attributes)
+    print("\nBuilding convolution backward weights operation...")
+    # Perform convolution backward weights (wgrad)
+    dw = graph.conv_wgrad(dy, x, conv_attributes)
+    dw.set_dim([k, c, r, s])
 
     # Mark the output tensor
-    if y:
-        y.set_name("output_y")
-        y.set_output(True)
-        print(f"Output tensor created: uid={y.get_uid()}")
+    if dw:
+        dw.set_name("weight_gradient_dw")
+        dw.set_output(True)
+        print(f"Weight gradient tensor (dw) created: uid={dw.get_uid()}")
 
     # Validate the graph
     print("\nValidating graph...")
@@ -137,40 +145,40 @@ def run_convolution_fprop():
     print("=" * 50)
 
     # Initialize with random values
+    dy_data = np.random.uniform(0.0, 1.0, [n, k, outH, outW]).astype(np.float32)
     x_data = np.random.uniform(0.0, 1.0, [n, c, h, w]).astype(np.float32)
-    weight_data = np.random.uniform(0.0, 1.0, [k, c, r, s]).astype(np.float32)
 
-    # Calculate expected output size
-    y_shape = [n, k, outH, outW]
-    y_data = np.zeros(y_shape, dtype=np.float32)
+    # Calculate expected weight gradient size
+    dw_shape = [k, c, r, s]
+    dw_data = np.zeros(dw_shape, dtype=np.float32)
 
-    print(f"\nInput shape: {x_data.shape}")
-    print(f"Weight shape: {weight_data.shape}")
-    print(f"Output shape: {y_shape}")
-    print(f"\nFirst 10 input values: {x_data.flatten()[:10]}")
-    print(f"First 10 weight values: {weight_data.flatten()[:10]}")
+    print(f"\nOutput gradient (dy) shape: {dy_data.shape}")
+    print(f"Input (x) shape: {x_data.shape}")
+    print(f"Weight gradient (dw) shape: {dw_shape}")
+    print(f"\nFirst 10 dy values: {dy_data.flatten()[:10]}")
+    print(f"First 10 x values: {x_data.flatten()[:10]}")
 
     # Allocate device memory
     print("\nAllocating device memory...")
+    dy_buffer = hipdnn.DeviceBuffer(dy_data.nbytes)
     x_buffer = hipdnn.DeviceBuffer(x_data.nbytes)
-    weight_buffer = hipdnn.DeviceBuffer(weight_data.nbytes)
-    y_buffer = hipdnn.DeviceBuffer(y_data.nbytes)
+    dw_buffer = hipdnn.DeviceBuffer(dw_data.nbytes)
 
-    total_bytes = x_data.nbytes + weight_data.nbytes + y_data.nbytes
+    total_bytes = dy_data.nbytes + x_data.nbytes + dw_data.nbytes
     print(f"✓ Allocated {total_bytes} bytes of device memory")
 
     # Copy data to device
     print("\nCopying data to device...")
+    dy_buffer.copy_from_host(dy_data.tobytes())
     x_buffer.copy_from_host(x_data.tobytes())
-    weight_buffer.copy_from_host(weight_data.tobytes())
     print("✓ Data copied to device")
 
     # Create variant pack mapping tensor UIDs to device pointers
     print("\nPreparing variant pack...")
     variant_pack = {
+        dy.get_uid(): dy_buffer.ptr(),
         x.get_uid(): x_buffer.ptr(),
-        weight.get_uid(): weight_buffer.ptr(),
-        y.get_uid(): y_buffer.ptr(),
+        dw.get_uid(): dw_buffer.ptr(),
     }
 
     print(f"Variant pack created with {len(variant_pack)} tensor mappings")
@@ -202,8 +210,8 @@ def run_convolution_fprop():
 
     # Copy results back to host
     print("\nCopying results back to host...")
-    y_bytes = y_buffer.copy_to_host()
-    y_result = np.frombuffer(y_bytes, dtype=np.float32).reshape(y_shape)
+    dw_bytes = dw_buffer.copy_to_host()
+    dw_result = np.frombuffer(dw_bytes, dtype=np.float32).reshape(dw_shape)
     print("✓ Results copied to host")
 
     # Display results
@@ -211,26 +219,26 @@ def run_convolution_fprop():
     print("Test Results")
     print("=" * 50)
 
-    print(f"\nFirst 10 output values: {y_result.flatten()[:10]}")
+    print(f"\nFirst 10 dw values: {dw_result.flatten()[:10]}")
 
     # Simple validation - check that output is not all zeros
-    if np.all(y_result == 0):
-        print("\n✗ WARNING: Output is all zeros!")
+    if np.all(dw_result == 0):
+        print("\n✗ WARNING: Weight gradient (dw) is all zeros!")
     else:
-        print(f"\n✓ Convolution produced non-zero output")
-        print(f"  Output min: {np.min(y_result):.6f}")
-        print(f"  Output max: {np.max(y_result):.6f}")
-        print(f"  Output mean: {np.mean(y_result):.6f}")
-        print(f"  Output std: {np.std(y_result):.6f}")
+        print(f"\n✓ Convolution backward weights produced non-zero gradients")
+        print(f"  dw min: {np.min(dw_result):.6f}")
+        print(f"  dw max: {np.max(dw_result):.6f}")
+        print(f"  dw mean: {np.mean(dw_result):.6f}")
+        print(f"  dw std: {np.std(dw_result):.6f}")
 
     print("\n" + "=" * 70)
-    print("SUCCESS: Convolution forward propagation completed!")
+    print("SUCCESS: Convolution backward weights (wgrad) completed!")
     print("=" * 70)
 
 
 if __name__ == "__main__":
     try:
-        run_convolution_fprop()
+        run_convolution_wgrad()
     except Exception as e:
         print(f"\nError: {e}")
         import traceback

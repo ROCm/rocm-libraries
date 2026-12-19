@@ -54,7 +54,7 @@ def read_tsv(path):
     "path, slug",
     [
         ("projects/hipdnn/frontend/a.hpp", "frontend"),
-        ("projects/hipdnn/python/x.py", "frontend"),
+        ("bindings/python/hipdnn-frontend/x.py", "frontend"),
         ("projects/hipdnn/flatbuffers_sdk/s.fbs", "data-sdk"),
         ("projects/hipdnn/plugin_sdk/p.hpp", "plugin-sdk"),
         ("projects/hipdnn/test_sdk/t.hpp", "test-sdk"),
@@ -556,7 +556,7 @@ def test_tier_scope_is_test_sources_bundles_and_tier_yaml(part):
         "dnn-providers/integration-tests/tests/gpu-ref/PointwiseShapeCatalog.hpp",
         "dnn-providers/integration-tests/integration-test-bundles/quick/SdpaFwd/a.json",
         "dnn-providers/miopen-provider/test_categories_integration.yaml",
-        "projects/hipdnn/python/frontend_wheel_package/tests/test_x.py",
+        "bindings/python/hipdnn-frontend/tests/test_x.py",
         "dnn-providers/hip-kernel-provider/src/tests/GemmTests.cpp",
         "projects/hipdnn/tools/DescriptorGenerator/foo_test.py",
         "dnn-providers/hip-kernel-provider/src/integration_tests/asm_sdpa_engine/IntegrationGpuSdpaBackward.cpp",
@@ -588,7 +588,7 @@ def tree_test_sources(part):
     content (a GTest macro in C++, or a pytest function in a file pytest collects by its
     default `test_*.py` / `*_test.py` names), a bundle file, or a tier YAML."""
     found = []
-    for top in ("projects/hipdnn", "dnn-providers"):
+    for top in ("projects/hipdnn", "bindings/python/hipdnn-frontend", "dnn-providers"):
         for path in (REPO_ROOT / top).rglob("*"):
             rel = path.relative_to(REPO_ROOT).as_posix()
             if not path.is_file() or part.is_docs(rel):

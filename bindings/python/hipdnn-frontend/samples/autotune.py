@@ -9,7 +9,7 @@ import hipdnn_frontend as hipdnn
 def run_autotune():
     """
     Demonstrates engine discovery, knob introspection and autotuning a graph.
-    This is the Python equivalent of samples/autotune/AutotuneSample.cpp
+    This is the Python equivalent of projects/hipdnn/samples/autotune/AutotuneSample.cpp
 
     Tunes a convolution forward graph over every applicable engine, prints the
     ranking, and then executes the graph -- autotune() leaves the winning plan

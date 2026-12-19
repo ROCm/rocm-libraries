@@ -72,20 +72,20 @@ endif()
 nanobind_add_module(
     ${PROJECT_NAME}
     STABLE_ABI
-    src/module.cpp
-    src/graph_bindings.cpp
-    src/tensor_bindings.cpp
-    src/attributes_bindings.cpp
-    src/types_bindings.cpp
-    src/autotune_bindings.cpp
-    src/handle_bindings.cpp
-    src/memory_bindings.cpp
-    src/hip_bindings.cpp
-    src/dlpack_adapter.cpp
-    src/cudnn_compat.cpp
-    src/graph_kwargs_bindings.cpp
-    src/pointwise_bindings.cpp
-    src/pygraph_bindings.cpp
+    csrc/module.cpp
+    csrc/graph_bindings.cpp
+    csrc/tensor_bindings.cpp
+    csrc/attributes_bindings.cpp
+    csrc/types_bindings.cpp
+    csrc/autotune_bindings.cpp
+    csrc/handle_bindings.cpp
+    csrc/memory_bindings.cpp
+    csrc/hip_bindings.cpp
+    csrc/dlpack_adapter.cpp
+    csrc/cudnn_compat.cpp
+    csrc/graph_kwargs_bindings.cpp
+    csrc/pointwise_bindings.cpp
+    csrc/pygraph_bindings.cpp
 )
 
 target_link_libraries(

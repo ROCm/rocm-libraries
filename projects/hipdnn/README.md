@@ -74,7 +74,7 @@ hipDNN is organized into several key components. For detailed architecture descr
 | **[Frontend](./frontend/)** | Header-only C++ API wrapper around the backend |
 | **[Plugin SDK](./plugin_sdk/)** | Header-only library for plugin development |
 | **[Test SDK](./test_sdk/)** | Test utilities, including the CPU reference graph executor |
-| **[Python](./python/)** | Python bindings for the frontend |
+| **[Python](../../bindings/python/hipdnn-frontend/)** | Python bindings for the frontend |
 | **[Samples](./samples/)** | Example implementations demonstrating hipDNN usage |
 | **[Tests](./tests/)** | Tests for the public API (incl. frontend integration tests) |
 | **[Tools](./tools/)** | Experimental utilities (e.g., descriptor and ingestor code generators, shape conversion, engine listing, PyTorch integration) — subject to change |
