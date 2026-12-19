@@ -5,6 +5,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Resolved issues
+* Fixed `LocalMatrix::ICFactorize()` on the HIP backend reporting success when a diagonal entry is missing or a pivot becomes zero. It now reports the breakdown and terminates the program as on the host, instead of passing an invalid factor to the solve.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 
 ## (Unreleased) rocALUTION 4.1.2

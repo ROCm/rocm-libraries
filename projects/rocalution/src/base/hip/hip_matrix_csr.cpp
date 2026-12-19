@@ -1593,6 +1593,7 @@ namespace rocalution
             assert(this->mat_buffer_size_ >= buffer_size);
             assert(this->mat_buffer_ != NULL);
 
+            // A reused unit-diagonal solve analysis can hide a missing diagonal.
             status = rocsparseTcsric0_analysis(
                 ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle),
                 this->nrow_,
@@ -1602,7 +1603,7 @@ namespace rocalution
                 this->mat_.row_offset,
                 this->mat_.col,
                 this->mat_info_,
-                rocsparse_analysis_policy_reuse,
+                rocsparse_analysis_policy_force,
                 rocsparse_solve_policy_auto,
                 this->mat_buffer_);
             CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
@@ -1617,6 +1618,18 @@ namespace rocalution
                                       this->mat_info_,
                                       rocsparse_solve_policy_auto,
                                       this->mat_buffer_);
+            CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
+
+            // Check both structural and numerical zeros before clearing the pivot information.
+            rocsparse_int row;
+            status = rocsparse_csric0_zero_pivot(
+                ROCSPARSE_HANDLE(this->local_backend_.ROC_sparse_handle), this->mat_info_, &row);
+            if(status == rocsparse_status_zero_pivot)
+            {
+                // Returning false would retry on the host with a partially factored matrix.
+                LOG_INFO_ALL_RANKS("IC breakdown: zero pivot in row " << row);
+                FATAL_ERROR(__FILE__, __LINE__);
+            }
             CHECK_ROCSPARSE_ERROR(status, __FILE__, __LINE__);
 
             status = rocsparse_csric0_clear(
