@@ -11,18 +11,34 @@ are uncached), and at the end prints the requests all of them logged::
     hsaco-cache: requests=... hits=... misses=... compile_s=... processes=... entries=... dir=...
 
 then removes the session's log. Without the variable it does nothing.
+
+With ``ROCKE_HSACO_CACHE_STATS_DIR=<dir>`` as well, the same sum is also
+written to ``<dir>/<session id>.json`` (the fields of
+:class:`~rocke.runtime.hsaco_cache.CacheStats`), so a runner that starts many
+sessions can add them up without reading their output.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import uuid
+from dataclasses import asdict
+from pathlib import Path
 
 import pytest
 
 from ..runtime import hsaco_cache
 
-__all__ = ["pytest_configure", "pytest_terminal_summary", "pytest_unconfigure"]
+__all__ = [
+    "STATS_DIR_ENV",
+    "pytest_configure",
+    "pytest_terminal_summary",
+    "pytest_unconfigure",
+]
+
+#: A directory each session also writes its summed counters to, as JSON.
+STATS_DIR_ENV = "ROCKE_HSACO_CACHE_STATS_DIR"
 
 _SESSION_KEY = pytest.StashKey[tuple]()
 
@@ -59,6 +75,16 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     if state is None:
         return
     root, session, previous = state
+    stats_dir = os.environ.get(STATS_DIR_ENV, "").strip()
+    if stats_dir:
+        total = hsaco_cache.session_stats(root, session)
+        try:
+            Path(stats_dir).mkdir(parents=True, exist_ok=True)
+            (Path(stats_dir) / f"{session}.json").write_text(
+                json.dumps(asdict(total)) + "\n", encoding="utf-8"
+            )
+        except OSError:
+            pass
     try:
         hsaco_cache.session_log(root, session).unlink()
     except OSError:
