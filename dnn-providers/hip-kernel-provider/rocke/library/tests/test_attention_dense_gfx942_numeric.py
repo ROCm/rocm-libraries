@@ -31,6 +31,7 @@ import math
 import numpy as np
 import pytest
 from rocke.numeric.compare import max_abs_error, within_tolerance
+from rocke.numeric.sdpa_reference import alibi_bias, alibi_slopes, sdpa_reference
 from rocke.runtime.device_array import DeviceArray, host_values
 from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.host_arrays import HostArray
@@ -2778,11 +2779,18 @@ def test_xcd_local_one_persistent_binary_serves_every_head_layout(dtype, window)
 @requires_gfx942_gpu
 @pytest.mark.gpu
 @pytest.mark.parametrize(
-    "dtype,causal", [("bf16", True), ("fp16", True), ("bf16", False)]
+    "dtype,causal,alibi",
+    [
+        pytest.param("bf16", True, False, id="bf16-True"),
+        pytest.param("fp16", True, False, id="fp16-True"),
+        pytest.param("bf16", False, False, id="bf16-False"),
+        pytest.param("bf16", True, True, id="bf16-True-alibi"),
+    ],
 )
-def test_dispatched_packed_single_sequence(dtype, causal):
+def test_dispatched_packed_single_sequence(dtype, causal, alibi):
     """One packed sequence (``layout='ragged'``, ``batch=1``) dispatches to the dense
     kernel, writes the bits the contiguous layout writes, and matches fp32 SDPA.
+    ALiBi positions are in-sequence, so the packed row takes the same built-in slopes.
 
     The packed tensors are ``[S, H, D]`` with an int32 ``[0, S]`` ``cu_seqlens``
     pair; the binding views them as the one ``[1, S, H, D]`` row, so ``out`` is
@@ -2805,6 +2813,7 @@ def test_dispatched_packed_single_sequence(dtype, causal):
             mask_type=1 if causal else 0,
             dtype=dtype,
             layout=layout,
+            use_alibi=alibi,
         )
 
     packed = dispatch_attention(request("ragged"))
@@ -2833,7 +2842,15 @@ def test_dispatched_packed_single_sequence(dtype, causal):
     ).launch()
 
     assert same_bits(host_values(out), host_values(out_rows)[0])
-    ref = dense_reference(rows(q), rows(k), rows(v), scale, causal=causal)[0]
+    if alibi:
+        ref = sdpa_reference(
+            *(values(rows(x)).transpose(0, 2, 1, 3) for x in (q, k, v)),
+            scale=scale,
+            bias=alibi_bias(np.float32(alibi_slopes(hq)), sq, sq),
+            right_bound=0 if causal else None,
+        )[0].transpose(0, 2, 1, 3)
+    else:
+        ref = dense_reference(rows(q), rows(k), rows(v), scale, causal=causal)[0]
     assert_close(out, ref[0], attention_tolerance(dtype))
 
 

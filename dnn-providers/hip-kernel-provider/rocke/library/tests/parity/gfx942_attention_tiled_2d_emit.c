@@ -22,6 +22,8 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
+static const char* const alibi_mode_order[3] = {"pre_qk", "post_qk", "pre_qk_invariant"};
+
 /* Fill `s` for config index `idx`. Returns 0 on success, -1 on unknown idx. */
 static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
 {
@@ -393,7 +395,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_transposed_mask_limit = true;
         break;
 
-    case 23: /* invariant hoist alone + ALiBi + QQ bias + sliding window. */
+    case 23: /* invariant hoist alone + sinks + QQ bias + sliding window. */
         s->head_size = 128;
         s->block_size = 32;
         s->num_query_heads = 8;
@@ -402,7 +404,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         s->use_sinks = true;
         s->sliding_window = 1024;
         s->has_softcap = false;
-        s->use_alibi = true;
+        s->use_alibi = false;
         s->use_qq_bias = true;
         s->num_warps = 2;
         s->block_m_per_warp = 32;
@@ -1137,6 +1139,177 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
     case 60: /* cfg57 with V from global memory too: neither K nor V takes page copies. */
         make_spec(57, s);
         s->use_v_hbm_direct = true;
+        break;
+    case 61: /* ALiBi, per-row hoist, GQA with 24 heads. */
+        s->head_size = 64;
+        s->block_size = 32;
+        s->num_query_heads = 24;
+        s->num_kv_heads = 6;
+        s->dtype = "fp16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_alibi = true;
+        break;
+    case 62: /* ALiBi, transposed x8 per-iter slope (mask-once). */
+        s->head_size = 64;
+        s->block_size = 32;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 32;
+        s->dtype = "fp16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_alibi = true;
+        s->num_warps = 2;
+        s->block_m_per_warp = 32;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_transposed_mask_once = true;
+        break;
+    /* cfg63-65: each ALiBi arm on the x8 k1buf mask-limit softmax (bf16 D128),
+     * cfg66 its D64 default; cfg67: x8 cfvst fp16 D128 default arm; cfg73: the
+     * k1buf default + LSE (refused). */
+    case 63:
+    case 64:
+    case 65:
+    case 66:
+    case 67:
+    case 73:
+        s->head_size = idx == 66 ? 64 : 128;
+        s->block_size = 64;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = idx == 67 ? "fp16" : "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_alibi = true;
+        s->num_seqs = 1;
+        s->num_warps = idx == 67 ? 4 : 2;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->block_m_per_warp = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_transposed_scalar_state = true;
+        s->use_transposed_invariant_hoist = true;
+        s->use_transposed_mask_once = true;
+        s->use_transposed_mask_limit = true;
+        s->use_k_single_buffer = idx != 67;
+        s->use_conflict_free_v_store = idx == 67;
+        s->kv_cache_policy = "all";
+        s->emit_lse = idx == 73;
+        if(idx <= 65)
+            s->alibi_mode = alibi_mode_order[idx - 63];
+        break;
+    /* cfg68: register-P D128 default arm; cfg70-72: each arm on the 16x16 path
+     * (fp16 D128); cfg79: its default arm. */
+    case 68:
+    case 70:
+    case 71:
+    case 72:
+    case 79:
+        s->head_size = 128;
+        s->block_size = 64;
+        s->num_query_heads = 64;
+        s->num_kv_heads = 8;
+        s->dtype = idx == 68 ? "bf16" : "fp16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_alibi = true;
+        s->num_seqs = 1;
+        s->num_warps = 2;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->use_register_pv = idx == 68;
+        if(idx >= 70 && idx <= 72)
+            s->alibi_mode = alibi_mode_order[idx - 70];
+        break;
+    case 69: /* register-P D256 mw32, pre_qk. */
+        s->head_size = 256;
+        s->block_size = 16;
+        s->num_query_heads = 16;
+        s->num_kv_heads = 2;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_alibi = true;
+        s->num_seqs = 1;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->use_register_pv = true;
+        s->has_tile_size = true;
+        s->tile_size = 32;
+        s->block_m_per_warp = 32;
+        s->alibi_mode = "pre_qk";
+        break;
+    /* cfg75-76: the x8 k1buf spec dispatch picks for bf16 D192 at block_size 64
+     * (full-mask transposed softmax, inline per-lane slope): 75 the per-score
+     * add, 76 post_qk. */
+    case 75:
+    case 76:
+        s->head_size = 192;
+        s->block_size = 64;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->use_alibi = true;
+        s->num_seqs = 1;
+        s->num_warps = 2;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->block_m_per_warp = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_k_single_buffer = true;
+        s->kv_cache_policy = "all";
+        if(idx == 76)
+            s->alibi_mode = "post_qk";
+        break;
+    case 74: /* cfg62 (x8 mask-once, no mask limit) with pre_qk_invariant. */
+        make_spec(62, s);
+        s->alibi_mode = "pre_qk_invariant";
+        break;
+    /* cfg77-78: pre_qk_invariant on register-P (cfg68) and cfg63's spec with
+     * sinks (refused). */
+    case 77:
+        make_spec(68, s);
+        s->alibi_mode = "pre_qk_invariant";
+        break;
+    case 78:
+        make_spec(63, s);
+        s->use_sinks = true;
+        s->alibi_mode = "pre_qk_invariant";
+        break;
+    case 80: /* cfg61 at block 64: the 16x16 default arm (post_qk). */
+        make_spec(61, s);
+        s->block_size = 64;
+        break;
+    /* cfg81-82: the K-sliced rings dispatch builds for ALiBi: cfg26 (D64, the
+     * pre_qk_invariant default) and cfg27 (fp16 D128 depth 2, pre_qk). */
+    case 81:
+    case 82:
+        make_spec(idx == 81 ? 26 : 27, s);
+        s->use_alibi = true;
+        break;
+    /* cfg83: post_score on register-P (cfg68), the arm cfg68/69/77 leave out. */
+    case 83:
+        make_spec(68, s);
+        s->alibi_mode = "post_score";
         break;
     default:
         return -1;

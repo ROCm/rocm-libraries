@@ -323,6 +323,9 @@ _SPEC_PERTURBATIONS = {
     "chiplet_num_xcds": (1, 4),
     "lazy_rescale": (False, True),
     "use_sinks": (True,),
+    "use_alibi": (True,),
+    # ALiBi mode lever: legal only with use_alibi -> the *_alibi base.
+    "alibi_mode": ("post_qk", "pre_qk_invariant"),
 }
 
 # The gfx942-private half of the same table: fields Gfx942AttentionDenseSpec adds on
@@ -416,6 +419,8 @@ _INJECTIVITY_BASES = {
     "d64_bf16": dict(head_size=64, dtype="bf16"),
     # The sliding-window base is what makes window_wave_skip reachable.
     "d128_fp16_swa": dict(head_size=128, dtype="fp16", sliding_window=128),
+    # The ALiBi base is what makes alibi_mode reachable.
+    "d128_bf16_alibi": dict(head_size=128, dtype="bf16", use_alibi=True),
     "persistent_d128_fp16": dict(
         head_size=128,
         dtype="fp16",
@@ -1615,7 +1620,7 @@ _QKLA_SCHEDULE_MESSAGE = (
 )
 _QKLA_SCOPE_MESSAGE = (
     "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without LSE, "
-    "paging or KV segments"
+    "paging, KV segments or ALiBi"
 )
 
 
@@ -1626,6 +1631,8 @@ _QKLA_SCOPE_MESSAGE = (
     "overrides,expected_message",
     [
         ({"emit_lse": True}, _QKLA_SCOPE_MESSAGE),
+        # Its pipelined QK and scale never add the ALiBi term.
+        ({"use_alibi": True}, _QKLA_SCOPE_MESSAGE),
         ({"kv_segments": 2}, _QKLA_SCOPE_MESSAGE),
         ({"iglp": True}, _QKLA_SCHEDULE_MESSAGE),
         ({"pv_priority": 1}, _QKLA_SCHEDULE_MESSAGE),
@@ -1663,6 +1670,7 @@ _QKLA_SCOPE_MESSAGE = (
     ],
     ids=[
         "lse",
+        "alibi",
         "kv_segments",
         "iglp",
         "pv_priority",

@@ -7,6 +7,7 @@
 #include "rocke/arch_target.h"
 #include "rocke/float_format.h"
 #include "rocke/helper_rocke.helpers.attention_band.h"
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_gfx950_attention_dense.h"
 #include "rocke/intexpr.h"
 #include "rocke/sha256.h"
@@ -44,6 +45,13 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
     const auto& b = s->base;
+    /* The last check of Python's base __post_init__, here because emit_lse is a
+     * gfx950 field; no later base check can fail for a spec reaching it. hipDNN
+     * defines ALiBi on the top-left diagonal only; off it, the LSE depends on
+     * which query index the term uses (O does not). */
+    if(b.use_alibi && b.causal_bottom_right && s->emit_lse)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "use_alibi with causal_bottom_right does not support emit_lse");
     if(s->kv_storage_dtype != NULL && !fp8_kv(*s))
         ROCKE_SPEC_FAIL(reason,
                         cap,
@@ -177,6 +185,10 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                             cap,
                             "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with fp8 KV "
                             "(no numeric test covers the pair)");
+        /* The bias moves the scores into the log2 domain before the max, while the
+         * ALiBi term is written for raw scores; hipDNN sends one or the other. */
+        if(b.use_alibi)
+            ROCKE_SPEC_FAIL(reason, cap, "use_alibi is not supported with use_additive_bias");
     }
     if(s->kv_storage_dtype != NULL)
     {
@@ -533,6 +545,17 @@ rocke_status_t
     return ROCKE_OK;
 }
 
+const char*
+    rocke_gfx950_attention_dense_resolved_alibi_mode(const rocke_gfx950_attention_dense_spec_t* s)
+{
+    if(s == NULL)
+        return NULL;
+    /* Grid and persistent bodies alike. */
+    const bool invariant = s->base.head_size == 64 || s->base.causal;
+    return rocke_attention_dense_spec_resolved_alibi_mode(
+        &s->base, invariant ? "pre_qk_invariant" : "pre_qk");
+}
+
 rocke_status_t rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attention_dense_spec_t* s,
                                                        rocke_attention_dense_name_parts_t* out)
 {
@@ -540,6 +563,8 @@ rocke_status_t rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attent
         return ROCKE_ERR_VALUE;
     if(rocke_attention_dense_name_parts_base(&s->base, s->right_bound != 0, out) != ROCKE_OK)
         return ROCKE_ERR_VALUE;
+    if(const char* alibi_mode = rocke_gfx950_attention_dense_resolved_alibi_mode(s))
+        snprintf(out->alibi, sizeof(out->alibi), "am%s", rocke_attn_alibi_mode_token(alibi_mode));
     out->head_parts = out->shape_parts = !rocke_gfx950_attention_dense_runtime_shape(s);
     if(s->base.head_size == 128)
     {
@@ -803,6 +828,8 @@ rocke_status_t rocke_gfx950_attention_dense_signature(rocke_arena_t* arena,
         rocke_signature_builder_scalar(&sig, fields.names[i], "i32");
     if(s->base.use_sinks)
         rocke_signature_builder_ptr(&sig, "sink_ptr", s->base.dtype, "global");
+    if(s->base.use_alibi)
+        rocke_signature_builder_ptr(&sig, "alibi_slopes_ptr", "f32", "global");
     if(s->base.varlen)
     {
         rocke_signature_builder_ptr(&sig, "cu_seqlens_q", "i32", "global");

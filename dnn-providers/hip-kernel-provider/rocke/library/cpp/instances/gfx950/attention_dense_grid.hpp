@@ -4,6 +4,7 @@
 #define ROCKE_GFX950_ATTENTION_DENSE_GRID_HPP
 
 #include "attention_dense_internal.hpp"
+#include "rocke/helper_rocke.instances.common._attention_alibi.h"
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
 
@@ -13,6 +14,8 @@ namespace rocke_dense_gfx950::grid
 using Scores = std::array<std::array<V, 16>, max_block_n / 32>;
 using Acc = std::array<V, max_head_size / 32>;
 using Packs = std::array<V, max_block_n / 16>;
+// pre_qk_invariant: the wave-uniform ALiBi offset of each 32-key sub-block.
+using Offsets = std::array<V, max_block_n / 32>;
 
 struct Grid
 {
@@ -33,12 +36,14 @@ struct Grid
     LdsDmaDwords DMA_DWORDS;
     bool runtime_shape, causal, RAGGED, varlen, KV_FP8, WINDOW_EMPTY, EMPTY_ROWS;
     bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE, USE_BIAS, STRIDED;
+    bool ALIBI, ALIBI_INVARIANT;
+    const char* ALIBI_MODE;
     double LAZY_THRESHOLD;
     Type dtype, kv_dtype;
 
     // ABI and lane/decode results, shared by the DMA, math and phase emitters.
     V q, k, v, o, scale, k_scale, v_scale, batch_p, seqlen_q_p, seqlen_kv_p;
-    V sinks = nullptr, cu_q = nullptr, cu_kv = nullptr;
+    V sinks = nullptr, alibi_slopes = nullptr, cu_q = nullptr, cu_kv = nullptr;
     V block_tables = nullptr, kv_lens = nullptr, bt_stride = nullptr, lse = nullptr;
     V hq_p = nullptr, hkv_p = nullptr, gqa_p = nullptr, stride_q_p = nullptr, stride_k_p = nullptr;
     V tid, wave, lane, lane_m, lane_h, d_base, qk_scale, neg_inf, rcp_ln2, one_f;
@@ -56,6 +61,8 @@ struct Grid
     // only) whether the lane's query row is a real one.
     V bias_row = nullptr, bias_log2e = nullptr, bias_row_ok = nullptr;
     rocke_bias_floor_t bias_floor{};
+    // ALiBi on: the wave's slopes, anchors and (pre_qk_invariant) seed.
+    rocke_attn_alibi_dense_t alibi{};
 
     // Staged K/V, lane-local Q fragments, and loop bounds.
     V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc, k_num_records, v_num_records;
@@ -77,16 +84,20 @@ struct Grid
     void decode();
     void prepare_loads();
     void load_tile(V buf_val, V tile_idx);
-    Scores do_qk(V kbuf);
+    // offs is filled for pre_qk_invariant only.
+    Scores do_qk(V kbuf, V tile_idx, Offsets& offs);
     void do_mask(Scores&, V tile_idx, bool lower = false, bool upper = true);
     void do_kbound_mask(Scores&, V tile_idx);
     void add_bias(Scores&, V tile_idx);
     V p_exp(V s, V neg_m);
-    std::tuple<V, V, V> softmax_max(const Scores&, V m);
+    // offs: the pre_qk_invariant offsets, else nullptr.
+    std::tuple<V, V, V> softmax_max(const Scores&, const Offsets* offs, V m);
+    std::array<V, max_block_n / 32> exp_offsets(const Offsets* offs, V neg_m);
     Packs relayout_p(const Scores&);
     void do_pv(Acc&, const Packs&, V vbuf);
     void rescale_o(Acc&, V alpha);
-    std::pair<Scores, V> pv_fused_exp(Acc&, const Packs&, V vbuf, const Scores&, V m);
+    std::pair<Scores, V>
+        pv_fused_exp(Acc&, const Packs&, V vbuf, const Scores&, const Offsets* offs, V m);
     void run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev);
     void pipeline();
     void epilogue(V m, V l, Acc& o_acc, const Packs& p_prev);

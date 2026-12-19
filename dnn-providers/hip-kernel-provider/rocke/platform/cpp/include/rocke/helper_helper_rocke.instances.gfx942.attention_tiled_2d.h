@@ -86,6 +86,10 @@ bool rocke_attention_tiled_2d_spec_check_no_kv_hbm_direct(rocke_ir_builder_t* b,
                                                           const rocke_attention_tiled_2d_spec_t* s,
                                                           const char* message_prefix,
                                                           const char* reason);
+/* resolved_alibi_mode of the gfx942 spec: the ALiBi mode name the body emits,
+ * NULL with ALiBi off. */
+const char*
+    rocke_attention_tiled_2d_spec_resolved_alibi_mode(const rocke_attention_tiled_2d_spec_t* s);
 
 /* __post_init__ validator (builder variant). Reproduces the Python validation
  * order and messages; on the first failing check it records the Python

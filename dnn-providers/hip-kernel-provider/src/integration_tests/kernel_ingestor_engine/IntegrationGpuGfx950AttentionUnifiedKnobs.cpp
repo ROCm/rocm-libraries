@@ -41,6 +41,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorMetadataKey.hpp"
 #include "ScopedPluginLogCapture.hpp"
 
 using namespace hipdnn_frontend;
@@ -59,8 +60,9 @@ using namespace hip_kernel_provider::test_utilities;
  * codepath flags); Unified3D's is num_segments. Each expected kernel id is resolved at run
  * time from the production descriptors (expectedKernelId), so a reduced catalog is checked
  * against the kernels it actually ships; the coverage cases hold the tables to exactly the
- * catalog's kernel classes. Every 3D case runs with a workspace filled with NaN bytes first:
- * hipDNN does not zero it, and the split-KV pair must not read anything it did not write.
+ * catalog's kernel classes, Unified2D's ALiBi kernels (use_alibi) among them. Every 3D case
+ * runs with a workspace filled with NaN bytes first: hipDNN does not zero it, and the split-KV
+ * pair must not read anything it did not write.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
 {
@@ -117,6 +119,9 @@ struct GraphShape
     int64_t batch;
     int64_t seqQ;
     int64_t seqKv;
+    /// Sets alibi_mask: hipDNN's ALiBi, defined with a top-left causal mask only
+    /// (SdpaSemanticsRegister SEM-021).
+    bool alibi = false;
 };
 
 /// One forced knob value, as a (KMD field = knob id, value) pair.
@@ -250,7 +255,8 @@ std::string maskName(Mask mask)
 /// Every Unified2D kernel class -- geometry x dtype x mask -- forced once, on a prefill shape
 /// with B > 1 and Sq != Skv: the default geometry cycling through the head configurations
 /// (every cell ships it), the others on a cell that ships them; then two cold cases, one at
-/// B 512, which the engine's ranking serves with the default geometry.
+/// B 512, which the engine's ranking serves with the default geometry. The ALiBi classes are
+/// alibiKnobCases().
 std::vector<KnobCase> knobCases2D()
 {
     std::vector<KnobCase> cases;
@@ -349,6 +355,46 @@ std::vector<KnobCase> knobCases()
     return cases;
 }
 
+/// The ALiBi rows, apart so they instantiate as StandardAlibi: the test categories YAML tiers
+/// a case by its instantiation prefix, and these device cases belong in standard, not quick.
+std::vector<KnobCase> alibiKnobCases()
+{
+    std::vector<KnobCase> cases;
+    // ALiBi (top-left causal): both dtypes, MHA and GQA, Sq < Skv and Sq == Skv; Hq 12 and 40
+    // take hipDNN's second slope series for the heads past the largest power of two. The
+    // decode case checks routing only (Unified3D ships no ALiBi kernels): a single top-left
+    // query sees key 0 alone, where the ALiBi term is 0. Then one cold case.
+    const auto addAlibi = [&cases](const std::string& name, const GraphShape& shape) {
+        cases.push_back({"Unified2D_Alibi_" + name,
+                         ENGINE_2D,
+                         shape,
+                         knobsOf(NARROW_4X16),
+                         knobsOf(NARROW_4X16)});
+    };
+    addAlibi("Bf16_Hq8Hkv2_Sq96Skv256",
+             {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 2, 96, 256, true});
+    addAlibi("Fp16_D64Hq12_Sq256", {DataType::HALF, 64, 12, 12, Mask::TOP_LEFT, 1, 256, 256, true});
+    addAlibi("Bf16_Hq40Hkv8_Sq128Skv384",
+             {DataType::BFLOAT16, 128, 40, 8, Mask::TOP_LEFT, 2, 128, 384, true});
+    addAlibi("Bf16_Hq8Hkv2_Decode",
+             {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 2, 1, 512, true});
+    cases.push_back({"Unified2D_Alibi_Cold_Fp16_D64Hq32Hkv4",
+                     ENGINE_2D,
+                     {DataType::HALF, 64, 32, 4, Mask::TOP_LEFT, 3, 192, 320, true},
+                     {},
+                     knobsOf(NARROW_4X16)});
+    return cases;
+}
+
+/// Both tables: the coverage check reads the union.
+std::vector<KnobCase> allKnobCases()
+{
+    auto cases = knobCases();
+    auto alibi = alibiKnobCases();
+    cases.insert(cases.end(), alibi.begin(), alibi.end());
+    return cases;
+}
+
 /// Shapes each engine must refuse at graph or kernel match, so it is not offered at all.
 std::vector<DeclineCase> declineCases()
 {
@@ -368,6 +414,24 @@ std::vector<DeclineCase> declineCases()
         {"Unified3D_SeqKvNotAWholeNumberOfBlocks",
          ENGINE_3D,
          {DataType::BFLOAT16, 128, 8, 2, Mask::BOTTOM_RIGHT, 2, 1, 264}},
+    };
+}
+
+/// The ALiBi declines, apart for the same reason as alibiKnobCases().
+std::vector<DeclineCase> alibiDeclineCases()
+{
+    return {
+        // hipDNN defines ALiBi only with a top-left causal mask.
+        {"Unified2D_AlibiNoMask",
+         ENGINE_2D,
+         {DataType::BFLOAT16, 128, 8, 2, Mask::NO_MASK, 2, 96, 256, true}},
+        {"Unified2D_AlibiBottomRight",
+         ENGINE_2D,
+         {DataType::BFLOAT16, 128, 8, 2, Mask::BOTTOM_RIGHT, 2, 96, 256, true}},
+        // Unified3D ships no ALiBi kernels; Unified2D serves ALiBi decode.
+        {"Unified3D_AlibiDecode",
+         ENGINE_3D,
+         {DataType::BFLOAT16, 128, 8, 2, Mask::TOP_LEFT, 2, 1, 512, true}},
     };
 }
 
@@ -427,6 +491,10 @@ SdpaGraph buildSdpaGraph(const std::string& name, const GraphShape& shape)
                                               ? DiagonalAlignment::TOP_LEFT
                                               : DiagonalAlignment::BOTTOM_RIGHT);
     }
+    if(shape.alibi)
+    {
+        attributes.set_alibi_mask(true);
+    }
 
     auto outputs = graph->sdpa(q, k, v, attributes);
     const auto& o = outputs[0];
@@ -460,30 +528,8 @@ std::vector<KnobSetting> knobSettingsFor(const Knobs& knobs)
     return settings;
 }
 
-using MetadataKey = std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::MetadataValue>>;
-
-std::string describeKey(const MetadataKey& key)
-{
-    std::string text;
-    for(const auto& [field, value] : key)
-    {
-        text += (text.empty() ? "" : " ") + field + "=";
-        std::visit(
-            [&text](const auto& alternative) {
-                using Alternative = std::decay_t<decltype(alternative)>;
-                if constexpr(std::is_same_v<Alternative, std::string>)
-                {
-                    text += alternative;
-                }
-                else if constexpr(std::is_arithmetic_v<Alternative>)
-                {
-                    text += std::to_string(alternative);
-                }
-            },
-            value);
-    }
-    return text;
-}
+using detail::describeKey;
+using detail::MetadataKey;
 
 /// The production descriptors HIPDNN_DESCRIPTOR_RUNTIME_DIR names, loaded once.
 const hipdnn_plugin_sdk::ingestor::DescriptorCatalog& runtimeCatalog()
@@ -547,6 +593,11 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
         // geometry and knobs, is not one of their kernels (kernelMatches declines it).
         {"emit_lse", int64_t{0}},
     };
+    // Only Unified2D's KMD has use_alibi.
+    if(std::string_view(knobCase.engine) == ENGINE_2D)
+    {
+        key.emplace_back("use_alibi", int64_t{knobCase.shape.alibi ? 1 : 0});
+    }
     for(const auto& [field, value] : knobCase.expected)
     {
         key.emplace_back(field, value);
@@ -555,12 +606,9 @@ std::vector<std::string> kernelIdsFor(const KnobCase& knobCase)
     std::vector<std::string> ids;
     forEachServedKernel(
         knobCase.engine, [&key, &ids](const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel) {
-            const bool carriesKey
-                = std::all_of(key.begin(), key.end(), [&kernel](const auto& field) {
-                      const auto value = kernel.metadata.find(field.first);
-                      return value != kernel.metadata.end() && value->second == field.second;
-                  });
-            if(carriesKey)
+            // Unified2D's home descriptors omit use_alibi (builder_default: only the ALiBi
+            // satellite builds it); detail::carriesKey completes it to the KMD default 0.
+            if(detail::carriesKey(kernel, key))
             {
                 ids.push_back(hipdnn_plugin_sdk::ingestor::toString(kernel.id));
             }
@@ -700,15 +748,15 @@ using IntegrationGpuGfx950AttentionUnifiedPrecedence
     = IntegrationGpuGfx950AttentionUnifiedBase<KnobCase>;
 
 /// The knob tables register before main() names the descriptor root; this holds them to the
-/// catalog. Every kernel class the catalog ships -- 2D (dtype, mask, geometry), 3D (dtype,
-/// mask, num_segments) -- must be one a forced case runs, so a class reduction keeps cannot
-/// go unexecuted; a class the catalog dropped is reported by the case that forces it.
+/// catalog. Every kernel class the catalog ships -- 2D (dtype, mask, ALiBi, geometry), 3D
+/// (dtype, mask, num_segments) -- must be one a forced case runs, so a class reduction keeps
+/// cannot go unexecuted; a class the catalog dropped is reported by the case that forces it.
 TEST_F(IntegrationGpuGfx950AttentionUnifiedKnobCoverage, CoversEveryCatalogKernelClass)
 {
     ASSERT_FALSE(hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR").empty())
         << "HIPDNN_DESCRIPTOR_RUNTIME_DIR is not set";
 
-    using KernelClass = std::tuple<std::string, std::string, int64_t, Knobs>;
+    using KernelClass = std::tuple<std::string, std::string, int64_t, int64_t, Knobs>;
     const auto classKnobs = [](const char* engine) -> std::vector<std::string> {
         if(std::string_view(engine) == ENGINE_3D)
         {
@@ -722,13 +770,14 @@ TEST_F(IntegrationGpuGfx950AttentionUnifiedKnobCoverage, CoversEveryCatalogKerne
     };
 
     std::set<KernelClass> tableClasses;
-    for(const auto& knobCase : knobCases())
+    for(const auto& knobCase : allKnobCases())
     {
         if(!knobCase.knobs.empty())
         {
             tableClasses.emplace(knobCase.engine,
                                  catalogDtypeName(knobCase.shape.dataType),
                                  catalogMaskType(knobCase),
+                                 knobCase.shape.alibi ? 1 : 0,
                                  knobCase.knobs);
         }
     }
@@ -749,6 +798,9 @@ TEST_F(IntegrationGpuGfx950AttentionUnifiedKnobCoverage, CoversEveryCatalogKerne
                                             ? nullptr
                                             : std::get_if<std::string>(&dtype->second);
                 const auto* mask = intField("mask_type");
+                // Unified3D's KMD has no use_alibi: its kernels are all plain.
+                const auto* alibiField = intField("use_alibi");
+                const int64_t alibi = alibiField == nullptr ? 0 : *alibiField;
                 Knobs knobs;
                 for(const auto& knob : classKnobs(engine))
                 {
@@ -765,9 +817,10 @@ TEST_F(IntegrationGpuGfx950AttentionUnifiedKnobCoverage, CoversEveryCatalogKerne
                 ASSERT_TRUE(dtypeName != nullptr && mask != nullptr)
                     << "kernel " << hipdnn_plugin_sdk::ingestor::toString(kernel.id)
                     << " carries no string dtype and integer mask_type";
-                EXPECT_EQ(tableClasses.count({engine, *dtypeName, *mask, knobs}), 1U)
+                EXPECT_EQ(tableClasses.count({engine, *dtypeName, *mask, alibi, knobs}), 1U)
                     << engine << " ships kernel class (" << *dtypeName << ", mask_type " << *mask
-                    << ", " << describeKey(MetadataKey(knobs.begin(), knobs.end()))
+                    << ", use_alibi " << alibi << ", "
+                    << describeKey(MetadataKey(knobs.begin(), knobs.end()))
                     << ") that no forced case runs";
             });
         EXPECT_GT(served, 0U) << engine << " serves no kernel on " << SERVED_ARCH
@@ -876,6 +929,20 @@ INSTANTIATE_TEST_SUITE_P(Quick,
 INSTANTIATE_TEST_SUITE_P(Quick,
                          IntegrationGpuGfx950AttentionUnifiedDeclines,
                          ::testing::ValuesIn(declineCases()),
+                         [](const ::testing::TestParamInfo<DeclineCase>& info) {
+                             return info.param.name;
+                         });
+
+INSTANTIATE_TEST_SUITE_P(StandardAlibi,
+                         IntegrationGpuGfx950AttentionUnifiedKnobs,
+                         ::testing::ValuesIn(alibiKnobCases()),
+                         [](const ::testing::TestParamInfo<KnobCase>& info) {
+                             return info.param.name;
+                         });
+
+INSTANTIATE_TEST_SUITE_P(StandardAlibi,
+                         IntegrationGpuGfx950AttentionUnifiedDeclines,
+                         ::testing::ValuesIn(alibiDeclineCases()),
                          [](const ::testing::TestParamInfo<DeclineCase>& info) {
                              return info.param.name;
                          });

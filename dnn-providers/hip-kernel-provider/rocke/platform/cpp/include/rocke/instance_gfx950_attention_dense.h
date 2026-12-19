@@ -89,6 +89,9 @@ int rocke_gfx950_attention_dense_resolved_iglp_mode(
 const char* rocke_gfx950_attention_dense_resolved_pv_loop_order(
     const rocke_gfx950_attention_dense_spec_t* spec);
 bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_dense_spec_t* spec);
+/* resolved_alibi_mode with gfx950's auto pick: NULL with ALiBi off. */
+const char* rocke_gfx950_attention_dense_resolved_alibi_mode(
+    const rocke_gfx950_attention_dense_spec_t* spec);
 
 /* Names refer to static strings. runtime_param_fields are the five fields
  * excluded from binary identity; shape_kernarg_fields lists only shape scalars,

@@ -45,6 +45,9 @@ void Grid::configure()
     kv_dtype = KV_FP8 ? rocke_fp8e4m3() : dtype;
     use_sinks = base.use_sinks;
     USE_BIAS = spec.use_additive_bias;
+    ALIBI = base.use_alibi;
+    ALIBI_MODE = rocke_gfx950_attention_dense_resolved_alibi_mode(&spec);
+    ALIBI_INVARIANT = ALIBI && std::strcmp(ALIBI_MODE, "pre_qk_invariant") == 0;
     KVS = spec.kv_segments;
     runtime_shape = rocke_gfx950_attention_dense_runtime_shape(&spec);
     LAZY_RESCALE = base.lazy_rescale;
@@ -94,6 +97,8 @@ void Grid::declare_params()
     }
     if(use_sinks)
         sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
+    if(ALIBI)
+        alibi_slopes = pointer_param(b, "alibi_slopes_ptr", rocke_f32(), false, 4);
     if(varlen)
     {
         cu_q = pointer_param(b, "cu_seqlens_q", rocke_i32(), false, 4);
@@ -164,6 +169,23 @@ void Grid::decode()
     q_tok0 = DENSE_OP(add,
                       DENSE_OP(mul, qb, DENSE_OP(const_i32, BLOCK_M)),
                       DENSE_OP(mul, wave, DENSE_OP(const_i32, 32)));
+    if(ALIBI)
+    {
+        rocke_attn_alibi_dense_in_t in{};
+        in.head = hq;
+        in.num_heads_v = runtime_shape ? hq_p : nullptr;
+        in.num_heads = Hq;
+        in.slopes = alibi_slopes;
+        in.qk_scale = qk_scale;
+        in.q_tok0 = q_tok0;
+        in.lane_h = lane_h;
+        in.lane = lane;
+        in.causal = causal;
+        in.anchor_off = DIAG_OFF + RIGHT;
+        in.seqlen_kv_v = seqlen_kv_p;
+        in.invariant = ALIBI_INVARIANT;
+        rocke_attn_alibi_dense_prologue(b, &in, &alibi);
+    }
     if(STRIDED)
     {
         // Per-tensor slab bases (query head for Q and O, KV head for K and V); each
@@ -281,7 +303,8 @@ void Grid::pipeline()
     DENSE_OP(s_waitcnt, 0, -1, -1);
     DENSE_OP(s_barrier_bare);
 
-    Scores s0 = do_qk(buf);
+    Offsets offs0{};
+    Scores s0 = do_qk(buf, start_tile, offs0);
     if(USE_BIAS)
         add_bias(s0, start_tile);
     do_mask(s0, start_tile, W > 0, W > 0 ? causal : true);
@@ -291,12 +314,14 @@ void Grid::pipeline()
     if(use_sinks)
         m_init = DENSE_OP(
             fmul, DENSE_OP(cast_to_f32, DENSE_OP(global_load, sinks, hq, dtype, 2)), rcp_ln2);
-    auto [m, alpha, skip] = softmax_max(s0, m_init);
+    const Offsets* offs0_p = ALIBI_INVARIANT ? &offs0 : nullptr;
+    auto [m, alpha, skip] = softmax_max(s0, offs0_p, m_init);
     V neg_m = DENSE_OP(fneg, m);
+    const auto neg_ms = exp_offsets(offs0_p, neg_m);
     Scores p0{};
     for(int n = 0; n < N_SUB; ++n)
         for(int i = 0; i < 16; ++i)
-            p0[n][i] = p_exp(s0[n][i], neg_m);
+            p0[n][i] = p_exp(s0[n][i], neg_ms[n]);
     V local = DENSE_OP(const_f32, 0.0);
     for(int n = 0; n < N_SUB; ++n)
         for(V p : p0[n])
@@ -404,8 +429,23 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
                         DENSE_OP(mul, DENSE_OP(add, DENSE_OP(mul, bt, hq_count()), hq), seqlen_q_p),
                         qtok);
         exists = DENSE_OP(cmp_lt, qtok, varlen ? seqlen_q_b : seqlen_q_p);
-        dense_lse_output(
-            b, lse, index, m, l, exists, has_key, lane_h, use_sinks ? sinks : nullptr, hq, dtype);
+        V m_lse = m;
+        if(ALIBI && (!causal || RIGHT))
+        {
+            V shift = rocke_attn_alibi_lse_shift(b, alibi.slope, alibi.anchor, alibi.query);
+            m_lse = DENSE_OP(fadd, m_lse, shift);
+        }
+        dense_lse_output(b,
+                         lse,
+                         index,
+                         m_lse,
+                         l,
+                         exists,
+                         has_key,
+                         lane_h,
+                         use_sinks ? sinks : nullptr,
+                         hq,
+                         dtype);
     }
     rocke_region_t* guard = nullptr;
     if(RAGGED)

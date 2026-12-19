@@ -44,7 +44,7 @@ bool rocke_attention_tiled_2d_validate_skip_legacy_qreg(const rocke_attention_ti
 
 /* The transposed-softmax VALU opts (use_transposed_mask_limit) run only on the
  * R4_s1mask path (the transposed QK with the scalar state and mask-once knobs),
- * without a sliding window, softcap, ALiBi, QQ bias or grouped-KV2 softmax. */
+ * without a sliding window, softcap, QQ bias or grouped-KV2 softmax. */
 bool rocke_attention_tiled_2d_validate_transposed_softmax_valu_opts(
     const rocke_attention_tiled_2d_spec_t* spec, char* reason, size_t reason_cap);
 

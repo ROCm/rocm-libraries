@@ -52,6 +52,7 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
     OPT(pv_sched_fence, false); \
     OPT(pv_sched_group_template, false)
 #define BIAS s->use_additive_bias = true
+#define ALIBI b->use_alibi = true
     switch(idx)
     {
         ROW(0, (void)0);
@@ -168,6 +169,37 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(109, b->varlen = true; b->batch = 2; s->scalar_dma_offset = true);
         ROW(110, PERSIST(256); LENGTHS(500, 500); b->ragged = true; b->causal = false;
             s->scalar_dma_offset = true);
+        ROW(111, ALIBI; b->causal = false);
+        ROW(112, ALIBI);
+        ROW(113, ALIBI; b->head_size = 64; b->causal = false);
+        ROW(114, ALIBI; b->alibi_mode = "post_qk");
+        ROW(115, ALIBI; b->alibi_mode = "pre_qk");
+        ROW(116, ALIBI; b->use_sinks = true; s->emit_lse = true);
+        ROW(117, ALIBI; s->emit_lse = true; b->causal = false);
+        ROW(118, ALIBI; s->emit_lse = true; s->right_bound = 64);
+        ROW(119, ALIBI; LENGTHS(500, 500); b->ragged = true);
+        ROW(120, ALIBI; LENGTHS(300, 500); b->ragged = true; b->causal = false; s->emit_lse = true);
+        ROW(121, ALIBI; b->dtype = "fp16"; b->causal = false; b->alibi_mode = "post_qk");
+        ROW(122, ALIBI; b->seqlen_q = 256; b->causal_bottom_right = true);
+        ROW(123, ALIBI; b->sliding_window = 256; b->alibi_mode = "pre_qk");
+        ROW(124, ALIBI; s->kv_segments = 2; b->causal = false);
+        ROW(125, ALIBI; b->block_n = 128);
+        ROW(126, ALIBI; s->kv_storage_dtype = "fp8e4m3");
+        ROW(127, PERSIST(256); ALIBI);
+        ROW(128, PERSIST(256); ALIBI; b->causal = false);
+        ROW(129, PERSIST(256); ALIBI; b->alibi_mode = "post_qk");
+        ROW(130, PERSIST(256); ALIBI; b->alibi_mode = "pre_qk");
+        ROW(131, PERSIST(256); ALIBI; b->sliding_window = 256; b->alibi_mode = "pre_qk_invariant");
+        ROW(132, PERSIST(256); ALIBI; b->head_size = 64);
+        ROW(133, WIDE; ALIBI);
+        ROW(134, WIDE; ALIBI; b->alibi_mode = "post_qk");
+        ROW(135, PERSIST(256); ALIBI; s->emit_lse = true; b->causal = false);
+        ROW(136, PERSIST(256); ALIBI; s->emit_lse = true; s->right_bound = 64);
+        ROW(137, PERSIST(256); ALIBI; b->use_sinks = true; s->emit_lse = true);
+        ROW(138, PERSIST(256); ALIBI; LENGTHS(500, 500); b->ragged = true);
+        ROW(139, PERSIST(256); ALIBI; LENGTHS(300, 500); b->ragged = true; b->causal = false;
+            s->emit_lse = true);
+        ROW(140, PERSIST(256); ALIBI; b->sliding_window = 256; b->alibi_mode = "post_qk");
     default:
         return -1;
     }
@@ -180,6 +212,7 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
 #undef WIDE
 #undef MANUAL_OFF
 #undef BIAS
+#undef ALIBI
     return 0;
 }
 

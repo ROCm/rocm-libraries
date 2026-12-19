@@ -334,8 +334,8 @@ cross-engine parity test and the representative golden above.
   benchmark verification.
 - **`qk_lookahead=True` `NOT_YET_IMPLEMENTED` backlog on `gfx942`:**
   `supports_attention_dense()` reserves `NOT_YET_IMPLEMENTED` only for the
-  unimplemented scope shortcuts (`block_m=256` only, without LSE, paged KV, or
-  `kv_segments > 1`). Hardware and algorithm invariants live in the single
+  unimplemented scope shortcuts (`block_m=256` only, without LSE, paged KV,
+  `kv_segments > 1` or ALiBi). Hardware and algorithm invariants live in the single
   authoritative gate list at
   [`gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating`](../../../library/builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating).
 
