@@ -333,6 +333,10 @@ inline std::string type_tag()
         return "CustomLarge";
     else if constexpr(std::is_same_v<T, common::custom_huge_type<1024, int>>)
         return "CustomHuge1024Int";
+    else if constexpr(std::is_same_v<T, common::custom_huge_type<32, long long>>)
+        return "CustomHuge32Int64";
+    else if constexpr(std::is_same_v<T, common::custom_huge_type<64, long long>>)
+        return "CustomHuge64Int64";
     else if constexpr(std::is_same_v<T, common::custom_type<long long, long long, true>>)
         return "CustomInt64x2";
     // custom_type<uint64_t,...> resolves to unsigned long on LP64 (Linux) and to

@@ -43,6 +43,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
   * `device_topk_air`
   * `device_upper_bound`
 * Reduced branching in `device_search` and `device_find_end`.
+* Improved the fallback configuration of `rocprim::select`, `rocprim::partition` and `rocprim::unique` for value types larger than 16 bytes, which now use more items per thread. On gfx942 and gfx950 this speeds up 32-byte types by 2.8x to 4.7x and 64-byte types by 1.4x to 1.8x.
 
 ### Removed
 * Removed `--exclude-default-config` from the kernel tuner. Use `--tune-baseline skip` instead.
