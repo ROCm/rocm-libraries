@@ -63,6 +63,7 @@ testing instructions:
 | **`TESTING.md`** (this file) | strategy, pre-merge validation, CI replay, what proves what | "how is rocKE tested, and why this way?" |
 | [**`platform/tests/README.md`**](platform/tests/README.md) | inventory — what test lives where, exact counts, the CTest target names | "which file covers X? what exactly runs?" |
 | [**`platform/dsl_docs/development/testing.md`**](platform/dsl_docs/development/testing.md) | how to run & debug tests locally | "how do I run this / why did it fail?" |
+| [**`library/tests/CONV_CHECKS.md`**](library/tests/CONV_CHECKS.md) | the conv checks: one local command per run size, kernel health, coverage | "I changed a conv kernel: what do I run?" |
 
 **Scope: the whole rocKE engine** — both the `platform/` tree (core engines, IR,
 dispatch) and the `library/` tree (the operation-specific kernel surface). Platform vs.
