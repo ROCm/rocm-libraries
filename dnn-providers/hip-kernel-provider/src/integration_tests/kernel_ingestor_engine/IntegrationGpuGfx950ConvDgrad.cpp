@@ -146,6 +146,13 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryRe
     aCapturedPlanRestoresItsTablesOnEveryReplay();
 }
 
+// The merged ConvNchwPrep launch of a dX zero fill and a one-chunk record table, and the
+// separate launches of a table past its argument block.
+TEST_F(IntegrationGpuGfx950ConvDgradAot, AZeroFillAndOneChunkTableRunMergedOrSeparately)
+{
+    aZeroFillAndOneChunkTableRunMergedOrSeparately();
+}
+
 // The NCHW checks run once, not per graph: a one-graph instantiation under the Standard
 // prefix keeps these device tests out of the quick tier.
 class IntegrationGpuGfx950ConvDgradAotSingle : public ConvDgradAotHarness<Gfx950Traits>

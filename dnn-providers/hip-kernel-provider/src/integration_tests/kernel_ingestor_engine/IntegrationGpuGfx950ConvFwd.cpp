@@ -3,6 +3,8 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -395,6 +397,113 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsMatchCpuReference)
 TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
 {
     nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
+}
+
+namespace
+{
+
+/// Y of @p graph after one execute on X and W drawn from @p seed, as host bytes in the
+/// graph's own layout. @p workspaceSize is the plan's.
+std::vector<unsigned char> executedOutput(Graph& graph,
+                                          hipdnnHandle_t handle,
+                                          hipStream_t stream,
+                                          int64_t workspaceSize,
+                                          unsigned int seed)
+{
+    auto [serialized, serializationError] = graph.to_binary();
+    EXPECT_TRUE(serializationError.is_good()) << serializationError.get_message();
+    const auto wrapper
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+            serialized.data(), serialized.size());
+    GraphTensorBundle gpu(wrapper.getTensorMap());
+    for(const auto uid : {int64_t{1}, int64_t{2}})
+    {
+        gpu.randomizeTensor(uid, -1.0F, 1.0F, seed + static_cast<unsigned int>(uid));
+    }
+    gpu.getTensor(3).fillWithSentinelValue();
+    auto buffers = gpu.toDeviceVariantPack();
+    void* workspace = nullptr;
+    if(workspaceSize > 0)
+    {
+        EXPECT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
+        // Poisoned: a fold that read a slab before every split wrote it would show.
+        EXPECT_EQ(hipMemset(workspace, 0x7B, static_cast<size_t>(workspaceSize)), hipSuccess);
+    }
+    const auto result = graph.execute(handle, buffers, workspace);
+    EXPECT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    if(workspace != nullptr)
+    {
+        EXPECT_EQ(hipFree(workspace), hipSuccess);
+    }
+    EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+    auto& y = gpu.getTensor(3);
+    std::vector<unsigned char> bytes(y.elementSpace() * y.elementSize());
+    EXPECT_EQ(hipMemcpy(bytes.data(), buffers.at(3), bytes.size(), hipMemcpyDeviceToHost),
+              hipSuccess);
+    return bytes;
+}
+
+} // namespace
+
+// A split-C instance on an NCHW Y: the fold of its fp32 partial sums, the cast and Y's
+// transpose run as one ConvNchwTail launch, which must give the bytes the separate fold
+// and transpose give. Each split_c the catalog ships for a 3x3 stride-1 non-grouped conv,
+// in both dtypes: Y checked against the reference, then against the same instance on an
+// NHWC Y (the plain fold, no tail), element for element and bit for bit.
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoAnNchwOutputMatchesTheSeparateFold)
+{
+    // 512 channels in 32-channel chunks leave every split whole chunks; Y's 25088 elements
+    // and up to 8 x 25088 partial sums are within the tail's limits (planTail).
+    ConvProblem problem;
+    problem.n = 1;
+    problem.c = 512;
+    problem.k = 512;
+    problem.hi = 7;
+    problem.wi = 7;
+    const int64_t pixels = problem.hi * problem.wi;
+    unsigned int seed = 91;
+    for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+    {
+        for(const int64_t splitC : {int64_t{2}, int64_t{4}, int64_t{8}})
+        {
+            SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16" : "bf16") + " split_c "
+                         + std::to_string(splitC));
+            const std::vector<KnobSetting> knobs{disableBenchmarkingKnob(),
+                                                 KnobSetting("split_c", splitC)};
+            const ScopedPluginLogCapture capture(this);
+            auto& recorder = capture.recorder();
+
+            const auto nhwc = buildGraph(dtype, problem);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*nhwc, knobs));
+            const auto nhwcKernel = selectedKernel(recorder);
+            const auto nhwcBytes = executedOutput(*nhwc, _handle, _stream, _workspaceSize, seed);
+
+            recorder.clearLogs();
+            const auto nchw = buildGraph(dtype, problem, {false, false, true});
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*nchw, knobs));
+            ASSERT_EQ(selectedKernel(recorder), nhwcKernel) << recorder.getRecordedLogsAsString();
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*nchw, dtype, seed));
+            const auto nchwBytes = executedOutput(*nchw, _handle, _stream, _workspaceSize, seed);
+
+            ASSERT_EQ(nchwBytes.size(), nhwcBytes.size());
+            size_t mismatched = 0;
+            for(int64_t k = 0; k < problem.k; ++k)
+            {
+                for(int64_t pixel = 0; pixel < pixels; ++pixel)
+                {
+                    // Y[0, k, pixel] in NCHW is Y[0, pixel, k] in NHWC; 2-byte elements.
+                    const auto at = static_cast<size_t>(2 * (k * pixels + pixel));
+                    const auto from = static_cast<size_t>(2 * (pixel * problem.k + k));
+                    mismatched += nchwBytes[at] != nhwcBytes[from]
+                                          || nchwBytes[at + 1] != nhwcBytes[from + 1]
+                                      ? 1
+                                      : 0;
+                }
+            }
+            EXPECT_EQ(mismatched, 0U) << "elements of the fused tail differ from the separate fold";
+            ++seed;
+        }
+    }
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
