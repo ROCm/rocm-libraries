@@ -245,6 +245,43 @@
           ]
         }
       }
+    ],
+    "jitkc:rmsnorm": [
+      {
+        "cases": [
+          "16_3_8_14_14_bfp16_ncdhw"
+        ],
+        "support": {
+          "gfx1101": [
+            "windows"
+          ],
+          "gfx942": [
+            "linux"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "1_3_14_14_bfp16_nchw_c4ebbb",
+          "2_16_8_8_bfp16_nchw_dca117"
+        ],
+        "support": {
+          "gfx1101": [
+            "windows"
+          ]
+        }
+      },
+      {
+        "cases": [
+          "16_3_8_14_14_fp32_ncdhw_c62944",
+          "1_256_1_1_bfp16_nchw"
+        ],
+        "support": {
+          "gfx942": [
+            "linux"
+          ]
+        }
+      }
     ]
   },
   "version": 1
