@@ -1,0 +1,510 @@
+{
+  "version": "1.0",
+  "id": "ecfdbb3e-4dad-522d-b1bf-54df038690a6",
+  "name": "hipkernel:gfx950_conv_dgrad_aot_fx_bf16",
+  "matchers": [
+    "5ff91a1e-412e-4b0d-9e09-6cf504c72b85"
+  ],
+  "engine": "35ec9de9-6a96-4e8d-a369-b6fd9f14060c",
+  "dispatch": "d94aefc8-fd7c-4833-8f42-537ff2d0fa7b",
+  "provenance": {
+    "specialization_contract": {
+      "schema_version": 1,
+      "consumers": [
+        {
+          "engine_id": "35ec9de9-6a96-4e8d-a369-b6fd9f14060c",
+          "kmd_id": "11e87973-b7f3-42eb-a69b-c51c3b49a835",
+          "metadata_fields": [
+            "dtype",
+            "tile_m",
+            "tile_n",
+            "tile_k",
+            "warp_m",
+            "warp_n",
+            "warp_tile_m",
+            "warp_tile_n",
+            "warp_tile_k",
+            "wave_size",
+            "pipeline",
+            "epilogue",
+            "vector_size_a",
+            "vector_size_b",
+            "vector_size_c",
+            "lds_k_outer",
+            "max_sub_gemms",
+            "grouped",
+            "dy_halo",
+            "dy_halo_setprio",
+            "dy_halo_kouter_pad",
+            "halo_max_wo",
+            "patch",
+            "tap_outer_k",
+            "uniform_k_decode",
+            "instance_id",
+            "layout",
+            "kernel_family",
+            "direct_variant",
+            "filter_h",
+            "filter_w",
+            "stride_h",
+            "stride_w",
+            "pad_h",
+            "pad_w",
+            "dilation_h",
+            "dilation_w",
+            "cpg",
+            "kpg",
+            "block_w",
+            "block_waves",
+            "block_h",
+            "block_q",
+            "block_groups",
+            "fold_k32",
+            "waves_k",
+            "waves_q",
+            "persistent_grid",
+            "runtime_k_loop",
+            "ch_per_lane",
+            "dot2",
+            "mfma",
+            "prefetch_rows",
+            "w_fold",
+            "k_atoms",
+            "m_tiles",
+            "dgrad_weights_lds",
+            "lds_only_sync",
+            "lds_pad",
+            "row_exit",
+            "stage_out",
+            "waves_per_eu",
+            "xcd_tiles",
+            "stage_rows"
+          ],
+          "matcher_only_fields": [],
+          "bindings": {
+            "dtype": {
+              "field": "dtype"
+            },
+            "tile_m": {
+              "field": "tile_m"
+            },
+            "tile_n": {
+              "field": "tile_n"
+            },
+            "tile_k": {
+              "field": "tile_k"
+            },
+            "warp_m": {
+              "field": "warp_m"
+            },
+            "warp_n": {
+              "field": "warp_n"
+            },
+            "warp_tile_m": {
+              "field": "warp_tile_m"
+            },
+            "warp_tile_n": {
+              "field": "warp_tile_n"
+            },
+            "warp_tile_k": {
+              "field": "warp_tile_k"
+            },
+            "wave_size": {
+              "field": "wave_size"
+            },
+            "pipeline": {
+              "field": "pipeline"
+            },
+            "epilogue": {
+              "field": "epilogue"
+            },
+            "vector_size_a": {
+              "field": "vector_size_a"
+            },
+            "vector_size_b": {
+              "field": "vector_size_b"
+            },
+            "vector_size_c": {
+              "field": "vector_size_c"
+            },
+            "lds_k_outer": {
+              "field": "lds_k_outer"
+            },
+            "max_sub_gemms": {
+              "field": "max_sub_gemms"
+            },
+            "grouped": {
+              "field": "grouped"
+            },
+            "dy_halo": {
+              "field": "dy_halo"
+            },
+            "dy_halo_setprio": {
+              "field": "dy_halo_setprio"
+            },
+            "dy_halo_kouter_pad": {
+              "field": "dy_halo_kouter_pad"
+            },
+            "halo_max_wo": {
+              "field": "halo_max_wo"
+            },
+            "patch": {
+              "field": "patch"
+            },
+            "tap_outer_k": {
+              "field": "tap_outer_k"
+            },
+            "uniform_k_decode": {
+              "field": "uniform_k_decode"
+            },
+            "instance_id": {
+              "field": "instance_id"
+            },
+            "layout": {
+              "field": "layout"
+            },
+            "kernel_family": {
+              "field": "kernel_family"
+            },
+            "direct_variant": {
+              "field": "direct_variant"
+            },
+            "filter_h": {
+              "field": "filter_h"
+            },
+            "filter_w": {
+              "field": "filter_w"
+            },
+            "stride_h": {
+              "field": "stride_h"
+            },
+            "stride_w": {
+              "field": "stride_w"
+            },
+            "pad_h": {
+              "field": "pad_h"
+            },
+            "pad_w": {
+              "field": "pad_w"
+            },
+            "dilation_h": {
+              "field": "dilation_h"
+            },
+            "dilation_w": {
+              "field": "dilation_w"
+            },
+            "cpg": {
+              "field": "cpg"
+            },
+            "kpg": {
+              "field": "kpg"
+            },
+            "block_w": {
+              "field": "block_w"
+            },
+            "block_waves": {
+              "field": "block_waves"
+            },
+            "block_h": {
+              "field": "block_h"
+            },
+            "block_q": {
+              "field": "block_q"
+            },
+            "block_groups": {
+              "field": "block_groups"
+            },
+            "fold_k32": {
+              "field": "fold_k32"
+            },
+            "waves_k": {
+              "field": "waves_k"
+            },
+            "waves_q": {
+              "field": "waves_q"
+            },
+            "persistent_grid": {
+              "field": "persistent_grid"
+            },
+            "runtime_k_loop": {
+              "field": "runtime_k_loop"
+            },
+            "ch_per_lane": {
+              "field": "ch_per_lane"
+            },
+            "dot2": {
+              "field": "dot2"
+            },
+            "mfma": {
+              "field": "mfma"
+            },
+            "prefetch_rows": {
+              "field": "prefetch_rows"
+            },
+            "w_fold": {
+              "field": "w_fold"
+            },
+            "k_atoms": {
+              "field": "k_atoms"
+            },
+            "m_tiles": {
+              "field": "m_tiles"
+            },
+            "dgrad_weights_lds": {
+              "field": "dgrad_weights_lds"
+            },
+            "lds_only_sync": {
+              "field": "lds_only_sync"
+            },
+            "lds_pad": {
+              "field": "lds_pad"
+            },
+            "row_exit": {
+              "field": "row_exit"
+            },
+            "stage_out": {
+              "field": "stage_out"
+            },
+            "waves_per_eu": {
+              "field": "waves_per_eu"
+            },
+            "xcd_tiles": {
+              "field": "xcd_tiles"
+            },
+            "stage_rows": {
+              "field": "stage_rows"
+            }
+          },
+          "vocabulary": {}
+        }
+      ]
+    }
+  },
+  "arch": [
+    "gfx950"
+  ],
+  "kernelDescriptors": [
+    {
+      "version": "1.0",
+      "id": "a8ffb008-ff02-53d2-9280-1727bb06007f",
+      "name": "gfx950_conv_dgrad_aot_fx_bf16_b0cc8f29bf6f9634da2f403e99e8f72847f78311",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "builders/common/convolution_direct_label.py",
+        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "spec": {
+          "dtype": "bf16",
+          "tile_m": 0,
+          "tile_n": 0,
+          "tile_k": 0,
+          "warp_m": 0,
+          "warp_n": 0,
+          "warp_tile_m": 0,
+          "warp_tile_n": 0,
+          "warp_tile_k": 0,
+          "wave_size": 64,
+          "pipeline": "direct",
+          "epilogue": "direct",
+          "vector_size_a": 0,
+          "vector_size_b": 0,
+          "vector_size_c": 0,
+          "lds_k_outer": 0,
+          "max_sub_gemms": 0,
+          "grouped": 0,
+          "dy_halo": 0,
+          "dy_halo_setprio": 0,
+          "dy_halo_kouter_pad": 0,
+          "halo_max_wo": 0,
+          "patch": 0,
+          "tap_outer_k": 0,
+          "uniform_k_decode": 0,
+          "instance_id": "b0cc8f29bf6f9634da2f403e99e8f72847f78311",
+          "layout": "NHWC",
+          "kernel_family": 1,
+          "direct_variant": "depthwise_dgrad_win",
+          "filter_h": 3,
+          "filter_w": 3,
+          "stride_h": 1,
+          "stride_w": 1,
+          "pad_h": 1,
+          "pad_w": 1,
+          "dilation_h": 1,
+          "dilation_w": 1,
+          "cpg": 1,
+          "kpg": 1,
+          "block_w": 0,
+          "block_waves": 8,
+          "block_h": 14,
+          "ch_per_lane": 0,
+          "dot2": 0,
+          "mfma": 1,
+          "prefetch_rows": 2,
+          "w_fold": 4,
+          "block_q": 1
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 64,
+        "pipeline": "direct",
+        "epilogue": "direct",
+        "vector_size_a": 0,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "b0cc8f29bf6f9634da2f403e99e8f72847f78311",
+        "layout": "NHWC",
+        "kernel_family": 1,
+        "direct_variant": "depthwise_dgrad_win",
+        "filter_h": 3,
+        "filter_w": 3,
+        "stride_h": 1,
+        "stride_w": 1,
+        "pad_h": 1,
+        "pad_w": 1,
+        "dilation_h": 1,
+        "dilation_w": 1,
+        "cpg": 1,
+        "kpg": 1,
+        "block_w": 0,
+        "block_waves": 8,
+        "block_h": 14,
+        "ch_per_lane": 0,
+        "dot2": 0,
+        "mfma": 1,
+        "prefetch_rows": 2,
+        "w_fold": 4,
+        "block_q": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "8d093229-a479-57d4-a741-2d5f05960040",
+      "name": "gfx950_conv_dgrad_aot_fx_bf16_696ec2add9d4176e83f75314dfbc6d75e1de23c4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "builders/common/convolution_direct_label.py",
+        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "spec": {
+          "dtype": "bf16",
+          "tile_m": 0,
+          "tile_n": 0,
+          "tile_k": 0,
+          "warp_m": 0,
+          "warp_n": 0,
+          "warp_tile_m": 0,
+          "warp_tile_n": 0,
+          "warp_tile_k": 0,
+          "wave_size": 64,
+          "pipeline": "direct",
+          "epilogue": "direct",
+          "vector_size_a": 0,
+          "vector_size_b": 0,
+          "vector_size_c": 0,
+          "lds_k_outer": 0,
+          "max_sub_gemms": 0,
+          "grouped": 0,
+          "dy_halo": 0,
+          "dy_halo_setprio": 0,
+          "dy_halo_kouter_pad": 0,
+          "halo_max_wo": 0,
+          "patch": 0,
+          "tap_outer_k": 0,
+          "uniform_k_decode": 0,
+          "instance_id": "696ec2add9d4176e83f75314dfbc6d75e1de23c4",
+          "layout": "NHWC",
+          "kernel_family": 1,
+          "direct_variant": "depthwise_dgrad_win",
+          "filter_h": 7,
+          "filter_w": 7,
+          "stride_h": 1,
+          "stride_w": 1,
+          "pad_h": 3,
+          "pad_w": 3,
+          "dilation_h": 1,
+          "dilation_w": 1,
+          "cpg": 1,
+          "kpg": 1,
+          "block_w": 0,
+          "block_waves": 4,
+          "block_h": 7,
+          "ch_per_lane": 0,
+          "dot2": 0,
+          "mfma": 1,
+          "prefetch_rows": 2,
+          "w_fold": 4,
+          "block_q": 2
+        }
+      },
+      "metadata": {
+        "dtype": "bf16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 64,
+        "pipeline": "direct",
+        "epilogue": "direct",
+        "vector_size_a": 0,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "696ec2add9d4176e83f75314dfbc6d75e1de23c4",
+        "layout": "NHWC",
+        "kernel_family": 1,
+        "direct_variant": "depthwise_dgrad_win",
+        "filter_h": 7,
+        "filter_w": 7,
+        "stride_h": 1,
+        "stride_w": 1,
+        "pad_h": 3,
+        "pad_w": 3,
+        "dilation_h": 1,
+        "dilation_w": 1,
+        "cpg": 1,
+        "kpg": 1,
+        "block_w": 0,
+        "block_waves": 4,
+        "block_h": 7,
+        "ch_per_lane": 0,
+        "dot2": 0,
+        "mfma": 1,
+        "prefetch_rows": 2,
+        "w_fold": 4,
+        "block_q": 2
+      },
+      "priority": 0
+    }
+  ]
+}
