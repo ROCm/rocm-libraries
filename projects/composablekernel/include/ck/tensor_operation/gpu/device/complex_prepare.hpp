@@ -197,14 +197,81 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
     return true;
 }
 
+// The complex numbers the kernel loads and stores at once: 32 bytes, as two 16-byte loads.
+template <typename R>
+inline constexpr int kComplexPrepareWidth = sizeof(R) == 4 ? 4 : 2;
+
+// V complex numbers that are neighbours in memory.
+template <typename C, int V>
+struct alignas(16) ComplexPack
+{
+    C e[V];
+};
+
+// How many complex numbers per load the kernel can take for this plan and these pointers: the
+// full width when the innermost mode is contiguous in the input and in the outputs, the full
+// width divides its length and every other stride, and the pointers are aligned to 16 bytes.
+// Every group of numbers then starts at a multiple of the width and is aligned. Otherwise 1.
+template <typename R>
+int complex_prepare_load_width(const ComplexPreparePlan& plan,
+                               const complex_t<R>* p_x,
+                               const complex_t<R>* p_y0,
+                               const complex_t<R>* p_y1)
+{
+    constexpr int V = kComplexPrepareWidth<R>;
+    const int last  = plan.nd - 1;
+    bool wide       = plan.in[last] == 1 && plan.out[last] == 1 && plan.len[last] % V == 0;
+    for(int d = 0; d < last; ++d)
+    {
+        wide = wide && plan.in[d] % V == 0 && plan.out[d] % V == 0;
+    }
+    for(const complex_t<R>* p : {p_x, p_y0, p_y1})
+    {
+        wide = wide &&
+               reinterpret_cast<std::uintptr_t>(p) % alignof(ComplexPack<complex_t<R>, V>) == 0;
+    }
+    return wide ? V : 1;
+}
+
 // y0, y1 = op(x) for every complex number of the plan's tensor. op is called as
 // op(y0, y1, x), like the operators of DeviceElementwise with one input and two outputs.
 //
-// A plain loop: a work item is a run of `run` neighbours along the innermost mode. Its place
-// in the other modes is found once, by division (the outermost mode needs none); inside the
-// run only the pointers move. A thread takes every (number of threads)-th work item, so a
-// tensor of any size runs on a grid of any size.
-template <typename R, typename Op>
+// A plain loop: a work item is a run of `run` loads of V neighbours along the innermost mode.
+// Its place in the other modes is found once, by division (the outermost mode needs none);
+// inside the run only the pointers move. A thread takes every (number of threads)-th work
+// item, so a tensor of any size runs on a grid of any size. V is 1, or what
+// complex_prepare_load_width allows.
+//
+// Why this kernel exists next to DeviceElementwiseImpl
+//
+// The expansion can also run on DeviceElementwiseImpl: it takes one complex input and two
+// outputs and gives the same numbers. Both were measured, and this kernel was chosen for speed.
+//
+// Executed instructions per 32 complex elements, counted with the prototype of this kernel in
+// the rocJitsu emulator (gfx1251, N = K = 256; DeviceElementwiseImpl with the same merged
+// modes):
+//
+//                                            this kernel      DeviceElementwiseImpl
+//                                            cf32    cf64     cf32     cf64
+//   B contiguous in input and output         24.6    54.5     67.8     72.3
+//   one number per load (column-major B)     55.5    64.0     70.0     74.7
+//   12 modes in scattered order              366     376      4,310    4,552
+//
+// Where the difference comes from:
+//   - This kernel finds the place of a run of loads once and then only moves pointers.
+//     DeviceElementwiseImpl does the division for each element.
+//   - This kernel reads and writes through plain pointers, 16 bytes at a time when the plan
+//     and the pointers allow it. DeviceElementwiseImpl checks for each access whether the
+//     element is inside the tensor and writes through buffer resources.
+//
+// What the numbers don't show:
+//   - They are instruction counts from an emulator, not times.
+//   - For a plain transpose both kernels are equal (about 32 instructions per 32 elements):
+//     there every load is one number, and the division is the same work.
+//
+// What this kernel can't do: it only takes complex_t, one input, and outputs that share one
+// layout. For anything else use DeviceElementwiseImpl.
+template <typename R, typename Op, int V>
 __global__ void
 #if CK_USE_LAUNCH_BOUNDS
 __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
@@ -216,19 +283,20 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
                            const index_t run,
                            const Op op)
 {
+    using C                  = complex_t<R>;
     const int nd             = plan.nd;
-    const index_t inner_runs = plan.len[nd - 1] / run;
-    const index_t num_runs   = plan.total / run;
-    const index_t x_stride   = plan.in[nd - 1];
-    const index_t y_stride   = plan.out[nd - 1];
+    const index_t inner_runs = plan.len[nd - 1] / (V * run);
+    const index_t num_runs   = plan.total / (V * run);
+    const index_t x_stride   = plan.in[nd - 1] * V;
+    const index_t y_stride   = plan.out[nd - 1] * V;
     const index_t step       = static_cast<index_t>(gridDim.x * blockDim.x);
     for(index_t c = static_cast<index_t>(blockIdx.x * blockDim.x + threadIdx.x); c < num_runs;
         c += step)
     {
         index_t outer       = c / inner_runs;
-        const index_t inner = (c - outer * inner_runs) * run;
-        index_t x_offset    = inner * x_stride;
-        index_t y_offset    = inner * y_stride;
+        const index_t inner = (c - outer * inner_runs) * run * V;
+        index_t x_offset    = inner * plan.in[nd - 1];
+        index_t y_offset    = inner * plan.out[nd - 1];
         for(int d = nd - 2; d > 0; --d)
         {
             const index_t q = outer / plan.len[d];
@@ -242,13 +310,28 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
             x_offset += outer * plan.in[0];
             y_offset += outer * plan.out[0];
         }
-        const complex_t<R>* x = p_x + x_offset;
-        complex_t<R>* y0      = p_y0 + y_offset;
-        complex_t<R>* y1      = p_y1 + y_offset;
+        const C* x = p_x + x_offset;
+        C* y0      = p_y0 + y_offset;
+        C* y1      = p_y1 + y_offset;
         for(index_t u = 0; u < run; ++u, x += x_stride, y0 += y_stride, y1 += y_stride)
         {
-            const complex_t<R> v = *x;
-            op(*y0, *y1, v);
+            if constexpr(V == 1)
+            {
+                const C v = *x;
+                op(*y0, *y1, v);
+            }
+            else
+            {
+                const ComplexPack<C, V> v = *reinterpret_cast<const ComplexPack<C, V>*>(x);
+                ComplexPack<C, V> r0, r1;
+#pragma unroll
+                for(int k = 0; k < V; ++k)
+                {
+                    op(r0.e[k], r1.e[k], v.e[k]);
+                }
+                *reinterpret_cast<ComplexPack<C, V>*>(y0) = r0;
+                *reinterpret_cast<ComplexPack<C, V>*>(y1) = r1;
+            }
         }
     }
 }
@@ -268,28 +351,48 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     {
         return;
     }
-    // Up to 8 neighbours per work item: the longest run that divides the innermost mode.
+    // Up to 8 loads per work item: the longest run that divides the loads of the innermost mode.
+    constexpr int V            = kComplexPrepareWidth<R>;
+    const index_t width        = complex_prepare_load_width(plan, p_x, p_y0, p_y1);
     constexpr index_t kMaxRun  = 8;
     constexpr index_t kBlock   = CK_MAX_THREAD_PER_BLOCK;
     constexpr index_t kMaxGrid = 4096; // the plan relies on kMaxGrid * kBlock <= 2^20
     index_t run                = kMaxRun;
-    while(plan.len[plan.nd - 1] % run != 0)
+    while(plan.len[plan.nd - 1] / width % run != 0)
     {
         run /= 2;
     }
-    const index_t work = plan.total / run;
-    const index_t grid = std::min(kMaxGrid, (work + kBlock - 1) / kBlock);
-    launch_and_time_kernel(stream_config,
-                           kernel_complex_prepare<R, Op>,
-                           dim3(static_cast<unsigned>(grid)),
-                           dim3(static_cast<unsigned>(kBlock)),
-                           0,
-                           p_x,
-                           p_y0,
-                           p_y1,
-                           plan,
-                           run,
-                           op);
+    const index_t work = plan.total / (width * run);
+    const dim3 grid(static_cast<unsigned>(std::min(kMaxGrid, (work + kBlock - 1) / kBlock)));
+    const dim3 block(static_cast<unsigned>(kBlock));
+    if(width == V)
+    {
+        launch_and_time_kernel(stream_config,
+                               kernel_complex_prepare<R, Op, V>,
+                               grid,
+                               block,
+                               0,
+                               p_x,
+                               p_y0,
+                               p_y1,
+                               plan,
+                               run,
+                               op);
+    }
+    else
+    {
+        launch_and_time_kernel(stream_config,
+                               kernel_complex_prepare<R, Op, 1>,
+                               grid,
+                               block,
+                               0,
+                               p_x,
+                               p_y0,
+                               p_y1,
+                               plan,
+                               run,
+                               op);
+    }
 }
 
 } // namespace device

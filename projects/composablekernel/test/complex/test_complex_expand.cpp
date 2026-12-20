@@ -17,6 +17,7 @@
 namespace {
 
 using ck::complex_t;
+using ck::tensor_operation::device::complex_prepare_load_width;
 using ck::tensor_operation::device::ComplexPreparePlan;
 using ck::tensor_operation::device::launch_complex_prepare;
 using ck::tensor_operation::device::make_complex_prepare_plan;
@@ -233,10 +234,11 @@ TEST(ComplexPreparePlanTest, RefusesWhatTheKernelCantRun)
 // One expansion on the device, checked against a plain loop on the host.
 struct ExpandCase
 {
-    Modes len, in, out;            // the modes of B, the strides of B and of the two rows
-    std::int64_t in_offset   = 0;  // B starts this many numbers into its buffer
-    std::int64_t row1_offset = -1; // row 1 starts here in the buffer of row 0; -1: own buffer
-    int conj_cases           = 4;  // how many of the four conjugation cases to run
+    Modes len, in, out;               // the modes of B, the strides of B and of the two rows
+    std::int64_t in_offset   = 0;     // B starts this many numbers into its buffer
+    std::int64_t row1_offset = -1;    // row 1 starts here in the buffer of row 0; -1: own buffer
+    int conj_cases           = 4;     // how many of the four conjugation cases to run
+    int width_f32 = 0, width_f64 = 0; // numbers per load the kernel must use; 0: not checked
 };
 
 // The numbers a tensor with these lengths and strides spans, from its first to its last.
@@ -281,6 +283,11 @@ void check_expand(const ExpandCase& t)
     const C* x_ptr = static_cast<const C*>(b_dev.GetDeviceBuffer()) + t.in_offset;
     C* y0_ptr      = static_cast<C*>(y0_dev.GetDeviceBuffer());
     C* y1_ptr = one_buffer ? y0_ptr + t.row1_offset : static_cast<C*>(y1_dev.GetDeviceBuffer());
+
+    if(const int width = sizeof(T) == 4 ? t.width_f32 : t.width_f64; width != 0)
+    {
+        EXPECT_EQ(complex_prepare_load_width(plan, x_ptr, y0_ptr, y1_ptr), width);
+    }
 
     for(int conj = 0; conj < t.conj_cases; ++conj)
     {
@@ -343,6 +350,38 @@ void check_expand(const ExpandCase& t)
     }
 }
 
+// The width, from made-up pointers: 0x1000 is aligned to 16 bytes, 0x1008 is not.
+TYPED_TEST(ComplexExpandOperator, LoadWidth)
+{
+    using C          = complex_t<TypeParam>;
+    const int V      = sizeof(TypeParam) == 4 ? 4 : 2;
+    const auto at    = [](std::uintptr_t address) { return reinterpret_cast<const C*>(address); };
+    const auto width = [&](const Modes& len,
+                           const Modes& in,
+                           const Modes& out,
+                           std::uintptr_t x  = 0x1000,
+                           std::uintptr_t y0 = 0x2000,
+                           std::uintptr_t y1 = 0x3000) {
+        ComplexPreparePlan p;
+        EXPECT_TRUE(make_complex_prepare_plan(len, in, out, p));
+        return complex_prepare_load_width(p, at(x), at(y0), at(y1));
+    };
+    EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}), V);   // contiguous
+    EXPECT_EQ(width({6, 8}, {12, 1}, {16, 1}), V); // padded by multiples of the width
+    EXPECT_EQ(width({6, 8}, {12, 1}, {8, 1}), V);  // B padded only
+    EXPECT_EQ(width({6, 8}, {9, 1}, {8, 1}), 1);   // a row of B starts between two loads
+    EXPECT_EQ(width({6, 8}, {8, 1}, {9, 1}), 1);   // the same in the output
+    EXPECT_EQ(width({6, 9}, {12, 1}, {12, 1}), 1); // 9 numbers don't fill whole loads
+    EXPECT_EQ(width({6, 8}, {1, 6}, {8, 1}), 1);   // B column-major
+    EXPECT_EQ(width({6, 8}, {16, 2}, {8, 1}), 1);  // every second number of B
+    if(sizeof(TypeParam) == 4)
+    {
+        EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}, 0x1008), 1); // each pointer in turn
+        EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}, 0x1000, 0x2008), 1);
+        EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}, 0x1000, 0x2000, 0x3008), 1);
+    }
+}
+
 template <typename T>
 class ComplexExpandDevice : public ::testing::Test
 {
@@ -350,29 +389,63 @@ class ComplexExpandDevice : public ::testing::Test
 
 TYPED_TEST_SUITE(ComplexExpandDevice, ComponentTypes);
 
-// Row-major B and rows: one mode of 48 numbers, runs of 8.
+// Row-major B and rows: one mode of 48 numbers, loaded 4 (float) or 2 (double) at a time.
 TYPED_TEST(ComplexExpandDevice, Contiguous)
 {
-    check_expand<TypeParam>({.len = {6, 8}, .in = {8, 1}, .out = {8, 1}});
+    check_expand<TypeParam>(
+        {.len = {6, 8}, .in = {8, 1}, .out = {8, 1}, .width_f32 = 4, .width_f64 = 2});
+}
+
+// The same B, starting at its second number. For float that is 8 bytes off the alignment of a
+// load, so the kernel takes one number at a time. A complex double is 16 bytes itself, so a
+// pointer to one is always aligned.
+TYPED_TEST(ComplexExpandDevice, ContiguousNotAligned)
+{
+    check_expand<TypeParam>({.len       = {6, 8},
+                             .in        = {8, 1},
+                             .out       = {8, 1},
+                             .in_offset = 1,
+                             .width_f32 = 1,
+                             .width_f64 = 2});
+}
+
+// Wide loads with unused numbers between the rows of B (4 after every 8, 4 before the first)
+// and of the output (8 after every 8).
+TYPED_TEST(ComplexExpandDevice, PaddedTensorsWideLoads)
+{
+    check_expand<TypeParam>({.len       = {5, 8},
+                             .in        = {12, 1},
+                             .out       = {16, 1},
+                             .in_offset = 4,
+                             .width_f32 = 4,
+                             .width_f64 = 2});
 }
 
 // 231 numbers: no run longer than 1 divides it.
 TYPED_TEST(ComplexExpandDevice, OddSizes)
 {
-    check_expand<TypeParam>({.len = {7, 33}, .in = {33, 1}, .out = {33, 1}});
+    check_expand<TypeParam>(
+        {.len = {7, 33}, .in = {33, 1}, .out = {33, 1}, .width_f32 = 1, .width_f64 = 1});
 }
 
 // Column-major B, row-major rows: two modes, runs of 4 along the second one.
 TYPED_TEST(ComplexExpandDevice, Transpose)
 {
-    check_expand<TypeParam>({.len = {5, 12}, .in = {1, 5}, .out = {12, 1}});
+    check_expand<TypeParam>(
+        {.len = {5, 12}, .in = {1, 5}, .out = {12, 1}, .width_f32 = 1, .width_f64 = 1});
 }
 
 // B with 2 unused numbers after every 6 and 3 before the first; rows with 4 unused after
-// every 6. The unused numbers of the rows must stay as they were.
+// every 6. The unused numbers of the rows must stay as they were. 6 is no multiple of 4, so
+// float takes one number per load.
 TYPED_TEST(ComplexExpandDevice, PaddedTensors)
 {
-    check_expand<TypeParam>({.len = {4, 6}, .in = {8, 1}, .out = {10, 1}, .in_offset = 3});
+    check_expand<TypeParam>({.len       = {4, 6},
+                             .in        = {8, 1},
+                             .out       = {10, 1},
+                             .in_offset = 3,
+                             .width_f32 = 1,
+                             .width_f64 = 2});
 }
 
 // Three modes, stored in B in the order 1, 2, 0 and in the rows in the order 0, 1, 2.
@@ -407,6 +480,17 @@ TYPED_TEST(ComplexExpandDevice, MoreWorkThanThreads)
         {.len = {1025, 1031}, .in = {1031, 1}, .out = {1031, 1}, .conj_cases = 1});
 }
 
+// The same with wide loads: 4,227,100 numbers are 1,056,775 work items for both types.
+TYPED_TEST(ComplexExpandDevice, MoreWorkThanThreadsWideLoads)
+{
+    check_expand<TypeParam>({.len        = {1025, 4124},
+                             .in         = {4124, 1},
+                             .out        = {4124, 1},
+                             .conj_cases = 1,
+                             .width_f32  = 4,
+                             .width_f64  = 2});
+}
+
 TYPED_TEST(ComplexExpandDevice, OneNumberAndNone)
 {
     check_expand<TypeParam>({.len = {1, 1}, .in = {1, 1}, .out = {1, 1}});
@@ -417,7 +501,18 @@ TYPED_TEST(ComplexExpandDevice, OneNumberAndNone)
 // The layout a contraction uses: both rows in one buffer, row 1 of every n right after row 0.
 TYPED_TEST(ComplexExpandDevice, BothRowsInOneBuffer)
 {
-    check_expand<TypeParam>({.len = {5, 6}, .in = {6, 1}, .out = {12, 1}, .row1_offset = 6});
+    check_expand<TypeParam>({.len         = {5, 6},
+                             .in          = {6, 1},
+                             .out         = {12, 1},
+                             .row1_offset = 6,
+                             .width_f32   = 1,
+                             .width_f64   = 2});
+    check_expand<TypeParam>({.len         = {5, 8},
+                             .in          = {8, 1},
+                             .out         = {16, 1},
+                             .row1_offset = 8,
+                             .width_f32   = 4,
+                             .width_f64   = 2});
 }
 
 // B holds zeros. The numbers of B arrive on a stream of the caller: first a host function
