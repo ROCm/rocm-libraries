@@ -12,7 +12,6 @@
 
 #include <miopen/miopen.h>
 #include <miopen/solver_id.hpp>
-#include <miopen/solver/ck_impl_lib_loader.hpp>
 #include <gtest/gtest.h>
 #include <cstdint>
 
@@ -114,20 +113,6 @@ inline bool IsArchInCiAllowlist()
     return IsTestSupportedByDevice(Gpu::gfx90A | Gpu::gfx94X | Gpu::gfx950);
 }
 
-// The gfx1103 WMMA kernels cover these forward and backward-data descriptors.
-// Weight gradients have different large-tensor indexing requirements.
-inline bool SupportsLargeStrideFwdOrBwdData(miopenDataType_t dtype)
-{
-    if(IsArchInCiAllowlist())
-        return true;
-    if(dtype != miopenHalf && dtype != miopenBFloat16)
-        return false;
-
-    const auto device = miopen::solver::GetCurrentDeviceName();
-    return GetBaseDeviceName(device) == "gfx1103" &&
-           miopen::solver::CkImplLibLoader::Get(device).IsLoaded();
-}
-
 // Run* helpers -- templated on Shape and SetupFn (per-rank descriptor wrapper).
 // Direction-specific Compile API call is the only thing that varies between the
 // three. Diagnostic note: the test framework's parameter machinery prints the
@@ -139,8 +124,8 @@ void RunCompileFwd(const Shape& s,
                    SetupFn setup_fn,
                    const char* solver_name)
 {
-    if(!SupportsLargeStrideFwdOrBwdData(dtype))
-        GTEST_SKIP() << "No qualified large-stride CK target for this device and datatype";
+    if(!IsArchInCiAllowlist())
+        GTEST_SKIP() << "Architecture not in CI allowlist (gfx90A/gfx94X/gfx950)";
 
     Descriptors d;
     ASSERT_TRUE(setup_fn(s, dtype, d));
@@ -156,8 +141,8 @@ void RunCompileBwdData(const Shape& s,
                        SetupFn setup_fn,
                        const char* solver_name)
 {
-    if(!SupportsLargeStrideFwdOrBwdData(dtype))
-        GTEST_SKIP() << "No qualified large-stride CK target for this device and datatype";
+    if(!IsArchInCiAllowlist())
+        GTEST_SKIP() << "Architecture not in CI allowlist (gfx90A/gfx94X/gfx950)";
 
     Descriptors d;
     ASSERT_TRUE(setup_fn(s, dtype, d));

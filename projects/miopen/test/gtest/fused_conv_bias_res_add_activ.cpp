@@ -26,7 +26,6 @@
 #include <gtest/gtest.h>
 #include <gtest/gtest_ck_common.hpp>
 #include <miopen/miopen.h>
-#include <miopen/solver/ck_impl_lib_loader.hpp>
 
 #include "tensor_util.hpp"
 #include "get_handle.hpp"
@@ -37,9 +36,7 @@ namespace conv_bias_act_res_add_fwd {
 
 bool TestIsApplicable()
 {
-    const auto device = miopen::solver::GetCurrentDeviceName();
-    if(GetBaseDeviceName(device) == "gfx1103")
-        return miopen::solver::CkImplLibLoader::Get(device).IsLoaded();
+    /// \todo Check against specific ASCIs.
     return ::IsDeviceSupportedForCK();
 }
 
