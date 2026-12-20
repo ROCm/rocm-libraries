@@ -83,8 +83,8 @@ struct Unified2DGraphArch
     std::string_view engineName;
     const UnifiedAttentionArchTraits* traits = nullptr;
     BoundTokenNames tokens;
-    /// Whether decode (seqlen_q 1) of a head pair is the split-KV engine's.
-    bool (*decodeHandedOff)(int64_t numQueryHeads, int64_t numKvHeads) = nullptr;
+    /// Whether decode (seqlen_q 1) of a head size and head pair is the split-KV engine's.
+    bool (*decodeHandedOff)(int64_t headSize, int64_t numQueryHeads, int64_t numKvHeads) = nullptr;
     /// The split-KV engine's name as its decline line spells it.
     std::string_view decodeEngineLabel;
     /// Whether a graph asking for a mask other than the bottom-right causal band is declined
@@ -203,12 +203,12 @@ inline std::optional<BoundTokens> graphMatches(const MatchContext& context,
     // boundary is this static rule.
     // The split-KV engines ship no ALiBi kernels, so ALiBi decode stays here.
     if(problem.seqLenQ == 1 && !operands->attributes->alibi_mask()
-       && arch.decodeHandedOff(problem.numQueryHeads, problem.numKvHeads))
+       && arch.decodeHandedOff(problem.headSize, problem.numQueryHeads, problem.numKvHeads))
     {
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{arch.engineName, "decode"})
-                               << "decode (seqlen_q 1) with a GQA group of " << *ratio
-                               << " is served by the split-KV " << arch.decodeEngineLabel
-                               << " engine");
+                               << "decode (seqlen_q 1) at head size " << problem.headSize
+                               << " with a GQA group of " << *ratio << " is served by the split-KV "
+                               << arch.decodeEngineLabel << " engine");
         return std::nullopt;
     }
 
