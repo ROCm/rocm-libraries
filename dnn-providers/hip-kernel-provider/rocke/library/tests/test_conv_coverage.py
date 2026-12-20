@@ -430,3 +430,23 @@ def test_the_recorder_is_off_without_the_variable(monkeypatch):
 )
 def test_instance_labels_compare_without_their_llvm_flavor(label, expected):
     assert cov.normalized_label(label) == expected
+
+
+def test_the_recorder_refuses_a_records_folder_it_cannot_write(monkeypatch, tmp_path):
+    from tests._conv_kernel_records import register
+
+    class _Plugins:
+        def has_plugin(self, name):
+            return False
+
+        def register(self, plugin, name):
+            raise AssertionError("registered on an unwritable folder")
+
+    class _Config:
+        pluginmanager = _Plugins()
+
+    blocked = tmp_path / "a file, not a folder"
+    blocked.write_text("")
+    monkeypatch.setenv("ROCKE_RUN_RECORDS_DIR", str(blocked))
+    with pytest.raises(pytest.UsageError, match="cannot write the kernel records"):
+        register(_Config())

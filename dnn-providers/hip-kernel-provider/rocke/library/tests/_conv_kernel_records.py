@@ -55,6 +55,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -363,5 +364,17 @@ def register(config: pytest.Config) -> None:
     directory = os.environ.get(_RECORDS_DIR_ENV)
     if not directory or config.pluginmanager.has_plugin("rocke-conv-kernels"):
         return
-    recorder = KernelRecorder(Path(directory) / KERNEL_RECORDS_SUBDIR)
+    # A folder it cannot write would fail the first test that builds a
+    # kernel, then end the session: refuse it before any test runs.
+    records = Path(directory) / KERNEL_RECORDS_SUBDIR
+    try:
+        records.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=records):
+            pass
+    except OSError as error:
+        raise pytest.UsageError(
+            f"{_RECORDS_DIR_ENV}={directory}: cannot write the kernel records "
+            f"there ({error})"
+        ) from None
+    recorder = KernelRecorder(records)
     config.pluginmanager.register(recorder, "rocke-conv-kernels")
