@@ -293,10 +293,12 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace
     // A process-wide registry files transposes by archive: this test's own.
     const std::string archive = "test_gfx950_conv_wgrad_nchw.kpack";
     const wgrad::Problem problem{2, 14, 14, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
-    // A single-stage implicit GEMM without workspace of its own on the default graph.
+    // A single-stage implicit GEMM without workspace of its own on the default graph, and
+    // without the packed 16-bit atomics the NCHW route refuses.
     const auto& entry = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
         if(!candidate.instance || candidate.isHelper() || candidate.integer("kernel_family") != 0
-           || candidate.integer("two_stage") != 0)
+           || candidate.integer("two_stage") != 0
+           || wgrad::usesPacked16BitAtomic(*candidate.instance->implicit))
         {
             return false;
         }
@@ -364,6 +366,48 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace
     const auto nhwcBound = matchesGraph(GFX950_CONV_WGRAD_AOT, nhwcFixture.context());
     ASSERT_TRUE(nhwcBound);
     EXPECT_EQ(handler.workspaceBytes(nhwcFixture.context(), *nhwcBound, kernel), 0U);
+}
+
+/// A single-stage split-K instance (packed 16-bit atomics, one rounding per split) serves
+/// an all-NHWC graph but not one with an NCHW operand: the NCHW route takes only instances
+/// that round dW once.
+TEST(TestGfx950ConvWgradDispatch, NchwOperandsRefuseThePacked16BitAtomicInstances)
+{
+    const std::string archive = "test_gfx950_conv_wgrad_nchw_atomic.kpack";
+    const wgrad::Problem problem{2, 14, 14, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto& entry = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
+        return candidate.instance && !candidate.isHelper() && candidate.instance->implicit
+               && wgrad::usesPacked16BitAtomic(*candidate.instance->implicit)
+               && wgrad::instancePlan(problem, *candidate.instance).has_value();
+    });
+    const auto kernel = preparedKernelOf(entry, 2, archive);
+    auto transposeFields = catalog::parseFields(vectors::DEFAULT_FIELDS, vectors::STRING_FIELDS);
+    transposeFields["wave_size"] = int64_t{64};
+    transposeFields["pipeline"] = std::string("tile");
+    transposeFields["layout"] = std::string("NCHW");
+    transposeFields["kernel_family"] = int64_t{2};
+    transposeFields["direct_variant"] = std::string("nchw_transpose");
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        transposeFields["vector_size_a"] = width;
+        transposeFields["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+        const catalog::Entry transpose{"fp16", transposeFields, std::nullopt};
+        preparedKernelOf(transpose, 0x200U + static_cast<uint32_t>(width), archive);
+    }
+    const GraphFixture nhwcFixture(buildGraph(GraphSpec{}), gfx950Properties());
+    const auto nhwcBound = matchesGraph(GFX950_CONV_WGRAD_AOT, nhwcFixture.context());
+    ASSERT_TRUE(nhwcBound);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_WGRAD_AOT, nhwcFixture.context(), kernel, *nhwcBound));
+    GraphSpec nchwSpec;
+    for(auto& tensor : nchwSpec.tensors)
+    {
+        tensor.strides
+            = nchw(tensor.dims[0], tensor.dims[1], tensor.dims[2], tensor.dims[3]).strides;
+    }
+    const GraphFixture fixture(buildGraph(nchwSpec), gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_WGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), kernel, *bound));
 }
 
 } // namespace
