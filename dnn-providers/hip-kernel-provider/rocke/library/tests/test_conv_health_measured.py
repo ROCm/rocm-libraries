@@ -579,3 +579,18 @@ def test_capture_ignores_an_earlier_run_in_the_same_folder(tmp_path, monkeypatch
     monkeypatch.setattr(subprocess, "run", fake_run)
     got = trace.capture("gfx950/fwd/x/bf16/0", tmp_path, kernel_symbol="k")
     assert [d.parent.name for d in got] == ["capture-new", "capture-new"]
+
+
+def test_counters_without_a_profiler_say_so(monkeypatch):
+    # No rocprofv3: stop before anything runs, naming what is missing (the
+    # perf harness would otherwise fail on a missing timing line).
+    from benchmarks.common.conv_health import counters, launch
+
+    monkeypatch.setattr(launch, "profiler", lambda: None)
+
+    def verify(*args, **kwargs):
+        raise AssertionError("verified without a profiler")
+
+    monkeypatch.setattr(launch, "verify", verify)
+    with pytest.raises(RuntimeError, match="rocprofv3"):
+        counters.setup("gfx950/fwd/x/bf16/0")

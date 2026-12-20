@@ -100,6 +100,9 @@ def setup(
 ) -> dict:
     """Verify ``instance_id`` and describe what will be launched. Returns the
     start of a counters report; ``verify.passed`` False means stop here."""
+    if launch.profiler() is None:
+        # Without it the perf harness fails later on a missing timing line.
+        raise RuntimeError("hardware counters need rocprofv3 on PATH")
     checked = launch.verify(instance_id, tree=tree)
     report: dict[str, Any] = {
         "schema": SCHEMA,
