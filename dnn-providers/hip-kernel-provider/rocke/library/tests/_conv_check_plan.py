@@ -550,8 +550,8 @@ def group_key(entry: Entry) -> tuple:
 
 def changed_paths(base: str, rocke: Path = ROCKE) -> list[str]:
     """The rocke-relative paths that differ from ``base`` in the working tree
-    (committed, staged, unstaged and untracked); paths outside rocke are left
-    out."""
+    (committed, staged, unstaged and untracked; both paths of a rename);
+    paths outside rocke are left out."""
     top = subprocess.run(
         ["git", "-C", str(rocke), "rev-parse", "--show-toplevel"],
         check=True,
@@ -559,7 +559,7 @@ def changed_paths(base: str, rocke: Path = ROCKE) -> list[str]:
         text=True,
     ).stdout.strip()
     diff = subprocess.run(
-        ["git", "-C", top, "diff", "--name-only", base, "--"],
+        ["git", "-C", top, "diff", "--name-only", "--no-renames", base, "--"],
         check=True,
         capture_output=True,
         text=True,
@@ -582,15 +582,23 @@ def affected_files(
     changed: Iterable[str],
     conv: set[str],
     closure_of: Mapping[str, set[str]],
+    rocke: Path | None = None,
 ) -> tuple[set[str], list[str]]:
     """The conv test files a change affects, and the changed paths it cannot
     map (a non-Python file, a conftest, a pytest configuration): when that
     list is not empty the mapping cannot be trusted. ``closure_of`` maps each
-    conv test file to the rocke-relative files its imports reach."""
+    conv test file to the rocke-relative files its imports reach. With
+    ``rocke``, a changed path gone from that tree (deleted, or renamed away)
+    cannot be mapped either: no import closure reaches a missing file, and
+    the tests that imported it are the ones it breaks."""
     affected: set[str] = set()
     unmapped: list[str] = []
     for path in changed:
-        if not path.endswith(".py") or Path(path).name in _UNMAPPED_NAMES:
+        if (
+            not path.endswith(".py")
+            or Path(path).name in _UNMAPPED_NAMES
+            or (rocke is not None and not (rocke / path).exists())
+        ):
             unmapped.append(path)
             continue
         if path in conv:
