@@ -282,16 +282,16 @@ def test_an_untimed_entry_the_base_never_names_is_the_changes() -> None:
     if listed.returncode != 0:
         skip_until(SOURCE_TREE, reason="the forecast's tree is not a git checkout")
     repo = Path(listed.stdout.strip())
-    found = forecast.new_entries(
-        repo, "HEAD", ["rocke_pytest_core", "rocke_pytest_no_such_group"]
-    )
-    assert list(found) == ["rocke_pytest_no_such_group"]
+    # Built here, so this file (in the tree at HEAD) never spells it.
+    absent = "rocke_pytest_" + "no_such_group"
+    found = forecast.new_entries(repo, "HEAD", ["rocke_pytest_core", absent])
+    assert list(found) == [absent]
     untimed = forecast.Finding(
         "untimed_entry",
-        "untimed_entry:linux:rocke_pytest_no_such_group",
+        f"untimed_entry:linux:{absent}",
         "t",
         column="linux",
-        entry="rocke_pytest_no_such_group",
+        entry=absent,
     )
     assert _origins(forecast.classify([untimed], [untimed], "approximate", found)) == [
         "introduced"
