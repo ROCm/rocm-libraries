@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType, Value, VectorType
 from rocke.helpers import epilogues as _epilogues
@@ -44,11 +45,14 @@ __all__ = [
     "ARG_NAMES",
     "BLOCKS",
     "LDS_FLOOR_STRIDES",
+    "STORE_FLOOR_WIDTHS",
     "MFMA_PEAK_UNROLL",
     "BlockDef",
     "build_block",
     "build_ceiling",
     "lds_floor_plan",
+    "lds_floor_strides",
+    "store_floor_widths",
 ]
 
 ARG_NAMES = (
@@ -229,12 +233,12 @@ def _chunks_per_thread(rows: int, cols: int, geo: Geometry, what: str) -> int:
 
 
 def _accesses_per_thread(
-    rows: int, cols: int, geo: Geometry, what: str
+    rows: int, cols: int, geo: Geometry, what: str, widest: int = ACCESS_BYTES
 ) -> tuple[int, int]:
-    """``(count, bytes)`` of the widest equal accesses that cover a
-    ``[rows, cols]`` tile with every thread taking the same share: 16-byte
-    ones when a thread's share is at least that, else one access of the
-    whole share."""
+    """``(count, bytes)`` of the widest equal accesses, at most ``widest``
+    bytes, that cover a ``[rows, cols]`` tile with every thread taking the
+    same share: ``widest``-byte ones when a thread's share is at least that,
+    else one access of the whole share."""
     tile_bytes = rows * cols * geo.elem_bytes
     share = tile_bytes // geo.threads
     if tile_bytes % geo.threads or share < 4 or share & (share - 1) and share < 16:
@@ -242,14 +246,14 @@ def _accesses_per_thread(
             f"{what}: a {rows}x{cols} tile does not split into equal accesses "
             f"of 4, 8 or 16 bytes over {geo.threads} threads"
         )
-    if share < ACCESS_BYTES:
+    if share < widest:
         return 1, share
-    if share % ACCESS_BYTES:
+    if share % widest:
         raise NotImplementedError(
-            f"{what}: a {rows}x{cols} tile is not a whole number of 16-byte "
+            f"{what}: a {rows}x{cols} tile is not a whole number of {widest}-byte "
             f"chunks per thread for {geo.threads} threads"
         )
-    return share // ACCESS_BYTES, ACCESS_BYTES
+    return share // widest, widest
 
 
 def _operand_fragments(ctx: _Ctx, *, k_atoms: int):
@@ -522,22 +526,85 @@ def build_lds_handoff(geo: Geometry) -> KernelDef:
 
 # Lane-to-lane strides, in 16-byte slots, the LDS floor may address at. An
 # odd stride keeps the lanes one LDS phase serves on distinct address classes
-# for a write (period 128 bytes) and for a wide read (period 256 bytes); the
-# first one coprime with the slot count is taken so the slots stay distinct.
-LDS_FLOOR_STRIDES = (3, 5, 7, 9, 11, 13)
+# for a write (period 128 bytes) and for a wide read (period 256 bytes); a
+# stride must also be coprime with the slot count so the slots stay distinct.
+# Strides the arch's LDS model calls equally conflict free still run at
+# different speeds on the device, so the run times every usable one and
+# keeps the fastest as the ceiling (:func:`lds_floor_strides`).
+LDS_FLOOR_STRIDES = tuple(range(3, 33, 2))
 
 
-def lds_floor_plan(rows: int, geo: Geometry) -> tuple[int, int, int]:
+def lds_floor_plan(
+    rows: int, geo: Geometry, stride: int | None = None
+) -> tuple[int, int, int]:
     """``(slots, stride, stored)`` of the floor's LDS tile for a ``rows``-row
     operand tile: the 16-byte slots of an allocation as large as the block's
     padded tile, the lane stride, and the chunks the tile holds. Chunk ``c``
-    lives in slot ``c * stride mod slots``."""
+    lives in slot ``c * stride mod slots``. Without ``stride``, the first
+    usable one of :data:`LDS_FLOOR_STRIDES`."""
     slots = rows * geo.lds_layout.row_stride * geo.elem_bytes // ACCESS_BYTES
     stored = rows * geo.tile_k * geo.elem_bytes // ACCESS_BYTES
+    for candidate in LDS_FLOOR_STRIDES if stride is None else (stride,):
+        if slots % candidate and _coprime(candidate, slots):
+            return slots, candidate, stored
+    raise NotImplementedError(
+        f"lds floor: no usable lane stride ({stride or 'any'}) for {slots} slots"
+    )
+
+
+def _lds_floor_conflict_free(geo: Geometry, stride: int) -> bool:
+    """Whether every write and read instruction of the LDS floor at
+    ``stride`` is conflict free in the arch's LDS model, wave by wave."""
+    from rocke.analysis.lds import predict_lds_conflicts
+    from rocke.analysis.lds.model import LdsAccess
+
+    wave = geo.spec.wave_size
+    for rows, reads in ((geo.tile_m, geo.mfmas_m), (geo.tile_n, geo.mfmas_n)):
+        slots, stride, stored = lds_floor_plan(rows, geo, stride)
+        plans = (
+            ("ds_write_b128", stored // geo.threads, False),
+            ("ds_read_b128", geo.k_atoms * reads, True),
+        )
+        for opcode, count, is_read in plans:
+            for j in range(count):
+                for w in range(geo.threads // wave):
+                    accesses = []
+                    for lane in range(wave):
+                        tid = w * wave + lane
+                        chunk = j * geo.threads + tid
+                        if is_read:
+                            chunk = (j * geo.threads + (tid + j) % geo.threads) % stored
+                        accesses.append(
+                            LdsAccess(
+                                access_id=lane,
+                                lane=lane,
+                                lds_byte_address=chunk * stride % slots * ACCESS_BYTES,
+                                access_width_bytes=ACCESS_BYTES,
+                            )
+                        )
+                    result = predict_lds_conflicts(
+                        target=geo.arch,
+                        opcode=opcode,
+                        wave_size=wave,
+                        accesses=accesses,
+                    )
+                    if {a.classification.value for a in result.accesses} != {"normal"}:
+                        return False
+    return True
+
+
+def lds_floor_strides(geo: Geometry) -> tuple[int, ...]:
+    """Every stride of :data:`LDS_FLOOR_STRIDES` usable for both operand
+    tiles whose LDS accesses the arch's model calls conflict free: the
+    candidate floors a run times before it keeps the fastest."""
+    usable = []
     for stride in LDS_FLOOR_STRIDES:
-        if slots % stride and _coprime(stride, slots):
-            return slots, stride, stored
-    raise NotImplementedError(f"lds floor: no usable lane stride for {slots} slots")
+        try:
+            if _lds_floor_conflict_free(geo, stride):
+                usable.append(stride)
+        except NotImplementedError:
+            continue
+    return tuple(usable)
 
 
 def _coprime(a: int, b: int) -> bool:
@@ -546,7 +613,7 @@ def _coprime(a: int, b: int) -> bool:
     return a == 1
 
 
-def build_lds_floor(geo: Geometry) -> KernelDef:
+def build_lds_floor(geo: Geometry, stride: int | None = None) -> KernelDef:
     """Ceiling of ``lds_handoff``: the same number of 16-byte LDS writes and
     reads per repetition, with the same two barriers and the same sum, at
     addresses that cannot conflict.
@@ -560,8 +627,11 @@ def build_lds_floor(geo: Geometry) -> KernelDef:
     ones, wrapping: every stored chunk is read as often as the block's
     fragments read it, so both kernels produce the same per-workgroup sum,
     and no two reads of a thread are the same access.
+
+    ``stride`` picks the lane stride (default: the first usable one).
     """
-    ctx = _open(f"conv_block_lds_floor_{geo.config.label}", geo, I32)
+    name = "lds_floor" if stride is None else f"lds_floor_s{stride}"
+    ctx = _open(f"conv_block_{name}_{geo.config.label}", geo, I32)
     b, atom = ctx.b, geo.atom
     if atom.a_per_lane * geo.elem_bytes != ACCESS_BYTES:
         raise NotImplementedError(
@@ -579,10 +649,10 @@ def build_lds_floor(geo: Geometry) -> KernelDef:
         (geo.tile_n, ctx.grid.block_n_off, ctx.b_rsrc, "B_smem", geo.mfmas_n),
     ):
         n = _chunks_per_thread(rows, geo.tile_k, geo, "lds floor")
-        slots, stride, stored = lds_floor_plan(rows, geo)
+        slots, tile_stride, stored = lds_floor_plan(rows, geo, stride)
         smem = b.smem_alloc(geo.ir_dtype, (slots, cols_per_chunk), name_hint=name)
         c_span = b.const_i32(geo.tile_k // cols_per_chunk)
-        c_stride = b.const_i32(stride)
+        c_stride = b.const_i32(tile_stride)
         c_slots = b.const_i32(slots)
 
         staged = []
@@ -769,19 +839,46 @@ def build_epilogue_store(geo: Geometry) -> KernelDef:
     return b.kernel
 
 
-def build_store_floor(geo: Geometry) -> KernelDef:
+# Widest store, in bytes, of each store floor a run races. The widest store
+# is not always the fastest way to write a tile: which lanes share a row
+# changes with the width, and on some tiles narrower stores write the same
+# bytes faster.
+STORE_FLOOR_WIDTHS = (16, 8, 4)
+
+
+def store_floor_widths(geo: Geometry) -> tuple[int, ...]:
+    """The widths of :data:`STORE_FLOOR_WIDTHS` that give distinct store
+    floors for this geometry (a width above a thread's share is that share)."""
+    seen, out = set(), []
+    for widest in STORE_FLOOR_WIDTHS:
+        try:
+            plan = _accesses_per_thread(
+                geo.tile_m, geo.tile_n, geo, "store floor", widest
+            )
+        except NotImplementedError:
+            continue
+        if plan not in seen and geo.tile_n % (plan[1] // geo.elem_bytes) == 0:
+            seen.add(plan)
+            out.append(widest)
+    return tuple(out)
+
+
+def build_store_floor(geo: Geometry, widest: int | None = None) -> KernelDef:
     """Ceiling of ``epilogue_store``: the same bytes of ``D`` per repetition,
-    written in the widest accesses that give every thread an equal share
-    (16 bytes per lane unless the tile is smaller than that), from a register
-    that already holds the output type. No conversion, no LDS staging, no
-    barrier, no bounds test.
+    written in the widest accesses, at most ``widest`` bytes (default 16),
+    that give every thread an equal share, from a register that already
+    holds the output type. No conversion, no LDS staging, no barrier, no
+    bounds test.
 
     Every element is written as 1.0, so a ``D`` of ones proves each byte
     was stored.
     """
-    ctx = _open(f"conv_block_store_floor_{geo.config.label}", geo, geo.ir_dtype)
+    name = "store_floor" if widest is None else f"store_floor_w{widest}"
+    ctx = _open(f"conv_block_{name}_{geo.config.label}", geo, geo.ir_dtype)
     b = ctx.b
-    n, width = _accesses_per_thread(geo.tile_m, geo.tile_n, geo, "store floor")
+    n, width = _accesses_per_thread(
+        geo.tile_m, geo.tile_n, geo, "store floor", widest or ACCESS_BYTES
+    )
     cols_per_chunk = width // geo.elem_bytes
     if geo.tile_n % cols_per_chunk:
         raise NotImplementedError(
@@ -835,6 +932,9 @@ class BlockDef:
     helpers: tuple[tuple[str, Callable[[Geometry], int]], ...]
     summary: str
     ceiling_summary: str
+    # Variants of the ceiling for a geometry, by tag: each is built with
+    # ``build_ceiling(geo, value)`` and timed, and the fastest is the ceiling.
+    ceiling_variants: Callable[[Geometry], dict[str, Any]] | None = None
 
 
 def _uses_cshuffle(geo: Geometry) -> bool:
@@ -868,6 +968,9 @@ BLOCKS: dict[str, BlockDef] = {
             ),
             summary="registers -> LDS tile -> MFMA operand fragments",
             ceiling_summary="same LDS writes and reads at conflict-free addresses",
+            ceiling_variants=lambda geo: {
+                f"stride{s}": s for s in lds_floor_strides(geo)
+            },
         ),
         BlockDef(
             name="mfma_inner",
@@ -905,6 +1008,9 @@ BLOCKS: dict[str, BlockDef] = {
             ),
             summary="accumulators -> output type -> global memory",
             ceiling_summary="same bytes stored at full width from a register",
+            ceiling_variants=lambda geo: {
+                f"width{w}": w for w in store_floor_widths(geo)
+            },
         ),
     )
 }

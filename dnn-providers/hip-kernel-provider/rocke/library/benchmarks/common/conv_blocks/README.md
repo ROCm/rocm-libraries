@@ -42,9 +42,9 @@ of configs behind the built-in ones.
 | Block | Stage of the K loop | Helper calls it isolates | Ceiling |
 |---|---|---|---|
 | `tile_load` | global memory to registers to LDS, one K tile of A and B, then the publishing barrier | `CoalescedTileLoader.load` (the loop of every `mem` / `compv3` / `compv4` instance) | `load_floor`: the same bytes read 16 bytes per lane at the same addresses; no bounds select, nothing stored, no barrier |
-| `lds_handoff` | registers to the LDS tiles, barrier, every operand fragment read back, barrier | `CoalescedTileLoader.store_lds`, `LdsLayout` through the spec, `_load_mma_operand`, `decode_mfma_lanes` | `lds_floor`: the same count of 16-byte LDS writes and reads and the same barriers, at addresses that cannot conflict |
+| `lds_handoff` | registers to the LDS tiles, barrier, every operand fragment read back, barrier | `CoalescedTileLoader.store_lds`, `LdsLayout` through the spec, `_load_mma_operand`, `decode_mfma_lanes` | `lds_floor`: the same count of 16-byte LDS writes and reads and the same barriers, at addresses that cannot conflict; the fastest of its lane strides |
 | `mfma_inner` | the MFMAs of one K tile on operands already in registers, accumulators carried by the loop | `_emit_mfma` (the atom's emission), `SchedulePolicy`, `decode_mfma_lanes`, `WarpGrid` | `mfma_peak`: the same MFMAs on the same operands back to back on one accumulator, loop control amortised |
-| `epilogue_store` | accumulators to the output type to global memory | `CShuffleEpilogue.store` or `DirectEpilogue.store`, as the config selects | `store_floor`: the same bytes stored at full width from a register that already holds the output type |
+| `epilogue_store` | accumulators to the output type to global memory | `CShuffleEpilogue.store` or `DirectEpilogue.store`, as the config selects | `store_floor`: the same bytes stored from a register that already holds the output type; the fastest of its store widths |
 
 Why each ceiling is the right one:
 
@@ -61,9 +61,15 @@ Why each ceiling is the right one:
   distinct address classes for a write and for a wide read; a host test
   checks that against the arch's LDS conflict model
   (`rocke.analysis.lds`). Its LDS allocation is as large as the block's, so
-  both run at the same occupancy. It is a conflict-free reference, not a
-  proven bound: a layout that is also conflict free can land slightly on
-  either side of it.
+  both run at the same occupancy. Strides the model calls equally conflict
+  free do not run equally fast on the device: on one built-in config a
+  single fixed stride ran a few percent slower than the block's own layout,
+  and the block read above 1.0. So `run` builds the floor at every odd
+  stride up to 31 that the model admits for both tiles, races them against
+  the block in a short mirrored measurement before the real one, and keeps
+  the fastest as the ceiling (`ceiling_variant` in the row, the race in
+  `ceiling_race`). A block whose layout is as good as the best stride reads
+  1.0 within its interval.
 - **`mfma_peak`.** The rate of the matrix unit for an atom depends on the
   device's clock under that load, so it is measured, not tabulated: the same
   MFMA stream with nothing between the instructions. What the block adds is
@@ -72,7 +78,13 @@ Why each ceiling is the right one:
 - **`store_floor`.** With every workgroup storing, the store path is the
   limit; the floor is the rate that path sustains for the same bytes with no
   conversion, no LDS staging, no barrier and no bounds test. The repetitions
-  rewrite one output tile so the stores stay cache resident.
+  rewrite one output tile so the stores stay cache resident. The widest
+  store is not always the fastest: the width decides which lanes of a wave
+  write one row, and on some tiles 8- or 4-byte stores write the same bytes
+  faster than 16-byte ones (a direct epilogue slowed by added instructions
+  then read above 1.0 against the 16-byte floor). So the floor is built at
+  each width of 16, 8 and 4 bytes that gives a distinct plan, raced like the
+  LDS floor, and the fastest is the ceiling.
 
 Not covered, and why:
 

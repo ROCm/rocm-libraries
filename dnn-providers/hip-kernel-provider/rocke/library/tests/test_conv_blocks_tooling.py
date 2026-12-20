@@ -112,11 +112,18 @@ def test_block_calls_and_follows_the_helpers_it_names(block, monkeypatch):
 
 
 def test_lds_floor_addresses_are_conflict_free_in_the_arch_model():
-    """Every write and read instruction of the LDS floor, wave by wave."""
+    """Every write and read instruction of the LDS floor, wave by wave, at
+    its default stride and at every stride a run races."""
     for config in DEFAULT_CONFIGS:
         geo = geometry(config, ARCH)
-        for rows, reads in ((geo.tile_m, geo.mfmas_m), (geo.tile_n, geo.mfmas_n)):
-            slots, stride, stored = block_kernels.lds_floor_plan(rows, geo)
+        strides = block_kernels.lds_floor_strides(geo)
+        assert len(strides) > 1, config.label
+        for rows, reads, stride in (
+            (rows, reads, stride)
+            for rows, reads in ((geo.tile_m, geo.mfmas_m), (geo.tile_n, geo.mfmas_n))
+            for stride in (None, *strides)
+        ):
+            slots, stride, stored = block_kernels.lds_floor_plan(rows, geo, stride)
             assert stored <= slots
             plans = (
                 ("ds_write_b128", stored // geo.threads, False),
@@ -145,6 +152,83 @@ def test_lds_floor_addresses_are_conflict_free_in_the_arch_model():
                         )
                         kinds = {a.classification.value for a in result.accesses}
                         assert kinds == {"normal"}, (config.label, opcode, j, wave)
+
+
+def test_lds_floor_strides_change_only_the_addresses():
+    geo = geometry(DEFAULT_CONFIGS[2], ARCH)
+    kernels = [
+        block_kernels.build_lds_floor(geo, s)
+        for s in block_kernels.lds_floor_strides(geo)
+    ]
+    assert len({_ir(k) for k in kernels}) == len(kernels)
+    assert {tuple(p.name for p in k.params) for k in kernels} == {
+        block_kernels.ARG_NAMES
+    }
+    with pytest.raises(NotImplementedError):
+        block_kernels.lds_floor_plan(geo.tile_m, geo, 3)  # shares a factor
+    variants = block_kernels.BLOCKS["lds_handoff"].ceiling_variants(geo)
+    assert list(variants.values()) == list(block_kernels.lds_floor_strides(geo))
+
+
+def test_store_floor_widths_are_distinct_floors():
+    for config in DEFAULT_CONFIGS:
+        geo = geometry(config, ARCH)
+        widths = block_kernels.store_floor_widths(geo)
+        assert widths[0] == 16 and len(widths) > 1, config.label
+        irs = {_ir(block_kernels.build_store_floor(geo, w)) for w in widths}
+        assert len(irs) == len(widths), config.label
+        variants = block_kernels.BLOCKS["epilogue_store"].ceiling_variants(geo)
+        assert list(variants.values()) == list(widths)
+
+
+def test_the_ceiling_is_the_fastest_variant_that_passes_its_check(
+    tmp_path, monkeypatch
+):
+    """The race keeps the variant fastest against the block; a faster one
+    whose numeric check fails is never the ceiling."""
+    from benchmarks.common.conv_blocks import run as run_mod
+
+    times = {"block": 100.0, "stride5": 104.0, "stride7": 90.0, "stride11": 99.0}
+
+    class FakeBench:
+        def __init__(self, block, geo, arms, seed=0):
+            self.labels = [a.label for a in arms]
+
+        def calibrate(self, arm, target_ms):
+            return None
+
+        def check(self, arm):
+            return {"pass": arm.label != "stride7"}
+
+        def measure(self, rounds, sample_ms):
+            return [
+                {"round": r, "pos": i, "arm": label, "us": times[label] * (1 + r)}
+                for r in range(24)
+                for i, label in enumerate(self.labels)
+            ]
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(harness, "Bench", FakeBench)
+    (tmp_path / "k.hsaco").write_bytes(b"")
+    entry = {"kind": "lds_floor", "kernel_name": "k", "hsaco": "k.hsaco"}
+    entry.update(signature=[], ir_sha256="x", status="ok")
+    candidates = [dict(entry, variant=t) for t in ("stride5", "stride7", "stride11")]
+    block_arm = run_mod._arm("block", dict(entry, kind="lds_handoff"), tmp_path, {})
+    chosen, race = run_mod._fastest_ceiling(
+        "lds_handoff",
+        None,
+        block_arm,
+        candidates,
+        ({"tree": {}}, tmp_path),
+        target_ms=1.0,
+        sample_ms=1.0,
+        seed=0,
+    )
+    assert chosen["variant"] == "stride11"
+    assert race["stride7"]["check"] is False
+    assert race["stride5"]["over_block"] == pytest.approx(1.04)
 
 
 # ---------------------------------------------------------------------

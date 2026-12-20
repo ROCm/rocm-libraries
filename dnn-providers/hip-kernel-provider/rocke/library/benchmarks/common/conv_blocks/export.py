@@ -145,8 +145,6 @@ def export_arms(
     build is recorded with the reason (``unsupported`` for a geometry a
     ceiling does not model, ``error`` otherwise); the export still succeeds.
     """
-    from rocke import compile_kernel
-
     from .block_kernels import BLOCKS
     from .config import geometry
 
@@ -158,44 +156,21 @@ def export_arms(
             for role in roles:
                 definition = BLOCKS[block]
                 kind = block if role == "block" else definition.ceiling_name
-                entry: dict[str, Any] = {
-                    "block": block,
-                    "label": config.label,
-                    "config": config.to_json(),
-                    "role": role,
-                    "kind": kind,
-                }
-                try:
-                    geo = geometry(config, arch)
-                    build = (
-                        definition.build
-                        if role == "block"
-                        else definition.build_ceiling
+                # A ceiling with variants (the LDS floor's lane strides) is
+                # exported once per variant; the run keeps the fastest.
+                variants: dict[str, Any] = {"": None}
+                if role == "ceiling" and definition.ceiling_variants is not None:
+                    with contextlib.suppress(Exception):
+                        variants = (
+                            definition.ceiling_variants(geometry(config, arch))
+                            or variants
+                        )
+                for tag, variant in variants.items():
+                    entries.append(
+                        _export_one(
+                            definition, config, arch, role, kind, tag, variant, out_dir
+                        )
                     )
-                    kernel = build(geo)
-                    artifact = compile_kernel(kernel, arch=arch)
-                except NotImplementedError as exc:
-                    entry.update(status="unsupported", reason=str(exc))
-                except Exception as exc:  # noqa: BLE001 - recorded per kernel
-                    entry.update(status="error", reason=f"{type(exc).__name__}: {exc}")
-                else:
-                    sub = out_dir / config.label
-                    sub.mkdir(exist_ok=True)
-                    (sub / f"{kind}.hsaco").write_bytes(artifact.hsaco)
-                    (sub / f"{kind}.ll").write_text(artifact.llvm_text)
-                    entry.update(
-                        status="ok",
-                        kernel_name=artifact.kernel_name,
-                        signature=[
-                            {"name": p.name, "type": p.type.name} for p in kernel.params
-                        ],
-                        ir_sha256=hashlib.sha256(
-                            artifact.llvm_text.encode()
-                        ).hexdigest(),
-                        hsaco=f"{config.label}/{kind}.hsaco",
-                        llvm=f"{config.label}/{kind}.ll",
-                    )
-                entries.append(entry)
     manifest = {
         "arch": arch,
         "rocke_root": str(root),
@@ -204,6 +179,60 @@ def export_arms(
     }
     (out_dir / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
     return manifest
+
+
+def _export_one(
+    definition: Any,
+    config: Any,
+    arch: str,
+    role: str,
+    kind: str,
+    tag: str,
+    variant: Any,
+    out_dir: Path,
+) -> dict[str, Any]:
+    """Build and compile one kernel of :func:`export_arms`; its manifest entry."""
+    from rocke import compile_kernel
+
+    from .config import geometry
+
+    entry: dict[str, Any] = {
+        "block": definition.name,
+        "label": config.label,
+        "config": config.to_json(),
+        "role": role,
+        "kind": kind,
+    }
+    if tag:
+        entry["variant"] = tag
+    stem = f"{kind}_{tag}" if tag else kind
+    try:
+        geo = geometry(config, arch)
+        if role == "block":
+            kernel = definition.build(geo)
+        elif variant is None:
+            kernel = definition.build_ceiling(geo)
+        else:
+            kernel = definition.build_ceiling(geo, variant)
+        artifact = compile_kernel(kernel, arch=arch)
+    except NotImplementedError as exc:
+        entry.update(status="unsupported", reason=str(exc))
+    except Exception as exc:  # noqa: BLE001 - recorded per kernel
+        entry.update(status="error", reason=f"{type(exc).__name__}: {exc}")
+    else:
+        sub = out_dir / config.label
+        sub.mkdir(exist_ok=True)
+        (sub / f"{stem}.hsaco").write_bytes(artifact.hsaco)
+        (sub / f"{stem}.ll").write_text(artifact.llvm_text)
+        entry.update(
+            status="ok",
+            kernel_name=artifact.kernel_name,
+            signature=[{"name": p.name, "type": p.type.name} for p in kernel.params],
+            ir_sha256=hashlib.sha256(artifact.llvm_text.encode()).hexdigest(),
+            hsaco=f"{config.label}/{stem}.hsaco",
+            llvm=f"{config.label}/{stem}.ll",
+        )
+    return entry
 
 
 def load_manifest(out_dir: Path) -> dict[str, Any]:
