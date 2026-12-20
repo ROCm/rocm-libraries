@@ -2011,7 +2011,11 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
             helpers = plan->steps.size() - compute;
             continue;
         }
-        // The same workspace and helper steps as the first slice's.
+        // The same workspace and helper steps as the first slice's: the slices share one
+        // accumulator and the helpers run once over it. The last slice can hold fewer images,
+        // so an instance whose workspace or helper arguments depend on N is refused here
+        // whole rather than sliced (today's implicit and tiled-cast plans depend on N in
+        // their compute steps only).
         if(plan->steps.size() - compute != helpers
            || plan->workspaces.size() != out->workspaces.size())
         {

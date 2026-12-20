@@ -7,10 +7,6 @@
 
 #include "ConvNchwTransposeContract.hpp"
 
-#ifndef TALL_ROWS_VALUE
-#define TALL_ROWS_VALUE 256
-#endif
-
 /// @file ConvNchwPrepContract.hpp
 /// The launch contract of the ConvNchwPrep kernels (ConvNchwPrep.cpp), shared by the
 /// kernels and by the conv AOT native packs (packs/ConvNchwTranspose.hpp) that launch them.
@@ -44,7 +40,7 @@ constexpr int32_t SHAPE_TILE_U = 3;
 /// TALL_ROWS rows by TILE columns, for a transpose whose output lines (rows long) are not
 /// 16-byte aligned: a longer output run per line leaves fewer partial slots.
 constexpr int32_t SHAPE_TILE_U_TALL = 4;
-constexpr int32_t TALL_ROWS = TALL_ROWS_VALUE;
+constexpr int32_t TALL_ROWS = 256;
 /// The 8-element slots one TILE line spans at most.
 constexpr int32_t SLOTS_PER_LINE = hkp_conv_nchw_transpose::TILE / 8 + 1;
 

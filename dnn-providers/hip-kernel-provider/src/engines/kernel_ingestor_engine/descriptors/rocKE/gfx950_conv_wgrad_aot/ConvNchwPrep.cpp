@@ -383,7 +383,10 @@ extern "C" __global__ void __launch_bounds__(BLOCK_THREADS)
 }
 
 // The block size is the contract's constant and the task ranges come from the argument
-// block, so the kernel reads no implicit argument (the argument block stays within 4 KiB).
+// block, so the kernel reads no implicit argument. That is what keeps the launch valid:
+// Args is 4032 bytes passed by value, and the hidden arguments blockDim, gridDim, printf
+// or an assert would make the compiler append would push the kernarg segment past 4 KiB.
+// No code in this file may read them (test_conv_nchw_prep_copies.py checks).
 extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS) ConvNchwPrep(prep::Args args)
 {
     __shared__ uint16_t lds[LDS_ELEMENTS];

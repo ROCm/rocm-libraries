@@ -333,8 +333,8 @@ TEST(TestConvNchwTranspose, APrepKernelIsFiledBesideTheTransposesAndIsNoTranspos
     EXPECT_FALSE(nchw::isPrepKernel(kernel, 32));
     EXPECT_EQ(nchw::transposeVariantOf(kernel, 64), std::nullopt);
     EXPECT_TRUE(nchw::fileTranspose("test:Prep", 64, kernel));
-    EXPECT_TRUE(nchw::prepRegistry().find(nchw::PrepKey{"test:Prep", nchw::archiveOf(kernel)}));
-    EXPECT_FALSE(nchw::prepRegistry().find(nchw::PrepKey{"test:Other", nchw::archiveOf(kernel)}));
+    EXPECT_TRUE(nchw::prepRegistry().find(nchw::BundleKey{"test:Prep", nchw::archiveOf(kernel)}));
+    EXPECT_FALSE(nchw::prepRegistry().find(nchw::BundleKey{"test:Other", nchw::archiveOf(kernel)}));
     // The 16-byte tiles are transposes of their own shapes.
     EXPECT_EQ(nchw::transposeVariantOf(transposeKernel(8, 64, "tile_u"), 64),
               (nchw::Variant{nchw::SHAPE_TILE_U, 8}));
@@ -396,8 +396,8 @@ TEST(TestConvNchwTranspose, ATailKernelIsFiledBesideTheTransposes)
     EXPECT_FALSE(nchw::isPrepKernel(kernel, 64));
     EXPECT_EQ(nchw::transposeVariantOf(kernel, 64), std::nullopt);
     EXPECT_TRUE(nchw::fileTranspose("test:Tail", 64, kernel));
-    EXPECT_TRUE(nchw::tailRegistry().find(nchw::PrepKey{"test:Tail", nchw::archiveOf(kernel)}));
-    EXPECT_FALSE(nchw::prepRegistry().find(nchw::PrepKey{"test:Tail", nchw::archiveOf(kernel)}));
+    EXPECT_TRUE(nchw::tailRegistry().find(nchw::BundleKey{"test:Tail", nchw::archiveOf(kernel)}));
+    EXPECT_FALSE(nchw::prepRegistry().find(nchw::BundleKey{"test:Tail", nchw::archiveOf(kernel)}));
 }
 
 TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
