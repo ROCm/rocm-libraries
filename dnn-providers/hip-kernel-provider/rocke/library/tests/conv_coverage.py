@@ -951,9 +951,10 @@ def contradictions(
             unknown = observation.unknown_launches.get(test, 0)
             if missing and unknown:
                 found.append(
-                    f"{test}: cannot tell whether it launched {', '.join(missing)} "
-                    f"on {arch}: {unknown} of its launches name kernels no record "
-                    "built (compiled in another process)"
+                    f"{test}: declares L{c.level} {', '.join(missing)} on {arch}, "
+                    "but cannot tell whether it launched it "
+                    f"({unknown} of its launches name kernels no record "
+                    "built: compiled in another process)"
                 )
             elif missing:
                 found.append(

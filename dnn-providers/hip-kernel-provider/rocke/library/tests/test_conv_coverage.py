@@ -371,7 +371,7 @@ def test_a_launch_no_record_built_is_not_read_as_no_launch(tmp_path):
     declared = (Covers("test_a.py", 2, "fwd", "implicit_gemm", "gfx950", "numpy"),)
     claims = cov.resolve_claims(declared, _FILES)
     [found] = cov.contradictions(seen, claims)
-    assert "cannot tell whether it launched" in found
+    assert "declares L2 implicit_gemm on gfx950, but cannot tell whether" in found
     assert "did not launch" not in found
     table = cov.matrix(_ROWS[:1], claims, None, [seen])
     assert table[_ROWS[0]][2].observed == ""
