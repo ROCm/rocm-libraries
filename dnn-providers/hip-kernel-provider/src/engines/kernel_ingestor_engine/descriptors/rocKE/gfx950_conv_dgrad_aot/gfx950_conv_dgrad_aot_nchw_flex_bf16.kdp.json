@@ -1787,14 +1787,14 @@
     },
     {
       "version": "1.0",
-      "id": "6bec8dbc-1da6-50b1-b8bb-e471443a375f",
-      "name": "gfx950_conv_dgrad_aot_nchw_flex_bf16_b47fa2aba3c9c813522d",
+      "id": "d8cba6cc-3f7e-548f-a8a4-a29435cba027",
+      "name": "gfx950_conv_dgrad_aot_nchw_flex_bf16_35c5221e206f9b99c59c",
       "kernel_source": {
         "kind": "rocke",
         "source": "builders/common/convolution_nchw_native.py",
         "builder": "build_gfx950_conv_nchw_native_aot",
         "spec": {
-          "instance_id": "fwd-direct_fwd_flex_mfma-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-bx=128-cs=4-split_c=1-wt=true-wave64-gfx950-llvm24",
+          "instance_id": "fwd-direct_fwd_flex_mfma-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-bx=128-cs=4-pf=5-split_c=1-wt=true-wave64-gfx950-llvm24",
           "dtype": "bf16",
           "wave_size": 64,
           "layout": "NCHW",
@@ -1827,7 +1827,7 @@
         "patch": 0,
         "tap_outer_k": 0,
         "uniform_k_decode": 0,
-        "instance_id": "fwd-direct_fwd_flex_mfma-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-bx=128-cs=4-split_c=1-wt=true-wave64-gfx950-llvm24",
+        "instance_id": "fwd-direct_fwd_flex_mfma-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-bx=128-cs=4-pf=5-split_c=1-wt=true-wave64-gfx950-llvm24",
         "layout": "NCHW",
         "kernel_family": 3,
         "direct_variant": "none",
