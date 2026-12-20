@@ -347,6 +347,25 @@ def test_a_record_cut_off_mid_line_is_left_out(tmp_path):
     assert seen.outcomes["library/tests/test_a.py"] == {"passed": 1}
 
 
+def test_a_launch_no_record_built_is_not_read_as_no_launch(tmp_path):
+    # A kernel compiled in a spawned pool has no build record: its launch
+    # cannot be placed, which is not evidence that the family was not launched.
+    a = _test_id("test_a.py")
+    lines = [
+        {"e": "launched", "t": a, "k": "built_elsewhere", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "passed"},
+    ]
+    [seen] = cov.read_records([_write_records(tmp_path, lines)], _BUILDERS, _FAMILIES)
+    assert seen.unknown_launches == {"library/tests/test_a.py": 1}
+    declared = (Covers("test_a.py", 2, "fwd", "implicit_gemm", "gfx950", "numpy"),)
+    claims = cov.resolve_claims(declared, _FILES)
+    [found] = cov.contradictions(seen, claims)
+    assert "cannot tell whether it launched" in found
+    assert "did not launch" not in found
+    table = cov.matrix(_ROWS[:1], claims, None, [seen])
+    assert table[_ROWS[0]][2].observed == ""
+
+
 def test_a_failing_test_proves_nothing(tmp_path):
     a = _test_id("test_a.py")
     lines = [

@@ -730,6 +730,9 @@ class Observation:
     # when its builder builds several families and its record says no more
     maybe_launched: dict[str, set] = field(default_factory=lambda: defaultdict(set))
     unplaced_launches: int = 0
+    # test file -> launches of kernels no record built (compiled in a process
+    # the recorder does not run in, such as a spawned compile pool)
+    unknown_launches: Counter = field(default_factory=Counter)
 
     @property
     def key(self) -> str:
@@ -810,6 +813,9 @@ def read_records(
                 continue
             info = built.get(line["k"], {}) if line["e"] == "launched" else line
             if line["e"] not in ("launched", "built"):
+                continue
+            if not info:
+                seen.unknown_launches[test] += 1
                 continue
             placed = classify_kernel(info, builders, families)
             if len(placed) != 1:
@@ -906,7 +912,14 @@ def contradictions(
                 missing = [c.algorithms]
             else:
                 missing = []
-            if missing:
+            unknown = observation.unknown_launches.get(test, 0)
+            if missing and unknown:
+                found.append(
+                    f"{test}: cannot tell whether it launched {', '.join(missing)} "
+                    f"on {arch}: {unknown} of its launches name kernels no record "
+                    "built (compiled in another process)"
+                )
+            elif missing:
                 found.append(
                     f"{test}: declares L{c.level} {', '.join(missing)} on {arch}, "
                     f"but its passing tests did not launch it ({dict(outcomes)})"
@@ -1028,8 +1041,12 @@ def _fold(row: Row, cells: list[Cell], seen: Observation) -> None:
         (row.direction, row.algorithm) in fs for fs in seen.maybe_launched.values()
     ):
         cell.observed = "~"
-    elif seen.arch in cell.arches and any(
-        seen.outcomes.get(_tests_path(t), {}).get("passed") for t in cell.tests
+    elif (
+        seen.arch in cell.arches
+        and any(
+            seen.outcomes.get(_tests_path(t), {}).get("passed") for t in cell.tests
+        )
+        and not any(seen.unknown_launches.get(_tests_path(t)) for t in cell.tests)
     ):
         cell.observed = "!"
 
@@ -1363,6 +1380,12 @@ def _evidence(arguments: argparse.Namespace) -> int:
             print(
                 f"launches the records place only as one of several families (~): "
                 f"{seen.unplaced_launches}"
+            )
+        unknown = sum(seen.unknown_launches.values())
+        if unknown:
+            print(
+                f"launches of kernels no record built (compiled in another "
+                f"process), not placed: {unknown}"
             )
         found = contradictions(seen, claims, known)
         print(f"disagreements with the declarations: {len(found)}")
