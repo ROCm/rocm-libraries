@@ -666,6 +666,9 @@ def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None, health=True):
 
 
 def test_a_forecast_asked_for_and_not_given_is_red(tmp_path, monkeypatch):
+    # The base is named: the checkout's own (a pull request, an upstream)
+    # is not this test's to depend on.
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: ("0123abc", "named"))
     missing = {"ran": False, "note": "could not run (exit status 2: stale)"}
     status, summary = _empty_run(
         tmp_path, monkeypatch, "--forecast", "--install", "x", forecast=missing
