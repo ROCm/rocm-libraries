@@ -65,6 +65,7 @@ import json
 import os
 import platform as host_platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -435,26 +436,84 @@ class _Process:
     seconds: float = 0.0
 
 
+# The child processes running now, and whether the run was interrupted (no
+# process starts after that).
+_CHILDREN: set[subprocess.Popen] = set()
+_CHILDREN_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+_INTERRUPTED = 130  # the exit status of a process that did not start
+
+
 def _run(process: _Process, timeout: float | None = None) -> _Process:
     started = time.monotonic()
     with process.log.open("w", encoding="utf-8") as stream:
         stream.write("$ " + " ".join(process.command) + "\n")
         stream.flush()
-        try:
-            process.code = subprocess.run(
-                process.command,
-                cwd=str(process.cwd),
-                env=process.environment,
-                stdout=stream,
-                stderr=subprocess.STDOUT,
-                timeout=timeout,
-                check=False,
-            ).returncode
-        except subprocess.TimeoutExpired:
-            stream.write(f"\nTIMEOUT after {timeout:g} s\n")
-            process.code = 124
+        with _CHILDREN_LOCK:
+            child = None
+            if not _STOPPING.is_set():
+                # Its own process group, so that what it starts (worker
+                # processes, compile pools) ends with it.
+                child = subprocess.Popen(
+                    process.command,
+                    cwd=str(process.cwd),
+                    env=process.environment,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    **({"start_new_session": True} if os.name == "posix" else {}),
+                )
+                _CHILDREN.add(child)
+        if child is None:
+            stream.write("\nnot started: the run was interrupted\n")
+            process.code = _INTERRUPTED
+        else:
+            try:
+                process.code = child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _signal_group(child, _KILL)
+                child.wait()
+                stream.write(f"\nTIMEOUT after {timeout:g} s\n")
+                process.code = 124
+            finally:
+                with _CHILDREN_LOCK:
+                    _CHILDREN.discard(child)
+                # What it left running (a pool of a test that a time limit
+                # ended) belongs to no one now.
+                _signal_group(child, _KILL)
     process.seconds = time.monotonic() - started
     return process
+
+
+_KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _signal_group(child: subprocess.Popen, number: int) -> None:
+    """Send ``number`` to ``child``'s process group (POSIX), else to it."""
+    try:
+        if os.name == "posix":
+            os.killpg(child.pid, number)
+        elif child.poll() is None:
+            child.kill() if number == _KILL else child.terminate()
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _stop_children(signum: int, frame=None) -> None:
+    """Signal handler (SIGINT, SIGTERM): end every child process of the run
+    with what it started, and start no other; then interrupt the run (no
+    verdict is written)."""
+    with _CHILDREN_LOCK:
+        _STOPPING.set()
+        children = list(_CHILDREN)
+    for child in children:
+        _signal_group(child, signal.SIGTERM)
+    for child in children:
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        _signal_group(child, _KILL)
+    raise KeyboardInterrupt(signum)
 
 
 def _root_relative(entry: Entry, node_id: str) -> str:
@@ -1441,4 +1500,14 @@ def _cache_totals(folder: Path) -> dict:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    for _signal in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(_signal, _stop_children)
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt as interrupt:
+        number = interrupt.args[0] if interrupt.args else signal.SIGINT
+        _say(
+            "\nconv_check: interrupted; its test processes were stopped and no "
+            "verdict was written"
+        )
+        raise SystemExit(128 + int(number)) from None
