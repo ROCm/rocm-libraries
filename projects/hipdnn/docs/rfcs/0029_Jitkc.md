@@ -118,7 +118,7 @@ Kernels are expected to be written mostly by agents (design §11), so formats ar
 | HIP C++ (hipcc, or hipRTC at run time) | Compiling a kernel from HIP C++ takes 1 s or more, too slow for JIT at plan build (N11). |
 | rocKE | HKP's Python-based kernel authoring stack; its engines run kernels built ahead of time. Python rules it out of hipDNN's JIT path (N3). Also rejected: a C++ reimplementation of rocKE's builders kept in step with the Python ones, and recording rocKE's output offline to replay at run time. |
 | FlyDSL | Python based and not part of TheRock, so its kernels are compiled ahead of time and checked in as DVC objects; no JIT. |
-| Triton | Python based (N3), and its kernels do not perform best on AMD GPUs. In hipDNN's FlyDSL attention work, the FlyDSL kernels outperformed AOTriton's attention kernels across the board, even though AOTriton ships thousands of tuned instances. |
+| Triton | Python based (N3), and its kernels do not perform best on AMD GPUs. In hipDNN's FlyDSL attention work, the FlyDSL kernels match or beat AOTriton's attention kernels in the large majority of cases, even though AOTriton ships thousands of tuned instances. |
 | Loom (`loomc`, ROCm/hrx-system) | Evaluated in the initial analysis that led to jitKC. It is not yet as mature as hipDNN needs, and it is not part of ROCm or its main builds: using it would add an external build-time dependency, and part of it would ship for runtime JIT. That is a large cost for a component hipDNN does not drive or own. |
 
 ### 2.1 Non-goals
