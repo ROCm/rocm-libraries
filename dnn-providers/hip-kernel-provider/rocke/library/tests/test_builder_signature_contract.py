@@ -299,6 +299,7 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_direct_nchw_wgrad.DirectNchwWgradSpec": ("problem",),
     "kernels.common.conv_dgrad_patch_wmma.DgradPatchWmmaSpec": ("problem",),
     "kernels.common.conv_dgrad_smallc_wmma.DgradSmallcWmmaSpec": ("problem",),
+    "kernels.common.conv_dgrad_smallc_mfma.DgradSmallcMfmaSpec": ("problem",),
     "kernels.common.conv_direct_dgrad_wmma.DirectDgradWmmaSpec": ("problem",),
     "kernels.common.conv_direct_dgrad_pp_mfma.DgradPpMfmaSpec": ("problem",),
     "kernels.common.conv_direct_fwd_wmma.DirectFwdWmmaSpec": ("problem",),
