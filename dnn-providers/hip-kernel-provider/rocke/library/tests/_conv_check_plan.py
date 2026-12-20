@@ -583,6 +583,7 @@ def affected_files(
     conv: set[str],
     closure_of: Mapping[str, set[str]],
     rocke: Path | None = None,
+    shared: Iterable[str] = (),
 ) -> tuple[set[str], list[str]]:
     """The conv test files a change affects, and the changed paths it cannot
     map (a non-Python file, a conftest, a pytest configuration): when that
@@ -590,7 +591,14 @@ def affected_files(
     conv test file to the rocke-relative files its imports reach. With
     ``rocke``, a changed path gone from that tree (deleted, or renamed away)
     cannot be mapped either: no import closure reaches a missing file, and
-    the tests that imported it are the ones it breaks."""
+    the tests that imported it are the ones it breaks. ``shared`` are the
+    files a run reaches besides the tests' own imports (what the conftests
+    and the pytest plugins import); a changed one that no conv test imports
+    acts on every test in a way no closure shows (which tests are
+    exhaustive, how a skip or a time limit is judged), so it cannot be
+    mapped either."""
+    reached = set(conv).union(*closure_of.values())
+    shared_only = set(shared) - reached
     affected: set[str] = set()
     unmapped: list[str] = []
     for path in changed:
@@ -598,6 +606,7 @@ def affected_files(
             not path.endswith(".py")
             or Path(path).name in _UNMAPPED_NAMES
             or (rocke is not None and not (rocke / path).exists())
+            or path in shared_only
         ):
             unmapped.append(path)
             continue

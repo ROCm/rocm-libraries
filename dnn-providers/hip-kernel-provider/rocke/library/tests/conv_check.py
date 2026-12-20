@@ -556,6 +556,34 @@ def _closures(files: set[str]) -> dict[str, set[str]]:
         return dict(pool.map(_closure_job, ordered, [roots] * len(ordered)))
 
 
+def _shared_sources(out: Path, scope, entries: list[Entry]) -> set[str]:
+    """What a run imports besides its test files: the conftests that govern
+    a conv test file (rocke-relative) and a script under ``out`` that
+    imports every pytest plugin the run loads (the entries' ``-p`` ones and
+    this runner's), so their import closures can be read."""
+    names = {*_PLUGINS.split(","), _CACHE_PLUGIN}
+    for entry in entries:
+        options = list(entry.options)
+        names.update(
+            value
+            for option, value in zip(options, options[1:])
+            if option == "-p" and not value.startswith("no:")
+        )
+    script = out / "changed" / "pytest_plugins.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        "".join(f"import {name}\n" for name in sorted(names)), encoding="utf-8"
+    )
+    files = {file for entry in entries for file in entry.files}
+    conftests = set()
+    for root in scope.roots:
+        for path in (_ROCKE / root).rglob("conftest.py"):
+            folder = path.parent.relative_to(_ROCKE).as_posix() + "/"
+            if any(file.startswith(folder) for file in files):
+                conftests.add(path.relative_to(_ROCKE).as_posix())
+    return conftests | {str(script)}
+
+
 def _closure_job(file: str, roots: list[Path]) -> tuple[str, set[str]]:
     from rocke.tests.import_closure import script_import_closure
 
@@ -683,8 +711,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.changed is not None:
         base = _base_for_changed(args.changed)
         changed = changed_paths(base, _ROCKE)
-        closures = _closures(conv) if any(p.endswith(".py") for p in changed) else {}
-        affected, unmapped = affected_files(changed, conv, closures, _ROCKE)
+        shared_sources = _shared_sources(out, scope, planned)
+        closures = (
+            _closures(conv | shared_sources)
+            if any(p.endswith(".py") for p in changed)
+            else {}
+        )
+        shared = set().union(*(closures.get(s, ()) for s in shared_sources))
+        affected, unmapped = affected_files(
+            changed, conv, {t: closures.get(t, set()) for t in conv}, _ROCKE, shared
+        )
         if unmapped:
             shown = ", ".join(unmapped[:5]) + (" ..." if len(unmapped) > 5 else "")
             _say(
