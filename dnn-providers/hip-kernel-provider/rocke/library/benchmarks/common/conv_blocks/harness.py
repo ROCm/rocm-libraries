@@ -206,6 +206,38 @@ def _chunk_sums(x: np.ndarray, tile_rows: int) -> np.ndarray:
     return per_tile.sum(axis=1, dtype=np.uint64).astype(np.uint32)
 
 
+def _fragment_sums(
+    x: np.ndarray,
+    geo: Geometry,
+    tile_rows: int,
+    warps: int,
+    warp_idx: np.ndarray,
+    mfmas: int,
+    atom_rows: int,
+    per_lane: int,
+) -> np.ndarray:
+    """Per tile of ``tile_rows`` rows and per thread: the sum (mod 2**32) of
+    the dwords of every MFMA operand fragment the thread's lane holds for
+    one K tile, in the canonical lane layout (lane ``t`` holds row
+    ``t mod atom_rows`` of each atom, ``per_lane`` columns from
+    ``(t div atom_rows) * per_lane``). Shape ``[tiles, threads, 4]``."""
+    lane = np.arange(geo.threads) % geo.spec.wave_size
+    k_blk = lane // atom_rows
+    tiles = x.reshape(x.shape[0] // tile_rows, tile_rows, x.shape[1])
+    total = np.zeros((tiles.shape[0], geo.threads, 4), dtype=np.uint64)
+    for kk in range(geo.k_atoms):
+        cols = (k_blk * per_lane + kk * geo.atom.k)[:, None] + np.arange(per_lane)
+        for i in range(mfmas):
+            rows = warp_idx * (tile_rows // warps) + i * atom_rows + lane % atom_rows
+            frag = np.ascontiguousarray(tiles[:, rows[:, None], cols])
+            total += (
+                frag.view(np.uint32)
+                .reshape(tiles.shape[0], geo.threads, -1, 4)
+                .sum(axis=2, dtype=np.uint64)
+            )
+    return (total & 0xFFFFFFFF).astype(np.uint32)
+
+
 def _values(x: np.ndarray, dtype: str) -> np.ndarray:
     """fp64 values of raw 16-bit storage ``x`` holding ``dtype``."""
     return storage.decode(x.view(storage.host_dtype(dtype)), dtype).astype(np.float64)
@@ -241,7 +273,35 @@ def check_output(
         )
         got = out.view(np.uint16)
         what = "last K tile of A and B as left in LDS, bit for bit"
-    elif kind in ("load_floor", "lds_handoff", "lds_floor"):
+    elif kind == "lds_handoff":
+        warp = np.arange(geo.threads) // geo.spec.wave_size
+        warps_m, warps_n = geo.spec.warp_m, geo.spec.warp_n
+        sum_a = _fragment_sums(
+            A,
+            geo,
+            geo.tile_m,
+            warps_m,
+            warp // warps_n,
+            geo.mfmas_m,
+            atom.m,
+            atom.a_per_lane,
+        ).astype(np.uint64)
+        sum_b = _fragment_sums(
+            B,
+            geo,
+            geo.tile_n,
+            warps_n,
+            warp % warps_n,
+            geo.mfmas_n,
+            atom.n,
+            atom.b_per_lane,
+        ).astype(np.uint64)
+        want = ((wl.reps * (sum_a[:, None] + sum_b[None, :])) & 0xFFFFFFFF).astype(
+            np.uint32
+        )
+        got = out.view(np.uint32).reshape(wl.grid[1], wl.grid[0], wl.threads, 4)
+        what = "per-thread sum of the operand fragments its lanes read from LDS"
+    elif kind in ("load_floor", "lds_floor"):
         sum_a = _chunk_sums(A, geo.tile_m).astype(np.uint64)
         sum_b = _chunk_sums(B, geo.tile_n).astype(np.uint64)
         if kind == "load_floor":

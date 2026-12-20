@@ -178,12 +178,50 @@ def test_checksum_reference_follows_the_inputs_and_the_repetitions():
     ).astype(np.uint32)
     out = np.zeros((wl.grid[1], wl.grid[0], wl.threads, 4), dtype=np.uint32)
     out[:, :, 0, :] = total
-    for kind in ("lds_handoff", "lds_floor"):
-        assert harness.check_output(kind, geo, wl, a, b, out.view(np.uint8))["pass"]
+    assert harness.check_output("lds_floor", geo, wl, a, b, out.view(np.uint8))["pass"]
     out[0, 0, 0, 0] += 1
-    assert not harness.check_output("lds_handoff", geo, wl, a, b, out.view(np.uint8))[
+    assert not harness.check_output("lds_floor", geo, wl, a, b, out.view(np.uint8))[
         "pass"
     ]
+
+
+def test_lds_handoff_reference_tells_which_lane_read_which_fragment():
+    """The block's check is per thread: fragments read into the wrong lanes
+    leave every workgroup's sum unchanged and must still fail."""
+    for config in DEFAULT_CONFIGS:
+        geo = geometry(config, ARCH)
+        wl = _workload("lds_handoff", geo)
+        a, b = harness.host_inputs("lds_handoff", geo, wl, seed=6)
+        sums = []
+        for tile_rows, warps, idx, mfmas, rows, per_lane, x in (
+            (geo.tile_m, geo.spec.warp_m, 0, geo.mfmas_m, geo.atom.m, 8, a),
+            (geo.tile_n, geo.spec.warp_n, 1, geo.mfmas_n, geo.atom.n, 8, b),
+        ):
+            # Lane by lane, as the MFMA phase reads it: row ``lane mod
+            # rows`` of each atom, eight elements from ``(lane div rows) * 8``.
+            per_thread = np.zeros((x.shape[0] // tile_rows, wl.threads, 4), np.uint64)
+            for tid in range(wl.threads):
+                warp, lane = divmod(tid, 64)
+                w = (warp // geo.spec.warp_n, warp % geo.spec.warp_n)[idx]
+                for kk in range(geo.k_atoms):
+                    col = (lane // rows) * per_lane + kk * geo.atom.k
+                    for i in range(mfmas):
+                        row = w * (tile_rows // warps) + i * rows + lane % rows
+                        frag = x.reshape(-1, tile_rows, x.shape[1])[
+                            :, row, col : col + per_lane
+                        ]
+                        per_thread[:, tid] += np.ascontiguousarray(frag).view(np.uint32)
+            sums.append(per_thread)
+        out = (wl.reps * (sums[0][:, None] + sums[1][None, :])).astype(np.uint32)
+        assert harness.check_output("lds_handoff", geo, wl, a, b, out.view(np.uint8))[
+            "pass"
+        ], config.label
+        # Two lanes of one wave that read each other's fragments.
+        swapped = out.copy()
+        swapped[:, :, [0, 1]] = swapped[:, :, [1, 0]]
+        for kind, passes in (("lds_handoff", False), ("lds_floor", True)):
+            result = harness.check_output(kind, geo, wl, a, b, swapped.view(np.uint8))
+            assert result["pass"] == passes, (config.label, kind)
 
 
 def test_mfma_references_are_the_products():

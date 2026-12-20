@@ -97,8 +97,11 @@ before and after its timing, on the workload it is timed on, with a
 tolerance of zero at the config's element type:
 
 - `tile_load`: the last K tile of A and B as left in LDS, bit for bit.
-- `load_floor`, `lds_handoff`, `lds_floor`: the per-workgroup sum of every
-  dword read, against the sum computed from the inputs (random bits).
+- `load_floor`, `lds_floor`: the per-workgroup sum of every dword read,
+  against the sum computed from the inputs (random bits).
+- `lds_handoff`: per thread, the sum of the dwords of every operand fragment
+  its lane reads in the MFMA lane layout, so a fragment read into the wrong
+  lane fails although the workgroup's sum is unchanged.
 - `mfma_inner`, `mfma_peak`: the fp32 product of the operand matrices
   (integer-valued inputs, so every partial sum is exact).
 - `epilogue_store`: the product in the output type; `store_floor`: every
