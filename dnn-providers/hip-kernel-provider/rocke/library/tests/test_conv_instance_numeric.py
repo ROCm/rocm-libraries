@@ -9,8 +9,10 @@ record added to a catalog is a test here with no other change, and sharding
 instance through :mod:`builders.common.conv_instances`: the small shapes the
 dispatcher admits it on (the smallest, then one spanning two workgroups on
 every grid axis), the pinned dispatch and its launch plan, every kernel of the
-plan compiled, run on the GPU, and the output compared with the float64 CPU
-reference within the ``--verify`` bound of the conv drivers
+plan compiled, run on the GPU, and every output element compared with the
+float64 CPU reference within its own forward-error bound
+(:func:`builders.common.conv_instances.judge`); fp32 and tf32 inputs keep the
+peak-relative ``--verify`` bound of the conv drivers
 (:func:`benchmarks.common.benchmark_implicit_gemm_conv.verify_tol`,
 :func:`benchmarks.common.direct_kernel_sweep.direct_verify_tol`).
 
@@ -58,35 +60,17 @@ def _selected_instances() -> list[ci.ConvInstance]:
 INSTANCES = _selected_instances()
 
 
-#: Bounds tighter than the drivers' ``--verify`` one, by (arch, input dtype,
-#: output storage dtype), where the error of every instance was measured.
-#: The reference takes the stored inputs, so what is left is the output's
-#: rounding and the accumulation order: on gfx950, under the CI compiler and
-#: the system one, every fp16-output instance sits more than ten times below
-#: 1e-2 and every fp32-output one (the direct wgrad families' fp32 dW) more
-#: than ten times below 1e-5, while 5e-2 passes an element a few percent off.
-#: bf16 outputs keep the ``--verify`` bound: their worst instances (split-K
-#: wgrad, which rounds at every partial add) are within ten times of it.
-LOCAL_BOUNDS = {
-    ("gfx950", "fp16", "fp16"): 1e-2,
-    ("gfx950", "fp16", "fp32"): 1e-5,
-    ("gfx950", "bf16", "fp32"): 1e-5,
-}
-
-
-def _tolerance(instance: ci.ConvInstance, output_dtype: str) -> float:
-    """The ``--verify`` bound of the instance's family and dtype, or the
-    tighter :data:`LOCAL_BOUNDS` one for an output of ``output_dtype``."""
+def _tolerance(instance: ci.ConvInstance) -> float:
+    """The ``--verify`` bound of the instance's family and dtype: the
+    peak-relative bound where :func:`builders.common.conv_instances.error_bound`
+    has no per-element one (fp32 and tf32 inputs)."""
     if instance.identity.is_direct:
         from benchmarks.common.direct_kernel_sweep import direct_verify_tol
 
-        bound = direct_verify_tol(instance.dtype, instance.arch)
-    else:
-        from benchmarks.common.benchmark_implicit_gemm_conv import verify_tol
+        return direct_verify_tol(instance.dtype, instance.arch)
+    from benchmarks.common.benchmark_implicit_gemm_conv import verify_tol
 
-        bound = verify_tol(instance.dtype, instance.arch)
-    local = LOCAL_BOUNDS.get((instance.arch, instance.dtype, output_dtype), bound)
-    return min(bound, local)
+    return verify_tol(instance.dtype, instance.arch)
 
 
 def _reproduce(instance: ci.ConvInstance) -> str:
@@ -108,12 +92,7 @@ def test_instance_matches_reference(instance):
         built = ci.build(instance, shape)
         inputs = ci.make_inputs(instance, shape)
         got = ci.run(ci.compile(built), inputs)
-        out = built.plan.buffer_dtypes.get(ci.output_buffer(built), instance.dtype)
-        verdict = ci.compare(
-            got,
-            ci.reference(instance, shape, inputs),
-            tol=_tolerance(instance, out),
-        )
+        verdict = ci.judge(built, inputs, got, tol=_tolerance(instance))
         if not verdict.passed:
             failures.append(f"{shape.short()}: {verdict.why}")
     assert not failures, (
@@ -240,13 +219,40 @@ def test_second_shape_reaches_past_the_first_tile():
     assert s.Hi > json.loads(inst.identity.knobs)["block_h"], s.short()
 
 
-def test_local_bounds_tighten_the_verify_bound_only():
-    """fp16 and fp32 outputs on gfx950 are held to the measured bound; bf16,
-    and every arch not measured, keep the drivers' ``--verify`` bound."""
-    fp16 = _first("gfx950", "fwd", "implicit_gemm", lambda i: i.dtype == "fp16")
-    bf16 = _first("gfx950", "fwd", "implicit_gemm", lambda i: i.dtype == "bf16")
-    assert _tolerance(fp16, "fp16") == 1e-2
-    assert _tolerance(fp16, "fp32") == 1e-5
-    assert _tolerance(bf16, "bf16") == 5e-2
-    other = _first("gfx942", "fwd", "implicit_gemm", lambda i: i.dtype == "fp16")
-    assert _tolerance(other, "fp16") == 5e-2
+def _rounded(values: np.ndarray, dtype: str) -> np.ndarray:
+    from rocke.numeric import storage
+
+    return storage.decode(storage.encode(values, dtype), dtype)
+
+
+def test_element_bound_sees_what_a_peak_bound_cannot():
+    """A correctly rounded output passes its per-element bound; zeroing the
+    tenth of the elements with the smallest magnitude, or truncating instead
+    of rounding to nearest, fails it (both pass 5e-2 peak-relative)."""
+    rng = np.random.default_rng(1)
+    a = rng.uniform(-1, 1, (4096, 64))
+    b = rng.uniform(-1, 1, (64,))
+    ref = a @ b
+    mag = np.abs(a) @ np.abs(b)
+    for dtype in ("fp16", "bf16"):
+        u = ci.UNIT_ROUNDOFF[dtype]
+        bound = (
+            ci.BOUND_SAFETY * (u * np.abs(ref) + 64 * ci.UNIT_ROUNDOFF["fp32"] * mag)
+            + ci.SMALLEST_NORMAL[dtype]
+        )
+        rounded = _rounded(np.float32(ref), dtype)
+        assert ci.compare_to_bound(rounded, ref, bound).passed, dtype
+        holes = rounded.copy()
+        holes[np.argsort(np.abs(ref))[: ref.size // 10]] = 0.0
+        assert ci.compare(holes, ref, tol=5e-2).passed
+        assert not ci.compare_to_bound(holes, ref, bound).passed, dtype
+        if dtype == "bf16":
+            bits = np.float32(ref).view(np.uint32) & np.uint32(0xFFFF0000)
+            truncated = bits.view(np.float32).astype(np.float64)
+            assert ci.compare(truncated, ref, tol=5e-2).passed
+            assert not ci.compare_to_bound(truncated, ref, bound).passed
+    # The refusals stay: an unwritten element, an all-zero output.
+    unwritten = rounded.copy()
+    unwritten[7] = np.nan
+    assert not ci.compare_to_bound(unwritten, ref, bound).passed
+    assert not ci.compare_to_bound(np.zeros_like(ref), ref, bound).passed
