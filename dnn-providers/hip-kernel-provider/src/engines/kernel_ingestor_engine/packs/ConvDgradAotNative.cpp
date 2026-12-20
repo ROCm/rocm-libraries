@@ -1247,6 +1247,21 @@ void launchNative(const PreparedNativeDgrad& prepared,
             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
             engineMessage(E, "native NCHW requires a workspace aligned to 16 bytes"));
     }
+    // The filter staging and the split-C partial sums write the workspace before the
+    // conv reads dY and W, so a workspace over any graph tensor is refused.
+    if(!conv_aot::workspaceOverlapsNoTensor({reinterpret_cast<uintptr_t>(tensors[0]),
+                                             reinterpret_cast<uintptr_t>(tensors[1]),
+                                             reinterpret_cast<uintptr_t>(tensors[2])},
+                                            plan.graphBytes,
+                                            reinterpret_cast<uintptr_t>(workspace),
+                                            weights.workspaceBytes))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            engineMessage(E,
+                          "requires a workspace that overlaps no gradient, filter, or "
+                          "input-gradient tensor"));
+    }
     auto* bytes = static_cast<char*>(workspace);
     void* filter = weights.staged ? bytes + weights.kernelOffset : tensors[1];
     // W KCYX into its per-group [cpg*KH*KW][kpg] transpose, ahead of every launch.

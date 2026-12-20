@@ -330,7 +330,7 @@ inline std::optional<Launch>
     const auto big = std::max({ELEMENT_BYTES * p.n * p.c * p.h * p.w,
                                ELEMENT_BYTES * p.c * p.k * p.kh * p.kw,
                                ELEMENT_BYTES * p.n * p.k * ho * wo});
-    if(p.groups != 1 || big >= OOB_BASE || p.w % FRAG != 0 || p.kh % rowStep != 0
+    if(p.groups != 1 || big > OOB_BASE || p.w % FRAG != 0 || p.kh % rowStep != 0
        || (p.kh / rowStep != 1 && p.kh / rowStep != 2) || p.kpg() % ALIGN != 0)
     {
         return std::nullopt;

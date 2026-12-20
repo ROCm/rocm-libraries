@@ -363,7 +363,9 @@ public:
     {
     }
 
-    void integer(const char* name, int64_t& field)
+    /// Values below @p minimum are refused: tiles, waves and channel steps divide the
+    /// problem's extents, so a 0 would fault in the matcher.
+    void integer(const char* name, int64_t& field, int64_t minimum = 1)
     {
         const auto it = _label.knobs.find(name);
         if(it == _label.knobs.end())
@@ -372,7 +374,7 @@ public:
         }
         ++_used;
         const auto value = parseInt(it->second);
-        if(!value)
+        if(!value || *value < minimum)
         {
             _ok = false;
             return;
@@ -477,7 +479,7 @@ inline std::optional<FwdInstance> parseFwdInstance(std::string_view instanceId)
         read.integer("waves_m", instance.wavesM);
         read.integer("waves_n", instance.wavesN);
         read.integer("split_c", instance.splitC);
-        read.integer("persist", instance.persist);
+        read.integer("persist", instance.persist, 0);
         read.integer("num_cus", instance.numCus);
         read.flag("grouped", instance.grouped);
         read.flag("c_mask", instance.cMask);
@@ -592,6 +594,14 @@ inline bool denseServes(const FwdInstance& s, const Problem& p, int64_t ho, int6
 {
     const auto cpg = p.cpg();
     const auto kpg = p.kpg();
+    // validate() bounds the masked-offset reach first, small-K included.
+    const auto big = std::max({ELEMENT_BYTES * p.n * p.c * p.h * p.w,
+                               ELEMENT_BYTES * p.c * p.k * p.kh * p.kw,
+                               ELEMENT_BYTES * p.n * p.k * ho * wo});
+    if(big + ELEMENT_BYTES * s.ck * p.h * p.w > OOB_BASE)
+    {
+        return false;
+    }
     if(s.smallk)
     {
         // smallk_reason: kpg <= SMALLK_MAX_K is baked (caps kpg); Wo % 2. validate():
@@ -639,10 +649,7 @@ inline bool denseServes(const FwdInstance& s, const Problem& p, int64_t ho, int6
     {
         return false;
     }
-    const auto big = std::max({ELEMENT_BYTES * p.n * p.c * p.h * p.w,
-                               ELEMENT_BYTES * p.c * p.k * p.kh * p.kw,
-                               ELEMENT_BYTES * p.n * p.k * ho * wo});
-    return big + ELEMENT_BYTES * s.ck * p.h * p.w <= OOB_BASE;
+    return true;
 }
 
 inline Launch denseLaunch(const FwdInstance& s, const Problem& p, int64_t ho, int64_t wo)
@@ -690,7 +697,7 @@ inline bool patchServes(const Problem& p, int64_t ho, int64_t wo)
     const auto big = std::max({ELEMENT_BYTES * p.n * p.c * p.h * p.w,
                                ELEMENT_BYTES * p.c * p.k * p.kh * p.kw,
                                ELEMENT_BYTES * p.n * p.k * ho * wo});
-    return big < OOB_BASE;
+    return big <= OOB_BASE;
 }
 
 inline Launch patchLaunch(const FwdInstance& s, const Problem& p, int64_t ho, int64_t wo)

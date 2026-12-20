@@ -2027,6 +2027,20 @@ private:
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 errorPrefix<E>() + " native NCHW requires a workspace aligned to 16 bytes");
         }
+        // The filter staging and the split-C partial sums write the workspace before the
+        // conv reads X and W, so a workspace over any graph tensor is refused.
+        if(!conv_aot::workspaceOverlapsNoTensor({reinterpret_cast<uintptr_t>(tensors[0]),
+                                                 reinterpret_cast<uintptr_t>(tensors[1]),
+                                                 reinterpret_cast<uintptr_t>(tensors[2])},
+                                                plan.graphBytes,
+                                                reinterpret_cast<uintptr_t>(workspace),
+                                                staging.workspaceBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>()
+                    + " requires a workspace that overlaps no input, filter, or output tensor");
+        }
         auto* bytes = static_cast<char*>(workspace);
         void* filter = staging.staged ? bytes + staging.kernelOffset : tensors[1];
         conv_nchw::launchInputTransposes(prepared.transposes(), stream, tensors, workspace);

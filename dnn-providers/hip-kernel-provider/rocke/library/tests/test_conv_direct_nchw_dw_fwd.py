@@ -536,6 +536,30 @@ def test_opt_in_paths_validate_and_name():
     assert not ok and "exclusive" in why
 
 
+def test_opt_in_paths_refuse_unsupported_targets():
+    """mfma needs gfx950's wave64 16x16x32 atom and bf16 dot2 gfx950's
+    v_dot2c_f32_bf16; fp16 dot2 is left to the launch limits. rows is checked
+    before the mfma tiling divides by it."""
+    base = dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4)
+
+    def check(knobs, arch, dtype="fp16", wave=64):
+        q = _problem(N=1, H=56, W=56, groups=8, dtype=dtype)
+        spec = make_direct_spec(DIRECT_NCHW_DW_FWD, q, knobs, 64)
+        return dw.is_valid_direct_nchw_dw_fwd_spec(replace(spec, wave_size=wave), arch)
+
+    assert check(dict(base, mfma=True), _ARCH)[0]
+    ok, why = check(dict(base, mfma=True), "gfx942")
+    assert not ok and "mfma" in why
+    ok, why = check(dict(base, mfma=True), _ARCH, wave=32)
+    assert not ok and "wave64" in why
+    d2 = dict(base, vec=8, dot2=True)
+    assert check(d2, _ARCH, "bf16")[0]
+    ok, why = check(d2, "gfx942", "bf16")
+    assert not ok and "bf16 dot2" in why
+    ok, why = check(dict(base, rows=0, mfma=True), _ARCH)
+    assert not ok and "rows" in why
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("shape", _GPU_OPT_IN_SHAPES)
