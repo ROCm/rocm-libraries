@@ -510,6 +510,58 @@ def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypa
     assert found["shown"] == ["grown_entry:linux:rocke_x"]
 
 
+def test_a_forecast_that_cannot_run_names_why(tmp_path, monkeypatch):
+    # ci_forecast exits 2, with no report, for an install of another tree.
+    (tmp_path / "logs").mkdir()
+
+    def run(process, timeout=None):
+        process.log.write_text("ci_forecast failed - ...\nbuild and install it again\n")
+        process.code = 2
+        return process
+
+    monkeypatch.setattr(conv_check, "_run", run)
+    found = conv_check._forecast(tmp_path, "install", None, "abc")
+    assert not found["ran"]
+    assert "exit status 2: build and install it again" in found["note"]
+    # A report left from elsewhere is not read as this forecast's.
+    (tmp_path / "forecast.json").write_text(json.dumps({"introduced": []}))
+    assert not conv_check._forecast(tmp_path, "install", None, "abc")["ran"]
+
+
+def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None):
+    """``conv_check.main`` on a registration with no entries and no GPU:
+    its exit status and summary."""
+    pre = {
+        "devices": {},
+        "arches": [],
+        "families": {},
+        "tools": {},
+        "engine_modules": True,
+        "shared_engine": True,
+        "compiler": None,
+        "reference_bundles": {},
+        "caches": {},
+    }
+    monkeypatch.setattr(conv_check, "registration", lambda *_: ([], [], set(), ""))
+    monkeypatch.setattr(conv_check, "preflight", lambda *_: pre)
+    monkeypatch.setattr(conv_check, "_instances_launched", lambda *_: None)
+    if forecast is not None:
+        monkeypatch.setattr(conv_check, "_forecast", lambda *_: forecast)
+    out = tmp_path / "run"
+    status = conv_check.main(
+        ["gate", "--devices", "none", "--no-health-diff", "--out", str(out), *arguments]
+    )
+    return status, json.loads((out / "summary.json").read_text())
+
+
+def test_a_forecast_asked_for_and_not_given_is_red(tmp_path, monkeypatch):
+    missing = {"ran": False, "note": "could not run (exit status 2: stale)"}
+    status, summary = _empty_run(
+        tmp_path, monkeypatch, "--forecast", "--install", "x", forecast=missing
+    )
+    assert (status, summary["verdict"]) == (1, "RED")
+
+
 def test_only_per_instance_skips_count_as_idle():
     results = {
         "library/tests/test_conv_instance_numeric.py::test_instance_matches_reference[NOTSET]": Outcome(
@@ -616,26 +668,9 @@ def test_the_attestation_names_the_revision_the_run_started_on(
             return next(heads, "committed-during-the-run")
         return ""
 
-    pre = {
-        "devices": {},
-        "arches": [],
-        "families": {},
-        "tools": {},
-        "engine_modules": True,
-        "shared_engine": True,
-        "compiler": None,
-        "reference_bundles": {},
-        "caches": {},
-    }
     monkeypatch.setattr(conv_check, "_git", git)
-    monkeypatch.setattr(conv_check, "registration", lambda *_: ([], [], set(), ""))
-    monkeypatch.setattr(conv_check, "preflight", lambda *_: pre)
-    monkeypatch.setattr(conv_check, "_instances_launched", lambda *_: None)
-    out = tmp_path / "run"
-    arguments = ["gate", "--devices", "none", "--no-health-diff", "--out", str(out)]
-    assert conv_check.main(arguments) == 0
-    summary = json.loads((out / "summary.json").read_text())
-    assert summary["commit"] == "started-on"
+    status, summary = _empty_run(tmp_path, monkeypatch)
+    assert (status, summary["commit"]) == (0, "started-on")
 
 
 def test_an_interrupt_stops_the_test_processes_and_starts_no_other(

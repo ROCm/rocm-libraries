@@ -53,7 +53,8 @@ loads ``rocke.tests.hsaco_cache_report`` in them; the summary counts the hits
 and misses (``full`` always compiles cold). ``--forecast --install PREFIX
 [--base-install PREFIX]`` runs ``rocke/tools/ci_forecast.py`` against a
 provider install of this tree while the tests run; a finding the change
-introduces makes the verdict RED.
+introduces makes the verdict RED, and so does a forecast asked for that
+could not run.
 """
 
 from __future__ import annotations
@@ -1174,14 +1175,14 @@ def main(argv: list[str] | None = None) -> int:
     failed = bool(failures or broken_processes)
     forecast_red = bool(forecast and forecast.get("ran") and forecast["introduced"])
     forecast_missing = bool(forecast is not None and not forecast.get("ran"))
+    # A forecast asked for and not given is a check that did not run.
     verdict = (
         "RED"
-        if failed or forecast_red or (unexpected and not args.allow_unexpected_skips)
-        else (
-            "GREEN"
-            if not unexpected and not flagged and not forecast_missing
-            else "GREEN with warnings"
-        )
+        if failed
+        or forecast_red
+        or forecast_missing
+        or (unexpected and not args.allow_unexpected_skips)
+        else ("GREEN" if not unexpected and not flagged else "GREEN with warnings")
     )
     per_entry = {}
     for entry in planned:
@@ -1296,6 +1297,8 @@ def main(argv: list[str] | None = None) -> int:
             f"!!! CI FORECAST: {forecast['introduced']} finding(s) introduced "
             f"(see {forecast['log']})"
         )
+    if forecast_missing:
+        _say(f"!!! CI FORECAST did not run: {forecast['note']}")
     if cache:
         _say(
             f"compile cache: {cache['hits']} hits, {cache['misses']} misses of "
@@ -1367,11 +1370,19 @@ def _forecast(
         )
     )
     try:
+        # 0 and 1 are its verdicts; any other status, a forecast that could
+        # not run (2: an install of another tree, for one).
+        if process.code not in (0, 1):
+            raise ValueError(process.code)
         data = json.loads(report.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        lines = process.log.read_text(encoding="utf-8", errors="replace").split("\n")
+        reason = next((line.strip() for line in reversed(lines) if line.strip()), "")
         return {
             "ran": False,
-            "note": f"could not run (exit status {process.code}, see {process.log})",
+            "note": f"could not run (exit status {process.code}: {reason}; see "
+            f"{process.log}); an install that is not of this work tree is "
+            "refused: build and install the provider again (BUILDING.md)",
             "log": str(process.log),
         }
     introduced = data.get("introduced", [])

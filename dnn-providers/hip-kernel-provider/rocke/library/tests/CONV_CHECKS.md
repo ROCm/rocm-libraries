@@ -101,10 +101,12 @@ findings under the health line, for example:
 ```
 
 - **Verdict.** RED: a test failed or errored, a test process died, a skip was
-  unexpected (`--allow-unexpected-skips` relaxes that one), or the forecast
-  found a finding the change introduces. GREEN with warnings: a file of the
-  selection proved nothing (no test selected, or all skipped), or the
-  forecast was asked for and could not run. GREEN otherwise.
+  unexpected (`--allow-unexpected-skips` relaxes that one), the forecast
+  found a finding the change introduces, or the forecast was asked for and
+  could not run (the line says why; an install that is not of this work
+  tree is refused: build and install the provider again). GREEN with
+  warnings: a file of the selection proved nothing (no test selected, or
+  all skipped). GREEN otherwise.
 - **platform.** The GPUs by device identifier and the compiler; a run under a
   compiler the budgets are not blessed for says so here and under "not
   proven".
