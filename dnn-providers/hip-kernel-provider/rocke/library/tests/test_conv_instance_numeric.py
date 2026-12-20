@@ -224,6 +224,16 @@ def test_second_shape_reaches_past_the_first_tile():
                 s.short(),
             )
 
+    # A family probed on one-column images: every filter tap reads the image.
+    inst = _first(
+        "gfx950",
+        "wgrad",
+        "direct_wgrad_dw_mfma",
+        lambda i: json.loads(i.identity.knobs).get("unfold_n", 1) > 1,
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.Wi >= (s.X + 1) // 2 and s.Hi >= (s.Y + 1) // 2, s.short()
+
     # Windowed depthwise dgrad: two row tiles of one image.
     inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
     s = ci.smallest_shapes(inst)[-1]

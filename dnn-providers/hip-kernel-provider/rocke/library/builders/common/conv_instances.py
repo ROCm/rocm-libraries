@@ -518,6 +518,8 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
     a shape for. Each closes a way a wrong kernel passed on the smallest
     shapes:
 
+    * every filter tap reads the image (a family probed on a one-column
+      image leaves the other columns' weight gradient at zero);
     * the reduction loop runs at least two iterations (a K loop that drops
       every tile after the first);
     * ``cpg != kpg`` (an input channel offset computed from ``kpg``);
@@ -532,7 +534,14 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
     """
     ident = instance.identity
     direction = instance.direction
-    rules: list[_Rule] = []
+    rules: list[_Rule] = [
+        _Rule(
+            "every tap",
+            lambda s: _taps_covered(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+            and _taps_covered(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
+            lambda s: _grown(s, ["Wi", "Hi"]),
+        )
+    ]
     if not ident.is_direct:
         rules.append(
             _Rule(
