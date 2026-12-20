@@ -305,6 +305,50 @@ def _kernel_line(
     return ""
 
 
+_REG_RANGE = re.compile(r"\b([vsa])\[(\d+):(\d+)\]")
+_REG = re.compile(r"\b([vsa])\d+\b")
+_NUMBER = re.compile(r"-?\b(0x[0-9a-fA-F]+|\d+(\.\d+)?)\b")
+
+
+def operand_shape(operands: str) -> str:
+    """The operands of an instruction without what register allocation or an
+    unrelated edit moves: register numbers (a range keeps its width) and
+    immediates (``v[44:47], v41 offset:64`` -> ``v[4], v offset:#``)."""
+    out = _REG_RANGE.sub(lambda m: f"{m[1]}[{int(m[3]) - int(m[2]) + 1}]", operands)
+    out = _REG.sub(lambda m: m[1], out)
+    return _NUMBER.sub("#", out)
+
+
+def _file(loc: str) -> str:
+    """``file:line`` -> the file relative to the ``rocke`` tree."""
+    return short_path(loc.rpartition(":")[0] if ":" in loc else loc)
+
+
+def emitter(
+    stack: Sequence[tuple[str, int, str]], innermost: str, callers: Sequence[str] = ()
+) -> str:
+    """Who emitted an instruction, in terms an edit elsewhere in the source
+    does not move: the function holding its line (with its file) and, when a
+    kernel-library function called it, that function and the call it made.
+    From the inline frames (``stack``, outermost first: each frame is the
+    callee and the call site's file and line); without them from the files
+    of the listing's source chain."""
+    kernels = "/library/kernels/"
+    if stack:
+        own = f"{stack[-1][2]} ({_file(innermost)})" if innermost else stack[-1][2]
+        if kernels in innermost.replace("\\", "/"):
+            return own
+        for i in range(len(stack) - 1, 0, -1):
+            if kernels in stack[i][0].replace("\\", "/"):
+                caller = f"{stack[i - 1][2]} ({short_path(stack[i][0])})"
+                return f"{own} <- {caller} calls {stack[i][2]}"
+        return own
+    files = [_file(loc) for loc in (innermost, *callers) if loc]
+    kernel = next((f for f in files if f.startswith("library/kernels/")), "")
+    own = files[0] if files else "?"
+    return own if kernel in ("", own) else f"{own} <- {kernel}"
+
+
 # --------------------------------------------------------------------------- folding
 
 
@@ -337,6 +381,21 @@ def fold(
     load_wait = 0
     unclassified = 0
     sites = []
+    # Identity of every instruction (emitter, mnemonic, operand shape) and its
+    # ordinal among identical ones, in address order: a stall site's key.
+    idents = {}
+    for r in sorted(rows, key=lambda r: int(r[_COL["addr"]])):
+        source, callers = split_source(r[_COL["source"]])
+        mn, _, ops = str(r[_COL["isa"]]).strip().partition(" ")
+        who = emitter(frames.get(int(r[_COL["addr"]]), []), source, callers)
+        idents[int(r[_COL["addr"]])] = f"{mn} {operand_shape(ops)}".strip() + (
+            f" in {who}"
+        )
+    seen: Counter = Counter()
+    ordinal = {}
+    for addr in sorted(idents):
+        seen[idents[addr]] += 1
+        ordinal[addr] = seen[idents[addr]]
     for r in rows:
         addr = int(r[_COL["addr"]])
         c = by_addr.get(addr)
@@ -360,6 +419,8 @@ def fold(
                     "sure": c.sure,
                     "source": short_path(source),
                     "kernel_line": _kernel_line(frames.get(addr, []), source, callers),
+                    "key": f"{c.phase}: {idents[addr]}"
+                    + (f" #{ordinal[addr]}" if seen[idents[addr]] > 1 else ""),
                     "stall": stl,
                 }
             )
@@ -385,8 +446,13 @@ def fold(
 
 
 def site_key(site: Mapping[str, Any]) -> str:
-    """What identifies a stall site across two builds (addresses move): its
-    phase, opcode and the kernel line that emitted it when known."""
+    """What identifies a stall site across two builds: not its address or
+    source line (an edit elsewhere moves both) but its phase, mnemonic,
+    operand shape and emitter (:func:`emitter`), numbered among identical
+    instructions when there are several. The lines stay in the site as
+    display text (``source``, ``kernel_line``)."""
+    if site.get("key"):
+        return site["key"]
     opcode = site["instruction"].split(" ", 1)[0]
     where = site.get("kernel_line") or site.get("source") or "?"
     return f"{site['phase']}: {opcode} at {where}"

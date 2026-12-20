@@ -515,7 +515,11 @@ def test_source_chain_of_a_newer_decoder(gemm):
     (site,) = trace.fold(rows)["top_sites"]
     assert site["source"] == "platform/python/rocke/helpers/loads.py:383"
     assert site["kernel_line"] == "library/kernels/common/k.py:2286"
-    assert trace.site_key(site) == "load: s_waitcnt at library/kernels/common/k.py:2286"
+    # The key names the emitter by file, not line (no inline frames here).
+    assert trace.site_key(site) == (
+        "load: s_waitcnt vmcnt(#) in platform/python/rocke/helpers/loads.py"
+        " <- library/kernels/common/k.py"
+    )
 
 
 def test_gfx12_split_counter_waits():
@@ -632,3 +636,65 @@ def test_index_division_between_compute_loops_is_other():
         assert ph.kind_of(mn, ops) == "vector integer", text
     assert ph.kind_of("v_mul_f32_e32", "v0, v1, v2") == "float math"
     assert ph.kind_of("v_cvt_pk_bf16_f32", "v0, v1, v2") == "pack"
+
+
+def _frames(addrs, shift=0, helper="_store_tile"):
+    """Inline frames of GEMM: every instruction emitted by ``helper`` in
+    helpers/loads.py, called from the kernel's ``emit_main_loop`` (k.py, at
+    a line ``shift`` lines further down) through ``load``."""
+    return {
+        a: [
+            ("", 0, "kern"),
+            ("/x/rocke/library/kernels/common/k.py", 50 + shift, "emit_main_loop"),
+            ("/x/rocke/library/kernels/common/k.py", 2286 + shift, "load"),
+            ("/x/rocke/platform/python/rocke/helpers/loads.py", 600, helper),
+        ]
+        for a in addrs
+    }
+
+
+def _sourced_rows(stalls, addrs, shift=0):
+    rows = _code_rows(stalls, {k: v + 100 for k, v in stalls.items()}, addrs)
+    for r in rows[1:]:
+        r[3] = (
+            "/x/rocke/platform/python/rocke/helpers/loads.py:383 -> "
+            f"/x/rocke/library/kernels/common/k.py:{2286 + shift}"
+        )
+    return rows
+
+
+def test_stall_sites_survive_lines_moving(gemm):
+    # Comment lines added above a hot site move its source lines (and a
+    # change elsewhere moves its address): the same site, same shares, no
+    # finding. The line is still shown.
+    _, addrs = gemm
+    stalls = {6: 600, 10: 200, 12: 150}
+
+    def report(shift, moved=0, helper="_store_tile"):
+        at = [a + moved for a in addrs]
+        folds = [
+            trace.fold(
+                _sourced_rows(stalls, at, shift), frames=_frames(at, shift, helper)
+            )
+            for _ in range(3)
+        ]
+        return trace.combine(folds)
+
+    base, head = report(0), report(3, moved=0x40)
+    assert {s["key"] for s in base["top_sites"]} == {
+        s["key"] for s in head["top_sites"]
+    }
+    assert head["top_sites"][0]["kernel_line"] == "library/kernels/common/k.py:2289"
+    assert [
+        f.name
+        for f in measured.diff_phases(base, head)
+        if f.verdict != (measured.WITHIN_NOISE)
+    ] == []
+    # Identical waits in one function are told apart by their ordinal.
+    keys = {s["instruction"]: s["key"] for s in base["top_sites"]}
+    assert keys["s_waitcnt lgkmcnt(0)"].endswith(" #2")
+    # The same instructions emitted by another helper are other sites.
+    other = report(0, helper="_load_tile")
+    names = [f.name for f in measured.diff_phases(base, other)]
+    assert any(n.startswith("new stall site: load: s_waitcnt") for n in names)
+    assert any("(at library/kernels/common/k.py:2286)" in n for n in names)

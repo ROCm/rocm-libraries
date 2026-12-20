@@ -195,11 +195,17 @@ def diff_phases(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Findin
     ]
     before = {s["key"]: s["stall_share"] for s in base["top_sites"]}
     after = {s["key"]: s["stall_share"] for s in head["top_sites"]}
+    # Sites are matched by key; the source line is only shown.
+    at = {
+        s["key"]: f" (at {s.get('kernel_line') or s.get('source')})"
+        for s in (*base["top_sites"], *head["top_sites"])
+        if s.get("kernel_line") or s.get("source")
+    }
     for key, share in after.items():
         if share >= SITE_FLOOR and key not in before:
             out.append(
                 Finding(
-                    f"new stall site: {key}",
+                    f"new stall site: {key}{at.get(key, '')}",
                     CHANGED if enough else UNKNOWN,
                     None,
                     share,
@@ -212,7 +218,7 @@ def diff_phases(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Findin
         if share >= SITE_FLOOR and key not in after:
             out.append(
                 Finding(
-                    f"stall site gone: {key}",
+                    f"stall site gone: {key}{at.get(key, '')}",
                     CHANGED if enough else UNKNOWN,
                     share,
                     None,
