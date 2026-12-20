@@ -46,6 +46,7 @@ def compiler(monkeypatch: pytest.MonkeyPatch) -> FakeCompiler:
         "_build_in_fresh_process",
         lambda text, *, isa, options: fake((text, "<fresh>"), isa=isa, options=options),
     )
+    monkeypatch.setattr(comgr, "_resolve_lib", lambda: None)
     monkeypatch.setattr(comgr, "_assert_ir_flavor_matches_lib", lambda ir: None)
     monkeypatch.setattr(hsaco_cache, "compiler_identity", lambda: "compiler-A")
     monkeypatch.delenv(hsaco_cache.SESSION_ENV, raising=False)
@@ -109,6 +110,22 @@ def test_the_key_separates_each_input(cache, compiler, variant):
     assert len(hsaco_cache.entries(cache)) == 2
 
 
+def test_options_comgr_appends_from_the_environment_are_keyed(
+    cache, compiler, monkeypatch
+):
+    # COMGR adds AMD_COMGR_DRIVER_OPTIONS_APPEND to every compile it runs (an
+    # "-O0" there changes the code object), so an object built with it set is
+    # never served to a request without it, nor the reverse.
+    monkeypatch.setenv("AMD_COMGR_DRIVER_OPTIONS_APPEND", "-O0")
+    build()
+    monkeypatch.delenv("AMD_COMGR_DRIVER_OPTIONS_APPEND")
+    build()
+    monkeypatch.setenv("AMD_COMGR_DRIVER_OPTIONS_APPEND", "-O0")
+    build()
+    assert len(compiler.calls) == 2
+    assert len(hsaco_cache.entries(cache)) == 2
+
+
 def test_the_default_options_are_the_ones_named(cache, compiler):
     build()
     build(options=["-O3"])
@@ -135,7 +152,8 @@ def test_linked_modules_have_their_own_key(cache, compiler):
 
 def _identity_with(monkeypatch, tmp_path, *, size: int, version=(22, 0, 0)) -> str:
     lib_file = tmp_path / "libamd_comgr.so"
-    lib_file.write_bytes(b"x" * size)
+    if not lib_file.exists() or lib_file.read_bytes() != b"x" * size:
+        lib_file.write_bytes(b"x" * size)
     lib = SimpleNamespace()  # no amd_comgr_get_version: COMGR's version unknown
     info = comgr.CompilerInfo(version, "test", str(lib_file), str(lib_file), None)
     monkeypatch.setattr(comgr, "_resolve_lib", lambda: lib)
@@ -153,6 +171,23 @@ def test_the_compiler_identity_names_the_loaded_library(tmp_path, monkeypatch):
     assert _identity_with(monkeypatch, tmp_path, size=1) == base
     assert _identity_with(monkeypatch, tmp_path, size=2) != base
     assert _identity_with(monkeypatch, tmp_path, size=1, version=(23, 0, 0)) != base
+
+
+def test_a_library_replaced_with_its_size_and_time_is_another_compiler(
+    tmp_path, monkeypatch
+):
+    # Another library of the same size moved into place with the old one's
+    # modification time (rsync -a, cp -p, an unpacked archive) is not the same
+    # compiler.
+    base = _identity_with(monkeypatch, tmp_path, size=1)
+    lib_file = tmp_path / "libamd_comgr.so"
+    old = lib_file.stat()
+    other = tmp_path / "other.so"
+    other.write_bytes(b"y")
+    os.utime(other, ns=(old.st_atime_ns, old.st_mtime_ns))
+    os.replace(other, lib_file)
+    monkeypatch.setattr(hsaco_cache, "_identity", None)
+    assert hsaco_cache.compiler_identity() != base
 
 
 @pytest.mark.parametrize(
@@ -268,6 +303,22 @@ def test_the_fresh_compile_child_runs_uncached(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="stop"):
         comgr._build_in_fresh_process("IR", isa=ISA, options=["-O3"])
     assert seen and hsaco_cache.HSACO_CACHE_ENV not in seen
+
+
+def test_a_compile_that_cannot_load_comgr_reports_the_load_failure(
+    tmp_path, monkeypatch
+):
+    # The loader's own error (every path it tried) reaches the caller, as
+    # without the cache; not a later "cannot determine LLVM flavor".
+    monkeypatch.setenv(hsaco_cache.HSACO_CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(comgr, "_lib", None)
+    monkeypatch.setattr(comgr, "_llvm_version_lib", None)
+    monkeypatch.setattr(
+        comgr, "_load_lib", lambda: (_ for _ in ()).throw(comgr.ComgrError("tried X"))
+    )
+    with pytest.raises(comgr.ComgrError, match="tried X"):
+        comgr.build_hsaco_from_llvm_ir("IR", isa=ISA)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_command_line_reports_and_clears(cache, compiler, capsys):

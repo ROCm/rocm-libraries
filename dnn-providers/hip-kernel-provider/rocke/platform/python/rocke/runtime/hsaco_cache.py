@@ -34,15 +34,19 @@ bytes COMGR returns:
   changes the key by itself, and a test that patches an emitter cannot be
   served the unpatched kernel;
 * the target ISA name and the COMGR option list actually passed (the
-  ``["-O3"]`` default made explicit);
+  ``["-O3"]`` default made explicit), and the options COMGR itself adds from
+  the environment (``AMD_COMGR_DRIVER_OPTIONS_APPEND``, read by the COMGR of
+  ``tools/setup_dev_env.py``: an ``-O0`` there changes the object);
 * ``fresh_process``: in-process code generation of ``iglp_opt(1)`` IR depends
   on earlier compiles of the process, so a fresh-process object and an
   in-process one are never interchanged;
 * the identity of the loaded compiler (:func:`compiler_identity`): the LLVM
   version and llvm-project commit COMGR reports, COMGR's own version, and the
-  resolved path, size and modification time of the library file that is
-  mapped (and of the library answering the LLVM version query when that is
-  another file). An object written by one compiler is never served to another.
+  resolved path, size, modification time, inode and status-change time of the
+  library file that is mapped (and of the library answering the LLVM version
+  query when that is another file); a copy that keeps the modification time
+  (``cp -p``, ``rsync -a``) still gets a new status-change time. An object
+  written by one compiler is never served to another.
 
 Nothing else that ``comgr.py`` consults changes the output: the IR-flavor gate
 (``_assert_ir_flavor_matches_lib``) and the ``-mllvm`` acceptance check run
@@ -113,6 +117,8 @@ _SESSION_DIR = "sessions"
 _MAGIC = b"rocke-hsaco-cache/1"
 _KEY_SCHEMA = b"rocke-hsaco-cache-key/1"
 _ELF_MAGIC = b"\x7fELF"
+#: Environment variables COMGR reads that change the code object it returns.
+_KEYED_ENVIRONMENT = ("AMD_COMGR_DRIVER_OPTIONS_APPEND",)
 
 
 @dataclass
@@ -158,15 +164,16 @@ def cache_dir() -> Path | None:
 
 # --------------------------------------------------------------------------- key
 def _file_identity(path: str | None) -> list:
-    """``[resolved path, size, mtime_ns]`` of a library file, as far as known."""
+    """``[resolved path, size, mtime_ns, inode, ctime_ns]`` of a library file,
+    as far as known."""
     if not path:
-        return [None, None, None]
+        return [None, None, None, None, None]
     real = os.path.realpath(path)
     try:
         st = os.stat(real)
     except OSError:
-        return [real, None, None]
-    return [real, st.st_size, st.st_mtime_ns]
+        return [real, None, None, None, None]
+    return [real, st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
 
 
 def _comgr_version(lib: ctypes.CDLL) -> list | None:
@@ -223,7 +230,9 @@ def entry_key(
     """The hex SHA-256 naming the code object of one compile request.
 
     Every field is length-prefixed, so no two different requests share an
-    encoding. ``linked`` is True for ``build_hsaco_from_llvm_modules``.
+    encoding. ``linked`` is True for ``build_hsaco_from_llvm_modules``. The
+    COMGR options of :data:`_KEYED_ENVIRONMENT` are read from this process's
+    environment, which a fresh compile child inherits.
     """
     h = hashlib.sha256()
 
@@ -236,6 +245,7 @@ def entry_key(
     field(compiler)
     field(isa)
     field(json.dumps(list(options)))
+    field(json.dumps({name: os.environ.get(name) for name in _KEYED_ENVIRONMENT}))
     field(f"fresh_process={bool(fresh_process)} linked={bool(linked)}")
     field(str(len(ir_texts)))
     for text in ir_texts:
@@ -375,6 +385,9 @@ def cached_build(
     root = cache_dir() if root is None else Path(root)
     if root is None:
         return build()
+    # COMGR is loaded first, as by a compile, so a load failure is reported
+    # as the loader's error and not as an unknown compiler.
+    comgr._resolve_lib()
     for text in ir_texts:
         comgr._assert_ir_flavor_matches_lib(text)
     key = entry_key(
