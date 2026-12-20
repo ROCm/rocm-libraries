@@ -482,6 +482,58 @@ def _nudged(s: ConvShape, dims: Sequence[str], by: int = 3) -> Iterator[ConvShap
                     yield _with_dim(s, dim, v)
 
 
+def _axis_reached(
+    direction: str, size: int, filt: int, stride: int, pad: int, dil: int
+) -> bool:
+    """Whether every output index of one axis takes at least one product:
+    an input row some filter tap reads (dgrad), an output row whose window
+    is not all padding (fwd), a filter tap that reads the image (wgrad)."""
+    out = max(_out_extent(size, filt, stride, pad, dil), 0)
+    if direction == "dgrad":
+        read = {o * stride - pad + t * dil for o in range(out) for t in range(filt)}
+        return all(r in read for r in range(size))
+    if direction == "fwd":
+        return all(
+            any(0 <= o * stride - pad + t * dil < size for t in range(filt))
+            for o in range(out)
+        )
+    return _taps_covered(size, filt, stride, pad, dil)
+
+
+def _unreached(direction: str, s: ConvShape) -> bool:
+    """Whether some output element takes no product at all: its value is
+    zero, and a kernel or plan that never stores it leaves it unwritten."""
+    return not (
+        _axis_reached(direction, s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+        and _axis_reached(direction, s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w)
+    )
+
+
+def _unreaching(direction: str, s: ConvShape) -> Iterator[ConvShape]:
+    """Shapes proposed for an element nothing reaches: the extents moved
+    (a strided axis whose last rows no window covers), then, where the
+    dispatcher takes the geometry, a stride past the filter (dgrad: rows
+    between the windows) or padding wider than the filter's reach (fwd: an
+    output window that is all padding), on one axis at a time."""
+    yield from (
+        replace(s, Hi=s.Hi + dh, Wi=s.Wi + dw)
+        for dh in (0, 1, 2, 3)
+        for dw in (0, 1, 2, 3)
+        if dh or dw
+    )
+    for k in (1, 2):
+        for axis in ("w", "h"):
+            filt = s.X if axis == "w" else s.Y
+            dil = s.dilation_w if axis == "w" else s.dilation_h
+            if direction == "dgrad":
+                geometry = {f"stride_{axis}": filt + 1, f"pad_{axis}": 0}
+            elif direction == "fwd":
+                geometry = {f"pad_{axis}": (filt - 1) * dil + 1}
+            else:
+                continue
+            yield replace(s, Hi=s.Hi * k, Wi=s.Wi * k, **geometry)
+
+
 def _out_hw(s: ConvShape) -> tuple[int, int]:
     return (
         _out_extent(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h),
@@ -534,6 +586,11 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
 
     * every filter tap reads the image (a family probed on a one-column
       image leaves the other columns' weight gradient at zero);
+    * an output element no product reaches (:func:`_unreached`): a dgrad
+      input row no window covers, a forward output whose window is all
+      padding. Its value is zero and has to be stored; the poison fails a
+      kernel or plan that leaves it. (Its wgrad form, a filter tap that
+      reads only padding, cannot hold beside the rule above.)
     * the reduction loop runs at least two iterations (a K loop that drops
       every tile after the first);
     * ``cpg != kpg`` (an input channel offset computed from ``kpg``);
@@ -556,6 +613,11 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
             lambda s: _grown(s, ["Wi", "Hi"]),
         )
     ]
+    unreached = _Rule(
+        "an element nothing reaches",
+        lambda s: _unreached(direction, s),
+        lambda s: _unreaching(direction, s),
+    )
     if not ident.is_direct:
         rules.append(
             _Rule(
@@ -569,6 +631,7 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
                 ),
             )
         )
+        rules.append(unreached)
         tk, tm, tn = ident.tile_k, ident.tile_m, ident.tile_n
         if direction == "fwd":
             rules.append(
@@ -591,6 +654,7 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
                 )
             )
     else:
+        rules.append(unreached)
         knobs = _knobs(instance)
         if knobs.get("ck"):
             ck = int(knobs["ck"])
