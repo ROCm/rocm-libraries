@@ -368,180 +368,6 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 1
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT8x8x16_SN_GSU1_SU32_SUM1_SUS256_TT1_1_WGM1
-    SolutionUID: 0uboP6vyDH0z
-    SourceSwap: false
-    StaggerU: 32
-    StaggerUMapping: 1
-    StaggerUStride: 256
-    StorePriorityOpt: false
-    StoreRemapVectorWidth: 0
-    StoreSyncOpt: 0
-    StoreVectorWidth: 1
-    SubGroup0: 8
-    SubGroup1: 8
-    SubGroupA: 8
-    SubGroupB: 8
-    SuppressNoLoadLoop: false
-    ThreadTile: [1, 1]
-    ThreadTile0: 1
-    ThreadTile1: 1
-    ThreadTileA: 1
-    ThreadTileB: 1
-    TransposeLDS: 0
-    TransposeLDSMetadata: 1
-    UnrollMajorLDSA: false
-    UnrollMajorLDSB: false
-    UnrollMajorLDSMetadata: true
-    Use64bShadowLimit: true
-    UseInstOffsetForGRO: 0
-    UseSgprForGRO: -1
-    Valid: true
-    VectorStore: -1
-    VectorWidthA: 1
-    VectorWidthB: 1
-    WaveSeparateGlobalReadA: 0
-    WaveSeparateGlobalReadB: 0
-    WaveSeparateGlobalReadMetadata: 0
-    WavefrontSize: 64
-    WorkGroup: [8, 8, 1]
-    WorkGroupMapping: 1
-    WorkGroupMappingXCC: 1
-    WorkGroupReduction: false
-    WorkspaceCheck: [4, 0, 1]
-    _DepthU: 16
-    _DepthUA: 16
-    _DepthUB: 16
-    _DepthUMetadata: 16
-    _GlobalAccumulation: MultipleBuffer
-    _UseSgprForGRO: 1
-    _VectorStore: 1
-    _WorkspaceSizePerElemBias: 0
-    _WorkspaceSizePerElemC: 4
-    _staggerStrideShift: 2
-    AssertStrideAEqual: {1: 768}
-    AssertStrideBEqual: {1: 3072}
-    AssertStrideCEqual: {1: 768}
-    AssertStrideDEqual: {1: 768}
-  - 1LDSBuffer: 0
-    ActivationAlt: false
-    ActivationFuncCall: true
-    ActivationFused: true
-    AssertFree0ElementMultiple: 1
-    AssertFree1ElementMultiple: 1
-    AssertSummationElementMultiple: 1
-    AssignedDerivedParameters: true
-    AssignedProblemIndependentDerivedParameters: true
-    BufferLoad: true
-    BufferStore: true
-    CUCount: null
-    ClusterLocalRead: 0
-    CodeObjectVersion: default
-    ConvertAfterDS: false
-    CustomKernelName: ''
-    DepthU: 16
-    DirectToLds: 0
-    DirectToLdsA: false
-    DirectToLdsB: false
-    DirectToVgprSparseMetadata: false
-    EdgeType: ShiftPtr
-    EnableF32XdlMathOp: false
-    EnableMatrixInstruction: false
-    ExpandPointerSwap: true
-    ForceDisableShadowInit: false
-    GlobalReadPerMfma: 1.0
-    GlobalReadVectorWidthA: 1
-    GlobalReadVectorWidthB: 1
-    GlobalSplitU: 1
-    GlobalSplitUAlgorithm: MultipleBuffer
-    GlobalSplitUCoalesced: false
-    GlobalWriteVectorWidth: 1
-    GroupLoadStore: false
-    GuaranteeNoPartialA: true
-    GuaranteeNoPartialB: true
-    GuaranteeNoPartialMetadata: true
-    ISA: [11, 5, 0]
-    InnerUnroll: 1
-    InterleaveAlpha: 0
-    InternalSupportParams: {SupportCustomStaggerU: true, SupportCustomWGM: true, SupportUserGSU: true, UseUniversalArgs: true}
-    KernelLanguage: Assembly
-    KernelNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT8x8x16_SN_TT1_1
-    LSCA: 8
-    LSCB: 16
-    LSPA: 8
-    LSPB: 4
-    LVCA: 8
-    LVCB: 16
-    LVPA: 8
-    LVPB: 4
-    LdsBlockSizePerPadA: 0
-    LdsBlockSizePerPadB: 0
-    LdsBlockSizePerPadMetadata: 0
-    LdsInitCVgprs: false
-    LdsNumBytes: 2048
-    LdsNumElementsAlignedA: 512
-    LdsNumElementsAlignedB: 512
-    LdsNumElementsAlignedMetadata: 0
-    LdsOffsetA: 0
-    LdsOffsetA_Blk: 1024
-    LdsOffsetB: 512
-    LdsOffsetB_Blk: 1536
-    LdsOffsetBias: 0
-    LdsOffsetBiasGSU: 0
-    LdsOffsetBiasNonGSU: 0
-    LdsOffsetMetadata: 512
-    LdsOffsetMetadata_Blk: 1536
-    LdsPadA: 0
-    LdsPadB: 0
-    LdsPadMetadata: 0
-    LocalReadVectorWidth: 1
-    LocalSplitU: 1
-    LocalWritePerMfma: -1
-    LocalWriteUseSgprA: false
-    LocalWriteUseSgprB: false
-    LoopIters: 16
-    LoopUnroll: 16
-    MIArchVgpr: false
-    MIWaveTileMetadata: 0
-    MacroTile0: 8
-    MacroTile1: 8
-    MacroTileA: 8
-    MacroTileB: 8
-    MagicDivAlg: 2
-    MatrixInstruction: []
-    MaxOccupancy: 64
-    NoLdsWriteCode: false
-    NoReject: false
-    NoTailLoop: false
-    NonTemporal: -1
-    NonTemporalA: 0
-    NonTemporalB: 0
-    NonTemporalC: 0
-    NonTemporalD: 0
-    NonTemporalE: 0
-    NonTemporalMetadata: 0
-    NumElementsPerBatchStore: 0
-    NumElementsPerThread: 1
-    NumGlobalWriteVectorsPerThread: 1
-    NumLoadsA: 2
-    NumLoadsB: 2
-    NumLoadsCoalescedA: 1
-    NumLoadsCoalescedB: 1
-    NumLoadsPerpendicularA: 2
-    NumLoadsPerpendicularB: 2
-    NumThreads: 64
-    OptNoLoadLoop: 1
-    PackedC0IdxChars: [I]
-    PackedC0IndicesX: [0]
-    PackedC1IdxChars: [J]
-    PackedC1IndicesX: [1]
-    PrefetchGlobalRead: 1
-    PrefetchLocalRead: 0
-    PreloadKernArgs: false
-    ScheduleGlobalRead: 1
-    ScheduleIterAlg: 1
-    ScheduleLocalWrite: 1
-    SolutionIndex: 2
-    SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT8x8x16_SN_GSU1_SU32_SUM1_SUS256_TT1_1_WGM1
     SolutionUID: 0uboP6vx9XUE
     SourceSwap: false
     StaggerU: 32
@@ -714,7 +540,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 3
+    SolutionIndex: 2
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vyBY00
     SourceSwap: false
@@ -888,7 +714,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 4
+    SolutionIndex: 3
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxTpAZ
     SourceSwap: false
@@ -1062,7 +888,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 5
+    SolutionIndex: 4
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x16_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vy9HgV
     SourceSwap: false
@@ -1236,7 +1062,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 6
+    SolutionIndex: 5
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x16_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vy2g3P
     SourceSwap: false
@@ -1410,7 +1236,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 7
+    SolutionIndex: 6
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxT8tY
     SourceSwap: false
@@ -1584,7 +1410,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 8
+    SolutionIndex: 7
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxEI3G
     SourceSwap: false
@@ -1758,7 +1584,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 9
+    SolutionIndex: 8
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxq6Jv
     SourceSwap: false
@@ -1932,7 +1758,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 10
+    SolutionIndex: 9
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x16_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vyCgJG
     SourceSwap: false
@@ -2106,7 +1932,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 11
+    SolutionIndex: 10
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxiom5
     SourceSwap: false
@@ -2280,7 +2106,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 12
+    SolutionIndex: 11
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxPuoe
     SourceSwap: false
@@ -2454,7 +2280,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 13
+    SolutionIndex: 12
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxMawa
     SourceSwap: false
@@ -2628,7 +2454,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 14
+    SolutionIndex: 13
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x16_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxDfsl
     SourceSwap: false
@@ -2802,7 +2628,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 15
+    SolutionIndex: 14
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxREl5
     SourceSwap: false
@@ -2976,7 +2802,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 16
+    SolutionIndex: 15
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxON4A
     SourceSwap: false
@@ -3150,7 +2976,7 @@
     ScheduleGlobalRead: 1
     ScheduleIterAlg: 1
     ScheduleLocalWrite: 1
-    SolutionIndex: 17
+    SolutionIndex: 16
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
     SolutionUID: 0uboP6vxXAhO
     SourceSwap: false
@@ -3207,11 +3033,7 @@
     AssertStrideCEqual: {1: 4096}
     AssertStrideDEqual: {1: 4096}
 - [2, 3, 0, 1]
-- - - [512, 16, 1, 512]
-    - [0, 0.0]
-  - - [512, 32, 1, 512]
-    - [0, 0.0]
-  - - [512, 64, 1, 512]
+- - - [512, 64, 1, 512]
     - [0, 0.0]
   - - [512, 192, 1, 512]
     - [0, 0.0]
@@ -3221,182 +3043,178 @@
     - [0, 0.0]
   - - [512, 512, 1, 512]
     - [0, 0.0]
-  - - [768, 1, 1, 3072]
-    - [1, 0.0]
   - - [768, 8, 1, 768]
-    - [2, 0.0]
-  - - [768, 8, 1, 3072]
     - [1, 0.0]
   - - [768, 96, 1, 768]
-    - [3, 0.0]
+    - [2, 0.0]
   - - [768, 127, 1, 3072]
-    - [4, 0.0]
+    - [3, 0.0]
   - - [768, 128, 1, 3072]
-    - [4, 0.0]
+    - [3, 0.0]
   - - [768, 192, 1, 768]
-    - [3, 0.0]
+    - [2, 0.0]
   - - [768, 192, 1, 3072]
-    - [4, 0.0]
+    - [3, 0.0]
   - - [768, 256, 1, 768]
-    - [3, 0.0]
+    - [2, 0.0]
   - - [768, 256, 1, 3072]
-    - [4, 0.0]
-  - - [768, 512, 1, 768]
     - [3, 0.0]
+  - - [768, 512, 1, 768]
+    - [2, 0.0]
   - - [768, 512, 1, 3072]
-    - [4, 0.0]
+    - [3, 0.0]
   - - [1024, 16, 1, 1024]
-    - [5, 0.0]
+    - [4, 0.0]
   - - [1024, 16, 1, 4096]
-    - [6, 0.0]
-  - - [1024, 32, 1, 1024]
     - [5, 0.0]
+  - - [1024, 32, 1, 1024]
+    - [4, 0.0]
   - - [1024, 32, 1, 4096]
-    - [7, 0.0]
+    - [6, 0.0]
   - - [1024, 64, 1, 1024]
-    - [8, 0.0]
+    - [7, 0.0]
   - - [1024, 64, 1, 4096]
-    - [7, 0.0]
+    - [6, 0.0]
   - - [1024, 96, 1, 1024]
-    - [8, 0.0]
+    - [7, 0.0]
   - - [1024, 96, 1, 4096]
-    - [7, 0.0]
+    - [6, 0.0]
   - - [1024, 127, 1, 1024]
-    - [8, 0.0]
+    - [7, 0.0]
   - - [1024, 127, 1, 4096]
-    - [7, 0.0]
+    - [6, 0.0]
   - - [1024, 128, 1, 1024]
-    - [8, 0.0]
+    - [7, 0.0]
   - - [1024, 128, 1, 4096]
-    - [7, 0.0]
+    - [6, 0.0]
   - - [1024, 192, 1, 1024]
-    - [8, 0.0]
+    - [7, 0.0]
   - - [1024, 192, 1, 4096]
-    - [7, 0.0]
+    - [6, 0.0]
   - - [1024, 384, 1, 1024]
-    - [8, 0.0]
+    - [7, 0.0]
   - - [1024, 384, 1, 4096]
-    - [7, 0.0]
+    - [6, 0.0]
   - - [1024, 512, 1, 1024]
-    - [8, 0.0]
-  - - [1024, 512, 1, 4096]
     - [7, 0.0]
+  - - [1024, 512, 1, 4096]
+    - [6, 0.0]
   - - [1280, 16, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 32, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 64, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 96, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 127, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 128, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 192, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 384, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1280, 512, 1, 1280]
-    - [9, 0.0]
+    - [8, 0.0]
   - - [1536, 16, 1, 1536]
-    - [10, 0.0]
+    - [9, 0.0]
   - - [1536, 32, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [1536, 64, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [1536, 96, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [1536, 127, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [1536, 128, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [1536, 192, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [1536, 384, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [1536, 512, 1, 1536]
-    - [11, 0.0]
+    - [10, 0.0]
   - - [2048, 16, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 32, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 64, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 96, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 127, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 128, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 192, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 384, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2048, 512, 1, 2048]
-    - [12, 0.0]
+    - [11, 0.0]
   - - [2560, 16, 1, 2560]
-    - [13, 0.0]
+    - [12, 0.0]
   - - [2560, 32, 1, 2560]
-    - [13, 0.0]
+    - [12, 0.0]
   - - [2560, 64, 1, 2560]
-    - [13, 0.0]
+    - [12, 0.0]
   - - [2560, 96, 1, 2560]
-    - [13, 0.0]
+    - [12, 0.0]
   - - [2560, 127, 1, 2560]
-    - [13, 0.0]
+    - [12, 0.0]
   - - [2560, 128, 1, 2560]
-    - [13, 0.0]
+    - [12, 0.0]
   - - [2560, 192, 1, 2560]
-    - [13, 0.0]
+    - [12, 0.0]
   - - [3072, 16, 1, 768]
-    - [14, 0.0]
+    - [13, 0.0]
   - - [3072, 32, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [3072, 64, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [3072, 96, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [3072, 127, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [3072, 128, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [3072, 192, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [3072, 384, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [3072, 512, 1, 768]
-    - [15, 0.0]
+    - [14, 0.0]
   - - [4096, 16, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 16, 1, 4096]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 32, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 32, 1, 4096]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 64, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 64, 1, 4096]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 96, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 96, 1, 4096]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 127, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 127, 1, 4096]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 128, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 128, 1, 4096]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 192, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 384, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
   - - [4096, 512, 1, 1024]
-    - [16, 0.0]
+    - [15, 0.0]
 - null
 - null
 - DeviceEfficiency

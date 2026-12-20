@@ -368,7 +368,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 1
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT8x8x16_SN_GSU1_SU32_SUM1_SUS256_TT1_1_WGM1
-    SolutionUID: 0uboQ25mw7Se
+    SolutionUID: 0uboQ25m8HNx
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -419,7 +419,7 @@
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 2
     AssertStrideAEqual: {1: 832}
-    AssertStrideBEqual: {1: 3072}
+    AssertStrideBEqual: {1: 768}
     AssertStrideCEqual: {1: 768}
     AssertStrideDEqual: {1: 768}
   - 1LDSBuffer: 0
@@ -542,7 +542,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 2
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT8x8x16_SN_GSU1_SU32_SUM1_SUS256_TT1_1_WGM1
-    SolutionUID: 0uboQ25m8HNx
+    SolutionUID: 0uboQ25mw7Se
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -593,7 +593,7 @@
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 2
     AssertStrideAEqual: {1: 832}
-    AssertStrideBEqual: {1: 768}
+    AssertStrideBEqual: {1: 3072}
     AssertStrideCEqual: {1: 768}
     AssertStrideDEqual: {1: 768}
   - 1LDSBuffer: 0
@@ -2978,7 +2978,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 16
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
-    SolutionUID: 0uboQ25n2om1
+    SolutionUID: 0uboQ25mb43Q
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -3029,7 +3029,7 @@
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 3
     AssertStrideAEqual: {1: 4160}
-    AssertStrideBEqual: {1: 4096}
+    AssertStrideBEqual: {1: 1024}
     AssertStrideCEqual: {1: 4096}
     AssertStrideDEqual: {1: 4096}
   - 1LDSBuffer: 0
@@ -3152,7 +3152,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 17
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
-    SolutionUID: 0uboQ25mb43Q
+    SolutionUID: 0uboQ25n2om1
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -3203,15 +3203,11 @@
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 3
     AssertStrideAEqual: {1: 4160}
-    AssertStrideBEqual: {1: 1024}
+    AssertStrideBEqual: {1: 4096}
     AssertStrideCEqual: {1: 4096}
     AssertStrideDEqual: {1: 4096}
 - [0, 1, 2, 3, 4, 5, 6, 7]
-- - - [512, 512, 16, 16, 1, 1, 512, 512]
-    - [0, 0.0]
-  - - [512, 512, 32, 32, 1, 1, 512, 512]
-    - [0, 0.0]
-  - - [512, 512, 64, 64, 1, 1, 512, 512]
+- - - [512, 512, 64, 64, 1, 1, 512, 512]
     - [0, 0.0]
   - - [512, 512, 192, 192, 1, 1, 512, 512]
     - [0, 0.0]
@@ -3221,12 +3217,10 @@
     - [0, 0.0]
   - - [512, 512, 512, 512, 1, 1, 512, 512]
     - [0, 0.0]
-  - - [768, 768, 1, 1, 1, 1, 3072, 3072]
-    - [1, 0.0]
   - - [768, 768, 8, 8, 1, 1, 768, 768]
-    - [2, 0.0]
-  - - [768, 768, 8, 8, 1, 1, 3072, 3072]
     - [1, 0.0]
+  - - [768, 768, 8, 8, 1, 1, 3072, 3072]
+    - [2, 0.0]
   - - [768, 768, 96, 96, 1, 1, 3072, 3072]
     - [3, 0.0]
   - - [768, 768, 127, 127, 1, 1, 3072, 3072]
@@ -3365,38 +3359,36 @@
     - [15, 0.0]
   - - [3072, 3072, 512, 512, 1, 1, 768, 768]
     - [15, 0.0]
-  - - [4096, 4096, 8, 8, 1, 1, 4096, 4096]
-    - [16, 0.0]
   - - [4096, 4096, 16, 16, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 4096, 16, 16, 1, 1, 4096, 4096]
-    - [16, 0.0]
+    - [17, 0.0]
   - - [4096, 4096, 32, 32, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 4096, 32, 32, 1, 1, 4096, 4096]
-    - [16, 0.0]
+    - [17, 0.0]
   - - [4096, 4096, 64, 64, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 4096, 64, 64, 1, 1, 4096, 4096]
-    - [16, 0.0]
+    - [17, 0.0]
   - - [4096, 4096, 96, 96, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 4096, 96, 96, 1, 1, 4096, 4096]
-    - [16, 0.0]
+    - [17, 0.0]
   - - [4096, 4096, 127, 127, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 4096, 127, 127, 1, 1, 4096, 4096]
-    - [16, 0.0]
+    - [17, 0.0]
   - - [4096, 4096, 128, 128, 1, 1, 1024, 1024]
-    - [17, 0.0]
-  - - [4096, 4096, 128, 128, 1, 1, 4096, 4096]
     - [16, 0.0]
+  - - [4096, 4096, 128, 128, 1, 1, 4096, 4096]
+    - [17, 0.0]
   - - [4096, 4096, 192, 192, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 4096, 384, 384, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
   - - [4096, 4096, 512, 512, 1, 1, 1024, 1024]
-    - [17, 0.0]
+    - [16, 0.0]
 - null
 - null
 - DeviceEfficiency
