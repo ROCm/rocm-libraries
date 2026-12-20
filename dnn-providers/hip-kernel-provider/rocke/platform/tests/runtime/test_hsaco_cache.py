@@ -109,6 +109,22 @@ def test_the_key_separates_each_input(cache, compiler, variant):
     assert len(hsaco_cache.entries(cache)) == 2
 
 
+def test_options_comgr_appends_from_the_environment_are_keyed(
+    cache, compiler, monkeypatch
+):
+    # COMGR adds AMD_COMGR_DRIVER_OPTIONS_APPEND to every compile it runs (an
+    # "-O0" there changes the code object), so an object built with it set is
+    # never served to a request without it, nor the reverse.
+    monkeypatch.setenv("AMD_COMGR_DRIVER_OPTIONS_APPEND", "-O0")
+    build()
+    monkeypatch.delenv("AMD_COMGR_DRIVER_OPTIONS_APPEND")
+    build()
+    monkeypatch.setenv("AMD_COMGR_DRIVER_OPTIONS_APPEND", "-O0")
+    build()
+    assert len(compiler.calls) == 2
+    assert len(hsaco_cache.entries(cache)) == 2
+
+
 def test_the_default_options_are_the_ones_named(cache, compiler):
     build()
     build(options=["-O3"])

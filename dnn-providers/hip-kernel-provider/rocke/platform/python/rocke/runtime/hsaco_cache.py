@@ -34,7 +34,9 @@ bytes COMGR returns:
   changes the key by itself, and a test that patches an emitter cannot be
   served the unpatched kernel;
 * the target ISA name and the COMGR option list actually passed (the
-  ``["-O3"]`` default made explicit);
+  ``["-O3"]`` default made explicit), and the options COMGR itself adds from
+  the environment (``AMD_COMGR_DRIVER_OPTIONS_APPEND``, read by the COMGR of
+  ``tools/setup_dev_env.py``: an ``-O0`` there changes the object);
 * ``fresh_process``: in-process code generation of ``iglp_opt(1)`` IR depends
   on earlier compiles of the process, so a fresh-process object and an
   in-process one are never interchanged;
@@ -113,6 +115,8 @@ _SESSION_DIR = "sessions"
 _MAGIC = b"rocke-hsaco-cache/1"
 _KEY_SCHEMA = b"rocke-hsaco-cache-key/1"
 _ELF_MAGIC = b"\x7fELF"
+#: Environment variables COMGR reads that change the code object it returns.
+_KEYED_ENVIRONMENT = ("AMD_COMGR_DRIVER_OPTIONS_APPEND",)
 
 
 @dataclass
@@ -223,7 +227,9 @@ def entry_key(
     """The hex SHA-256 naming the code object of one compile request.
 
     Every field is length-prefixed, so no two different requests share an
-    encoding. ``linked`` is True for ``build_hsaco_from_llvm_modules``.
+    encoding. ``linked`` is True for ``build_hsaco_from_llvm_modules``. The
+    COMGR options of :data:`_KEYED_ENVIRONMENT` are read from this process's
+    environment, which a fresh compile child inherits.
     """
     h = hashlib.sha256()
 
@@ -236,6 +242,7 @@ def entry_key(
     field(compiler)
     field(isa)
     field(json.dumps(list(options)))
+    field(json.dumps({name: os.environ.get(name) for name in _KEYED_ENVIRONMENT}))
     field(f"fresh_process={bool(fresh_process)} linked={bool(linked)}")
     field(str(len(ir_texts)))
     for text in ir_texts:
