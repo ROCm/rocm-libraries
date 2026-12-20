@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Shared pieces of the label-carried conv KDP tools (``make_conv_flex_kdp.py``,
+``make_conv_direct_label_kdp.py``).
+
+A label-carried instance names its rocKE kernel by the ``KernelIdentity`` label in
+``instance_id``; its descriptor's other metadata fields are matcher-only (KMD defaults,
+the identity's caps and the spec's resolved tiles as ranking features). The tools add
+such instances next to a gfx950 conv AOT engine's catalog without touching any existing
+descriptor; this module holds what they share: the bundle reader, the KMD completion,
+the specialization contract and the ranking fields.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+#: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
+DEFAULT_ROCKE_ROOT = (
+    Path(__file__).resolve().parents[5]
+    / "dnn-providers"
+    / "hip-kernel-provider"
+    / "rocke"
+)
+#: The builder module of the native-NCHW and flex instances, and its builders.
+NATIVE_SOURCE = "builders/common/convolution_nchw_native.py"
+NATIVE_BUILDER = "build_gfx950_conv_nchw_native_aot"
+SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
+#: The spec fields the builders read (Gfx950ConvNchwNativeAotSpec and the label
+#: specs), bound to the KMD fields of the same name; every other KMD field is
+#: matcher-only.
+SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
+
+
+def _int(value) -> int:
+    return int(value) if not isinstance(value, bool) else int(value)
+
+
+def ranking_fields(identity, spec) -> dict:
+    """KMD values of the identity's caps and of the spec's resolved tiles (by meaning)."""
+    fields = {
+        "filter_h": identity.filter_h,
+        "filter_w": identity.filter_w,
+        "stride_h": identity.stride_h,
+        "stride_w": identity.stride_w,
+        "pad_h": identity.pad_h,
+        "pad_w": identity.pad_w,
+        "dilation_h": identity.dilation_h,
+        "dilation_w": identity.dilation_w,
+        "cpg": identity.cpg,
+        "kpg": identity.kpg,
+    }
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    fields["grouped"] = int(bool(knobs.get("grouped") or knobs.get("grp")))
+    for kmd_name, spec_names in (
+        ("tile_h", ("tile_i", "tile_h")),
+        ("tile_w", ("tile_j", "tile_w")),
+        ("tile_k_out", ("tile_k",)),
+        ("ck", ("ck",)),
+        ("waves_m", ("waves_m",)),
+        ("waves_n", ("waves_n",)),
+        ("split_c", ("split_c",)),
+        ("waves_per_eu", ("waves_per_eu",)),
+    ):
+        for name in spec_names:
+            value = getattr(spec, name, None)
+            if isinstance(value, (int, bool)):
+                fields[kmd_name] = _int(value)
+                break
+    return fields
+
+
+def read_labels(paths) -> list:
+    labels = []
+    for path in paths:
+        for line in Path(path).read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                labels.append(line.split()[0])
+    return labels
+
+
+def load_bundle(bundle: Path) -> dict:
+    name = bundle.name
+    read = lambda suffix: json.loads(
+        (bundle / f"{name}{suffix}").read_text()
+    )  # noqa: E731
+    out = {
+        "name": name,
+        "kmd": read(".kmd.json"),
+        "ued": read(".ued.json"),
+        "udd": read(".udd.json"),
+    }
+    umds = sorted(bundle.glob("*.umd.json"))
+    out["umds"] = [json.loads(p.read_text()) for p in umds]
+    vocab = {}
+    for model in sorted(bundle.glob("heuristics/**/heuristic.uhd.json")):
+        for key, codes in (
+            json.loads(model.read_text()).get("categorical_encoding", {}).items()
+        ):
+            vocab.setdefault(key.removeprefix("$kernel."), []).append(set(codes))
+    out["vocab"] = vocab
+    return out
+
+
+def complete(metadata: dict, kmd: dict) -> dict:
+    """``metadata`` over every KMD field, in KMD order; a missing field takes its default."""
+    out = {}
+    for field in kmd["fields"]:
+        name = field["name"]
+        if name in metadata:
+            out[name] = metadata[name]
+        elif "default_value" in field:
+            out[name] = field["default_value"]
+        else:
+            out[name] = "" if field["type"] == "string" else 0
+    return out
+
+
+def contract(engine_id: str, kmd: dict) -> dict:
+    names = [f["name"] for f in kmd["fields"]]
+    bound = [n for n in names if n in SPEC_FIELDS]
+    return {
+        "specialization_contract": {
+            "schema_version": 1,
+            "consumers": [
+                {
+                    "engine_id": engine_id,
+                    "kmd_id": kmd["id"],
+                    "metadata_fields": bound,
+                    "matcher_only_fields": [n for n in names if n not in SPEC_FIELDS],
+                    "bindings": {n: {"field": n} for n in bound},
+                    "vocabulary": {},
+                }
+            ],
+        }
+    }

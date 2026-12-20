@@ -1,0 +1,82 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+// C++ half of the generic label geometry harness (direct_label_harness.py): reads its
+// cases on stdin and writes one record per case from packs/ConvDirectLabelGeometry.hpp, in
+// the Python records' format. Usage: direct_label_harness {fwd|dgrad} < cases.tsv > cpp.tsv
+//   g++ -std=c++17 -O2 -I<tree>/dnn-providers/hip-kernel-provider/src direct_label_harness.cpp
+
+#include <iostream>
+#include <sstream>
+#include <string>
+
+#include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
+
+namespace label = hip_kernel_provider::kernel_ingestor_engine::conv_direct_label;
+namespace native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native;
+
+namespace
+{
+
+template <typename Range>
+std::string join(const Range& values)
+{
+    std::ostringstream out;
+    bool first = true;
+    for(const auto value : values)
+    {
+        out << (first ? "" : ",") << value;
+        first = false;
+    }
+    return out.str();
+}
+
+std::string record(const std::string& direction, const std::string& problemText, const std::string& text)
+{
+    std::istringstream in(problemText);
+    native::Problem p{};
+    std::string dtype;
+    in >> p.n >> p.c >> p.k >> p.h >> p.w >> p.kh >> p.kw >> p.strideH >> p.strideW >> p.padH
+        >> p.padW >> p.dilH >> p.dilW >> p.groups >> dtype;
+    const auto instance = label::parseInstance(text);
+    if(!instance)
+    {
+        return "X(label)";
+    }
+    if(dtype != instance->label.dtype)
+    {
+        return "D";
+    }
+    const auto plan
+        = direction == "dgrad" ? label::dgradPlan(*instance, p) : label::fwdPlan(*instance, p);
+    if(!plan)
+    {
+        return "D";
+    }
+    std::ostringstream out;
+    out << "A|" << join(plan->grid) << "|" << plan->block << "|" << join(plan->kernargs);
+    if(plan->wfmtGrid)
+    {
+        out << "|W:" << join(*plan->wfmtGrid) << ":" << plan->wfmtBlock << ":" << join(plan->wfmtArgs) << "|"
+            << plan->workspaceBytes;
+    }
+    return out.str();
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const std::string direction = argc > 1 ? argv[1] : "fwd";
+    std::string line;
+    while(std::getline(std::cin, line))
+    {
+        const auto a = line.find('\t');
+        const auto b = line.find('\t', a + 1);
+        const auto name = line.substr(0, a);
+        const auto text = line.substr(b + 1);
+        std::cout << name << "\t" << text << "\t" << record(direction, line.substr(a + 1, b - a - 1), text)
+                  << "\n";
+    }
+    return 0;
+}
