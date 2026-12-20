@@ -1111,12 +1111,7 @@ def main(argv: list[str] | None = None) -> int:
     # Outcomes.
     selected = [n for nodes in groups.values() for n in nodes]
     results = outcomes(read_run_records(records), _to_node_id, selected)
-    seconds: dict[str, float] = defaultdict(float)
-    for path in times.glob("*.jsonl"):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                row = json.loads(line)
-                seconds[_to_node_id(row["file"], row["node"])] += row["seconds"]
+    seconds, ended_in = test_seconds(times)
     local = pre["arches"]
     patterns = scope.expected_skip_patterns(pre)
     skip_results = results
@@ -1138,9 +1133,19 @@ def main(argv: list[str] | None = None) -> int:
         # The change touched no instance: these select nothing, as they should.
         for flag in ("no tests", "all skipped"):
             flags[flag] = [f for f in flags[flag] if f not in _INSTANCE_TESTS]
+    # The tests a process was running when it ended first: among the
+    # unfinished ones they are the cause, the others never started.
     failures = [
-        {"node_id": n, "state": o.state, "entry": entry_of.get(n, "?")}
-        for n, o in sorted(results.items())
+        {
+            "node_id": n,
+            "state": (
+                "ended its process (time limit or crash)" if n in ended_in else o.state
+            ),
+            "entry": entry_of.get(n, "?"),
+        }
+        for n, o in sorted(
+            results.items(), key=lambda kv: (kv[0] not in ended_in, kv[0])
+        )
         if o.state in FAILED_STATES
     ]
     broken_processes = [
@@ -1373,6 +1378,29 @@ def main(argv: list[str] | None = None) -> int:
     _say(f"\nsummary: {out / 'summary.json'}\n")
     _say(block)
     return 1 if verdict == "RED" else 0
+
+
+def test_seconds(times: Path) -> tuple[dict[str, float], set[str]]:
+    """From the timing plugin's files (one per pytest process): each test's
+    seconds, and the tests a process started and never finished, the one
+    it was running when it ended."""
+    seconds: dict[str, float] = defaultdict(float)
+    ended_in: set[str] = set()
+    for path in times.glob("*.jsonl"):
+        started: list[str] = []
+        finished: set[str] = set()
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            node = _to_node_id(row["file"], row["node"])
+            if row.get("started"):
+                started.append(node)
+            else:
+                finished.add(node)
+                seconds[node] += row["seconds"]
+        ended_in.update(node for node in started if node not in finished)
+    return seconds, ended_in
 
 
 def idle_instance_skips(results: dict) -> set[str]:

@@ -5,9 +5,12 @@
 It does nothing unless ``ROCKE_CONV_CHECK_TIMES_DIR`` names a directory; then
 each pytest process appends one JSON line per test there (the test file's
 absolute path with "/" separators, the node name after the file, the seconds
-of its setup, call and teardown). Loaded through ``PYTEST_PLUGINS``, so the
-worker processes of ``rocke.tests.ctest_workers`` record their tests too.
-These are test durations, not kernel timings.
+of its setup, call and teardown), and one line with ``started`` before the
+test's setup: a test with that line and no other is the one its process
+was running when it ended (a time limit that ends the process, a crash).
+Loaded through ``PYTEST_PLUGINS``, so the worker processes of
+``rocke.tests.ctest_workers`` record their tests too. These are test
+durations, not kernel timings.
 """
 
 from __future__ import annotations
@@ -29,6 +32,15 @@ class _Times:
             "a", encoding="utf-8", buffering=1
         )
         self._seconds: dict[str, float] = {}
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_setup(self, item: pytest.Item) -> None:
+        fields = {
+            "file": item.path.resolve().as_posix(),
+            "node": item.nodeid.partition("::")[2],
+            "started": True,
+        }
+        self._out.write(json.dumps(fields) + "\n")
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item: pytest.Item):
