@@ -8938,10 +8938,10 @@ class Solution(collections.abc.Mapping):
       # truthy here, so leaving an uncovered auto unresolved would take a buffer nothing asked for.
       if not state.get("UseLoopModel", False) and not girFrameSupports(state, decouplePGR):
         state["TDMPlusLdsBuf"] = 0
-      # A requested LDSSegmentInterleave=1 pairs 2 buffers on the legacy path; auto gives way
-      # instead of rejecting it.
-      if state["TDMPlusLdsBuf"] == -1 and state["LDSSegmentInterleave"] == 1 \
-         and not state.get("UseLoopModel", False):
+      # Keep two buffers for explicit interleave and the auto WTCA trial.
+      autoWTCA = state["LDSSegmentInterleave"] == -1 and state.get("_WaveTileContiguousA", False)
+      if (state["TDMPlusLdsBuf"] == -1 and not state.get("UseLoopModel", False)
+          and (state["LDSSegmentInterleave"] in (1, 2) or autoWTCA)):
         state["TDMPlusLdsBuf"] = 0
 
     if decouplePGR and state["1LDSBuffer"] == -1:

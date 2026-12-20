@@ -232,6 +232,31 @@ def test_auto_selects_only_off_or_a_priority(derive, tile, vwa, vwb, depth, expe
     assert auto._state == (off, a)[expected]._state
 
 
+@pytest.mark.parametrize("mode,expected_mode,buffers", [
+    (0, 0, 3),
+    (1, 1, 2),
+    (2, 2, 2),
+    (-1, 1, 2),
+])
+def test_auto_tdm_buffers_preserve_wave_tile_mapping(derive, mode, expected_mode, buffers):
+    # The same tile fits three ordinary buffers or two paired buffers.
+    sol, out = derive(mi=[16, 16, 128, 1, 1, 4, 8, 2, 2], PrefetchGlobalRead=2,
+                      LDSSegmentInterleave=mode, TDMPlusLdsBuf=-1, UseLoopModel=False)
+    assert sol["Valid"], out
+    assert sol["LDSSegmentInterleave"] == expected_mode
+    assert sol["_WaveTileContiguousA"] == (expected_mode == 1)
+    assert sol["_WaveTileContiguousB"] == (expected_mode == 2)
+    assert sol["NumLdsBlk"] == buffers
+    if expected_mode:
+        assert sol["LDSSegInterleaveOffsets"]["pairedBuffers"]
+
+
+def test_wtcb_rejects_explicit_third_buffer(derive):
+    sol, out = derive(PrefetchGlobalRead=2, LDSSegmentInterleave=2, TDMPlusLdsBuf=1, UseLoopModel=False)
+    assert not sol["Valid"]
+    assert "LDSSegmentInterleave=2 requires paired LDS placement: needs two LDS buffers" in out
+
+
 @pytest.mark.parametrize("modes,mx,tiles,expected", [
     ([0], 0, [2, 8], [None]), ([1], 0, [2, 8], [None]), ([2], 0, [2, 8], ["B"]),
     ([1], 0, [4, 8], ["A"]), ([-1], 0, [2, 2], [None]), ([2], 32, [2, 8], ["B"]),
