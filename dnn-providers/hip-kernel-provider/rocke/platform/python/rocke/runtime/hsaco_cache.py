@@ -42,9 +42,11 @@ bytes COMGR returns:
   in-process one are never interchanged;
 * the identity of the loaded compiler (:func:`compiler_identity`): the LLVM
   version and llvm-project commit COMGR reports, COMGR's own version, and the
-  resolved path, size and modification time of the library file that is
-  mapped (and of the library answering the LLVM version query when that is
-  another file). An object written by one compiler is never served to another.
+  resolved path, size, modification time, inode and status-change time of the
+  library file that is mapped (and of the library answering the LLVM version
+  query when that is another file); a copy that keeps the modification time
+  (``cp -p``, ``rsync -a``) still gets a new status-change time. An object
+  written by one compiler is never served to another.
 
 Nothing else that ``comgr.py`` consults changes the output: the IR-flavor gate
 (``_assert_ir_flavor_matches_lib``) and the ``-mllvm`` acceptance check run
@@ -162,15 +164,16 @@ def cache_dir() -> Path | None:
 
 # --------------------------------------------------------------------------- key
 def _file_identity(path: str | None) -> list:
-    """``[resolved path, size, mtime_ns]`` of a library file, as far as known."""
+    """``[resolved path, size, mtime_ns, inode, ctime_ns]`` of a library file,
+    as far as known."""
     if not path:
-        return [None, None, None]
+        return [None, None, None, None, None]
     real = os.path.realpath(path)
     try:
         st = os.stat(real)
     except OSError:
-        return [real, None, None]
-    return [real, st.st_size, st.st_mtime_ns]
+        return [real, None, None, None, None]
+    return [real, st.st_size, st.st_mtime_ns, st.st_ino, st.st_ctime_ns]
 
 
 def _comgr_version(lib: ctypes.CDLL) -> list | None:
