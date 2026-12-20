@@ -477,7 +477,7 @@ def dispatch_attention(
     except ValueError as error:
         if not dense_refusals:
             raise
-        if req.layout == "ragged":
+        if isinstance(req.layout, str) and req.layout.strip().lower() == "ragged":
             raise ValueError(
                 "no dense candidate admits this layout='ragged' request: "
                 + "; ".join(

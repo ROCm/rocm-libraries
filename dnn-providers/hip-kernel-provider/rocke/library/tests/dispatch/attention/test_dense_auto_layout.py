@@ -453,9 +453,10 @@ def test_packed_single_sequence_gets_the_dense_layout_selection(arch, overrides)
     assert packed.request.layout == "ragged"
 
 
+@pytest.mark.parametrize("layout", ["ragged", " Ragged "])
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
-def test_packed_several_sequences_are_refused_with_the_dense_reason(arch):
-    request = _packed(arch, batch=5, seqlen_q=4096, seqlen_k=4096)
+def test_packed_several_sequences_are_refused_with_the_dense_reason(arch, layout):
+    request = _request(arch, layout=layout, batch=5, seqlen_q=4096, seqlen_k=4096)
     # Unpinned dispatch says why, not "pin an opt-in candidate": the dense reason, as the
     # implementation gap it is (NOT_YET_IMPLEMENTED), not as a kernel limit.
     with pytest.raises(ValueError, match="no dense candidate admits") as unpinned:
