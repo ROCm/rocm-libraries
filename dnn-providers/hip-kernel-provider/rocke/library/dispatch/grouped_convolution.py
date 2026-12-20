@@ -1239,6 +1239,25 @@ def _sub_gemms(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple:
     return tuple(dgrad_sub_gemms(identity, _gemm_problem(req)))
 
 
+#: Each Stage 1 slice of a gfx942 two-stage wgrad instance sums its share of the reduction
+#: (N * Ho * Wo) in fp32 before adding it into the workspace. On a long reduction a dW
+#: element near zero is the difference of running sums far larger than itself, and a long
+#: slice rounds them past the 16-bit tolerance of a float64 reference. Measured on MI300X:
+#: slices of at most this many reduction rows keep every such element in tolerance ...
+GFX942_TWO_STAGE_NUMERICS_CHAIN = 2048
+#: ... up to this many slices (more slices add their own rounding in the workspace).
+GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024
+
+
+def gfx942_two_stage_numerics_floor(problem: ConvProblem) -> int:
+    """The smallest gfx942 two-stage wgrad degree whose slices sum at most
+    :data:`GFX942_TWO_STAGE_NUMERICS_CHAIN` rows of ``problem``'s reduction,
+    capped at :data:`GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K`."""
+    reduction = problem.N * (problem.Do or 1) * problem.Ho * problem.Wo
+    chain = GFX942_TWO_STAGE_NUMERICS_CHAIN
+    return min(GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K, max(1, -(-reduction // chain)))
+
+
 def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int:
     """The split-K degree a gfx942 implicit-GEMM wgrad instance runs
     ``problem`` at: the rule the packaged gfx942 wgrad engine
@@ -1259,8 +1278,10 @@ def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int
     Unlike :func:`kernels.common.conv_split_k.resolve_wgrad_identity_split_k`
     (every other arch's rule), a two-stage instance may resolve to degree 1
     (gfx942's CK formula does on some shapes), which still launches through
-    its scratch. Raises ``ValueError`` for a two-stage instance on a problem it
-    cannot launch (it has no unsplit form to fall back to).
+    its scratch, and on a long reduction it runs at least at
+    :func:`gfx942_two_stage_numerics_floor`. Raises ``ValueError`` for a
+    two-stage instance on a problem it cannot launch (it has no unsplit form to
+    fall back to).
     """
     if identity.split_k == 1:
         return 1
@@ -1281,7 +1302,14 @@ def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int
         epilogue=None if identity.two_stage else identity.epilogue,
         allow_unsplit=not identity.two_stage,
     )
-    return resolved.split_k
+    if not identity.two_stage:
+        return resolved.split_k
+    # A long reduction runs at least at the numerics floor, within the grid's z budget.
+    from kernels.common.conv_split_k import MAX_GRID_DIM_Z
+
+    grid_groups = max(1, problem.groups // max(1, identity.group_merge))
+    floor = gfx942_two_stage_numerics_floor(problem)
+    return max(1, min(max(resolved.split_k, floor), MAX_GRID_DIM_Z // grid_groups))
 
 
 @functools.lru_cache(maxsize=4096)
