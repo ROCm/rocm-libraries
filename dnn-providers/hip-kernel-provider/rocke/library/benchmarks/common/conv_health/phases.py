@@ -117,12 +117,22 @@ KINDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("lds other", ("ds_",), None),
     ("barrier", ("s_barrier",), None),
     ("wait", ("s_waitcnt",), None),
+    # gfx12 split counters (gfx1250): one wait instruction per counter.
+    (
+        "wait",
+        ("s_wait_loadcnt", "s_wait_storecnt", "s_wait_dscnt", "s_wait_kmcnt"),
+        None,
+    ),
     ("scalar load", ("s_load", "s_buffer_load"), None),
     ("nop", ("s_nop",), None),
     ("branch", ("s_branch", "s_cbranch", "s_setpc", "s_endpgm"), None),
     ("matrix", ("v_mfma", "v_smfmac", "v_wmma", "v_swmmac"), None),
     ("fma", ("v_fma", "v_pk_fma", "v_fmac", "v_dot", "v_mac", "v_mad_mix"), None),
     ("accumulator move", ("v_accvgpr",), None),
+    # The unsigned 32-bit division expansion of index arithmetic: u32 <-> f32
+    # conversions and the multiply by its 2^32 scale constant.
+    ("vector integer", ("v_cvt_f32_u32", "v_cvt_u32_f32", "v_rcp_iflag_f32"), None),
+    ("vector integer", ("v_mul_f32",), "0x4f7ffffe"),
     (
         "float math",
         (
@@ -488,8 +498,21 @@ class PhaseMap(Mapping):
         }
 
 
-def _wait_counts(operands: str) -> dict[str, int]:
-    """``{"vmcnt": n, "lgkmcnt": n}`` of the counters a wait names."""
+def _wait_counts(operands: str, mnemonic: str = "s_waitcnt") -> dict[str, int]:
+    """``{"vmcnt": n, "lgkmcnt": n}`` of the counters a wait names; for a
+    gfx12 split-counter wait (``s_wait_loadcnt 0x2``,
+    ``s_wait_loadcnt_dscnt 0x0``) its ``loadcnt`` / ``storecnt`` /
+    ``dscnt`` / ``kmcnt``."""
+    if mnemonic.startswith("s_wait_"):
+        try:
+            imm = int(operands.split(",")[0].strip() or "0", 0)
+        except ValueError:
+            return {}
+        names = mnemonic[len("s_wait_") :].split("_")
+        if len(names) == 2:
+            # Combined form: the first counter in bits [13:8], dscnt in [5:0].
+            return {names[0]: (imm >> 8) & 0x3F, names[1]: imm & 0x3F}
+        return {names[0]: imm}
     out = {}
     for name in ("vmcnt", "lgkmcnt"):
         m = re.search(name + r"\((\d+)\)", operands)
@@ -528,7 +551,15 @@ def _waited_op(
     return None
 
 
-_COUNTERS = (("vmcnt", _VM_KINDS), ("lgkmcnt", _LGKM_KINDS))
+_COUNTERS = (
+    ("vmcnt", _VM_KINDS),
+    ("lgkmcnt", _LGKM_KINDS),
+    # gfx12: loads, stores, LDS and scalar loads each have their own counter.
+    ("loadcnt", frozenset({"async load", "global load"})),
+    ("storecnt", frozenset({"global store", "atomic"})),
+    ("dscnt", _LGKM_KINDS - {"scalar load"}),
+    ("kmcnt", frozenset({"scalar load"})),
+)
 
 
 def _resolve_waits(instrs, kinds, loops, phases, rules, sure) -> list[int]:
@@ -541,7 +572,7 @@ def _resolve_waits(instrs, kinds, loops, phases, rules, sure) -> list[int]:
     """
     waits = [i for i, k in enumerate(kinds) if k == "wait"]
     paths = {i: _backward_path(i, loops) for i in waits}
-    counts = {i: _wait_counts(instrs[i].operands) for i in waits}
+    counts = {i: _wait_counts(instrs[i].operands, instrs[i].mnemonic) for i in waits}
     waited = {
         (i, name): _waited_op(paths[i], ck, counts[i][name], kinds)
         for i in waits

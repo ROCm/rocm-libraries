@@ -515,4 +515,186 @@ def test_source_chain_of_a_newer_decoder(gemm):
     (site,) = trace.fold(rows)["top_sites"]
     assert site["source"] == "platform/python/rocke/helpers/loads.py:383"
     assert site["kernel_line"] == "library/kernels/common/k.py:2286"
-    assert trace.site_key(site) == "load: s_waitcnt at library/kernels/common/k.py:2286"
+    # The key names the emitter by file, not line (no inline frames here).
+    assert trace.site_key(site) == (
+        "load: s_waitcnt vmcnt(#) in platform/python/rocke/helpers/loads.py"
+        " <- library/kernels/common/k.py"
+    )
+
+
+def test_gfx12_split_counter_waits():
+    # gfx1250 waits on one counter per instruction (s_wait_loadcnt,
+    # s_wait_dscnt, ...): each takes the phase of the operation it waits for,
+    # like an s_waitcnt, instead of falling to "other".
+    lines = [
+        ("s_load_b128 s[0:3], s[4:5], 0x0", 8),  # 0
+        ("s_wait_kmcnt 0x0", 4),  # 1
+        ("buffer_load_b128 v[4:7], v1, s[0:3], null offen", 8),  # 2
+        ("s_wait_loadcnt 0x0", 4),  # 3 loop header: waits for 2 / 5
+        ("ds_store_b128 v2, v[4:7]", 8),  # 4
+        ("buffer_load_b128 v[4:7], v1, s[0:3], null offen", 8),  # 5
+        ("s_wait_dscnt 0x0", 4),  # 6
+        ("s_barrier_signal -1", 4),  # 7
+        ("s_barrier_wait -1", 4),  # 8
+        ("ds_load_b128 v[8:11], v3", 8),  # 9
+        ("s_wait_loadcnt_dscnt 0x100", 4),  # 10 loadcnt(1): done; dscnt(0): 9
+        ("v_wmma_f32_16x16x32_bf16 v[0:7], v[8:15], v[8:15], v[0:7]", 8),  # 11
+        ("s_add_co_i32 s6, s6, 1", 4),  # 12
+        ("s_cmp_lt_i32 s6, s7", 4),  # 13
+        ("s_cbranch_scc1 3", 4),  # 14 back-edge
+        ("buffer_store_b128 v[0:3], v1, s[0:3], null offen", 8),  # 15
+        ("s_wait_storecnt 0x0", 4),  # 16
+        ("s_endpgm", 4),  # 17
+    ]
+    text, _ = _objdump(lines)
+    pm = ph.classify(text, arch="gfx1250")
+    got = {i: c.phase for i, c in enumerate(pm.instructions)}
+    assert got[1] == ph.OTHER  # the kernel-argument load
+    assert got[3] == ph.LOAD
+    assert got[6] == ph.LOCAL
+    assert got[10] == ph.LOCAL
+    assert got[16] == ph.STORE
+    assert ph._wait_counts("0x100", "s_wait_loadcnt_dscnt") == {
+        "loadcnt": 1,
+        "dscnt": 0,
+    }
+
+
+def test_capture_ignores_an_earlier_run_in_the_same_folder(tmp_path, monkeypatch):
+    # Reusing an output folder must not fold the previous run's dispatches
+    # (another instance or another build) into this one.
+    import subprocess
+    import types
+
+    def dispatch(capture, n):
+        d = tmp_path / capture / f"ui_output_agent_1_dispatch_{n}"
+        d.mkdir(parents=True)
+        (d / "code.json").write_text('{"code": []}')
+        return d
+
+    dispatch("capture-old", 1)
+    dispatch("capture-old", 2)
+
+    def fake_run(cmd, **kwargs):
+        for n in (3, 4):
+            dispatch("capture-new", n)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    got = trace.capture("gfx950/fwd/x/bf16/0", tmp_path, kernel_symbol="k")
+    assert [d.parent.name for d in got] == ["capture-new", "capture-new"]
+
+
+def test_counters_without_a_profiler_say_so(monkeypatch):
+    # No rocprofv3: stop before anything runs, naming what is missing (the
+    # perf harness would otherwise fail on a missing timing line).
+    from benchmarks.common.conv_health import counters, launch
+
+    monkeypatch.setattr(launch, "profiler", lambda: None)
+
+    def verify(*args, **kwargs):
+        raise AssertionError("verified without a profiler")
+
+    monkeypatch.setattr(launch, "verify", verify)
+    with pytest.raises(RuntimeError, match="rocprofv3"):
+        counters.setup("gfx950/fwd/x/bf16/0")
+
+
+def test_diff_says_when_the_shapes_differ(tmp_path, capsys):
+    # Two instances measured without --shape run their own default shapes:
+    # the diff must not read the work difference as the knob's effect.
+    import json
+
+    def report(name, shape, wait):
+        d = tmp_path / name
+        d.mkdir()
+        r = _counters(wait_cycles=(wait, 1e3, 5))
+        r["launch"] = {"shape": shape}
+        (d / "counters.json").write_text(json.dumps(r))
+        return str(d)
+
+    a = report("a", {"N": 32, "C": 512}, 4.0e7)
+    b = report("b", {"N": 32, "C": 1024}, 8.0e7)
+    same = report("c", {"N": 32, "C": 512}, 4.1e7)
+    assert measured.main(["diff", a, b]) == 0
+    assert "Not comparable" in capsys.readouterr().out
+    assert measured.main(["diff", a, same]) == 0
+    assert "Not comparable" not in capsys.readouterr().out
+
+
+def test_index_division_between_compute_loops_is_other():
+    # The compiler's unsigned division (u32 -> f32, reciprocal, scale by
+    # 0x4f7ffffe, f32 -> u32) is address arithmetic, not compute, even in the
+    # main region.
+    for text in (
+        "v_cvt_f32_u32_e32 v0, s18",
+        "v_mul_f32_e32 v0, 0x4f7ffffe, v0",
+        "v_cvt_u32_f32_e32 v0, v0",
+        "v_rcp_iflag_f32_e32 v0, v0",
+    ):
+        mn, _, ops = text.partition(" ")
+        assert ph.kind_of(mn, ops) == "vector integer", text
+    assert ph.kind_of("v_mul_f32_e32", "v0, v1, v2") == "float math"
+    assert ph.kind_of("v_cvt_pk_bf16_f32", "v0, v1, v2") == "pack"
+
+
+def _frames(addrs, shift=0, helper="_store_tile"):
+    """Inline frames of GEMM: every instruction emitted by ``helper`` in
+    helpers/loads.py, called from the kernel's ``emit_main_loop`` (k.py, at
+    a line ``shift`` lines further down) through ``load``."""
+    return {
+        a: [
+            ("", 0, "kern"),
+            ("/x/rocke/library/kernels/common/k.py", 50 + shift, "emit_main_loop"),
+            ("/x/rocke/library/kernels/common/k.py", 2286 + shift, "load"),
+            ("/x/rocke/platform/python/rocke/helpers/loads.py", 600, helper),
+        ]
+        for a in addrs
+    }
+
+
+def _sourced_rows(stalls, addrs, shift=0):
+    rows = _code_rows(stalls, {k: v + 100 for k, v in stalls.items()}, addrs)
+    for r in rows[1:]:
+        r[3] = (
+            "/x/rocke/platform/python/rocke/helpers/loads.py:383 -> "
+            f"/x/rocke/library/kernels/common/k.py:{2286 + shift}"
+        )
+    return rows
+
+
+def test_stall_sites_survive_lines_moving(gemm):
+    # Comment lines added above a hot site move its source lines (and a
+    # change elsewhere moves its address): the same site, same shares, no
+    # finding. The line is still shown.
+    _, addrs = gemm
+    stalls = {6: 600, 10: 200, 12: 150}
+
+    def report(shift, moved=0, helper="_store_tile"):
+        at = [a + moved for a in addrs]
+        folds = [
+            trace.fold(
+                _sourced_rows(stalls, at, shift), frames=_frames(at, shift, helper)
+            )
+            for _ in range(3)
+        ]
+        return trace.combine(folds)
+
+    base, head = report(0), report(3, moved=0x40)
+    assert {s["key"] for s in base["top_sites"]} == {
+        s["key"] for s in head["top_sites"]
+    }
+    assert head["top_sites"][0]["kernel_line"] == "library/kernels/common/k.py:2289"
+    assert [
+        f.name
+        for f in measured.diff_phases(base, head)
+        if f.verdict != (measured.WITHIN_NOISE)
+    ] == []
+    # Identical waits in one function are told apart by their ordinal.
+    keys = {s["instruction"]: s["key"] for s in base["top_sites"]}
+    assert keys["s_waitcnt lgkmcnt(0)"].endswith(" #2")
+    # The same instructions emitted by another helper are other sites.
+    other = report(0, helper="_load_tile")
+    names = [f.name for f in measured.diff_phases(base, other)]
+    assert any(n.startswith("new stall site: load: s_waitcnt") for n in names)
+    assert any("(at library/kernels/common/k.py:2286)" in n for n in names)
