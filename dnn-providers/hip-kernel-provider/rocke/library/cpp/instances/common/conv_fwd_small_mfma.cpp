@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -200,7 +201,7 @@ int rocke_fwd_smallc_mfma_threads_per_block(const rocke_fwd_smallc_mfma_spec_t* 
 
 long rocke_fwd_smallc_mfma_lds_bytes(const rocke_fwd_smallc_mfma_spec_t* spec)
 {
-    return 2 * sc_win_elems(spec);
+    return spec->patch ? 0 : 2 * sc_win_elems(spec);
 }
 
 void rocke_fwd_smallc_mfma_grid(const rocke_fwd_smallc_mfma_spec_t* spec, int grid[3])
@@ -232,7 +233,21 @@ rocke_status_t rocke_fwd_smallc_mfma_kernel_name(const rocke_fwd_smallc_mfma_spe
     snprintf(oh, sizeof oh, "oh%d", spec->out_h);
     snprintf(ow, sizeof ow, "ow%d", spec->out_w);
     snprintf(tb, sizeof tb, "tb%d", spec->tiles_per_block);
-    const char* parts[] = {f, st, pad, cc, wk, wp, tk, tp, oh, ow, tb, spec->prefetch ? "pf" : ""};
+    const char* parts[] = {f,
+                           st,
+                           pad,
+                           cc,
+                           wk,
+                           wp,
+                           tk,
+                           tp,
+                           oh,
+                           ow,
+                           tb,
+                           spec->prefetch ? "pf" : "",
+                           spec->patch ? "pt" : "",
+                           spec->nt ? "nt" : "",
+                           spec->quad ? "qd" : ""};
     const char* flag_names[] = {"bf16"};
     int flag_on[] = {rocke_direct_conv_problem_is_bf16(p) ? 1 : 0};
     return rocke_kernel_name_join(spec->name ? spec->name : "fwd_smallc_mfma",
@@ -297,6 +312,39 @@ bool rocke_fwd_smallc_mfma_is_valid_spec(const rocke_fwd_smallc_mfma_spec_t* spe
     {
         rocke_spec_set_reason(
             reason, reason_cap, "prefetch needs tiles_per_block >= 2 (a next tile to prefetch)");
+        return false;
+    }
+    if(spec->patch)
+    {
+        const rocke_direct_conv_problem_t* pp = &spec->problem;
+        if(!(pp->stride == pp->KH && pp->KH == pp->KW && pp->PAD == 0
+             && rocke_direct_conv_problem_pad_w(pp) == 0))
+        {
+            rocke_spec_set_reason(
+                reason, reason_cap, "patch mode needs stride == filter and no padding");
+            return false;
+        }
+        if(sc_nc(spec) % 8 || ((long long)pp->KW * pp->cpg) % 4)
+        {
+            snprintf(msg,
+                     sizeof msg,
+                     "patch mode needs KH*KW*C %% 8 == 0 and KW*C %% 4 == 0 (got %d)",
+                     sc_nc(spec));
+            rocke_spec_set_reason(reason, reason_cap, msg);
+            return false;
+        }
+        if(spec->tiles_k % (spec->quad ? 4 : 2) || pp->kpg % (spec->quad ? 16 : 8))
+        {
+            rocke_spec_set_reason(
+                reason,
+                reason_cap,
+                "patch mode needs tiles_k % 2 (quad: 4) == 0 and K % 8 (quad: 16) == 0");
+            return false;
+        }
+    }
+    else if(spec->nt || spec->quad)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "nt / quad are patch-mode fields");
         return false;
     }
     if(spec->out_h < 1 || spec->out_w < 1)
@@ -836,6 +884,399 @@ void sc_compute_store(sc_ctx& c, const sc_geom& g)
     }
 }
 
+/* ===================================================================== *
+ *  _build_fwd_smallc_patch: the patch form of build_fwd_smallc_mfma
+ * ===================================================================== */
+
+struct pt_ctx
+{
+    rocke_ir_builder_t* b;
+    rocke_dconv_params_t params;
+    const rocke_type_t* io_type;
+    bool bf16;
+    int S, STEPS, TM, TN, TOH, TOW, G, ST_AUX;
+    rocke_value_t *c0, *c16, *c_K, *c_Ho, *c_Wo, *n_ht, *n_wt, *n_tiles;
+    rocke_value_t *wave_k, *lgrp, *k_blk, *a_rsrc, *d_rsrc, *c_sent;
+    std::vector<std::vector<rocke_value_t*>> a_frags, piece_off, piece_ok;
+    std::vector<rocke_value_t*> lane_ty, lane_tx;
+};
+
+struct pt_geom
+{
+    rocke_value_t *tile_ok, *n_img, *oh0, *ow0;
+};
+
+rocke_value_t* pt_ld(pt_ctx& c, rocke_value_t* rsrc, rocke_value_t* voff, int dwords)
+{
+    return c.bf16 ? rocke_b_buffer_load_vN_bf16(c.b, rsrc, voff, c.c0, dwords)
+                  : rocke_b_buffer_load_vN_f16(c.b, rsrc, voff, c.c0, dwords);
+}
+
+/* _geom(tile). */
+pt_geom pt_tile_geom(pt_ctx& c, rocke_value_t* tile)
+{
+    rocke_ir_builder_t* b = c.b;
+    rocke_value_t* tw = rocke_b_mod(b, tile, c.n_wt);
+    rocke_value_t* rest = rocke_b_div(b, tile, c.n_wt);
+    rocke_value_t* th = rocke_b_mod(b, rest, c.n_ht);
+    pt_geom g;
+    g.n_img = rocke_b_div(b, rest, c.n_ht);
+    g.tile_ok = rocke_b_cmp_lt(b, tile, c.n_tiles);
+    {
+        rocke_value_t* x = ci(b, c.TOH);
+        g.oh0 = rocke_b_mul(b, th, x);
+    }
+    {
+        rocke_value_t* x = ci(b, c.TOW);
+        g.ow0 = rocke_b_mul(b, tw, x);
+    }
+    return g;
+}
+
+/* _px(g, tn) -> (oh, ow, ok). */
+void pt_px(pt_ctx& c,
+           const pt_geom& g,
+           int tn,
+           rocke_value_t** oh,
+           rocke_value_t** ow,
+           rocke_value_t** ok)
+{
+    rocke_ir_builder_t* b = c.b;
+    *oh = rocke_b_add(b, g.oh0, c.lane_ty[tn]);
+    *ow = rocke_b_add(b, g.ow0, c.lane_tx[tn]);
+    rocke_value_t* x = rocke_b_cmp_lt(b, *oh, c.c_Ho);
+    rocke_value_t* y = rocke_b_cmp_lt(b, *ow, c.c_Wo);
+    rocke_value_t* z = rocke_b_land(b, x, y);
+    *ok = rocke_b_land(b, g.tile_ok, z);
+}
+
+/* _load(g): every fragment piece of the tile (8-byte loads, zero where masked),
+ * [tn][t][piece]. */
+std::vector<std::vector<std::array<rocke_value_t*, 2>>> pt_load(pt_ctx& c, const pt_geom& g)
+{
+    rocke_ir_builder_t* b = c.b;
+    const rocke_dconv_params_t* params = &c.params;
+    std::vector<std::vector<std::array<rocke_value_t*, 2>>> out;
+    for(int tn = 0; tn < c.TN; ++tn)
+    {
+        rocke_value_t *oh, *ow, *ok;
+        pt_px(c, g, tn, &oh, &ow, &ok);
+        rocke_value_t* base;
+        {
+            rocke_value_t* x = rocke_b_mul(b, g.n_img, params->p_A_stride_n);
+            rocke_value_t* s1 = ci(b, c.S);
+            rocke_value_t* y = rocke_b_mul(b, oh, s1);
+            rocke_value_t* z = rocke_b_mul(b, y, params->p_A_stride_hi);
+            rocke_value_t* u = rocke_b_add(b, x, z);
+            rocke_value_t* s2 = ci(b, c.S);
+            rocke_value_t* v = rocke_b_mul(b, ow, s2);
+            rocke_value_t* w = rocke_b_mul(b, v, params->p_A_stride_wi);
+            base = rocke_b_add(b, u, w);
+        }
+        std::vector<std::array<rocke_value_t*, 2>> per_t;
+        for(int t = 0; t < c.STEPS; ++t)
+        {
+            std::array<rocke_value_t*, 2> pcs{};
+            for(int gg = 0; gg < 2; ++gg)
+            {
+                rocke_value_t* okp = rocke_b_land(b, ok, c.piece_ok[t][gg]);
+                rocke_value_t* x = rocke_b_add(b, base, c.piece_off[t][gg]);
+                rocke_value_t* k2 = ci(b, 2);
+                rocke_value_t* y = rocke_b_mul(b, x, k2);
+                rocke_value_t* voff = rocke_b_select(b, okp, y, c.c_sent);
+                pcs[gg] = pt_ld(c, c.a_rsrc, voff, 2);
+            }
+            per_t.push_back(pcs);
+        }
+        out.push_back(per_t);
+    }
+    return out;
+}
+
+/* _compute_store(g, loads). */
+void pt_compute_store(pt_ctx& c,
+                      const pt_geom& g,
+                      const std::vector<std::vector<std::array<rocke_value_t*, 2>>>& loads)
+{
+    rocke_ir_builder_t* b = c.b;
+    const rocke_dconv_params_t* params = &c.params;
+    std::vector<rocke_value_t*> accs(c.TM * c.TN);
+    for(int i = 0; i < c.TM * c.TN; ++i)
+        accs[i] = rocke_b_zero_vec_f32(b, 4);
+    for(int tn = 0; tn < c.TN; ++tn)
+    {
+        for(int t = 0; t < c.STEPS; ++t)
+        {
+            rocke_value_t* lo = loads[tn][t][0];
+            rocke_value_t* hi = loads[tn][t][1];
+            rocke_value_t* elems[8];
+            for(int i = 0; i < 4; ++i)
+                elems[i] = rocke_b_vec_extract(b, lo, i);
+            for(int i = 0; i < 4; ++i)
+                elems[4 + i] = rocke_b_vec_extract(b, hi, i);
+            rocke_value_t* bf = rocke_b_vec_pack(b, elems, 8, c.io_type);
+            for(int m = 0; m < c.TM; ++m)
+            {
+                int idx = m * c.TN + tn;
+                accs[idx] = mfma32(b, c.bf16, c.a_frags[m][t], bf, accs[idx]);
+            }
+        }
+    }
+    for(int tn = 0; tn < c.TN; ++tn)
+    {
+        rocke_value_t *oh, *ow, *ok;
+        pt_px(c, g, tn, &oh, &ow, &ok);
+        rocke_value_t* px_off = nhw_off(
+            b, g.n_img, params->p_D_stride_n, oh, params->p_D_stride_ho, ow, params->p_D_stride_wo);
+        for(int grp_i = 0; grp_i < c.TM / c.G; ++grp_i)
+        {
+            rocke_value_t* ch;
+            {
+                rocke_value_t* x = tile_row(b, c.wave_k, c.TM, c.G * grp_i, c.c16);
+                rocke_value_t* k4g = ci(b, 4 * c.G);
+                rocke_value_t* y = rocke_b_mul(b, c.lgrp, k4g);
+                rocke_value_t* z = rocke_b_add(b, x, y);
+                ch = rocke_b_add(b, c.k_blk, z);
+            }
+            for(int h = 0; h < c.G / 2; ++h)
+            {
+                rocke_value_t* lo
+                    = rocke_dconv_trunc_f32(b, c.bf16, accs[(c.G * grp_i + 2 * h) * c.TN + tn]);
+                rocke_value_t* hi = rocke_dconv_trunc_f32(
+                    b, c.bf16, accs[(c.G * grp_i + 2 * h + 1) * c.TN + tn]);
+                rocke_value_t* elems[8];
+                for(int i = 0; i < 4; ++i)
+                    elems[i] = rocke_b_vec_extract(b, lo, i);
+                for(int i = 0; i < 4; ++i)
+                    elems[4 + i] = rocke_b_vec_extract(b, hi, i);
+                rocke_value_t* vec = rocke_b_vec_pack(b, elems, 8, c.io_type);
+                rocke_value_t* k8h = ci(b, 8 * h);
+                rocke_value_t* chh = rocke_b_add(b, ch, k8h);
+                rocke_value_t* x = rocke_b_cmp_lt(b, chh, c.c_K);
+                rocke_value_t* okc = rocke_b_land(b, ok, x);
+                rocke_value_t* y = rocke_b_add(b, px_off, chh);
+                rocke_value_t* k2 = ci(b, 2);
+                rocke_value_t* z = rocke_b_mul(b, y, k2);
+                rocke_value_t* voff = rocke_b_select(b, okc, z, c.c_sent);
+                if(c.bf16)
+                    rocke_b_buffer_store_vN_bf16_ex(b, c.d_rsrc, voff, c.c0, vec, 4, c.ST_AUX);
+                else
+                    rocke_b_buffer_store_vN_f16_ex(b, c.d_rsrc, voff, c.c0, vec, 4, c.ST_AUX);
+            }
+        }
+    }
+}
+
+rocke_kernel_def_t* build_smallc_patch(rocke_ir_builder_t* b, const rocke_fwd_smallc_mfma_spec_t* spec)
+{
+    const rocke_direct_conv_problem_t* p = &spec->problem;
+    pt_ctx c;
+    c.b = b;
+    c.S = p->stride;
+    const int C = p->cpg;
+    const int NC = sc_nc(spec);
+    c.STEPS = sc_steps(spec);
+    c.bf16 = rocke_direct_conv_problem_is_bf16(p);
+    c.io_type = rocke_b_io_ir_type(b, rocke_direct_conv_problem_dtype(p));
+    if(c.io_type == NULL)
+        return NULL;
+    const int WAVE = spec->wave_size, WK = spec->waves_k;
+    c.TM = spec->tiles_k;
+    c.TN = spec->tiles_p;
+    const int THREADS = rocke_fwd_smallc_mfma_threads_per_block(spec);
+    const int BK = rocke_fwd_smallc_mfma_block_k(spec);
+    c.TOH = spec->out_h;
+    c.TOW = spec->out_w;
+    const int T = spec->tiles_per_block;
+
+    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", THREADS);
+    rocke_dconv_emit_params(b, &c.params, "fwd", c.io_type);
+    const rocke_dconv_params_t* params = &c.params;
+
+    c.c0 = ci(b, 0);
+    rocke_value_t* c4 = ci(b, 4);
+    rocke_value_t* c8 = ci(b, 8);
+    c.c16 = ci(b, 16);
+    c.c_K = params->p_total_k;
+    c.c_Ho = params->p_Ho;
+    c.c_Wo = params->p_Wo;
+
+    rocke_value_t* tid = rocke_b_thread_id_x(b);
+    rocke_value_t *wave_id, *lane, *l16, *wave_p;
+    {
+        rocke_value_t* x = ci(b, WAVE);
+        wave_id = rocke_b_div(b, tid, x);
+        rocke_value_t* y = ci(b, WAVE);
+        lane = rocke_b_mod(b, tid, y);
+    }
+    l16 = rocke_b_mod(b, lane, c.c16);
+    c.lgrp = rocke_b_div(b, lane, c.c16);
+    {
+        rocke_value_t* x = ci(b, WK);
+        c.wave_k = rocke_b_mod(b, wave_id, x);
+        rocke_value_t* y = ci(b, WK);
+        wave_p = rocke_b_div(b, wave_id, y);
+    }
+    c.n_ht = n_tiles_of(b, c.c_Ho, c.TOH);
+    c.n_wt = n_tiles_of(b, c.c_Wo, c.TOW);
+    {
+        rocke_value_t* x = rocke_b_mul(b, params->p_N, c.n_ht);
+        c.n_tiles = rocke_b_mul(b, x, c.n_wt);
+    }
+    {
+        rocke_value_t* by = rocke_b_block_id_y(b);
+        rocke_value_t* x = ci(b, BK);
+        c.k_blk = rocke_b_mul(b, by, x);
+    }
+    {
+        rocke_value_t* x = ci(b, 3);
+        rocke_value_t* y = rocke_b_add_nuw(b, params->A_bytes, x);
+        rocke_value_t* z = ci(b, -4);
+        rocke_value_t* nbytes = rocke_b_land(b, y, z);
+        c.a_rsrc = rocke_b_buffer_rsrc(b, params->A, nbytes);
+    }
+    rocke_value_t* b_rsrc = rocke_b_buffer_rsrc(b, params->Bp, params->B_bytes);
+    c.d_rsrc = rocke_b_buffer_rsrc(b, params->D, params->D_bytes);
+    c.c_sent = ci(b, FSM_OOB_OFFSET);
+    c.G = spec->quad ? 4 : 2; /* tiles whose accumulators share a lane's channel run */
+    c.ST_AUX = spec->nt ? 2 : 0; /* store aux: non-temporal */
+
+    /* ---- weights: A fragments (row = the lane's output channel, permuted so
+     * the accumulators of a tile pair hold 8 consecutive channels per lane). */
+    rocke_value_t* lane_j0 = rocke_b_mul(b, c.lgrp, c8);
+    c.a_frags.assign(c.TM, std::vector<rocke_value_t*>());
+    for(int m = 0; m < c.TM; ++m)
+    {
+        rocke_value_t* grp;
+        {
+            rocke_value_t* x = ci(b, c.TM / c.G);
+            rocke_value_t* y = rocke_b_mul(b, c.wave_k, x);
+            rocke_value_t* z = ci(b, m / c.G);
+            grp = rocke_b_add(b, y, z);
+        }
+        rocke_value_t* k;
+        {
+            rocke_value_t* x = ci(b, 16 * c.G);
+            rocke_value_t* y = rocke_b_mul(b, grp, x);
+            rocke_value_t* z = rocke_b_div(b, l16, c4);
+            rocke_value_t* u = ci(b, 4 * c.G);
+            rocke_value_t* v = rocke_b_mul(b, z, u);
+            rocke_value_t* w = rocke_b_add(b, y, v);
+            rocke_value_t* q = ci(b, 4 * (m % c.G));
+            rocke_value_t* r = rocke_b_mod(b, l16, c4);
+            rocke_value_t* s = rocke_b_add(b, q, r);
+            rocke_value_t* t2 = rocke_b_add(b, w, s);
+            k = rocke_b_add(b, c.k_blk, t2);
+        }
+        rocke_value_t* k_ok = rocke_b_cmp_lt(b, k, c.c_K);
+        for(int t = 0; t < c.STEPS; ++t)
+        {
+            rocke_value_t* j;
+            {
+                rocke_value_t* x = ci(b, (int64_t)t * FSM_MFMA_K);
+                j = rocke_b_add(b, lane_j0, x);
+            }
+            rocke_value_t* ok;
+            {
+                rocke_value_t* x = ci(b, NC);
+                rocke_value_t* y = rocke_b_cmp_lt(b, j, x);
+                ok = rocke_b_land(b, k_ok, y);
+            }
+            rocke_value_t* voff;
+            {
+                rocke_value_t* x = ci(b, NC);
+                rocke_value_t* y = rocke_b_mul(b, k, x);
+                rocke_value_t* z = rocke_b_add(b, y, j);
+                rocke_value_t* u = ci(b, 2);
+                rocke_value_t* v = rocke_b_mul(b, z, u);
+                voff = rocke_b_select(b, ok, v, c.c_sent);
+            }
+            c.a_frags[m].push_back(pt_ld(c, b_rsrc, voff, 4));
+        }
+    }
+
+    /* ---- the input offset (elements) of each 4-element piece of a fragment,
+     * relative to the patch's first element. */
+    rocke_value_t* kwc = ci(b, (int64_t)p->KW * C);
+    c.piece_off.assign(c.STEPS, std::vector<rocke_value_t*>());
+    c.piece_ok.assign(c.STEPS, std::vector<rocke_value_t*>());
+    for(int t = 0; t < c.STEPS; ++t)
+    {
+        for(int g = 0; g < 2; ++g)
+        {
+            rocke_value_t* j;
+            {
+                rocke_value_t* x = ci(b, (int64_t)t * FSM_MFMA_K + 4 * g);
+                j = rocke_b_add(b, lane_j0, x);
+            }
+            rocke_value_t* r = rocke_b_div(b, j, kwc);
+            rocke_value_t* sc = rocke_b_mod(b, j, kwc);
+            {
+                rocke_value_t* x = rocke_b_mul(b, r, params->p_A_stride_hi);
+                c.piece_off[t].push_back(rocke_b_add(b, x, sc));
+            }
+            {
+                rocke_value_t* x = ci(b, NC);
+                c.piece_ok[t].push_back(rocke_b_cmp_lt(b, j, x));
+            }
+        }
+    }
+
+    c.lane_ty.assign(c.TN, NULL);
+    c.lane_tx.assign(c.TN, NULL);
+    for(int tn = 0; tn < c.TN; ++tn)
+    {
+        rocke_value_t* q = tile_lane(b, wave_p, c.TN, tn, c.c16, l16);
+        rocke_value_t* x = ci(b, c.TOW);
+        c.lane_ty[tn] = rocke_b_div(b, q, x);
+        rocke_value_t* y = ci(b, c.TOW);
+        c.lane_tx[tn] = rocke_b_mod(b, q, y);
+    }
+
+    rocke_value_t* first;
+    {
+        rocke_value_t* bx = rocke_b_block_id_x(b);
+        rocke_value_t* x = ci(b, T);
+        first = rocke_b_mul(b, bx, x);
+    }
+    std::vector<rocke_value_t*> tiles(T);
+    for(int t = 0; t < T; ++t)
+    {
+        if(t)
+        {
+            rocke_value_t* x = ci(b, t);
+            tiles[t] = rocke_b_add(b, first, x);
+        }
+        else
+            tiles[t] = first;
+    }
+    std::vector<pt_geom> geoms;
+    for(int t = 0; t < T; ++t)
+        geoms.push_back(pt_tile_geom(c, tiles[t]));
+    if(spec->prefetch)
+    {
+        auto loads = pt_load(c, geoms[0]);
+        for(int t = 0; t < T; ++t)
+        {
+            auto cur = loads;
+            if(t + 1 < T)
+                loads = pt_load(c, geoms[t + 1]);
+            pt_compute_store(c, geoms[t], cur);
+        }
+    }
+    else
+    {
+        for(int t = 0; t < T; ++t)
+        {
+            auto loads = pt_load(c, geoms[t]);
+            pt_compute_store(c, geoms[t], loads);
+        }
+    }
+    if(!rocke_ir_builder_ok(b))
+        return NULL;
+    return b->kernel;
+}
+
 rocke_kernel_def_t*
     build_smallc(rocke_ir_builder_t* b, const rocke_fwd_smallc_mfma_spec_t* spec, const char* arch)
 {
@@ -846,6 +1287,10 @@ rocke_kernel_def_t*
         std::string msg = std::string("invalid FwdSmallcMfmaSpec for ") + arch + ": " + reason;
         rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, msg.c_str());
         return NULL;
+    }
+    if(spec->patch)
+    {
+        return build_smallc_patch(b, spec);
     }
     const rocke_direct_conv_problem_t* p = &spec->problem;
     c.b = b;

@@ -784,6 +784,32 @@ def _check_small_plans(problem, variant, plans, rejected):
     return mine
 
 
+def test_patch_mode_is_validated_and_default_off():
+    base = dict(tiles_k=2, out_h=2, out_w=64)
+    ok = FwdSmallcMfmaSpec(
+        problem=_cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=4, S=4, PAD=0),
+        patch=True,
+        **base,
+    )
+    assert fwd_smallc_mfma_reason(ok) is None
+    assert ok.lds_bytes() == 0 and "_pt_" in ok.kernel_name() + "_"
+    plain = FwdSmallcMfmaSpec(problem=ok.problem, **base)
+    assert "_pt" not in plain.kernel_name()
+    # not a patch problem (stride != filter), odd channel run, nt / quad without patch
+    p3 = _cpu_problem(N=1, H=64, W=64, C=3, K=128, KH=3, S=2, PAD=1)
+    assert "patch mode" in fwd_smallc_mfma_reason(
+        FwdSmallcMfmaSpec(problem=p3, patch=True, **base)
+    )
+    assert "patch-mode" in fwd_smallc_mfma_reason(
+        FwdSmallcMfmaSpec(problem=ok.problem, nt=True, **base)
+    )
+    assert "patch mode" in fwd_smallc_mfma_reason(
+        FwdSmallcMfmaSpec(
+            problem=ok.problem, patch=True, quad=True, tiles_k=2, out_h=2, out_w=64
+        )
+    )
+
+
 def test_small_mfma_is_served_from_the_cache(tmp_path):
     """The small-C stems and the small-K layers get their MFMA kernels from a
     gfx950 cache, with the launch the knobs make on the request; a filter or a
@@ -891,6 +917,30 @@ _SMALLC_CASES = (
     ),
     (dict(H=20, W=150, K=32), dict(waves_k=2, waves_p=2, out_h=1, out_w=64)),
 )
+# ``patch`` (stride == filter, no padding): no LDS window, 8-byte fragment loads.
+_PATCH_CASES = (
+    (
+        dict(N=2, H=64, W=60, K=96, KH=4, S=4, PAD=0),
+        dict(patch=True, tiles_k=2, out_h=2, out_w=64),
+    ),
+    (
+        dict(N=3, H=50, W=70, K=128, KH=4, S=4, PAD=0, dtype="fp16"),
+        dict(
+            patch=True,
+            nt=True,
+            quad=True,
+            tiles_k=8,
+            out_h=2,
+            out_w=64,
+            tiles_per_block=3,
+            prefetch=True,
+        ),
+    ),
+    (
+        dict(N=2, H=48, W=80, K=64, KH=16, S=16, PAD=0),
+        dict(patch=True, waves_k=2, tiles_k=2, waves_p=2, tiles_p=2, out_h=1, out_w=64),
+    ),
+)
 _SMALLK_CASES = (
     (dict(C=64, K=4, H=33, W=27), dict(out_h=8, out_w=8)),
     (
@@ -926,6 +976,13 @@ class TestSmallGpu(unittest.TestCase):
 
     def test_smallc(self):
         for pkw, knobs in _SMALLC_CASES:
+            with self.subTest(problem=pkw, knobs=knobs):
+                spec = FwdSmallcMfmaSpec(problem=_problem(**pkw), **knobs)
+                self.assertIsNone(fwd_smallc_mfma_reason(spec, GPU_ARCH))
+                self._check(spec, build_fwd_smallc_mfma)
+
+    def test_smallc_patch(self):
+        for pkw, knobs in _PATCH_CASES:
             with self.subTest(problem=pkw, knobs=knobs):
                 spec = FwdSmallcMfmaSpec(problem=_problem(**pkw), **knobs)
                 self.assertIsNone(fwd_smallc_mfma_reason(spec, GPU_ARCH))

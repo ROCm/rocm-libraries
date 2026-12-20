@@ -64,6 +64,9 @@ extern "C" {
  *      out_w: int = 32           # output columns per tile
  *      tiles_per_block: int = 1  # output tiles a block walks
  *      prefetch: bool = False    # next tile's window loads in flight
+ *      patch: bool = False       # non-overlapping patches, no LDS window
+ *      nt: bool = False          # patch: non-temporal output stores
+ *      quad: bool = False        # patch: 16 consecutive channels per lane
  *      wave_size: int = 64
  * ===================================================================== */
 typedef struct rocke_fwd_smallc_mfma_spec
@@ -79,6 +82,12 @@ typedef struct rocke_fwd_smallc_mfma_spec
     int tiles_per_block; /* default 1 */
     bool prefetch; /* default false */
     int wave_size; /* default 64 */
+    /* Non-overlapping patches (stride == filter, no padding): every lane loads
+     * its im2col fragment from global memory (no LDS window) and owns 8 (quad:
+     * 16) consecutive output channels; nt stores the output non-temporal. */
+    bool patch; /* default false */
+    bool nt; /* default false; patch only */
+    bool quad; /* default false; patch only */
 } rocke_fwd_smallc_mfma_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */

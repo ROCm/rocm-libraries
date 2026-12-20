@@ -181,6 +181,61 @@ static int make_cfg(int idx,
     case 16:
         k->problem = make_problem(3, 1, 1, 36, 4, "bf16", 32, 40);
         return 1;
+    case 17:
+        c->problem = make_problem(4, 0, 4, 3, 64, "bf16", 64, 72);
+        c->waves_k = 1;
+        c->waves_p = 4;
+        c->tiles_k = 4;
+        c->tiles_p = 2;
+        c->out_h = 4;
+        c->out_w = 32;
+        c->patch = true;
+        return 0;
+    case 18:
+        c->problem = make_problem(4, 0, 4, 3, 64, "fp16", 64, 72);
+        c->waves_k = 1;
+        c->waves_p = 1;
+        c->tiles_k = 8;
+        c->tiles_p = 4;
+        c->out_h = 1;
+        c->out_w = 64;
+        c->tiles_per_block = 4;
+        c->prefetch = true;
+        c->patch = true;
+        c->nt = true;
+        return 0;
+    case 19:
+        c->problem = make_problem(4, 0, 4, 3, 64, "bf16", 64, 72);
+        c->waves_k = 2;
+        c->waves_p = 1;
+        c->tiles_k = 4;
+        c->tiles_p = 4;
+        c->out_h = 2;
+        c->out_w = 32;
+        c->patch = true;
+        c->nt = true;
+        c->quad = true;
+        return 0;
+    case 20:
+        c->problem = make_problem(8, 0, 8, 4, 96, "fp16", 64, 72);
+        c->waves_k = 1;
+        c->waves_p = 2;
+        c->tiles_k = 2;
+        c->tiles_p = 2;
+        c->out_h = 1;
+        c->out_w = 64;
+        c->tiles_per_block = 3;
+        c->patch = true;
+        return 0;
+    case 21:
+        c->problem = make_problem(3, 1, 1, 3, 64, "bf16", 32, 40);
+        c->tiles_k = 2;
+        c->patch = true;
+        return 0;
+    case 22:
+        c->problem = make_problem(3, 1, 1, 3, 64, "bf16", 32, 40);
+        c->nt = true;
+        return 0;
     default:
         return -1;
     }

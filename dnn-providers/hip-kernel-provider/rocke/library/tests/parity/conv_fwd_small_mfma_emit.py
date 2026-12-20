@@ -38,6 +38,16 @@
 #  rejected by both engines:
 #  15  fwd_smallc_mfma on gfx1250 (wave32)
 #  16  fwd_smallk_mfma with C=36 (not a multiple of 8)
+#  small C, patch mode (non-overlapping patches, no LDS window):
+#  17  bf16, 4x4 s4, C=3, 1x4 waves, 4x2 tiles, 4x32 tile
+#  18  fp16, 4x4 s4, C=3, 1x1 waves, 8x4 tiles, 1x64 tile, 4 tiles per block
+#      + prefetch, nt
+#  19  bf16, 4x4 s4, C=3, 2x1 waves, 4x4 tiles, 2x32 tile, nt, quad
+#  20  fp16, 8x8 s8, C=4, K=96, 1x2 waves, 2x2 tiles, 1x64 tile, 3 tiles per
+#      block
+#  rejected by both engines:
+#  21  patch on a 3x3 s1 PAD 1 conv (stride != filter)
+#  22  nt without patch
 from _emit_common import run_emit
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_fwd_small_mfma import (
@@ -191,6 +201,58 @@ def _spec(idx: int):
         ),
         15: C(problem=_p(K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16")),
         16: K(problem=_p(K=3, PAD=1, S=1, C=36, Kout=4, dtype="bf16")),
+        17: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=64, dtype="bf16", H=64, W=72),
+            waves_k=1,
+            waves_p=4,
+            tiles_k=4,
+            tiles_p=2,
+            out_h=4,
+            out_w=32,
+            patch=True,
+        ),
+        18: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=64, dtype="fp16", H=64, W=72),
+            waves_k=1,
+            waves_p=1,
+            tiles_k=8,
+            tiles_p=4,
+            out_h=1,
+            out_w=64,
+            tiles_per_block=4,
+            prefetch=True,
+            patch=True,
+            nt=True,
+        ),
+        19: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=64, dtype="bf16", H=64, W=72),
+            waves_k=2,
+            waves_p=1,
+            tiles_k=4,
+            tiles_p=4,
+            out_h=2,
+            out_w=32,
+            patch=True,
+            nt=True,
+            quad=True,
+        ),
+        20: C(
+            problem=_p(K=8, PAD=0, S=8, C=4, Kout=96, dtype="fp16", H=64, W=72),
+            waves_k=1,
+            waves_p=2,
+            tiles_k=2,
+            tiles_p=2,
+            out_h=1,
+            out_w=64,
+            tiles_per_block=3,
+            patch=True,
+        ),
+        21: C(
+            problem=_p(K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16"),
+            tiles_k=2,
+            patch=True,
+        ),
+        22: C(problem=_p(K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16"), nt=True),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")
