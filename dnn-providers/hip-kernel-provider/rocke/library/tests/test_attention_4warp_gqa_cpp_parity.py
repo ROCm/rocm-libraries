@@ -109,6 +109,7 @@ def _off_route_specs():
     ]
 
 
+@pytest.mark.rocke_shard_cost(5)
 def test_routed_specs_cover_every_body():
     built = [(s, build_gfx942_4warp_gqa(s, arch=_ARCH).name) for s in _routed_specs()]
     assert any(s.head_size == 256 for s, _ in built)

@@ -410,6 +410,7 @@ def _build_doc():
 
 @pytest.mark.parametrize("flavor", _FLAVORS)
 @pytest.mark.parametrize("arch", _ARCHS)
+@pytest.mark.rocke_shard_cost(3.5)
 def test_dense_bwd_ir_matches_golden(arch, flavor):
     """Every flavor is checked in every run (the lowering takes the flavor as
     an argument); a missing fixture, flavor or case fails, never skips."""

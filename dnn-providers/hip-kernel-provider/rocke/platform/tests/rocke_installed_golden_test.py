@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 
@@ -95,6 +96,48 @@ def _find_golden() -> Path:
     )
 
 
+def _check_flavor(golden: Path, flavor: str, shard) -> list[str]:
+    """The golden check of one flavor, in a process of its own: each flavor lowers
+    every case again, so the flavors run side by side."""
+    _add_installed_python_paths()
+
+    from rocke_ir_parity_harness import check_golden
+
+    owns_case = None if shard is None else shard.owns
+    return check_golden(golden, flavor=flavor, owns_case=owns_case)
+
+
+def _check_every_flavor(golden: Path, shard) -> list[str]:
+    """What ``check_golden(golden)`` with no flavor returns (the golden's flavor
+    documents, then every flavor of ``GOLDEN_FLAVORS``, each drift prefixed with
+    its flavor), with the flavors checked in parallel processes."""
+    from rocke.core.ir_golden import check_golden_flavors
+    from rocke.tests.host_cpus import available_cpus
+    from rocke_ir_parity_harness import GOLDEN_FLAVORS
+
+    errors = check_golden_flavors(golden)
+    if errors:
+        return errors
+    flavors = list(GOLDEN_FLAVORS)
+    workers = max(1, min(len(flavors), available_cpus()))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        results = list(
+            pool.map(
+                _check_flavor,
+                [golden] * len(flavors),
+                flavors,
+                [shard] * len(flavors),
+            )
+        )
+    if len(flavors) == 1:
+        return results[0]
+    return [
+        f"[{flavor}] {error}"
+        for flavor, drift in zip(flavors, results)
+        for error in drift
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     _add_installed_python_paths()
 
@@ -106,12 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         list_keys_path,
         shard_from_arguments,
     )
-    from rocke_ir_parity_harness import (
-        GOLDEN_FLAVORS,
-        GOLDEN_NAME,
-        cases,
-        check_golden,
-    )
+    from rocke_ir_parity_harness import GOLDEN_FLAVORS, GOLDEN_NAME, cases
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     add_shard_argument(
@@ -126,7 +164,6 @@ def main(argv: list[str] | None = None) -> int:
 
     golden = _find_golden()
     flavors = ", ".join(GOLDEN_FLAVORS)
-    owns_case = None
     if listing is not None or shard is not None:
         # A case only the golden still names is checked (reported missing) by
         # the shard that owns its id, like every other case.
@@ -139,8 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         print(header_line(shard))
     if shard is not None:
         print(shard.split_line(case_ids))
-        owns_case = shard.owns
-    drift = check_golden(golden, owns_case=owns_case)
+    drift = _check_every_flavor(golden, shard)
     if drift:
         print(f"rocKE installed golden gate: FAIL ({flavors})\n  " + "\n  ".join(drift))
         print(drift_hint(GOLDEN_NAME, drift))

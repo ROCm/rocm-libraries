@@ -195,6 +195,17 @@ set(_ROCKE_INSTALLED_PYTEST
 set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers")
 set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT 4)
 
+# The platform pytest parts (rocke_platform_pytest_entry below) whose shard
+# finished sooner in eight workers than in four, on Linux: core and other, in a
+# local comparison of the four standard shards' sum at each count, each shard
+# confined to 16 CPUs as a CI shard is (core about 0.7 of its time in four,
+# other about 0.87). The other parts were no faster; Windows keeps the default,
+# as no run there has measured eight.
+if(NOT WIN32)
+  set(_ROCKE_PLATFORM_PYTEST_WORKER_COUNT_core 8)
+  set(_ROCKE_PLATFORM_PYTEST_WORKER_COUNT_other 8)
+endif()
+
 # The marker filter and per-test limit of every rocke_pytest_<part>. The
 # filter leaves out the tests marked gpu, which launch GPU work;
 # rocke_platform_gpu_pytest runs them, with the same per-test limit. Like the
@@ -219,7 +230,11 @@ function(rocke_platform_pytest_entry out_var part)
   foreach(_ignored_file IN LISTS _ROCKE_PLATFORM_PYTEST_IGNORE_${part})
     list(APPEND _pytest_argument_list --ignore "${ROCKE_TEST_CTEST_REL}tests/${_ignored_file}")
   endforeach()
-  rocke_installed_pytest_entry(_entry "rocke_pytest_${part}" WORKERS
+  set(_worker_count "")
+  if(DEFINED _ROCKE_PLATFORM_PYTEST_WORKER_COUNT_${part})
+    set(_worker_count WORKER_COUNT ${_ROCKE_PLATFORM_PYTEST_WORKER_COUNT_${part}})
+  endif()
+  rocke_installed_pytest_entry(_entry "rocke_pytest_${part}" WORKERS ${_worker_count}
     ARGUMENTS ${_pytest_argument_list}
               -m "${_ROCKE_PLATFORM_PYTEST_MARKERS}" -v -rs ${_ROCKE_PLATFORM_PYTEST_ITEM_TIMEOUT}
               ${_ROCKE_PLATFORM_PYTEST_ITEM_TIME_LIMIT_PLUGIN}

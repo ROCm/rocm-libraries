@@ -43,6 +43,17 @@ _GEOMETRIES = [
     ("n3_unfold2_image_tail", dict(N=3, H=4, W=8), {"unfold_n": 2}),
 ]
 
+# Rough single-worker CI seconds of the geometries whose walk is long (every
+# thread of every block), so the CI shards and their workers place them
+# (rocke.tests.ctest_shard); the others take a few seconds.
+_SHARD_COSTS = {"n3": 5, "n5_col_tail": 16}
+
+
+def _geometry_param(geometry):
+    cost = _SHARD_COSTS.get(geometry[0])
+    marks = [pytest.mark.rocke_shard_cost(cost)] if cost else []
+    return pytest.param(geometry, id=geometry[0], marks=marks)
+
 
 def _spec(problem: dict, knobs: dict, l64: bool) -> DirectWgradTiledSpec:
     kw = dict(groups=1, cpg=64, kpg=128, KH=3, KW=3, PAD=1, stride=1, dtype="bf16")
@@ -114,7 +125,7 @@ def _dma_bytes(spec: DirectWgradTiledSpec):
     return out
 
 
-@pytest.mark.parametrize("geometry", _GEOMETRIES, ids=[g[0] for g in _GEOMETRIES])
+@pytest.mark.parametrize("geometry", [_geometry_param(g) for g in _GEOMETRIES])
 def test_l64_dmas_the_bytes_of_the_absolute_addressing(geometry):
     _, problem, knobs = geometry
     on = _spec(problem, knobs, l64=True)

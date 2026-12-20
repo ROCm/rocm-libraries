@@ -80,6 +80,7 @@ def _same_plan(a, b):
 
 
 @pytest.mark.parametrize("arch", CDNA)
+@pytest.mark.rocke_shard_cost(1.5)
 def test_default_policy_serves_every_accepted_case(arch):
     """The shipped default's verdict is the functional one (every group
     declared, performance not consulted), and every accepted request plans
@@ -169,6 +170,7 @@ def test_status_tables_are_empty(arch):
 
 
 @pytest.mark.parametrize("arch", CDNA)
+@pytest.mark.rocke_shard_cost(3)
 def test_every_served_class_reads_unverified(arch):
     """Every general class with a tuned entry and every dense-pack key is
     served by the default routing and reads ``unverified``; the declaration

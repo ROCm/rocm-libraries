@@ -35,6 +35,7 @@ from rocke.numeric import storage
 from rocke.numeric.compare import peak_relative_error
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.gpu import current_device_arch_in
+from rocke.tests.host_cpus import available_cpus
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 from builders.common.conv_reference import conv_dgrad_reference, conv_fwd_reference
@@ -562,27 +563,43 @@ def _class_of(identity):
     return tuple(name for name, on in flags if on)
 
 
-@pytest.fixture(scope="module")
-def grid_jobs():
-    """The gfx950 implicit-GEMM forward and dgrad AOT jobs, per dtype."""
-    from benchmarks.common.kernel_sweep import enumerate_jobs
-    from rocke.core.arch import ArchTarget
+def _grid_pool_size() -> int:
+    """Processes for an AOT grid walk: the CPUs this process may use (a CI worker's
+    share), not the host's count, at most 32. The walk's result does not depend
+    on it."""
+    return min(available_cpus(), 32)
 
-    target = ArchTarget.from_gfx(_ARCH)
-    return {
-        dtype: [
+
+class _GridJobs(dict):
+    """The gfx950 implicit-GEMM forward and dgrad AOT jobs of a dtype, walked on
+    first use: the tests of one dtype share a CI shard key (their parameter id is
+    the dtype), so a worker that runs one dtype's tests walks only that dtype's
+    grid."""
+
+    def __missing__(self, dtype: str) -> list:
+        from benchmarks.common.kernel_sweep import enumerate_jobs
+        from rocke.core.arch import ArchTarget
+
+        if dtype not in _DTYPES:
+            raise KeyError(dtype)
+        jobs = self[dtype] = [
             j
             for j in enumerate_jobs(
                 arch=_ARCH,
                 dtype=dtype,
-                target=target,
+                target=ArchTarget.from_gfx(_ARCH),
                 directions=("fwd", "dgrad"),
-                jobs=32,
+                jobs=_grid_pool_size(),
             )
             if j.identity.algorithm == "implicit_gemm"
         ]
-        for dtype in _DTYPES
-    }
+        return jobs
+
+
+@pytest.fixture(scope="module")
+def grid_jobs():
+    """The gfx950 implicit-GEMM forward and dgrad AOT jobs, per dtype."""
+    return _GridJobs()
 
 
 def _by_class(jobs, direction):
@@ -594,6 +611,10 @@ def _by_class(jobs, direction):
     return classes
 
 
+# The tests that take grid_jobs share one shard key per dtype; this one carries
+# the key's rough gfx942 CI seconds, the grid walk's, so the CI shards and their
+# workers place the walk (rocke.tests.ctest_shard).
+@pytest.mark.rocke_shard_cost(11)
 @pytest.mark.parametrize("dtype", _DTYPES)
 def test_fwd_grid_counts_per_knob_class(grid_jobs, dtype):
     classes = _by_class(grid_jobs[dtype], "fwd")
@@ -616,30 +637,39 @@ def test_dgrad_grid_counts_per_knob_class(grid_jobs, dtype):
     assert len(aj.CACHE_DGRAD_VARIANT_GEOMETRIES) == 12
 
 
-def test_other_arches_get_none_of_the_variants():
+# One arch per case: each walks a whole AOT grid, so the two run in different CI
+# shard keys rather than one after the other in one worker. Each declares its
+# walk's rough gfx942 CI seconds (rocke.tests.ctest_shard).
+@pytest.mark.parametrize(
+    "arch",
+    [
+        pytest.param("gfx942", marks=pytest.mark.rocke_shard_cost(13)),
+        pytest.param("gfx1250", marks=pytest.mark.rocke_shard_cost(5)),
+    ],
+)
+def test_other_arches_get_none_of_the_variants(arch):
     from benchmarks.common.kernel_sweep import enumerate_jobs
     from rocke.core.arch import ArchTarget
 
-    for arch in ("gfx942", "gfx1250"):
-        jobs = enumerate_jobs(
-            arch=arch,
-            dtype="fp16",
-            target=ArchTarget.from_gfx(arch),
-            directions=("fwd", "dgrad"),
-            jobs=32,
+    jobs = enumerate_jobs(
+        arch=arch,
+        dtype="fp16",
+        target=ArchTarget.from_gfx(arch),
+        directions=("fwd", "dgrad"),
+        jobs=_grid_pool_size(),
+    )
+    assert jobs
+    assert not [
+        j
+        for j in jobs
+        if j.identity.algorithm == "implicit_gemm"
+        and (
+            j.identity.dtl
+            or j.identity.chiplet_swizzle
+            or j.identity.lds_k_pad == 16
+            or (j.identity.direction == "dgrad" and j.identity.prefetch_global_regs)
         )
-        assert jobs
-        assert not [
-            j
-            for j in jobs
-            if j.identity.algorithm == "implicit_gemm"
-            and (
-                j.identity.dtl
-                or j.identity.chiplet_swizzle
-                or j.identity.lds_k_pad == 16
-                or (j.identity.direction == "dgrad" and j.identity.prefetch_global_regs)
-            )
-        ]
+    ]
 
 
 def _samples(jobs_by_class, per_class):

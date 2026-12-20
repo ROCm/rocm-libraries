@@ -31,6 +31,8 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
+
 from rocke.assets import platform_instances_dir
 from rocke.tests.engines import skip_without_cpp_engine
 
@@ -55,6 +57,7 @@ def _harness():
     return rocke_ir_parity_harness
 
 
+@pytest.mark.rocke_shard_cost(8)
 def test_attention_ir_cpp_python_byte_identity():
     """Both sides go through ``_lower_llvm_via_backend`` so they resolve the same
     llvm flavor; ``ROCKE_CPP_STRICT=1`` disables the silent python fallback so a
@@ -266,6 +269,7 @@ def test_attention_ir_cpp_python_byte_identity():
         pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
 
 
+@pytest.mark.rocke_shard_cost(4)
 def test_mla_prefill_ir_cpp_python_byte_identity():
     """Every MLA golden case, at every golden flavor, lowers to identical IR
     through both engines. Same outcome classification as the test above. A

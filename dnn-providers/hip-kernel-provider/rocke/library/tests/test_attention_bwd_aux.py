@@ -381,6 +381,7 @@ def test_compiles_through_comgr(stage):
 
 
 @pytest.mark.parametrize("arch", ARCHS)
+@pytest.mark.rocke_shard_cost(4.5)
 def test_shipped_aux_instances_have_zero_scratch_and_spills(arch):
     """The resource gate (zero scratch, zero spills, register and LDS budgets)
     on every shipped prep / convert instance: dtype x d x seq_mode x
@@ -672,6 +673,7 @@ def test_worklist_role_emits_after_the_q_role():
 
 @pytest.mark.parametrize("D", [32, 64, 128])
 @pytest.mark.parametrize("arch", ARCHS)
+@pytest.mark.rocke_shard_cost(2.5)
 def test_worklist_prep_instances_have_zero_scratch_and_spills(arch, D):
     """The resource gate on the work-list prep (per head size: fp16 / bf16,
     both ``stage_vec``, both workspace layouts, default and 2x rows)."""

@@ -323,7 +323,7 @@ set(_ROCKE_LIBRARY_CONV_TF32_TESTS
 # module names: "F32Isa" and "test_isa" are the ISA classes and tests.
 set(_ROCKE_LIBRARY_CONV_TF32_LOWERING_K
     "test_forward_variants or (TestConvFwdTf32Build and test_matrix) or (TestTf32BuildMatrix and test_matrix) or (TestTf32Lowering and test_grid) or test_build_and_lower_matrix or test_fp32_tf32_build_lower_same_ir or F32Isa or test_isa")
-rocke_library_pytest_entry(rocke_library_conv_tf32_pytest
+rocke_library_pytest_entry(rocke_library_conv_tf32_pytest WORKERS
   TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
   ARGUMENTS -m "not gpu" -k "not Gpu and not (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
             -v -rs --timeout=60
@@ -332,7 +332,7 @@ rocke_library_pytest_entry(rocke_library_conv_tf32_pytest
 if(WIN32)
   message(STATUS "rocKE: rocke_library_conv_tf32_lowering_pytest not registered on Windows (CI shard time; see comment above)")
 else()
-  rocke_library_pytest_entry(rocke_library_conv_tf32_lowering_pytest
+  rocke_library_pytest_entry(rocke_library_conv_tf32_lowering_pytest WORKERS
     TESTS ${_ROCKE_LIBRARY_CONV_TF32_TESTS}
     ARGUMENTS -m "not gpu" -k "not Gpu and (${_ROCKE_LIBRARY_CONV_TF32_LOWERING_K})"
               -v -rs --timeout=120
@@ -735,7 +735,7 @@ rocke_library_pytest_entry(rocke_library_worker_integration_pytest
 # equality across every selector threshold for each tiled arch, so each sweep
 # case runs for tens of seconds: it is a separate entry with its own budget,
 # run by scheduled CI only (the comprehensive tier).
-rocke_library_pytest_entry(rocke_library_attention_cache_key_pytest
+rocke_library_pytest_entry(rocke_library_attention_cache_key_pytest WORKERS
   TESTS test_attention_tiled_cache_key.py
   ARGUMENTS -k "not test_key_matches_build_identity" -v -rs --timeout=30
   LABELS ckc python attention host standard
@@ -1113,7 +1113,7 @@ rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest WORKERS
 # against the plain ones bit for bit. Its own entry, selected by name like the two
 # above; a GPU of another arch skips the device cases. It runs the file's
 # gpu-marked tests; rocke_library_attention_cpu_pytest runs the host ones.
-rocke_library_pytest_entry(rocke_library_attention_strided_gpu_pytest GPU
+rocke_library_pytest_entry(rocke_library_attention_strided_gpu_pytest WORKERS GPU
   TESTS test_attention_dense_strided_numeric.py::test_strided_launches
         test_attention_dense_strided_numeric.py::test_scalar_dma_offset_matches_the_plain_body_bit_for_bit
   ARGUMENTS -v -rs

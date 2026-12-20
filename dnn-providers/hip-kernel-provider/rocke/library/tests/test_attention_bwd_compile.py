@@ -259,6 +259,7 @@ class _DiesInTheWorker:
         return "_DiesInTheWorker()"
 
 
+@pytest.mark.rocke_shard_cost(4.5)
 def test_a_dying_worker_is_charged_to_its_item_only(tmp_path):
     """Process mode: a worker that dies breaks the pool; the item that kills
     it comes back ``compile_crash`` (re-run alone), every other item of the
@@ -370,6 +371,7 @@ def test_real_main_kernel_compiles_and_is_cached(tmp_path):
 
 
 @pytest.mark.skipif(not _can_compile(), reason="no comgr library found")
+@pytest.mark.rocke_shard_cost(2)
 def test_thread_pool_compiles_the_serial_code_objects(tmp_path):
     """Threaded in-process compiles give byte-identical code objects."""
     tc = bc.toolchain_identity()
@@ -397,6 +399,7 @@ def test_thread_pool_compiles_the_serial_code_objects(tmp_path):
 
 
 @pytest.mark.skipif(not _can_compile(), reason="no comgr library found")
+@pytest.mark.rocke_shard_cost(4.5)
 def test_iglp1_code_objects_do_not_depend_on_what_the_process_compiled_before():
     """LLVM's ``iglp_opt(1)`` strategy keeps counts across the compiles of a
     process: with the production comgr, the probe kernel below compiled in a

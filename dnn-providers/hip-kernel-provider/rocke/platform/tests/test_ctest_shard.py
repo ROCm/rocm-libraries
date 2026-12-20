@@ -386,7 +386,7 @@ def test_the_golden_runner_lists_the_cases_its_shards_split(
     counts = [list(placement.values()).count(shard) for shard in range(4)]
 
     # Only the split line is wanted here, not the golden comparison itself.
-    monkeypatch.setattr(rocke_ir_parity_harness, "check_golden", lambda *_, **__: [])
+    monkeypatch.setattr(runner, "_check_every_flavor", lambda *_, **__: [])
     for name, value in _gtest(0).items():
         monkeypatch.setenv(name, value)
     capsys.readouterr()

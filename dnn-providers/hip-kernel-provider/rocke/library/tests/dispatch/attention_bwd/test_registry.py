@@ -165,6 +165,7 @@ def test_request_type_and_identity():
 
 
 @pytest.mark.parametrize("arch", DECLARED_ARCHS)
+@pytest.mark.rocke_shard_cost(1.5)
 def test_candidates_admit_exactly_what_their_family_serves(arch):
     """Shipped routed policy, no test policy: the general candidate admits a
     request iff the predicate accepts it; the dense one iff, in addition, it
@@ -192,6 +193,7 @@ def test_candidates_admit_exactly_what_their_family_serves(arch):
 
 
 @pytest.mark.parametrize("arch", DECLARED_ARCHS)
+@pytest.mark.rocke_shard_cost(2.5)
 def test_dispatch_plans_as_the_routing_does(arch):
     """Every accepted case-table request (and every shipped dense key):
     the dispatcher's selection is the routing's family and its plan is the
@@ -244,6 +246,7 @@ def test_unified_on_an_unvalidated_target_declines():
 
 
 @pytest.mark.parametrize("arch", ("gfx942", "gfx950"))
+@pytest.mark.rocke_shard_cost(3.5)
 def test_ranker_puts_the_tuned_tables_first(arch):
     """Dense-eligible requests: the dense family first exactly when the
     dense key is in the tuned dense pack, the general family otherwise (both

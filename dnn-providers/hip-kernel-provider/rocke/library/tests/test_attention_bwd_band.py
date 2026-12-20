@@ -101,6 +101,7 @@ def _check_ranges(b, s_q, s_kv, br, left, right, k_n0, k_m0, runtime, m=None):
         assert rows[-1] - rows[0] + 1 == rows.size
 
 
+@pytest.mark.rocke_shard_cost(5)
 def test_inverse_band_exhaustive():
     """s_q, s_kv in 1..40, bounds in {-1, 0, 1, 3, 7}, both alignments, 16x16."""
     b = IntEvalBuilder()
@@ -124,6 +125,7 @@ def test_inverse_band_other_tiles_and_static_spelling(k_m0, k_n0):
 
 
 @pytest.mark.parametrize("runtime", [False, True])
+@pytest.mark.rocke_shard_cost(2)
 def test_cell_keep_agrees_with_reference_keep(runtime):
     b = IntEvalBuilder()
     for s_q, s_kv in itertools.product((1, 5, 16, 23, 40), (1, 7, 16, 33, 40)):
@@ -164,6 +166,7 @@ def _policy(b, s_q, s_kv, br, left, right, runtime, k_m0=16, k_n0=16):
 
 
 @pytest.mark.parametrize("runtime", [False, True])
+@pytest.mark.rocke_shard_cost(4.5)
 def test_row_limits_and_cell_keep_agree_with_reference_keep(runtime):
     """The one-compare keep (per-row limits) and the per-CTA offset form of
     RuntimeBand equal the reference keep, including dead rows (``ok``)."""

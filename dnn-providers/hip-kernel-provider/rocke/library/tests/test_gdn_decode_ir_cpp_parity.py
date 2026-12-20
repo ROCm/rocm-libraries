@@ -54,6 +54,7 @@ def pytest_generate_tests(metafunc):
     golden.pytest_generate_tests(metafunc)
 
 
+@pytest.mark.rocke_shard_cost(9)
 def test_gdn_decode_ir_cpp_python_byte_identity(chunk):
     engine = _engine()
     from rocke.core.ir_golden import GOLDEN_FLAVORS

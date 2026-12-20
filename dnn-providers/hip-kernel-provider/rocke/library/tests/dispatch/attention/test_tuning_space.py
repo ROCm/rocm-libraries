@@ -222,7 +222,12 @@ class TestTuningSpace(unittest.TestCase):
             with self.subTest(arch=arch, seqlen_q=seqlen_q, batch=batch):
                 prefix = f"attention_{arch}_u3d_splitkv_seg64_t1xb"
                 kw = dict(arch=arch, batch=batch, seqlen_q=seqlen_q, seqlen_k=4096)
-                specs = _sampled(prefix, 1000, **kw)
+                # A budget above the space's size samples the whole space (80
+                # configurations); a larger budget only makes the sampler draw
+                # longer for the same specs.
+                budget = 128
+                specs = _sampled(prefix, budget, **kw)
+                self.assertLess(len(specs), budget, "the sample is not the whole space")
                 kernels = {(repr(s.kernel_spec), repr(s.reduce_spec)) for s in specs}
                 self.assertEqual(len(kernels), len(specs))
                 self.assertEqual(
