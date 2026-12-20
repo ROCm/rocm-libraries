@@ -709,3 +709,67 @@ def test_command_line_shapes():
     assert args.head is None and args.shape is None and args.rounds >= stats.MIN_ROUNDS
     with pytest.raises(SystemExit):
         parser.parse_args(["ab", "--instance", "x", "-o", "o"])
+
+
+class _HostArm:
+    """An A/B arm whose "device" output is ``values`` (no GPU): what
+    ``ab._gate`` reads back after its launch."""
+
+    def __init__(self, label, manifest, values):
+        import ctypes
+        from types import SimpleNamespace
+
+        from rocke.numeric import storage
+
+        host = np.ascontiguousarray(storage.encode(values, manifest["output"]["dtype"]))
+        self.label, self.manifest = label, manifest
+        self.ptrs = {manifest["output"]["name"]: 0}
+        self._rt = SimpleNamespace(
+            sync=lambda: None,
+            memcpy_d2h=lambda dst, ptr, n: ctypes.memmove(dst, host.ctypes.data, n),
+        )
+
+    def reset(self, poison):
+        pass
+
+    def launch_fn(self):
+        return lambda: None
+
+
+def _exported(inst, shape):
+    """The manifest fields of ``inst`` on ``shape`` that the gate reads, as
+    the export writes them, and its built kernel."""
+    built = conv_instances.build(inst, shape)
+    plan = built.plan
+    out = conv_instances.output_buffer(built)
+    manifest = {
+        "direction": inst.direction,
+        "dtype": inst.dtype,
+        "output": {
+            "name": out,
+            "dtype": conv_instances.output_dtype(built),
+            "shape": list(ab._operand_shapes(shape)[out]),
+        },
+        "zeroed": sorted(set(plan.zero_outputs) | set(plan.zero_workspaces)),
+        "split_k": plan.split_k,
+    }
+    return manifest, built
+
+
+def test_ab_gate_holds_every_element_to_its_bound():
+    # An output 1% off everywhere is within the peak-relative 5e-2 the gate
+    # used to apply; the per-element bound of the arm's plan fails it.
+    inst = conv_instances.instance_by_id("gfx950/fwd/implicit_gemm/bf16/7789c3119e")
+    shape = conv_instances.smallest_shape(inst)
+    manifest, built = _exported(inst, shape)
+    inputs = conv_instances.make_inputs(inst, shape)
+    ref = conv_instances.reference(inst, shape, inputs)
+    bound = ab.arm_bound(manifest, conv_instances, shape, inputs, ref)
+    # The bound read from the manifest is the harness's on the real plan.
+    np.testing.assert_array_equal(bound, conv_instances.error_bound(built, inputs, ref))
+    good = ab._gate(_HostArm("head", manifest, ref), conv_instances, ref, bound)
+    assert good["pass"] and good["judged"] == "per-element bound"
+    off = ab._gate(_HostArm("head", manifest, 1.01 * ref), conv_instances, ref, bound)
+    assert not off["pass"] and "over their error bound" in off["why"]
+    loose = ab._gate(_HostArm("head", manifest, 1.01 * ref), conv_instances, ref, None)
+    assert loose["pass"] and loose["judged"] == "peak-relative"
