@@ -87,7 +87,21 @@ def collect_tree(
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
-    subprocess.run(cmd, cwd=output.parent, env=env, check=True)
+    child = subprocess.Popen(cmd, cwd=output.parent, env=env)
+    try:
+        returncode = child.wait()
+    except BaseException:
+        # Interrupted (Ctrl-C, or SIGTERM through collect.exit_on_sigterm):
+        # the collector would go on writing into a folder about to be removed.
+        child.terminate()
+        try:
+            child.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        raise
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, cmd)
     return read_report(output)
 
 

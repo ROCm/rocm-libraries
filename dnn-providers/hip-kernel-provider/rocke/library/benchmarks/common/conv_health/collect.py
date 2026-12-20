@@ -41,6 +41,7 @@ import json
 import multiprocessing as mp
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -557,6 +558,18 @@ def compiler_key(compiler: Mapping[str, Any] | None) -> str | None:
     return f"llvm{compiler['llvm_major']}-{commit[:12]}"
 
 
+def exit_on_sigterm() -> None:
+    """Make SIGTERM raise ``SystemExit`` (as Ctrl-C raises
+    ``KeyboardInterrupt``), so a terminated run still removes its temporary
+    folders and stops its worker and child processes on the way out."""
+
+    def _exit(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    with contextlib.suppress(ValueError, AttributeError):  # no SIGTERM, or a thread
+        signal.signal(signal.SIGTERM, _exit)
+
+
 def _worker(args: tuple[str, bool, bool]) -> tuple[str, dict]:
     inst_id, ir_only, timings = args
     return inst_id, analyse(inst_id, ir_only=ir_only, timings=timings)
@@ -608,15 +621,21 @@ def run(
                 futures = {
                     pool.submit(_worker, (i, ir_only, timings)): i for i in group
                 }
-                for fut in cf.as_completed(futures):
-                    try:
-                        inst_id, rec = fut.result()
-                    except BrokenProcessPool:
-                        left.append(futures[fut])
-                        continue
-                    records[inst_id] = rec
-                    if progress:
-                        progress(len(records), len(ids))
+                try:
+                    for fut in cf.as_completed(futures):
+                        try:
+                            inst_id, rec = fut.result()
+                        except BrokenProcessPool:
+                            left.append(futures[fut])
+                            continue
+                        records[inst_id] = rec
+                        if progress:
+                            progress(len(records), len(ids))
+                except BaseException:
+                    # Interrupted: drop the queued instances, so leaving the
+                    # pool waits for the running ones only.
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
         pending = left
     for inst_id in pending:
         records[inst_id] = {
@@ -729,6 +748,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("-o", "--output", type=Path)
     add_selection_arguments(p)
     args = p.parse_args(argv)
+    exit_on_sigterm()
     if args.root is not None:
         root = args.root.resolve()
         for sub in ("library", "platform/python"):
