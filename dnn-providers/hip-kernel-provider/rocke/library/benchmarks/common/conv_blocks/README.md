@@ -193,8 +193,10 @@ made the whole kernel faster. No shape corpus and no sweep.
 - Both arms and a control (the base's code objects loaded a second time) are
   checked against the float64 CPU reference before and after the timing, on
   the shape they are timed on, then timed in one process in mirrored rounds.
-  The reference bound is loose (peak-relative, that of the `--verify`
-  drivers), so two more rules apply. When both trees emit the same IR, the
+  Each output element must lie within its own error bound, computed from
+  that arm's own launch plan (the rule of the per-instance check); for fp32
+  and tf32 inputs, which have no such bound, the peak-relative bound of the
+  `--verify` drivers applies. Two more rules apply. When both trees emit the same IR, the
   head's output must equal the base's and the control's bit for bit, before
   and after the timing (unless the base itself does not repeat its own bits,
   which the run reports). When the IR differs, the run prints how far the

@@ -21,9 +21,13 @@ Two steps, as in :mod:`benchmarks.common.attention_dense_strided_ab`:
 2. **Time**, this process. One set of input buffers from a fixed seed; per
    arm its own output and scratch. Arms: ``base``, ``head`` and ``control``
    (the base's code objects loaded a second time). Every arm is checked
-   against the float64 CPU reference before and after the timing
-   (:func:`builders.common.conv_instances.compare`, peak-relative error
-   below :data:`TOLERANCE`), then the arms are timed in mirrored rounds with
+   against the float64 CPU reference before and after the timing: each
+   output element within its own error bound, computed from that arm's own
+   launch plan (:func:`arm_bound`,
+   :func:`builders.common.conv_instances.compare_to_bound`), or, where the
+   harness has no such bound (fp32 and tf32 inputs), peak-relative error
+   below :data:`TOLERANCE` (:func:`builders.common.conv_instances.compare`).
+   Then the arms are timed in mirrored rounds with
    :func:`rocke.runtime.time_launches`, one sample being the whole launch
    plan repeated back to back. The verdict is
    :func:`benchmarks.common.conv_blocks.stats.ab_verdict` on the per-round
@@ -61,6 +65,7 @@ __all__ = [
     "RESULT",
     "TARGET_MACS",
     "TOLERANCE",
+    "arm_bound",
     "bitwise_gate",
     "default_shape",
     "export_instance",
@@ -73,8 +78,9 @@ __all__ = [
 MANIFEST = "instance.json"
 RESULT = "conv_ab.json"
 
-#: Peak-relative error bound of the numeric gate (fp16 / bf16 storage, fp32
-#: accumulation), the bound of the conv ``--verify`` drivers.
+#: Peak-relative error bound of the numeric gate where the harness has no
+#: per-element bound (fp32 and tf32 inputs), the bound of the conv
+#: ``--verify`` drivers.
 TOLERANCE = 5e-2
 
 # Reduction extent (filter taps times channels per group) the default shape
@@ -314,6 +320,8 @@ def export_main(argv: Sequence[str] | None = None) -> int:
         },
         "buffers": sizes,
         "zeroed": sorted(zeroed),
+        # The partial sums the output takes depend on it (the error bound).
+        "split_k": int(getattr(plan, "split_k", 1) or 1),
         "sub_gemm_table": list(plan.sub_gemm_table) if plan.num_sub_gemms else None,
         "steps": steps,
     }
@@ -449,9 +457,31 @@ class _Arm:
         self.ptrs = {}
 
 
-def _gate(arm: _Arm, harness, reference, keep: dict | None = None) -> dict[str, Any]:
-    """Run ``arm`` once from fresh buffers and compare with ``reference``.
-    The decoded output goes to ``keep[arm.label]`` when ``keep`` is given."""
+def arm_bound(manifest: Mapping[str, Any], harness, shape, inputs, reference):
+    """The per-element error bound of an arm's output on ``inputs``:
+    ``harness.error_bound`` of the arm's own launch plan as its export
+    recorded it (output buffer and dtype, what the plan zeroes, its split-K
+    degree: how many partial sums a 16-bit output takes). None where the
+    harness has no per-element bound (fp32 and tf32 inputs)."""
+    out = manifest["output"]
+    plan = SimpleNamespace(
+        steps=[SimpleNamespace(buffers=(None, None, out["name"]))],
+        buffer_dtypes={out["name"]: out["dtype"]},
+        zero_outputs=tuple(manifest["zeroed"]),
+        split_k=int(manifest.get("split_k", 1)),
+    )
+    instance = SimpleNamespace(direction=manifest["direction"], dtype=manifest["dtype"])
+    built = SimpleNamespace(instance=instance, shape=shape, plan=plan)
+    return harness.error_bound(built, inputs, reference)
+
+
+def _gate(
+    arm: _Arm, harness, reference, bound, keep: dict | None = None
+) -> dict[str, Any]:
+    """Run ``arm`` once from fresh buffers and judge its output against
+    ``reference``: every element within ``bound`` (:func:`arm_bound`), or
+    peak-relative within :data:`TOLERANCE` when ``bound`` is None. The
+    decoded output goes to ``keep[arm.label]`` when ``keep`` is given."""
     import numpy as np
     from rocke.numeric import storage
 
@@ -462,14 +492,20 @@ def _gate(arm: _Arm, harness, reference, keep: dict | None = None) -> dict[str, 
     host = np.empty(out["shape"], dtype=storage.host_dtype(out["dtype"]))
     arm._rt.memcpy_d2h(_u8(host), arm.ptrs[out["name"]], host.nbytes)
     values = storage.decode(host, out["dtype"])
-    verdict = harness.compare(values, reference, tol=TOLERANCE)
+    if bound is None:
+        verdict = harness.compare(values, reference, tol=TOLERANCE)
+        judged, limit = "peak-relative", TOLERANCE
+    else:
+        verdict = harness.compare_to_bound(values, reference, bound)
+        judged, limit = "per-element bound", 1.0
     if keep is not None:
         keep[arm.label] = values
     return {
         "pass": bool(verdict.passed),
-        "peak_relative_error": float(verdict.error),
+        "error": float(verdict.error),
+        "judged": judged,
         "why": verdict.why,
-        "tolerance": TOLERANCE,
+        "limit": limit,
         "dtype": arm.manifest["dtype"],
         "output_sha256": hashlib.sha256(host.tobytes()).hexdigest(),
     }
@@ -604,6 +640,12 @@ def run_ab(args: argparse.Namespace) -> int:
     carrier = SimpleNamespace(direction=base["direction"], dtype=base["dtype"])
     inputs = harness.make_inputs(carrier, shape, args.seed)
     reference = harness.reference(carrier, shape, inputs)
+    # Each tree's own plan sets its bound; the control runs the base's.
+    bounds = {
+        label: arm_bound(manifest, harness, shape, inputs, reference)
+        for label, manifest in (("base", base), ("head", head))
+    }
+    bounds["control"] = bounds["base"]
 
     rt = Runtime()
     shared: dict[str, int] = {}
@@ -650,13 +692,16 @@ def run_ab(args: argparse.Namespace) -> int:
             arm.bind(shared)
         outputs: dict[str, Any] = {}
         result["check_pre"] = {
-            a.label: _gate(a, harness, reference, outputs) for a in arms
+            a.label: _gate(a, harness, reference, bounds[a.label], outputs)
+            for a in arms
         }
         result["head_vs_base"] = mutual_difference(outputs["head"], outputs["base"])
         del outputs
         if all(c["pass"] for c in result["check_pre"].values()):
             result["measurements"] = _time_arms(arms, args.rounds, args.sample_ms)
-            result["check_post"] = {a.label: _gate(a, harness, reference) for a in arms}
+            result["check_post"] = {
+                a.label: _gate(a, harness, reference, bounds[a.label]) for a in arms
+            }
     finally:
         for arm in arms:
             arm.free(list(shared))
@@ -685,8 +730,8 @@ def run_ab(args: argparse.Namespace) -> int:
         for label, c in result.get(stage, {}).items():
             state = "pass" if c["pass"] else f"FAIL: {c['why']}"
             print(
-                f"{stage:11s}{label:8s} peak-relative error "
-                f"{c['peak_relative_error']:.3g} (bound {TOLERANCE:g}) {state}"
+                f"{stage:11s}{label:8s} {c['judged']} error "
+                f"{c['error']:.3g} (limit {c['limit']:g}) {state}"
             )
     diff = result["head_vs_base"]
     print(
