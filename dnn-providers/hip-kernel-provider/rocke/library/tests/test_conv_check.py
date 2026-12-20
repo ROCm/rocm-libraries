@@ -366,6 +366,8 @@ def test_attestation_names_commit_platform_failures_and_gaps():
     clean = attestation(_summary(failures=[], skip_groups=[], not_proven=[]))
     assert "failures" not in clean and "unexpected" not in clean
     assert "  - nothing" in clean
+    based = attestation(_summary(base={"commit": "0123456789abcdef", "how": "named"}))
+    assert "- base: `0123456789ab`, named" in based
 
 
 def test_the_compiler_line_says_whether_the_budgets_are_blessed_for_it():
@@ -444,21 +446,89 @@ def test_attestation_counts_launches_cache_and_forecast():
     assert "- CI forecast: needs --install" in missing
 
 
-def test_the_base_is_the_named_one_or_the_upstream_merge_base(monkeypatch):
-    answers = {}
+def _fake_git(answers: dict[tuple[str, ...], str]):
+    """``conv_check._git`` answering from ``answers`` (by its arguments)."""
+    return lambda *arguments: answers.get(arguments, "")
+
+
+def _fake_gh(monkeypatch, answer: str | None, code: int = 0):
+    """``gh pr view`` answering ``answer`` (None: no ``gh`` on PATH)."""
     monkeypatch.setattr(
-        conv_check, "_git", lambda *arguments: answers.get(arguments[0], "")
+        conv_check.shutil, "which", lambda name: None if answer is None else "gh"
     )
-    assert conv_check.resolve_base("origin/x") == ("origin/x", "")
-    answers["rev-parse"] = "0123abc"
-    assert conv_check.resolve_base("HEAD~1") == ("0123abc", "")
-    del answers["rev-parse"]
+    real_run = subprocess.run
+
+    def run(command, *arguments, **options):
+        if command[:3] == ["gh", "pr", "view"]:
+            return subprocess.CompletedProcess(command, code, answer or "", "")
+        return real_run(command, *arguments, **options)
+
+    monkeypatch.setattr(conv_check.subprocess, "run", run)
+
+
+_BRANCH = {
+    ("rev-parse", "--abbrev-ref", "HEAD"): "users/me/feature",
+    ("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): (
+        "origin/users/me/feature"
+    ),
+    ("config", "branch.users/me/feature.remote"): "origin",
+    ("config", "branch.users/me/feature.merge"): "refs/heads/users/me/feature",
+}
+
+
+def test_a_named_base_wins_and_is_given_as_its_commit(monkeypatch):
+    _fake_gh(monkeypatch, '{"baseRefName": "develop", "state": "OPEN"}')
+    answers = {("rev-parse", "--verify", "HEAD~1^{commit}"): "0123abc"}
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    assert conv_check.resolve_base("HEAD~1") == ("0123abc", "HEAD~1, as named")
+
+
+def test_the_base_is_the_target_of_the_open_pull_request(monkeypatch):
+    _fake_gh(monkeypatch, '{"baseRefName": "users/x/staging", "state": "OPEN"}')
+    answers = {**_BRANCH, ("merge-base", "HEAD", "origin/users/x/staging"): "abc"}
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    base, how = conv_check.resolve_base(None)
+    assert base == "abc" and "origin/users/x/staging" in how and "pull request" in how
+    # A merged pull request names no base: the upstream rule decides.
+    _fake_gh(monkeypatch, '{"baseRefName": "users/x/staging", "state": "MERGED"}')
+    assert conv_check.resolve_base(None)[0] is None
+
+
+def test_a_branch_is_never_measured_against_its_own_remote_copy(monkeypatch):
+    # After `git push -u` the upstream is the branch's own pushed copy: its
+    # merge-base is the last push, and the change would look empty.
+    answers = {**_BRANCH, ("merge-base", "HEAD", "origin/users/me/feature"): "pushed"}
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    for gh in (None, ""):  # no gh; gh with no pull request (exit status 1)
+        _fake_gh(monkeypatch, gh, code=1)
+        base, why = conv_check.resolve_base(None)
+        assert base is None and "own remote copy" in why and "--base" in why
+
+
+def test_an_upstream_of_another_name_is_the_base(monkeypatch):
+    _fake_gh(monkeypatch, None)
+    answers = {
+        **_BRANCH,
+        ("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): (
+            "origin/develop"
+        ),
+        ("config", "branch.users/me/feature.merge"): "refs/heads/develop",
+        ("merge-base", "HEAD", "origin/develop"): "def",
+    }
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    assert conv_check.resolve_base(None) == (
+        "def",
+        "the merge-base with the upstream origin/develop",
+    )
+    del answers[("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")]
     base, why = conv_check.resolve_base(None)
     assert base is None and "no upstream" in why
-    with pytest.raises(SystemExit, match="--changed: this branch has no upstream"):
-        conv_check._base_for_changed("")
-    answers.update({"rev-parse": "origin/staging", "merge-base": "abc"})
-    assert conv_check.resolve_base(None) == ("abc", "")
+
+
+def test_a_run_with_no_base_stops_and_asks_for_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: (None, "own remote copy"))
+    with pytest.raises(SystemExit, match="no base .*own remote copy"):
+        conv_check.main(["gate", "--devices", "none", "--out", str(tmp_path / "r")])
 
 
 def _fake_run(writes: dict[str, str], code: int = 0):
