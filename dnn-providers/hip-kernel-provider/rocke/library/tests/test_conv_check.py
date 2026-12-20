@@ -598,6 +598,41 @@ def test_a_run_folder_that_holds_a_previous_run_is_refused(tmp_path):
         conv_check.main(["gate", "--list", "--out", str(tmp_path)])
 
 
+def test_the_attestation_names_the_revision_the_run_started_on(
+    tmp_path, monkeypatch
+):
+    # A commit made while the tests run is not what they tested.
+    heads = iter(["started-on"])
+
+    def git(*arguments):
+        if arguments[:1] == ("rev-parse",) and arguments[-1] == "HEAD":
+            if "--abbrev-ref" in arguments:
+                return "branch"
+            return next(heads, "committed-during-the-run")
+        return ""
+
+    pre = {
+        "devices": {},
+        "arches": [],
+        "families": {},
+        "tools": {},
+        "engine_modules": True,
+        "shared_engine": True,
+        "compiler": None,
+        "reference_bundles": {},
+        "caches": {},
+    }
+    monkeypatch.setattr(conv_check, "_git", git)
+    monkeypatch.setattr(conv_check, "registration", lambda *_: ([], [], set(), ""))
+    monkeypatch.setattr(conv_check, "preflight", lambda *_: pre)
+    monkeypatch.setattr(conv_check, "_instances_launched", lambda *_: None)
+    out = tmp_path / "run"
+    arguments = ["gate", "--devices", "none", "--no-health-diff", "--out", str(out)]
+    assert conv_check.main(arguments) == 0
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["commit"] == "started-on"
+
+
 def test_an_import_closure_that_cannot_be_read_is_unknown(tmp_path):
     good, bad = tmp_path / "test_good.py", tmp_path / "test_bad.py"
     good.write_text("import os\n")

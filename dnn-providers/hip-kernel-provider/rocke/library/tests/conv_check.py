@@ -690,6 +690,13 @@ def _base_for_changed(requested: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     started = time.monotonic()
+    # The revision the tests run on, read before they start: one committed
+    # or checked out during the run is not what they tested.
+    revision = {
+        "commit": _git("rev-parse", "HEAD"),
+        "dirty": bool(_git("status", "--porcelain", "--", ".")),
+        "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
+    }
     out = (
         Path(args.out)
         if args.out
@@ -1149,9 +1156,7 @@ def main(argv: list[str] | None = None) -> int:
     summary = {
         "size": args.size,
         "verdict": verdict,
-        "commit": _git("rev-parse", "HEAD"),
-        "dirty": bool(_git("status", "--porcelain", "--", ".")),
-        "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
+        **revision,
         "date": datetime.date.today().isoformat(),
         "platform": {
             "host": f"{host_platform.system()} {host_platform.machine()}",
