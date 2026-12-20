@@ -544,6 +544,49 @@ TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningK
     }
 }
 
+// A `jitkc_artifact` nested past jitkc's 64 levels is refused before it is parsed: a refusal
+// message dumps the offending knob value, and a recursive dump of a value nested 200,000 levels
+// deep would overflow the native stack.
+TEST(TestJitkcPrebuilt, DeeplyNestedArtifactIsRefusedBeforeItIsParsed)
+{
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    const Context context("gfx942");
+    constexpr size_t DEPTH = 200000;
+    auto kernel = aotDefinition(directory, 0x30, "gfx942", defaultKnobs());
+    kernel.metadata["jitkc_artifact"]
+        = std::string(R"({"schema":"jitkc.artifact/v0","symbol":"rownorm","target":"gfx942",)")
+          + R"("knobs":{"block":)" + std::string(DEPTH, '[') + std::string(DEPTH, ']') + "}}";
+    std::string message;
+    try
+    {
+        checkJitkcMatch(context.get(), kernel, *rownormProblem());
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+        message = e.what();
+    }
+    EXPECT_NE(message.find("nests deeper than 64 levels"), std::string::npos) << message;
+
+    // 64 levels are within the bound: the knob is refused for its value, not its depth.
+    kernel.kernelId[1] = 0x31;
+    kernel.metadata["jitkc_artifact"]
+        = std::string(R"({"schema":"jitkc.artifact/v0","symbol":"rownorm","target":"gfx942",)")
+          + R"("knobs":{"block":)" + std::string(62, '[') + std::string(62, ']') + "}}";
+    message.clear();
+    try
+    {
+        checkJitkcMatch(context.get(), kernel, *rownormProblem());
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        message = e.what();
+    }
+    EXPECT_NE(message.find("which is not a string, an integer or a bool"), std::string::npos)
+        << message;
+}
+
 #endif // HKP_JITKC_TEST_KERNELS_DIR
 
 } // namespace

@@ -387,6 +387,55 @@ std::pair<std::shared_ptr<jitkcKernel_t>, std::string>
 }
 
 /// What a `jitkc_artifact` string says, parsed on first sight and shared after.
+/// The deepest nesting of `[` and `{` in a JSON text, outside strings; the scan stops once it
+/// passes @p limit. Read before parsing, so a deeply nested value never reaches the recursive
+/// serializer (a refusal message dumps it) or the parser's own stack.
+size_t jsonNestingPast(const std::string& text, size_t limit)
+{
+    size_t depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for(const char c : text)
+    {
+        if(inString)
+        {
+            if(escaped)
+            {
+                escaped = false;
+            }
+            else if(c == '\\')
+            {
+                escaped = true;
+            }
+            else if(c == '"')
+            {
+                inString = false;
+            }
+            continue;
+        }
+        if(c == '"')
+        {
+            inString = true;
+        }
+        else if(c == '[' || c == '{')
+        {
+            if(++depth > limit)
+            {
+                return depth;
+            }
+        }
+        else if((c == ']' || c == '}') && depth > 0)
+        {
+            --depth;
+        }
+    }
+    return depth;
+}
+
+/// The deepest `jitkc_artifact` a UKD may carry: the 64 levels jitkc allows any JSON input
+/// (RFC 0029 section 4.4). An artifact `jitkc hipdnn` writes nests three.
+constexpr size_t MAX_ARTIFACT_NESTING = 64;
+
 std::shared_ptr<const ArtifactFacts> artifactFacts(const KernelDefinition& kernel,
                                                    const std::string& text)
 {
@@ -403,6 +452,10 @@ std::shared_ptr<const ArtifactFacts> artifactFacts(const KernelDefinition& kerne
         return HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
                                      label(kernel) + ": its jitkc_artifact " + why);
     };
+    if(jsonNestingPast(text, MAX_ARTIFACT_NESTING) > MAX_ARTIFACT_NESTING)
+    {
+        throw malformed("nests deeper than " + std::to_string(MAX_ARTIFACT_NESTING) + " levels");
+    }
     const nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
     if(parsed.is_discarded() || !parsed.is_object())
     {
