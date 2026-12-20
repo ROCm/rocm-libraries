@@ -3446,11 +3446,11 @@ def test_native_nchw_grouped_selection(variant, stride):
             assert not served(problem, plain), (cpg, W)
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx1201"])
+@pytest.mark.parametrize("arch", ["gfx1250", "gfx1201"])
 def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
-    # The native-NCHW families are gfx950 kernels; some of their binaries
-    # would validate elsewhere (32x32x8 c_mask rows, the depthwise VALU and
-    # patch kernels), but the cache builds none of them for another arch.
+    # The native-NCHW families are gfx950 / gfx942 kernels; some of their
+    # binaries would validate elsewhere (the depthwise VALU and patch kernels),
+    # but the cache builds none of them for another arch.
     from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
     from kernels.conv.direct_variants import variant_layout
 
@@ -3463,6 +3463,47 @@ def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
                 variant,
                 caps,
             )
+
+
+def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
+    # gfx942 caches the forward / dgrad native-NCHW families: the gfx950 grid
+    # with each 16-bit atom at half its reduction depth (no 16x16x32 /
+    # 32x32x16 there) and persistent grids sized for 304 CUs; no wgrad.
+    from kernels.common.conv_direct_nchw_common import nchw_arch_knobs
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+
+    ported = {
+        "direct_nchw_fwd",
+        "direct_nchw_dgrad",
+        "direct_nchw_dgrad_fprop",
+        "direct_nchw_dw_fwd",
+        "direct_nchw_dw_dgrad",
+        "direct_nchw_patch_fwd",
+        "direct_nchw_patch_dgrad",
+    }
+    for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
+        for caps in caps_list:
+            got = list(_knob_grid(variant, "gfx942", "fp16", caps))
+            if variant not in ported:
+                assert not got, (variant, caps)
+                continue
+            for knobs in got:
+                assert knobs.get("atom") not in ("16x16x32", "32x32x16"), knobs
+                if knobs.get("persist"):
+                    # 304 CUs unless the gfx950 row names a smaller grid.
+                    assert knobs["num_cus"] != 256, knobs
+            want = {
+                json.dumps(nchw_arch_knobs(variant, k, "gfx942"), sort_keys=True)
+                for k in _knob_grid(variant, "gfx950", "fp16", caps)
+            }
+            assert {json.dumps(k, sort_keys=True) for k in got} == want
+    assert nchw_arch_knobs("direct_nchw_fwd", {}, "gfx942") == {"atom": "32x32x8"}
+    assert nchw_arch_knobs("direct_nchw_fwd", {"atom": "16x16x32"}, "gfx942") == {
+        "atom": "16x16x16"
+    }
+    assert nchw_arch_knobs("direct_nchw_dw_fwd", {"planes": 4}, "gfx942") == {
+        "planes": 4
+    }
 
 
 _SWEEP_HELPER_CONSTRUCTORS = (

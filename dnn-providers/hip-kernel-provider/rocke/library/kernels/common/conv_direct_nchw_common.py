@@ -54,7 +54,45 @@ __all__ = [
     "tail_has",
     "tail_in",
     "WideHalo",
+    "NCHW_ARCH_ATOMS",
+    "ARCH_XCD_CUS",
+    "nchw_arch_knobs",
 ]
+
+#: Per arch other than gfx950: the MFMA atom it runs for each gfx950 atom of
+#: the native-NCHW grids (the same output tile at half the reduction depth;
+#: gfx942 has no 16x16x32 / 32x32x16 16-bit MFMA).
+NCHW_ARCH_ATOMS = {
+    "gfx942": {"32x32x16": "32x32x8", "16x16x32": "16x16x16"},
+}
+#: (XCDs, CUs) a persistent native-NCHW grid is sized for, per arch
+#: (``num_xcds`` / ``num_cus`` of DirectNchwFwdSpec; MI355X / MI300X).
+ARCH_XCD_CUS = {"gfx950": (8, 256), "gfx942": (8, 304)}
+#: The families whose knobs carry an MFMA ``atom`` (default 32x32x16).
+_ATOM_FAMILIES = ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_dgrad_fprop")
+
+
+def nchw_arch_knobs(variant: str, knobs: dict, arch: str) -> dict:
+    """``knobs`` of a gfx950 native-NCHW grid row, for ``arch``: its atom
+    (explicit, the spec default 32x32x16 when absent) mapped by
+    :data:`NCHW_ARCH_ATOMS`, and a persistent grid sized for the arch's CUs
+    (:data:`ARCH_XCD_CUS`). gfx950 rows come back unchanged."""
+    if arch == "gfx950":
+        return dict(knobs)
+    out = dict(knobs)
+    if variant in _ATOM_FAMILIES:
+        atom = out.get("atom", "32x32x16")
+        out["atom"] = NCHW_ARCH_ATOMS[arch].get(atom, atom)
+    # A persistent grid of one workgroup per gfx950 CU (the spec default)
+    # becomes one per CU of the arch; a row naming another size keeps it.
+    if out.get("persist") and out.get("num_cus", ARCH_XCD_CUS["gfx950"][1]) == (
+        ARCH_XCD_CUS["gfx950"][1]
+    ):
+        xcds, cus = ARCH_XCD_CUS[arch]
+        if out.get("num_xcds", 8) == xcds:
+            out["num_cus"] = cus
+    return out
+
 
 #: Storage dtypes every native-NCHW family builds.
 DTYPES = ("fp16", "bf16")

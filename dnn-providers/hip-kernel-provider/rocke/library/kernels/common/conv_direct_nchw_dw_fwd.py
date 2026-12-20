@@ -76,6 +76,7 @@ from kernels.common.conv_direct_nchw_common import (
     DTYPES,
     OOB_BASE,
     launch_arch_reason,
+    mma_reason,
 )
 
 _V = 4  # fp32 elements of one 16-byte LDS read
@@ -430,6 +431,9 @@ def is_valid_direct_nchw_dw_fwd_spec(spec: DirectNchwDwFwdSpec, arch: str = "gfx
         why = launch_arch_reason(
             target, spec.wave_size, spec.threads_per_block, spec.lds_bytes
         )
+        if why is None and spec.mfma:
+            # The Toeplitz path issues v_mfma_f32_16x16x32 (gfx950's atom).
+            why = mma_reason(target, arch, "16x16x32", 16, 32, spec.problem.dtype)
         if why:
             return False, why
     except (ValueError, KeyError) as e:

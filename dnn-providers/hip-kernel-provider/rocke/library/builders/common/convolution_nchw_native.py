@@ -49,6 +49,9 @@ from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.ir import KernelDef
 
 _ARCH = "gfx950"
+#: Archs whose conv AOT engines package native-NCHW instances. A label is built
+#: for the arch it names (its MFMA atoms and LDS budget are that arch's).
+_ARCHES = ("gfx950", "gfx942")
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 
@@ -182,8 +185,8 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
 def _spec_reason(spec: Gfx950ConvNchwNativeAotSpec, arch: str) -> str | None:
     if not isinstance(spec, Gfx950ConvNchwNativeAotSpec):
         return "expected Gfx950ConvNchwNativeAotSpec"
-    if arch != _ARCH:
-        return f"native-NCHW instances are packaged for {_ARCH}, not {arch!r}"
+    if arch not in _ARCHES:
+        return f"native-NCHW instances are packaged for {_ARCHES}, not {arch!r}"
     why = nchw_native_label_reason(spec.instance_id, arch)
     if why is not None:
         return why
