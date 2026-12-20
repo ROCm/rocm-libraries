@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import datetime
 import json
+import shutil
 import subprocess
+import sys
 import urllib.error
 from pathlib import Path
 
@@ -410,6 +412,96 @@ def test_a_ci_log_keeps_the_lines_the_record_reads() -> None:
         False,
     ]
     assert forecast.RockeLogFilter(["113"]).keeps(lines[3])
+
+
+def _git_repo(tmp_path: Path) -> Path:
+    """A clone-like repo: main (one commit) and feature (one more) on the
+    remote origin, feature checked out and tracking its own remote copy (as
+    after ``git push -u``)."""
+    if shutil.which("git") is None:
+        skip_until(SOURCE_TREE, reason="git is not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*arguments: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *arguments],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    git("checkout", "-q", "-b", "feature")
+    git("commit", "-q", "--allow-empty", "-m", "change")
+    git("remote", "add", "origin", str(repo))
+    git("update-ref", "refs/remotes/origin/main", "main")
+    git("update-ref", "refs/remotes/origin/feature", "feature")
+    git("config", "branch.feature.remote", "origin")
+    git("config", "branch.feature.merge", "refs/heads/feature")
+    return repo
+
+
+def _fake_gh(tmp_path: Path, output: str, status: int = 0) -> list[str]:
+    script = tmp_path / "fake_gh.py"
+    script.write_text(
+        f"import sys\nsys.stdout.write({output!r})\nsys.exit({status})\n",
+        encoding="utf-8",
+    )
+    return [sys.executable, str(script)]
+
+
+def test_the_base_is_never_the_branchs_own_remote_copy(tmp_path) -> None:
+    repo = _git_repo(tmp_path)
+    main = subprocess.run(
+        ["git", "rev-parse", "main"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    # --base wins over everything.
+    gh = _fake_gh(tmp_path, json.dumps({"baseRefName": "x", "state": "OPEN"}))
+    assert forecast.resolve_base(repo, "origin/main", gh) == (
+        main,
+        "origin/main",
+        "--base",
+    )
+    # The open pull request's base branch, on the branch's remote.
+    gh = _fake_gh(
+        tmp_path, json.dumps({"baseRefName": "main", "number": 7, "state": "OPEN"})
+    )
+    sha, ref, how = forecast.resolve_base(repo, None, gh)
+    assert (sha, ref) == (main, "origin/main") and "#7" in how
+    # A pull request base this clone has not fetched is refused.
+    gh = _fake_gh(
+        tmp_path, json.dumps({"baseRefName": "gone", "number": 7, "state": "OPEN"})
+    )
+    with pytest.raises(RuntimeError, match="not in this clone"):
+        forecast.resolve_base(repo, None, gh)
+    # No gh, no pull request, a closed one: the upstream is the branch's own
+    # copy, so the forecast asks for --base instead of comparing with it.
+    closed = json.dumps({"baseRefName": "main", "number": 7, "state": "MERGED"})
+    for gh in (
+        None,
+        _fake_gh(tmp_path, "no pull request", 1),
+        _fake_gh(tmp_path, closed),
+    ):
+        with pytest.raises(RuntimeError, match="own copy on its remote.*--base"):
+            forecast.resolve_base(repo, None, gh)
+    # An upstream that is another branch is the base.
+    subprocess.run(
+        ["git", "config", "branch.feature.merge", "refs/heads/main"],
+        cwd=repo,
+        check=True,
+    )
+    assert forecast.resolve_base(repo, None, None) == (
+        main,
+        "origin/main",
+        "the upstream branch",
+    )
 
 
 def test_a_job_without_a_log_is_reported_as_such(tmp_path, monkeypatch) -> None:

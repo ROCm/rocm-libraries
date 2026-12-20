@@ -26,9 +26,13 @@ What it runs:
   environment, which is why it is run, not imported;
 - with ``--run-standard``, the installed standard-tier entries on this machine.
 
-Base and head. The base is ``--base REF``, by default the merge base of
-``HEAD`` with its upstream branch. Each finding is *introduced* by this branch
-or *already on the base*:
+Base and head. The base is the merge base of ``HEAD`` with ``--base REF``;
+without it, with the base branch of the branch's open pull request (``gh pr
+view``, on the branch's remote), else with its upstream branch unless that is
+the branch's own copy on its remote (after ``git push -u``: comparing the
+branch with itself would find nothing); else the forecast asks for ``--base``
+(exit status 2). The report and ``--json`` say which base and how it was
+chosen. Each finding is *introduced* by this branch or *already on the base*:
 
 - with ``--base-install DIR``, a provider install of the base, exactly: the
   check runs there too, with that install's own times, and a finding is on the
@@ -1221,15 +1225,86 @@ def _diff_lines(repo: Path, base: str) -> list[str]:
     return registration_lines(_git(repo, "diff", "-U0", base, "--", provider))
 
 
-def _default_base(repo: Path) -> str:
+def _git_or_none(repo: Path, *arguments: str) -> str | None:
     try:
-        upstream = _git(repo, "rev-parse", "--abbrev-ref", "@{upstream}").strip()
-    except subprocess.CalledProcessError as error:
-        raise RuntimeError(
-            "ci_forecast failed - HEAD has no upstream branch, expected one or "
-            "--base REF"
-        ) from error
-    return _git(repo, "merge-base", "HEAD", upstream).strip()
+        return _git(repo, *arguments).strip() or None
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _pull_request_base(repo: Path, gh: Sequence[str]) -> tuple[str, str] | None:
+    """``(base branch, pull request number)`` of the open pull request of
+    the checked-out branch, as ``gh`` (a command) reports it, or None."""
+    try:
+        result = subprocess.run(
+            [*gh, "pr", "view", "--json", "baseRefName,number,state"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        viewed = json.loads(result.stdout)
+    except ValueError:
+        return None
+    if viewed.get("state") != "OPEN" or not viewed.get("baseRefName"):
+        return None
+    return viewed["baseRefName"], str(viewed.get("number", "?"))
+
+
+def resolve_base(
+    repo: Path, explicit: str | None, gh: Sequence[str] | None
+) -> tuple[str, str, str]:
+    """``(base commit, base ref, how it was chosen)``: ``explicit``
+    (``--base``); else the base branch of the branch's open pull request
+    (``gh``, a command, or None when there is none) on the branch's remote;
+    else its upstream, unless the upstream is the branch's own copy on a
+    remote (pushed with ``-u``), which would compare the branch with itself.
+    The commit is the merge base of HEAD and the ref. Raises RuntimeError
+    when none applies."""
+    if explicit:
+        ref, how = explicit, "--base"
+    else:
+        branch = _git_or_none(repo, "symbolic-ref", "--short", "-q", "HEAD")
+        remote = (
+            _git_or_none(repo, "config", f"branch.{branch}.remote") if branch else None
+        )
+        merge = (
+            _git_or_none(repo, "config", f"branch.{branch}.merge") if branch else None
+        )
+        ref = how = None
+        upstream = "not set"
+        found = _pull_request_base(repo, gh) if gh and branch else None
+        if found is not None:
+            name, number = found
+            ref = f"{remote if remote and remote != '.' else 'origin'}/{name}"
+            if _git_or_none(repo, "rev-parse", "--verify", "-q", ref) is None:
+                raise RuntimeError(
+                    f"ci_forecast failed - the base {ref} of pull request #{number} "
+                    "is not in this clone, expected it fetched (git fetch) or --base REF"
+                )
+            how = f"the base branch of pull request #{number} (gh)"
+        elif branch and merge:
+            own = merge.removeprefix("refs/heads/") == branch and remote != "."
+            if own:
+                upstream = "the branch's own copy on its remote"
+            else:
+                ref = _git_or_none(repo, "rev-parse", "--abbrev-ref", "@{upstream}")
+                how = "the upstream branch"
+                upstream = "not found"
+        if ref is None:
+            raise RuntimeError(
+                "ci_forecast failed - no base to compare with: no open pull request "
+                f"found (gh), and the upstream is {upstream}, expected --base REF (the branch the pull request targets, "
+                "e.g. --base origin/<target branch>)"
+            )
+    sha = _git(repo, "merge-base", "HEAD", ref).strip()
+    return sha, ref, how
 
 
 def forecast(arguments: argparse.Namespace) -> int:
@@ -1249,8 +1324,10 @@ def _forecast(arguments: argparse.Namespace, created: list[Path]) -> int:
     tool = _relative(Path(__file__), repo)
     install_text = str(arguments.install)
     ctest_dir = _ctest_dir(arguments.install)
-    base = arguments.base or _default_base(repo)
-    base_sha = _git(repo, "rev-parse", base).strip()
+    gh = shutil.which("gh")
+    base_sha, base_ref, base_how = resolve_base(
+        repo, arguments.base, [gh] if gh else None
+    )
     head_sha = _git(repo, "rev-parse", "HEAD").strip()
     changed, clean = _changed_paths(repo, base_sha)
     rocke_prefix = ROCKE_DIR.relative_to(repo).as_posix() + "/"
@@ -1448,6 +1525,7 @@ def _forecast(arguments: argparse.Namespace, created: list[Path]) -> int:
     }[mode]
     header = [
         f"CI forecast for {head_sha[:11]} against base {base_sha[:11]} ({len(changed)} changed files)",
+        f"base: {base_ref} at {base_sha[:11]}, chosen by {base_how}",
         f"install: {ctest_dir}",
         f"base comparison: {mode_text}",
         "hooks: "
@@ -1482,6 +1560,8 @@ def _forecast(arguments: argparse.Namespace, created: list[Path]) -> int:
         report = {
             "head": head_sha,
             "base": base_sha,
+            "base_ref": base_ref,
+            "base_chosen_by": base_how,
             "base_comparison": mode,
             "install": str(ctest_dir),
             "hooks": (
