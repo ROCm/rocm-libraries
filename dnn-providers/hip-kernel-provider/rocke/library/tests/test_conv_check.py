@@ -8,9 +8,14 @@ mapping. No GPU, no build, no pytest subprocess."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
+import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -631,6 +636,56 @@ def test_the_attestation_names_the_revision_the_run_started_on(
     assert conv_check.main(arguments) == 0
     summary = json.loads((out / "summary.json").read_text())
     assert summary["commit"] == "started-on"
+
+
+def test_an_interrupt_stops_the_test_processes_and_starts_no_other(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conv_check, "_STOPPING", threading.Event())
+    # A test process that started a process of its own (a worker, a pool).
+    grandchild = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+        f"open({str(grandchild)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(600)\n"
+    )
+    sleeper = conv_check._Process(
+        "sleeper",
+        [sys.executable, "-c", code],
+        tmp_path,
+        dict(os.environ),
+        tmp_path / "sleeper.log",
+    )
+    thread = threading.Thread(target=conv_check._run, args=(sleeper,))
+    thread.start()
+    deadline = time.monotonic() + 60
+    while not grandchild.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    with pytest.raises(KeyboardInterrupt):
+        conv_check._stop_children(signal.SIGTERM)
+    thread.join(timeout=60)
+    assert not thread.is_alive() and sleeper.code != 0
+    if os.name == "posix":
+        pid = int(grandchild.read_text())
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("the test process's own child outlived the run")
+    later = conv_check._Process(
+        "later",
+        [sys.executable, "-c", "pass"],
+        tmp_path,
+        dict(os.environ),
+        tmp_path / "later.log",
+    )
+    assert conv_check._run(later).code == conv_check._INTERRUPTED
+    assert "not started" in later.log.read_text()
 
 
 def test_an_import_closure_that_cannot_be_read_is_unknown(tmp_path):
