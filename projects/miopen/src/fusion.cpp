@@ -1125,10 +1125,17 @@ miopenStatus_t FusionPlanDescriptor::Compile(const Handle& handle)
             const auto id = solver::Id{sol->solution_id};
 
             GetAllFusionSolvers().FindById(id, [&](auto solver) {
-                const auto ctx      = FusionContext{handle};
-                auto db_getter      = MakeConvDbGetter(ctx);
-                const auto solution = solver::FindSolution(
+                auto ctx                   = FusionContext{handle};
+                ctx.do_search              = false;
+                ctx.disable_search_enforce = true;
+                auto db_getter             = MakeConvDbGetter(ctx);
+                const auto solution        = solver::FindSolution(
                     solver, ctx, fusion_problem, db_getter, {}); // auto tune is not expected here
+                if(!solution.Succeeded() || !solution.invoker_factory.has_value())
+                {
+                    MIOPEN_LOG_I("Failed to find fusion solution for solver " << id.ToString());
+                    return;
+                }
                 auto invoker =
                     handle.PrepareInvoker(*solution.invoker_factory, solution.construction_params);
                 // We register the invoker below
