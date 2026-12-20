@@ -15,7 +15,10 @@ The catalog is rocKE's gfx1250 wgrad dispatcher list,
 default LLVM flavor. It was selected from gfx1250 timings of every cached wgrad kernel on
 a corpus of 1102 fp16 and bf16 wgrad convolution graphs: on every graph its fastest
 instance runs at 95% or more of the speed of the fastest kernel measured there (geomean
-0.997), and each instance's fp16/bf16 twin is in the set too. The direct kernels were timed
+0.997), and each instance's fp16/bf16 twin is in the set too. The fp16 implicit-GEMM
+kernels were re-timed at the fp16 split-K cap below on every graph whose single-stage
+degree the cap changes, and the 6 kernels (with their bf16 twins) that restore the 95%
+floor there were added to the set. The direct kernels were timed
 as the engine runs them: the zero-fill of their fp32 workspace and the fold or cast into
 the 16-bit dW are part of each call.
 
@@ -23,8 +26,8 @@ Instances per dtype (the same in fp16 and bf16; helpers not counted):
 
 | Family | Instances |
 | --- | ---: |
-| `implicit_gemm` (10 of them `async_dma`) | 38 |
-| `direct_wgrad` | 20 |
+| `implicit_gemm` (10 of them `async_dma`) | 43 |
+| `direct_wgrad` | 21 |
 | `direct_wgrad_small_c` | 13 |
 | `direct_depthwise_wgrad` | 12 |
 | `direct_wgrad_wmma` | 5 |
@@ -32,9 +35,9 @@ Instances per dtype (the same in fp16 and bf16; helpers not counted):
 | `direct_depthwise_wgrad_wmma` | 4 |
 | `direct_wgrad_small_k` | 4 |
 | `direct_wgrad_dw_cols` | 1 |
-| **Total** | **102** |
+| **Total** | **108** |
 
-The enumerate tool adds 9 fold and reduce helpers per dtype, 111 kernels per KDP.
+The enumerate tool adds 9 fold and reduce helpers per dtype, 117 kernels per KDP.
 
 Unlike gfx950, `async_dma` implicit-GEMM instances are packaged: their A/B loaders have
 no vector width (the identity's `vector_size_a`/`_b` are null, carried as 0 in the KDP),
@@ -121,8 +124,8 @@ The UED binds a trained `sort_kernel_catalog` ranker under the `default` key, af
 pack's native score (`heuristics/<ued id>/sort_kernel_catalog/default/tflops/`, `model.bin`
 in DVC through `heuristics.dvc`). It is a gradient-boosted tree ranker on measured TFLOPS,
 trained on gfx1250 measurements of every instance each graph admits (`uhd_gen generate
---collect-only`) over the 1102-shape selection corpus and a `hipdnn_corpus_gen` set of the
-engine's served shapes, with a fixed fifth of each held out and validated on the device
+--collect-only`) over the 1102-shape selection corpus, a `hipdnn_corpus_gen` set of the engine's served
+shapes and a set of grouped shapes, with a fixed fifth of each held out and validated on the device
 before it was bound. Retrain it after any change to the catalog's families or knobs, or to
 the split-K policy (the degree changes what a kernel's timing means), as the gfx950 page
 describes.

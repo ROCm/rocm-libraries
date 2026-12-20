@@ -304,12 +304,12 @@ def test_the_native_gfx1250_knob_fields_are_the_adapters():
 #: read from the bundle, so a retrain must update this table and a catalog edit
 #: the ranker never saw fails.
 _TRAINED_RANKERS = {
-    "2fe72d94-842a-4e62-b83d-15dc4c341c03": {
+    "d438592e-3899-44ec-87f3-45c89a0194bc": {
         "catalog_ids_sha256": (
-            "4eaab3ab806744c4a759f4892173342b9961ba7b56ad3c30baf632d2c415fddb"
+            "f46d4d589095b3f29db93970ddcb0723ab46a6b2c152acfe230ba2b38052bb85"
         ),
-        "model_md5": "c137f87eaf0dd69853f7f5f2dd5ea358",
-        "model_size": 676312,
+        "model_md5": "9b44c18c7212debf97088b1c284963bb",
+        "model_size": 642936,
     },
 }
 
