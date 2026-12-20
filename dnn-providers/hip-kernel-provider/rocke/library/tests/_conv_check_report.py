@@ -42,6 +42,8 @@ __all__ = [
 # teardown raised, its process ended before it did, or it got no result.
 FAILED_STATES = frozenset({*FAILED_OUTCOMES, "unfinished", "no result"})
 _ARCH = re.compile(r"\bgfx[0-9a-f]+\b")
+# The per-instance budget check (L1): its budgets hold for one compiler.
+_BUDGET_CHECK = "library/tests/test_conv_instance_health.py::"
 # Most of a reason that varies per case (shapes, values); grouping drops it.
 _VARYING = re.compile(r"\d+")
 
@@ -332,6 +334,17 @@ def attestation(summary: Mapping) -> str:
         ]
         if len(failures) > 20:
             lines.append(f"  - ... {len(failures) - 20} more in summary.json")
+        budget = sum(
+            failure["node_id"].startswith(_BUDGET_CHECK) for failure in failures
+        )
+        compiler = platform.get("compiler")
+        if budget and compiler and not compiler.get("blessed"):
+            lines.append(
+                f"  - **{budget} of them are per-instance budget checks (L1) under a "
+                "compiler the budgets are not blessed for**: their verdicts are "
+                "this compiler's (strict rule, its code), not CI's; rerun them "
+                "under the CI-matched compiler before reading a kernel regression"
+            )
     unexpected = [g for g in summary["skip_groups"] if not g["expected"]]
     if unexpected:
         lines.append(f"- unexpected skips ({sum(g['count'] for g in unexpected)}):")
