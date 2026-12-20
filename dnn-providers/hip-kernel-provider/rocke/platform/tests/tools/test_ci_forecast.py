@@ -157,9 +157,10 @@ def test_a_base_install_judges_by_how_bad_the_base_is() -> None:
     assert _origins(forecast.classify([_grown(13)], base, "base-install")) == [
         "introduced"
     ]
-    assert _origins(forecast.classify([head[3]], base, "base-install")) == [
-        "introduced"
-    ]
+    # A shard over its limit on the base stays the base's when the head is
+    # slower still; the reason gives the difference.
+    (worse,) = forecast.classify([head[3]], base, "base-install")
+    assert worse.origin == "base" and "+20.0 s" in worse.basis
 
 
 def test_the_approximation_judges_an_entry_by_what_the_change_touches() -> None:
@@ -169,6 +170,9 @@ def test_the_approximation_judges_an_entry_by_what_the_change_touches() -> None:
     assert _origins(classified) == ["base", "introduced", "base"]
     assert "test_b.py" in classified[1].basis
     assert _origins(forecast.classify([_shard(570)], [_shard(560)], "approximate")) == [
+        "base"
+    ]
+    assert _origins(forecast.classify([_shard(570)], [], "approximate")) == [
         "introduced"
     ]
     with pytest.raises(ValueError, match="mode="):
@@ -532,3 +536,19 @@ def test_an_interrupted_forecast_removes_its_scratch_directory(
     with pytest.raises(KeyboardInterrupt):
         forecast.forecast(None)
     assert not scratch.exists()
+
+
+def test_a_shard_over_its_limit_on_the_base_is_the_bases_at_the_boundary() -> None:
+    # Budget 540 s: the base projects 540.4 s (printed 540), the head 540.8 s
+    # (printed 541). Both are over, so the finding is the base's.
+    (judged,) = forecast.classify([_shard(540.8)], [_shard(540.4)], "base-install")
+    assert judged.origin == "base"
+    assert "540.8 s, +0.4 s" in judged.basis
+    # As the check prints them, in whole seconds: 541 against 540.
+    assert _origins(
+        forecast.classify([_shard(541)], [_shard(540)], "base-install")
+    ) == ["base"]
+    # The same shard within its limit on the base (no base finding): the
+    # branch put it over.
+    (judged,) = forecast.classify([_shard(540.8)], [], "base-install")
+    assert judged.origin == "introduced"

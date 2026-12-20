@@ -143,9 +143,6 @@ INTRODUCED = "introduced"
 ON_BASE = "base"
 # The device targets the pull-request CI runs the standard tier on.
 CI_DEVICE_TARGETS = (("gfx942", "Linux"), ("gfx110X", "Windows"))
-# A shard or entry projection counts as worse on the head than on the base only
-# when it is at least this much slower; the check prints whole seconds.
-_SECONDS_TOLERANCE = 0.5
 # The ctest -V prefix of an entry's output line.
 _CTEST_PREFIX = re.compile(r"^\d+: ")
 # The FAIL texts of check_entry_times.py, one pattern per kind of finding.
@@ -277,7 +274,9 @@ def parse_check_output(text: str) -> CheckOutput:
 
 def _base_has_it(finding: Finding, base: Mapping[str, Finding]) -> str | None:
     """Why ``finding`` is already on the base (``base``: its findings by key),
-    or ``None`` when the head has it and the base has not, or has it less."""
+    or ``None`` when the head has it and the base has not, or (a test count)
+    has it less. A time over its limit on the base is the base's even when the
+    head's is larger; the difference is in the reason."""
     other = base.get(finding.key)
     if other is None:
         return None
@@ -286,9 +285,16 @@ def _base_has_it(finding: Finding, base: Mapping[str, Finding]) -> str | None:
             return None
         return f"the base selects {other.collected} tests too"
     if finding.seconds is not None and other.seconds is not None:
-        if finding.seconds > other.seconds + _SECONDS_TOLERANCE:
-            return None
-        return f"the base projects {other.seconds:.0f} s"
+        # Over its limit on the base too: the base's, however much the
+        # branch adds (the check prints whole seconds, so a fraction of a
+        # second can round to one more).
+        delta = finding.seconds - other.seconds
+        worse = (
+            f"; the head projects {finding.seconds:g} s, {delta:+.1f} s"
+            if delta > 0
+            else ""
+        )
+        return f"the base is over its limit too, at {other.seconds:g} s{worse}"
     return "the base has it"
 
 
