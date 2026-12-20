@@ -44,8 +44,18 @@ can never add or remove a served cell.
   which is why the sweep has an engine-pinned lane (`--dense-engine-pin`).
 - **Not offered.** Persistent dense kernels: the grid is sized from the device CU count, which
   no hipDNN request carries (`DENSE_PERSISTENT` in `dispatch/attention_bwd/hipdnn.py`).
-- **Today the packs are empty.** No tuned dense key is admissible yet, so no dense kernel
-  ships; `hipdnn_catalog.dense_declines(arch)` gives the reason per key.
+- **Which keys ship.** A tuned dense key becomes a catalog row when it is admissible
+  (`hipdnn_catalog.dense_declines(arch)` gives the reason for a key that is not), and it stays
+  in the tuned table only if, timed through this engine on the device, the dense kernel is the
+  fastest main candidate of its graph at every measured batch: faster than the engine's own
+  pick and than every tuned general kernel of the class. A key that wins only at some batches
+  is not shipped, because admission cannot follow the batch and the acceptance is per shape.
+  In practice the keys that pass are in classes the general tuned table does not cover.
+  `descriptor-packaging/training/attention_general_bwd/scripts/dense_graphs.py` makes the
+  graphs that reach each dense row; the measured results are in the PR description, not here.
+- **Who serves it.** The native score ranks the engine's own (general) pick first, so a dense
+  kernel is served where the trained main-slot ranker picks it. Without a bound model the
+  engine serves general on every shape.
 
 ## Main-slot ranking
 
@@ -54,12 +64,9 @@ The main slot's `sort_kernel_catalog` binds the native scorer as `default`
 the engine's own pick (rocKE's policy, the most specific tuned entry else the class default)
 first, then priority and id. The prep slot has one candidate per graph and no ranker.
 
-**No trained model is bound today.** The main slot's KMD gained the `family` and dense shape
-fields and the `family_id` knob, which changed every arch's catalog fingerprint and took the
-knob vector from seven to eight, so the gfx942 and gfx950 models trained before that no longer
-match the catalog they were trained on. The slot ranks by its native score until they are
-retrained and bound again in `descriptor-packaging/tools/general_bwd_trained_rankers.yaml`.
-The description below is of those models, and is what a retrain reproduces.
+A trained model is bound per arch (`descriptor-packaging/tools/general_bwd_trained_rankers.yaml`),
+trained on the catalog with its dense rows: the `family_id` knob is what lets it choose dense
+against general for a shape.
 
 A bound model lives under
 `heuristics/0bd5a4d5-70c4-4e48-9da8-6edc0f174b06/main/sort_kernel_catalog/<arch>/`:

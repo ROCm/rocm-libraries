@@ -18,18 +18,21 @@ when run on data you measure or are given.
 
 | | gfx942 | gfx950 |
 | --- | --- | --- |
-| Run name (`train.py` first argument) | `v2_gfx942` | `v3_gfx950` |
-| UHD id | `10c3f054-934d-4c8d-98ca-f8c9111c8009` | `8b6c4f63-6c5a-4206-941a-da5c14a10aff` |
-| `model.bin` md5 | `9a8f1a23b48d66f1d12a3f51f2d1f49f` | `d64a0eee5491dfe8a3957b3f8df65e7c` |
-| Graphs / measured rows | 2672 / 4075 | 4672 / 9043 |
-| Held-out graphs (all / with more than one candidate) | 700 / 254 | 1202 / 663 |
-| Held-out list | `heldout/heldout_v2_gfx942.tsv` | `heldout/heldout_v3_gfx950.tsv` |
+| Run name (`train.py` first argument) | `v3_gfx942` | `v4_gfx950` |
+| UHD id | `26c3ff71-58b9-4d2a-ae3e-de0e6e493156` | `a8c5f10c-0917-4aab-a2e3-eb7c1b26e5d9` |
+| `model.bin` md5 | `5944eb7f13f0273f6caba091944d11f8` | `821a259d554a1d7c0307054661178840` |
+| Graphs / measured rows | 3111 / 5170 | 4761 / 9267 |
+| Held-out graphs (all / with more than one candidate) | 755 / 362 | 1150 / 632 |
+| Held-out list | `heldout/heldout_v3_gfx942.tsv` | `heldout/heldout_v4_gfx950.tsv` |
 | Extra features beyond `train.py`'s default list | `main.mask_class`, `main.main_block_n`, `main.tuning_key`, `q.numel`, `k.numel` | `main.mask_class` |
 
 Both models are `tree_data`, trained with `--eval-fraction 0.25 --seed 20261118`, target
 `robustMeanMs` (min), main slot only. The labeled dataset is what `uhd_gen dataset add`
 produced from the merged sweep CSV; that CSV is every sweep CSV of the sets below with THD,
-empty and duplicate graphs dropped (none were).
+empty and duplicate graphs dropped (15 duplicates on gfx942, 5 on gfx950: a dense-set graph
+that a census graph already holds), and with the rows of dense kernels the catalog no longer
+ships removed (the sets were swept before the dense keys were cut to the measured winners, see
+"Dense graphs").
 
 ### Graph sets
 
@@ -44,24 +47,51 @@ exactly one set.
 | `corpus_gfx950_seed20261120_count2000.tar.gz` | gfx950 | `sweep.sh gfx950 <out> --count 2000 --seed 20261120` |
 | `corpus_gfx950_seed20261121_count2000_excluding_seed20261120.tar.gz` | gfx950 | `--count 2000 --seed 20261121 --exclude-corpus <the seed 20261120 corpus>` (the generator reported 200 graphs already in the excluded corpus) |
 | `census_gfx950.tar.gz` | gfx950 | `census_graphs.py gfx950`, then `graph_json_to_fb` |
+| `dense_gfx942.tar.gz` | gfx942 | `dense_graphs.py gfx942`, twice (see "Dense graphs"), then `graph_json_to_fb` (454 graphs) |
+| `dense_gfx950.tar.gz` | gfx950 | `dense_graphs.py gfx950`, twice, then `graph_json_to_fb` (94 graphs) |
 
-gfx942 trained on the first two sets, gfx950 on the last three. The census generator is
+gfx942 trained on its three sets, gfx950 on its four. The census generator is
 deterministic: it reproduces the tracked census JSON byte for byte. The tarballs are the
-exact graphs that were swept, so use them in preference to regenerating the corpus sets, whose
-content depends on the engine and plugin build that filtered them.
+exact graphs that were swept, so use them in preference to regenerating the corpus and dense
+sets, whose content depends on the engine and plugin build that filtered them (corpus) or on
+the dense rows of the catalog (dense).
+
+### Dense graphs
+
+A dense kernel serves one exact shape and band, so the census and generated sets reach a
+dense row only by chance. `dense_graphs.py <arch> <dir>` writes, for every dense row of the
+catalog, the row's own shape and band at each batch the engine offers the row at, so every
+graph has the engine's general pick and the dense kernel as candidates (and any tuned
+general kernel of the class beside them).
+
+The dense sets hold two generations, and each tarball carries one index per generation:
+
+1. Batches 1, 2, 4, 8, 16 and 32 for every dense key the measurement campaign earned (62 on
+   gfx942, 16 on gfx950). This is the set the dense keys were judged on: a key stayed in the
+   tuned table only where the dense kernel was the fastest main candidate of its graph at
+   every one of these batches. The graphs of a key that was cut stay in the set as ordinary
+   general-family graphs.
+2. Batches 3, 6, 12, 24, 48 and 64 for the keys that stayed (23 on gfx942, 1 on gfx950), so
+   the ranker sees a dense candidate away from the batches it was judged on.
+
+A file name starts with the row's index in the catalog of its generation, so the two
+generations number the rows differently. The kernel name that follows is what identifies the
+row.
 
 ### Tool revisions
 
-- `uhd_gen`, `hipdnn_bench`, `hipdnn_corpus_gen`, `hipdnn_uhd_features` and the hipDNN backend:
-  rocm-libraries `00cec915b4f` (the commit this work branched from). Nothing under
-  `projects/hipdnn` other than `tools/IngestorGenerator` changed on the branch up to the
-  training runs, so the branch commits the sweeps and training ran at use the same tools.
-  `sdpa_bwd.opmeta.json` sha256 `6c1118324dbfcb493e794da3a6ffde78efc766ed0a140b7ebd6093c89bd9b2f2`.
+- The corpus sets were generated at rocm-libraries `00cec915b4f` with
+  `sdpa_bwd.opmeta.json` sha256
+  `6c1118324dbfcb493e794da3a6ffde78efc766ed0a140b7ebd6093c89bd9b2f2`, and are reused as
+  they are. `uhd_gen`, `hipdnn_bench`, `hipdnn_uhd_features` and the hipDNN backend of the
+  sweeps and training runs are those of the commit that installed the models (develop
+  `e081a989b51` plus this engine's dense overlay).
 - Engine under test: the branch's `hipkernel:AttentionGeneralBwd` with its candidate catalog:
   UED `0bd5a4d5-70c4-4e48-9da8-6edc0f174b06`, main KMD `b0b95d84-8486-40a6-81d4-c03d0283e809`;
-  UMDs `698459c2-1236-4ce8-b4f8-c9b6d5bb51d8` and `80ad9fa8-e5bb-4588-a85c-125eb0850815`
-  (gfx942), `3264bf6f-48fc-4dbe-8c84-360df8607488`, `698459c2-...` and
-  `894b32dd-3edf-4d50-9f57-10135ae81339` (gfx950). The models' `trained_against` records
+  UMDs `698459c2-1236-4ce8-b4f8-c9b6d5bb51d8`, `80ad9fa8-e5bb-4588-a85c-125eb0850815` and
+  `35259eec-acba-4744-9c43-8f57cfdba848` (gfx942), `3264bf6f-48fc-4dbe-8c84-360df8607488`,
+  `698459c2-...`, `894b32dd-3edf-4d50-9f57-10135ae81339` and
+  `af870a26-2617-4a80-ae02-d94913b057d8` (gfx950). The models' `trained_against` records
   these, and `descriptor-packaging/tools/general_bwd_trained_rankers.yaml` records the catalog
   fingerprint each was trained on: a change to any main kernel needs a new sweep and a retrain.
 - Build and run on the same checkout. A `uhd_gen` newer than the `hipdnn_uhd_features` in
@@ -95,7 +125,9 @@ scheduler; `train.py` is CPU only.
    generated set, or `python scripts/census_graphs.py <arch> <dir>` and
    `graph_json_to_fb <fb dir> <dir>/json/*.json` for the census set (a
    single-file tool: `scripts/graph_json_to_fb.cpp` includes the hipDNN flatbuffers SDK's
-   `utilities/json/Graph.hpp` and nlohmann/json).
+   `utilities/json/Graph.hpp` and nlohmann/json). `python scripts/dense_graphs.py <arch> <dir>
+   [--batches ...]` makes a dense set the same way, from the dense rows of the current
+   catalog.
 3. Time every candidate: `HIPDNN_BUILD=BUILD scripts/sweep.sh <arch> <out> --corpus <set dir>`
    writes one CSV per graph. (The raw sweep directories of the shipped runs are not stored, and
    neither are the labeled merged CSVs.)
@@ -107,7 +139,8 @@ scheduler; `train.py` is CPU only.
    SHA-256 of the graph key, so the same data, seed and fraction give the same list as
    `heldout/`.
 6. Judge offline: `scripts/native_eval.py <dir>` scores the model against the engine's own pick
-   (tuning key and head pack equal to the graph-bound tokens) on the held-out graphs.
+   (the general-family candidate whose tuning key and head pack equal the graph-bound tokens)
+   on the held-out graphs.
 7. Judge at runtime (Stage V): `scripts/stagev_prep.py <arch> <dir> <stage V dir> --build BUILD
    <graph dir>...` builds a native and a model descriptor tree and the held-out graph list;
    `HIPDNN_BUILD=BUILD scripts/stagev.sh <arch> <stage V dir>` times each tree twice with

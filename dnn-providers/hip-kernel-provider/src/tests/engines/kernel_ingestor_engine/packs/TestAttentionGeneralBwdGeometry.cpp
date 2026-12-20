@@ -109,6 +109,26 @@ PlanInput representativeInput(const generated::Representative& representative)
     return in;
 }
 
+/// The input a dense @p row's @p representative stands for: every data tensor packed in the
+/// layout the row's kernel was compiled for.
+PlanInput denseRowInput(const generated::Representative& representative,
+                        const generated::CatalogRow& row)
+{
+    PlanInput in = representativeInput(representative);
+    if(row.layout == generated::Layout::BSHD)
+    {
+        const int64_t d = representative.headSize;
+        for(std::size_t i = 0; i < general_bwd::DATA_OPERANDS; ++i)
+        {
+            const auto operand = general_bwd::DATA[i];
+            const int64_t h = general_bwd::detail::headsOf(in, operand);
+            const int64_t s = general_bwd::detail::seqOf(in, operand);
+            in.strides[i] = {s * h * d, d, h * d, 1};
+        }
+    }
+    return in;
+}
+
 Plan planOf(std::variant<Plan, general_bwd::Decline> result)
 {
     if(const auto* decline = std::get_if<general_bwd::Decline>(&result))
@@ -156,11 +176,30 @@ TEST(TestAttentionGeneralBwdGeometry, EveryRepresentativeResolvesToItsOwnCatalog
     std::size_t resolved = 0;
     for(const auto& representative : generated::REPRESENTATIVES)
     {
+        const auto& row = generated::CATALOG.at(representative.row);
+        if(row.family == generated::Family::DENSE)
+        {
+            // A dense row is a candidate beside the engine's pick, never the pick itself: the
+            // selection its kernel states reaches it, on a request packed in its own layout.
+            const auto in = denseRowInput(representative, row);
+            EXPECT_EQ(general_bwd::denseLayoutOf(in), row.layout) << row.mainKernel;
+            const auto result = general_bwd::resolvePlan(
+                in, general_bwd::archTraitsOf(row.arch), selectionOf(row));
+            const auto* plan = std::get_if<Plan>(&result);
+            ASSERT_NE(plan, nullptr)
+                << "dense row " << representative.row << " (" << row.mainKernel
+                << ") declined: " << std::get<general_bwd::Decline>(result).detail;
+            EXPECT_EQ(plan->row, &row)
+                << "dense row " << representative.row << " resolved to " << plan->row->mainKernel;
+            EXPECT_EQ(general_bwd::proveWorkspace(plan->workspace), "")
+                << "row " << representative.row;
+            ++resolved;
+            continue;
+        }
         if(!representative.reproduces)
         {
             continue;
         }
-        const auto& row = generated::CATALOG.at(representative.row);
         const auto result = general_bwd::resolvePlan(representativeInput(representative),
                                                      general_bwd::archTraitsOf(row.arch));
         const auto* plan = std::get_if<Plan>(&result);

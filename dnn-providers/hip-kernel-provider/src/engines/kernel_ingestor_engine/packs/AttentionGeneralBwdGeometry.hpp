@@ -761,6 +761,63 @@ inline std::array<int64_t, 3> denseBandFields(int64_t left, int64_t right, bool 
     return {left + 2, right + 2, bottomRight ? int64_t{2} : int64_t{1}};
 }
 
+/// The dense layout every data tensor of @p in is packed in, or NONE when they are not all
+/// packed in the same one (rocKE's `_dense_layout_of` over the Q side and the K/V side, which
+/// `dense_bwd_eligibility` requires to agree). BHSD is tried first, as rocKE tries it.
+inline generated::Layout denseLayoutOf(const PlanInput& in)
+{
+    std::optional<generated::Layout> layout;
+    for(const auto tensor : DATA)
+    {
+        const int64_t h = detail::headsOf(in, tensor);
+        const int64_t s = detail::seqOf(in, tensor);
+        const int64_t d = in.headSize;
+        const auto sd = detail::mul(s, d);
+        const auto hd = detail::mul(h, d);
+        const auto hsd = sd ? detail::mul(h, *sd) : std::nullopt;
+        if(!sd || !hd || !hsd)
+        {
+            return generated::Layout::NONE;
+        }
+        const auto& strides = in.stridesOf(tensor);
+        generated::Layout kind = generated::Layout::NONE;
+        if(strides == std::array<int64_t, 4>{*hsd, *sd, d, 1})
+        {
+            kind = generated::Layout::BHSD;
+        }
+        else if(strides == std::array<int64_t, 4>{*hsd, d, *hd, 1})
+        {
+            kind = generated::Layout::BSHD;
+        }
+        if(kind == generated::Layout::NONE || (layout.has_value() && *layout != kind))
+        {
+            return generated::Layout::NONE;
+        }
+        layout = kind;
+    }
+    return layout.value_or(generated::Layout::NONE);
+}
+
+/// Why the request @p in cannot take the dense route at all, or empty when it can (rocKE's
+/// `dense_bwd_eligibility`; the head sizes it names are the ones the catalog has rows for).
+inline std::string denseIneligibility(const PlanInput& in)
+{
+    if(in.thd || denseLayoutOf(in) == generated::Layout::NONE
+       || in.tensorAlignment < generated::DENSE_MIN_ALIGNMENT)
+    {
+        return "the tensors are not all packed in one dense layout at the dense alignment";
+    }
+    if(in.padding)
+    {
+        return "the request carries sequence lengths";
+    }
+    if(in.hK != in.hV)
+    {
+        return "K and V differ in head count";
+    }
+    return "";
+}
+
 inline const generated::CatalogRow* catalogRowFor(const RowKey& key, const ArchTraits& traits)
 {
     for(const auto& row : generated::CATALOG)
@@ -1359,6 +1416,11 @@ struct Selection
     int64_t numQueryHeads = 0;
     int64_t numKvHeads = 0;
     generated::Layout layout = generated::Layout::NONE;
+    // The band a dense candidate was compiled for, as denseBandFields() encodes it. Zero is
+    // the general wildcard.
+    int64_t denseBandLeft = 0;
+    int64_t denseBandRight = 0;
+    int64_t denseBandBr = 0;
 };
 
 /// The tuned entry of @p arch named by @p id (the catalog's `tuning_key` code), or nullptr.
@@ -1730,11 +1792,11 @@ inline constexpr std::array<MainTokenSource, generated::MAIN_TOKENS.size()> MAIN
      [](const generated::CatalogRow& r) { return int64_t{r.mainWorklist ? 1 : 0}; }},
     {"main_static_scale", [](const generated::CatalogRow& r) { return r.mainStaticScale; }},
     {"family", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.family); }},
-    {"seqlen_q", [](const generated::CatalogRow& r) { return r.seqlenQ; }},
-    {"seqlen_kv", [](const generated::CatalogRow& r) { return r.seqlenKv; }},
-    {"num_query_heads", [](const generated::CatalogRow& r) { return r.numQueryHeads; }},
-    {"num_kv_heads", [](const generated::CatalogRow& r) { return r.numKvHeads; }},
-    {"layout", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.layout); }},
+    {"dense_seqlen_q", [](const generated::CatalogRow& r) { return r.seqlenQ; }},
+    {"dense_seqlen_kv", [](const generated::CatalogRow& r) { return r.seqlenKv; }},
+    {"dense_num_query_heads", [](const generated::CatalogRow& r) { return r.numQueryHeads; }},
+    {"dense_num_kv_heads", [](const generated::CatalogRow& r) { return r.numKvHeads; }},
+    {"dense_layout", [](const generated::CatalogRow& r) { return static_cast<int64_t>(r.layout); }},
     {"dense_band_left", [](const generated::CatalogRow& r) { return r.denseBandLeft; }},
     {"dense_band_right", [](const generated::CatalogRow& r) { return r.denseBandRight; }},
     {"dense_band_br", [](const generated::CatalogRow& r) { return r.denseBandBr; }},
@@ -1824,12 +1886,23 @@ inline std::variant<Plan, Decline> resolveCandidate(const PlanInput& in,
             "engine policy: the tuned entry was tuned for another performance class (the planner "
             "builds this row)");
     }
-    // A dense kernel bakes its shape into the code object, so it serves that shape alone.
-    if(selection.family == generated::Family::DENSE
-       && (selection.seqlenQ != in.sQ || selection.seqlenKv != in.sKv
-           || selection.numQueryHeads != in.hQ || selection.numKvHeads != in.hK))
+    // A dense kernel serves only a request the dense route takes, and it bakes its shape and
+    // the layout of every tensor into the code object, so it serves that shape and layout alone.
+    if(selection.family == generated::Family::DENSE)
     {
-        return unavailable("the dense candidate was compiled for another shape");
+        if(const auto why = denseIneligibility(in); !why.empty())
+        {
+            return unavailable("the request is not dense-eligible: " + why);
+        }
+        if(selection.layout != denseLayoutOf(in))
+        {
+            return unavailable("the dense candidate was compiled for another layout");
+        }
+        if(selection.seqlenQ != in.sQ || selection.seqlenKv != in.sKv
+           || selection.numQueryHeads != in.hQ || selection.numKvHeads != in.hK)
+        {
+            return unavailable("the dense candidate was compiled for another shape");
+        }
     }
     // The band is compile-time too: it folds into the edge and interior loop bounds, so a
     // kernel built for one band computes the wrong result for another. mask_class is pinned

@@ -220,11 +220,11 @@ constexpr std::array<SlotField, generated::MAIN_TOKENS.size()> MAIN_FIELDS = {{
     {"main_worklist", FieldKind::BOOL},
     {"main_static_scale", FieldKind::STATIC_SCALE},
     {"family", FieldKind::FAMILY},
-    {"seqlen_q", FieldKind::INT},
-    {"seqlen_kv", FieldKind::INT},
-    {"num_query_heads", FieldKind::INT},
-    {"num_kv_heads", FieldKind::INT},
-    {"layout", FieldKind::LAYOUT},
+    {"dense_seqlen_q", FieldKind::INT},
+    {"dense_seqlen_kv", FieldKind::INT},
+    {"dense_num_query_heads", FieldKind::INT},
+    {"dense_num_kv_heads", FieldKind::INT},
+    {"dense_layout", FieldKind::LAYOUT},
     {"dense_band_left", FieldKind::INT},
     {"dense_band_right", FieldKind::INT},
     {"dense_band_br", FieldKind::INT},
@@ -276,19 +276,16 @@ constexpr std::array<Spelling, 2> MASK_CLASS_SPELLINGS = {
     {{"none", codeOf(generated::MaskClass::NONE)}, {"band", codeOf(generated::MaskClass::BAND)}}};
 constexpr std::array<Spelling, 2> DQ_MODE_SPELLINGS = {
     {{"atomic", codeOf(generated::DqMode::ATOMIC)}, {"split", codeOf(generated::DqMode::SPLIT)}}};
-constexpr std::array<Spelling, 2> FAMILY_SPELLINGS
-    = {{{"general", codeOf(generated::Family::GENERAL)},
-        {"dense", codeOf(generated::Family::DENSE)}}};
+constexpr std::array<Spelling, 2> FAMILY_SPELLINGS = {
+    {{"general", codeOf(generated::Family::GENERAL)}, {"dense", codeOf(generated::Family::DENSE)}}};
 // "" is the layout a general kernel states: its strides are read from the request, so it
 // pins none. A dense kernel names the one its code object was built for.
-constexpr std::array<Spelling, 3> LAYOUT_SPELLINGS
-    = {{{"", codeOf(generated::Layout::NONE)},
-        {"bshd", codeOf(generated::Layout::BSHD)},
-        {"bhsd", codeOf(generated::Layout::BHSD)}}};
+constexpr std::array<Spelling, 3> LAYOUT_SPELLINGS = {{{"", codeOf(generated::Layout::NONE)},
+                                                       {"bshd", codeOf(generated::Layout::BSHD)},
+                                                       {"bhsd", codeOf(generated::Layout::BHSD)}}};
 
 template <std::size_t N>
-std::optional<int64_t> spellingCode(const std::array<Spelling, N>& spellings,
-                                    std::string_view text)
+std::optional<int64_t> spellingCode(const std::array<Spelling, N>& spellings, std::string_view text)
 {
     for(const auto& spelling : spellings)
     {
@@ -470,11 +467,11 @@ bool attentionGeneralBwdKernelMatches(const MatchContext& context,
 constexpr SlotField TUNING_KEY_FIELD{"tuning_key", FieldKind::TUNING_KEY};
 constexpr SlotField HEAD_PACK_FIELD{"head_pack", FieldKind::BOOL};
 constexpr SlotField FAMILY_FIELD{"family", FieldKind::FAMILY};
-constexpr SlotField SEQLEN_Q_FIELD{"seqlen_q", FieldKind::INT};
-constexpr SlotField SEQLEN_KV_FIELD{"seqlen_kv", FieldKind::INT};
-constexpr SlotField NUM_QUERY_HEADS_FIELD{"num_query_heads", FieldKind::INT};
-constexpr SlotField NUM_KV_HEADS_FIELD{"num_kv_heads", FieldKind::INT};
-constexpr SlotField LAYOUT_FIELD{"layout", FieldKind::LAYOUT};
+constexpr SlotField SEQLEN_Q_FIELD{"dense_seqlen_q", FieldKind::INT};
+constexpr SlotField SEQLEN_KV_FIELD{"dense_seqlen_kv", FieldKind::INT};
+constexpr SlotField NUM_QUERY_HEADS_FIELD{"dense_num_query_heads", FieldKind::INT};
+constexpr SlotField NUM_KV_HEADS_FIELD{"dense_num_kv_heads", FieldKind::INT};
+constexpr SlotField LAYOUT_FIELD{"dense_layout", FieldKind::LAYOUT};
 constexpr SlotField DENSE_BAND_LEFT_FIELD{"dense_band_left", FieldKind::INT};
 constexpr SlotField DENSE_BAND_RIGHT_FIELD{"dense_band_right", FieldKind::INT};
 constexpr SlotField DENSE_BAND_BR_FIELD{"dense_band_br", FieldKind::INT};
@@ -512,8 +509,8 @@ std::optional<general_bwd::Selection> selectionOf(const KernelDefinition& kernel
     const auto bandRight = encodeField(kernel, DENSE_BAND_RIGHT_FIELD, arch);
     const auto bandBr = encodeField(kernel, DENSE_BAND_BR_FIELD, arch);
     if(!family.has_value() || !sQ.has_value() || !sKv.has_value() || !hQ.has_value()
-       || !hK.has_value() || !layout.has_value() || !bandLeft.has_value()
-       || !bandRight.has_value() || !bandBr.has_value())
+       || !hK.has_value() || !layout.has_value() || !bandLeft.has_value() || !bandRight.has_value()
+       || !bandBr.has_value())
     {
         return std::nullopt;
     }
@@ -540,13 +537,17 @@ enum class Role : uint8_t
     MAIN,
 };
 
-/// The kernarg ABI of one launch kind (`rocke.attn_bwd.v3`).
+/// The kernarg ABI of one launch kind: the general family's (`rocke.attn_bwd.v3`), and the
+/// dense family's main (`rocke.attn_dense_bwd.v1`) and split dQ (`rocke.attn_dense_bwd_dq.v1`)
+/// kernels. A dense row keeps the general prep and convert launches.
 enum class Abi : uint8_t
 {
     PREP,
     MAIN,
     CONVERT,
     DQ,
+    DENSE_MAIN,
+    DENSE_DQ,
 };
 
 template <std::size_t N>
@@ -563,7 +564,8 @@ constexpr bool hasKnownKinds(const std::array<generated::AbiParam, N>& abi)
 }
 
 static_assert(hasKnownKinds(generated::ABI_PREP) && hasKnownKinds(generated::ABI_MAIN)
-                  && hasKnownKinds(generated::ABI_CONVERT) && hasKnownKinds(generated::ABI_DQ),
+                  && hasKnownKinds(generated::ABI_CONVERT) && hasKnownKinds(generated::ABI_DQ)
+                  && hasKnownKinds(generated::ABI_DENSE) && hasKnownKinds(generated::ABI_DENSE_DQ),
               "an ABI parameter has a format letter launch() does not marshal");
 
 /// The argument list a launch marshals, each argument at its natural alignment. Named, so
@@ -598,6 +600,10 @@ std::vector<KernelArgument> signatureOf(Abi abi)
         return signatureOf(generated::ABI_CONVERT);
     case Abi::DQ:
         return signatureOf(generated::ABI_DQ);
+    case Abi::DENSE_MAIN:
+        return signatureOf(generated::ABI_DENSE);
+    case Abi::DENSE_DQ:
+        return signatureOf(generated::ABI_DENSE_DQ);
     default:
         failBadParam("unknown launch ABI");
     }
@@ -615,22 +621,32 @@ std::size_t abiSize(Abi abi)
         return generated::ABI_CONVERT.size();
     case Abi::DQ:
         return generated::ABI_DQ.size();
+    case Abi::DENSE_MAIN:
+        return generated::ABI_DENSE.size();
+    case Abi::DENSE_DQ:
+        return generated::ABI_DENSE_DQ.size();
     default:
         failBadParam("unknown launch ABI");
     }
 }
 
-/// The dQ launch is the split dQ kernel when the plan splits dQ, otherwise the convert.
-Abi abiOf(general_bwd::Launch launch, generated::DqMode dqMode)
+/// The dQ launch is the split dQ kernel when the plan splits dQ, otherwise the convert. A
+/// dense row launches its own main kernel and its own split dQ kernel, each on its own ABI.
+Abi abiOf(general_bwd::Launch launch, const generated::CatalogRow& row)
 {
+    const bool dense = row.family == generated::Family::DENSE;
     switch(launch)
     {
     case general_bwd::Launch::PREP:
         return Abi::PREP;
     case general_bwd::Launch::MAIN:
-        return Abi::MAIN;
+        return dense ? Abi::DENSE_MAIN : Abi::MAIN;
     case general_bwd::Launch::DQ:
-        return dqMode == generated::DqMode::SPLIT ? Abi::DQ : Abi::CONVERT;
+        if(row.dq != generated::DqMode::SPLIT)
+        {
+            return Abi::CONVERT;
+        }
+        return dense ? Abi::DENSE_DQ : Abi::DQ;
     case general_bwd::Launch::CONVERT_DK:
     case general_bwd::Launch::CONVERT_DV:
         return Abi::CONVERT;
@@ -809,12 +825,17 @@ std::vector<bool>
 
 /// The main slot's native order: the engine's own pick first, every other candidate after it
 /// (priority, then id, orders those). A trained ranker replaces it.
+///
+/// The family is part of the pick's identity. A dense kernel has no general tuned key and
+/// packs no heads, so it states the default key and no head pack, which is also what the
+/// default general kernel states: without the family the two would tie and the id would
+/// decide which one an unranked slot serves.
 double attentionGeneralBwdMainScore(const MatchContext& context,
                                     const BoundTokens& bound,
                                     const KernelDefinition& kernel)
 {
     const std::string_view arch = general_bwd::processorOf(context);
-    for(const auto& field : {TUNING_KEY_FIELD, HEAD_PACK_FIELD})
+    for(const auto& field : {TUNING_KEY_FIELD, HEAD_PACK_FIELD, FAMILY_FIELD})
     {
         const auto pick
             = tryGetBoundInt(bound, tokenName(generated::MAIN_TOKEN_PREFIX, field.name));
@@ -1059,6 +1080,16 @@ void launchImage(Abi abi,
         launchWords(
             kernel, stream, words.data(), std::make_index_sequence<generated::ABI_DQ.size()>{});
         return;
+    case Abi::DENSE_MAIN:
+        launchWords(
+            kernel, stream, words.data(), std::make_index_sequence<generated::ABI_DENSE.size()>{});
+        return;
+    case Abi::DENSE_DQ:
+        launchWords(kernel,
+                    stream,
+                    words.data(),
+                    std::make_index_sequence<generated::ABI_DENSE_DQ.size()>{});
+        return;
     default:
         failBadParam("unknown launch ABI");
     }
@@ -1148,7 +1179,7 @@ public:
             {
                 continue;
             }
-            const Abi abi = abiOf(launchPlan.launch, plan.row->dq);
+            const Abi abi = abiOf(launchPlan.launch, *plan.row);
             const std::string name(general_bwd::launchName(launchPlan.launch));
             auto code = ROLE == Role::PREP
                             ? buildLaunchCode(_kpackLoader, context, kernel, launchPlan, abi)

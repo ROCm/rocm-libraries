@@ -97,6 +97,7 @@ __all__ = [
     "attn_dense_bwd_dq_params",
     "build_attention_dense_bwd_dq",
     "dense_dq_static_classes",
+    "supports_attention_dense_bwd_dq",
     "validate_attn_dense_bwd_dq_spec",
 ]
 
@@ -214,6 +215,11 @@ class AttentionDenseBwdDqSpec:
     def masked(self) -> bool:
         left, right, _ = self.band()
         return not (left == -1 and right == -1)
+
+    def catalog_mask_class(self) -> str:
+        """``"none"`` or ``"band"``: the mask class of the compiled band (the hipDNN
+        main-slot KMD field, read as the general dQ spec's accessor reads it)."""
+        return "band" if self.masked else "none"
 
     def strides(self, tensor: str) -> tuple[int, int, int]:
         q_side = tensor in ("q", "o", "do", "dq")
@@ -554,6 +560,18 @@ def emit_dense_bwd_dq(spec: AttentionDenseBwdDqSpec, arch: str, *, sentinel=True
     )  # fmt: skip
     b.ret()
     return b.kernel
+
+
+def supports_attention_dense_bwd_dq(
+    spec: AttentionDenseBwdDqSpec, *, arch: str
+) -> tuple[bool, str]:
+    """``(ok, reason)``: whether :func:`build_attention_dense_bwd_dq` builds
+    ``spec`` on ``arch`` (:func:`validate_attn_dense_bwd_dq_spec`)."""
+    try:
+        validate_attn_dense_bwd_dq_spec(spec, arch)
+    except ValueError as exc:
+        return False, str(exc)
+    return True, ""
 
 
 def build_attention_dense_bwd_dq(spec: AttentionDenseBwdDqSpec, *, arch: str):

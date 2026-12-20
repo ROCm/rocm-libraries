@@ -520,7 +520,21 @@ private:
             const auto tuningKey = alternate.at("tuning_key").get<int64_t>();
             general_bwd::Selection selection;
             selection.headPack = alternate.at("head_pack").get<int64_t>() != 0;
-            if(tuningKey != 0)
+            if(alternate.at("family").get<int64_t>()
+               == static_cast<int64_t>(generated::Family::DENSE))
+            {
+                // A dense alternate states the default key and no head pack, so the kernel
+                // rocKE launches is what names its catalog row.
+                const auto kernel = alternate.at("launches").at(0).at("kernel").get<std::string>();
+                const auto* row = denseRowOf(kernel);
+                if(row == nullptr)
+                {
+                    fail("dense alternate " + kernel + " is not a dense catalog row of " + _arch);
+                    continue;
+                }
+                selection = selectionOf(*row);
+            }
+            else if(tuningKey != 0)
             {
                 selection.tuned = general_bwd::tunedEntryById(_arch, tuningKey);
                 if(selection.tuned == nullptr)
@@ -546,12 +560,63 @@ private:
         }
     }
 
+    /// The dense catalog row of this arch whose main kernel is @p kernel, or nullptr.
+    const generated::CatalogRow* denseRowOf(std::string_view kernel) const
+    {
+        for(const auto& row : generated::CATALOG)
+        {
+            if(row.arch == _arch && row.family == generated::Family::DENSE
+               && row.mainKernel == kernel)
+            {
+                return &row;
+            }
+        }
+        return nullptr;
+    }
+
+    /// The (name, kind) list @p launch of the alternate @p plan must state. A general
+    /// alternate shares the pick's ABIs, so the pick's launch is the reference. A dense
+    /// alternate's main launch (and its dQ launch under split dQ) has the dense family's ABI,
+    /// which the pick does not launch, so the reference is the generated table.
+    static std::vector<std::pair<std::string_view, char>>
+        signatureOf(const general_bwd::Plan& plan,
+                    const general_bwd::LaunchPlan& launch,
+                    const general_bwd::LaunchPlan& pickLaunch)
+    {
+        std::vector<std::pair<std::string_view, char>> out;
+        const auto fromTable = [&out](const auto& table) {
+            for(const auto& param : table)
+            {
+                out.emplace_back(param.name, param.kind);
+            }
+        };
+        const bool dense = plan.row->family == generated::Family::DENSE;
+        if(dense && launch.launch == general_bwd::Launch::MAIN)
+        {
+            fromTable(generated::ABI_DENSE);
+        }
+        else if(dense && launch.launch == general_bwd::Launch::DQ
+                && plan.row->dq == generated::DqMode::SPLIT)
+        {
+            fromTable(generated::ABI_DENSE_DQ);
+        }
+        else
+        {
+            for(const auto& arg : pickLaunch.kernargs)
+            {
+                out.emplace_back(arg.name, arg.kind);
+            }
+        }
+        return out;
+    }
+
     void checkAlternatePlan(const general_bwd::Plan& plan,
                             const general_bwd::Plan& pick,
                             const json& alternate)
     {
         const std::string tag
-            = "alternate (tuning_key " + std::to_string(alternate.at("tuning_key").get<int64_t>())
+            = "alternate (family " + std::to_string(alternate.at("family").get<int64_t>())
+              + ", tuning_key " + std::to_string(alternate.at("tuning_key").get<int64_t>())
               + ", head_pack " + std::to_string(alternate.at("head_pack").get<int64_t>()) + ")";
         const auto mainsOf = [](const general_bwd::Plan& of) {
             std::vector<const general_bwd::LaunchPlan*> out;
@@ -604,24 +669,26 @@ private:
                      + expected.at("block").dump());
             }
             const auto& values = expected.at("values");
-            const auto& pickArgs = pickLaunches[i]->kernargs;
-            if(launch.kernargs.size() != values.size() || launch.kernargs.size() != pickArgs.size())
+            const auto signature = signatureOf(plan, launch, *pickLaunches[i]);
+            if(launch.kernargs.size() != values.size()
+               || launch.kernargs.size() != signature.size())
             {
                 fail(where + " has " + std::to_string(launch.kernargs.size()) + " kernargs, rocKE "
-                     + std::to_string(values.size()));
+                     + std::to_string(values.size()) + ", its ABI "
+                     + std::to_string(signature.size()));
                 continue;
             }
             for(std::size_t a = 0; a < values.size(); ++a)
             {
                 const auto& arg = launch.kernargs[a];
                 const auto value = kernargText(arg);
-                if(arg.name != pickArgs[a].name || arg.kind != pickArgs[a].kind
+                if(arg.name != signature[a].first || arg.kind != signature[a].second
                    || value != corpusKernargText(values.at(a)))
                 {
                     std::ostringstream why;
                     why << where << " kernarg " << a << " is [" << arg.name << ", " << arg.kind
-                        << ", " << value << "], rocKE " << values.at(a).dump() << " (the pick has ["
-                        << pickArgs[a].name << ", " << pickArgs[a].kind << "])";
+                        << ", " << value << "], rocKE " << values.at(a).dump() << " (its ABI has ["
+                        << signature[a].first << ", " << signature[a].second << "])";
                     fail(why.str());
                 }
             }

@@ -75,6 +75,7 @@ __all__ = [
     "DENSE_BAND_FIELDS",
     "DENSE_FAMILY",
     "DENSE_SHAPE_FIELDS",
+    "DENSE_SPEC_FIELDS",
     "ENCODINGS",
     "ENGINE_ARCHS",
     "ENGINE_NAME",
@@ -215,14 +216,23 @@ DENSE_BAND_FIELDS = (
 # without the batch, which stays a run-time kernarg) and the band it baked in. A
 # general kernel reports the wildcard (0 / "") in each, which is what the kernel
 # matcher reads.
-DENSE_SHAPE_FIELDS = (
-    "seqlen_q",
-    "seqlen_kv",
-    "num_query_heads",
-    "num_kv_heads",
-    "layout",
-) + DENSE_BAND_FIELDS
-DENSE_SHAPE_WILDCARD = {f: ("" if f == "layout" else 0) for f in DENSE_SHAPE_FIELDS}
+#
+# Each published field restates one dense spec field under a ``dense_`` name of its
+# own. The names must differ: the descriptor generator treats a KMD field that is
+# also a key of a kernel's spec as one the compiler consumed, and demands a binding
+# that every kernel of the slot reports. A general kernel's spec has no shape to
+# report, so these stay matcher-only fields, which only a name no spec carries can be.
+DENSE_SPEC_FIELDS = {
+    "dense_seqlen_q": "seqlen_q",
+    "dense_seqlen_kv": "seqlen_kv",
+    "dense_num_query_heads": "num_query_heads",
+    "dense_num_kv_heads": "num_kv_heads",
+    "dense_layout": "layout",
+}
+DENSE_SHAPE_FIELDS = tuple(DENSE_SPEC_FIELDS) + DENSE_BAND_FIELDS
+DENSE_SHAPE_WILDCARD = {
+    f: ("" if f == "dense_layout" else 0) for f in DENSE_SHAPE_FIELDS
+}
 
 
 def dense_band_fields(band) -> dict:
@@ -1025,7 +1035,16 @@ def tuning_key_id(arch: str, key: tuple | None) -> int:
 
 
 def plan_table_key(plan: AttnBwdPlan) -> tuple | None:
-    """The tuned-table key the plan's knobs came from (``None``: defaults)."""
+    """The tuned-table key the plan's knobs came from (``None``: defaults).
+
+    A dense plan has none. Its knobs are its dense table entry's and the general
+    tuned table is never read for it, yet its ``tuning_key`` is still the request's
+    general tuning class, which may name a tuned entry at one batch or device size
+    and none at another. Reporting that entry would give one dense kernel a key
+    that moves with the request, where its catalog row states one.
+    """
+    if plan.route == "dense":
+        return None
     return attn_bwd_table_key(engine_policy().tuned_table, plan.tuning_key)
 
 
@@ -1073,7 +1092,7 @@ ENCODINGS = {
     "main_static_scale": {s: i for i, s in enumerate(STATIC_SCALES)},
     "family": {f: i for i, f in enumerate(FAMILIES)},
     # the wildcard a general kernel reports for a dense-only shape field
-    "layout": {"": 0, "bshd": 1, "bhsd": 2},
+    "dense_layout": {"": 0, "bshd": 1, "bhsd": 2},
 }
 PREP_TOKENS = (
     "dtype",
@@ -1165,9 +1184,7 @@ def dense_shape_fields(plan: AttnBwdPlan) -> dict:
     if plan.route != "dense":
         return dict(DENSE_SHAPE_WILDCARD)
     spec = plan.specs["dense"]
-    out = {
-        f: getattr(spec, f) for f in DENSE_SHAPE_FIELDS if f not in DENSE_BAND_FIELDS
-    }
+    out = {f: getattr(spec, attr) for f, attr in DENSE_SPEC_FIELDS.items()}
     out.update(dense_band_fields(spec.band()))
     return out
 

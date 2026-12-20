@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "af870a26-2617-4a80-ae02-d94913b057d8",
+  "name": "graph operation is dense_gfx950",
+  "scope": "graph",
+  "match_symbol": "hipkernel.attention_general_bwd.dense_gfx950_match"
+}

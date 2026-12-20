@@ -13,13 +13,15 @@
 /**
  * @file IntegrationGpuGfx942AttentionGeneralBwd.cpp
  * @brief hipkernel:AttentionGeneralBwd end to end on a gfx942 device
- *        (AttentionGeneralBwdGpuSuite.hpp): one graph per catalog row (every class, every tuned
- *        key, stage_vec 1 and 8, h_k != h_v, batched and THD), named feature graphs (THD GQA and
- *        MQA with per-side multipliers, both ragged stats forms, windows, scales, BSHD), the
- *        dense-stats THD decline, HIP-graph capture and replay with changed lengths and data,
- *        a misaligned pointer, and every main kernel the engine admits for a graph, forced through
- *        the main slot's knobs and run twice. The quick tier runs a covering subset of the rows; the full
- *        tier the rest.
+ *        (AttentionGeneralBwdGpuSuite.hpp): one graph per general catalog row (every class,
+ *        every tuned key, stage_vec 1 and 8, h_k != h_v, batched and THD), one graph per dense
+ *        catalog row (the row's own shape and band, which the engine serves with its general
+ *        pick and offers the dense kernel beside), named feature graphs (THD GQA and MQA with
+ *        per-side multipliers, both ragged stats forms, windows, scales, BSHD), the dense-stats
+ *        THD decline, HIP-graph capture and replay with changed lengths and data, a misaligned
+ *        pointer, and every main kernel the engine admits for a graph, the dense one included,
+ *        forced through the main slot's knobs and run twice. The quick tier runs a covering
+ *        subset of the rows; the full tier the rest.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine::integration::general_bwd_gpu
 {

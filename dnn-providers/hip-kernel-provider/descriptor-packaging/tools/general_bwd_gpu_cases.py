@@ -4,12 +4,17 @@
 
 The engine selects its kernels from the graph and the device's compute-unit count, so
 a catalog row is reachable on a device only through a shape whose tuning key lands on
-it at that device's count. For every catalog row of each arch this script finds the
-cheapest graph that selects it on the arch's full device, plus named cases the tests
+it at that device's count. For every general catalog row of each arch this script finds
+the cheapest graph that selects it on the arch's full device, plus named cases the tests
 use for features (THD head modes, windows, scales, layouts, stats forms, declines,
 capture). Each case is lowered exactly as the C++ test builds it
 (:func:`case_graph`), so the expected kernels, workspace and verdict come from the
 engine's own Python reference (``dispatch/attention_bwd/hipdnn.py``).
+
+A dense row is never the engine's own pick: it is a candidate the engine offers beside
+the general pick for the one shape and band it was compiled for. So every dense row gets
+the graph of its own shape, and every case records the dense candidate the engine offers
+for it (if any), which the suite forces through the main slot's family knob.
 
 Usage::
 
@@ -214,6 +219,17 @@ def verdict(c: Case, arch: str):
     return code, plan
 
 
+def dense_candidate(c: Case, arch: str):
+    """The dense plan the engine offers for ``c`` beside its own pick on ``arch``'s
+    full device, or ``None`` when it offers none."""
+    try:
+        req = H.from_hipdnn_graph(case_graph(c), num_cus=FULL_CUS[arch])
+    except H.HipdnnLoweringError:
+        return None
+    _code, _detail, plan = H.engine_dense_verdict(req, arch)
+    return plan
+
+
 def _f32(x: float) -> float:
     import struct
 
@@ -252,13 +268,16 @@ def case_of(req) -> Case | None:
 
 
 def _row_index(arch: str, plan) -> int:
+    """The catalog row of ``plan``: its class, tuning key and, for a dense plan, the
+    shape and band (the wildcard of a general plan), as :func:`C.row_key` keys rows."""
     mf = H.main_fields(plan)
     key = (
         tuple(mf[f] for f in C.CLASS_FIELDS),
         H.tuning_key_id(arch, H.plan_table_key(plan)),
+        tuple(mf[f] for f in H.DENSE_SHAPE_FIELDS),
     )
     for i, row in enumerate(C.catalog_rows(arch)):
-        if (row.class_key, row.tuning_key_id) == key:
+        if (row.class_key, row.tuning_key_id, row.shape_key) == key:
             return i
     raise AssertionError(f"{arch}: plan selects no catalog row: {key}")
 
@@ -269,6 +288,23 @@ def main_kernel_name(row) -> str:
         f"main.{row.arch}.{row.dtype}_d{row.head_size}_{row.seq_mode}"
         f"_sv{row.stage_vec}_{row.dkv_mode}_{row.mask_class}_{row.dq_mode}"
         f"_hp{int(row.head_pack)}_{tk}"
+    )
+
+
+def dense_kernel_name(row) -> str:
+    """The KDP name of a dense main kernel, as general_bwd_catalog.py spells it."""
+    s = row.shape
+    left, right, br = row.main_spec.band()
+    side = {-1: "x"}
+    band = (
+        f"l{side.get(int(left), int(left))}r{side.get(int(right), int(right))}"
+        f"{'br' if br else 'tl'}"
+    )
+    return (
+        f"dense.{row.arch}.{row.dtype}_d{row.head_size}_{s['dense_layout']}"
+        f"_sq{s['dense_seqlen_q']}_sk{s['dense_seqlen_kv']}"
+        f"_hq{s['dense_num_query_heads']}_hk{s['dense_num_kv_heads']}"
+        f"_{row.dkv_mode}_{row.mask_class}_{band}_{row.dq_mode}"
     )
 
 
@@ -303,6 +339,10 @@ class Entry:
     prep_id: str = ""
     workspace: int = 0
     launches: int = 0
+    # the dense candidate the engine offers beside its pick (-1 / "": none)
+    dense_row: int = -1
+    dense_name: str = ""
+    dense_id: str = ""
     quick: bool = False
     tags: tuple = ()
 
@@ -311,10 +351,27 @@ def _entry(name: str, c: Case, arch: str, ids: dict, quick=False, tags=()) -> En
     code, plan = verdict(c, arch)
     if plan is None:
         return Entry(name, c, code, quick=quick, tags=tags)
-    row = C.catalog_rows(arch)[_row_index(arch, plan)]
+    rows = C.catalog_rows(arch)
+    row = rows[_row_index(arch, plan)]
+    if row.family != H.GENERAL_FAMILY:
+        raise AssertionError(f"{arch}: {name}: the engine's own pick is a dense row")
     main = main_kernel_name(row)
     prep = prep_kernel_name(arch, plan)
-    for n in (main, prep):
+    dense_row, dense = -1, ""
+    dense_plan = dense_candidate(c, arch)
+    if dense_plan is not None:
+        dense_row = _row_index(arch, dense_plan)
+        if rows[dense_row].family != H.DENSE_FAMILY:
+            raise AssertionError(f"{arch}: {name}: the dense plan is a general row")
+        if int(dense_plan.workspace_bytes) != int(plan.workspace_bytes) or len(
+            dense_plan.launches
+        ) != len(plan.launches):
+            raise AssertionError(
+                f"{arch}: {name}: the dense candidate leaves the pick's workspace "
+                f"or launch count"
+            )
+        dense = dense_kernel_name(rows[dense_row])
+    for n in (main, prep, *([dense] if dense else [])):
         if n not in ids:
             raise AssertionError(f"{arch}: kernel {n} is not in the committed KDPs")
     return Entry(
@@ -327,15 +384,22 @@ def _entry(name: str, c: Case, arch: str, ids: dict, quick=False, tags=()) -> En
         ids[prep],
         int(plan.workspace_bytes),
         len(plan.launches),
+        dense_row,
+        dense,
+        ids[dense] if dense else "",
         quick,
         tags,
     )
 
 
 def row_cases(arch: str) -> dict[int, Case]:
-    """The cheapest case selecting each catalog row on ``arch``'s full device."""
+    """The cheapest case selecting each general catalog row on ``arch``'s full device.
+
+    The engine's own pick is always a general row, so only those are searched for
+    here; :func:`dense_cases` gives every dense row the graph of its own shape."""
     rows = C.catalog_rows(arch)
-    bases = [r.representative for r in rows] + C.default_requests()
+    general = [i for i, r in enumerate(rows) if r.family == H.GENERAL_FAMILY]
+    bases = [rows[i].representative for i in general] + C.default_requests()
     bases += [q for _k, q in C.tuned_requests(arch)]
     seen, best = set(), {}
     for req in bases:
@@ -354,13 +418,57 @@ def row_cases(arch: str) -> dict[int, Case]:
             known = best.get(i)
             if known is None or (c.cost, repr(c)) < (known.cost, repr(known)):
                 best[i] = c
-    missing = [i for i in range(len(rows)) if i not in best]
+    missing = [i for i in general if i not in best]
     if missing:
         raise AssertionError(
             f"{arch}: no searched shape selects rows {missing} at "
             f"{FULL_CUS[arch]} CUs"
         )
     return best
+
+
+def dense_cases(arch: str) -> dict[int, Case]:
+    """The cheapest case of each dense catalog row: the graph of the row's own shape
+    and band at the smallest batch for which the engine offers the row on ``arch``'s
+    full device.
+
+    The batch is the one run-time dimension of a dense kernel, and it is searched
+    because admission follows it: a dense kernel stands in only where the engine's own
+    pick shares its prep launch and workspace, and that pick follows the fill bucket,
+    which follows the batch. A row the full device offers at no searched batch fails."""
+    out = {}
+    for i, row in enumerate(C.catalog_rows(arch)):
+        if row.family != H.DENSE_FAMILY:
+            continue
+        base = case_of(row.representative)
+        if base is None:
+            raise AssertionError(f"{arch}: dense row {i} has no suite layout")
+        for b in BATCHES:
+            c = dataclasses.replace(base, b=b)
+            plan = dense_candidate(c, arch)
+            if plan is not None and _row_index(arch, plan) == i:
+                out[i] = c
+                break
+        else:
+            raise AssertionError(
+                f"{arch}: the engine offers dense row {i} ({row.kernels['main']}) "
+                f"at no searched batch on {FULL_CUS[arch]} CUs"
+            )
+    return out
+
+
+def _dense_features(arch: str, row_index: int) -> set:
+    r = C.catalog_rows(arch)[row_index]
+    left, right, br = r.main_spec.band()
+    return {
+        ("dtype", r.dtype),
+        ("head_size", r.head_size),
+        ("layout", r.shape["dense_layout"]),
+        ("dkv_mode", r.dkv_mode),
+        ("dq_mode", r.dq_mode),
+        ("band", (left != -1, right != -1, br)),
+        ("gqa", r.shape["dense_num_query_heads"] != r.shape["dense_num_kv_heads"]),
+    }
 
 
 def _features(arch: str, row_index: int) -> set:
@@ -372,15 +480,17 @@ def _features(arch: str, row_index: int) -> set:
     return out
 
 
-def _quick_rows(arch: str, cases: dict[int, Case]) -> set[int]:
+def _quick_rows(arch: str, cases: dict[int, Case], features=_features) -> set[int]:
     """A small set of rows covering every class value, cheapest first."""
-    want = set().union(*(_features(arch, i) for i in cases))
+    if not cases:
+        return set()
+    want = set().union(*(features(arch, i) for i in cases))
     chosen: set[int] = set()
     covered: set = set()
     order = sorted(cases, key=lambda i: (cases[i].cost, i))
     while covered != want and len(chosen) < QUICK_CAP:
-        best = max(order, key=lambda i: len(_features(arch, i) - covered))
-        gain = _features(arch, best) - covered
+        best = max(order, key=lambda i: len(features(arch, i) - covered))
+        gain = features(arch, best) - covered
         if not gain:
             break
         chosen.add(best)
@@ -526,6 +636,20 @@ def arch_entries(arch: str) -> list[Entry]:
         if e.row != i:
             raise AssertionError(f"{arch}: row {i} case selects row {e.row}")
         out.append(e)
+    dense = dense_cases(arch)
+    dense_quick = _quick_rows(arch, dense, _dense_features)
+    for i in sorted(dense):
+        e = _entry(
+            f"dense{i:03d}",
+            dense[i],
+            arch,
+            ids,
+            quick=i in dense_quick,
+            tags=("dense",),
+        )
+        if e.dense_row != i:
+            raise AssertionError(f"{arch}: dense row {i} case offers row {e.dense_row}")
+        out.append(e)
     for name, c, tags in _named():
         e = _entry(name, c, arch, ids, quick=True, tags=tags)
         if ("decline" in tags) == (e.code == "OK"):
@@ -584,6 +708,9 @@ def _record(e: Entry) -> str:
         _s(e.prep_id),
         str(e.workspace),
         str(e.launches),
+        str(e.dense_row),
+        _s(e.dense_name),
+        _s(e.dense_id),
         _b(e.quick),
         _s(",".join(e.tags)),
     ]
@@ -619,6 +746,8 @@ def header() -> str:
         "// the arch, mainKernel its KDP kernel name, the ids the kernels each slot\n"
         "// selects, workspaceBytes the workspace query and launches the kernels one\n"
         "// execute launches, on a device with the arch's full compute-unit count.\n"
+        "// denseRow, denseKernel and denseKernelId are the dense candidate the engine\n"
+        "// offers beside that pick for this exact shape and band (-1 and empty: none).\n"
         "struct GpuCase\n{\n"
         "    std::string_view name;\n"
         "    int64_t b;\n    int64_t hQ;\n    int64_t hK;\n    int64_t hV;\n"
@@ -630,6 +759,8 @@ def header() -> str:
         "    std::string_view mainKernel;\n    std::string_view mainKernelId;\n"
         "    std::string_view prepKernelId;\n    int64_t workspaceBytes;\n"
         "    int64_t launches;\n"
+        "    int64_t denseRow;\n    std::string_view denseKernel;\n"
+        "    std::string_view denseKernelId;\n"
         "    bool quick;\n    std::string_view tags;\n};\n\n"
         f"{cus}\n" + "\n".join(parts) + f"\n}} // namespace {NAMESPACE}\n"
     )

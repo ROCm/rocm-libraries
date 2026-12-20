@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Score a trained main-slot ranker against the engine's native pick on its held-out problems.
 
-The native pick is the candidate whose tuning_key_id and head_pack_on equal the graph-bound
-`attention_general_bwd.main.*` tokens (what the native main_score ranks first). Reports the
-ticket's bars: geomean vs oracle, shapes >10% slower than oracle, shapes slower than the pick.
+The native pick is the general-family candidate whose tuning_key_id and head_pack_on equal
+the graph-bound `attention_general_bwd.main.*` tokens (what the native main_score ranks
+first). A dense row carries key 0 and no head pack too, so the family tells them apart.
+Reports the ticket's bars: geomean vs oracle, shapes >10% slower than oracle, shapes slower
+than the pick.
 
 usage: native_eval.py <train dir> [target column, default robustMeanMs]
 <train dir> is a train.py --work directory (its merged.csv and out/model/eval_report.json).
@@ -28,6 +30,7 @@ def is_pick(r):
     return (
         r["kernel.main.tuning_key_id"] == r["attention_general_bwd.main.tuning_key"]
         and r["kernel.main.head_pack_on"] == r["attention_general_bwd.main.head_pack"]
+        and r.get("kernel.main.family_id", "0") in ("0", "")
     )
 
 

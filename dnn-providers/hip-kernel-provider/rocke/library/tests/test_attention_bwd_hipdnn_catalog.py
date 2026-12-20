@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import collections
+import dataclasses
 
 import pytest
 
@@ -23,11 +24,13 @@ from dispatch.attention_bwd import hipdnn_catalog as _catalog_mod
 from dispatch.attention_bwd.dense_tuning import dense_spec_legality
 from dispatch.attention_bwd.hipdnn import (
     DENSE_FAMILY,
+    DENSE_SPEC_FIELDS,
     DENSE_SHAPE_FIELDS,
     DENSE_SHAPE_WILDCARD,
     ENGINE_ARCHS,
     GENERAL_FAMILY,
     dense_band_fields,
+    engine_dense_table,
     engine_dense_verdict,
     engine_verdict,
     from_hipdnn_graph,
@@ -51,6 +54,7 @@ from kernels.common.attention_bwd_aux import (
     supports_attn_bwd_prep,
 )
 from kernels.common.attention_bwd_dq import supports_attn_bwd_dq
+from kernels.common.attention_bwd_plan import _dense_key
 
 # Distinct code objects per stage (the class defaults are exhaustive; the
 # tuned rows cover every table key over its representative requests).
@@ -195,19 +199,33 @@ def test_packs_within_the_kernel_budget(arch):
 
 
 def test_default_block_n_is_the_default_geometry():
+    """Key id 0 names the default geometry of the general family. A dense row has
+    no general tuned key either (so it also reports id 0), and its tile is the
+    one its own dense table entry states, not the general default."""
+    table = engine_dense_table()
+    general = dense = 0
     for r in catalog_rows("gfx942"):
-        if r.tuning_key_id == 0:
+        if r.tuning_key_id != 0:
+            continue
+        if r.family == GENERAL_FAMILY:
+            general += 1
             assert r.main_block_n == default_block_n(
                 "gfx942", r.head_size, r.dtype, r.stage_vec, r.seq_mode
             )
+        else:
+            dense += 1
+            entry = table[("gfx942", _dense_key(r.representative))]
+            assert r.main_block_n == entry["block_n"]
+    assert general
+    assert dense == len(dense_rows("gfx942"))
 
 
 # --------------------------------------------------------------------------- dense rows
-# The shipped tuned dense table holds no entry the engine can offer yet (every
-# one plans another prep launch or another workspace than the engine's own
-# pick, which the shared slot forbids), so the dense path is exercised against
-# an injected table. `test_dense_keys_are_rows_or_recorded_declines` is what
-# holds the shipped table and the catalog to each other.
+# The shipped tuned dense table changes with every measurement campaign, so the
+# properties of the dense path that need a particular entry (one beside a tuned
+# general pick, two bands of one shape) are exercised against an injected
+# table. `test_dense_keys_are_rows_or_recorded_declines` is what holds the
+# shipped table and the catalog to each other.
 
 _DENSE_KEY = (
     "gfx950",
@@ -246,16 +264,79 @@ def admissible_dense_table(monkeypatch):
 
 @pytest.mark.parametrize("arch", ENGINE_ARCHS)
 def test_dense_keys_are_rows_or_recorded_declines(arch):
-    """Every tuned dense key is either a catalog row or carries a reason."""
-    from dispatch.attention_bwd.hipdnn import engine_dense_table
-
+    """Every tuned dense key is either a catalog row or carries a reason, never
+    both, and each row is one key's. The keys are compared themselves: a row's
+    shape key leaves out the head size and the dtype (they are class fields), so
+    two keys that differ only there share one."""
     keys = {k for (a, k) in engine_dense_table() if a == arch}
-    served = {r.shape_key for r in dense_rows(arch)}
+    rows = dense_rows(arch)
+    served = {_dense_key(r.representative) for r in rows}
     declined = dense_declines(arch)
-    assert set(declined) <= keys
-    assert len(served) + len(declined) == len(keys)
+    assert len(served) == len(rows)
+    assert served.isdisjoint(declined)
+    assert served | set(declined) == keys
     for key, why in declined.items():
         assert why.split(":")[0] in _DENSE_CODES, (key, why)
+
+
+def _served_and_keyed(arch):
+    """Plan every dense row of ``arch`` over batches and device sizes and hold each
+    plan's published fields to the row's. Returns how many requests a dense row
+    served, and how many of those sat beside a tuned general pick."""
+    served = keyed = 0
+    for row in dense_rows(arch):
+        for b in (1, 2, 8, 64):
+            for num_cus in (None, 80, 256, 304):
+                req = dataclasses.replace(row.representative, b=b, num_cus=num_cus)
+                code, _detail, plan = engine_dense_verdict(req, arch)
+                if code != "OK":
+                    continue
+                served += 1
+                assert main_fields(plan) == row.main_kmd, (row.kernels["main"], b)
+                general = engine_verdict(req, arch)[2]
+                keyed += bool(main_fields(general)["tuning_key"])
+    return served, keyed
+
+
+@pytest.mark.parametrize("arch", ENGINE_ARCHS)
+def test_a_dense_row_publishes_the_same_fields_for_every_request(arch):
+    """One dense kernel is one catalog row, so the fields its plan publishes cannot
+    follow the batch or the device size."""
+    served, _keyed = _served_and_keyed(arch)
+    assert served >= len(dense_rows(arch))
+
+
+def test_a_dense_row_beside_a_tuned_general_pick_reports_no_tuning_key(monkeypatch):
+    """The general tuning class follows the batch and the device size (the fill
+    bucket), and a dense plan carries that class without reading the general tuned
+    table: it must not report the entry the class happens to name.
+
+    The shipped table does not exercise this. A dense key is kept only where it
+    is the fastest candidate at every batch, and the keys that sat beside a
+    tuned general pick did not pass that, so the case is held with an injected
+    entry in a class the general tuned table covers (gfx950, d128, bf16, no
+    mask, MHA, square)."""
+    from dispatch.attention_bwd import gfx950_tuning
+
+    knobs = {
+        k: v for k, v in gfx950_tuning.DENSE_TUNED[_DENSE_KEY].items() if k != "g_split"
+    }
+    arch = _DENSE_KEY[0]
+    key = (arch, (1024, 1024, 16, 16, 128, "bf16", "bshd", "none", (-1, -1, False)))
+    table = {key: knobs}
+    for mod in (_hipdnn, _catalog_mod):
+        monkeypatch.setattr(mod, "engine_dense_table", lambda: table, raising=True)
+    monkeypatch.setattr(
+        _hipdnn, "_engine_dense_policy", _hipdnn._engine_dense_policy.__wrapped__
+    )
+    _catalog_mod._catalog.cache_clear()
+    try:
+        assert dense_declines(arch) == {}
+        served, keyed = _served_and_keyed(arch)
+        assert served
+        assert keyed, "no request of the injected key has a tuned general pick"
+    finally:
+        _catalog_mod._catalog.cache_clear()
 
 
 @pytest.mark.parametrize("arch", ENGINE_ARCHS)
@@ -276,11 +357,11 @@ def test_an_admissible_entry_becomes_a_dense_row(admissible_dense_table):
     assert row.family == DENSE_FAMILY
     assert row.pack == "dense_gfx950"
     assert row.shape == {
-        "seqlen_q": s_q,
-        "seqlen_kv": s_kv,
-        "num_query_heads": h_q,
-        "num_kv_heads": h_k,
-        "layout": layout,
+        "dense_seqlen_q": s_q,
+        "dense_seqlen_kv": s_kv,
+        "dense_num_query_heads": h_q,
+        "dense_num_kv_heads": h_k,
+        "dense_layout": layout,
         # the band is compile-time too, so it is part of the pinned shape
         **dense_band_fields(band),
     }
@@ -328,7 +409,7 @@ def test_two_bands_of_one_shape_are_two_rows(monkeypatch):
         assert "causaltl" in tl.kernels["main"] and "causalbr" in br.kernels["main"]
         # they agree on everything else, so only the band separates them
         assert tl.class_key == br.class_key
-        for f in ("seqlen_q", "seqlen_kv", "num_query_heads", "num_kv_heads", "layout"):
+        for f in DENSE_SPEC_FIELDS:
             assert tl.shape[f] == br.shape[f]
         assert tl.shape["dense_band_left"] == br.shape["dense_band_left"]
     finally:

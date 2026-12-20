@@ -1,6 +1,6 @@
 {
   "version": "1.1",
-  "id": "10c3f054-934d-4c8d-98ca-f8c9111c8009",
+  "id": "26c3ff71-58b9-4d2a-ae3e-de0e6e493156",
   "name": "Generated UHD",
   "adapter": "tree_data",
   "features_signature": [
@@ -15,13 +15,14 @@
     "$kernel.tuning_key_id",
     "$kernel.head_pack_on",
     "$kernel.lb_mirror_on",
+    "$kernel.family_id",
     "$attention_general_bwd.main.mask_class",
     "$attention_general_bwd.main.main_block_n",
     "$attention_general_bwd.main.tuning_key",
     "$graph.nodes[0].q.numel",
     "$graph.nodes[0].k.numel"
   ],
-  "features_hash": "sha256:d4a271dcf1c2393b",
+  "features_hash": "sha256:3cc88f4cc731b14d",
   "trained_against": {
     "ued": {
       "id": "0bd5a4d5-70c4-4e48-9da8-6edc0f174b06",
@@ -34,6 +35,10 @@
     "slot": "main",
     "umd": [
       {
+        "id": "35259eec-acba-4744-9c43-8f57cfdba848",
+        "revision": "1.0"
+      },
+      {
         "id": "698459c2-1236-4ce8-b4f8-c9b6d5bb51d8",
         "revision": "1.0"
       },
@@ -42,16 +47,7 @@
         "revision": "1.0"
       }
     ],
-    "feature_semantics_revision": 2,
-    "x-restamps": [
-      {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
-        "proof": "unread",
-        "compared": []
-      }
-    ]
+    "feature_semantics_revision": 2
   },
   "objective": "min",
   "score": {
@@ -60,6 +56,6 @@
   },
   "tree_data": {
     "artifact": "model.bin",
-    "hash": "415086e789fa78d5fc0d5e506b72e3b862363619c56fa446d8d9f88b54d43217"
+    "hash": "c17fcadacca04d48c5cefe90a1851ecbd47d65cd7bbfa9c417350f949a48161f"
   }
 }
