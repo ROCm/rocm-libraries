@@ -552,3 +552,23 @@ def test_a_shard_over_its_limit_on_the_base_is_the_bases_at_the_boundary() -> No
     # branch put it over.
     (judged,) = forecast.classify([_shard(540.8)], [], "base-install")
     assert judged.origin == "introduced"
+
+
+def test_the_help_and_the_parser_agree_on_the_commands(capsys) -> None:
+    # Each command line the module docstring and --help show parses.
+    for argv in (
+        ["--install", "P"],
+        ["forecast", "--install", "P", "--base", "R", "--fix", "scale"],
+        ["record-ci", "--pr", "1", "--entry", "rocke_a"],
+    ):
+        expected = "record-ci" if argv[0] == "record-ci" else "forecast"
+        assert forecast.parse_arguments(argv).command == expected
+    for argv in (["--help"], ["forecast", "--help"]):
+        with pytest.raises(SystemExit) as stopped:
+            forecast.parse_arguments(argv)
+        assert stopped.value.code == 0
+    shown = capsys.readouterr().out
+    # The top-level help lists both commands; the forecast's help names the
+    # command its usage line shows, which then parses.
+    assert "{forecast,record-ci}" in shown
+    assert "usage: ci_forecast.py forecast" in shown

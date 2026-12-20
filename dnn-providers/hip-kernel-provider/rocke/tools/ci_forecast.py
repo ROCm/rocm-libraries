@@ -1934,11 +1934,22 @@ def record_ci(arguments: argparse.Namespace) -> int:
     return status
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] != ["record-ci"]:
+_COMMANDS = ("forecast", "record-ci")
+
+
+def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """The command line: ``forecast`` (the default, so it may be left out)
+    or ``record-ci``, with its options. ``--help`` alone lists both."""
+    argv = list(argv)
+    if argv[:1] not in ([c] for c in _COMMANDS) and argv not in (["-h"], ["--help"]):
         argv = ["forecast", *argv]
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(
+        prog="ci_forecast.py",
+        description=__doc__.split("\n\n")[0],
+        epilog="forecast is the default command: `ci_forecast.py --install P` "
+        "runs `ci_forecast.py forecast --install P`. `ci_forecast.py forecast "
+        "--help` and `ci_forecast.py record-ci --help` list their options.",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     run = commands.add_parser("forecast", help="the forecast (the default)")
@@ -1946,7 +1957,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--install", type=Path, required=True, help="the branch's provider install"
     )
     run.add_argument(
-        "--base", help="the base commit (default: merge base with the upstream)"
+        "--base",
+        help="the base: the merge base of HEAD with this ref (default: with the "
+        "target branch of the branch's open pull request, else with its upstream "
+        "when that is not its own pushed copy)",
     )
     run.add_argument("--base-install", type=Path, help="a provider install of the base")
     run.add_argument("--entry-times", type=Path, default=TOOLS_DIR / "entry_times.json")
@@ -1992,8 +2006,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--dry-run", action="store_true", help="download, do not record"
     )
     record.set_defaults(run=record_ci)
+    return parser.parse_args(argv)
 
-    arguments = parser.parse_args(argv)
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = parse_arguments(sys.argv[1:] if argv is None else argv)
     try:
         return arguments.run(arguments)
     except (
