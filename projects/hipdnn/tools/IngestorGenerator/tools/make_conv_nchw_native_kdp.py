@@ -15,7 +15,8 @@ example the winners of a profile. Each label is taken as is and with its other
 16-bit dtype (``--mirror``); a label the rocKE adapter cannot package
 (``nchw_native_label_reason`` in
 ``rocke/library/builders/common/convolution_nchw_native.py``) is dropped and
-listed. Output, in ``--bundle``:
+listed. Output, in ``--bundle``'s ``artifacts/`` (the bundle's DVC output: run
+``dvc add artifacts`` afterwards, see descriptors/README.md):
 
 * ``<bundle>_nchw_native[_<tag>]_<dtype>.kdp.json``: single-launch instances,
   dispatched by the engine's main UDD;
@@ -237,6 +238,9 @@ def main(argv=None) -> int:
     from kernels.conv.kernel_identity import KernelIdentity
 
     bundle = load_bundle(args.bundle)
+    # The catalogs are DVC content (descriptors/README.md), beside the bundle's NHWC KDPs.
+    kdp_dir = args.bundle / "artifacts"
+    kdp_dir.mkdir(exist_ok=True)
     kmd, ued = bundle["kmd"], bundle["ued"]
     kmd_names = {f["name"] for f in kmd["fields"]}
     kmd_types = {f["name"]: f["type"] for f in kmd["fields"]}
@@ -339,7 +343,7 @@ def main(argv=None) -> int:
     }
     others = [
         p
-        for p in args.bundle.glob(f"{bundle['name']}_nchw_native*.kdp.json")
+        for p in kdp_dir.glob(f"{bundle['name']}_nchw_native*.kdp.json")
         if p.name not in own
     ]
     for path in list(args.ordinals_from) + others:
@@ -419,7 +423,7 @@ def main(argv=None) -> int:
         return body
 
     def write(suffix, entries, dispatch_id):
-        path = args.bundle / f"{bundle['name']}{suffix}.kdp.json"
+        path = kdp_dir / f"{bundle['name']}{suffix}.kdp.json"
         if not entries:
             if path.exists():
                 path.unlink()
@@ -443,8 +447,8 @@ def main(argv=None) -> int:
 
     tag = f"_{args.tag}" if args.tag else ""
     for path in own:
-        if (args.bundle / path).exists():
-            (args.bundle / path).unlink()
+        if (kdp_dir / path).exists():
+            (kdp_dir / path).unlink()
     # One pack per dtype and launch count keeps each file well below 1 MB.
     for dtype in ("fp16", "bf16"):
         of = lambda entries: [
