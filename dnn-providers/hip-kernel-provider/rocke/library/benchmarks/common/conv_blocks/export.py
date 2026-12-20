@@ -23,9 +23,11 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -225,27 +227,50 @@ def export_from_tree(
 
 
 @contextlib.contextmanager
+def _terminate_raises() -> Iterator[None]:
+    """SIGTERM raises ``SystemExit`` inside the block, so cleanup code runs.
+
+    Python's default answer to SIGTERM ends the process at once, skipping
+    every ``finally``. Only the main thread can install a handler; elsewhere
+    the block runs unchanged."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _raise(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, _raise)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
+
+
+@contextlib.contextmanager
 def base_worktree(ref: str) -> Iterator[Path]:
     """A detached worktree of ``ref`` in a temporary directory outside the
-    repository; yields its ``rocke`` directory and removes it afterwards."""
+    repository; yields its ``rocke`` directory and removes it afterwards,
+    also when the process is interrupted or terminated (SIGTERM)."""
     here = rocke_root_of()
     top = _git(here, "rev-parse", "--show-toplevel")
     sha = _git(here, "rev-parse", "--verify", f"{ref}^{{commit}}")
     if top is None or sha is None:
         raise ValueError(f"cannot resolve git revision {ref!r} from {here}")
     rel = here.relative_to(Path(top).resolve())
-    tmp = Path(tempfile.mkdtemp(prefix="conv_blocks_base_"))
-    tree = tmp / "tree"
-    try:
-        added = _git(Path(top), "worktree", "add", "--detach", str(tree), sha)
-        if added is None:
-            raise RuntimeError(f"git worktree add failed for {ref!r} ({sha})")
-        yield tree / rel
-    finally:
-        # Twice forced: a worktree whose ``add`` was interrupted is still
-        # locked ("initializing"), and a single --force leaves it registered.
-        _git(Path(top), "worktree", "remove", "--force", "--force", str(tree))
-        shutil.rmtree(tmp, ignore_errors=True)
+    with _terminate_raises():
+        tmp = Path(tempfile.mkdtemp(prefix="conv_blocks_base_"))
+        tree = tmp / "tree"
+        try:
+            added = _git(Path(top), "worktree", "add", "--detach", str(tree), sha)
+            if added is None:
+                raise RuntimeError(f"git worktree add failed for {ref!r} ({sha})")
+            yield tree / rel
+        finally:
+            # Twice forced: a worktree whose ``add`` was interrupted is still
+            # locked ("initializing"), and a single --force leaves it registered.
+            _git(Path(top), "worktree", "remove", "--force", "--force", str(tree))
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -496,6 +497,27 @@ def test_base_worktree_removes_a_worktree_left_locked(tiny_repo):
         assert (tree / "library" / "kernels").is_dir()
         checkout = tree.parent
         _git(repo, "worktree", "lock", "--reason", "initializing", str(checkout))
+    assert _registered(repo) == [repo.resolve()]
+    assert list(temp.iterdir()) == []
+
+
+def test_base_worktree_is_removed_when_the_tool_is_terminated(tiny_repo):
+    """SIGTERM inside the block still removes the worktree, and the
+    process's own SIGTERM handler is back afterwards."""
+    repo, temp = tiny_repo
+    seen = []
+
+    def outer(signum, _frame):
+        seen.append(signum)
+
+    previous = signal.signal(signal.SIGTERM, outer)
+    try:
+        with pytest.raises(SystemExit), export.base_worktree("HEAD"):
+            signal.raise_signal(signal.SIGTERM)
+        assert signal.getsignal(signal.SIGTERM) is outer
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert seen == []
     assert _registered(repo) == [repo.resolve()]
     assert list(temp.iterdir()) == []
 
