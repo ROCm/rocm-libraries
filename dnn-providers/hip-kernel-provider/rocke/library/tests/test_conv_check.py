@@ -1163,6 +1163,7 @@ def test_an_unexpected_skip_is_shown_with_an_example_and_the_ways_out():
 def test_a_default_base_that_is_head_itself_stops_and_asks_for_one(
     tmp_path, monkeypatch
 ):
+    _tools(monkeypatch, "kernel health")  # its diff is what needs a base
     head = conv_check._git("rev-parse", "HEAD")
     monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "the upstream"))
     with pytest.raises(SystemExit, match="HEAD itself .*--base"):
@@ -1170,6 +1171,7 @@ def test_a_default_base_that_is_head_itself_stops_and_asks_for_one(
 
 
 def test_a_named_base_that_is_head_itself_is_said_so(tmp_path, monkeypatch):
+    _tools(monkeypatch, "kernel health")
     head = conv_check._git("rev-parse", "HEAD")
     monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "HEAD, as named"))
     health = {"ran": True, "base": head, "touched": 0, "findings": [], "seconds": 1}
