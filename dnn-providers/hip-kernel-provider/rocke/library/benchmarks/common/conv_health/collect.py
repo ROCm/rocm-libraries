@@ -449,6 +449,10 @@ def analyse(inst_id: str, *, ir_only: bool = False, timings: bool = False) -> di
         record["kernel_name"] = comgr_input.kernel_name
         record["ir_sha256"] = hashlib.sha256(comgr_input.llvm_text.encode()).hexdigest()
         record["ir_bytes"] = len(comgr_input.llvm_text.encode())
+        # The options are COMGR's input as much as the IR: an option the
+        # kernel implies (``-amdgpu-mfma-vgpr-form``) or the platform passes
+        # (``-O3``) changes the code with the IR unchanged.
+        record["comgr_options"] = list(comgr_input.options)
         lap("lower")
         if not ir_only:
             stage = "compile"

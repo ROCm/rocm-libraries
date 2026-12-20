@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The instances a change touches: the ones whose IR differs between two revisions.
+"""The instances a change touches: those whose COMGR input (IR, options) differs.
 
 Each revision's rocKE tree is exported from git into a temporary folder under
 the system temp dir (``git archive`` of the rocKE subtree: nothing is added to
@@ -113,6 +113,7 @@ def compare_ir(base: Mapping, head: Mapping) -> ChangedInstances:
             i
             for i in set(bi) & set(hi)
             if bi[i].get("ir_sha256") != hi[i].get("ir_sha256")
+            or bi[i].get("comgr_options") != hi[i].get("comgr_options")
             or bi[i]["status"] != hi[i]["status"]
         )
     )

@@ -288,3 +288,21 @@ def test_diff_names_the_findings():
     assert [f.finding for f in diff.compare(same, ir_only)] == [
         "IR changed, code identical"
     ]
+
+
+def test_changed_names_an_instance_whose_compile_options_moved():
+    """The same IR compiled with other COMGR options is other code: an
+    option the kernel implies (or the platform passes) changing is a change
+    of the instance, as an IR change is."""
+    from benchmarks.common.conv_health import changed
+
+    base = {"instances": {"a": _clean_record(), "b": _clean_record()}}
+    head = copy.deepcopy(base)
+    base["instances"]["a"]["comgr_options"] = ["-O3"]
+    head["instances"]["a"]["comgr_options"] = [
+        "-O3",
+        "-mllvm",
+        "-amdgpu-mfma-vgpr-form",
+    ]
+    moved = changed.compare_ir(base, head)
+    assert moved.changed == ("a",) and moved.unchanged == 1
