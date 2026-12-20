@@ -1,0 +1,89 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The merged NCHW prep kernels ship once per gfx950 conv AOT engine bundle.
+
+`ConvNchwPrep.cpp` runs a convolution's input transposes, a zero fill and a
+small record table as one launch whose workgroup ranges run independent tasks,
+and holds the 16-byte transpose tiles. Each gfx950 conv bundle carries its own
+copy of the source and its launch contract, so that the bundle packs from its
+own folder alone; the native packs launch every engine's copy against the
+gfx950 dgrad copy of the contract (packs/ConvNchwTranspose.hpp), so a copy that
+drifts launches a kernel with an argument block the host does not compute. A
+bundle without the pack (gfx942, gfx1250) keeps its separate transposes.
+"""
+
+import json
+import re
+
+import pytest
+
+from pack_helpers import PACKAGING
+
+pytestmark = pytest.mark.quick
+
+_ROCKE = (
+    PACKAGING.parent
+    / "src"
+    / "engines"
+    / "kernel_ingestor_engine"
+    / "descriptors"
+    / "rocKE"
+)
+_BUNDLES = (
+    "gfx950_conv_dgrad_aot",
+    "gfx950_conv_fwd_aot",
+    "gfx950_conv_wgrad_aot",
+)
+#: pipeline -> entry point of each kernel the prep pack ships.
+_ENTRIES = {
+    "prep": "ConvNchwPrep",
+    "tile_u": "ConvNchwTranspose16U8",
+    "tile_u_tall": "ConvNchwTranspose16U8Tall",
+}
+
+
+@pytest.mark.parametrize("name", ["ConvNchwPrep.cpp", "ConvNchwPrepContract.hpp"])
+def test_every_bundle_carries_the_same_copy(name):
+    copies = {bundle: (_ROCKE / bundle / name) for bundle in _BUNDLES}
+    missing = [str(path) for path in copies.values() if not path.is_file()]
+    assert not missing, f"missing copies: {missing}"
+    contents = {bundle: path.read_bytes() for bundle, path in copies.items()}
+    reference = contents[_BUNDLES[0]]
+    drifted = [bundle for bundle, data in contents.items() if data != reference]
+    assert not drifted, f"{name} differs from the {_BUNDLES[0]} copy in {drifted}"
+
+
+@pytest.mark.parametrize("bundle", _BUNDLES)
+def test_every_bundle_ships_the_prep_kernels(bundle):
+    folder = _ROCKE / bundle
+    kdp = json.loads((folder / f"{bundle}_nchw_prep.kdp.json").read_text())
+    ued = json.loads((folder / f"{bundle}.ued.json").read_text())
+    kmd = json.loads((folder / f"{bundle}.kmd.json").read_text())
+    assert kdp["engine"] == ued["id"]
+    (consumer,) = kdp["provenance"]["specialization_contract"]["consumers"]
+    assert consumer["kmd_id"] == kmd["id"]
+    assert consumer["matcher_only_fields"] == [f["name"] for f in kmd["fields"]]
+    kernels = (folder / "ConvNchwPrep.cpp").read_text()
+    shipped = {}
+    for ukd in kdp["kernelDescriptors"]:
+        source = ukd["kernel_source"]
+        metadata = ukd["metadata"]
+        assert source["kind"] == "hip"
+        assert source["source"] == "ConvNchwPrep.cpp"
+        # Filed beside the transposes (ConvNchwTranspose.hpp): never a convolution.
+        assert metadata["direct_variant"] == "nchw_transpose"
+        assert metadata["layout"] == "NCHW"
+        assert metadata["wave_size"] == 64
+        assert metadata["dtype"] == "fp16"
+        assert metadata["vector_size_a"] == 8
+        assert re.search(rf"\b{source['entry']}\(", kernels), source["entry"]
+        shipped[metadata["pipeline"]] = source["entry"]
+    assert shipped == _ENTRIES
+
+
+def test_the_bundles_without_the_prep_pack_ship_none_of_its_files():
+    for folder in _ROCKE.glob("*_conv_*_aot"):
+        if folder.name in _BUNDLES:
+            continue
+        assert not list(folder.glob("ConvNchwPrep*")), folder.name
+        assert not list(folder.glob("*_nchw_prep.kdp.json")), folder.name

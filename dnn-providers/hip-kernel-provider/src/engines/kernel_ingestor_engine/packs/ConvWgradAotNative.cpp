@@ -594,6 +594,16 @@ public:
     {
         return _transposes;
     }
+    /// The inputs' transposes and the zero fill (dW or the workspace) as one launch, when
+    /// merged.
+    const std::optional<conv_nchw::PreparedPrep>& prep() const
+    {
+        return _prep;
+    }
+    void setPrep(std::optional<conv_nchw::PreparedPrep> prep)
+    {
+        _prep = std::move(prep);
+    }
 
 private:
     Binding _binding;
@@ -604,6 +614,7 @@ private:
     bool _zeroWs;
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
+    std::optional<conv_nchw::PreparedPrep> _prep;
 };
 
 class ConvWgradDispatchHandler : public IKernelDispatchHandler<Handle>
@@ -671,14 +682,31 @@ public:
         const auto bytes = wgrad::tensorBytes(matched->problem, matched->geometry, 2);
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
-        return std::make_unique<PreparedConvWgrad>(matched->binding,
-                                                   bytes,
-                                                   std::move(steps),
-                                                   plan->workspaces,
-                                                   plan->zeroDw,
-                                                   plan->zeroWs,
-                                                   std::move(staged->staging),
-                                                   std::move(transposes));
+        // The input transposes and the zero fill (dW, or the workspace a two-stage or fp32
+        // instance adds into) as one launch.
+        int64_t zeroBytes = plan->zeroDw ? bytes[2] : 0;
+        if(plan->zeroWs && !steps.empty())
+        {
+            for(const auto& entry : plan->workspaces)
+            {
+                if(entry.name == wgrad::Buffer::WS)
+                {
+                    zeroBytes = entry.bytes;
+                }
+            }
+        }
+        auto prep = conv_nchw::preparePrep(
+            _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
+        auto wgradPrepared = std::make_unique<PreparedConvWgrad>(matched->binding,
+                                                                 bytes,
+                                                                 std::move(steps),
+                                                                 plan->workspaces,
+                                                                 plan->zeroDw,
+                                                                 plan->zeroWs,
+                                                                 std::move(staged->staging),
+                                                                 std::move(transposes));
+        wgradPrepared->setPrep(std::move(prep));
+        return wgradPrepared;
     }
 
     void launch(const Handle& handle,
@@ -750,20 +778,36 @@ public:
                 engineMessage("plan binds a buffer it does not lay out"));
         };
         const auto stream = handle.getStream();
-        // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
-        conv_nchw::launchInputTransposes(wgradPrepared.transposes(), stream, tensors, workspace);
+        // The NCHW inputs into their NHWC copies, ahead of every step that reads them; with
+        // the zero fill in the same launch where it merged.
+        const auto& merged = wgradPrepared.prep();
+        const bool zeroMerged = merged && merged->plan.zeroTask >= 0;
+        if(merged)
+        {
+            void* zero = nullptr;
+            if(zeroMerged)
+            {
+                zero = wgradPrepared.zeroDw() ? operands[2] : region(wgrad::Buffer::WS).first;
+            }
+            conv_nchw::launchPrep(*merged, stream, tensors, workspace, zero, nullptr);
+        }
+        else
+        {
+            conv_nchw::launchInputTransposes(
+                wgradPrepared.transposes(), stream, tensors, workspace);
+        }
         // Exactly one of zeroDw / zeroWs is ever set (never both): a single-split direct/
         // implicit instance atomic-adds into dW directly (zeroDw); a two-stage instance's
         // Stage 1, and an fp32-dW direct_wgrad_tiled instance, add into the workspace
         // instead, which the reduce helper then folds or casts and writes dW whole
         // (zeroWs); a folded direct instance's fold step also writes dW whole (neither
         // flag set).
-        if(wgradPrepared.zeroDw())
+        if(wgradPrepared.zeroDw() && !zeroMerged)
         {
             checkHip(hipMemsetAsync(operands[2], 0, static_cast<size_t>(bytes[2]), stream),
                      "dW zero-fill");
         }
-        if(wgradPrepared.zeroWs())
+        if(wgradPrepared.zeroWs() && !zeroMerged)
         {
             const auto& steps = wgradPrepared.steps();
             if(!steps.empty())

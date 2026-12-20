@@ -809,6 +809,15 @@ public:
     {
         return _transposes;
     }
+    /// The inputs' transposes, the dX zero fill and the table as one launch, when merged.
+    const std::optional<conv_nchw::PreparedPrep>& prep() const
+    {
+        return _prep;
+    }
+    void setPrep(std::optional<conv_nchw::PreparedPrep> prep)
+    {
+        _prep = std::move(prep);
+    }
 
 private:
     Binding _binding;
@@ -821,6 +830,7 @@ private:
     bool _zeroDx;
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
+    std::optional<conv_nchw::PreparedPrep> _prep;
 };
 
 /// Implicit-GEMM kernel launches this plugin has made, over the process: one per batch
@@ -908,15 +918,33 @@ public:
         }
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, E.name, archiveOf(kernel), staged->staging);
-        return std::make_unique<PreparedConvDgrad>(matched->binding,
-                                                   matched->geometry.tensorBytes,
-                                                   std::move(steps),
-                                                   std::move(plan->workspaces),
-                                                   std::move(tableUpload),
-                                                   std::move(tables),
-                                                   plan->zeroDx,
-                                                   std::move(staged->staging),
-                                                   std::move(transposes));
+        // The input transposes, the dX zero fill and a one-chunk table as one launch; a
+        // longer table keeps its own launches.
+        std::vector<int32_t> tableWords;
+        if(tables.size() == 1 && tables.front().offset == 0)
+        {
+            const auto& chunk = tables.front();
+            tableWords.assign(chunk.chunk.words, chunk.chunk.words + chunk.words);
+        }
+        const int64_t zeroBytes = plan->zeroDx ? matched->geometry.tensorBytes[2] : 0;
+        auto prep = conv_nchw::preparePrep(
+            _loader, context, E.name, archiveOf(kernel), staged->staging, zeroBytes, tableWords);
+        if(!prep && !tableWords.empty())
+        {
+            prep = conv_nchw::preparePrep(
+                _loader, context, E.name, archiveOf(kernel), staged->staging, zeroBytes, {});
+        }
+        auto dgradPrepared = std::make_unique<PreparedConvDgrad>(matched->binding,
+                                                                 matched->geometry.tensorBytes,
+                                                                 std::move(steps),
+                                                                 std::move(plan->workspaces),
+                                                                 std::move(tableUpload),
+                                                                 std::move(tables),
+                                                                 plan->zeroDx,
+                                                                 std::move(staged->staging),
+                                                                 std::move(transposes));
+        dgradPrepared->setPrep(std::move(prep));
+        return dgradPrepared;
     }
 
     void launch(const Handle& handle,
@@ -1010,9 +1038,26 @@ public:
         };
         // Every step below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
-        // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
-        conv_nchw::launchInputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
-        if(dgradPrepared.zeroDx())
+        // The NCHW inputs into their NHWC copies, ahead of every step that reads them; with
+        // the dX zero fill and the table in the same launch where they merged.
+        const auto& merged = dgradPrepared.prep();
+        const bool zeroMerged = merged && merged->plan.zeroTask >= 0;
+        const bool tableMerged = merged && merged->plan.tableTask >= 0;
+        if(merged)
+        {
+            conv_nchw::launchPrep(*merged,
+                                  stream,
+                                  tensors,
+                                  workspace,
+                                  zeroMerged ? operands[2] : nullptr,
+                                  tableMerged ? region(dgrad::Buffer::SUB_GEMM).first : nullptr);
+        }
+        else
+        {
+            conv_nchw::launchInputTransposes(
+                dgradPrepared.transposes(), stream, tensors, workspace);
+        }
+        if(dgradPrepared.zeroDx() && !zeroMerged)
         {
             // The records leave some dX rows or columns unwritten (a strided problem whose
             // filter misses a residue): _dx_fully_written.
@@ -1024,7 +1069,11 @@ public:
         // which the launch copies, so nothing here waits on the host and a graph captured
         // from this launch holds no reference to host memory.
         char* tables = nullptr;
-        if(const auto& chunks = dgradPrepared.tables(); !chunks.empty())
+        if(const auto& chunks = dgradPrepared.tables(); !chunks.empty() && tableMerged)
+        {
+            tables = region(dgrad::Buffer::SUB_GEMM).first;
+        }
+        else if(!chunks.empty())
         {
             tables = region(dgrad::Buffer::SUB_GEMM).first;
             const auto& upload = dgradPrepared.tableUpload()->kernelForStream(stream);

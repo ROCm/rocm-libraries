@@ -1479,6 +1479,15 @@ public:
         _staging = std::move(staging);
         _transposes = std::move(transposes);
     }
+    /// The inputs' transposes as one launch, when merged.
+    const std::optional<conv_nchw::PreparedPrep>& prep() const
+    {
+        return _prep;
+    }
+    void setPrep(std::optional<conv_nchw::PreparedPrep> prep)
+    {
+        _prep = std::move(prep);
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -1492,6 +1501,7 @@ private:
     std::array<int64_t, 3> _wholeBytes{};
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
+    std::optional<conv_nchw::PreparedPrep> _prep;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1596,6 +1606,10 @@ public:
             launch->staging,
             conv_nchw::prepareTransposes(
                 _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging));
+        // NHWC kernels on NCHW operands: X and W transposed in one launch, when the bundle
+        // ships the merged prep kernel.
+        prepared->setPrep(conv_nchw::preparePrep(
+            _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging, 0, {}));
         return prepared;
     }
 
@@ -1665,7 +1679,14 @@ public:
         // The kernels address the NHWC copies of NCHW operands: the inputs are transposed
         // into them first and the output out of its copy last, all on the launch stream.
         const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
-        conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
+        if(const auto& merged = convPrepared.prep())
+        {
+            conv_nchw::launchPrep(*merged, stream, tensors, workspace, nullptr, nullptr);
+        }
+        else
+        {
+            conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
+        }
         launchConv(convPrepared, stream, operands, workspace);
         conv_nchw::launchOutputTransposes(convPrepared.transposes(), stream, tensors, workspace);
     }

@@ -24,6 +24,7 @@
 
 #include "compilation/KpackKernelLoader.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
+#include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwPrepContract.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwTransposeContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
@@ -151,6 +152,12 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
 }
 
 using contract::Shape;
+namespace prep = hkp_conv_nchw_prep;
+
+/// The 16-byte tile shapes of ConvNchwPrep.cpp (ConvNchwTranspose16U8, ...U8Tall): values of
+/// Shape past the contract's own.
+constexpr Shape SHAPE_TILE_U = static_cast<Shape>(prep::SHAPE_TILE_U);
+constexpr Shape SHAPE_TILE_U_TALL = static_cast<Shape>(prep::SHAPE_TILE_U_TALL);
 
 /// One transpose kernel an engine ships: its shape and vector width.
 struct Variant
@@ -178,6 +185,9 @@ inline int64_t gridBlocks(Shape shape, const Transpose& transpose)
         return ceilDiv(transpose.rows, contract::narrowSpan(static_cast<int32_t>(transpose.cols)));
     case Shape::NARROW_ROWS:
         return ceilDiv(transpose.cols, contract::narrowSpan(static_cast<int32_t>(transpose.rows)));
+    case SHAPE_TILE_U_TALL:
+        return ceilDiv(transpose.rows, prep::TALL_ROWS) * ceilDiv(transpose.cols, contract::TILE);
+    case SHAPE_TILE_U:
     case Shape::TILE:
     default:
         return ceilDiv(transpose.rows, contract::TILE) * ceilDiv(transpose.cols, contract::TILE);
@@ -210,6 +220,11 @@ inline bool variantServes(const Variant& variant, const Transpose& transpose)
     case Shape::NARROW_ROWS:
         divides = rows <= contract::NARROW_MAX && cols % variant.width == 0;
         break;
+    case SHAPE_TILE_U:
+    case SHAPE_TILE_U_TALL:
+        // Any extents: partial slots run element by element.
+        divides = true;
+        break;
     default:
         return false;
     }
@@ -233,6 +248,11 @@ inline int64_t
 
 /// The largest small extent at which a narrow shape replaces a scalar (width 1) tile.
 constexpr int64_t NARROW_OVER_SCALAR_TILE_MAX = 48;
+/// The widest tile width a 16-byte tile replaces.
+constexpr int64_t TILE_U_REPLACES_MAX = 2;
+/// The least workgroups (tiles times batch walkers) at which the tall 16-byte tile replaces
+/// the square one on unaligned output lines (below it the square tile's grid is wider).
+constexpr int64_t TILE_U_TALL_MIN_BLOCKS = 2048;
 
 /// The run-time choice among the kernels an engine ships (@p available) for @p transpose.
 /// Within a shape the widest serving width wins: wider vectors move the same bytes in
@@ -266,6 +286,29 @@ inline std::optional<Variant> selectVariant(const Transpose& transpose,
     {
         return narrow;
     }
+    // A scalar (or 2-wide) tile moves 16-byte vectors instead when the engine ships the
+    // 16-byte tiles: the tall one where the output lines (rows long) are unaligned and the
+    // grid stays wide, the square one otherwise.
+    if(tile > 0 && tile <= TILE_U_REPLACES_MAX)
+    {
+        const Variant tall{SHAPE_TILE_U_TALL, 8};
+        const Variant square{SHAPE_TILE_U, 8};
+        const auto ships = [&](const Variant& v) {
+            return std::find(available.begin(), available.end(), v) != available.end()
+                   && variantServes(v, transpose);
+        };
+        if(transpose.rows % 8 != 0 && ships(tall)
+           && gridBlocks(SHAPE_TILE_U_TALL, transpose)
+                      * std::min<int64_t>(transpose.batch, contract::MAX_GRID_Z)
+                  >= TILE_U_TALL_MIN_BLOCKS)
+        {
+            return tall;
+        }
+        if(ships(square))
+        {
+            return square;
+        }
+    }
     return tile > 0 ? std::optional<Variant>(Variant{Shape::TILE, tile}) : std::nullopt;
 }
 
@@ -285,6 +328,14 @@ inline std::optional<Shape> parseShape(const std::string& pipeline)
     if(pipeline == "narrow_rows")
     {
         return Shape::NARROW_ROWS;
+    }
+    if(pipeline == "tile_u")
+    {
+        return SHAPE_TILE_U;
+    }
+    if(pipeline == "tile_u_tall")
+    {
+        return SHAPE_TILE_U_TALL;
     }
     return std::nullopt;
 }
@@ -358,10 +409,53 @@ inline std::vector<Variant> transposeVariants(std::string_view engine, const std
     return found;
 }
 
-/// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize);
-/// returns whether it was one.
+/// Where a ConvNchwPrep kernel is filed: the engine that loaded it and its archive.
+struct PrepKey
+{
+    std::string engine;
+    std::string archive;
+
+    bool operator<(const PrepKey& other) const
+    {
+        return std::tie(engine, archive) < std::tie(other.engine, other.archive);
+    }
+};
+
+/// Every ConvNchwPrep kernel the conv AOT engines have loaded.
+inline HelperRegistry<PrepKey>& prepRegistry()
+{
+    static HelperRegistry<PrepKey> s_registry;
+    return s_registry;
+}
+
+/// Whether @p kernel is a ConvNchwPrep kernel of an engine of wave size @p waveSize:
+/// packaged code whose metadata names TRANSPOSE_VARIANT and the pipeline "prep".
+inline bool isPrepKernel(const KernelDefinition& kernel, int64_t waveSize)
+{
+    const auto field = [&](const char* name) -> const auto* {
+        const auto it = kernel.metadata.find(name);
+        return it == kernel.metadata.end() ? nullptr : &it->second;
+    };
+    const auto* variant = field("direct_variant");
+    const auto* pipeline = field("pipeline");
+    const auto* wave = field("wave_size");
+    const auto* variantName = variant == nullptr ? nullptr : std::get_if<std::string>(variant);
+    const auto* pipelineName = pipeline == nullptr ? nullptr : std::get_if<std::string>(pipeline);
+    const auto* waveValue = wave == nullptr ? nullptr : std::get_if<int64_t>(wave);
+    return kernel.source.kind == KernelSourceKind::KPACK && variantName != nullptr
+           && *variantName == TRANSPOSE_VARIANT && pipelineName != nullptr
+           && *pipelineName == "prep" && waveValue != nullptr && *waveValue == waveSize;
+}
+
+/// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize), or
+/// its ConvNchwPrep kernel; returns whether it was one.
 inline bool fileTranspose(std::string_view engine, int64_t waveSize, const KernelDefinition& kernel)
 {
+    if(isPrepKernel(kernel, waveSize))
+    {
+        prepRegistry().add(PrepKey{std::string(engine), archiveOf(kernel)}, kernel);
+        return true;
+    }
     const auto variant = transposeVariantOf(kernel, waveSize);
     if(variant)
     {
@@ -460,6 +554,186 @@ inline std::vector<PreparedTranspose>
                              static_cast<int32_t>(t.cols)}});
     }
     return prepared;
+}
+
+/// The ABI of ConvNchwPrep (ConvNchwPrepContract.hpp): Args by value.
+inline const std::vector<KernelArgument>& prepSignature()
+{
+    static const std::vector<KernelArgument> s_signature{
+        {"by_value", static_cast<uint32_t>(sizeof(prep::Args)), 0, "args"}};
+    return s_signature;
+}
+
+/// The preparation of a convolution as one ConvNchwPrep launch: its tasks, with every
+/// pointer filled in at launch (launchPrep).
+struct PrepPlan
+{
+    prep::Args args{};
+    int64_t blocks = 0;
+    /// The staged input of each transpose task, in task order.
+    std::vector<StagedOperand> transposes;
+    int32_t zeroTask = -1;
+    int32_t tableTask = -1;
+};
+
+/// The ConvNchwPrep plan of @p staging's input transposes (the variants @p variants chose,
+/// one per staged operand), a zero fill of @p zeroBytes (0: none) and @p table (empty: none):
+/// one task each, each on its own range of workgroups. nullopt when it has fewer than two
+/// tasks (nothing to merge), more than prep::MAX_TASKS, a table longer than
+/// prep::TABLE_WORDS or a grid past the i32 range: the caller keeps its separate launches.
+inline std::optional<PrepPlan> planPrep(const Staging& staging,
+                                        const std::vector<Variant>& variants,
+                                        int64_t zeroBytes,
+                                        const std::vector<int32_t>& table)
+{
+    constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+    PrepPlan plan;
+    int32_t count = 0;
+    int64_t end = 0;
+    const auto add = [&](prep::Kind kind, int64_t blocks) -> prep::Task* {
+        if(count >= prep::MAX_TASKS || blocks < 1 || end + blocks > I32_MAX)
+        {
+            return nullptr;
+        }
+        auto& task = plan.args.tasks[count++];
+        task.kind = static_cast<int32_t>(kind);
+        end += blocks;
+        task.blockEnd = static_cast<int32_t>(end);
+        return &task;
+    };
+    for(size_t i = 0; i < staging.operands.size() && i < variants.size(); ++i)
+    {
+        const auto& operand = staging.operands[i];
+        if(!operand.input)
+        {
+            continue;
+        }
+        // The tall 16-byte tile is no task shape of ConvNchwPrep: the square one instead.
+        const auto variant
+            = variants[i].shape == SHAPE_TILE_U_TALL ? Variant{SHAPE_TILE_U, 8} : variants[i];
+        const auto& t = operand.transpose;
+        const auto blocksX = gridBlocks(variant.shape, t);
+        const auto zcount = std::min<int64_t>(t.batch, contract::MAX_GRID_Z);
+        auto* task = add(prep::Kind::TRANSPOSE, blocksX * zcount);
+        if(task == nullptr)
+        {
+            return std::nullopt;
+        }
+        task->variant
+            = static_cast<int32_t>(static_cast<int64_t>(variant.shape) * 16 + variant.width);
+        task->batch = static_cast<int32_t>(t.batch);
+        task->rows = static_cast<int32_t>(t.rows);
+        task->cols = static_cast<int32_t>(t.cols);
+        task->blocksX = static_cast<int32_t>(blocksX);
+        task->zcount = static_cast<int32_t>(zcount);
+        plan.transposes.push_back(operand);
+    }
+    if(zeroBytes > 0)
+    {
+        const int64_t units = zeroBytes / 16;
+        const int64_t perBlock = int64_t{prep::BLOCK_THREADS} * 4;
+        const auto blocks = std::clamp<int64_t>((units + perBlock - 1) / perBlock, 1, 8192);
+        if(units > I32_MAX)
+        {
+            return std::nullopt;
+        }
+        auto* task = add(prep::Kind::ZERO, blocks);
+        if(task == nullptr)
+        {
+            return std::nullopt;
+        }
+        task->rows = static_cast<int32_t>(units);
+        task->cols = static_cast<int32_t>(zeroBytes % 16);
+        plan.zeroTask = count - 1;
+    }
+    if(!table.empty())
+    {
+        if(table.size() > static_cast<size_t>(prep::TABLE_WORDS))
+        {
+            return std::nullopt;
+        }
+        const auto words = static_cast<int64_t>(table.size());
+        auto* task
+            = add(prep::Kind::TABLE, (words + prep::BLOCK_THREADS - 1) / prep::BLOCK_THREADS);
+        if(task == nullptr)
+        {
+            return std::nullopt;
+        }
+        task->rows = static_cast<int32_t>(words);
+        std::copy(table.begin(), table.end(), plan.args.words);
+        plan.tableTask = count - 1;
+    }
+    if(count < 2)
+    {
+        return std::nullopt;
+    }
+    plan.blocks = end;
+    return plan;
+}
+
+/// A ConvNchwPrep plan ready to launch: its loaded kernel and plan.
+struct PreparedPrep
+{
+    IngestorKernelCode code;
+    PrepPlan plan;
+};
+
+/// The prepared ConvNchwPrep launch of @p staging's inputs, a zero fill of @p zeroBytes
+/// and @p table, when @p engine ships ConvNchwPrep in @p archive and planPrep merges them;
+/// nullopt otherwise (the caller keeps its separate launches).
+inline std::optional<PreparedPrep> preparePrep(const compilation::KpackKernelLoader& loader,
+                                               const MatchContext& context,
+                                               std::string_view engine,
+                                               const std::string& archive,
+                                               const Staging& staging,
+                                               int64_t zeroBytes,
+                                               const std::vector<int32_t>& table)
+{
+    const auto kernel = prepRegistry().find(PrepKey{std::string(engine), archive});
+    const auto variants = stagingVariants(engine, archive, staging);
+    if(!kernel || !variants)
+    {
+        return std::nullopt;
+    }
+    auto plan = planPrep(staging, *variants, zeroBytes, table);
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    auto code = buildIngestorKernelCode(loader, context, *kernel, prepSignature());
+    code.setBlockSize(static_cast<unsigned int>(prep::BLOCK_THREADS), 1, 1);
+    code.setGridSize(static_cast<unsigned int>(plan->blocks), 1, 1);
+    // Every task stages through statically allocated LDS.
+    code.setSharedMemBytes(0);
+    return PreparedPrep{std::move(code), std::move(*plan)};
+}
+
+/// Launches @p prepared on @p stream: the staged inputs from @p tensors into their copies
+/// in @p workspace, the zero fill at @p zero and the table at @p table.
+inline void launchPrep(const PreparedPrep& prepared,
+                       hipStream_t stream,
+                       const std::array<void*, 3>& tensors,
+                       void* workspace,
+                       void* zero,
+                       void* table)
+{
+    auto args = prepared.plan.args;
+    for(size_t i = 0; i < prepared.plan.transposes.size(); ++i)
+    {
+        const auto& operand = prepared.plan.transposes[i];
+        args.tasks[i].src = tensors[operand.operand];
+        args.tasks[i].dst = static_cast<char*>(workspace) + operand.offset;
+    }
+    if(prepared.plan.zeroTask >= 0)
+    {
+        args.tasks[prepared.plan.zeroTask].dst = zero;
+    }
+    if(prepared.plan.tableTask >= 0)
+    {
+        args.tasks[prepared.plan.tableTask].dst = table;
+    }
+    std::array<void*, 1> params{static_cast<void*>(&args)};
+    prepared.code.kernelForStream(stream).launchWithParams(stream, params.data());
 }
 
 namespace detail

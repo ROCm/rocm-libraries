@@ -49,7 +49,14 @@ caller's workspace and an NHWC output back. Their launch contract
 (`ConvNchwTransposeContract.hpp`) is copied the same way and must stay byte-identical across
 the seven bundles (`test_conv_nchw_transpose_copies.py`); `packs/ConvNchwTranspose.hpp`
 includes the gfx950 dgrad copy and picks a shape and width for each transpose at run time
-(`selectVariant`). Each bundle packs for a build that has
+(`selectVariant`). The three gfx950 conv bundles also carry `<bundle>_nchw_prep.kdp.json`:
+`ConvNchwPrep` (built from the bundle's own `ConvNchwPrep.cpp`), which runs a plan's input
+transposes, its zero fill (dgrad's dX, wgrad's dW or workspace) and a one-chunk dgrad record
+table as one launch whose workgroup ranges run independent tasks, and two 16-byte-vector
+transpose tiles (square and tall) that replace a scalar or 2-wide tile on extents a wider
+vector does not divide. Its launch contract (`ConvNchwPrepContract.hpp`) is copied the same
+way and must stay byte-identical across the three bundles (`test_conv_nchw_prep_copies.py`);
+a bundle without the pack keeps its separate launches. Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
 walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942 and
 gfx1250 the DVC KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s and

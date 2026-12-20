@@ -52,6 +52,7 @@ _WAVE_SIZES = {
     "gfx942_conv_dgrad_aot": 64,
     "gfx1250_conv_fwd_aot": 32,
     "gfx1250_conv_dgrad_aot": 32,
+    "gfx950_conv_wgrad_aot": 64,
 }
 
 
