@@ -30,8 +30,10 @@ provider ships with:
 * :func:`run` launches every step of the plan on the current GPU (which must
   be of the instance's arch) and returns the output; :func:`reference` is the
   float64 CPU reference of :mod:`builders.common.conv_reference`;
-  :func:`compare` judges one against the other and refuses an output that was
-  not written, or a reference of zeros that any output would match.
+  :func:`judge` holds every output element to its own forward-error bound
+  (:func:`error_bound`: one rounded store, the fp32 sum, the additions made
+  in the output dtype) and refuses an output that was not written, or a
+  reference of zeros that any output would match.
 
 Example (a gfx950 GPU)::
 
@@ -40,7 +42,7 @@ Example (a gfx950 GPU)::
         built = build(inst, shape)
         inputs = make_inputs(inst, shape)
         got = run(compile(built), inputs)
-        verdict = compare(got, reference(inst, shape, inputs), tol=5e-2)
+        verdict = judge(built, inputs, got, tol=5e-2)
 """
 
 from __future__ import annotations
@@ -63,8 +65,12 @@ from kernels.common.conv_implicit_gemm import ConvProblem
 from kernels.conv.kernel_identity import KernelIdentity
 
 __all__ = [
+    "BOUND_SAFETY",
     "DEFAULT_SEED",
+    "EXACT_PRODUCT_DTYPES",
     "POISON",
+    "SMALLEST_NORMAL",
+    "UNIT_ROUNDOFF",
     "BuiltKernel",
     "CompiledKernel",
     "ConvInstance",
@@ -77,14 +83,21 @@ __all__ = [
     "catalogs",
     "check",
     "compare",
+    "compare_to_bound",
     "compile",
+    "error_bound",
     "instance_by_id",
     "instances",
+    "judge",
     "kernel_def",
     "make_inputs",
+    "output_additions",
     "output_buffer",
+    "output_dtype",
     "read_instance_ids",
+    "reduction_length",
     "reference",
+    "reference_magnitude",
     "run",
     "smallest_shape",
     "smallest_shapes",
@@ -1009,6 +1022,25 @@ def reference(
 ) -> np.ndarray:
     """The float64 output :mod:`builders.common.conv_reference` computes from
     the stored ``inputs``."""
+    return _reference(instance, shape, inputs, magnitude=False)
+
+
+def reference_magnitude(
+    instance: ConvInstance, shape: ConvShape, inputs: Mapping[str, np.ndarray]
+) -> np.ndarray:
+    """The same convolution of the inputs' absolute values: for each output
+    element, the sum of ``|a| |b|`` over the products it sums -- the scale
+    of the rounding error any order of that sum can make."""
+    return _reference(instance, shape, inputs, magnitude=True)
+
+
+def _reference(
+    instance: ConvInstance,
+    shape: ConvShape,
+    inputs: Mapping[str, np.ndarray],
+    *,
+    magnitude: bool,
+) -> np.ndarray:
     from rocke.numeric import storage
 
     from builders.common.conv_reference import (
@@ -1018,6 +1050,8 @@ def reference(
     )
 
     v = {name: storage.decode(a, instance.dtype) for name, a in inputs.items()}
+    if magnitude:
+        v = {name: np.abs(a) for name, a in v.items()}
     p = shape.problem()
     if instance.direction == "fwd":
         return conv_fwd_reference(v["x"], v["w"], p)
@@ -1104,8 +1138,9 @@ def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarra
 
 @dataclass(frozen=True)
 class Verdict:
-    """:func:`compare`'s answer: ``passed``, the peak-relative ``error`` and,
-    when it failed, ``why``."""
+    """A comparison's answer: ``passed``, the ``error`` (peak-relative for
+    :func:`compare`, the worst error over its bound for
+    :func:`compare_to_bound`) and, when it failed, ``why``."""
 
     passed: bool
     error: float
@@ -1121,18 +1156,9 @@ def compare(got: np.ndarray, ref: np.ndarray, *, tol: float) -> Verdict:
     ``--verify`` drivers."""
     from rocke.numeric.compare import peak_relative_error
 
-    if got.shape != ref.shape:
-        return Verdict(False, float("inf"), f"shape {got.shape} != {ref.shape}")
-    finite = np.isfinite(got)
-    if not finite.all():
-        bad = int((~finite).sum())
-        return Verdict(
-            False, float("inf"), f"{bad} of {got.size} elements unwritten or not finite"
-        )
-    if not np.any(ref):
-        return Verdict(False, float("inf"), "the reference is all zeros")
-    if not np.any(got):
-        return Verdict(False, float("inf"), "the output is all zeros")
+    refused = _refuse(got, ref)
+    if refused is not None:
+        return refused
     error = peak_relative_error(got, ref, floor=1.0)
     if not error < tol:
         flat = int(np.abs(got - ref).argmax())
@@ -1146,14 +1172,158 @@ def compare(got: np.ndarray, ref: np.ndarray, *, tol: float) -> Verdict:
     return Verdict(True, error)
 
 
+#: Unit roundoff ``u`` of each output storage dtype: half an ulp, relative,
+#: the most one round-to-nearest store can move a value (``2**-p`` for ``p``
+#: bits of precision, the implicit one included).
+UNIT_ROUNDOFF = {"fp16": 2.0**-11, "bf16": 2.0**-8, "fp32": 2.0**-24}
+#: The smallest normal number of each output dtype: a result the store
+#: flushes to zero is off by less than this.
+SMALLEST_NORMAL = {"fp16": 2.0**-14, "bf16": 2.0**-126, "fp32": 2.0**-126}
+#: The safety factor on :func:`error_bound`, whose terms are already worst
+#: cases: a correctly rounded store reaches its half ulp on some elements of
+#: every output, so the bound keeps a quarter of it as margin -- while a
+#: store that truncates (up to a whole ulp) still exceeds it.
+BOUND_SAFETY = 1.25
+#: Input dtypes whose products an fp32 accumulator holds exactly (11 or 8
+#: significand bits each), so a product adds no rounding of its own.
+EXACT_PRODUCT_DTYPES = ("fp16", "bf16")
+
+
+def output_dtype(built: BuiltKernel) -> str:
+    """The storage dtype of the plan's output buffer."""
+    return built.plan.buffer_dtypes.get(output_buffer(built), built.instance.dtype)
+
+
+def reduction_length(direction: str, shape: ConvShape) -> int:
+    """How many products one output element sums (at most): ``cpg*Y*X``
+    (fwd), ``kpg*Y*X`` (dgrad), ``N*Ho*Wo`` (wgrad)."""
+    if direction == "fwd":
+        return shape.cpg * shape.Y * shape.X
+    if direction == "dgrad":
+        return shape.kpg * shape.Y * shape.X
+    ho, wo = _out_hw(shape)
+    return shape.N * ho * wo
+
+
+def output_additions(built: BuiltKernel) -> int:
+    """How many partial sums the plan adds into each output element in the
+    output's own dtype when that is narrower than fp32: the split-K degree
+    of a plan that accumulates into a zeroed 16-bit output (each atomic add
+    rounds the running sum once). 0 when the output is written once, or
+    accumulated in fp32."""
+    plan = built.plan
+    if (
+        output_buffer(built) in plan.zero_outputs
+        and output_dtype(built) != "fp32"
+        and plan.split_k > 1
+    ):
+        return plan.split_k
+    return 0
+
+
+def error_bound(
+    built: BuiltKernel,
+    inputs: Mapping[str, np.ndarray],
+    ref: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """The forward-error bound of every output element of ``built`` run on
+    ``inputs``, or None where the inputs' products are not exact in fp32
+    (fp32 / tf32 inputs; :func:`compare`'s peak bound applies there).
+
+    For element ``i`` with reference ``r_i`` and magnitude ``A_i``
+    (:func:`reference_magnitude`), out dtype unit roundoff ``u``::
+
+        s (u |r_i| + (n u32 + k u) A_i) + smallest normal
+
+    ``u |r_i|``: one round-to-nearest store of the fp32 sum (a store that
+    truncates is off by up to twice that, and fails). ``n u32 A_i``: an fp32
+    sum of ``n`` exact products in any order (:func:`reduction_length`).
+    ``k u A_i``: ``k`` additions in the output dtype (:func:`output_additions`),
+    each rounding a partial sum no larger than ``A_i``. ``s`` is
+    :data:`BOUND_SAFETY`; the smallest normal covers a flush to zero.
+    Nothing here is fitted to a kernel's measured error.
+    """
+    inst = built.instance
+    dtype = output_dtype(built)
+    if inst.dtype not in EXACT_PRODUCT_DTYPES or dtype not in UNIT_ROUNDOFF:
+        return None
+    if ref is None:
+        ref = reference(inst, built.shape, inputs)
+    u = UNIT_ROUNDOFF[dtype]
+    n = reduction_length(inst.direction, built.shape)
+    acc = n * UNIT_ROUNDOFF["fp32"] + output_additions(built) * u
+    a = reference_magnitude(inst, built.shape, inputs)
+    return BOUND_SAFETY * (u * np.abs(ref) + acc * a) + SMALLEST_NORMAL[dtype]
+
+
+def _refuse(got: np.ndarray, ref: np.ndarray) -> Verdict | None:
+    """The refusals every comparison makes first: a shape mismatch, an
+    element left at :data:`POISON` (NaN) or not finite, an all-zero
+    reference or output."""
+    if got.shape != ref.shape:
+        return Verdict(False, float("inf"), f"shape {got.shape} != {ref.shape}")
+    finite = np.isfinite(got)
+    if not finite.all():
+        bad = int((~finite).sum())
+        return Verdict(
+            False, float("inf"), f"{bad} of {got.size} elements unwritten or not finite"
+        )
+    if not np.any(ref):
+        return Verdict(False, float("inf"), "the reference is all zeros")
+    if not np.any(got):
+        return Verdict(False, float("inf"), "the output is all zeros")
+    return None
+
+
+def compare_to_bound(got: np.ndarray, ref: np.ndarray, bound: np.ndarray) -> Verdict:
+    """Judge ``got`` element by element: :func:`compare`'s refusals, then
+    ``|got - ref| <= bound`` everywhere. The verdict's ``error`` is the
+    largest ``|got - ref| / bound`` (passes at 1 or below)."""
+    refused = _refuse(got, ref)
+    if refused is not None:
+        return refused
+    ratio = np.abs(got - ref) / bound
+    error = float(ratio.max())
+    if not error <= 1.0:
+        flat = int(ratio.argmax())
+        where = tuple(int(i) for i in np.unravel_index(flat, got.shape))
+        over = int((ratio > 1.0).sum())
+        return Verdict(
+            False,
+            error,
+            f"{over} of {got.size} elements over their error bound, worst "
+            f"{error:.3g}x at {where}: got {float(got.flat[flat]):.6g}, want "
+            f"{float(ref.flat[flat]):.6g} +- {float(bound.flat[flat]):.3g}",
+        )
+    return Verdict(True, error)
+
+
+def judge(
+    built: BuiltKernel,
+    inputs: Mapping[str, np.ndarray],
+    got: np.ndarray,
+    *,
+    tol: float,
+) -> Verdict:
+    """Judge the output ``got`` of ``built`` run on ``inputs``: against the
+    per-element :func:`error_bound` where it applies, else peak-relative
+    within ``tol`` (:func:`compare`)."""
+    ref = reference(built.instance, built.shape, inputs)
+    bound = error_bound(built, inputs, ref)
+    if bound is None:
+        return compare(got, ref, tol=tol)
+    return compare_to_bound(got, ref, bound)
+
+
 def check(
     instance: ConvInstance, shape: ConvShape, *, tol: float, seed: int = DEFAULT_SEED
 ) -> Verdict:
-    """Build, compile and run ``instance`` on ``shape`` and compare with the
-    reference (a GPU of the instance's arch)."""
+    """Build, compile and run ``instance`` on ``shape`` and :func:`judge` the
+    output (a GPU of the instance's arch); ``tol`` where the per-element
+    bound does not apply."""
     inputs = make_inputs(instance, shape, seed)
-    got = run(compile(build(instance, shape)), inputs)
-    return compare(got, reference(instance, shape, inputs), tol=tol)
+    built = build(instance, shape)
+    return judge(built, inputs, run(compile(built), inputs), tol=tol)
 
 
 def instances(
