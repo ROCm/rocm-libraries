@@ -3,6 +3,10 @@
 # Examples: example kernels (vector_add/) and programs for the C API (docs/c-api.md). Each program links
 # libjitkc and the HIP runtime, and is registered as a gpu-labelled test that runs it on JITKC_TEST_TARGET.
 if(NOT JITKC_HIP_LIB)
+  # Registered unbuilt: it requires jitkc_prerequisite_hip_runtime, which fails and names the missing library.
+  add_test(NAME jitkc_example_c_api_vecadd COMMAND ${CMAKE_COMMAND} -E false)
+  set_tests_properties(jitkc_example_c_api_vecadd PROPERTIES LABELS "gpu")
+  jitkc_kernel_tree_test_environment()
   return()
 endif()
 enable_language(C)

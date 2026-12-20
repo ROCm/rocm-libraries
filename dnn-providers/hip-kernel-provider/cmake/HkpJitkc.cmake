@@ -404,8 +404,13 @@ endmacro()
 
 # _hkp_jitkc_add_tests()
 #   The jitkc tests of hip_kernel_provider_tests: every Test*.cpp and JitkcTestEnvironment.cpp under
-#   src/tests/engines/jitkc, and the engines' definitions (_hkp_jitkc_engine_test_definitions). They run in the
-#   provider's category suites.
+#   src/tests/engines/jitkc, the engines' definitions (_hkp_jitkc_engine_test_definitions), and their CTest
+#   prerequisites. The tests also run in the provider's category suites; the CTest entries here carry the
+#   prerequisites (FIXTURES_REQUIRED), which a category suite cannot:
+#     hkp_jitkc_prerequisite_worker   fixture hkp_jitkc_worker  jitkc-worker beside the plugin compiles a kernel
+#     hkp_jitkc_prerequisite_gpu      fixture hkp_jitkc_gpu     a usable GPU
+#     hkp_jitkc_host_tests            the host cases (labels quick, jitkc, nogpu), require hkp_jitkc_worker
+#     hkp_jitkc_device_tests          the Standard/ device cases (labels standard, jitkc, gpu), require both
 function(_hkp_jitkc_add_tests)
     set(_tests "${HIPKERNELPROVIDER_SOURCE_DIR}/src/tests/engines/jitkc")
     file(GLOB_RECURSE _sources CONFIGURE_DEPENDS "${_tests}/Test*.cpp" "${_tests}/JitkcTestEnvironment.cpp")
@@ -419,6 +424,31 @@ function(_hkp_jitkc_add_tests)
         HKP_JITKC_TEST_KERNELS_DIR="${JITKC_TEST_KERNELS_DIR}")
     add_dependencies(hip_kernel_provider_tests hip_kernel_provider_jitkc_worker ${HKP_JITKC_STAGE_TARGETS})
 
+    # The environment the provider's own suites of this binary run with (src/tests publishes it to src/).
+    get_directory_property(_environment DIRECTORY "${HIPKERNELPROVIDER_SOURCE_DIR}/src"
+                           DEFINITION hip_kernel_provider_tests_TEST_ENVIRONMENT)
+    set(_binary $<TARGET_FILE:hip_kernel_provider_tests>)
+    set(_device "Standard/*Jitkc*OnDevice*")
+    add_test(NAME hkp_jitkc_prerequisite_worker
+             COMMAND ${_binary} --gtest_filter=TestJitkcPrerequisites.WorkerCompilesBesideThePlugin)
+    add_test(NAME hkp_jitkc_prerequisite_gpu COMMAND ${_binary} --gtest_filter=TestJitkcPrerequisites.AGpuIsUsable)
+    add_test(NAME hkp_jitkc_host_tests
+             COMMAND ${_binary} "--gtest_filter=*Jitkc*:-${_device}:TestJitkcPrerequisites.*")
+    add_test(NAME hkp_jitkc_device_tests COMMAND ${_binary} "--gtest_filter=${_device}")
+    set(_all hkp_jitkc_prerequisite_worker hkp_jitkc_prerequisite_gpu hkp_jitkc_host_tests hkp_jitkc_device_tests)
+    set_tests_properties(${_all} PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:hip_kernel_provider_tests>"
+                         TIMEOUT 1800)
+    if(_environment)
+        set_tests_properties(${_all} PROPERTIES ENVIRONMENT "${_environment}")
+    endif()
+    set_tests_properties(hkp_jitkc_prerequisite_worker PROPERTIES FIXTURES_SETUP hkp_jitkc_worker
+                         LABELS "quick;jitkc;nogpu;prerequisite")
+    set_tests_properties(hkp_jitkc_prerequisite_gpu PROPERTIES FIXTURES_SETUP hkp_jitkc_gpu
+                         LABELS "standard;jitkc;gpu;prerequisite")
+    set_tests_properties(hkp_jitkc_host_tests PROPERTIES FIXTURES_REQUIRED hkp_jitkc_worker
+                         LABELS "quick;jitkc;nogpu")
+    set_tests_properties(hkp_jitkc_device_tests PROPERTIES FIXTURES_REQUIRED "hkp_jitkc_worker;hkp_jitkc_gpu"
+                         LABELS "standard;jitkc;gpu")
 endfunction()
 
 # _hkp_jitkc_engine_test_definitions(<target>)

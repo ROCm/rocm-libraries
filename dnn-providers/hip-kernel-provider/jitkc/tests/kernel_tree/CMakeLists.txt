@@ -23,19 +23,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 get_filename_component(_k ${CMAKE_CURRENT_SOURCE_DIR}/../kernels ABSOLUTE)
 jitkc_add_kernel_tests(DIR tests ROOT ${_k} LABELS kernel_tree)
 
-if(Python3_FOUND)
-  set(_py ${Python3_EXECUTABLE})
-  set(_t ${JITKC_TOOLS_DIR})
-  add_test(NAME jitkc_kernel_tree_layout COMMAND ${_py} ${_t}/check_kernel_tree.py ${_k})
-  set_tests_properties(jitkc_kernel_tree_layout PROPERTIES LABELS "nogpu;kernel_tree" TIMEOUT 120)
-  add_test(NAME jitkc_kernel_tree_run_dry COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} --dry-run ${_k})
-  set_tests_properties(jitkc_kernel_tree_run_dry PROPERTIES LABELS "nogpu;kernel_tree" TIMEOUT 900)
-  if(JITKC_HIP_LIB)
-    add_test(NAME jitkc_kernel_tree_run_gpu
-             COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} ${CMAKE_CURRENT_SOURCE_DIR}/run_cases.json
-                     --target ${JITKC_TEST_TARGET})
-    set_tests_properties(jitkc_kernel_tree_run_gpu PROPERTIES LABELS "gpu;kernel_tree" RESOURCE_LOCK gpu TIMEOUT 1200)
-  endif()
-endif()
+# Registered whatever the machine has: what a test needs is a prerequisite test (JitkcTesting.cmake).
+set(_py ${JITKC_PYTHON})
+set(_t ${JITKC_TOOLS_DIR})
+add_test(NAME jitkc_kernel_tree_layout COMMAND ${_py} ${_t}/check_kernel_tree.py ${_k})
+set_tests_properties(jitkc_kernel_tree_layout PROPERTIES LABELS "nogpu;kernel_tree" TIMEOUT 120)
+add_test(NAME jitkc_kernel_tree_run_dry COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} --dry-run ${_k})
+set_tests_properties(jitkc_kernel_tree_run_dry PROPERTIES LABELS "nogpu;kernel_tree" TIMEOUT 900)
+add_test(NAME jitkc_kernel_tree_run_gpu
+         COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} ${CMAKE_CURRENT_SOURCE_DIR}/run_cases.json
+                 --target ${JITKC_TEST_TARGET})
+set_tests_properties(jitkc_kernel_tree_run_gpu PROPERTIES LABELS "gpu;kernel_tree" RESOURCE_LOCK gpu TIMEOUT 1200)
 
 jitkc_kernel_tree_test_environment()

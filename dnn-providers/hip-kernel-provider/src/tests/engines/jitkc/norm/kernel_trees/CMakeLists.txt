@@ -36,10 +36,11 @@ foreach(_dir IN LISTS _engine_tests)
   jitkc_add_kernel_tests(DIR ${_dir} ROOT ${_k} LABELS jitkc jitkc_norm)
 endforeach()
 
-find_package(Python3 COMPONENTS Interpreter)
-if(Python3_FOUND)
-  set(_py ${Python3_EXECUTABLE})
-  set(_t ${JITKC_TOOLS_DIR})
+# Registered whatever the machine has: what a test needs is a jitkc prerequisite test (JitkcTesting.cmake), which
+# jitkc_kernel_tree_test_environment() below makes every test require.
+set(_py ${JITKC_PYTHON})
+set(_t ${JITKC_TOOLS_DIR})
+block()
   # NOTES.md paths resolve against the provider's tree and the jitkc package's root (its tools directory's parent:
   # the source tree here, <datadir>/jitkc in an install, which carries only part of kb/).
   get_filename_component(_jitkc_base "${JITKC_TOOLS_DIR}/.." ABSOLUTE)
@@ -54,13 +55,11 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_norm_isa_listing PROPERTIES LABELS "jitkc;nogpu;slow;jitkc_norm" TIMEOUT 1800)
   add_test(NAME jitkc_norm_run_dry COMMAND ${_py} ${_t}/run_cases.py ${JITKC_ROOT} --dry-run ${_k})
   set_tests_properties(jitkc_norm_run_dry PROPERTIES LABELS "jitkc;nogpu;jitkc_norm" TIMEOUT 900)
-  if(JITKC_HIP_LIB)
-    jitkc_gpu_script_test(jitkc_norm_run_gpu 1200 ${_py} ${_t}/run_cases.py ${JITKC_ROOT} ${_k}
-                          --target ${JITKC_TEST_TARGET})
-    set_property(TEST jitkc_norm_run_gpu APPEND PROPERTY LABELS jitkc jitkc_norm)
-    # Unbuffered, so a case that hangs past the timeout still leaves the cases before it in the log.
-    set_tests_properties(jitkc_norm_run_gpu PROPERTIES ENVIRONMENT PYTHONUNBUFFERED=1)
-  endif()
-endif()
+  jitkc_gpu_script_test(jitkc_norm_run_gpu 1200 ${_py} ${_t}/run_cases.py ${JITKC_ROOT} ${_k}
+                        --target ${JITKC_TEST_TARGET})
+  set_property(TEST jitkc_norm_run_gpu APPEND PROPERTY LABELS jitkc jitkc_norm)
+  # Unbuffered, so a case that hangs past the timeout still leaves the cases before it in the log.
+  set_tests_properties(jitkc_norm_run_gpu PROPERTIES ENVIRONMENT PYTHONUNBUFFERED=1)
+endblock()
 
 jitkc_kernel_tree_test_environment()

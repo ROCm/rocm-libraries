@@ -24,10 +24,27 @@
 #       runtime and jitkc::test_support (tests/common: test_util.h, error_budget.h). LABELS are added to
 #       every test registered here.
 #
-# Variables: JITKC_TEST_TARGET (the GPU the gpu tests compile for and run on), JITKC_GPU_LOCK, JITKC_HIP_LIB,
-# JITKC_TEST_EMULATOR (a mirage profile, e.g. mi450x for gfx1250: every gpu test runs on that emulated GPU through
-# tools/emu_run.py, labelled emulated, without the GPU lock and with six times the timeout; set JITKC_TEST_TARGET
-# to the profile's target).
+#   jitkc_kernel_tree_test_environment()
+#       the environment and the prerequisites of every test of the calling directory (below); call it after the
+#       directory's tests are added
+#
+# Prerequisite tests. A test that needs something the machine may lack does not skip or vanish: it requires a
+# prerequisite test (a CTest fixture setup, tools/check_prerequisites.py), and when that fails it is reported as not
+# run, a failure, beside one failing prerequisite test that names what is missing. Every test is registered whether
+# or not configure found the prerequisite.
+#   jitkc_prerequisite_python       fixture jitkc_python        Python 3.10+ and the modules the tools import
+#   jitkc_prerequisite_llvm_tools   fixture jitkc_llvm_tools    clang and llvm-objdump at JITKC_ROCM_PATH
+#   jitkc_prerequisite_worker       fixture jitkc_worker        a compile through jitkc-worker
+#   jitkc_prerequisite_hip_runtime  fixture jitkc_hip_runtime   the HIP runtime library (gpu-labelled tests)
+#   jitkc_prerequisite_gpu          fixture jitkc_gpu           a usable GPU (gpu-labelled tests)
+# The skips left are the enumerated ones: a GPU of another family for a family-specific test (exit code 77), a
+# Linux-only test's stub elsewhere, and the named sub-checks a test reports itself.
+#
+# Variables: JITKC_TEST_TARGET (the GPU the gpu tests compile for and run on; by default the first arch of
+# JITKC_HOST_ARCHS, a host's arch list, that jitkc compiles for), JITKC_GPU_LOCK, JITKC_HIP_LIB, JITKC_PYTHON (the
+# interpreter the Python tests run under), JITKC_TEST_EMULATOR (a mirage profile, e.g. mi450x for gfx1250: every gpu
+# test runs on that emulated GPU through tools/emu_run.py, labelled emulated, without the GPU lock and with six times
+# the timeout; set JITKC_TEST_TARGET to the profile's target).
 include_guard(GLOBAL)
 
 set(_jitkc_test_target_default "gfx1151")
@@ -58,6 +75,14 @@ endif()
 set(JITKC_GPU_LOCK "${_jitkc_lock_default}" CACHE STRING "lock file shared by every GPU job on this machine")
 find_program(JITKC_FLOCK flock)
 find_package(Python3 COMPONENTS Interpreter)
+# Python tests are registered without an interpreter too: jitkc_prerequisite_python then fails and names it.
+# Global (a cache entry): every kernel tree of a host build reads it, whichever directory included this file.
+if(Python3_FOUND)
+  set(JITKC_PYTHON "${Python3_EXECUTABLE}" CACHE INTERNAL "the interpreter jitkc's Python tests run under")
+else()
+  set(JITKC_PYTHON "python3${CMAKE_EXECUTABLE_SUFFIX}" CACHE INTERNAL
+      "the interpreter jitkc's Python tests run under")
+endif()
 if(NOT JITKC_HIP_LIB)
   find_library(JITKC_HIP_LIB NAMES amdhip64 PATHS ${JITKC_ROCM_PATH}/lib NO_DEFAULT_PATH)
 endif()
@@ -137,7 +162,21 @@ function(jitkc_add_kernel_tests)
     get_filename_component(_arg "${JITKC_ARG_DIR}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
   endif()
   if(NOT JITKC_HIP_LIB)
-    message(STATUS "jitkc: HIP runtime not found under ${JITKC_ROCM_PATH}; kernel tests in ${_dir} are not built")
+    # Registered, not built: each requires jitkc_hip_runtime (jitkc_kernel_tree_test_environment), which fails and
+    # names the missing library, so these report as not run.
+    message(STATUS "jitkc: HIP runtime not found under ${JITKC_ROCM_PATH}; kernel tests in ${_dir} are registered "
+                   "but not built")
+    file(GLOB _srcs CONFIGURE_DEPENDS ${_dir}/test_*.cpp)
+    foreach(src ${_srcs})
+      get_filename_component(stem ${src} NAME_WE)
+      string(REGEX REPLACE "^test_" "" t ${stem})
+      file(STRINGS ${src} _d REGEX "^// jitkc-ctest:" LIMIT_COUNT 1)
+      if(_d MATCHES "(^| )off( |$)")
+        continue()
+      endif()
+      add_test(NAME jitkc_test_${t} COMMAND ${CMAKE_COMMAND} -E false)
+      set_tests_properties(jitkc_test_${t} PROPERTIES LABELS "gpu;${JITKC_LABELS}")
+    endforeach()
     return()
   endif()
   # Executables land in the build root, where scripts and the docs look for them.
@@ -208,11 +247,25 @@ endfunction()
 # libraries and programs to its own output directories and the worker beside its own library, so the tree's C API tests,
 # jitkc-tools runs and golden / determinism checks found none of the three. On Windows also PYTHONUTF8=1 (Python
 # reads kernels, descriptors and NOTES.md as UTF-8, as on Linux). Call it after the tree's tests are added.
+#
+# It also registers the prerequisite tests (once per build, in the first directory that calls it) and makes each test
+# of the directory require them: jitkc_python, jitkc_llvm_tools and jitkc_worker for every test, and jitkc_hip_runtime
+# and jitkc_gpu as well for a gpu-labelled one.
 function(jitkc_kernel_tree_test_environment)
+  _jitkc_prerequisite_tests()
   get_property(_tests DIRECTORY PROPERTY TESTS)
+  list(FILTER _tests EXCLUDE REGEX "^jitkc_prerequisite_")
   if(NOT _tests)
     return()
   endif()
+  foreach(_test IN LISTS _tests)
+    get_test_property(${_test} LABELS _labels)
+    set(_fixtures jitkc_python jitkc_llvm_tools jitkc_worker)
+    if("gpu" IN_LIST _labels)
+      list(APPEND _fixtures jitkc_hip_runtime jitkc_gpu)
+    endif()
+    set_property(TEST ${_test} APPEND PROPERTY FIXTURES_REQUIRED ${_fixtures})
+  endforeach()
   foreach(_pair "JITKC_WORKER_PATH|jitkc-worker" "JITKC_LIB|jitkc" "JITKC_CLI|jitkc_cli")
     string(REPLACE "|" ";" _pair "${_pair}")
     list(GET _pair 0 _var)
@@ -224,4 +277,47 @@ function(jitkc_kernel_tree_test_environment)
   if(WIN32)
     set_property(TEST ${_tests} APPEND PROPERTY ENVIRONMENT "PYTHONUTF8=1")
   endif()
+endfunction()
+
+# _jitkc_prerequisite_tests(): registers the prerequisite tests (see the top of this file) once per build, in the
+# calling directory. They run tools/check_prerequisites.py; the worker probe compiles jitkc's vadd test kernel.
+function(_jitkc_prerequisite_tests)
+  get_property(_done GLOBAL PROPERTY _JITKC_PREREQUISITE_TESTS)
+  if(_done)
+    return()
+  endif()
+  set_property(GLOBAL PROPERTY _JITKC_PREREQUISITE_TESTS TRUE)
+  set(_check "${JITKC_TOOLS_DIR}/check_prerequisites.py")
+  if(Python3_FOUND)
+    add_test(NAME jitkc_prerequisite_python COMMAND ${JITKC_PYTHON} ${_check} python)
+  else()
+    add_test(NAME jitkc_prerequisite_python
+             COMMAND ${CMAKE_COMMAND} -E echo "missing Python requirement: configure found no Python 3 interpreter; the jitKC test suite cannot run properly")
+    set_tests_properties(jitkc_prerequisite_python PROPERTIES FAIL_REGULAR_EXPRESSION "missing Python requirement")
+  endif()
+  add_test(NAME jitkc_prerequisite_llvm_tools
+           COMMAND ${JITKC_PYTHON} ${_check} llvm-tools --rocm ${JITKC_ROCM_PATH} --suffix "${CMAKE_EXECUTABLE_SUFFIX}")
+  add_test(NAME jitkc_prerequisite_worker
+           COMMAND ${JITKC_PYTHON} ${_check} worker --cli $<TARGET_FILE:jitkc::jitkc_cli>
+                   --kernel ${JITKC_TEST_KERNELS_DIR}/vadd/vadd.jitkcd.json --target ${JITKC_TEST_TARGET})
+  set_tests_properties(jitkc_prerequisite_worker PROPERTIES
+                       ENVIRONMENT "JITKC_WORKER_PATH=$<TARGET_FILE:jitkc::jitkc-worker>")
+  add_test(NAME jitkc_prerequisite_hip_runtime COMMAND ${JITKC_PYTHON} ${_check} hip-runtime --library "${JITKC_HIP_LIB}")
+  get_property(_wrap GLOBAL PROPERTY JITKC_GPU_WRAP)
+  if(JITKC_TEST_EMULATOR)
+    # The emulated device is each test's own: nothing to probe on this machine.
+    add_test(NAME jitkc_prerequisite_gpu COMMAND ${CMAKE_COMMAND} -E echo "emulated GPU: ${JITKC_TEST_EMULATOR}")
+  else()
+    add_test(NAME jitkc_prerequisite_gpu COMMAND ${_wrap} ${JITKC_PYTHON} ${_check} gpu --library "${JITKC_HIP_LIB}")
+    set_tests_properties(jitkc_prerequisite_gpu PROPERTIES RESOURCE_LOCK gpu)
+  endif()
+  foreach(_name python llvm_tools worker hip_runtime gpu)
+    set_tests_properties(jitkc_prerequisite_${_name} PROPERTIES FIXTURES_SETUP jitkc_${_name} TIMEOUT 300)
+  endforeach()
+  set_tests_properties(jitkc_prerequisite_python jitkc_prerequisite_llvm_tools jitkc_prerequisite_worker
+                       PROPERTIES LABELS "nogpu;prerequisite")
+  set_tests_properties(jitkc_prerequisite_hip_runtime jitkc_prerequisite_gpu PROPERTIES LABELS "gpu;prerequisite")
+  set_tests_properties(jitkc_prerequisite_llvm_tools jitkc_prerequisite_worker jitkc_prerequisite_hip_runtime
+                       PROPERTIES FIXTURES_REQUIRED jitkc_python)
+  set_tests_properties(jitkc_prerequisite_gpu PROPERTIES FIXTURES_REQUIRED "jitkc_python;jitkc_hip_runtime")
 endfunction()

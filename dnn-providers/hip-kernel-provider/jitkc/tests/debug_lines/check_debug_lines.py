@@ -16,7 +16,7 @@
   line) and an inline one (inline frames at the call line); file names are relative, the compilation directory ".".
 
 usage: check_debug_lines.py BUILD_DIR [LLVM_BIN_DIR]   (ctest jitkc_debug_lines). Without llvm-dwarfdump and
-llvm-objdump in LLVM_BIN_DIR the DWARF checks cannot run: the script runs the rest and exits 77 (ctest: skipped).
+llvm-objdump in LLVM_BIN_DIR the DWARF checks cannot run: the script runs the rest and fails, naming the tools.
 """
 import json
 import os
@@ -399,6 +399,6 @@ if fails:
     print("FAILED: %d" % len(fails))
     sys.exit(1)
 if DWARFDUMP is None or OBJDUMP is None:
-    print("SKIPPED the DWARF checks: no llvm-dwarfdump / llvm-objdump in %r" % LLVM_BIN)
-    sys.exit(77)
+    print("FAILED: the DWARF checks need llvm-dwarfdump and llvm-objdump in %r" % LLVM_BIN)
+    sys.exit(1)
 print("all passed")
