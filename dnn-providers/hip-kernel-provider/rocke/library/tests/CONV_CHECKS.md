@@ -53,8 +53,8 @@ Options worth knowing:
   change introduces makes the verdict RED. The install is the one
   `cmake --install` writes (see [`BUILDING.md`](../../BUILDING.md)).
 - `--no-health-diff` skips the kernel health diff; `--list` prints the plan
-  and runs nothing; `--out DIR` names the run folder (default: a new
-  temporary one); `--devices 0,1` picks GPUs.
+  and runs nothing; `--out DIR` names the run folder, new or empty
+  (default: a new temporary one); `--devices 0,1` picks GPUs.
 
 A complete pre-PR run, from a clean work tree:
 
