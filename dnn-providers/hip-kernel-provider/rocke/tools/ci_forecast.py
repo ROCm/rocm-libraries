@@ -1675,12 +1675,18 @@ def _fetch_segment(resolve, path: Path, start: int, end: int) -> bool:
     return path.is_file() and path.stat().st_size >= end - start
 
 
+class LogAbsent(Exception):
+    """A job's log does not exist (HTTP 404): the job left none, for example
+    a runner that died. Fetching again cannot help."""
+
+
 def _download(job: ShardJob, repo_name: str, logs_dir: Path, token: str) -> Path | None:
     """The kept part (:class:`RockeLogFilter`) of the job's log in
     ``logs_dir``. A shard job's log runs to gigabytes and one stream of it is
     slow, so the log comes in ranged segments, in parallel, each resumed from
     what an earlier run left; the segments are filtered once all are in and
-    then removed. A log already kept is not fetched again."""
+    then removed. A log already kept is not fetched again. Raises
+    :class:`LogAbsent` when the job has no log."""
     log = logs_dir / f"run-{job.run}-job-{job.job}.log"
     if log.is_file():
         return log
@@ -1692,6 +1698,12 @@ def _download(job: ShardJob, repo_name: str, logs_dir: Path, token: str) -> Path
 
     try:
         total = _log_size(resolve())
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            print(f"job {job.job}: log size unknown ({error})", file=sys.stderr)
+            return None
+        shutil.rmtree(parts, ignore_errors=True)
+        raise LogAbsent(f"job {job.job} has no log ({error})") from error
     except (OSError, urllib.error.URLError, RuntimeError) as error:
         print(f"job {job.job}: log size unknown ({error})", file=sys.stderr)
         return None
@@ -1760,14 +1772,26 @@ def record_ci(arguments: argparse.Namespace) -> int:
         if not chosen:
             print(f"record-ci: no {column} shard job in runs {runs}")
             continue
+
+        def fetch(job: ShardJob) -> Path | LogAbsent | None:
+            try:
+                return _download(job, arguments.repo, logs_dir, token)
+            except LogAbsent as error:
+                return error
+
         with ThreadPoolExecutor(max_workers=4) as pool:
-            logs = list(
-                pool.map(
-                    lambda job: _download(job, arguments.repo, logs_dir, token), chosen
-                )
-            )
-        got = [(job, log) for job, log in zip(chosen, logs) if log is not None]
+            logs = list(pool.map(fetch, chosen))
+        got = [(job, log) for job, log in zip(chosen, logs) if isinstance(log, Path)]
         missing = [job.job for job, log in zip(chosen, logs) if log is None]
+        absent = [
+            job.job for job, log in zip(chosen, logs) if isinstance(log, LogAbsent)
+        ]
+        if absent:
+            print(
+                f"record-ci: {column} jobs {absent} have no log (HTTP 404: the job "
+                "left none, e.g. its runner died); their shards are not recorded, "
+                "and a re-run of this command cannot fetch them"
+            )
         if missing:
             print(
                 f"record-ci: {column} jobs {missing} not downloaded; re-run to resume"

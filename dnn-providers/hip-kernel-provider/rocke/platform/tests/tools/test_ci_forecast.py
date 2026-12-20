@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime
 import json
 import subprocess
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -409,3 +410,17 @@ def test_a_ci_log_keeps_the_lines_the_record_reads() -> None:
         False,
     ]
     assert forecast.RockeLogFilter(["113"]).keeps(lines[3])
+
+
+def test_a_job_without_a_log_is_reported_as_such(tmp_path, monkeypatch) -> None:
+    def missing(url: str) -> int:
+        raise urllib.error.HTTPError(
+            url, 404, "The specified blob does not exist.", None, None
+        )
+
+    monkeypatch.setattr(forecast, "_log_url", lambda job, repo, token: "u")
+    monkeypatch.setattr(forecast, "_log_size", missing)
+    job = forecast.ShardJob(1, 2, "linux", 1, 4, "failure")
+    with pytest.raises(forecast.LogAbsent, match="job 2 has no log"):
+        forecast._download(job, "o/r", tmp_path, "token")
+    assert list(tmp_path.iterdir()) == []  # no empty .parts directory left
