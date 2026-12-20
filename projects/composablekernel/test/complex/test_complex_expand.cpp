@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -231,6 +232,28 @@ TEST(ComplexPreparePlanTest, RefusesWhatTheKernelCantRun)
     EXPECT_FALSE(make_complex_prepare_plan({2, -2}, {2, 1}, {2, 1}, p));
     EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2}, {2, 1}, p));
     EXPECT_EQ(p.total, 77);
+}
+
+// Output strides with which two elements can be at one place: two threads would write it.
+TEST(ComplexPreparePlanTest, RefusesOutputsAtOnePlace)
+{
+    ComplexPreparePlan p;
+    p.total = 77; // a refused layout leaves the plan as it was
+
+    // Both modes step by 1: elements (0, 1) and (1, 0) are at place 1.
+    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2, 1}, {1, 1}, p));
+    // Rows of 4 numbers that are 3 apart: the last of a row is the first of the next.
+    EXPECT_FALSE(make_complex_prepare_plan({3, 4}, {4, 1}, {3, 1}, p));
+    // The same inside a mode that has room.
+    EXPECT_FALSE(make_complex_prepare_plan({2, 3, 4}, {12, 4, 1}, {100, 3, 1}, p));
+    // Refused too, though the four elements are at 0, 2, 3 and 5: the rule is that a stride
+    // is at least the length times the stride of the next mode inside it, and 3 < 2 * 2.
+    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2, 1}, {3, 2}, p));
+    EXPECT_EQ(p.total, 77);
+
+    // The input is only read, so there it is allowed.
+    EXPECT_TRUE(make_complex_prepare_plan({2, 2}, {1, 1}, {2, 1}, p));
+    EXPECT_EQ(p.total, 4);
 }
 
 // One expansion on the device, checked against a plain loop on the host.
@@ -588,6 +611,131 @@ TYPED_TEST(ComplexExpandDevice, BothRowsInOneBuffer)
                              .row1_offset = 8,
                              .width_f32   = 4,
                              .width_f64   = 2});
+}
+
+// ComplexExpand without Batch.
+template <typename T>
+struct ExpandOneByOne
+{
+    __host__ __device__ void
+    operator()(complex_t<T>& row0, complex_t<T>& row1, const complex_t<T>& b) const
+    {
+        op(row0, row1, b);
+    }
+
+    ComplexExpand<T> op;
+};
+
+// The kernel also takes operators that have no Batch: with wide loads it then calls the
+// operator once for each number of a load. 64 different numbers, contiguous and aligned.
+TYPED_TEST(ComplexExpandDevice, OperatorWithoutBatch)
+{
+    using T                 = TypeParam;
+    using C                 = complex_t<T>;
+    constexpr std::size_t n = 64;
+    std::vector<C> b(n), y0(n), y1(n);
+    for(std::size_t i = 0; i < n; ++i)
+    {
+        b[i] = C{static_cast<T>(i + 1), static_cast<T>(-2 * static_cast<int>(i))};
+    }
+    ck::DeviceMem b_dev(sizeof(C) * n), y0_dev(sizeof(C) * n), y1_dev(sizeof(C) * n);
+    b_dev.ToDevice(b.data());
+    const C* x_ptr = static_cast<const C*>(b_dev.GetDeviceBuffer());
+    C* y0_ptr      = static_cast<C*>(y0_dev.GetDeviceBuffer());
+    C* y1_ptr      = static_cast<C*>(y1_dev.GetDeviceBuffer());
+
+    ComplexPreparePlan plan;
+    ASSERT_TRUE(make_complex_prepare_plan({64}, {1}, {1}, plan));
+    ASSERT_EQ(complex_prepare_load_width(plan, x_ptr, y0_ptr, y1_ptr), sizeof(T) == 4 ? 4 : 2);
+
+    const ExpandOneByOne<T> op{ComplexExpand<T>{C{T{2}, T{-3}}, true, false}};
+    launch_complex_prepare(StreamConfig{nullptr, false}, plan, x_ptr, y0_ptr, y1_ptr, op);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    y0_dev.FromDevice(y0.data());
+    y1_dev.FromDevice(y1.data());
+
+    long bad = 0;
+    for(std::size_t i = 0; i < n; ++i)
+    {
+        C e0, e1;
+        op(e0, e1, b[i]);
+        bad += same_bits(y0[i], e0) && same_bits(y1[i], e1) ? 0 : 1;
+    }
+    EXPECT_EQ(bad, 0);
+}
+
+// The launch refuses a plan that make_complex_prepare_plan would not have filled, and null
+// pointers, before anything runs: with such a plan the kernel writes only a part of the output
+// and reports no error. The outputs stay as they were.
+TYPED_TEST(ComplexExpandDevice, LaunchRefusesBadPlansAndNullPointers)
+{
+    using T                 = TypeParam;
+    using C                 = complex_t<T>;
+    constexpr std::size_t n = 8;
+    const C untouched{T{-77}, T{77}};
+    std::vector<C> b(n, C{T{1}, T{2}}), y0(n, untouched), y1(n, untouched);
+    ck::DeviceMem b_dev(sizeof(C) * n), y0_dev(sizeof(C) * n), y1_dev(sizeof(C) * n);
+    b_dev.ToDevice(b.data());
+    y0_dev.ToDevice(y0.data());
+    y1_dev.ToDevice(y1.data());
+    const C* x_ptr = static_cast<const C*>(b_dev.GetDeviceBuffer());
+    C* y0_ptr      = static_cast<C*>(y0_dev.GetDeviceBuffer());
+    C* y1_ptr      = static_cast<C*>(y1_dev.GetDeviceBuffer());
+    const C* no_in = nullptr;
+    C* no_out      = nullptr;
+
+    const ComplexExpand<T> op{C{T{2}, T{-3}}, false, false};
+    const StreamConfig stream{nullptr, false};
+    const auto refused = [&](const ComplexPreparePlan& p) {
+        EXPECT_THROW(launch_complex_prepare(stream, p, x_ptr, y0_ptr, y1_ptr, op),
+                     std::runtime_error);
+    };
+
+    ComplexPreparePlan good;
+    ASSERT_TRUE(make_complex_prepare_plan({8}, {1}, {1}, good));
+    ComplexPreparePlan p = good;
+    p.nd                 = 0;
+    refused(p);
+    p    = good;
+    p.nd = ComplexPreparePlan::kMaxDims + 1;
+    refused(p);
+    p        = good;
+    p.len[0] = 0; // 8 elements in a mode of length 0
+    refused(p);
+    p       = good;
+    p.total = 16; // more elements than the modes hold
+    refused(p);
+    p       = good;
+    p.total = -8;
+    refused(p);
+    p       = good;
+    p.in[0] = 0;
+    refused(p);
+    p        = good;
+    p.out[0] = -1;
+    refused(p);
+
+    EXPECT_THROW(launch_complex_prepare(stream, good, no_in, y0_ptr, y1_ptr, op),
+                 std::runtime_error);
+    EXPECT_THROW(launch_complex_prepare(stream, good, x_ptr, no_out, y1_ptr, op),
+                 std::runtime_error);
+    EXPECT_THROW(launch_complex_prepare(stream, good, x_ptr, y0_ptr, no_out, op),
+                 std::runtime_error);
+
+    // A tensor without elements has no buffers.
+    ComplexPreparePlan empty;
+    ASSERT_TRUE(make_complex_prepare_plan({3, 0}, {1, 3}, {1, 3}, empty));
+    EXPECT_NO_THROW(launch_complex_prepare(stream, empty, no_in, no_out, no_out, op));
+
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    y0_dev.FromDevice(y0.data());
+    y1_dev.FromDevice(y1.data());
+    long bad = 0;
+    for(std::size_t i = 0; i < n; ++i)
+    {
+        bad += same_bits(y0[i], untouched) && same_bits(y1[i], untouched) ? 0 : 1;
+    }
+    EXPECT_EQ(bad, 0);
 }
 
 // B holds zeros. The numbers of B arrive on a stream of the caller: first a host function

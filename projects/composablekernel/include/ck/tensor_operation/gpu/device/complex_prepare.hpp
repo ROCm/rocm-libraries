@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include "ck/ck.hpp"
@@ -107,7 +108,8 @@ namespace device {
 
 // The layout of one elementwise step over complex numbers: one input, and outputs that all have
 // the same strides. Strides count complex numbers. Mode nd - 1 is the innermost one, the one with
-// the smallest output stride.
+// the smallest output stride. Fill it with make_complex_prepare_plan: the kernel relies on what
+// that function checks. launch_complex_prepare refuses a plan the kernel can't run.
 struct ComplexPreparePlan
 {
     static constexpr int kMaxDims = 12;
@@ -119,13 +121,21 @@ struct ComplexPreparePlan
     index_t total         = 1; // number of complex numbers
 };
 
+// The most complex numbers a plan holds. The kernel's loop counter goes up to the number of
+// elements plus one step of at most 2^20, so the number stays 2^21 below the largest index_t.
+inline constexpr std::int64_t kComplexPrepareMaxTotal =
+    std::int64_t{std::numeric_limits<index_t>::max()} - (std::int64_t{1} << 21);
+
 // Fills the plan from the modes of a tensor, given in any order. Modes of length 1 are dropped,
 // and two modes become one when the outer one continues the inner one in the input and in the
-// output, s a tensor that is contiguous in both is a single mode.
+// output, so a tensor that is contiguous in both is a single mode.
 //
-// Return false, and leaves the plan as it was, for a lyout the kernel can't run: more than
-// kMaxDims modes left after merging, a mode longer than 1 with a stride below 1, or a size or
-// an offset that doesn't fit into index_t.
+// Returns false, and leaves the plan as it was, for a layout the kernel can't run: more than
+// kMaxDims modes left after merging, a mode longer than 1 with a stride below 1, a size or an
+// offset that doesn't fit into index_t, or an output stride below the length times the stride
+// of the next mode inside it. With such a stride two elements of the output can be at one
+// place, and two threads would write it. (A few layouts where every element has its own place
+// are refused too, such as lengths 2 and 2 with output strides 3 and 2.)
 inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
                                       const std::vector<std::int64_t>& in_strides,
                                       const std::vector<std::int64_t>& out_strides,
@@ -136,10 +146,8 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
         std::int64_t len, in, out;
     };
 
-    // The kernel's loop counter goes up to the number of elements plus one step of at most
-    // 2^20, so the number of elements stays 2^21 below the largest index_t.
     const std::int64_t max_index = std::numeric_limits<index_t>::max();
-    const std::int64_t max_total = max_index - (std::int64_t{1} << 21);
+    const std::int64_t max_total = kComplexPrepareMaxTotal;
 
     if(in_strides.size() != lengths.size() || out_strides.size() != lengths.size())
     {
@@ -204,6 +212,11 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
         if(!merged.empty())
         {
             Mode& q = merged.back();
+            // Two threads would write one place: the modes inside q reach its next step.
+            if(q.out < x.out * x.len)
+            {
+                return false;
+            }
             if(q.out == x.out * x.len && q.in == x.in * x.len)
             {
                 q = Mode{q.len * x.len, x.in, x.out};
@@ -377,9 +390,15 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
     }
 }
 
-// Starts y0, y1 = op(x) on stream_config.stream_id_ and returns without waiting for it.
+// Starts y0, y1 = op(x) on stream_config.stream_id_ and returns without waiting for it, so the
+// three buffers must stay allocated until the stream has run it. (With
+// stream_config.time_kernel_ set it runs several times and waits, like every CK kernel.)
 // p_x, p_y0 and p_y1 point to the first complex number of the input and of the two outputs;
-// the outputs must not overlap each other or the input.
+// the outputs must not overlap each other or the input. The buffers must hold everything the
+// plan reaches: the launch doesn't know their sizes.
+//
+// Throws std::runtime_error, before anything runs, for a plan that make_complex_prepare_plan
+// would not have filled and for a null pointer. A plan without elements does nothing.
 template <typename R, typename Op>
 void launch_complex_prepare(const StreamConfig& stream_config,
                             const ComplexPreparePlan& plan,
@@ -388,9 +407,32 @@ void launch_complex_prepare(const StreamConfig& stream_config,
                             complex_t<R>* p_y1,
                             const Op& op)
 {
+    // The kernel checks nothing itself: with a plan filled by hand it writes only a part of the
+    // output and reports no error, and a null pointer stops the program with a memory fault.
+    const std::int64_t max_index = std::numeric_limits<index_t>::max();
+    std::int64_t count = 1, in_span = 0, out_span = 0;
+    bool valid = plan.total >= 0 && plan.nd >= 1 && plan.nd <= ComplexPreparePlan::kMaxDims;
+    for(int d = 0; valid && d < plan.nd; ++d)
+    {
+        valid = plan.len[d] >= 1 && plan.in[d] >= 1 && plan.out[d] >= 1;
+        count *= plan.len[d];
+        in_span += std::int64_t{plan.len[d] - 1} * plan.in[d];
+        out_span += std::int64_t{plan.len[d] - 1} * plan.out[d];
+        valid = valid && count <= kComplexPrepareMaxTotal && in_span <= max_index &&
+                out_span <= max_index;
+    }
+    if(!valid || (plan.total != 0 && plan.total != count))
+    {
+        throw std::runtime_error(
+            "launch_complex_prepare: the plan was not filled by make_complex_prepare_plan");
+    }
     if(plan.total == 0)
     {
         return;
+    }
+    if(p_x == nullptr || p_y0 == nullptr || p_y1 == nullptr)
+    {
+        throw std::runtime_error("launch_complex_prepare: a null pointer");
     }
     // Up to 8 loads per work item: the longest run that divides the loads of the innermost mode.
     constexpr int V            = kComplexPrepareWidth<R>;
