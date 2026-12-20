@@ -193,6 +193,9 @@ def capture(
     """Trace the instance's kernel; return the decoded dispatch folders."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # The capture tool adds a capture-<id> folder per run: an earlier run's
+    # (another instance, another build) must not be folded with this one.
+    earlier = set(out_dir.glob("capture-*"))
     extra = {}
     decoder = find_decoder()
     if decoder is not None:
@@ -219,7 +222,12 @@ def capture(
     )
     (out_dir / "capture.log").write_text(proc.stdout + proc.stderr)
     dispatches = sorted(
-        out_dir.glob("capture-*/ui_output_*_dispatch_*"), key=_dispatch_number
+        (
+            d
+            for d in out_dir.glob("capture-*/ui_output_*_dispatch_*")
+            if d.parent not in earlier
+        ),
+        key=_dispatch_number,
     )
     if proc.returncode != 0 or not dispatches:
         tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-8:])

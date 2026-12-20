@@ -554,3 +554,28 @@ def test_gfx12_split_counter_waits():
         "loadcnt": 1,
         "dscnt": 0,
     }
+
+
+def test_capture_ignores_an_earlier_run_in_the_same_folder(tmp_path, monkeypatch):
+    # Reusing an output folder must not fold the previous run's dispatches
+    # (another instance or another build) into this one.
+    import subprocess
+    import types
+
+    def dispatch(capture, n):
+        d = tmp_path / capture / f"ui_output_agent_1_dispatch_{n}"
+        d.mkdir(parents=True)
+        (d / "code.json").write_text('{"code": []}')
+        return d
+
+    dispatch("capture-old", 1)
+    dispatch("capture-old", 2)
+
+    def fake_run(cmd, **kwargs):
+        for n in (3, 4):
+            dispatch("capture-new", n)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    got = trace.capture("gfx950/fwd/x/bf16/0", tmp_path, kernel_symbol="k")
+    assert [d.parent.name for d in got] == ["capture-new", "capture-new"]
