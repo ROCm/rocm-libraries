@@ -174,6 +174,14 @@ made the whole kernel faster. No shape corpus and no sweep.
 - Both arms and a control (the base's code objects loaded a second time) are
   checked against the float64 CPU reference before and after the timing, on
   the shape they are timed on, then timed in one process in mirrored rounds.
+  The reference bound is loose (peak-relative, that of the `--verify`
+  drivers), so two more rules apply. When both trees emit the same IR, the
+  head's output must equal the base's and the control's bit for bit, before
+  and after the timing (unless the base itself does not repeat its own bits,
+  which the run reports). When the IR differs, the run prints how far the
+  head's output is from the base's (largest and mean difference, relative to
+  the base's largest and mean magnitude) next to the verdict, so a numeric
+  change is seen beside a speed change.
 - Verdict: `faster`, `slower`, `within noise` or `too noisy`, on the
   head-over-base time ratio with its 95% interval against the control's
   noise band. `[same IR as base]` marks a change that did not reach the

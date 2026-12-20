@@ -529,6 +529,41 @@ def test_exported_kernargs_name_their_buffers():
     assert "shape differs" in ab._same_plan(plan, {**plan, "shape": {"N": 2}})
 
 
+def _checks(**sha):
+    """check_pre / check_post records whose outputs hash as given
+    (``head_pre="a"``...)."""
+    return tuple(
+        {
+            label: {"pass": True, "output_sha256": sha.get(f"{label}_{stage}", "a")}
+            for label in ("base", "head", "control")
+        }
+        for stage in ("pre", "post")
+    )
+
+
+def test_ab_gate_is_bitwise_when_the_code_is_the_same():
+    assert ab.bitwise_gate(*_checks(), same_code=True)[0]
+    # Same kernels, another output: the head did not run what the base ran.
+    assert not ab.bitwise_gate(*_checks(head_post="b"), same_code=True)[0]
+    assert not ab.bitwise_gate(*_checks(head_pre="b", head_post="b"), True)[0]
+    # A change of code may change the bits; the reference check gates it.
+    assert ab.bitwise_gate(*_checks(head_pre="b", head_post="b"), False)[0]
+    # A base that does not repeat its own bits cannot demand them of the head.
+    passed, found = ab.bitwise_gate(*_checks(control_post="c"), same_code=True)
+    assert passed and "not deterministic" in found
+
+
+def test_ab_reports_how_far_the_head_output_is_from_the_base():
+    base = np.array([[2.0, -4.0], [1.0, 1.0]])
+    assert ab.mutual_difference(base, base) == {
+        "max_relative": 0.0,
+        "mean_relative": 0.0,
+    }
+    diff = ab.mutual_difference(base + np.array([[0.0, 0.4], [0.0, 0.0]]), base)
+    assert diff["max_relative"] == pytest.approx(0.1)
+    assert diff["mean_relative"] == pytest.approx(0.1 / 2.0)
+
+
 # ---------------------------------------------------------------------
 # Base worktree
 # ---------------------------------------------------------------------
