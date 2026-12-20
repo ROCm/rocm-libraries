@@ -147,7 +147,7 @@ constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "gfx942_conv_dgrad.dx.uid",
                                "_gfx942_conv_dgrad.problem",
                                &gfx942ConvDgradAotKpackModuleCache,
-                               ""};
+                               "hipkernel.gfx942_conv_dgrad_aot.nchw_split_c_dispatch"};
 constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "hipkernel:Gfx1250ConvDgradAot",
                                 false,
@@ -538,7 +538,7 @@ bool isNativeNchwKernel(const KernelDefinition& kernel)
            && metadata.intField("kernel_family") == std::optional<int64_t>(native::KERNEL_FAMILY);
 }
 
-/// The native-NCHW instance @p kernel describes on @p target: gfx950, prebuilt code for
+/// The native-NCHW instance @p kernel describes on @p target: gfx950 or gfx942, prebuilt code for
 /// every launch, wave size 64, and an instance_id that is a native dgrad instance this
 /// pack launches (ConvNchwNativeDgradGeometry.hpp), in the kernel's dtype.
 std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kernel,
@@ -552,7 +552,7 @@ std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kern
     const bool prebuilt = kernel.sources.empty()
                               ? kernel.source.kind == KernelSourceKind::KPACK
                               : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
-    if(target.arch != "gfx950" || !prebuilt
+    if((target.arch != dgrad::GFX950.arch && target.arch != dgrad::GFX942.arch) || !prebuilt
        || metadata.intField("wave_size") != std::optional<int64_t>(native::WAVE_SIZE)
        || label == nullptr || dtype == nullptr)
     {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Write the native-NCHW packs of a gfx950 conv AOT engine.
+"""Write the native-NCHW packs of a gfx950 or gfx942 conv AOT engine.
 
 The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
 transposing their operands around NHWC kernels. This tool adds rocKE's
@@ -230,7 +230,14 @@ def main(argv=None) -> int:
         help="dispatch of the single-launch native pack (default: the engine's main UDD)",
     )
     parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument(
+        "--arch",
+        default=None,
+        help="target arch of the labels and the KDPs (default: the bundle name's "
+        "<arch>_ prefix, e.g. gfx942 for gfx942_conv_fwd_aot)",
+    )
     args = parser.parse_args(argv)
+    arch = args.arch or args.bundle.resolve().name.split("_", 1)[0]
 
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_nchw_native as native
@@ -259,7 +266,7 @@ def main(argv=None) -> int:
     dropped, kept = {}, []
     for instance_id in wanted:
         recipe, label = native.split_recipe(instance_id)
-        why = native.nchw_native_label_reason(instance_id)
+        why = native.nchw_native_label_reason(instance_id, arch)
         identity = KernelIdentity.from_label(label) if why is None else None
         if why is None and identity.direction != DIRECTIONS[args.direction]:
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
@@ -291,7 +298,7 @@ def main(argv=None) -> int:
     ]
     for instance_id, recipe, identity, split_degree in expanded:
         label = identity.label()
-        spec = native.probe_spec(instance_id)
+        spec = native.probe_spec(instance_id, arch)
         metadata = {**ranking_fields(identity, spec), **FIXED}
         metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
         metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
@@ -434,7 +441,7 @@ def main(argv=None) -> int:
             "dispatch": dispatch_id,
             "provenance": contract(engine_id, kmd),
             "kernelDescriptors": [descriptor(e) for e in entries],
-            "arch": ["gfx950"],
+            "arch": [arch],
         }
         with open(path, "w", newline="\n") as stream:
             json.dump(kdp, stream, indent=2)
