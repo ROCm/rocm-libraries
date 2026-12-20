@@ -2032,6 +2032,39 @@ TEST(TestKernelIngestorStateManager, RejectsAnUnadaptedSourceKind)
         << recorder.getRecordedLogsAsString();
 }
 
+/// A `jitkc` source is adaptable: the provider compiles it at plan build, so the state manager
+/// keeps it in the catalog beside a kernel of an older kind.
+TEST(TestKernelIngestorStateManager, KeepsAJitkcSourceKind)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    const auto criterion = scopedGraphMatcher("test.graph_criterion", &acceptCriterion);
+
+    KernelDescriptorPack pack = makePack({KERNEL_MATCHER_ID});
+    KernelDescriptor jitkc = makeKernel(testId(0x7B), "kernel_jitkc", 64, "FLOAT");
+    jitkc.source = {};
+    jitkc.source.kind = KernelSourceKind::JITKC;
+    jitkc.source.sourceFile = "kernel.jitkcd.json";
+    pack.kernels = {jitkc, makeKernel(testId(0x7C), "kernel_sibling", 256, "FLOAT")};
+
+    const StateManager manager(makeSchema(),
+                               makeTestMatchers(),
+                               makeTestDispatches(),
+                               {pack},
+                               std::make_shared<NativeKernelHeuristic>(SCORE_SYMBOL),
+                               std::string{});
+
+    const TestGraph graph(makeGraphId(0x7B));
+    const auto properties = testDeviceProperties();
+    const auto definitions = manager.unsortedDefinitions(MatchContext{graph, 0, properties});
+
+    ASSERT_EQ(definitions.size(), 2U);
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "kernel 'kernel_jitkc'"))
+        << recorder.getRecordedLogsAsString();
+}
+
 /// Failure granularity is the kernel, not the pack: an artifact this build cannot load
 /// must not cost the siblings it ships beside.
 TEST(TestKernelIngestorStateManager, DropsOnlyTheUnadaptedKernelAndKeepsItsPack)

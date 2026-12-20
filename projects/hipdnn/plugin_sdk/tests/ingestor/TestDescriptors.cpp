@@ -143,6 +143,7 @@ TEST(TestIngestorDescriptors, KernelSourceKindNameParsesBackToTheSameKind)
         {KernelSourceKind::KPACK, "kpack"},
         {KernelSourceKind::HSACO_FILE, "hsaco_file"},
         {KernelSourceKind::ROCKE_BUILDER, "rocke_builder"},
+        {KernelSourceKind::JITKC, "jitkc"},
     };
 
     for(const auto& [kind, name] : cases)
@@ -286,7 +287,7 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
         [[maybe_unused]] const auto& [f0, f1, f2, f3] = KernelArgument{};
     }
     {
-        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8, f9] = KernelSource{};
+        [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelSource{};
     }
     {
         [[maybe_unused]] const auto& [f0, f1, f2, f3, f4, f5, f6, f7, f8] = KernelDescriptor{};
@@ -378,7 +379,6 @@ KernelSource populatedSource()
     source.sha256 = "0123abcd";
     source.signature = {populatedArgument()};
     source.identity = "4567cdef";
-    source.knobs = {{"block_m", MetadataValue{int64_t{128}}}};
     return source;
 }
 
@@ -732,11 +732,6 @@ std::vector<EqualityCase> allEqualityCases()
                      baseline,
                      [](auto& v) { v.signature.push_back(KernelArgument{}); }),
             fieldRow(type, "Identity", true, baseline, [](auto& v) { v.identity += "!"; }),
-            fieldRow(type,
-                     "Knobs",
-                     true,
-                     baseline,
-                     [](auto& v) { v.knobs["block_n"] = MetadataValue{int64_t{64}}; }),
         });
     }
     {

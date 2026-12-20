@@ -1130,41 +1130,42 @@ TEST(TestIngestorGenericEngine, UnslottedGoldenSelectorRevisionPinsAKernelIdenti
         "generic-untuned-v1/d513df6a84222623789788921c89c37f9f8e70d0069ff8f97a91818090fa9a20");
 }
 
-/// A `jitkc` source's own knob vector is what its kernel is compiled from, so it is part of the
-/// selector: two catalogs with equal metadata and different knobs are different selectors. A
-/// source without knobs adds nothing, so the golden revisions above hold for it, for a kernel's
-/// single source and for one launch of a multi-launch kernel alike.
-TEST(TestIngestorGenericEngine, AJitkcSourcesKnobsEnterTheSelectorRevisionOnlyWhenPresent)
+/// A `jitkc` source enters the selector revision under its own fixed source-kind code, with
+/// its descriptor path: a kernel moved from a prebuilt object to the descriptor it was
+/// compiled from, or onto another descriptor, is a different selector. Its knob vector is the
+/// kernel's metadata, which the revision already carries.
+TEST(TestIngestorGenericEngine, AJitkcSourceEntersTheSelectorRevisionUnderItsOwnCode)
 {
-    EXPECT_EQ(
-        engineSelectorRevision(makeUnslottedGoldenSet(/*withRanker=*/false)),
-        "generic-untuned-v1/a19484e1d5bf56d1e57c4b26c42f5af909e3f26325591a6c0bf925b06fde09f6");
-    for(const bool multiLaunch : {false, true})
-    {
-        SCOPED_TRACE(multiLaunch ? "launch of a multi-launch kernel" : "single source");
-        auto base = makeUnslottedGoldenSet(/*withRanker=*/true);
-        auto& kernel = base.packs.front().kernels.front();
-        if(multiLaunch)
-        {
-            kernel.sources = {{"decode", kernel.source}, {"merge", kernel.source}};
-            kernel.source = {};
-        }
-        const auto withKnobs = [&](std::map<std::string, MetadataValue> knobs) {
-            auto set = base;
-            auto& launch = set.packs.front().kernels.front();
-            auto& target = multiLaunch ? launch.sources.at("decode") : launch.source;
-            target.knobs = std::move(knobs);
-            return set;
-        };
+    const std::set<int> codes{detail::selectorCode(KernelSourceKind::EMBEDDED_SOURCE),
+                              detail::selectorCode(KernelSourceKind::KPACK),
+                              detail::selectorCode(KernelSourceKind::HSACO_FILE),
+                              detail::selectorCode(KernelSourceKind::ROCKE_BUILDER),
+                              detail::selectorCode(KernelSourceKind::JITKC)};
+    EXPECT_EQ(codes.size(), 5U);
+    EXPECT_EQ(detail::selectorCode(KernelSourceKind::JITKC), 4);
 
-        EXPECT_EQ(engineSelectorRevision(withKnobs({})), engineSelectorRevision(base));
-        const auto block128 = withKnobs({{"block", MetadataValue{int64_t{128}}}});
-        const auto block256 = withKnobs({{"block", MetadataValue{int64_t{256}}}});
-        EXPECT_NE(engineSelectorRevision(block128), engineSelectorRevision(base));
-        EXPECT_NE(engineSelectorRevision(block128), engineSelectorRevision(block256));
-        EXPECT_EQ(engineSelectorRevision(block128),
-                  engineSelectorRevision(withKnobs({{"block", MetadataValue{int64_t{128}}}})));
-    }
+    const auto withSource = [](KernelSourceKind kind, const std::string& file) {
+        auto set = makeUnslottedGoldenSet(/*withRanker=*/true);
+        auto& source = set.packs.front().kernels.front().source;
+        source = {};
+        source.kind = kind;
+        source.sourceFile = file;
+        return set;
+    };
+    const auto jitkc = withSource(KernelSourceKind::JITKC, "rmsnorm/rmsnorm.jitkcd.json");
+    EXPECT_NE(engineSelectorRevision(jitkc),
+              engineSelectorRevision(
+                  withSource(KernelSourceKind::EMBEDDED_SOURCE, "rmsnorm/rmsnorm.jitkcd.json")));
+    EXPECT_NE(engineSelectorRevision(jitkc),
+              engineSelectorRevision(
+                  withSource(KernelSourceKind::JITKC, "rmsnorm/rmsnorm_v2.jitkcd.json")));
+    EXPECT_EQ(
+        engineSelectorRevision(jitkc),
+        engineSelectorRevision(withSource(KernelSourceKind::JITKC, "rmsnorm/rmsnorm.jitkcd.json")));
+
+    auto otherKnobs = jitkc;
+    otherKnobs.packs.front().kernels.front().metadata[BLOCK_SIZE] = MetadataValue{int64_t{256}};
+    EXPECT_NE(engineSelectorRevision(otherKnobs), engineSelectorRevision(jitkc));
 }
 
 /// Expected digest computed independently of the C++, over the compact, key-sorted JSON

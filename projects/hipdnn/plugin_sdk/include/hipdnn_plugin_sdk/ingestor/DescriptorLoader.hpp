@@ -1329,7 +1329,6 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
                       "sha256",
                       "signature",
                       "descriptor",
-                      "knobs",
                       "identity"},
                      where);
 
@@ -1339,10 +1338,6 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
     // Kinds are accepted only where an adapter can call them: the dispatch handler never
     // inspects source.kind, so accepting one it cannot serve would let applicability
     // advertise a kernel that throws at plan-build time instead of failing cleanly at load.
-    if(root.contains("knobs") && source.kind != KernelSourceKind::JITKC)
-    {
-        fail("key 'knobs' in " + where + " belongs only to a 'jitkc' kernel source");
-    }
     if(source.kind == KernelSourceKind::EMBEDDED_SOURCE)
     {
         // Not cross-checked against the provider's embedded kernel map: that map is
@@ -1375,26 +1370,9 @@ inline KernelSource parseKernelSource(const nlohmann::json& root, const std::str
     }
     else if(source.kind == KernelSourceKind::JITKC)
     {
-        // The jitkc descriptor, and optionally the knob vector. Without `knobs` the knob
-        // values are the UKD's own metadata, so there is no second copy of them to keep in
-        // sync; with it, the metadata is free to hold another producer's variant fields.
+        // The jitkc descriptor (a .jitkcd.json, relative to the KDP). The knob vector it is
+        // compiled with is the UKD's own metadata, so there is no second copy to keep in sync.
         source.sourceFile = requireString(root, "descriptor", where);
-        if(root.contains("knobs"))
-        {
-            const auto& knobs = root.at("knobs");
-            const std::string knobsWhere = where + " knobs";
-            requireObject(knobs, knobsWhere);
-            for(const auto& item : knobs.items())
-            {
-                if(item.key().empty())
-                {
-                    fail("an empty knob name in " + knobsWhere);
-                }
-                source.knobs.emplace(
-                    item.key(),
-                    metadataValueFromJson(item.value(), knobsWhere + " '" + item.key() + "'"));
-            }
-        }
     }
     else
     {
@@ -1467,8 +1445,8 @@ inline std::map<std::string, KernelSource> parseKernelSources(const nlohmann::js
         if(source.kind != KernelSourceKind::KPACK)
         {
             fail(entryWhere
-                 + " must be a 'kpack' kernel source: the launches of one kernel are packed "
-                   "code objects");
+                 + " must be a 'kpack' kernel source: the launches of one kernel are "
+                   "exported by a packed code object");
         }
         sources.emplace(name, std::move(source));
     }
