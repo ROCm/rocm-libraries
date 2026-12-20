@@ -75,7 +75,8 @@ def _cmd_export(args: argparse.Namespace) -> int:
     manifest = export_arms(_configs(args), _blocks(args), args.arch, args.output)
     for e in manifest["entries"]:
         detail = e.get("ir_sha256", e.get("reason", ""))[:16]
-        print(f"{e['status']:11s} {e['kind']:15s} {detail:16s} {e['label']}")
+        kind = e["kind"] + (f"/{e['variant']}" if "variant" in e else "")
+        print(f"{e['status']:11s} {kind:20s} {detail:16s} {e['label']}")
     return 0 if all(e["status"] != "error" for e in manifest["entries"]) else 1
 
 

@@ -59,6 +59,67 @@ def _arm(label: str, entry: Mapping[str, Any], root: Path, tree: Mapping[str, An
     )
 
 
+# Rounds of the short race between the variants of a ceiling, and the share
+# of ``sample_ms`` one of its samples fills: enough to rank variants that
+# differ by more than the noise, small next to the measurement that follows.
+PICK_ROUNDS = 1
+PICK_SAMPLE_SHARE = 0.25
+
+
+def _ceilings(manifest: Mapping[str, Any], block: str, label: str) -> list:
+    """Every ceiling entry of ``block`` on ``label``, one per variant."""
+    return [
+        e
+        for e in manifest["entries"]
+        if (e["block"], e["label"], e["role"]) == (block, label, "ceiling")
+    ]
+
+
+def _fastest_ceiling(
+    block: str,
+    geo: Any,
+    block_arm: Any,
+    candidates: Sequence[Mapping[str, Any]],
+    head: tuple[Mapping[str, Any], Path],
+    *,
+    target_ms: float,
+    sample_ms: float,
+    seed: int,
+) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    """The variant of a ceiling that runs fastest against the block, and the
+    race: each variant's checked result and median time over the block's.
+
+    Variants whose numeric check fails never win. The block is in the race
+    so every variant is ranked by its paired ratio to the same arm."""
+    from .harness import Bench
+
+    manifest, root = head
+    arms = [block_arm] + [
+        _arm(e["variant"], e, root, manifest["tree"]) for e in candidates
+    ]
+    bench = Bench(block, geo, arms, seed=seed)
+    try:
+        bench.calibrate(block_arm, target_ms)
+        checks = {a.label: bench.check(a)["pass"] for a in arms[1:]}
+        meas = bench.measure(PICK_ROUNDS, sample_ms * PICK_SAMPLE_SHARE)
+    finally:
+        bench.close()
+    race = {}
+    for arm in arms[1:]:
+        summary = stats.ratio_summary(meas, arm.label, "block", seed=seed)
+        race[arm.label] = {
+            "check": checks[arm.label],
+            "over_block": None if summary is None else summary["median"],
+        }
+    ranked = sorted(
+        (r["over_block"], tag)
+        for tag, r in race.items()
+        if r["check"] and r["over_block"] is not None
+    )
+    best = ranked[0][1] if ranked else candidates[0]["variant"]
+    return next(e for e in candidates if e["variant"] == best), race
+
+
 def _run_row(
     block: str,
     config: BlockConfig,
@@ -81,9 +142,11 @@ def _run_row(
         "ceiling": BLOCKS[block].ceiling_name,
     }
     head_manifest, head_dir = head
+    ceilings = _ceilings(head_manifest, block, config.label)
+    usable = [e for e in ceilings if e["status"] == "ok"]
     entries = {
         "block": _entry(head_manifest, block, config.label, "block"),
-        "ceiling": _entry(head_manifest, block, config.label, "ceiling"),
+        "ceiling": (usable or ceilings or [None])[0],
     }
     if base is not None:
         entries["base"] = _entry(base[0], block, config.label, "block")
@@ -94,8 +157,26 @@ def _run_row(
             row.update(status=status, reason=f"{label} arm: {reason}")
             return row
 
+    block_arm = _arm("block", entries["block"], head_dir, head_manifest["tree"])
+    if len(usable) > 1:
+        # The ceiling is the fastest of its variants on this config.
+        try:
+            entries["ceiling"], row["ceiling_race"] = _fastest_ceiling(
+                block,
+                geometry(config, arch),
+                block_arm,
+                usable,
+                head,
+                target_ms=target_ms,
+                sample_ms=sample_ms,
+                seed=seed,
+            )
+        except Exception as exc:  # noqa: BLE001 - one row's failure is recorded
+            row.update(status="error", reason=f"ceiling race: {exc}")
+            return row
+        row["ceiling_variant"] = entries["ceiling"]["variant"]
     arms = [
-        _arm("block", entries["block"], head_dir, head_manifest["tree"]),
+        block_arm,
         _arm("ceiling", entries["ceiling"], head_dir, head_manifest["tree"]),
     ]
     if base is not None:
@@ -247,9 +328,10 @@ def format_rows(rows: Sequence[Mapping[str, Any]], header: bool = True) -> str:
         verdict = row.get("verdict", "-")
         if row.get("same_code"):
             verdict += " (same IR)"
+        variant = f" ({row['ceiling_variant']})" if row.get("ceiling_variant") else ""
         lines.append(
             f"{row['block']:15s} {_ratio(r):24s} {100 * r['spread']:6.2f}%  "
-            f"{base:24s} {verdict:13s} {row['label']}"
+            f"{base:24s} {verdict:13s} {row['label']}{variant}"
         )
     return "\n".join(lines)
 

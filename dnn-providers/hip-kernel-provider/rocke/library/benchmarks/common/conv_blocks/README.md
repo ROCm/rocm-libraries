@@ -42,9 +42,9 @@ of configs behind the built-in ones.
 | Block | Stage of the K loop | Helper calls it isolates | Ceiling |
 |---|---|---|---|
 | `tile_load` | global memory to registers to LDS, one K tile of A and B, then the publishing barrier | `CoalescedTileLoader.load` (the loop of every `mem` / `compv3` / `compv4` instance) | `load_floor`: the same bytes read 16 bytes per lane at the same addresses; no bounds select, nothing stored, no barrier |
-| `lds_handoff` | registers to the LDS tiles, barrier, every operand fragment read back, barrier | `CoalescedTileLoader.store_lds`, `LdsLayout` through the spec, `_load_mma_operand`, `decode_mfma_lanes` | `lds_floor`: the same count of 16-byte LDS writes and reads and the same barriers, at addresses that cannot conflict |
+| `lds_handoff` | registers to the LDS tiles, barrier, every operand fragment read back, barrier | `CoalescedTileLoader.store_lds`, `LdsLayout` through the spec, `_load_mma_operand`, `decode_mfma_lanes` | `lds_floor`: the same count of 16-byte LDS writes and reads and the same barriers, at addresses that cannot conflict; the fastest of its lane strides |
 | `mfma_inner` | the MFMAs of one K tile on operands already in registers, accumulators carried by the loop | `_emit_mfma` (the atom's emission), `SchedulePolicy`, `decode_mfma_lanes`, `WarpGrid` | `mfma_peak`: the same MFMAs on the same operands back to back on one accumulator, loop control amortised |
-| `epilogue_store` | accumulators to the output type to global memory | `CShuffleEpilogue.store` or `DirectEpilogue.store`, as the config selects | `store_floor`: the same bytes stored at full width from a register that already holds the output type |
+| `epilogue_store` | accumulators to the output type to global memory | `CShuffleEpilogue.store` or `DirectEpilogue.store`, as the config selects | `store_floor`: the same bytes stored from a register that already holds the output type; the fastest of its store widths |
 
 Why each ceiling is the right one:
 
@@ -61,9 +61,15 @@ Why each ceiling is the right one:
   distinct address classes for a write and for a wide read; a host test
   checks that against the arch's LDS conflict model
   (`rocke.analysis.lds`). Its LDS allocation is as large as the block's, so
-  both run at the same occupancy. It is a conflict-free reference, not a
-  proven bound: a layout that is also conflict free can land slightly on
-  either side of it.
+  both run at the same occupancy. Strides the model calls equally conflict
+  free do not run equally fast on the device: on one built-in config a
+  single fixed stride ran a few percent slower than the block's own layout,
+  and the block read above 1.0. So `run` builds the floor at every odd
+  stride up to 31 that the model admits for both tiles, races them against
+  the block in a short mirrored measurement before the real one, and keeps
+  the fastest as the ceiling (`ceiling_variant` in the row, the race in
+  `ceiling_race`). A block whose layout is as good as the best stride reads
+  1.0 within its interval.
 - **`mfma_peak`.** The rate of the matrix unit for an atom depends on the
   device's clock under that load, so it is measured, not tabulated: the same
   MFMA stream with nothing between the instructions. What the block adds is
@@ -72,7 +78,13 @@ Why each ceiling is the right one:
 - **`store_floor`.** With every workgroup storing, the store path is the
   limit; the floor is the rate that path sustains for the same bytes with no
   conversion, no LDS staging, no barrier and no bounds test. The repetitions
-  rewrite one output tile so the stores stay cache resident.
+  rewrite one output tile so the stores stay cache resident. The widest
+  store is not always the fastest: the width decides which lanes of a wave
+  write one row, and on some tiles 8- or 4-byte stores write the same bytes
+  faster than 16-byte ones (a direct epilogue slowed by added instructions
+  then read above 1.0 against the 16-byte floor). So the floor is built at
+  each width of 16, 8 and 4 bytes that gives a distinct plan, raced like the
+  LDS floor, and the fastest is the ceiling.
 
 Not covered, and why:
 
@@ -97,8 +109,11 @@ before and after its timing, on the workload it is timed on, with a
 tolerance of zero at the config's element type:
 
 - `tile_load`: the last K tile of A and B as left in LDS, bit for bit.
-- `load_floor`, `lds_handoff`, `lds_floor`: the per-workgroup sum of every
-  dword read, against the sum computed from the inputs (random bits).
+- `load_floor`, `lds_floor`: the per-workgroup sum of every dword read,
+  against the sum computed from the inputs (random bits).
+- `lds_handoff`: per thread, the sum of the dwords of every operand fragment
+  its lane reads in the MFMA lane layout, so a fragment read into the wrong
+  lane fails although the workgroup's sum is unchanged.
 - `mfma_inner`, `mfma_peak`: the fp32 product of the operand matrices
   (integer-valued inputs, so every partial sum is exact).
 - `epilogue_store`: the product in the output type; `store_floor`: every
@@ -141,6 +156,25 @@ python -m benchmarks.common.conv_blocks configs --top 10      # no device: commo
   `benchmarks.common.attention_ab_stats`. MFMA-heavy blocks are the noisiest;
   raise `--rounds` when a row reads `too noisy`.
 
+What a run can detect, at the default 24 rounds on a gfx950 device (planted
+slowdowns of known size on the per-round noise of repeated runs of one
+tree):
+
+- `run --base`: a block that got about 2% slower reads `slower`; a change
+  under 1.5% is usually not confirmed and a change of 1% never is (the
+  noise band never goes below 1%). The 32x32x16 `mfma_inner` row is the
+  exception: its band is about 2% wide, and it needs about 5% to read
+  `slower` reliably.
+- `diff` of two runs: about 3% (2% in most rows). Each run is normalised by
+  its own ceiling, so the noise of two separate runs adds up.
+- A change the method cannot confirm reads `too noisy`, never `within
+  noise`: `within noise` means the measured change lies inside the noise
+  band. Repeated runs of one tree read `within noise` or `too noisy`, never
+  `faster` or `slower`.
+
+`ab` uses the same verdict on a whole kernel; what it resolves depends on
+how much that kernel's launches vary, which its control band shows.
+
 ## Whole-kernel confirmation
 
 ```
@@ -159,6 +193,14 @@ made the whole kernel faster. No shape corpus and no sweep.
 - Both arms and a control (the base's code objects loaded a second time) are
   checked against the float64 CPU reference before and after the timing, on
   the shape they are timed on, then timed in one process in mirrored rounds.
+  The reference bound is loose (peak-relative, that of the `--verify`
+  drivers), so two more rules apply. When both trees emit the same IR, the
+  head's output must equal the base's and the control's bit for bit, before
+  and after the timing (unless the base itself does not repeat its own bits,
+  which the run reports). When the IR differs, the run prints how far the
+  head's output is from the base's (largest and mean difference, relative to
+  the base's largest and mean magnitude) next to the verdict, so a numeric
+  change is seen beside a speed change.
 - Verdict: `faster`, `slower`, `within noise` or `too noisy`, on the
   head-over-base time ratio with its 95% interval against the control's
   noise band. `[same IR as base]` marks a change that did not reach the

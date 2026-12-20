@@ -61,9 +61,11 @@ __all__ = [
     "RESULT",
     "TARGET_MACS",
     "TOLERANCE",
+    "bitwise_gate",
     "default_shape",
     "export_instance",
     "export_main",
+    "mutual_difference",
     "run_ab",
     "shape_from_text",
 ]
@@ -461,8 +463,9 @@ class _Arm:
         self.ptrs = {}
 
 
-def _gate(arm: _Arm, harness, reference) -> dict[str, Any]:
-    """Run ``arm`` once from fresh buffers and compare with ``reference``."""
+def _gate(arm: _Arm, harness, reference, keep: dict | None = None) -> dict[str, Any]:
+    """Run ``arm`` once from fresh buffers and compare with ``reference``.
+    The decoded output goes to ``keep[arm.label]`` when ``keep`` is given."""
     import numpy as np
     from rocke.numeric import storage
 
@@ -472,9 +475,10 @@ def _gate(arm: _Arm, harness, reference) -> dict[str, Any]:
     arm._rt.sync()
     host = np.empty(out["shape"], dtype=storage.host_dtype(out["dtype"]))
     arm._rt.memcpy_d2h(_u8(host), arm.ptrs[out["name"]], host.nbytes)
-    verdict = harness.compare(
-        storage.decode(host, out["dtype"]), reference, tol=TOLERANCE
-    )
+    values = storage.decode(host, out["dtype"])
+    verdict = harness.compare(values, reference, tol=TOLERANCE)
+    if keep is not None:
+        keep[arm.label] = values
     return {
         "pass": bool(verdict.passed),
         "peak_relative_error": float(verdict.error),
@@ -483,6 +487,55 @@ def _gate(arm: _Arm, harness, reference) -> dict[str, Any]:
         "dtype": arm.manifest["dtype"],
         "output_sha256": hashlib.sha256(host.tobytes()).hexdigest(),
     }
+
+
+def mutual_difference(head, base) -> dict[str, float]:
+    """How far the head's output is from the base's, element by element:
+    the largest difference over the base's largest magnitude, and the mean
+    difference over the base's mean magnitude. Zero for identical outputs."""
+    import numpy as np
+
+    head = np.asarray(head, dtype=np.float64)
+    base = np.asarray(base, dtype=np.float64)
+    diff = np.abs(head - base)
+    peak, mean = float(np.abs(base).max()), float(np.abs(base).mean())
+    return {
+        "max_relative": float(diff.max()) / peak if peak else float(diff.max()),
+        "mean_relative": float(diff.mean()) / mean if mean else float(diff.mean()),
+    }
+
+
+def bitwise_gate(
+    check_pre: Mapping[str, Any], check_post: Mapping[str, Any], same_code: bool
+) -> tuple[bool, str]:
+    """The exact half of the numeric gate: ``(passed, what it found)``.
+
+    With the same IR in both trees, the head runs the base's kernels, so its
+    output must be the base's bit for bit, before and after the timing; so
+    must the control's. That holds only where the base itself is
+    deterministic: when its four outputs (base and control, before and
+    after) differ among themselves, the exact comparison cannot apply and
+    the reference check alone gates."""
+
+    def sha(stage, label):
+        return stage[label]["output_sha256"]
+
+    base = {
+        sha(stage, label)
+        for stage in (check_pre, check_post)
+        for label in (
+            "base",
+            "control",
+        )
+    }
+    if len(base) > 1:
+        return True, "base output not deterministic; no bitwise comparison"
+    if not same_code:
+        return True, "IR differs; outputs compared to the reference only"
+    head = {sha(check_pre, "head"), sha(check_post, "head")}
+    if head != base:
+        return False, "same IR but the head's output differs from the base's"
+    return True, "same IR, outputs bit-identical"
 
 
 def _time_arms(arms: Sequence[_Arm], rounds: int, sample_ms: float) -> list[dict]:
@@ -609,7 +662,12 @@ def run_ab(args: argparse.Namespace) -> int:
     try:
         for arm in arms:
             arm.bind(shared)
-        result["check_pre"] = {a.label: _gate(a, harness, reference) for a in arms}
+        outputs: dict[str, Any] = {}
+        result["check_pre"] = {
+            a.label: _gate(a, harness, reference, outputs) for a in arms
+        }
+        result["head_vs_base"] = mutual_difference(outputs["head"], outputs["base"])
+        del outputs
         if all(c["pass"] for c in result["check_pre"].values()):
             result["measurements"] = _time_arms(arms, args.rounds, args.sample_ms)
             result["check_post"] = {a.label: _gate(a, harness, reference) for a in arms}
@@ -624,6 +682,12 @@ def run_ab(args: argparse.Namespace) -> int:
         for stage in ("check_pre", "check_post")
         for c in result[stage].values()
     )
+    if "check_post" in result:
+        exact, found = bitwise_gate(
+            result["check_pre"], result["check_post"], same_code
+        )
+        result["bitwise"] = {"pass": exact, "found": found}
+        gates_ok = gates_ok and exact
     print(f"instance  {base['instance']}  ({base['label']})")
     print(f"shape     {base['shape_short']}")
     print(
@@ -638,10 +702,19 @@ def run_ab(args: argparse.Namespace) -> int:
                 f"{stage:11s}{label:8s} peak-relative error "
                 f"{c['peak_relative_error']:.3g} (bound {TOLERANCE:g}) {state}"
             )
+    diff = result["head_vs_base"]
+    print(
+        f"head vs base  max relative difference {diff['max_relative']:.3g}, "
+        f"mean {diff['mean_relative']:.3g}"
+        + (f"  ({result['bitwise']['found']})" if "bitwise" in result else "")
+    )
     if not gates_ok:
         result["verdict"] = "check failed"
         (out_dir / RESULT).write_text(json.dumps(result, indent=1) + "\n")
-        print("verdict   no timing: a numeric gate failed", file=sys.stderr)
+        why = (result.get("bitwise") or {}).get("found", "")
+        if (result.get("bitwise") or {}).get("pass", True):
+            why = "an arm failed its reference check"
+        print(f"verdict   none: {why}", file=sys.stderr)
         return 1
 
     change = stats.ratio_summary(result["measurements"], "head", "base", seed=args.seed)
