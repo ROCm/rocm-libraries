@@ -7,6 +7,7 @@ Run from ``rocke/library`` with ``PYTHONPATH=../platform/python:.``::
     collect [--arch A] [--direction D] [--filter S] [--ids FILE] [--ir-only] -o report.json
     diff BASE.json HEAD.json [--format md|json] [--fail-on regression]
     diff --base REF [--head REF] [--changed-only] [--format md|json] [--keep DIR]
+         [--json FILE] [--touched FILE]
     changed --base REF [--head REF] [-o ids.txt]
     bless [--report R.json | selection] [--reason TEXT]
     alloc-check [--arch A] [--direction D] [--filter S] [--ids FILE] [-j N] [-o report.json]
@@ -15,7 +16,11 @@ Run from ``rocke/library`` with ``PYTHONPATH=../platform/python:.``::
 
 ``diff`` exits 1 when a finding named by ``--fail-on`` exists (default: the
 regressions: build failed, compiler cannot build, new spill, spills grew,
-scratch grew, occupancy down). ``bless`` prints every budget it adds, raises,
+scratch grew, occupancy down). ``--json FILE`` writes the findings as JSON
+as well (beside the ``--format`` output); with ``--changed-only``,
+``--touched FILE`` writes the ids ``changed`` would print (IR changed or
+added), so one run gives a runner both the findings and the instances to
+re-check. ``bless`` prints every budget it adds, raises,
 lowers or drops, and writes nothing that adds or raises one without
 ``--reason``. ``alloc-check`` (:mod:`.allocation`) asks whether the loaded
 compiler reloads from each scalar spill slot only what it stored there, per
@@ -74,6 +79,10 @@ def _print_findings(base, head, findings, args, title: str = "") -> int:
         Path(args.output).write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
+    if getattr(args, "json_output", None):
+        Path(args.json_output).write_text(
+            diff_mod.to_json(base, head, findings), encoding="utf-8"
+        )
     bad = diff_mod.failing(findings, diff_mod.fail_set(args.fail_on))
     if bad:
         print(
@@ -86,6 +95,9 @@ def _print_findings(base, head, findings, args, title: str = "") -> int:
 
 def _cmd_diff(args) -> int:
     diff_mod.fail_set(args.fail_on)  # refuse a bad --fail-on before any work
+    if args.touched and not args.changed_only:
+        print("diff: --touched needs --changed-only", file=sys.stderr)
+        return 2
     if args.base_ref is None:
         if len(args.reports) != 2:
             print("diff: give BASE.json HEAD.json, or --base REF", file=sys.stderr)
@@ -109,6 +121,10 @@ def _cmd_diff(args) -> int:
             )
             base_ids = list(moved.changed + moved.removed)
             head_ids = list(moved.changed + moved.added)
+            if args.touched:
+                Path(args.touched).write_text(
+                    "".join(f"{i}\n" for i in moved.touched), encoding="utf-8"
+                )
         base, head = changed_mod.full_reports(
             args.base_ref,
             args.head_ref,
@@ -315,6 +331,17 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--keep", type=Path, help="keep the reports in this folder")
     d.add_argument("-j", "--jobs", type=int)
     d.add_argument("-o", "--output", type=Path)
+    d.add_argument(
+        "--json",
+        dest="json_output",
+        type=Path,
+        help="also write the findings as JSON here",
+    )
+    d.add_argument(
+        "--touched",
+        type=Path,
+        help="with --changed-only: write the ids whose IR changed or were added",
+    )
     d.set_defaults(func=_cmd_diff)
 
     g = sub.add_parser(

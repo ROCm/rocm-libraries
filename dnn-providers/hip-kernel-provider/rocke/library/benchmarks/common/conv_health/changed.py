@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The instances a change touches: the ones whose IR differs between two revisions.
+"""The instances a change touches: those whose COMGR input (IR, options) differs.
 
 Each revision's rocKE tree is exported from git into a temporary folder under
 the system temp dir (``git archive`` of the rocKE subtree: nothing is added to
@@ -87,7 +87,21 @@ def collect_tree(
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     env.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
-    subprocess.run(cmd, cwd=output.parent, env=env, check=True)
+    child = subprocess.Popen(cmd, cwd=output.parent, env=env)
+    try:
+        returncode = child.wait()
+    except BaseException:
+        # Interrupted (Ctrl-C, or SIGTERM through collect.exit_on_sigterm):
+        # the collector would go on writing into a folder about to be removed.
+        child.terminate()
+        try:
+            child.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+        raise
+    if returncode:
+        raise subprocess.CalledProcessError(returncode, cmd)
     return read_report(output)
 
 
@@ -113,6 +127,7 @@ def compare_ir(base: Mapping, head: Mapping) -> ChangedInstances:
             i
             for i in set(bi) & set(hi)
             if bi[i].get("ir_sha256") != hi[i].get("ir_sha256")
+            or bi[i].get("comgr_options") != hi[i].get("comgr_options")
             or bi[i]["status"] != hi[i]["status"]
         )
     )

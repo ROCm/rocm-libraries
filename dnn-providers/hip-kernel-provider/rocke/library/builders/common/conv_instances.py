@@ -30,8 +30,10 @@ provider ships with:
 * :func:`run` launches every step of the plan on the current GPU (which must
   be of the instance's arch) and returns the output; :func:`reference` is the
   float64 CPU reference of :mod:`builders.common.conv_reference`;
-  :func:`compare` judges one against the other and refuses an output that was
-  not written, or a reference of zeros that any output would match.
+  :func:`judge` holds every output element to its own forward-error bound
+  (:func:`error_bound`: one rounded store, the fp32 sum, the additions made
+  in the output dtype) and refuses an output that was not written, or a
+  reference of zeros that any output would match.
 
 Example (a gfx950 GPU)::
 
@@ -40,13 +42,14 @@ Example (a gfx950 GPU)::
         built = build(inst, shape)
         inputs = make_inputs(inst, shape)
         got = run(compile(built), inputs)
-        verdict = compare(got, reference(inst, shape, inputs), tol=5e-2)
+        verdict = judge(built, inputs, got, tol=5e-2)
 """
 
 from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import json
 import os
 import re
@@ -62,8 +65,12 @@ from kernels.common.conv_implicit_gemm import ConvProblem
 from kernels.conv.kernel_identity import KernelIdentity
 
 __all__ = [
+    "BOUND_SAFETY",
     "DEFAULT_SEED",
+    "EXACT_PRODUCT_DTYPES",
     "POISON",
+    "SMALLEST_NORMAL",
+    "UNIT_ROUNDOFF",
     "BuiltKernel",
     "CompiledKernel",
     "ConvInstance",
@@ -71,19 +78,27 @@ __all__ = [
     "InstanceShapeError",
     "Verdict",
     "admits",
+    "buffer_sizes",
     "build",
     "catalog_instances",
     "catalogs",
     "check",
     "compare",
+    "compare_to_bound",
     "compile",
+    "error_bound",
     "instance_by_id",
     "instances",
+    "judge",
     "kernel_def",
     "make_inputs",
+    "output_additions",
     "output_buffer",
+    "output_dtype",
     "read_instance_ids",
+    "reduction_length",
     "reference",
+    "reference_magnitude",
     "run",
     "smallest_shape",
     "smallest_shapes",
@@ -400,39 +415,310 @@ _LADDER = tuple(
 )
 
 
+def _with_dim(s: ConvShape, dim: str, v: int) -> ConvShape:
+    """``s`` with one extent set (``cpg`` / ``kpg`` per group)."""
+    if dim == "cpg":
+        return replace(s, C=v * s.G)
+    if dim == "kpg":
+        return replace(s, K=v * s.G)
+    if dim == "G":
+        return replace(s, G=v, C=s.cpg * v, K=s.kpg * v)
+    return replace(s, **{dim: v})
+
+
 def _shrink(start: ConvShape, keep) -> ConvShape:
     """A locally smallest shape below ``start`` for which ``keep`` holds:
     each extent in turn takes the smallest ladder value that keeps it, until
     none moves. ``N``, ``Hi``, ``Wi``, ``G`` and the per-group channel counts
-    shrink; the filter geometry stays the probe's."""
-
-    def with_dim(s: ConvShape, dim: str, v: int) -> ConvShape:
-        if dim == "cpg":
-            return replace(s, C=v * s.G)
-        if dim == "kpg":
-            return replace(s, K=v * s.G)
-        if dim == "G":
-            return replace(s, G=v, C=s.cpg * v, K=s.kpg * v)
-        return replace(s, **{dim: v})
-
-    def value(s: ConvShape, dim: str) -> int:
-        return getattr(s, dim)
+    shrink; the filter geometry stays ``start``'s."""
 
     shape = start
     for _ in range(4):
         moved = False
         for dim in ("N", "G", "cpg", "kpg", "Hi", "Wi"):
-            current = value(shape, dim)
+            current = getattr(shape, dim)
             for v in _LADDER:
                 if v >= current:
                     break
-                trial = with_dim(shape, dim, v)
+                trial = _with_dim(shape, dim, v)
                 if keep(trial):
                     shape, moved = trial, True
                     break
         if not moved:
             break
     return shape
+
+
+# ---------------------------------------------------------------------------
+# What the second shape has to exercise
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Rule:
+    """A property the second shape should have, so a kernel path the
+    smallest shapes never enter runs: ``holds`` judges a shape, ``grow``
+    proposes larger (or re-shaped) ones from a shape that lacks it."""
+
+    name: str
+    holds: Any
+    grow: Any
+
+
+def _grown(s: ConvShape, dims: Sequence[str], steps: int = 12) -> Iterator[ConvShape]:
+    """``s`` with one of ``dims`` raised through the next ``steps`` ladder values."""
+    for dim in dims:
+        current = getattr(s, dim)
+        for v in [v for v in _LADDER if v > current][:steps]:
+            yield _with_dim(s, dim, v)
+
+
+def _nudged(s: ConvShape, dims: Sequence[str], by: int = 3) -> Iterator[ConvShape]:
+    """``s`` with one of ``dims`` moved by 1 .. ``by`` either way."""
+    for dim in dims:
+        for d in range(1, by + 1):
+            for v in (getattr(s, dim) + d, getattr(s, dim) - d):
+                if v >= 1:
+                    yield _with_dim(s, dim, v)
+
+
+def _out_hw(s: ConvShape) -> tuple[int, int]:
+    return (
+        _out_extent(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h),
+        _out_extent(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
+    )
+
+
+def _far_edge(size: int, filt: int, stride: int, pad: int, dil: int) -> bool:
+    """Whether the far edge of the axis is one a kernel can get wrong: with
+    padding, the last output's window ends on the last padding element (it
+    reads the far padding as far as the near side is padded); without, at a
+    stride above one, the last rows lie past every window (their gradient
+    is zero, and someone has to write it)."""
+    rest = (size + 2 * pad - (filt - 1) * dil - 1) % stride
+    return rest == 0 if pad else stride == 1 or rest != 0
+
+
+#: Asymmetric geometries tried for an instance the dispatcher admits on any
+#: filter geometry (the implicit-GEMM families): stride, padding and dilation
+#: differ between the axes, so a kernel that uses one axis' value on the other
+#: is wrong somewhere.
+_ASYMMETRIC_GEOMETRIES = tuple(
+    dict(zip(("stride_h", "stride_w", "pad_h", "pad_w", "dilation_h", "dilation_w"), g))
+    for g in (
+        (2, 1, 1, 2, 1, 2),
+        (1, 2, 2, 1, 2, 1),
+        (2, 1, 1, 0, 1, 1),
+        (1, 1, 1, 0, 2, 1),
+    )
+)
+
+
+def _knobs(instance: ConvInstance) -> dict[str, Any]:
+    ident = instance.identity
+    return json.loads(ident.knobs) if ident.is_direct and ident.knobs else {}
+
+
+def _split_degree(instance: ConvInstance, s: ConvShape) -> int:
+    """The split-K degree the launch plan runs an implicit-GEMM wgrad
+    instance at on ``s`` (its grid z is groups / group_merge times it)."""
+    groups = max(1, s.G // max(1, instance.identity.group_merge))
+    return _grid_of(instance, s)[2] // groups
+
+
+def _rules(instance: ConvInstance) -> list[_Rule]:
+    """The properties the second shape should have, in the order they are
+    taken on; :func:`smallest_shapes` keeps each one the dispatcher admits
+    a shape for. Each closes a way a wrong kernel passed on the smallest
+    shapes:
+
+    * every filter tap reads the image (a family probed on a one-column
+      image leaves the other columns' weight gradient at zero);
+    * the reduction loop runs at least two iterations (a K loop that drops
+      every tile after the first);
+    * ``cpg != kpg`` (an input channel offset computed from ``kpg``);
+    * asymmetric stride, padding and dilation, for a family that takes any
+      geometry (one axis' value used on the other);
+    * the channel axis tiled with a partial last tile, and the rows of one
+      image tiled with a full tile and a halo of real rows after it (a tail
+      or halo path the batch axis alone never reaches);
+    * a split-capable wgrad binary launched split;
+    * the far edge of both axes reached (:func:`_far_edge`), and distinct H
+      and W.
+    """
+    ident = instance.identity
+    direction = instance.direction
+    rules: list[_Rule] = [
+        _Rule(
+            "every tap",
+            lambda s: _taps_covered(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+            and _taps_covered(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
+            lambda s: _grown(s, ["Wi", "Hi"]),
+        )
+    ]
+    if not ident.is_direct:
+        rules.append(
+            _Rule(
+                "geometry",
+                lambda s: (s.stride_h, s.pad_h, s.dilation_h)
+                != (s.stride_w, s.pad_w, s.dilation_w),
+                lambda s: (
+                    replace(s, Hi=s.Hi * k, Wi=s.Wi * k, **g)
+                    for g in _ASYMMETRIC_GEOMETRIES
+                    for k in (1, 2)
+                ),
+            )
+        )
+        tk, tm, tn = ident.tile_k, ident.tile_m, ident.tile_n
+        if direction == "fwd":
+            rules.append(
+                _Rule(
+                    "depth",
+                    lambda s: s.cpg * s.Y * s.X > tk,
+                    lambda s: _grown(s, ["cpg"]),
+                )
+            )
+        elif direction == "dgrad":
+            rules.append(
+                _Rule("depth", lambda s: s.kpg > tk, lambda s: _grown(s, ["kpg"]))
+            )
+        else:
+            rules.append(
+                _Rule(
+                    "depth",
+                    lambda s: s.N * _out_hw(s)[0] * _out_hw(s)[1] > 2 * tk,
+                    lambda s: _grown(s, ["Hi", "Wi"]),
+                )
+            )
+    else:
+        knobs = _knobs(instance)
+        if knobs.get("ck"):
+            ck = int(knobs["ck"])
+            rules.append(
+                _Rule("depth", lambda s: s.cpg > ck, lambda s: _grown(s, ["cpg"]))
+            )
+    rules.append(
+        _Rule("cpg!=kpg", lambda s: s.cpg != s.kpg, lambda s: _grown(s, ["kpg", "cpg"]))
+    )
+    if not ident.is_direct:
+        # The GEMM's channel axis: N of fwd (kpg) and dgrad (cpg), M of wgrad.
+        tile, dim = {"fwd": (tn, "kpg"), "dgrad": (tn, "cpg"), "wgrad": (tm, "kpg")}[
+            direction
+        ]
+        rules.append(
+            _Rule(
+                "channel tail",
+                lambda s: getattr(s, dim) % tile != 0,
+                lambda s: itertools.chain(_nudged(s, [dim], by=4), _grown(s, [dim])),
+            )
+        )
+        if direction != "wgrad":
+            # GEMM rows of one image (output pixels of fwd, input pixels of
+            # dgrad): a full M tile with the row below it and one more pixel
+            # still in the image, the tile ending inside an image row.
+            def gemm_hw(s: ConvShape) -> tuple[int, int]:
+                return _out_hw(s) if direction == "fwd" else (s.Hi, s.Wi)
+
+            rules.append(
+                _Rule(
+                    "image rows",
+                    lambda s: gemm_hw(s)[0] * gemm_hw(s)[1] > tm + gemm_hw(s)[1] + 1,
+                    lambda s: _grown(s, ["Hi", "Wi"]),
+                )
+            )
+            rules.append(
+                _Rule(
+                    "tile inside a row",
+                    lambda s: tm % gemm_hw(s)[1] != 0,
+                    lambda s: (
+                        taller
+                        for narrower in _nudged(s, ["Wi"], by=4)
+                        for taller in (narrower, *_grown(narrower, ["Hi"], 8))
+                    ),
+                )
+            )
+    else:
+        knobs = _knobs(instance)
+        if knobs.get("tile_k"):
+            tkk = int(knobs["tile_k"])
+            rules.append(
+                _Rule(
+                    "channel tail",
+                    lambda s: s.kpg % tkk != 0,
+                    lambda s: itertools.chain(
+                        _nudged(s, ["kpg"], by=8), _grown(s, ["kpg"])
+                    ),
+                )
+            )
+        rows = max(
+            (
+                int(knobs[k])
+                for k in ("block_h", "tile_h", "rows_per_seg", "rows_per_chunk")
+                if isinstance(knobs.get(k), int)
+            ),
+            default=0,
+        )
+        if rows > 1:
+            # The rows a tile produces (dgrad: input rows) or reduces (wgrad).
+            def image_rows(s: ConvShape) -> bool:
+                return (s.Hi if direction == "dgrad" else _out_hw(s)[0]) > rows
+
+            rules.append(
+                _Rule("image rows", image_rows, lambda s: _grown(s, ["Hi"], 16))
+            )
+    if (
+        direction == "wgrad"
+        and not ident.is_direct
+        and (ident.split_k > 1 or ident.two_stage)
+    ):
+        rules.append(
+            _Rule(
+                "split",
+                lambda s: _split_degree(instance, s) >= 2,
+                lambda s: _grown(s, ["Hi", "Wi"]),
+            )
+        )
+    rules.append(
+        _Rule(
+            "far edge",
+            lambda s: _far_edge(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+            and _far_edge(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
+            lambda s: (
+                replace(s, Hi=s.Hi + dh, Wi=s.Wi + dw)
+                for dh in (0, -1, 1, -2, 2, -3, 3)
+                for dw in (0, -1, 1, -2, 2, -3, 3)
+                if (dh or dw) and s.Hi + dh >= 1 and s.Wi + dw >= 1
+            ),
+        )
+    )
+    rules.append(
+        _Rule(
+            "H != W",
+            lambda s: s.Hi != s.Wi and _out_hw(s)[0] != _out_hw(s)[1],
+            lambda s: _nudged(s, ["Wi", "Hi"]),
+        )
+    )
+    return rules
+
+
+def _take_rules(
+    start: ConvShape, rules: Sequence[_Rule], fits
+) -> tuple[ConvShape, list[_Rule]]:
+    """``start`` grown until it has as many of ``rules`` (in order) as the
+    dispatcher admits, and the rules it has: a rule no proposed shape that
+    ``fits`` (with the rules already taken) has is dropped, not forced."""
+    taken: list[_Rule] = []
+    shape = start
+    for rule in rules:
+        if rule.holds(shape):
+            taken.append(rule)
+            continue
+        for trial in rule.grow(shape):
+            if fits(trial) and rule.holds(trial) and all(r.holds(trial) for r in taken):
+                shape = trial
+                taken.append(rule)
+                break
+    return shape, taken
 
 
 #: Batches, image rows and columns tried when the probe problem itself is
@@ -476,12 +762,18 @@ def _admitted_start(instance: ConvInstance, probe: ConvShape) -> ConvShape:
 def smallest_shapes(instance: ConvInstance) -> list[ConvShape]:
     """Small shapes ``instance`` accepts, smallest first: one or two.
 
-    Both keep the probe's filter geometry and are admitted by the
-    dispatcher. The first is the smallest the shrink finds that still has a
-    batch of two, two groups (when the probe is grouped), an output of at
-    least two rows and columns, and every filter tap reading the image. The
-    second, when it differs, also spans at least two workgroups on every
-    grid axis the probe spans several on: a full tile next to a partial one.
+    Both are admitted by the dispatcher. The first keeps the probe's filter
+    geometry and is the smallest the shrink finds that still has a batch of
+    two, two groups (when the probe is grouped), an output of at least two
+    rows and columns, and every filter tap reading the image. The second,
+    when it differs, also spans at least two workgroups on every grid axis
+    the probe spans several on (a full tile next to a partial one), and has
+    every property of :func:`_rules` the dispatcher admits a shape with: a
+    reduction loop of two iterations or more, ``cpg != kpg``, asymmetric
+    geometry where the family takes any, partial channel tiles, row tiles
+    within one image, a split-K launch of a split-capable wgrad binary, the
+    far edges reached, distinct H and W. It is grown from the probe to have
+    them, then shrunk as far as they hold.
 
     Raises :class:`InstanceShapeError` naming why when none can be derived
     (an unbuildable identity, a probe the dispatcher refuses, ...).
@@ -528,7 +820,12 @@ def smallest_shapes(instance: ConvInstance) -> list[ConvShape]:
         grid = _grid_of(instance, s)
         return all(g >= 2 for g, pg in zip(grid, probe_grid) if pg >= 2)
 
-    second = _shrink(probe, spans)
+    start, taken = _take_rules(probe, _rules(instance), spans)
+
+    def exercises(s: ConvShape) -> bool:
+        return spans(s) and all(rule.holds(s) for rule in taken)
+
+    second = _shrink(start, exercises)
     return [first] if second == first else [first, second]
 
 
@@ -726,6 +1023,25 @@ def reference(
 ) -> np.ndarray:
     """The float64 output :mod:`builders.common.conv_reference` computes from
     the stored ``inputs``."""
+    return _reference(instance, shape, inputs, magnitude=False)
+
+
+def reference_magnitude(
+    instance: ConvInstance, shape: ConvShape, inputs: Mapping[str, np.ndarray]
+) -> np.ndarray:
+    """The same convolution of the inputs' absolute values: for each output
+    element, the sum of ``|a| |b|`` over the products it sums -- the scale
+    of the rounding error any order of that sum can make."""
+    return _reference(instance, shape, inputs, magnitude=True)
+
+
+def _reference(
+    instance: ConvInstance,
+    shape: ConvShape,
+    inputs: Mapping[str, np.ndarray],
+    *,
+    magnitude: bool,
+) -> np.ndarray:
     from rocke.numeric import storage
 
     from builders.common.conv_reference import (
@@ -735,6 +1051,8 @@ def reference(
     )
 
     v = {name: storage.decode(a, instance.dtype) for name, a in inputs.items()}
+    if magnitude:
+        v = {name: np.abs(a) for name, a in v.items()}
     p = shape.problem()
     if instance.direction == "fwd":
         return conv_fwd_reference(v["x"], v["w"], p)
@@ -746,6 +1064,32 @@ def reference(
 def output_buffer(built: BuiltKernel) -> str:
     """The buffer the plan's last step writes: the direction's output."""
     return built.plan.steps[-1].buffers[2]
+
+
+def buffer_sizes(built: BuiltKernel) -> dict[str, int]:
+    """Bytes of every buffer the launch plan of ``built`` names: the
+    direction's inputs in the instance's storage dtype, the output in the
+    dtype the plan stores it in, the plan's workspaces and, when the plan
+    indexes sub-GEMMs, ``sub_gemms`` (its i32 table). :func:`run` allocates
+    exactly these."""
+    from rocke.numeric import storage
+
+    plan = built.plan
+    inst = built.instance
+    shapes = _operand_shapes(built.shape)
+    element = storage.host_dtype(inst.dtype).itemsize
+    sizes = {
+        name: int(np.prod(shapes[name])) * element for name in _IO[inst.direction][0]
+    }
+    out_name = output_buffer(built)
+    out_dtype = plan.buffer_dtypes.get(out_name, inst.dtype)
+    sizes[out_name] = (
+        int(np.prod(shapes[out_name])) * storage.host_dtype(out_dtype).itemsize
+    )
+    sizes.update({name: int(n) for name, n in plan.workspaces.items()})
+    if plan.num_sub_gemms:
+        sizes["sub_gemms"] = np.dtype(np.int32).itemsize * len(plan.sub_gemm_table)
+    return sizes
 
 
 #: Fill byte of a buffer the plan writes whole: NaN in every float dtype, so an
@@ -775,9 +1119,13 @@ def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarra
     out_host = np.empty(
         _operand_shapes(built.shape)[out_name], dtype=storage.host_dtype(out_dtype)
     )
-    sizes = {name: a.nbytes for name, a in inputs.items()}
-    sizes[out_name] = out_host.nbytes
-    sizes.update(plan.workspaces)
+    sizes = buffer_sizes(built)
+    for name, a in inputs.items():
+        if a.nbytes != sizes.get(name):
+            raise ValueError(
+                f"input {name} of {inst.id} has {a.nbytes} bytes, the plan "
+                f"sizes it {sizes.get(name)}"
+            )
     named = {n for step in plan.steps for n in step.buffers if n is not None}
     unsized = named - set(sizes)
     if unsized:
@@ -785,7 +1133,6 @@ def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarra
     table = None
     if plan.num_sub_gemms:
         table = np.array(plan.sub_gemm_table, dtype=np.int32)
-        sizes["sub_gemms"] = table.nbytes
     zeroed = set(plan.zero_outputs) | set(plan.zero_workspaces)
     rt = Runtime()
     ptrs = {name: rt.alloc(nbytes) for name, nbytes in sizes.items()}
@@ -821,8 +1168,9 @@ def run(compiled: CompiledKernel, inputs: Mapping[str, np.ndarray]) -> np.ndarra
 
 @dataclass(frozen=True)
 class Verdict:
-    """:func:`compare`'s answer: ``passed``, the peak-relative ``error`` and,
-    when it failed, ``why``."""
+    """A comparison's answer: ``passed``, the ``error`` (peak-relative for
+    :func:`compare`, the worst error over its bound for
+    :func:`compare_to_bound`) and, when it failed, ``why``."""
 
     passed: bool
     error: float
@@ -838,18 +1186,9 @@ def compare(got: np.ndarray, ref: np.ndarray, *, tol: float) -> Verdict:
     ``--verify`` drivers."""
     from rocke.numeric.compare import peak_relative_error
 
-    if got.shape != ref.shape:
-        return Verdict(False, float("inf"), f"shape {got.shape} != {ref.shape}")
-    finite = np.isfinite(got)
-    if not finite.all():
-        bad = int((~finite).sum())
-        return Verdict(
-            False, float("inf"), f"{bad} of {got.size} elements unwritten or not finite"
-        )
-    if not np.any(ref):
-        return Verdict(False, float("inf"), "the reference is all zeros")
-    if not np.any(got):
-        return Verdict(False, float("inf"), "the output is all zeros")
+    refused = _refuse(got, ref)
+    if refused is not None:
+        return refused
     error = peak_relative_error(got, ref, floor=1.0)
     if not error < tol:
         flat = int(np.abs(got - ref).argmax())
@@ -863,14 +1202,158 @@ def compare(got: np.ndarray, ref: np.ndarray, *, tol: float) -> Verdict:
     return Verdict(True, error)
 
 
+#: Unit roundoff ``u`` of each output storage dtype: half an ulp, relative,
+#: the most one round-to-nearest store can move a value (``2**-p`` for ``p``
+#: bits of precision, the implicit one included).
+UNIT_ROUNDOFF = {"fp16": 2.0**-11, "bf16": 2.0**-8, "fp32": 2.0**-24}
+#: The smallest normal number of each output dtype: a result the store
+#: flushes to zero is off by less than this.
+SMALLEST_NORMAL = {"fp16": 2.0**-14, "bf16": 2.0**-126, "fp32": 2.0**-126}
+#: The safety factor on :func:`error_bound`, whose terms are already worst
+#: cases: a correctly rounded store reaches its half ulp on some elements of
+#: every output, so the bound keeps a quarter of it as margin -- while a
+#: store that truncates (up to a whole ulp) still exceeds it.
+BOUND_SAFETY = 1.25
+#: Input dtypes whose products an fp32 accumulator holds exactly (11 or 8
+#: significand bits each), so a product adds no rounding of its own.
+EXACT_PRODUCT_DTYPES = ("fp16", "bf16")
+
+
+def output_dtype(built: BuiltKernel) -> str:
+    """The storage dtype of the plan's output buffer."""
+    return built.plan.buffer_dtypes.get(output_buffer(built), built.instance.dtype)
+
+
+def reduction_length(direction: str, shape: ConvShape) -> int:
+    """How many products one output element sums (at most): ``cpg*Y*X``
+    (fwd), ``kpg*Y*X`` (dgrad), ``N*Ho*Wo`` (wgrad)."""
+    if direction == "fwd":
+        return shape.cpg * shape.Y * shape.X
+    if direction == "dgrad":
+        return shape.kpg * shape.Y * shape.X
+    ho, wo = _out_hw(shape)
+    return shape.N * ho * wo
+
+
+def output_additions(built: BuiltKernel) -> int:
+    """How many partial sums the plan adds into each output element in the
+    output's own dtype when that is narrower than fp32: the split-K degree
+    of a plan that accumulates into a zeroed 16-bit output (each atomic add
+    rounds the running sum once). 0 when the output is written once, or
+    accumulated in fp32."""
+    plan = built.plan
+    if (
+        output_buffer(built) in plan.zero_outputs
+        and output_dtype(built) != "fp32"
+        and plan.split_k > 1
+    ):
+        return plan.split_k
+    return 0
+
+
+def error_bound(
+    built: BuiltKernel,
+    inputs: Mapping[str, np.ndarray],
+    ref: np.ndarray | None = None,
+) -> np.ndarray | None:
+    """The forward-error bound of every output element of ``built`` run on
+    ``inputs``, or None where the inputs' products are not exact in fp32
+    (fp32 / tf32 inputs; :func:`compare`'s peak bound applies there).
+
+    For element ``i`` with reference ``r_i`` and magnitude ``A_i``
+    (:func:`reference_magnitude`), out dtype unit roundoff ``u``::
+
+        s (u |r_i| + (n u32 + k u) A_i) + smallest normal
+
+    ``u |r_i|``: one round-to-nearest store of the fp32 sum (a store that
+    truncates is off by up to twice that, and fails). ``n u32 A_i``: an fp32
+    sum of ``n`` exact products in any order (:func:`reduction_length`).
+    ``k u A_i``: ``k`` additions in the output dtype (:func:`output_additions`),
+    each rounding a partial sum no larger than ``A_i``. ``s`` is
+    :data:`BOUND_SAFETY`; the smallest normal covers a flush to zero.
+    Nothing here is fitted to a kernel's measured error.
+    """
+    inst = built.instance
+    dtype = output_dtype(built)
+    if inst.dtype not in EXACT_PRODUCT_DTYPES or dtype not in UNIT_ROUNDOFF:
+        return None
+    if ref is None:
+        ref = reference(inst, built.shape, inputs)
+    u = UNIT_ROUNDOFF[dtype]
+    n = reduction_length(inst.direction, built.shape)
+    acc = n * UNIT_ROUNDOFF["fp32"] + output_additions(built) * u
+    a = reference_magnitude(inst, built.shape, inputs)
+    return BOUND_SAFETY * (u * np.abs(ref) + acc * a) + SMALLEST_NORMAL[dtype]
+
+
+def _refuse(got: np.ndarray, ref: np.ndarray) -> Verdict | None:
+    """The refusals every comparison makes first: a shape mismatch, an
+    element left at :data:`POISON` (NaN) or not finite, an all-zero
+    reference or output."""
+    if got.shape != ref.shape:
+        return Verdict(False, float("inf"), f"shape {got.shape} != {ref.shape}")
+    finite = np.isfinite(got)
+    if not finite.all():
+        bad = int((~finite).sum())
+        return Verdict(
+            False, float("inf"), f"{bad} of {got.size} elements unwritten or not finite"
+        )
+    if not np.any(ref):
+        return Verdict(False, float("inf"), "the reference is all zeros")
+    if not np.any(got):
+        return Verdict(False, float("inf"), "the output is all zeros")
+    return None
+
+
+def compare_to_bound(got: np.ndarray, ref: np.ndarray, bound: np.ndarray) -> Verdict:
+    """Judge ``got`` element by element: :func:`compare`'s refusals, then
+    ``|got - ref| <= bound`` everywhere. The verdict's ``error`` is the
+    largest ``|got - ref| / bound`` (passes at 1 or below)."""
+    refused = _refuse(got, ref)
+    if refused is not None:
+        return refused
+    ratio = np.abs(got - ref) / bound
+    error = float(ratio.max())
+    if not error <= 1.0:
+        flat = int(ratio.argmax())
+        where = tuple(int(i) for i in np.unravel_index(flat, got.shape))
+        over = int((ratio > 1.0).sum())
+        return Verdict(
+            False,
+            error,
+            f"{over} of {got.size} elements over their error bound, worst "
+            f"{error:.3g}x at {where}: got {float(got.flat[flat]):.6g}, want "
+            f"{float(ref.flat[flat]):.6g} +- {float(bound.flat[flat]):.3g}",
+        )
+    return Verdict(True, error)
+
+
+def judge(
+    built: BuiltKernel,
+    inputs: Mapping[str, np.ndarray],
+    got: np.ndarray,
+    *,
+    tol: float,
+) -> Verdict:
+    """Judge the output ``got`` of ``built`` run on ``inputs``: against the
+    per-element :func:`error_bound` where it applies, else peak-relative
+    within ``tol`` (:func:`compare`)."""
+    ref = reference(built.instance, built.shape, inputs)
+    bound = error_bound(built, inputs, ref)
+    if bound is None:
+        return compare(got, ref, tol=tol)
+    return compare_to_bound(got, ref, bound)
+
+
 def check(
     instance: ConvInstance, shape: ConvShape, *, tol: float, seed: int = DEFAULT_SEED
 ) -> Verdict:
-    """Build, compile and run ``instance`` on ``shape`` and compare with the
-    reference (a GPU of the instance's arch)."""
+    """Build, compile and run ``instance`` on ``shape`` and :func:`judge` the
+    output (a GPU of the instance's arch); ``tol`` where the per-element
+    bound does not apply."""
     inputs = make_inputs(instance, shape, seed)
-    got = run(compile(build(instance, shape)), inputs)
-    return compare(got, reference(instance, shape, inputs), tol=tol)
+    built = build(instance, shape)
+    return judge(built, inputs, run(compile(built), inputs), tol=tol)
 
 
 def instances(
