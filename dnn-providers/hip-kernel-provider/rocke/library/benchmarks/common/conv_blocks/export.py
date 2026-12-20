@@ -144,13 +144,75 @@ def export_arms(
     manifest listing every kernel with its status. A kernel the tree cannot
     build is recorded with the reason (``unsupported`` for a geometry a
     ceiling does not model, ``error`` otherwise); the export still succeeds.
+    Kernels the C++ engine could not lower are said in one line on stderr
+    and counted in the manifest, not warned about one by one.
     """
-    from .block_kernels import BLOCKS
-    from .config import geometry
-
     out_dir.mkdir(parents=True, exist_ok=True)
     root = _imported_rocke_root()
     entries: list[dict[str, Any]] = []
+    with _one_fallback_note() as fallbacks:
+        _export_all(configs, blocks, arch, out_dir, roles, entries)
+    manifest = {
+        "arch": arch,
+        "rocke_root": str(root),
+        "tree": tree_identity(root),
+        "entries": entries,
+    }
+    if fallbacks:
+        manifest["cpp_fallbacks"] = {"count": len(fallbacks), "first": fallbacks[0]}
+        reason = " ".join(fallbacks[0][1].split())
+        reason = reason if len(reason) <= 240 else reason[:240] + " ..."
+        print(
+            f"conv_blocks: {len(fallbacks)} of the {len(entries)} kernels were "
+            f"lowered by the Python engine, as the C++ engine could not (said "
+            f"once for the export; the first reason: {reason})",
+            file=sys.stderr,
+            flush=True,
+        )
+    (out_dir / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
+    return manifest
+
+
+@contextlib.contextmanager
+def _one_fallback_note() -> Iterator[list[tuple[str, str]]]:
+    """Silence the C++ engine's per-kernel fallback warning (one long line
+    per kernel, dozens per run) inside the block; the list it gives is then
+    filled with the ``(kernel, reason)`` fallbacks recorded inside, for one
+    note. A tree whose ``rocke`` records none gives an empty list."""
+    found: list[tuple[str, str]] = []
+    try:
+        from rocke.core.backend import cpp_fallbacks
+    except ImportError:
+        cpp_fallbacks = list
+    before = len(cpp_fallbacks())
+    previous = os.environ.get(_QUIET_FALLBACK)
+    os.environ[_QUIET_FALLBACK] = "1"
+    try:
+        yield found
+    finally:
+        if previous is None:
+            os.environ.pop(_QUIET_FALLBACK, None)
+        else:
+            os.environ[_QUIET_FALLBACK] = previous
+        found.extend(cpp_fallbacks()[before:])
+
+
+#: Silences ``rocke.core.backend``'s per-kernel fallback warning.
+_QUIET_FALLBACK = "ROCKE_CPP_QUIET_FALLBACK"
+
+
+def _export_all(
+    configs: Sequence[Any],
+    blocks: Sequence[str],
+    arch: str,
+    out_dir: Path,
+    roles: Sequence[str],
+    entries: list[dict[str, Any]],
+) -> None:
+    """The kernels of :func:`export_arms`, each exported into ``entries``."""
+    from .block_kernels import BLOCKS
+    from .config import geometry
+
     for config in configs:
         for block in blocks:
             for role in roles:
@@ -171,14 +233,6 @@ def export_arms(
                             definition, config, arch, role, kind, tag, variant, out_dir
                         )
                     )
-    manifest = {
-        "arch": arch,
-        "rocke_root": str(root),
-        "tree": tree_identity(root),
-        "entries": entries,
-    }
-    (out_dir / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
-    return manifest
 
 
 def _export_one(

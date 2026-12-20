@@ -12,6 +12,7 @@ a wrong output. The timing itself is a developer tool and is not tested here.
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import signal
 import subprocess
@@ -773,3 +774,26 @@ def test_ab_gate_holds_every_element_to_its_bound():
     assert not off["pass"] and "over their error bound" in off["why"]
     loose = ab._gate(_HostArm("head", manifest, 1.01 * ref), conv_instances, ref, None)
     assert loose["pass"] and loose["judged"] == "peak-relative"
+
+
+def test_an_export_says_the_cpp_fallbacks_once(tmp_path, monkeypatch, capsys):
+    # Without the C++ engine every kernel falls back: one note, not a
+    # warning per kernel before the table.
+    from rocke.core import backend
+
+    monkeypatch.delenv("ROCKE_CPP_QUIET_FALLBACK", raising=False)
+
+    def export_one(definition, config, arch, role, kind, *_):
+        backend._record_fallback(f"{kind}_{role}", "BackendError: no C++ engine")
+        return {"block": definition.name, "role": role, "status": "ok"}
+
+    monkeypatch.setattr(export, "_export_one", export_one)
+    manifest = export.export_arms(
+        DEFAULT_CONFIGS[:1], ["tile_load", "mfma_inner"], "gfx950", tmp_path
+    )
+    shown = capsys.readouterr().err.splitlines()
+    assert len(shown) == 1 and "fell back" not in shown[0]
+    assert shown[0].startswith("conv_blocks: 4 of the 4 kernels were lowered by")
+    assert "the first reason: BackendError: no C++ engine" in shown[0]
+    assert manifest["cpp_fallbacks"]["count"] == 4
+    assert "ROCKE_CPP_QUIET_FALLBACK" not in os.environ
