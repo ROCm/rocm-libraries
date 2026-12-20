@@ -3681,3 +3681,13 @@
 {"8,256,256,384,384", "666a6e4b-61f0-5730-b7c6-8ccc6470a4b6"},
 {"8,512,256,384,384", "666a6e4b-61f0-5730-b7c6-8ccc6470a4b6"},
 {"8,512,512,384,384", "666a6e4b-61f0-5730-b7c6-8ccc6470a4b6"},
+// dn14 SFP sf_per (margin 0.90): rotating-flush cells measured to miss the bf16 tolerance / ACC k=8 or to pass with under 10 % margin
+{"1,256,256,1024,1024", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
+{"2,128,128,768,768", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
+{"2,256,256,768,768", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
+{"8,256,256,384,384", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
+{"8,512,256,384,384", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
+{"8,512,512,384,384", "042382ac-6d2c-582f-a364-165841aa7385"},
+{"8,512,512,384,384", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
+{"8,640,320,192,192", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},
+{"8,960,320,192,192", "8b5f3db6-4b6e-5273-a1dc-c6bd4ea6dea2"},

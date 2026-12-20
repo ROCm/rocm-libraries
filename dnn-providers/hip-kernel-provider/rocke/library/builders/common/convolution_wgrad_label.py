@@ -2,7 +2,7 @@
 
 The wgrad AOT spec (:class:`Gfx950ConvWgradAotSpec`) carries the knobs of
 ``direct_wgrad_tiled`` / ``direct_wgrad_gather`` / ``direct_wgrad_grouped_mfma``
-of its own catalog. rocKE's tiled wgrad has twelve more:
+of its own catalog. rocKE's tiled wgrad has thirteen more:
 
 * ``pp_sched`` selects code only (scheduling fences): launched as its base;
 * ``pk16`` adds packed 16-bit pairs straight into dW: one launch bound to dW,
@@ -23,6 +23,8 @@ of its own catalog. rocKE's tiled wgrad has twelve more:
 * sf_rot (with slab) selects code only (a rotating partial flush of the
   accumulators into the block's own slab, a numerics knob): launched as its
   base.
+* sf_per (with sf_rot) selects code only (the flush runs on every sf_per-th
+  row-loop iteration): launched as its base.
 
 A label-carried instance is the engine's own spec of the *base* identity (the
 label with those knobs removed), except that
@@ -72,6 +74,7 @@ LABEL_CARRIED = {
     "ndyw": 0,
     "q2t": False,
     "sf_rot": 0,
+    "sf_per": 0,
 }
 #: Direct algorithms served label-carried.
 LABEL_ALGORITHMS = (
