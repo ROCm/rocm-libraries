@@ -1950,16 +1950,18 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
 /// An instance's plan on a batch that passes the i32 kernel ABI (batchSliceImages): its
 /// plan on each slice of images, as a problem of its own, with the compute steps run once
 /// per slice over windows of dY and X and the helper steps once at the end. Served only
-/// where the slices add into one accumulator: a single-launch plan that atomically adds
-/// into a zeroed dW, or a plan whose compute steps add into a zeroed workspace that its
-/// helper then casts or folds into dW. Every slice must lay out the same workspace and
-/// helper steps.
+/// where the slices add into one accumulator: a plan whose compute steps add into a zeroed
+/// workspace that its helper then casts or folds into dW. Every slice must lay out the same
+/// workspace and helper steps.
 inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& instance)
 {
     const auto images = batchSliceImages(p);
     // A one_split tiled instance stores (not adds) its fp32 dW: a later slice would
-    // overwrite the earlier ones.
-    if(!images || (instance.direct && instance.direct->oneSplit))
+    // overwrite the earlier ones. A single-stage split-K instance rounds its 16-bit dW once
+    // per split and per slice (usesPacked16BitAtomic): sliced batches are the long
+    // reductions where that drifts, so it is not sliced.
+    if(!images || (instance.direct && instance.direct->oneSplit)
+       || (instance.implicit && usesPacked16BitAtomic(*instance.implicit)))
     {
         return std::nullopt;
     }
@@ -1979,11 +1981,9 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
         {
             ++compute;
         }
-        const bool atomicDw = plan->zeroDw && !plan->zeroWs && plan->steps.size() == 1
-                              && compute == 1 && plan->workspaces.empty();
         const bool accumulatingWs
             = plan->zeroWs && !plan->zeroDw && compute >= 1 && compute < plan->steps.size();
-        if(!atomicDw && !accumulatingWs)
+        if(!accumulatingWs)
         {
             return std::nullopt;
         }

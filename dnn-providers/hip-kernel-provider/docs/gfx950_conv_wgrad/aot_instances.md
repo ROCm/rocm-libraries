@@ -36,8 +36,18 @@ divergence.
   are transposed in before the first step, dW out after the last.
 - Implicit-GEMM instances: single-stage (split-K through the packed 16-bit atomic, which
   `atomic_16bit_split_k` pins off) and two-stage (an fp32 workspace and a reduce helper).
-  `async_dma` is not modelled by the native plan.
+  `async_dma` is not modelled by the native plan. A single-stage split-K instance rounds
+  its 16-bit dW once per split, so it serves only all-NHWC graphs that run unsliced; NCHW
+  graphs and batch slices take the instances that round once.
 - Direct families, with their fold and reduce helpers.
+- Batch slices: on an all-NHWC graph whose dY or X passes the i32 kernel ABI while one
+  image fits, an instance whose compute steps add into one zeroed workspace runs its
+  compute steps once per balanced batch slice (over windows of dY and X) and its helper
+  steps once. A plan that stores dW (a `one_split` tiled instance, a fold) is not sliced.
+- A filter covering its whole unpadded NCHW X is planned as a 1x1 conv on C * H * W
+  channels over the same bytes (dense convs only).
+- bf16 3x3 stride-1 NHWC problems drop the kernel ids `ConvWgradNumericsRefusalIds.inc`
+  lists for their shape (never the last candidate); the list ships empty.
 
 The launch plan (zeroing, steps, workspace regions) is `gfx950_conv_wgrad_aot_plan`; the
 host geometry and the golden vectors that pin the native plan to it are described in the
