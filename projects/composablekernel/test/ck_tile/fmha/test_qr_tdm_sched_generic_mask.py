@@ -12,7 +12,7 @@ the -m generic qr_tdm_sched blobs, runs device-side semantic analysis (-fsyntax-
 one blob per pipeline path across the remaining generic specializations, and runs full
 device codegen compiles (--offload-device-only -c: -O3 -UNDEBUG with CK top-level flags,
 plus builds omitting CK's top-level -amdgpu-function-calls=false / -amdgpu-early-inline-all
-flags at -O3, -Os, -UNDEBUG, and -O1 across generic NoMask/CausalMask and default
+flags at -O3, -Os, -UNDEBUG, -O1, and -O0 across generic NoMask/CausalMask and default
 SimplifiedGenericAttentionMask M256 blobs) to guard debug assertions and SGPR inline-asm
 operands through register allocation. No GPU work is launched.
 """
@@ -449,7 +449,7 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         # Each case is verified to fail at pre-fix base without CK's top-level
         # _CK_TOPLEVEL_INLINE_MLLVM_FLAGS / _CK_TOPLEVEL_TUNING_MLLVM_FLAGS,
         # covering batch NoMask (-O3), group padded NoMask / 4th '+s' site /
-        # UseM256UnifiedUnroll3 (-Os), CausalMask (-O3 -UNDEBUG and -O1), and
+        # UseM256UnifiedUnroll3 (-Os), CausalMask (-O3 -UNDEBUG, -Os, -O1, -O0), and
         # default-shipping SimplifiedGenericAttentionMask (-O1).
         cases = (
             (
@@ -469,8 +469,18 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
             ),
             (
                 self.selected["d128_m256_batch_causal"],
+                ("-Os", "-DNDEBUG"),
+                "causal_os_ndebug",
+            ),
+            (
+                self.selected["d128_m256_batch_causal"],
                 ("-O1", "-DNDEBUG"),
                 "causal_o1_ndebug",
+            ),
+            (
+                self.selected["d128_m256_batch_causal"],
+                ("-O0", "-DNDEBUG"),
+                "causal_o0_ndebug",
             ),
             (simp_mask_blob, ("-O1", "-DNDEBUG"), "simplified_mask_o1_ndebug"),
         )

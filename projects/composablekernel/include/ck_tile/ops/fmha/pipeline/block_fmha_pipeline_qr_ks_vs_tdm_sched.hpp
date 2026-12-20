@@ -1413,14 +1413,17 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         const uint32_t v_slot_offs[3] = {uniform_smem_offset(smem_ptrv0),
                                          uniform_smem_offset(smem_ptrv1),
                                          uniform_smem_offset(smem_ptrv2)};
-        auto k_ptr_at                 = [&](uint32_t byte_off) {
-#if defined(__HIP_DEVICE_COMPILE__)
+        // Optimization-only "+s" barriers keep uniform offsets in SGPRs across LICM/CSE/ISel.
+        // Gate on __OPTIMIZE__ because -O0 spills locals through per-lane addrspace(5) allocas,
+        // whose reloads are unconditionally divergent in AMDGPU UniformityAnalysis.
+        auto k_ptr_at = [&](uint32_t byte_off) {
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
             asm volatile("" : "+s"(byte_off));
 #endif
             return reinterpret_cast<KDataType*>(smem_base + byte_off);
         };
         auto v_ptr_at = [&](uint32_t byte_off) {
-#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
             asm volatile("" : "+s"(byte_off));
 #endif
             return reinterpret_cast<VDataType*>(smem_base + byte_off);
@@ -1557,7 +1560,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             {
                 ignore              = is_last_tile;
                 uint32_t k_col0_u32 = static_cast<uint32_t>(k_col0);
-#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
                 // Pin k_col0 in an SGPR so LLVM LICM cannot hoist per-column VGPR expressions
                 // across the 128-WMMA PV+QK mainloop body.
                 asm volatile("" : "+s"(k_col0_u32));
@@ -1575,7 +1578,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             else if constexpr(kHasUnevenSplits || kPadSeqLenK)
             {
                 uint32_t k_col0_u32 = static_cast<uint32_t>(k_col0);
-#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__OPTIMIZE__)
                 asm volatile("" : "+s"(k_col0_u32));
 #endif
                 const index_t opaque_k_col0 = static_cast<index_t>(k_col0_u32);
