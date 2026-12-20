@@ -1332,7 +1332,13 @@ protected:
             {
                 // The table-upload kernel copies int32 words and the NCHW transposes
                 // 16-bit elements whatever the dtype; their fp16 tag only fills the KMD
-                // field, so they are not among the dtype's helpers.
+                // field, so they are not among the dtype's helpers. The native NCHW
+                // kernels are plans of their own (NCHW operands), not helpers of the
+                // NHWC instances this test runs.
+                if(kernel.name.find("_nchw_native_") != std::string::npos)
+                {
+                    continue;
+                }
                 if(kernel.variant != "table_upload" && kernel.variant != "nchw_transpose")
                 {
                     ++helpers;
