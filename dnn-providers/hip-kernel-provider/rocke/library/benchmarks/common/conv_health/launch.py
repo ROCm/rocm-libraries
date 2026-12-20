@@ -12,8 +12,9 @@ dominates and launches the plan ``warmup + iters`` times on one set of
 buffers. It measures nothing itself.
 
 ``--verify`` runs the harness's own numeric check (poisoned output, float64
-reference, :data:`VERIFY_TOL`) on the instance's smallest accepted shape and
-launches nothing else: the measured layers run it before anything is
+reference; every output element within its own error bound where the harness
+has one, else the peak-relative :data:`VERIFY_TOL`) on the instance's
+smallest accepted shape and launches nothing else: the measured layers run it before anything is
 profiled, because a number from a kernel that computes the wrong thing means
 nothing.
 
@@ -41,7 +42,8 @@ from pathlib import Path
 
 os.environ.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
 
-#: Peak-normalised relative error a verified run must stay under: the bound
+#: Peak-normalised relative error a verified run must stay under where the
+#: harness has no per-element error bound (fp32 and tf32 inputs): the bound
 #: of the conv ``--verify`` drivers and of the per-instance checks.
 VERIFY_TOL = 5e-2
 
@@ -328,6 +330,23 @@ def describe_instance(
     return got
 
 
+def verify_here(inst, shape):
+    """Run ``inst`` on ``shape`` in this process and judge its output: each
+    element against its own error bound (:func:`error_bound`, the per-instance
+    check's rule) where the harness has one, else peak-relative within
+    :data:`VERIFY_TOL`. Returns the verdict and how it was judged."""
+    from builders.common import conv_instances as ci
+
+    inputs = ci.make_inputs(inst, shape)
+    built = ci.build(inst, shape)
+    got = ci.run(ci.compile(built), inputs)
+    ref = ci.reference(inst, shape, inputs)
+    bound = ci.error_bound(built, inputs, ref)
+    if bound is None:
+        return ci.compare(got, ref, tol=VERIFY_TOL), "peak-relative"
+    return ci.compare_to_bound(got, ref, bound), "per-element bound"
+
+
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--instance", required=True, help="harness id or label")
@@ -365,12 +384,13 @@ def main(argv: list[str] | None = None) -> int:
             shape = (
                 parse_shape(inst, args.shape) if args.shape else ci.smallest_shape(inst)
             )
-            verdict = ci.check(inst, shape, tol=VERIFY_TOL)
+            verdict, judged = verify_here(inst, shape)
             line = {
                 "instance": inst.id,
                 "shape": shape.short(),
                 "passed": verdict.passed,
-                "peak_rel_err": verdict.error,
+                "error": verdict.error,
+                "judged": judged,
                 "why": verdict.why,
             }
             print("ConvHealthVerify: " + json.dumps(line), flush=True)
