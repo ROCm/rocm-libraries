@@ -314,6 +314,12 @@ def attestation(summary: Mapping) -> str:
             else ""
         ),
         f"- selection: {summary['selection']}",
+    ]
+    if summary.get("base"):
+        lines.append(
+            f"- base: `{summary['base']['commit'][:12]}`, {summary['base']['how']}"
+        )
+    lines += [
         f"- tests: {_count_line(summary['totals'])}"
         + f"; wall {summary['durations']['wall_s']:.0f} s",
     ]

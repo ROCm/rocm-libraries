@@ -41,7 +41,9 @@ CI-matched one, ``tools/setup_dev_env.py``); under another compiler the
 per-instance budget check runs with the strict rule.
 
 ``gate`` and ``full`` also run ``conv_health diff --base BASE --changed-only``
-(BASE as ``--changed`` resolves it; ``--no-health-diff`` skips it): the
+(BASE: ``--base``, else the target of the branch's open pull request, else
+its upstream when that is not its own pushed copy; with none, the run stops
+and asks for it; ``--no-health-diff`` skips the diff): the
 static health findings of the instances whose IR the change touched, kept in
 the run folder (``health/diff.md``, ``health/diff.json``) and counted in the
 attestation. They do not change the verdict; the L1 budget test does. With
@@ -692,8 +694,16 @@ def _parser() -> argparse.ArgumentParser:
         const="",
         default=None,
         metavar="BASE",
-        help="only the tests the diff against BASE affects (default BASE: the "
-        "merge-base with the upstream branch)",
+        help="only the tests the diff against BASE affects (default BASE: as "
+        "--base resolves it)",
+    )
+    parser.add_argument(
+        "--base",
+        default=None,
+        help="the base the change is measured against (--changed, the health "
+        "diff); default: the merge-base with the target branch of this "
+        "branch's open pull request (gh), else with its upstream when that is "
+        "not its own remote copy",
     )
     parser.add_argument(
         "--cache", default=None, help=f"export {_CACHE_ENV}=DIR to the tests"
@@ -723,28 +733,69 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+_NAME_THE_BASE = "name the base, e.g. --base origin/develop"
+
+
+def _pull_request_target() -> str | None:
+    """The branch the open pull request of HEAD's branch targets (``gh pr
+    view``), or None: no ``gh``, no open pull request, or no answer."""
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    try:
+        answer = subprocess.run(
+            [gh, "pr", "view", "--json", "baseRefName,state"],
+            cwd=str(_ROCKE),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        data = json.loads(answer.stdout) if answer.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not isinstance(data, dict) or data.get("state") != "OPEN":
+        return None
+    return data.get("baseRefName") or None
+
+
 def resolve_base(requested: str | None) -> tuple[str | None, str]:
-    """The base a change is measured against: ``requested`` when given, else
-    the merge-base of HEAD with its upstream; or None and why not. A named
-    base is given as its commit, so the attestation names a fixed point."""
+    """The base a change is measured against, as a commit (so the attestation
+    names a fixed point), and how it was chosen; or None and why not.
+
+    ``requested`` wins. Else the merge-base of HEAD with ``origin/<target>``,
+    the target branch of the branch's open pull request; else with its
+    upstream, unless the upstream is the branch's own remote copy (after
+    ``git push -u`` it is, and a branch measured against its own pushed
+    copy shows only what is not pushed yet). Nothing else is guessed."""
     if requested:
-        return _git("rev-parse", "--verify", f"{requested}^{{commit}}") or requested, ""
+        commit = _git("rev-parse", "--verify", f"{requested}^{{commit}}")
+        return commit or requested, f"{requested}, as named"
+    target = _pull_request_target()
+    if target:
+        reference = f"origin/{target}"
+        base = _git("merge-base", "HEAD", reference)
+        if not base:
+            return None, (
+                f"no merge-base of HEAD and {reference}, the target of this "
+                f"branch's pull request (fetch it); or {_NAME_THE_BASE}"
+            )
+        return base, f"the merge-base with {reference}, this branch's pull request target"
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
     upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
     if not upstream:
+        return None, f"this branch has no open pull request and no upstream; {_NAME_THE_BASE}"
+    merge = _git("config", f"branch.{branch}.merge").removeprefix("refs/heads/")
+    remote = _git("config", f"branch.{branch}.remote")
+    if merge == branch and remote not in ("", "."):
         return None, (
-            "this branch has no upstream; name the base, e.g. --changed origin/develop"
+            f"the upstream {upstream} is this branch's own remote copy, not "
+            f"its base, and no open pull request names one; {_NAME_THE_BASE}"
         )
     base = _git("merge-base", "HEAD", upstream)
     if not base:
-        return None, f"no merge-base of HEAD and {upstream}"
-    return base, ""
-
-
-def _base_for_changed(requested: str) -> str:
-    base, why = resolve_base(requested)
-    if base is None:
-        raise SystemExit(f"--changed: {why}")
-    return base
+        return None, f"no merge-base of HEAD and {upstream}; {_NAME_THE_BASE}"
+    return base, f"the merge-base with the upstream {upstream}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -769,6 +820,19 @@ def main(argv: list[str] | None = None) -> int:
         )
     out.mkdir(parents=True, exist_ok=True)
     _say(f"conv_check {args.size}: run folder {out}")
+    # The base, when the run measures a change: --changed, the health diff.
+    base, base_note = None, ""
+    if args.changed is not None or (
+        args.size != "smoke" and not (args.no_health_diff or args.list)
+    ):
+        base, base_note = resolve_base(args.changed or args.base)
+        if base is None:
+            raise SystemExit(
+                f"conv_check {args.size}: no base to measure the change against: "
+                f"{base_note}"
+                + ("" if args.changed is not None else " (or --no-health-diff)")
+            )
+        _say(f"base: {base[:12]}, {base_note}")
     if args.size == "full" and args.cache:
         _say("full compiles cold: --cache is ignored")
         args.cache = None
@@ -785,9 +849,7 @@ def main(argv: list[str] | None = None) -> int:
         smoke_files = {p.split("::", 1)[0] for p in scope.smoke_prefixes}
         planned = restrict_entries(planned, smoke_files)
         selection_note = "smoke: the gate selection cut to conv_check_scope.json smoke"
-    base = None
     if args.changed is not None:
-        base = _base_for_changed(args.changed)
         changed = changed_paths(base, _ROCKE)
         shared_sources = _shared_sources(out, scope, planned)
         closures = (
@@ -831,12 +893,8 @@ def main(argv: list[str] | None = None) -> int:
         file in entry.files for entry in planned for file in _INSTANCE_TESTS
     )
     if findings or narrow:
-        health_base, why = (base, "") if base else resolve_base(None)
         _say("\n== kernel health ==")
-        if health_base is None:
-            health = {"ran": False, "note": f"not run: no base ({why})"}
-        else:
-            health, touched = health_diff(out, health_base, findings)
+        health, touched = health_diff(out, base, findings)
         if not findings:
             health = {"ran": False, "note": "not run (--no-health-diff or --list)"}
         _say(_health_text(health, touched))
@@ -1217,6 +1275,7 @@ def main(argv: list[str] | None = None) -> int:
         "size": args.size,
         "verdict": verdict,
         **revision,
+        "base": {"commit": base, "how": base_note} if base else None,
         "date": datetime.date.today().isoformat(),
         "platform": {
             "host": f"{host_platform.system()} {host_platform.machine()}",
