@@ -8,9 +8,14 @@ mapping. No GPU, no build, no pytest subprocess."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
+import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -128,6 +133,10 @@ def test_conv_files_by_name_and_by_imported_module(tree):
         "",
         _scope(exclude=frozenset({"library/tests/test_conv_a.py"})),
     )
+    # A test file that does not parse (a conv file by its imports, maybe)
+    # counts, so its collection error fails the run instead of the file
+    # dropping out of the selection.
+    assert is_conv_file("library/tests/test_helpers.py", source + "def x(:\n", scope)
 
 
 def test_selection_keeps_conv_files_with_the_entry_filters(tree):
@@ -357,6 +366,21 @@ def test_attestation_names_commit_platform_failures_and_gaps():
     clean = attestation(_summary(failures=[], skip_groups=[], not_proven=[]))
     assert "failures" not in clean and "unexpected" not in clean
     assert "  - nothing" in clean
+    based = attestation(_summary(base={"commit": "0123456789abcdef", "how": "named"}))
+    assert "- base: `0123456789ab`, named" in based
+
+
+def test_budget_failures_under_another_compiler_are_called_so():
+    budget = "library/tests/test_conv_instance_health.py::test_fits[gfx950/x]"
+    failures = [{"node_id": budget, "state": "failed"}]
+    other = {"llvm_version": "22.0.0", "commit": "f58b06dce1f9", "blessed": False}
+    platform = {"host": "Linux x86_64", "gpus": {"gfx950": 2}, "compiler": other}
+    text = attestation(_summary(failures=failures, platform=platform))
+    assert "1 of them are per-instance budget checks (L1) under a compiler" in text
+    blessed = {**platform, "compiler": {**other, "blessed": True}}
+    assert "budget checks" not in attestation(
+        _summary(failures=failures, platform=blessed)
+    )
 
 
 def test_the_compiler_line_says_whether_the_budgets_are_blessed_for_it():
@@ -435,21 +459,89 @@ def test_attestation_counts_launches_cache_and_forecast():
     assert "- CI forecast: needs --install" in missing
 
 
-def test_the_base_is_the_named_one_or_the_upstream_merge_base(monkeypatch):
-    answers = {}
+def _fake_git(answers: dict[tuple[str, ...], str]):
+    """``conv_check._git`` answering from ``answers`` (by its arguments)."""
+    return lambda *arguments: answers.get(arguments, "")
+
+
+def _fake_gh(monkeypatch, answer: str | None, code: int = 0):
+    """``gh pr view`` answering ``answer`` (None: no ``gh`` on PATH)."""
     monkeypatch.setattr(
-        conv_check, "_git", lambda *arguments: answers.get(arguments[0], "")
+        conv_check.shutil, "which", lambda name: None if answer is None else "gh"
     )
-    assert conv_check.resolve_base("origin/x") == ("origin/x", "")
-    answers["rev-parse"] = "0123abc"
-    assert conv_check.resolve_base("HEAD~1") == ("0123abc", "")
-    del answers["rev-parse"]
+    real_run = subprocess.run
+
+    def run(command, *arguments, **options):
+        if command[:3] == ["gh", "pr", "view"]:
+            return subprocess.CompletedProcess(command, code, answer or "", "")
+        return real_run(command, *arguments, **options)
+
+    monkeypatch.setattr(conv_check.subprocess, "run", run)
+
+
+_BRANCH = {
+    ("rev-parse", "--abbrev-ref", "HEAD"): "users/me/feature",
+    ("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): (
+        "origin/users/me/feature"
+    ),
+    ("config", "branch.users/me/feature.remote"): "origin",
+    ("config", "branch.users/me/feature.merge"): "refs/heads/users/me/feature",
+}
+
+
+def test_a_named_base_wins_and_is_given_as_its_commit(monkeypatch):
+    _fake_gh(monkeypatch, '{"baseRefName": "develop", "state": "OPEN"}')
+    answers = {("rev-parse", "--verify", "HEAD~1^{commit}"): "0123abc"}
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    assert conv_check.resolve_base("HEAD~1") == ("0123abc", "HEAD~1, as named")
+
+
+def test_the_base_is_the_target_of_the_open_pull_request(monkeypatch):
+    _fake_gh(monkeypatch, '{"baseRefName": "users/x/staging", "state": "OPEN"}')
+    answers = {**_BRANCH, ("merge-base", "HEAD", "origin/users/x/staging"): "abc"}
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    base, how = conv_check.resolve_base(None)
+    assert base == "abc" and "origin/users/x/staging" in how and "pull request" in how
+    # A merged pull request names no base: the upstream rule decides.
+    _fake_gh(monkeypatch, '{"baseRefName": "users/x/staging", "state": "MERGED"}')
+    assert conv_check.resolve_base(None)[0] is None
+
+
+def test_a_branch_is_never_measured_against_its_own_remote_copy(monkeypatch):
+    # After `git push -u` the upstream is the branch's own pushed copy: its
+    # merge-base is the last push, and the change would look empty.
+    answers = {**_BRANCH, ("merge-base", "HEAD", "origin/users/me/feature"): "pushed"}
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    for gh in (None, ""):  # no gh; gh with no pull request (exit status 1)
+        _fake_gh(monkeypatch, gh, code=1)
+        base, why = conv_check.resolve_base(None)
+        assert base is None and "own remote copy" in why and "--base" in why
+
+
+def test_an_upstream_of_another_name_is_the_base(monkeypatch):
+    _fake_gh(monkeypatch, None)
+    answers = {
+        **_BRANCH,
+        ("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"): (
+            "origin/develop"
+        ),
+        ("config", "branch.users/me/feature.merge"): "refs/heads/develop",
+        ("merge-base", "HEAD", "origin/develop"): "def",
+    }
+    monkeypatch.setattr(conv_check, "_git", _fake_git(answers))
+    assert conv_check.resolve_base(None) == (
+        "def",
+        "the merge-base with the upstream origin/develop",
+    )
+    del answers[("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")]
     base, why = conv_check.resolve_base(None)
     assert base is None and "no upstream" in why
-    with pytest.raises(SystemExit, match="--changed: this branch has no upstream"):
-        conv_check._base_for_changed("")
-    answers.update({"rev-parse": "origin/staging", "merge-base": "abc"})
-    assert conv_check.resolve_base(None) == ("abc", "")
+
+
+def test_a_run_with_no_base_stops_and_asks_for_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: (None, "own remote copy"))
+    with pytest.raises(SystemExit, match="no base .*own remote copy"):
+        conv_check.main(["gate", "--devices", "none", "--out", str(tmp_path / "r")])
 
 
 def _fake_run(writes: dict[str, str], code: int = 0):
@@ -501,6 +593,73 @@ def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypa
     assert found["shown"] == ["grown_entry:linux:rocke_x"]
 
 
+def test_a_forecast_that_cannot_run_names_why(tmp_path, monkeypatch):
+    # ci_forecast exits 2, with no report, for an install of another tree.
+    (tmp_path / "logs").mkdir()
+
+    def run(process, timeout=None):
+        process.log.write_text("ci_forecast failed - ...\nbuild and install it again\n")
+        process.code = 2
+        return process
+
+    monkeypatch.setattr(conv_check, "_run", run)
+    found = conv_check._forecast(tmp_path, "install", None, "abc")
+    assert not found["ran"]
+    assert "exit status 2: build and install it again" in found["note"]
+    # A report left from elsewhere is not read as this forecast's.
+    (tmp_path / "forecast.json").write_text(json.dumps({"introduced": []}))
+    assert not conv_check._forecast(tmp_path, "install", None, "abc")["ran"]
+
+
+def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None):
+    """``conv_check.main`` on a registration with no entries and no GPU:
+    its exit status and summary."""
+    pre = {
+        "devices": {},
+        "arches": [],
+        "families": {},
+        "tools": {},
+        "engine_modules": True,
+        "shared_engine": True,
+        "compiler": None,
+        "reference_bundles": {},
+        "caches": {},
+    }
+    monkeypatch.setattr(conv_check, "registration", lambda *_: ([], [], set(), ""))
+    monkeypatch.setattr(conv_check, "preflight", lambda *_: pre)
+    monkeypatch.setattr(conv_check, "_instances_launched", lambda *_: None)
+    if forecast is not None:
+        monkeypatch.setattr(conv_check, "_forecast", lambda *_: forecast)
+    out = tmp_path / "run"
+    status = conv_check.main(
+        ["gate", "--devices", "none", "--no-health-diff", "--out", str(out), *arguments]
+    )
+    return status, json.loads((out / "summary.json").read_text())
+
+
+def test_a_forecast_asked_for_and_not_given_is_red(tmp_path, monkeypatch):
+    missing = {"ran": False, "note": "could not run (exit status 2: stale)"}
+    status, summary = _empty_run(
+        tmp_path, monkeypatch, "--forecast", "--install", "x", forecast=missing
+    )
+    assert (status, summary["verdict"]) == (1, "RED")
+
+
+def test_the_forecast_is_given_the_resolved_base(tmp_path, monkeypatch):
+    # Its own default is the upstream merge-base, the branch's own pushed
+    # copy after `git push -u`.
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: ("0123abc", "named"))
+    given = []
+
+    def forecast(out, install, base_install, base):
+        given.append(base)
+        return {"ran": True, "introduced": 0, "already_on_base": 0, "exit_status": 0}
+
+    monkeypatch.setattr(conv_check, "_forecast", forecast)
+    _empty_run(tmp_path, monkeypatch, "--forecast", "--install", "x")
+    assert given == ["0123abc"]
+
+
 def test_only_per_instance_skips_count_as_idle():
     results = {
         "library/tests/test_conv_instance_numeric.py::test_instance_matches_reference[NOTSET]": Outcome(
@@ -535,7 +694,7 @@ def test_cache_counters_are_summed_over_sessions(tmp_path):
     assert totals["compile_s"] == 3.0 and totals["processes"] == 2
 
 
-def test_changed_files_map_through_import_closures():
+def test_changed_files_map_through_import_closures(tmp_path):
     conv = {"library/tests/test_conv_a.py", "library/tests/test_conv_b.py"}
     closures = {
         "library/tests/test_conv_a.py": {"library/kernels/common/conv_x.py"},
@@ -560,6 +719,152 @@ def test_changed_files_map_through_import_closures():
         "library/dispatch/instances/gfx950_fwd.json",
         "library/tests/conftest.py",
     ]
+    # A deleted (or renamed-away) module breaks the tests that imported it,
+    # and no closure reaches it any more: the mapping cannot be trusted.
+    (tmp_path / "library" / "kernels" / "common").mkdir(parents=True)
+    (tmp_path / "library" / "kernels" / "common" / "conv_x.py").write_text("")
+    affected, unmapped = affected_files(
+        ["library/kernels/common/conv_x.py", "library/kernels/common/conv_gone.py"],
+        conv,
+        closures,
+        tmp_path,
+    )
+    assert affected == {"library/tests/test_conv_a.py"}
+    assert unmapped == ["library/kernels/common/conv_gone.py"]
+    # A file only a conftest or a pytest plugin imports (which tests are
+    # exhaustive, how a time limit is judged) acts on every test.
+    shared = {"library/tests/_lanes_of_tests.py", "library/kernels/common/conv_x.py"}
+    affected, unmapped = affected_files(
+        ["library/tests/_lanes_of_tests.py", "library/kernels/common/conv_x.py"],
+        conv,
+        closures,
+        shared=shared,
+    )
+    assert affected == {"library/tests/test_conv_a.py"}
+    assert unmapped == ["library/tests/_lanes_of_tests.py"]
+
+
+def test_a_run_folder_that_holds_a_previous_run_is_refused(tmp_path):
+    # Its records would be counted as this run's (a stale failure, or a
+    # stale pass over a test this run never finished).
+    (tmp_path / "records").mkdir()
+    (tmp_path / "records" / "1-old.jsonl").write_text("")
+    with pytest.raises(SystemExit, match="not empty"):
+        conv_check.main(["gate", "--list", "--out", str(tmp_path)])
+
+
+def test_the_attestation_names_the_revision_the_run_started_on(tmp_path, monkeypatch):
+    # A commit made while the tests run is not what they tested.
+    heads = iter(["started-on"])
+
+    def git(*arguments):
+        if arguments[:1] == ("rev-parse",) and arguments[-1] == "HEAD":
+            if "--abbrev-ref" in arguments:
+                return "branch"
+            return next(heads, "committed-during-the-run")
+        return ""
+
+    monkeypatch.setattr(conv_check, "_git", git)
+    status, summary = _empty_run(tmp_path, monkeypatch)
+    assert (status, summary["commit"]) == (0, "started-on")
+
+
+def test_an_interrupt_stops_the_test_processes_and_starts_no_other(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(conv_check, "_STOPPING", threading.Event())
+    # A test process that started a process of its own (a worker, a pool).
+    grandchild = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+        f"open({str(grandchild)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(600)\n"
+    )
+    sleeper = conv_check._Process(
+        "sleeper",
+        [sys.executable, "-c", code],
+        tmp_path,
+        dict(os.environ),
+        tmp_path / "sleeper.log",
+    )
+    thread = threading.Thread(target=conv_check._run, args=(sleeper,))
+    thread.start()
+    deadline = time.monotonic() + 60
+    while not grandchild.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    with pytest.raises(KeyboardInterrupt):
+        conv_check._stop_children(signal.SIGTERM)
+    thread.join(timeout=60)
+    assert not thread.is_alive() and sleeper.code != 0
+    if os.name == "posix":
+        pid = int(grandchild.read_text())
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("the test process's own child outlived the run")
+    later = conv_check._Process(
+        "later",
+        [sys.executable, "-c", "pass"],
+        tmp_path,
+        dict(os.environ),
+        tmp_path / "later.log",
+    )
+    assert conv_check._run(later).code == conv_check._INTERRUPTED
+    assert "not started" in later.log.read_text()
+
+
+def test_the_test_a_process_ended_in_is_named(tmp_path):
+    # One process ran a, then ended (a time limit, a crash) while b ran; c
+    # never started. Another process ran d.
+    rocke = conv_check._ROCKE.resolve().as_posix()
+    test_file = f"{rocke}/library/tests/test_x.py"
+
+    def line(node, **fields):
+        return json.dumps({"file": test_file, "node": node, **fields}) + "\n"
+
+    (tmp_path / "1-a.jsonl").write_text(
+        line("a", started=True) + line("a", seconds=1.5) + line("b", started=True)
+    )
+    (tmp_path / "2-b.jsonl").write_text(line("d", started=True) + line("d", seconds=2))
+    seconds, ended_in = conv_check.test_seconds(tmp_path)
+    assert ended_in == {"library/tests/test_x.py::b"}
+    assert seconds == {
+        "library/tests/test_x.py::a": 1.5,
+        "library/tests/test_x.py::d": 2,
+    }
+
+
+def test_the_timing_plugin_marks_a_test_before_its_setup(tmp_path):
+    from types import SimpleNamespace
+
+    from tests._conv_check_timing import _Times
+
+    times = _Times(tmp_path)
+    item = SimpleNamespace(path=tmp_path / "test_x.py", nodeid="test_x.py::t[1]")
+    times.pytest_runtest_setup(item)
+    times.pytest_unconfigure()
+    (row,) = [
+        json.loads(x) for x in next(tmp_path.glob("*.jsonl")).read_text().splitlines()
+    ]
+    assert row == {
+        "file": item.path.resolve().as_posix(),
+        "node": "t[1]",
+        "started": True,
+    }
+
+
+def test_an_import_closure_that_cannot_be_read_is_unknown(tmp_path):
+    good, bad = tmp_path / "test_good.py", tmp_path / "test_bad.py"
+    good.write_text("import os\n")
+    bad.write_text("def broken(:\n")
+    assert conv_check._closure_job(str(good), [tmp_path]) == (str(good), set())
+    assert conv_check._closure_job(str(bad), [tmp_path]) == (str(bad), None)
 
 
 def test_changed_paths_of_a_synthetic_tree(tmp_path):
@@ -569,6 +874,7 @@ def test_changed_paths_of_a_synthetic_tree(tmp_path):
     (rocke / "library").mkdir(parents=True)
     (tmp_path / "repo" / "other.txt").write_text("x")
     (rocke / "library" / "a.py").write_text("a = 1\n")
+    (rocke / "library" / "kept.py").write_text("value = 1\n" * 20)
 
     def git(*arguments):
         subprocess.run(
@@ -584,3 +890,11 @@ def test_changed_paths_of_a_synthetic_tree(tmp_path):
     (rocke / "library" / "new.py").write_text("")
     (tmp_path / "repo" / "other.txt").write_text("y")
     assert changed_paths("HEAD", rocke) == ["library/a.py", "library/new.py"]
+    # A rename lists the path it left as well as the one it made.
+    git("mv", "rocke/library/kept.py", "rocke/library/moved.py")
+    assert changed_paths("HEAD", rocke) == [
+        "library/a.py",
+        "library/kept.py",
+        "library/moved.py",
+        "library/new.py",
+    ]

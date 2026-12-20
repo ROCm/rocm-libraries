@@ -38,10 +38,19 @@ ends with a verdict and a block to paste into the pull request.
 Options worth knowing:
 
 - `--changed [BASE]` runs only the test files the diff against BASE reaches
-  through imports (default BASE: the merge-base of `HEAD` with its upstream
-  branch). It also narrows L1 and L3 to the catalog instances whose LLVM IR
-  the change altered, so a change that touches no kernel runs none of them
-  and says so.
+  through imports (default BASE: as `--base` resolves it). It also narrows L1
+  and L3 to the catalog instances whose LLVM IR the change altered, so a
+  change that touches no kernel runs none of them and says so. A changed
+  file it cannot map to tests (a data file, a conftest, a deleted module)
+  makes it run the whole size, and it says which.
+- `--base BASE` is what the change is measured against (`--changed`, the
+  kernel health diff). Default: the merge-base with the target branch of
+  the branch's open pull request (read with `gh`), else with its upstream
+  when that is not the branch's own pushed copy. After `git push -u` the
+  upstream is that copy, and a branch compared with its own copy shows only
+  what is not pushed yet, so with no pull request the run stops and asks
+  for the base: `--base origin/<target branch>`. The run prints the base and
+  how it was chosen, and so does the attestation.
 - `--cache DIR` keeps compiled code objects in `DIR` between runs
   (`ROCKE_HSACO_CACHE`); the summary counts its hits and misses. Use one
   folder per machine. A second `gate` on an unchanged tree compiles almost
@@ -53,8 +62,8 @@ Options worth knowing:
   change introduces makes the verdict RED. The install is the one
   `cmake --install` writes (see [`BUILDING.md`](../../BUILDING.md)).
 - `--no-health-diff` skips the kernel health diff; `--list` prints the plan
-  and runs nothing; `--out DIR` names the run folder (default: a new
-  temporary one); `--devices 0,1` picks GPUs.
+  and runs nothing; `--out DIR` names the run folder, new or empty
+  (default: a new temporary one); `--devices 0,1` picks GPUs.
 
 A complete pre-PR run, from a clean work tree:
 
@@ -75,6 +84,7 @@ request description, one per platform the change targets:
 - commit: `<sha>` on `<branch>`
 - platform: gfx950 x4; host Linux x86_64; compiler LLVM 24.0.0 (22f991168c27), the build the health budgets are blessed for
 - selection: gate: registered conv entries
+- base: `02105dd74eaf`, the merge-base with origin/<target branch>, this branch's pull request target
 - tests: 11190 passed, 0 failed, 2188 skipped, 42 deselected; wall 141 s
 - unexpected skips (3):
   - 3 x skip stride > 1 is not supported (got 2)
@@ -101,10 +111,12 @@ findings under the health line, for example:
 ```
 
 - **Verdict.** RED: a test failed or errored, a test process died, a skip was
-  unexpected (`--allow-unexpected-skips` relaxes that one), or the forecast
-  found a finding the change introduces. GREEN with warnings: a file of the
-  selection proved nothing (no test selected, or all skipped), or the
-  forecast was asked for and could not run. GREEN otherwise.
+  unexpected (`--allow-unexpected-skips` relaxes that one), the forecast
+  found a finding the change introduces, or the forecast was asked for and
+  could not run (the line says why; an install that is not of this work
+  tree is refused: build and install the provider again). GREEN with
+  warnings: a file of the selection proved nothing (no test selected, or
+  all skipped). GREEN otherwise.
 - **platform.** The GPUs by device identifier and the compiler; a run under a
   compiler the budgets are not blessed for says so here and under "not
   proven".
@@ -135,10 +147,11 @@ request gets ratios and named findings only, never absolute times, cycle
 counts or counter values.
 
 **1. Static health diff (host, seconds to minutes).** `gate` already ran it;
-by hand:
+by hand (`<target branch>` is the branch your pull request merges into, not
+your branch's own pushed copy):
 
 ```bash
-python -m benchmarks.common.conv_health diff --base "$(git merge-base HEAD @{upstream})" --changed-only
+python -m benchmarks.common.conv_health diff --base "$(git merge-base HEAD origin/<target branch>)" --changed-only
 ```
 
 It hashes the IR of all catalog instances at both revisions, compiles the
@@ -154,7 +167,7 @@ static report.
 instance the diff named, both revisions in one session:
 
 ```bash
-python -m benchmarks.common.conv_health.measured counters --instance gfx950/fwd/implicit_gemm/fp16/e7ebc978a7 --base "$(git merge-base HEAD @{upstream})" -o <output folder>
+python -m benchmarks.common.conv_health.measured counters --instance gfx950/fwd/implicit_gemm/fp16/e7ebc978a7 --base "$(git merge-base HEAD origin/<target branch>)" -o <output folder>
 python -m benchmarks.common.conv_health.measured phases --instance gfx950/fwd/implicit_gemm/fp16/e7ebc978a7 -o <output folder>
 ```
 
@@ -171,7 +184,7 @@ tile loader, the LDS hand-off, the MFMA loop, the epilogue), measure the
 helper alone against its ceiling, base and head:
 
 ```bash
-python -m benchmarks.common.conv_blocks run --base "$(git merge-base HEAD @{upstream})" -o <output folder>
+python -m benchmarks.common.conv_blocks run --base "$(git merge-base HEAD origin/<target branch>)" -o <output folder>
 ```
 
 Each block prints its ratio to its ceiling (1.0 is at the ceiling) for both
@@ -182,7 +195,7 @@ revisions. What a block isolates and why its ceiling is the right one:
 the real kernel:
 
 ```bash
-python -m benchmarks.common.conv_blocks ab --instance gfx950/fwd/implicit_gemm/fp16/e7ebc978a7 --base "$(git merge-base HEAD @{upstream})" -o <output folder>
+python -m benchmarks.common.conv_blocks ab --instance gfx950/fwd/implicit_gemm/fp16/e7ebc978a7 --base "$(git merge-base HEAD origin/<target branch>)" -o <output folder>
 ```
 
 It builds the instance at both revisions, checks both and a control arm

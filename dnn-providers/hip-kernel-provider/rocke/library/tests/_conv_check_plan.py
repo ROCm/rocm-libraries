@@ -221,7 +221,8 @@ def is_conv_file(
     """Whether the test file at ``relative`` (rocke-relative) with ``source`` is
     a conv file of ``scope``. ``modules`` are the dotted names of the modules
     the tree holds, to tell a module from a name imported from one; empty,
-    every last part counts."""
+    every last part counts. A file that does not parse counts, so that its
+    entry collects it and the run fails on it, rather than leave it out."""
     if relative in scope.exclude:
         return False
     if relative in scope.include:
@@ -231,7 +232,7 @@ def is_conv_file(
     try:
         imports = module_imports(source)
     except SyntaxError:
-        return False
+        return True
     return any(_names_conv_module(name, scope, modules) for name in imports)
 
 
@@ -549,8 +550,8 @@ def group_key(entry: Entry) -> tuple:
 
 def changed_paths(base: str, rocke: Path = ROCKE) -> list[str]:
     """The rocke-relative paths that differ from ``base`` in the working tree
-    (committed, staged, unstaged and untracked); paths outside rocke are left
-    out."""
+    (committed, staged, unstaged and untracked; both paths of a rename);
+    paths outside rocke are left out."""
     top = subprocess.run(
         ["git", "-C", str(rocke), "rev-parse", "--show-toplevel"],
         check=True,
@@ -558,7 +559,7 @@ def changed_paths(base: str, rocke: Path = ROCKE) -> list[str]:
         text=True,
     ).stdout.strip()
     diff = subprocess.run(
-        ["git", "-C", top, "diff", "--name-only", base, "--"],
+        ["git", "-C", top, "diff", "--name-only", "--no-renames", base, "--"],
         check=True,
         capture_output=True,
         text=True,
@@ -581,15 +582,32 @@ def affected_files(
     changed: Iterable[str],
     conv: set[str],
     closure_of: Mapping[str, set[str]],
+    rocke: Path | None = None,
+    shared: Iterable[str] = (),
 ) -> tuple[set[str], list[str]]:
     """The conv test files a change affects, and the changed paths it cannot
     map (a non-Python file, a conftest, a pytest configuration): when that
     list is not empty the mapping cannot be trusted. ``closure_of`` maps each
-    conv test file to the rocke-relative files its imports reach."""
+    conv test file to the rocke-relative files its imports reach. With
+    ``rocke``, a changed path gone from that tree (deleted, or renamed away)
+    cannot be mapped either: no import closure reaches a missing file, and
+    the tests that imported it are the ones it breaks. ``shared`` are the
+    files a run reaches besides the tests' own imports (what the conftests
+    and the pytest plugins import); a changed one that no conv test imports
+    acts on every test in a way no closure shows (which tests are
+    exhaustive, how a skip or a time limit is judged), so it cannot be
+    mapped either."""
+    reached = set(conv).union(*closure_of.values())
+    shared_only = set(shared) - reached
     affected: set[str] = set()
     unmapped: list[str] = []
     for path in changed:
-        if not path.endswith(".py") or Path(path).name in _UNMAPPED_NAMES:
+        if (
+            not path.endswith(".py")
+            or Path(path).name in _UNMAPPED_NAMES
+            or (rocke is not None and not (rocke / path).exists())
+            or path in shared_only
+        ):
             unmapped.append(path)
             continue
         if path in conv:

@@ -41,7 +41,9 @@ CI-matched one, ``tools/setup_dev_env.py``); under another compiler the
 per-instance budget check runs with the strict rule.
 
 ``gate`` and ``full`` also run ``conv_health diff --base BASE --changed-only``
-(BASE as ``--changed`` resolves it; ``--no-health-diff`` skips it): the
+(BASE: ``--base``, else the target of the branch's open pull request, else
+its upstream when that is not its own pushed copy; with none, the run stops
+and asks for it; ``--no-health-diff`` skips the diff): the
 static health findings of the instances whose IR the change touched, kept in
 the run folder (``health/diff.md``, ``health/diff.json``) and counted in the
 attestation. They do not change the verdict; the L1 budget test does. With
@@ -53,7 +55,8 @@ loads ``rocke.tests.hsaco_cache_report`` in them; the summary counts the hits
 and misses (``full`` always compiles cold). ``--forecast --install PREFIX
 [--base-install PREFIX]`` runs ``rocke/tools/ci_forecast.py`` against a
 provider install of this tree while the tests run; a finding the change
-introduces makes the verdict RED.
+introduces makes the verdict RED, and so does a forecast asked for that
+could not run.
 """
 
 from __future__ import annotations
@@ -61,10 +64,12 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import itertools
 import json
 import os
 import platform as host_platform
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -435,26 +440,84 @@ class _Process:
     seconds: float = 0.0
 
 
+# The child processes running now, and whether the run was interrupted (no
+# process starts after that).
+_CHILDREN: set[subprocess.Popen] = set()
+_CHILDREN_LOCK = threading.Lock()
+_STOPPING = threading.Event()
+_INTERRUPTED = 130  # the exit status of a process that did not start
+
+
 def _run(process: _Process, timeout: float | None = None) -> _Process:
     started = time.monotonic()
     with process.log.open("w", encoding="utf-8") as stream:
         stream.write("$ " + " ".join(process.command) + "\n")
         stream.flush()
-        try:
-            process.code = subprocess.run(
-                process.command,
-                cwd=str(process.cwd),
-                env=process.environment,
-                stdout=stream,
-                stderr=subprocess.STDOUT,
-                timeout=timeout,
-                check=False,
-            ).returncode
-        except subprocess.TimeoutExpired:
-            stream.write(f"\nTIMEOUT after {timeout:g} s\n")
-            process.code = 124
+        with _CHILDREN_LOCK:
+            child = None
+            if not _STOPPING.is_set():
+                # Its own process group, so that what it starts (worker
+                # processes, compile pools) ends with it.
+                child = subprocess.Popen(
+                    process.command,
+                    cwd=str(process.cwd),
+                    env=process.environment,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    **({"start_new_session": True} if os.name == "posix" else {}),
+                )
+                _CHILDREN.add(child)
+        if child is None:
+            stream.write("\nnot started: the run was interrupted\n")
+            process.code = _INTERRUPTED
+        else:
+            try:
+                process.code = child.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _signal_group(child, _KILL)
+                child.wait()
+                stream.write(f"\nTIMEOUT after {timeout:g} s\n")
+                process.code = 124
+            finally:
+                with _CHILDREN_LOCK:
+                    _CHILDREN.discard(child)
+                # What it left running (a pool of a test that a time limit
+                # ended) belongs to no one now.
+                _signal_group(child, _KILL)
     process.seconds = time.monotonic() - started
     return process
+
+
+_KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def _signal_group(child: subprocess.Popen, number: int) -> None:
+    """Send ``number`` to ``child``'s process group (POSIX), else to it."""
+    try:
+        if os.name == "posix":
+            os.killpg(child.pid, number)
+        elif child.poll() is None:
+            child.kill() if number == _KILL else child.terminate()
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _stop_children(signum: int, frame=None) -> None:
+    """Signal handler (SIGINT, SIGTERM): end every child process of the run
+    with what it started, and start no other; then interrupt the run (no
+    verdict is written)."""
+    with _CHILDREN_LOCK:
+        _STOPPING.set()
+        children = list(_CHILDREN)
+    for child in children:
+        _signal_group(child, signal.SIGTERM)
+    for child in children:
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+        _signal_group(child, _KILL)
+    raise KeyboardInterrupt(signum)
 
 
 def _root_relative(entry: Entry, node_id: str) -> str:
@@ -548,18 +611,52 @@ def collect(
     return collected
 
 
-def _closures(files: set[str]) -> dict[str, set[str]]:
-    """Each test file's import closure, rocke-relative (in parallel)."""
+def _closures(files: set[str]) -> dict[str, set[str] | None]:
+    """Each test file's import closure, rocke-relative (in parallel); None
+    for one that cannot be read."""
     roots = [_LIBRARY, _PLATFORM_PYTHON, _LIBRARY / "tests"]
     ordered = sorted(files)
     with concurrent.futures.ProcessPoolExecutor(min(32, available_cpus())) as pool:
         return dict(pool.map(_closure_job, ordered, [roots] * len(ordered)))
 
 
-def _closure_job(file: str, roots: list[Path]) -> tuple[str, set[str]]:
+def _shared_sources(out: Path, scope, entries: list[Entry]) -> set[str]:
+    """What a run imports besides its test files: the conftests that govern
+    a conv test file (rocke-relative) and a script under ``out`` that
+    imports every pytest plugin the run loads (the entries' ``-p`` ones and
+    this runner's), so their import closures can be read."""
+    names = {*_PLUGINS.split(","), _CACHE_PLUGIN}
+    for entry in entries:
+        options = list(entry.options)
+        names.update(
+            value
+            for option, value in itertools.pairwise(options)
+            if option == "-p" and not value.startswith("no:")
+        )
+    script = out / "changed" / "pytest_plugins.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(
+        "".join(f"import {name}\n" for name in sorted(names)), encoding="utf-8"
+    )
+    files = {file for entry in entries for file in entry.files}
+    conftests = set()
+    for root in scope.roots:
+        for path in (_ROCKE / root).rglob("conftest.py"):
+            folder = path.parent.relative_to(_ROCKE).as_posix() + "/"
+            if any(file.startswith(folder) for file in files):
+                conftests.add(path.relative_to(_ROCKE).as_posix())
+    return conftests | {str(script)}
+
+
+def _closure_job(file: str, roots: list[Path]) -> tuple[str, set[str] | None]:
+    """``file``'s import closure, or None when it cannot be read (the file,
+    or a module it imports, does not compile)."""
     from rocke.tests.import_closure import script_import_closure
 
-    closure = script_import_closure(_ROCKE / file, roots)
+    try:
+        closure = script_import_closure(_ROCKE / file, roots)
+    except Exception:  # noqa: BLE001 - any failure leaves the closure unknown
+        return file, None
     found = set()
     for path in closure.files:
         try:
@@ -598,8 +695,16 @@ def _parser() -> argparse.ArgumentParser:
         const="",
         default=None,
         metavar="BASE",
-        help="only the tests the diff against BASE affects (default BASE: the "
-        "merge-base with the upstream branch)",
+        help="only the tests the diff against BASE affects (default BASE: as "
+        "--base resolves it)",
+    )
+    parser.add_argument(
+        "--base",
+        default=None,
+        help="the base the change is measured against (--changed, the health "
+        "diff); default: the merge-base with the target branch of this "
+        "branch's open pull request (gh), else with its upstream when that is "
+        "not its own remote copy",
     )
     parser.add_argument(
         "--cache", default=None, help=f"export {_CACHE_ENV}=DIR to the tests"
@@ -629,40 +734,115 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+_NAME_THE_BASE = "name the base, e.g. --base origin/develop"
+
+
+def _pull_request_target() -> str | None:
+    """The branch the open pull request of HEAD's branch targets (``gh pr
+    view``), or None: no ``gh``, no open pull request, or no answer."""
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    try:
+        answer = subprocess.run(
+            [gh, "pr", "view", "--json", "baseRefName,state"],
+            cwd=str(_ROCKE),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        data = json.loads(answer.stdout) if answer.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if not isinstance(data, dict) or data.get("state") != "OPEN":
+        return None
+    return data.get("baseRefName") or None
+
+
 def resolve_base(requested: str | None) -> tuple[str | None, str]:
-    """The base a change is measured against: ``requested`` when given, else
-    the merge-base of HEAD with its upstream; or None and why not. A named
-    base is given as its commit, so the attestation names a fixed point."""
+    """The base a change is measured against, as a commit (so the attestation
+    names a fixed point), and how it was chosen; or None and why not.
+
+    ``requested`` wins. Else the merge-base of HEAD with ``origin/<target>``,
+    the target branch of the branch's open pull request; else with its
+    upstream, unless the upstream is the branch's own remote copy (after
+    ``git push -u`` it is, and a branch measured against its own pushed
+    copy shows only what is not pushed yet). Nothing else is guessed."""
     if requested:
-        return _git("rev-parse", "--verify", f"{requested}^{{commit}}") or requested, ""
+        commit = _git("rev-parse", "--verify", f"{requested}^{{commit}}")
+        return commit or requested, f"{requested}, as named"
+    target = _pull_request_target()
+    if target:
+        reference = f"origin/{target}"
+        base = _git("merge-base", "HEAD", reference)
+        if not base:
+            return None, (
+                f"no merge-base of HEAD and {reference}, the target of this "
+                f"branch's pull request (fetch it); or {_NAME_THE_BASE}"
+            )
+        return (
+            base,
+            f"the merge-base with {reference}, this branch's pull request target",
+        )
+    branch = _git("rev-parse", "--abbrev-ref", "HEAD")
     upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
     if not upstream:
+        return (
+            None,
+            f"this branch has no open pull request and no upstream; {_NAME_THE_BASE}",
+        )
+    merge = _git("config", f"branch.{branch}.merge").removeprefix("refs/heads/")
+    remote = _git("config", f"branch.{branch}.remote")
+    if merge == branch and remote not in ("", "."):
         return None, (
-            "this branch has no upstream; name the base, e.g. --changed origin/develop"
+            f"the upstream {upstream} is this branch's own remote copy, not "
+            f"its base, and no open pull request names one; {_NAME_THE_BASE}"
         )
     base = _git("merge-base", "HEAD", upstream)
     if not base:
-        return None, f"no merge-base of HEAD and {upstream}"
-    return base, ""
-
-
-def _base_for_changed(requested: str) -> str:
-    base, why = resolve_base(requested)
-    if base is None:
-        raise SystemExit(f"--changed: {why}")
-    return base
+        return None, f"no merge-base of HEAD and {upstream}; {_NAME_THE_BASE}"
+    return base, f"the merge-base with the upstream {upstream}"
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     started = time.monotonic()
+    # The revision the tests run on, read before they start: one committed
+    # or checked out during the run is not what they tested.
+    revision = {
+        "commit": _git("rev-parse", "HEAD"),
+        "dirty": bool(_git("status", "--porcelain", "--", ".")),
+        "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
+    }
     out = (
         Path(args.out)
         if args.out
         else Path(tempfile.mkdtemp(prefix="rocke-conv-check-"))
     )
+    if out.is_dir() and any(out.iterdir()):
+        # Every record, log and counter under it would be read as this run's.
+        raise SystemExit(
+            f"conv_check: the run folder {out} is not empty; name a new or empty one"
+        )
     out.mkdir(parents=True, exist_ok=True)
     _say(f"conv_check {args.size}: run folder {out}")
+    # The base, when the run measures a change: --changed, the health diff,
+    # the forecast (which would otherwise take its own default).
+    base, base_note = None, ""
+    if (
+        args.changed is not None
+        or (args.forecast and not args.list)
+        or (args.size != "smoke" and not (args.no_health_diff or args.list))
+    ):
+        base, base_note = resolve_base(args.changed or args.base)
+        if base is None:
+            raise SystemExit(
+                f"conv_check {args.size}: no base to measure the change against: "
+                f"{base_note}"
+                + ("" if args.changed is not None else " (or --no-health-diff)")
+            )
+        _say(f"base: {base[:12]}, {base_note}")
     if args.size == "full" and args.cache:
         _say("full compiles cold: --cache is ignored")
         args.cache = None
@@ -679,12 +859,25 @@ def main(argv: list[str] | None = None) -> int:
         smoke_files = {p.split("::", 1)[0] for p in scope.smoke_prefixes}
         planned = restrict_entries(planned, smoke_files)
         selection_note = "smoke: the gate selection cut to conv_check_scope.json smoke"
-    base = None
     if args.changed is not None:
-        base = _base_for_changed(args.changed)
         changed = changed_paths(base, _ROCKE)
-        closures = _closures(conv) if any(p.endswith(".py") for p in changed) else {}
-        affected, unmapped = affected_files(changed, conv, closures)
+        shared_sources = _shared_sources(out, scope, planned)
+        closures = (
+            _closures(conv | shared_sources)
+            if any(p.endswith(".py") for p in changed)
+            else {}
+        )
+        shared = set().union(*(closures.get(s) or () for s in shared_sources))
+        affected, unmapped = affected_files(
+            changed, conv, {t: closures.get(t) or set() for t in conv}, _ROCKE, shared
+        )
+        # A file whose imports cannot be read (a syntax error) hides what it
+        # reaches: nothing can be left out on its account.
+        unmapped += [
+            f"{file} (its imports cannot be read)"
+            for file, closure in sorted(closures.items())
+            if closure is None
+        ]
         if unmapped:
             shown = ", ".join(unmapped[:5]) + (" ..." if len(unmapped) > 5 else "")
             _say(
@@ -710,12 +903,8 @@ def main(argv: list[str] | None = None) -> int:
         file in entry.files for entry in planned for file in _INSTANCE_TESTS
     )
     if findings or narrow:
-        health_base, why = (base, "") if base else resolve_base(None)
         _say("\n== kernel health ==")
-        if health_base is None:
-            health = {"ran": False, "note": f"not run: no base ({why})"}
-        else:
-            health, touched = health_diff(out, health_base, findings)
+        health, touched = health_diff(out, base, findings)
         if not findings:
             health = {"ran": False, "note": "not run (--no-health-diff or --list)"}
         _say(_health_text(health, touched))
@@ -925,12 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
     # Outcomes.
     selected = [n for nodes in groups.values() for n in nodes]
     results = outcomes(read_run_records(records), _to_node_id, selected)
-    seconds: dict[str, float] = defaultdict(float)
-    for path in times.glob("*.jsonl"):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                row = json.loads(line)
-                seconds[_to_node_id(row["file"], row["node"])] += row["seconds"]
+    seconds, ended_in = test_seconds(times)
     local = pre["arches"]
     patterns = scope.expected_skip_patterns(pre)
     skip_results = results
@@ -952,9 +1136,19 @@ def main(argv: list[str] | None = None) -> int:
         # The change touched no instance: these select nothing, as they should.
         for flag in ("no tests", "all skipped"):
             flags[flag] = [f for f in flags[flag] if f not in _INSTANCE_TESTS]
+    # The tests a process was running when it ended first: among the
+    # unfinished ones they are the cause, the others never started.
     failures = [
-        {"node_id": n, "state": o.state, "entry": entry_of.get(n, "?")}
-        for n, o in sorted(results.items())
+        {
+            "node_id": n,
+            "state": (
+                "ended its process (time limit or crash)" if n in ended_in else o.state
+            ),
+            "entry": entry_of.get(n, "?"),
+        }
+        for n, o in sorted(
+            results.items(), key=lambda kv: (kv[0] not in ended_in, kv[0])
+        )
         if o.state in FAILED_STATES
     ]
     broken_processes = [
@@ -1054,14 +1248,14 @@ def main(argv: list[str] | None = None) -> int:
     failed = bool(failures or broken_processes)
     forecast_red = bool(forecast and forecast.get("ran") and forecast["introduced"])
     forecast_missing = bool(forecast is not None and not forecast.get("ran"))
+    # A forecast asked for and not given is a check that did not run.
     verdict = (
         "RED"
-        if failed or forecast_red or (unexpected and not args.allow_unexpected_skips)
-        else (
-            "GREEN"
-            if not unexpected and not flagged and not forecast_missing
-            else "GREEN with warnings"
-        )
+        if failed
+        or forecast_red
+        or forecast_missing
+        or (unexpected and not args.allow_unexpected_skips)
+        else ("GREEN" if not unexpected and not flagged else "GREEN with warnings")
     )
     per_entry = {}
     for entry in planned:
@@ -1095,9 +1289,8 @@ def main(argv: list[str] | None = None) -> int:
     summary = {
         "size": args.size,
         "verdict": verdict,
-        "commit": _git("rev-parse", "HEAD"),
-        "dirty": bool(_git("status", "--porcelain", "--", ".")),
-        "branch": _git("rev-parse", "--abbrev-ref", "HEAD"),
+        **revision,
+        "base": {"commit": base, "how": base_note} if base else None,
         "date": datetime.date.today().isoformat(),
         "platform": {
             "host": f"{host_platform.system()} {host_platform.machine()}",
@@ -1178,6 +1371,8 @@ def main(argv: list[str] | None = None) -> int:
             f"!!! CI FORECAST: {forecast['introduced']} finding(s) introduced "
             f"(see {forecast['log']})"
         )
+    if forecast_missing:
+        _say(f"!!! CI FORECAST did not run: {forecast['note']}")
     if cache:
         _say(
             f"compile cache: {cache['hits']} hits, {cache['misses']} misses of "
@@ -1186,6 +1381,29 @@ def main(argv: list[str] | None = None) -> int:
     _say(f"\nsummary: {out / 'summary.json'}\n")
     _say(block)
     return 1 if verdict == "RED" else 0
+
+
+def test_seconds(times: Path) -> tuple[dict[str, float], set[str]]:
+    """From the timing plugin's files (one per pytest process): each test's
+    seconds, and the tests a process started and never finished, the one
+    it was running when it ended."""
+    seconds: dict[str, float] = defaultdict(float)
+    ended_in: set[str] = set()
+    for path in times.glob("*.jsonl"):
+        started: list[str] = []
+        finished: set[str] = set()
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            node = _to_node_id(row["file"], row["node"])
+            if row.get("started"):
+                started.append(node)
+            else:
+                finished.add(node)
+                seconds[node] += row["seconds"]
+        ended_in.update(node for node in started if node not in finished)
+    return seconds, ended_in
 
 
 def idle_instance_skips(results: dict) -> set[str]:
@@ -1249,11 +1467,19 @@ def _forecast(
         )
     )
     try:
+        # 0 and 1 are its verdicts; any other status, a forecast that could
+        # not run (2: an install of another tree, for one).
+        if process.code not in (0, 1):
+            raise ValueError(process.code)
         data = json.loads(report.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        lines = process.log.read_text(encoding="utf-8", errors="replace").split("\n")
+        reason = next((line.strip() for line in reversed(lines) if line.strip()), "")
         return {
             "ran": False,
-            "note": f"could not run (exit status {process.code}, see {process.log})",
+            "note": f"could not run (exit status {process.code}: {reason}; see "
+            f"{process.log}); an install that is not of this work tree is "
+            "refused: build and install the provider again (BUILDING.md)",
             "log": str(process.log),
         }
     introduced = data.get("introduced", [])
@@ -1382,4 +1608,14 @@ def _cache_totals(folder: Path) -> dict:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    for _signal in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(_signal, _stop_children)
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt as interrupt:
+        number = interrupt.args[0] if interrupt.args else signal.SIGINT
+        _say(
+            "\nconv_check: interrupted; its test processes were stopped and no "
+            "verdict was written"
+        )
+        raise SystemExit(128 + int(number)) from None
