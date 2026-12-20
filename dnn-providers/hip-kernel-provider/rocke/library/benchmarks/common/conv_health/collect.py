@@ -41,6 +41,7 @@ import json
 import multiprocessing as mp
 import os
 import re
+import shutil
 import signal
 import sys
 import tempfile
@@ -581,6 +582,85 @@ def _pool(workers: int) -> cf.ProcessPoolExecutor:
     )
 
 
+# ---------------------------------------------------------------------------
+# The LLVM tools a static record reads a code object with
+# ---------------------------------------------------------------------------
+
+#: What ``rocke.analysis.isa.analyze_hsaco`` runs on each code object.
+LLVM_TOOLS = ("llvm-objdump", "llvm-readelf")
+
+
+class MissingToolsError(RuntimeError):
+    """The LLVM tools a static record needs are nowhere to be found."""
+
+
+def llvm_tool_folders(comgr: str, rocm_path: str | None) -> list[tuple[Path, str]]:
+    """Where the LLVM tools predictably are, in the order they are tried,
+    each with where it comes from: beside the loaded COMGR (its ROCm's
+    ``lib/llvm/bin``; the CI-matched venv's ROCm has them there, off PATH),
+    then ``$ROCM_PATH`` and ``/opt/rocm``."""
+    roots: list[tuple[Path, str]] = []
+    if comgr:
+        # <rocm>/lib/libamd_comgr.so (Linux), <rocm>/bin/amd_comgr*.dll (Windows)
+        roots.append(
+            (Path(comgr).resolve().parent.parent, "the ROCm of the loaded COMGR")
+        )
+    if rocm_path:
+        roots.append((Path(rocm_path), "$ROCM_PATH"))
+    if os.name == "posix":
+        roots.append((Path("/opt/rocm"), "/opt/rocm"))
+    return [
+        (root / sub / "bin", how)
+        for root, how in roots
+        for sub in (Path("lib") / "llvm", Path("llvm"))
+    ]
+
+
+def _loaded_comgr() -> str:
+    """The file of the COMGR this process loads, or ""."""
+    try:
+        from rocke.runtime import comgr
+
+        info = comgr.loaded_compiler_info()
+    except Exception:  # noqa: BLE001 - an older tree, or no COMGR: not known
+        return ""
+    return (info and (info.comgr_path or info.requested_comgr)) or ""
+
+
+def ensure_llvm_tools(say=None) -> str | None:
+    """Make :data:`LLVM_TOOLS` runnable: when PATH lacks one, append the
+    first of :func:`llvm_tool_folders` that has them all to this process's
+    PATH (its workers and child collectors inherit it) and ``say`` so; the
+    folder, or None when PATH had them. Raises :class:`MissingToolsError`
+    naming the tools, the places searched and the fix when none has them:
+    without them no static record can be made."""
+    missing = [tool for tool in LLVM_TOOLS if shutil.which(tool) is None]
+    if not missing:
+        return None
+    folders = llvm_tool_folders(_loaded_comgr(), os.environ.get("ROCM_PATH"))
+    for folder, how in folders:
+        if all(shutil.which(tool, path=str(folder)) for tool in missing):
+            os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(folder)
+            if say:
+                say(
+                    f"conv_health: {', '.join(missing)} not on PATH; using {folder} ({how})"
+                )
+            return str(folder)
+    raise MissingToolsError(
+        f"conv_health: a static record needs {' and '.join(LLVM_TOOLS)} to read "
+        f"each code object, and {', '.join(missing)} is in none of: PATH, "
+        + ", ".join(str(f) for f, _ in folders)
+        + ". Put the LLVM bin folder of your ROCm on PATH (export "
+        "PATH=<rocm>/lib/llvm/bin:$PATH) and run again; `collect --ir-only` "
+        "and `changed` need no tools."
+    )
+
+
+#: Set to "1" to print progress lines whatever stderr is (``--progress``);
+#: child collectors inherit it.
+PROGRESS_ENV = "ROCKE_CONV_HEALTH_PROGRESS"
+
+
 def default_workers(count: int) -> int:
     return max(1, min(os.cpu_count() or 1, count, 128))
 
@@ -701,7 +781,11 @@ def collect(
     timings: bool = False,
     progress=None,
 ) -> dict:
-    """Select instances, analyse them and return the report."""
+    """Select instances, analyse them and return the report. Raises
+    :class:`MissingToolsError` before any work when a full report cannot be
+    made (:func:`ensure_llvm_tools`)."""
+    if not ir_only:
+        ensure_llvm_tools(lambda text: print(text, file=sys.stderr, flush=True))
     refs = select(
         all_instances(), arch=arch, direction=direction, substring=substring, ids=ids
     )
@@ -731,7 +815,19 @@ def add_selection_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("-j", "--jobs", type=int, default=None, help="worker processes")
 
 
+def add_progress_argument(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--progress",
+        action="store_true",
+        help="print progress lines (by default only when stderr is a terminal)",
+    )
+
+
 def _progress(done: int, total: int) -> None:
+    """A progress line every 200 instances, on a terminal or with
+    ``--progress`` only: in a log they are noise."""
+    if not (sys.stderr.isatty() or os.environ.get(PROGRESS_ENV) == "1"):
+        return
     if done == total or done % 200 == 0:
         print(f"conv_health: {done}/{total}", file=sys.stderr, flush=True)
 
@@ -747,7 +843,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p.add_argument("-o", "--output", type=Path)
     add_selection_arguments(p)
+    add_progress_argument(p)
     args = p.parse_args(argv)
+    if args.progress:
+        os.environ[PROGRESS_ENV] = "1"
     exit_on_sigterm()
     if args.root is not None:
         root = args.root.resolve()
@@ -758,16 +857,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])
         )
     os.environ.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
-    report = collect(
-        arch=args.arch,
-        direction=args.direction,
-        substring=args.substring,
-        ids=read_ids(args.ids) if args.ids else None,
-        ir_only=args.ir_only,
-        workers=args.jobs,
-        timings=args.timings,
-        progress=_progress,
-    )
+    try:
+        report = collect(
+            arch=args.arch,
+            direction=args.direction,
+            substring=args.substring,
+            ids=read_ids(args.ids) if args.ids else None,
+            ir_only=args.ir_only,
+            workers=args.jobs,
+            timings=args.timings,
+            progress=_progress,
+        )
+    except MissingToolsError as error:
+        print(error, file=sys.stderr)
+        return 2
     write_report(report, args.output)
     return 0
 

@@ -28,11 +28,20 @@ kernel of each instance's launch plan: it exits 1 when a kernel is
 miscompiled, 2 when it has no verdict to give (a kernel that is not
 checkable, or a compiler the check is not validated on, which it says first)
 and 0 otherwise.
+
+A command that compiles (``collect`` and ``bless`` without a report, ``diff``
+of two revisions) reads each code object with ``llvm-objdump`` and
+``llvm-readelf``. Not on PATH, they are looked for where they predictably are
+(beside the loaded COMGR, ``$ROCM_PATH``, ``/opt/rocm``) and used from there;
+found nowhere, the command stops before any work and says so (exit status 2).
+Progress lines (``conv_health: 200/3216``) go to stderr on a terminal, or
+with ``--progress``.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -395,9 +404,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     a.add_argument("-o", "--output", type=Path)
     a.set_defaults(func=_cmd_alloc_check)
+    for command in (c, d, g, b, a):
+        collect_mod.add_progress_argument(command)
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    if args.progress:
+        os.environ[collect_mod.PROGRESS_ENV] = "1"
+    # A command that compiles: collect and bless without a report, diff of
+    # two revisions.
+    compiles = (
+        (args.command == "collect" and not args.ir_only)
+        or (args.command == "bless" and not args.report)
+        or (args.command == "diff" and args.base_ref is not None)
+    )
+    try:
+        if compiles:
+            # Fail fast, before any work, when its static records cannot be
+            # made; a child collector inherits the PATH this finds.
+            collect_mod.ensure_llvm_tools(lambda text: print(text, file=sys.stderr))
+        return args.func(args)
+    except collect_mod.MissingToolsError as error:
+        print(error, file=sys.stderr)
+        return 2
