@@ -1856,6 +1856,26 @@ void testSecureEnv()
         tp::unsetEnv(v);
     }
 
+    // JITKC_WORKER_PATH chooses the program every compile runs, and JITKC_HIP_RUNTIME the library a launch loads:
+    // both outside secure execution only.
+    tp::setEnv("JITKC_WORKER_PATH", "/tmp/not-the-worker");
+    {
+        CHECK(w::withEnvironment(base, false).workerPath == "/tmp/not-the-worker",
+              "JITKC_WORKER_PATH must choose the worker outside secure execution");
+        CHECK(w::withEnvironment(base, true).workerPath == base.workerPath,
+              "secure execution must ignore JITKC_WORKER_PATH");
+    }
+    tp::unsetEnv("JITKC_WORKER_PATH");
+    tp::setEnv("JITKC_HIP_RUNTIME", "/tmp/not-the-hip-runtime.so");
+    {
+        const auto plain = jitkc::hip::runtimeLibraryCandidates(false);
+        CHECK(plain == std::vector<std::string>{"/tmp/not-the-hip-runtime.so"},
+              "JITKC_HIP_RUNTIME must name the one library outside secure execution");
+        CHECK(jitkc::hip::runtimeLibraryCandidates(true) == jitkc::hip::runtimeLibraryNames(),
+              "secure execution must ignore JITKC_HIP_RUNTIME");
+    }
+    tp::unsetEnv("JITKC_HIP_RUNTIME");
+
     // JITKC_INPUT_LIMITS: bounded, and ignored in secure execution.
     const jitkc::InputLimits defaults;
     tp::setEnv("JITKC_INPUT_LIMITS", "descriptor=8MiB");

@@ -138,19 +138,25 @@ std::string lastError()
 Api gApi;
 std::string gErr;
 
+} // namespace
+
+std::vector<std::string> runtimeLibraryCandidates(bool secure)
+{
+    // JITKC_HIP_RUNTIME names the one library to use; otherwise the standard names, newest first.
+    if(const auto env = jitkc::getSecureEnv("JITKC_HIP_RUNTIME", secure); env && !env->empty())
+    {
+        return {*env};
+    }
+    // The SDK's runtime carries its major in its name; the unversioned name is the fallback.
+    return runtimeLibraryNames();
+}
+
+namespace
+{
+
 void loadOnce()
 {
-    std::vector<std::string> names;
-    // JITKC_HIP_RUNTIME names the one library to use; otherwise the standard names, newest first.
-    if(const auto env = jitkc::getSecureEnv("JITKC_HIP_RUNTIME"); env && !env->empty())
-    {
-        names.emplace_back(*env);
-    }
-    else
-    {
-        // The SDK's runtime carries its major in its name; the unversioned name is the fallback.
-        names = runtimeLibraryNames();
-    }
+    const std::vector<std::string> names = runtimeLibraryCandidates(jitkc::isSecureExecution());
     void* lib = nullptr;
     std::string tried;
     for(const std::string& n : names)

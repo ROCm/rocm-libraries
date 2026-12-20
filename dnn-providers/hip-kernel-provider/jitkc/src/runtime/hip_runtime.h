@@ -38,6 +38,11 @@ inline std::vector<std::string> runtimeLibraryNames()
     return names;
 }
 
+// The libraries the loader tries, in order: the one JITKC_HIP_RUNTIME names, outside secure execution only (the
+// invoker's environment must not choose code to load into a set-user-ID process), else runtimeLibraryNames().
+// `secure` is for tests; the loader passes isSecureExecution().
+std::vector<std::string> runtimeLibraryCandidates(bool secure);
+
 // The few HIP entry points the launch path calls, with their C ABI (hipError_t is an int enum, the handle
 // types are pointers). Resolved once per process.
 struct Api
