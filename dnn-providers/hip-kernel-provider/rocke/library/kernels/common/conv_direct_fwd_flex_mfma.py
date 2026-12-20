@@ -426,7 +426,7 @@ class FwdFlexMfmaSpec:
     # of its MFMA phase, group 1 at the end of its memory phase (no wait
     # after its MFMAs). A filter tap count that is a multiple of 3.
     hcw: bool = False
-    # WIP cold-robust weights (0: off; cs 2 / 4): the grid is filled to
+    # WIP cold-robust weights (0: off): the grid is filled to
     # PERSIST blocks and the blocks past the compute blocks touch every
     # 128-byte line of the weights in the order the compute blocks read them
     # (chunk j of every split-C piece, then chunk j + 1), so a cold call finds
@@ -770,8 +770,12 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return "spx: split_c > 1, cs 1, no ds, grp or xcd"
     if spec.hcw and (spec.cs != 2 or (p.KH * p.KW) % 3):
         return "hcw: cs 2 with a tap count that is a multiple of 3"
-    if spec.pf and (spec.pf not in (1, 2, 3, 4, 5, 6) or spec.cs == 1 or was_ds):
-        return "pf: 1 to 6, cs 2 / 4 only, no ds"
+    if spec.pf and (
+        spec.pf not in (1, 2, 3, 4, 5, 6)
+        or was_ds
+        or (spec.cs == 1 and (spec.flat or spec.grp or spec.zl or spec.spx))
+    ):
+        return "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx"
     if spec.grp:
         if p.groups < 2:
             return "grp: grouped problems only"
@@ -2488,7 +2492,8 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 run(True)
 
     if not spec.zl:
-        groups()
+        # pf: the blocks past G prefetch the weights (without pf: groups())
+        _pf_split(b, spec, params, G, nch, tid, groups)
         return b.kernel
 
     # ---- zl: light zero units after the items ---------------------------------
