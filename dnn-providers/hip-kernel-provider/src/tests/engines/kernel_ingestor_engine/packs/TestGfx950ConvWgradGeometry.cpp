@@ -148,6 +148,7 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
     EXPECT_EQ(wgrad::batchSliceImages(one), std::nullopt);
     const int64_t image = int64_t{768} * 768 * 64 * 2;
     size_t sliced = 0;
+    size_t packedAtomic = 0;
     for(const auto& entry : catalog::catalog("fp16"))
     {
         if(entry.isHelper())
@@ -156,6 +157,13 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
         }
         const auto slicePlan = wgrad::instancePlan(fits, *entry.instance);
         const auto plan = wgrad::batchSplitPlan(whole, *entry.instance);
+        // A single-stage split-K instance (packed 16-bit atomics into dW) is never sliced.
+        if(entry.instance->implicit && wgrad::usesPacked16BitAtomic(*entry.instance->implicit))
+        {
+            EXPECT_FALSE(plan) << entry.text("instance_id");
+            ++packedAtomic;
+            continue;
+        }
         if(!plan)
         {
             continue;
@@ -186,10 +194,11 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
         {
             EXPECT_FALSE(plan->steps[i].window) << i;
         }
-        // Only plans that add into one accumulator are sliced.
-        EXPECT_TRUE(plan->zeroDw != plan->zeroWs);
+        // Only plans that add into one zeroed workspace are sliced.
+        EXPECT_TRUE(plan->zeroWs && !plan->zeroDw);
     }
     EXPECT_GT(sliced, 0U) << "no catalog instance runs as batch slices";
+    EXPECT_GT(packedAtomic, 0U) << "no single-stage split-K instance in the catalog";
 }
 
 TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)
