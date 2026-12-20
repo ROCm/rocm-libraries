@@ -1,6 +1,6 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""``python -m benchmarks.common.conv_health``: collect, diff, changed, bless.
+"""``python -m benchmarks.common.conv_health``: collect, diff, changed, bless, alloc-check.
 
 Run from ``rocke/library`` with ``PYTHONPATH=../platform/python:.``::
 
@@ -10,6 +10,9 @@ Run from ``rocke/library`` with ``PYTHONPATH=../platform/python:.``::
          [--json FILE] [--touched FILE]
     changed --base REF [--head REF] [-o ids.txt]
     bless [--report R.json | selection] [--reason TEXT]
+    alloc-check [--arch A] [--direction D] [--filter S] [--ids FILE] [-j N] [-o report.json]
+    alloc-check --ll KERNEL.ll [--arch A] [--kernel NAME]
+    alloc-check --validate [--record --reason TEXT]
 
 ``diff`` exits 1 when a finding named by ``--fail-on`` exists (default: the
 regressions: build failed, compiler cannot build, new spill, spills grew,
@@ -19,7 +22,12 @@ as well (beside the ``--format`` output); with ``--changed-only``,
 added), so one run gives a runner both the findings and the instances to
 re-check. ``bless`` prints every budget it adds, raises,
 lowers or drops, and writes nothing that adds or raises one without
-``--reason``.
+``--reason``. ``alloc-check`` (:mod:`.allocation`) asks whether the loaded
+compiler reloads from each scalar spill slot only what it stored there, per
+kernel of each instance's launch plan: it exits 1 when a kernel is
+miscompiled, 2 when it has no verdict to give (a kernel that is not
+checkable, or a compiler the check is not validated on, which it says first)
+and 0 otherwise.
 """
 
 from __future__ import annotations
@@ -30,6 +38,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from . import allocation as alloc_mod
 from . import changed as changed_mod
 from . import collect as collect_mod
 from . import diff as diff_mod
@@ -187,6 +196,112 @@ def _cmd_bless(args) -> int:
     return 1 if refused else 0
 
 
+def _alloc_lines(report: dict) -> list[str]:
+    """What ``alloc-check`` prints for a report: the instances that are not
+    ok, then the counts."""
+    lines = []
+    for inst_id, record in report["instances"].items():
+        if record["status"] == alloc_mod.OK:
+            continue
+        lines.append(f"{record['status']:14s}{inst_id}: {record.get('why', '')}")
+    c = report["counts"]
+    lines.append(
+        f"conv_health alloc-check: {c['instances']} instances, {c['kernels']} kernels: "
+        f"{c[alloc_mod.OK]} ok, {c[alloc_mod.MISCOMPILED]} miscompiled, "
+        f"{c[alloc_mod.NOT_CHECKABLE]} not checkable"
+    )
+    return lines
+
+
+def alloc_exit_code(statuses, validated: bool) -> int:
+    """1 when a status is ``miscompiled``; else 2 when there is no verdict (a
+    ``not_checkable`` status, or a compiler the check is not validated on);
+    else 0."""
+    statuses = set(statuses)
+    if alloc_mod.MISCOMPILED in statuses:
+        return 1
+    if alloc_mod.NOT_CHECKABLE in statuses or not validated:
+        return 2
+    return 0
+
+
+def _cmd_alloc_validate(args, compiler) -> int:
+    recorded = alloc_mod.validated_for(
+        compiler, alloc_mod.load_validated(Path(args.validated))
+    )
+    result = alloc_mod.validate(recorded)
+    print(f"alloc-check --validate: compiler {result.key}")
+    for line in result.lines:
+        print("  " + line)
+    if not result.passed:
+        print(
+            "alloc-check --validate: FAILED; the check is not valid for this compiler"
+        )
+        return 1
+    if not args.record:
+        state = (
+            "is recorded"
+            if recorded is not None
+            else "is not recorded; add --record --reason"
+        )
+        print(f"alloc-check --validate: passed; this compiler {state}")
+        return 0
+    if not args.reason:
+        print(
+            "alloc-check --validate: refusing to record without --reason; nothing written"
+        )
+        return 2
+    entry = alloc_mod.record_validation(result, args.reason, Path(args.validated))
+    print(
+        f"alloc-check --validate: recorded {result.key} in {Path(args.validated).name}: {entry}"
+    )
+    return 0
+
+
+def _cmd_alloc_check(args) -> int:
+    compiler = collect_mod.compiler_identity()
+    if compiler is None:
+        print(
+            "alloc-check: no COMGR loads, so nothing can be compiled", file=sys.stderr
+        )
+        return 2
+    if args.validate:
+        return _cmd_alloc_validate(args, compiler)
+    validated = alloc_mod.validated_for(compiler) is not None
+    if not validated:
+        print(f"alloc-check: {alloc_mod.not_validated_message(compiler)}")
+        print("alloc-check: what follows is reported, and is not a verdict")
+    if args.ll:
+        record = alloc_mod.check_ir(
+            Path(args.ll).read_text(encoding="utf-8"),
+            args.isa or f"amdgcn-amd-amdhsa--{args.arch or 'gfx950'}",
+            ["-O3"],
+            args.kernel,
+        )
+        print(f"{record['status']:14s}{args.ll}: {record.get('why', '')}".rstrip(": "))
+        for slot in record.get("lost", ()):
+            print(
+                f"  {slot['slot']} lanes {slot['lanes']}: {slot['reads']} read(s), "
+                f"first {slot['first_read']}"
+            )
+        return alloc_exit_code([record["status"]], validated)
+    report = alloc_mod.check_catalog(
+        arch=args.arch,
+        direction=args.direction,
+        substring=args.substring,
+        ids=collect_mod.read_ids(args.ids) if args.ids else None,
+        workers=args.jobs,
+        progress=collect_mod._progress,
+    )
+    if args.output:
+        alloc_mod.write_report(report, args.output)
+    for line in _alloc_lines(report):
+        print(line)
+    return alloc_exit_code(
+        (r["status"] for r in report["instances"].values()), validated
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="conv_health", description=__doc__.split("\n\n")[0]
@@ -253,6 +368,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     b.add_argument("--dry-run", action="store_true")
     b.set_defaults(func=_cmd_bless)
+
+    a = sub.add_parser(
+        "alloc-check",
+        help="whether the compiler reloads from each scalar spill slot what it stored",
+    )
+    collect_mod.add_selection_arguments(a)
+    a.add_argument(
+        "--ll", type=Path, help="check this LLVM IR file instead of instances"
+    )
+    a.add_argument("--isa", help="the COMGR ISA name of --ll (default: from --arch)")
+    a.add_argument(
+        "--kernel", help="the function of --ll to judge (default: its only one)"
+    )
+    a.add_argument(
+        "--validate",
+        action="store_true",
+        help="validate the check itself on the loaded compiler with the fixture",
+    )
+    a.add_argument(
+        "--record", action="store_true", help="with --validate: record the compiler"
+    )
+    a.add_argument("--reason", help="with --record: the evidence the record cites")
+    a.add_argument(
+        "--validated", default=str(alloc_mod.VALIDATED_PATH), help=argparse.SUPPRESS
+    )
+    a.add_argument("-o", "--output", type=Path)
+    a.set_defaults(func=_cmd_alloc_check)
     return p
 
 

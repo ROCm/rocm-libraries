@@ -222,6 +222,23 @@ else()
     TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 endif()
 
+# Every instance of every conv catalog, for every arch: the loaded compiler
+# reloads from a scalar spill slot only what it stored there (each kernel of
+# the instance's launch plan is compiled once more with the allocator's machine
+# code printed; one item per instance). The check is trusted only on the
+# compiler builds recorded beside the health budgets, and skips on any other.
+# Scheduled CI only (the comprehensive tier). Linux only, as the entry above.
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_conv_instance_allocation_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_conv_instance_allocation_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS test_conv_instance_allocation.py
+    ARGUMENTS -v -rs --timeout=900
+    LABELS ckc python conv host comprehensive full
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endif()
+
 # Library host unit tests that belong to no operator family: the shared
 # dispatch helpers (rocke.dispatch.core), the benchmarks' early-stop rule and
 # the occupancy calibration tool's parse/compare logic. No GPU, no compiler.

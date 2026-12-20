@@ -1,0 +1,15 @@
+{
+ "schema": "rocke.conv_instance_allocation_validated/v1",
+ "compilers": {
+  "llvm24-22f991168c27": {
+   "fixture": "miscompiled",
+   "fixture_lost": {
+    "%stack.2": [
+     0,
+     1
+    ]
+   },
+   "evidence": "Under this build the check agrees with a numeric check on a gfx950 GPU for every kernel of the dgrad sweep grid (16 problems of test_conv_dgrad_correctness.py, 82,872 kernels): it reports all 88 kernels whose output is wrong and none of the 82,784 whose output is right; the fixture is one of the 88, reduced."
+  }
+ }
+}
