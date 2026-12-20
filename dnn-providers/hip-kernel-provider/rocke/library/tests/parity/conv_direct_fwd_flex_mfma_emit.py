@@ -54,6 +54,34 @@
 #  40  bf16, 1x1 s2 dgrad, C = 256, K = 264, ds, wt, zf, zl 8, c_tail, bx 128
 #  41  rejected by both engines: ds with cs 4
 #  42  rejected by both engines: xcd 2 without sw
+#  43  fp16, 3x3 pad 1, onchw
+#  44  bf16, 3x3 pad 1, cs 2, onchw
+#  45  fp16, 3x3 pad 1, rb 1
+#  46  bf16, 3x3 pad 1, rb 2, bk 128
+#  47  fp16, 3x3 pad 1, rb 3, wt, sw
+#  48  bf16, 3x3 pad 1, sw, bk 128, cold_pf 1
+#  49  fp16, 3x3 pad 1, sw, wt, bk 128, cold_pf 1, xcd
+#  50  bf16, 3x3 s2 pad 1 dgrad, C = K = 128, ds, wt, bk 128, cold_pf 1
+#  51  fp16, 3x3 s2 pad 1 dgrad, C = K = 128, ds, wt, bx 128, bk 128, cold_pf 2
+#  52  fp16, 3x3 pad 1, split_c 2, spx
+#  53  bf16, 3x3 pad 1, cs 2, hcw
+#  54  fp16, 3x3 pad 1, pf 1
+#  55  bf16, 3x3 pad 1, pf 2, split_c 2, bk 128
+#  56  fp16, 3x3 pad 1, pf 3, wt, sw
+#  57  bf16, 3x3 pad 1, pf 4, cs 4
+#  58  fp16, 3x3 pad 1, pf 5, cs 2
+#  59  bf16, 3x3 pad 1, pf 6, wt, bk 128
+#  60  fp16, 3x3 pad 1, bx 192, bk 128
+#  61  bf16, 3x3 pad 1, bx 192, bk 256, xt8
+#  62  fp16, 3x3 pad 1, bx 192, bk 256, split_c 2, sw
+#  63  rejected by both engines: rb 4
+#  64  rejected by both engines: rb 2 with cs 2
+#  65  rejected by both engines: onchw with split_c 2
+#  66  rejected by both engines: cold_pf 2 on sw (LDS)
+#  67  rejected by both engines: spx with split_c 1
+#  68  rejected by both engines: hcw with cs 1
+#  69  rejected by both engines: pf 7
+#  70  rejected by both engines: bx 192 with cs 2
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_flex_mfma import (
     FwdFlexMfmaSpec,
@@ -205,6 +233,50 @@ def _spec(idx: int):
             "gfx950",
         ),
         42: (S(problem=_p(), xcd=2), "gfx950"),
+        43: (S(problem=_p(dtype=h), onchw=True), "gfx950"),
+        44: (S(problem=_p(), cs=2, bx=128, bk=256, onchw=True), "gfx950"),
+        45: (S(problem=_p(dtype=h), rb=1), "gfx950"),
+        46: (S(problem=_p(), rb=2, bk=128), "gfx950"),
+        47: (S(problem=_p(dtype=h), rb=3, wt=True, sw=True), "gfx950"),
+        48: (S(problem=_p(), sw=True, bk=128, cold_pf=1), "gfx950"),
+        49: (
+            S(problem=_p(dtype=h), sw=True, wt=True, bk=128, cold_pf=1, xcd=True),
+            "gfx950",
+        ),
+        50: (
+            S(problem=_p(stride=2, C=128, K=128), ds=True, wt=True, bk=128, cold_pf=1),
+            "gfx950",
+        ),
+        51: (
+            S(
+                problem=_p(dtype=h, stride=2, C=128, K=128),
+                ds=True,
+                wt=True,
+                bx=128,
+                bk=128,
+                cold_pf=2,
+            ),
+            "gfx950",
+        ),
+        52: (S(problem=_p(dtype=h), split_c=2, spx=True), "gfx950"),
+        53: (S(problem=_p(), cs=2, bx=128, bk=256, hcw=True), "gfx950"),
+        54: (S(problem=_p(dtype=h), pf=1), "gfx950"),
+        55: (S(problem=_p(), pf=2, split_c=2, bk=128), "gfx950"),
+        56: (S(problem=_p(dtype=h), pf=3, wt=True, sw=True), "gfx950"),
+        57: (S(problem=_p(), pf=4, cs=4, bx=128, bk=128), "gfx950"),
+        58: (S(problem=_p(dtype=h), pf=5, cs=2, bx=128, bk=256), "gfx950"),
+        59: (S(problem=_p(), pf=6, wt=True, bk=128), "gfx950"),
+        60: (S(problem=_p(dtype=h), bx=192, bk=128), "gfx950"),
+        61: (S(problem=_p(), bx=192, bk=256, xt8=True), "gfx950"),
+        62: (S(problem=_p(dtype=h), bx=192, bk=256, split_c=2, sw=True), "gfx950"),
+        63: (S(problem=_p(), rb=4), "gfx950"),
+        64: (S(problem=_p(), rb=2, cs=2, bx=128, bk=256), "gfx950"),
+        65: (S(problem=_p(), onchw=True, split_c=2), "gfx950"),
+        66: (S(problem=_p(), cold_pf=2, sw=True, bk=128), "gfx950"),
+        67: (S(problem=_p(), spx=True), "gfx950"),
+        68: (S(problem=_p(), hcw=True), "gfx950"),
+        69: (S(problem=_p(), pf=7), "gfx950"),
+        70: (S(problem=_p(), bx=192, cs=2, bk=256), "gfx950"),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

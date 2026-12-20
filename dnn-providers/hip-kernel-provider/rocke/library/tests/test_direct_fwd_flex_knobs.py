@@ -154,6 +154,20 @@ _FWD_ROWS = [
     ("split3", dict(C=192), dict(bk=192, split_c=3)),
     ("split6_s2", dict(C=384, stride=2), dict(bk=128, split_c=6)),
     ("split16", dict(C=1024, H=9, W=11), dict(split_c=16)),
+    # register budget, cold-start prefetch, split-C chunk interleave, look-ahead
+    # waits, prefetch depth, 192-pixel tiles
+    ("rb1", dict(C=512, K=96), dict(rb=1)),
+    ("rb2_bk128", dict(C=512, K=96), dict(rb=2, bk=128)),
+    ("cold_pf1_sw", dict(C=512, K=96), dict(sw=True, bk=128, cold_pf=1)),
+    ("spx_split2", dict(C=512, K=96), dict(split_c=2, spx=True)),
+    ("hcw_cs2", dict(C=512, K=96), dict(cs=2, bx=128, bk=256, hcw=True)),
+    ("pf1", dict(C=512, K=96), dict(pf=1)),
+    ("pf2_split2", dict(C=512, K=96), dict(pf=2, split_c=2, bk=128)),
+    ("pf4_cs4", dict(C=512, K=96), dict(pf=4, cs=4, bx=128, bk=128)),
+    ("pf5_cs2", dict(C=512, K=96), dict(pf=5, cs=2, bx=128, bk=256)),
+    ("bx192_bk128", dict(C=512, K=96), dict(bx=192, bk=128)),
+    ("bx192_xt8", dict(C=512, K=96), dict(bx=192, bk=256, xt8=True)),
+    ("bx192_split2_sw", dict(C=512, K=96), dict(bx=192, bk=256, split_c=2, sw=True)),
 ]
 
 # Own-filter rows (wt): the kernel reads a dgrad's filter as it is, so these
@@ -161,6 +175,10 @@ _FWD_ROWS = [
 # the dgrad's channel counts are swapped.
 _WT_ROWS = [
     ("wt", dict(), dict(wt=True)),
+    ("rb3_sw", dict(C=512, K=96), dict(rb=3, wt=True, sw=True)),
+    ("cold_pf1_sw_xcd", dict(C=512, K=96), dict(sw=True, wt=True, bk=128, cold_pf=1, xcd=True)),
+    ("pf3_sw", dict(C=512, K=96), dict(pf=3, wt=True, sw=True)),
+    ("pf6_bk128", dict(C=512, K=96), dict(pf=6, wt=True, bk=128)),
     ("wt_split3", dict(C=192), dict(bk=192, wt=True, split_c=3)),
     ("wt_bx128", dict(), dict(bx=128, bk=128, wt=True)),
     ("wt_xt8_c_tail", dict(C=200), dict(wt=True, xt8=True, c_tail=True)),
@@ -196,6 +214,12 @@ _TRANSPOSED_ROWS = [
 # problem is the dgrad's: H / W are dX's, cpg is dX's channels, kpg dY's.
 _DS_ROWS = [
     ("s2_3x3_wt", dict(stride=2, C=256, K=128), dict(bx=128, bk=128, wt=True)),
+    ("s2_3x3_wt_cold_pf1", dict(stride=2, C=128, K=128), dict(wt=True, bk=128, cold_pf=1)),
+    (
+        "s2_3x3_wt_bx128_cold_pf2",
+        dict(stride=2, C=128, K=128),
+        dict(wt=True, bx=128, bk=128, cold_pf=2),
+    ),
     (
         "s2_3x3_p0_wt",
         dict(stride=2, PAD=0, C=256, K=128),
@@ -348,7 +372,7 @@ def test_knob_class_reasons():
         return fwd_flex_mfma_reason(FwdFlexMfmaSpec(problem=problem, **knobs), arch)
 
     assert "bk must be 64, 128, 192 or 256" in why(bk=96)
-    assert "bx must be 256, or 128 with bk 128 / 256" in why(bx=64)
+    assert "bx must be 256, 192, or 128 with bk 128 / 256" in why(bx=64)
     assert "cs must be 1, 2 or 4" in why(cs=3)
     assert "tap count must be a multiple of 3" in why(
         problem=_problem(KH=2, KW=2, PAD=0), bx=128, cs=2
@@ -360,7 +384,7 @@ def test_knob_class_reasons():
     assert "cs 4: C must be a multiple of 64 and >= 256" in why(
         bx=128, bk=128, cs=4, split_c=2
     )
-    assert "xt8: bx 256, bk 128 / 256, cs 1 only" in why(bx=128, xt8=True)
+    assert "xt8: bx 256 / 192, bk 128 / 256, cs 1 only" in why(bx=128, xt8=True)
     assert "grp: grouped problems only" in why(grp=True)
     assert "grp: cs 1 and split_c 1" in why(
         problem=_problem(C=64, K=64, groups=4), bk=64, grp=True, split_c=2
@@ -990,6 +1014,43 @@ def test_forward_knob_class_matches_the_reference(row, dtype):
         _fold(spec.split_c, dtype, p, ws, y)
     ref = direct_fwd_reference(p, storage.decode(x, dtype), storage.decode(w, dtype))
     _check(y, y_shape, dtype, ref)
+
+
+# onchw rows: the kernel stores y as NCHW (the engines' NCHW graphs skip the
+# output transpose). (id, problem kwargs, knobs).
+_ONCHW_ROWS = [
+    ("onchw", dict(C=512, K=96), dict(onchw=True)),
+    ("onchw_cs2", dict(C=512, K=96), dict(onchw=True, cs=2, bx=128, bk=256)),
+    ("onchw_c_tail_bk128", dict(C=200, K=96), dict(onchw=True, bk=128, c_tail=True)),
+]
+
+
+def test_onchw_rows_are_valid():
+    for _, pkw, knobs in _ONCHW_ROWS:
+        for dtype in _DTYPES:
+            spec = FwdFlexMfmaSpec(problem=_problem(dtype=dtype, **pkw), **knobs)
+            assert fwd_flex_mfma_reason(spec) is None, (pkw, knobs)
+    bad = FwdFlexMfmaSpec(problem=_problem(C=512, K=96), onchw=True, split_c=2)
+    assert fwd_flex_mfma_reason(bad) is not None
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", _DTYPES)
+@pytest.mark.parametrize("row", _ONCHW_ROWS, ids=lambda r: r[0])
+def test_forward_nchw_output_matches_the_reference(row, dtype):
+    current_device_arch_in(("gfx950",), subject="the flex MFMA forward")
+    spec = _fwd_spec(row, dtype)
+    p = spec.problem
+    rng = np.random.default_rng(0)
+    x = stored_uniform(rng, (p.N, p.H, p.W, p.total_c), dtype)
+    w = stored_uniform(rng, (p.total_k, p.KH, p.KW, p.cpg), dtype)
+    y_shape = (p.N, p.total_k, p.Ho, p.Wo)
+    y = DeviceArray(poisoned(y_shape, dtype, 0xFF), dtype)
+    x_dev, w_dev = DeviceArray(x, dtype), DeviceArray(w, dtype)
+    art, (grid, block) = _compile(spec), spec.launch_geometry()
+    launch_direct_kernel(art, p, (x_dev, w_dev, y), grid=grid, block=block)
+    ref = direct_fwd_reference(p, storage.decode(x, dtype), storage.decode(w, dtype))
+    _check(y, y_shape, dtype, ref.transpose(0, 3, 1, 2))
 
 
 def _run_dgrad_through_forward(row, dtype, own_filter):

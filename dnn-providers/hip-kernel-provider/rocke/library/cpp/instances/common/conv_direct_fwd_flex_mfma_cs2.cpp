@@ -352,7 +352,8 @@ rocke_kernel_def_t*
      * (ops, or none) between them, the table entries of the next step's
      * copies (tap ent_next, or -1), then the MFMA phase. Returns the
      * entries (or NULL). */
-    auto step = [&](std::vector<V>& accs, int tap, const std::vector<Dma>& ops, int ent_next) {
+    const bool HCW = spec->hcw;
+    auto step = [&](std::vector<V>& accs, int tap, const std::vector<Dma>& ops, int ent_next, int g) {
         const int st = tap % 3;
         V e2 = ent_next >= 0 ? ent_of(ent_next) : NULL;
         std::vector<V> a(KT, (V)NULL), bb(kXT, (V)NULL);
@@ -397,7 +398,17 @@ rocke_kernel_def_t*
                 bb[i] = e.smem_load(st_s[st], c0, idx, io_type, 8);
             }
         }
-        rocke_b_s_waitcnt(b, -1, 0, -1);
+        if(HCW && g == 1)
+        {
+            /* hcw: group 1's copies of the step before land before the
+             * barrier that opens group 0's read of it (this step's stay in
+             * flight) */
+            rocke_b_s_waitcnt(b, nops, 0, -1);
+        }
+        else
+        {
+            rocke_b_s_waitcnt(b, -1, 0, -1);
+        }
         rocke_b_sched_barrier(b, 0);
         bar(b, 1);
         for(int xt = 0; xt < kXT; ++xt)
@@ -409,8 +420,16 @@ rocke_kernel_def_t*
             }
         }
         rocke_b_sched_barrier(b, 0);
-        /* this step's copies land before any wave's next memory phase */
-        rocke_b_s_waitcnt(b, 0, -1, -1);
+        if(!HCW)
+        {
+            /* this step's copies land before any wave's next memory phase */
+            rocke_b_s_waitcnt(b, 0, -1, -1);
+        }
+        else if(g == 0)
+        {
+            /* hcw: the copies of the step before (this step's stay in flight) */
+            rocke_b_s_waitcnt(b, nops, -1, -1);
+        }
         bar(b, 0);
         return e2;
     };
@@ -456,8 +475,18 @@ rocke_kernel_def_t*
             {
                 V it = e.addi(t0, 512 * j);
                 V wp = e.divi(it, 256); /* the region's wave position (xi, ki) */
-                V row = e.modi(e.divi(it, 16), 16);
-                V k8 = e.modi(it, 16);
+                V row, k8;
+                if(spec->onchw)
+                {
+                    /* 16 neighbouring lanes: 16 pixels of one channel group */
+                    row = e.modi(it, 16);
+                    k8 = e.modi(e.divi(it, 16), 16);
+                }
+                else
+                {
+                    row = e.modi(e.divi(it, 16), 16);
+                    k8 = e.modi(it, 16);
+                }
                 std::vector<V> sums;
                 for(int hh = 0; hh < 2; ++hh)
                 {
@@ -478,7 +507,41 @@ rocke_kernel_def_t*
                 V k = e.add(ka, e.add(kb, e.muli(k8, 8)));
                 V xok = e.lt(x, NX);
                 V ok = e.land(xok, e.lt(k, K));
-                if(SP == 1)
+                if(spec->onchw)
+                {
+                    /* NCHW: element (n, k, p) at (n K + k) HW + p, 16-bit stores */
+                    V lo = rocke_b_vec_bitcast(b, rocke_dconv_trunc_f32(b, bf16, sums[0]), i32x2);
+                    V hi = rocke_b_vec_bitcast(b, rocke_dconv_trunc_f32(b, bf16, sums[1]), i32x2);
+                    V w[4];
+                    w[0] = rocke_b_vec_extract(b, lo, 0);
+                    w[1] = rocke_b_vec_extract(b, lo, 1);
+                    w[2] = rocke_b_vec_extract(b, hi, 0);
+                    w[3] = rocke_b_vec_extract(b, hi, 1);
+                    V val = rocke_b_vec_bitcast(b, rocke_b_vec_pack(b, w, 4, i32_t), half8);
+                    V on_n = e.div(x, hw);
+                    V ea = e.add(e.mul(on_n, K), k);
+                    V eb = e.mul(ea, hw);
+                    V ec = e.sub(x, e.mul(on_n, hw));
+                    V e0 = e.add(eb, ec);
+                    for(int jj = 0; jj < 8; ++jj)
+                    {
+                        V xo = e.lt(x, NX);
+                        V kj = e.addi(k, jj);
+                        V okj = e.land(xo, e.lt(kj, K));
+                        V jh = e.mul(e.ci(jj), hw);
+                        V offj = e.select(okj, e.mul(e.add(e0, jh), c2), oob);
+                        V el = rocke_b_vec_extract(b, val, jj);
+                        if(bf16)
+                        {
+                            rocke_b_buffer_store_bf16(b, d_rsrc, offj, c0, el);
+                        }
+                        else
+                        {
+                            rocke_b_buffer_store_f16(b, d_rsrc, offj, c0, el);
+                        }
+                    }
+                }
+                else if(SP == 1)
                 {
                     V lo = rocke_b_vec_bitcast(b, rocke_dconv_trunc_f32(b, bf16, sums[0]), i32x2);
                     V hi = rocke_b_vec_bitcast(b, rocke_dconv_trunc_f32(b, bf16, sums[1]), i32x2);
@@ -518,8 +581,9 @@ rocke_kernel_def_t*
              * free; a wave's table rows are its own */
             build_tab(info["tx"]);
             V cb0 = e.muli(ch0, kCK * 2);
-            /* group 1 also stages its half of step 1 */
-            for(int m = 0; m < (g == 1 ? 2 : 1); ++m)
+            /* group 1 (hcw: both) also stages its half of step 1 */
+            const int LA = HCW ? 2 : 1 + g; /* copies of step + LA during a step */
+            for(int m = 0; m < (g == 1 || HCW ? 2 : 1); ++m)
             {
                 V en = ent_of(m);
                 rocke_b_s_waitcnt(b, -1, 0, -1);
@@ -528,7 +592,7 @@ rocke_kernel_def_t*
                     dma_lds_at(b, op.rsrc, op.base, op.imm, op.voff, op.soff);
                 }
             }
-            V ent = ent_of(1 + g); /* the first step's copies (tap 1 + g of each chunk) */
+            V ent = ent_of(LA); /* the first step's copies (tap LA of each chunk) */
             rocke_b_s_waitcnt(b, 0, 0, -1);
             rocke_b_s_barrier_bare(b);
             if(g == 1)
@@ -556,10 +620,11 @@ rocke_kernel_def_t*
                                  V en = ent;
                                  for(int tp = 0; tp < RS; ++tp)
                                  {
-                                     const int tt = tp + 1 + g;
+                                     const int tt = tp + LA;
                                      std::vector<Dma> ops
                                          = dma_ops(en, tt < RS ? chb : chn, tt % RS, wo, tt % 3);
-                                     en = step(l, tp, ops, tp + 1 < RS ? (tp + 2 + g) % RS : -1);
+                                     en = step(
+                                         l, tp, ops, tp + 1 < RS ? (tp + 1 + LA) % RS : -1, g);
                                  }
                                  return l;
                              });
@@ -572,13 +637,13 @@ rocke_kernel_def_t*
             V en = ent;
             for(int tp = 0; tp < RS; ++tp)
             {
-                const int tt = tp + 1 + g;
+                const int tt = tp + LA;
                 std::vector<Dma> ops;
                 if(tt < RS)
                 {
                     ops = dma_ops(en, chb, tt, wo, tt % 3);
                 }
-                en = step(la, tp, ops, tp + 2 + g < RS ? tp + 2 + g : -1);
+                en = step(la, tp, ops, tp + 1 + LA < RS ? tp + 1 + LA : -1, g);
             }
             rocke_b_s_setprio(b, 0);
             if(g == 0)
@@ -591,18 +656,20 @@ rocke_kernel_def_t*
         });
     };
 
-    V top_c = e.eq(e.divi(wave, 4), c0);
-    rocke_if_else_t top = rocke_b_scf_if_else(b, top_c);
-    if(top.then_region == NULL || top.else_region == NULL)
-    {
-        return NULL;
-    }
-    rocke_b_region_enter(b, top.then_region);
-    run(0);
-    rocke_b_region_leave(b);
-    rocke_b_region_enter(b, top.else_region);
-    run(1);
-    rocke_b_region_leave(b);
+    pf_split(b, spec, &P, G, nch, tid, [&]() {
+        V top_c = e.eq(e.divi(wave, 4), c0);
+        rocke_if_else_t top = rocke_b_scf_if_else(b, top_c);
+        if(top.then_region == NULL || top.else_region == NULL)
+        {
+            return;
+        }
+        rocke_b_region_enter(b, top.then_region);
+        run(0);
+        rocke_b_region_leave(b);
+        rocke_b_region_enter(b, top.else_region);
+        run(1);
+        rocke_b_region_leave(b);
+    });
     return rocke_ir_builder_ok(b) ? b->kernel : NULL;
 }
 

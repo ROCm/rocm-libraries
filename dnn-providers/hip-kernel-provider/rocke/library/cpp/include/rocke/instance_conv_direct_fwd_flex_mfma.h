@@ -54,6 +54,13 @@ extern "C" {
  *      bx: int = 256                # pixels per block tile (256 or 128)
  *      cs: int = 1                  # in-block reduction split (1, 2 or 4)
  *      wt, ds, h1, zf, k_tail, flat, xt8, grp, sw: bool
+ *      onchw: bool                  # WIP: the output stored NCHW (cs 1 / 2)
+ *      rb: int = 0                  # WIP register budget bits (1: min-register
+ *                                   # scheduler, 2: lane bases at each use)
+ *      cold_pf: int = 0             # WIP cold-robust loads (1: sw, 2: ds)
+ *      spx: bool                    # WIP split-C piece-major XCD-local walk
+ *      hcw: bool                    # WIP cs 2 counted waits
+ *      pf: int = 0                  # WIP cold-robust weight prefetch (1..6)
  *      name: str = "fwd_flex_mfma"
  *      wave_size: int = 64
  * ===================================================================== */
@@ -66,7 +73,7 @@ typedef struct rocke_fwd_flex_mfma_spec
               * XCD runs, 3 no per-round rotation) */
     bool kmaj; /* WIP: K-major tile order (needs xcd) */
     bool c_tail; /* WIP: C % 64 != 0 (C % 8 == 0) */
-    int bx; /* default 256; 128 for small outputs */
+    int bx; /* default 256; 128 for small outputs; 192 (cs 1) an exact fit */
     int cs; /* default 1; 2 or 4: in-block reduction split */
     bool wt; /* WIP: B is a dgrad's own KRSC filter */
     bool ds; /* WIP: a strided dgrad in one launch (needs wt) */
@@ -80,6 +87,15 @@ typedef struct rocke_fwd_flex_mfma_spec
     bool sw; /* WIP: the taps of a chunk unrolled */
     const char* name; /* default "fwd_flex_mfma" */
     int wave_size; /* default 64 */
+    bool onchw; /* WIP: the epilogue stores the output NCHW (cs 1 / 2, split_c 1) */
+    int rb; /* WIP register budget bits (0: off; 1: min-register scheduler;
+             * 2: cs 1, the lane-derived LDS bases formed at each use) */
+    int cold_pf; /* WIP cold-robust loads (0: off; 1: sw, a third LDS stage;
+                  * 2: the ds cursor walk, four stages) */
+    bool spx; /* WIP split-C item order: piece-major, XCD-local runs */
+    bool hcw; /* WIP cs 2 counted waits (three-stage look-ahead of two) */
+    int pf; /* WIP cold-robust weight prefetch by the blocks past the compute
+             * ones (0: off; 1..6, see the Python spec) */
 } rocke_fwd_flex_mfma_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -91,15 +107,16 @@ int rocke_fwd_flex_mfma_threads_per_block(const rocke_fwd_flex_mfma_spec_t* spec
 /* spec.items() -> ceil(N * Ho * Wo / bx) * groups * ceil(kpg / bk) * split_c
  * (ds: phases * ceil(phase pixels / bx) * ceil(total_c / bk) * split_c). */
 long long rocke_fwd_flex_mfma_items(const rocke_fwd_flex_mfma_spec_t* spec);
-/* spec.grid() -> (min(items, 256), 1, 1): the persistent grid. */
+/* spec.grid() -> (min(items, 256), 1, 1): the persistent grid (pf: 256). */
 void rocke_fwd_flex_mfma_grid(const rocke_fwd_flex_mfma_spec_t* spec, int grid[3]);
 /* spec.workspace_bytes -> 0, or 4 * split_c * N * Ho * Wo * total_k
  * (ds: 4 * split_c * N * H * W * total_c). */
 long long rocke_fwd_flex_mfma_workspace_bytes(const rocke_fwd_flex_mfma_spec_t* spec);
 
 /* kernel_name(): kernel_name_join(name, f{KH}x{KW}, p{PAD}x{PAD_W}, s{stride},
- * d{dil_h}x{dil_w}, k{bk}, sc{split_c}, [x{bx}], flags bf16, xcd, km, ct,
- * cs4, cs2, wt, ds, h1, zf, kx, fr, x8, gr, sw). */
+ * d{dil_h}x{dil_w}, k{bk}, sc{split_c}, [x{bx}], [zl{zl}], [rb{rb}],
+ * [cp{cold_pf}], [pf{pf}], flags bf16, xcd, xc2, xr0, km, ct, cs4, cs2, wt, ds,
+ * h1, zf, kx, fr, x8, gr, sw, on, spx, hcw). */
 rocke_status_t rocke_fwd_flex_mfma_kernel_name(const rocke_fwd_flex_mfma_spec_t* spec,
                                                char* out,
                                                size_t out_cap);
