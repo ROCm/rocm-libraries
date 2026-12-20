@@ -821,4 +821,24 @@ TYPED_TEST(ComplexExpandDevice, SpecialValuesMatchHost)
     }
 }
 
+// Numbers whose products are not exact, so that every rounding counts: the device gives the
+// host's bits, in groups (176 numbers) and one at a time (177). It would not if the compiler
+// changed Kahan's form on the device, for example by fusing a product into another operation.
+TYPED_TEST(ComplexExpandDevice, InexactProductsMatchHost)
+{
+    using T = TypeParam;
+    using C = complex_t<T>;
+    std::vector<C> values;
+    for(int i = 0; i < 353; ++i)
+    {
+        values.push_back(
+            C{T{1} / static_cast<T>(3 + i), static_cast<T>(i + 1) / T{7} - T{9} / T{11}});
+    }
+    const C alpha{T{1} / T{3}, T{-7} / T{10}};
+    check_expand<T>(
+        {.len = {176}, .in = {1}, .out = {1}, .width_f32 = 4, .width_f64 = 2}, alpha, values);
+    check_expand<T>(
+        {.len = {177}, .in = {1}, .out = {1}, .width_f32 = 1, .width_f64 = 1}, alpha, values);
+}
+
 } // namespace
