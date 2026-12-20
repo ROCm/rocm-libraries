@@ -815,6 +815,10 @@ struct Step
     int64_t block;
     std::array<Buffer, 3> buffers;
     std::vector<int32_t> values;
+    /// A batch-slice launch's windows of dY and X (byte offset and bytes of each: dY
+    /// offset, dY bytes, X offset, X bytes); std::nullopt binds them whole. Not part of the
+    /// adapter's plan (serializePlan): only batchSplitPlan sets it.
+    std::optional<std::array<int64_t, 4>> window = std::nullopt;
 };
 
 struct Workspace
@@ -1179,12 +1183,32 @@ inline std::optional<int64_t>
     return bytes;
 }
 
+/// GFX942_TWO_STAGE_NUMERICS_CHAIN / _MAX_SPLIT_K (dispatch.grouped_convolution): each
+/// Stage 1 slice sums its share of the reduction (N * Ho * Wo) in fp32 before adding it
+/// into the workspace. On a long reduction a dW element near zero is the difference of
+/// running sums far larger than itself, and a long slice rounds them past the 16-bit
+/// tolerance of a float64 reference. Measured on MI300X: slices of at most 2048 reduction
+/// rows keep every such element in tolerance, up to 1024 slices (more slices add their own
+/// rounding in the workspace).
+constexpr int64_t TWO_STAGE_NUMERICS_CHAIN = 2048;
+constexpr int64_t TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024;
+
+/// gfx942_two_stage_numerics_floor: the smallest two-stage degree whose slices sum at most
+/// TWO_STAGE_NUMERICS_CHAIN rows of a @p reduction (N * Ho * Wo) long reduction, capped at
+/// TWO_STAGE_NUMERICS_MAX_SPLIT_K.
+inline int64_t twoStageNumericsFloor(int64_t reduction)
+{
+    return std::min(TWO_STAGE_NUMERICS_MAX_SPLIT_K,
+                    std::max<int64_t>(1, ceilDiv(reduction, TWO_STAGE_NUMERICS_CHAIN)));
+}
+
 /// gfx942_conv_wgrad_aot_split_k for a two-stage binary: resolve_conv_split_k("wgrad",
 /// reduction="workspace", allow_unsplit=False). A scratch that leaves i32 has no degree
 /// (std::nullopt; Python raises). Otherwise _rule over the CK formula (fed the fp32 dW the
 /// workspace accumulates, so no 16-bit atomic cap): the degree clamped to the z budget,
 /// which on gfx942 may be 1 -- the CK formula does not refuse a single K tile the way
-/// gfx950's cost model does; the extra slices add zeros.
+/// gfx950's cost model does; the extra slices add zeros. On a long reduction the degree is
+/// raised to the numerics floor (twoStageNumericsFloor).
 inline std::optional<int64_t>
     resolveTwoStageSplitK(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
 {
@@ -1202,7 +1226,8 @@ inline std::optional<int64_t>
                                            instance.tileN,
                                            gridGroups,
                                            instance.warpM * instance.warpN * WAVE_SIZE);
-    return std::max<int64_t>(1, std::min(requested, zCap));
+    const auto floor = twoStageNumericsFloor(p.n * g.ho * g.wo);
+    return std::max<int64_t>(1, std::min(std::max(requested, floor), zCap));
 }
 
 /// gfx942_conv_wgrad_aot_split_k: resolve_conv_split_k("wgrad", reduction="atomic",
@@ -1887,6 +1912,128 @@ inline std::optional<Plan> instancePlan(const Problem& problem, const AotInstanc
         return directPlan(problem, *instance.direct);
     }
     return std::nullopt;
+}
+
+// ---- batch slices ----------------------------------------------------------------------
+
+/// Whether @p instance is a single-stage split-K binary: its packed 16-bit atomic epilogue
+/// adds each split's partial sums into the 16-bit dW, rounding once per split.
+inline bool usesPacked16BitAtomic(const ImplicitInstance& instance)
+{
+    return !instance.twoStage && instance.splitK != 1;
+}
+
+/// The images per batch slice of a problem whose dY or X passes the i32 kernel ABI as a
+/// whole (deriveGeometry refuses it) while one image fits: the slices are balanced, each
+/// within the ABI. std::nullopt when the whole problem fits or one image does not.
+inline std::optional<int64_t> batchSliceImages(const Problem& p)
+{
+    if(p.n < 2 || deriveGeometry(p))
+    {
+        return std::nullopt;
+    }
+    auto one = p;
+    one.n = 1;
+    const auto g = deriveGeometry(one);
+    if(!g)
+    {
+        return std::nullopt;
+    }
+    const auto perImage = std::max(g->tensorBytes[0], g->tensorBytes[1]);
+    const auto slices = ceilDiv(p.n, I32_MAX / perImage);
+    return ceilDiv(p.n, slices);
+}
+
+/// An instance's plan on a batch that passes the i32 kernel ABI (batchSliceImages): its
+/// plan on each slice of images, as a problem of its own, with the compute steps run once
+/// per slice over windows of dY and X and the helper steps once at the end. Images are
+/// independent, so the slices compute what one launch would. Served only where the slices
+/// add into one accumulator: a single-launch plan that atomically adds into a zeroed dW,
+/// or a plan whose compute steps add into a zeroed workspace that its helper then folds or
+/// casts into dW. Every slice must lay out the same workspace and helper steps.
+inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& instance)
+{
+    const auto images = batchSliceImages(p);
+    // A packed 16-bit atomic instance rounds dW once per split, and the slices would add
+    // their own roundings: only the instances that round dW once run sliced.
+    if(!images || (instance.implicit && usesPacked16BitAtomic(*instance.implicit)))
+    {
+        return std::nullopt;
+    }
+    std::optional<Plan> out;
+    size_t helpers = 0;
+    for(int64_t n0 = 0; n0 < p.n; n0 += *images)
+    {
+        auto sub = p;
+        sub.n = std::min(*images, p.n - n0);
+        auto plan = instancePlan(sub, instance);
+        if(!plan || plan->steps.empty())
+        {
+            return std::nullopt;
+        }
+        size_t compute = 0;
+        while(compute < plan->steps.size() && plan->steps[compute].kernel == PlanKernel::SELF)
+        {
+            ++compute;
+        }
+        const bool atomicDw = plan->zeroDw && !plan->zeroWs && plan->steps.size() == 1
+                              && compute == 1 && plan->workspaces.empty();
+        const bool accumulatingWs
+            = plan->zeroWs && !plan->zeroDw && compute >= 1 && compute < plan->steps.size();
+        if(!atomicDw && !accumulatingWs)
+        {
+            return std::nullopt;
+        }
+        const auto& g = plan->geometry;
+        const auto dyImage = g.tensorBytes[0] / sub.n;
+        const auto xImage = g.tensorBytes[1] / sub.n;
+        for(size_t i = 0; i < compute; ++i)
+        {
+            auto& step = plan->steps[i];
+            if(step.buffers[0] != Buffer::DY || step.buffers[1] != Buffer::X)
+            {
+                return std::nullopt;
+            }
+            step.window = std::array<int64_t, 4>{
+                n0 * dyImage, sub.n * dyImage, n0 * xImage, sub.n * xImage};
+        }
+        if(!out)
+        {
+            out = Plan{p, g, {}, plan->workspaces, plan->zeroDw, plan->splitK, plan->zeroWs};
+            out->steps = plan->steps;
+            helpers = plan->steps.size() - compute;
+            continue;
+        }
+        // The same workspace and helper steps as the first slice's.
+        if(plan->steps.size() - compute != helpers
+           || plan->workspaces.size() != out->workspaces.size())
+        {
+            return std::nullopt;
+        }
+        for(size_t i = 0; i < plan->workspaces.size(); ++i)
+        {
+            const auto& a = plan->workspaces[i];
+            const auto& b = out->workspaces[i];
+            if(a.name != b.name || a.offset != b.offset || a.bytes != b.bytes)
+            {
+                return std::nullopt;
+            }
+        }
+        const auto tail = out->steps.end() - static_cast<std::ptrdiff_t>(helpers);
+        for(size_t i = 0; i < helpers; ++i)
+        {
+            const auto& a = plan->steps[compute + i];
+            const auto& b = *(tail + static_cast<std::ptrdiff_t>(i));
+            if(a.kernel != b.kernel || a.abi != b.abi || a.grid != b.grid || a.block != b.block
+               || a.buffers != b.buffers || a.values != b.values)
+            {
+                return std::nullopt;
+            }
+        }
+        const auto computeEnd = plan->steps.begin() + static_cast<std::ptrdiff_t>(compute);
+        out->steps.insert(tail, plan->steps.begin(), computeEnd);
+    }
+    return out;
 }
 
 // ---- the deterministic fallback order --------------------------------------------------
