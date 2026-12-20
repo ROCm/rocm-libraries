@@ -475,10 +475,14 @@ def _out_hw(s: ConvShape) -> tuple[int, int]:
     )
 
 
-def _far_pad_read(size: int, filt: int, stride: int, pad: int, dil: int) -> bool:
-    """Whether the last output's window ends on the last padding element (it
-    reads the far padding as far as the near side is padded)."""
-    return pad == 0 or (size + 2 * pad - (filt - 1) * dil - 1) % stride == 0
+def _far_edge(size: int, filt: int, stride: int, pad: int, dil: int) -> bool:
+    """Whether the far edge of the axis is one a kernel can get wrong: with
+    padding, the last output's window ends on the last padding element (it
+    reads the far padding as far as the near side is padded); without, at a
+    stride above one, the last rows lie past every window (their gradient
+    is zero, and someone has to write it)."""
+    rest = (size + 2 * pad - (filt - 1) * dil - 1) % stride
+    return rest == 0 if pad else stride == 1 or rest != 0
 
 
 #: Asymmetric geometries tried for an instance the dispatcher admits on any
@@ -523,7 +527,8 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
       image tiled with a full tile and a halo of real rows after it (a tail
       or halo path the batch axis alone never reaches);
     * a split-capable wgrad binary launched split;
-    * the far padding read on both axes, and distinct H and W.
+    * the far edge of both axes reached (:func:`_far_edge`), and distinct H
+      and W.
     """
     ident = instance.identity
     direction = instance.direction
@@ -585,13 +590,29 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
             )
         )
         if direction != "wgrad":
-            # GEMM rows of one image: output pixels (fwd) or input pixels (dgrad).
-            def image_rows(s: ConvShape) -> bool:
-                h, w = _out_hw(s) if direction == "fwd" else (s.Hi, s.Wi)
-                return h * w > tm + w + 1
+            # GEMM rows of one image (output pixels of fwd, input pixels of
+            # dgrad): a full M tile with the row below it and one more pixel
+            # still in the image, the tile ending inside an image row.
+            def gemm_hw(s: ConvShape) -> tuple[int, int]:
+                return _out_hw(s) if direction == "fwd" else (s.Hi, s.Wi)
 
             rules.append(
-                _Rule("image rows", image_rows, lambda s: _grown(s, ["Hi", "Wi"]))
+                _Rule(
+                    "image rows",
+                    lambda s: gemm_hw(s)[0] * gemm_hw(s)[1] > tm + gemm_hw(s)[1] + 1,
+                    lambda s: _grown(s, ["Hi", "Wi"]),
+                )
+            )
+            rules.append(
+                _Rule(
+                    "tile inside a row",
+                    lambda s: tm % gemm_hw(s)[1] != 0,
+                    lambda s: (
+                        taller
+                        for narrower in _nudged(s, ["Wi"], by=4)
+                        for taller in (narrower, *_grown(narrower, ["Hi"], 8))
+                    ),
+                )
             )
     else:
         knobs = _knobs(instance)
@@ -636,9 +657,9 @@ def _rules(instance: ConvInstance) -> list[_Rule]:
         )
     rules.append(
         _Rule(
-            "far padding",
-            lambda s: _far_pad_read(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
-            and _far_pad_read(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
+            "far edge",
+            lambda s: _far_edge(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+            and _far_edge(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
             lambda s: (
                 replace(s, Hi=s.Hi + dh, Wi=s.Wi + dw)
                 for dh in (0, -1, 1, -2, 2, -3, 3)
@@ -728,7 +749,7 @@ def smallest_shapes(instance: ConvInstance) -> list[ConvShape]:
     reduction loop of two iterations or more, ``cpg != kpg``, asymmetric
     geometry where the family takes any, partial channel tiles, row tiles
     within one image, a split-K launch of a split-capable wgrad binary, the
-    far padding read, distinct H and W. It is grown from the probe to have
+    far edges reached, distinct H and W. It is grown from the probe to have
     them, then shrunk as far as they hold.
 
     Raises :class:`InstanceShapeError` naming why when none can be derived

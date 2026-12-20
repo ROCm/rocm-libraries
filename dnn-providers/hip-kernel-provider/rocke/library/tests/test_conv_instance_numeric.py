@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -171,8 +172,9 @@ def test_second_shape_reaches_past_the_first_tile():
     """The paths a smallest shape never enters: a K loop past its first
     tile, an input channel offset with ``cpg != kpg``, one axis' stride or
     dilation used on the other, a split-K launch, a second channel chunk, a
-    second row tile of one image. Each planted in a kernel passed on the
-    smallest shapes."""
+    second row tile of one image, a tile's halo row, the rows past every
+    filter window. Each planted in a kernel passed on the smallest shapes
+    (the last is a real gap of the patch dgrad instances)."""
     # Implicit-GEMM forward with a K tile wider than a 3x3 tap of one channel.
     inst = _first(
         "gfx950",
@@ -205,6 +207,22 @@ def test_second_shape_reaches_past_the_first_tile():
     )
     s = ci.smallest_shapes(inst)[-1]
     assert s.C > json.loads(inst.identity.knobs)["ck"], s.short()
+
+    # Implicit-GEMM dgrad: a full M tile ending inside an image row with the
+    # next row in the image; at stride 2 without padding, input rows past
+    # every filter window (their dX is zero and has to be written).
+    for inst in ci.catalog_instances("gfx950", "dgrad"):
+        if inst.algorithm != "implicit_gemm":
+            continue
+        s = ci.smallest_shapes(inst)[-1]
+        if inst.record.get("dy_halo"):
+            tm = inst.identity.tile_m
+            assert s.Hi * s.Wi > tm + s.Wi + 1 and tm % s.Wi, (inst.id, s.short())
+        if inst.record.get("patch") and ci.admits(inst, replace(s, Wi=s.Wi + 1))[0]:
+            assert (s.Hi - s.Y) % s.stride_h or (s.Wi - s.X) % s.stride_w, (
+                inst.id,
+                s.short(),
+            )
 
     # Windowed depthwise dgrad: two row tiles of one image.
     inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
