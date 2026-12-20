@@ -2,22 +2,36 @@
 
 jitKC ([README](../jitkc/README.md)) is a core library: it compiles kernels and ships none. Every engine whose
 kernels it compiles lives in the provider, in a directory of its own, and registers itself with one file,
-`hkp_engine.cmake`. Adding an engine edits no shared file: no engine list, pack table or order-rule table.
+`hkp_engine.cmake`. Adding an engine edits no engine list and no pack table.
 
 The whole mechanism is gated by `HIPKERNELPROVIDER_ENABLE_JITKC` alone. No option gates a family or an operation.
-With the option off, the provider builds exactly as without jitKC.
+With the option off, the provider builds exactly as without jitKC. `src/tests/scripts/check_jitkc_isolation.py`
+checks that jitKC appears only behind that gate and that the provider uses it only as a package. It runs as a
+pre-commit hook and as the CTest test `hkp_jitkc_isolation`.
 
 ## Directory convention
 
 | Path | Holds |
 |---|---|
 | `src/engines/jitkc/<family>/.../<engine>/` | One product engine: `hkp_engine.cmake`, its host code, `DESIGN.md`, and its kernels under `kernels/<kernel>/` (descriptor, kernel file, catalog, goldens). A family may nest deeper (`conv/<family>/<engine>/`); its shared host code sits in `<family>/common/` (see [Shared family code](#shared-family-code)). |
+| `src/engines/jitkc/adapter/` | The generic adapter that matches, loads and launches jitKC kernels (`JitkcKernelCode`), and the pack interface every engine uses (`JitkcEnginePacks.hpp`, `JitkcFamilyPack.hpp`). |
+| `src/engines/jitkc/tools/` | `hkp_jitkc_stage.py`, which stages each engine's catalog into the product content root. |
+| `src/tests/engines/jitkc/` | The adapter's tests, the prerequisite tests and the test environment (see [Engine tests](#engine-tests)). |
 | `src/tests/engines/jitkc/<family>/.../<engine>/` | That engine's unit tests: every `Test*.cpp` below `src/tests/engines/jitkc/` is built into the unit binary. |
 | `src/tests/engines/jitkc/<family>/kernel_trees/` | The family's kernel-tree tests: a `CMakeLists.txt` that tests the family's `kernels/` like any external kernel tree, through the jitKC package interface only (`jitkc/tests/kernel_tree` is the pattern). Added with `HIPKERNELPROVIDER_JITKC_TESTS`. |
-| `src/tests/engines/jitkc/test/<engine>/` | A test-only engine: `hkp_engine.cmake`, host code and tests together. Read only with `HIPKERNELPROVIDER_ENABLE_TESTS` and `HIPKERNELPROVIDER_JITKC_TESTS`. |
 
-`cmake/HkpJitkcAot.cmake` includes every `hkp_engine.cmake` below `src/engines/jitkc/` (and, with the test
-options, below `src/tests/engines/jitkc/test/`), in sorted path order, when the provider configures.
+`cmake/HkpJitkc.cmake` holds every jitKC CMake function of the provider. The provider's `CMakeLists.txt` calls its
+two entry points, each inside an `if(HIPKERNELPROVIDER_ENABLE_JITKC)` block:
+
+- `hkp_jitkc_configure()`, before `add_subdirectory(src)`, adds the jitKC package, includes every
+  `hkp_engine.cmake` below `src/engines/jitkc/` in sorted path order, compiles and stages each engine's catalog,
+  adds the kernel-tree tests, and registers the engines' lanes through the provider's lane-registrar hook (the
+  global property `HKP_LANE_REGISTRARS`, which `src/CMakeLists.txt` calls).
+- `hkp_jitkc_attach()`, after `add_subdirectory(src)`, builds the adapter and every pack's host code into the
+  plugin, links `jitkc::client`, stages `jitkc-worker` beside the plugin and installs it there
+  (`jitkc_host_worker`), and adds the jitKC tests to the unit binary.
+
+Its other functions are internal (`_hkp_jitkc_*`).
 
 ## What an engine provides
 
@@ -38,14 +52,19 @@ hkp_jitkc_pack(PACK <Pack> SOURCES <file>... [INCLUDE_DIRECTORIES <dir>...])
 
 | Argument | Meaning |
 |---|---|
-| `NAME` | `[a-z0-9_]+`, unique. The jitKC descriptor's `hipdnn.engine` must be `jitkc:<NAME>` (a test-only engine: `test:<NAME>`), or configure fails. |
+| `NAME` | `[a-z0-9_]+`, unique. The jitKC descriptor's `hipdnn.engine` must be `jitkc:<NAME>`, or configure fails. |
 | `DESCRIPTOR` | The engine's jitKC descriptor (`.jitkcd.json`): absolute, or relative to the `hkp_engine.cmake`. |
 | `AOT_SELECT` | `none`: JIT descriptors only, compiled at plan build. `defaults`: an AOT catalog of the vectors whose tuning knobs are at their defaults, the rest as JIT descriptors. `all`: an AOT catalog of every shipped vector. |
 | `ARTIFACT_FIELDS` | AOT catalogs only, default `ON`: the prebuilt descriptors carry `jitkc_artifact` and `jitkc_descriptor`, so the adapter can compile the same vector for a fused plan or another target. |
 | `ARCHS` | The engine's own architectures; `ALL` is every architecture jitKC and the build have. The catalog is compiled for the architectures in this set, in `JITKC_TARGETS` and in the build's `GPU_TARGETS`. |
-| `BUNDLES`, `CATEGORIES` | Product engines only. The integration-test bundles the engine's engine-pinned lane runs (`ConvolutionFwd`, `RMSNorm`, ...), and the test-categories YAML that labels the lane's tiers. Each lane gets a copy of the YAML that keeps only the engine's bundles. Without `BUNDLES` the engine has no lane. |
+| `BUNDLES`, `CATEGORIES` | The integration-test bundles the engine's engine-pinned lane runs (`ConvolutionFwd`, `RMSNorm`, ...), and the test-categories YAML that labels the lane's tiers. Each lane gets a copy of the YAML that keeps only the engine's bundles. Without `BUNDLES` the engine has no lane. |
 | `LANE_TOML` | Optional TOML appended to each of the engine's lane configurations: tolerance tables and test skips, with the evidence for each in a comment. |
 | `LANE_ENVIRONMENT` | Optional `VAR=value` entries added to the lanes' environment, for an engine that serves only when opted in. Every lane already sets `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1` (a missing or unrunnable `jitkc-worker` fails the JIT cases instead of declining them); do not repeat it here. |
+
+The build stages each catalog into the provider's product architecture content root, after the product pack
+(`src/engines/jitkc/tools/hkp_jitkc_stage.py`). The descriptor packer packs the prebuilt objects into an archive
+group of their own, `jitkc_<NAME>`. The JIT entries and the descriptor bundle sit beside them. The staging stamp and
+the record of the staged files live outside the content root.
 
 `hkp_jitkc_pack()` builds host code into the plugin. One of `SOURCES` (absolute, or relative to the
 `hkp_engine.cmake`) defines, inside namespace `hip_kernel_provider::kernel_ingestor_engine` and on a line of its own,
@@ -54,23 +73,21 @@ hkp_jitkc_pack(PACK <Pack> SOURCES <file>... [INCLUDE_DIRECTORIES <dir>...])
 JitkcEnginePack jitkcEnginePack<Pack>()
 ```
 
-returning a `JitkcEnginePack` (`src/engines/kernel_ingestor_engine/JitkcEnginePacks.hpp`):
+returning a `JitkcEnginePack` (`src/engines/jitkc/adapter/JitkcEnginePacks.hpp`):
 
 | Field | Meaning |
 |---|---|
 | `pack` | The pack's row in the pack table (`IngestorPack`): its label, the function that registers its native symbols (graph match, kernel match, score, dispatch handler, named by each descriptor's `hipdnn.symbols`) and its module-cache reset (`resetJitkcPrebuiltCaches` for a pack that loads through the jitKC adapter). |
 | `dispatchSymbols` | Every dispatch symbol the pack registers, one per engine. The dispatch-handler census test probes each. |
-| `orderRules` | The order rules its engines state (`EngineOrderRule{preferred, other}`). |
 
 Configure fails when no source of the pack defines that function. CMake generates `JitkcEnginePacks.inc`, one line
-per pack in label order, in the build tree; `jitkcEnginePacks()` reads it, and `ingestorPacks()` appends the packs
-after the provider's own rows. Every string a pack names is a literal.
+per pack in label order, in the build tree; `jitkcEnginePacks()` reads it, and `ingestorPacks()` adds the packs'
+rows after the provider's own rows, in an `#ifdef HIPDNN_ENGINE_JITKC` block of the pack table. Every string a pack
+names is a literal.
 
 The pack's label is derived from `PACK`, never written by hand: `jitkc:<PACK lower-cased>` (`Norm` is `jitkc:norm`).
-A test-only pack is named `Test<Name>` and labelled `test:<name lower-cased>` (`TestRownorm` is `test:rownorm`); a
-product pack's name does not start with `Test`. Every source of the pack gets its label as the string-literal
-compile definition `HKP_JITKC_PACK_LABEL`, which the pack passes to `jitkcFamilyPack()`, and
-`TestJitkcEngineRegistration` checks every pack's label against the rule.
+Every source of the pack gets its label as the string-literal compile definition `HKP_JITKC_PACK_LABEL`, which the
+pack passes to `jitkcFamilyPack()`.
 
 ## Shared family code
 
@@ -84,23 +101,22 @@ two packs list the same file, naming both.
 hkp_jitkc_pack(
     PACK Norm
     SOURCES JitkcNormPack.cpp                # defines jitkcEnginePackNorm()
-            common/NormProblem.cpp
-            rmsnorm/JitkcRmsNorm.cpp
-            layernorm/JitkcLayerNorm.cpp)
+            rmsnorm/JitkcRmsNorm.cpp)        # a new engine adds its source; shared code adds common/*.cpp
 
 # src/engines/jitkc/norm/rmsnorm/hkp_engine.cmake: one engine
 hkp_jitkc_engine(
     NAME rmsnorm
     DESCRIPTOR kernels/rmsnorm/rmsnorm.jitkcd.json
-    AOT_SELECT all
+    AOT_SELECT defaults
+    ARTIFACT_FIELDS ON
     ARCHS ALL
-    BUNDLES RMSNorm
+    BUNDLES RMSNorm RMSNormPointwise
     CATEGORIES jitkc_rmsnorm_test_categories_integration.yaml)
 ```
 
 Each engine's host file describes the engine with a `JitkcEngineDescription`
-(`src/engines/kernel_ingestor_engine/JitkcFamilyPack.hpp`): its name, its symbol registration, its module-cache
-reset, its dispatch symbols and its order rules. The family's pack file folds the descriptions into one pack with
+(`src/engines/jitkc/adapter/JitkcFamilyPack.hpp`): its name, its symbol registration, its module-cache reset and
+its dispatch symbols. The family's pack file folds the descriptions into one pack with
 `jitkcFamilyPack<...>(HKP_JITKC_PACK_LABEL)`:
 
 ```cpp
@@ -110,29 +126,28 @@ namespace hip_kernel_provider::kernel_ingestor_engine
 JitkcEngineDescription jitkcRmsNormEngine()
 {
     return JitkcEngineDescription{"jitkc:rmsnorm",
-                                  &registerRmsNormSymbols,
+                                  &registerSymbols,
                                   &resetJitkcPrebuiltCaches,
-                                  {"jitkc.rmsnorm.dispatch"},
-                                  {EngineOrderRule{RMS_NORM_FWD_ENGINE_NAME, "jitkc:rmsnorm"}}};
+                                  {DISPATCH_SYMBOL}};
 }
 }
 
 // JitkcNormPack.cpp
-#include "engines/kernel_ingestor_engine/JitkcFamilyPack.hpp"
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
+#include "engines/jitkc/adapter/JitkcFamilyPack.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 JitkcEngineDescription jitkcRmsNormEngine();
-JitkcEngineDescription jitkcLayerNormEngine();
 
 JitkcEnginePack jitkcEnginePackNorm()
 {
-    return jitkcFamilyPack<&jitkcRmsNormEngine, &jitkcLayerNormEngine>(HKP_JITKC_PACK_LABEL);
+    return jitkcFamilyPack<&jitkcRmsNormEngine>(HKP_JITKC_PACK_LABEL);
 }
 }
 ```
 
-The pack's dispatch symbols and order rules are the engines' own, concatenated in the listed order. Its
+The pack's dispatch symbols are the engines' own, concatenated in the listed order. Its
 registration registers the engines in that order, each into a symbol scope of its own: an engine whose
 registration throws is rolled back alone and logged, and its siblings stay registered (the pack's registration
 never throws). The failed engine's descriptors then name unregistered symbols, so it serves nothing, and the
@@ -142,9 +157,9 @@ the same symbol make the second fail. The pack's module-cache reset runs each di
 ## Engine tests
 
 Every `Test*.cpp` below `src/tests/engines/jitkc/` is built into the unit binary, `hip_kernel_provider_tests`.
-`hkp_jitkc_engine_test_definitions()` (`cmake/HkpJitkcAot.cmake`) gives that binary, for every engine an
-`hkp_jitkc_engine()` call registered (product and test-only), the engine's paths and arches as string-literal
-compile definitions, so no engine's tests hand-write them. `<NAME>` is the engine's `NAME` upper-cased.
+`cmake/HkpJitkc.cmake` gives that binary, for every engine an `hkp_jitkc_engine()` call registered, the engine's
+paths and arches as string-literal compile definitions, so no engine's tests hand-write them. `<NAME>` is the
+engine's `NAME` upper-cased.
 
 | Definition | Value |
 |---|---|
@@ -152,24 +167,46 @@ compile definitions, so no engine's tests hand-write them. `<NAME>` is the engin
 | `HKP_JITKC_ENGINE_DIR_<NAME>` | The directory of the engine's `hkp_engine.cmake` (absolute). |
 | `HKP_JITKC_AOT_ARCHS_<NAME>` | The architectures the engine's catalog compiled for, comma-separated; empty when none. |
 
-A test-only engine's definitions exist only in a build that reads it, so its tests check them with `#ifdef`.
+The binary also gets `JitkcTestEnvironment.cpp`, a GoogleTest environment. Before the first test it sets
+`JITKC_WORKER_PATH` to the `jitkc-worker` staged beside the plugin, unless the caller set it.
+
+The jitKC tests run in the provider's category suites. They also have CTest entries of their own, which carry
+their prerequisites as CTest fixtures (`TestJitkcPrerequisites.cpp`):
+
+| CTest test | Runs | Requires |
+|---|---|---|
+| `hkp_jitkc_prerequisite_worker` | `jitkc-worker` beside the plugin compiles a kernel (fixture `hkp_jitkc_worker`). | |
+| `hkp_jitkc_prerequisite_gpu` | A GPU is usable (fixture `hkp_jitkc_gpu`). | |
+| `hkp_jitkc_host_tests` | The host cases. | `hkp_jitkc_worker` |
+| `hkp_jitkc_device_tests` | The device cases, instantiated as `Standard/...` (standard tier). | `hkp_jitkc_worker`, `hkp_jitkc_gpu` |
+
+A missing prerequisite is one failing test that names it, and the tests that need it report as not run.
+
+The adapter's host cases (`TestJitkcPrebuilt.cpp`) cover its two descriptor shapes: a `kpack` entry that carries
+`jitkc_artifact` and `jitkc_descriptor`, and a `jitkc` entry. They use
+`rownorm`, a test kernel of jitKC that no engine ships, from the test-kernel directory the jitKC package exports
+(`JITKC_TEST_KERNELS_DIR`), and never load code. An engine's own tests cover its registration, its descriptor and
+its staged catalog, and on a GPU plan and execute graphs through the engine against a host reference (for
+`jitkc:rmsnorm`: `norm/rmsnorm/TestJitkcRmsNorm.cpp`, device suite `Standard/TestJitkcRmsNormOnDevice`).
 
 A family's kernel-tree tests live in `src/tests/engines/jitkc/<family>/kernel_trees/CMakeLists.txt`.
-`hkp_add_jitkc_kernel_trees()` adds every such file (sorted) with `add_subdirectory`, when
+`cmake/HkpJitkc.cmake` adds every such file (sorted) with `add_subdirectory`, when
 `HIPKERNELPROVIDER_ENABLE_JITKC` and `HIPKERNELPROVIDER_JITKC_TESTS` are on (the option that builds jitKC's own
 tests), into `<build>/jitkc_kernel_trees/<family>`. The tree sees what `find_package(jitkc)` provides: the
 `jitkc::` targets and functions, `JITKC_TOOLS_DIR`, `JITKC_ROOT` and `JITKC_ROCM_PATH`, plus `HKP_JITKC_ENGINES_DIR`.
 Start it with `if(NOT TARGET jitkc::jitkc) find_package(jitkc REQUIRED) endif()` so it also configures on its own
-against an installed jitKC. `src/tests/engines/jitkc/test/kernel_trees/` checks jitKC's test kernels this way.
+against an installed jitKC.
 
 ## Order rules
 
-A jitKC engine ranks after every shipped engine it overlaps until measurements justify otherwise. The pack states
-those rules in `orderRules`, and `engineOrderRules()` (`IngestorPacks.hpp`) applies them before the provider's own
-`ENGINE_ORDER_RULES`: a rule moves only its preferred engine, so one that places a jitKC engine after a shipped
-engine can move that shipped engine ahead of another shipped one, and the table's rules settle those afterwards.
-A rule between two jitKC engines (a measured order, or a coverage floor that ranks last) is stated the same way.
-`TestApplicabilityManager`'s order-rule tests run every rule `engineOrderRules()` returns.
+A jitKC engine ranks after every shipped engine it overlaps until measurements justify otherwise. Its rows are
+fallback rows of the provider's `ENGINE_ORDER_RULES` (`src/engines/kernel_ingestor_engine/IngestorPacks.hpp`), at
+the start of the table under `#ifdef HIPDNN_ENGINE_JITKC`. The table starts with two: `jitkc:rmsnorm` after
+`hipkernel:RmsNormFwd`, and `jitkc:rmsnorm` after `hipkernel:flydsl_rmsnorm`. They are not measurements, and a UHD
+engine heuristic replaces them. They come first because a rule moves only its preferred engine: a rule that places
+a jitKC engine after a shipped engine can move that shipped engine ahead of another shipped one, and the measured
+rows settle those afterwards. The engine's tests check that its rows lead the table and that it ranks last in every
+arrangement of the engines it overlaps.
 
 ## Support claims
 
@@ -178,23 +215,3 @@ support sidecar (`integration-tests/integration-test-bundles/<tier>/<bundle>/<va
 engine's name, `jitkc:<NAME>`, per architecture and platform. A claimed case the engine declines fails its lane;
 an unclaimed case it declines is skipped, and an unclaimed case it accepts runs and is reported as unclaimed
 support. Claims are added with the engine, from cases a GPU run of its lane verified.
-
-## Test-only engines
-
-A test-only engine proves the mechanism and the adapter without shipping anything. Its catalog is packed into the
-`jitkc_fixtures` test root (`hkp_add_jitkc_test_fixtures`, packed by `HkpPackaging.cmake`), which no `Container`
-loads and nothing installs; it takes no `BUNDLES` and gets no lane. Its pack is built into the plugin only in a
-build with `HIPKERNELPROVIDER_JITKC_TESTS`, and no shipped descriptor names it.
-
-`src/tests/engines/jitkc/test/rownorm/` registers `test:rownorm` from jitKC's test kernel `rownorm`
-(`jitkc/tests/kernels/rownorm`): its descriptor path is relative to its `hkp_engine.cmake`, and it states one order
-rule. Its pack serves one hipDNN graph through the adapter, the inference RMS-norm graph `rownorm` computes (one
-RMS-norm node, no bias, packed x, y and gamma in one dtype, 16-byte aligned): the kernel matcher calls
-`checkJitkcMatch`, prepare calls `loadJitkcKernel` and `applyJitkcLaunchDims`, and launch calls `launchJitkc`.
-`TestJitkcEngineRegistration.cpp` checks that the pack reaches the pack table, that its rule runs before the
-provider's rules, that its symbols register, that its engine test definitions name its directory, and that the
-packed descriptors name the pack's engine and dispatch symbol. `TestJitkcRownormGraph.cpp` checks the graph matcher
-and the catalog the engine offers on the host (`TestJitkcRownormGraph`), and on a GPU builds the engine over the
-packed catalog, plans and executes the graph against a host reference, and runs the JIT path and
-`compileJitkcForSignature` (`TestJitkcRownormOnDevice`). The adapter's device cases (`TestJitkcPrebuilt.cpp`) run
-its packed AOT objects.

@@ -50,11 +50,11 @@ On the provider side (paths under `dnn-providers/hip-kernel-provider/src/engines
 
 - `JitkcKernelCode.{hpp,cpp}` is the adapter. It checks a UKD against a problem without compiling, compiles it
   at plan build through the C API, and launches it.
-- No engine pack ships with it. An engine's pack matches graphs, binds tensors to kernel parameters and translates
-  fused pointwise operations into a jitKC fusion request; each engine lands with its kernels in its own pull request.
+- An engine's pack matches graphs, binds tensors to kernel parameters and translates fused pointwise operations into
+  a jitKC fusion request. One engine ships, `jitkc:rmsnorm` (`src/engines/jitkc/norm/`).
 - The adapter is tested with jitKC's test kernel `rownorm`, which no engine ships
-  (`src/tests/engines/kernel_ingestor_engine/TestJitkcPrebuilt.cpp`): host cases read its descriptor from jitKC's
-  source tree, device cases run its AOT objects from the `jitkc_fixtures` test descriptor root.
+  (`src/tests/engines/jitkc/TestJitkcPrebuilt.cpp`): host cases read its descriptor from the test-kernel directory
+  the jitKC package exports; device cases run on the objects of the provider's `jitkc:rmsnorm` engine in the product root.
 
 The [hipDNN integration](hipdnn-integration.md) page covers the details.
 

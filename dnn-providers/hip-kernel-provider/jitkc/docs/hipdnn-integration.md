@@ -138,8 +138,8 @@ With jitKC enabled, the provider carries the parts every jitKC engine uses and n
 that matches, loads and launches `jitkc` and prebuilt UKDs (`JitkcKernelCode`), the discovery of `jitkc-worker`
 beside the plugin, the JIT, AOT and prebuilt paths described on this page, and `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`.
 They are tested with jitKC's test kernel `rownorm` (`tests/kernels/rownorm`), which no engine ships: host cases read
-its descriptor from jitKC's source tree; device cases run its AOT objects from a test descriptor root of their own
-(`jitkc_fixtures`, packed with `-DHIPKERNELPROVIDER_JITKC_TESTS=ON`), which no engine list loads.
+its descriptor from jitKC's source tree; device cases run on the objects of the provider's `jitkc:rmsnorm` engine,
+staged into the product root.
 
 ## Adding an engine
 

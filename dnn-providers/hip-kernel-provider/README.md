@@ -108,8 +108,9 @@ from source, ahead of time during the build and on demand when a plan is built. 
 with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (which needs the kernel ingestor) to build it, its compile worker
 `jitkc-worker` beside the plugin, and the generic adapter that matches, loads and launches jitKC kernels, with the
 prebuilt catalogs of the jitKC engines registered with the provider compiled at build time for the selected
-architectures. No jitKC engine ships with it yet: the convolution and normalization engines arrive in separate
-pull requests. See the
+architectures and staged into the provider's content root. One jitKC engine ships with it: `jitkc:rmsnorm`, which
+serves RMS normalization and RMS normalization fused with pointwise operations, from prebuilt objects for its
+default tuning vectors and JIT entries for the rest. See the
 [jitKC README](jitkc/README.md#using-jitkc) and [hipDNN integration](jitkc/docs/hipdnn-integration.md); an engine
 registers itself with one `hkp_engine.cmake` ([jitKC engines](docs/jitkc-engines.md)).
 
