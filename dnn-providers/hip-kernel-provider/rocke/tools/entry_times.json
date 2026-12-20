@@ -200,7 +200,7 @@
         "rocke_pytest_instances_dispatch",
         "rocke_pytest_other"
       ],
-      "Linux: the recorded seconds of each entry scaled by its test-count growth to the tests it selects at 2c3e5f49fe6, 2026-12-20 (an estimate, not a measurement; replace it from the first CI run of these tests)": [
+      "Linux: the recorded seconds of each entry scaled by its test-count growth to the tests it selects at 26f4e95d218, 2026-12-20 (an estimate, not a measurement; replace it from the first CI run of these tests)": [
         "rocke_pytest_runtime_tools"
       ]
     },
@@ -326,7 +326,7 @@
       "rocke_pytest_core": 51.59,
       "rocke_pytest_instances_dispatch": 27.31,
       "rocke_pytest_other": 57.97,
-      "rocke_pytest_runtime_tools": 17.11,
+      "rocke_pytest_runtime_tools": 17.12,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
       "rocke_reference_common_pytest": 12.47,
@@ -953,7 +953,7 @@
       "rocke_pytest_core": 13402,
       "rocke_pytest_instances_dispatch": 953,
       "rocke_pytest_other": 1785,
-      "rocke_pytest_runtime_tools": 1175,
+      "rocke_pytest_runtime_tools": 1176,
       "rocke_reference_common_pytest": 483,
       "rocke_sdpa_gpu_gfx942_pytest": 11,
       "rocke_sdpa_reference_unit_pytest": 129,
