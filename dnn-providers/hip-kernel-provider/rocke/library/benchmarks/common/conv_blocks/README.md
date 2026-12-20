@@ -163,7 +163,8 @@ tree):
 - `run --base`: a block that got about 2% slower reads `slower`; a change
   under 1.5% is usually not confirmed and a change of 1% never is (the
   noise band never goes below 1%). The 32x32x16 `mfma_inner` row is the
-  exception: up to about 4% it reads `too noisy`.
+  exception: its band is about 2% wide, and it needs about 5% to read
+  `slower` reliably.
 - `diff` of two runs: about 3% (2% in most rows). Each run is normalised by
   its own ceiling, so the noise of two separate runs adds up.
 - A change the method cannot confirm reads `too noisy`, never `within
