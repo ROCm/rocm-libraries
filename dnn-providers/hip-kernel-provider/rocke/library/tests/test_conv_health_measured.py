@@ -743,3 +743,27 @@ def test_verify_holds_each_output_element_to_its_bound(monkeypatch):
         tol=launch.VERIFY_TOL,
     )
     assert ref_scaled.passed  # what the peak-relative check said
+
+
+def test_the_counters_report_says_what_its_conflict_band_means():
+    from benchmarks.common.conv_health import counters
+
+    report = {
+        "instance": "gfx950/fwd/x",
+        "verify": {"passed": True, "shape": "s", "judged": "max", "error": 0.0},
+        "launch": {"kernel_symbol": "k", "shape": {"n": 1}},
+        "repeats": 3,
+        **_counters(lds_bank_conflict_rate=(0.05, 0.0, 3)),
+    }
+    for diagnostic in report["diagnostics"].values():
+        diagnostic["rel_spread"] = 0.0
+    text = counters.format_report(report)
+    assert "LDS bank conflicts: notable" in text
+    assert "none 0, low up to 2%, notable above 2%" in text
+    assert [counters.conflict_band(r) for r in (0.0, 0.02, 0.021)] == [
+        "none",
+        "low",
+        "notable",
+    ]
+    # Two reports printed together say it once.
+    assert "notable above" not in counters.format_report(report, scale=False)

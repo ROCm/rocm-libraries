@@ -48,6 +48,15 @@ KIND = {name: kind for name, _, kind in DIAGNOSTICS}
 CONFLICT_BANDS = ((0.0, "none"), (0.02, "low"))
 
 
+def conflict_scale() -> str:
+    """What the bands of :func:`conflict_band` mean, as a report prints them."""
+    upper = CONFLICT_BANDS[1][0]
+    return (
+        "scale of the LDS bank-conflict rate (bank-conflict cycles per active "
+        f"LDS cycle): none 0, low up to {upper:.0%}, notable above {upper:.0%}"
+    )
+
+
 def conflict_band(rate: float | None) -> str:
     """``none`` / ``low`` / ``notable`` for an LDS bank-conflict rate."""
     if rate is None:
@@ -184,8 +193,10 @@ def _shape_arg(info: Mapping[str, Any]) -> str:
     return ",".join(f"{k}={v}" for k, v in info["shape"].items())
 
 
-def format_report(report: Mapping[str, Any]) -> str:
-    """Plain-text table of a counters report (printed locally only)."""
+def format_report(report: Mapping[str, Any], scale: bool = True) -> str:
+    """Plain-text table of a counters report (printed locally only); with
+    ``scale``, the line saying what its bank-conflict band means (a caller
+    printing two reports prints it once)."""
     lines = [f"counters: {report['instance']}"]
     v = report.get("verify") or {}
     lines.append(
@@ -205,4 +216,6 @@ def format_report(report: Mapping[str, Any]) -> str:
         lines.append(f"  {name:26s} {d['median']:14.4g} {rel:>10s}")
     rate = (report["diagnostics"].get("lds_bank_conflict_rate") or {}).get("median")
     lines.append(f"  LDS bank conflicts: {conflict_band(rate)}")
+    if scale:
+        lines.append(f"  ({conflict_scale()})")
     return "\n".join(lines)
