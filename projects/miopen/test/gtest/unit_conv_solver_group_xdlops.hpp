@@ -70,15 +70,6 @@ ConvTestCase GetConvTestForGroupXdlops(miopenTensorLayout_t layout,
     return conv_test_case;
 }
 
-// Only gfx1103 has been validated for BF16 weight gradients in the gfx110X family.
-inline void EnableGfx1103Bf16Wrw(UnitTestConvSolverParams& params)
-{
-    params.supported_devs = params.supported_devs | Gpu::gfx110X;
-    params.ExcludeDevice("gfx1100");
-    params.ExcludeDevice("gfx1101");
-    params.ExcludeDevice("gfx1102");
-}
-
 template <miopen::conv::Direction direction, miopenDataType_t datatype>
 class UnitTestConvSolverGroupXDlops
     : public UnitTestConvSolverBase,
