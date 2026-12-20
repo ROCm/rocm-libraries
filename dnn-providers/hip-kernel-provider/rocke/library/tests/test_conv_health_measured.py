@@ -594,3 +594,25 @@ def test_counters_without_a_profiler_say_so(monkeypatch):
     monkeypatch.setattr(launch, "verify", verify)
     with pytest.raises(RuntimeError, match="rocprofv3"):
         counters.setup("gfx950/fwd/x/bf16/0")
+
+
+def test_diff_says_when_the_shapes_differ(tmp_path, capsys):
+    # Two instances measured without --shape run their own default shapes:
+    # the diff must not read the work difference as the knob's effect.
+    import json
+
+    def report(name, shape, wait):
+        d = tmp_path / name
+        d.mkdir()
+        r = _counters(wait_cycles=(wait, 1e3, 5))
+        r["launch"] = {"shape": shape}
+        (d / "counters.json").write_text(json.dumps(r))
+        return str(d)
+
+    a = report("a", {"N": 32, "C": 512}, 4.0e7)
+    b = report("b", {"N": 32, "C": 1024}, 8.0e7)
+    same = report("c", {"N": 32, "C": 512}, 4.1e7)
+    assert measured.main(["diff", a, b]) == 0
+    assert "Not comparable" in capsys.readouterr().out
+    assert measured.main(["diff", a, same]) == 0
+    assert "Not comparable" not in capsys.readouterr().out

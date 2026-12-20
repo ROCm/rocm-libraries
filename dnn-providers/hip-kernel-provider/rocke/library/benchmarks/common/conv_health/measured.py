@@ -244,6 +244,25 @@ def diff_dirs(base_dir: Path, head_dir: Path) -> list[Finding]:
     return findings
 
 
+def shape_mismatch(base_dir: Path, head_dir: Path) -> tuple[str, str] | None:
+    """The two launch shapes when the reports of ``base_dir`` and
+    ``head_dir`` were measured on different shapes (each instance's default
+    shape is its own, so two instances compared without ``--shape`` differ in
+    the work done, not only in the knob), else None."""
+
+    def shapes(directory: Path) -> set[str]:
+        return {
+            ",".join(f"{k}={v}" for k, v in r["launch"]["shape"].items())
+            for r in load_reports(directory).values()
+            if (r.get("launch") or {}).get("shape")
+        }
+
+    base, head = shapes(base_dir), shapes(head_dir)
+    if base and head and base != head:
+        return ";".join(sorted(base)), ";".join(sorted(head))
+    return None
+
+
 def _fmt(f: Finding) -> tuple[str, str, str]:
     """``(base -> head, change, noise)`` cells: shares and ratios only."""
     if f.kind == "count":
@@ -438,6 +457,13 @@ def _print_diff(base_dir: Path, head_dir: Path, md_path: Path | None) -> int:
         print("no comparable reports (counters.json / phases.json) in both directories")
         return 2
     text = format_markdown(findings)
+    shapes = shape_mismatch(base_dir, head_dir)
+    if shapes:
+        text = (
+            f"**Not comparable: base and head were measured on different shapes "
+            f"({shapes[0]} vs {shapes[1]}); measure both with the same --shape.**"
+            "\n\n" + text
+        )
     print(text)
     if md_path is not None:
         md_path.write_text(text + "\n")
