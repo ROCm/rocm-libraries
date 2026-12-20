@@ -26,9 +26,13 @@ What it runs:
   environment, which is why it is run, not imported;
 - with ``--run-standard``, the installed standard-tier entries on this machine.
 
-Base and head. The base is ``--base REF``, by default the merge base of
-``HEAD`` with its upstream branch. Each finding is *introduced* by this branch
-or *already on the base*:
+Base and head. The base is the merge base of ``HEAD`` with ``--base REF``;
+without it, with the base branch of the branch's open pull request (``gh pr
+view``, on the branch's remote), else with its upstream branch unless that is
+the branch's own copy on its remote (after ``git push -u``: comparing the
+branch with itself would find nothing); else the forecast asks for ``--base``
+(exit status 2). The report and ``--json`` say which base and how it was
+chosen. Each finding is *introduced* by this branch or *already on the base*:
 
 - with ``--base-install DIR``, a provider install of the base, exactly: the
   check runs there too, with that install's own times, and a finding is on the
@@ -44,6 +48,12 @@ or *already on the base*:
   count that grows through a data file the tests read, or a module loaded by a
   computed name, is not seen; give ``--base-install`` to judge it exactly;
 - a branch with no change against its base has only base findings.
+
+An install must be of the tree it judges: one whose staged Python files (the
+rocke package, the tests, the tools) differ from the work tree, lack a test
+file the change adds or hold one it deletes, is refused (exit status 2), as
+its test counts are another tree's; so is a ``--base-install`` that does not
+match the base commit the same way.
 
 Hook failures count as introduced: the hooks run on the change only.
 
@@ -133,9 +143,6 @@ INTRODUCED = "introduced"
 ON_BASE = "base"
 # The device targets the pull-request CI runs the standard tier on.
 CI_DEVICE_TARGETS = (("gfx942", "Linux"), ("gfx110X", "Windows"))
-# A shard or entry projection counts as worse on the head than on the base only
-# when it is at least this much slower; the check prints whole seconds.
-_SECONDS_TOLERANCE = 0.5
 # The ctest -V prefix of an entry's output line.
 _CTEST_PREFIX = re.compile(r"^\d+: ")
 # The FAIL texts of check_entry_times.py, one pattern per kind of finding.
@@ -267,7 +274,9 @@ def parse_check_output(text: str) -> CheckOutput:
 
 def _base_has_it(finding: Finding, base: Mapping[str, Finding]) -> str | None:
     """Why ``finding`` is already on the base (``base``: its findings by key),
-    or ``None`` when the head has it and the base has not, or has it less."""
+    or ``None`` when the head has it and the base has not, or (a test count)
+    has it less. A time over its limit on the base is the base's even when the
+    head's is larger; the difference is in the reason."""
     other = base.get(finding.key)
     if other is None:
         return None
@@ -276,9 +285,16 @@ def _base_has_it(finding: Finding, base: Mapping[str, Finding]) -> str | None:
             return None
         return f"the base selects {other.collected} tests too"
     if finding.seconds is not None and other.seconds is not None:
-        if finding.seconds > other.seconds + _SECONDS_TOLERANCE:
-            return None
-        return f"the base projects {other.seconds:.0f} s"
+        # Over its limit on the base too: the base's, however much the
+        # branch adds (the check prints whole seconds, so a fraction of a
+        # second can round to one more).
+        delta = finding.seconds - other.seconds
+        worse = (
+            f"; the head projects {finding.seconds:g} s, {delta:+.1f} s"
+            if delta > 0
+            else ""
+        )
+        return f"the base is over its limit too, at {other.seconds:g} s{worse}"
     return "the base has it"
 
 
@@ -479,6 +495,15 @@ def touched_entries(
         hit = sorted(files & changed)
         if hit:
             touched[name] = f"the change edits its test file {hit[0].name}"
+            continue
+        # A test file moved into the entry's list changes a line naming the
+        # file, not the entry (the file itself is unchanged).
+        listed = entry_names_in_lines(sorted({path.name for path in files}), diff_lines)
+        if listed:
+            file_name, why = min(listed.items())
+            touched[name] = why.replace(
+                "its registration", f"the registration of {file_name}"
+            )
     scripts = sorted(
         {
             str(path)
@@ -509,7 +534,132 @@ def touched_entries(
     return touched
 
 
+def new_entries(repo: Path, base: str, names: Iterable[str]) -> dict[str, str]:
+    """The entry ``names`` the rocKE tree at ``base`` never spells, each with
+    why: entries the change adds, also when it adds them under a computed name
+    no registration line spells (a new platform pytest group). An entry whose
+    name the base builds the same way counts as new too, which errs towards
+    introduced."""
+    names = sorted(set(names))
+    if not names:
+        return {}
+    rocke = ROCKE_DIR.relative_to(repo).as_posix()
+    patterns = [argument for name in names for argument in ("-e", name)]
+    result = subprocess.run(
+        ["git", "-C", str(repo), "grep", "-h", "-o", "-w", "-F", *patterns, base]
+        + ["--", rocke],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode not in (0, 1):  # 1: no match
+        raise RuntimeError(
+            f"ci_forecast failed - git grep at {base} returncode={result.returncode}: "
+            f"{result.stderr.strip()}"
+        )
+    spelled = set(result.stdout.split())
+    return {
+        name: f"a new entry: the base {base[:11]} never names it"
+        for name in names
+        if name not in spelled
+    }
+
+
 # --- running the check, the hooks and the entries ----------------------------
+
+
+def _installed_sources(relative: str) -> list[str]:
+    """The source paths (relative to ``rocke/``) an installed file (relative
+    to the install's CTest directory) may be a copy of."""
+    parts = Path(relative).parts
+    if parts[:1] == ("rocke",):
+        return [Path("platform", "python", *parts).as_posix()]
+    if parts[:1] == ("tests",) and len(parts) > 1:
+        rest = Path(*parts[1:])
+        return [rest.as_posix(), (Path("platform", "tests") / rest).as_posix()]
+    return []
+
+
+def _installed_path(source: str) -> str | None:
+    """Where the install stages a source path relative to ``rocke/``, as a
+    path relative to its CTest directory, or None when it does not."""
+    if source.startswith("library/"):
+        return f"tests/{source}"
+    if source.startswith("platform/tests/"):
+        return f"tests/{source[len('platform/tests/') :]}"
+    if source.startswith("tools/"):
+        return f"tests/{source}"
+    if source.startswith("platform/python/rocke/"):
+        return source[len("platform/python/") :]
+    return None
+
+
+def stale_install(
+    ctest_dir: Path,
+    read,
+    added: Iterable[str] = (),
+    what: str = "the source tree",
+    removed: Iterable[str] = (),
+) -> list[str]:
+    """Why the install in ``ctest_dir`` was not built from ``what``: each
+    installed Python file of the rocke package or the tests whose source
+    (``read``: path relative to ``rocke/`` -> bytes, or None when absent)
+    holds other bytes, each ``added`` test file (relative to ``rocke/``) the
+    install lacks, and each ``removed`` Python file (a file ``what`` does not
+    have) the install holds. Empty when it matches. A staged file with no
+    source (generated, or copied from elsewhere) is not judged otherwise."""
+    found = []
+    for source in removed:
+        installed = _installed_path(source)
+        if source.endswith(".py") and installed and (ctest_dir / installed).is_file():
+            found.append(f"{installed} is in the install, not in {what}")
+    for directory in ("rocke", "tests"):
+        for path in sorted((ctest_dir / directory).rglob("*.py")):
+            relative = path.relative_to(ctest_dir).as_posix()
+            sources = [s for s in map(read, _installed_sources(relative)) if s]
+            if sources and path.read_bytes() not in sources:
+                found.append(f"{relative} differs from {what}")
+    for source in added:
+        name = Path(source).name
+        installed = _installed_path(source)
+        if not (name.startswith("test_") and name.endswith(".py")) or not installed:
+            continue
+        if source.startswith(("platform/python/", "tools/")):
+            continue
+        if not (ctest_dir / installed).is_file():
+            found.append(f"{source} of {what} is not in the install")
+    return found
+
+
+def _require_current(install: Path, ctest_dir: Path, stale: Sequence[str]) -> None:
+    if stale:
+        shown = "\n  ".join(stale[:10])
+        more = f"\n  ... and {len(stale) - 10} more" if len(stale) > 10 else ""
+        raise RuntimeError(
+            f"ci_forecast failed - install={install} ({ctest_dir}) was not built "
+            f"from the tree it is to judge:\n  {shown}{more}\nexpected an install "
+            "of it; build and install it again"
+        )
+
+
+def _git_reader(repo: Path, commit: str, rocke_prefix: str):
+    """``read`` for :func:`stale_install`: a file of ``rocke/`` at ``commit``."""
+    process = subprocess.Popen(
+        ["git", "-C", str(repo), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+
+    def read(relative: str) -> bytes | None:
+        process.stdin.write(f"{commit}:{rocke_prefix}{relative}\n".encode())
+        process.stdin.flush()
+        header = process.stdout.readline().split()
+        if len(header) != 3:  # "<object> missing"
+            return None
+        data = process.stdout.read(int(header[2]) + 1)[:-1]
+        return data if header[1] == b"blob" else None
+
+    return read, process
 
 
 def _ctest_dir(install: Path) -> Path:
@@ -1081,31 +1231,155 @@ def _diff_lines(repo: Path, base: str) -> list[str]:
     return registration_lines(_git(repo, "diff", "-U0", base, "--", provider))
 
 
-def _default_base(repo: Path) -> str:
+def _git_or_none(repo: Path, *arguments: str) -> str | None:
     try:
-        upstream = _git(repo, "rev-parse", "--abbrev-ref", "@{upstream}").strip()
-    except subprocess.CalledProcessError as error:
-        raise RuntimeError(
-            "ci_forecast failed - HEAD has no upstream branch, expected one or "
-            "--base REF"
-        ) from error
-    return _git(repo, "merge-base", "HEAD", upstream).strip()
+        return _git(repo, *arguments).strip() or None
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _pull_request_base(repo: Path, gh: Sequence[str]) -> tuple[str, str] | None:
+    """``(base branch, pull request number)`` of the open pull request of
+    the checked-out branch, as ``gh`` (a command) reports it, or None."""
+    try:
+        result = subprocess.run(
+            [*gh, "pr", "view", "--json", "baseRefName,number,state"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        viewed = json.loads(result.stdout)
+    except ValueError:
+        return None
+    if viewed.get("state") != "OPEN" or not viewed.get("baseRefName"):
+        return None
+    return viewed["baseRefName"], str(viewed.get("number", "?"))
+
+
+def resolve_base(
+    repo: Path, explicit: str | None, gh: Sequence[str] | None
+) -> tuple[str, str, str]:
+    """``(base commit, base ref, how it was chosen)``: ``explicit``
+    (``--base``); else the base branch of the branch's open pull request
+    (``gh``, a command, or None when there is none) on the branch's remote;
+    else its upstream, unless the upstream is the branch's own copy on a
+    remote (pushed with ``-u``), which would compare the branch with itself.
+    The commit is the merge base of HEAD and the ref. Raises RuntimeError
+    when none applies."""
+    if explicit:
+        ref, how = explicit, "--base"
+    else:
+        branch = _git_or_none(repo, "symbolic-ref", "--short", "-q", "HEAD")
+        remote = (
+            _git_or_none(repo, "config", f"branch.{branch}.remote") if branch else None
+        )
+        merge = (
+            _git_or_none(repo, "config", f"branch.{branch}.merge") if branch else None
+        )
+        ref = how = None
+        upstream = "not set"
+        found = _pull_request_base(repo, gh) if gh and branch else None
+        if found is not None:
+            name, number = found
+            ref = f"{remote if remote and remote != '.' else 'origin'}/{name}"
+            if _git_or_none(repo, "rev-parse", "--verify", "-q", ref) is None:
+                raise RuntimeError(
+                    f"ci_forecast failed - the base {ref} of pull request #{number} "
+                    "is not in this clone, expected it fetched (git fetch) or --base REF"
+                )
+            how = f"the base branch of pull request #{number} (gh)"
+        elif branch and merge:
+            own = merge.removeprefix("refs/heads/") == branch and remote != "."
+            if own:
+                upstream = "the branch's own copy on its remote"
+            else:
+                ref = _git_or_none(repo, "rev-parse", "--abbrev-ref", "@{upstream}")
+                how = "the upstream branch"
+                upstream = "not found"
+        if ref is None:
+            raise RuntimeError(
+                "ci_forecast failed - no base to compare with: no open pull request "
+                f"found (gh), and the upstream is {upstream}, expected --base REF (the branch the pull request targets, "
+                "e.g. --base origin/<target branch>)"
+            )
+    sha = _git(repo, "merge-base", "HEAD", ref).strip()
+    return sha, ref, how
 
 
 def forecast(arguments: argparse.Namespace) -> int:
+    created: list[Path] = []
+    try:
+        return _forecast(arguments, created)
+    except BaseException:
+        # Interrupted or failed: the scratch directory this run made goes.
+        for path in created:
+            shutil.rmtree(path, ignore_errors=True)
+        raise
+
+
+def _forecast(arguments: argparse.Namespace, created: list[Path]) -> int:
     started = time.monotonic()
     repo = Path(_git(ROCKE_DIR, "rev-parse", "--show-toplevel").strip()).resolve()
     tool = _relative(Path(__file__), repo)
     install_text = str(arguments.install)
     ctest_dir = _ctest_dir(arguments.install)
-    base = arguments.base or _default_base(repo)
-    base_sha = _git(repo, "rev-parse", base).strip()
+    gh = shutil.which("gh")
+    base_sha, base_ref, base_how = resolve_base(
+        repo, arguments.base, [gh] if gh else None
+    )
     head_sha = _git(repo, "rev-parse", "HEAD").strip()
     changed, clean = _changed_paths(repo, base_sha)
     rocke_prefix = ROCKE_DIR.relative_to(repo).as_posix() + "/"
     rocke_changed = [path for path in changed if path.startswith(rocke_prefix)]
     entry_times = arguments.entry_times.resolve()
+    # An install of another tree would be judged as this one's: refuse it.
+    added = set(
+        _git(repo, "diff", "--name-only", "--diff-filter=A", base_sha).split()
+    ) | set(_git(repo, "ls-files", "--others", "--exclude-standard").split())
+    added = [p[len(rocke_prefix) :] for p in added if p.startswith(rocke_prefix)]
+    removed = [
+        p[len(rocke_prefix) :]
+        for p in _git(repo, "diff", "--name-only", "--diff-filter=D", base_sha).split()
+        if p.startswith(rocke_prefix)
+    ]
+    _require_current(
+        arguments.install,
+        ctest_dir,
+        stale_install(
+            ctest_dir,
+            lambda relative: (
+                (ROCKE_DIR / relative).read_bytes()
+                if (ROCKE_DIR / relative).is_file()
+                else None
+            ),
+            added,
+            "the work tree",
+            removed,
+        ),
+    )
+    if arguments.base_install is not None:
+        read, reader = _git_reader(repo, base_sha, rocke_prefix)
+        try:
+            base_ctest = _ctest_dir(arguments.base_install)
+            _require_current(
+                arguments.base_install,
+                base_ctest,
+                stale_install(
+                    base_ctest, read, removed, f"the base {base_sha[:11]}", added
+                ),
+            )
+        finally:
+            reader.stdin.close()
+            reader.wait()
     scratch = Path(tempfile.mkdtemp(prefix="rocke-ci-forecast-"))
+    created.append(scratch)
     environment = _environment(scratch)
     listing = _listing(ctest_dir, environment)
     if arguments.base_install is not None:
@@ -1171,6 +1445,10 @@ def forecast(arguments: argparse.Namespace) -> int:
             [repo / path for path in changed],
             _diff_lines(repo, base_sha),
         )
+        # An untimed entry the base does not have is the change's, whether
+        # or not a changed line spells its name.
+        untimed = {f.entry for f in head_findings if f.kind == "untimed_entry"}
+        touched = {**new_entries(repo, base_sha, untimed - set(touched)), **touched}
     else:
         touched = {}
     classified = classify(head_findings, base_findings, mode, touched)
@@ -1253,6 +1531,7 @@ def forecast(arguments: argparse.Namespace) -> int:
     }[mode]
     header = [
         f"CI forecast for {head_sha[:11]} against base {base_sha[:11]} ({len(changed)} changed files)",
+        f"base: {base_ref} at {base_sha[:11]}, chosen by {base_how}",
         f"install: {ctest_dir}",
         f"base comparison: {mode_text}",
         "hooks: "
@@ -1287,6 +1566,8 @@ def forecast(arguments: argparse.Namespace) -> int:
         report = {
             "head": head_sha,
             "base": base_sha,
+            "base_ref": base_ref,
+            "base_chosen_by": base_how,
             "base_comparison": mode,
             "install": str(ctest_dir),
             "hooks": (
@@ -1492,12 +1773,18 @@ def _fetch_segment(resolve, path: Path, start: int, end: int) -> bool:
     return path.is_file() and path.stat().st_size >= end - start
 
 
+class LogAbsent(Exception):
+    """A job's log does not exist (HTTP 404): the job left none, for example
+    a runner that died. Fetching again cannot help."""
+
+
 def _download(job: ShardJob, repo_name: str, logs_dir: Path, token: str) -> Path | None:
     """The kept part (:class:`RockeLogFilter`) of the job's log in
     ``logs_dir``. A shard job's log runs to gigabytes and one stream of it is
     slow, so the log comes in ranged segments, in parallel, each resumed from
     what an earlier run left; the segments are filtered once all are in and
-    then removed. A log already kept is not fetched again."""
+    then removed. A log already kept is not fetched again. Raises
+    :class:`LogAbsent` when the job has no log."""
     log = logs_dir / f"run-{job.run}-job-{job.job}.log"
     if log.is_file():
         return log
@@ -1509,6 +1796,12 @@ def _download(job: ShardJob, repo_name: str, logs_dir: Path, token: str) -> Path
 
     try:
         total = _log_size(resolve())
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            print(f"job {job.job}: log size unknown ({error})", file=sys.stderr)
+            return None
+        shutil.rmtree(parts, ignore_errors=True)
+        raise LogAbsent(f"job {job.job} has no log ({error})") from error
     except (OSError, urllib.error.URLError, RuntimeError) as error:
         print(f"job {job.job}: log size unknown ({error})", file=sys.stderr)
         return None
@@ -1577,14 +1870,26 @@ def record_ci(arguments: argparse.Namespace) -> int:
         if not chosen:
             print(f"record-ci: no {column} shard job in runs {runs}")
             continue
+
+        def fetch(job: ShardJob) -> Path | LogAbsent | None:
+            try:
+                return _download(job, arguments.repo, logs_dir, token)
+            except LogAbsent as error:
+                return error
+
         with ThreadPoolExecutor(max_workers=4) as pool:
-            logs = list(
-                pool.map(
-                    lambda job: _download(job, arguments.repo, logs_dir, token), chosen
-                )
-            )
-        got = [(job, log) for job, log in zip(chosen, logs) if log is not None]
+            logs = list(pool.map(fetch, chosen))
+        got = [(job, log) for job, log in zip(chosen, logs) if isinstance(log, Path)]
         missing = [job.job for job, log in zip(chosen, logs) if log is None]
+        absent = [
+            job.job for job, log in zip(chosen, logs) if isinstance(log, LogAbsent)
+        ]
+        if absent:
+            print(
+                f"record-ci: {column} jobs {absent} have no log (HTTP 404: the job "
+                "left none, e.g. its runner died); their shards are not recorded, "
+                "and a re-run of this command cannot fetch them"
+            )
         if missing:
             print(
                 f"record-ci: {column} jobs {missing} not downloaded; re-run to resume"
