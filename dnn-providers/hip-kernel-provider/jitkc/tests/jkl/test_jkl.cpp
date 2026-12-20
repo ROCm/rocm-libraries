@@ -225,6 +225,32 @@ void testRecursionAndNesting()
     check(ok.status == JKL_OK && ok.out == "3001\n", "nesting: a 3,000-term chain runs: " + ok.err);
 }
 
+std::string repeat(const std::string& s, int n)
+{
+    std::string out;
+    for(int i = 0; i < n; ++i)
+    {
+        out += s;
+    }
+    return out;
+}
+
+// Native stack use is the call depth times the blocks nested in each call: 190 nested blocks in a function that
+// recurses 990 deep (each limit alone allows it) stop at the evaluation depth limit instead of overflowing the
+// native stack; 20 nested blocks recursing 100 deep run.
+void testBlocksTimesCallDepth()
+{
+    const auto nested = [](int blocks, int depth) {
+        return "local function f(k) " + repeat("do ", blocks) + "if k > 0 then f(k - 1) end "
+               + repeat("end ", blocks) + "end f(" + std::to_string(depth) + ") print('ran')";
+    };
+    const Run deep = run(nested(190, 990));
+    check(deep.status == JKL_ERRRUN && deep.err.find("C stack overflow") != std::string::npos,
+          "blocks x calls: " + deep.err.substr(0, 200));
+    const Run ok = run(nested(20, 100));
+    check(ok.status == JKL_OK && ok.out == "ran\n", "blocks x calls: 20 x 100 runs: " + ok.err);
+}
+
 void testDeterministicIteration()
 {
     const Run r = run("local t = {}\n"
@@ -303,6 +329,7 @@ int main()
     testMemoryCap();
     testStepBudget();
     testRecursionAndNesting();
+    testBlocksTimesCallDepth();
     testDeterministicIteration();
     testThreads();
     testErrorRecovery();

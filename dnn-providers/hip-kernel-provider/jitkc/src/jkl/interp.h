@@ -35,8 +35,10 @@ enum Status : int
 constexpr int MULTRET = -1;
 constexpr int MAX_C_LEVELS = 200; // nested host calls and syntax levels ("C stack overflow")
 constexpr int MAX_LUA_DEPTH = 1000; // nested language calls ("stack overflow")
-// Nested expression evaluations, across calls ("C stack overflow"). Left-deep chains (a + a + ..., t.b.b...,
-// f()()...) parse without nesting but evaluate recursively, so the parser's MAX_C_LEVELS cannot bound them.
+// Native recursion of the evaluator, across calls ("C stack overflow"): every nested expression evaluation and every
+// nested block counts. Left-deep chains (a + a + ..., t.b.b..., f()()...) parse without nesting but evaluate
+// recursively, so the parser's MAX_C_LEVELS cannot bound them; and the native stack a deep recursion takes is its
+// call depth times the blocks nested in each call, which MAX_C_LEVELS and MAX_LUA_DEPTH bound only one each.
 constexpr int MAX_EVAL_DEPTH = 4000;
 constexpr size_t MAX_STACK = 1000000;
 

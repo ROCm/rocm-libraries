@@ -1566,6 +1566,16 @@ void State::pushArgs(const std::vector<Expr*>& args, Frame& f)
 struct EvalDepth
 {
     State& s;
+    // A nested block: it recurses through exec/execStat as an expression does through eval.
+    explicit EvalDepth(State& st)
+        : s(st)
+    {
+        if(++s._evalDepth >= MAX_EVAL_DEPTH)
+        {
+            --s._evalDepth;
+            s.runError("C stack overflow");
+        }
+    }
     EvalDepth(State& st, const State::Frame& f, const Expr* e)
         : s(st)
     {
@@ -1762,6 +1772,9 @@ Value State::eval(const Expr* e, Frame& f)
 
 State::Flow State::exec(const Block* b, Frame& f)
 {
+    // Counted with the expression depth (MAX_EVAL_DEPTH): blocks nested in a function, times the calls nesting it,
+    // are native recursion the parser's nesting limit and the call-depth limit bound only one each.
+    const EvalDepth depth(*this);
     for(const Stat* s : b->stats)
     {
         const Flow fl = execStat(s, f);
