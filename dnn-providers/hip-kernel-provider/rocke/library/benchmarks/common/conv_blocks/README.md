@@ -156,6 +156,24 @@ python -m benchmarks.common.conv_blocks configs --top 10      # no device: commo
   `benchmarks.common.attention_ab_stats`. MFMA-heavy blocks are the noisiest;
   raise `--rounds` when a row reads `too noisy`.
 
+What a run can detect, at the default 24 rounds on a gfx950 device (planted
+slowdowns of known size on the per-round noise of repeated runs of one
+tree):
+
+- `run --base`: a block that got about 2% slower reads `slower`; a change
+  under 1.5% is usually not confirmed and a change of 1% never is (the
+  noise band never goes below 1%). The 32x32x16 `mfma_inner` row is the
+  exception: up to about 4% it reads `too noisy`.
+- `diff` of two runs: about 3% (2% in most rows). Each run is normalised by
+  its own ceiling, so the noise of two separate runs adds up.
+- A change the method cannot confirm reads `too noisy`, never `within
+  noise`: `within noise` means the measured change lies inside the noise
+  band. Repeated runs of one tree read `within noise` or `too noisy`, never
+  `faster` or `slower`.
+
+`ab` uses the same verdict on a whole kernel; what it resolves depends on
+how much that kernel's launches vary, which its control band shows.
+
 ## Whole-kernel confirmation
 
 ```
