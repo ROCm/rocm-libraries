@@ -239,6 +239,35 @@ def test_an_installed_test_file_maps_back_to_its_source(tmp_path) -> None:
     assert forecast.installed_to_source("tests/tools/test_c.py", tmp_path) is None
 
 
+def test_an_install_of_another_tree_is_found_out(tmp_path) -> None:
+    # A stale install would be judged as the branch's: its old test counts
+    # hide what the branch grew.
+    installed = {
+        "tests/library/tests/test_a.py": b"a",
+        "tests/tools/test_b.py": b"b",
+        "rocke/runtime/x.py": b"x",
+        "tests/generated.py": b"g",  # no source: not judged
+    }
+    for relative, data in installed.items():
+        (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / relative).write_bytes(data)
+    tree = {
+        "library/tests/test_a.py": b"a",
+        "platform/tests/tools/test_b.py": b"b",
+        "platform/python/rocke/runtime/x.py": b"x",
+    }
+    assert forecast.stale_install(tmp_path, tree.get) == []
+    assert forecast.stale_install(
+        tmp_path, {**tree, "platform/python/rocke/runtime/x.py": b"y"}.get
+    ) == ["rocke/runtime/x.py differs from the source tree"]
+    assert forecast.stale_install(
+        tmp_path, tree.get, added=["library/tests/test_new.py", "library/data.json"]
+    ) == ["library/tests/test_new.py of the source tree is not in the install"]
+    assert forecast.stale_install(
+        tmp_path, tree.get, removed=["platform/tests/tools/test_b.py"]
+    ) == ["tests/tools/test_b.py is in the install, not in the source tree"]
+
+
 def test_ctest_failures_and_ci_shard_jobs_are_read_from_their_listings() -> None:
     output = (
         "90% tests passed, 2 tests failed out of 20\n\n"

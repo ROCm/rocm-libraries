@@ -45,6 +45,12 @@ or *already on the base*:
   computed name, is not seen; give ``--base-install`` to judge it exactly;
 - a branch with no change against its base has only base findings.
 
+An install must be of the tree it judges: one whose staged Python files (the
+rocke package, the tests, the tools) differ from the work tree, lack a test
+file the change adds or hold one it deletes, is refused (exit status 2), as
+its test counts are another tree's; so is a ``--base-install`` that does not
+match the base commit the same way.
+
 Hook failures count as introduced: the hooks run on the change only.
 
 The exit status is 1 when a finding is introduced (with ``--strict``, when there
@@ -510,6 +516,100 @@ def touched_entries(
 
 
 # --- running the check, the hooks and the entries ----------------------------
+
+
+def _installed_sources(relative: str) -> list[str]:
+    """The source paths (relative to ``rocke/``) an installed file (relative
+    to the install's CTest directory) may be a copy of."""
+    parts = Path(relative).parts
+    if parts[:1] == ("rocke",):
+        return [Path("platform", "python", *parts).as_posix()]
+    if parts[:1] == ("tests",) and len(parts) > 1:
+        rest = Path(*parts[1:])
+        return [rest.as_posix(), (Path("platform", "tests") / rest).as_posix()]
+    return []
+
+
+def _installed_path(source: str) -> str | None:
+    """Where the install stages a source path relative to ``rocke/``, as a
+    path relative to its CTest directory, or None when it does not."""
+    if source.startswith("library/"):
+        return f"tests/{source}"
+    if source.startswith("platform/tests/"):
+        return f"tests/{source[len('platform/tests/') :]}"
+    if source.startswith("tools/"):
+        return f"tests/{source}"
+    if source.startswith("platform/python/rocke/"):
+        return source[len("platform/python/") :]
+    return None
+
+
+def stale_install(
+    ctest_dir: Path,
+    read,
+    added: Iterable[str] = (),
+    what: str = "the source tree",
+    removed: Iterable[str] = (),
+) -> list[str]:
+    """Why the install in ``ctest_dir`` was not built from ``what``: each
+    installed Python file of the rocke package or the tests whose source
+    (``read``: path relative to ``rocke/`` -> bytes, or None when absent)
+    holds other bytes, each ``added`` test file (relative to ``rocke/``) the
+    install lacks, and each ``removed`` Python file (a file ``what`` does not
+    have) the install holds. Empty when it matches. A staged file with no
+    source (generated, or copied from elsewhere) is not judged otherwise."""
+    found = []
+    for source in removed:
+        installed = _installed_path(source)
+        if source.endswith(".py") and installed and (ctest_dir / installed).is_file():
+            found.append(f"{installed} is in the install, not in {what}")
+    for directory in ("rocke", "tests"):
+        for path in sorted((ctest_dir / directory).rglob("*.py")):
+            relative = path.relative_to(ctest_dir).as_posix()
+            sources = [s for s in map(read, _installed_sources(relative)) if s]
+            if sources and path.read_bytes() not in sources:
+                found.append(f"{relative} differs from {what}")
+    for source in added:
+        name = Path(source).name
+        installed = _installed_path(source)
+        if not (name.startswith("test_") and name.endswith(".py")) or not installed:
+            continue
+        if source.startswith(("platform/python/", "tools/")):
+            continue
+        if not (ctest_dir / installed).is_file():
+            found.append(f"{source} of {what} is not in the install")
+    return found
+
+
+def _require_current(install: Path, ctest_dir: Path, stale: Sequence[str]) -> None:
+    if stale:
+        shown = "\n  ".join(stale[:10])
+        more = f"\n  ... and {len(stale) - 10} more" if len(stale) > 10 else ""
+        raise RuntimeError(
+            f"ci_forecast failed - install={install} ({ctest_dir}) was not built "
+            f"from the tree it is to judge:\n  {shown}{more}\nexpected an install "
+            "of it; build and install it again"
+        )
+
+
+def _git_reader(repo: Path, commit: str, rocke_prefix: str):
+    """``read`` for :func:`stale_install`: a file of ``rocke/`` at ``commit``."""
+    process = subprocess.Popen(
+        ["git", "-C", str(repo), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+
+    def read(relative: str) -> bytes | None:
+        process.stdin.write(f"{commit}:{rocke_prefix}{relative}\n".encode())
+        process.stdin.flush()
+        header = process.stdout.readline().split()
+        if len(header) != 3:  # "<object> missing"
+            return None
+        data = process.stdout.read(int(header[2]) + 1)[:-1]
+        return data if header[1] == b"blob" else None
+
+    return read, process
 
 
 def _ctest_dir(install: Path) -> Path:
@@ -1105,6 +1205,45 @@ def forecast(arguments: argparse.Namespace) -> int:
     rocke_prefix = ROCKE_DIR.relative_to(repo).as_posix() + "/"
     rocke_changed = [path for path in changed if path.startswith(rocke_prefix)]
     entry_times = arguments.entry_times.resolve()
+    # An install of another tree would be judged as this one's: refuse it.
+    added = set(
+        _git(repo, "diff", "--name-only", "--diff-filter=A", base_sha).split()
+    ) | set(_git(repo, "ls-files", "--others", "--exclude-standard").split())
+    added = [p[len(rocke_prefix) :] for p in added if p.startswith(rocke_prefix)]
+    removed = [
+        p[len(rocke_prefix) :]
+        for p in _git(repo, "diff", "--name-only", "--diff-filter=D", base_sha).split()
+        if p.startswith(rocke_prefix)
+    ]
+    _require_current(
+        arguments.install,
+        ctest_dir,
+        stale_install(
+            ctest_dir,
+            lambda relative: (
+                (ROCKE_DIR / relative).read_bytes()
+                if (ROCKE_DIR / relative).is_file()
+                else None
+            ),
+            added,
+            "the work tree",
+            removed,
+        ),
+    )
+    if arguments.base_install is not None:
+        read, reader = _git_reader(repo, base_sha, rocke_prefix)
+        try:
+            base_ctest = _ctest_dir(arguments.base_install)
+            _require_current(
+                arguments.base_install,
+                base_ctest,
+                stale_install(
+                    base_ctest, read, removed, f"the base {base_sha[:11]}", added
+                ),
+            )
+        finally:
+            reader.stdin.close()
+            reader.wait()
     scratch = Path(tempfile.mkdtemp(prefix="rocke-ci-forecast-"))
     environment = _environment(scratch)
     listing = _listing(ctest_dir, environment)
