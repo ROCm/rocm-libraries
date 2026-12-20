@@ -31,6 +31,7 @@
 #include <hipdnn_frontend/Error.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_frontend/attributes/TensorAttributes.hpp>
+#include <hipdnn_frontend/detail/EngineQueries.hpp>
 #include <hipdnn_frontend/knob/Knob.hpp>
 #include <hipdnn_frontend/knob/KnobConstraint.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
@@ -65,6 +66,49 @@ inline std::string dtypeSuffix(hipdnn_frontend::DataType dtype)
 inline std::string candidateCount(size_t candidates)
 {
     return std::to_string(candidates) + " candidate(s)";
+}
+
+// The backend descriptor of a built graph, as the candidate queries take it. The accessor
+// is protected; a pointer to it formed in a derived class may be called on any Graph.
+struct RawGraphDescriptor : hipdnn_frontend::graph::Graph
+{
+    static hipdnnBackendDescriptor_t of(const hipdnn_frontend::graph::Graph& graph)
+    {
+        return (graph.*(&RawGraphDescriptor::get_raw_graph_descriptor))();
+    }
+};
+
+// The kernel ids engine @p engineId enumerates for @p graph under @p scope: its matched
+// candidates, read through the candidate-page surface the generation tools use. @p graph
+// must have been through build_operation_graph. The conv AOT suites split these into the
+// instances of the engine's catalog shards and those of its label-carried packs.
+inline std::vector<std::string>
+    enumeratedKernelIds(const hipdnn_frontend::graph::Graph& graph,
+                        int64_t engineId,
+                        const std::vector<hipdnn_frontend::KnobSetting>& scope = {})
+{
+    std::vector<std::string> ids;
+    int64_t offset = 0;
+    while(true)
+    {
+        hipdnn_frontend::EngineCandidatePage page;
+        const auto error = hipdnn_frontend::detail::getEngineCandidates(
+            RawGraphDescriptor::of(graph), engineId, page, offset, 10000, scope);
+        if(error.is_bad())
+        {
+            ADD_FAILURE() << "candidate enumeration failed: " << error.get_message();
+            return ids;
+        }
+        for(const auto& candidate : page.candidates)
+        {
+            ids.push_back(candidate.id);
+        }
+        if(!page.nextOffset)
+        {
+            return ids;
+        }
+        offset = static_cast<int64_t>(*page.nextOffset);
+    }
 }
 
 // The two forms in which the frontend saves a built plan.

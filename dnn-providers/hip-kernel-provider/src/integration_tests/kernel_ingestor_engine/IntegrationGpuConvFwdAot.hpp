@@ -221,23 +221,30 @@ inline std::string servedKernel(const LogRecorderBase& recorder)
 /// Every kernel of the shipped <descriptorPrefix>_<dtype>_*.kdp.json shards, as
 /// winner-record entries, read from the product tree main() loads
 /// (HIPDNN_DESCRIPTOR_RUNTIME_DIR). Empty when they are not there. Read once per prefix and
-/// dtype: the shards together hold every instance of the dtype, each entry under its own
-/// shard's pack.
-inline const std::vector<ingestor::RankedEntry>& shippedCatalog(const std::string& descriptorPrefix,
-                                                                DataType dtype)
+/// dtype: the shards together hold every instance of the dtype's catalog, each entry under
+/// its own shard's pack. With @p withPacks, also every kernel of the dtype's label-carried
+/// packs (<descriptorPrefix>_<pack>_<dtype>.kdp.json), which the engine serves beside the
+/// catalog.
+inline const std::vector<ingestor::RankedEntry>&
+    shippedCatalog(const std::string& descriptorPrefix, DataType dtype, bool withPacks = false)
 {
-    static std::map<std::pair<std::string, DataType>, std::vector<ingestor::RankedEntry>>
+    static std::map<std::tuple<std::string, DataType, bool>, std::vector<ingestor::RankedEntry>>
         s_catalogs;
-    auto& entries = s_catalogs[{descriptorPrefix, dtype}];
+    auto& entries = s_catalogs[{descriptorPrefix, dtype, withPacks}];
     if(!entries.empty())
     {
         return entries;
     }
     const std::filesystem::path root
         = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
-    const std::string prefix
-        = descriptorPrefix + "_" + (dtype == DataType::HALF ? "fp16" : "bf16") + "_";
+    const std::string token = dtype == DataType::HALF ? "fp16" : "bf16";
+    const std::string prefix = descriptorPrefix + "_" + token + "_";
     const std::string suffix = ".kdp.json";
+    const std::string packSuffix = "_" + token + suffix;
+    const auto endsWith = [](const std::string& name, const std::string& tail) {
+        return name.size() > tail.size()
+               && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
+    };
     std::error_code error;
     if(root.empty() || !std::filesystem::is_directory(root, error))
     {
@@ -247,9 +254,11 @@ inline const std::vector<ingestor::RankedEntry>& shippedCatalog(const std::strin
     for(const auto& file : std::filesystem::recursive_directory_iterator(root, error))
     {
         const auto name = file.path().filename().string();
-        if(name.size() <= prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
-           || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0
-           || !read.insert(name).second)
+        const bool shard = name.size() > prefix.size() + suffix.size() && name.rfind(prefix, 0) == 0
+                           && endsWith(name, suffix);
+        const bool pack = withPacks && !shard && name.rfind(descriptorPrefix + "_", 0) == 0
+                          && endsWith(name, packSuffix);
+        if(!(shard || pack) || !read.insert(name).second)
         {
             continue;
         }
@@ -628,9 +637,50 @@ class IntegrationGpuConvFwdAotCatalog : public IntegrationGpuConvFwdAotBase
 protected:
     using IntegrationGpuConvFwdAotBase::IntegrationGpuConvFwdAotBase;
 
-    const std::vector<ingestor::RankedEntry>& shipped(DataType dtype) const
+    const std::vector<ingestor::RankedEntry>& shipped(DataType dtype, bool withPacks = false) const
     {
-        return shippedCatalog(_target.descriptorPrefix, dtype);
+        return shippedCatalog(_target.descriptorPrefix, dtype, withPacks);
+    }
+
+    /// The engine's candidates for @p problem in @p dtype under @p scope, split into the
+    /// instances of the dtype's catalog shards (what the graph tables count) and those of
+    /// the label-carried packs, which add to them.
+    struct EnumeratedCandidates
+    {
+        size_t catalog = 0;
+        size_t packs = 0;
+    };
+    EnumeratedCandidates enumerateCandidates(DataType dtype,
+                                             const ConvProblem& problem,
+                                             const std::vector<KnobSetting>& scope = {})
+    {
+        EnumeratedCandidates counts;
+        const auto graph = buildGraph(dtype, problem);
+        const auto result = graph->build_operation_graph(_handle);
+        EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        if(result.code != ErrorCode::OK)
+        {
+            return counts;
+        }
+        std::set<std::string> catalog;
+        for(const auto& entry : shipped(dtype))
+        {
+            catalog.insert(ingestor::toString(entry.kernelId));
+        }
+        for(const auto& id : enumeratedKernelIds(*graph, engineId(), scope))
+        {
+            const auto canonical
+                = ingestor::toString(hipdnn_flatbuffers_sdk::utilities::parseUuid(id));
+            ++(catalog.count(canonical) != 0 ? counts.catalog : counts.packs);
+        }
+        return counts;
+    }
+
+    /// The parameter's catalog count plus what the packs add to it.
+    size_t withPacks(size_t catalog, const std::vector<KnobSetting>& scope = {})
+    {
+        const auto& variant = GetParam();
+        return catalog + enumerateCandidates(variant.dtype, variant.problem, scope).packs;
     }
 
     /// Builds @p problem in @p dtype with @p knobs on a fresh handle, checks that the last
@@ -689,7 +739,10 @@ protected:
         const auto& variant = GetParam();
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
-        const auto catalog = variant.directArms + variant.implicitArms;
+        const auto enumerated = enumerateCandidates(variant.dtype, variant.problem);
+        // The catalog shards' share is the table's; the label-carried packs add the rest.
+        EXPECT_EQ(enumerated.catalog, variant.directArms + variant.implicitArms);
+        const auto catalog = variant.directArms + variant.implicitArms + enumerated.packs;
 
         auto graph = buildGraph(variant.dtype, variant.problem);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
@@ -701,9 +754,10 @@ protected:
         ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 53));
         graph.reset();
 
-        for(const auto& [family, count] : {std::pair{IMPLICIT_GEMM_FAMILY, variant.implicitArms},
-                                           std::pair{DIRECT_DEPTHWISE_FAMILY, variant.directArms}})
+        for(const auto& [family, arms] : {std::pair{IMPLICIT_GEMM_FAMILY, variant.implicitArms},
+                                          std::pair{DIRECT_DEPTHWISE_FAMILY, variant.directArms}})
         {
+            const auto count = withPacks(arms, {kernelFamilyKnob(family)});
             if(count == 0)
             {
                 continue;
@@ -724,7 +778,7 @@ protected:
     void sampledSelectedInstancesMatchCpuReference()
     {
         const auto& variant = GetParam();
-        const auto catalog = variant.directArms + variant.implicitArms;
+        const auto catalog = withPacks(variant.directArms + variant.implicitArms);
         const std::vector<KnobSetting> knobs{enableBenchmarkingKnob()};
         std::vector<std::string> pinned;
         // A graph with fewer selected instances than TOP_BY_SCORE measures all of them.
@@ -764,7 +818,8 @@ protected:
         // serves the first instance in its order that is selected for the graph: in a seeded
         // shuffle, a random selected instance. Instances already served move to the back.
         _candidateLimit.setValue("");
-        auto shard = shipped(variant.dtype);
+        // With the packs: a record must cover every candidate, the packs' ones included.
+        auto shard = shipped(variant.dtype, true);
         ASSERT_GE(shard.size(), catalog)
             << "the shipped " << _target.arch << " shards for this dtype were not found";
         for(const auto& entry : top)
@@ -810,7 +865,7 @@ protected:
         const auto& variant = GetParam();
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
-        const auto catalog = variant.directArms + variant.implicitArms;
+        const auto catalog = withPacks(variant.directArms + variant.implicitArms);
         const auto capped = std::min(BENCHMARK_LIMIT, catalog);
         _candidateLimit.setValue(std::to_string(BENCHMARK_LIMIT));
 

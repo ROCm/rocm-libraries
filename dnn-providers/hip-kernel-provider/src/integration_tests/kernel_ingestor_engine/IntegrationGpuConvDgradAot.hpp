@@ -317,6 +317,9 @@ struct CatalogKernel
     int64_t dilationW = 0;
     int64_t cpg = 0;
     int64_t kpg = 0;
+    /// From a label-carried pack (<prefix>_<pack>_<dtype>.kdp.json) rather than the
+    /// catalog's <prefix>_<dtype>_*.kdp.json shards: the graph tables count the shards only.
+    bool pack = false;
     /// Every UED knob, at the kernel's value (an ordinal for a string field).
     std::vector<KnobSetting> knobs;
 
@@ -418,6 +421,9 @@ inline DgradCatalog readShippedCatalog(const std::string& prefix)
     const std::string shardPrefix = prefix + "_";
     const std::string suffix = ".kdp.json";
     std::vector<std::filesystem::path> shards;
+    const auto catalogShard = [&](const std::string& name) {
+        return name.rfind(prefix + "_fp16_", 0) == 0 || name.rfind(prefix + "_bf16_", 0) == 0;
+    };
     // Recursive: the kdp.json shards live under the bundle's artifacts/ (DVC-pulled), not
     // directly beside the kmd.json.
     for(const auto& file : std::filesystem::recursive_directory_iterator(catalog.directory, error))
@@ -446,6 +452,7 @@ inline DgradCatalog readShippedCatalog(const std::string& prefix)
             }
             metadata["__id"] = kernel.at("id");
             metadata["__name"] = kernel.at("name");
+            metadata["__pack"] = !catalogShard(shard.filename().string());
             documents.emplace_back(kernel.at("id").get<std::string>(), std::move(metadata));
         }
     }
@@ -485,6 +492,7 @@ inline DgradCatalog readShippedCatalog(const std::string& prefix)
         kernel.dilationW = metadata.at("dilation_w").get<int64_t>();
         kernel.cpg = metadata.at("cpg").get<int64_t>();
         kernel.kpg = metadata.at("kpg").get<int64_t>();
+        kernel.pack = metadata.at("__pack").get<bool>();
         for(const auto& knob : ued.at("knobs"))
         {
             const auto name = knob.get<std::string>();
@@ -676,6 +684,37 @@ protected:
     static size_t total(const DgradGraph& graph, DataType dtype)
     {
         return count(graph, dtype, Traits::variants());
+    }
+
+    /// How many instances of the label-carried packs (CatalogKernel::pack) the engine
+    /// enumerates for @p problem in @p dtype under @p scope; they add to the tables' counts,
+    /// which cover the catalog shards. With @p catalogShare, also checks that the shards'
+    /// share of the enumeration is @p catalogShare.
+    size_t packCandidates(DataType dtype,
+                          const DgradProblem& problem,
+                          const std::vector<KnobSetting>& scope = {},
+                          std::optional<size_t> catalogShare = std::nullopt)
+    {
+        const auto graph = buildGraph(dtype, problem);
+        const auto result = graph->build_operation_graph(_handle);
+        EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        if(result.code != ErrorCode::OK)
+        {
+            return 0;
+        }
+        const auto& catalog = shippedCatalog();
+        size_t packs = 0;
+        size_t shards = 0;
+        for(const auto& id : enumeratedKernelIds(*graph, engineId(), scope))
+        {
+            const auto* kernel = catalog.find(canonicalUuid(id));
+            ++(kernel != nullptr && !kernel->pack ? shards : packs);
+        }
+        if(catalogShare)
+        {
+            EXPECT_EQ(shards, *catalogShare);
+        }
+        return packs;
     }
 
     /// Builds @p graph's plan for this engine with @p knobs. Returns the error text of the
@@ -913,7 +952,8 @@ protected:
         const auto& graphCase = graphOf(variant);
         const auto& catalog = shippedCatalog();
         ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
-        const auto all = total(graphCase, variant.dtype);
+        const auto shards = total(graphCase, variant.dtype);
+        const auto all = shards + packCandidates(variant.dtype, graphCase.problem, {}, shards);
         if(all == 0)
         {
             GTEST_SKIP() << "no catalog instance serves " << graphCase.name;
@@ -934,11 +974,14 @@ protected:
         ASSERT_NE(selected, nullptr) << recorder.getRecordedLogsAsString();
         EXPECT_EQ(selected->dtype, dtypeToken(variant.dtype));
         EXPECT_NE(selected->family, HELPER_FAMILY);
-        EXPECT_GT(count(graphCase, variant.dtype, selected->variant), 0U) << selected->name;
+        // The tables and the family order below are the catalog shards'; a pack instance
+        // may outrank them.
+        EXPECT_TRUE(selected->pack || count(graphCase, variant.dtype, selected->variant) > 0)
+            << selected->name;
         // The family order is the fallback score's (planScore); a trained model installed
         // in the arch root decides by its own ranking, so then only require that the
         // selected kernel comes from a pipeline that serves this graph (above).
-        if(recorder.hasLogContaining("decided_by=native"))
+        if(!selected->pack && recorder.hasLogContaining("decided_by=native"))
         {
             if(count(graphCase, variant.dtype, Traits::singleKernelVariants()) > 0)
             {
@@ -963,7 +1006,7 @@ protected:
         const auto implicitGemm = count(graphCase, variant.dtype, "none");
         std::vector<std::pair<KnobSetting, size_t>> forced{
             {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY), implicitGemm},
-            {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY), all - implicitGemm},
+            {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY), shards - implicitGemm},
             // Helpers are never candidates.
             {KnobSetting(KERNEL_FAMILY_KNOB, HELPER_FAMILY), 0}};
         const auto& variants = Traits::variants();
@@ -974,8 +1017,9 @@ protected:
             forced.emplace_back(KnobSetting(DIRECT_VARIANT_KNOB, *ordinal),
                                 graphCase.counts(variant.dtype).at(i));
         }
-        for(const auto& [knob, served] : forced)
+        for(auto& [knob, served] : forced)
         {
+            served += packCandidates(variant.dtype, graphCase.problem, {knob});
             recorder.clearLogs();
             const auto pinned = buildGraph(variant.dtype, graphCase.problem);
             const auto error = tryBuild(*pinned, {knob, benchmarkingKnob(false)});
@@ -1000,7 +1044,8 @@ protected:
         const auto& graphCase = graphOf(variant);
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
-        const auto all = total(graphCase, variant.dtype);
+        const auto all
+            = total(graphCase, variant.dtype) + packCandidates(variant.dtype, graphCase.problem);
         if(all == 0)
         {
             GTEST_SKIP() << "no catalog instance serves " << graphCase.name;
@@ -1339,6 +1384,12 @@ protected:
                 }
                 continue;
             }
+            // The packs' instances are validated per graph by their own corpus runs; this
+            // suite walks the catalog shards, whose counts the graph tables state.
+            if(kernel.pack)
+            {
+                continue;
+            }
             selectable.push_back(&kernel);
         }
         EXPECT_EQ(selectable.size(), Traits::SELECTABLE_INSTANCES);
@@ -1353,6 +1404,9 @@ protected:
         {
             SCOPED_TRACE(graphCase.name);
             auto reference = makeReference(variant, graphCase.problem, seed++);
+            // A pinned build still counts the packs' candidates before knob filtering.
+            const auto candidates = total(graphCase, variant.dtype)
+                                    + packCandidates(variant.dtype, graphCase.problem);
             std::map<std::string, size_t> served;
             for(const auto* kernel : selectable)
             {
@@ -1360,12 +1414,8 @@ protected:
                 {
                     continue;
                 }
-                const auto outcome = pinAndVerify(variant,
-                                                  graphCase.problem,
-                                                  *kernel,
-                                                  reference,
-                                                  recorder,
-                                                  total(graphCase, variant.dtype));
+                const auto outcome = pinAndVerify(
+                    variant, graphCase.problem, *kernel, reference, recorder, candidates);
                 if(outcome != PinOutcome::SERVED)
                 {
                     continue;
