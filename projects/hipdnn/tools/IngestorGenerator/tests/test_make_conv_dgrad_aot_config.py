@@ -307,15 +307,15 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
             ".gitignore",
         ]
         + (["heuristics.dvc"] if ships_a_ranker(arch) else [])
-        # gfx950 also ships the merged NCHW prep launch and its 16-byte transpose tiles
-        # (test_conv_nchw_prep_copies.py).
+        # gfx950 and gfx942 also ship the merged NCHW prep launch and its 16-byte
+        # transpose tiles (test_conv_nchw_prep_copies.py).
         + (
             [
                 f"{slug(arch)}_nchw_prep.kdp.json",
                 "ConvNchwPrep.cpp",
                 "ConvNchwPrepContract.hpp",
             ]
-            if arch == "gfx950"
+            if arch in ("gfx950", "gfx942")
             else []
         )
     )
