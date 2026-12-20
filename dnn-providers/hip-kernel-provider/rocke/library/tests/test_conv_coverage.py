@@ -248,6 +248,17 @@ def test_only_an_exhaustive_entry_gives_l4():
     sweep = _ref("sweep", tier="comprehensive", markers="exhaustive")
     assert _state(4, "gfx942", row, [sweep]) == "X"
     assert _state(2, "gfx942", row, [sweep]) == "U"
+    # An entry that selects exhaustive tests and something else runs only
+    # exhaustive tests too; one that also takes the others ("or") runs both.
+    for markers in ("gpu and exhaustive", "exhaustive and not gpu"):
+        only = _ref("only", tier="comprehensive", markers=markers)
+        assert _state(4, "gfx942", row, [only]) == "X", markers
+        assert _state(2, "gfx942", row, [only]) == "U", markers
+    either = _ref("either", tier="comprehensive", markers="exhaustive or gpu")
+    assert _state(2, "gfx942", row, [either]) == "X"
+    unmarked = _ref("unmarked", tier="comprehensive", markers="not exhaustive")
+    assert _state(2, "gfx942", row, [unmarked]) == "X"
+    assert _state(4, "gfx942", row, [unmarked]) == "U"
 
 
 # ---------------------------------------------------------------------------

@@ -492,15 +492,17 @@ class EntryRef:
 
     def runs_level(self, level: int) -> bool:
         """Whether the entry runs tests of evidence ``level``: only an entry
-        that selects the ``exhaustive`` marker runs L4, and one that selects
-        nothing else runs nothing below it."""
+        that selects the ``exhaustive`` marker runs L4, and one that requires
+        it (``exhaustive``, ``gpu and exhaustive``; no ``or``) runs nothing
+        below it."""
         words = self.markers.replace("(", " ").replace(")", " ").split()
         excludes = any(
             words[i : i + 2] == ["not", "exhaustive"] for i in range(len(words))
         )
         if level == 4:
             return "exhaustive" in words and not excludes
-        return words != ["exhaustive"]
+        requires = "exhaustive" in words and not excludes and "or" not in words
+        return not requires
 
     @property
     def device_arch(self) -> str:
