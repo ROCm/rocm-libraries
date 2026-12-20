@@ -35,7 +35,7 @@
 /// NCHW support for the conv AOT engines (hipkernel:Gfx950ConvFwdAot,
 /// hipkernel:Gfx942ConvFwdAot, hipkernel:Gfx1250ConvFwdAot, hipkernel:Gfx950ConvDgradAot,
 /// hipkernel:Gfx942ConvDgradAot, hipkernel:Gfx1250ConvDgradAot,
-/// hipkernel:Gfx950ConvWgradAot). Their kernels address
+/// hipkernel:Gfx950ConvWgradAot, hipkernel:Gfx942ConvWgradAot). Their kernels address
 /// packed NHWC only, so an operand the graph holds packed NCHW (a filter KCYX) runs through
 /// an NHWC copy in the caller's workspace: an input is transposed into its copy before the
 /// convolution, an output out of its copy after it.
