@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -267,6 +268,34 @@ def test_a_test_file_moved_into_an_entry_touches_the_entry(tmp_path) -> None:
         )
         == {}
     )
+
+
+def test_an_untimed_entry_the_base_never_names_is_the_changes() -> None:
+    # A new platform pytest group registers rocke_pytest_<group>, a name no
+    # changed line spells: it is new because the base never names it.
+    listed = subprocess.run(
+        ["git", "-C", str(forecast.ROCKE_DIR), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if listed.returncode != 0:
+        skip_until(SOURCE_TREE, reason="the forecast's tree is not a git checkout")
+    repo = Path(listed.stdout.strip())
+    found = forecast.new_entries(
+        repo, "HEAD", ["rocke_pytest_core", "rocke_pytest_no_such_group"]
+    )
+    assert list(found) == ["rocke_pytest_no_such_group"]
+    untimed = forecast.Finding(
+        "untimed_entry",
+        "untimed_entry:linux:rocke_pytest_no_such_group",
+        "t",
+        column="linux",
+        entry="rocke_pytest_no_such_group",
+    )
+    assert _origins(forecast.classify([untimed], [untimed], "approximate", found)) == [
+        "introduced"
+    ]
 
 
 def test_an_install_of_another_tree_is_found_out(tmp_path) -> None:

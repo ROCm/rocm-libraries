@@ -524,6 +524,37 @@ def touched_entries(
     return touched
 
 
+def new_entries(repo: Path, base: str, names: Iterable[str]) -> dict[str, str]:
+    """The entry ``names`` the rocKE tree at ``base`` never spells, each with
+    why: entries the change adds, also when it adds them under a computed name
+    no registration line spells (a new platform pytest group). An entry whose
+    name the base builds the same way counts as new too, which errs towards
+    introduced."""
+    names = sorted(set(names))
+    if not names:
+        return {}
+    rocke = ROCKE_DIR.relative_to(repo).as_posix()
+    patterns = [argument for name in names for argument in ("-e", name)]
+    result = subprocess.run(
+        ["git", "-C", str(repo), "grep", "-h", "-o", "-w", "-F", *patterns, base]
+        + ["--", rocke],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode not in (0, 1):  # 1: no match
+        raise RuntimeError(
+            f"ci_forecast failed - git grep at {base} returncode={result.returncode}: "
+            f"{result.stderr.strip()}"
+        )
+    spelled = set(result.stdout.split())
+    return {
+        name: f"a new entry: the base {base[:11]} never names it"
+        for name in names
+        if name not in spelled
+    }
+
+
 # --- running the check, the hooks and the entries ----------------------------
 
 
@@ -1319,6 +1350,10 @@ def forecast(arguments: argparse.Namespace) -> int:
             [repo / path for path in changed],
             _diff_lines(repo, base_sha),
         )
+        # An untimed entry the base does not have is the change's, whether
+        # or not a changed line spells its name.
+        untimed = {f.entry for f in head_findings if f.kind == "untimed_entry"}
+        touched = {**new_entries(repo, base_sha, untimed - set(touched)), **touched}
     else:
         touched = {}
     classified = classify(head_findings, base_findings, mode, touched)
