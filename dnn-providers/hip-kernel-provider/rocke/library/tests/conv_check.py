@@ -684,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
         base = _base_for_changed(args.changed)
         changed = changed_paths(base, _ROCKE)
         closures = _closures(conv) if any(p.endswith(".py") for p in changed) else {}
-        affected, unmapped = affected_files(changed, conv, closures)
+        affected, unmapped = affected_files(changed, conv, closures, _ROCKE)
         if unmapped:
             shown = ", ".join(unmapped[:5]) + (" ..." if len(unmapped) > 5 else "")
             _say(

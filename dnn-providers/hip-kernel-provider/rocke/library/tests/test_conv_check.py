@@ -539,7 +539,7 @@ def test_cache_counters_are_summed_over_sessions(tmp_path):
     assert totals["compile_s"] == 3.0 and totals["processes"] == 2
 
 
-def test_changed_files_map_through_import_closures():
+def test_changed_files_map_through_import_closures(tmp_path):
     conv = {"library/tests/test_conv_a.py", "library/tests/test_conv_b.py"}
     closures = {
         "library/tests/test_conv_a.py": {"library/kernels/common/conv_x.py"},
@@ -564,6 +564,18 @@ def test_changed_files_map_through_import_closures():
         "library/dispatch/instances/gfx950_fwd.json",
         "library/tests/conftest.py",
     ]
+    # A deleted (or renamed-away) module breaks the tests that imported it,
+    # and no closure reaches it any more: the mapping cannot be trusted.
+    (tmp_path / "library" / "kernels" / "common").mkdir(parents=True)
+    (tmp_path / "library" / "kernels" / "common" / "conv_x.py").write_text("")
+    affected, unmapped = affected_files(
+        ["library/kernels/common/conv_x.py", "library/kernels/common/conv_gone.py"],
+        conv,
+        closures,
+        tmp_path,
+    )
+    assert affected == {"library/tests/test_conv_a.py"}
+    assert unmapped == ["library/kernels/common/conv_gone.py"]
 
 
 def test_changed_paths_of_a_synthetic_tree(tmp_path):
@@ -573,6 +585,7 @@ def test_changed_paths_of_a_synthetic_tree(tmp_path):
     (rocke / "library").mkdir(parents=True)
     (tmp_path / "repo" / "other.txt").write_text("x")
     (rocke / "library" / "a.py").write_text("a = 1\n")
+    (rocke / "library" / "kept.py").write_text("value = 1\n" * 20)
 
     def git(*arguments):
         subprocess.run(
@@ -588,3 +601,11 @@ def test_changed_paths_of_a_synthetic_tree(tmp_path):
     (rocke / "library" / "new.py").write_text("")
     (tmp_path / "repo" / "other.txt").write_text("y")
     assert changed_paths("HEAD", rocke) == ["library/a.py", "library/new.py"]
+    # A rename lists the path it left as well as the one it made.
+    git("mv", "rocke/library/kept.py", "rocke/library/moved.py")
+    assert changed_paths("HEAD", rocke) == [
+        "library/a.py",
+        "library/kept.py",
+        "library/moved.py",
+        "library/new.py",
+    ]
