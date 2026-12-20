@@ -804,6 +804,46 @@ def test_an_interrupt_stops_the_test_processes_and_starts_no_other(
     assert "not started" in later.log.read_text()
 
 
+def test_the_test_a_process_ended_in_is_named(tmp_path):
+    # One process ran a, then ended (a time limit, a crash) while b ran; c
+    # never started. Another process ran d.
+    rocke = conv_check._ROCKE.resolve().as_posix()
+    test_file = f"{rocke}/library/tests/test_x.py"
+
+    def line(node, **fields):
+        return json.dumps({"file": test_file, "node": node, **fields}) + "\n"
+
+    (tmp_path / "1-a.jsonl").write_text(
+        line("a", started=True) + line("a", seconds=1.5) + line("b", started=True)
+    )
+    (tmp_path / "2-b.jsonl").write_text(line("d", started=True) + line("d", seconds=2))
+    seconds, ended_in = conv_check.test_seconds(tmp_path)
+    assert ended_in == {"library/tests/test_x.py::b"}
+    assert seconds == {
+        "library/tests/test_x.py::a": 1.5,
+        "library/tests/test_x.py::d": 2,
+    }
+
+
+def test_the_timing_plugin_marks_a_test_before_its_setup(tmp_path):
+    from types import SimpleNamespace
+
+    from tests._conv_check_timing import _Times
+
+    times = _Times(tmp_path)
+    item = SimpleNamespace(path=tmp_path / "test_x.py", nodeid="test_x.py::t[1]")
+    times.pytest_runtest_setup(item)
+    times.pytest_unconfigure()
+    (row,) = [
+        json.loads(x) for x in next(tmp_path.glob("*.jsonl")).read_text().splitlines()
+    ]
+    assert row == {
+        "file": item.path.resolve().as_posix(),
+        "node": "t[1]",
+        "started": True,
+    }
+
+
 def test_an_import_closure_that_cannot_be_read_is_unknown(tmp_path):
     good, bad = tmp_path / "test_good.py", tmp_path / "test_bad.py"
     good.write_text("import os\n")
