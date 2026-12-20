@@ -1233,6 +1233,17 @@ def _default_base(repo: Path) -> str:
 
 
 def forecast(arguments: argparse.Namespace) -> int:
+    created: list[Path] = []
+    try:
+        return _forecast(arguments, created)
+    except BaseException:
+        # Interrupted or failed: the scratch directory this run made goes.
+        for path in created:
+            shutil.rmtree(path, ignore_errors=True)
+        raise
+
+
+def _forecast(arguments: argparse.Namespace, created: list[Path]) -> int:
     started = time.monotonic()
     repo = Path(_git(ROCKE_DIR, "rev-parse", "--show-toplevel").strip()).resolve()
     tool = _relative(Path(__file__), repo)
@@ -1285,6 +1296,7 @@ def forecast(arguments: argparse.Namespace) -> int:
             reader.stdin.close()
             reader.wait()
     scratch = Path(tempfile.mkdtemp(prefix="rocke-ci-forecast-"))
+    created.append(scratch)
     environment = _environment(scratch)
     listing = _listing(ctest_dir, environment)
     if arguments.base_install is not None:

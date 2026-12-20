@@ -424,3 +424,19 @@ def test_a_job_without_a_log_is_reported_as_such(tmp_path, monkeypatch) -> None:
     with pytest.raises(forecast.LogAbsent, match="job 2 has no log"):
         forecast._download(job, "o/r", tmp_path, "token")
     assert list(tmp_path.iterdir()) == []  # no empty .parts directory left
+
+
+def test_an_interrupted_forecast_removes_its_scratch_directory(
+    tmp_path, monkeypatch
+) -> None:
+    scratch = tmp_path / "scratch"
+
+    def interrupted(arguments, created):
+        scratch.mkdir()
+        created.append(scratch)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(forecast, "_forecast", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        forecast.forecast(None)
+    assert not scratch.exists()
