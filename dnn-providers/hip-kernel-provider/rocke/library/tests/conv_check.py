@@ -548,8 +548,9 @@ def collect(
     return collected
 
 
-def _closures(files: set[str]) -> dict[str, set[str]]:
-    """Each test file's import closure, rocke-relative (in parallel)."""
+def _closures(files: set[str]) -> dict[str, set[str] | None]:
+    """Each test file's import closure, rocke-relative (in parallel); None
+    for one that cannot be read."""
     roots = [_LIBRARY, _PLATFORM_PYTHON, _LIBRARY / "tests"]
     ordered = sorted(files)
     with concurrent.futures.ProcessPoolExecutor(min(32, available_cpus())) as pool:
@@ -584,10 +585,15 @@ def _shared_sources(out: Path, scope, entries: list[Entry]) -> set[str]:
     return conftests | {str(script)}
 
 
-def _closure_job(file: str, roots: list[Path]) -> tuple[str, set[str]]:
+def _closure_job(file: str, roots: list[Path]) -> tuple[str, set[str] | None]:
+    """``file``'s import closure, or None when it cannot be read (the file,
+    or a module it imports, does not compile)."""
     from rocke.tests.import_closure import script_import_closure
 
-    closure = script_import_closure(_ROCKE / file, roots)
+    try:
+        closure = script_import_closure(_ROCKE / file, roots)
+    except Exception:  # noqa: BLE001 - any failure leaves the closure unknown
+        return file, None
     found = set()
     for path in closure.files:
         try:
@@ -717,10 +723,17 @@ def main(argv: list[str] | None = None) -> int:
             if any(p.endswith(".py") for p in changed)
             else {}
         )
-        shared = set().union(*(closures.get(s, ()) for s in shared_sources))
+        shared = set().union(*(closures.get(s) or () for s in shared_sources))
         affected, unmapped = affected_files(
-            changed, conv, {t: closures.get(t, set()) for t in conv}, _ROCKE, shared
+            changed, conv, {t: closures.get(t) or set() for t in conv}, _ROCKE, shared
         )
+        # A file whose imports cannot be read (a syntax error) hides what it
+        # reaches: nothing can be left out on its account.
+        unmapped += [
+            f"{file} (its imports cannot be read)"
+            for file, closure in sorted(closures.items())
+            if closure is None
+        ]
         if unmapped:
             shown = ", ".join(unmapped[:5]) + (" ..." if len(unmapped) > 5 else "")
             _say(

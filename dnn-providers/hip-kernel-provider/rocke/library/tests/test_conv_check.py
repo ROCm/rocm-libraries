@@ -589,6 +589,14 @@ def test_changed_files_map_through_import_closures(tmp_path):
     assert unmapped == ["library/tests/_lanes_of_tests.py"]
 
 
+def test_an_import_closure_that_cannot_be_read_is_unknown(tmp_path):
+    good, bad = tmp_path / "test_good.py", tmp_path / "test_bad.py"
+    good.write_text("import os\n")
+    bad.write_text("def broken(:\n")
+    assert conv_check._closure_job(str(good), [tmp_path]) == (str(good), set())
+    assert conv_check._closure_job(str(bad), [tmp_path]) == (str(bad), None)
+
+
 def test_changed_paths_of_a_synthetic_tree(tmp_path):
     if shutil.which("git") is None:
         skip_until(BUILD_VARIANT, reason="git is not installed")
