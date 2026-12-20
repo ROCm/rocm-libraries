@@ -183,6 +183,33 @@ TEST(TestGfx950ConvWgradGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayo
     }
 }
 
+// A filter covering its whole unpadded NCHW X is the same bytes as a 1x1 conv on
+// C * H * W channels: the problem is that view with X and dW NHWC. A grouped conv keeps its
+// own problem (the view serves dense convs only).
+TEST(TestGfx950ConvWgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    const auto matchOf = [](int64_t groups) {
+        GraphSpec spec;
+        spec.tensors = {nchw(2, 64, 1, 1), nchw(2, 16, 5, 5), nchw(64, 16 / groups, 5, 5)};
+        spec.prePadding = spec.postPadding = {0, 0};
+        const GraphFixture fixture(buildGraph(spec), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_WGRAD_AOT, fixture.context());
+        EXPECT_TRUE(bound) << groups;
+        return bound ? std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)))
+                     : std::vector<int64_t>(21, 0);
+    };
+    const auto viewed = matchOf(1);
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
+              (std::vector<int64_t>{2, 1, 1, 16 * 25, 64, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    EXPECT_EQ(viewed[19], 0);
+    EXPECT_EQ(viewed[20], 0);
+    const auto given = matchOf(2);
+    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
+              (std::vector<int64_t>{2, 5, 5, 16, 64, 5, 5, 1, 1, 0, 0, 1, 1, 2}));
+    EXPECT_EQ(given[19], 1);
+    EXPECT_EQ(given[20], 1);
+}
+
 struct RefusalCase
 {
     const char* name;
