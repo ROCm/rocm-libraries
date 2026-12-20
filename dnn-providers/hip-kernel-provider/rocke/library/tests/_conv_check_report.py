@@ -9,8 +9,11 @@ A skip is information. Each one is classed by the lane its reason declares
 ``build-variant`` (a build or a tool this machine lacks) and ``ticket``
 (scheduled work) are expected on a developer machine; a reason that declares
 no lane is expected only when it names another arch than the local ones, or
-matches one of the scope's ``expected_skips``. Every other skip is
-unexpected, and fails the run unless the caller relaxes that.
+matches one of the scope's ``expected_skips``. A test the quarantine registry
+holds out (``rocke.tests.pending_lanes.QUARANTINE_SKIP_PREFIX``) is classed
+``quarantined``: a record with an issue and an expiry already tracks it, so it
+is listed, not failed. Every other skip is unexpected, and fails the run
+unless the caller relaxes that.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from dataclasses import dataclass
 
 from rocke.core.arch.target import known_arches
 from rocke.tests.lanes import lanes_waited_for
+from rocke.tests.pending_lanes import QUARANTINE_SKIP_PREFIX
 from rocke.tests.run_records import FAILED_OUTCOMES, RunRecord
 
 __all__ = [
@@ -125,6 +129,8 @@ def classify_skip(
         lanes = ()
     if lanes:
         return SkipClass(", ".join(lane.name for lane in lanes), True)
+    if reason.startswith(QUARANTINE_SKIP_PREFIX):
+        return SkipClass("quarantined", True)
     for pattern, why in expected_patterns:
         if pattern.search(reason):
             return SkipClass(why, True)
