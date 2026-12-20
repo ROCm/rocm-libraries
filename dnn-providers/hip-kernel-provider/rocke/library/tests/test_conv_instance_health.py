@@ -24,6 +24,10 @@ from __future__ import annotations
 import copy
 import json
 import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -287,6 +291,68 @@ def test_diff_names_the_findings():
     assert [f.finding for f in diff.compare(same, ir_only)] == [
         "IR changed, code identical"
     ]
+
+
+def test_changed_names_an_instance_whose_compile_options_moved():
+    """The same IR compiled with other COMGR options is other code: an
+    option the kernel implies (or the platform passes) changing is a change
+    of the instance, as an IR change is."""
+    from benchmarks.common.conv_health import changed
+
+    base = {"instances": {"a": _clean_record(), "b": _clean_record()}}
+    head = copy.deepcopy(base)
+    base["instances"]["a"]["comgr_options"] = ["-O3"]
+    head["instances"]["a"]["comgr_options"] = [
+        "-O3",
+        "-mllvm",
+        "-amdgpu-mfma-vgpr-form",
+    ]
+    moved = changed.compare_ir(base, head)
+    assert moved.changed == ("a",) and moved.unchanged == 1
+
+
+def _processes_naming(text: str) -> list[int]:
+    found = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            cmdline = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+        except OSError:
+            continue
+        if text in cmdline:
+            found.append(int(proc.name))
+    return found
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_terminated_changed_leaves_no_tree_and_no_collector(tmp_path):
+    """SIGTERM during ``changed`` removes the exported tree and the work
+    folder and stops the collector it started (and that one's workers)."""
+    library = Path(__file__).resolve().parents[1]
+    if subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=library, check=False
+    ).returncode:
+        pytest.skip("not a git checkout")
+    env = {**os.environ, "TMPDIR": str(tmp_path)}
+    cmd = [sys.executable, "-m", "benchmarks.common.conv_health", "changed"]
+    cmd += ["--base", "HEAD", "-j", "2", "-o", str(tmp_path / "ids.txt")]
+    run = subprocess.Popen(cmd, cwd=library, env=env)
+    try:
+        deadline = time.monotonic() + 120
+        while not _processes_naming(f"{tmp_path}/conv_health_tree_"):
+            assert run.poll() is None, "changed ended before its collector started"
+            assert time.monotonic() < deadline, "no collector started"
+            time.sleep(0.2)
+        time.sleep(2)  # the collector's workers are up
+        run.send_signal(signal.SIGTERM)
+        run.wait(timeout=180)
+    finally:
+        if run.poll() is None:
+            run.kill()
+    assert run.returncode != 0
+    assert sorted(p.name for p in tmp_path.glob("conv_health_*")) == []
+    assert _processes_naming(str(tmp_path)) == []
 
 
 def test_diff_changed_only_writes_findings_and_touched_ids(tmp_path, monkeypatch):

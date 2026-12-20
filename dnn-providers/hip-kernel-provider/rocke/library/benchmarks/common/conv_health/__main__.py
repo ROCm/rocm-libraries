@@ -5,6 +5,8 @@
 import os
 
 from .cli import main
+from .collect import exit_on_sigterm
 
 os.environ.setdefault("ROCKE_CPP_QUIET_FALLBACK", "1")
+exit_on_sigterm()
 raise SystemExit(main())
