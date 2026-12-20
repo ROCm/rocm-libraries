@@ -738,9 +738,7 @@ def test_a_run_folder_that_holds_a_previous_run_is_refused(tmp_path):
         conv_check.main(["gate", "--list", "--out", str(tmp_path)])
 
 
-def test_the_attestation_names_the_revision_the_run_started_on(
-    tmp_path, monkeypatch
-):
+def test_the_attestation_names_the_revision_the_run_started_on(tmp_path, monkeypatch):
     # A commit made while the tests run is not what they tested.
     heads = iter(["started-on"])
 
