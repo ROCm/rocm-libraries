@@ -239,6 +239,36 @@ def test_an_installed_test_file_maps_back_to_its_source(tmp_path) -> None:
     assert forecast.installed_to_source("tests/tools/test_c.py", tmp_path) is None
 
 
+def test_a_test_file_moved_into_an_entry_touches_the_entry(tmp_path) -> None:
+    # The change moves test_moved.py into the entry's list: the changed line
+    # names the file, the file itself is unchanged.
+    install, rocke = tmp_path / "install", tmp_path / "rocke"
+    for path in (
+        install / "tests" / "library" / "tests" / "test_moved.py",
+        rocke / "library" / "tests" / "test_moved.py",
+    ):
+        path.parent.mkdir(parents=True)
+        path.write_text("def test_a():\n    pass\n")
+    entry = {
+        "name": "rocke_a",
+        "command": ["python", "-m", "pytest", "tests/library/tests/test_moved.py"],
+        "properties": [{"name": "WORKING_DIRECTORY", "value": str(install)}],
+    }
+    touched = forecast.touched_entries(
+        [entry], ["rocke_a"], [rocke / "x.cmake"], ['    "test_moved.py"'], rocke
+    )
+    assert "test_moved.py" in touched["rocke_a"]
+    assert _origins(
+        forecast.classify([_grown(12)], [_grown(12)], "approximate", touched)
+    ) == ["introduced"]
+    assert (
+        forecast.touched_entries(
+            [entry], ["rocke_a"], [rocke / "x.cmake"], ['    "test_other.py"'], rocke
+        )
+        == {}
+    )
+
+
 def test_an_install_of_another_tree_is_found_out(tmp_path) -> None:
     # A stale install would be judged as the branch's: its old test counts
     # hide what the branch grew.

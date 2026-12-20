@@ -485,6 +485,15 @@ def touched_entries(
         hit = sorted(files & changed)
         if hit:
             touched[name] = f"the change edits its test file {hit[0].name}"
+            continue
+        # A test file moved into the entry's list changes a line naming the
+        # file, not the entry (the file itself is unchanged).
+        listed = entry_names_in_lines(sorted({path.name for path in files}), diff_lines)
+        if listed:
+            file_name, why = min(listed.items())
+            touched[name] = why.replace(
+                "its registration", f"the registration of {file_name}"
+            )
     scripts = sorted(
         {
             str(path)
