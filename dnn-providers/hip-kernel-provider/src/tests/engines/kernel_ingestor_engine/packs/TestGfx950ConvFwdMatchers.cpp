@@ -152,6 +152,28 @@ TEST(TestGfx950ConvFwdAotKernelMatcher, OneInstanceServesEveryShapeItsCapabiliti
     }
 }
 
+// A label-carried implicit-GEMM instance (instance_id a rocKE label, block_q a catalog
+// ordinal >= 1) launches exactly as its base instance; without an ordinal it is refused.
+TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceServesAsItsBase)
+{
+    ConvShape shape;
+    shape.groups = 1;
+    shape.c = 12;
+    shape.k = 18;
+    const GraphFixture fixture(buildGraph(convSpec(shape)), gfx950Properties());
+    for(const AotWidths widths : {AotWidths{4, 4, 2}, AotWidths{8, 8, 2}})
+    {
+        const auto base = aotKernel(widths);
+        auto label = base;
+        label.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+        label.metadata["block_q"] = int64_t{3};
+        EXPECT_EQ(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label),
+                  matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
+        label.metadata["block_q"] = int64_t{0};
+        EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label));
+    }
+}
+
 TEST(TestGfx950ConvFwdAotKernelMatcher, BakedWidthsMustDivideThePerGroupChannelRuns)
 {
     // A and B run along C / groups, D along K / groups.

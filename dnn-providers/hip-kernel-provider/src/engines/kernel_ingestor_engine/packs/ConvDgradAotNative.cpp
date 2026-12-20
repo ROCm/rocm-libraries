@@ -349,7 +349,29 @@ std::optional<dgrad::AotInstance> aotInstance(const KernelDefinition& kernel,
     {
         return std::nullopt;
     }
-    return dgrad::parseAotInstance(KernelMetadata{kernel}, target);
+    // A label-carried implicit-GEMM instance (a rocKE label-carried catalog entry): its fields
+    // are the engine's spec of a base identity whose other fields select code only, its
+    // instance_id the rocKE label, and block_q a catalog ordinal (>= 1) that keeps its
+    // enrolled knob tuple apart from the base's. It launches exactly as that base.
+    const KernelMetadata metadata{kernel};
+    if(const auto* id = metadata.stringField("instance_id");
+       id != nullptr && id->rfind("dgrad-implicit_gemm-", 0) == 0)
+    {
+        const auto ordinal = metadata.intField("block_q");
+        if(!ordinal || *ordinal < 1)
+        {
+            return std::nullopt;
+        }
+        auto base = kernel;
+        base.metadata["block_q"] = int64_t{0};
+        const auto instance = dgrad::parseAotInstance(KernelMetadata{base}, target);
+        if(!instance || instance->family != dgrad::KernelFamily::IMPLICIT_GEMM)
+        {
+            return std::nullopt;
+        }
+        return instance;
+    }
+    return dgrad::parseAotInstance(metadata, target);
 }
 
 /// Where a helper is looked up: the same pack, the same archive, the instance's dtype,

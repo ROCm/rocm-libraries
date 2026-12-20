@@ -800,6 +800,23 @@ bool isPrebuilt(const KernelDefinition& kernel)
 /// metadata.
 std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
 {
+    // A label-carried implicit-GEMM instance (a rocKE label-carried catalog entry): its fields
+    // are the engine's spec of a base identity whose other fields select code only, its
+    // instance_id the rocKE label, and block_q a catalog ordinal (>= 1) that keeps its
+    // enrolled knob tuple apart from the base's. It launches exactly as that base.
+    if(const auto* id = stringMetadata(kernel, "instance_id");
+       id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0)
+    {
+        const auto ordinal = intMetadata(kernel, "block_q");
+        if(!ordinal || *ordinal < 1)
+        {
+            return std::nullopt;
+        }
+        auto base = kernel;
+        base.metadata["block_q"] = int64_t{0};
+        base.metadata["instance_id"] = std::string("label-carried");
+        return gfx950Instance(base);
+    }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
     {
@@ -1310,8 +1327,13 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         // keyed twice.
         // A merged instance records derived widths (0), so no width comparison applies
         // to it: like a direct one, it stays.
+        // A label-carried instance (instance_id = its rocKE label) stays a candidate and
+        // takes no part in the width selection, so the engine's own candidate set is
+        // exactly what it is without the label-carried catalog.
+        const auto* id = stringMetadata(*candidates[i], "instance_id");
+        const bool labelCarried = id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0;
         if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
-           gemm != nullptr && gemm->groupMerge == 1)
+           gemm != nullptr && gemm->groupMerge == 1 && !labelCarried)
         {
             implicitGemm.push_back(i);
             keys.push_back({*prepared.epilogue, gemm->vectorA, gemm->vectorB, gemm->vectorC});
