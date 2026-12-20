@@ -250,19 +250,26 @@ seen on weight-gradient convolutions. One run before the capture is then not eno
 free can fall inside the capture. Run the plan more than once before the capture, and wait
 briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FAST``.
 
-The fused convolution, bias, and activation plans (the fusion API) can allocate and synchronize
-when they are built, not when they execute. The MIOpen fused builder constructs and compiles a
-fusion plan during the applicability query and again during the plan build. With the default
-fusion find mode (``MIOPEN_FIND_MODE_FUSION=FAST``), MIOpen runs its fusion Find fallback in that
-compile only when no fusion solver applies to the problem that the engine builds. The fallback
-allocates and frees a buffer for each tensor of the plan (weights, input, output, and bias when
-present) and synchronizes before each allocation. Problems for which a fusion solver applies do
-not run it. The applicability query repeats the compile on every heuristic query.
+The 2/3-node fused convolution, bias, and activation plans (``miopenCompileFusionPlan``) can
+allocate and synchronize when they are built, not when they execute. The MIOpen fused builder
+constructs and compiles a fusion plan during the applicability query and again during the plan
+build. With the default fusion find mode (``MIOPEN_FIND_MODE_FUSION=FAST``), MIOpen runs its
+fusion Find fallback in that compile only when no fusion solver applies to the problem that the
+engine builds. The fallback allocates and frees a buffer for each tensor of the plan (weights,
+input, output, and bias when present) and synchronizes before each allocation. Problems for which
+a fusion solver applies do not run it. The applicability query repeats the compile on every
+heuristic query.
 
 The cause is the build stage, not the first execute of a fresh plan, so running the plan before
 the capture does not avoid it. Keep applicability queries and plan builds outside any capture, and
-see `Plan build on another thread`_ for the effect on a capture of another thread. The batchnorm
-inference plans are not affected and were captured on the first execution with no extra setup.
+see `Plan build on another thread`_ for the effect on a capture of another thread. By contrast,
+4/5-node conv-residual-bias-ReLU plans (``MiopenConvFwdBiasResAddActivPlan``) call
+``miopenConvolutionBiasActivationForward`` inside ``execute()``, which performs first-execution
+``FusionPlanDescriptor::Compile`` and lazy CK plugin ``dlopen``; capture succeeds on a cold
+CK-applicable ``FAST`` path, but fails under ``MIOPEN_FIND_MODE_FUSION=NORMAL``/``HYBRID`` or on
+a CK fallback that invokes ``Find`` with temporary device allocations and event synchronization
+(run eagerly before capture or keep ``FAST``). The batchnorm inference plans are not affected and
+were captured on the first execution with no extra setup.
 
 Test an engine with the integration tests
 =========================================
