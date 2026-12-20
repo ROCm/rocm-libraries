@@ -601,6 +601,10 @@ def test_health_diff_gives_findings_and_the_touched_ids(tmp_path, monkeypatch):
     (tmp_path / "health" / "touched.txt").unlink()
     health, touched = conv_check.health_diff(tmp_path, "base", findings=True)
     assert touched is None and "FAILED" in health["note"]
+    # Its reason, the last line it printed, is in the note.
+    (tmp_path / "logs" / "health.log").write_text("conv_health: needs llvm-objdump\n\n")
+    health, _ = conv_check.health_diff(tmp_path, "base", findings=True)
+    assert "exit status 2: conv_health: needs llvm-objdump; see" in health["note"]
 
 
 def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypatch):
@@ -642,10 +646,19 @@ def test_a_forecast_that_cannot_run_names_why(tmp_path, monkeypatch):
     assert not conv_check._forecast(tmp_path, "install", None, "abc")["ran"]
 
 
-def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None, health=True):
-    """``conv_check.main`` on a registration with no entries and no GPU:
-    its exit status and summary (``--no-health-diff`` unless ``health`` is
-    False)."""
+def _empty_run(
+    tmp_path,
+    monkeypatch,
+    *arguments,
+    forecast=None,
+    health=True,
+    size="gate",
+    conv=(),
+    launched=None,
+):
+    """``conv_check.main`` on a registration with no entries and no GPU (and
+    the conv test files ``conv``): its exit status and summary
+    (``--no-health-diff`` unless ``health`` is False)."""
     pre = {
         "devices": {},
         "arches": [],
@@ -657,16 +670,19 @@ def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None, health=True):
         "reference_bundles": {},
         "caches": {},
     }
-    monkeypatch.setattr(conv_check, "registration", lambda *_: ([], [], set(), ""))
+    monkeypatch.setattr(conv_check, "registration", lambda *_: ([], [], set(conv), ""))
     monkeypatch.setattr(conv_check, "preflight", lambda *_: pre)
-    monkeypatch.setattr(conv_check, "_instances_launched", lambda *_: None)
+    monkeypatch.setattr(conv_check, "_instances_launched", lambda *_: launched)
+    monkeypatch.setattr(conv_check, "put_llvm_tools_on_path", lambda: {})
     if forecast is not None:
         monkeypatch.setattr(conv_check, "_forecast", lambda *_: forecast)
     out = tmp_path / "run"
     options = ["--no-health-diff"] if health else []
     status = conv_check.main(
-        ["gate", "--devices", "none", *options, "--out", str(out), *arguments]
+        [size, "--devices", "none", *options, "--out", str(out), *arguments]
     )
+    if "--list" in arguments:
+        return status, None
     return status, json.loads((out / "summary.json").read_text())
 
 
@@ -1019,3 +1035,196 @@ def test_changed_paths_of_a_synthetic_tree(tmp_path):
         "library/moved.py",
         "library/new.py",
     ]
+
+
+# ------------------------------------------------------------------ for a newcomer
+
+
+def _executables(folder: Path, *names: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        path = folder / (name + (".exe" if os.name == "nt" else ""))
+        path.write_text("")
+        path.chmod(0o755)
+
+
+def test_llvm_tools_off_path_are_found_beside_the_loaded_comgr(tmp_path, monkeypatch):
+    # The CI-matched venv has its ROCm's LLVM tools in <rocm>/lib/llvm/bin,
+    # off PATH: the runner finds them there and gives the tests that PATH.
+    rocm = tmp_path / "venv" / "_rocm_sdk_core"
+    _executables(rocm / "lib" / "llvm" / "bin", *conv_check._TOOLS)
+    (rocm / "lib" / "libamd_comgr.so.3").write_text("")
+    _executables(tmp_path / "bin")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path / "no_rocm"))
+    comgr = str(rocm / "lib" / "libamd_comgr.so.3")
+    monkeypatch.setattr(conv_check, "_python", lambda *_: comgr)
+    located = conv_check.put_llvm_tools_on_path()
+    folder = str((rocm / "lib" / "llvm" / "bin").resolve())
+    assert located["folder"] == folder
+    assert located["how"] == "the ROCm of the loaded COMGR"
+    assert located["missing"] == list(conv_check._TOOLS)
+    assert os.environ["PATH"].split(os.pathsep)[-1] == folder
+    assert conv_check._child_environment()["PATH"].endswith(folder)
+    # On PATH already: nothing to do.
+    assert conv_check.put_llvm_tools_on_path() == {"missing": [], "folder": None}
+
+
+def test_llvm_tool_folders_are_tried_in_order_and_need_every_missing_tool(tmp_path):
+    folders = conv_check.llvm_tool_folders(
+        str(tmp_path / "a" / "lib" / "libamd_comgr.so"), str(tmp_path / "b")
+    )
+    hows = [how for _, how in folders]
+    assert hows[:4] == ["the ROCm of the loaded COMGR"] * 2 + ["$ROCM_PATH"] * 2
+    assert folders[0][0] == (tmp_path / "a" / "lib" / "llvm" / "bin").resolve()
+    assert folders[2][0] == tmp_path / "b" / "lib" / "llvm" / "bin"
+    # A folder with only some of the missing tools is passed over.
+    have = {
+        ("llc", None): "/usr/bin/llc",
+        ("llvm-objdump", str(folders[0][0])): "x",
+        ("llvm-objdump", str(folders[2][0])): "y",
+        ("llvm-readelf", str(folders[2][0])): "y",
+    }
+    which = lambda tool, path=None: have.get((tool, path))  # noqa: E731
+    assert conv_check.locate_llvm_tools(conv_check._TOOLS, folders, which) == (
+        ["llvm-objdump", "llvm-readelf"],
+        folders[2][0],
+        "$ROCM_PATH",
+    )
+    assert conv_check.locate_llvm_tools(conv_check._TOOLS, [], which)[1:] == (None, "")
+
+
+def _tool_skip(node: str) -> Outcome:
+    reason = "HSACO introspection unavailable: missing tool: llvm-objdump, llvm-readelf"
+    return Outcome("skipped", skip_until_reason(BUILD_VARIANT, reason=reason))
+
+
+def test_static_checks_skipped_for_missing_tools_are_named_with_the_fix():
+    missing = {"path": None, "fix": "export PATH=/r/lib/llvm/bin:$PATH"}
+    pre = {
+        "tools": {t: missing for t in conv_check._TOOLS},
+        "tools_located": {"searched": ["PATH", "/r/lib/llvm/bin"]},
+    }
+    results = {
+        "library/tests/test_conv_instance_health.py::test_fits[a]": _tool_skip("a"),
+        "library/tests/test_conv_instance_health.py::test_fits[b]": _tool_skip("b"),
+        "library/tests/test_isa.py::test_x": _tool_skip("x"),
+        "library/tests/test_y.py::test_y": Outcome("passed"),
+    }
+    static = conv_check.static_checks_not_run(results, pre)
+    assert (static["skipped"], static["per_instance"]) == (3, 2)
+    assert "searched PATH, /r/lib/llvm/bin" in static["text"]
+    assert static["fix"] == missing["fix"]
+    found = {"path": "/x", "fix": ""}
+    assert not conv_check.static_checks_not_run(
+        results, {"tools": {t: found for t in conv_check._TOOLS}}
+    )
+    text = attestation(
+        _summary(verdict="GREEN with warnings", static_checks_not_run=static)
+    )
+    first = text.splitlines()[0]
+    assert first.startswith("#### conv_check `gate`: GREEN with warnings: the per-")
+    assert "static checks did NOT run" in first and "llvm-objdump" in first
+    assert f"; fix: {missing['fix']}" in text
+
+
+def test_a_run_whose_static_checks_did_not_run_is_not_green(tmp_path, monkeypatch):
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: ("0123abc", "named"))
+    static = {
+        "missing": ["llc"],
+        "skipped": 1,
+        "per_instance": 1,
+        "text": "t",
+        "fix": "f",
+    }
+    monkeypatch.setattr(conv_check, "static_checks_not_run", lambda *_: static)
+    status, summary = _empty_run(tmp_path, monkeypatch)
+    assert (status, summary["verdict"]) == (0, "GREEN with warnings")
+    assert summary["static_checks_not_run"] == static
+
+
+def test_an_unexpected_skip_is_shown_with_an_example_and_the_ways_out():
+    groups = [
+        {
+            "group": "no lane",
+            "expected": False,
+            "count": 3,
+            "reason": "skip stride > 1 is not supported (got 2)",
+            "examples": ["library/tests/test_d.py::test_c[s2]"],
+        }
+    ]
+    text = attestation(_summary(skip_groups=groups))
+    assert "3 x skip stride > 1 is not supported (got 2), e.g. " in text
+    assert "`library/tests/test_d.py::test_c[s2]`" in text
+    assert "RED for skips:" in text and "--allow-unexpected-skips" in text
+    assert "name its lane" in text
+
+
+def test_a_default_base_that_is_head_itself_stops_and_asks_for_one(
+    tmp_path, monkeypatch
+):
+    head = conv_check._git("rev-parse", "HEAD")
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "the upstream"))
+    with pytest.raises(SystemExit, match="HEAD itself .*--base"):
+        _empty_run(tmp_path, monkeypatch, health=False)
+
+
+def test_a_named_base_that_is_head_itself_is_said_so(tmp_path, monkeypatch):
+    head = conv_check._git("rev-parse", "HEAD")
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: (head, "HEAD, as named"))
+    health = {"ran": True, "base": head, "touched": 0, "findings": [], "seconds": 1}
+    health["markdown"] = "diff.md"
+    monkeypatch.setattr(conv_check, "health_diff", lambda *_: (health, []))
+    _, summary = _empty_run(tmp_path, monkeypatch, "--base", "HEAD", health=False)
+    assert "HEAD itself" in summary["base"]["how"]
+    # Not "the change touched no instance": there was nothing to compare.
+    text = attestation({**summary, "dirty": False})
+    assert "nothing compared: the base is HEAD itself" in text
+    assert "touched the IR of no catalog instance" not in text
+    dirty = attestation({**summary, "dirty": True})
+    assert "HEAD itself: uncommitted edits only" in dirty
+
+
+def test_a_conv_test_file_no_entry_selects_is_a_finding(tmp_path, monkeypatch, capsys):
+    new = "library/tests/test_conv_brand_new.py"
+    # A file a pending record names is registered elsewhere (or later).
+    pending = "library/tests/test_conv_pinned_reference.py"
+    status, _ = _empty_run(tmp_path, monkeypatch, "--list", conv=(new, pending))
+    shown = capsys.readouterr().out
+    assert status == 0
+    assert f"!!! {new}: selected by no entry: add it to an entry in " in shown
+    assert f"!!! {pending}" not in shown
+    status, summary = _empty_run(tmp_path / "run2", monkeypatch, conv=(new, pending))
+    assert (status, summary["verdict"]) == (0, "GREEN with warnings")
+    assert summary["unregistered_files"] == [new]
+    text = (tmp_path / "run2" / "run" / "attestation.md").read_text()
+    assert f"selected by no entry: add it to an entry in `library/tests/" in text
+    assert f"  - `{new}`" in text
+
+
+def test_smoke_says_it_counts_no_launched_instances(tmp_path, monkeypatch):
+    # What the records would give: nothing a smoke run launched by itself.
+    zero = {"gfx950": {"fwd": [0, 466]}}
+    _, summary = _empty_run(tmp_path, monkeypatch, size="smoke", launched=zero)
+    assert summary["instances_launched"] is None
+    text = (tmp_path / "run" / "attestation.md").read_text()
+    assert "launched individually: not counted: smoke runs no per-instance" in text
+    assert "0/" not in text
+
+
+def test_many_failures_are_grouped_by_file_with_counts_first():
+    failures = [
+        {"node_id": f"library/tests/test_{f}.py::t[{i}]", "state": "failed"}
+        for f, n in (("a", 30), ("b", 2)) + tuple((f"c{k}", 1) for k in range(20))
+        for i in range(n)
+    ]
+    failures[0] = {**failures[0], "state": "error"}
+    text = attestation(_summary(failures=failures))
+    lines = text.splitlines()
+    head = lines.index("- failures (52) in 22 test file(s):")
+    assert lines[head + 1] == "  - 30 x `library/tests/test_a.py` (failed 29, error 1)"
+    assert lines[head + 2] == "  - 2 x `library/tests/test_b.py` (failed 2)"
+    assert "  - ... 7 more in 7 other file(s), in summary.json" in lines
+    examples = lines.index("- example failures:")
+    assert lines[examples + 1] == "  - `library/tests/test_a.py::t[0]` (error)"
+    assert sum(line.startswith("  - `library") for line in lines) == 10

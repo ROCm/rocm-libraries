@@ -248,11 +248,21 @@ def health_findings(doc: Mapping) -> list[dict]:
     ]
 
 
-def _health_lines(health: Mapping) -> list[str]:
+def _health_lines(health: Mapping, itself: str = "") -> list[str]:
+    """The health diff's lines; ``itself``: ``clean`` or ``dirty`` when the
+    base is HEAD itself, which only uncommitted edits can differ from."""
     if not health.get("ran"):
         return [f"- kernel health diff: {health.get('note', 'not run')}"]
+    if itself == "clean":
+        return [
+            "- kernel health diff: nothing compared: the base is HEAD itself and "
+            "the tree has no uncommitted edit (name the base with `--base`)"
+        ]
     touched = health["touched"]
-    head = f"- kernel health diff (static, against `{health['base'][:12]}`): " + (
+    against = f"`{health['base'][:12]}`" + (
+        ", HEAD itself: uncommitted edits only" if itself else ""
+    )
+    head = f"- kernel health diff (static, against {against}): " + (
         f"the change touched the IR of {touched} catalog instance(s)"
         if touched
         else "the change touched the IR of no catalog instance"
@@ -302,6 +312,49 @@ def _count_line(totals: Mapping[str, int]) -> str:
     return ", ".join(parts)
 
 
+#: What an unexpected skip means and the two ways out, under the skips.
+UNEXPECTED_SKIPS = (
+    "RED for skips: a skip whose reason names no lane (`rocke.tests.lanes`) "
+    "may hide a test that no longer runs anywhere. Either make the test name "
+    "its lane (`skip_needing_arch`, `skip_until`), or, when the skip is known "
+    "and owned elsewhere, run with `--allow-unexpected-skips` and say why in "
+    "the pull request"
+)
+#: A conv test file no registered entry selects, and the fix.
+UNREGISTERED = (
+    "selected by no entry: add it to an entry in `library/tests/ctest_lists.cmake`"
+)
+#: How many failed files and example failures the attestation lists.
+_FAILED_FILES_SHOWN = 15
+_FAILURES_SHOWN = 10
+
+
+def _failure_lines(failures: Sequence[Mapping]) -> list[str]:
+    """The failures grouped by test file, the most first, with their states
+    counted; then the first failures as examples (those that ended their
+    process come first in ``failures``)."""
+    by_file: dict[str, Counter] = defaultdict(Counter)
+    for failure in failures:
+        by_file[failure["node_id"].split("::", 1)[0]][failure["state"]] += 1
+    ordered = sorted(by_file.items(), key=lambda kv: (-sum(kv[1].values()), kv[0]))
+    lines = [f"- failures ({len(failures)}) in {len(by_file)} test file(s):"]
+    for file, states in ordered[:_FAILED_FILES_SHOWN]:
+        detail = ", ".join(f"{state} {n}" for state, n in states.most_common())
+        lines.append(f"  - {sum(states.values())} x `{file}` ({detail})")
+    if len(ordered) > _FAILED_FILES_SHOWN:
+        rest = sum(sum(c.values()) for _, c in ordered[_FAILED_FILES_SHOWN:])
+        lines.append(
+            f"  - ... {rest} more in {len(ordered) - _FAILED_FILES_SHOWN} other "
+            "file(s), in summary.json"
+        )
+    lines.append("- example failures:")
+    lines += [
+        f"  - `{failure['node_id']}` ({failure['state']})"
+        for failure in failures[:_FAILURES_SHOWN]
+    ]
+    return lines
+
+
 def attestation(summary: Mapping) -> str:
     """The markdown block a pull request carries for one run (no kernel
     timings: test counts, failures and what the machine did not prove)."""
@@ -309,8 +362,16 @@ def attestation(summary: Mapping) -> str:
     devices = ", ".join(
         f"{arch} x{count}" for arch, count in sorted(platform["gpus"].items())
     )
+    static = summary.get("static_checks_not_run")
+    heading = f"#### conv_check `{summary['size']}`: {summary['verdict']}"
+    if static:
+        heading += (
+            ": the per-instance static checks did NOT run"
+            if static["per_instance"]
+            else ": the static checks did NOT run"
+        ) + f" ({', '.join(static['missing'])} missing)"
     lines = [
-        f"#### conv_check `{summary['size']}`: {summary['verdict']}",
+        heading,
         "",
         f"- commit: `{summary['commit']}`"
         + (" (uncommitted changes)" if summary["dirty"] else "")
@@ -331,15 +392,11 @@ def attestation(summary: Mapping) -> str:
         f"- tests: {_count_line(summary['totals'])}"
         + f"; wall {summary['durations']['wall_s']:.0f} s",
     ]
+    if static:
+        lines.append(f"- **{static['text']}**; fix: {static['fix']}")
     failures = summary["failures"]
     if failures:
-        lines.append(f"- failures ({len(failures)}):")
-        lines += [
-            f"  - `{failure['node_id']}` ({failure['state']})"
-            for failure in failures[:20]
-        ]
-        if len(failures) > 20:
-            lines.append(f"  - ... {len(failures) - 20} more in summary.json")
+        lines += _failure_lines(failures)
         budget = sum(
             failure["node_id"].startswith(_BUDGET_CHECK) for failure in failures
         )
@@ -354,9 +411,23 @@ def attestation(summary: Mapping) -> str:
     unexpected = [g for g in summary["skip_groups"] if not g["expected"]]
     if unexpected:
         lines.append(f"- unexpected skips ({sum(g['count'] for g in unexpected)}):")
-        lines += [f"  - {g['count']} x {g['reason'][:120]}" for g in unexpected[:10]]
+        lines += [
+            f"  - {g['count']} x {g['reason'][:120]}"
+            + (f", e.g. `{g['examples'][0]}`" if g.get("examples") else "")
+            for g in unexpected[:10]
+        ]
+        lines.append(f"  - {UNEXPECTED_SKIPS}")
+    unregistered = summary.get("unregistered_files") or []
+    if unregistered:
+        lines.append(f"- conv test files {UNREGISTERED} ({len(unregistered)}):")
+        lines += [f"  - `{file}`" for file in unregistered]
     launched = summary.get("instances_launched")
-    if launched:
+    if summary.get("instances_launched_note"):
+        lines.append(
+            f"- catalog instances launched individually: "
+            f"{summary['instances_launched_note']}"
+        )
+    elif launched:
         lines.append(
             "- catalog instances launched individually by a passing test: "
             + "; ".join(
@@ -368,7 +439,11 @@ def attestation(summary: Mapping) -> str:
             )
         )
     if summary.get("health_diff"):
-        lines += _health_lines(summary["health_diff"])
+        base = summary.get("base") or {}
+        itself = ""
+        if base.get("commit") and base["commit"] == summary["commit"]:
+            itself = "dirty" if summary["dirty"] else "clean"
+        lines += _health_lines(summary["health_diff"], itself)
     cache = summary.get("cache")
     if cache:
         lines.append(

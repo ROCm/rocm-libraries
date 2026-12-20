@@ -35,6 +35,14 @@ when no test failed and no skip was unexpected (``--allow-unexpected-skips``
 relaxes the second; ``tests/_conv_check_report.py`` says which skips are
 expected).
 
+The ISA and object-inspection cases, the per-instance static check (L1) among
+them, read code objects with ``llvm-objdump``, ``llvm-readelf`` and ``llc``.
+When PATH lacks them (the CI-matched venv does), the runner looks where they
+predictably are (beside the loaded COMGR, ``$ROCM_PATH``, ``/opt/rocm``) and
+puts that folder on the PATH of the test processes and the health diff,
+saying so; found nowhere, the run goes on, and its verdict and attestation
+say that those checks did NOT run (GREEN with warnings at best), and the fix.
+
 The preflight names the loaded compiler (LLVM version and commit) and says
 whether it is the build the kernel health budgets are blessed for (the
 CI-matched one, ``tools/setup_dev_env.py``); under another compiler the
@@ -120,6 +128,8 @@ from tests._conv_check_plan import (  # noqa: E402
 )
 from tests._conv_check_report import (  # noqa: E402
     FAILED_STATES,
+    UNEXPECTED_SKIPS,
+    UNREGISTERED,
     attestation,
     compiler_note,
     entry_counts,
@@ -249,6 +259,71 @@ def _python(code: str, environment: dict[str, str], timeout: float = 120) -> str
         return ""
 
 
+# ------------------------------------------------------------------ LLVM tools
+
+# The file of the COMGR a child process loads, whose ROCm has the LLVM tools
+# that match its compiler.
+_COMGR_PROBE = """
+from rocke.runtime import comgr
+info = comgr.loaded_compiler_info()
+print((info and (info.comgr_path or info.requested_comgr)) or "")
+"""
+
+
+def llvm_tool_folders(comgr: str, rocm_path: str | None) -> list[tuple[Path, str]]:
+    """Where the LLVM tools predictably are, in the order they are tried,
+    each with where it comes from: beside the loaded COMGR (its ROCm's
+    ``lib/llvm/bin``; the CI-matched venv's ROCm has them there, off PATH),
+    then ``$ROCM_PATH`` and ``/opt/rocm``."""
+    roots: list[tuple[Path, str]] = []
+    if comgr:
+        # <rocm>/lib/libamd_comgr.so (Linux), <rocm>/bin/amd_comgr*.dll (Windows)
+        roots.append(
+            (Path(comgr).resolve().parent.parent, "the ROCm of the loaded COMGR")
+        )
+    if rocm_path:
+        roots.append((Path(rocm_path), "$ROCM_PATH"))
+    if os.name == "posix":
+        roots.append((Path("/opt/rocm"), "/opt/rocm"))
+    return [
+        (root / sub / "bin", how)
+        for root, how in roots
+        for sub in (Path("lib") / "llvm", Path("llvm"))
+    ]
+
+
+def locate_llvm_tools(
+    tools: tuple[str, ...], folders: list[tuple[Path, str]], which=shutil.which
+) -> tuple[list[str], Path | None, str]:
+    """The tools not on PATH, and the first of ``folders`` that has every
+    one of them with where it comes from (None and "" when none has)."""
+    missing = [tool for tool in tools if which(tool) is None]
+    if missing:
+        for folder, how in folders:
+            if all(which(tool, path=str(folder)) for tool in missing):
+                return missing, folder, how
+    return missing, None, ""
+
+
+def put_llvm_tools_on_path() -> dict:
+    """Find the LLVM tools that are not on PATH (:func:`locate_llvm_tools`)
+    and append their folder to this process's PATH, which every test process
+    and the health diff inherit. What was done, for the preflight."""
+    if all(shutil.which(tool) for tool in _TOOLS):
+        return {"missing": [], "folder": None}
+    comgr = _python(_COMGR_PROBE, _child_environment())
+    folders = llvm_tool_folders(comgr, os.environ.get("ROCM_PATH"))
+    missing, folder, how = locate_llvm_tools(_TOOLS, folders)
+    if folder is not None:
+        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(folder)
+    return {
+        "missing": missing,
+        "folder": str(folder) if folder else None,
+        "how": how,
+        "searched": ["PATH"] + [str(f) for f, _ in folders],
+    }
+
+
 # ------------------------------------------------------------------ preflight
 
 
@@ -293,8 +368,11 @@ def _families(arch: str) -> dict[str, list[str]]:
     return families
 
 
-def preflight(devices: list[str], cache: str | None, size: str) -> dict:
-    """What this machine can prove, before anything runs."""
+def preflight(
+    devices: list[str], cache: str | None, size: str, located: dict | None = None
+) -> dict:
+    """What this machine can prove, before anything runs. ``located``: what
+    :func:`put_llvm_tools_on_path` did."""
     arches = _device_arches(devices) if devices else {}
     local = sorted({a for a in arches.values() if a})
     tools = {}
@@ -307,7 +385,10 @@ def preflight(devices: list[str], cache: str | None, size: str) -> dict:
             if candidate is not None and (candidate / tool).exists():
                 hint = f"export PATH={candidate}{os.pathsep}$PATH"
             else:
-                hint = "put the ROCm LLVM bin directory (<rocm>/lib/llvm/bin) on PATH"
+                hint = (
+                    "put the LLVM bin folder of your ROCm (<rocm>/lib/llvm/bin) "
+                    "on PATH and run again"
+                )
         tools[tool] = {"path": found, "fix": hint}
     try:
         import importlib.util
@@ -355,6 +436,7 @@ def preflight(devices: list[str], cache: str | None, size: str) -> dict:
         "reference_bundles": bundles,
         "caches": caches,
         "absent_tools": absent,
+        "tools_located": located or {"missing": [], "folder": None},
     }
 
 
@@ -384,9 +466,11 @@ def _print_preflight(pre: dict, entries: list[Entry]) -> None:
                 if ("ROCKE_REQUIRE_COMPILER_TOOLS", "1") in e.environment
             }
         )
-        _say(f"tools: MISSING {', '.join(missing)}")
+        searched = pre.get("tools_located", {}).get("searched") or ["PATH"]
+        _say(f"tools: MISSING {', '.join(missing)} (searched {', '.join(searched)})")
         _say(
-            "  ISA and object-inspection cases skip as build-variant"
+            "  the per-instance static checks (L1) and the other ISA and "
+            "object-inspection cases will NOT run: they skip as build-variant"
             + (
                 f"; these entries require the tools and FAIL instead: {', '.join(requiring)}"
                 if requiring
@@ -395,7 +479,15 @@ def _print_preflight(pre: dict, entries: list[Entry]) -> None:
         )
         _say(f"  fix: {pre['tools'][missing[0]]['fix']}")
     else:
-        _say(f"tools: {', '.join(_TOOLS)} on PATH")
+        located = pre.get("tools_located", {})
+        if located.get("folder"):
+            _say(
+                f"tools: {', '.join(located['missing'])} not on PATH; found in "
+                f"{located['folder']} ({located['how']}), put on the PATH of the "
+                "test processes and of the health diff"
+            )
+        else:
+            _say(f"tools: {', '.join(_TOOLS)} on PATH")
     _say(
         "C++ engine: Python modules "
         + ("importable" if pre["engine_modules"] else "NOT importable")
@@ -904,6 +996,27 @@ def main(argv: list[str] | None = None) -> int:
                     else ""
                 )
             )
+        if base == revision["commit"]:
+            if not args.base and not args.changed:
+                # Chosen, not named: the default found no change to measure.
+                raise SystemExit(
+                    f"conv_check {args.size}: the base resolved to HEAD itself "
+                    f"({base_note}), so the health diff and --changed would "
+                    "compare this tree with itself"
+                    + (
+                        " and see only its uncommitted edits"
+                        if revision["dirty"]
+                        else ""
+                    )
+                    + "; name the base the change is measured against, e.g. "
+                    "--base origin/<target branch>"
+                )
+            base_note += (
+                ", which is HEAD itself: only uncommitted edits are measured"
+                if revision["dirty"]
+                else ", which is HEAD itself with no uncommitted edit: there is "
+                "no change to measure"
+            )
         _say(f"base: {base[:12]}, {base_note}")
     if args.size == "full" and args.cache:
         _say("full compiles cold: --cache is ignored")
@@ -917,7 +1030,7 @@ def main(argv: list[str] | None = None) -> int:
     scope = load_scope()
     devices = _resolve_devices(args.devices)
     entries, others, conv, label_note = registration(out / "registration", scope)
-    pre = preflight(devices, args.cache, args.size)
+    pre = preflight(devices, args.cache, args.size, put_llvm_tools_on_path())
     _print_preflight(pre, entries)
 
     not_proven: list[str] = []
@@ -1003,6 +1116,10 @@ def main(argv: list[str] | None = None) -> int:
     unselected_files = sorted(
         conv - set().union(*(e.files for e in entries)) if entries else conv
     )
+    # A file with a pending record is known to be registered elsewhere or
+    # later (a conditional entry, a lane); one without is a gap.
+    unregistered = [f for f in unselected_files if f not in _pending_files()]
+    unselected_files = [f for f in unselected_files if f not in unregistered]
     gpu_available = bool(devices) and bool(pre["arches"])
     if not gpu_available:
         skipped_gpu = sorted({e.name for e in planned if e.gpu})
@@ -1011,6 +1128,8 @@ def main(argv: list[str] | None = None) -> int:
             not_proven.append(f"GPU entries (no GPU here): {', '.join(skipped_gpu)}")
 
     _say(f"\n== plan ({label_note}) ==")
+    for file in unregistered:
+        _say(f"!!! {file}: {UNREGISTERED}")
     collected = collect(planned, out, devices[0] if devices else None, instance_extra)
     selections = {key: c.selected for key, c in collected.items()}
     if args.size == "smoke":
@@ -1056,6 +1175,8 @@ def main(argv: list[str] | None = None) -> int:
             f"{file}: no registered entry selects it in this configuration"
         )
     if args.list:
+        for item in not_proven:
+            _say(f"not proven: {item}")
         return 0
 
     # Group the entries that can share processes; GPU groups go to devices.
@@ -1317,14 +1438,16 @@ def main(argv: list[str] | None = None) -> int:
             "the health budgets under the compiler they are blessed for (this run: "
             f"{compiler_note(pre['compiler'])}; `{pre['compiler']['fix']}`)"
         )
+    # smoke runs no per-instance case: there is nothing to count.
     launched = (
         None
-        if "coverage map" in absent
+        if "coverage map" in absent or args.size == "smoke"
         else _instances_launched(records, local, not_proven)
     )
     cache = _cache_totals(out / "hsaco_cache") if args.cache else None
     unexpected = [g for g in groups_of_skips if not g["expected"]]
-    flagged = flags["no tests"] or flags["all skipped"]
+    static = static_checks_not_run(results, pre)
+    flagged = flags["no tests"] or flags["all skipped"] or unregistered or static
     failed = bool(failures or broken_processes)
     forecast_red = bool(forecast and forecast.get("ran") and forecast["introduced"])
     forecast_missing = bool(forecast is not None and not forecast.get("ran"))
@@ -1388,7 +1511,14 @@ def main(argv: list[str] | None = None) -> int:
         "skip_groups": groups_of_skips,
         "file_flags": flags,
         "not_proven": not_proven,
+        "unregistered_files": unregistered,
+        "static_checks_not_run": static,
         "instances_launched": launched,
+        "instances_launched_note": (
+            "not counted: smoke runs no per-instance check (gate does)"
+            if args.size == "smoke"
+            else None
+        ),
         "health_diff": health,
         "changed_instances": (
             {"count": len(touched), "ids_file": str(out / "health" / "touched.txt")}
@@ -1435,9 +1565,21 @@ def main(argv: list[str] | None = None) -> int:
         _say(
             f"skip {tag:10} {group['count']:5} [{group['group']}] {group['reason'][:150]}"
         )
+        if not group["expected"] and group["examples"]:
+            _say(f"     e.g. {group['examples'][0]}")
+    if unexpected:
+        _say(
+            UNEXPECTED_SKIPS
+            + (" (this run allows them)" if args.allow_unexpected_skips else "")
+        )
     for flag in ("no tests", "all skipped"):
         for file in flags[flag]:
             _say(f"!!! {flag.upper()}: {file}")
+    for file in unregistered:
+        _say(f"!!! {file}: {UNREGISTERED}")
+    if static:
+        _say(f"!!! {static['text']}")
+        _say(f"    fix: {static['fix']}")
     regressions = [
         f"{f['name']} {f['count']}"
         for f in (health or {}).get("findings", ())
@@ -1486,6 +1628,45 @@ def test_seconds(times: Path) -> tuple[dict[str, float], set[str]]:
                 seconds[node] += row["seconds"]
         ended_in.update(node for node in started if node not in finished)
     return seconds, ended_in
+
+
+# The per-instance static check (L1): its cases read code objects with the
+# LLVM tools.
+_STATIC_CHECK = "library/tests/test_conv_instance_health.py"
+
+
+def static_checks_not_run(results: dict, pre: dict) -> dict | None:
+    """When LLVM tools are missing and tests skipped for it: how many, how
+    many of them are per-instance static checks (L1), and the fix; else
+    None. The run does not prove what they check, whatever else passed."""
+    missing = [tool for tool, found in pre["tools"].items() if not found["path"]]
+    if not missing:
+        return None
+    skipped = [
+        node
+        for node, outcome in results.items()
+        if outcome.state == "skipped" and any(t in outcome.reason for t in missing)
+    ]
+    if not skipped:
+        return None
+    instances = sum(node.startswith(_STATIC_CHECK + "::") for node in skipped)
+    searched = pre.get("tools_located", {}).get("searched") or ["PATH"]
+    return {
+        "missing": missing,
+        "skipped": len(skipped),
+        "per_instance": instances,
+        "text": (
+            f"static checks did NOT run: {len(skipped)} tests skipped because "
+            f"{', '.join(missing)} cannot be found"
+            + (
+                f", {instances} of them the per-instance static checks (L1)"
+                if instances
+                else ""
+            )
+            + f" (searched {', '.join(searched)})"
+        ),
+        "fix": pre["tools"][missing[0]]["fix"],
+    }
 
 
 def idle_instance_skips(results: dict) -> set[str]:
@@ -1606,7 +1787,16 @@ def health_diff(out: Path, base: str, findings: bool) -> tuple[dict, list[str] |
         "log": str(process.log),
     }
     if process.code != 0 or not touched.is_file():
-        result["note"] = f"FAILED (exit status {process.code}, see {process.log})"
+        try:
+            lines = process.log.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            lines = ""
+        reason = next(
+            (line.strip() for line in reversed(lines.split("\n")) if line.strip()), ""
+        )
+        result["note"] = (
+            f"FAILED (exit status {process.code}: {reason[:300]}; see {process.log})"
+        )
         return result, None
     ids = [line for line in touched.read_text(encoding="utf-8").split() if line]
     result["touched"] = len(ids)
@@ -1618,6 +1808,13 @@ def health_diff(out: Path, base: str, findings: bool) -> tuple[dict, list[str] |
             json=str(document),
         )
     return result, ids
+
+
+def _pending_files() -> set[str]:
+    """The test files a ``rocke.tests.pending_lanes`` record names."""
+    from rocke.tests.pending_lanes import PENDING
+
+    return {record.path for record in PENDING}
 
 
 def _health_text(health: dict, touched: list[str] | None) -> str:
