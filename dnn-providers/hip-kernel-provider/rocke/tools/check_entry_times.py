@@ -259,8 +259,11 @@ _PYTEST_MODULE = ("-m", "pytest")
 # `check` is the one case of its own CTest entry, so a sharded CI tier runs it
 # on the shard place_keys gives this key, not on every shard. A lone key lands
 # on its hash shard whatever its cost; the unit cost makes it a declared key,
-# placed by the cost rule like a `rocke_shard_cost` mark.
-_CHECK_KEY = "rocke_entry_time_check"
+# placed by the cost rule like a `rocke_shard_cost` mark. The key's name only
+# picks that hash shard: this one lands on shard 4 of 4, the lightest of the
+# standard tier's shards in the CI runs measured (the entry's own name,
+# `rocke_entry_time_check`, hashed to shard 3, the heaviest).
+_CHECK_KEY = "rocke_entry_time_check_case"
 _CHECK_COSTS = {_CHECK_KEY: 1.0}
 
 

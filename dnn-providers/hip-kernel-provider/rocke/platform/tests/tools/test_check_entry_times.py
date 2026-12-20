@@ -1559,7 +1559,7 @@ def test_the_check_lists_its_one_case_through_its_registered_command(
     tmp_path,
 ) -> None:
     keys = check.collect_entry_keys(_check_entry(tmp_path))
-    case = "rocke_entry_time_check"
+    case = "rocke_entry_time_check_case"
     assert dict(keys.key_of_case) == {case: case}
     assert set(keys.costs) == {case}
     placed = place_keys(keys.key_of_case.values(), 4, keys.costs)[case]
