@@ -53,7 +53,10 @@ def check_python(_args):
             "the module(s) %s cannot be imported by %s; the jitKC test suite cannot run properly"
             % (", ".join(absent), sys.executable),
         )
-    print("python %s at %s with %s" % (sys.version.split()[0], sys.executable, ", ".join(PYTHON_MODULES)))
+    print(
+        "python %s at %s with %s"
+        % (sys.version.split()[0], sys.executable, ", ".join(PYTHON_MODULES))
+    )
     return 0
 
 
@@ -64,16 +67,24 @@ def check_llvm_tools(args):
         if not os.path.isfile(path):
             return missing(
                 "LLVM tool",
-                "%s is not at the resolved ROCm path (%s); the jitKC test suite cannot run properly" % (tool, path),
+                "%s is not at the resolved ROCm path (%s); the jitKC test suite cannot run properly"
+                % (tool, path),
             )
         try:
-            run = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=60)
+            run = subprocess.run(
+                [path, "--version"], capture_output=True, text=True, timeout=60
+            )
         except OSError as e:
-            return missing("LLVM tool", "%s does not run (%s); the jitKC test suite cannot run properly" % (path, e))
+            return missing(
+                "LLVM tool",
+                "%s does not run (%s); the jitKC test suite cannot run properly"
+                % (path, e),
+            )
         if run.returncode != 0:
             return missing(
                 "LLVM tool",
-                "%s --version exited %d; the jitKC test suite cannot run properly" % (path, run.returncode),
+                "%s --version exited %d; the jitKC test suite cannot run properly"
+                % (path, run.returncode),
             )
         print("%s: ok" % path)
     return 0
@@ -81,7 +92,10 @@ def check_llvm_tools(args):
 
 def load_hip(library):
     if not library:
-        return None, "configure found no HIP runtime library (amdhip64) under the ROCm path"
+        return (
+            None,
+            "configure found no HIP runtime library (amdhip64) under the ROCm path",
+        )
     if not os.path.isfile(library):
         return None, "%s does not exist" % library
     try:
@@ -105,22 +119,33 @@ def check_worker(args):
         try:
             run = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         except (OSError, subprocess.TimeoutExpired) as e:
-            return missing("jitkc-worker", "%s did not run (%s); the jitKC tests cannot run properly" % (args.cli, e))
+            return missing(
+                "jitkc-worker",
+                "%s did not run (%s); the jitKC tests cannot run properly"
+                % (args.cli, e),
+            )
         if run.returncode != 0 or not os.path.isfile(out + ".co"):
             detail = (run.stdout + run.stderr).strip().splitlines()
             return missing(
                 "jitkc-worker",
                 "a compile through the worker (JITKC_WORKER_PATH=%s) failed: %s; the jitKC tests cannot run properly"
-                % (os.environ.get("JITKC_WORKER_PATH", "<beside jitkc>"), detail[-1] if detail else "no output"),
+                % (
+                    os.environ.get("JITKC_WORKER_PATH", "<beside jitkc>"),
+                    detail[-1] if detail else "no output",
+                ),
             )
-    print("jitkc-worker compiles %s for %s" % (os.path.basename(args.kernel), args.target))
+    print(
+        "jitkc-worker compiles %s for %s" % (os.path.basename(args.kernel), args.target)
+    )
     return 0
 
 
 def check_gpu(args):
     hip, why = load_hip(args.library)
     if hip is None:
-        return missing("usable GPU", why + "; the gpu-labelled jitKC tests cannot run properly")
+        return missing(
+            "usable GPU", why + "; the gpu-labelled jitKC tests cannot run properly"
+        )
     count = ctypes.c_int(0)
     status = hip.hipGetDeviceCount(ctypes.byref(count))
     if status != 0 or count.value < 1:
@@ -134,7 +159,9 @@ def check_gpu(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = ap.add_subparsers(dest="check", required=True)
     sub.add_parser("python")
     p = sub.add_parser("llvm-tools")

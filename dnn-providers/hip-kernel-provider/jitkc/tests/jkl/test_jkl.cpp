@@ -316,8 +316,8 @@ void testInterpreterMemoryIsBudgeted()
     // The process's peak (KiB; 0 where it is unknown): the 300 MiB results were never built outside the budget.
     const uint64_t after = jitkc::worker::proc::maxRssKb();
     check(after - before < 200U * 1024U,
-          "budget: concatenation buffers grew the process by " + std::to_string((after - before) / 1024)
-              + " MiB");
+          "budget: concatenation buffers grew the process by "
+              + std::to_string((after - before) / 1024) + " MiB");
     Memory m;
     m.cap = size_t(6) << 20;
     const Run r = run("local t = {} for i = 1, 50000 do t[i] = i end "

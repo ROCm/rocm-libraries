@@ -399,6 +399,8 @@ if fails:
     print("FAILED: %d" % len(fails))
     sys.exit(1)
 if DWARFDUMP is None or OBJDUMP is None:
-    print("FAILED: the DWARF checks need llvm-dwarfdump and llvm-objdump in %r" % LLVM_BIN)
+    print(
+        "FAILED: the DWARF checks need llvm-dwarfdump and llvm-objdump in %r" % LLVM_BIN
+    )
     sys.exit(1)
 print("all passed")

@@ -15,7 +15,10 @@ import subprocess
 import sys
 import tempfile
 
-TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools")
+TOOLS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "tools",
+)
 
 
 def run(cmd, env=None):
@@ -48,13 +51,17 @@ def main():
         os.makedirs(empty)
         if mode == "isa_listing":
             env = dict(os.environ, JITKC_WORKER_PATH=failing_worker(tmp))
-            rc, out = run([py, os.path.join(TOOLS, "check_isa_listing.py"), build, kernels], env)
+            rc, out = run(
+                [py, os.path.join(TOOLS, "check_isa_listing.py"), build, kernels], env
+            )
             expect = "FAIL compile"
         elif mode == "kernel_tree":
             rc, out = run([py, os.path.join(TOOLS, "check_kernel_tree.py"), empty])
             expect = "no descriptor"
         elif mode == "run_cases":
-            rc, out = run([py, os.path.join(TOOLS, "run_cases.py"), build, "--dry-run", empty])
+            rc, out = run(
+                [py, os.path.join(TOOLS, "run_cases.py"), build, "--dry-run", empty]
+            )
             expect = "no descriptor"
         else:
             print("unknown mode %r" % mode)

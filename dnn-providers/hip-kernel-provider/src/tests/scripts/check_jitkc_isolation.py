@@ -51,12 +51,16 @@ SDK_KIND = {
     SDK + "tests/ingestor/TestGenericEngine.cpp",
     SDK + "tests/ingestor/TestKernelIngestorStateManager.cpp",
 }
-SUPPORT_CLAIMS = re.compile(r"^dnn-providers/integration-tests/integration-test-bundles/.*/support\.json$")
+SUPPORT_CLAIMS = re.compile(
+    r"^dnn-providers/integration-tests/integration-test-bundles/.*/support\.json$"
+)
 GATES = {
     HKP + "CMakeLists.txt": "cmake",
     HKP + "src/engines/kernel_ingestor_engine/IngestorPacks.cpp": "cpp",
     HKP + "src/engines/kernel_ingestor_engine/IngestorPacks.hpp": "cpp",
-    HKP + "src/tests/engines/kernel_ingestor_engine/TestKernelIngestorEngine.cpp": "cpp",
+    HKP
+    + "src/tests/engines/kernel_ingestor_engine/TestKernelIngestorEngine.cpp": "cpp",
+    HKP + "src/tests/core/TestContainer.cpp": "cpp",
 }
 DOC_EXT = (".md", ".rst")
 MENTION = re.compile(r"jitkc", re.IGNORECASE)
@@ -70,15 +74,22 @@ CMAKE_OPTION = re.compile(
 )
 CMAKE_IF = re.compile(r"^\s*if\s*\(", re.IGNORECASE)
 CMAKE_ENDIF = re.compile(r"^\s*endif\s*\(", re.IGNORECASE)
-CMAKE_GATE = re.compile(r"^\s*if\s*\(\s*HIPKERNELPROVIDER_ENABLE_JITKC\s*\)", re.IGNORECASE)
+CMAKE_GATE = re.compile(
+    r"^\s*if\s*\(\s*HIPKERNELPROVIDER_ENABLE_JITKC\s*\)", re.IGNORECASE
+)
 CPP_IF = re.compile(r"^\s*#\s*if")
 CPP_ENDIF = re.compile(r"^\s*#\s*endif")
-CPP_GATE = re.compile(r"^\s*#\s*if(def\s+HIPDNN_ENGINE_JITKC\b|\s.*\bdefined\s*\(\s*HIPDNN_ENGINE_JITKC\s*\))")
+CPP_GATE = re.compile(
+    r"^\s*#\s*if(def\s+HIPDNN_ENGINE_JITKC\b|\s.*\bdefined\s*\(\s*HIPDNN_ENGINE_JITKC\s*\))"
+)
 
 
 def tracked_files(repo):
     out = subprocess.run(
-        ["git", "-C", repo, "ls-files", "--"] + list(SCOPE), capture_output=True, text=True, check=True
+        ["git", "-C", repo, "ls-files", "--"] + list(SCOPE),
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
     return [f for f in out.splitlines() if f]
 
@@ -103,7 +114,9 @@ def ungated_mentions(lines, kind):
         stripped = line.strip()
         if kind == "cmake":
             if CMAKE_IF.match(line):
-                stack.append(bool(CMAKE_GATE.match(line)) or (bool(stack) and stack[-1]))
+                stack.append(
+                    bool(CMAKE_GATE.match(line)) or (bool(stack) and stack[-1])
+                )
             elif CMAKE_ENDIF.match(line) and stack:
                 stack.pop()
                 continue
@@ -115,7 +128,11 @@ def ungated_mentions(lines, kind):
             elif CPP_ENDIF.match(line) and stack:
                 stack.pop()
                 continue
-            allowed = stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("/*")
+            allowed = (
+                stripped.startswith("//")
+                or stripped.startswith("*")
+                or stripped.startswith("/*")
+            )
         if MENTION.search(line) and not allowed and not (stack and stack[-1]):
             bad.append(n)
     return bad
@@ -133,16 +150,26 @@ def check(repo):
         if not inside_jitkc and path not in ALLOWED_FILES:
             for n, line in enumerate(lines, 1):
                 if INTERNAL.search(line):
-                    problems.append("%s:%d: names a jitkc internal (rule B): %s" % (path, n, line.strip()[:140]))
+                    problems.append(
+                        "%s:%d: names a jitkc internal (rule B): %s"
+                        % (path, n, line.strip()[:140])
+                    )
         if not any(MENTION.search(line) for line in lines):
             continue
-        if path.startswith(ALLOWED_PREFIXES) or path in ALLOWED_FILES or path in SDK_KIND:
+        if (
+            path.startswith(ALLOWED_PREFIXES)
+            or path in ALLOWED_FILES
+            or path in SDK_KIND
+        ):
             continue
         if SUPPORT_CLAIMS.match(path):
             continue
         if path in GATES:
             for n in ungated_mentions(lines, GATES[path]):
-                problems.append("%s:%d: jitkc outside its gate: %s" % (path, n, lines[n - 1].strip()[:140]))
+                problems.append(
+                    "%s:%d: jitkc outside its gate: %s"
+                    % (path, n, lines[n - 1].strip()[:140])
+                )
             continue
         first = next(n for n, line in enumerate(lines, 1) if MENTION.search(line))
         problems.append(
@@ -157,7 +184,13 @@ def main():
         os.path.abspath(sys.argv[1])
         if len(sys.argv) > 1
         else subprocess.run(
-            ["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--show-toplevel"],
+            [
+                "git",
+                "-C",
+                os.path.dirname(os.path.abspath(__file__)),
+                "rev-parse",
+                "--show-toplevel",
+            ],
             capture_output=True,
             text=True,
             check=True,

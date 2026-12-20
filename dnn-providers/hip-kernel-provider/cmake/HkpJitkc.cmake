@@ -308,7 +308,8 @@ function(_hkp_jitkc_stage name archs catalog manifest catalog_target)
                 "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}" ${catalog_target} hkp_packaging_product
         COMMENT "hkp: staging jitkc:${name} into the product root (${_arch_csv})"
         VERBATIM)
-    add_custom_target(hkp_jitkc_stage_${name} ALL DEPENDS "${_stamp}")
+    add_custom_target(hkp_jitkc_stage_${name} ALL DEPENDS "${_stamp}"
+                      COMMENT "hkp: jitkc:${name} staged into the product root")
     if(TARGET generate_hipdnn_op_schema_registry)
         add_dependencies(hkp_jitkc_stage_${name} generate_hipdnn_op_schema_registry)
     endif()

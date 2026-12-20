@@ -249,7 +249,7 @@ function(jitkc_host_worker)
     DEPENDS ${_depends} "$<TARGET_FILE:jitkc::jitkc-worker>"
     COMMENT "Staging jitkc-worker beside ${_w_TARGET}"
     VERBATIM)
-  add_custom_target(${_w_TARGET}_jitkc_worker ALL DEPENDS "${_staged}")
+  add_custom_target(${_w_TARGET}_jitkc_worker ALL DEPENDS "${_staged}" COMMENT "jitkc-worker beside ${_w_TARGET}")
   add_dependencies(${_w_TARGET} ${_w_TARGET}_jitkc_worker)
   if(_w_INSTALL_DIR)
     if(TARGET jitkc-worker)

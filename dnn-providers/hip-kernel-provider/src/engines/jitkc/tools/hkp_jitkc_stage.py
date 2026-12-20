@@ -33,7 +33,9 @@ class StageError(Exception):
 
 
 def kernel_sources(kdp):
-    return [k.get("kernel_source", {}).get("kind") for k in kdp.get("kernelDescriptors", [])]
+    return [
+        k.get("kernel_source", {}).get("kind") for k in kdp.get("kernelDescriptors", [])
+    ]
 
 
 def read_json(path):
@@ -50,7 +52,10 @@ def is_jit_kdp(path):
     if kinds and all(kind == "jitkc" for kind in kinds):
         return True
     if "jitkc" in kinds:
-        raise StageError("%s mixes jitkc and other kernel sources; jitkc hipdnn writes them apart" % path)
+        raise StageError(
+            "%s mixes jitkc and other kernel sources; jitkc hipdnn writes them apart"
+            % path
+        )
     return False
 
 
@@ -77,7 +82,9 @@ def unstage(record, content_root):
 
 def place(source, dest, content_root, written):
     if dest.exists():
-        raise StageError("%s exists: another pack wrote it into the content root" % dest)
+        raise StageError(
+            "%s exists: another pack wrote it into the content root" % dest
+        )
     dest.parent.mkdir(parents=True, exist_ok=True)
     if isinstance(source, Path):
         shutil.copy2(source, dest)
@@ -104,7 +111,10 @@ def stage(a):
         if is_jit_kdp(path):
             arch = read_json(path).get("arch")
             if not isinstance(arch, list) or not arch:
-                raise StageError("%s has no `arch` list; a JIT KDP ships only to the shards it names" % path)
+                raise StageError(
+                    "%s has no `arch` list; a JIT KDP ships only to the shards it names"
+                    % path
+                )
             jit_kdps.append(path)
             continue
         dest = src_root / sub / path.relative_to(a.catalog)
@@ -114,12 +124,18 @@ def stage(a):
     cmd = [
         a.python,
         str(a.pack_tool),
-        "--source-root", str(src_root),
-        "--out-root", str(packed),
-        "--inter-root", str(a.work / "inter"),
-        "--arches", ",".join(arches),
-        "--group", "jitkc_" + a.name,
-        "--source-label", "jitkc_" + a.name,
+        "--source-root",
+        str(src_root),
+        "--out-root",
+        str(packed),
+        "--inter-root",
+        str(a.work / "inter"),
+        "--arches",
+        ",".join(arches),
+        "--group",
+        "jitkc_" + a.name,
+        "--source-label",
+        "jitkc_" + a.name,
     ] + [x for x in a.pack_args if x != "--"]
     print("hkp_jitkc_stage: " + " ".join(cmd), flush=True)
     if subprocess.run(cmd).returncode != 0:
@@ -134,35 +150,75 @@ def stage(a):
                 raise StageError("the pack wrote no %s shard" % arch)
             dest_shard = a.content_root / arch
             for path in sorted(p for p in shard.rglob("*") if p.is_file()):
-                place(path, dest_shard / path.relative_to(shard), a.content_root, written)
+                place(
+                    path, dest_shard / path.relative_to(shard), a.content_root, written
+                )
             engine_dir = dest_shard / sub
             for kdp in jit_kdps:
                 doc = read_json(kdp)
                 if arch not in doc["arch"]:
                     continue
                 doc["arch"] = [arch]
-                place(json.dumps(doc, indent=2) + "\n", engine_dir / kdp.relative_to(a.catalog), a.content_root,
-                      written)
+                place(
+                    json.dumps(doc, indent=2) + "\n",
+                    engine_dir / kdp.relative_to(a.catalog),
+                    a.content_root,
+                    written,
+                )
             for path in sorted(bundle):
-                place(path, engine_dir / path.relative_to(a.catalog), a.content_root, written)
+                place(
+                    path,
+                    engine_dir / path.relative_to(a.catalog),
+                    a.content_root,
+                    written,
+                )
     finally:
         a.record.parent.mkdir(parents=True, exist_ok=True)
         a.record.write_text("".join(r + "\n" for r in written), encoding="utf-8")
-    print("hkp_jitkc_stage: jitkc:%s staged %d file(s) for %s" % (a.name, len(written), ", ".join(arches)))
+    print(
+        "hkp_jitkc_stage: jitkc:%s staged %d file(s) for %s"
+        % (a.name, len(written), ", ".join(arches))
+    )
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--catalog", required=True, type=Path, help="the jitkc hipdnn --aot output directory")
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--catalog",
+        required=True,
+        type=Path,
+        help="the jitkc hipdnn --aot output directory",
+    )
     ap.add_argument("--name", required=True, help="the engine's NAME (jitkc:<name>)")
-    ap.add_argument("--arches", required=True, help="comma-separated arches the catalog compiled for")
-    ap.add_argument("--work", required=True, type=Path, help="a private work directory (wiped)")
-    ap.add_argument("--content-root", required=True, type=Path, help="the product arch content root")
-    ap.add_argument("--record", required=True, type=Path, help="the list of staged files, outside the root")
-    ap.add_argument("--stamp", required=True, type=Path, help="touched last, outside the root")
+    ap.add_argument(
+        "--arches",
+        required=True,
+        help="comma-separated arches the catalog compiled for",
+    )
+    ap.add_argument(
+        "--work", required=True, type=Path, help="a private work directory (wiped)"
+    )
+    ap.add_argument(
+        "--content-root", required=True, type=Path, help="the product arch content root"
+    )
+    ap.add_argument(
+        "--record",
+        required=True,
+        type=Path,
+        help="the list of staged files, outside the root",
+    )
+    ap.add_argument(
+        "--stamp", required=True, type=Path, help="touched last, outside the root"
+    )
     ap.add_argument("--python", required=True)
     ap.add_argument("--pack-tool", required=True, type=Path)
-    ap.add_argument("pack_args", nargs=argparse.REMAINDER, help="-- then hkp_pack.py's toolchain arguments")
+    ap.add_argument(
+        "pack_args",
+        nargs=argparse.REMAINDER,
+        help="-- then hkp_pack.py's toolchain arguments",
+    )
     a = ap.parse_args()
     if a.stamp.exists():
         a.stamp.unlink()

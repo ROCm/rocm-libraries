@@ -560,7 +560,8 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogRanksAPrebuiltObjectFirstAndServesTheRest
     ASSERT_TRUE(validated.has_value()) << "no staged jitkc:rmsnorm set for " << arch;
     const auto& manager = *validated->stateManager;
 
-    const GraphFixture shipped(buildFlydslRmsNormGraph(DataType::FLOAT, {8, 4096}), deviceFor(arch));
+    const GraphFixture shipped(buildFlydslRmsNormGraph(DataType::FLOAT, {8, 4096}),
+                               deviceFor(arch));
     ASSERT_TRUE(manager.isApplicable(shipped.context()));
     const auto sorted = manager.sortedDefinitions(shipped.context());
     ASSERT_FALSE(sorted.empty());
@@ -573,6 +574,27 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogRanksAPrebuiltObjectFirstAndServesTheRest
     EXPECT_TRUE(std::any_of(ranked.begin(), ranked.end(), [](const KernelDefinition* k) {
         return k->source.kind == KernelSourceKind::KPACK;
     }));
+
+    // Graph schema 1.3.0 declares each tensor's alignment: an operand not on a 16-byte boundary
+    // declines, since the kernel loads up to 16 bytes at a time.
+    for(const int64_t uid : {FLYDSL_X_UID, FLYDSL_SCALE_UID, FLYDSL_Y_UID})
+    {
+        RmsNormGraphExtras extras;
+        extras.alignment[uid] = 8;
+        const GraphFixture misaligned(buildFlydslRmsNormGraph(DataType::FLOAT,
+                                                              {8, 4096},
+                                                              FLYDSL_TEST_EPSILON,
+                                                              false,
+                                                              std::nullopt,
+                                                              std::nullopt,
+                                                              std::nullopt,
+                                                              false,
+                                                              false,
+                                                              data_objects::NormFwdPhase::NOT_SET,
+                                                              extras),
+                                      deviceFor(arch));
+        EXPECT_FALSE(manager.isApplicable(misaligned.context())) << "uid " << uid;
+    }
 
     const GraphFixture narrow(buildFlydslRmsNormGraph(DataType::HALF, {8, 4098}), deviceFor(arch));
     ASSERT_TRUE(manager.isApplicable(narrow.context()));
