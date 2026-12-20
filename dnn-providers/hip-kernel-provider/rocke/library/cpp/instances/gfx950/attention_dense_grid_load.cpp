@@ -60,13 +60,14 @@ void Grid::prepare_loads()
     else
         k_lane_grp = k_sub_col = nullptr;
 
-    // Keep Q unscaled through the QK MFMA. Only the ragged path uses a
-    // bounds-checked resource; the normal aligned path loads Q directly.
+    // Keep Q unscaled through the QK MFMA.
     if(STRIDED)
     {
-        // Q from its slab with its own token stride (never ragged): the query tile
-        // start is one scalar added to the lane offset.
-        V q_lane = dense_row_offset(b, s_q, lane_m, qb, BLOCK_M, wave);
+        // Q from its slab with its own token stride: the query tile start is one
+        // scalar added to the lane offset. Rows past seqlen_q load row seqlen_q - 1
+        // (plain loads that stay in the slab); their output is never stored.
+        V q_lane = TAIL ? strided_q_row_clamped(b, s_q, lane_m, qb, BLOCK_M, wave, seqlen_q_p)
+                        : dense_row_offset(b, s_q, lane_m, qb, BLOCK_M, wave);
         for(int ks = 0; ks < K_STEPS; ++ks)
         {
             V col = DENSE_OP(add, c(ks * 16), d_base);
@@ -76,16 +77,19 @@ void Grid::prepare_loads()
     }
     else
     {
-        V q_rsrc = RAGGED ? DENSE_OP(buffer_rsrc, q, c(int64_t(B) * Sq * Hq * D * 2)) : nullptr;
         V q_tok = rocke_b_add(b, q_tok0, lane_m);
+        if(Q_TAIL)
+        {
+            // Rows past seqlen_q would read the next batch's rows, or past the end of
+            // Q: they load row seqlen_q - 1 and are never stored.
+            V q_last = DENSE_OP(sub, seqlen_q_p, c(1));
+            q_tok = DENSE_OP(select, DENSE_OP(cmp_lt, q_tok, q_last), q_tok, q_last);
+        }
         for(int ks = 0; ks < K_STEPS; ++ks)
         {
             V col = DENSE_OP(add, c(ks * 16), d_base);
             V addr = DENSE_OP(add, DENSE_OP(add, q_base, DENSE_OP(mul, q_tok, stride_q())), col);
-            q_packs[ks]
-                = RAGGED
-                      ? DENSE_OP(buffer_load_vN, q_rsrc, DENSE_OP(mul, addr, c(2)), c(0), dtype, 8)
-                      : rocke_b_global_load_vN(b, q, addr, dtype, 8, 16);
+            q_packs[ks] = rocke_b_global_load_vN(b, q, addr, dtype, 8, 16);
         }
     }
 
@@ -120,13 +124,13 @@ void Grid::prepare_loads()
         V bound;
         if(spec.base.paged)
             bound = c(int64_t(spec.base.num_kv_blocks) * spec.base.block_size * Hkv * D * 2);
-        else if(varlen)
-            bound = DENSE_OP(mul, kv_seq1, row_bytes()); // End of this packed sequence.
         else
-            bound = DENSE_OP(mul, DENSE_OP(mul, batch_p, seqlen_kv_p), row_bytes());
+            bound = DENSE_OP(mul, kv_seq1, row_bytes()); // End of this packed sequence.
         out_bound = bound;
         return rocke_b_buffer_rsrc(b, ptr, bound);
     };
+    k_buf = k;
+    v_buf = v;
     if(KV_FP8)
     {
         k_rsrc = v_rsrc = nullptr;
@@ -154,10 +158,27 @@ void Grid::prepare_loads()
                 = dense_kv_lane_offsets(b, s_k, s_v, lane, wave, ROWS_PER_WAVE, ROWS_PER_INSTR, D);
         }
     }
-    else
+    else if(spec.base.paged || varlen)
     {
         k_rsrc = make_resource(k, k_num_records);
         v_rsrc = make_resource(v, v_num_records);
+    }
+    else
+    {
+        // Packed K/V (the bias body): each buffer starts at this batch's first row (a
+        // 64-bit offset, so the batch term cannot wrap) and holds its seqlen_kv rows
+        // only, so a key past seqlen_kv reads 0, never the next batch's rows.
+        V kv_batch_bytes = DENSE_OP(mul,
+                                    DENSE_OP(mul,
+                                             DENSE_OP(zext, bt, rocke_i64()),
+                                             DENSE_OP(zext, seqlen_kv_p, rocke_i64())),
+                                    DENSE_OP(zext, row_bytes(), rocke_i64()));
+        k_buf = DENSE_OP(global_ptr_add, k, kv_batch_bytes);
+        k_num_records = DENSE_OP(mul, seqlen_kv_p, row_bytes());
+        k_rsrc = rocke_b_buffer_rsrc(b, k_buf, k_num_records);
+        v_buf = DENSE_OP(global_ptr_add, v, kv_batch_bytes);
+        v_num_records = DENSE_OP(mul, seqlen_kv_p, row_bytes());
+        v_rsrc = rocke_b_buffer_rsrc(b, v_buf, v_num_records);
     }
     // Dead in the Python body, but its IR nodes survive lowering.
     DENSE_OP(zext, DENSE_OP(to_sgpr_u32, DENSE_OP(mul, wave, c(64 * 16))), rocke_i64());
@@ -386,7 +407,7 @@ void Grid::load_tile(V buf_val, V tile_idx)
             }
         }
     };
-    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, k, k_num_records);
-    async_load(v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES, v, v_num_records);
+    async_load(k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, k_buf, k_num_records);
+    async_load(v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES, v_buf, v_num_records);
 }
 } // namespace rocke_dense_gfx950::grid

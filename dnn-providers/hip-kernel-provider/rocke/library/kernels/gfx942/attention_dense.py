@@ -233,7 +233,6 @@ from kernels.common.attention_dense_spec import (
     attention_dense_cache_key,
     check_dense_scale,
     check_dense_spec_preflight,
-    partial_tile_reason,
     validate_dense_launch,
 )
 
@@ -691,9 +690,9 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         that see no key from the runtime ``seqlen_kv``, so a window needs no
         window-specific per-shape guard ahead of the cache lookup.
         ``paged`` takes the baked path, as on the gfx950 twin: the K/V buffer bound
-        is the whole page cache, baked from ``num_kv_blocks``. ``ragged``/``varlen``
-        never reach the builder (:func:`supports_attention_dense` rejects them) but
-        stay in the predicate, identical to the gfx950 twin, so a later admit lands
+        is the whole page cache, baked from ``num_kv_blocks``. ``varlen`` never
+        reaches the builder (:func:`supports_attention_dense` rejects it) but stays
+        in the predicate, identical to the gfx950 twin, so a later admit lands
         already excluded.
 
         Every other knob that forks the body -- :func:`default_use_exp2_fast`
@@ -702,7 +701,7 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
         that way: a policy that reads a shape field would make two shapes share a
         cache key AND a kernel name while lowering to different IR, which neither the
         name assert nor this predicate can catch."""
-        return not (self.ragged or self.varlen or self.paged)
+        return not (self.varlen or self.paged)
 
     @property
     def runtime_param_fields(self) -> tuple[str, ...]:
@@ -1009,8 +1008,8 @@ def _use_bias_x4(spec: "Gfx942AttentionDenseSpec") -> bool:
     On for every bias body, one rule: the 4-wide form issues a quarter of the loads and
     folds the per-load 64-bit address arithmetic into one tile pointer (LLVM 22 and
     later merge the scalar loads into 16-byte ones themselves). The rule is not backed
-    by a gfx942 timing of the two forms. Both forms are legal on every body -- no ragged
-    body, so every query row and key the kernel visits is inside the bias -- and add
+    by a gfx942 timing of the two forms. Both forms are legal on every body -- no partial
+    tile, so every query row and key the kernel visits is inside the bias -- and add
     bitwise the same biased scores.
 
     Register spills at D128, observed once (no test pins them): compiled as the runner
@@ -1087,8 +1086,8 @@ def _reads_dense_strides(spec: Gfx942AttentionDenseSpec) -> bool:
     D64 and D128, LSE, sinks, sliding window and bottom-right included. Three kinds
     of body keep packed ``[B, S, H, D]`` addressing and ignore them: the opt-in
     BF16 KDB/VPF pipeline (its V loader has its own scalar-offset form and the body
-    sits at the VGPR budget), the compile-time-shape specs (``paged``; ragged and
-    varlen are refused by :func:`supports_attention_dense`), whose K/V extents are
+    sits at the VGPR budget), the compile-time-shape specs (``paged``; varlen is
+    refused by :func:`supports_attention_dense`), whose K/V extents are
     baked, and the additive-bias bodies. Those address Q, K, V and O as packed
     tensors and index the bias read by the bias's own three strides only; the
     extra stride arithmetic is not shown to fit their register budget (the gfx950
@@ -1328,8 +1327,8 @@ def supports_attention_dense(
     non-power-of-2 groups, causal or full, the default grid AND the P4 persistent
     grid-stride variant, ``block_n`` dividing the ``block_m`` query tile, within the
     LDS budget and 32-bit addressing, sliding-window (KV-loop prune + window mask), and
-    attention sinks (alone or with sliding-window). varlen / ragged are later
-    follow-ups (rejected below).
+    attention sinks (alone or with sliding-window). varlen and a partial tile (refused
+    by the spec) are later follow-ups.
     """
     if arch != "gfx942":
         return False, f"kernels.gfx942.attention_dense is gfx942-only (got {arch})"
@@ -1384,18 +1383,10 @@ def supports_attention_dense(
     # grid-stride variant, both uniform dense self-attention. Checked HERE and not
     # only in the builder so that support() and build() agree on exactly one set of
     # specs. Persistent needs Sq % block_m == 0 (the grid-stride work count
-    # W = (Sq // block_m) * Hq * B floors); ragged (the ceil case) is rejected
-    # just below, and the seqlen_q check under "Tuning struct" then makes the floor
-    # exact for every spec that reaches the persistent builder.
+    # W = (Sq // block_m) * Hq * B floors); the spec refuses a partial tile on this
+    # arch, so the floor is exact for every spec that reaches the persistent builder.
     if spec.varlen:
         return False, "gfx942 attention_dense: varlen not yet supported"
-    if spec.ragged:
-        # The factory sets ragged for any graph whose lengths leave a partial tile;
-        # name the length and the tile rather than calling an ordinary graph ragged.
-        return False, (
-            f"gfx942 attention_dense needs whole tiles: {partial_tile_reason(spec)} "
-            f"(the partial-tile path is not yet supported)"
-        )
     # sliding_window is supported (KV-loop prune + window mask); the shared spec
     # __post_init__ re-run above enforces its constraints (W % block_n, causal).
     # use_sinks is supported here (m/l seed per work item). The shared __post_init__
@@ -2978,7 +2969,7 @@ def _build_attention_dense_single_buffer(
             # query's own row) and not the epilogue's qtok (defined after the loop).
             # Per work item, so the persistent grid-stride loop recomputes it for
             # every item it decodes. Every query row and key the loops visit is in
-            # range (no ragged body; the loops stop at n_up <= Skv / BN), so the
+            # range (whole tiles only; the loops stop at n_up <= Skv / BN), so the
             # bias loads below need no mask.
             c_col = _mfma_32x32_c_col(b, lane, 0)
             bias_q_row = b.add(q_tok0, c_col)
@@ -4412,10 +4403,10 @@ def _build_attention_dense_single_buffer(
         if not spec.runtime_shape:
             raise ValueError(
                 "gfx942 attention_dense: the persistent grid needs runtime_shape "
-                "(ragged/varlen/paged are not supported)"
+                "(varlen/paged are not supported)"
             )
         NP = spec.num_persistent
-        # ragged rejected -> Sq % BLOCK_M == 0, exact. BLOCK_M is a compile-time
+        # Whole tiles only, so the divide is exact. BLOCK_M is a compile-time
         # constant, so this per-CTA divide strength-reduces.
         nqb_p = b.div(seqlen_q_p, b.const_i32(BLOCK_M))
         w_p = b.mul(b.mul(nqb_p, hq_p), batch_p)
@@ -4635,7 +4626,7 @@ def run_attention_dense_torch(
     participates without relying on manual name tokens. On the persistent grid the
     key carries the resolved decode order, so one binary serves each order.
 
-    varlen / ragged are rejected by :func:`supports_attention_dense` on gfx942, so the
+    varlen is rejected by :func:`supports_attention_dense` on gfx942, so the
     ABI has no ``cu_seqlens`` args (:func:`attention_dense_signature`); passing
     ``cu_seqlens_*`` is a caller error rather than a silently-ignored argument.
 

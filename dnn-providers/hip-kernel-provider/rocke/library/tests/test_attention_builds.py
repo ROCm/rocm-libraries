@@ -41,6 +41,7 @@ from rocke.tests.pending_lanes import (
     measured_scratch_allowance,
 )
 
+from ._dense_gqa_pair import gqa_pair_num_persistent
 from ._dense_paged_stand_ins import dense_arch_spec_class
 
 from kernels import (
@@ -1836,16 +1837,7 @@ class TestAttentionHelpers(unittest.TestCase):
             "persistent": AttentionDenseSpec(
                 **base, persistent=True, num_persistent=256
             ),
-            "persistent-ragged": AttentionDenseSpec(
-                **{**base, "seqlen_q": 2000, "seqlen_kv": 2000},
-                persistent=True,
-                ragged=True,
-                num_persistent=256,
-            ),
             "lse": AttentionDenseSpec(**base, emit_lse=True),
-            "ragged": AttentionDenseSpec(
-                **{**base, "seqlen_q": 2000, "seqlen_kv": 2000}, ragged=True
-            ),
             "varlen": AttentionDenseSpec(**base, varlen=True),
             "paged": AttentionDenseSpec(
                 **{**base, "batch": 1},
@@ -3879,11 +3871,11 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
         # block_n=64 => 2*block_n = 128 rows headroom.
         # 16_777_088 + 128 = 16_777_216 = 2^31 / 128 -> refused;
         # 16_777_024 + 128 = 16_777_152 < 16_777_216 -> admitted.
-        for skv, ragged, expect_on_ok in (
-            (16_777_024, False, True),
-            (16_777_088, False, False),
-            (16_777_152, False, False),
-            (16_777_215, True, False),
+        for skv, expect_on_ok in (
+            (16_777_024, True),
+            (16_777_088, False),
+            (16_777_152, False),
+            (16_777_215, False),
         ):
             spec_on = Gfx950AttentionDenseSpec(
                 batch=1,
@@ -3896,7 +3888,6 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 block_n=64,
                 dtype="bf16",
                 causal=False,
-                ragged=ragged,
                 scalar_dma_offset=True,
             )
             ok, reason = supports_attention_dense(spec_on)
@@ -3916,24 +3907,22 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 block_n=64,
                 dtype="bf16",
                 causal=False,
-                ragged=ragged,
                 scalar_dma_offset=False,
             )
             ok_off, _ = supports_attention_dense(spec_off)
             self.assertTrue(ok_off)
 
-    def test_scalar_mask_key_covers_causal_window_and_ragged_kbound(self):
+    def test_scalar_mask_key_covers_causal_window_and_tail_kbound(self):
         from rocke.core.verify import verify
 
         cases = (
             ("grid_window_right", dict(self._GRID, sliding_window=128, right_bound=64)),
             (
-                "grid_ragged_kbound",
+                "grid_tail_kbound",
                 dict(
                     self._GRID,
                     seqlen_q=500,
                     seqlen_kv=500,
-                    ragged=True,
                     causal=False,
                 ),
             ),
@@ -3947,14 +3936,13 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 ),
             ),
             (
-                "persist_ragged_kbound",
+                "persist_tail_kbound",
                 dict(
                     self._GRID,
                     persistent=True,
                     num_persistent=16,
                     seqlen_q=500,
                     seqlen_kv=500,
-                    ragged=True,
                     causal=False,
                 ),
             ),
@@ -4086,12 +4074,11 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 dict(self._GRID, head_size=128, persistent=True, num_persistent=16),
             ),
             (
-                "persist_ragged_d128",
+                "persist_tail_d128",
                 dict(
                     self._GRID,
                     seqlen_q=500,
                     seqlen_kv=500,
-                    ragged=True,
                     causal=False,
                     persistent=True,
                     num_persistent=16,
@@ -4409,28 +4396,25 @@ class TestAttentionDenseRuntimeShapeCollision(unittest.TestCase):
 
         Without this, a builder that ignored batch/seqlen_q/seqlen_kv entirely
         -- emitting one kernel that is wrong everywhere -- would satisfy the
-        guard above. The ragged persistent body still bakes the shape (persistent
-        alone is on the runtime path now); a single qb_major workgroup is valid for
-        every shape. Ragged is self-attention only, so the cohort keeps Sq == Skv.
+        guard above. The gqa_pair persistent body still bakes the shape (persistent
+        alone is on the runtime path now); its CTA count is NQB*Hkv*B, so each
+        shape gets its own.
         """
         from dataclasses import replace
         from kernels.common.attention_dense_spec import attention_dense_cache_key
         from kernels.gfx950.attention_dense import AttentionDenseSpec
 
         # The cohort only needs three DISTINCT shapes; the sizes are incidental.
-        # Batch is capped at 32 because a ragged Q is bounded in bytes, and
-        # (64, 4096, 4096) at Hq=32 D=128 lands on exactly 2**31 B.
         shapes = ((1, 512, 512), (8, 2048, 2048), (32, 4096, 4096))
         base = AttentionDenseSpec(
             **self._BASE_KWARGS,
             persistent=True,
-            ragged=True,
-            num_persistent=1,
-            persist_decode="qb_major",
+            num_persistent=8 * 8,
+            persist_decode="gqa_pair",
         )
         self.assertFalse(
             base.runtime_shape,
-            "test setup error: ragged persistent no longer leaves the runtime path",
+            "test setup error: gqa_pair persistent no longer leaves the runtime path",
         )
         self.assertEqual(base.runtime_param_fields, ())
 
@@ -4438,7 +4422,12 @@ class TestAttentionDenseRuntimeShapeCollision(unittest.TestCase):
         for shape in shapes:
             with self.subTest(shape=shape):
                 b, sq, sk = shape
-                spec = replace(base, batch=b, seqlen_q=sq, seqlen_kv=sk)
+                shape_kw = dict(batch=b, seqlen_q=sq, seqlen_kv=sk)
+                spec = replace(
+                    base,
+                    **shape_kw,
+                    num_persistent=gqa_pair_num_persistent(base, **shape_kw),
+                )
                 keys[shape] = attention_dense_cache_key(spec, arch="gfx950")
                 irs[shape] = self._ir_sha(spec)
 
@@ -4464,8 +4453,8 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
     divides through host-computed fast-division pairs, and every address and extent
     is computed at launch, so one binary per decode order serves every batch,
     sequence length and head count. What stays baked (``num_persistent``, the
-    decode order, the tile) must still split identity. Ragged persistent and the
-    ``gqa_pair`` orders bake the shape by design and stay off the path.
+    decode order, the tile) must still split identity. The ``gqa_pair`` orders bake
+    the shape by design and stay off the path.
     """
 
     _BASE_KWARGS = dict(
@@ -4821,10 +4810,10 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r"2\*\*30"):
                     attention_dense_runtime_args(replace(base, batch=2**30))
 
-    def test_ragged_and_gqa_pair_persistent_stay_baked(self):
-        """Ragged persistent and the gqa_pair orders bake the shape by design: no
-        shape kernargs, the shape and heads stay in the name, and each shape keeps
-        its own key and IR."""
+    def test_gqa_pair_persistent_stays_baked(self):
+        """The gqa_pair orders bake the shape by design: no shape kernargs, the
+        shape and heads stay in the name, and each shape keeps its own key and
+        IR."""
         import hashlib
         from dataclasses import replace
 
@@ -4838,20 +4827,25 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
             attention_dense_signature,
         )
 
-        ragged = self._persist(
-            seqlen_q=2000, seqlen_kv=2000, ragged=True, persist_decode="qb_major"
-        )
-        # gqa_pair's CTA count is a formula of the shape: NQB*Hkv*B.
-        block_m = self._persist(seqlen_q=1024, seqlen_kv=1024).block_m
-        gqa_pair = self._persist(
-            seqlen_q=1024,
-            seqlen_kv=1024,
-            num_persistent=(1024 // block_m) * 8,
+        gqa_pair = self._persist(seqlen_q=1024, seqlen_kv=1024)
+        gqa_pair = replace(
+            gqa_pair,
+            num_persistent=gqa_pair_num_persistent(gqa_pair),
             persist_decode="gqa_pair",
         )
         for label, spec, other in (
-            ("ragged", ragged, replace(ragged, seqlen_q=1000, seqlen_kv=1000)),
-            ("gqa_pair", gqa_pair, None),
+            (
+                "gqa_pair",
+                gqa_pair,
+                replace(
+                    gqa_pair,
+                    seqlen_q=2048,
+                    seqlen_kv=2048,
+                    num_persistent=gqa_pair_num_persistent(
+                        gqa_pair, seqlen_q=2048, seqlen_kv=2048
+                    ),
+                ),
+            ),
         ):
             with self.subTest(body=label):
                 self.assertFalse(spec.runtime_shape)
@@ -4889,8 +4883,8 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
     shape served from the cache. The name assertion below covers that.
 
     Every gfx942 dense body the builder accepts is on the runtime path -- the
-    default grid, ``sliding_window`` and ``persistent`` alike (``ragged`` /
-    ``varlen`` / ``paged`` are rejected by ``supports_attention_dense``). The window,
+    default grid, ``sliding_window`` and ``persistent`` alike (``varlen`` /
+    ``paged`` are rejected by ``supports_attention_dense``). The window,
     ``num_persistent`` and the resolved persistent decode order stay baked config
     values (``swa{W}`` / ``persist{N}`` / ``hkvmaj`` / ``intl`` in the name, cache-key
     fields); the shape does not. With no baked-shape gfx942 body left, the
@@ -5706,7 +5700,7 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
 
     # Persistent variants, decode order pinned so ``auto`` cannot resolve
     # differently per head config. num_persistent must not exceed nqb*Hq*B for the
-    # smallest config under test. The gfx950 PERSISTENT body is the baked-heads
+    # smallest config under test. The gfx950 gqa_pair persistent body is the baked-heads
     # control (test_gfx950_baked_heads_split_key_ir_and_name).
     _PERSIST_VARIANTS = {
         "bt_hkv_minor": dict(
@@ -6112,12 +6106,10 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
         return _lower_kernel_to_llvm_python(kernel, arch="gfx950", llvm_flavor=flavor)
 
     # gfx950 dense reads heads at runtime on both bodies now (same as gfx942), so the
-    # RAGGED persistent body is the remaining baked-heads control: ragged is never
-    # runtime_shape, so it bakes Hq/Hkv/gqa. num_persistent stays within nqb*Hq*B for
-    # every head config under test.
-    _GFX950_BAKED = dict(
-        persistent=True, ragged=True, num_persistent=64, persist_decode="hkv_major"
-    )
+    # gqa_pair persistent body is the remaining baked-heads control: it lists no
+    # fast-division divisors, so it bakes Hq/Hkv/gqa. Its CTA count is NQB*Hkv*B and
+    # it needs an even GQA ratio and an even NQB.
+    _BAKED_HEADS = ((128, 8), (48, 8), (32, 16), (40, 4))
 
     def _gfx950_spec(self, **kw):
         from kernels.gfx950.attention_dense import (
@@ -6125,7 +6117,12 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
             supports_attention_dense,
         )
 
-        spec = Gfx950AttentionDenseSpec(**{**kw, **self._GFX950_BAKED})
+        spec = Gfx950AttentionDenseSpec(
+            **kw,
+            persistent=True,
+            num_persistent=gqa_pair_num_persistent(Gfx950AttentionDenseSpec(**kw)),
+            persist_decode="gqa_pair",
+        )
         ok, why = supports_attention_dense(spec, arch="gfx950")
         self.assertTrue(
             ok, f"test setup error: gfx950 persistent spec out of scope: {why}"
@@ -6133,13 +6130,13 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
         self.assertNotIn(
             "num_query_heads",
             spec.runtime_param_fields,
-            "test setup error: gfx950 ragged persistent dense took runtime heads; it "
+            "test setup error: gfx950 gqa_pair persistent dense took runtime heads; it "
             "can no longer serve as the baked-heads control",
         )
         return spec
 
     def test_gfx950_baked_heads_split_key_ir_and_name(self):
-        """Control: the gfx950 RAGGED persistent body bakes the heads, so each head
+        """Control: the gfx950 gqa_pair persistent body bakes the heads, so each head
         config keeps its own key, IR and ``hq``/``kv``-tagged name. Every runtime body
         (both archs' grid and persistent decodes) takes the heads at runtime; without
         a body that bakes them, a probe or builder that ignored heads everywhere would
@@ -6148,7 +6145,7 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
         from kernels.common.attention_dense_spec import attention_dense_cache_key
 
         keys, irs, names = set(), set(), set()
-        for hq, hkv in self._HEADS:
+        for hq, hkv in self._BAKED_HEADS:
             with self.subTest(hq=hq, hkv=hkv):
                 spec = self._gfx950_spec(
                     **{**self._BASE_KWARGS, "num_query_heads": hq, "num_kv_heads": hkv}
@@ -6163,7 +6160,7 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
                 name = spec.kernel_name()
                 names.add(name)
                 self.assertIn(f"_hq{hq}_kv{hkv}_", name)
-        n = len(self._HEADS)
+        n = len(self._BAKED_HEADS)
         self.assertEqual(len(keys), n, "gfx950: heads did not split key")
         self.assertEqual(len(irs), n, "gfx950: heads did not split IR")
         self.assertEqual(len(names), n, "gfx950: heads did not split name")
@@ -6171,7 +6168,7 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
     def test_head_name_tokens_track_runtime_shape(self):
         """The ``_head_name_parts`` hook drops ``hq``/``kv`` exactly when the body
         takes heads at runtime. The shared base never does (it is always baked) and
-        the gfx950 ragged persistent body still bakes heads, so both keep the tokens;
+        the gfx950 gqa_pair persistent body still bakes heads, so both keep the tokens;
         the gfx950 grid and plain persistent bodies read heads at runtime (like
         gfx942) and drop them."""
         from kernels.common.attention_dense_spec import AttentionDenseSpec
@@ -6201,16 +6198,16 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
         self.assertTrue(runtime_persist.runtime_shape)
         self.assertNotRegex(runtime_persist.kernel_name(), r"_(hq|kv)\d+")
         self.assertIn("num_query_heads", runtime_persist.runtime_param_fields)
-        # gfx950 ragged persistent: baked heads, keeps the tokens.
+        # gfx950 gqa_pair persistent: baked heads, keeps the tokens.
         persist = self._gfx950_spec(**self._BASE_KWARGS)
         self.assertFalse(persist.runtime_shape)
         self.assertIn("_hq128_kv8_", persist.kernel_name())
         self.assertNotIn("num_query_heads", persist.runtime_param_fields)
 
-    # Hq=91, Hkv=13, D=128: gqa=7, Hq*D=11648, Hkv*D=1664, 2*Hkv*D=3328 -- values
+    # Hq=78, Hkv=13, D=128: gqa=6, Hq*D=9984, Hkv*D=1664, 2*Hkv*D=3328 -- values
     # that occur in the IR only if a head-derived constant is baked.
-    _PROBE_HEADS = dict(num_query_heads=91, num_kv_heads=13)
-    _PROBE_LITERALS = (11648, 1664, 3328)
+    _PROBE_HEADS = dict(num_query_heads=78, num_kv_heads=13)
+    _PROBE_LITERALS = (9984, 1664, 3328)
 
     @classmethod
     def _literal_hits(cls, ir):
@@ -6392,65 +6389,6 @@ class TestDenseSpecPreflight(unittest.TestCase):
 
         ok, why = supports_attention_dense(
             self._spec(
-                batch=64,
-                seqlen_q=16128,
-                seqlen_kv=16128,
-                num_query_heads=8,
-                num_kv_heads=8,
-            ),
-            arch="gfx950",
-        )
-        self.assertTrue(ok, why)
-
-    def test_ragged_bounds_qo_in_bytes_not_elements(self):
-        """A ragged Q is read through a buffer resource whose num_records AND
-        voffset are i32 BYTES (``buffer_rsrc(q, B*Sq*Hq*D*2)`` fed by
-        ``buffer_load_vN(q_rsrc, mul(addr, 2))``), so its ceiling is half the
-        element count the ``global_load_vN`` paths get.
-
-        The two cases differ ONLY in ``ragged``, which is the point: an element
-        bound would accept both, and a bound that fired on every spec would
-        reject both. 2**30 <= qo_elems < 2**31 is exactly the window where the
-        unit matters, and K/V is held an order of magnitude under so the Q/O
-        marker proves which check fired.
-        """
-        from kernels.common.attention_dense_spec import INT32_LIMIT
-        from kernels.gfx950.attention_dense import supports_attention_dense
-
-        # 40192 = 157*256 keeps the non-ragged tile multiple legal, so the same
-        # dims are constructible both ways.
-        dims = dict(
-            batch=8,
-            seqlen_q=40192,
-            seqlen_kv=40192,
-            num_query_heads=32,
-            num_kv_heads=8,
-        )
-        qo_elems = 8 * 40192 * 32 * 128
-        self.assertLess(qo_elems, INT32_LIMIT, "test setup error: element bound fires")
-        self.assertGreaterEqual(qo_elems * 2, INT32_LIMIT, "test setup error")
-        kv_bytes = 8 * 40192 * 8 * 128 * 2
-        self.assertLess(kv_bytes, INT32_LIMIT, "test setup error: K/V bound fires")
-
-        ok, why = supports_attention_dense(
-            self._spec(ragged=True, **dims), arch="gfx950"
-        )
-        self.assertFalse(ok, "ragged Q past the 32-bit BYTE limit must be rejected")
-        self.assertIn("Q/O", why, why)
-        self.assertIn("B,", why, f"the ragged refusal must name bytes: {why}")
-
-        ok, why = supports_attention_dense(self._spec(**dims), arch="gfx950")
-        self.assertTrue(ok, f"the same dims are in range when element-addressed: {why}")
-
-    def test_ragged_qo_extent_just_under_the_byte_limit_is_accepted(self):
-        """Paired with the rejection above, so tightening the ragged bound any
-        further would be caught. qo = 2113929216 B and kv = 2113929216 B are both
-        just under 2**31."""
-        from kernels.gfx950.attention_dense import supports_attention_dense
-
-        ok, why = supports_attention_dense(
-            self._spec(
-                ragged=True,
                 batch=64,
                 seqlen_q=16128,
                 seqlen_kv=16128,

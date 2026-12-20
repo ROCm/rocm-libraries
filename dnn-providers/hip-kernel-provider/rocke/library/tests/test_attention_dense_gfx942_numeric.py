@@ -176,7 +176,7 @@ def _spec(
 
     Only the ``persistent`` knob is set rather than left at the default: the cohort
     asserts BOTH grid variants at one fixed Sq, where the default picks one. Every
-    other lever -- block_n, the D64 K row-group pad, ragged -- is whatever the
+    other lever -- block_n, the D64 K row-group pad -- is whatever the
     shipped path folds in. ``persist_decode`` stays "auto" unless a test pins one
     order to hold it fixed across shapes "auto" would resolve differently; a pinned
     order is set on the spec, since the knob refuses one that restates "auto".

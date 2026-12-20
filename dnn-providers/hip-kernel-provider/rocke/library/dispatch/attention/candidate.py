@@ -10,7 +10,7 @@ and Torch binding; admission, pin resolution and sweeping are shared.
 
 from __future__ import annotations
 
-from typing import Callable, Mapping, Optional
+from typing import Callable, Optional
 
 from rocke.dispatch.core import Capability, KernelCandidate, ShapeRange
 from rocke.dispatch.tuning import make_tuned_candidate
@@ -194,9 +194,6 @@ def make_dense_candidate(
     features: frozenset,
     algorithm: str = DENSE_ALGORITHM,
     recorded: frozenset = frozenset(),
-    derived: Optional[
-        Callable[[object, Mapping[str, object]], Mapping[str, object]]
-    ] = None,
     axis_names: Optional[frozenset] = None,
     pinned_axes: frozenset = frozenset(),
 ) -> KernelCandidate:
@@ -208,8 +205,7 @@ def make_dense_candidate(
     :func:`_dense_packed_precheck`); ``algorithm`` the selector a pin names it
     by; ``recorded`` names the
     fields ``base_spec`` resolves per problem (see
-    :meth:`rocke.dispatch.tuning.KnobSpace.recorded`); ``derived`` recomputes
-    problem fields that depend on the knobs (see :class:`.DenseSpace`);
+    :meth:`rocke.dispatch.tuning.KnobSpace.recorded`);
     ``axis_names`` limits the knobs the candidate takes (``None``: every
     declared dense axis; empty: its default spec only); ``pinned_axes`` names the
     axes its grid fixes for every problem (see :class:`.DenseSpace`)."""
@@ -239,7 +235,6 @@ def make_dense_candidate(
             candidate_name=name,
             supports=supports,
             recorded_fields=frozenset(recorded),
-            derived=derived,
             axis_names=axis_names,
             pinned_axes=frozenset(pinned_axes),
         ),

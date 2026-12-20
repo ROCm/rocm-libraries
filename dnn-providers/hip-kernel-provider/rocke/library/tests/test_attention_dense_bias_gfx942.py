@@ -8,8 +8,8 @@ and the numeric oracle the GPU lanes compare against. No GPU and no torch; the
 numerics are ``test_attention_dense_bias_gfx942_gpu.py``.
 
 The gfx950 twin is ``test_attention_dense_bias_gfx950.py``. What differs here: one
-candidate serves both grids (so the persistent grid takes the bias), there is no ragged
-or varlen body (every visited row and key is inside the bias), and ``use_bias_x4``
+candidate serves both grids (so the persistent grid takes the bias), there is no
+partial-tile or varlen body (every visited row and key is inside the bias), and ``use_bias_x4``
 selects between 4-wide and scalar bias loads.
 
 Run by the CPU lane (``rocke_library_attention_cpu_pytest``).
@@ -452,28 +452,26 @@ def test_bias_is_refused_with_paged_kv():
         (
             {"seqlen_q": 500},
             {"seqlen_q": 500},
-            r"seqlen_q must be a multiple of block_m",
+            r"seqlen_q 500 is not a multiple of block_m",
         ),
         (
             {"seqlen_kv": 700},
             {"seqlen_k": 700},
-            r"seqlen_kv must be a multiple of block_n",
+            r"seqlen_kv 700 is not a multiple of block_n",
         ),
     ],
     ids=["q", "kv"],
 )
 def test_a_bias_needs_whole_tiles_on_gfx942(spec_kw, request_kw, message):
     """gfx942 has no partial-tile body, so the bias never reads out of range: a spec
-    that is not ragged yet leaves a partial tile is refused when built, and a ragged one
-    is refused by ``supports_attention_dense``. The factory sets ``ragged`` only for
-    self-attention (``test_a_ragged_bias_request_is_still_refused``), so a request whose
-    lengths differ reaches the pin as the spec's own refusal."""
+    that leaves a partial tile is refused when built, and a pinned request reaches
+    the pin as that same refusal."""
     from dispatch.attention import attention_tuning_spec
     from rocke.dispatch.core import PinRefused
 
     with pytest.raises(ValueError, match=message):
         _bias(**spec_kw)
-    assert "needs whole tiles" in _refusal({**spec_kw, "ragged": True})
+    assert "needs whole tiles" in _refusal(spec_kw)
     with pytest.raises(PinRefused, match=message):
         attention_tuning_spec(_request(**request_kw), "gfx942_dense")
 
@@ -482,15 +480,11 @@ def test_a_bias_needs_whole_tiles_on_gfx942(spec_kw, request_kw, message):
     "kw, marker",
     [
         ({"varlen": True}, "varlen"),
-        (
-            {"seqlen_q": 1000, "seqlen_kv": 1000, "ragged": True},
-            "needs whole tiles",
-        ),
     ],
-    ids=["varlen", "ragged"],
+    ids=["varlen"],
 )
 def test_bias_is_refused_where_the_kernel_has_no_body(kw, marker):
-    """gfx942 has no varlen and no ragged body, with or without a bias: the bias
+    """gfx942 has no varlen body, with or without a bias: the bias
     spec of each is refused for that, not served by a kernel that reads past it."""
     assert marker in _refusal(kw)
 
@@ -522,7 +516,6 @@ _CONTRACT_ROWS = [
     {"lds_num_buffers": 2, **_PERSISTENT},  # refused
     {"v_reg_prefetch": True, **_PERSISTENT},  # refused
     {"varlen": True},  # refused
-    {"seqlen_q": 500, "seqlen_kv": 700, "ragged": True},  # refused
     {"sliding_window": WINDOW, "causal_bottom_right": True},  # refused (no BR window)
 ]
 
@@ -1286,17 +1279,10 @@ def test_the_bias_geometry_serves_lengths_the_default_tile_cannot():
     for the bias geometry; the default 256-row tile would leave a partial one."""
     long = dict(batch=8, nhead_q=64, nhead_k=8, seqlen_q=1152, seqlen_k=1152)
     spec = _dense_spec(_request(**long))
-    assert not spec.ragged
     assert supports_attention_dense(spec, arch="gfx942")[0]
-    plain = _factory_spec(_request(use_attn_bias=False, **long))
-    assert plain.ragged and not supports_attention_dense(plain, arch="gfx942")[0]
-
-
-@pytest.mark.parametrize("d", [64, 128])
-def test_a_ragged_bias_request_is_still_refused(d):
-    spec = _factory_spec(_request(hdim_q=d, hdim_v=d, seqlen_q=600, seqlen_k=600))
-    ok, why = supports_attention_dense(spec, arch="gfx942")
-    assert spec.ragged and not ok and "whole tiles" in why
+    assert spec.seqlen_q % spec.block_m == 0
+    with pytest.raises(ValueError, match="needs whole tiles"):
+        _factory_spec(_request(use_attn_bias=False, **long))
 
 
 @pytest.mark.parametrize("d", [64, 128])

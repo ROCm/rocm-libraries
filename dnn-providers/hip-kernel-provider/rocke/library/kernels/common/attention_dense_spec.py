@@ -85,13 +85,7 @@ def check_dense_scale(scale: float) -> None:
 
 
 def partial_tile_reason(spec: "AttentionDenseSpec") -> str:
-    """Say which sequence length leaves a partial tile on a ``ragged`` spec.
-
-    The dense base-spec factories set ``ragged`` for an ordinary graph whose
-    lengths are not tile multiples (Sq == Skv == 384 at block_m 256, say), so a
-    refusal that only says "ragged" reads as a varlen problem. This names the
-    length and the tile instead.
-    """
+    """Say which sequence length leaves a partial tile (empty when none does)."""
     parts = []
     if spec.seqlen_q % spec.block_m:
         parts.append(
@@ -101,11 +95,7 @@ def partial_tile_reason(spec: "AttentionDenseSpec") -> str:
         parts.append(
             f"seqlen_kv {spec.seqlen_kv} is not a multiple of block_n {spec.block_n}"
         )
-    return "; ".join(parts) or (
-        f"ragged=True at seqlen_q {spec.seqlen_q} and seqlen_kv {spec.seqlen_kv}, "
-        f"which are already multiples of block_m {spec.block_m} and block_n "
-        f"{spec.block_n}"
-    )
+    return "; ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -122,7 +112,6 @@ class AttentionDenseSpec:
     causal: bool = True
     dtype: str = "bf16"
     sliding_window: int = 0
-    ragged: bool = False
     varlen: bool = False
 
     # Geometry and common implementation policy.
@@ -171,9 +160,10 @@ class AttentionDenseSpec:
         the combination instead of silently dropping the window."""
         return False
 
-    def _supports_noncausal_cross_length_ragged(self) -> bool:
-        """Whether this arch's ragged body handles ``seqlen_q != seqlen_kv`` without
-        a causal mask (cross-attention)."""
+    def _has_runtime_tail(self) -> bool:
+        """Whether this arch's bodies serve a sequence length off the tile (a
+        partial last query block and KV tile). Off here, so an arch without that
+        path refuses such a length instead of reading past the real rows."""
         return False
 
     def _band_name_parts(self) -> tuple[str, ...]:
@@ -210,39 +200,6 @@ class AttentionDenseSpec:
                 raise ValueError(
                     "causal_bottom_right requires seqlen_q <= seqlen_kv, got "
                     f"{self.seqlen_q} > {self.seqlen_kv}"
-                )
-
-        if self.ragged:
-            if self.seqlen_q <= 0 or self.seqlen_kv <= 0:
-                raise ValueError("ragged requires positive seqlen_q/seqlen_kv")
-            if (
-                self.seqlen_q != self.seqlen_kv
-                and not self.causal
-                and not self._supports_noncausal_cross_length_ragged()
-            ):
-                raise ValueError(
-                    "ragged is self-attention only (seqlen_q == seqlen_kv) unless "
-                    "causal (top-left or bottom-right) is set, got "
-                    f"{self.seqlen_q} != {self.seqlen_kv}"
-                )
-            if self.varlen:
-                raise ValueError("ragged is not supported with varlen")
-            if self.sliding_window > 0:
-                raise ValueError(
-                    "sliding_window needs whole tiles: "
-                    f"{partial_tile_reason(self)} (the partial-tile path has no "
-                    "window mask)"
-                )
-        else:
-            if self.seqlen_q % self.block_m != 0:
-                raise ValueError(
-                    f"seqlen_q must be a multiple of block_m={self.block_m}, "
-                    f"got {self.seqlen_q}"
-                )
-            if self.seqlen_kv % self.block_n != 0:
-                raise ValueError(
-                    f"seqlen_kv must be a multiple of block_n={self.block_n}, "
-                    f"got {self.seqlen_kv}"
                 )
 
         if self.num_kv_heads == 0 or self.num_query_heads % self.num_kv_heads:
@@ -351,6 +308,18 @@ class AttentionDenseSpec:
             raise ValueError("use_sinks is not yet supported with paged KV")
         if self.use_sinks and self.varlen:
             raise ValueError("use_sinks is not yet supported with varlen")
+        if reason := partial_tile_reason(self):
+            if not self._has_runtime_tail():
+                raise ValueError(
+                    f"dense attention needs whole tiles: {reason} "
+                    "(this architecture has no partial-tile path)"
+                )
+            # Per-sequence K/V keeps whole tiles: its K/V bound is not the dense
+            # slab the tail relies on to zero the keys past seqlen_kv.
+            if self.varlen:
+                raise ValueError(
+                    f"varlen needs whole tiles: {partial_tile_reason(self)}"
+                )
 
     @property
     def num_waves(self) -> int:
@@ -382,12 +351,7 @@ class AttentionDenseSpec:
         """Causal attention on the plain dense or paged layout: where the auto
         block orders were measured."""
         moving_diagonal = self.causal_bottom_right and self.seqlen_q != self.seqlen_kv
-        return (
-            balance_causal(self)
-            and not moving_diagonal
-            and not self.ragged
-            and not self.varlen
-        )
+        return balance_causal(self) and not moving_diagonal and not self.varlen
 
     @property
     def resolved_persist_decode(self) -> str:
@@ -562,8 +526,6 @@ class AttentionDenseSpec:
         if self.causal_bottom_right:
             parts.append("br")
         parts.extend(self._band_name_parts())
-        if self.ragged:
-            parts.append("ragged")
         if self.sliding_window > 0:
             parts.append(f"swa{self.sliding_window}")
         if self.use_sinks:
@@ -935,12 +897,9 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
        signed i32 arithmetic, so the signed bound is the binding one on both paths.
 
        The UNIT differs per operand and is not cosmetic. K/V always go through a
-       buffer resource, so they are bounded in bytes. Q is bounded in bytes only
-       when ``ragged`` (the buffer-resource path, whose voffset is ``addr * 2``)
-       and in elements otherwise (``global_load_vN`` takes an element index). O is
-       element-addressed in every mode, despite ``_emit_o_store`` naming its
-       address argument ``q_row_byte``. Bounding ragged Q in elements lets a spec
-       between 2**30 and 2**31 elements through to a byte offset that overflows.
+       buffer resource, so they are bounded in bytes. Q and O are bounded in
+       elements: ``global_load_vN`` and the O store take an element index, despite
+       ``_emit_o_store`` naming its address argument ``q_row_byte``.
 
     Order matters between 2 and 4: a negative extent makes the products in 4
     vacuously true, so the sign check has to run first.
@@ -990,17 +949,7 @@ def check_dense_spec_preflight(spec: AttentionDenseSpec) -> tuple[bool, str]:
             f"limit ({INT32_LIMIT} B)"
         )
     qo_elems = spec.batch * spec.seqlen_q * spec.num_query_heads * spec.head_size
-    if spec.ragged:
-        # A ragged Q goes through a buffer resource whose num_records AND voffset
-        # are both i32 BYTES, so the ceiling is half the element count the
-        # element-offset paths get. O stays element-addressed even here.
-        qo_bytes = qo_elems * 2
-        if qo_bytes >= INT32_LIMIT:
-            return False, (
-                f"Q/O extent is {qo_bytes} B, at or past the 32-bit "
-                f"buffer-resource limit ({INT32_LIMIT} B)"
-            )
-    elif qo_elems >= INT32_LIMIT:
+    if qo_elems >= INT32_LIMIT:
         return False, (
             f"Q/O extent is {qo_elems} elements, at or past the 32-bit addressing "
             f"limit ({INT32_LIMIT})"

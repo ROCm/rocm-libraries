@@ -977,7 +977,7 @@ class AttentionSpec:
     name: str = "rocke_attention_unified"
     # When set, this verbatim kernel_name is returned by :meth:`kernel_name`
     # instead of the composed unified name. Used by the dense candidate to
-    # surface the concrete persistent/ragged/decode kernel it will launch.
+    # surface the concrete persistent or decode kernel it will launch.
     kernel_name_override: str = ""
     # Optional pinned codegen knobs a specialized candidate wants the builder to
     # apply (sorted (key, value) pairs; empty for generic candidates). See

@@ -19,7 +19,7 @@ Device side: :func:`declare_additive_bias_params` adds the four kernel params,
 :func:`add_additive_bias_at` adds one element (:func:`add_additive_bias` does
 both); :func:`additive_bias_elem_ptr` builds one 64-bit pointer per KV tile and
 :func:`add_additive_bias_x4_at` adds four consecutive in-range keys with one
-16-byte load at a constant element offset from it (the dense kernel's non-ragged
+16-byte load at a constant element offset from it (the dense kernel's bias
 body). Host side: :func:`append_additive_bias_signature` adds the launcher
 entries; :func:`additive_bias_strides` (strides derived from a tensor) or the
 unified kernels' ``_validate_additive_bias`` (strides passed by the caller)
@@ -224,7 +224,7 @@ def additive_bias_elem_ptr(
     (:func:`check_additive_bias_reach`; the hipDNN pack's copy) bound
     ``row + col`` below 2**31. With every stride >= 0 (all hosts refuse a
     negative one), the i32 index is then never negative and its zero-extension
-    is exact. A padded row or tail key, like the ragged body's masked ones,
+    is exact. A padded row or tail key, like the tail body's masked ones,
     may wrap the i32 add, and zero-extending that reads 4 GiB away. Use
     :func:`add_additive_bias_at` with a mask there."""
     idx = b.add(row, col)

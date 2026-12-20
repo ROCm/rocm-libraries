@@ -143,7 +143,7 @@ def _dense_launcher(spec: AttentionDenseSpec) -> KernelLauncher:
     )
     # The kernel module owns the ABI. A hand-rolled copy here gated the shape
     # scalars on runtime_shape, which is narrower than _has_shape_params
-    # (varlen/ragged/paged/SWA), so those launches packed misaligned kernargs.
+    # (varlen/paged/SWA), so those launches packed misaligned kernargs.
     lch = KernelLauncher(
         hsaco=art.hsaco,
         kernel_name=art.kernel_name,

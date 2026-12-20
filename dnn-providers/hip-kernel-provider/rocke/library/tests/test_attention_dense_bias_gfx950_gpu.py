@@ -9,7 +9,7 @@ an fp32 ``[B|1, Hq|1, Sq|1, Skv]`` bias against the float64 oracle in
 are shared with the gfx942 lane), which adds the bias after the scale as hipDNN does.
 The matrix crosses every bias shape with every mask the grid body serves (none,
 top-left, bottom-right with Sq != Skv, sliding window), then dtype x head size, then
-the sub-modes the bias composes with: ragged lengths, packed varlen, sinks, LSE, bias
+the sub-modes the bias composes with: tail lengths, packed varlen, sinks, LSE, bias
 memory layouts a host tensor view can have (padded rows, a misaligned view), ``-inf``
 / ``finfo(float32).min`` / NaN / below-the-floor entries, and window q-blocks past the
 keys (dead rows store zeros). That case checks the output only: a read past the bias
@@ -221,13 +221,12 @@ def test_dtype_x_head_size(dtype, d, hq, hkv, mask, tile):
         ("bottom_right", "key_row"),
     ],
 )
-def test_ragged_lengths(mask, bias_name, tile):
-    """Non-tile-multiple lengths take the ragged body, whose padded query rows and keys
-    must not read past the bias (its loads are masked there), with full and
-    broadcast (stride-0) biases. The factory refuses ragged + window."""
+def test_tail_lengths(mask, bias_name, tile):
+    """Non-tile-multiple lengths: the padded query rows and keys of the tail must not
+    read past the bias, with full and broadcast (stride-0) biases."""
     dtype, d, hq, hkv, batch, sq, skv = "fp16", 128, 8, 8, 2, 300, 700
     spec = _spec(dtype, d, hq, hkv, batch=batch, sq=sq, skv=skv, tile=tile, mask=mask)
-    assert spec.ragged
+    assert spec.seqlen_q % spec.block_m or spec.seqlen_kv % spec.block_n
     shape = BIAS_SHAPES[bias_name](batch, hq, sq, skv)
     q, k, v, bias = make_inputs(dtype, d, hq, hkv, batch, sq, skv, shape)
     scale = 1.0 / math.sqrt(d)
@@ -263,7 +262,6 @@ def test_misaligned_bias_view(mask, d, tile):
     along so a lane mix-up inside a load shows."""
     dtype, hq, hkv, batch, sq, skv = "bf16", 4, 2, 2, 256, 512
     spec = _spec(dtype, d, hq, hkv, batch=batch, sq=sq, skv=skv, tile=tile, mask=mask)
-    assert not spec.ragged
     q, k, v, _ = make_inputs(dtype, d, hq, hkv, batch, sq, skv, (1,))
     view = misaligned_bias_view(batch, hq, sq, skv)
     scale = 1.0 / math.sqrt(d)
@@ -272,30 +270,6 @@ def test_misaligned_bias_view(mask, d, tile):
         q, k, v, scale, bias_view_values(view, (batch, hq, sq, skv)), mask
     )
     assert_close(out, ref, attention_tolerance(dtype))
-
-
-@pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
-@pytest.mark.parametrize("d", [64, 128])
-def test_vector_bias_loads_match_the_scalar_path_bitwise(d, lse):
-    """At tile-multiple lengths the ragged body (masked scalar bias loads) reads the
-    same keys as the aligned body (16-byte loads) with the same clamp, scale and add,
-    so the outputs (and the LSE) are bitwise equal: on the misaligned view of the test
-    above. D128 with LSE keeps scalar loads in both bodies (a cheap control)."""
-    dtype, hq, hkv, batch, sq, skv = "bf16", 4, 2, 2, 256, 512
-    spec = _spec(
-        dtype, d, hq, hkv, batch=batch, sq=sq, skv=skv, mask="top_left", lse=lse
-    )
-    assert not spec.ragged
-    q, k, v, _ = make_inputs(dtype, d, hq, hkv, batch, sq, skv, (1,))
-    view = misaligned_bias_view(batch, hq, sq, skv)
-    scale = 1.0 / math.sqrt(d)
-    vec, vec_lse = _launch(spec, q, k, v, None, scale, bias_view=view)
-    scalar, scalar_lse = _launch(
-        replace(spec, ragged=True), q, k, v, None, scale, bias_view=view
-    )
-    np.testing.assert_array_equal(vec, scalar)
-    if lse:
-        np.testing.assert_array_equal(vec_lse, scalar_lse)
 
 
 @pytest.mark.parametrize("lse", [False, True], ids=["no-lse", "lse"])
@@ -310,7 +284,7 @@ def test_rows_are_independent_of_the_other_rows_of_their_wave(d, mask, lse):
     max of the 31 rows that share the last row's wave and change their output bits."""
     dtype, hq, hkv, batch, sq, skv = "bf16", 4, 2, 1, 512, 512
     spec = _spec(dtype, d, hq, hkv, batch=batch, sq=sq, skv=skv, mask=mask, lse=lse)
-    assert spec.lazy_rescale and not spec.ragged
+    assert spec.lazy_rescale
     q, k, v, bias = make_inputs(dtype, d, hq, hkv, batch, sq, skv, (batch, hq, sq, skv))
     bumped = bias.copy()
     bumped[:, :, sq - 1, skv - 1] += 400.0
@@ -678,7 +652,7 @@ def test_varlen(dtype, hkv, mask, lse, q_lens, kv_lens, bias_name, tile):
         mask=mask,
         lse=lse,
     )
-    spec = replace(base, varlen=True, ragged=False)
+    spec = replace(base, varlen=True)
     rng = np.random.default_rng(5)
     q = round_to(rng.standard_normal((q_off[-1], hq, d)), dtype)
     k = round_to(rng.standard_normal((kv_off[-1], hkv, d)), dtype)
@@ -724,7 +698,7 @@ def test_varlen_finfo_min_rows(mask, lse):
     base = _spec(
         dtype, d, hq, hkv, batch=nseq, sq=max_q, skv=max_kv, mask=mask, lse=lse
     )
-    spec = replace(base, varlen=True, ragged=False)
+    spec = replace(base, varlen=True)
     rng = np.random.default_rng(6)
     q = round_to(rng.standard_normal((q_off[-1], hq, d)), dtype)
     k = round_to(rng.standard_normal((kv_off[-1], hkv, d)), dtype)
@@ -835,7 +809,7 @@ def test_host_varlen_offsets_are_refused_without_lse(name, tile):
     base = _spec(
         dtype, d, hq, hkv, batch=2, sq=512, skv=256, mask="top_left", tile=tile
     )
-    spec = replace(base, varlen=True, ragged=False)
+    spec = replace(base, varlen=True)
     rng = np.random.default_rng(3)
     q = upload(rng.standard_normal((q_offsets[-1], hq, d)), dtype)
     k = upload(rng.standard_normal((k_offsets[-1], hkv, d)), dtype)

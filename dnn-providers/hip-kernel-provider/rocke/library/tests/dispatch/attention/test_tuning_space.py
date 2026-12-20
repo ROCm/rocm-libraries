@@ -1251,18 +1251,19 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
 
         req = _gfx942_request(dtype="bf16", seqlen_q=4096, seqlen_k=4096)
         current = gfx942_dense._make_gfx942_attention_dense_candidate()
-        # Recorded on the tree before qk_lookahead existed.
+        # Tuning ids recorded before qk_lookahead existed; spec hashes since the
+        # forward ragged field left the cache key.
         pre_field = (
-            ("gfx942_dense", "dense_wpe2@97efb6b0becd94ce", "e9547e8c2e02d3dd"),
+            ("gfx942_dense", "dense_wpe2@97efb6b0becd94ce", "67d9102005fdebe8"),
             (
                 "gfx942_dense_qbminor",
                 "qbminor_wpe2@0e7770ce2f507d66",
-                "d3ee1355cc3f9d45",
+                "b3737d69a0807bb0",
             ),
             (
                 "gfx942_dense_persist_aot",
                 "persist_aot_wpe2@8ce457f8c40aa5ab",
-                "266ad3821685fdcc",
+                "96c97e939bb101a5",
             ),
         )
         for spec_id, want_tid, want_hash in pre_field:
@@ -1634,7 +1635,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
             ("fp8e4m3", {"kv_storage_dtype": "fp8e4m3"}, False, False),
             ("causal", {"causal": True}, True, True),
             ("sliding_window", {"sliding_window": 256}, True, True),
-            ("ragged", {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True}, True, True),
+            ("off_tile", {"seqlen_q": 500, "seqlen_kv": 500}, True, False),
         )
         for label, overrides, want_dma, want_mask in cases:
             with self.subTest(case=label):
@@ -1691,6 +1692,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
         )
         # The gfx950 spec fields among them (qk_lookahead is gfx942's).
         gfx950_options = ("scalar_dma_offset", "scalar_mask_key")
+        # Spec hashes re-recorded when the forward ragged field left the cache key.
         pre_pr_pins = (
             (
                 "gfx950_dense_grid",
@@ -1708,7 +1710,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     dtype="bf16",
                 ),
                 "grid_wpe2@5a4aef08d6dce69b",
-                "5d5ecdd4d3a07e9b",
+                "87e6f524ffa274ca",
             ),
             (
                 "gfx950_dense_grid",
@@ -1726,7 +1728,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     dtype="fp16",
                 ),
                 "grid_wpe2@5a4aef08d6dce69b",
-                "335853429accf232",
+                "1c7872ab44d1110f",
             ),
             (
                 "gfx950_dense_persist",
@@ -1744,7 +1746,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     dtype="bf16",
                 ),
                 "persist_wpe2@fb762cc1cf0d9959",
-                "cc4d718a014501a5",
+                "bb73259663f1029f",
             ),
             (
                 "gfx950_dense_persist_widedma",
@@ -1762,7 +1764,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     dtype="fp16",
                 ),
                 "persist_widedma_wpe2@c3c60c00cfa3c95d",
-                "9f925ebf21d93e2c",
+                "20028de3fa607d22",
             ),
             (
                 "gfx950_dense_qbminor",
@@ -1780,7 +1782,7 @@ class TestGfx950ScalarKnobGates(unittest.TestCase):
                     dtype="bf16",
                 ),
                 "qbminor_wpe2@3a9bb604cee3ebb2",
-                "c772fd3d94964a80",
+                "fcbcf43aa14bed08",
             ),
         )
         for spec_id, algorithm, req_kw, want_tid, want_hash in pre_pr_pins:

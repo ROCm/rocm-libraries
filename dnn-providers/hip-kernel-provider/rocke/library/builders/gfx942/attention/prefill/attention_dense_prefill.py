@@ -18,7 +18,7 @@ Both harnesses (this one and the benchmark) used to HAND-BUILD an
 ``AttentionDenseSpec`` from CLI defaults. That is a silent-staleness machine: the
 tuning that actually ships lives in ``dispatch.attention.gfx942_dense.tuned_base_spec``
 (per-config ``waves_per_eu``, the 304-CTA persistent grid, the auto persistent
-decision, the ragged path), and a hardcoded CLI default freezes whatever that
+decision), and a hardcoded CLI default freezes whatever that
 policy happened to be on the day the flag was written. A harness that measures a
 config nobody ships is worse than no harness: it once reported a real speedup as a
 regression.

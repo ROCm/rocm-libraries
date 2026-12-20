@@ -565,7 +565,6 @@ def build_spec(
         "num_persistent",
         "causal",
         "causal_bottom_right",
-        "ragged",
         "waves_per_eu",
         "nonpersist_decode",
         "persist_decode",

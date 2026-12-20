@@ -37,6 +37,7 @@ import re
 
 import pytest
 
+from ._dense_gqa_pair import gqa_pair_num_persistent
 from kernels.common._attention_dense_strides import (
     DENSE_STRIDE_NAMES,
     packed_launch_strides,
@@ -114,7 +115,6 @@ def test_bottom_right_field_is_keyword_only_without_shifting_concrete_signatures
         "causal",
         "dtype",
         "sliding_window",
-        "ragged",
         "varlen",
         "block_m",
         "block_n",
@@ -276,7 +276,6 @@ def test_kernel_name_pins_the_two_shipped_cache_collisions():
 _UNBUILDABLE_SPEC_FIELDS = frozenset(
     {
         "varlen",
-        "ragged",
     }
 )
 
@@ -306,7 +305,6 @@ _SPEC_PERTURBATIONS = {
     "causal_bottom_right": (True,),
     "dtype": ("bf16", "fp16"),
     "sliding_window": (64, 128),  # multiples of block_n=64; base is causal
-    "ragged": (),  # unbuildable
     "varlen": (),  # unbuildable
     "paged": (False, True),  # legal only at the paged base
     "block_size": (32, 64),  # paged-only
@@ -846,12 +844,11 @@ def test_ir_body_probe_detects_a_baked_shape_on_the_gfx950_control():
     gfx942 no longer bakes the shape anywhere, so no gfx942 spec can show that
     :func:`_ir_body_sha` would SEE a baked batch / seqlen / head count -- a probe
     that normalised them away would make all those assertions pass vacuously. The
-    gfx950 ragged persistent body still bakes the whole shape
+    gfx950 ``gqa_pair`` persistent body still bakes the whole shape
     (``runtime_param_fields`` is empty there), so the same probe, lowered the same
-    way, must move on each of the gfx942 runtime fields. Non-causal, because gfx950
-    ragged accepts seqlen_q != seqlen_kv only without a causal mask, and each field
-    is varied on its own. If that body goes runtime-shape too, this control has to
-    move to whichever builder still bakes.
+    way, must move on each of the gfx942 runtime fields, each varied on its own. If
+    that body goes runtime-shape too, this control has to move to whichever builder
+    still bakes.
     """
     from kernels.gfx950.attention_dense import (
         Gfx950AttentionDenseSpec,
@@ -860,26 +857,32 @@ def test_ir_body_probe_detects_a_baked_shape_on_the_gfx950_control():
         build_attention_dense as build_gfx950,
     )
 
-    base = Gfx950AttentionDenseSpec(
-        batch=1,
-        seqlen_q=4096,
-        seqlen_kv=4096,
-        num_query_heads=32,
-        num_kv_heads=8,
-        head_size=128,
-        causal=False,
-        dtype="fp16",
-        block_n=64,
-        persistent=True,
-        ragged=True,
-        num_persistent=256,
-        persist_decode="qb_major",  # pinned: auto would flip with the shape
-    )
+    def make(**kw):
+        spec = dict(
+            batch=1,
+            seqlen_q=4096,
+            seqlen_kv=4096,
+            num_query_heads=48,
+            num_kv_heads=8,
+            head_size=128,
+            causal=True,
+            dtype="fp16",
+            block_n=64,
+            persistent=True,
+            persist_decode="gqa_pair",  # no fast-division divisors: bakes the shape
+        )
+        spec.update(kw)
+        spec["num_persistent"] = gqa_pair_num_persistent(
+            Gfx950AttentionDenseSpec(**{**spec, "persistent": False})
+        )
+        return Gfx950AttentionDenseSpec(**spec)
+
+    base = make()
     assert (
         base.runtime_param_fields == ()
-    ), "the gfx950 ragged persistent control no longer bakes the shape -- move it"
+    ), "the gfx950 baked persistent control no longer bakes the shape -- move it"
     control = dict(
-        batch=4, seqlen_q=2048, seqlen_kv=2048, num_query_heads=40, num_kv_heads=4
+        batch=4, seqlen_q=2048, seqlen_kv=2048, num_query_heads=64, num_kv_heads=4
     )
     assert set(control) == _RUNTIME_PARAM_FIELDS
 
@@ -887,11 +890,7 @@ def test_ir_body_probe_detects_a_baked_shape_on_the_gfx950_control():
         return _ir_body_sha(spec, arch="gfx950", build=build_gfx950)
 
     base_sha = sha(base)
-    unmoved = [
-        f
-        for f, v in control.items()
-        if sha(dataclasses.replace(base, **{f: v})) == base_sha
-    ]
+    unmoved = [f for f, v in control.items() if sha(make(**{f: v})) == base_sha]
     assert not unmoved, f"the IR probe did not see baked {unmoved} on gfx950"
 
 
@@ -912,17 +911,12 @@ def test_supports_rejects_non_gfx942():
         # the persistent build/decode tests and the SWA coverage below. use_sinks
         # is supported too; see the sink tests below.
         (dict(varlen=True), "varlen"),
-        (
-            dict(seqlen_q=1000, seqlen_kv=1000, ragged=True),
-            "seqlen_q 1000 is not a multiple of block_m 256",
-        ),
     ],
 )
 def test_supports_rejects_modes_deferred_to_later_phases(kw, marker):
     """P0 implements the default-grid uniform dense path only. These modes must be
     rejected by ``supports`` -- not merely by ``build`` -- or dispatch selects a spec
-    it cannot build (``gfx942_dense.tuned_base_spec`` sets ragged=True for any non-256-multiple
-    self-attention length, which is most real serving shapes)."""
+    it cannot build."""
     ok, why = supports_attention_dense(_spec(**kw), arch="gfx942")
     assert not ok, f"{marker} must be rejected at the supports layer"
     assert marker in why
@@ -1966,7 +1960,7 @@ def test_dataclass_rejects_nondividing_block_m():
     workgroup limit; seqlen_q=2048 not being divisible by it is the rejecting
     condition this case preserves.
     """
-    with pytest.raises(ValueError, match=r"multiple of block_m=320"):
+    with pytest.raises(ValueError, match=r"is not a multiple of block_m 320"):
         _spec(seqlen_q=2048, block_m=320)
 
 
@@ -2097,7 +2091,6 @@ _CONTRACT_GRID = [
     dict(block_n=512, seqlen_kv=2048),
     dict(persistent=True, num_persistent=228),
     dict(varlen=True),
-    dict(seqlen_q=1000, seqlen_kv=1000, ragged=True),
     dict(sliding_window=64),  # accepted: SWA on the default grid
     dict(
         sliding_window=128, persistent=True, num_persistent=304
@@ -2337,7 +2330,7 @@ def test_grid_covers_every_query_row_and_head():
         nqb, ghq, gb = attention_dense_grid(s)
         assert (
             nqb * _BLOCK_M == sq
-        ), "grid must tile seqlen_q exactly (ragged is rejected)"
+        ), "grid must tile seqlen_q exactly (partial tiles are rejected)"
         assert (ghq, gb) == (hq, batch)
 
 

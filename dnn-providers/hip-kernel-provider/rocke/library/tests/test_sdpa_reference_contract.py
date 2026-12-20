@@ -197,8 +197,7 @@ def test_gfx950_source_adapter_preserves_dispatch_and_replay_abi(case, causal):
     assert not spec.use_sinks and not spec.sliding_window
     assert spec.runtime_shape, (
         f"{case.id} selected a baked-shape kernel. Every member of this cohort "
-        "(grid and persistent) is on the runtime-shape path; use a sequence length "
-        "the aligned (non-ragged) kernels accept."
+        "(grid and persistent) is on the runtime-shape path."
     )
     # Replay supplies the shape and head scalars for the whole cohort, the
     # persistent members' work-decode fast-division pairs after them, and last the

@@ -1795,11 +1795,10 @@ def cases():
             {"seqlen_kv": 1024, "causal_bottom_right": True},
         ),
         (
-            "ragged_bottom_right_sq500",
+            "tail_bottom_right_sq500",
             {
                 "seqlen_q": 500,
                 "seqlen_kv": 1234,
-                "ragged": True,
                 "causal_bottom_right": True,
             },
         ),
@@ -1893,27 +1892,11 @@ def cases():
             "persist_h64_sq512",
             {"persistent": True, "num_persistent": 256, "head_size": 64},
         ),
-        # ragged (non-256 seqlen) in-kernel path: on-chip boundary padding. causal
-        # (no key mask), non-causal (ktok<seqlen_kv key mask), D=64, and the
-        # persistent variant -- lock all four ragged codegen shapes.
-        ("ragged_causal_sq500", {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True}),
+        # Off-tile lengths share the aligned IR (runtime_shape); this is the one
+        # D=64 causal grid case.
         (
-            "ragged_full_sq500",
-            {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True, "causal": False},
-        ),
-        (
-            "ragged_h64_sq500",
-            {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True, "head_size": 64},
-        ),
-        (
-            "persist_ragged_sq500",
-            {
-                "seqlen_q": 500,
-                "seqlen_kv": 500,
-                "ragged": True,
-                "persistent": True,
-                "num_persistent": 256,
-            },
+            "tail_h64_sq500",
+            {"seqlen_q": 500, "seqlen_kv": 500, "head_size": 64},
         ),
         # paged-KV load path (block_tables indirection). Gates the PAGED DSL through
         # BOTH the golden (Python lowering byte-stability) and the cpp/python
@@ -1978,16 +1961,6 @@ def cases():
         (
             "persist_lookahead_sq512",
             {"right_bound": 64, "persistent": True, "num_persistent": 256},
-        ),
-        # Cross-attention between different lengths: full attention, ragged both ways,
-        # and top-left causal with seqlen_q > seqlen_kv (key-pad mask on a causal body).
-        (
-            "full_ragged_cross_197x400",
-            {"seqlen_q": 197, "seqlen_kv": 400, "ragged": True, "causal": False},
-        ),
-        (
-            "top_left_ragged_cross_400x197",
-            {"seqlen_q": 400, "seqlen_kv": 197, "ragged": True},
         ),
         # Rows with no visible key (window past the keys): the zero-output guard and
         # the start-tile clamp, on both grids.
@@ -2064,7 +2037,7 @@ def cases():
             },
         ),
         # --- additive bias (grid body only): the aligned runtime-shape body with
-        # plain 16-byte loads (four keys each, element-aligned), the ragged body
+        # plain 16-byte loads (four keys each, element-aligned), the tail body
         # whose scalar loads are masked at the tails, and the
         # windowed bodies that clamp the start tile because the bias load is plain
         # (LSE on: baked tile count; varlen: per-sequence tile count). Numerics
@@ -2083,11 +2056,10 @@ def cases():
             },
         ),
         (
-            "bias_ragged_bottom_right_sq500",
+            "bias_tail_bottom_right_sq500",
             {
                 "seqlen_q": 500,
                 "seqlen_kv": 1234,
-                "ragged": True,
                 "causal_bottom_right": True,
                 "use_additive_bias": True,
             },

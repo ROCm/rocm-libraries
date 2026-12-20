@@ -975,6 +975,7 @@ endif()
 # match other entries.
 set(_ROCKE_LIBRARY_ATTENTION_GPU_TESTS
     "test_attention_dense_gfx950_numeric.py"
+    "test_attention_dense_gfx950_tail_gpu.py"
     "test_attn_tiled_2d_gfx950_fp8_k_lds_numeric.py"
     "test_extended_parity_attention.py"
     "test_attention_unified_mask_gfx950_numeric.py"

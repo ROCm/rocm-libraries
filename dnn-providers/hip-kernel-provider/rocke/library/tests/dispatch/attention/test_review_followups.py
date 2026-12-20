@@ -524,7 +524,6 @@ class TestFp8DenseGuards(unittest.TestCase):
         ks = self._fp8_grid_spec()[1].kernel_spec
         for field, overrides in (
             ("persistent", {"persistent": True}),
-            ("ragged", {"ragged": True}),
             ("varlen", {"varlen": True}),
         ):
             with self.subTest(field=field):

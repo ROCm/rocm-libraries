@@ -29,7 +29,7 @@ bool reads_dense_strides(const Spec& s)
         return false;
     if(s.base.persistent)
         return rocke_gfx950_attention_dense_runtime_shape(&s);
-    return !(s.base.ragged || s.base.varlen || s.base.paged);
+    return !(s.base.varlen || s.base.paged);
 }
 
 V dense_row_offset(Builder* b, V token_stride, V lane_row, V qb, int block_m, V wave)
@@ -39,6 +39,18 @@ V dense_row_offset(Builder* b, V token_stride, V lane_row, V qb, int block_m, V 
     V tile_u = DENSE_OP(
         to_sgpr_u32, DENSE_OP(mul, DENSE_OP(mul, qb, DENSE_OP(const_i32, block_m)), token_stride));
     return DENSE_OP(add, lane_part, tile_u);
+}
+
+V strided_q_row_clamped(
+    Builder* b, V token_stride, V lane_row, V qb, int block_m, V wave, V seqlen_q)
+{
+    V q_tile0 = DENSE_OP(mul, qb, DENSE_OP(const_i32, block_m));
+    V q_last = DENSE_OP(sub, DENSE_OP(sub, seqlen_q, DENSE_OP(const_i32, 1)), q_tile0);
+    V q_row = DENSE_OP(add, DENSE_OP(mul, wave, DENSE_OP(const_i32, 32)), lane_row);
+    q_row = DENSE_OP(select, DENSE_OP(cmp_lt, q_row, q_last), q_row, q_last);
+    return DENSE_OP(add,
+                    DENSE_OP(mul, q_row, token_stride),
+                    DENSE_OP(to_sgpr_u32, DENSE_OP(mul, q_tile0, token_stride)));
 }
 
 KvLaneOffsets dense_kv_lane_offsets(Builder* b,

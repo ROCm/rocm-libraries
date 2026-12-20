@@ -22,7 +22,7 @@ than one query row is pinned to the body :func:`dense_auto_order` names (see
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Tuple
+from typing import Tuple
 
 from rocke.dispatch.core import CandidateRegistry, KernelCandidate
 
@@ -128,13 +128,6 @@ _DENSE_BR_BAND_ERROR = (
 )
 
 
-def _is_ragged(sq: int, sk: int, block_m: int, block_n: int) -> bool:
-    """Lengths that are not tile multiples run the on-chip-padded ragged body (any
-    mask: the padded keys / query rows are handled by the key-pad mask and the
-    guarded store, not by the diagonal)."""
-    return sq % block_m != 0 or sk % block_n != 0
-
-
 def _dense_band(req: AttentionRequest) -> Tuple[bool, int, bool]:
     """``(causal, right_bound, moving_bottom_right)`` the dense body computes for
     ``req``. Raises ``ValueError`` for a band dense cannot serve.
@@ -186,24 +179,14 @@ def _default_block_m(req: AttentionRequest, variant: Gfx950DenseVariant) -> int:
     return bm // 2 if work <= _DEFAULT_NUM_PERSISTENT else bm
 
 
-def _derived(base, knobs: Mapping[str, object]) -> Mapping[str, object]:
-    """``ragged`` for the tile the knobs choose: non-tile-multiple lengths take
-    the on-chip ragged path."""
-    block_m = int(knobs.get("block_m", base.block_m))
-    block_n = int(knobs.get("block_n", base.block_n))
-    ragged = _is_ragged(int(base.seqlen_q), int(base.seqlen_kv), block_m, block_n)
-    return {"ragged": ragged}
-
-
 def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
     """The variant's default ``Gfx950AttentionDenseSpec`` for ``req``.
 
     Persist and wide DMA come from the variant; the tile is the sliding-window
     tile where that applies, else :func:`_default_block_m`, and every other
     tuning field starts at the shipped
-    default; the knob space varies them. Wide DMA cannot take the ragged path,
-    so where its default tile would be ragged it starts at the first registered
-    tile that is not (its ``block_m`` is resolved per problem and recorded).
+    default; the knob space varies them. Wide DMA's ``block_m`` is resolved per
+    problem and recorded.
     """
     from kernels.common.attention_dense_kv_split import max_kv_segments_for_extent
     from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES
@@ -242,7 +225,6 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
     # The sliding-window tile keeps its own geometry; otherwise the shared tile,
     # halved on an under-filled wide-DMA grid.
     bm = int(geometry["block_m"]) if window_tile else _default_block_m(req, variant)
-    ragged = _is_ragged(sq, sk, bm, bn)
     kv_segments = 1
     if (
         moving_bottom_right
@@ -262,23 +244,16 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
         )
         if -(-sq // bm) * batch_heads < cus:
             small = DENSE_TILE_GEOMETRIES["bm128"]
-            sbm, sbn = int(small["block_m"]), int(small["block_n"])
-            if not _is_ragged(sq, sk, sbm, sbn):
-                bm, bn, ragged = sbm, sbn, False
-                kv_segments = dense_kv_segments(
-                    -(-sq // bm) * batch_heads, cus, max_segments=max_seg
-                )
-        elif not ragged:
+            bm, bn = int(small["block_m"]), int(small["block_n"])
+            kv_segments = dense_kv_segments(
+                -(-sq // bm) * batch_heads, cus, max_segments=max_seg
+            )
+        else:
             # A grid that covers the device can still leave its last wave mostly
             # empty (a head count just past the CU count): split to fill it.
             kv_segments = dense_wave_segments(
                 -(-sq // bm) * batch_heads, cus, max_segments=max_seg
             )
-    if ragged and variant.wide_lds_dma:
-        for tile in DENSE_TILE_GEOMETRIES.values():
-            if not _is_ragged(sq, sk, int(tile["block_m"]), int(tile["block_n"])):
-                bm, bn, ragged = int(tile["block_m"]), int(tile["block_n"]), False
-                break
     # Both flags are checked as bools by _request_errors before any candidate is
     # consulted, so they are read here without re-coercing.
     if req.use_fp8:
@@ -307,7 +282,6 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
             _WINDOW_NUM_PERSISTENT if window_tile else _DEFAULT_NUM_PERSISTENT
         ),
         persist_decode="auto",
-        ragged=ragged,
         sliding_window=window,
         use_sinks=bool(req.use_sinks),
         wide_lds_dma=variant.wide_lds_dma,
@@ -328,7 +302,7 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
     The persistent body pays off once the default tile yields at least one
     work item per persistent CTA and the causal diagonal is fixed (the moving
     bottom-right diagonal runs only on the grid body). Wide DMA additionally
-    needs a causal D128 problem whose lengths are tile multiples. For plain
+    needs a causal D128 problem, at any length. For plain
     causal (no lookahead) it is also taken below that work count: its default
     tile halves there (:func:`_default_block_m`), which keeps every persistent
     CTA busy. Each later entry is a fallback for when an earlier body refuses
@@ -341,8 +315,8 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
     except ValueError:
         return ()
     geometry = DENSE_TILE_GEOMETRIES[_DENSE_TILE]
-    bm, bn = int(geometry["block_m"]), int(geometry["block_n"])
-    sq, sk = int(req.seqlen_q), int(req.seqlen_k)
+    bm = int(geometry["block_m"])
+    sq = int(req.seqlen_q)
     work_items = -(-sq // bm) * int(req.nhead_q) * int(req.batch)
     persistent = not moving_bottom_right and work_items >= _DEFAULT_NUM_PERSISTENT
     wide_ok = (
@@ -351,8 +325,6 @@ def dense_auto_order(req: AttentionRequest) -> Tuple[str, ...]:
         and causal
         and not int(req.sliding_window)
         and not bool(req.use_sinks)
-        and sq % bm == 0
-        and sk % bn == 0
     )
     by_id = {v.variant_id: v.candidate_name for v in GFX950_DENSE_VARIANTS}
     if persistent:
@@ -387,7 +359,6 @@ def _make_gfx950_attention_dense_candidate(
         supports=_supports,
         features=variant.features,
         recorded=frozenset({"block_m"}) if variant.wide_lds_dma else frozenset(),
-        derived=_derived,
     )
 
 

@@ -49,7 +49,7 @@ Scores Grid::do_qk(V kbuf)
     return scores;
 }
 
-void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
+void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper, bool kbound)
 {
     if(!causal && !lower)
         return;
@@ -62,11 +62,18 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
         V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
         V lo = lower ? DENSE_OP(sub, DENSE_OP(sub, q, DENSE_OP(const_i32, W)), lane_row_off)
                      : nullptr;
-        V hi = (upper && causal)
-                   ? DENSE_OP(sub,
-                              RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q,
-                              lane_row_off)
-                   : nullptr;
+        V hi = nullptr;
+        if(upper && causal)
+        {
+            V up_q = RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q;
+            // kbound merges the key bound (k < seqlen_kv) into the causal one.
+            if(kbound)
+            {
+                V kv_last = DENSE_OP(sub, seqlen_kv_p, DENSE_OP(const_i32, 1));
+                up_q = DENSE_OP(select, DENSE_OP(cmp_lt, up_q, kv_last), up_q, kv_last);
+            }
+            hi = DENSE_OP(sub, up_q, lane_row_off);
+        }
         for(int n = 0; n < N_SUB; ++n)
         {
             for(int i = 0; i < 16; ++i)
@@ -84,6 +91,11 @@ void Grid::do_mask(Scores& scores, V tile_idx, bool lower, bool upper)
     }
     V lo = lower ? DENSE_OP(sub, q, DENSE_OP(const_i32, W)) : nullptr;
     V hi = RIGHT ? DENSE_OP(add, q, DENSE_OP(const_i32, RIGHT)) : q;
+    if(kbound)
+    {
+        V kv_last = DENSE_OP(sub, seqlen_kv_p, DENSE_OP(const_i32, 1));
+        hi = DENSE_OP(select, DENSE_OP(cmp_lt, hi, kv_last), hi, kv_last);
+    }
     for(int n = 0; n < N_SUB; ++n)
     {
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
@@ -104,7 +116,7 @@ void Grid::do_kbound_mask(Scores& scores, V tile_idx)
     V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
     if(spec.scalar_mask_key)
     {
-        V skv_thresh = DENSE_OP(sub, DENSE_OP(const_i32, Skv), rocke__mfma_32x32_c_row(b, lane, 0));
+        V skv_thresh = DENSE_OP(sub, seqlen_kv_p, rocke__mfma_32x32_c_row(b, lane, 0));
         for(int n = 0; n < N_SUB; ++n)
         {
             for(int i = 0; i < 16; ++i)
@@ -123,21 +135,22 @@ void Grid::do_kbound_mask(Scores& scores, V tile_idx)
         for(int i = 0; i < 16; ++i)
         {
             V k = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
-            V keep = DENSE_OP(cmp_lt, k, DENSE_OP(const_i32, Skv));
+            V keep = DENSE_OP(cmp_lt, k, seqlen_kv_p);
             scores[n][i] = DENSE_OP(select, keep, scores[n][i], neg_inf);
         }
     }
 }
 
-void Grid::add_bias(Scores& scores, V tile_idx)
+void Grid::add_bias(Scores& scores, V tile_idx, bool kbound)
 {
     // Bias on: each raw score becomes its log2-domain biased score s * qk_scale +
     // bias * log2 e, before any mask, so the row max is taken over the biased scores
     // and softmax_max / p_exp skip the scale on this path.
     V tile = DENSE_OP(mul, tile_idx, DENSE_OP(const_i32, BN));
     // The x4 bias loads lift the D128 LSE kernels past the 256-VGPR budget into a
-    // scratch spill; those and the ragged body keep the scalar loads.
-    const bool x4 = !RAGGED && !(spec.emit_lse && D == 128);
+    // scratch spill; they keep the scalar loads. So does a tile that may hold keys
+    // past seqlen_kv (kbound), whose bias columns lie past the row: masked per key.
+    const bool x4 = !kbound && !(spec.emit_lse && D == 128);
     V tile_ptr = nullptr;
     if(x4)
     {
@@ -163,18 +176,12 @@ void Grid::add_bias(Scores& scores, V tile_idx)
             }
             continue;
         }
-        // Scalar loads: masked per key on the ragged body, plain otherwise.
         V base = DENSE_OP(add, tile, DENSE_OP(const_i32, n * 32));
         for(int i = 0; i < 16; ++i)
         {
             V key = DENSE_OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
-            V in_range = nullptr;
-            if(RAGGED)
-            {
-                V key_ok = DENSE_OP(cmp_lt, key, DENSE_OP(const_i32, Skv));
-                in_range = DENSE_OP(land, bias_row_ok, key_ok);
-            }
             V scaled = DENSE_OP(fmul, scores[n][i], qk_scale);
+            V in_range = kbound ? DENSE_OP(cmp_lt, key, seqlen_kv_p) : nullptr;
             scores[n][i] = rocke_add_additive_bias_at(
                 b, scaled, &additive_bias, bias_row, key, in_range, bias_log2e, &bias_floor);
         }

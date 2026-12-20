@@ -23,12 +23,11 @@ sequence: a packed twin may order its work items differently (the wide-DMA twin'
 geometry that moves an access in either body alone changes the multiset.
 
 Pairs, for every tile ``gfx950_dense_tile_legality`` admits at head sizes 64 (two
-rows per narrow issue) and 128 (one row): the grid body against the grid body's
-packed loader (ragged at whole-tile lengths), and with ``scalar_dma_offset`` (a
-descriptor rebased within the slab per DMA) against the packed scalar-offset loader
-(ragged with ``scalar_dma_offset``); the same two pairs for the persistent body; and
-the wide-DMA persistent body (head size 128, block_n 64) against the wide-DMA body in
-the ``gqa_pair`` order, its packed form. Both engines: the C++ kernels come from
+rows per narrow issue) and 128 (one row): the persistent body against the persistent
+body in the ``gqa_pair`` order, its packed form, and with ``scalar_dma_offset`` (a
+descriptor rebased within the slab per DMA) against the packed scalar-offset loader;
+and the wide-DMA persistent body (head size 128, block_n 64) against the wide-DMA body
+in the ``gqa_pair`` order. Both engines: the C++ kernels come from
 ``rocke_library_engine``.
 """
 
@@ -53,7 +52,7 @@ from ._dense_ir_integer_walk import WAVE_LANES, IntegerThread, path_walk
 # the first offset operand, number of offset operands, offset unit in bytes).
 _ACCESSES = {
     "tile.async_buffer_load_lds_addr": (0, 2, 2, 1),  # K/V: voffset + soffset
-    "tile.buffer_load_vN": (0, 1, 2, 1),  # ragged Q: voffset + soffset
+    "tile.buffer_load_vN": (0, 1, 2, 1),  # Q: voffset + soffset
     "memref.global_load_vN": (0, 1, 1, DENSE_ELEM_BYTES),  # Q: element index
     "memref.global_store_vN": (0, 1, 1, DENSE_ELEM_BYTES),  # O: element index
 }
@@ -71,19 +70,15 @@ _WIDE = {
     "lds_k_group_pad": 8,
 }
 # (strided body, packed twin, query blocks) per body; the specs are fields over the
-# tile's base spec.
+# tile's base spec. The grid body has no packed twin: it reads strides in every mode.
+# gqa_pair needs one workgroup per work item, so the packed twin runs four.
+_PACKED_PERSIST = {**_PERSIST, "num_persistent": 4, "persist_decode": "gqa_pair"}
 _BODIES = {
-    "grid/packed": ({}, {"ragged": True}, 1),
-    "grid/scalar_dma_offset": (
-        {"scalar_dma_offset": True},
-        {"ragged": True, "scalar_dma_offset": True},
-        1,
-    ),
-    "persistent/packed": (_PERSIST, {**_PERSIST, "ragged": True}, 1),
+    "persistent/packed": (_PERSIST, _PACKED_PERSIST, 2),
     "persistent/scalar_dma_offset": (
         {**_PERSIST, "scalar_dma_offset": True},
-        {**_PERSIST, "ragged": True, "scalar_dma_offset": True},
-        1,
+        {**_PACKED_PERSIST, "scalar_dma_offset": True},
+        2,
     ),
     "wide_dma/packed": (_WIDE, {**_WIDE, "persist_decode": "gqa_pair"}, 2),
 }

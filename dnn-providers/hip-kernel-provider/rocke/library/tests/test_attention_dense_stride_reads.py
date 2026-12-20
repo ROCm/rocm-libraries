@@ -99,7 +99,6 @@ _BODIES = {
         "wide_lds_dma": True,
     },
     ("gfx950", "bias"): {"use_additive_bias": True},
-    ("gfx950", "ragged"): {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True},
     ("gfx950", "varlen"): {"varlen": True},
     ("gfx950", "paged"): _PAGED,
     ("gfx950", "fp8_kv"): {"kv_storage_dtype": "fp8e4m3"},

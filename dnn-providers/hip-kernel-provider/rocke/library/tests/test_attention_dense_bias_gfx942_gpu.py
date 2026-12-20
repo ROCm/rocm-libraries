@@ -141,7 +141,7 @@ def _spec(
         knobs.update(block_m=tile[0], block_n=tile[1])
     spec = tuning_spec_with_knobs(req, "gfx942_dense", knobs).kernel_spec
     assert spec.use_additive_bias
-    assert spec.kv_segments == 1 and not spec.ragged
+    assert spec.kv_segments == 1
     if persistent is not None:
         assert spec.persistent is persistent
     if tile is not None:

@@ -68,6 +68,10 @@ def _gfx950_grid_spec(sq, sk, hq, hkv=8, num_cus=256, **over):
         (2048, 2048, 32, 256, 1),
         (2048, 32768, 40, 256, 2),
         (2048, 16384, 64, 256, 1),
+        # Lengths off the tile split the same way (the tail serves every segment).
+        (500, 8190, 32, 128, 4),
+        (250, 4000, 32, 128, 8),
+        (2000, 32700, 40, 256, 2),
     ],
 )
 def test_gfx950_short_bottom_right_chunk_splits_kv(sq, sk, hq, block_m, segments):
@@ -156,9 +160,9 @@ def test_kernel_and_tuning_scope_bar_the_same_splits(arch, make, barred):
     assert (supports(spec)[0], in_scope) == (False, False)
 
 
-@pytest.mark.parametrize("barred", [{"ragged": True}, {"varlen": True}])
+@pytest.mark.parametrize("barred", [{"varlen": True}])
 @pytest.mark.parametrize("arch,make", _ARCH_SPECS)
-def test_ragged_and_varlen_splits_are_barred(arch, make, barred):
+def test_varlen_splits_are_barred(arch, make, barred):
     # gfx942's supports() refuses these layouts on other grounds, so the shared rule
     # (check_kv_segments) and the knob's scope are checked directly.
     from kernels.common.attention_dense_kv_split import check_kv_segments

@@ -6,7 +6,7 @@ The [`README.md`](README.md) is the parity + optimization history; this file is
 the specification, the data layout, and the two kernel strategies (2D and 3D
 split-KV) the production dispatcher chooses between. §8 additionally documents the
 **dense prefill kernel** — a peak-TFLOPS sibling (persistent grid-stride + on-chip
-ragged support) for the `[B, S, H, d]` prefill regime, with a single-sequence paged
+arbitrary-length tail) for the `[B, S, H, d]` prefill regime, with a single-sequence paged
 K/V mode. Most of its grid and persistent bodies read Q/K/V/O as strided views;
 the [launch-time strides contract](../../../../platform/dsl_docs/instances/attention.md#launch-time-strides)
 lists the bodies that take packed tensors only.
@@ -612,35 +612,35 @@ the current block orders. The persistent variant measured ahead for dense
 prefill, except large causal MHA, where the default grid with `hq_minor_swz`
 did.
 
-### 8.3 Ragged sequence lengths — on-chip boundary padding
+### 8.3 Arbitrary sequence lengths: the runtime tail
 
 The 256-row / `block_n`-key tile geometry assumes aligned lengths. Real prompts
 are arbitrary, and this layout **cannot pad on the host** (no room to grow the
-dense buffers). Instead a **separate kernel path** (`ragged=True`, its own
-`kernel_name`) pads the boundary tiles *on-chip* — everything else is the §8.1
-pipeline unchanged. Because seqlen is compile-time, the raggedness is fully known
-at build time:
+dense buffers). One kernel per tile therefore serves every `S_q` / `S_kv`: the
+lengths are runtime arguments and the boundary tiles are padded *on-chip*;
+everything else is the §8.1 pipeline unchanged.
 
 - **Grid ceil'd** — `⌈S_q/256⌉` query blocks (persistent: the work-item count is
   ceil'd), so the partial last query block is covered.
-- **OOB query rows → register-zero pad.** Q is loaded through a bounds-checked
-  `buffer_load_vN` (buffer-resource extent = the real Q buffer); rows past
-  $S_q$ return 0 instead of faulting.
-- **OOB keys → LDS-zero pad.** The K/V async DMA already goes through buffer
-  resources, so keys past $S_k$ load as 0 into LDS.
-- **Masking is nearly free for causal.** A padded key has token index
-  $\ge S_k > $ every real query index, so the causal mask ($k_j \le q_i$)
-  *already* drops it — causal ragged needs **no extra key mask**. Non-causal
-  adds a compile-time `k_j < S_k` key mask on the partial tile.
-- **Partial output rows dropped.** The epilogue store is wrapped in a per-lane
-  `q_i < S_q` guard, so padded rows never write (and never clobber a neighbouring
-  batch's real rows — correct for any $B$).
+- **OOB query rows → clamped row.** Rows past $S_q$ load row $S_q-1$ with plain
+  loads that stay inside the slab; they are never stored.
+- **OOB keys → LDS-zero pad.** The K/V async DMA goes through buffer resources
+  whose extent is one batch's keys, so keys past $S_k$ load as 0 into LDS and
+  never read the neighbouring batch.
+- **Key mask on the last KV tile only.** Full tiles take the unmasked fast path
+  behind a uniform branch; the last tile masks `k_j < S_k`. For causal the key
+  bound is merged into the causal bound.
+- **Partial output rows dropped.** The O (and LSE, and KV-segment partial)
+  stores are guarded per lane by `q_i < S_q`, so padded rows never write (and
+  never clobber a neighbouring batch's real rows — correct for any $B$).
+- **Rows with no key** write O = 0 and LSE = -inf.
 
-Self-attention only ($S_q = S_k$); not combined with varlen or the sliding
-window (the validator rejects those). The aligned path is emitted
-**byte-identically** when `ragged=False`, so ragged support costs the aligned
-schedule nothing; the ragged kernel itself runs at **~890 TFLOPS** (≈94% of the
-948 aligned headline), the delta being the bounds-checked load + guarded store.
+Modes that need whole tiles, and why: fp8 K/V (plain global loads, no zero
+pad), the `gqa_pair` orders (whole query blocks per CTA) and varlen; paged K/V
+keeps whole KV tiles (a block table gives no zero bound past `seqlen_kv`) but
+takes the query side of the tail (Q row clamp, guarded O store). The spec
+refuses the other lengths with a reason. gfx942 dense has no tail and needs
+whole tiles.
 
 ---
 
@@ -674,6 +674,6 @@ dense default-vs-persistent grid.
   `library/cpp/instances/gfx950/attention_dense*.cpp`. The
   `attention_dense_gfx950` paired emitters compare **construction** of whole
   kernels: ordinary and persistent, including wide DMA, paging, split KV,
-  FP8 KV and shape-baked ragged cases. `test_attention_ir_cpp_parity.py`
+  FP8 KV and off-tile length (tail) cases. `test_attention_ir_cpp_parity.py`
   separately checks **lowering** from Python-built IR; `rocke_golden_static`
   pins representative Python output. Neither comparison measures GPU numerics.

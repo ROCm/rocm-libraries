@@ -166,8 +166,8 @@ struct ExactProduct
     }
 };
 
-/* partial_tile_reason(spec): which sequence length leaves a partial tile on a
- * ragged spec, or that both are already whole tiles. */
+/* partial_tile_reason(spec): which sequence length leaves a partial tile, or
+ * empty when both are whole tiles. */
 std::string partial_tile_reason(const rocke_attention_dense_spec_t* s)
 {
     char buf[160];
@@ -190,18 +190,6 @@ std::string partial_tile_reason(const rocke_attention_dense_spec_t* s)
                  s->block_n);
         out += out.empty() ? "" : "; ";
         out += buf;
-    }
-    if(out.empty())
-    {
-        snprintf(buf,
-                 sizeof(buf),
-                 "ragged=True at seqlen_q %d and seqlen_kv %d, which are already multiples of "
-                 "block_m %d and block_n %d",
-                 s->seqlen_q,
-                 s->seqlen_kv,
-                 s->block_m,
-                 s->block_n);
-        out = buf;
     }
     return out;
 }
@@ -246,7 +234,7 @@ bool balance_causal(const rocke_attention_dense_spec_t* s)
 bool aligned_causal(const rocke_attention_dense_spec_t* s, bool lookahead)
 {
     const bool moving_diagonal = s->causal_bottom_right && s->seqlen_q != s->seqlen_kv;
-    return balance_causal(s) && !moving_diagonal && !s->ragged && !s->varlen && !lookahead;
+    return balance_causal(s) && !moving_diagonal && !s->varlen && !lookahead;
 }
 
 /* A decode's extra constraint (Python Decode.check); NULL when it has none. */
@@ -353,8 +341,12 @@ bool check_aligned_pair(const rocke_attention_dense_spec_t* s,
 {
     if(!s->persistent || !s->causal || lookahead)
         ROCKE_SPEC_FAIL(reason, cap, "%s requires persistent causal attention", name);
-    if(s->ragged || s->varlen || s->paged)
+    if(s->varlen || s->paged)
         ROCKE_SPEC_FAIL(reason, cap, "%s is validated only for aligned dense attention", name);
+    /* Their CTA count is a formula of whole query blocks. */
+    if(s->seqlen_q % s->block_m != 0 || s->seqlen_kv % s->block_n != 0)
+        ROCKE_SPEC_FAIL(
+            reason, cap, "%s needs whole tiles: %s", name, partial_tile_reason(s).c_str());
     return true;
 }
 
@@ -490,7 +482,6 @@ rocke_attention_dense_spec_t rocke_attention_dense_spec_default(void)
     s.causal = true;
     s.dtype = "bf16";
     s.sliding_window = 0;
-    s.ragged = false;
     s.varlen = false;
     s.block_m = ROCKE_DENSE_DEFAULT_BLOCK_M;
     s.block_n = ROCKE_DENSE_DEFAULT_BLOCK_N;
@@ -516,7 +507,7 @@ rocke_attention_dense_traits_t rocke_attention_dense_traits_base(void)
     rocke_attention_dense_traits_t t;
     t.type_name = "AttentionDenseSpec";
     t.supports_noncausal_window = false;
-    t.supports_noncausal_cross_length_ragged = false;
+    t.has_runtime_tail = false;
     t.persist_decodes = base_persist_names().data();
     t.num_persist_decodes = base_persist_names().size();
     t.nonpersist_decodes = base_nonpersist_names().data();
@@ -574,42 +565,6 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
                             cap,
                             "causal_bottom_right requires seqlen_q <= seqlen_kv, got %d > %d",
                             s->seqlen_q,
-                            s->seqlen_kv);
-    }
-
-    if(s->ragged)
-    {
-        if(s->seqlen_q <= 0 || s->seqlen_kv <= 0)
-            ROCKE_SPEC_FAIL(reason, cap, "ragged requires positive seqlen_q/seqlen_kv");
-        if(s->seqlen_q != s->seqlen_kv && !s->causal && !t->supports_noncausal_cross_length_ragged)
-            ROCKE_SPEC_FAIL(reason,
-                            cap,
-                            "ragged is self-attention only (seqlen_q == seqlen_kv) unless causal "
-                            "(top-left or bottom-right) is set, got %d != %d",
-                            s->seqlen_q,
-                            s->seqlen_kv);
-        if(s->varlen)
-            ROCKE_SPEC_FAIL(reason, cap, "ragged is not supported with varlen");
-        if(s->sliding_window > 0)
-            ROCKE_SPEC_FAIL(reason,
-                            cap,
-                            "sliding_window needs whole tiles: %s (the partial-tile path has no "
-                            "window mask)",
-                            partial_tile_reason(s).c_str());
-    }
-    else
-    {
-        if(s->seqlen_q % s->block_m != 0)
-            ROCKE_SPEC_FAIL(reason,
-                            cap,
-                            "seqlen_q must be a multiple of block_m=%d, got %d",
-                            s->block_m,
-                            s->seqlen_q);
-        if(s->seqlen_kv % s->block_n != 0)
-            ROCKE_SPEC_FAIL(reason,
-                            cap,
-                            "seqlen_kv must be a multiple of block_n=%d, got %d",
-                            s->block_n,
                             s->seqlen_kv);
     }
 
@@ -755,6 +710,20 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
         ROCKE_SPEC_FAIL(reason, cap, "use_sinks is not yet supported with paged KV");
     if(s->use_sinks && s->varlen)
         ROCKE_SPEC_FAIL(reason, cap, "use_sinks is not yet supported with varlen");
+    if(s->seqlen_q % s->block_m != 0 || s->seqlen_kv % s->block_n != 0)
+    {
+        if(!t->has_runtime_tail)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "dense attention needs whole tiles: %s (this architecture has no "
+                            "partial-tile path)",
+                            partial_tile_reason(s).c_str());
+        /* Per-sequence K/V keeps whole tiles: its K/V bound is not the dense slab the
+         * tail relies on to zero the keys past seqlen_kv. */
+        if(s->varlen)
+            ROCKE_SPEC_FAIL(
+                reason, cap, "varlen needs whole tiles: %s", partial_tile_reason(s).c_str());
+    }
     return true;
 }
 
@@ -859,6 +828,11 @@ rocke_status_t rocke_attention_dense_kernel_name(const rocke_attention_dense_spe
     return rocke_dense_detail::kernel_name(s, np, NULL, out, out_cap);
 }
 
+std::string rocke_dense_detail::partial_tile_reason(const rocke_attention_dense_spec_t* s)
+{
+    return ::partial_tile_reason(s);
+}
+
 rocke_status_t rocke_dense_detail::kernel_name(const rocke_attention_dense_spec_t* s,
                                                const rocke_attention_dense_name_parts_t* np,
                                                const char* kv_storage_token,
@@ -938,8 +912,6 @@ rocke_status_t rocke_dense_detail::kernel_name(const rocke_attention_dense_spec_
     if(s->causal_bottom_right)
         add("br");
     add_list(np->band, np->num_band);
-    if(s->ragged)
-        add("ragged");
     if(s->sliding_window > 0)
         add("swa%d", s->sliding_window);
     if(s->use_sinks)
@@ -1043,38 +1015,16 @@ bool rocke_dense_detail::preflight(const rocke_attention_dense_spec_t* s,
                         num,
                         ROCKE_ATTENTION_DENSE_INT32_LIMIT);
     }
-    /* A ragged Q goes through a buffer resource whose num_records AND voffset are both
-     * i32 BYTES, so the ceiling is half the element count the element-offset paths get.
-     * O stays element-addressed even here. */
-    if(s->ragged)
+    const ExactProduct qo_elems({s->batch, s->seqlen_q, s->num_query_heads, s->head_size});
+    if(qo_elems.at_least((uint64_t)ROCKE_ATTENTION_DENSE_INT32_LIMIT))
     {
-        const ExactProduct qo_bytes({s->batch, s->seqlen_q, s->num_query_heads, s->head_size, 2});
-        if(qo_bytes.at_least((uint64_t)ROCKE_ATTENTION_DENSE_INT32_LIMIT))
-        {
-            char num[64];
-            qo_bytes.str(num, sizeof(num));
-            ROCKE_SPEC_FAIL(
-                reason,
-                cap,
-                "Q/O extent is %s B, at or past the 32-bit buffer-resource limit (%lld B)",
-                num,
-                ROCKE_ATTENTION_DENSE_INT32_LIMIT);
-        }
-    }
-    else
-    {
-        const ExactProduct qo_elems({s->batch, s->seqlen_q, s->num_query_heads, s->head_size});
-        if(qo_elems.at_least((uint64_t)ROCKE_ATTENTION_DENSE_INT32_LIMIT))
-        {
-            char num[64];
-            qo_elems.str(num, sizeof(num));
-            ROCKE_SPEC_FAIL(
-                reason,
-                cap,
-                "Q/O extent is %s elements, at or past the 32-bit addressing limit (%lld)",
-                num,
-                ROCKE_ATTENTION_DENSE_INT32_LIMIT);
-        }
+        char num[64];
+        qo_elems.str(num, sizeof(num));
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "Q/O extent is %s elements, at or past the 32-bit addressing limit (%lld)",
+                        num,
+                        ROCKE_ATTENTION_DENSE_INT32_LIMIT);
     }
     if(reason != NULL && cap > 0)
         reason[0] = '\0';
@@ -1225,11 +1175,11 @@ bool rocke_attention_dense_check_kv_segments(const rocke_attention_dense_spec_t*
                         segments);
     if(segments > 1
        && (s->persistent || s->sliding_window || s->use_sinks || emit_lse || additive_bias
-           || s->ragged || s->varlen || s->paged))
+           || s->varlen || s->paged))
         ROCKE_SPEC_FAIL(reason,
                         cap,
                         "kv_segments > 1 runs on the default grid only, without sliding window, "
-                        "sinks, LSE output, additive bias, ragged, varlen or paged");
+                        "sinks, LSE output, additive bias, varlen or paged");
     if(segments > 1)
     {
         const ExactProduct extent(

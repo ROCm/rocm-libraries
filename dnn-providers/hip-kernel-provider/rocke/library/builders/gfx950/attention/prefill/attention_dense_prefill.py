@@ -99,11 +99,7 @@ def _causal_flops(spec: Gfx950AttentionDenseSpec) -> int:
 def _auto_wide_lds_dma(shape: dict[str, Any]) -> bool:
     """The shipped wide-DMA choice for a shape that does not set one."""
     default = DENSE_TILE_GEOMETRIES["default"]
-    block_m = int(shape.get("block_m", default["block_m"]))
     block_n = int(shape.get("block_n", default["block_n"]))
-    sq = int(shape["seqlen_q"])
-    sk = int(shape.get("seqlen_kv", sq))
-    ragged = sq == sk and (sq % block_m != 0 or sk % block_n != 0)
     return (
         bool(shape.get("persistent", False))
         and int(shape["head_size"]) == 128
@@ -112,7 +108,6 @@ def _auto_wide_lds_dma(shape: dict[str, Any]) -> bool:
         and bool(shape.get("causal", True))
         and int(shape.get("sliding_window", 0)) == 0
         and not bool(shape.get("use_sinks", False))
-        and not ragged
     )
 
 

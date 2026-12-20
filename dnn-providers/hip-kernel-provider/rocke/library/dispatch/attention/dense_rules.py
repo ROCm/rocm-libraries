@@ -144,9 +144,9 @@ _DENSE_ARCH: Mapping[str, _DenseTuningArch] = {
             "scalar_dma_offset": lambda s: (
                 not s.wide_lds_dma and not s.paged and s.kv_storage_dtype != "fp8e4m3"
             ),
-            "scalar_mask_key": lambda s: (
-                bool(s.causal) or int(s.sliding_window) > 0 or bool(s.ragged)
-            ),
+            # The key-bound mask of a partial last KV tile is one tile's work,
+            # not worth a sweep axis.
+            "scalar_mask_key": lambda s: (bool(s.causal) or int(s.sliding_window) > 0),
         },
         policy_knobs=(
             "exp_per_pv_step",
@@ -430,12 +430,6 @@ class DenseSpace(WavesPerEuSpace):
 
     supports: DenseSupports = None
     recorded_fields: frozenset = frozenset()
-    # Problem fields that also depend on knobs, recomputed on every build:
-    # ``derived(base, knobs) -> {field: value}`` (gfx950: ``ragged`` follows
-    # the swept tile).
-    derived: Optional[
-        Callable[[object, Mapping[str, object]], Mapping[str, object]]
-    ] = None
     # The axes this candidate walks, or None for every declared dense axis in
     # scope. An empty set leaves the default spec alone.
     axis_names: Optional[frozenset] = None
@@ -505,8 +499,7 @@ class DenseSpace(WavesPerEuSpace):
         return dict(_dense_defaults(base, self.recorded(base)))
 
     def build(self, base, knobs):
-        extra = self.derived(base, knobs) if self.derived is not None else {}
-        return replace(base, **knobs, **extra)
+        return replace(base, **knobs)
 
     def inert(self, base, kernel):
         inert = dict(_dense_redundant_knobs(kernel, self.arch))

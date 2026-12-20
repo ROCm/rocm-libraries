@@ -358,30 +358,18 @@ class TestBandInputRules(unittest.TestCase):
                 self.assertEqual(len(set(kernel.values())), 3, kernel)
                 self.assertIn("sw256", kernel["w256"].split("_"))
 
-    def test_partial_tile_window_is_declined_not_served(self):
-        # The dense window loops do not mask a partial last KV tile; the spec rejects
-        # a partial-tile length plus a window so they never see one. The graph is not
-        # ragged, so the reason names the lengths, the tiles and the window.
+    def test_partial_tile_window_is_served(self):
+        # The dense window loops mask a partial last KV tile (the runtime tail), so
+        # every gfx950 dense candidate admits a window at lengths off the tile.
         from dispatch.attention import attention_candidates
         from rocke.dispatch.core import opt_in_probe
 
-        # The window takes the 128-row tile, and the spec is never built, so the
-        # expected text is spelled out per length instead of read from the refusal.
         for kw in (
             dict(sliding_window=128),
             dict(sliding_window=128, right_bound=0),
             dict(sliding_window=128, right_bound=64),
         ):
-            for sq, sk, reason in (
-                (
-                    1000,
-                    1050,
-                    "seqlen_q 1000 is not a multiple of block_m 128; "
-                    "seqlen_kv 1050 is not a multiple of block_n 64",
-                ),
-                (1024, 1050, "seqlen_kv 1050 is not a multiple of block_n 64"),
-                (1000, 1024, "seqlen_q 1000 is not a multiple of block_m 128"),
-            ):
+            for sq, sk in ((1000, 1050), (1024, 1050), (1000, 1024)):
                 req = _req(
                     mask_type=NO_MASK, seqlen_q=sq, seqlen_k=sk, dtype="bf16", **kw
                 )
@@ -389,13 +377,7 @@ class TestBandInputRules(unittest.TestCase):
                     if c.algorithm.startswith("attention_dense") and "gfx950" in c.name:
                         with self.subTest(kw=kw, lengths=(sq, sk), candidate=c.name):
                             ok, why = c.admits(opt_in_probe(req, c))
-                            self.assertFalse(ok)
-                            self.assertIn(
-                                f"sliding_window needs whole tiles: {reason} "
-                                "(the partial-tile",
-                                why,
-                            )
-                            self.assertNotIn("ragged", why)
+                            self.assertTrue(ok, why)
 
 
 class TestBandNormalization(unittest.TestCase):

@@ -11,7 +11,8 @@ Covers:
     request fields, and the kernel validates them
   - Sliding-window pass-through from AttentionRequest to the dense spec
   - Kernel name includes swa<W> token for sliding window
-  - Ragged and sliding_window mutual exclusion constraint
+  - Lengths off the tile: the bodies that serve them and the modes that refuse
+    them
   - Sinks support and capability metadata
   - SWA-sink composition (both features together)
 """
@@ -48,6 +49,7 @@ from kernels.gfx950.attention_dense import (
     build_attention_dense,
     supports_attention_dense,
 )
+from rocke import lower_kernel_to_llvm
 from rocke.dispatch.core import opt_in_probe
 from rocke.tests.host_arrays import HostArray
 
@@ -370,25 +372,24 @@ class TestDenseBottomRightWiring(unittest.TestCase):
         base.update(kw)
         return _gfx950_dense_req(**base)
 
-    def test_grid_algorithm_runs_aligned_and_ragged_moving_masks(self):
+    def test_grid_algorithm_runs_aligned_and_tail_moving_masks(self):
         shapes = (
-            ("aligned", 8192, 12288, False),
-            ("ragged", 8180, 12270, True),
+            ("aligned", 8192, 12288),
+            ("tail", 8180, 12270),
         )
         for mask_type in (AttentionMaskType.BOTTOM_RIGHT_CAUSAL, 2):
-            for name, sq, sk, ragged in shapes:
+            for name, sq, sk in shapes:
                 with self.subTest(mask_type=mask_type, shape=name):
                     spec = _spec(self._moving_req(mask_type, seqlen_q=sq, seqlen_k=sk))
                     self.assertTrue(spec.causal)
                     self.assertTrue(spec.causal_bottom_right)
-                    self.assertEqual(spec.ragged, ragged)
                     self.assertFalse(spec.persistent)
                     self.assertFalse(spec.wide_lds_dma)
                     self.assertIn("br", spec.kernel_name().split("_"))
                     self.assertNotIn("persist", spec.kernel_name())
                     self.assertNotIn("wdma", spec.kernel_name())
 
-    def test_cross_length_top_left_ragged_is_unshifted(self):
+    def test_cross_length_top_left_tail_is_unshifted(self):
         for sq, sk in ((8180, 8230), (8230, 8180)):
             with self.subTest(sq=sq, sk=sk):
                 spec = _spec(
@@ -400,7 +401,6 @@ class TestDenseBottomRightWiring(unittest.TestCase):
                 )
                 self.assertTrue(spec.causal)
                 self.assertFalse(spec.causal_bottom_right)
-                self.assertTrue(spec.ragged)
                 br = _spec(
                     self._moving_req(
                         AttentionMaskType.BOTTOM_RIGHT_CAUSAL,
@@ -414,9 +414,9 @@ class TestDenseBottomRightWiring(unittest.TestCase):
                     attention_dense_cache_key(br, arch="gfx950"),
                 )
 
-    def test_no_mask_cross_length_unaligned_is_ragged_cross_attention(self):
+    def test_no_mask_cross_length_unaligned_is_tail_cross_attention(self):
         # Full attention between different lengths (cross-attention) is standard; the
-        # ragged body handles it with the key-pad mask and the guarded store.
+        # runtime tail handles it with the key mask and the guarded store.
         for sq, sk in ((8180, 8230), (8230, 8180)):
             with self.subTest(sq=sq, sk=sk):
                 spec = _spec(
@@ -427,7 +427,6 @@ class TestDenseBottomRightWiring(unittest.TestCase):
                     )
                 )
                 self.assertFalse(spec.causal)
-                self.assertTrue(spec.ragged)
 
     def test_band_requests_map_to_the_dense_band_fields(self):
         cases = {
@@ -645,54 +644,10 @@ class TestDenseSlidingWindowWiring(unittest.TestCase):
         self.assertIn("swa128", kname)
         self.assertIn("persist", kname)
 
-    def test_partial_tile_refusal_names_the_refused_specs_tile(self):
-        """The refusal names the lengths and the tile of the spec it rejects, so
-        a helper that always names one registered pair fails here: the expected
-        text differs per spec in the tile and in which length is partial."""
-        cases = (
-            # The sliding-window default is the 128-row tile and both lengths miss it.
-            (
-                dict(seqlen_q=500, seqlen_k=500),
-                {},
-                "seqlen_q 500 is not a multiple of block_m 128; "
-                "seqlen_kv 500 is not a multiple of block_n 64",
-            ),
-            # Only the key length is partial.
-            (
-                dict(seqlen_q=640, seqlen_k=672),
-                {},
-                "seqlen_kv 672 is not a multiple of block_n 64",
-            ),
-            # 640 is whole at 128 rows, so the 256-row knob is what is refused.
-            (
-                dict(seqlen_q=640, seqlen_k=640),
-                {"block_m": 256},
-                "seqlen_q 640 is not a multiple of block_m 256",
-            ),
-            # 576 is whole at 64 columns, so the 128-column knob is what is refused.
-            (
-                dict(seqlen_q=640, seqlen_k=576),
-                {"block_n": 128},
-                "seqlen_kv 576 is not a multiple of block_n 128",
-            ),
-        )
-        for spec_id in (_GRID, _PERSIST):
-            for lengths, knobs, reason in cases:
-                with self.subTest(spec_id=spec_id, lengths=lengths, knobs=knobs):
-                    req = _gfx950_dense_req(sliding_window=128, **lengths)
-                    with self.assertRaises(ValueError) as cm:
-                        _spec(req, spec_id, **knobs)
-                    self.assertIn(
-                        f"sliding_window needs whole tiles: {reason} (the partial-tile",
-                        str(cm.exception),
-                    )
-                    self.assertNotIn("ragged", str(cm.exception))
-
-    def test_sliding_window_without_ragged_accepted(self):
+    def test_sliding_window_whole_tiles_accepted(self):
         spec = _spec(
             _gfx950_dense_req(seqlen_q=2048, seqlen_k=2048, sliding_window=256)
         )
-        self.assertFalse(spec.ragged)
         self.assertEqual(spec.sliding_window, 256)
 
     def test_sliding_window_default_geometry(self):
@@ -933,13 +888,6 @@ class TestGfx950DenseCandidates(unittest.TestCase):
         self.assertEqual(orders[_QBMINOR_NAME], {"qb_minor"})
         self.assertGreater(len(orders[_GRID_NAME]), 1)
 
-    def test_tile_knob_recomputes_ragged(self):
-        req = _gfx950_dense_req(
-            hdim_q=128, hdim_v=128, nhead_q=32, nhead_k=8, seqlen_q=384, seqlen_k=384
-        )
-        self.assertTrue(_spec(req, _GRID).ragged)
-        self.assertFalse(_spec(req, _GRID, block_m=128).ragged)
-
     def test_wide_dma_default_tile_halves_when_under_filled(self):
         """The wide-DMA default takes 128 rows while the 256-row work count is at
         most the persistent CTA count; the other bodies keep 256 rows."""
@@ -957,19 +905,28 @@ class TestGfx950DenseCandidates(unittest.TestCase):
                 for spec_id in (_GRID, _QBMINOR, _PERSIST):
                     self.assertEqual(_spec(req, spec_id).block_m, 256)
 
-    def test_wide_dma_starts_at_a_non_ragged_tile(self):
-        """Wide DMA has no ragged path: where 256x64 is ragged its default is
-        the 128x64 tile, and the same knob setting keeps one tuning_id across
-        problems."""
+    def test_wide_dma_default_tile_ignores_partial_tiles(self):
+        """Wide DMA serves a partial tile, so its default tile depends on the work
+        count only: an off-tile length keeps the tile of the nearby aligned one,
+        and the same knob setting keeps one tuning_id across problems."""
         d128 = dict(hdim_q=128, hdim_v=128, nhead_q=32, nhead_k=8)
+        for sq, aligned, bm in ((500, 512, 128), (4000, 4096, 256)):
+            with self.subTest(seqlen=sq):
+                off = attention_tuning_spec(
+                    _gfx950_dense_req(**d128, seqlen_q=sq, seqlen_k=sq), _WIDE
+                ).kernel_spec
+                whole = _spec(
+                    _gfx950_dense_req(**d128, seqlen_q=aligned, seqlen_k=aligned),
+                    _WIDE,
+                )
+                self.assertEqual((off.block_m, whole.block_m), (bm, bm))
+                self.assertTrue(off.wide_lds_dma)
+                self.assertTrue(off.seqlen_q % off.block_m)
         short = _gfx950_dense_req(**d128, seqlen_q=384, seqlen_k=384)
-        spec = attention_tuning_spec(short, _WIDE)
-        self.assertEqual(spec.kernel_spec.block_m, 128)
-        self.assertFalse(spec.kernel_spec.ragged)
         long = tuning_spec_with_knobs(
             _gfx950_dense_req(**d128), _WIDE, {"block_m": 128}
         )
-        self.assertEqual(spec.tuning_id, long.tuning_id)
+        self.assertEqual(attention_tuning_spec(short, _WIDE).tuning_id, long.tuning_id)
 
     def test_sweep_covers_both_block_m_tiles(self):
         req = _gfx950_dense_req(hdim_q=128, hdim_v=128, nhead_q=32, nhead_k=8)
@@ -1031,6 +988,182 @@ class TestGfx950DenseCandidates(unittest.TestCase):
             any(c.algorithm in _DENSE_ALGORITHMS for c, _spec in combos),
             names,
         )
+
+
+def _tail_spec(sq, sk, **kw):
+    """A gfx950 dense spec built directly (no dispatch), D128 GQA-4, causal."""
+    fields = dict(
+        batch=2,
+        seqlen_q=sq,
+        seqlen_kv=sk,
+        num_query_heads=8,
+        num_kv_heads=2,
+        head_size=128,
+        causal=True,
+        dtype="bf16",
+    )
+    fields.update(kw)
+    return Gfx950AttentionDenseSpec(**fields)
+
+
+# Lengths off the default 256x64 tile: both partial, query only, keys only, and
+# fewer keys than one KV tile.
+_OFF_TILE = ((1000, 1000), (300, 1024), (1024, 300), (77, 1), (1, 65))
+_PERSIST_KW = dict(persistent=True, num_persistent=256)
+
+# Bodies that carry the runtime tail, as spec fields.
+_TAIL_BODIES = {
+    "grid_none": dict(causal=False),
+    "grid_causal": {},
+    "grid_lse_sinks": dict(emit_lse=True, use_sinks=True),
+    "grid_right_bound": dict(right_bound=64),
+    "window_causal": dict(sliding_window=128),
+    "window_noncausal": dict(causal=False, sliding_window=128),
+    "kv_segments": dict(kv_segments=2),
+    "kv_segments_none": dict(causal=False, kv_segments=2),
+    "bias": dict(use_additive_bias=True),
+    "bias_window": dict(use_additive_bias=True, sliding_window=128),
+    "persist_qb_major": dict(**_PERSIST_KW, persist_decode="qb_major"),
+    "persist_hkv_major": dict(**_PERSIST_KW, persist_decode="hkv_major"),
+    "persist_bt_hkv_minor": dict(**_PERSIST_KW, persist_decode="bt_hkv_minor"),
+    "persist_hq_minor_swz": dict(
+        # Causal hq_minor_swz pairs query blocks: an odd count is refused.
+        **_PERSIST_KW,
+        persist_decode="hq_minor_swz",
+        num_kv_heads=8,
+        causal=False,
+    ),
+    "persist_window_lse": dict(**_PERSIST_KW, sliding_window=128, emit_lse=True),
+    "wide_dma": dict(**_PERSIST_KW, wide_lds_dma=True),
+    "wide_dma_none": dict(**_PERSIST_KW, wide_lds_dma=True, causal=False),
+}
+
+
+class TestDenseRuntimeTail(unittest.TestCase):
+    """Lengths off the tile on gfx950: which bodies serve them, and the modes
+    that refuse them on every entry."""
+
+    def test_off_tile_lengths_are_served_by_every_tail_body(self):
+        from kernels.gfx950.attention_dense import _grid_has_tail
+
+        for body, kw in _TAIL_BODIES.items():
+            for sq, sk in _OFF_TILE:
+                with self.subTest(body=body, sq=sq, sk=sk):
+                    spec = _tail_spec(sq, sk, **kw)
+                    ok, why = supports_attention_dense(spec)
+                    self.assertTrue(ok, why)
+                    self.assertTrue(spec.runtime_shape)
+                    if not spec.persistent:
+                        self.assertTrue(_grid_has_tail(spec))
+
+    def test_runtime_shape_ir_does_not_depend_on_the_lengths(self):
+        """One binary serves every length: the lengths are kernel arguments, so
+        an aligned and an off-tile spec emit the same IR."""
+        for body in ("grid_causal", "grid_none", "kv_segments", "persist_qb_major"):
+            with self.subTest(body=body):
+                aligned, off_tile = (
+                    lower_kernel_to_llvm(
+                        build_attention_dense(_tail_spec(sq, sk, **_TAIL_BODIES[body])),
+                        arch="gfx950",
+                    )
+                    for sq, sk in ((512, 512), (300, 77))
+                )
+                self.assertEqual(aligned, off_tile)
+
+    def test_paged_takes_only_the_query_tail(self):
+        """Paged K/V keeps whole KV tiles; its dense Q gets the query side of
+        the tail at every length."""
+        from kernels.gfx950.attention_dense import _grid_has_q_tail, _grid_has_tail
+
+        paged = dict(batch=1, paged=True, block_size=16, num_kv_blocks=128)
+        for sq in (1088, 77, 1024):
+            with self.subTest(sq=sq):
+                spec = _tail_spec(sq, 1024, **paged)
+                self.assertFalse(_grid_has_tail(spec))
+                self.assertTrue(_grid_has_q_tail(spec))
+        self.assertTrue(_grid_has_q_tail(_tail_spec(1088, 1024)))
+        self.assertFalse(
+            _grid_has_q_tail(_tail_spec(1024, 1024, kv_storage_dtype="fp8e4m3"))
+        )
+
+    def test_fp8_kv_off_tile_is_refused_on_every_entry(self):
+        """The fp8 loader reads K/V with plain global loads, so the keys past
+        seqlen_kv are not read as 0: every entry refuses the length, naming it
+        and the tile."""
+        reason = (
+            "fp8 KV needs whole tiles: seqlen_q 1000 is not a multiple of block_m "
+            "256; seqlen_kv 1000 is not a multiple of block_n 64"
+        )
+        with self.assertRaises(ValueError) as cm:
+            _tail_spec(1000, 1000, kv_storage_dtype="fp8e4m3")
+        self.assertIn(reason, str(cm.exception))
+        _tail_spec(1024, 1024, kv_storage_dtype="fp8e4m3")
+
+        req = _gfx950_dense_req(
+            use_fp8=True,
+            hdim_q=128,
+            hdim_v=128,
+            nhead_q=32,
+            nhead_k=8,
+            seqlen_q=1000,
+            seqlen_k=1000,
+        )
+        grid = next(c for c in attention_candidates() if c.name == _GRID_NAME)
+        ok, why = grid.admits(opt_in_probe(req, grid))
+        self.assertFalse(ok)
+        self.assertIn(reason, why)
+        entries = {
+            "tuning spec": lambda r: attention_tuning_spec(r, _GRID).kernel_spec,
+            "pinned": lambda r: dispatch_attention(
+                replace(r, algorithm=DENSE_GRID_ALGORITHM, spec_id=_GRID)
+            ).spec.kernel_spec,
+            "layout dense": lambda r: dispatch_attention(
+                replace(r, layout="dense")
+            ).spec.kernel_spec,
+        }
+        for entry, run in entries.items():
+            with self.subTest(entry=entry):
+                with self.assertRaises(ValueError) as cm:
+                    run(req)
+                self.assertIn(reason, str(cm.exception))
+                whole = run(replace(req, seqlen_q=1024, seqlen_k=1024))
+                self.assertEqual(whole.kv_storage_dtype, "fp8e4m3")
+
+    def test_gqa_pair_off_tile_is_refused_on_every_entry(self):
+        """The gqa_pair orders count their CTAs in whole query blocks."""
+        for decode in ("gqa_pair", "gqa_pair_2phase"):
+            with self.subTest(entry="direct", decode=decode):
+                with self.assertRaises(ValueError) as cm:
+                    _tail_spec(
+                        1000,
+                        1000,
+                        persistent=True,
+                        num_persistent=16,
+                        persist_decode=decode,
+                    )
+                self.assertIn(
+                    f"{decode} needs whole tiles: seqlen_q 1000 is not a multiple "
+                    "of block_m 256",
+                    str(cm.exception),
+                )
+            for spec_id in (_PERSIST, _WIDE):
+                req = _gfx950_dense_req(
+                    hdim_q=128,
+                    hdim_v=128,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=1000,
+                    seqlen_k=1000,
+                )
+                with self.subTest(entry="pinned knob", decode=decode, spec_id=spec_id):
+                    with self.assertRaises(ValueError) as cm:
+                        tuning_spec_with_knobs(req, spec_id, {"persist_decode": decode})
+                    self.assertIn(f"{decode} needs whole tiles", str(cm.exception))
+        # The same decode at whole tiles builds.
+        pair = _tail_spec(
+            1024, 1024, persistent=True, num_persistent=16, persist_decode="gqa_pair"
+        )
+        self.assertEqual(pair.persist_decode, "gqa_pair")
 
 
 if __name__ == "__main__":

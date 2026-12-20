@@ -63,10 +63,11 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
         rocke_b_s_barrier_bare(b);
         Scores s = do_qk(kbuf);
         if(USE_BIAS)
-            add_bias(s, j);
+            add_bias(s, j, kbound);
+        const bool fuse_kbound = kbound && upper;
         if(lower || upper)
-            do_mask(s, j, lower, upper);
-        if(kbound)
+            do_mask(s, j, lower, upper, fuse_kbound);
+        if(kbound && !fuse_kbound)
             do_kbound_mask(s, j);
         auto [m_new, alpha, skip] = softmax_max(s, m_i);
         if(PV_FENCE)
@@ -133,42 +134,103 @@ void Grid::run_loops(V& m, V& l, Acc& o_acc, Packs& p_prev)
         x = DENSE_OP(select, DENSE_OP(cmp_lt, x, lo), lo, x);
         return DENSE_OP(select, DENSE_OP(cmp_lt, x, hi), x, hi);
     };
-    if(W > 0)
+    // With the tail, no phase runs the partial last KV tile mask-free: it runs in a
+    // causal-masked phase (the key bound merged in) or in a key-bounded phase of its
+    // own (0 or 1 trip) after the whole tiles. The bias body always takes the latter.
+    if(W > 0 && !causal)
     {
+        // Non-causal window: L window-edge tiles, M interior (mask-free), P the
+        // partial last tile (tail only).
         V diag_start = DENSE_OP(mul, qb, c(n_per));
         V a = DENSE_OP(add, start_tile, c(1));
         V left_end = DENSE_OP(add, diag_start, c(n_per - Wt));
-        if(causal && DIAG_TILES)
+        V full_hi = TAIL ? clamp(n_full, a, n_upper) : n_upper;
+        V mid_lo = clamp(left_end, a, full_hi);
+        phase(a, mid_lo, "swl", "", true, false, false);
+        phase(mid_lo, full_hi, "swm", "_m", false, false, false);
+        if(TAIL)
+            phase(full_hi, n_upper, "swp", "_p", true, false, true);
+    }
+    else if(W > 0)
+    {
+        // Causal window: L and R masked edges, M mask-free. Without bias the tail
+        // merges the key bound into L and R and M stops at the whole tiles; the bias
+        // tail peels the partial last tile into P.
+        V diag_start = DENSE_OP(mul, qb, c(n_per));
+        V a = DENSE_OP(add, start_tile, c(1));
+        V left_end = DENSE_OP(add, diag_start, c(n_per - Wt));
+        if(DIAG_TILES)
             diag_start = DENSE_OP(add, diag_start, c(DIAG_TILES));
-        V mid_lo = clamp(left_end, a, n_upper);
-        V mid_hi = causal ? clamp(diag_start, mid_lo, n_upper) : n_upper;
-        phase(a, mid_lo, "swl", "", true, causal, false);
+        const bool peel = TAIL && USE_BIAS;
+        V edge_hi = peel ? clamp(n_full, a, n_upper) : n_upper;
+        V mid_lo = clamp(left_end, a, edge_hi);
+        if(TAIL && !peel)
+            diag_start = DENSE_OP(select, DENSE_OP(cmp_lt, diag_start, n_full), diag_start, n_full);
+        V mid_hi = clamp(diag_start, mid_lo, edge_hi);
+        const bool kb = TAIL && !peel;
+        phase(a, mid_lo, "swl", "", true, true, kb);
         phase(mid_lo, mid_hi, "swm", "_m", false, false, false);
-        if(causal)
-            phase(mid_hi, n_upper, "swr", "_r", true, true, false);
+        phase(mid_hi, edge_hi, "swr", "_r", true, true, kb);
+        if(peel)
+            phase(edge_hi, n_upper, "swp", "_p", true, true, true);
     }
     else if(causal && spec.causal_diag_split)
     {
         V diag_start = DENSE_OP(mul, qb, c(n_per));
         if(DIAG_TILES)
             diag_start = DENSE_OP(add, diag_start, c(DIAG_TILES));
-        V body_upper
-            = KVS > 1
-                  ? clamp(diag_start, seg_lo1, seg_hi)
-                  : DENSE_OP(select, DENSE_OP(cmp_lt, diag_start, n_upper), diag_start, n_upper);
-        phase(KVS > 1 ? seg_lo1 : c(1), body_upper, "nb", "", false, false, RAG_KBOUND);
+        V body_upper;
+        if(KVS > 1)
+        {
+            // The tail's mask-free body stops at the whole tiles.
+            if(TAIL)
+                diag_start
+                    = DENSE_OP(select, DENSE_OP(cmp_lt, diag_start, n_full), diag_start, n_full);
+            body_upper = clamp(diag_start, seg_lo1, seg_hi);
+        }
+        else
+        {
+            body_upper
+                = DENSE_OP(select, DENSE_OP(cmp_lt, diag_start, n_upper), diag_start, n_upper);
+            if(TAIL)
+            {
+                // The diagonal phase bounds the keys too, so it also takes the partial
+                // last tile.
+                body_upper
+                    = DENSE_OP(select, DENSE_OP(cmp_lt, body_upper, n_full), body_upper, n_full);
+                diag_start = body_upper;
+            }
+        }
+        phase(KVS > 1 ? seg_lo1 : c(1), body_upper, "nb", "", false, false, false);
         V tail_lo = KVS > 1
                         ? body_upper
                         : DENSE_OP(select, DENSE_OP(cmp_lt, diag_start, c(1)), c(1), diag_start);
-        phase(tail_lo, KVS > 1 ? seg_hi : n_upper, "nt", "_t", false, true, RAG_KBOUND);
+        V tail_hi = KVS > 1 ? seg_hi : n_upper;
+        if(TAIL && USE_BIAS)
+        {
+            tail_hi = DENSE_OP(select, DENSE_OP(cmp_lt, n_full, tail_lo), tail_lo, n_full);
+            tail_hi = DENSE_OP(select, DENSE_OP(cmp_lt, tail_hi, n_upper), tail_hi, n_upper);
+        }
+        phase(tail_lo, tail_hi, "nt", "_t", false, true, TAIL && !USE_BIAS);
+        if(TAIL && USE_BIAS)
+            phase(tail_hi, n_upper, "ntp", "_p", false, true, true);
     }
     else
-        phase(KVS > 1 ? seg_lo1 : c(1),
-              KVS > 1 ? seg_hi : n_upper,
-              "nkt",
-              "",
-              false,
-              causal,
-              RAG_KBOUND);
+    {
+        V lo = KVS > 1 ? seg_lo1 : c(1);
+        V hi = KVS > 1 ? seg_hi : n_upper;
+        V full_hi = nullptr;
+        if(TAIL)
+        {
+            // Whole KV tiles as on the aligned body; the partial last tile, if any, in
+            // its own key-bounded phase (0 or 1 trip), so the steady loop stays
+            // branch-free. A KV segment runs the part of both inside its range.
+            full_hi = DENSE_OP(select, DENSE_OP(cmp_lt, n_full, hi), n_full, hi);
+            full_hi = DENSE_OP(select, DENSE_OP(cmp_lt, full_hi, lo), lo, full_hi);
+        }
+        phase(lo, TAIL ? full_hi : hi, "nkt", "", false, causal, false);
+        if(TAIL)
+            phase(full_hi, hi, "nkp", "_t", false, causal, true);
+    }
 }
 } // namespace rocke_dense_gfx950::grid

@@ -37,7 +37,7 @@ class Decoded(NamedTuple):
 
 
 def _spec_nqb(spec) -> int:
-    """Query blocks per head for the spec's shape (a ragged last block counts)."""
+    """Query blocks per head for the spec's shape (a partial last block counts)."""
     return (spec.seqlen_q + spec.block_m - 1) // spec.block_m
 
 
@@ -637,8 +637,13 @@ def _aligned_causal_error(spec, name: str):
     # right_bound (a lookahead) exists only on gfx950.
     if not spec.persistent or not spec.causal or getattr(spec, "right_bound", 0):
         return f"{name} requires persistent causal attention"
-    if spec.ragged or spec.varlen or spec.paged:
+    if spec.varlen or spec.paged:
         return f"{name} is validated only for aligned dense attention"
+    # Their CTA count is a formula of whole query blocks.
+    from kernels.common.attention_dense_spec import partial_tile_reason
+
+    if reason := partial_tile_reason(spec):
+        return f"{name} needs whole tiles: {reason}"
     return None
 
 
@@ -791,12 +796,11 @@ def fastdiv_kernargs(spec, arch: str) -> dict[str, int]:
             f"(the work-item count nqb*Hq*B, or the decode's own) must be below "
             f"2**30 for the work decode's fast division"
         )
-    # A runtime-shape persistent body is never ragged, so nqb is exact.
     value = {
         "batch": spec.batch,
         "num_query_heads": spec.num_query_heads,
         "gqa": spec.num_queries_per_kv,
-        "nqb": spec.seqlen_q // spec.block_m,
+        "nqb": _spec_nqb(spec),
     }
     out = {}
     for d in spec.fastdiv_divisors:

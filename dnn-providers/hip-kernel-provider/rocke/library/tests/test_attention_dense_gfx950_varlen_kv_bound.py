@@ -18,8 +18,10 @@ so they run in every lane, GPU or not. If the varlen test fails, look at the
 
 The varlen check follows def-use edges from each K/V ``tile.buffer_rsrc`` bound back to
 the ``cu_seqlens_kv`` load it is computed from; the non-varlen control evaluates the
-bound at fixed kernel parameter values. Parameters are matched by their ABI names,
-which ``attention_dense_signature`` fixes.
+bound at fixed kernel parameter values, and
+:func:`test_bias_kv_base_is_the_batch_start_in_64_bits` checks that the packed bias
+body's buffers start at their batch's first row. Parameters are matched by their ABI
+names, which ``attention_dense_signature`` fixes.
 
 The bodies that read their strides bound each (batch, KV head) slab instead, on gfx950
 and gfx942 alike; an over-wide slab bound is just as invisible to the numeric tests,
@@ -88,12 +90,9 @@ _VARIANTS = {
 
 # Non-varlen controls that keep packed addressing and the packed bound, as (spec
 # fields, runtime_shape). The additive-bias body is runtime_shape (the row size comes
-# from the num_kv_heads parameter); ragged bakes the shape, so it covers the constant
-# row size. Ragged at whole-tile lengths takes no sliding window.
+# from the num_kv_heads parameter).
 _CONTROLS = {
     "bias": ({"use_additive_bias": True}, True),
-    "ragged": ({"ragged": True}, False),
-    "ragged_lse": ({"ragged": True, "emit_lse": True}, False),
 }
 
 # The bodies that read their strides, as (arch, body) -> spec fields: the grid body
@@ -207,13 +206,15 @@ def _peel_rebased_bound(ptr, bound):
     return base_name, base_bound
 
 
-def _kv_bounds(kernel, *, scalar_dma_offset=False, strided=False):
+def _kv_bounds(kernel, *, scalar_dma_offset=False, strided=False, batch_based=False):
     """The byte bound of the K and the V buffer resources, as (pointer name, Value).
 
     When ``scalar_dma_offset`` is set, also verifies every async DMA load consumes a
     rebased K/V descriptor at ``soffset = 0`` and peels ``smax(sub(B, soff), 0)`` back
     to ``B`` for checking. A ``strided`` body then builds no whole-slab resource:
-    every bound is a rebased descriptor's, over its (batch, KV head) slab.
+    every bound is a rebased descriptor's, over its (batch, KV head) slab. A
+    ``batch_based`` body (the packed bias body) moves the K/V base to the batch's first
+    row, so its descriptors rebase from that pointer rather than the tensor base.
     """
     bounds = [
         (base_pointer(op.operands[0]).name, op.operands[1])
@@ -247,10 +248,14 @@ def _kv_bounds(kernel, *, scalar_dma_offset=False, strided=False):
                 rsrc_op.operands[0], rsrc_op.operands[1]
             )
             base_ptr = rsrc_op.operands[0].op.operands[0]
-            assert strided == (base_ptr.op is not None), (
-                f"{name} DMA rebases from {base_ptr.name}; want its "
-                f"{'(batch, KV head) slab' if strided else 'tensor base'}"
+            want = (
+                "(batch, KV head) slab"
+                if strided
+                else "batch start" if batch_based else "tensor base"
             )
+            assert (strided or batch_based) == (
+                base_ptr.op is not None
+            ), f"{name} DMA rebases from {base_ptr.name}; want its {want}"
             rebased_names.add(name)
             bounds.append((name, base_bound))
         assert sorted(rebased_names) == [
@@ -873,9 +878,10 @@ def test_each_work_item_reads_its_own_slabs(arch, body, shape):
 @pytest.mark.parametrize("scalar_dma_offset", [False, True])
 @pytest.mark.parametrize("shape", list(_SHAPES))
 @pytest.mark.parametrize("variant", list(_CONTROLS))
-def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape, scalar_dma_offset):
-    """Control: a packed-addressing non-varlen bound stays batch * seqlen_kv rows of
-    num_kv_heads * head_size * 2 bytes, read from the kernel parameters, with no
+def test_nonvarlen_kv_bound_is_one_batch_extent(variant, shape, scalar_dma_offset):
+    """Control: a packed-addressing non-varlen bound is one batch's seqlen_kv rows of
+    num_kv_heads * head_size * 2 bytes (the K/V base moves per batch, so a row past
+    seqlen_kv never reads the next batch), read from the kernel parameters, with no
     global load.
 
     A runtime_shape kernel (one binary serves every head count) must read the row size
@@ -889,7 +895,9 @@ def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape, scalar_dma_off
         f"{runtime_shape}; keep both kinds covered (AttentionDenseSpec.runtime_shape)"
     )
     bounds = _kv_bounds(
-        build_attention_dense(spec), scalar_dma_offset=scalar_dma_offset
+        build_attention_dense(spec),
+        scalar_dma_offset=scalar_dma_offset,
+        batch_based=spec.use_additive_bias,
     )
     _assert_packed_bounds(bounds, shape, runtime_shape=runtime_shape)
 
@@ -900,11 +908,11 @@ def _assert_packed_bounds(bounds, shape, *, runtime_shape):
     its parameter under ``runtime_shape`` and baked otherwise."""
     _, head_size, num_kv_heads = _SHAPES[shape]
     heads = _PARAMS["%num_kv_heads"] if runtime_shape else num_kv_heads
-    want = _PARAMS["%batch"] * _PARAMS["%seqlen_kv"] * heads * head_size * 2
+    want = _PARAMS["%seqlen_kv"] * heads * head_size * 2
     for name, bound in bounds:
         got = _evaluate(bound, name)
         assert got == want, (
-            f"{name} bound is {got} bytes at {_PARAMS}; want batch * seqlen_kv * "
+            f"{name} bound is {got} bytes at {_PARAMS}; want seqlen_kv * "
             f"{'num_kv_heads' if runtime_shape else num_kv_heads} * {head_size} * 2 "
             f"= {want}. The non-varlen packed branch must read num_kv_heads under "
             "runtime_shape (_kv_elem_bytes_ir)"
@@ -927,3 +935,52 @@ def test_scalar_dma_offset_reads_strides_and_rebases_every_dma(body, shape):
         build_attention_dense(spec), scalar_dma_offset=True, strided=True
     )
     assert {name for name, _ in bounds} == {"%k_ptr", "%v_ptr"}
+
+
+def _mul_factors(value):
+    """The factors of a tree of ``arith.mul``s rooted at ``value``."""
+    if value.op is not None and value.op.name == "arith.mul":
+        return [f for o in value.op.operands for f in _mul_factors(o)]
+    return [value]
+
+
+@pytest.mark.parametrize("shape", list(_SHAPES))
+def test_bias_kv_base_is_the_batch_start_in_64_bits(shape):
+    """The packed bias body moves each K/V buffer to its batch's first row, so the
+    one-batch bound above stops a key past seqlen_kv at that batch's end. The offset
+    is batch * seqlen_kv * row bytes computed in i64 (every factor zero-extended
+    from i32): the i32 product wraps once the K/V tensor passes 2 GiB."""
+    spec = _spec(shape, varlen=False, use_additive_bias=True)
+    kernel = build_attention_dense(spec)
+    bases = {}
+    for op in walk_ops(kernel.body):
+        if op.name != "tile.buffer_rsrc":
+            continue
+        pointer = op.operands[0]
+        if base_pointer(pointer).name not in ("%k_ptr", "%v_ptr"):
+            continue
+        assert pointer.op is not None and pointer.op.name == "tile.global_ptr_add", (
+            f"{base_pointer(pointer).name} buffer starts at the tensor base; want "
+            "the batch's first row"
+        )
+        bases[base_pointer(pointer).name] = pointer.op.operands[1]
+    assert sorted(bases) == ["%k_ptr", "%v_ptr"]
+    for name, offset in bases.items():
+        assert str(offset.type) == "i64", f"{name} batch offset is {offset.type}"
+        factors = _mul_factors(offset)
+        assert all(
+            f.op is not None and f.op.name == "arith.zext" for f in factors
+        ), f"{name} batch offset multiplies a non-extended i32 term"
+        narrow = [f.op.operands[0] for f in factors]
+        params = [v.name for v in narrow if v.op is None]
+        assert params == ["%seqlen_kv"], f"{name} batch offset reads {params}"
+        (row_bytes,) = [
+            v for v in narrow if v.op is not None and v.op.name == "arith.mul"
+        ]
+        assert _evaluate(row_bytes, name) == (
+            _PARAMS["%num_kv_heads"] * _SHAPES[shape][1] * 2
+        )
+        (batch,) = [v for v in narrow if v.op is not None and v.op.name != "arith.mul"]
+        assert (
+            batch.op.name == "gpu.block_id"
+        ), f"{name} batch offset scales {batch.op.name}; want the workgroup's batch"

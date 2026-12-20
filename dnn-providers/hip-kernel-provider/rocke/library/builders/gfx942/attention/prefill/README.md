@@ -32,7 +32,8 @@ split matters when you build a spec by hand:
 The gfx950 golden is untouched either way: this is a separate kernel module emitting
 its own symbol against its own fixture, not an arch branch in the gfx950 file.
 
-Still rejected with a structured reason by `supports_attention_dense`: varlen and ragged.
+Still rejected with a structured reason by `supports_attention_dense`: varlen, and any sequence
+length that is not a multiple of the tile (the gfx942 kernel has no tail).
 A sliding window that leaves query rows no key (`seqlen_q - seqlen_kv >= W`, or a last
 query block whose window starts past `seqlen_kv`) is supported: those rows write O = 0,
 with or without sinks or the LSE output.
@@ -170,7 +171,7 @@ run_attention_dense_torch(
   its segment store skips the bias epilogue), the opt-in K double-buffer / V
   register-prefetch pipeline (`lds_num_buffers=2`, `v_reg_prefetch=True`; the bias
   load queues behind the next tile's loads, and the prefetch variant keeps V in
-  registers across it) and paged K/V. As without a bias, varlen and ragged specs are
+  registers across it) and paged K/V. As without a bias, varlen specs and lengths off the tile are
   refused too: every row and key a bias kernel visits is inside the bias, which is why
   its loads need no mask.
 - **Load width.** `use_bias_x4` picks how the bias is read: `True` reads four keys per

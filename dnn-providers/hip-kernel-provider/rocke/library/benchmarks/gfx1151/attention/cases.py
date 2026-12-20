@@ -178,9 +178,7 @@ GROUP_EVIDENCE = {
         "decode scenarios. These are ordinary equal-head-dimension SDPA cases."
     ),
     "boundary": (
-        "AttentionDenseSpec.causal_bottom_right + ragged relaxation "
-        "(attention_dense_spec.py __post_init__: 'ragged is self-attention "
-        "only ... unless causal_bottom_right'); "
+        "AttentionDenseSpec.causal_bottom_right; "
         "test_attention_dense_bottom_right.py covers unaligned/edge lengths."
     ),
     "bottom_right": (
@@ -228,8 +226,8 @@ GROUP_EVIDENCE = {
         "library/kernels/common/attention_unified.py."
     ),
     "ragged": (
-        "AttentionDenseSpec.ragged + cu_seqlens_q/cu_seqlens_k packed varlen "
-        "batching (attention_dense_spec.py __post_init__ ragged branch); "
+        "AttentionDenseSpec.varlen: cu_seqlens_q/cu_seqlens_k packed varlen "
+        "batching; "
         "alibi_mixed_d128_b16 scenario (heterogeneous per-sequence lengths) "
         "in parity_unified_attention.py."
     ),

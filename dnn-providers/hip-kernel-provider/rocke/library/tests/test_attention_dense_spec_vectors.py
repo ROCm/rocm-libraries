@@ -121,16 +121,12 @@ _CASES: tuple[dict, ...] = (
     dict(lds_k_group_pad=-8),
     dict(causal=False, causal_bottom_right=True),
     dict(seqlen_q=1024, causal_bottom_right=True),
-    dict(ragged=True, seqlen_q=0),
-    dict(ragged=True, seqlen_q=300, causal=False),
-    dict(ragged=True, seqlen_q=500, varlen=True),
-    dict(ragged=True, seqlen_q=500, sliding_window=64),
-    # partial_tile_reason's other branches: only seqlen_kv partial, both, neither.
-    dict(ragged=True, seqlen_kv=500, sliding_window=64),
-    dict(ragged=True, seqlen_q=500, seqlen_kv=500, sliding_window=64),
-    dict(ragged=True, sliding_window=64),
+    dict(seqlen_q=0),
+    dict(sliding_window=64),
     dict(seqlen_q=500),
     dict(seqlen_kv=500),
+    # Both lengths partial: the third refusal reason.
+    dict(seqlen_q=500, seqlen_kv=500),
     dict(seqlen_q=-256),
     dict(num_kv_heads=3),
     dict(num_kv_heads=0),
@@ -158,12 +154,6 @@ _CASES: tuple[dict, ...] = (
         persistent=True, persist_decode="hq_minor_swz", num_persistent=256, seqlen_q=768
     ),
     dict(persistent=True, persist_decode="gqa_pair", num_persistent=4, causal=False),
-    dict(
-        persistent=True,
-        persist_decode="gqa_pair",
-        num_persistent=4,
-        ragged=True,
-    ),
     dict(persistent=True, persist_decode="gqa_pair", num_persistent=4, seqlen_q=768),
     dict(
         persistent=True,
@@ -186,12 +176,6 @@ _CASES: tuple[dict, ...] = (
         persist_decode="gqa_pair_2phase",
         num_persistent=8,
         causal=False,
-    ),
-    dict(
-        persistent=True,
-        persist_decode="gqa_pair_2phase",
-        num_persistent=8,
-        ragged=True,
     ),
     dict(
         persistent=True,
@@ -255,8 +239,8 @@ _CASES: tuple[dict, ...] = (
     # Paged tile fit: too few rows per page, then a page that is no multiple of them.
     dict(paged=True, block_size=16, num_kv_blocks=64, block_m=32),
     dict(paged=True, block_size=32, num_kv_blocks=64, block_n=96, seqlen_kv=576),
-    # Paged needs whole KV tiles (a ragged spec gets past the base tile rule).
-    dict(paged=True, block_size=16, num_kv_blocks=64, ragged=True, seqlen_kv=544),
+    # Paged needs whole KV tiles (its own rule fires before the base tile rule).
+    dict(paged=True, block_size=16, num_kv_blocks=64, seqlen_kv=544),
     dict(paged=True, block_size=16, num_kv_blocks=64, causal=False),
     dict(paged=True, block_size=16, num_kv_blocks=64, causal_bottom_right=True),
     # Swizzled Head-first auto order: contiguous takes it, paged keeps bt_hkv_minor.
@@ -284,7 +268,7 @@ _CASES: tuple[dict, ...] = (
     # ---- one step either side of a validator comparison ----
     dict(num_kv_heads=7),
     dict(seqlen_q=320),
-    dict(ragged=True, seqlen_kv=0),
+    dict(seqlen_kv=0),
     dict(causal_bottom_right=True),
     dict(waves_per_eu=8),
     dict(num_persistent=0),
@@ -313,36 +297,13 @@ _CASES: tuple[dict, ...] = (
     dict(seqlen_q=131072, seqlen_kv=64, num_query_heads=128, num_kv_heads=1),
     dict(batch=1953125),
     dict(batch=2147483647, seqlen_kv=1048576, num_kv_heads=8),
-    # A ragged Q is bounded in BYTES, so it rejects at half the element count the
-    # element-addressed paths take. Q/O is 1310720000 elements (under the limit) and
-    # 2621440000 B (over), and K/V is an order of magnitude under, so only the ragged
-    # Q/O byte bound can fire.
-    dict(
-        ragged=True,
-        batch=8,
-        seqlen_q=40000,
-        seqlen_kv=40000,
-        num_query_heads=32,
-        num_kv_heads=8,
-    ),
     # ---- valid specs: every kernel-name token ----
     {},
     dict(seqlen_q=65536, seqlen_kv=65536, num_query_heads=127, num_kv_heads=127),
-    # The accepting side of the ragged byte bound: Q/O is 2113929216 B, just under.
-    # Pairs with the reject above so tightening the bound further cannot go unnoticed.
-    dict(
-        ragged=True,
-        batch=64,
-        seqlen_q=16128,
-        seqlen_kv=16128,
-        num_query_heads=8,
-        num_kv_heads=8,
-    ),
     dict(causal=False, dtype="fp16", lazy_rescale=False),
     dict(head_size=64, lds_k_group_pad=0, block_m=128),
     dict(head_size=64, block_n=32, lds_k_group_pad=16),
     dict(seqlen_q=256, seqlen_kv=1024, causal_bottom_right=True, sliding_window=256),
-    dict(ragged=True, seqlen_q=500, seqlen_kv=500, use_sinks=True),
     dict(varlen=True, batch=4, sliding_window=128),
     dict(paged=True, block_size=16, num_kv_blocks=64, sliding_window=256),
     dict(persistent=True, num_persistent=304, interleave=True),
@@ -382,7 +343,6 @@ _CASES: tuple[dict, ...] = (
     # The auto persist decode one CTA either side of its threshold.
     dict(persistent=True, num_persistent=32, batch=8),
     dict(persistent=True, num_persistent=33, batch=8),
-    dict(ragged=True, seqlen_q=500, seqlen_kv=500, persistent=True, num_persistent=4),
     # Auto-decode boundaries a one-token C change crossed unseen (review, 10-29).
     # work == 8*NP exactly: hq_minor_swz needs work > 8*NP.
     dict(
@@ -483,7 +443,20 @@ _G942 = Gfx942AttentionDenseSpec
 _HOOK_CASES: dict[type, tuple[dict, ...]] = {
     _G950: (
         dict(causal=False, sliding_window=128),  # supports_noncausal_window
-        dict(ragged=True, seqlen_q=300, seqlen_kv=500, causal=False),  # cross-length
+        # A tail where the hook allows one, and the modes that keep whole tiles.
+        dict(seqlen_q=500, seqlen_kv=500),
+        dict(varlen=True, seqlen_q=500),
+        dict(
+            paged=True,
+            block_size=16,
+            num_kv_blocks=64,
+            sliding_window=256,
+            seqlen_q=500,
+        ),
+        dict(
+            persistent=True, persist_decode="gqa_pair", num_persistent=4, seqlen_q=500
+        ),
+        dict(seqlen_q=300, seqlen_kv=500, causal=False),  # cross-length
         dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
         dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
         # A lookahead rejects the pair decodes.
@@ -522,7 +495,7 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
     ),
     _G942: (
         {},  # runtime shape: head and shape parts off
-        dict(ragged=True, seqlen_q=500, seqlen_kv=500),  # baked shape: parts on
+        dict(seqlen_q=500, seqlen_kv=500),  # baked shape: parts on
         # gfx942's persist set has no gqa_pair*: rejected where the base accepts.
         dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
         dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
@@ -539,7 +512,7 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
 # test_hook_tables_exercise_every_hook checks each one a class overrides.
 _HOOKS = (
     "_supports_noncausal_window",
-    "_supports_noncausal_cross_length_ragged",
+    "_has_runtime_tail",
     "supported_persist_decodes",
     "supported_nonpersist_decodes",
     "_aligned_causal",
@@ -635,9 +608,7 @@ def _hooks(cls: type) -> dict:
     return {
         "type_name": cls.__name__,
         "supports_noncausal_window": spec._supports_noncausal_window(),
-        "supports_noncausal_cross_length_ragged": (
-            spec._supports_noncausal_cross_length_ragged()
-        ),
+        "has_runtime_tail": spec._has_runtime_tail(),
         "persist_decodes": sorted(spec.supported_persist_decodes()),
         "nonpersist_decodes": sorted(spec.supported_nonpersist_decodes()),
     }
@@ -942,7 +913,7 @@ def _reject_sites() -> tuple[set, set]:
 
 
 def test_cases_reach_every_reject_site():
-    """Every reject the C++ port mirrors is hit by some base case. A count would
+    """Every reject the C++ port mirrors is hit by some base or hook case. A count would
     not notice a site that no case reaches. Reaching a site is necessary, not
     sufficient: a condition with several terms still needs a case each term
     decides on its own (as the varlen and paged pair-decode rows do)."""
@@ -975,6 +946,11 @@ def test_cases_reach_every_reject_site():
     try:
         for c in _load()["cases"]:
             _evaluate(c["spec"])
+        # The base refuses every off-tile length first, so the refusals behind
+        # a runtime tail are reachable only with an arch's hook answers.
+        for cls, overrides in _HOOK_CASES.items():
+            for case in overrides:
+                _expect(_hook_spec(cls, case))
     finally:
         sys.settrace(None)
     missed = sorted(sites - hit)
@@ -1161,7 +1137,7 @@ def _gfx950_cases():
         dict(wide_lds_dma=True, persistent=True, block_n=128),
         *[
             dict(wide_lds_dma=True, persistent=True, **{k: True})
-            for k in ("ragged", "varlen", "paged")
+            for k in ("varlen", "paged")
         ],
         *[
             dict(wide_lds_dma=True, persistent=True, **{k: 0})
@@ -1180,7 +1156,6 @@ def _gfx950_cases():
                 ("sliding_window", 128),
                 ("use_sinks", True),
                 ("emit_lse", True),
-                ("ragged", True),
                 ("varlen", True),
                 ("paged", True),
             )
@@ -1194,9 +1169,6 @@ def _gfx950_cases():
         ),
         dict(kv_segments=64, seqlen_q=32768),
         dict(kv_segments=64, seqlen_q=32512),
-        # Ragged Q/O cap is BYTES, independently of KV element bound.
-        dict(ragged=True, seqlen_q=524287, num_query_heads=16, num_kv_heads=1),
-        dict(ragged=True, seqlen_q=524288, num_query_heads=16, num_kv_heads=1),
         # Constructor/support pass; the decode's gqa*Hq bound reaches 2**30.
         *[
             dict(
@@ -1225,10 +1197,7 @@ def _gfx950_cases():
         dict(kv_storage_dtype=""),
         dict(kv_storage_dtype="fp16", lds_v_row_pad=-8),  # storage before arch knobs
         dict(dtype="bad", kv_storage_dtype="fp16"),  # base before storage
-        *[
-            dict(fp8, **{k: True})
-            for k in ("persistent", "ragged", "varlen", "use_sinks")
-        ],
+        *[dict(fp8, **{k: True}) for k in ("persistent", "varlen", "use_sinks")],
         # With BM256, threads*8=4096: D64*BN32 falls short; BN64 fits exactly.
         dict(fp8, head_size=64, block_n=32),
         dict(fp8, head_size=64, block_n=64),

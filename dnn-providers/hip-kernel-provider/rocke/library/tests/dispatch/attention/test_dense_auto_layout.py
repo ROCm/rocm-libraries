@@ -66,6 +66,16 @@ def _request(arch, **overrides):
             {"seqlen_q": 512, "seqlen_k": 512, "mask_type": 0},
             "attention_gfx950_dense_grid",
         ),
+        # A length off the tile takes the body of its next tile multiple.
+        (
+            {"seqlen_q": 4000, "seqlen_k": 4000},
+            "attention_gfx950_dense_persist_widedma",
+        ),
+        ({"seqlen_q": 500, "seqlen_k": 500}, "attention_gfx950_dense_persist_widedma"),
+        (
+            {"seqlen_q": 500, "seqlen_k": 500, "mask_type": 0},
+            "attention_gfx950_dense_grid",
+        ),
         # The moving bottom-right diagonal runs only on the grid body.
         (
             {"seqlen_q": 512, "seqlen_k": 8192, "mask_type": 2},

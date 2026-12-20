@@ -166,16 +166,18 @@ refusing a non-fp32 `attn_bias_dtype`, which the spec cannot express), so
 wide DMA is offered on every shape the kernel accepts, including non-causal,
 sinks and sliding-window masks; `TestWideDmaFeatures` in
 `test_attention_dense_gfx950_numeric.py` checks those numerically. Wide DMA
-has no ragged path, so where the 256×64 tile is ragged its default is the
-128×64 tile, and it records `block_m` in every id.
+records `block_m` in every id, because its default tile depends on the problem.
+Any sequence length is served by the same kernel as a tile multiple (a runtime
+tail); modes without the tail refuse partial tiles in the spec, with the reason
+(`builders/gfx950/attention/ALGORITHM.md` 8.3).
 
 Each gfx950 dense candidate's `sweep_space` / `sample_space` walks the dense
 knob space declared as `_GFX950_DENSE_AXES` in `axes.py` (registered as
 `("gfx950", "dense")`): K/V LDS pads, lazy rescale and its threshold, the PV
 scheduling knobs (`iglp_mode`, the fence and its mask, the sched_group
 template and its DS-read count, each on its own axis), exp2 and PV-loop
-codegen, the tile (`block_m` 128/256, `block_n` 32/64/128; `ragged` follows
-it), the O store width, `num_persistent` (symbolic policies such as
+codegen, the tile (`block_m` 128/256, `block_n` 32/64/128), the O store
+width, `num_persistent` (symbolic policies such as
 `gqa_pair` and CU multiples, resolved per problem and per `block_m`),
 `persist_decode`, `interleave`, and `nonpersist_decode` (the grid body's
 block order; both decode axes take their values from the decode registries in

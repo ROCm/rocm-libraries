@@ -21,7 +21,7 @@ The spec under test is **resolved through the dispatch factory**
 (the ``gfx942_dense`` candidate via ``dispatch.attention.attention_tuning_spec``), not hand-built from CLI
 defaults. That is the difference between a gate and a decoration: the tuning that
 ships (per-config ``waves_per_eu``, the 304-CTA persistent grid and its auto-on
-rule, the ragged path) lives in dispatch, so a hardcoded CLI default here would
+rule) lives in dispatch, so a hardcoded CLI default here would
 freeze a config nobody runs. Every tuning flag defaults to ``None`` = "whatever
 dispatch ships", and an explicitly-passed flag becomes a ``dataclasses.replace``
 override on top of the resolved spec, reported as such. The CLI plumbing is

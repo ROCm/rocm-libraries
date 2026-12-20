@@ -177,10 +177,13 @@ catalogs live in the arch modules.
 
 The gfx950 grid and persistent bodies are separate algorithms because they
 serve different requests (only the grid body runs a moving bottom-right causal
-diagonal), and wide DMA exists only on the persistent body. Wide DMA has no
-ragged path, so where the 256×64 tile would be ragged its default starts at
-128×64; it records `block_m` in every id so one id names one tile on every
-problem.
+diagonal), and wide DMA exists only on the persistent body. Wide DMA records
+`block_m` in every id so one id names one tile on every problem. gfx950 dense
+serves any sequence length from the kernel of its tile (a runtime tail); modes
+without the tail, and every gfx942 dense body, refuse partial tiles in the spec
+(`builders/gfx950/attention/ALGORITHM.md` 8.3). An unpinned
+`layout="dense"` request that no candidate admits raises with the dense
+candidates' reasons, as a `layout="ragged"` one does.
 
 A `layout="paged"` request reaches the non-persistent dense body on both arches
 (`layout_paged`: the gfx950 grid variants and the gfx942 candidate, which then

@@ -94,14 +94,23 @@ def test_paged_outside_the_cohort_is_refused(arch, spec_id, overrides, error):
 
 
 @pytest.mark.parametrize("arch,spec_id", _CASES)
-def test_paged_ragged_query_tail_follows_the_contiguous_kernel(arch, spec_id):
+def test_paged_query_tail_follows_the_contiguous_kernel(arch, spec_id):
     req = _request(arch, seqlen_q=1088, seqlen_k=1088, sliding_window=0)
-    if arch == "gfx942":  # no partial-tile (ragged) body on gfx942
+    if arch == "gfx942":  # no partial-tile body on gfx942
         with pytest.raises(ValueError, match="seqlen_q 1088 is not a multiple of"):
             dispatch_attention(pinned(req, spec_id))
     else:
         spec = dispatch_attention(pinned(req, spec_id)).spec.kernel_spec
-        assert spec.paged and spec.ragged
+        assert spec.paged and spec.seqlen_q % spec.block_m
+
+
+@pytest.mark.parametrize("arch,spec_id", _CASES)
+def test_paged_kv_tail_is_refused(arch, spec_id):
+    # A block table gives no bound that reads 0 past seqlen_kv, so paged K/V
+    # keeps whole KV tiles on both arches.
+    req = _request(arch, seqlen_q=1024, seqlen_k=1000, sliding_window=0)
+    with pytest.raises(ValueError, match="(seqlen_kv|1000).*multiple of"):
+        dispatch_attention(pinned(req, spec_id))
 
 
 _SMALL = dict(seqlen_q=512, seqlen_k=512, nhead_q=8, nhead_k=2, num_cus=256)

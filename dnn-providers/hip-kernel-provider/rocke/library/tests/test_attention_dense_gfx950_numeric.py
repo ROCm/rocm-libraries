@@ -888,23 +888,23 @@ class TestDenseSinksNumeric:
         )
 
 
-# The original nine PR cases plus one aligned and one ragged BM128 case. Each
+# The original nine PR cases plus one aligned and one tail BM128 case. Each
 # pytest.param is a separate GPU test node: on a real gfx950 none can disappear
 # behind an aggregate helper that reports success after skipping every case.
 _BOTTOM_RIGHT_CASES = [
-    pytest.param("default", 197, 400, 1, True, False, id="bm256-ragged-197x400"),
-    pytest.param("default", 300, 1234, 1, True, False, id="bm256-ragged-300x1234"),
-    pytest.param("default", 512, 4097, 1, True, False, id="bm256-ragged-512x4097"),
-    pytest.param("default", 100, 8000, 1, True, False, id="bm256-ragged-100x8000"),
-    # The ragged buffer spans the whole tensor: padded rows in batch 0 can read
+    pytest.param("default", 197, 400, 1, True, False, id="bm256-tail-197x400"),
+    pytest.param("default", 300, 1234, 1, True, False, id="bm256-tail-300x1234"),
+    pytest.param("default", 512, 4097, 1, True, False, id="bm256-tail-512x4097"),
+    pytest.param("default", 100, 8000, 1, True, False, id="bm256-tail-100x8000"),
+    # The Q buffer spans the whole tensor: padded rows in batch 0 can read
     # live batch-1 data, so correctness depends on the qtok < Sq store guard.
-    pytest.param("default", 300, 1000, 2, True, False, id="bm256-ragged-batch2"),
+    pytest.param("default", 300, 1000, 2, True, False, id="bm256-tail-batch2"),
     pytest.param("default", 256, 512, 1, False, False, id="bm256-aligned-256x512"),
     pytest.param("default", 512, 1024, 1, False, False, id="bm256-aligned-512x1024"),
     pytest.param("default", 512, 1024, 1, False, True, id="bm256-sinks-aligned"),
-    pytest.param("default", 300, 1234, 1, True, True, id="bm256-sinks-ragged"),
+    pytest.param("default", 300, 1234, 1, True, True, id="bm256-sinks-tail"),
     pytest.param("bm128", 512, 1024, 1, False, False, id="bm128-aligned-512x1024"),
-    pytest.param("bm128", 197, 400, 1, True, False, id="bm128-ragged-197x400"),
+    pytest.param("bm128", 197, 400, 1, True, False, id="bm128-tail-197x400"),
 ]
 
 #: Every moving-diagonal case here is bf16.
@@ -925,10 +925,10 @@ class TestDenseBottomRightNumeric:
     @requires_gfx950_gpu
     @pytest.mark.gpu
     @pytest.mark.parametrize(
-        "geometry,sq,skv,batch,ragged,use_sinks", _BOTTOM_RIGHT_CASES
+        "geometry,sq,skv,batch,tail,use_sinks", _BOTTOM_RIGHT_CASES
     )
     def test_jit_matches_shifted_diagonal_not_top_left(
-        self, geometry, sq, skv, batch, ragged, use_sinks
+        self, geometry, sq, skv, batch, tail, use_sinks
     ):
         tile = DENSE_TILE_GEOMETRIES[geometry]
         spec = Gfx950AttentionDenseSpec(
@@ -942,7 +942,6 @@ class TestDenseBottomRightNumeric:
             dtype="bf16",
             block_m=int(tile["block_m"]),
             block_n=int(tile["block_n"]),
-            ragged=ragged,
             persistent=False,
             use_sinks=use_sinks,
             causal_bottom_right=True,
@@ -971,7 +970,7 @@ class TestDenseBottomRightNumeric:
         top_left = dense_reference(q, k, v, scale, sinks=sinks)[0]
         label = (
             f"{geometry} B{batch} {sq}x{skv} "
-            f"{'ragged' if ragged else 'aligned'}"
+            f"{'tail' if tail else 'aligned'}"
             f"{'+sinks' if use_sinks else ''}"
         )
         _assert_shifted_not_top_left(out, shifted, top_left, label)
@@ -1452,12 +1451,10 @@ class TestDenseLseNumeric:
     @pytest.mark.parametrize(
         "case",
         [
+            pytest.param({"seqlen_q": 273, "seqlen_kv": 273}, id="tail"),
             pytest.param(
-                {"ragged": True, "seqlen_q": 273, "seqlen_kv": 273}, id="ragged"
-            ),
-            pytest.param(
-                {"ragged": True, "seqlen_q": 273, "seqlen_kv": 273, "persistent": True},
-                id="ragged-persistent",
+                {"seqlen_q": 273, "seqlen_kv": 273, "persistent": True},
+                id="tail-persistent",
             ),
             pytest.param({"causal": False}, id="noncausal"),
             pytest.param(
@@ -1470,11 +1467,10 @@ class TestDenseLseNumeric:
             pytest.param(
                 {
                     "causal_bottom_right": True,
-                    "ragged": True,
                     "seqlen_q": 197,
                     "seqlen_kv": 400,
                 },
-                id="shifted-ragged",
+                id="shifted-tail",
             ),
             pytest.param(
                 {"causal_bottom_right": True, "seqlen_q": 256},
@@ -2093,12 +2089,14 @@ class TestDensePagedNumeric:
         [
             pytest.param(512, 2048, 0, id="top-left-512x2048"),
             pytest.param(2048, 512, 0, id="top-left-2048x512"),
-            pytest.param(1088, 1088, 0, id="ragged-q-1088"),
+            pytest.param(1088, 1088, 0, id="tail-q-1088"),
+            pytest.param(1088, 512, 0, id="tail-q-1088x512"),
+            pytest.param(1088, 1088, 256, id="tail-q-1088-swa256"),
             pytest.param(1024, 512, 128, id="swa-empty-rows-1024x512"),
         ],
     )
     def test_paged_cross_length_matches_dense(self, sq, sk, window):
-        """Top-left causal with ``seqlen_q != seqlen_kv``, a ragged query tail and
+        """Top-left causal with ``seqlen_q != seqlen_kv``, a query tail and
         rows whose window holds no key."""
         self._check_paged("fp16", 16, sq, sk, window, 128)
 
@@ -2176,17 +2174,17 @@ class TestDensePagedNumeric:
             assert worst == 0.0, f"{name}: {int((~live).sum())} keyless rows: {worst}"
 
 
-# Cross-length top-left (unshifted diagonal): sq < sk and sq > sk, ragged and
-# aligned. For sq > sk the ragged padded keys sit below the diagonal of every
+# Cross-length top-left (unshifted diagonal): sq < sk and sq > sk, tail and
+# aligned. For sq > sk the padded keys sit below the diagonal of every
 # row with q >= Skv, so correctness depends on the key-pad mask in the causal loops.
 _TOP_LEFT_CASES = [
-    pytest.param(1000, 1050, 1, True, False, id="ragged-1000x1050"),
-    pytest.param(1050, 1000, 1, True, False, id="ragged-1050x1000"),
-    pytest.param(197, 400, 1, True, False, id="ragged-197x400"),
-    pytest.param(400, 197, 1, True, False, id="ragged-400x197"),
-    pytest.param(1234, 300, 1, True, False, id="ragged-1234x300"),
-    pytest.param(1050, 1000, 2, True, False, id="ragged-1050x1000-batch2"),
-    pytest.param(1050, 1000, 1, True, True, id="ragged-1050x1000-sinks"),
+    pytest.param(1000, 1050, 1, True, False, id="tail-1000x1050"),
+    pytest.param(1050, 1000, 1, True, False, id="tail-1050x1000"),
+    pytest.param(197, 400, 1, True, False, id="tail-197x400"),
+    pytest.param(400, 197, 1, True, False, id="tail-400x197"),
+    pytest.param(1234, 300, 1, True, False, id="tail-1234x300"),
+    pytest.param(1050, 1000, 2, True, False, id="tail-1050x1000-batch2"),
+    pytest.param(1050, 1000, 1, True, True, id="tail-1050x1000-sinks"),
     pytest.param(512, 1024, 1, False, False, id="aligned-512x1024"),
     pytest.param(1024, 512, 1, False, False, id="aligned-1024x512"),
 ]
@@ -2196,8 +2194,8 @@ class TestDenseTopLeftCrossLengthNumeric:
     @requires_gfx950_gpu
     @pytest.mark.gpu
     @pytest.mark.parametrize("persistent", [False, True], ids=["default", "persist"])
-    @pytest.mark.parametrize("sq,skv,batch,ragged,use_sinks", _TOP_LEFT_CASES)
-    def test_jit_matches_top_left(self, sq, skv, batch, ragged, use_sinks, persistent):
+    @pytest.mark.parametrize("sq,skv,batch,tail,use_sinks", _TOP_LEFT_CASES)
+    def test_jit_matches_top_left(self, sq, skv, batch, tail, use_sinks, persistent):
         tile = DENSE_TILE_GEOMETRIES["default"]
         spec = Gfx950AttentionDenseSpec(
             batch=batch,
@@ -2210,7 +2208,6 @@ class TestDenseTopLeftCrossLengthNumeric:
             dtype="bf16",
             block_m=int(tile["block_m"]),
             block_n=int(tile["block_n"]),
-            ragged=ragged,
             persistent=persistent,
             use_sinks=use_sinks,
         )
@@ -2233,7 +2230,7 @@ class TestDenseTopLeftCrossLengthNumeric:
             out,
             ref,
             _BOTTOM_RIGHT_TOL,
-            f"B{batch} {sq}x{skv} {'ragged' if ragged else 'aligned'} "
+            f"B{batch} {sq}x{skv} {'tail' if tail else 'aligned'} "
             f"{'persist' if persistent else 'default'}"
             f"{'+sinks' if use_sinks else ''}",
         )
@@ -2246,7 +2243,7 @@ class TestDenseTopLeftCrossLengthNumeric:
 # PyTorch SDPA), never stale data. Before this matrix existed every dense window test
 # used ``seqlen_q == seqlen_kv`` and a causal mask, so neither non-causal bands nor the
 # empty-row case (``seqlen_q > seqlen_kv + window``) were exercised.
-#   (sq, skv, window, right, persistent, ragged)
+#   (sq, skv, window, right, persistent, tail)
 _BAND_CASES = [
     # causal window x cross-length, with empty rows
     pytest.param(1024, 512, 128, 0, False, False, id="causal-w128-1024x512-empty"),
@@ -2276,14 +2273,14 @@ _BAND_CASES = [
     ),
     pytest.param(512, 1024, 0, 7, False, False, id="lookahead-r7-512x1024"),
     pytest.param(1024, 512, 0, 300, False, False, id="lookahead-r300-1024x512"),
-    # full attention, aligned and ragged cross-length (cross-attention)
+    # full attention, aligned and tail cross-length (cross-attention)
     pytest.param(512, 1024, 0, -1, False, False, id="full-512x1024"),
-    pytest.param(1000, 1050, 0, -1, False, True, id="full-ragged-1000x1050"),
-    pytest.param(1050, 1000, 0, -1, False, True, id="full-ragged-1050x1000"),
-    pytest.param(300, 1234, 0, -1, True, True, id="persist-full-ragged-300x1234"),
-    # lookahead on ragged cross-length (key padding can sit inside q + right)
-    pytest.param(1000, 1050, 0, 64, False, True, id="lookahead-ragged-1000x1050"),
-    pytest.param(1050, 1000, 0, 64, False, True, id="lookahead-ragged-1050x1000"),
+    pytest.param(1000, 1050, 0, -1, False, True, id="full-tail-1000x1050"),
+    pytest.param(1050, 1000, 0, -1, False, True, id="full-tail-1050x1000"),
+    pytest.param(300, 1234, 0, -1, True, True, id="persist-full-tail-300x1234"),
+    # lookahead on tail cross-length (key padding can sit inside q + right)
+    pytest.param(1000, 1050, 0, 64, False, True, id="lookahead-tail-1000x1050"),
+    pytest.param(1050, 1000, 0, 64, False, True, id="lookahead-tail-1050x1000"),
 ]
 
 # Right bounds that reach every key (R >= skv - 1, up to INT32_MAX). Dispatch serves
@@ -2304,7 +2301,7 @@ _FOLDED_BAND_CASES = [
         id="persist-w128-right-intmax-1024x1024",
     ),
     pytest.param(
-        1000, 1050, 0, 2**31 - 1, False, True, id="ragged-right-intmax-1000x1050"
+        1000, 1050, 0, 2**31 - 1, False, True, id="tail-right-intmax-1000x1050"
     ),
 ]
 
@@ -2336,8 +2333,8 @@ def _check_band(out, ref, empty):
 class TestDenseBandNumeric:
     @requires_gfx950_gpu
     @pytest.mark.gpu
-    @pytest.mark.parametrize("sq,skv,window,right,persistent,ragged", _BAND_CASES)
-    def test_jit_matches_band(self, sq, skv, window, right, persistent, ragged):
+    @pytest.mark.parametrize("sq,skv,window,right,persistent,tail", _BAND_CASES)
+    def test_jit_matches_band(self, sq, skv, window, right, persistent, tail):
         tile = DENSE_TILE_GEOMETRIES["default"]
         spec = Gfx950AttentionDenseSpec(
             batch=_BAND_BATCH,
@@ -2353,7 +2350,6 @@ class TestDenseBandNumeric:
             block_n=int(tile["block_n"]),
             sliding_window=window,
             persistent=persistent,
-            ragged=ragged,
         )
         rng = np.random.default_rng(0)
         q = operand(rng, (_BAND_BATCH, sq, 4, 128), "bf16")
@@ -2367,10 +2363,10 @@ class TestDenseBandNumeric:
     @requires_gfx950_gpu
     @pytest.mark.gpu
     @pytest.mark.parametrize(
-        "sq,skv,window,right,persistent,ragged", _BAND_CASES + _FOLDED_BAND_CASES
+        "sq,skv,window,right,persistent,tail", _BAND_CASES + _FOLDED_BAND_CASES
     )
     def test_dispatched_request_matches_band(
-        self, sq, skv, window, right, persistent, ragged
+        self, sq, skv, window, right, persistent, tail
     ):
         """The same bands through ``AttentionRequest`` -> dispatch -> dense spec."""
         from dispatch.attention import AttentionRequest, attention_tuning_spec
@@ -2395,7 +2391,7 @@ class TestDenseBandNumeric:
         folded = right >= skv - 1  # every key visible: served non-causally
         causal = right >= 0 and not folded
         assert spec.causal == causal and spec.right_bound == (right if causal else 0)
-        assert spec.ragged == ragged and spec.persistent == persistent
+        assert spec.persistent == persistent
         rng = np.random.default_rng(1)
         q = operand(rng, (_BAND_BATCH, sq, 4, 128), "bf16")
         k = operand(rng, (_BAND_BATCH, skv, 1, 128), "bf16")
@@ -2573,7 +2569,7 @@ def _operand_with_nan_tail(
     packed 3D ``[T, H, D]``) whose backing allocation has ``tail_rows`` extra
     NaN-filled token rows immediately past its last element.
 
-    Any out-of-bounds DMA read past the logical buffer end (a ragged tail tile
+    Any out-of-bounds DMA read past the logical buffer end (a tail tile
     or the one-tile-ahead prefetch) then reads NaN from HBM instead of zeroed
     pages, which poisons ``O`` unless the hardware buffer bound clamps it.
     """
@@ -2592,7 +2588,7 @@ def _operand_with_nan_tail(
 
 
 _SCALAR_KNOB_BIT_EQUALITY_CASES = [
-    # (label, d, persistent, dtype, batch, sq, skv, causal, window, right_bound, ragged)
+    # (label, d, persistent, dtype, batch, sq, skv, causal, window, right_bound, tail)
     ("grid-d64-causal", 64, False, "bf16", 1, 512, 512, True, 0, 0, False),
     ("grid-d128-causal", 128, False, "fp16", 1, 512, 512, True, 0, 0, False),
     ("persist-d64-causal", 64, True, "fp16", 1, 512, 512, True, 0, 0, False),
@@ -2601,12 +2597,12 @@ _SCALAR_KNOB_BIT_EQUALITY_CASES = [
     ("grid-d128-swa-rb", 128, False, "bf16", 1, 512, 512, True, 128, 64, False),
     ("persist-d64-swa-rb", 64, True, "bf16", 1, 512, 512, True, 128, 64, False),
     ("persist-d128-swa-rb", 128, True, "bf16", 1, 512, 512, True, 128, 64, False),
-    ("grid-d64-ragged-kbound", 64, False, "bf16", 2, 260, 135, False, 0, 0, True),
-    ("grid-d128-ragged-kbound", 128, False, "fp16", 2, 260, 135, False, 0, 0, True),
-    ("persist-d64-ragged-kbound", 64, True, "fp16", 2, 260, 135, False, 0, 0, True),
-    ("persist-d128-ragged-kbound", 128, True, "bf16", 2, 260, 135, False, 0, 0, True),
-    ("grid-d128-ragged-causal", 128, False, "bf16", 2, 260, 135, True, 0, 0, True),
-    ("persist-d64-ragged-causal", 64, True, "bf16", 2, 260, 135, True, 0, 0, True),
+    ("grid-d64-tail-kbound", 64, False, "bf16", 2, 260, 135, False, 0, 0, True),
+    ("grid-d128-tail-kbound", 128, False, "fp16", 2, 260, 135, False, 0, 0, True),
+    ("persist-d64-tail-kbound", 64, True, "fp16", 2, 260, 135, False, 0, 0, True),
+    ("persist-d128-tail-kbound", 128, True, "bf16", 2, 260, 135, False, 0, 0, True),
+    ("grid-d128-tail-causal", 128, False, "bf16", 2, 260, 135, True, 0, 0, True),
+    ("persist-d64-tail-causal", 64, True, "bf16", 2, 260, 135, True, 0, 0, True),
 ]
 
 
@@ -2617,14 +2613,14 @@ class TestDenseScalarKnobsNumeric:
     Both knobs are exact codegen rewrites (same K/V addresses and bounds, same
     mask predicates), so knob-on outputs must be bit-identical to knob-off. The
     NaN-tail tests verify that per-wave rebased descriptors in
-    ``scalar_dma_offset`` still clamp ragged tail tiles, one-tile-ahead
+    ``scalar_dma_offset`` still clamp tail tiles, one-tile-ahead
     prefetches, and varlen per-sequence bounds to zero on gfx950.
     """
 
     @requires_gfx950_gpu
     @pytest.mark.gpu
     @pytest.mark.parametrize(
-        "label,d,persistent,dtype,batch,sq,skv,causal,window,right_bound,ragged",
+        "label,d,persistent,dtype,batch,sq,skv,causal,window,right_bound,tail",
         _SCALAR_KNOB_BIT_EQUALITY_CASES,
         ids=[c[0] for c in _SCALAR_KNOB_BIT_EQUALITY_CASES],
     )
@@ -2640,7 +2636,7 @@ class TestDenseScalarKnobsNumeric:
         causal,
         window,
         right_bound,
-        ragged,
+        tail,
     ):
         hq, hkv = 8, 2
         scale = 1.0 / math.sqrt(d)
@@ -2656,7 +2652,6 @@ class TestDenseScalarKnobsNumeric:
             dtype=dtype,
             sliding_window=window,
             right_bound=right_bound,
-            ragged=ragged,
             block_m=int(tile["block_m"]),
             block_n=int(tile["block_n"]),
             persistent=persistent,
@@ -2691,8 +2686,8 @@ class TestDenseScalarKnobsNumeric:
     @pytest.mark.parametrize("persistent", [False, True], ids=["grid", "persist"])
     @pytest.mark.parametrize("d", [64, 128], ids=["d64", "d128"])
     @pytest.mark.parametrize("causal", [False, True], ids=["noncausal", "causal"])
-    def test_scalar_dma_offset_ragged_nan_tail(self, persistent, d, causal):
-        """Ragged last-batch tile with NaN-filled guard memory immediately past K/V.
+    def test_scalar_dma_offset_nan_tail(self, persistent, d, causal):
+        """Last-batch tail tile with NaN-filled guard memory immediately past K/V.
 
         ``Skv = 135`` is odd and not a multiple of ``block_n = 64``: the final
         tile covers keys ``128..191`` (57 OOB rows on the last batch, plus the
@@ -2713,7 +2708,6 @@ class TestDenseScalarKnobsNumeric:
             head_size=d,
             causal=causal,
             dtype=dtype,
-            ragged=True,
             block_m=int(tile["block_m"]),
             block_n=int(tile["block_n"]),
             persistent=persistent,

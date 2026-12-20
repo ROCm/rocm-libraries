@@ -38,14 +38,18 @@ struct Persistent
     // One LDS-DMA instruction moves 64 lanes x dma.narrow dwords of 2-byte elements.
     const LdsDmaDwords dma = lds_dma_dwords(b);
     const int rows_per_instr = (64 * dma.narrow * 2) / d, rows_per_wave = bn / waves;
-    const int64_t n_ktiles = (int64_t(p.seqlen_kv) + (p.ragged ? bn - 1 : 0)) / bn;
-    const int64_t nqb = (int64_t(p.seqlen_q) + (p.ragged ? bm - 1 : 0)) / bm;
+    const int64_t n_ktiles = p.seqlen_kv / bn;
+    const int64_t nqb = p.seqlen_q / bm;
     const int sw = p.sliding_window, right = s.right_bound;
     const bool window_empty = sw > 0 && !p.varlen && !s.emit_lse;
     const bool empty_rows = window_empty && p.seqlen_q > int64_t(p.seqlen_kv) + sw - 1;
-    const bool kbound
-        = p.ragged && p.seqlen_kv % bn && (!p.causal || int64_t(p.seqlen_q) + right > p.seqlen_kv);
     const bool runtime = rocke_gfx950_attention_dense_runtime_shape(&s);
+    // The runtime-shape body serves a partial last query block and KV tile.
+    const bool tail = runtime;
+    // Non-causal, no window: one KV loop with the key bound behind a per-tile scalar
+    // branch (a second, key-bounded loop costs the whole-tile loop's PV steps their
+    // exp/MFMA interleave).
+    const bool kbound_past_full = tail && !p.causal && sw == 0;
     // Only the runtime-shape body addresses through the stride kernargs.
     const bool strided = reads_dense_strides(s);
     const bool wide = s.wide_lds_dma, fold_scale = sw == 0, early_k = fold_scale && d == 128;
@@ -58,7 +62,7 @@ struct Persistent
     const int iglp = rocke_gfx950_attention_dense_resolved_iglp_mode(&s);
 
     DecodeRuntime rt{};
-    V stride_q_p{}, stride_k_p{}, n_ktiles_p{};
+    V stride_q_p{}, stride_k_p{}, n_ktiles_p{}, n_full_p{};
     V q{}, k{}, v{}, o{}, sinks{}, lse{}, qk_scale{}, neg_inf{}, rcp_ln2{}, one_f{};
     V wave{}, lane{}, lane_m{}, lane_h{}, d_base{}, wave_s{};
     struct DMATile
@@ -72,7 +76,7 @@ struct Persistent
     } kt, vt;
     rocke_dense_stride_params_t stride_args{};
     V s_q{}, s_o{};
-    V zero_soff{}, q_rsrc{}, k_lane_grp{}, k_sub_col{};
+    V zero_soff{}, k_lane_grp{}, k_sub_col{};
 
     // Re-established per work item, inside the grid-stride loop.
     V q_tok0{}, k_base{}, vline{}, velem_lane{};
@@ -263,9 +267,6 @@ struct Persistent
             vt.num_records = kv_extent();
             vt.rsrc = OP(buffer_rsrc, v, vt.num_records);
         }
-        if(p.ragged)
-            q_rsrc
-                = OP(buffer_rsrc, q, c(int64_t(p.batch) * p.seqlen_q * p.num_query_heads * d * 2));
         // Deliberate dead node sequence retained by the Python lowering.
         OP(zext, OP(to_sgpr_u32, OP(mul, wave, c(64 * 16))), rocke_i64());
         if(wide)
@@ -295,9 +296,12 @@ struct Persistent
         }
         if(runtime)
         {
-            rt.nqb = OP(div, rt.seqlen_q, c(bm));
+            // Ceil, so the partial last query block and KV tile are visited (the host's
+            // fast-division pair for nqb is the same ceil).
+            rt.nqb = OP(div, OP(add, rt.seqlen_q, c(bm - 1)), c(bm));
             rt.w = OP(mul, OP(mul, rt.nqb, rt.num_query_heads), rt.batch);
-            n_ktiles_p = OP(div, rt.seqlen_kv, c(bn));
+            n_ktiles_p = OP(div, OP(add, rt.seqlen_kv, c(bn - 1)), c(bn));
+            n_full_p = OP(div, rt.seqlen_kv, c(bn));
         }
     }
 
@@ -328,7 +332,7 @@ struct Persistent
                 b, &stride_args, v, work.bt, work.hkv, ROCKE_DENSE_STRIDE_V);
             if(!s.scalar_dma_offset)
                 vt.rsrc = OP(buffer_rsrc, vt.slab, vt.slab_bytes);
-            V q_lane = dense_row_offset(b, s_q, lane_m, work.qb, bm, wave);
+            V q_lane = strided_q_row_clamped(b, s_q, lane_m, work.qb, bm, wave, rt.seqlen_q);
             for(int ks = 0; ks < k_steps; ++ks)
             {
                 V col = OP(add, c(ks * 16), d_base);
@@ -343,8 +347,7 @@ struct Persistent
         {
             V col = OP(add, c(ks * 16), d_base);
             V addr = OP(add, OP(add, q_base, OP(mul, q_tok, stride_q())), col);
-            q_packs[ks] = p.ragged ? OP(buffer_load_vN, q_rsrc, OP(mul, addr, c(2)), c(0), dtype, 8)
-                                   : OP(global_load_vN, q, addr, dtype, 8, 16);
+            q_packs[ks] = OP(global_load_vN, q, addr, dtype, 8, 16);
         }
         return work;
     }
@@ -621,7 +624,7 @@ struct Persistent
         }
     }
 
-    void mask(Scores& scores, V tile_idx, bool lower, bool upper)
+    void mask(Scores& scores, V tile_idx, bool lower, bool upper, bool key_bound = false)
     {
         if(!p.causal && !lower)
             return;
@@ -631,9 +634,18 @@ struct Persistent
         {
             V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
             V win_lo = lower ? OP(sub, OP(sub, query, c(sw)), lane_row_off) : nullptr;
-            V up_tok = (upper && p.causal)
-                           ? OP(sub, right ? OP(add, query, c(right)) : query, lane_row_off)
-                           : nullptr;
+            V up_tok = nullptr;
+            if(upper && p.causal)
+            {
+                V up_q = right ? OP(add, query, c(right)) : query;
+                // key_bound merges the key bound (ktok < seqlen_kv) into the causal one.
+                if(key_bound)
+                {
+                    V kv_last = OP(sub, rt.seqlen_kv, c(1));
+                    up_q = OP(select, OP(cmp_lt, up_q, kv_last), up_q, kv_last);
+                }
+                up_tok = OP(sub, up_q, lane_row_off);
+            }
             for(int ns = 0; ns < n_sub; ++ns)
             {
                 for(int i = 0; i < 16; ++i)
@@ -651,6 +663,11 @@ struct Persistent
         }
         V win_lo = lower ? OP(sub, query, c(sw)) : nullptr;
         V up_tok = right ? OP(add, query, c(right)) : query;
+        if(key_bound)
+        {
+            V kv_last = OP(sub, rt.seqlen_kv, c(1));
+            up_tok = OP(select, OP(cmp_lt, up_tok, kv_last), up_tok, kv_last);
+        }
         for(int ns = 0; ns < n_sub; ++ns)
         {
             V base = OP(add, key0, c(ns * 32));
@@ -671,7 +688,7 @@ struct Persistent
         V key0 = OP(mul, tile_idx, c(bn));
         if(s.scalar_mask_key)
         {
-            V skv_thresh = OP(sub, c(p.seqlen_kv), rocke__mfma_32x32_c_row(b, lane, 0));
+            V skv_thresh = OP(sub, rt.seqlen_kv, rocke__mfma_32x32_c_row(b, lane, 0));
             for(int ns = 0; ns < n_sub; ++ns)
             {
                 for(int i = 0; i < 16; ++i)
@@ -684,16 +701,47 @@ struct Persistent
             }
             return;
         }
+        // The key offsets depend on the lane alone, so LLVM would hoist them out of
+        // the work-item loop, where they stay live across the whole-tile KV loop,
+        // serialize its K reads and spill SGPRs. The opaque copy of the lane keeps
+        // them in the work item that uses them.
+        V lane_k = OP(optimization_barrier, lane);
         for(int ns = 0; ns < n_sub; ++ns)
         {
             V base = OP(add, key0, c(ns * 32));
             for(int i = 0; i < 16; ++i)
             {
-                V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane, i));
+                V ktok = OP(add, base, rocke__mfma_32x32_c_row(b, lane_k, i));
                 V& x = scores[ns * 16 + i];
-                x = OP(select, OP(cmp_lt, ktok, c(p.seqlen_kv)), x, neg_inf);
+                x = OP(select, OP(cmp_lt, ktok, rt.seqlen_kv), x, neg_inf);
             }
         }
+    }
+
+    // mask_keys in a wave-uniform 0/1-trip loop (a scalar branch) that only a tile
+    // past the whole ones enters, so whole tiles skip the per-element compares.
+    void mask_keys_past_full(Scores& scores, V tile_idx)
+    {
+        V trips = OP(select, OP(cmp_lt, tile_idx, n_full_p), c(0), c(1));
+        std::array<rocke_iter_arg_t, Scores{}.size()> args;
+        char names[Scores{}.size()][16];
+        for(int ns = 0; ns < n_sub; ++ns)
+            for(int i = 0; i < 16; ++i)
+            {
+                const int at = ns * 16 + i;
+                std::snprintf(names[at], sizeof(names[at]), "lkb%ds%d", ns, i);
+                args[at] = {names[at], scores[at]};
+            }
+        auto kb = OP(scf_for_iter, c(0), trips, c(1), args.data(), n_scores, "lkb", false, true);
+        if(!rocke_ir_builder_ok(b))
+            return;
+        OP(region_enter, kb.body);
+        Scores inner;
+        std::copy_n(kb.iter_vars, n_scores, inner.begin());
+        mask_keys(inner, tile_idx);
+        OP(scf_yield, inner.data(), n_scores);
+        OP(region_leave);
+        std::copy_n(kb.op->results, n_scores, scores.begin());
     }
 
     void init_v_layout()
@@ -889,10 +937,13 @@ struct Persistent
             next_key0 = OP(mul, OP(add, j, c(1)), c(bn));
             async_load(kt, pbuf, next_key0);
         }
+        const bool fuse_key_bound = key_bound && upper;
         if(lower || upper)
-            mask(scores, j, lower, upper);
-        if(key_bound)
+            mask(scores, j, lower, upper, fuse_key_bound);
+        if(key_bound && !fuse_key_bound)
             mask_keys(scores, j);
+        if(kbound_past_full)
+            mask_keys_past_full(scores, j);
         MaxUpdate update = softmax_max(scores, carry[0]);
         if(pv_fence)
             OP(sched_barrier, s.pv_sched_fence_mask);
@@ -954,8 +1005,9 @@ struct Persistent
         wait_barrier(0);
         Scores scores;
         do_qk(scores, buf);
-        mask(scores, start, sw > 0, p.causal);
-        if(kbound)
+        // As on the grid body, the start tile may be the partial one.
+        mask(scores, start, sw > 0, p.causal, tail && p.causal);
+        if(tail && !p.causal)
             mask_keys(scores, start);
         V m_init = neg_inf;
         if(p.use_sinks)
@@ -1017,18 +1069,33 @@ struct Persistent
 
     const V* kv_phases(V qb, V start, V upper, const Carry& init)
     {
+        // The tail's phases as on the grid body.
+        if(sw > 0 && !p.causal)
+        {
+            V diag = OP(mul, qb, c(n_per));
+            V a = OP(add, start, c(1));
+            V left_end = OP(add, diag, c(n_per - sw / bn));
+            V full_hi = tail ? clamp(n_full_p, a, upper) : upper;
+            V mid_lo = clamp(left_end, a, full_hi);
+            auto left = phase(a, mid_lo, init.data(), "swl", "", true, false, false);
+            auto mid = phase(mid_lo, full_hi, left, "swm", "_m", false, false, false);
+            return tail ? phase(full_hi, upper, mid, "swp", "_p", true, false, true) : mid;
+        }
         if(sw > 0)
         {
             V diag = OP(mul, qb, c(n_per));
             V a = OP(add, start, c(1));
             V left_end = OP(add, diag, c(n_per - sw / bn));
-            if(p.causal && right / bn)
+            if(right / bn)
                 diag = OP(add, diag, c(right / bn));
             V mid_lo = clamp(left_end, a, upper);
-            V mid_hi = p.causal ? clamp(diag, mid_lo, upper) : upper;
-            auto left = phase(a, mid_lo, init.data(), "swl", "", true, p.causal, false);
+            // M stops at the whole tiles; L and R bound the keys.
+            if(tail)
+                diag = OP(select, OP(cmp_lt, diag, n_full_p), diag, n_full_p);
+            V mid_hi = clamp(diag, mid_lo, upper);
+            auto left = phase(a, mid_lo, init.data(), "swl", "", true, true, tail);
             auto mid = phase(mid_lo, mid_hi, left, "swm", "_m", false, false, false);
-            return p.causal ? phase(mid_hi, upper, mid, "swr", "_r", true, true, false) : mid;
+            return phase(mid_hi, upper, mid, "swr", "_r", true, true, tail);
         }
         if(p.causal && s.causal_diag_split)
         {
@@ -1036,11 +1103,26 @@ struct Persistent
             if(right / bn)
                 diag = OP(add, diag, c(right / bn));
             V body_hi = OP(select, OP(cmp_lt, diag, upper), diag, upper);
-            auto body = phase(c(1), body_hi, init.data(), "nb", "", false, false, kbound);
+            if(tail)
+            {
+                // The masked phase takes the partial tile.
+                body_hi = OP(select, OP(cmp_lt, body_hi, n_full_p), body_hi, n_full_p);
+                diag = body_hi;
+            }
+            auto body = phase(c(1), body_hi, init.data(), "nb", "", false, false, false);
             V tail_lo = OP(select, OP(cmp_lt, diag, c(1)), c(1), diag);
-            return phase(tail_lo, upper, body, "nt", "_t", false, true, kbound);
+            return phase(tail_lo, upper, body, "nt", "_t", false, true, tail);
         }
-        return phase(c(1), upper, init.data(), "nkt", "", false, p.causal, kbound);
+        const bool peel = tail && !kbound_past_full;
+        V full_hi{};
+        if(peel)
+        {
+            full_hi = OP(select, OP(cmp_lt, n_full_p, upper), n_full_p, upper);
+            full_hi = OP(select, OP(cmp_lt, full_hi, c(1)), c(1), full_hi);
+        }
+        auto whole
+            = phase(c(1), peel ? full_hi : upper, init.data(), "nkt", "", false, p.causal, false);
+        return peel ? phase(full_hi, upper, whole, "nkp", "_t", false, p.causal, true) : whole;
     }
 
     void epilogue(V wi, V qb, V upper, const V* res)
@@ -1089,9 +1171,9 @@ struct Persistent
             V exists = OP(cmp_lt, qtok, sq());
             dense_lse_output(b, lse, index, m_i, l_i, exists, has_key, lane_h, sinks, e.hq, dtype);
         }
-        if(p.ragged)
+        if(tail)
         {
-            auto guard = OP(scf_if, OP(cmp_lt, qtok, c(p.seqlen_q)));
+            auto guard = OP(scf_if, OP(cmp_lt, qtok, rt.seqlen_q));
             OP(region_enter, guard.then_region);
         }
         emit_o_store(b,
@@ -1103,7 +1185,7 @@ struct Persistent
                      dtype,
                      s.o_store_width,
                      has_key);
-        if(p.ragged)
+        if(tail)
             OP(region_leave);
     }
 

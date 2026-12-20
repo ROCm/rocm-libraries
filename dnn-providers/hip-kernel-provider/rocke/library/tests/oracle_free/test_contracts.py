@@ -1003,7 +1003,6 @@ def _fake_tuning_spec(**overrides) -> SimpleNamespace:
         use_sinks=False,
         emit_lse=False,
         kv_segments=1,
-        ragged=False,
         causal_bottom_right=False,
         paged=False,
         varlen=False,
@@ -1022,7 +1021,6 @@ def _fake_tuning_spec(**overrides) -> SimpleNamespace:
     "name,value,match",
     [
         ("kv_segments", 2, "single-pass"),
-        ("ragged", True, "ragged"),
         ("causal_bottom_right", True, "top-left"),
         ("use_sinks", True, "sinks"),
         ("emit_lse", True, "LSE"),

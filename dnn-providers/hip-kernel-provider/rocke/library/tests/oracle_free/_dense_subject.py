@@ -195,7 +195,7 @@ def _verify_resolved_spec(arch: str, case: DenseCase, tuning_spec) -> None:
     in any of them still fails the lane's policy. What they do not cover is
     refused here, before any launch, as a failure: another candidate, a
     KV-segment split (its partial-softmax combine), sinks and LSE (extra buffers
-    and epilogues the adapter does not supply), ragged tail tiles, the
+    and epilogues the adapter does not supply), the
     bottom-right band, and paged or varlen layouts."""
     subject = DENSE_SUBJECTS[arch]
     if tuning_spec.path != "dense":
@@ -237,8 +237,6 @@ def _verify_resolved_spec(arch: str, case: DenseCase, tuning_spec) -> None:
             "the oracle-free dense checks require single-pass KV, "
             f"kv_segments={spec.kv_segments}"
         )
-    if spec.ragged:
-        raise AssertionError("the oracle-free dense checks require a non-ragged shape")
     if spec.causal_bottom_right:
         raise AssertionError(
             "the oracle-free dense checks require the top-left causal band"

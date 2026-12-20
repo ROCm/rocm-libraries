@@ -1657,7 +1657,6 @@ def test_subject_accepts_only_an_unmasked_spec_for_an_unmasked_case() -> None:
         _verify_resolved_spec("gfx942", case, _unmasked_tuning_spec(sliding_window=64))
     for name, value, match in (
         ("kv_segments", 2, "single-pass"),
-        ("ragged", True, "ragged"),
         ("use_sinks", True, "sinks"),
         ("emit_lse", True, "LSE"),
         ("paged", True, "non-paged"),

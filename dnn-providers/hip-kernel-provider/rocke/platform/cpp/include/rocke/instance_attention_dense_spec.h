@@ -21,7 +21,7 @@
  * SUBCLASS HOOKS. The Python base calls overridable methods on the concrete
  * subclass. The C port passes them in explicitly:
  *   - __post_init__ consults _supports_noncausal_window,
- *     _supports_noncausal_cross_length_ragged, supported_persist_decodes and
+ *     _has_runtime_tail, supported_persist_decodes and
  *     supported_nonpersist_decodes: rocke_attention_dense_traits_t, which holds
  *     only per-class answers.
  *   - The auto decode policies and the GQA-pair decode checks consult
@@ -129,7 +129,6 @@ typedef struct rocke_attention_dense_spec
     bool causal; /* True */
     const char* dtype; /* "bf16" */
     int sliding_window; /* 0 */
-    bool ragged; /* False */
     bool varlen; /* False */
 
     /* Geometry and common implementation policy. */
@@ -164,8 +163,8 @@ typedef struct rocke_attention_dense_traits
     const char* type_name;
     /* _supports_noncausal_window() */
     bool supports_noncausal_window;
-    /* _supports_noncausal_cross_length_ragged() */
-    bool supports_noncausal_cross_length_ragged;
+    /* _has_runtime_tail() */
+    bool has_runtime_tail;
     /* supported_persist_decodes(), sorted ascending (Python's reject order). */
     const char* const* persist_decodes;
     size_t num_persist_decodes;
@@ -175,7 +174,7 @@ typedef struct rocke_attention_dense_traits
 } rocke_attention_dense_traits_t;
 
 /* Base support: all registered persistent and non-persistent decodes, with no
- * noncausal-window or cross-length-ragged support. type_name is
+ * noncausal-window or runtime-tail support. type_name is
  * "AttentionDenseSpec". */
 rocke_attention_dense_traits_t rocke_attention_dense_traits_base(void);
 

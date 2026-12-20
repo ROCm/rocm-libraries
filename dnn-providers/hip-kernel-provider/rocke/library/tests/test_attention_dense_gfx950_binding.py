@@ -64,7 +64,7 @@ _FLAGS, _OPTIONAL_FLAGS = annotated_bool_fields(type(_SPEC))
     + [(flag, bad) for flag in _OPTIONAL_FLAGS for bad in ("false", 1)],
 )
 def test_binding_refuses_a_non_bool_flag_like_python(flag, bad):
-    """Every flag, ``ragged`` and the ``bool | None`` ones included: the binding
+    """Every flag, the ``bool | None`` ones included: the binding
     refuses a non-bool with the ValueError and text the Python spec raises."""
     optional = flag in _OPTIONAL_FLAGS
     with pytest.raises(ValueError) as python_refusal:

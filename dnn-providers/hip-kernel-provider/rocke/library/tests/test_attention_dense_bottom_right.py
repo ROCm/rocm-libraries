@@ -78,10 +78,10 @@ def test_bottom_right_common_invariants(over, match):
 
 
 @pytest.mark.parametrize("geometry", _GEOMETRIES)
-@pytest.mark.parametrize("ragged", [False, True], ids=["aligned", "ragged"])
-def test_cross_length_bottom_right_accepts_both_geometries(geometry, ragged):
+@pytest.mark.parametrize("tail", [False, True], ids=["aligned", "tail"])
+def test_cross_length_bottom_right_accepts_both_geometries(geometry, tail):
     tile = DENSE_TILE_GEOMETRIES[geometry]
-    if ragged:
+    if tail:
         sq, skv = 197, 400
     else:
         sq = 2 * int(tile["block_m"])
@@ -91,7 +91,6 @@ def test_cross_length_bottom_right_accepts_both_geometries(geometry, ragged):
         geometry=geometry,
         seqlen_q=sq,
         seqlen_kv=skv,
-        ragged=ragged,
         causal_bottom_right=True,
     )
     ok, why = supports_attention_dense(spec, arch="gfx950")
@@ -100,39 +99,19 @@ def test_cross_length_bottom_right_accepts_both_geometries(geometry, ragged):
     assert spec.block_n == int(tile["block_n"])
 
 
-def test_ragged_non_causal_cross_length_is_gfx950_cross_attention():
-    # Full attention between different lengths is valid on gfx950: the key-pad mask and
-    # the guarded store handle the ragged tails, the diagonal plays no part.
+def test_tail_non_causal_cross_length_is_gfx950_cross_attention():
+    # Full attention between different lengths is valid on gfx950: the key mask and
+    # the guarded store handle the tails, the diagonal plays no part.
     for sq, sk in ((197, 400), (400, 197)):
-        spec = _spec(seqlen_q=sq, seqlen_kv=sk, ragged=True, causal=False)
+        spec = _spec(seqlen_q=sq, seqlen_kv=sk, causal=False)
         ok, why = supports_attention_dense(spec, arch="gfx950")
         assert ok, why
 
 
-def test_ragged_non_causal_cross_length_stays_rejected_on_gfx942():
-    from kernels.gfx942.attention_dense import Gfx942AttentionDenseSpec
-
-    tile = DENSE_TILE_GEOMETRIES["default"]
-    with pytest.raises(ValueError, match="self-attention only"):
-        Gfx942AttentionDenseSpec(
-            batch=1,
-            seqlen_q=197,
-            seqlen_kv=400,
-            num_query_heads=4,
-            num_kv_heads=1,
-            head_size=128,
-            causal=False,
-            dtype="bf16",
-            block_m=int(tile["block_m"]),
-            block_n=int(tile["block_n"]),
-            ragged=True,
-        )
-
-
 @pytest.mark.parametrize("sq,sk", [(1000, 1050), (1050, 1000)])
 @pytest.mark.parametrize("persistent", [False, True])
-def test_ragged_cross_length_top_left_accepted(sq, sk, persistent):
-    spec = _spec(seqlen_q=sq, seqlen_kv=sk, ragged=True, persistent=persistent)
+def test_tail_cross_length_top_left_accepted(sq, sk, persistent):
+    spec = _spec(seqlen_q=sq, seqlen_kv=sk, persistent=persistent)
     assert not spec.causal_bottom_right
     ok, why = supports_attention_dense(spec, arch="gfx950")
     assert ok, why
@@ -251,14 +230,13 @@ def test_equal_length_dispatch_normalizes_to_top_left_body():
 
 
 @pytest.mark.parametrize("geometry", _GEOMETRIES)
-def test_ragged_ir_uses_ceiled_shift_and_kv_bound(geometry):
+def test_tail_ir_uses_ceiled_shift_and_kv_bound(geometry):
     """An offset landing mid-tile must still visit the partial final KV tile."""
     sq, skv = 197, 400
     spec = _spec(
         geometry=geometry,
         seqlen_q=sq,
         seqlen_kv=skv,
-        ragged=True,
         causal_bottom_right=True,
     )
     kernel = build_attention_dense(spec, arch="gfx950")

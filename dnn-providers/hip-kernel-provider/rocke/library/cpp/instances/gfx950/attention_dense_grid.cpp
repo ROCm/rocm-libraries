@@ -40,7 +40,6 @@ void Grid::configure()
     varlen = base.varlen;
     WINDOW_EMPTY = W > 0 && !varlen && !spec.emit_lse;
     EMPTY_ROWS = WINDOW_EMPTY && Sq > int64_t(Skv) + W - 1;
-    RAGGED = base.ragged;
     KV_FP8 = rocke_gfx950_attention_dense_kv_elem_bytes(&spec) == 1;
     kv_dtype = KV_FP8 ? rocke_fp8e4m3() : dtype;
     use_sinks = base.use_sinks;
@@ -63,8 +62,14 @@ void Grid::configure()
     ROWS_PER_INSTR = (64 * DMA_DWORDS.narrow * 2) / D;
     STRIDED = reads_dense_strides(spec);
     n_per = BLOCK_M / BN;
-    n_ktiles = RAGGED ? static_cast<int>((int64_t(Skv) + BN - 1) / BN) : Skv / BN;
-    RAG_KBOUND = RAGGED && Skv % BN && (!causal || int64_t(Sq) + RIGHT > Skv);
+    n_ktiles = static_cast<int>((int64_t(Skv) + BN - 1) / BN);
+    // grid_has_tail: the tail relies on a buffer bound that reads 0 past seqlen_kv
+    // (the strided slab, or the bias body's per-batch bound); the fp8 loader has none.
+    // A baked body at whole tiles skips it, but the bias body keeps it (its per-batch
+    // K/V bound lives on the tail path). Paged takes the query side alone.
+    const bool aligned = Sq % BLOCK_M == 0 && Skv % BN == 0;
+    TAIL = !(varlen || base.paged || KV_FP8) && (runtime_shape || USE_BIAS || !aligned);
+    Q_TAIL = base.paged || TAIL;
 }
 
 void Grid::declare_params()
@@ -200,9 +205,11 @@ void Grid::decode()
         q_base = DENSE_OP(add,
                           DENSE_OP(mul, DENSE_OP(mul, bt, seqlen_q_p), stride_q()),
                           DENSE_OP(mul, hq, DENSE_OP(const_i32, D)));
-        k_base = DENSE_OP(add,
-                          DENSE_OP(mul, DENSE_OP(mul, bt, seqlen_kv_p), stride_k()),
-                          DENSE_OP(mul, hkv, DENSE_OP(const_i32, D)));
+        // The tail moves the batch part into the K/V buffer base (prepare_loads).
+        k_base = TAIL ? DENSE_OP(mul, hkv, DENSE_OP(const_i32, D))
+                      : DENSE_OP(add,
+                                 DENSE_OP(mul, DENSE_OP(mul, bt, seqlen_kv_p), stride_k()),
+                                 DENSE_OP(mul, hkv, DENSE_OP(const_i32, D)));
     }
 
     if(USE_BIAS)
@@ -210,20 +217,32 @@ void Grid::decode()
         // The lane's bias row base: key 0 of its query, which is the lane's column of
         // the transposed QK output. Varlen indexes by the in-sequence position.
         V bias_q_row = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        if(TAIL)
+        {
+            // A row past seqlen_q reads the last row's bias (never stored) instead of
+            // reading past the bias tensor.
+            V bias_q_last = DENSE_OP(sub, seqlen_q_p, DENSE_OP(const_i32, 1));
+            bias_q_row = DENSE_OP(
+                select, DENSE_OP(cmp_lt, bias_q_row, bias_q_last), bias_q_row, bias_q_last);
+        }
         bias_row = rocke_additive_bias_row(b, &additive_bias, bt, hq, bias_q_row);
         bias_log2e = DENSE_OP(const_f32, log2e);
         bias_floor = rocke_make_bias_floor(b, ROCKE_ADDITIVE_BIAS_FLOOR, log2e);
-        // Only the ragged body visits rows and keys past the real extents.
-        if(RAGGED)
-            bias_row_ok = DENSE_OP(cmp_lt, bias_q_row, DENSE_OP(const_i32, Sq));
     }
 }
 
 void Grid::pipeline()
 {
     V tiles = varlen          ? DENSE_OP(div, seqlen_kv_b, DENSE_OP(const_i32, BN))
-              : runtime_shape ? DENSE_OP(div, seqlen_kv_p, DENSE_OP(const_i32, BN))
+              : runtime_shape ? DENSE_OP(div,
+                                         DENSE_OP(add, seqlen_kv_p, DENSE_OP(const_i32, BN - 1)),
+                                         DENSE_OP(const_i32, BN))
                               : DENSE_OP(const_i32, n_ktiles);
+    // The baked tail bodies keep baked trip counts (the kernarg lengths equal the
+    // spec's).
+    if(TAIL)
+        n_full = runtime_shape ? DENSE_OP(div, seqlen_kv_p, DENSE_OP(const_i32, BN))
+                               : DENSE_OP(const_i32, Skv / BN);
     n_upper = tiles;
     if(causal)
     {
@@ -282,10 +301,12 @@ void Grid::pipeline()
     DENSE_OP(s_barrier_bare);
 
     Scores s0 = do_qk(buf);
+    // The start tile may be the partial one (seqlen_kv < block_n, a window start
+    // pinned to the last tile, a KV segment holding it): the tail bounds its keys.
     if(USE_BIAS)
-        add_bias(s0, start_tile);
-    do_mask(s0, start_tile, W > 0, W > 0 ? causal : true);
-    if(RAG_KBOUND)
+        add_bias(s0, start_tile, TAIL);
+    do_mask(s0, start_tile, W > 0, W > 0 ? causal : true, TAIL && causal);
+    if(TAIL && !causal)
         do_kbound_mask(s0, start_tile);
     V m_init = neg_inf;
     if(use_sinks)
@@ -332,12 +353,20 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
     if(KVS > 1)
     {
         V qtok = DENSE_OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        // As the O store below: a row past seqlen_q would land on the next batch's
+        // workspace rows.
+        rocke_region_t* seg_guard
+            = TAIL ? DENSE_OP(scf_if, DENSE_OP(cmp_lt, qtok, seqlen_q_p)).then_region : nullptr;
+        if(seg_guard)
+            rocke_b_region_enter(b, seg_guard);
         V token = DENSE_OP(add, DENSE_OP(mul, bt, seqlen_q_p), qtok);
         V heads = hq_count();
         V max_out = DENSE_OP(select, seg_nonempty, m, neg_inf);
         V denom = DENSE_OP(select, seg_nonempty, l, DENSE_OP(const_f32, 0.0));
         emit_segment_store(
             b, workspace, token, hq, heads, seg, KVS, D, output, max_out, denom, lane_h);
+        if(seg_guard)
+            rocke_b_region_leave(b);
         DENSE_OP(ret);
         return;
     }
@@ -408,8 +437,9 @@ void Grid::epilogue(V m, V l, Acc& o_acc, const Packs& p_prev)
             b, lse, index, m, l, exists, has_key, lane_h, use_sinks ? sinks : nullptr, hq, dtype);
     }
     rocke_region_t* guard = nullptr;
-    if(RAGGED)
-        guard = DENSE_OP(scf_if, DENSE_OP(cmp_lt, qtok, DENSE_OP(const_i32, Sq))).then_region;
+    // Rows past seqlen_q of a partial last query block never write.
+    if(Q_TAIL)
+        guard = DENSE_OP(scf_if, DENSE_OP(cmp_lt, qtok, seqlen_q_p)).then_region;
     if(spec.emit_lse && varlen)
         guard = DENSE_OP(scf_if, exists).then_region;
     if(guard)

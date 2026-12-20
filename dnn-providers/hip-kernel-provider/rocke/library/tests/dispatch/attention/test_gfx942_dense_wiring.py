@@ -36,7 +36,11 @@ from dispatch.attention import (
     iter_registered_attention_combos,
     tuning_spec_with_knobs,
 )
-from dispatch.attention.gfx942_dense import tuned_base_spec
+from dispatch.attention.gfx942_dense import (
+    _DENSE_BLOCK_N,
+    _default_block_m,
+    tuned_base_spec,
+)
 from kernels.common._attention_dense_strides import (
     DENSE_STRIDE_NAMES,
     packed_launch_strides,
@@ -54,6 +58,8 @@ from kernels.gfx942.attention_dense import (
 )
 from rocke.helpers.magic_division import calculate_magic_numbers
 from rocke.tests.host_arrays import HostArray
+
+from ..._dense_gqa_pair import gqa_pair_num_persistent
 
 _NAME = "attention_gfx942_dense"
 _SPEC_ID = "gfx942_dense"
@@ -245,14 +251,13 @@ class TestGfx942DenseSupportGates(unittest.TestCase):
             self.assertTrue(ok, why)
 
     def test_rejects_a_partial_tile_and_names_the_length(self):
-        """The default spec sets ragged=True for any self-attention length that is
-        not a tile multiple. The kernel must decline, not select-then-fail.
+        """gfx942 has no partial-tile path, so the default spec refuses any length
+        that is not a tile multiple. The kernel must decline, not select-then-fail.
         Capability cannot see this one: it is a property of the BUILT spec, so
-        it stays in the predicate. The graph is not ragged, so the reason names
-        the length and the tile instead of saying "ragged"."""
+        it stays in the predicate. The reason names the length and the tile."""
         # The default tile depends on the shape (128 rows when the 256-row grid
-        # would leave CUs idle), so the expected tile is read from the default spec
-        # the factory builds (dispatch refuses it, so it cannot come from dispatch).
+        # would leave CUs idle), so the expected tile is the factory's own pick (the
+        # spec is refused, so it cannot be read back from a built spec).
         # 1088 is a block_n multiple, so only the query length is named there. It is
         # partial at either row count (1152 = 9 x 128 is whole at 128 rows and would
         # stop pinning the tile if the pick moved). 500 takes the 128-row tile.
@@ -261,23 +266,20 @@ class TestGfx942DenseSupportGates(unittest.TestCase):
             for seqlen in (1088, 1000, 500):
                 with self.subTest(seqlen=seqlen):
                     req = _req(seqlen_q=seqlen, seqlen_k=seqlen)
-                    spec = tuned_base_spec(req)
-                    tiles.add((spec.block_m, spec.block_n))
-                    self.assertNotEqual(seqlen % spec.block_m, 0)
+                    block_m, block_n = _default_block_m(req), _DENSE_BLOCK_N
+                    tiles.add((block_m, block_n))
+                    self.assertNotEqual(seqlen % block_m, 0)
                     ok, why = _candidate().admits(req)
                     self.assertFalse(ok)
                     self.assertNotIn("capability", why)
-                    self.assertNotIn("ragged", why)
                     self.assertIn(
-                        f"seqlen_q {seqlen} is not a multiple of block_m "
-                        f"{spec.block_m}",
+                        f"seqlen_q {seqlen} is not a multiple of block_m {block_m}",
                         why,
                     )
                     kv_part = (
-                        f"seqlen_kv {seqlen} is not a multiple of block_n "
-                        f"{spec.block_n}"
+                        f"seqlen_kv {seqlen} is not a multiple of block_n {block_n}"
                     )
-                    if seqlen % spec.block_n:
+                    if seqlen % block_n:
                         self.assertIn(kv_part, why)
                     else:
                         self.assertNotIn("seqlen_kv", why)
@@ -750,7 +752,7 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
                         list(specs[0].runtime_kernarg_fields),
                     )
 
-        # Baked control on gfx950: the ragged persistent body there declares no shape
+        # Baked control on gfx950: the gqa_pair persistent body there declares no shape
         # params, so heads and seqlens stay in the symbol and split identity. (The
         # dispatched gfx950 persistent spec is on the runtime path like gfx942's.)
         from kernels.gfx950.attention_dense import (
@@ -765,8 +767,15 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
             "gfx950_dense_persist",
         ).kernel_spec
         self.assertTrue(dispatched.persistent and dispatched.runtime_shape)
-        baked = [
-            Gfx950AttentionDenseSpec(
+        # gqa_pair needs an even GQA ratio and one CTA per work item.
+        shapes = [
+            {"batch": b, "nhead_q": hq, "nhead_k": hk}
+            for b in (1, 2, 4)
+            for hq, hk in ((128, 8), (48, 8), (32, 16))
+        ]
+        baked = []
+        for kw in shapes:
+            spec_kw = dict(
                 batch=kw["batch"],
                 seqlen_q=2048,
                 seqlen_kv=2048,
@@ -775,13 +784,17 @@ class TestGfx942DenseSpecIdentity(unittest.TestCase):
                 head_size=128,
                 causal=True,
                 dtype="bf16",
-                persistent=True,
-                ragged=True,
-                num_persistent=256,
-                persist_decode="qb_major",
             )
-            for kw in shapes
-        ]
+            baked.append(
+                Gfx950AttentionDenseSpec(
+                    **spec_kw,
+                    persistent=True,
+                    num_persistent=gqa_pair_num_persistent(
+                        Gfx950AttentionDenseSpec(**spec_kw)
+                    ),
+                    persist_decode="gqa_pair",
+                )
+            )
         self.assertTrue(all(s.persistent and not s.runtime_shape for s in baked))
         by_heads: dict[tuple[int, int], set[str]] = {}
         for kw, s in zip(shapes, baked):

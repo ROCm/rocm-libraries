@@ -36,7 +36,7 @@ excludes them, and one compiled binary therefore serves every shape and head cou
 [runtime param field](../../../../../platform/dsl_docs/instances/attention.md#runtime-param-fields)).
 The persistent body also takes a host-computed fast-division magic/shift pair per
 work-decode divisor, so its grid-stride decode does no runtime division.
-Sub-modes that still bake the shape into the body — ragged, varlen, paged, moving
+Sub-modes that still bake the shape into the body — varlen, paged, moving
 bottom-right causal, and the `gqa_pair` / `gqa_pair_2phase` persistent orders (their
 workgroup count is a formula of the shape) — keep per-shape identity. Baked grid kernels
 still take batch and both seqlens as parameters; that ABI does not make a baked
@@ -46,7 +46,7 @@ Q, K, V and O are logical `[B, S, H, D]` views of any storage layout the host ad
 through the twelve [launch-time stride arguments](../../../../../platform/dsl_docs/instances/attention.md#launch-time-strides) (that section
 owns the contract and the admission rules). On gfx950 the grid body, its KV-segment form,
 the persistent body in every order that reads the runtime shape, and the wide-DMA form read
-them; the `gqa_pair` orders, the fp8 K/V-cache bodies, ragged, varlen and paged specs, and
+them; the `gqa_pair` orders, the fp8 K/V-cache bodies, varlen and paged specs, and
 the additive-bias bodies launch packed tensors only.
 
 Tile/resource knobs are `block_n`, `waves_per_eu`, and `lds_k_group_pad`;
@@ -102,7 +102,7 @@ per-row 32-bit DMA layout into FlyDSL-compatible slabs:
 - IGLP-1 instead of the narrow path's manual scheduling directives.
 
 The dispatcher enables it for aligned persistent causal D128/BN64 fp16 and bf16
-shapes without sliding windows, sinks, or ragged lengths, whatever the block
+shapes without sliding windows or sinks, whatever the block
 order.
 
 ## Measured (gfx950, bf16, D=128, Hq=128, Hkv=8, causal, Sq=8192)
@@ -228,7 +228,7 @@ result = run_attention_dense_torch(
 ```
 
 Statistics use natural logarithms and FP32, not the output tensor's layout:
-fixed-length, fixed ragged, and paged queries use contiguous `[B, Hq, Sq, 1]`;
+fixed-length (any length) and paged queries use contiguous `[B, Hq, Sq, 1]`;
 packed queries use contiguous `[Tq, Hq, 1]` in packed Q order. The LSE buffer must
 share the inputs' device and must not overlap inputs, output, sinks, or metadata.
 With `emit_lse=True`, `lse` is required; with the flag disabled, supplying it is
@@ -240,7 +240,7 @@ row writes zero output and `LSE=sink`. Nonempty rows write the same `O` bits as
 the LSE-off kernel.
 
 This opt-in covers the existing legal gfx950 dense modes: ordinary/persistent,
-fp16/bf16, D64/D128, head sharing, supported masks/windows, fixed ragged, paged,
+fp16/bf16, D64/D128, head sharing, supported masks/windows, any fixed length, paged,
 aligned packed inputs, sinks, and supported wide-load variants. Existing mode
 restrictions still apply. Enabled packed inputs require same-device int32
 cumulative offsets of length `B+1`, monotone from zero to each packed extent.
@@ -292,7 +292,7 @@ run_attention_dense_torch(
   in-sequence position, so the offsets are always checked (a device sync; see the
   packed-offset rules above).
 - **Composes with** every mask (none, top-left and bottom-right causal, sliding window,
-  lookahead), fixed ragged, packed varlen, sinks and LSE, fp16/bf16, D64/D128.
+  lookahead), any fixed length, packed varlen, sinks and LSE, fp16/bf16, D64/D128.
 - **Strides.** The D128 bias body with LSE already sits at the 256-VGPR budget (it
   keeps its bias loads scalar because the 4-wide ones spill), so the stride arithmetic
   a strided bias body needs may not fit there.
@@ -340,7 +340,7 @@ For bottom-right masking, set `mask_type=AttentionMaskType.BOTTOM_RIGHT_CAUSAL`
 algorithm of this standalone gfx950 dense path admits it; the persistent
 candidates reject it. Equal lengths preserve the equivalent top-left path.
 `TOP_LEFT_CAUSAL` (unshifted `key_pos <= query_pos`) is served on gfx950 for
-unequal Q/K lengths too, including non-tile-aligned (ragged) lengths in both
+unequal Q/K lengths too, including lengths off the tile in both
 directions (`seqlen_q < seqlen_k` and `seqlen_q > seqlen_k`).
 
 **The attention band.** `algorithm="auto"` uses the unified 2D/3D paths or their
@@ -381,8 +381,8 @@ the launcher rejects a keyless-window sequence on the host there instead of zero
 it (a sequence with queries and no keys is rejected in every packed launch).
 
 The standalone dense kernel (`algorithm="attention_dense_grid"` / `"attention_dense_persist"`) implements the same band
-on the top-left diagonal -- full attention (including ragged cross-attention
-`seqlen_q != seqlen_k`), left-only / two-sided windows and lookahead, in both the
+on the top-left diagonal -- full attention (including cross-attention
+`seqlen_q != seqlen_k` at any lengths), left-only / two-sided windows and lookahead, in both the
 grid and persistent algorithms (kernel names `_full`, `_causal`, `_swa<W>`, `_rb<R>`).
 It does not implement a window or lookahead at bottom-right alignment with
 `seqlen_q != seqlen_k`; that request is rejected with a reason, and `algorithm="auto"`
@@ -481,7 +481,7 @@ original sweep result.
    and improve per-sequence load balance across workgroups so short and long
    sequences in a batch don't serialize.
 3. **Launch-time strides: the open items.** Serve the strides in the bodies that
-   still ignore them: additive bias, fp8 K/V-cache, ragged, varlen and paged, and
+   still ignore them: additive bias, fp8 K/V-cache, varlen and paged, and
    `gqa_pair` orders;
    port the scalar LDS-DMA destination to the non-wide persistent bodies; find what
    the stride addressing costs in the persistent bodies (the D64 64/8-head shapes

@@ -164,7 +164,6 @@ const IntField k_int_fields[] = {
 };
 const BoolField k_bool_fields[] = {
     {"causal", &rocke_attention_dense_spec_t::causal},
-    {"ragged", &rocke_attention_dense_spec_t::ragged},
     {"varlen", &rocke_attention_dense_spec_t::varlen},
     {"persistent", &rocke_attention_dense_spec_t::persistent},
     {"interleave", &rocke_attention_dense_spec_t::interleave},
@@ -375,8 +374,7 @@ bool json_traits(const jd_val_t* h,
     t->num_nonpersist_decodes = static_cast<size_t>(nonpersist_list->arr_len);
     return (t->type_name = rocke_jstr(rocke_jget(h, "type_name"))) != nullptr
            && json_bool(rocke_jget(h, "supports_noncausal_window"), &t->supports_noncausal_window)
-           && json_bool(rocke_jget(h, "supports_noncausal_cross_length_ragged"),
-                        &t->supports_noncausal_cross_length_ragged);
+           && json_bool(rocke_jget(h, "has_runtime_tail"), &t->has_runtime_tail);
 }
 
 void check_vectors()

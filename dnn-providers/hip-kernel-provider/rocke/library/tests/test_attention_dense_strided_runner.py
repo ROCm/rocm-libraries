@@ -6,7 +6,7 @@
 Every dense body takes 12 trailing stride kernargs. The gfx942 grid, KV-segment
 and persistent bodies and the gfx950 grid, KV-segment, persistent and wide-DMA
 bodies read them (``body_serves_strides`` True); the gfx950 ``gqa_pair`` orders,
-ragged and varlen specs, the gfx942 KDB/VPF pipeline and the additive-bias bodies of
+varlen specs, the gfx942 KDB/VPF pipeline and the additive-bias bodies of
 both do not, so their runners launch packed ``[B, S, H, D]`` tensors only. These tests
 drive the runners with host-only views (the strides, base address and device the
 admission reads, and the ``array_info`` the bias, sinks and LSE checks read) and a
@@ -421,33 +421,22 @@ def test_packed_fp8_kv_tensors_pass_admission_at_the_fp8_numeric_shapes(case):
     assert strides == packed_launch_strides(spec)
 
 
-@pytest.mark.parametrize(
-    ("body", "field"),
-    [("grid", "ragged"), ("grid", "varlen"), ("persistent", "ragged")],
-    ids=lambda v: f"gfx950-{v}" if v in ("grid", "persistent") else v,
-)
-def test_a_gfx950_spec_with_per_sequence_or_partial_extents_stays_packed_only(
-    body, field
-):
-    """Ragged and varlen specs bound K/V by partial tiles or per-sequence offsets,
-    not by a dense slab: the grid body ignores their strides and the runner admits
-    packed tensors only, so a head-major view is refused with its reason."""
-    spec = dataclasses.replace(_spec(f"gfx950-{body}"), **{field: True})
+def test_a_gfx950_varlen_spec_stays_packed_only():
+    """A varlen spec bounds K/V by per-sequence offsets, not by a dense slab: the
+    grid body ignores its strides and the runner admits packed tensors only, so a
+    head-major view is refused with its reason."""
+    spec = dataclasses.replace(_spec("gfx950-grid"), varlen=True)
     assert k950.body_serves_strides(spec) is False
     views = _packed_views(spec)
-    if field == "varlen":
-        # Packed [total_tokens, H, D] storage: any tensor that is not contiguous is
-        # refused by the varlen branch of the admission.
-        shape = (spec.batch * spec.seqlen_q, spec.num_query_heads, spec.head_size)
-        views["q"] = _View(
-            shape,
-            (spec.head_size * 2 * spec.num_query_heads, spec.head_size * 2, 1),
-            _ADDRESSES["q"],
-        )
-        refusal = "q is not packed: a varlen or paged body reads contiguous storage"
-    else:
-        views["q"] = _bhsd_view(views["q"])
-        refusal = _packed_only_refusal(spec, "q", views["q"])
+    # Packed [total_tokens, H, D] storage: any tensor that is not contiguous is
+    # refused by the varlen branch of the admission.
+    shape = (spec.batch * spec.seqlen_q, spec.num_query_heads, spec.head_size)
+    views["q"] = _View(
+        shape,
+        (spec.head_size * 2 * spec.num_query_heads, spec.head_size * 2, 1),
+        _ADDRESSES["q"],
+    )
+    refusal = "q is not packed: a varlen or paged body reads contiguous storage"
     with pytest.raises(ValueError, match=refusal):
         admit_dense_launch_strides(spec, **views, serves_strides=False)
 

@@ -113,7 +113,6 @@ struct DenseSpec
                    text("pv_loop_order", spec.pv_loop_order, true)};
         field("causal", b.causal);
         field("sliding_window", b.sliding_window);
-        field("ragged", b.ragged);
         field("varlen", b.varlen);
         field("block_m", b.block_m);
         field("block_n", b.block_n);

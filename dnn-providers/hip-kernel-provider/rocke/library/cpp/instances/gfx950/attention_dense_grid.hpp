@@ -31,8 +31,9 @@ struct Grid
     int n_per, n_ktiles, K_GROUP, LOOP_VMCNT, PV_PRIORITY, PV_FENCE_MASK, IGLP;
     int64_t DIAG_TILES;
     LdsDmaDwords DMA_DWORDS;
-    bool runtime_shape, causal, RAGGED, varlen, KV_FP8, WINDOW_EMPTY, EMPTY_ROWS;
-    bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE, USE_BIAS, STRIDED;
+    bool runtime_shape, causal, varlen, KV_FP8, WINDOW_EMPTY, EMPTY_ROWS;
+    // TAIL: the partial-tile tail (grid_has_tail); Q_TAIL: its query side alone.
+    bool TAIL, Q_TAIL, use_sinks, PV_FENCE, LAZY_RESCALE, USE_BIAS, STRIDED;
     double LAZY_THRESHOLD;
     Type dtype, kv_dtype;
 
@@ -52,17 +53,18 @@ struct Grid
     // (batch, head) slab bases and each tensor's own token stride.
     V wave_s = nullptr, q_slab = nullptr, k_slab = nullptr, v_slab = nullptr, o_slab = nullptr;
     V s_q = nullptr, s_k = nullptr, s_v = nullptr, s_o = nullptr;
-    // Bias on: the lane's bias row, the log2 e constant, the floor, and (ragged
-    // only) whether the lane's query row is a real one.
-    V bias_row = nullptr, bias_log2e = nullptr, bias_row_ok = nullptr;
+    // Bias on: the lane's bias row, the log2 e constant and the floor.
+    V bias_row = nullptr, bias_log2e = nullptr;
     rocke_bias_floor_t bias_floor{};
 
     // Staged K/V, lane-local Q fragments, and loop bounds.
     V K_lds, V_lds, k_lane_grp, k_sub_col, k_rsrc, v_rsrc, k_num_records, v_num_records;
+    // The K/V bases the scalar_dma_offset loads rebase (the bias body's per batch).
+    V k_buf = nullptr, v_buf = nullptr;
     V zero_soff, K_lds_addr, V_lds_addr, pg_seq_base, pg_n_pages;
     std::array<V, max_head_size / 16> q_packs;
     int K_BYTES_PER_BUF, K_GROUP_BYTES, V_BYTES_PER_BUF, V_GROUP_BYTES, ROWS_PER_WAVE;
-    V start_tile, n_upper, seg_lo1, seg_hi;
+    V start_tile, n_upper, seg_lo1, seg_hi, n_full = nullptr;
     // Strided bodies: each wave's first DMA-group byte offset in a K / V buffer (an
     // SGPR value; V shares K's when the group sizes match) and the per-lane parts of
     // the K / V tile loads.
@@ -78,9 +80,9 @@ struct Grid
     void prepare_loads();
     void load_tile(V buf_val, V tile_idx);
     Scores do_qk(V kbuf);
-    void do_mask(Scores&, V tile_idx, bool lower = false, bool upper = true);
+    void do_mask(Scores&, V tile_idx, bool lower = false, bool upper = true, bool kbound = false);
     void do_kbound_mask(Scores&, V tile_idx);
-    void add_bias(Scores&, V tile_idx);
+    void add_bias(Scores&, V tile_idx, bool kbound = false);
     V p_exp(V s, V neg_m);
     std::tuple<V, V, V> softmax_max(const Scores&, V m);
     Packs relayout_p(const Scores&);

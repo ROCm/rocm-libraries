@@ -395,11 +395,10 @@ def _dense_auto_route(
     :func:`.candidate._dense_packed_precheck`).
 
     Returns ``(pinned request or None, refusals)``. ``refusals`` maps each
-    dense candidate's reason to the candidates that gave it, and is filled only
-    for a ``layout='ragged'`` request no dense candidate admits: the caller
-    raises it once the registry has found nothing either (see
-    :func:`dispatch_attention`), so a non-dense candidate that serves the
-    request is never shadowed.
+    dense candidate's reason to the candidates that gave it, and is filled when
+    no dense candidate admits the request: the caller raises it once the
+    registry has found nothing either (see :func:`dispatch_attention`), so a
+    non-dense candidate that serves the request is never shadowed.
 
     The dense kernels read ``[B, S, H, D]`` tensors (any strides the runner
     admits, see :func:`kernels.common._attention_dense_strides.dense_strides_admit`),
@@ -426,7 +425,7 @@ def _dense_auto_route(
         if admitted:
             return pinned, {}
         refusals.setdefault(why, []).append(name)
-    return None, refusals if layout == "ragged" else {}
+    return None, refusals
 
 
 def dispatch_attention(
@@ -443,8 +442,8 @@ def dispatch_attention(
     spec (see :func:`_dense_auto_route`). A single-row ``layout='dense'``
     request on gfx942/gfx950 gets the strided split-KV decode kernel; decode
     routing is for ``layout='dense'`` only, and a single-row packed request
-    (``layout='ragged'``) is refused. A ragged request no candidate serves
-    raises ``ValueError`` with the dense candidates' reasons. Otherwise a tuned
+    (``layout='ragged'``) is refused. A dense or ragged request no candidate
+    serves raises ``ValueError`` with the dense candidates' reasons. Otherwise a tuned
     kernel -- a dense candidate or a unified tuning geometry -- is selected only
     by pinning ``algorithm`` + ``spec_id``; ``tuning_id`` (with the knobs
     recorded next to it in ``tuning_knobs``) then names one configuration of
@@ -468,7 +467,7 @@ def dispatch_attention(
         if not dense_refusals:
             raise
         raise ValueError(
-            "no dense candidate admits this layout='ragged' request: "
+            f"no dense candidate admits this layout={req.layout!r} request: "
             + "; ".join(
                 f"{', '.join(names)}: {why}" for why, names in dense_refusals.items()
             )

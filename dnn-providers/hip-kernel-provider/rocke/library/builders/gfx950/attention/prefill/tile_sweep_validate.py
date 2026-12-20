@@ -58,7 +58,6 @@ def spec_for(shape, block_m: int, block_n: int):
         block_m=block_m,
         block_n=block_n,
         persistent=False,
-        ragged=(sq % block_m != 0 or sk % block_n != 0),
     )
 
 
@@ -74,11 +73,10 @@ def shape_id(shape) -> str:
 def divides(shape, block_m: int, block_n: int) -> bool:
     """Whether the catalog can serve ``shape`` at this tile.
 
-    A tile that does not divide both lengths builds a ragged kernel, and ragged
-    specs bake the shape, so they are one kernel per shape rather than one per
-    tile and none are in the 52-kernel catalog. The engine enforces the same
-    rule (``tileDivides``), so a non-dividing tile is not a slow choice, it is
-    not a choice at all.
+    The engine refuses a tile that does not divide both lengths
+    (``tileDivides``), so a non-dividing tile is not a slow choice, it is not a
+    choice at all. The kernel itself serves such a length (its partial-tile
+    tail); ``--partial-tiles`` builds those pairs too.
     """
     return (
         int(shape["seqlen_q"]) % block_m == 0 and int(shape["seqlen_kv"]) % block_n == 0
@@ -86,7 +84,7 @@ def divides(shape, block_m: int, block_n: int) -> bool:
 
 
 def validate(
-    shapes, *, compile_kernels: bool, arch: str = "gfx950", ragged: bool = False
+    shapes, *, compile_kernels: bool, arch: str = "gfx950", partial_tiles: bool = False
 ):
     """Build (and optionally compile) every servable (shape, tile).
 
@@ -116,9 +114,9 @@ def validate(
             continue
         for block_m, block_n in tiles:
             record = {"shape": shape_id(shape), "tile": f"{block_m}x{block_n}"}
-            if not ragged and not divides(shape, block_m, block_n):
+            if not partial_tiles and not divides(shape, block_m, block_n):
                 record["status"] = "skipped"
-                record["detail"] = "tile does not divide the shape (ragged)"
+                record["detail"] = "tile does not divide the shape"
                 yield record
                 continue
             try:
@@ -142,7 +140,7 @@ def provisional_grid():
     """A stratified grid to work with until the canonical suite is available.
 
     Spans both head sizes, both dtypes, both masks, GQA ratios from 1 to 8, and
-    sequence lengths that straddle the tile multiples (so the ragged path is
+    sequence lengths that straddle the tile multiples (so the partial-tile tail is
     covered) and the grid-fill boundary the heuristic is expected to turn on.
     """
     shapes = []
@@ -191,7 +189,7 @@ def main(argv=None) -> int:
     ap.add_argument("--output-jsonl", default="", help="write one record per line")
     ap.add_argument("--limit", type=int, default=0, help="first N shapes only")
     ap.add_argument(
-        "--ragged",
+        "--partial-tiles",
         action="store_true",
         help="also build tiles that do not divide the shape; the catalog ships none",
     )
@@ -218,7 +216,7 @@ def main(argv=None) -> int:
             shapes,
             compile_kernels=not args.no_compile,
             arch=args.arch,
-            ragged=args.ragged,
+            partial_tiles=args.partial_tiles,
         ):
             if out is not None:
                 out.write(json.dumps(record) + "\n")

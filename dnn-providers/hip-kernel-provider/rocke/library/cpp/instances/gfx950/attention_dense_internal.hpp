@@ -61,6 +61,10 @@ bool reads_dense_strides(const Spec& s);
 // _dense_row_offset: slab-relative element offset of row qb * block_m + 32 * wave
 // + lane_row; the query tile start goes through a scalar register.
 V dense_row_offset(Builder* b, V token_stride, V lane_row, V qb, int block_m, V wave);
+// _strided_q_row_clamped: dense_row_offset of a strided Q row, with rows past
+// seqlen_q clamped to the last row so their loads stay in the slab.
+V strided_q_row_clamped(
+    Builder* b, V token_stride, V lane_row, V qb, int block_m, V wave, V seqlen_q);
 // _dense_kv_lane_offsets and _dense_kv_lane_offsets_wide: the per-lane K and V
 // element offsets of a workgroup's first DMA issue, computed once per workgroup.
 struct KvLaneOffsets

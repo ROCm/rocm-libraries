@@ -3,8 +3,8 @@
 
 """Host-side contract of the gfx950 dense kernel's additive bias: the spec field and
 its refusals, the kernel name and cache identity, the kernel-param / launcher ABI, the
-runner's bias validation, the dispatcher wiring and the bias load shape (vector on
-the aligned body, scalar on the ragged one). No GPU; the numerics are
+runner's bias validation, the dispatcher wiring and the bias load shape (vector in
+the whole-tile KV loops, scalar for D128 with LSE). No GPU; the numerics are
 ``test_attention_dense_bias_gfx950_gpu.py``.
 """
 
@@ -54,7 +54,6 @@ _MODES = {
     "d64_fp16": {"head_size": 64, "dtype": "fp16"},
     "window": {"sliding_window": 128},
     "bottom_right": {"seqlen_kv": 1024, "causal_bottom_right": True},
-    "ragged": {"seqlen_q": 500, "seqlen_kv": 700, "ragged": True},
     "varlen": {"varlen": True},
     "sinks": {"use_sinks": True},
     "lse": {"emit_lse": True},
@@ -84,7 +83,7 @@ def test_kernel_params_match_the_launcher_signature(mode):
 
 
 # The modes whose body keeps packed addressing with the bias off too.
-_PACKED_MODES = ("ragged", "varlen")
+_PACKED_MODES = ("varlen",)
 
 
 @pytest.mark.parametrize("mode", list(_MODES))
@@ -123,13 +122,12 @@ _BIAS_X4_AT = re.compile(
 
 
 @pytest.mark.parametrize("mode", list(_MODES))
-def test_the_aligned_body_reads_the_bias_four_keys_per_element_aligned_load(mode):
-    """The non-ragged body reads the bias with one <4 x float> load per four keys,
+def test_the_whole_tile_kv_loops_read_the_bias_four_keys_per_element_aligned_load(mode):
+    """The whole-tile KV loops read the bias with one <4 x float> load per four keys,
     element-aligned only (the host contract promises no 16-byte alignment), all
     from ONE pointer per KV tile at constant element offsets 0, 8, ... (so the
-    backend folds them into load immediates); the ragged body keeps masked scalar
-    loads, the D128 LSE body plain scalar ones (the vector form would spill it),
-    and bias off emits no such load."""
+    backend folds them into load immediates); the D128 LSE body keeps plain scalar
+    ones (the vector form would spill it), and bias off emits no such load."""
     from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def llvm(spec):
@@ -142,7 +140,7 @@ def test_the_aligned_body_reads_the_bias_four_keys_per_element_aligned_load(mode
     spec = _bias(_MODES[mode])
     ll = llvm(spec)
     aligns = _BIAS_X4_LOAD.findall(ll)
-    if spec.ragged or (spec.emit_lse and spec.head_size == 128):
+    if spec.emit_lse and spec.head_size == 128:
         assert aligns == []
     else:
         assert aligns and set(aligns) == {"4"}
@@ -160,69 +158,6 @@ def test_the_aligned_body_reads_the_bias_four_keys_per_element_aligned_load(mode
     assert _BIAS_X4_LOAD.findall(llvm(replace(spec, use_additive_bias=False))) == []
 
 
-# One masked bias load of the ragged body: the element index is clamped to 0 where the
-# lane is out of range, and the loaded value is replaced by 0.0 under the same
-# condition.
-_MASKED_BIAS_LOAD = re.compile(
-    r"%(?P<idx>[\w.]+) = select i1 %(?P<c>[\w.]+), i32 %[\w.]+, i32 0\n"
-    r"\s*%(?P<gep>[\w.]+) = getelementptr inbounds float, ptr addrspace\(1\) "
-    r"%additive_bias_ptr, i32 %(?P=idx)\n"
-    r"\s*%(?P<ld>[\w.]+) = load float, ptr addrspace\(1\) %(?P=gep), align 4\n"
-    r"\s*%[\w.]+ = select i1 %(?P=c), float %(?P=ld), float 0x0000000000000000\n"
-)
-# A scalar bias load's address: a float GEP straight off the bias kernarg (the vector
-# form goes through the byte GEP of ``_BIAS_TILE_PTR``).
-_BIAS_SCALAR_GEP = re.compile(
-    r"getelementptr inbounds float, ptr addrspace\(1\) %additive_bias_ptr"
-)
-
-# The ragged modes whose bias loads are counted: the plain one, and one at a second
-# head size and dtype with LSE.
-_RAGGED_MODES = {
-    "ragged": _MODES["ragged"],
-    "ragged_d64_fp16_lse": {
-        **_MODES["ragged"],
-        "head_size": 64,
-        "dtype": "fp16",
-        "emit_lse": True,
-    },
-}
-
-
-def _assert_every_bias_load_is_masked(spec):
-    """Every scalar load off the bias pointer in ``spec``'s lowered (ragged) kernel is
-    ``select(c, index, 0)``, a load, ``select(c, value, 0.0)`` with one condition ``c``
-    per load, and ``c`` is ``row < seqlen_q and key < seqlen_kv``: a lane past the last
-    query row or key of a partial tile reads element 0 (always in range) and adds
-    nothing. The body has no vector bias load."""
-    from rocke.core.lower_llvm import lower_kernel_to_llvm
-
-    assert spec.ragged
-    ll = lower_kernel_to_llvm(
-        build_attention_dense(spec, arch="gfx950"), arch="gfx950", llvm_flavor="llvm22"
-    )
-    loads = _BIAS_SCALAR_GEP.findall(ll)
-    masked = list(_MASKED_BIAS_LOAD.finditer(ll))
-    assert loads and len(masked) == len(loads)
-    assert _BIAS_X4_LOAD.findall(ll) == []
-    # A mask that kept only one bound, or loosened one, has the load shape above too.
-    defs = dict(re.findall(r"%(\S+) = (.+)\n", ll))
-    bounds = {f"icmp slt i32 %v, {spec.seqlen_q}", f"icmp slt i32 %v, {spec.seqlen_kv}"}
-    for m in masked:
-        cond = defs.get(m["c"], "<not an instruction>")
-        both = re.fullmatch(r"and i1 %([\w.]+), %([\w.]+)", cond)
-        assert both, f"%{m['c']} = {cond}"
-        assert {re.sub(r"%[\w.]+", "%v", defs[x]) for x in both.groups()} == bounds
-
-
-@pytest.mark.parametrize("mode", list(_RAGGED_MODES))
-def test_the_ragged_body_masks_every_bias_load(mode):
-    """A lane past the last query row or key of a partial tile must not read the bias
-    out of range; see ``_assert_every_bias_load_is_masked``. The body has no unmasked
-    or vector bias load."""
-    _assert_every_bias_load_is_masked(_bias(_RAGGED_MODES[mode]))
-
-
 def _ll_float(x):
     """``x`` as an fp32 constant in LLVM IR text (the double's hex)."""
     import struct
@@ -231,7 +166,7 @@ def _ll_float(x):
     return "0x%016X" % struct.unpack("<Q", struct.pack("<d", f32))[0]
 
 
-@pytest.mark.parametrize("mode", ["default", "ragged", "lse", "lse_d64", "d64_fp16"])
+@pytest.mark.parametrize("mode", ["default", "lse", "lse_d64", "d64_fp16"])
 def test_the_bias_floor_lets_minus_inf_and_nan_through(mode):
     """A finite bias is raised to the floor as ``max(vq, fma(v, 0, floor_q))`` with
     ``vq = v * log2e / 4``: the fma is NaN for -inf and NaN, and ``maxnum`` returns
@@ -440,42 +375,6 @@ def test_a_bias_request_for_paged_kv_is_refused_by_the_grid_candidate():
     attention_tuning_spec(_request(), "gfx950_dense_grid")
     with pytest.raises(PinRefused, match=r"not supported with paged K/V"):
         attention_tuning_spec(_request(**paged), "gfx950_dense_grid")
-
-
-@pytest.mark.parametrize(
-    "spec_kw, request_kw, message",
-    [
-        (
-            {"seqlen_q": 500},
-            {"seqlen_q": 500},
-            r"seqlen_q must be a multiple of block_m",
-        ),
-        (
-            {"seqlen_kv": 700},
-            {"seqlen_k": 700},
-            r"seqlen_kv must be a multiple of block_n",
-        ),
-    ],
-    ids=["q", "kv"],
-)
-def test_a_partial_tile_is_served_by_a_ragged_bias_spec_only(
-    spec_kw, request_kw, message
-):
-    """The aligned body adds the bias with no mask, so it is only right on whole tiles:
-    a spec that is not ragged yet leaves a partial tile is refused when it is built
-    (the rule is the shared spec's, with or without the bias). The dispatcher sets
-    ``ragged`` for such a request, and the ragged body it gets masks its bias loads."""
-    from dispatch.attention import attention_tuning_spec
-
-    with pytest.raises(ValueError, match=message):
-        replace(_BASE, **spec_kw)
-    with pytest.raises(ValueError, match=message):
-        _bias(spec_kw)
-    spec = attention_tuning_spec(
-        _request(**request_kw), "gfx950_dense_grid"
-    ).kernel_spec
-    assert spec.use_additive_bias
-    _assert_every_bias_load_is_masked(spec)
 
 
 def test_the_kv_segment_knob_is_out_of_scope_with_a_bias():

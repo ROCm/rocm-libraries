@@ -153,7 +153,6 @@ DENSE_PROBLEM_FIELDS = frozenset(
         "causal",
         "dtype",
         "sliding_window",
-        "ragged",
         "varlen",
         "paged",
         "block_size",

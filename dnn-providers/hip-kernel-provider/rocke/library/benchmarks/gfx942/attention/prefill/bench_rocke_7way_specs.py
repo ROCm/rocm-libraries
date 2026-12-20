@@ -182,7 +182,6 @@ A_COMMON = dict(
     num_kv_blocks=0,
     num_query_heads=32,
     paged=False,
-    ragged=False,
     sliding_window=0,
     use_sinks=False,
     varlen=False,

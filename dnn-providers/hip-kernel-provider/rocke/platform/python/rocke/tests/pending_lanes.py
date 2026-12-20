@@ -1452,6 +1452,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
         "library/tests/test_attention_dense_bias_gfx950_gpu.py",
         "library/tests/test_attention_dense_gfx950_numeric.py",
+        "library/tests/test_attention_dense_gfx950_tail_gpu.py",
         "library/tests/test_attention_dense_strided_numeric.py",
         "library/tests/test_attention_kv_tail_numeric.py",
         "library/tests/test_attention_tiled_2d_gfx950_biased_numeric.py",

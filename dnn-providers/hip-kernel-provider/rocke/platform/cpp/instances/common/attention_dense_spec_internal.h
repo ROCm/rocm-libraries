@@ -5,6 +5,8 @@
 
 #include "rocke/instance_attention_dense_spec.h"
 
+#include <string>
+
 /* Per-spec storage hooks. The public base C API uses two-byte K/V and no
  * storage name token; a concrete spec supplies its own answers here. */
 namespace rocke_dense_detail
@@ -25,6 +27,8 @@ bool preflight(const rocke_attention_dense_spec_t* s,
                const void* ctx,
                char* reason,
                size_t cap);
+/* Which sequence length leaves a partial tile (empty when none does). */
+std::string partial_tile_reason(const rocke_attention_dense_spec_t* s);
 rocke_status_t kernel_name(const rocke_attention_dense_spec_t* s,
                            const rocke_attention_dense_name_parts_t* np,
                            const char* kv_storage_token,

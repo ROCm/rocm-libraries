@@ -223,8 +223,7 @@ def tuned_base_spec(req: AttentionRequest):
     """The default ``Gfx942AttentionDenseSpec`` for ``req``.
 
     The gfx942 twin of ``gfx950_dense._base_spec``. The persistent grid turns on
-    at D128, and non-tile-multiple self-attention lengths take the on-chip
-    ragged path. ``req.use_attn_bias`` turns on the kernel's additive bias (fp32
+    at D128. ``req.use_attn_bias`` turns on the kernel's additive bias (fp32
     only); the bias requests :func:`_serves_bias_geometry` accepts take the
     geometry of :func:`_bias_geometry_spec`, and every other one the default
     geometry, on the grid it selects (the persistent grid serves the bias too). A
@@ -365,10 +364,6 @@ def _make_spec(
     head_size = int(req.hdim_q)
     dtype = req.dtype.lower()
     mask_type = _parse_attention_mask_type(req.mask_type)
-    # on-chip ragged padding for ragged self-attention lengths (seqlen_q==seqlen_kv,
-    # not a block_m/block_n multiple). Cross-attention ragged is left to the
-    # validator.
-    ragged = (sq == sk) and ((sq % bm != 0) or (sk % bn != 0))
     # Bottom-right causal with seqlen_q != seqlen_k: the same predicate the router
     # matches against ``features`` below, so a band this body cannot shift (a
     # bottom-right window) reaches ``supports_attention_dense`` and is rejected
@@ -382,9 +377,6 @@ def _make_spec(
             "gfx942 dense: cross-length NO_MASK requests are not served by the "
             "dense kernel"
         )
-    # Chunked prefill: the unmasked body loop skips the mask on every tile below
-    # the shifted diagonal.
-    diag_split = bottom_right and not ragged
     return Gfx942AttentionDenseSpec(
         batch=int(req.batch),
         seqlen_q=sq,
@@ -400,7 +392,6 @@ def _make_spec(
         num_persistent=_GFX942_NUM_PERSISTENT,
         persist_decode="auto",
         nonpersist_decode=nonpersist_decode,
-        ragged=ragged,
         sliding_window=int(req.sliding_window),
         use_sinks=bool(req.use_sinks),
         waves_per_eu=(
@@ -410,7 +401,9 @@ def _make_spec(
         ),
         emit_lse=bool(req.emit_lse),
         causal_bottom_right=bottom_right,
-        causal_diag_split=diag_split,
+        # Chunked prefill: the unmasked body loop skips the mask on every tile
+        # below the shifted diagonal.
+        causal_diag_split=bottom_right,
         window_wave_skip=window_wave_skip,
         use_additive_bias=req.use_attn_bias,
         **dense_paged_fields(req),

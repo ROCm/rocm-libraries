@@ -184,8 +184,9 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
             ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with persistent=True");
         if(b.paged)
             ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with paged KV");
-        if(b.ragged)
-            ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with ragged=True");
+        const std::string partial = rocke_dense_detail::partial_tile_reason(&b);
+        if(!partial.empty())
+            ROCKE_SPEC_FAIL(reason, cap, "fp8 KV needs whole tiles: %s", partial.c_str());
         if(b.varlen)
             ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with varlen=True");
     }
@@ -206,7 +207,7 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires persistent=True");
         if(b.head_size != 128 || b.block_n != 64)
             ROCKE_SPEC_FAIL(reason, cap, "wide_lds_dma requires head_size=128 and block_n=64");
-        if(b.ragged || b.varlen || b.paged)
+        if(b.varlen || b.paged)
             ROCKE_SPEC_FAIL(
                 reason, cap, "wide_lds_dma is validated only for aligned contiguous K/V");
         if(b.lds_k_group_pad != 8 || s->lds_k_row_pad != 8 || s->lds_v_row_pad != 32)
@@ -402,7 +403,7 @@ rocke_attention_dense_traits_t rocke_gfx950_attention_dense_traits(void)
     auto t = rocke_attention_dense_traits_base();
     t.type_name = "Gfx950AttentionDenseSpec";
     t.supports_noncausal_window = true;
-    t.supports_noncausal_cross_length_ragged = true;
+    t.has_runtime_tail = true;
     t.persist_decodes = k_persist_decodes;
     t.num_persist_decodes = sizeof(k_persist_decodes) / sizeof(k_persist_decodes[0]);
     return t;
@@ -481,7 +482,7 @@ bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_den
            || count == 0)
             return false;
     }
-    return !(s->base.ragged || s->base.varlen || s->base.paged
+    return !(s->base.varlen || s->base.paged
              || (s->base.causal_bottom_right && s->base.seqlen_q != s->base.seqlen_kv));
 }
 

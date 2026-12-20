@@ -64,17 +64,17 @@ _CONFIGS = (
     dict(seqlen_q=256, causal_bottom_right=True),  # 14: moving diagonal
     dict(causal_bottom_right=True),  # 15: equal lengths, unshifted
     dict(**_EMPTY_WINDOW),  # 16
-    # ---- grid body: ragged (k-bound mask) ----
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True),  # 17
-    dict(seqlen_q=300, seqlen_kv=500, ragged=True, causal=False),  # 18
-    dict(seqlen_q=200, seqlen_kv=500, ragged=True, causal_bottom_right=True),  # 19
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, head_size=64, dtype="fp16"),
+    # ---- grid body: partial tiles (the runtime tail) ----
+    dict(seqlen_q=500, seqlen_kv=500),  # 17
+    dict(seqlen_q=300, seqlen_kv=500, causal=False),  # 18
+    dict(seqlen_q=200, seqlen_kv=500, causal_bottom_right=True),  # 19
+    dict(seqlen_q=500, seqlen_kv=500, head_size=64, dtype="fp16"),
     # ---- grid body: sinks / LSE ----
     dict(use_sinks=True),  # 21
     dict(use_sinks=True, **_EMPTY_WINDOW),  # 22
     dict(emit_lse=True),  # 23
     dict(emit_lse=True, use_sinks=True, **_EMPTY_WINDOW),  # 24
-    dict(emit_lse=True, seqlen_q=500, seqlen_kv=500, ragged=True),  # 25
+    dict(emit_lse=True, seqlen_q=500, seqlen_kv=500),  # 25
     dict(emit_lse=True, causal=False, head_size=64, dtype="fp16"),  # 26
     # ---- grid body: varlen / paged ----
     dict(varlen=True, batch=2),  # 27
@@ -113,7 +113,7 @@ _CONFIGS = (
     dict(right_bound=64, **_PERSIST),  # 58
     dict(use_sinks=True, emit_lse=True, **_PERSIST),  # 59
     dict(use_sinks=True, emit_lse=True, **_EMPTY_WINDOW, **_PERSIST),  # 60
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_PERSIST),  # 61
+    dict(seqlen_q=500, seqlen_kv=500, **_PERSIST),  # 61
     dict(head_size=64, dtype="fp16", **_PERSIST),  # 62
     dict(block_m=128, **_PERSIST),  # 63
     dict(lazy_rescale=False, **_PERSIST),  # 64
@@ -134,8 +134,8 @@ _CONFIGS = (
     dict(persist_decode="hq_minor_swz", **_PERSIST),  # 76: persistent grid
     dict(kv_segments=2, kv_storage_dtype="fp8e4m3"),  # 77: split FP8 KV
     dict(kv_storage_dtype="fp8e4m3", emit_lse=True),  # 78: FP8 KV and LSE
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, use_sinks=True),  # 79
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, emit_lse=True, **_PERSIST),  # 80
+    dict(seqlen_q=500, seqlen_kv=500, use_sinks=True),  # 79
+    dict(seqlen_q=500, seqlen_kv=500, emit_lse=True, **_PERSIST),  # 80
     # BN256 fills all eight score subtiles and all sixteen P packs in each body.
     dict(head_size=64, block_m=256, block_n=256),  # 81: ordinary
     dict(head_size=64, block_m=256, block_n=256, **_PERSIST),  # 82: persistent
@@ -143,9 +143,9 @@ _CONFIGS = (
     dict(**_BIAS),  # 83: 16-byte bias loads
     dict(emit_lse=True, **_BIAS),  # 84: D128 with LSE keeps the scalar loads
     dict(emit_lse=True, head_size=64, dtype="fp16", causal=False, **_BIAS),  # 85
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, **_BIAS),  # 86: masked loads
-    dict(seqlen_q=300, seqlen_kv=500, ragged=True, causal=False, **_BIAS),  # 87
-    dict(seqlen_q=500, seqlen_kv=500, ragged=True, emit_lse=True, **_BIAS),  # 88
+    dict(seqlen_q=500, seqlen_kv=500, **_BIAS),  # 86: masked loads
+    dict(seqlen_q=300, seqlen_kv=500, causal=False, **_BIAS),  # 87
+    dict(seqlen_q=500, seqlen_kv=500, emit_lse=True, **_BIAS),  # 88
     dict(sliding_window=256, **_BIAS),  # 89
     dict(**_EMPTY_WINDOW, **_BIAS),  # 90: keyless rows
     dict(emit_lse=True, **_EMPTY_WINDOW, **_BIAS),  # 91
@@ -156,7 +156,7 @@ _CONFIGS = (
     dict(right_bound=64, **_BIAS),  # 96
     dict(head_size=64, block_m=128, **_BIAS),  # 97: packed K row groups
     dict(causal_diag_split=False, **_BIAS),  # 98
-    # Opt-in scalar offset/mask knobs: grid & persistent, D128 & D64, window & ragged.
+    # Opt-in scalar offset/mask knobs: grid & persistent, D128 & D64, window & partial tiles.
     dict(scalar_dma_offset=True),  # 99: grid D128 scalar DMA soffset
     dict(head_size=64, scalar_dma_offset=True),  # 100: grid D64 scalar DMA soffset
     dict(scalar_dma_offset=True, **_PERSIST),  # 101: persistent D128 scalar DMA soffset
@@ -170,21 +170,19 @@ _CONFIGS = (
     dict(
         seqlen_q=500,
         seqlen_kv=500,
-        ragged=True,
         causal=False,
         scalar_mask_key=True,
-    ),  # 105: grid ragged kbound scalar mask key
+    ),  # 105: grid tail key bound, scalar mask key
     dict(
         sliding_window=256, scalar_mask_key=True, **_PERSIST
     ),  # 106: persistent window mask
     dict(
         seqlen_q=500,
         seqlen_kv=500,
-        ragged=True,
         causal=False,
         scalar_mask_key=True,
         **_PERSIST,
-    ),  # 107: persistent ragged kbound scalar mask key
+    ),  # 107: persistent tail key bound, scalar mask key
     dict(scalar_dma_offset=True, scalar_mask_key=True),  # 108: both knobs combined
     dict(
         varlen=True, batch=2, scalar_dma_offset=True
@@ -192,11 +190,10 @@ _CONFIGS = (
     dict(
         seqlen_q=500,
         seqlen_kv=500,
-        ragged=True,
         causal=False,
         scalar_dma_offset=True,
         **_PERSIST,
-    ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    ),  # 110: persistent tail scalar DMA rebase
 )
 
 

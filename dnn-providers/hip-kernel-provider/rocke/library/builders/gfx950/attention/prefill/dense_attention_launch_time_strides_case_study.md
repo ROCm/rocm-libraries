@@ -49,7 +49,7 @@ packed-QKV or batch-sliced tensor needed a copy before the launch. Now:
   destination of a `buffer_load ... lds` copy is wave-uniform. The wave's first group offset is now
   one SGPR value computed once; each copy adds a compile-time group constant to it, so the KV loop has
   no per-row VGPR and no per-row `v_readfirstlane` for the destination. Only the grid bodies that
-  read the strides take it; the packed-only grid bodies (ragged, varlen, paged, additive bias) keep
+  read the strides take it; the packed-only grid bodies (varlen, paged, additive bias) keep
   the baseline's per-row form. Of the gfx950 persistent bodies, the wide-DMA ones already formed
   this destination in a scalar register in the baseline, and the others keep the per-row form (not
   ported). The lever does not need the strides; it is part of this change because it pays for
@@ -72,7 +72,7 @@ arguments, so the kernel ABI is one; the host admits only packed tensors for the
 
 | | read the strides | packed-only |
 |---|---|---|
-| gfx950 | grid, its KV-segment form, persistent in every work order that decodes through the shape arguments, wide-DMA persistent | `gqa_pair` work orders, ragged, varlen, paged, fp8 K/V-cache and additive-bias bodies |
+| gfx950 | grid, its KV-segment form, persistent in every work order that decodes through the shape arguments, wide-DMA persistent | `gqa_pair` work orders, varlen, paged, fp8 K/V-cache and additive-bias bodies |
 | gfx942 | default grid, persistent grid, KV-segment grid | the opt-in K LDS double-buffer and V register-prefetch pipelines, compile-time-shape specs (paged), additive-bias bodies |
 
 The additive-bias bodies (`use_additive_bias`, hipDNN's `attn_mask`) are packed-only on both
@@ -638,7 +638,7 @@ This is independent of the strides and is relevant to any regeneration of these 
   copy; serving them is open work, per body family:
   - the additive-bias bodies, on both architectures;
   - the gfx950 fp8 K/V-cache bodies;
-  - the ragged, varlen and paged bodies (on gfx942, paged);
+  - the varlen and paged bodies (on gfx942, paged);
   - the gfx950 `gqa_pair` persistent work orders and the gfx942 K double-buffer and V
     register-prefetch pipelines.
 - **Trained rankers and strided graphs.** The trained rankers (UHD) of both dense engines take the
