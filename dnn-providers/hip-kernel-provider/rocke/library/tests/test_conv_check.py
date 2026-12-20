@@ -273,6 +273,11 @@ def test_skip_classification():
     assert classify_skip("rocke_library_engine is not built", local, patterns).expected
     tool = skip_until_reason(BUILD_VARIANT, reason="missing tool: llvm-objdump")
     assert classify_skip(tool, local).group == "build-variant"
+    # A test the quarantine registry holds out is tracked there, not unexpected.
+    held = classify_skip(
+        "quarantined: ROCm/example#1 on gfx950 (expired 2026-01-01)", local
+    )
+    assert held == SkipClass("quarantined", True)
 
 
 def test_expected_skip_rows_can_depend_on_the_machine():
