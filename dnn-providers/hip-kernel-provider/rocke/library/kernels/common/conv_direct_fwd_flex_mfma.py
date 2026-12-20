@@ -281,13 +281,11 @@ def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) ->
     """16-byte ``buffer_load ... lds`` of every lane into LDS at ``dst``. As
     inline asm the waitcnt pass does not track it: the kernels' explicit
     waits are the only ones (the pass's own waits before fragment reads of
-    the other stage cost a DMA round trip per step). The wave-uniform ``soff``
-    still goes through ``readfirstlane``: newer LLVM 24 builds leave a value
-    they cannot prove uniform in a VGPR, which the assembler rejects there."""
+    the other stage cost a DMA round trip per step)."""
     b.inline_asm(
         "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{memory}",
-        [voff, rsrc, b.readfirstlane(soff), b.readfirstlane(b.trunc(dst, I32))],
+        [voff, rsrc, soff, b.readfirstlane(b.trunc(dst, I32))],
     )
 
 
@@ -299,7 +297,7 @@ def _dma_lds_at(
     b.inline_asm(
         f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{scc},~{memory}",
-        [voff, rsrc, b.readfirstlane(soff), base],
+        [voff, rsrc, soff, base],
     )
 
 
@@ -1544,6 +1542,11 @@ def _build_flex(spec: FwdFlexMfmaSpec, arch: str) -> KernelDef:
                 continue
             off = b.mul(b.add(b.mul(wv, ci(n)), ci(i)), ci(1024))
             dst = b.smem_ptr_add(base[st], b.zext(off, I64))
+            if kind == "w":
+                # wave-uniform, but newer LLVM 24 builds cannot prove it for
+                # every weight path and leave it in a VGPR, which the asm's
+                # soffset operand rejects
+                soff = b.readfirstlane(soff)
             _dma_lds(b, rsrc, dst, voff, soff)
 
     def dma_prep(cur, parts: str = "xw", stap=None, ct: bool = True):
