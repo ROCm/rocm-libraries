@@ -904,6 +904,85 @@ TEST(TestGfx942ConvWgradGeometry, EveryCatalogInstanceParses)
     }
 }
 
+// A batch whose dY or X passes the i32 kernel ABI while one image fits runs as balanced
+// batch slices: each slice's compute steps over its windows of dY and X, adding into one
+// accumulator, and the helper steps once at the end.
+TEST(TestGfx942ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
+{
+    // 768 x 768 x 256 channels: 288 MiB per image, 7 images within the ABI.
+    Problem whole{8, 256, 256, 768, 768, 3, 3, 1, 1, 1, 1, 1, 1, 1, ElementType::BF16};
+    EXPECT_FALSE(wgrad::deriveGeometry(whole));
+    ASSERT_EQ(wgrad::batchSliceImages(whole), 4);
+    // A batch that fits, or one image that does not, takes no slices.
+    auto fits = whole;
+    fits.n = 4;
+    EXPECT_EQ(wgrad::batchSliceImages(fits), std::nullopt);
+    auto huge = whole;
+    huge.c = 2048;
+    EXPECT_EQ(wgrad::batchSliceImages(huge), std::nullopt);
+    const int64_t image = int64_t{768} * 768 * 256 * 2;
+    size_t sliced = 0;
+    for(const auto& entry : catalog::catalog("bf16"))
+    {
+        if(entry.isHelper())
+        {
+            continue;
+        }
+        const auto slicePlan = wgrad::instancePlan(fits, *entry.instance);
+        const auto plan = wgrad::batchSplitPlan(whole, *entry.instance);
+        if(!plan)
+        {
+            continue;
+        }
+        ASSERT_TRUE(slicePlan) << entry.text("instance_id");
+        ++sliced;
+        EXPECT_EQ(plan->launched.n, 8);
+        EXPECT_TRUE(plan->zeroDw != plan->zeroWs) << entry.text("instance_id");
+        EXPECT_EQ(plan->workspaces.size(), slicePlan->workspaces.size());
+        // The slice's compute steps twice, then its helper steps once.
+        size_t compute = 0;
+        while(compute < slicePlan->steps.size()
+              && slicePlan->steps[compute].kernel == wgrad::PlanKernel::SELF)
+        {
+            ++compute;
+        }
+        ASSERT_EQ(plan->steps.size(), slicePlan->steps.size() + compute);
+        for(size_t s = 0; s < 2; ++s)
+        {
+            for(size_t i = 0; i < compute; ++i)
+            {
+                const auto& step = plan->steps[s * compute + i];
+                ASSERT_TRUE(step.window);
+                EXPECT_EQ(step.values, slicePlan->steps[i].values);
+                EXPECT_EQ((*step.window)[0], static_cast<int64_t>(s) * 4 * image);
+                EXPECT_EQ((*step.window)[1], 4 * image);
+                EXPECT_EQ((*step.window)[2], static_cast<int64_t>(s) * 4 * image);
+                EXPECT_EQ((*step.window)[3], 4 * image);
+            }
+        }
+        for(size_t i = 2 * compute; i < plan->steps.size(); ++i)
+        {
+            EXPECT_FALSE(plan->steps[i].window);
+            EXPECT_NE(plan->steps[i].kernel, wgrad::PlanKernel::SELF);
+        }
+    }
+    EXPECT_GT(sliced, 0U);
+    // A one-stage instance never runs sliced: unsplit it stores (not adds) its dW, split
+    // it rounds dW once per split in its packed 16-bit atomics.
+    size_t oneStage = 0;
+    for(const auto& entry : catalog::catalog("bf16"))
+    {
+        if(entry.isHelper() || !entry.instance || !entry.instance->implicit
+           || entry.instance->implicit->twoStage)
+        {
+            continue;
+        }
+        ++oneStage;
+        EXPECT_FALSE(wgrad::batchSplitPlan(whole, *entry.instance)) << entry.text("instance_id");
+    }
+    EXPECT_GT(oneStage, 0U);
+}
+
 TEST(TestGfx942ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
 {
     // gfx942_conv_wgrad_aot_plan over every catalog instance of the problem's dtype: the
@@ -1147,20 +1226,36 @@ TEST(TestGfx942ConvWgradNative, GraphMatcherBindsTheWrwTensorsAndRefusesOtherNod
                               GraphFixture(buildWgradGraph(dense3x3, false), gfx950).context()));
 }
 
-TEST(TestGfx942ConvWgradNative, GraphMatcherRefusesTensorsNotStoredPackedNhwc)
+// A packed NCHW X or dY, or a packed KCYX 16-bit dW, is served through an NHWC copy: the
+// problem token records each operand's layout (dY, X, dW). An fp32 dW is KYXC only.
+TEST(TestGfx942ConvWgradNative, GraphMatcherAcceptsPackedNchwOperandsAndBindsTheirLayouts)
 {
     const Problem dense3x3{2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16};
     DeviceProperties properties;
     properties.gcnArchName = "gfx942";
     properties.warpSize = 64;
+    // buildWgradGraph's tensor index (X, dY, dW) -> its slot in the token's layouts.
+    constexpr std::array<size_t, 3> SLOT{1, 0, 2};
     for(size_t tensor = 0; tensor < 3; ++tensor)
     {
         for(const bool dwFloat : {false, true})
         {
-            EXPECT_FALSE(matchesGraph(
-                GFX942_CONV_WGRAD_AOT,
-                GraphFixture(buildWgradGraph(dense3x3, dwFloat, tensor), properties).context()))
-                << "tensor " << tensor << (dwFloat ? " fp32 dW" : "");
+            const GraphFixture fixture(buildWgradGraph(dense3x3, dwFloat, tensor), properties);
+            const auto bound = matchesGraph(GFX942_CONV_WGRAD_AOT, fixture.context());
+            if(dwFloat && tensor == 2)
+            {
+                EXPECT_FALSE(bound) << "fp32 KCYX dW";
+                continue;
+            }
+            ASSERT_TRUE(bound) << "tensor " << tensor << (dwFloat ? " fp32 dW" : "");
+            const auto values
+                = std::get<std::vector<int64_t>>(bound->at("_gfx942_conv_wgrad.problem"));
+            ASSERT_EQ(values.size(), 22U);
+            for(size_t slot = 0; slot < 3; ++slot)
+            {
+                EXPECT_EQ(values[19 + slot], slot == SLOT[tensor] ? 1 : 0)
+                    << "tensor " << tensor << " slot " << slot;
+            }
         }
     }
 }
