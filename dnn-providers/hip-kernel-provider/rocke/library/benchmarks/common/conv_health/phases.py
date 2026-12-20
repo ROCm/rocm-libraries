@@ -129,6 +129,10 @@ KINDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("matrix", ("v_mfma", "v_smfmac", "v_wmma", "v_swmmac"), None),
     ("fma", ("v_fma", "v_pk_fma", "v_fmac", "v_dot", "v_mac", "v_mad_mix"), None),
     ("accumulator move", ("v_accvgpr",), None),
+    # The unsigned 32-bit division expansion of index arithmetic: u32 <-> f32
+    # conversions and the multiply by its 2^32 scale constant.
+    ("vector integer", ("v_cvt_f32_u32", "v_cvt_u32_f32", "v_rcp_iflag_f32"), None),
+    ("vector integer", ("v_mul_f32",), "0x4f7ffffe"),
     (
         "float math",
         (

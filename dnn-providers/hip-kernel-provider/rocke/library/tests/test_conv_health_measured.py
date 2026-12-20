@@ -616,3 +616,19 @@ def test_diff_says_when_the_shapes_differ(tmp_path, capsys):
     assert "Not comparable" in capsys.readouterr().out
     assert measured.main(["diff", a, same]) == 0
     assert "Not comparable" not in capsys.readouterr().out
+
+
+def test_index_division_between_compute_loops_is_other():
+    # The compiler's unsigned division (u32 -> f32, reciprocal, scale by
+    # 0x4f7ffffe, f32 -> u32) is address arithmetic, not compute, even in the
+    # main region.
+    for text in (
+        "v_cvt_f32_u32_e32 v0, s18",
+        "v_mul_f32_e32 v0, 0x4f7ffffe, v0",
+        "v_cvt_u32_f32_e32 v0, v0",
+        "v_rcp_iflag_f32_e32 v0, v0",
+    ):
+        mn, _, ops = text.partition(" ")
+        assert ph.kind_of(mn, ops) == "vector integer", text
+    assert ph.kind_of("v_mul_f32_e32", "v0, v1, v2") == "float math"
+    assert ph.kind_of("v_cvt_pk_bf16_f32", "v0, v1, v2") == "pack"
