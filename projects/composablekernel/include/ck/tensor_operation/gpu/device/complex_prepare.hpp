@@ -47,6 +47,39 @@ struct ComplexExpand
         Rows(alpha_ * (conj_b_ ? conj(b) : b), row0, row1);
     }
 
+    // The rows of V numbers, with the bits V calls of operator() give (the sign of a NaN may
+    // differ), and one check for infinity and NaN instead of V. First every product in Kahan's
+    // form, which is what operator* of complex_t returns when its result is finite. The sum of
+    // all parts is infinite or NaN when any part is, so a finite sum says that operator* would
+    // have returned these products. Otherwise all V are computed again with operator*; a sum of
+    // finite parts that overflows only costs that second pass.
+    template <int V>
+    __host__ __device__ void
+    Batch(complex_t<R>* row0, complex_t<R>* row1, const complex_t<R>* b) const
+    {
+        complex_t<R> t[V];
+        R sum = R{0};
+#pragma unroll
+        for(int k = 0; k < V; ++k)
+        {
+            t[k] = complex_impl::kahan_multiply(alpha_, conj_b_ ? conj(b[k]) : b[k]);
+            sum += t[k].real + t[k].imag;
+        }
+        if(!__builtin_isfinite(sum))
+        {
+#pragma unroll
+            for(int k = 0; k < V; ++k)
+            {
+                t[k] = alpha_ * (conj_b_ ? conj(b[k]) : b[k]);
+            }
+        }
+#pragma unroll
+        for(int k = 0; k < V; ++k)
+        {
+            Rows(t[k], row0[k], row1[k]);
+        }
+    }
+
     // The two rows for t = alpha * opB(b).
     __host__ __device__ constexpr void
     Rows(const complex_t<R>& t, complex_t<R>& row0, complex_t<R>& row1) const
@@ -324,10 +357,18 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
             {
                 const ComplexPack<C, V> v = *reinterpret_cast<const ComplexPack<C, V>*>(x);
                 ComplexPack<C, V> r0, r1;
-#pragma unroll
-                for(int k = 0; k < V; ++k)
+                // An operator may take the V numbers of a load together.
+                if constexpr(requires { op.template Batch<V>(r0.e, r1.e, v.e); })
                 {
-                    op(r0.e[k], r1.e[k], v.e[k]);
+                    op.template Batch<V>(r0.e, r1.e, v.e);
+                }
+                else
+                {
+#pragma unroll
+                    for(int k = 0; k < V; ++k)
+                    {
+                        op(r0.e[k], r1.e[k], v.e[k]);
+                    }
                 }
                 *reinterpret_cast<ComplexPack<C, V>*>(y0) = r0;
                 *reinterpret_cast<ComplexPack<C, V>*>(y1) = r1;

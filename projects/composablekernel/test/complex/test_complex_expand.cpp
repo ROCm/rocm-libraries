@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -24,6 +25,7 @@ using ck::tensor_operation::device::make_complex_prepare_plan;
 using ck::tensor_operation::element_wise::ComplexExpand;
 using ck_complex_test::same_bits;
 using ck_complex_test::same_part;
+using ck_complex_test::special_values;
 
 template <typename T>
 class ComplexExpandOperator : public ::testing::Test
@@ -256,8 +258,26 @@ std::int64_t span(const Modes& len, const Modes& stride)
     return s;
 }
 
+// Every complex number with special parts: 13 * 13 of them.
 template <typename T>
-void check_expand(const ExpandCase& t)
+std::vector<complex_t<T>> special_numbers()
+{
+    std::vector<complex_t<T>> c;
+    for(const T re : special_values<T>())
+    {
+        for(const T im : special_values<T>())
+        {
+            c.push_back(complex_t<T>{re, im});
+        }
+    }
+    return c;
+}
+
+// With `values`, B is filled with them, again and again, in place of the small numbers.
+template <typename T>
+void check_expand(const ExpandCase& t,
+                  const complex_t<T>& alpha               = complex_t<T>{T{2}, T{-3}},
+                  const std::vector<complex_t<T>>& values = {})
 {
     using C = complex_t<T>;
     const C untouched{T{-77}, T{77}};
@@ -271,6 +291,10 @@ void check_expand(const ExpandCase& t)
     for(std::size_t i = 0; i < b.size(); ++i)
     {
         b[i] = C{static_cast<T>(i + 1), static_cast<T>(static_cast<int>(i % 61) - 30)};
+        if(!values.empty())
+        {
+            b[i] = values[i % values.size()];
+        }
     }
 
     ComplexPreparePlan plan;
@@ -291,7 +315,7 @@ void check_expand(const ExpandCase& t)
 
     for(int conj = 0; conj < t.conj_cases; ++conj)
     {
-        const ComplexExpand<T> op{C{T{2}, T{-3}}, (conj & 1) != 0, (conj & 2) != 0};
+        const ComplexExpand<T> op{alpha, (conj & 1) != 0, (conj & 2) != 0};
 
         // Expected: every element of B, found by counting through its modes.
         std::vector<C> e0(static_cast<std::size_t>(out_size), untouched), e1 = e0;
@@ -380,6 +404,57 @@ TYPED_TEST(ComplexExpandOperator, LoadWidth)
         EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}, 0x1000, 0x2008), 1);
         EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}, 0x1000, 0x2000, 0x3008), 1);
     }
+}
+
+// Batch gives what one call per number gives, for every special number in every place of a
+// group, next to ordinary numbers and next to other special ones.
+TYPED_TEST(ComplexExpandOperator, BatchMatchesOneByOne)
+{
+    using T         = TypeParam;
+    using C         = complex_t<T>;
+    using L         = std::numeric_limits<T>;
+    constexpr int V = 4;
+    const auto v    = special_numbers<T>();
+    long bad        = 0;
+    for(const C& alpha : {C{T{1}, T{0}},
+                          C{T{2}, T{-3}},
+                          C{L::max() / T{4}, T{1}},
+                          C{L::infinity(), T{1}},
+                          C{L::denorm_min(), -L::denorm_min()}})
+    {
+        for(int conj = 0; conj < 4; ++conj)
+        {
+            const ComplexExpand<T> op{alpha, (conj & 1) != 0, (conj & 2) != 0};
+            for(std::size_t i = 0; i < v.size(); ++i)
+            {
+                for(int place = 0; place < V; ++place)
+                {
+                    for(const bool ordinary : {true, false})
+                    {
+                        C b[V], r0[V], r1[V];
+                        for(int k = 0; k < V; ++k)
+                        {
+                            b[k] = ordinary ? C{T(k + 1), T(-k)} : v[(i + 7 * (k + 1)) % v.size()];
+                        }
+                        b[place] = v[i];
+                        op.template Batch<V>(r0, r1, b);
+                        for(int k = 0; k < V; ++k)
+                        {
+                            C e0, e1;
+                            op(e0, e1, b[k]);
+                            bad += same_part(r0[k].real, e0.real) &&
+                                           same_part(r0[k].imag, e0.imag) &&
+                                           same_part(r1[k].real, e1.real) &&
+                                           same_part(r1[k].imag, e1.imag)
+                                       ? 0
+                                       : 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(bad, 0);
 }
 
 template <typename T>
@@ -573,6 +648,29 @@ TYPED_TEST(ComplexExpandDevice, OnTheCallersStream)
         bad += same_bits(y0[i], e0) && same_bits(y1[i], e1) ? 0 : 1;
     }
     EXPECT_EQ(bad, 0);
+}
+
+// Infinities, NaN, overflow, very small numbers and zeros of both signs, as B and in alpha:
+// the device gives the host's rows, whether it takes the numbers in groups (176 numbers) or
+// one at a time (177).
+TYPED_TEST(ComplexExpandDevice, SpecialValuesMatchHost)
+{
+    using T = TypeParam;
+    using C = complex_t<T>;
+    using L = std::numeric_limits<T>;
+    for(const C& alpha : {C{T{1}, T{0}},
+                          C{T{2}, T{-3}},
+                          C{L::max() / T{4}, T{1}},
+                          C{L::infinity(), T{1}},
+                          C{L::denorm_min(), -L::denorm_min()}})
+    {
+        check_expand<T>({.len = {176}, .in = {1}, .out = {1}, .width_f32 = 4, .width_f64 = 2},
+                        alpha,
+                        special_numbers<T>());
+        check_expand<T>({.len = {177}, .in = {1}, .out = {1}, .width_f32 = 1, .width_f64 = 1},
+                        alpha,
+                        special_numbers<T>());
+    }
 }
 
 } // namespace
