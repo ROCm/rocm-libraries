@@ -815,6 +815,9 @@ void State::runLua(size_t funcIdx, int nresults, const CallSite* site)
         ci.site = std::move(cs);
         if(p->vararg && nargs > np)
         {
+            // Copied per call: as many steps as values.
+            step();
+            chargeSteps(nargs - np);
             ci.varargs.assign(stack.begin() + static_cast<std::ptrdiff_t>(base + np), stack.end());
         }
         cis.push_back(std::move(ci));
@@ -1637,6 +1640,7 @@ int State::evalMulti(const Expr* e, Frame& f)
         step();
         const std::vector<Value>& va = cis[f.ci].varargs;
         const size_t n = va.size();
+        chargeSteps(n); // one step per value expanded
         for(size_t i = 0; i < n; ++i)
         {
             stack.push_back(cis[f.ci].varargs[i]);

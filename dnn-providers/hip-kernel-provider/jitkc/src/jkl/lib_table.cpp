@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // jkl table library: concat, insert, move, pack, remove, sort (sort_lua_derived.cpp), unpack.
 #include "jkl/api.h"
+#include "jkl/interp.h"
 #include "jkl/lib.h"
 
 #include <array>
@@ -192,6 +193,7 @@ int tblUnpack(jkl_State* l)
     {
         return jklL_error(l, "too many results to unpack");
     }
+    l->chargeSteps(static_cast<size_t>(n) + 1U); // one step per value
     for(; i < e; ++i)
     {
         jkl_geti(l, 1, i);

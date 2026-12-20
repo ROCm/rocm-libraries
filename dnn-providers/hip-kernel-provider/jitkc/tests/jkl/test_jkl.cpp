@@ -251,6 +251,46 @@ void testBlocksTimesCallDepth()
     check(ok.status == JKL_OK && ok.out == "ran\n", "blocks x calls: 20 x 100 runs: " + ok.err);
 }
 
+// Work proportional to a size the kernel chose costs a step per element, so it stays within the step budget: an
+// expansion of varargs and their copy into a call, table.unpack, and the O(len) string functions. Each loop below
+// costs about a million steps by element and a few thousand by call.
+void testStepsPerElement()
+{
+    const std::string table = "local t = {} for i = 1, 1000 do t[i] = i end ";
+    std::string literal = "1";
+    for(int i = 2; i <= 200; ++i)
+    {
+        literal += "," + std::to_string(i);
+    }
+    for(const auto& [what, code] : {
+            std::pair{"varargs",
+                      "local function f(...) return select('#', ...) end for r = 1, 3000 do f("
+                          + literal + ") end"},
+            std::pair{"table.unpack", table + "for r = 1, 1000 do local a = table.unpack(t) end"},
+            std::pair{"string.rep", std::string("local s = string.rep('a', 1000000)")},
+            std::pair{"string.upper",
+                      std::string(
+                          "local s = ('a'):rep(1000) for r = 1, 1000 do local u = s:upper() end")},
+            std::pair{
+                "string.reverse",
+                std::string(
+                    "local s = ('a'):rep(1000) for r = 1, 1000 do local u = s:reverse() end")},
+            std::pair{
+                "string.byte",
+                std::string(
+                    "local s = ('a'):rep(1000) for r = 1, 1000 do local u = s:byte(1, -1) end")},
+        })
+    {
+        gSteps = 0;
+        gStepLimit = 500000;
+        const Run r = run(code, nullptr, 1);
+        check(r.status == JKL_ERRRUN && r.err.find("step budget") != std::string::npos,
+              std::string("steps per element: ") + what + " (" + r.err + ", "
+                  + std::to_string(gSteps) + " steps)");
+    }
+    gStepLimit = 0;
+}
+
 void testDeterministicIteration()
 {
     const Run r = run("local t = {}\n"
@@ -330,6 +370,7 @@ int main()
     testStepBudget();
     testRecursionAndNesting();
     testBlocksTimesCallDepth();
+    testStepsPerElement();
     testDeterministicIteration();
     testThreads();
     testErrorRecovery();

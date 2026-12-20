@@ -88,6 +88,7 @@ int strCase(jkl_State* l, bool upper)
 {
     size_t len = 0;
     const char* s = jklL_checklstring(l, 1, &len);
+    l->chargeSteps(len); // one step per byte
     std::string r(s, len);
     for(char& c : r)
     {
@@ -110,6 +111,7 @@ int strReverse(jkl_State* l)
 {
     size_t len = 0;
     const char* s = jklL_checklstring(l, 1, &len);
+    l->chargeSteps(len); // one step per byte
     const std::string fwd(s, len);
     const std::string r(fwd.rbegin(), fwd.rend());
     jkl_pushlstring(l, r.data(), r.size());
@@ -140,8 +142,10 @@ int strRep(jkl_State* l)
         jkl_pushstring(l, "");
         return 1;
     }
-    // the budgeted allocation fails before any of a too-large result is built
+    // the budgeted allocation fails before any of a too-large result is built, and the step budget before the
+    // bytes are written (one step per byte)
     l->allocCheck(total);
+    l->chargeSteps(total);
     std::string r;
     r.reserve(total);
     for(jkl_Integer i = 0; i < n; ++i)
@@ -173,6 +177,7 @@ int strByte(jkl_State* l)
     }
     const int n = static_cast<int>(end - start) + 1;
     jklL_checkstack(l, n, "string slice too long");
+    l->chargeSteps(static_cast<size_t>(n)); // one step per value
     for(int i = 0; i < n; ++i)
     {
         jkl_pushinteger(l, static_cast<unsigned char>(s[start + i - 1]));

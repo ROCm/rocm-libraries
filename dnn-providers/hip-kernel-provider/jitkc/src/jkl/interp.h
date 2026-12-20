@@ -12,6 +12,7 @@
 #include "jkl/ast.h"
 #include "jkl/object.h"
 
+#include <algorithm>
 #include <array>
 #include <string>
 #include <string_view>
@@ -258,6 +259,26 @@ public:
     void chargeStep()
     {
         step();
+    }
+    // Counts n operations at once: work proportional to a size the kernel chose (a vararg expansion, an unpack, a
+    // string function's bytes) costs one step per element, not one per call.
+    void chargeSteps(size_t n)
+    {
+        if(_hook == nullptr || _hookCount <= 0)
+        {
+            return;
+        }
+        while(n > 0)
+        {
+            const size_t take = std::min(n, static_cast<size_t>(_hookLeft));
+            n -= take;
+            _hookLeft -= static_cast<int>(take);
+            if(_hookLeft == 0)
+            {
+                _hookLeft = _hookCount;
+                runHook();
+            }
+        }
     }
     Value unaryOp(Op op, const Value& a)
     {
