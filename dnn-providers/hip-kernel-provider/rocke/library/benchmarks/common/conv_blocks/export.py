@@ -88,6 +88,32 @@ def _git(root: Path, *args: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def _git_to_the_end(root: Path, *args: str) -> bool:
+    """Run git and wait for it to finish even when the wait is interrupted
+    (the interrupt is raised once git is done). Whether git succeeded.
+
+    Killing ``git worktree add`` midway leaves its checkout process writing
+    into the directory the cleanup is about to delete."""
+    git = shutil.which("git")
+    if git is None:
+        return False
+    proc = subprocess.Popen(
+        [git, "-C", str(root), *args],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pending: BaseException | None = None
+    while True:
+        try:
+            proc.wait()
+            break
+        except BaseException as exc:  # noqa: BLE001 - re-raised below
+            pending = pending or exc
+    if pending is not None:
+        raise pending
+    return proc.returncode == 0
+
+
 def tree_identity(rocke_root: Path) -> dict[str, Any]:
     """The commit of the checkout holding ``rocke_root`` and whether the
     rocke tree has uncommitted changes (``None`` where git cannot tell)."""
@@ -262,8 +288,10 @@ def base_worktree(ref: str) -> Iterator[Path]:
         tmp = Path(tempfile.mkdtemp(prefix="conv_blocks_base_"))
         tree = tmp / "tree"
         try:
-            added = _git(Path(top), "worktree", "add", "--detach", str(tree), sha)
-            if added is None:
+            added = _git_to_the_end(
+                Path(top), "worktree", "add", "--detach", str(tree), sha
+            )
+            if not added:
                 raise RuntimeError(f"git worktree add failed for {ref!r} ({sha})")
             yield tree / rel
         finally:

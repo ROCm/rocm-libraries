@@ -522,6 +522,43 @@ def test_base_worktree_is_removed_when_the_tool_is_terminated(tiny_repo):
     assert list(temp.iterdir()) == []
 
 
+def test_base_worktree_lets_git_finish_adding_when_interrupted(tiny_repo, monkeypatch):
+    """An interrupt while git adds the worktree waits for git instead of
+    killing it (its checkout would go on writing into the directory being
+    deleted), then removes the worktree and raises."""
+    repo, temp = tiny_repo
+    killed = []
+
+    class Interrupted(subprocess.Popen):
+        def __init__(self, args, *rest, **kwargs):
+            super().__init__(args, *rest, **kwargs)
+            self.interrupt = "add" in args
+
+        def _first_wait(self):
+            if self.interrupt:
+                self.interrupt = False
+                raise KeyboardInterrupt
+
+        def wait(self, timeout=None):
+            self._first_wait()
+            return super().wait(timeout)
+
+        def communicate(self, *args, **kwargs):
+            self._first_wait()
+            return super().communicate(*args, **kwargs)
+
+        def kill(self):
+            killed.append(self.args)
+            super().kill()
+
+    monkeypatch.setattr(subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt), export.base_worktree("HEAD"):
+        pytest.fail("the block ran although adding the worktree was interrupted")
+    assert killed == []
+    assert _registered(repo) == [repo.resolve()]
+    assert list(temp.iterdir()) == []
+
+
 # ---------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------
