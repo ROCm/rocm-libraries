@@ -791,6 +791,65 @@ def test_rr_forward_matches_the_reference(row, dtype):
     _check(y.read(), p, x, w, dtype)
 
 
+# dg weight-format helpers formatted by 8 x 8 blocks (t8): (problem kwargs,
+# helper knobs). Their output must be the per-granule dg helper's, byte for byte.
+_T8_ROWS = [
+    (dict(C=128, K=128), dict(kw16=4, fw=3, nwk=2)),
+    (dict(C=200, K=96, KW=1, pad=1, pad_w=0), dict(kw16=3, fw=1, nwk=2)),
+    (dict(C=72, K=256), dict(kw16=2, fw=3, nwk=4)),
+]
+
+
+def test_t8_rows_are_valid():
+    for pkw, knobs in _T8_ROWS:
+        p = _rr_problem(**pkw)
+        assert fwd_rr_wfmt_reason(FwdRrWfmtSpec(problem=p, dg=True, t8=True, **knobs)) is None
+    p = _rr_problem()
+    assert fwd_rr_wfmt_reason(FwdRrWfmtSpec(problem=p, t8=True)) == (
+        "t8 needs dg (it formats a dgrad's own filter)"
+    )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["bf16", "fp16"])
+@pytest.mark.parametrize("row", _T8_ROWS, ids=lambda r: f"k{r[1]['kw16']}w{r[1]['fw']}n{r[1]['nwk']}")
+def test_t8_weight_format_matches_the_granule_form(row, dtype):
+    current_device_arch_in(("gfx950",), subject="the rows-in-registers weight format")
+    from rocke import compile_kernel
+    from rocke.runtime.launcher import KernelLauncher, LaunchConfig
+
+    from kernels.common.conv_abi import conv_direct_transform_signature
+
+    pkw, knobs = row
+    p = _rr_problem(dtype=dtype, **pkw)
+    _, w = _operands(p, dtype)
+    w_dev = DeviceArray(w, dtype)
+    nbytes = fwd_rr_weight_bytes(p)
+    outs = []
+    for t8 in (False, True):
+        helper = FwdRrWfmtSpec(problem=p, dg=True, t8=t8, name="fwd_rr_wfmt", **knobs)
+        art = compile_kernel(build_fwd_rr_wfmt(helper, arch="gfx950"), arch="gfx950")
+        out = DeviceArray(poisoned((nbytes,), "u8"))
+        grid, block = helper.launch_geometry()
+        KernelLauncher(
+            hsaco=art.hsaco,
+            kernel_name=art.kernel_name,
+            signature=conv_direct_transform_signature(dtype, True),
+        )(
+            {
+                "A": w_dev.data_ptr(),
+                "D": out.data_ptr(),
+                "A_bytes": w_dev.nbytes,
+                "D_bytes": nbytes,
+                "p_cpg": p.cpg,
+                "p_kpg": p.kpg,
+            },
+            config=LaunchConfig(grid=grid, block=block, fence=True),
+        )
+        outs.append(out.read())
+    np.testing.assert_array_equal(outs[1], outs[0])
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
 @pytest.mark.parametrize("row", _TAP1D_ROWS, ids=lambda r: r[0])

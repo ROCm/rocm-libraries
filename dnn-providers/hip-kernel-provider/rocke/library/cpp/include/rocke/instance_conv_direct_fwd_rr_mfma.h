@@ -68,6 +68,7 @@ extern "C" {
  *      grp: bool = False    # grouped (runtime group count)
  *      xcd: bool = False    # XCD-local tile walk
  *      chunk: bool = False  # 4 slots of 8 columns (k4w)
+ *      wt8: bool = False    # dgrad engine: the weight format's t8 form (name only)
  * ===================================================================== */
 typedef struct rocke_fwd_rr_mfma_spec
 {
@@ -84,6 +85,7 @@ typedef struct rocke_fwd_rr_mfma_spec
     bool grp;
     bool xcd;
     bool chunk;
+    bool wt8; /* the dg weight format runs as its t8 form (the name only) */
 } rocke_fwd_rr_mfma_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -104,7 +106,7 @@ long long rocke_fwd_rr_mfma_workspace_bytes(const rocke_fwd_rr_mfma_spec_t* spec
 long long rocke_fwd_rr_weight_bytes(const rocke_direct_conv_problem_t* problem);
 
 /* kernel_name(): kernel_name_join(name, f{KH}x{KW}, p{PAD}[x{PAD_W}], [k{tk}],
- * [oddc] [c64] [unf] [k4w] [ctail] [onec] [grp] [xcd] [chk] [bf16]). */
+ * [oddc] [c64] [unf] [k4w] [ctail] [onec] [grp] [xcd] [chk] [wt8] [bf16]). */
 rocke_status_t
     rocke_fwd_rr_mfma_kernel_name(const rocke_fwd_rr_mfma_spec_t* spec, char* out, size_t out_cap);
 
@@ -146,6 +148,7 @@ rocke_status_t rocke_fwd_rr_mfma_lower_to_llvm(const rocke_fwd_rr_mfma_spec_t* s
  *      fw: int = 3          # filter width (3x3 or 3x1)
  *      nwk: int = 2         # the conv's waves along K
  *      dg: bool = False     # read a dgrad's own KRSC filter (flipped)
+ *      t8: bool = False     # dg by 8 x 8 (C, K) blocks (needs dg)
  * ===================================================================== */
 typedef struct rocke_fwd_rr_wfmt_spec
 {
@@ -156,6 +159,7 @@ typedef struct rocke_fwd_rr_wfmt_spec
     int fw; /* default 3 */
     int nwk; /* default 2 */
     bool dg;
+    bool t8; /* the dg form by 8 x 8 (C, K) blocks (needs dg) */
 } rocke_fwd_rr_wfmt_spec_t;
 
 rocke_fwd_rr_wfmt_spec_t rocke_fwd_rr_wfmt_spec_default(void);

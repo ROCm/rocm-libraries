@@ -166,9 +166,9 @@ extern "C" rocke_status_t
         snprintf(k_buf, sizeof k_buf, "k%d", rocke_fwd_rr_mfma_tk(s));
     }
     const char* parts[3] = {f_buf, p_buf, k_buf};
-    const char* flags[10]
-        = {"oddc", "c64", "unf", "k4w", "ctail", "onec", "grp", "xcd", "chk", "bf16"};
-    int on[10] = {s->odd_c,
+    const char* flags[11]
+        = {"oddc", "c64", "unf", "k4w", "ctail", "onec", "grp", "xcd", "chk", "wt8", "bf16"};
+    int on[11] = {s->odd_c,
                   s->c64,
                   s->unfold,
                   s->k4w,
@@ -177,8 +177,9 @@ extern "C" rocke_status_t
                   s->grp,
                   s->xcd,
                   s->chunk,
+                  s->wt8,
                   problem_is_bf16(p) ? 1 : 0};
-    return rocke_kernel_name_join(s->name, parts, 3, flags, on, 10, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 3, flags, on, 11, out, out_cap, NULL);
 }
 
 extern "C" bool rocke_fwd_rr_mfma_is_valid_spec(const rocke_fwd_rr_mfma_spec_t* s,
@@ -446,10 +447,10 @@ extern "C" rocke_status_t
     {
         snprintf(wk_buf, sizeof wk_buf, "wk%d", s->nwk);
     }
-    const char* parts[4] = {k_buf, w_buf, wk_buf, s->dg ? "dg" : ""};
+    const char* parts[5] = {k_buf, w_buf, wk_buf, s->dg ? "dg" : "", s->t8 ? "t8" : ""};
     const char* flags[1] = {"bf16"};
     int on[1] = {problem_is_bf16(&s->problem) ? 1 : 0};
-    return rocke_kernel_name_join(s->name, parts, 4, flags, on, 1, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 5, flags, on, 1, out, out_cap, NULL);
 }
 
 extern "C" bool rocke_fwd_rr_wfmt_is_valid_spec(const rocke_fwd_rr_wfmt_spec_t* s,
@@ -506,6 +507,10 @@ extern "C" bool rocke_fwd_rr_wfmt_is_valid_spec(const rocke_fwd_rr_wfmt_spec_t* 
     {
         why = "threads must be a multiple of 64 in [64, 1024]";
     }
+    else if(s->t8 && !s->dg)
+    {
+        why = "t8 needs dg (it formats a dgrad's own filter)";
+    }
     if(why != NULL)
     {
         rocke_spec_set_reason(reason, reason_cap, why);
@@ -518,6 +523,20 @@ extern "C" bool rocke_fwd_rr_wfmt_is_valid_spec(const rocke_fwd_rr_wfmt_spec_t* 
 extern "C" void rocke_fwd_rr_wfmt_grid(const rocke_fwd_rr_wfmt_spec_t* s, int grid[3])
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
+    if(s->t8)
+    {
+        /* one thread per 8 C x 8 K block: ceil(K / 64) * 8 K groups x
+         * (ceil(cpg / 64) * 64 / 8) C blocks x 3 * fw taps */
+        const long long threads = mul_sat(
+            mul_sat(mul_sat(mul_sat(rocke_ceil_div(rocke_direct_conv_problem_total_k(p), 64), 8),
+                            rocke_floor_div(mul_sat(rocke_ceil_div(p->cpg, kCK), kCK), 8)),
+                    3),
+            s->fw);
+        grid[0] = s->threads > 0 ? (int)rocke_ceil_div(threads, s->threads) : 0;
+        grid[1] = 1;
+        grid[2] = 1;
+        return;
+    }
     const long long granules = rocke_floor_div(
         mul_sat(mul_sat(mul_sat(mul_sat(rocke_direct_conv_problem_total_k(p), 3), s->fw),
                         rocke_ceil_div(p->cpg, kCK)),
@@ -652,6 +671,152 @@ rocke_kernel_def_t* build_wfmt(rocke_ir_builder_t* b, const rocke_fwd_rr_wfmt_sp
     return rocke_ir_builder_ok(b) ? b->kernel : NULL;
 }
 
+/* _build_fwd_rr_wfmt_t8: the dg form by 8 x 8 blocks (t8). Thread t: lane
+ * t % 8 -> 8-K group, (t / 8) % 8 -> 8-C block of a 64-channel chunk, then
+ * (64-K group, chunk, filter tap) with the K group fastest. It loads the 8 C
+ * rows of its block (16 bytes = 8 K each), transposes in registers, puts the 8
+ * granules at their tile slots in its wave's 8 KiB of LDS, and store t writes
+ * tile t (64 lanes x 16 bytes contiguous). */
+rocke_kernel_def_t* build_wfmt_t8(rocke_ir_builder_t* b, const rocke_fwd_rr_wfmt_spec_t* spec)
+{
+    Em e{b};
+    const bool bf16 = problem_is_bf16(&spec->problem);
+    const rocke_type_t* io_type = bf16 ? rocke_bf16() : rocke_f16();
+    rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", spec->threads);
+    V src = wfmt_ptr(b, "A", io_type, false);
+    V dst = wfmt_ptr(b, "D", io_type, true);
+    V src_bytes = rocke_b_param(b, "A_bytes", rocke_i32(), NULL);
+    V dst_bytes = rocke_b_param(b, "D_bytes", rocke_i32(), NULL);
+    V C = rocke_b_param(b, "p_cpg", rocke_i32(), NULL);
+    V K = rocke_b_param(b, "p_kpg", rocke_i32(), NULL);
+    if(!rocke_ir_builder_ok(b))
+    {
+        return NULL;
+    }
+    const int KW = spec->kw16, NWK = spec->nwk, FW = spec->fw;
+    V bid = rocke_b_block_id_x(b);
+    V t0 = e.muli(bid, spec->threads);
+    V t = e.add(t0, rocke_b_thread_id_x(b));
+    V kgl = e.modi(t, 8);
+    V rest = e.divi(t, 8);
+    V cbl = e.modi(rest, 8);
+    rest = e.divi(rest, 8);
+    V nkg = e.cdivi(K, 64);
+    V nch = e.cdivi(C, kCK);
+    V kgo = e.mod(rest, nkg);
+    rest = e.div(rest, nkg);
+    V ch = e.mod(rest, nch);
+    V tap = e.div(rest, nch);
+    V ra = e.divi(tap, FW);
+    V sa = e.modi(tap, FW);
+    V k2 = e.ci(2);
+    V r = e.sub(k2, ra); /* the formatted (flipped) tap */
+    V kf = e.ci(FW - 1);
+    V s = e.sub(kf, sa);
+    V k0a = e.muli(kgo, 8);
+    V k0b = e.add(k0a, kgl);
+    V k0 = e.muli(k0b, 8);
+    V c0a = e.muli(ch, kCK);
+    V c0b = e.muli(cbl, 8);
+    V c0 = e.add(c0a, c0b);
+    V okt = e.lti(tap, 3 * FW);
+    V okk = e.lt(k0, K);
+    V ok = e.land(okt, okk);
+    V src_rsrc = rocke_b_buffer_rsrc(b, src, src_bytes);
+    V dst_rsrc = rocke_b_buffer_rsrc(b, dst, dst_bytes);
+    V oob = e.ci(kOob);
+    std::vector<V> rows;
+    for(int j = 0; j < 8; ++j)
+    {
+        V cj = e.addi(c0, j);
+        V el = e.muli(cj, 3);
+        el = e.add(el, ra);
+        el = e.muli(el, FW);
+        el = e.add(el, sa);
+        el = e.mul(el, K);
+        el = e.add(el, k0);
+        V cok = e.lt(cj, C);
+        V lok = e.land(ok, cok);
+        V off = e.muli(el, 2);
+        V sel = e.select(lok, off, oob);
+        rows.push_back(rocke_dconv_buf_load_vN(b, bf16, src_rsrc, sel, e.ci(0), 4));
+    }
+    /* The wave's 64 K x 64 C block is 8 whole 1 KiB granule tiles (4 K tiles x 2
+     * C halves): each thread's 8 granules at their tile slots in its wave's LDS. */
+    const int tk = 16 * NWK * KW;
+    V lds = e.smem_alloc_1d(io_type, (spec->threads / 64) * 8 * 64 * 8, "t8");
+    V tid1 = rocke_b_thread_id_x(b);
+    V lane = e.modi(tid1, 64);
+    V tid2 = rocke_b_thread_id_x(b);
+    V wv = e.divi(tid2, 64);
+    V wbase = e.muli(wv, 8 * 64 * 8);
+    V q = e.divi(kgl, 2);
+    V mb = e.modi(kgl, 2);
+    V mbase = e.muli(mb, 4); /* _chan: bits 2, 3 swapped */
+    V half = e.divi(cbl, 4);
+    V lq = e.modi(cbl, 4);
+    V sl = e.muli(half, 4);
+    sl = e.add(sl, q);
+    sl = e.muli(sl, 64);
+    V sl2 = e.muli(lq, 16);
+    sl = e.add(sl, sl2);
+    V slot = e.add(sl, mbase);
+    V c00 = e.ci(0);
+    for(int kk = 0; kk < 8; ++kk)
+    {
+        V vals[8];
+        for(int j = 0; j < 8; ++j)
+        {
+            vals[j] = rocke_b_vec_extract(b, rows[j], kk);
+        }
+        V v = rocke_b_vec_pack(b, vals, 8, io_type);
+        V ea = e.addi(slot, (kk & 3) + 8 * (kk >> 2));
+        V eb = e.muli(ea, 8);
+        V el = e.add(wbase, eb);
+        e.smem_store(lds, c00, el, v, 8);
+    }
+    rocke_b_s_waitcnt(b, -1, 0, -1);
+    rocke_b_s_barrier_bare(b); /* also orders the LDS reads after the writes */
+    V tvalid = e.lti(tap, 3 * FW);
+    for(int ti = 0; ti < 8; ++ti)
+    {
+        V kta = e.muli(kgo, 64);
+        V ktb = e.ci(16 * (ti % 4));
+        V kt = e.add(kta, ktb);
+        V kb = e.divi(kt, tk);
+        V rem = e.modi(kt, tk);
+        V wk = e.divi(rem, 16 * KW);
+        V k4a = e.modi(rem, 16 * KW);
+        V k4 = e.divi(k4a, 16);
+        V sta = e.muli(s, 2);
+        V stb = e.ci(ti / 4);
+        V st = e.add(sta, stb);
+        V tile = e.mul(kb, nch);
+        tile = e.add(tile, ch);
+        tile = e.muli(tile, 2 * FW);
+        tile = e.add(tile, st);
+        tile = e.muli(tile, NWK);
+        tile = e.add(tile, wk);
+        tile = e.muli(tile, 3);
+        tile = e.add(tile, r);
+        tile = e.muli(tile, KW);
+        tile = e.add(tile, k4);
+        V la = e.ci(64 * ti);
+        V lb = e.add(la, lane);
+        V lc = e.muli(lb, 8);
+        V li = e.add(wbase, lc);
+        V v = e.smem_load(lds, c00, li, io_type, 8);
+        V oa = e.muli(tile, 64);
+        V o = e.add(oa, lane);
+        V kok = e.lt(kt, K);
+        V okt2 = e.land(tvalid, kok);
+        V doff = e.muli(o, 16);
+        V dsel = e.select(okt2, doff, oob);
+        rocke_dconv_buf_store_vN(b, bf16, dst_rsrc, dsel, e.ci(0), v, 4);
+    }
+    return rocke_ir_builder_ok(b) ? b->kernel : NULL;
+}
+
 } // namespace
 
 extern "C" rocke_kernel_def_t* rocke_build_fwd_rr_wfmt(rocke_ir_builder_t* b,
@@ -672,6 +837,10 @@ extern "C" rocke_kernel_def_t* rocke_build_fwd_rr_wfmt(rocke_ir_builder_t* b,
         std::string prefix = std::string("invalid FwdRrWfmtSpec for ") + arch;
         fail_invalid(b, prefix.c_str(), reason);
         return NULL;
+    }
+    if(spec->t8)
+    {
+        return build_wfmt_t8(b, spec);
     }
     return build_wfmt(b, spec);
 }
