@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 # The kernel tree example: the smallest kernel tree, written as a separate project against the jitkc package interface
-# only, as a tree outside jitkc is (a library's kernels, or the hip kernel provider's engines). It proves that interface:
+# only, as a tree outside jitkc is (a library's kernels and engines). It proves that interface:
 # find_package(jitkc) when configured on its own (cmake -S tests/kernel_tree -DCMAKE_PREFIX_PATH=<jitkc install>), or
 # the same targets, variables and functions that jitkc's own build defines when it adds this directory with its tests.
 # Its kernels are jitkc's test kernels (../kernels); it adds no kernel of its own.

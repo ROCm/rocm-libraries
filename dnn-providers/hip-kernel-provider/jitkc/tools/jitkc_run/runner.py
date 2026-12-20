@@ -1151,8 +1151,8 @@ class Plan:
             )
             cmd += ["--fusion", "@$HERE/fusion.json"]
         # Where this run found jitkc, as defaults the caller overrides (a later --build in "$@" wins): its build
-        # directory, and the locations it had in the environment. A host build (the hip kernel provider's
-        # superbuild) keeps the worker away from the library, so JITKC_WORKER_PATH is how the library finds it.
+        # directory, and the locations it had in the environment. A host build (a superbuild,
+        # for instance) keeps the worker away from the library, so JITKC_WORKER_PATH is how the library finds it.
         # The library's own variable is kept only for a run without --build, so a --build given to the script is
         # not silently overridden by it.
         if getattr(self.a, "build", None):

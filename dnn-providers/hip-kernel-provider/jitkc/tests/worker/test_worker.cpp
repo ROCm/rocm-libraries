@@ -97,7 +97,7 @@ std::string gKernels;
 fs::path gBuildDir;
 // The workers the suite starts: jitkc-worker (JITKC_WORKER_PATH when the suite starts, which run() then clears) and
 // jitkc-worker-testfaults (JITKC_WORKER_TESTFAULTS_PATH); each defaults to this executable's directory. A host build
-// (the hip kernel provider's superbuild) puts jitkc-worker beside its plugin, not beside this program.
+// may put jitkc-worker beside its own library, not beside this program.
 std::string gWorker;
 std::string gFaultsWorker;
 

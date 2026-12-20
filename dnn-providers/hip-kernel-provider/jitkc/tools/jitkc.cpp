@@ -2355,7 +2355,7 @@ int runHipdnn(const Args& a,
             ++nUkd;
         }
         // `arch` is written, empty: the KDP is arch-independent (hipDNN's loader reads an empty list that
-        // way), and the hip kernel provider's packer requires the key on every KDP (empty = wildcard).
+        // way), and a hipDNN host's descriptor packer may require the key on every KDP (empty = wildcard).
         json kdp = kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds));
         kdp["arch"] = json::array();
         put(name + ".kdp.json", kdp);

@@ -11,6 +11,11 @@
    refers to kernels/ or ported/ (a path, or "kernels" / "ported" as a path component).
 3. Standard-library modules import only the standard library: every jitkc.import in std/ names std or std.*.
 4. No descriptor has module_paths that leave the jitkc root.
+5. jitkc does not depend on a host: outside documentation (docs/, *.md, *.rst) no file names the hip kernel provider's
+   paths, targets, CMake functions and variables, modules or scripts (descriptor-packaging, hkp_pack, hkp_* / HKP_*,
+   HIPKERNELPROVIDER_*, hip_kernel_provider*, kernel_ingestor_engine, src/engines/jitkc, "HKP"). jitkc could move out
+   of the provider with no change here. Writing hipDNN's descriptor formats (`jitkc hipdnn`) is knowledge of formats,
+   not of a host, and is allowed.
 """
 import json
 import os
@@ -48,6 +53,14 @@ TREE_PATH = re.compile(
 TREE_COMPONENT = re.compile(
     r"""(?<!["']tests["'], )(?<!tests" / )["'](kernels|ported)["']"""
 )
+
+
+# What names the hip kernel provider (HKP) as code would: its paths, targets, CMake names, packer modules and scripts.
+HOST_REFERENCE = re.compile(
+    r"descriptor-packaging|\bhkp_pack\b|\bhkp_\w+|\bHKP_\w+|\bHKP\b|HIPKERNELPROVIDER_\w*|hip_kernel_provider\w*"
+    r"|kernel_ingestor_engine|src/engines/jitkc"
+)
+DOC_EXT = (".md", ".rst")
 
 
 def files_under(root):
@@ -91,6 +104,28 @@ def check_platform_text(B):
                 bad.append(
                     '%s:%d: uses "%s" as a path component: %s'
                     % (rel, n, m.group(1), line.strip()[:140])
+                )
+    return bad
+
+
+def check_no_host_references(B):
+    bad = []
+    me = os.path.abspath(__file__)
+    for p in files_under(B):
+        rel = os.path.relpath(p, B)
+        if (
+            os.path.abspath(p) == me
+            or rel.split(os.sep)[0] == "docs"
+            or os.path.splitext(p)[1] in DOC_EXT
+            or not is_text(p)
+        ):
+            continue
+        for n, line in enumerate(open(p, encoding="utf-8"), 1):
+            m = HOST_REFERENCE.search(line)
+            if m:
+                bad.append(
+                    "%s:%d: names the hip kernel provider (%s): %s"
+                    % (rel, n, m.group(0), line.strip()[:140])
                 )
     return bad
 
@@ -180,6 +215,7 @@ def main():
         ("platform does not refer to kernel trees", check_platform_text(B)),
         ("std imports only std", check_std_imports(B)),
         ("module_paths stay inside jitkc", check_module_paths(B)),
+        ("no host references outside docs", check_no_host_references(B)),
     ]
     fails = 0
     for name, problems in checks:

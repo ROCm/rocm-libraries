@@ -204,7 +204,7 @@ def run(build, paths, targets, nvar, first=None, tag="jitkc-det-"):
         "LC_ALL": "C.UTF-8",
         "PYTHONHASHSEED": "12345",
     }
-    # Where the library, the program and the worker are (a host build such as the hip kernel provider's
+    # Where the library, the program and the worker are (a host build such as a
     # superbuild puts them outside the build directory) is not environment the compile may depend on.
     for k in ("JITKC_LIB", "JITKC_CLI", "JITKC_WORKER_PATH"):
         if os.environ.get(k):

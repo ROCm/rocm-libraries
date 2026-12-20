@@ -110,7 +110,8 @@ message(STATUS "jitkc: LLVM ${_jitkc_llvm_found}, comgr ${amd_comgr_DIR}")
 # Two static libraries (every compile runs in the jitkc-worker process):
 # - jitkc_client: the C API (compile client, worker pool, launch helpers, in-process caches,
 #   serialize/load, diagnostics), descriptors, BIR types, fusion requests, modules. Links NO LLVM.
-#   libjitkc.so is this library; a host (the HKP plugin) links it and ships jitkc-worker.
+#   libjitkc.so is this library; a host links it, or links this library itself (jitkc::client), and ships
+#   jitkc-worker.
 # - jitkc_compiler: generation (the jkl front end, BIR -> LLVM-C) and code generation (LLVM C API,
 #   comgr link).
 #   Internal: linked only into jitkc-worker, jitkc (CLI/AOT: compiles through jitkc-worker, runs the front
@@ -208,7 +209,7 @@ target_include_directories(jitkc_client PUBLIC include src)
 target_compile_definitions(jitkc_client PUBLIC JITKC_BUILDING)
 target_link_libraries(jitkc_client PUBLIC nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
 set_target_properties(jitkc_client PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-# The client library also builds with MSVC (hipDNN's hip kernel provider on Windows): no GNU extensions. GCC and
+# The client library also builds with MSVC (a host built with it on Windows): no GNU extensions. GCC and
 # Clang reject the ones -Wpedantic knows; tests/portability/check_portable.py catches the rest.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
   target_compile_options(jitkc_client PRIVATE -Wpedantic -Werror=pedantic)
@@ -249,7 +250,7 @@ endif()
 
 # The compile worker: every compile, from the C API or jitkc, runs in
 # this process, which the library finds beside itself (or through JITKC_WORKER_PATH). It must sit next to
-# whatever links jitkc_client: libjitkc.so here, the HKP plugin in hipDNN. It links the LLVM
+# whatever links jitkc_client: libjitkc.so here, or a host that links the client itself. It links the LLVM
 # C API and comgr dynamically, from the same ROCm install.
 add_executable(jitkc-worker tools/jitkc_worker.cpp)
 target_link_libraries(jitkc-worker PRIVATE jitkc_compiler)
@@ -271,7 +272,7 @@ endif()
 # - Linux: RUNPATH. The installed jitkc-worker and jitkc carry $ORIGIN-relative directories only, for an install
 #   into the SDK's own prefix (worker in <prefix>/lib, libLLVM in <prefix>/lib/llvm/lib, comgr in <prefix>/lib):
 #   no path of the build machine. jitkc_set_install_rpath(<target> <install dir>) does it for any other install
-#   directory (the HKP plugin directory). The build tree keeps absolute SDK directories (jitkc_set_build_rpath).
+#   directory (a host's plugin directory). The build tree keeps absolute SDK directories (jitkc_set_build_rpath).
 # - Windows: the code generator's DLLs, comgr and LLVM-C.dll, are delay-loaded and loaded at start by absolute
 #   path (proc::loadWorkerLibraries), with PATH and the current directory out of the search: the executable's
 #   own directory, then <sdk>\bin and <sdk>\lib\llvm\bin of JITKC_ROCM_PATH / ROCM_PATH / HIP_PATH, then
@@ -283,7 +284,7 @@ function(jitkc_set_install_rpath target install_dir)
     return()
   endif()
   if(WIN32)
-    # Appends: a target installed to two places (jitkc-worker: <bindir> and the HKP plugin directory) keeps both.
+    # Appends: a target installed to two places (jitkc-worker: <bindir> and a host's directory) keeps both.
     get_target_property(_dirs ${target} JITKC_INSTALL_DLL_DIRS)
     if(NOT _dirs)
       set(_dirs)
@@ -298,7 +299,7 @@ function(jitkc_set_install_rpath target install_dir)
     set_target_properties(${target} PROPERTIES JITKC_INSTALL_DLL_DIRS "${_dirs}")
     return()
   endif()
-  # Appends: a target installed to two places (jitkc-worker: <libdir> and the HKP plugin directory) keeps both.
+  # Appends: a target installed to two places (jitkc-worker: <libdir> and a host's directory) keeps both.
   get_target_property(_rp ${target} INSTALL_RPATH)
   if(NOT _rp)
     set(_rp)
@@ -410,7 +411,7 @@ install(DIRECTORY include/jitkc DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY std/ DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/std FILES_MATCHING PATTERN "*.lua")
 # Part of jkl is derived from Lua 5.4.7 (src/jkl/sort_lua_derived.cpp) and compiled into the shipped binaries;
 # Lua's MIT license asks that its notice go with them.
-# Installed whether jitkc is built on its own or inside a host such as the hip kernel provider.
+# Installed whether jitkc is built on its own or inside a host.
 install(FILES THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/jitkc)
 
 # The jitkc CMake package (find_package(jitkc)): imported targets jitkc::jitkc,
@@ -418,7 +419,7 @@ install(FILES THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/d
 # functions a kernel tree uses (jitkc_add_aot_catalog, jitkc_add_kernel_tests, jitkc_gpu_test, jitkc_linux_only_test). The
 # tools a kernel tree runs (jitkc-tools run, golden.py, check_determinism.py, ...) go to <datadir>/jitkc/tools with the
 # KB tools and policy files they read; the kernel-test helpers (tests/common) to <includedir>/jitkc/testing.
-# A host that adds jitkc with add_subdirectory (the hip kernel provider) installs only what it needs.
+# A host that adds jitkc with add_subdirectory installs only what it needs.
 option(JITKC_INSTALL_PACKAGE "Install the CMake package, the kernel-test helpers and the developer tools" ${PROJECT_IS_TOP_LEVEL})
 set(_jitkc_pkg ${CMAKE_INSTALL_LIBDIR}/cmake/jitkc)
 file(RELATIVE_PATH JITKC_CONFIG_TO_PREFIX "/p/${_jitkc_pkg}" "/p")
@@ -530,7 +531,7 @@ if(JITKC_BUILD_TESTS)
   if(WIN32)
     # The test compiles in process too, importing comgr and LLVM-C.dll: Windows looks for them in the executable's
     # directory first, before System32 (where the AMD driver installs an older amd_comgr.dll of the same name) and
-    # PATH. A host build (the hip kernel provider) stages comgr into its bin directory, where jitkc's executables
+    # PATH. A host build may stage comgr into its bin directory, where jitkc's executables
     # go, with stage_shadowed_rocm_dlls (dnn-providers/cmake/WindowsDllStaging.cmake); a standalone build copies
     # it. LLVM-C.dll is copied in both.
     set(_jitkc_test_dlls ${JITKC_LLVM_DLL})

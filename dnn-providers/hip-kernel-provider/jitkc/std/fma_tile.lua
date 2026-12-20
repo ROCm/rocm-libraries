@@ -47,7 +47,7 @@
 --   pin        "auto" (default: on VOPD targets, unpacked) | true | false: a scheduling barrier every `group` FMAs
 --   fence      "step" (default): llvm.amdgcn.sched.barrier(0) after the step, so the scheduler cannot hoist a later
 --              step's operand reads over it (registers: a fenceless 64 x 64 f32 fma tile took 238-271 VGPRs on
---              gfx942, src/engines/jitkc/conv/gemm/NOTES.md); "none": the caller fences
+--              gfx942, measured in a convolution GEMM); "none": the caller fences
 --   f16        "auto" (default): f16 operands on a target without packed f32 run the per-output order (above);
 --              "tile": the tile order there too
 --   pack       "auto" (default): on targets with packed f32 (target.has_packed_fp32: gfx90a, gfx942, gfx950, gfx1250)

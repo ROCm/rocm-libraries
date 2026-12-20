@@ -11,7 +11,7 @@ tests/gfx1250/gfx1250.jitkc for gfx1250 and checks what the code object must hol
   K 16 (e / 8) + 8 h + e % 8 (16-bit) or 2 h + e (f32); C slot r of lane l is row r + 8 (l / 16), column l % 16.
   The run map (k_run: memory K under a contiguous run load) must be a permutation of K shared by A and B.
 - buffer: LLVM repacks a raw buffer resource on gfx1250 (num_records in base bits 57+ and DWORD2); the flags
-  DWORD3 must come out 0, the value the hip kernel provider's gfx1250 kernels and CK use.
+  DWORD3 must come out 0, the value hipDNN's gfx1250 kernels and CK use.
 - every case: a wave32 code object.
 
   python3 tests/gfx1250/check_gfx1250.py <build-dir>

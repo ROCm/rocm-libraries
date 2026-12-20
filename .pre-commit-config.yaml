@@ -446,6 +446,17 @@ repos:
           )$
         pass_filenames: false
 
+      # jitkc stays isolated in hip-kernel-provider: mentions of it only where
+      # the provider builds, packages and tests it, gated, and the provider
+      # uses jitkc only as a package (jitkc's own check_boundaries.py checks
+      # the other direction). Reads the whole tree, so pass_filenames is false.
+      - id: hip-kernel-provider-jitkc-isolation
+        name: hip-kernel-provider uses jitkc only behind its gate and as a package
+        entry: python3 dnn-providers/hip-kernel-provider/src/tests/scripts/check_jitkc_isolation.py
+        language: system
+        files: ^(dnn-providers|projects/hipdnn)/
+        pass_filenames: false
+
       # Every S/D/C/Z declaration in a /**@{*/ group carries a copy of the
       # block before /**@{*/, so libclang and clangd see it. Fails when a copy
       # differs from that block (fix with sync_group_docs.py --write) or when

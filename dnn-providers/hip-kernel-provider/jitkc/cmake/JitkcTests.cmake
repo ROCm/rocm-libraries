@@ -342,8 +342,8 @@ if(Python3_FOUND)
 endif()
 
 # Every test names this build's library, program and worker (JITKC_LIB, JITKC_CLI, JITKC_WORKER_PATH) rather than
-# finding them in CMAKE_BINARY_DIR: a host build moves them (the hip kernel provider's superbuild writes programs to
-# its bin directory, libraries to its lib directory and the worker beside its plugin). On Windows also PYTHONUTF8=1:
+# finding them in CMAKE_BINARY_DIR: a host build moves them (a superbuild may write programs to its bin
+# directory, libraries to its lib directory and the worker beside its own library). On Windows also PYTHONUTF8=1:
 # Python reads every text file as UTF-8 (kernels, descriptors, KB pages), as on Linux; the default there is the ANSI
 # code page.
 jitkc_kernel_tree_test_environment()

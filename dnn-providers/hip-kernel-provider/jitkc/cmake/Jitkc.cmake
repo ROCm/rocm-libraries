@@ -9,7 +9,7 @@
 #
 # Runs `jitkc hipdnn --aot` at build time (docs/cli.md): each arch gets `<kernel>.<arch>.kdp.json`, whose UKDs
 # are `{"kind": "hsaco", "file", "symbol"}` naming content-keyed `<kernel>-<key>.co` files beside it -- the
-# form HKP's packer packs into the per-arch kpack.
+# form a hipDNN host's descriptor packer packs into its per-arch kpack.
 # - AOT_SELECT (default all): `defaults` compiles only the vectors whose tuning knobs are at their defaults;
 #   the rest ship as JIT UKDs in `<kernel>.kdp.json`. `none` compiles nothing: `jitkc hipdnn` without `--aot`
 #   writes every shipped vector as a JIT UKD in `<kernel>.kdp.json`, with the descriptor bundle, for an engine

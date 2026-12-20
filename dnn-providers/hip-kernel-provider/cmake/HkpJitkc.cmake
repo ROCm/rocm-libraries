@@ -482,6 +482,11 @@ function(hkp_jitkc_attach)
     if(TARGET hip_kernel_provider_tests)
         _hkp_jitkc_add_tests()
     endif()
+    # The isolation lint (also a pre-commit hook): jitkc only behind its gate, and only as a package.
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME hkp_jitkc_isolation
+             COMMAND "${Python3_EXECUTABLE}" "${HIPKERNELPROVIDER_SOURCE_DIR}/src/tests/scripts/check_jitkc_isolation.py")
+    set_tests_properties(hkp_jitkc_isolation PROPERTIES LABELS "quick;jitkc;nogpu" TIMEOUT 120)
 endfunction()
 
 # _hkp_jitkc_lane_categories_yaml(<out_var> <name> <source yaml> <bundle>...)
