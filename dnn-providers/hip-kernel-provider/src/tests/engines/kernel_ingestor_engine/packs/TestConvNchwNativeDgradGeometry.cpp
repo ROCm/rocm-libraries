@@ -28,8 +28,8 @@ const std::string C_MASK
     = "dgrad-direct_nchw_dgrad-fp16-2d-f1x7-p0x3-s1x1-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-"
       "lds_pad=8-tile_c=32-tile_i=1-tile_j=128-waves_m=1-waves_n=1-wave64-gfx950-llvm24";
 const std::string KCYX
-    = "dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=8-"
-      "stage_group=8-tile_c=32-tile_i=4-w_kcyx=true-wave64-gfx950-llvm24";
+    = "dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-lds_pad=8-stage_group=8-"
+      "w_kcyx=true-wave64-gfx950-llvm24";
 const std::string KCYX_FPROP
     = "dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-"
       "lds_pad=16-stage_group=8-tile_i=8-tile_j=32-tile_k=32-w_kcyx=true-waves_m=2-waves_n=2-"
@@ -97,9 +97,10 @@ TEST(TestConvNchwNativeDgradGeometry, KcyxReadsTheGraphsFilterAndOneDimensionalR
 {
     // w_kcyx: the dgrad and the dgrad through the forward read KCYX as is (no staging);
     // the forward pass needs 16-byte aligned rows (C * KH * KW % 8 of the dgrad).
-    const auto p = problem3x3(8, 64, 128, 56, 2, 1);
+    const auto p = problem3x3(128, 256, 256, 32, 2, 1);
     const auto plan = native::dgradPlan(parsed(KCYX), p);
     ASSERT_TRUE(plan.has_value());
+    EXPECT_EQ(plan->conv.grid, (std::array<int64_t, 3>{1024, 1, 1}));
     EXPECT_EQ(plan->weightLayout, native::DgradWeightLayout::KCYX);
     EXPECT_FALSE(native::dgradWeightStaging(*plan, p).staged);
     const auto fprop = native::dgradPlan(parsed(KCYX_FPROP), problem3x3(8, 64, 128, 56, 1, 1));
