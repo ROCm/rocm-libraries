@@ -390,7 +390,9 @@ def test_counter_count_findings_and_unknown():
     f = _by_name(measured.diff_counters(base, head))
     w = f["wait cycles up"]
     assert w.verdict == measured.CHANGED and w.change == pytest.approx(0.25)
-    assert w.noise == pytest.approx(measured.COUNT_FLOOR)
+    assert w.noise == pytest.approx(
+        max(measured.COUNT_FLOOR, measured.NOISE_K * 3.0e5 / 5.0e7)
+    )
     # One sample on a side: no spread to judge by.
     assert f["LDS instructions up"].verdict == measured.UNKNOWN
 
@@ -698,3 +700,19 @@ def test_stall_sites_survive_lines_moving(gemm):
     names = [f.name for f in measured.diff_phases(base, other)]
     assert any(n.startswith("new stall site: load: s_waitcnt") for n in names)
     assert any("(at library/kernels/common/k.py:2286)" in n for n in names)
+
+
+def test_floors_and_what_diff_detects():
+    # The floors were set from A/A batches well below the old ones for
+    # rates and counts; the markdown says how small a change it detects.
+    assert measured.RATE_FLOOR < 0.01 and measured.COUNT_FLOOR < 0.05
+    base = _phases(0.30, 0.20, 0.25, [], spread=0.002)
+    # A load-wait move of two points is seen (the old floor hid it), a phase
+    # share move of the same size is not (two traces of one build differ
+    # that much).
+    head = _phases(0.32, 0.20, 0.27, [], spread=0.002)
+    f = _by_name(measured.diff_phases(base, head))
+    assert f["load-wait share up"].verdict == measured.CHANGED
+    assert f["load share up"].verdict == measured.WITHIN_NOISE
+    md = measured.format_markdown(measured.diff_phases(base, head))
+    assert measured.DETECTS in md

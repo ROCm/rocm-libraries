@@ -33,9 +33,23 @@ The noise rule of ``diff``: a diagnostic changed when its change exceeds
 ``max(floor, k * spread)``, the spread being the larger peak-to-peak spread
 of the two sides over their repeats (counters) or traced dispatches
 (phases), ``k`` :data:`NOISE_K`. A rate or share is compared by its
-difference (floor :data:`RATE_FLOOR` / :data:`SHARE_FLOOR`), a count by its
-ratio (floor :data:`COUNT_FLOOR`). With fewer than two samples on a side
-there is no spread to judge by, and the verdict is ``unknown``.
+difference (floor :data:`RATE_FLOOR` / :data:`SHARE_FLOOR` /
+:data:`LOAD_WAIT_FLOOR`), a count by its ratio (floor :data:`COUNT_FLOOR`).
+With fewer than two samples on a side there is no spread to judge by, and
+the verdict is ``unknown``.
+
+The floors come from A/A comparisons on gfx950 (two separate measurements
+of one instance, an implicit-GEMM, a direct MFMA and a direct FMA kernel,
+default repeats): each is the smallest that kept every comparison of a
+calibration batch at "no change", rounded up, and a second batch confirmed
+it. Within one measurement the repeats (counters) or traced dispatches
+(phases) agree more closely than two measurements do for phase shares, so
+those floors sit above the spread. The smallest change these settings
+detect, when the two sides' repeats agree as they usually do
+(:data:`DETECTS`): a rate about 0.2 points (VALU utilisation about 0.5
+points), a count about 1-2 % (busy cycles about 5 %, its repeats spread
+more), a phase share about 3 points, the load-wait share about 1 point. A
+noisier pair of measurements raises its own bound through the spread.
 """
 
 from __future__ import annotations
@@ -59,11 +73,20 @@ CHANGED, WITHIN_NOISE, UNKNOWN = "changed", "within noise", "unknown"
 #: How many spreads a change must exceed (the perf tool's own noise gate).
 NOISE_K = 3.0
 #: Smallest change of a rate (bank-conflict rate, hit rate...) that counts.
-RATE_FLOOR = 0.01
+RATE_FLOOR = 0.002
 #: Smallest relative change of a count (wait cycles, LDS instructions...).
-COUNT_FLOOR = 0.05
-#: Smallest change of a phase share (of traced cycles) that counts.
-SHARE_FLOOR = 0.02
+COUNT_FLOOR = 0.01
+#: Smallest change of a phase's share of traced (or stalled) cycles that
+#: counts: two traces of one build differ by more than their dispatches do.
+SHARE_FLOOR = 0.03
+#: Smallest change of the load-wait share that counts.
+LOAD_WAIT_FLOOR = 0.01
+#: What the floors and the usual spread let ``diff`` detect (see above).
+DETECTS = (
+    "rates about 0.2 points (VALU utilisation about 0.5), counts about 1-2 % "
+    "(busy cycles about 5 %), phase shares about 3 points, the load-wait "
+    "share about 1 point"
+)
 #: Smallest share of all stall cycles a stall site needs to be "new".
 SITE_FLOOR = 0.05
 
@@ -157,9 +180,12 @@ def diff_counters(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Find
     return out
 
 
-def _share_finding(label: str, b: Mapping, h: Mapping, enough: bool) -> Finding:
+def _share_finding(
+    label: str, b: Mapping, h: Mapping, enough: bool, floor: float | None = None
+) -> Finding:
     delta = h["median"] - b["median"]
-    noise = max(SHARE_FLOOR, NOISE_K * max(b["spread"], h["spread"]))
+    floor = SHARE_FLOOR if floor is None else floor
+    noise = max(floor, NOISE_K * max(b["spread"], h["spread"]))
     return Finding(
         f"{label} {_direction(delta)}",
         _judge(delta, noise, enough),
@@ -184,7 +210,11 @@ def diff_phases(base: Mapping[str, Any], head: Mapping[str, Any]) -> list[Findin
     ]
     out.append(
         _share_finding(
-            "load-wait share", base["load_wait_share"], head["load_wait_share"], enough
+            "load-wait share",
+            base["load_wait_share"],
+            head["load_wait_share"],
+            enough,
+            LOAD_WAIT_FLOOR,
         )
     )
     out += [
@@ -308,7 +338,9 @@ def format_markdown(
         (
             "Rates and shares are compared by difference, counts by ratio "
             f"(head/base). A change counts when it exceeds max(floor, {NOISE_K:g} "
-            "x the larger peak-to-peak spread of the two sides)."
+            "x the larger peak-to-peak spread of the two sides). With repeats "
+            f"that agree, the smallest change it detects on gfx950: {DETECTS}; "
+            "a smaller one reads as within noise."
         ),
     ]
     return "\n".join(lines)
