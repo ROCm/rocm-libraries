@@ -1,0 +1,104 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include <gtest/gtest.h>
+#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
+
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusal.hpp"
+
+/**
+ * @file TestConvKernelRefusal.cpp
+ * @brief The conv AOT packs' kernel-id refusal tables (ConvColdRefusal.hpp,
+ *        ConvWgradNumericsRefusal.hpp): which candidates a table drops, that a refusal
+ *        never takes away the last candidate, and the shipped tables' keys. Host-only.
+ */
+namespace
+{
+
+namespace cold = hip_kernel_provider::kernel_ingestor_engine::conv_cold_refusal;
+namespace numerics = hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_numerics_refusal;
+using hipdnn_plugin_sdk::ingestor::KernelDefinition;
+
+std::vector<KernelDefinition> kernels(size_t count)
+{
+    std::vector<KernelDefinition> out(count);
+    for(size_t i = 0; i < count; ++i)
+    {
+        out[i].kernelId[0] = static_cast<uint8_t>(i + 1);
+    }
+    return out;
+}
+
+std::vector<const KernelDefinition*> pointers(const std::vector<KernelDefinition>& all)
+{
+    std::vector<const KernelDefinition*> out;
+    out.reserve(all.size());
+    for(const auto& kernel : all)
+    {
+        out.push_back(&kernel);
+    }
+    return out;
+}
+
+std::string idOf(const KernelDefinition& kernel)
+{
+    return hipdnn_plugin_sdk::ingestor::toString(kernel.kernelId);
+}
+
+TEST(TestConvKernelRefusal, ATableDropsItsKernelsAmongTheKeptCandidates)
+{
+    const auto all = kernels(4);
+    const auto candidates = pointers(all);
+    std::vector<bool> keep{true, true, false, true};
+    cold::dropRefused({idOf(all[0]), idOf(all[2])}, candidates, keep);
+    EXPECT_EQ(keep, (std::vector<bool>{false, true, false, true}));
+}
+
+TEST(TestConvKernelRefusal, ARefusalNeverTakesAwayTheLastCandidate)
+{
+    const auto all = kernels(3);
+    const auto candidates = pointers(all);
+    std::vector<bool> keep{true, false, true};
+    cold::dropRefused({idOf(all[0]), idOf(all[2])}, candidates, keep);
+    EXPECT_EQ(keep, (std::vector<bool>{true, false, true}));
+    // An empty table, or a problem out of scope, keeps every candidate.
+    std::vector<bool> every(3, true);
+    cold::dropRefused({}, candidates, every);
+    EXPECT_EQ(every, std::vector<bool>(3, true));
+    cold::apply(false, candidates, every);
+    EXPECT_EQ(every, std::vector<bool>(3, true));
+    numerics::apply(false, numerics::shapeKey(1, 2, 3, 4, 5), candidates, every);
+    EXPECT_EQ(every, std::vector<bool>(3, true));
+}
+
+TEST(TestConvKernelRefusal, TheShippedTablesAreWellFormed)
+{
+    for(const auto& id : cold::refusedIds())
+    {
+        EXPECT_EQ(id.size(), 36U) << id;
+    }
+    EXPECT_EQ(numerics::shapeKey(2, 64, 128, 56, 28), "2,64,128,56,28");
+    for(const auto& [shape, ids] : numerics::refused())
+    {
+        EXPECT_EQ(std::count(shape.begin(), shape.end(), ','), 4) << shape;
+        EXPECT_FALSE(ids.empty()) << shape;
+        for(const auto& id : ids)
+        {
+            EXPECT_EQ(id.size(), 36U) << shape;
+        }
+    }
+}
+
+} // namespace
+
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR

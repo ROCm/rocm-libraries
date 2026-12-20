@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
 /// @file ConvWgradAotNative.cpp
@@ -1019,6 +1020,31 @@ const ConvWgradDispatchHandler& dispatchHandler()
     return s_handler;
 }
 
+/// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
+/// NHWC 3x3 stride-1 dilation-1 ungrouped problems; every other serving instance is a
+/// candidate and the ranker chooses.
+std::vector<bool> aotCandidateFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
+                                     const std::vector<const KernelDefinition*>& candidates)
+{
+    std::vector<bool> keep(candidates.size(), true);
+    if(const auto matched = matchedFromBound(context, bound))
+    {
+        const auto& p = matched->problem;
+        const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
+                          && matched->layouts[1] == conv_aot::Layout::NHWC
+                          && matched->layouts[2] == conv_aot::Layout::NHWC;
+        conv_wgrad_numerics_refusal::apply(
+            nhwc && matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
+                && p.strideH == 1 && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1
+                && p.groups == 1,
+            conv_wgrad_numerics_refusal::shapeKey(p.n, p.c, p.k, p.hi, p.wi),
+            candidates,
+            keep);
+    }
+    return keep;
+}
+
 } // namespace
 
 compilation::KpackModuleCache& gfx950ConvWgradAotKpackModuleCache()
@@ -1029,10 +1055,9 @@ compilation::KpackModuleCache& gfx950ConvWgradAotKpackModuleCache()
 
 void registerGfx950ConvWgradAotSymbols(SymbolScope<Handle>& scope)
 {
-    // No CandidateFilterFn: the catalog is small, so every serving instance is a candidate
-    // and the ranker chooses.
     scope.add(std::string(GRAPH_MATCHER_SYMBOL), &graphMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &aotKernelMatches);
+    scope.add(std::string(KERNEL_MATCHER_SYMBOL), &aotCandidateFilter);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &aotPrepare);
     scope.add(std::string(SCORE_SYMBOL), &aotScore);
     scope.add(std::string(DISPATCH_SYMBOL), &dispatchHandler());
