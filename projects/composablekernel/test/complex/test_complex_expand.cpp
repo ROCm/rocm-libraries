@@ -1,12 +1,16 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 #include "gtest/gtest.h"
 #include "ck/ck.hpp"
 #include "ck/utility/dtype_complex.hpp"
+#include "ck/library/utility/device_memory.hpp"
 #include "ck/tensor_operation/gpu/device/complex_prepare.hpp"
 #include "complex_test_data.hpp"
 
@@ -14,9 +18,11 @@ namespace {
 
 using ck::complex_t;
 using ck::tensor_operation::device::ComplexPreparePlan;
+using ck::tensor_operation::device::launch_complex_prepare;
 using ck::tensor_operation::device::make_complex_prepare_plan;
 using ck::tensor_operation::element_wise::ComplexExpand;
 using ck_complex_test::same_bits;
+using ck_complex_test::same_part;
 
 template <typename T>
 class ComplexExpandOperator : public ::testing::Test
@@ -222,6 +228,256 @@ TEST(ComplexPreparePlanTest, RefusesWhatTheKernelCantRun)
     EXPECT_FALSE(make_complex_prepare_plan({2, -2}, {2, 1}, {2, 1}, p));
     EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2}, {2, 1}, p));
     EXPECT_EQ(p.total, 77);
+}
+
+// One expansion on the device, checked against a plain loop on the host.
+struct ExpandCase
+{
+    Modes len, in, out;            // the modes of B, the strides of B and of the two rows
+    std::int64_t in_offset   = 0;  // B starts this many numbers into its buffer
+    std::int64_t row1_offset = -1; // row 1 starts here in the buffer of row 0; -1: own buffer
+    int conj_cases           = 4;  // how many of the four conjugation cases to run
+};
+
+// The numbers a tensor with these lengths and strides spans, from its first to its last.
+std::int64_t span(const Modes& len, const Modes& stride)
+{
+    std::int64_t s = 1;
+    for(std::size_t d = 0; d < len.size(); ++d)
+    {
+        if(len[d] == 0)
+        {
+            return 0;
+        }
+        s += (len[d] - 1) * stride[d];
+    }
+    return s;
+}
+
+template <typename T>
+void check_expand(const ExpandCase& t)
+{
+    using C = complex_t<T>;
+    const C untouched{T{-77}, T{77}};
+    const std::int64_t in_size   = t.in_offset + span(t.len, t.in) + 3;
+    const std::int64_t rows_span = span(t.len, t.out);
+    const bool one_buffer        = t.row1_offset >= 0;
+    const std::int64_t out_size  = rows_span + (one_buffer ? t.row1_offset : 0) + 3;
+
+    // Different numbers everywhere, small enough that every product is exact.
+    std::vector<C> b(static_cast<std::size_t>(in_size));
+    for(std::size_t i = 0; i < b.size(); ++i)
+    {
+        b[i] = C{static_cast<T>(i + 1), static_cast<T>(static_cast<int>(i % 61) - 30)};
+    }
+
+    ComplexPreparePlan plan;
+    ASSERT_TRUE(make_complex_prepare_plan(t.len, t.in, t.out, plan));
+
+    ck::DeviceMem b_dev(sizeof(C) * b.size());
+    ck::DeviceMem y0_dev(sizeof(C) * static_cast<std::size_t>(out_size));
+    ck::DeviceMem y1_dev(sizeof(C) * static_cast<std::size_t>(out_size));
+    b_dev.ToDevice(b.data());
+    const C* x_ptr = static_cast<const C*>(b_dev.GetDeviceBuffer()) + t.in_offset;
+    C* y0_ptr      = static_cast<C*>(y0_dev.GetDeviceBuffer());
+    C* y1_ptr = one_buffer ? y0_ptr + t.row1_offset : static_cast<C*>(y1_dev.GetDeviceBuffer());
+
+    for(int conj = 0; conj < t.conj_cases; ++conj)
+    {
+        const ComplexExpand<T> op{C{T{2}, T{-3}}, (conj & 1) != 0, (conj & 2) != 0};
+
+        // Expected: every element of B, found by counting through its modes.
+        std::vector<C> e0(static_cast<std::size_t>(out_size), untouched), e1 = e0;
+        std::vector<C>& rows1         = one_buffer ? e0 : e1;
+        const std::int64_t rows1_base = one_buffer ? t.row1_offset : 0;
+        std::int64_t count            = span(t.len, t.in) == 0 ? 0 : 1;
+        for(const std::int64_t l : t.len)
+        {
+            count *= l;
+        }
+        Modes idx(t.len.size(), 0);
+        for(std::int64_t n = 0; n < count; ++n)
+        {
+            std::int64_t ix = t.in_offset, iy = 0;
+            for(std::size_t d = 0; d < idx.size(); ++d)
+            {
+                ix += idx[d] * t.in[d];
+                iy += idx[d] * t.out[d];
+            }
+            op(e0[static_cast<std::size_t>(iy)],
+               rows1[static_cast<std::size_t>(rows1_base + iy)],
+               b[static_cast<std::size_t>(ix)]);
+            for(std::size_t d = idx.size(); d-- > 0;)
+            {
+                if(++idx[d] < t.len[d])
+                {
+                    break;
+                }
+                idx[d] = 0;
+            }
+        }
+
+        std::vector<C> y0(e0.size(), untouched), y1 = y0;
+        y0_dev.ToDevice(y0.data());
+        y1_dev.ToDevice(y1.data());
+        launch_complex_prepare(StreamConfig{nullptr, false}, plan, x_ptr, y0_ptr, y1_ptr, op);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        y0_dev.FromDevice(y0.data());
+        y1_dev.FromDevice(y1.data());
+
+        long bad = 0;
+        for(std::size_t i = 0; i < e0.size(); ++i)
+        {
+            const bool ok0 = same_part(y0[i].real, e0[i].real) && same_part(y0[i].imag, e0[i].imag);
+            const bool ok1 = same_part(y1[i].real, e1[i].real) && same_part(y1[i].imag, e1[i].imag);
+            if(!(ok0 && ok1) && bad++ < 5)
+            {
+                const C& got  = ok0 ? y1[i] : y0[i];
+                const C& want = ok0 ? e1[i] : e0[i];
+                ADD_FAILURE() << "conjugation case " << conj << ", buffer of row " << (ok0 ? 1 : 0)
+                              << ", element " << i << ": device (" << got.real << ", " << got.imag
+                              << "), expected (" << want.real << ", " << want.imag << ")";
+            }
+        }
+        EXPECT_EQ(bad, 0) << "conjugation case " << conj;
+    }
+}
+
+template <typename T>
+class ComplexExpandDevice : public ::testing::Test
+{
+};
+
+TYPED_TEST_SUITE(ComplexExpandDevice, ComponentTypes);
+
+// Row-major B and rows: one mode of 48 numbers, runs of 8.
+TYPED_TEST(ComplexExpandDevice, Contiguous)
+{
+    check_expand<TypeParam>({.len = {6, 8}, .in = {8, 1}, .out = {8, 1}});
+}
+
+// 231 numbers: no run longer than 1 divides it.
+TYPED_TEST(ComplexExpandDevice, OddSizes)
+{
+    check_expand<TypeParam>({.len = {7, 33}, .in = {33, 1}, .out = {33, 1}});
+}
+
+// Column-major B, row-major rows: two modes, runs of 4 along the second one.
+TYPED_TEST(ComplexExpandDevice, Transpose)
+{
+    check_expand<TypeParam>({.len = {5, 12}, .in = {1, 5}, .out = {12, 1}});
+}
+
+// B with 2 unused numbers after every 6 and 3 before the first; rows with 4 unused after
+// every 6. The unused numbers of the rows must stay as they were.
+TYPED_TEST(ComplexExpandDevice, PaddedTensors)
+{
+    check_expand<TypeParam>({.len = {4, 6}, .in = {8, 1}, .out = {10, 1}, .in_offset = 3});
+}
+
+// Three modes, stored in B in the order 1, 2, 0 and in the rows in the order 0, 1, 2.
+TYPED_TEST(ComplexExpandDevice, ThreeModesInAnotherOrder)
+{
+    check_expand<TypeParam>({.len = {3, 4, 5}, .in = {1, 15, 3}, .out = {20, 5, 1}});
+}
+
+// The most modes the plan holds: 12 of length 2, in opposite orders in B and in the rows.
+TYPED_TEST(ComplexExpandDevice, TwelveModes)
+{
+    ExpandCase t;
+    for(int d = 0; d < 12; ++d)
+    {
+        t.len.push_back(2);
+        t.in.push_back(std::int64_t{1} << d);
+        t.out.push_back(std::int64_t{1} << (11 - d));
+    }
+    check_expand<TypeParam>(t);
+}
+
+// 30,720 numbers in three modes that don't merge: several blocks of threads, runs of 2.
+TYPED_TEST(ComplexExpandDevice, SeveralBlocks)
+{
+    check_expand<TypeParam>({.len = {64, 48, 10}, .in = {1, 64, 3072}, .out = {480, 10, 1}});
+}
+
+// More work items than threads (1,056,775 against 1,048,576): threads take a second item.
+TYPED_TEST(ComplexExpandDevice, MoreWorkThanThreads)
+{
+    check_expand<TypeParam>(
+        {.len = {1025, 1031}, .in = {1031, 1}, .out = {1031, 1}, .conj_cases = 1});
+}
+
+TYPED_TEST(ComplexExpandDevice, OneNumberAndNone)
+{
+    check_expand<TypeParam>({.len = {1, 1}, .in = {1, 1}, .out = {1, 1}});
+    check_expand<TypeParam>({.len = {}, .in = {}, .out = {}});
+    check_expand<TypeParam>({.len = {3, 0}, .in = {1, 3}, .out = {1, 3}});
+}
+
+// The layout a contraction uses: both rows in one buffer, row 1 of every n right after row 0.
+TYPED_TEST(ComplexExpandDevice, BothRowsInOneBuffer)
+{
+    check_expand<TypeParam>({.len = {5, 6}, .in = {6, 1}, .out = {12, 1}, .row1_offset = 6});
+}
+
+// B holds zeros. The numbers of B arrive on a stream of the caller: first a host function
+// that sleeps, then a copy into B, and the expansion is launched on that stream right after
+// them. A stream does its work in order, so the expansion reads the B that was copied. On any
+// other stream it would start during the sleep and read the zeros.
+TYPED_TEST(ComplexExpandDevice, OnTheCallersStream)
+{
+    using T                 = TypeParam;
+    using C                 = complex_t<T>;
+    constexpr std::size_t n = 64;
+    std::vector<C> b(n), zeros(n, C{T{0}, T{0}}), y0(n), y1(n);
+    for(std::size_t i = 0; i < n; ++i)
+    {
+        b[i] = C{static_cast<T>(i + 1), static_cast<T>(-2 * static_cast<int>(i))};
+    }
+    ck::DeviceMem src_dev(sizeof(C) * n), b_dev(sizeof(C) * n);
+    ck::DeviceMem y0_dev(sizeof(C) * n), y1_dev(sizeof(C) * n);
+    src_dev.ToDevice(b.data());
+    b_dev.ToDevice(zeros.data());
+    y0_dev.ToDevice(zeros.data());
+    y1_dev.ToDevice(zeros.data());
+
+    ComplexPreparePlan plan;
+    ASSERT_TRUE(make_complex_prepare_plan({64}, {1}, {1}, plan));
+    const ComplexExpand<T> op{C{T{2}, T{-3}}, false, true};
+
+    hipStream_t stream = nullptr;
+    ASSERT_EQ(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), hipSuccess);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    ASSERT_EQ(hipLaunchHostFunc(
+                  stream,
+                  [](void*) { std::this_thread::sleep_for(std::chrono::milliseconds(300)); },
+                  nullptr),
+              hipSuccess);
+    ASSERT_EQ(hipMemcpyAsync(b_dev.GetDeviceBuffer(),
+                             src_dev.GetDeviceBuffer(),
+                             sizeof(C) * n,
+                             hipMemcpyDeviceToDevice,
+                             stream),
+              hipSuccess);
+    launch_complex_prepare(StreamConfig{stream, false},
+                           plan,
+                           static_cast<const C*>(b_dev.GetDeviceBuffer()),
+                           static_cast<C*>(y0_dev.GetDeviceBuffer()),
+                           static_cast<C*>(y1_dev.GetDeviceBuffer()),
+                           op);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
+    y0_dev.FromDevice(y0.data());
+    y1_dev.FromDevice(y1.data());
+
+    long bad = 0;
+    for(std::size_t i = 0; i < n; ++i)
+    {
+        C e0, e1;
+        op(e0, e1, b[i]);
+        bad += same_bits(y0[i], e0) && same_bits(y1[i], e1) ? 0 : 1;
+    }
+    EXPECT_EQ(bad, 0);
 }
 
 } // namespace

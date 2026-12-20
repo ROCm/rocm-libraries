@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "ck/ck.hpp"
+#include "ck/stream_config.hpp"
+#include "ck/host_utility/kernel_launch.hpp"
 #include "ck/utility/dtype_complex.hpp"
 
 namespace ck {
@@ -193,6 +195,101 @@ inline bool make_complex_prepare_plan(const std::vector<std::int64_t>& lengths,
     }
     plan = p;
     return true;
+}
+
+// y0, y1 = op(x) for every complex number of the plan's tensor. op is called as
+// op(y0, y1, x), like the operators of DeviceElementwise with one input and two outputs.
+//
+// A plain loop: a work item is a run of `run` neighbours along the innermost mode. Its place
+// in the other modes is found once, by division (the outermost mode needs none); inside the
+// run only the pointers move. A thread takes every (number of threads)-th work item, so a
+// tensor of any size runs on a grid of any size.
+template <typename R, typename Op>
+__global__ void
+#if CK_USE_LAUNCH_BOUNDS
+__launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
+#endif
+    kernel_complex_prepare(const complex_t<R>* p_x,
+                           complex_t<R>* p_y0,
+                           complex_t<R>* p_y1,
+                           const ComplexPreparePlan plan,
+                           const index_t run,
+                           const Op op)
+{
+    const int nd             = plan.nd;
+    const index_t inner_runs = plan.len[nd - 1] / run;
+    const index_t num_runs   = plan.total / run;
+    const index_t x_stride   = plan.in[nd - 1];
+    const index_t y_stride   = plan.out[nd - 1];
+    const index_t step       = static_cast<index_t>(gridDim.x * blockDim.x);
+    for(index_t c = static_cast<index_t>(blockIdx.x * blockDim.x + threadIdx.x); c < num_runs;
+        c += step)
+    {
+        index_t outer       = c / inner_runs;
+        const index_t inner = (c - outer * inner_runs) * run;
+        index_t x_offset    = inner * x_stride;
+        index_t y_offset    = inner * y_stride;
+        for(int d = nd - 2; d > 0; --d)
+        {
+            const index_t q = outer / plan.len[d];
+            const index_t r = outer - q * plan.len[d];
+            x_offset += r * plan.in[d];
+            y_offset += r * plan.out[d];
+            outer = q;
+        }
+        if(nd >= 2)
+        {
+            x_offset += outer * plan.in[0];
+            y_offset += outer * plan.out[0];
+        }
+        const complex_t<R>* x = p_x + x_offset;
+        complex_t<R>* y0      = p_y0 + y_offset;
+        complex_t<R>* y1      = p_y1 + y_offset;
+        for(index_t u = 0; u < run; ++u, x += x_stride, y0 += y_stride, y1 += y_stride)
+        {
+            const complex_t<R> v = *x;
+            op(*y0, *y1, v);
+        }
+    }
+}
+
+// Starts y0, y1 = op(x) on stream_config.stream_id_ and returns without waiting for it.
+// p_x, p_y0 and p_y1 point to the first complex number of the input and of the two outputs;
+// the outputs must not overlap each other or the input.
+template <typename R, typename Op>
+void launch_complex_prepare(const StreamConfig& stream_config,
+                            const ComplexPreparePlan& plan,
+                            const complex_t<R>* p_x,
+                            complex_t<R>* p_y0,
+                            complex_t<R>* p_y1,
+                            const Op& op)
+{
+    if(plan.total == 0)
+    {
+        return;
+    }
+    // Up to 8 neighbours per work item: the longest run that divides the innermost mode.
+    constexpr index_t kMaxRun  = 8;
+    constexpr index_t kBlock   = CK_MAX_THREAD_PER_BLOCK;
+    constexpr index_t kMaxGrid = 4096; // the plan relies on kMaxGrid * kBlock <= 2^20
+    index_t run                = kMaxRun;
+    while(plan.len[plan.nd - 1] % run != 0)
+    {
+        run /= 2;
+    }
+    const index_t work = plan.total / run;
+    const index_t grid = std::min(kMaxGrid, (work + kBlock - 1) / kBlock);
+    launch_and_time_kernel(stream_config,
+                           kernel_complex_prepare<R, Op>,
+                           dim3(static_cast<unsigned>(grid)),
+                           dim3(static_cast<unsigned>(kBlock)),
+                           0,
+                           p_x,
+                           p_y0,
+                           p_y1,
+                           plan,
+                           run,
+                           op);
 }
 
 } // namespace device
