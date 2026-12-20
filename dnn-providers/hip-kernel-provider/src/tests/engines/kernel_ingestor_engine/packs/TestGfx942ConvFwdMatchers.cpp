@@ -834,6 +834,20 @@ const shipped::ShippedCatalog& shippedBundle()
 
 const std::string NOT_STAGED = shipped::notStaged("gfx942", GFX942_CONV_FWD_AOT.engineName);
 
+/// A native-NCHW instance (make_conv_nchw_native_kdp.py): its instance_id is a rocKE label,
+/// outside the instance lists the vectors' catalog is built from.
+bool isNativeNchw(const KernelDefinition& kernel)
+{
+    const auto text = [&](const char* field) {
+        const auto it = kernel.metadata.find(field);
+        return it == kernel.metadata.end() ? std::string()
+                                           : std::get<std::string>(it->second);
+    };
+    const auto family = kernel.metadata.find("kernel_family");
+    return text("layout") == "NCHW" && text("direct_variant") == "none"
+           && family != kernel.metadata.end() && std::get<int64_t>(family->second) == 2;
+}
+
 TEST(TestGfx942ConvFwdCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
 {
     const auto& bundle = shippedBundle();
@@ -867,13 +881,19 @@ TEST(TestGfx942ConvFwdCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
         const auto fixture = rowFixture(row);
         const auto candidates = manager->unsortedCatalog(fixture.context());
         const auto where = catalog::describe(catalog::toProblem(row.problem)) + " " + row.dtype;
-        EXPECT_EQ(candidates.entries.size(), selected.size()) << where;
         std::set<std::string> names;
         std::set<std::vector<int64_t>> tuples;
+        size_t listed = 0;
         for(const auto& kernel : candidates.entries)
         {
             EXPECT_EQ(std::get<std::string>(kernel->metadata.at("dtype")), row.dtype);
-            names.insert(std::get<std::string>(kernel->metadata.at("instance_id")));
+            // The native-NCHW instances join the NCHW rows' candidates beside the listed
+            // ones; their knob tuples must still be distinct.
+            if(!isNativeNchw(*kernel))
+            {
+                ++listed;
+                names.insert(std::get<std::string>(kernel->metadata.at("instance_id")));
+            }
             std::vector<int64_t> tuple;
             for(const auto& knob : knobs)
             {
@@ -884,6 +904,7 @@ TEST(TestGfx942ConvFwdCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
             EXPECT_TRUE(tuples.insert(tuple).second)
                 << kernel->name << " repeats another candidate's knob tuple on " << where;
         }
+        EXPECT_EQ(listed, selected.size()) << where;
         EXPECT_EQ(names, selected) << where;
         graphs += candidates.entries.empty() ? 0 : 1;
     }
@@ -948,6 +969,8 @@ TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
         }
         ASSERT_FALSE(expected.empty()) << dtype;
         std::set<Key> prepared;
+        // The native-NCHW instances, by launch count (single / split-C).
+        std::set<bool> nativePrepared;
         for(const auto& row : vectors::servedMatrix())
         {
             if(row.dtype != dtype)
@@ -961,7 +984,9 @@ TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
             const auto bound = matchesGraph(GFX942_CONV_FWD_AOT, fixture.context());
             for(const auto* kernel : candidates.entries)
             {
-                if(!bound || !prepared.insert(keyOf(*kernel)).second)
+                if(!bound
+                   || !(isNativeNchw(*kernel) ? nativePrepared.insert(isSplit(*kernel)).second
+                                              : prepared.insert(keyOf(*kernel)).second))
                 {
                     continue;
                 }
@@ -977,6 +1002,11 @@ TEST(TestGfx942ConvFwdCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
             }
         }
         EXPECT_EQ(prepared, expected) << dtype;
+        if(dtype == "fp16")
+        {
+            // The fp16 native-NCHW catalog serves the vectors' NCHW rows.
+            EXPECT_TRUE(nativePrepared.count(false)) << dtype;
+        }
     }
 }
 #endif
