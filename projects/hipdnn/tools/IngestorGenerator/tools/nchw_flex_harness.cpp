@@ -31,7 +31,8 @@ std::string join(const Range& values)
     return out.str();
 }
 
-std::string record(const std::string& direction, const std::string& problemText, const std::string& label)
+std::string
+    record(const std::string& direction, const std::string& problemText, const std::string& label)
 {
     std::istringstream in(problemText);
     native::Problem p{};

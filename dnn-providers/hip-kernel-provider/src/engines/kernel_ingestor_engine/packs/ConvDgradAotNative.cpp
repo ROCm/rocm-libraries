@@ -41,10 +41,10 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
-#include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
@@ -763,9 +763,8 @@ struct StagedPlan
 /// The plan of flex @p instance on @p matched (conv_flex::dgradPlan): one launch of the
 /// kernel itself over dY, W (KYXC) and dX, all NHWC, so the engine's NCHW transposes
 /// stage them as for its own kernels (NHWC graphs: their own tensors).
-std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
-                                    const conv_flex::Instance& instance,
-                                    bool prepFlip)
+std::optional<dgrad::Plan>
+    flexPlan(const MatchedProblem& matched, const conv_flex::Instance& instance, bool prepFlip)
 {
     const auto& p = matched.problem;
     const native::Problem problem{p.n,
@@ -828,13 +827,13 @@ std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
             std::vector<int32_t>(launch->reduceKernargs.begin(), launch->reduceKernargs.end())));
         return plan;
     }
-    plan.steps.push_back(dgrad::makeStep(
-        dgrad::PlanKernel::SELF,
-        convAbi,
-        launch->grid,
-        launch->block,
-        {dgrad::Buffer::DY, weights, dgrad::Buffer::DX},
-        std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
+    plan.steps.push_back(
+        dgrad::makeStep(dgrad::PlanKernel::SELF,
+                        convAbi,
+                        launch->grid,
+                        launch->block,
+                        {dgrad::Buffer::DY, weights, dgrad::Buffer::DX},
+                        std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
     return plan;
 }
 
@@ -876,14 +875,13 @@ std::optional<dgrad::Plan> rrBatchSplitPlan(const MatchedProblem& matched,
         {
             first = launch;
             plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->workspaceBytes});
-            plan.steps.push_back(dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
-                                                 dgrad::Abi::TRANSFORM_RTC,
-                                                 *launch->wfmtGrid,
-                                                 launch->wfmtBlock,
-                                                 {dgrad::Buffer::W,
-                                                  dgrad::Buffer::NONE,
-                                                  dgrad::Buffer::WS_T},
-                                                 {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
+            plan.steps.push_back(
+                dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
+                                dgrad::Abi::TRANSFORM_RTC,
+                                *launch->wfmtGrid,
+                                launch->wfmtBlock,
+                                {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
+                                {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
         }
         const auto abi = launch->abi == direct_label::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD
                                                                  : dgrad::Abi::DIRECT_FWD;
@@ -942,12 +940,13 @@ std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
         // loads it from its own sources, not as a helper) reads the dgrad's own filter
         // into the formatted weights at workspace offset 0, which the conv reads.
         plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->workspaceBytes});
-        plan.steps.push_back(dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
-                                             dgrad::Abi::TRANSFORM_RTC,
-                                             *launch->wfmtGrid,
-                                             launch->wfmtBlock,
-                                             {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
-                                             {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
+        plan.steps.push_back(
+            dgrad::makeStep(dgrad::PlanKernel::TRANSPOSE_RTC,
+                            dgrad::Abi::TRANSFORM_RTC,
+                            *launch->wfmtGrid,
+                            launch->wfmtBlock,
+                            {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
+                            {launch->wfmtArgs[0], launch->wfmtArgs[1]}));
         weights = dgrad::Buffer::WS_T;
     }
     plan.steps.push_back(dgrad::makeStep(
@@ -979,11 +978,11 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // own) reads the filter the merged prep launch flips for it: NCHW dY and W, groups 1.
     // A forward tap1d label kernel (the 1-D stride-1 dgrad as the forward over dY) reads
     // the same prep-flipped filter.
-    const bool prepFlip = (prepared.flex && !prepared.flex->ds && !prepared.flex->wt
-                           && kernel.sources.empty())
-                          || (prepared.label
-                              && (prepared.label->family == direct_label::Family::TAP1D
-                                  || prepared.label->family == direct_label::Family::PP_FWD));
+    const bool prepFlip
+        = (prepared.flex && !prepared.flex->ds && !prepared.flex->wt && kernel.sources.empty())
+          || (prepared.label
+              && (prepared.label->family == direct_label::Family::TAP1D
+                  || prepared.label->family == direct_label::Family::PP_FWD));
     // On an NHWC graph the same filter copy is made from KYXC (one prep launch).
     const bool flipNhwc = prepFlip && matched.layouts[0] == conv_aot::Layout::NHWC
                           && matched.layouts[1] == conv_aot::Layout::NHWC
@@ -1513,8 +1512,7 @@ public:
         const bool rrLabel = prepared.label && !kernel.sources.empty();
         if(prepared.flex ? flexLaunchNames(*plan) != _launchNames
            : rrLabel
-               ? _launchNames
-                     != std::set<std::string>{LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH}
+               ? _launchNames != std::set<std::string>{LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH}
                : !_launchNames.empty())
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -1545,14 +1543,12 @@ public:
             if(prepared.flex)
             {
                 // A flex plan's own launches: `sources` of a multi-launch pack.
-                const char* name = step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE
-                                       ? FLEX_TRANSPOSE_LAUNCH
-                                   : step.kernel == dgrad::PlanKernel::FLEX_REDUCE
-                                       ? FLEX_REDUCE_LAUNCH
-                                       : FLEX_CONV_LAUNCH;
-                const auto definition = _launchNames.empty()
-                                            ? KernelDefinition(kernel)
-                                            : launchKernelDefinition(kernel, name);
+                const char* name
+                    = step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE ? FLEX_TRANSPOSE_LAUNCH
+                      : step.kernel == dgrad::PlanKernel::FLEX_REDUCE  ? FLEX_REDUCE_LAUNCH
+                                                                       : FLEX_CONV_LAUNCH;
+                const auto definition = _launchNames.empty() ? KernelDefinition(kernel)
+                                                             : launchKernelDefinition(kernel, name);
                 steps.push_back({loadKernel(_loader, context, definition, step), std::move(step)});
                 continue;
             }
@@ -1562,11 +1558,9 @@ public:
                 const auto* launchName = step.kernel == dgrad::PlanKernel::SELF
                                              ? LABEL_RR_CONV_LAUNCH
                                              : LABEL_RR_WFMT_LAUNCH;
-                steps.push_back({loadKernel(_loader,
-                                            context,
-                                            launchKernelDefinition(kernel, launchName),
-                                            step),
-                                 std::move(step)});
+                steps.push_back(
+                    {loadKernel(_loader, context, launchKernelDefinition(kernel, launchName), step),
+                     std::move(step)});
                 continue;
             }
             if(step.kernel == dgrad::PlanKernel::SELF)

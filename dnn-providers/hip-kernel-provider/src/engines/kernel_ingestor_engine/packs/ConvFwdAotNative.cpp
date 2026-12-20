@@ -910,9 +910,8 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
     // is that spec with block_q 0.
     if(const auto ordinal = intMetadata(kernel, "block_q");
        ordinal && *ordinal >= 1
-       && metadataEquals(kernel,
-                         "kernel_family",
-                         static_cast<int64_t>(conv::KernelFamily::DIRECT_DEPTHWISE)))
+       && metadataEquals(
+           kernel, "kernel_family", static_cast<int64_t>(conv::KernelFamily::DIRECT_DEPTHWISE)))
     {
         const auto* variantName = stringMetadata(kernel, "direct_variant");
         const auto variant
@@ -2248,10 +2247,11 @@ public:
                                                          matched->geometry.tensorBytes,
                                                          launch->kernargs,
                                                          launch->workspaceBytes);
-            auto wfmt = buildIngestorKernelCode(_loader,
-                                                context,
-                                                launchKernelDefinition(kernel, LABEL_RR_WFMT_LAUNCH),
-                                                rrWfmtSignature());
+            auto wfmt
+                = buildIngestorKernelCode(_loader,
+                                          context,
+                                          launchKernelDefinition(kernel, LABEL_RR_WFMT_LAUNCH),
+                                          rrWfmtSignature());
             wfmt.setBlockSize(launch->wfmt->blockX, 1, 1);
             wfmt.setGridSize(launch->wfmt->gridX, launch->wfmt->gridY, launch->wfmt->gridZ);
             wfmt.setSharedMemBytes(0);
@@ -2440,8 +2440,13 @@ public:
             }
             const auto& bytes = convPrepared.bytes();
             const auto& args = convPrepared.wfmtArgs();
-            wfmt->launch(
-                stream, operands[1], workspace, bytes[1], convPrepared.wfmtBytes(), args[0], args[1]);
+            wfmt->launch(stream,
+                         operands[1],
+                         workspace,
+                         bytes[1],
+                         convPrepared.wfmtBytes(),
+                         args[0],
+                         args[1]);
             if(!convPrepared.batchChunks().empty())
             {
                 // A batch-split rr: each chunk on its windows of X and Y.
@@ -2610,13 +2615,8 @@ private:
         {
             return;
         }
-        reduce.launch(stream,
-                      workspace,
-                      operands[2],
-                      split.elems,
-                      split.wsBytes,
-                      bytes[2],
-                      split.ksCount);
+        reduce.launch(
+            stream, workspace, operands[2], split.elems, split.wsBytes, bytes[2], split.ksCount);
     }
 
     /// The prepared convolution of @p launch, on NHWC operands: a batch-split kernel's

@@ -803,7 +803,10 @@ _T8_ROWS = [
 def test_t8_rows_are_valid():
     for pkw, knobs in _T8_ROWS:
         p = _rr_problem(**pkw)
-        assert fwd_rr_wfmt_reason(FwdRrWfmtSpec(problem=p, dg=True, t8=True, **knobs)) is None
+        assert (
+            fwd_rr_wfmt_reason(FwdRrWfmtSpec(problem=p, dg=True, t8=True, **knobs))
+            is None
+        )
     p = _rr_problem()
     assert fwd_rr_wfmt_reason(FwdRrWfmtSpec(problem=p, t8=True)) == (
         "t8 needs dg (it formats a dgrad's own filter)"
@@ -812,7 +815,9 @@ def test_t8_rows_are_valid():
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["bf16", "fp16"])
-@pytest.mark.parametrize("row", _T8_ROWS, ids=lambda r: f"k{r[1]['kw16']}w{r[1]['fw']}n{r[1]['nwk']}")
+@pytest.mark.parametrize(
+    "row", _T8_ROWS, ids=lambda r: f"k{r[1]['kw16']}w{r[1]['fw']}n{r[1]['nwk']}"
+)
 def test_t8_weight_format_matches_the_granule_form(row, dtype):
     current_device_arch_in(("gfx950",), subject="the rows-in-registers weight format")
     from rocke import compile_kernel

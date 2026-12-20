@@ -626,13 +626,13 @@ extern "C" rocke_kernel_def_t* rocke_build_dgrad_smallc_mfma_new(
         [&]() { return rocke_build_dgrad_smallc_mfma(b, spec, arch); });
 }
 
-extern "C" rocke_status_t rocke_dgrad_smallc_mfma_lower_to_llvm(
-    const rocke_dgrad_smallc_mfma_spec_t* spec,
-    const char* arch,
-    rocke_llvm_flavor_t flavor,
-    char** out_ll,
-    char* err,
-    size_t err_cap)
+extern "C" rocke_status_t
+    rocke_dgrad_smallc_mfma_lower_to_llvm(const rocke_dgrad_smallc_mfma_spec_t* spec,
+                                          const char* arch,
+                                          rocke_llvm_flavor_t flavor,
+                                          char** out_ll,
+                                          char* err,
+                                          size_t err_cap)
 {
     if(arch == NULL)
     {

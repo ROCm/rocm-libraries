@@ -354,16 +354,15 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
     auto stage1 = base;
     stage1.gridZ = static_cast<unsigned int>(gridZ);
     const auto perBlock = SPLIT_REDUCE_VEC * SPLIT_REDUCE_BLOCK;
-    return SplitKValues{
-        stage1,
-        LaunchGeometry{static_cast<unsigned int>((elems + perBlock - 1) / perBlock),
-                       1u,
-                       1u,
-                       static_cast<unsigned int>(SPLIT_REDUCE_BLOCK)},
-        (kGemm + tileK * degree - 1) / (tileK * degree) * tileK,
-        degree,
-        elems,
-        wsBytes};
+    return SplitKValues{stage1,
+                        LaunchGeometry{static_cast<unsigned int>((elems + perBlock - 1) / perBlock),
+                                       1u,
+                                       1u,
+                                       static_cast<unsigned int>(SPLIT_REDUCE_BLOCK)},
+                        (kGemm + tileK * degree - 1) / (tileK * degree) * tileK,
+                        degree,
+                        elems,
+                        wsBytes};
 }
 
 /// The problem a forward patch kernel launches on: @p problem with its width folded into
@@ -378,7 +377,8 @@ inline std::optional<Problem> patchFoldedProblem(const Problem& problem)
     {
         return std::nullopt;
     }
-    const auto f = std::gcd(std::gcd(problem.x, problem.strideW), std::gcd(problem.wi, problem.padW));
+    const auto f
+        = std::gcd(std::gcd(problem.x, problem.strideW), std::gcd(problem.wi, problem.padW));
     auto folded = problem;
     if(f > 1)
     {

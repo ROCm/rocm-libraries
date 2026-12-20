@@ -76,7 +76,9 @@ class TestDgradSmallcMfmaSpecs(unittest.TestCase):
         ):
             with self.subTest(problem=problem, knobs=knobs):
                 self.assertIsNotNone(
-                    dgrad_smallc_mfma_reason(DgradSmallcMfmaSpec(problem=problem, **knobs))
+                    dgrad_smallc_mfma_reason(
+                        DgradSmallcMfmaSpec(problem=problem, **knobs)
+                    )
                 )
 
     def test_builder_raises_on_invalid_spec(self):
@@ -155,7 +157,10 @@ _CASES = (
     (dict(H=26, W=35, C=8, KH=5, PAD=2, dtype="bf16"), dict(ck=32, waves_per_eu=1)),
     (dict(N=3, H=40, W=70), dict(out_w=32)),
     (dict(H=24, W=66, dtype="bf16"), dict(waves=8, out_h=8, out_w=32)),
-    (dict(H=17, W=130, K=64, KH=2, PAD=0, dtype="bf16"), dict(ck=32, waves=2, out_h=1, out_w=64)),
+    (
+        dict(H=17, W=130, K=64, KH=2, PAD=0, dtype="bf16"),
+        dict(ck=32, waves=2, out_h=1, out_w=64),
+    ),
 )
 
 

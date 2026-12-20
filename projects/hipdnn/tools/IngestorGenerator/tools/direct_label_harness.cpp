@@ -31,7 +31,8 @@ std::string join(const Range& values)
     return out.str();
 }
 
-std::string record(const std::string& direction, const std::string& problemText, const std::string& text)
+std::string
+    record(const std::string& direction, const std::string& problemText, const std::string& text)
 {
     std::istringstream in(problemText);
     native::Problem p{};
@@ -57,8 +58,8 @@ std::string record(const std::string& direction, const std::string& problemText,
     out << "A|" << join(plan->grid) << "|" << plan->block << "|" << join(plan->kernargs);
     if(plan->wfmtGrid)
     {
-        out << "|W:" << join(*plan->wfmtGrid) << ":" << plan->wfmtBlock << ":" << join(plan->wfmtArgs) << "|"
-            << plan->workspaceBytes;
+        out << "|W:" << join(*plan->wfmtGrid) << ":" << plan->wfmtBlock << ":"
+            << join(plan->wfmtArgs) << "|" << plan->workspaceBytes;
     }
     return out.str();
 }
@@ -75,8 +76,8 @@ int main(int argc, char** argv)
         const auto b = line.find('\t', a + 1);
         const auto name = line.substr(0, a);
         const auto text = line.substr(b + 1);
-        std::cout << name << "\t" << text << "\t" << record(direction, line.substr(a + 1, b - a - 1), text)
-                  << "\n";
+        std::cout << name << "\t" << text << "\t"
+                  << record(direction, line.substr(a + 1, b - a - 1), text) << "\n";
     }
     return 0;
 }

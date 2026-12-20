@@ -24,13 +24,14 @@ int main()
         std::string tag;
         int64_t tileM, tileN, tileK, warpM, warpN, vA, vB, vC, grouped, degree, patch;
         conv::Problem p{};
-        in >> tag >> tileM >> tileN >> tileK >> warpM >> warpN >> vA >> vB >> vC >> grouped >> degree
-            >> patch >> p.n >> p.c >> p.k >> p.hi >> p.wi >> p.y >> p.x >> p.strideH >> p.strideW
-            >> p.padH >> p.padW >> p.dilationH >> p.dilationW >> p.groups;
+        in >> tag >> tileM >> tileN >> tileK >> warpM >> warpN >> vA >> vB >> vC >> grouped
+            >> degree >> patch >> p.n >> p.c >> p.k >> p.hi >> p.wi >> p.y >> p.x >> p.strideH
+            >> p.strideW >> p.padH >> p.padW >> p.dilationH >> p.dilationW >> p.groups;
         std::ostringstream out;
         out << tag;
         const auto geometry = conv::deriveGeometry(p);
-        conv::AotInstance instance{tileM, tileN, warpM, warpN, vA, vB, vC, false, 0, 0, grouped != 0, 1};
+        conv::AotInstance instance{
+            tileM, tileN, warpM, warpN, vA, vB, vC, false, 0, 0, grouped != 0, 1};
         instance.tileK = tileK;
         instance.splitK = degree;
         instance.patch = patch != 0;
@@ -44,7 +45,8 @@ int main()
                && folded->k % vC == 0)
             {
                 launch = conv::launchGeometry(*folded, *geometry, tileM, tileN, warpM, warpN, 64);
-                args = launch ? conv::implicitGemmKernargs(*folded, *geometry, *launch) : std::nullopt;
+                args = launch ? conv::implicitGemmKernargs(*folded, *geometry, *launch)
+                              : std::nullopt;
             }
         }
         else if(geometry)

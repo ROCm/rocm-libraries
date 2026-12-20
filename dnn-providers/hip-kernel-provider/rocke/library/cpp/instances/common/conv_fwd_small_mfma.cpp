@@ -934,12 +934,8 @@ pt_geom pt_tile_geom(pt_ctx& c, rocke_value_t* tile)
 }
 
 /* _px(g, tn) -> (oh, ow, ok). */
-void pt_px(pt_ctx& c,
-           const pt_geom& g,
-           int tn,
-           rocke_value_t** oh,
-           rocke_value_t** ow,
-           rocke_value_t** ok)
+void pt_px(
+    pt_ctx& c, const pt_geom& g, int tn, rocke_value_t** oh, rocke_value_t** ow, rocke_value_t** ok)
 {
     rocke_ir_builder_t* b = c.b;
     *oh = rocke_b_add(b, g.oh0, c.lane_ty[tn]);
@@ -1042,8 +1038,8 @@ void pt_compute_store(pt_ctx& c,
             {
                 rocke_value_t* lo
                     = rocke_dconv_trunc_f32(b, c.bf16, accs[(c.G * grp_i + 2 * h) * c.TN + tn]);
-                rocke_value_t* hi = rocke_dconv_trunc_f32(
-                    b, c.bf16, accs[(c.G * grp_i + 2 * h + 1) * c.TN + tn]);
+                rocke_value_t* hi
+                    = rocke_dconv_trunc_f32(b, c.bf16, accs[(c.G * grp_i + 2 * h + 1) * c.TN + tn]);
                 rocke_value_t* elems[8];
                 for(int i = 0; i < 4; ++i)
                     elems[i] = rocke_b_vec_extract(b, lo, i);
@@ -1067,7 +1063,8 @@ void pt_compute_store(pt_ctx& c,
     }
 }
 
-rocke_kernel_def_t* build_smallc_patch(rocke_ir_builder_t* b, const rocke_fwd_smallc_mfma_spec_t* spec)
+rocke_kernel_def_t* build_smallc_patch(rocke_ir_builder_t* b,
+                                       const rocke_fwd_smallc_mfma_spec_t* spec)
 {
     const rocke_direct_conv_problem_t* p = &spec->problem;
     pt_ctx c;

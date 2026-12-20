@@ -260,14 +260,8 @@ struct Launch
 using DirectKernargs = std::array<int32_t, 14>;
 
 /// ConvArgs.from_problem(problem, direction="fwd").to_launch_values(..)[6:].
-inline DirectKernargs directKernargs(int64_t n,
-                                     int64_t h,
-                                     int64_t w,
-                                     int64_t ho,
-                                     int64_t wo,
-                                     int64_t groups,
-                                     int64_t c,
-                                     int64_t k)
+inline DirectKernargs directKernargs(
+    int64_t n, int64_t h, int64_t w, int64_t ho, int64_t wo, int64_t groups, int64_t c, int64_t k)
 {
     const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
     return DirectKernargs{i32(n),

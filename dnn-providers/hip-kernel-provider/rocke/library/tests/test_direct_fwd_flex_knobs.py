@@ -176,7 +176,11 @@ _FWD_ROWS = [
 _WT_ROWS = [
     ("wt", dict(), dict(wt=True)),
     ("rb3_sw", dict(C=512, K=96), dict(rb=3, wt=True, sw=True)),
-    ("cold_pf1_sw_xcd", dict(C=512, K=96), dict(sw=True, wt=True, bk=128, cold_pf=1, xcd=True)),
+    (
+        "cold_pf1_sw_xcd",
+        dict(C=512, K=96),
+        dict(sw=True, wt=True, bk=128, cold_pf=1, xcd=True),
+    ),
     ("pf3_sw", dict(C=512, K=96), dict(pf=3, wt=True, sw=True)),
     ("pf6_bk128", dict(C=512, K=96), dict(pf=6, wt=True, bk=128)),
     ("wt_split3", dict(C=192), dict(bk=192, wt=True, split_c=3)),
@@ -214,7 +218,11 @@ _TRANSPOSED_ROWS = [
 # problem is the dgrad's: H / W are dX's, cpg is dX's channels, kpg dY's.
 _DS_ROWS = [
     ("s2_3x3_wt", dict(stride=2, C=256, K=128), dict(bx=128, bk=128, wt=True)),
-    ("s2_3x3_wt_cold_pf1", dict(stride=2, C=128, K=128), dict(wt=True, bk=128, cold_pf=1)),
+    (
+        "s2_3x3_wt_cold_pf1",
+        dict(stride=2, C=128, K=128),
+        dict(wt=True, bk=128, cold_pf=1),
+    ),
     (
         "s2_3x3_wt_bx128_cold_pf2",
         dict(stride=2, C=128, K=128),

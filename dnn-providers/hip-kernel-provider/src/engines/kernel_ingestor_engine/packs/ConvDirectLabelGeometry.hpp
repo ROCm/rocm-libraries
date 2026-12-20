@@ -251,8 +251,8 @@ inline std::optional<Instance> parseInstance(std::string_view text)
         s.outH = 4;
         s.outW = 16;
         s.ck = 64;
-        ok = r.integer("waves", s.waves) && r.integer("out_h", s.outH)
-             && r.integer("out_w", s.outW) && r.integer("ck", s.ck);
+        ok = r.integer("waves", s.waves) && r.integer("out_h", s.outH) && r.integer("out_w", s.outW)
+             && r.integer("ck", s.ck);
         if(s.label.caps.cpg < 1 || s.label.caps.kpg != 0)
         {
             return std::nullopt;
@@ -286,8 +286,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
         bool unfold = false;
         ok = r.integer("kw16", s.kw16) && r.flag("odd_c", s.oddC) && r.flag("k4w", s.k4w)
              && r.flag("c_tail", s.cTail) && r.flag("one_c", s.oneC) && r.flag("grp", s.grp)
-             && r.flag("unfold", unfold) && r.flag("chunk", s.chunk)
-             && r.flag("wt8", s.wt8);
+             && r.flag("unfold", unfold) && r.flag("chunk", s.chunk) && r.flag("wt8", s.wt8);
         r.compileOnly("c64");
         r.compileOnly("xcd");
         // unfold runs a 1xS layer as Sx1 over a reshaped problem the engine does not stage.
@@ -445,13 +444,13 @@ inline Plan fwdPlanOf(const DirectProblem& p, std::array<int64_t, 3> grid, int64
 /// The windowed kernel's launch on its spec problem @p q (dw_win_fwd_problem of the
 /// forward problem, or the dgrad problem itself): DirectDepthwiseDgradWindowedSpec.grid()
 /// and the problem rules of _depthwise_dgrad_win_check.
-inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>> windowedLaunch(const Instance& s,
-                                                                                const DirectProblem& q)
+inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
+    windowedLaunch(const Instance& s, const DirectProblem& q)
 {
-    constexpr int64_t MFMA_CH = 8;                    // DW_DGRAD_MFMA_CH
-    constexpr int64_t DENSE_CH = 16;                  // DW_WIN_DENSE_CH
+    constexpr int64_t MFMA_CH = 8; // DW_DGRAD_MFMA_CH
+    constexpr int64_t DENSE_CH = 16; // DW_WIN_DENSE_CH
     constexpr int64_t MAX_TENSOR = (int64_t{1} << 30) - 1; // DW_DGRAD_WIN_MAX_TENSOR_BYTES
-    constexpr int64_t MAX_GRID = 65535;               // DIRECT_MAX_GRID_DIM
+    constexpr int64_t MAX_GRID = 65535; // DIRECT_MAX_GRID_DIM
     if(q.padH < 0 || q.ho() <= 0 || q.wo() <= 0)
     {
         return std::nullopt;
@@ -472,7 +471,8 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>> windowedLaunch(
         return std::nullopt;
     }
     const auto threads = s.blockWaves * WAVE_SIZE;
-    const auto blockCh = s.mfma ? s.blockWaves * (s.dense ? DENSE_CH : MFMA_CH) : threads * s.chPerLane;
+    const auto blockCh
+        = s.mfma ? s.blockWaves * (s.dense ? DENSE_CH : MFMA_CH) : threads * s.chPerLane;
     const auto tileW = s.mfma ? (s.dense ? 16 / s.wFold : 32 / s.wFold) : s.blockW;
     const auto nTiles = s.mfma ? ceilDiv(q.n, s.wFold) : q.n;
     const auto hTiles = ceilDiv(q.h, s.blockH);
@@ -480,8 +480,9 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>> windowedLaunch(
     {
         return std::nullopt;
     }
-    return std::make_pair(std::array<int64_t, 3>{ceilDiv(q.w, tileW), ceilDiv(q.totalC(), blockCh), nTiles * hTiles},
-                          threads);
+    return std::make_pair(
+        std::array<int64_t, 3>{ceilDiv(q.w, tileW), ceilDiv(q.totalC(), blockCh), nTiles * hTiles},
+        threads);
 }
 
 /// ConvArgs.from_problem(p, "dgrad").to_launch_values(..)[6:] (dY, dX strides; p is the
@@ -518,7 +519,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     }
     switch(s.family)
     {
-    case Family::RR: {
+    case Family::RR:
+    {
         // fwd_rr_mfma_reason on the problem (3x3 / 3x1, stride 1, padding: baked).
         constexpr int64_t CK = 64;
         constexpr int64_t TQ = 32;
@@ -537,8 +539,7 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         }
         // chunk: k4w, a 3-wide filter, no grp; > 8 output columns; two images per window.
         if(s.chunk
-           && (!s.k4w || p.kw != 3 || s.grp || p.wo() <= 8
-               || 4 * p.h * p.w * p.totalC() >= I32_MAX
+           && (!s.k4w || p.kw != 3 || s.grp || p.wo() <= 8 || 4 * p.h * p.w * p.totalC() >= I32_MAX
                || 4 * p.ho() * p.wo() * p.totalK() >= I32_MAX))
         {
             return std::nullopt;
@@ -582,7 +583,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         {
             return std::nullopt;
         }
-        const auto cols = s.chunk ? ceilDiv(p.n * ceilDiv(p.wo(), 8), 4) : p.n * ceilDiv(p.wo(), TQ);
+        const auto cols
+            = s.chunk ? ceilDiv(p.n * ceilDiv(p.wo(), 8), 4) : p.n * ceilDiv(p.wo(), TQ);
         const auto tiles = cols * ceilDiv(p.ho(), tp) * (p.totalK() / tk);
         if(tiles > I32_MAX)
         {
@@ -595,15 +597,14 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         {
             // FwdRrWfmtSpec.t8: one thread per 8 x 8 block, K groups of 64 padded.
             plan.wfmtGrid = std::array<int64_t, 3>{
-                ceilDiv(ceilDiv(p.totalK(), 64) * ceilDiv(p.cpg, CK) * CK * 3 * p.kw, 256),
-                1,
-                1};
+                ceilDiv(ceilDiv(p.totalK(), 64) * ceilDiv(p.cpg, CK) * CK * 3 * p.kw, 256), 1, 1};
         }
         plan.wfmtArgs = {static_cast<int32_t>(p.cpg), static_cast<int32_t>(p.kpg)};
         plan.workspaceBytes = weightBytes;
         return plan;
     }
-    case Family::WIN_FWD: {
+    case Family::WIN_FWD:
+    {
         // dw_win_fwd_problem: square filter, stride 1 or 2 (baked); the stride-1 grid of
         // stride x the output extents, padding KH - 1 - PAD.
         if(p.kh != p.kw || (p.stride != 1 && p.stride != 2))
@@ -623,7 +624,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         }
         return fwdPlanOf(p, launch->first, launch->second);
     }
-    case Family::TAP1D: {
+    case Family::TAP1D:
+    {
         // fwd_tap1d_mfma_reason: groups 1; C % ck, one == (C == ck), K % bk.
         if(p.groups != 1 || p.totalC() % s.ck != 0 || s.one != (p.totalC() == s.ck)
            || p.totalK() % s.bk != 0)
@@ -645,7 +647,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         return fwdPlanOf(
             p, {p.n * p.ho() * ceilDiv(p.wo(), bx) * (p.totalK() / s.bk), 1, 1}, s.nwv * WAVE_SIZE);
     }
-    case Family::SMALLC: {
+    case Family::SMALLC:
+    {
         // fwd_smallc_mfma_reason: groups 1 (baked caps: square, undilated, one padding);
         // K % 4.
         if(p.groups != 1 || p.kpg % 4 != 0)
@@ -656,7 +659,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         const auto blockK = s.wavesK * s.tilesK * 16;
         // direct_spec_for_problem: offered where half the padded tile grid is real work
         // and the output-channel block is not mostly past K.
-        if(!halfReal(p.ho() * p.wo(), ceilDiv(p.ho(), s.outH) * s.outH * ceilDiv(p.wo(), s.outW) * s.outW)
+        if(!halfReal(p.ho() * p.wo(),
+                     ceilDiv(p.ho(), s.outH) * s.outH * ceilDiv(p.wo(), s.outW) * s.outW)
            || blockK > 2 * p.kpg)
         {
             return std::nullopt;
@@ -665,7 +669,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
                          {ceilDiv(tiles, s.tilesPerBlock), ceilDiv(p.totalK(), blockK), 1},
                          s.wavesK * s.wavesP * WAVE_SIZE);
     }
-    case Family::SMALLK: {
+    case Family::SMALLK:
+    {
         // fwd_smallk_mfma_reason: groups 1; C % 8.
         if(p.groups != 1 || p.cpg % 8 != 0
            || !halfReal(p.ho() * p.wo(),
@@ -677,7 +682,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
                          {p.n * ceilDiv(p.ho(), s.outH) * ceilDiv(p.wo(), s.outW), 1, 1},
                          s.waves * WAVE_SIZE);
     }
-    case Family::ROWSTREAM: {
+    case Family::ROWSTREAM:
+    {
         // fwd_rowstream_mfma_reason: groups 1, K == k, C == c.
         if(p.groups != 1 || p.totalK() != s.k || p.totalC() != s.c)
         {
@@ -688,10 +694,12 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         {
             return std::nullopt;
         }
-        return fwdPlanOf(p, {p.n * ceilDiv(p.ho(), s.hs) * ceilDiv(p.wo(), wt), 1, 1}, 4 * WAVE_SIZE);
+        return fwdPlanOf(
+            p, {p.n * ceilDiv(p.ho(), s.hs) * ceilDiv(p.wo(), wt), 1, 1}, 4 * WAVE_SIZE);
     }
     case Family::PP_FWD:
-    case Family::PP_DGRAD: {
+    case Family::PP_DGRAD:
+    {
         // pp_mfma_reason: groups 1; C % 8, K % 4; per-image bounds within the whole ones.
         if(p.groups != 1 || p.cpg % 8 != 0 || p.kpg % 4 != 0
            || !halfReal(p.ho() * p.wo() * p.totalK(),
@@ -700,12 +708,10 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         {
             return std::nullopt;
         }
-        return fwdPlanOf(p,
-                         {p.n * ceilDiv(p.ho(), 16) * ceilDiv(p.wo(), 16)
-                              * ceilDiv(p.totalK(), s.blockK),
-                          1,
-                          1},
-                         8 * WAVE_SIZE);
+        return fwdPlanOf(
+            p,
+            {p.n * ceilDiv(p.ho(), 16) * ceilDiv(p.wo(), 16) * ceilDiv(p.totalK(), s.blockK), 1, 1},
+            8 * WAVE_SIZE);
     }
     default:
         return std::nullopt;
@@ -779,9 +785,9 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         // tile efficiency >= 0.5 gate; grid (column tiles, row tiles, images).
         constexpr int64_t MAX_GRID = 65535;
         const auto p = detail::directProblem(problem);
-        if(!p || !detail::capsServe(s.label.caps, *p) || !detail::dimsServe(*p)
-           || p->groups != 1 || p->stride != 1 || p->dilH != 1 || p->dilW != 1
-           || p->padH != p->padW || s.ck < 32 || p->kpg % s.ck != 0)
+        if(!p || !detail::capsServe(s.label.caps, *p) || !detail::dimsServe(*p) || p->groups != 1
+           || p->stride != 1 || p->dilH != 1 || p->dilW != 1 || p->padH != p->padW || s.ck < 32
+           || p->kpg % s.ck != 0)
         {
             return std::nullopt;
         }
@@ -833,8 +839,8 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
     {
         // rr: the forward plan of the transposed problem (its caps are the transposed
         // problem's), dense only (the dg weight format reads a dense filter), stride 1.
-        if(p->stride != 1 || p->groups != 1 || t.padH < 0 || t.padW < 0 || t.ho() < 1
-           || t.wo() < 1 || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t)
+        if(p->stride != 1 || p->groups != 1 || t.padH < 0 || t.padW < 0 || t.ho() < 1 || t.wo() < 1
+           || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t)
            || !detail::chunkServes(s, t, 4096))
         {
             return std::nullopt;
@@ -846,9 +852,8 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         // tap1d: the forward plan of the transposed problem (its caps are the transposed
         // problem's) over dY, reading the filter the engine's NCHW prep launch flips (taps
         // reversed, C and K swapped): 1-D, stride 1, ungrouped, dX's own extent.
-        if(p->stride != 1 || p->groups != 1 || p->kh != 1 || p->h != 1 || t.padH != 0
-           || t.padW < 0 || t.ho() != p->h || t.wo() != p->w
-           || !detail::capsServe(s.label.caps, t))
+        if(p->stride != 1 || p->groups != 1 || p->kh != 1 || p->h != 1 || t.padH != 0 || t.padW < 0
+           || t.ho() != p->h || t.wo() != p->w || !detail::capsServe(s.label.caps, t))
         {
             return std::nullopt;
         }

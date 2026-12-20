@@ -526,8 +526,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     if(s.splitC > 1)
     {
         const auto outputs = p.n * p.ho() * p.wo() * p.totalK();
-        plan.reduceGrid
-            = std::array<int64_t, 3>{ceilDiv(outputs, SPLIT_REDUCE_THREADS * SPLIT_REDUCE_VECTOR), 1, 1};
+        plan.reduceGrid = std::array<int64_t, 3>{
+            ceilDiv(outputs, SPLIT_REDUCE_THREADS * SPLIT_REDUCE_VECTOR), 1, 1};
         plan.workspaceBytes = workspaceBytes(s, p, false);
     }
     return plan;
@@ -567,9 +567,8 @@ inline void addTranspose(Plan& plan, const DirectProblem& p)
 /// forward instance (dgrad_via_fwd_plans); without wt the filter transpose runs first,
 /// with split_c > 1 the fold last. @p prepFlip: the caller makes the flipped filter itself
 /// (a merged prep launch, groups 1), so a forward instance without wt launches no transpose.
-inline std::optional<Plan> dgradPlan(const Instance& s,
-                                     const conv_nchw_native::Problem& problem,
-                                     bool prepFlip = false)
+inline std::optional<Plan>
+    dgradPlan(const Instance& s, const conv_nchw_native::Problem& problem, bool prepFlip = false)
 {
     const auto p = directProblem(problem);
     if(!p)

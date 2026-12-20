@@ -41,26 +41,9 @@ constexpr int64_t kI32Max = kOob;
  * exact below 2^24 only. */
 constexpr int64_t kDivMax = int64_t(1) << 24;
 
-const char* const kFlagNames[20] = {"bf16",
-                                    "xcd",
-                                    "xc2",
-                                    "xr0",
-                                    "km",
-                                    "ct",
-                                    "cs4",
-                                    "cs2",
-                                    "wt",
-                                    "ds",
-                                    "h1",
-                                    "zf",
-                                    "kx",
-                                    "fr",
-                                    "x8",
-                                    "gr",
-                                    "sw",
-                                    "on",
-                                    "spx",
-                                    "hcw"};
+const char* const kFlagNames[20]
+    = {"bf16", "xcd", "xc2", "xr0", "km", "ct", "cs4", "cs2", "wt",  "ds",
+       "h1",   "zf",  "kx",  "fr",  "x8", "gr", "sw",  "on",  "spx", "hcw"};
 
 /* a * b, saturated at INT64_MAX (Python's ints do not wrap). */
 long long mul_sat(long long a, long long b)
@@ -2623,7 +2606,8 @@ rocke_kernel_def_t*
                     for(int cc = 0; cc < KT / 2; ++cc)
                     {
                         const std::vector<V>& wd = packed[xt * (KT / 2) + cc];
-                        V val = rocke_b_vec_bitcast(b, rocke_b_vec_pack(b, wd.data(), 4, i32_t), half8);
+                        V val = rocke_b_vec_bitcast(
+                            b, rocke_b_vec_pack(b, wd.data(), 4, i32_t), half8);
                         V k = e.add(e.addi(kbase, cc * 32), kq);
                         V e0 = e.add(on_e, e.mul(k, hw));
                         for(int j = 0; j < 8; ++j)

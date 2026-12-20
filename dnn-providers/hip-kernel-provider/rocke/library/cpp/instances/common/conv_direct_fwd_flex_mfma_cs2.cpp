@@ -353,86 +353,87 @@ rocke_kernel_def_t*
      * copies (tap ent_next, or -1), then the MFMA phase. Returns the
      * entries (or NULL). */
     const bool HCW = spec->hcw;
-    auto step = [&](std::vector<V>& accs, int tap, const std::vector<Dma>& ops, int ent_next, int g) {
-        const int st = tap % 3;
-        V e2 = ent_next >= 0 ? ent_of(ent_next) : NULL;
-        std::vector<V> a(KT, (V)NULL), bb(kXT, (V)NULL);
-        const int nreads = KT + kXT;
-        const int nops = (int)ops.size();
-        const int per = (nreads + (nops > 1 ? nops : 1) - 1) / (nops > 1 ? nops : 1);
-        V tl = NULL;
-        if(spec->wt)
-        {
-            /* the kernel's lane part, laundered per step */
-            tl = opaque(b, t_l0, false);
-        }
-        for(int j = 0; j < nreads; ++j)
-        {
-            if(j % per == 0 && j / per < nops)
-            {
-                const Dma& op = ops[j / per];
-                dma_lds_at(b, op.rsrc, op.base, op.imm, op.voff, op.soff);
-            }
-            if(j < KT)
-            {
-                const int i = j;
-                if(spec->wt)
-                {
-                    /* two transposing reads (rows 8 tb + ti and + 4) */
-                    V x = i ? e.bxor(tl, e.ci(i * 32)) : tl;
-                    V base = rocke_b_lshr(b, x, c1);
-                    V lo = e.ds_read_tr(st_s[st], c0, base, io_type);
-                    V hi = e.ds_read_tr(st_s[st], c0, e.addi(base, 4 * 128), io_type);
-                    a[i] = rocke_b_vec_concat(b, lo, hi);
-                }
-                else
-                {
-                    V idx = e.addi(h_kw, i * 16 * kCK);
-                    a[i] = e.smem_load(st_s[st], c0, idx, io_type, 8);
-                }
-            }
-            else
-            {
-                const int i = j - KT;
-                V idx = e.addi(h_xin, i * 16 * kCK);
-                bb[i] = e.smem_load(st_s[st], c0, idx, io_type, 8);
-            }
-        }
-        if(HCW && g == 1)
-        {
-            /* hcw: group 1's copies of the step before land before the
+    auto step
+        = [&](std::vector<V>& accs, int tap, const std::vector<Dma>& ops, int ent_next, int g) {
+              const int st = tap % 3;
+              V e2 = ent_next >= 0 ? ent_of(ent_next) : NULL;
+              std::vector<V> a(KT, (V)NULL), bb(kXT, (V)NULL);
+              const int nreads = KT + kXT;
+              const int nops = (int)ops.size();
+              const int per = (nreads + (nops > 1 ? nops : 1) - 1) / (nops > 1 ? nops : 1);
+              V tl = NULL;
+              if(spec->wt)
+              {
+                  /* the kernel's lane part, laundered per step */
+                  tl = opaque(b, t_l0, false);
+              }
+              for(int j = 0; j < nreads; ++j)
+              {
+                  if(j % per == 0 && j / per < nops)
+                  {
+                      const Dma& op = ops[j / per];
+                      dma_lds_at(b, op.rsrc, op.base, op.imm, op.voff, op.soff);
+                  }
+                  if(j < KT)
+                  {
+                      const int i = j;
+                      if(spec->wt)
+                      {
+                          /* two transposing reads (rows 8 tb + ti and + 4) */
+                          V x = i ? e.bxor(tl, e.ci(i * 32)) : tl;
+                          V base = rocke_b_lshr(b, x, c1);
+                          V lo = e.ds_read_tr(st_s[st], c0, base, io_type);
+                          V hi = e.ds_read_tr(st_s[st], c0, e.addi(base, 4 * 128), io_type);
+                          a[i] = rocke_b_vec_concat(b, lo, hi);
+                      }
+                      else
+                      {
+                          V idx = e.addi(h_kw, i * 16 * kCK);
+                          a[i] = e.smem_load(st_s[st], c0, idx, io_type, 8);
+                      }
+                  }
+                  else
+                  {
+                      const int i = j - KT;
+                      V idx = e.addi(h_xin, i * 16 * kCK);
+                      bb[i] = e.smem_load(st_s[st], c0, idx, io_type, 8);
+                  }
+              }
+              if(HCW && g == 1)
+              {
+                  /* hcw: group 1's copies of the step before land before the
              * barrier that opens group 0's read of it (this step's stay in
              * flight) */
-            rocke_b_s_waitcnt(b, nops, 0, -1);
-        }
-        else
-        {
-            rocke_b_s_waitcnt(b, -1, 0, -1);
-        }
-        rocke_b_sched_barrier(b, 0);
-        bar(b, 1);
-        for(int xt = 0; xt < kXT; ++xt)
-        {
-            for(int kt = 0; kt < KT; ++kt)
-            {
-                const int i = xt * KT + kt;
-                accs[i] = e.mfma16x16x32(bf16, a[kt], bb[xt], accs[i]);
-            }
-        }
-        rocke_b_sched_barrier(b, 0);
-        if(!HCW)
-        {
-            /* this step's copies land before any wave's next memory phase */
-            rocke_b_s_waitcnt(b, 0, -1, -1);
-        }
-        else if(g == 0)
-        {
-            /* hcw: the copies of the step before (this step's stay in flight) */
-            rocke_b_s_waitcnt(b, nops, -1, -1);
-        }
-        bar(b, 0);
-        return e2;
-    };
+                  rocke_b_s_waitcnt(b, nops, 0, -1);
+              }
+              else
+              {
+                  rocke_b_s_waitcnt(b, -1, 0, -1);
+              }
+              rocke_b_sched_barrier(b, 0);
+              bar(b, 1);
+              for(int xt = 0; xt < kXT; ++xt)
+              {
+                  for(int kt = 0; kt < KT; ++kt)
+                  {
+                      const int i = xt * KT + kt;
+                      accs[i] = e.mfma16x16x32(bf16, a[kt], bb[xt], accs[i]);
+                  }
+              }
+              rocke_b_sched_barrier(b, 0);
+              if(!HCW)
+              {
+                  /* this step's copies land before any wave's next memory phase */
+                  rocke_b_s_waitcnt(b, 0, -1, -1);
+              }
+              else if(g == 0)
+              {
+                  /* hcw: the copies of the step before (this step's stay in flight) */
+                  rocke_b_s_waitcnt(b, nops, -1, -1);
+              }
+              bar(b, 0);
+              return e2;
+          };
 
     const rocke_type_t* i32x2 = rocke_vector_type(b, i32_t, 2);
     const rocke_type_t* half8 = rocke_vector_type(b, io_type, 8);
@@ -606,28 +607,27 @@ rocke_kernel_def_t*
                 a_names.push_back("a" + std::to_string(i));
             }
             V nc = e.sub(e.sub(ch1, ch0), c1);
-            std::vector<V> la
-                = e.for_iter(c0,
-                             nc,
-                             c1,
-                             a_names,
-                             std::vector<V>(nacc, zero),
-                             "chunk",
-                             [&](V cc, std::vector<V> lc) {
-                                 std::vector<V> l = lc;
-                                 V chb = e.muli(e.add(ch0, cc), kCK * 2);
-                                 V chn = e.addi(chb, kCK * 2);
-                                 V en = ent;
-                                 for(int tp = 0; tp < RS; ++tp)
-                                 {
-                                     const int tt = tp + LA;
-                                     std::vector<Dma> ops
-                                         = dma_ops(en, tt < RS ? chb : chn, tt % RS, wo, tt % 3);
-                                     en = step(
-                                         l, tp, ops, tp + 1 < RS ? (tp + 1 + LA) % RS : -1, g);
-                                 }
-                                 return l;
-                             });
+            std::vector<V> la = e.for_iter(
+                c0,
+                nc,
+                c1,
+                a_names,
+                std::vector<V>(nacc, zero),
+                "chunk",
+                [&](V cc, std::vector<V> lc) {
+                    std::vector<V> l = lc;
+                    V chb = e.muli(e.add(ch0, cc), kCK * 2);
+                    V chn = e.addi(chb, kCK * 2);
+                    V en = ent;
+                    for(int tp = 0; tp < RS; ++tp)
+                    {
+                        const int tt = tp + LA;
+                        std::vector<Dma> ops
+                            = dma_ops(en, tt < RS ? chb : chn, tt % RS, wo, tt % 3);
+                        en = step(l, tp, ops, tp + 1 < RS ? (tp + 1 + LA) % RS : -1, g);
+                    }
+                    return l;
+                });
             if((int)la.size() != nacc)
             {
                 return std::vector<V>();
