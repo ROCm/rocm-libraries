@@ -827,10 +827,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     out.mkdir(parents=True, exist_ok=True)
     _say(f"conv_check {args.size}: run folder {out}")
-    # The base, when the run measures a change: --changed, the health diff.
+    # The base, when the run measures a change: --changed, the health diff,
+    # the forecast (which would otherwise take its own default).
     base, base_note = None, ""
-    if args.changed is not None or (
-        args.size != "smoke" and not (args.no_health_diff or args.list)
+    if (
+        args.changed is not None
+        or (args.forecast and not args.list)
+        or (args.size != "smoke" and not (args.no_health_diff or args.list))
     ):
         base, base_note = resolve_base(args.changed or args.base)
         if base is None:

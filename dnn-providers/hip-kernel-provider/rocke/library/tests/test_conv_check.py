@@ -645,6 +645,21 @@ def test_a_forecast_asked_for_and_not_given_is_red(tmp_path, monkeypatch):
     assert (status, summary["verdict"]) == (1, "RED")
 
 
+def test_the_forecast_is_given_the_resolved_base(tmp_path, monkeypatch):
+    # Its own default is the upstream merge-base, the branch's own pushed
+    # copy after `git push -u`.
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: ("0123abc", "named"))
+    given = []
+
+    def forecast(out, install, base_install, base):
+        given.append(base)
+        return {"ran": True, "introduced": 0, "already_on_base": 0, "exit_status": 0}
+
+    monkeypatch.setattr(conv_check, "_forecast", forecast)
+    _empty_run(tmp_path, monkeypatch, "--forecast", "--install", "x")
+    assert given == ["0123abc"]
+
+
 def test_only_per_instance_skips_count_as_idle():
     results = {
         "library/tests/test_conv_instance_numeric.py::test_instance_matches_reference[NOTSET]": Outcome(
