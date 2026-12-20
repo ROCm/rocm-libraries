@@ -131,6 +131,8 @@ _CONV_MODULE_PREFIXES = (
     "dispatch.grouped_convolution",
     "dispatch.conv",
     "benchmarks.common.grouped_conv",
+    "benchmarks.common.direct_kernel_sweep",
+    "tests._direct_nchw_numeric",
 )
 # The implicit-GEMM builders and the direction each builds.
 _IMPLICIT_GEMM_BUILDERS = {
@@ -315,7 +317,9 @@ def conv_test_files(tests: Path = TESTS) -> list[str]:
 
 def _imports_conv(source: str) -> bool:
     """Whether a line-start ``import``/``from`` names a conv module: one of
-    :data:`_CONV_MODULE_PREFIXES`, or a benchmark module with a conv token."""
+    :data:`_CONV_MODULE_PREFIXES`, or a benchmark or test helper module with a
+    conv token in any part of its name (``benchmarks.common.conv_blocks.stats``,
+    ``tests._direct_conv_numeric``)."""
     for line in source.splitlines():
         words = line.replace(",", " ").split()
         if len(words) < 2 or words[0] not in ("import", "from"):
@@ -328,8 +332,10 @@ def _imports_conv(source: str) -> bool:
         for module in modules:
             if (module + ".").startswith(_CONV_MODULE_PREFIXES):
                 return True
-            last = module.rsplit(".", 1)[-1].split("_")
-            if module.startswith("benchmarks.") and set(last) & set(_CONV_NAME_TOKENS):
+            tokens = module.replace(".", "_").split("_")
+            if module.startswith(("benchmarks.", "tests.")) and set(tokens) & set(
+                _CONV_NAME_TOKENS
+            ):
                 return True
     return False
 
@@ -486,15 +492,17 @@ class EntryRef:
 
     def runs_level(self, level: int) -> bool:
         """Whether the entry runs tests of evidence ``level``: only an entry
-        that selects the ``exhaustive`` marker runs L4, and one that selects
-        nothing else runs nothing below it."""
+        that selects the ``exhaustive`` marker runs L4, and one that requires
+        it (``exhaustive``, ``gpu and exhaustive``; no ``or``) runs nothing
+        below it."""
         words = self.markers.replace("(", " ").replace(")", " ").split()
         excludes = any(
             words[i : i + 2] == ["not", "exhaustive"] for i in range(len(words))
         )
         if level == 4:
             return "exhaustive" in words and not excludes
-        return words != ["exhaustive"]
+        requires = "exhaustive" in words and not excludes and "or" not in words
+        return not requires
 
     @property
     def device_arch(self) -> str:
@@ -726,6 +734,9 @@ class Observation:
     # when its builder builds several families and its record says no more
     maybe_launched: dict[str, set] = field(default_factory=lambda: defaultdict(set))
     unplaced_launches: int = 0
+    # test file -> launches of kernels no record built (compiled in a process
+    # the recorder does not run in, such as a spawned compile pool)
+    unknown_launches: Counter = field(default_factory=Counter)
 
     @property
     def key(self) -> str:
@@ -746,6 +757,13 @@ def normalized_label(label: str) -> str:
     different flavor is the same catalog instance."""
     head, _, flavor = label.rpartition("-")
     return head if flavor.startswith("llvm") else label
+
+
+def _record_lines(path: Path) -> list[dict]:
+    """The lines of one records file; a last line without its newline (its
+    process ended while writing it) is left out."""
+    complete = path.read_text(encoding="utf-8").split("\n")[:-1]
+    return [json.loads(line) for line in complete if line.strip()]
 
 
 def records_dir(directory: Path) -> Path:
@@ -783,10 +801,7 @@ def read_records(
             )
         lines = []
         for index, path in enumerate(files):
-            with path.open(encoding="utf-8") as text:
-                for line in text:
-                    if line.strip():
-                        lines.append({**json.loads(line), "_file": index})
+            lines.extend({**line, "_file": index} for line in _record_lines(path))
         # Kernel names are not unique (one config built for two arches, two
         # instances that differ in a knob the name leaves out), so a launch
         # is placed by what its own test built, else its own process.
@@ -827,6 +842,9 @@ def read_records(
                     built.get((line["_file"], line["k"]), built.get(line["k"], {})),
                 )
             if line["e"] not in ("launched", "built"):
+                continue
+            if not info:
+                seen.unknown_launches[test] += 1
                 continue
             placed = classify_kernel(info, builders, families)
             if len(placed) != 1:
@@ -930,7 +948,15 @@ def contradictions(
                 missing = [c.algorithms]
             else:
                 missing = []
-            if missing:
+            unknown = observation.unknown_launches.get(test, 0)
+            if missing and unknown:
+                found.append(
+                    f"{test}: declares L{c.level} {', '.join(missing)} on {arch}, "
+                    "but cannot tell whether it launched it "
+                    f"({unknown} of its launches name kernels no record "
+                    "built: compiled in another process)"
+                )
+            elif missing:
                 found.append(
                     f"{test}: declares L{c.level} {', '.join(missing)} on {arch}, "
                     f"but its passing tests did not launch it ({dict(outcomes)})"
@@ -1052,8 +1078,10 @@ def _fold(row: Row, cells: list[Cell], seen: Observation) -> None:
         (row.direction, row.algorithm) in fs for fs in seen.maybe_launched.values()
     ):
         cell.observed = "~"
-    elif seen.arch in cell.arches and any(
-        seen.outcomes.get(_tests_path(t), {}).get("passed") for t in cell.tests
+    elif (
+        seen.arch in cell.arches
+        and any(seen.outcomes.get(_tests_path(t), {}).get("passed") for t in cell.tests)
+        and not any(seen.unknown_launches.get(_tests_path(t)) for t in cell.tests)
     ):
         cell.observed = "!"
 
@@ -1409,6 +1437,12 @@ def _evidence(arguments: argparse.Namespace) -> int:
             print(
                 f"launches the records place only as one of several families (~): "
                 f"{seen.unplaced_launches}"
+            )
+        unknown = sum(seen.unknown_launches.values())
+        if unknown:
+            print(
+                f"launches of kernels no record built (compiled in another "
+                f"process), not placed: {unknown}"
             )
         found = contradictions(seen, claims, known, shipped)
         print(f"disagreements with the declarations: {len(found)}")

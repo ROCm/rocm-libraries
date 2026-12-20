@@ -188,12 +188,22 @@ def test_conv_test_files_are_found_by_name_or_by_import(tmp_path):
         "test_uses.py": "    from kernels.common import conv_abi\n",
         "test_bench.py": "from benchmarks.common import benchmark_implicit_gemm_conv as B\n",
         "test_gdn.py": "from kernels.common.gdn_short_conv import build\n",
+        # A conv token deeper in a benchmark module's path, a conv helper of
+        # tests/, and the direct sweep.
+        "test_blocks.py": "import benchmarks.common.conv_blocks.stats as stats\n",
+        "test_helper.py": "from tests._direct_conv_numeric import check\n",
+        "test_nchw.py": "from tests._direct_nchw_numeric import run\n",
+        "test_sweep.py": "from benchmarks.common.direct_kernel_sweep import tol\n",
     }
     for name, text in sources.items():
         (tmp_path / name).write_text(text)
     assert cov.conv_test_files(tmp_path) == [
         "test_bench.py",
+        "test_blocks.py",
         "test_conv_x.py",
+        "test_helper.py",
+        "test_nchw.py",
+        "test_sweep.py",
         "test_uses.py",
     ]
 
@@ -238,6 +248,17 @@ def test_only_an_exhaustive_entry_gives_l4():
     sweep = _ref("sweep", tier="comprehensive", markers="exhaustive")
     assert _state(4, "gfx942", row, [sweep]) == "X"
     assert _state(2, "gfx942", row, [sweep]) == "U"
+    # An entry that selects exhaustive tests and something else runs only
+    # exhaustive tests too; one that also takes the others ("or") runs both.
+    for markers in ("gpu and exhaustive", "exhaustive and not gpu"):
+        only = _ref("only", tier="comprehensive", markers=markers)
+        assert _state(4, "gfx942", row, [only]) == "X", markers
+        assert _state(2, "gfx942", row, [only]) == "U", markers
+    either = _ref("either", tier="comprehensive", markers="exhaustive or gpu")
+    assert _state(2, "gfx942", row, [either]) == "X"
+    unmarked = _ref("unmarked", tier="comprehensive", markers="not exhaustive")
+    assert _state(2, "gfx942", row, [unmarked]) == "X"
+    assert _state(4, "gfx942", row, [unmarked]) == "U"
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +341,40 @@ def test_records_fold_into_launches_and_disagreements(tmp_path):
     table = cov.matrix(_ROWS[:2], cov.resolve_claims(declared, _FILES), None, [seen])
     assert table[_ROWS[0]][2].text() == "?1+"
     assert table[_ROWS[1]][2].text() == "?1!"
+
+
+def test_a_record_cut_off_mid_line_is_left_out(tmp_path):
+    a = _test_id("test_a.py")
+    lines = [
+        {"e": "built", "t": a, "k": "k1", "algorithm": "implicit_gemm"},
+        {"e": "launched", "t": a, "k": "k1", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "passed"},
+    ]
+    directory = _write_records(tmp_path, lines)
+    [records] = (directory / KERNEL_RECORDS_SUBDIR).glob("*.jsonl")
+    with records.open("a", encoding="utf-8") as text:
+        text.write('{"e": "launched", "t": "' + a[:9])  # a process killed here
+    [seen] = cov.read_records([directory], _BUILDERS, _FAMILIES)
+    assert seen.outcomes["library/tests/test_a.py"] == {"passed": 1}
+
+
+def test_a_launch_no_record_built_is_not_read_as_no_launch(tmp_path):
+    # A kernel compiled in a spawned pool has no build record: its launch
+    # cannot be placed, which is not evidence that the family was not launched.
+    a = _test_id("test_a.py")
+    lines = [
+        {"e": "launched", "t": a, "k": "built_elsewhere", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "passed"},
+    ]
+    [seen] = cov.read_records([_write_records(tmp_path, lines)], _BUILDERS, _FAMILIES)
+    assert seen.unknown_launches == {"library/tests/test_a.py": 1}
+    declared = (Covers("test_a.py", 2, "fwd", "implicit_gemm", "gfx950", "numpy"),)
+    claims = cov.resolve_claims(declared, _FILES)
+    [found] = cov.contradictions(seen, claims)
+    assert "declares L2 implicit_gemm on gfx950, but cannot tell whether" in found
+    assert "did not launch" not in found
+    table = cov.matrix(_ROWS[:1], claims, None, [seen])
+    assert table[_ROWS[0]][2].observed == ""
 
 
 def test_a_catalog_claim_covers_the_shipped_families_a_run_launched(tmp_path):
@@ -515,3 +570,23 @@ def test_the_recorder_is_off_without_the_variable(monkeypatch):
 )
 def test_instance_labels_compare_without_their_llvm_flavor(label, expected):
     assert cov.normalized_label(label) == expected
+
+
+def test_the_recorder_refuses_a_records_folder_it_cannot_write(monkeypatch, tmp_path):
+    from tests._conv_kernel_records import register
+
+    class _Plugins:
+        def has_plugin(self, name):
+            return False
+
+        def register(self, plugin, name):
+            raise AssertionError("registered on an unwritable folder")
+
+    class _Config:
+        pluginmanager = _Plugins()
+
+    blocked = tmp_path / "a file, not a folder"
+    blocked.write_text("")
+    monkeypatch.setenv("ROCKE_RUN_RECORDS_DIR", str(blocked))
+    with pytest.raises(pytest.UsageError, match="cannot write the kernel records"):
+        register(_Config())
