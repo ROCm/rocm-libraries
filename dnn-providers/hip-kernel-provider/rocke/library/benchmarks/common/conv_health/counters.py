@@ -190,8 +190,8 @@ def format_report(report: Mapping[str, Any]) -> str:
     v = report.get("verify") or {}
     lines.append(
         f"  verify: {'PASS' if v.get('passed') else 'FAIL'}"
-        f" ({v.get('shape', '?')}, peak rel err {v.get('peak_rel_err', '?')})"
-        + (f" -- {v['why']}" if v.get("why") else "")
+        f" ({v.get('shape', '?')}, {v.get('judged', 'error')} "
+        f"{v.get('error', '?')})" + (f" -- {v['why']}" if v.get("why") else "")
     )
     if "diagnostics" not in report:
         return "\n".join(lines)

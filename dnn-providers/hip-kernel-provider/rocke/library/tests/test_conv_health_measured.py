@@ -716,3 +716,30 @@ def test_floors_and_what_diff_detects():
     assert f["load share up"].verdict == measured.WITHIN_NOISE
     md = measured.format_markdown(measured.diff_phases(base, head))
     assert measured.DETECTS in md
+
+
+def test_verify_holds_each_output_element_to_its_bound(monkeypatch):
+    # An output off by 1% everywhere is inside the peak-relative 5e-2 the
+    # launcher's check used to apply, and far outside the per-element bound
+    # the per-instance check applies: a measurement of it must not start.
+    from benchmarks.common.conv_health import launch
+    from builders.common import conv_instances as ci
+
+    inst = ci.instance_by_id("gfx950/fwd/implicit_gemm/bf16/7789c3119e")
+    shape = ci.smallest_shape(inst)
+    monkeypatch.setattr(ci, "compile", lambda built: built)
+    for scale, passed in ((1.0, True), (1.01, False)):
+        monkeypatch.setattr(
+            ci,
+            "run",
+            lambda built, inputs, s=scale: s
+            * ci.reference(built.instance, built.shape, inputs),
+        )
+        verdict, judged = launch.verify_here(inst, shape)
+        assert (verdict.passed, judged) == (passed, "per-element bound")
+    ref_scaled = ci.compare(
+        1.01 * ci.reference(inst, shape, ci.make_inputs(inst, shape)),
+        ci.reference(inst, shape, ci.make_inputs(inst, shape)),
+        tol=launch.VERIFY_TOL,
+    )
+    assert ref_scaled.passed  # what the peak-relative check said
