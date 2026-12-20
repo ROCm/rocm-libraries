@@ -467,6 +467,11 @@ struct StagedPlan
 {
     wgrad::Plan plan;
     conv_nchw::Staging staging;
+    /// The helper extras (fold taps, reduce workspace replicas) the plan's helpers were
+    /// found by, read on the problem each launch computes (one batch slice when sliced),
+    /// so prepare() loads the helpers the matcher checked.
+    int64_t taps = 0;
+    int64_t reduceWsReplicas = 0;
 };
 
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
@@ -528,7 +533,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    return StagedPlan{std::move(*plan), std::move(staging)};
+    return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
 }
 
 bool aotKernelMatches(const MatchContext& context,
@@ -756,8 +761,8 @@ public:
         auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf(kernel, scratch);
-        const auto [taps, reduceWsReplicas]
-            = wgrad::helperExtras(matched->problem, *prepared.instance);
+        const auto taps = staged->taps;
+        const auto reduceWsReplicas = staged->reduceWsReplicas;
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {
