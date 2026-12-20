@@ -449,8 +449,8 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         # Each case is verified to fail at pre-fix base without CK's top-level
         # _CK_TOPLEVEL_INLINE_MLLVM_FLAGS / _CK_TOPLEVEL_TUNING_MLLVM_FLAGS,
         # covering batch NoMask (-O3), group padded NoMask / 4th '+s' site /
-        # UseM256UnifiedUnroll3 (-Os), CausalMask (-O3 -UNDEBUG, -Os, -O1, -O0), and
-        # default-shipping SimplifiedGenericAttentionMask (-O1).
+        # UseM256UnifiedUnroll3 (-Os, -O0), CausalMask (-O3 -UNDEBUG, -Os, -O1, -O0),
+        # and default-shipping SimplifiedGenericAttentionMask (-O1).
         cases = (
             (
                 self.selected["d128_m256_batch_unmasked"],
@@ -461,6 +461,11 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
                 self.selected["d128_m256_group_unmasked"],
                 ("-Os", "-DNDEBUG"),
                 "group_unmasked_os_ndebug",
+            ),
+            (
+                self.selected["d128_m256_group_unmasked"],
+                ("-O0", "-DNDEBUG"),
+                "group_unmasked_o0_ndebug",
             ),
             (
                 self.selected["d128_m256_batch_causal"],
