@@ -410,6 +410,50 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRefuseThePacked16BitAtomicInstance
     EXPECT_FALSE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), kernel, *bound));
 }
 
+/// An all-NHWC graph whose dY and X pass the i32 kernel ABI while one image fits: an
+/// instance whose slices add into one workspace serves it as batch slices, with the sliced
+/// plan's workspace; a single-stage split-K instance (packed 16-bit atomics) does not.
+TEST(TestGfx950ConvWgradDispatch, BatchesPastTheI32AbiRunAsSlices)
+{
+    const std::string archive = "test_gfx950_conv_wgrad_slices.kpack";
+    const wgrad::Problem whole{32, 768, 768, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    ASSERT_FALSE(wgrad::deriveGeometry(whole));
+    const auto& sliced = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
+        return candidate.instance && !candidate.isHelper()
+               && wgrad::batchSplitPlan(whole, *candidate.instance).has_value();
+    });
+    const auto plan = wgrad::batchSplitPlan(whole, *sliced.instance);
+    ASSERT_TRUE(plan);
+    const auto& atomic = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
+        return candidate.instance && !candidate.isHelper() && candidate.instance->implicit
+               && wgrad::usesPacked16BitAtomic(*candidate.instance->implicit);
+    });
+    const auto slicedKernel = preparedKernelOf(sliced, 3, archive);
+    const auto atomicKernel = preparedKernelOf(atomic, 4, archive);
+    // Every helper the catalog ships, in the same archive.
+    uint32_t helperId = 0x300U;
+    for(const auto& entry : catalog::catalog("fp16"))
+    {
+        if(entry.isHelper())
+        {
+            preparedKernelOf(entry, helperId++, archive);
+        }
+    }
+
+    GraphSpec spec;
+    spec.tensors = {nhwc(32, 64, 768, 768), nhwc(32, 64, 768, 768), nhwc(64, 64, 3, 3)};
+    const GraphFixture fixture(buildGraph(spec), gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_WGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    const auto& handler = dispatchHandler(GFX950_CONV_WGRAD_AOT);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), slicedKernel, *bound))
+        << sliced.text("instance_id");
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, slicedKernel),
+              static_cast<size_t>(plan->workspaceBytes()));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), atomicKernel, *bound))
+        << atomic.text("instance_id");
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

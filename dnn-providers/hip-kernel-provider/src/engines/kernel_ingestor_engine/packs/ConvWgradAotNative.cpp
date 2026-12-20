@@ -484,8 +484,10 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // A single-stage split-K instance adds its partial sums into the 16-bit dW with packed
     // atomics, rounding once per split: on long reductions its dW drifts past a 16-bit
     // tolerance that a single rounding of the fp32 sum meets. The paths this engine serves
-    // beyond plain NHWC graphs (NCHW operands through their NHWC copies, batch slices) take
-    // only the instances that round once.
+    // beyond plain NHWC graphs (NCHW operands through their NHWC copies here, batch slices
+    // in wgrad::batchSplitPlan) take only the instances that round once. A full-window
+    // NCHW graph is matched as its 1x1 NHWC view (no copies, a reduction over N alone) and
+    // is served as that NHWC problem.
     const bool nchw
         = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
               return layout == conv_aot::Layout::NCHW;
@@ -499,7 +501,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
     // A batch past the i32 kernel ABI: the instance's plan on its batch slices.
     const auto sliceImages = wgrad::batchSliceImages(matched.problem);
-    if(!plan && sliceImages && !packedAtomic)
+    if(!plan && sliceImages)
     {
         plan = wgrad::batchSplitPlan(matched.problem, *prepared.instance);
     }
