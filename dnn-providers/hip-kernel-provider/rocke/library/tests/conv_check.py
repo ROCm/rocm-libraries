@@ -64,6 +64,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime
+import itertools
 import json
 import os
 import platform as host_platform
@@ -629,7 +630,7 @@ def _shared_sources(out: Path, scope, entries: list[Entry]) -> set[str]:
         options = list(entry.options)
         names.update(
             value
-            for option, value in zip(options, options[1:])
+            for option, value in itertools.pairwise(options)
             if option == "-p" and not value.startswith("no:")
         )
     script = out / "changed" / "pytest_plugins.py"
@@ -780,11 +781,17 @@ def resolve_base(requested: str | None) -> tuple[str | None, str]:
                 f"no merge-base of HEAD and {reference}, the target of this "
                 f"branch's pull request (fetch it); or {_NAME_THE_BASE}"
             )
-        return base, f"the merge-base with {reference}, this branch's pull request target"
+        return (
+            base,
+            f"the merge-base with {reference}, this branch's pull request target",
+        )
     branch = _git("rev-parse", "--abbrev-ref", "HEAD")
     upstream = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
     if not upstream:
-        return None, f"this branch has no open pull request and no upstream; {_NAME_THE_BASE}"
+        return (
+            None,
+            f"this branch has no open pull request and no upstream; {_NAME_THE_BASE}",
+        )
     merge = _git("config", f"branch.{branch}.merge").removeprefix("refs/heads/")
     remote = _git("config", f"branch.{branch}.remote")
     if merge == branch and remote not in ("", "."):
