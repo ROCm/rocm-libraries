@@ -212,26 +212,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
 
     add_subdirectory(engines/kernel_ingestor_engine)
 
-    # The jitkc engines' unit tests (docs/jitkc-engines.md): every Test*.cpp under
-    # engines/jitkc/<family>/..., and, when the test-only engines are read
-    # (HIPKERNELPROVIDER_JITKC_TESTS), every Test*.cpp under engines/jitkc/test/....
-    if(HIPKERNELPROVIDER_ENABLE_JITKC)
-        file(GLOB_RECURSE _hkp_jitkc_engine_tests CONFIGURE_DEPENDS
-            "${CMAKE_CURRENT_SOURCE_DIR}/engines/jitkc/Test*.cpp")
-        set(_hkp_jitkc_test_dir "${CMAKE_CURRENT_SOURCE_DIR}/engines/jitkc/test/")
-        foreach(_hkp_jitkc_test IN LISTS _hkp_jitkc_engine_tests)
-            string(FIND "${_hkp_jitkc_test}" "${_hkp_jitkc_test_dir}" _hkp_at)
-            if(_hkp_at EQUAL 0 AND NOT HIPKERNELPROVIDER_JITKC_TESTS)
-                list(REMOVE_ITEM _hkp_jitkc_engine_tests "${_hkp_jitkc_test}")
-            endif()
-        endforeach()
-        list(SORT _hkp_jitkc_engine_tests)
-        target_sources(hip_kernel_provider_tests PRIVATE ${_hkp_jitkc_engine_tests})
-        # Each registered engine's directory and AOT arches (HKP_JITKC_ENGINE_DIR_<NAME>,
-        # HKP_JITKC_AOT_ARCHS_<NAME>, HKP_JITKC_ENGINES_DIR; cmake/HkpJitkcAot.cmake).
-        hkp_jitkc_engine_test_definitions(hip_kernel_provider_tests)
-    endif()
-
     # descriptorSearchDirectory()'s tests assert which of its three sources answered, and
     # the only way to tell branch 2 or 3 from a failed lookup is that both end in this
     # fixed offset. Same value the provider is compiled with, so the test cannot drift
@@ -258,12 +238,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # binary uses. Tests of shipped kernels read it separately from the unit discovery root.
     target_compile_definitions(hip_kernel_provider_tests PRIVATE
         HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}")
-    if(HIPKERNELPROVIDER_ENABLE_JITKC)
-        # Offset from bin/ to the plugin engine directory where jitkc-worker ships, so main() can
-        # locate the worker in both build-tree and relocated installs.
-        target_compile_definitions(hip_kernel_provider_tests PRIVATE
-            HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}")
-    endif()
 
     # The same descriptor defines the ordinary binary carries, minus the kpack reldir, so
     # the shared main() resolves its root identically in both. The archive cases that read
@@ -366,15 +340,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # The multi-launch set is read by this binary alone, and by no census entry.
     if(TARGET hkp_packaging_multi_launch)
         add_dependencies(hip_kernel_provider_tests hkp_packaging_multi_launch)
-    endif()
-
-    # The packed jitkc test fixtures (hkp_add_jitkc_test_fixtures): read by this binary alone,
-    # binary-relative like the sets above. Without them the device cases that read them are
-    # not compiled.
-    if(TARGET hkp_packaging_jitkc_fixtures)
-        target_compile_definitions(hip_kernel_provider_tests PRIVATE
-            HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/jitkc_fixtures")
-        add_dependencies(hip_kernel_provider_tests hkp_packaging_jitkc_fixtures)
     endif()
 
     # FlyDSL's kernels, and the HipMlops bundles (HKP_HIP_MLOPS_SHIPPED above), ship in the

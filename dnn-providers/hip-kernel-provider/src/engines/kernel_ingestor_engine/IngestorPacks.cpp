@@ -8,7 +8,7 @@
 #include "compilation/KpackModuleCache.hpp"
 
 #ifdef HIPDNN_ENGINE_JITKC
-#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
 #endif
 
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -18,7 +18,7 @@ const std::vector<IngestorPack>& ingestorPacks()
 {
     // Function-local static: entries are plain function pointers, so this cannot fail
     // in a way that matters before main().
-    static const std::vector<IngestorPack> s_table = {
+    static const std::vector<IngestorPack> s_packs = {
         {"hipkernel:Pointwise", &registerPointwiseSymbols, &resetPointwiseModuleCache},
         {"hipkernel:StandalonePointwise",
          &registerStandalonePointwiseSymbols,
@@ -109,42 +109,15 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:Gfx1250ConvDgradAot",
          &registerGfx1250ConvDgradAotSymbols,
          &resetGfx1250ConvDgradAotModuleCache},
+#ifdef HIPDNN_ENGINE_JITKC
+    // The jitkc engines' packs, one row per hkp_jitkc_pack() (JitkcEnginePacks.inc, which
+    // cmake/HkpJitkc.cmake generates from the engines' hkp_engine.cmake files).
+#define HKP_JITKC_ENGINE_PACK(name, label) jitkcEnginePack##name().pack,
+#include "JitkcEnginePacks.inc"
+#undef HKP_JITKC_ENGINE_PACK
+#endif
     };
-#ifdef HIPDNN_ENGINE_JITKC
-    // The jitkc engines' packs follow the table, each registered by its own hkp_engine.cmake
-    // (JitkcEnginePacks.hpp); none when no engine is registered.
-    static const std::vector<IngestorPack> s_packs = [] {
-        std::vector<IngestorPack> packs = s_table;
-        for(const auto& jitkc : jitkcEnginePacks())
-        {
-            packs.push_back(jitkc.pack);
-        }
-        return packs;
-    }();
     return s_packs;
-#else
-    return s_table;
-#endif
-}
-
-const std::vector<EngineOrderRule>& engineOrderRules()
-{
-    static const std::vector<EngineOrderRule> s_rules = [] {
-        std::vector<EngineOrderRule> rules;
-#ifdef HIPDNN_ENGINE_JITKC
-        // The jitkc packs' rules first: a rule moves only its preferred engine, so a rule that
-        // places a jitkc engine after a shipped one can move that shipped engine ahead of
-        // another shipped one, and the table's rules between shipped engines must run after it
-        // to settle those.
-        for(const auto& jitkc : jitkcEnginePacks())
-        {
-            rules.insert(rules.end(), jitkc.orderRules.begin(), jitkc.orderRules.end());
-        }
-#endif
-        rules.insert(rules.end(), ENGINE_ORDER_RULES.begin(), ENGINE_ORDER_RULES.end());
-        return rules;
-    }();
-    return s_rules;
 }
 
 void resetIngestorModuleCachesForTesting()

@@ -30,7 +30,17 @@
 # to the profile's target).
 include_guard(GLOBAL)
 
-set(JITKC_TEST_TARGET "gfx1151" CACHE STRING "GPU target the gpu-labelled tests compile for and run on")
+set(_jitkc_test_target_default "gfx1151")
+foreach(_jitkc_arch IN LISTS JITKC_HOST_ARCHS)
+  if(_jitkc_arch IN_LIST JITKC_TARGETS)
+    set(_jitkc_test_target_default "${_jitkc_arch}")
+    break()
+  endif()
+endforeach()
+if(JITKC_HOST_ARCHS AND NOT _jitkc_test_target_default IN_LIST JITKC_HOST_ARCHS AND NOT DEFINED CACHE{JITKC_TEST_TARGET})
+  message(STATUS "jitkc: no arch of ${JITKC_HOST_ARCHS} is a jitkc target; the GPU tests use ${_jitkc_test_target_default}")
+endif()
+set(JITKC_TEST_TARGET "${_jitkc_test_target_default}" CACHE STRING "GPU target the gpu-labelled tests compile for and run on")
 if(WIN32)
   set(_jitkc_tmp "$ENV{TEMP}")
   if(NOT _jitkc_tmp)

@@ -47,7 +47,7 @@
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #ifdef HIPDNN_ENGINE_JITKC
-#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
 #endif
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdTestGraphs.hpp"

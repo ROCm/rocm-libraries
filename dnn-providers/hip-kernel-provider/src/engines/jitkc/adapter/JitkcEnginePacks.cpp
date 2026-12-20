@@ -1,7 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_JITKC)
 

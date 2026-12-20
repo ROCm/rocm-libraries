@@ -15,7 +15,7 @@
  * @brief The jitkc engines' packs, registered by their own files (docs/jitkc-engines.md).
  *
  * Each pack is declared by hkp_jitkc_pack(PACK <Pack> SOURCES ...) in an engine's
- * hkp_engine.cmake (cmake/HkpJitkcAot.cmake), and one of its sources defines, inside this
+ * hkp_engine.cmake (cmake/HkpJitkc.cmake), and one of its sources defines, inside this
  * namespace and on a line of its own,
  *
  *     JitkcEnginePack jitkcEnginePack<Pack>()
@@ -41,9 +41,6 @@ struct JitkcEnginePack
     /// Every dispatch symbol the pack registers, one per engine; the dispatch-handler census
     /// (TestKernelIngestorEngine) probes each.
     std::vector<std::string_view> dispatchSymbols;
-    /// The order rules the pack's engines state (EngineOrderRule): a jitkc engine ranks after
-    /// every shipped engine it overlaps until measurements justify otherwise.
-    std::vector<EngineOrderRule> orderRules;
 };
 
 #define HKP_JITKC_ENGINE_PACK(pack, label) JitkcEnginePack jitkcEnginePack##pack();

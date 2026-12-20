@@ -221,3 +221,46 @@ set(JITKC_TARGETS
     gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036
     gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153
     gfx1200 gfx1201 gfx1250 gfx11-generic gfx12-generic)
+
+# jitkc_host_worker(TARGET <host> BUILD_DIR <dir> [INSTALL_DIR <dir relative to the install prefix>])
+#   For a host that links jitkc::client into its own library: every compile runs in jitkc-worker, which the client
+#   finds beside the library that links it, so the worker has to sit beside <host>.
+#   - BUILD_DIR: copies jitkc-worker there before <host> builds (target <host>_jitkc_worker), so the build tree
+#     runs as installed.
+#   - INSTALL_DIR: installs jitkc-worker there. jitkc's own build gives the installed worker a RUNPATH that finds the
+#     SDK's LLVM and comgr from that directory (jitkc_set_install_rpath); an installed jitkc package installs the
+#     worker it ships.
+#   Sets JITKC_HOST_WORKER (the staged worker's path) in the caller's scope.
+function(jitkc_host_worker)
+  cmake_parse_arguments(PARSE_ARGV 0 _w "" "TARGET;BUILD_DIR;INSTALL_DIR" "")
+  if(NOT _w_TARGET OR NOT _w_BUILD_DIR OR _w_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "jitkc_host_worker(TARGET <host> BUILD_DIR <dir> [INSTALL_DIR <dir>])")
+  endif()
+  set(_staged "${_w_BUILD_DIR}/jitkc-worker${CMAKE_EXECUTABLE_SUFFIX}")
+  # jitkc's own build: the worker target, so the copy reruns whenever it relinks.
+  set(_depends jitkc::jitkc-worker)
+  if(TARGET jitkc-worker)
+    set(_depends jitkc-worker)
+  endif()
+  add_custom_command(
+    OUTPUT "${_staged}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_w_BUILD_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:jitkc::jitkc-worker>" "${_staged}"
+    DEPENDS ${_depends} "$<TARGET_FILE:jitkc::jitkc-worker>"
+    COMMENT "Staging jitkc-worker beside ${_w_TARGET}"
+    VERBATIM)
+  add_custom_target(${_w_TARGET}_jitkc_worker ALL DEPENDS "${_staged}")
+  add_dependencies(${_w_TARGET} ${_w_TARGET}_jitkc_worker)
+  if(_w_INSTALL_DIR)
+    if(TARGET jitkc-worker)
+      install(TARGETS jitkc-worker RUNTIME DESTINATION "${_w_INSTALL_DIR}")
+      jitkc_set_install_rpath(jitkc-worker "${_w_INSTALL_DIR}")
+      # A superproject that sets every executable's install RUNPATH from where it assumes executables go (TheRock:
+      # bin/) reads this property for the worker's actual directory.
+      set_target_properties(jitkc-worker PROPERTIES THEROCK_INSTALL_RPATH_ORIGIN "${_w_INSTALL_DIR}")
+    else()
+      install(PROGRAMS "$<TARGET_FILE:jitkc::jitkc-worker>" DESTINATION "${_w_INSTALL_DIR}")
+    endif()
+  endif()
+  set(JITKC_HOST_WORKER "${_staged}" PARENT_SCOPE)
+endfunction()

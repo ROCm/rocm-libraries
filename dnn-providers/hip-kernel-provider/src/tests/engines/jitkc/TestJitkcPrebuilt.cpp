@@ -6,9 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
@@ -27,11 +29,7 @@
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <jitkc/jitkc.h>
 
-#include "TestDescriptorRoot.hpp"
-#include "engines/kernel_ingestor_engine/JitkcKernelCode.hpp"
-#ifdef HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR
-#include "PackedKernelSource.hpp"
-#endif
+#include "engines/jitkc/adapter/JitkcKernelCode.hpp"
 
 /**
  * @file TestJitkcPrebuilt.cpp
@@ -39,10 +37,10 @@
  *        `jitkc_descriptor` runs its shipped object for an unfused plan on its target and is
  *        JIT-compiled from its descriptor otherwise; a `jitkc` UKD is always JIT-compiled.
  *
- * Both use rownorm, a test kernel of jitkc (jitkc/tests/kernels/rownorm) that no engine ships.
- * The host cases read its descriptor from the jitkc source tree and never load code. The
- * device cases read the AOT rownorm KDP this build packed for the local arch into the jitkc
- * test fixture root (hkp_add_jitkc_test_fixtures, HkpJitkcAot.cmake), which no Container loads.
+ * These host cases use rownorm, a test kernel of jitkc that no engine ships, from the test-kernel
+ * directory the jitkc package exports (JITKC_TEST_KERNELS_DIR, as HKP_JITKC_TEST_KERNELS_DIR), and
+ * never load code. The device cases run on jitkc:rmsnorm's objects in the product root
+ * (TestJitkcRmsNorm.cpp).
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -51,6 +49,7 @@ namespace
 
 using hipdnn_plugin_sdk::HipdnnPluginException;
 using hipdnn_plugin_sdk::ingestor::DeviceProperties;
+using hipdnn_plugin_sdk::ingestor::KernelArgument;
 using hipdnn_plugin_sdk::ingestor::KernelDefinition;
 using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
 using hipdnn_plugin_sdk::ingestor::MatchContext;
@@ -388,80 +387,6 @@ TEST(TestJitkcPrebuilt, ArtifactKnobsAreTheKnobVector)
     EXPECT_NE(key.find("\"block\":512"), std::string::npos) << key;
     EXPECT_EQ(key.find("\"block\":256"), std::string::npos) << key;
 }
-
-/// A `jitkc` UKD whose source names its own knob vector: the rownorm defaults with @p block.
-KernelDefinition
-    explicitKnobsDefinition(const std::filesystem::path& directory, uint8_t id, int64_t block)
-{
-    auto kernel = jitDefinition(directory, id);
-    kernel.source.knobs = {{"dtype", std::string("f16")}, {"block", block}, {"vec", int64_t{4}}};
-    return kernel;
-}
-
-TEST(TestJitkcPrebuilt, ExplicitKnobsOverrideTheMetadata)
-{
-    const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
-    const Context context("gfx942");
-    const auto problem = rownormProblem();
-
-    // The metadata's block 96 is not one of the descriptor's block values; the source's own
-    // knobs say 512, and those are the vector that is checked and keyed.
-    auto kernel = explicitKnobsDefinition(directory, 0x0F, 512);
-    kernel.metadata["block"] = int64_t{96};
-    EXPECT_EQ(checkJitkcMatch(context.get(), kernel, *problem), "");
-    const std::string key = computeJitkcCompileKey(kernel, "gfx942", nullptr);
-    EXPECT_NE(key.find("\"block\":512"), std::string::npos) << key;
-    EXPECT_EQ(key.find("\"block\":96"), std::string::npos) << key;
-
-    kernel.source.knobs.clear();
-    EXPECT_NE(checkJitkcMatch(context.get(), kernel, *problem), "");
-}
-
-TEST(TestJitkcPrebuilt, ExplicitKnobsSeparateCompileKeys)
-{
-    const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
-    // Equal metadata, different knob vectors: two compiles.
-    const auto block256 = explicitKnobsDefinition(directory, 0x10, 256);
-    const auto block512 = explicitKnobsDefinition(directory, 0x11, 512);
-    ASSERT_TRUE(block256.metadata == block512.metadata);
-    EXPECT_NE(computeJitkcCompileKey(block256, "gfx942", nullptr),
-              computeJitkcCompileKey(block512, "gfx942", nullptr));
-    // The same vector spelled as knobs or as metadata is one compile.
-    EXPECT_EQ(computeJitkcCompileKey(block256, "gfx942", nullptr),
-              computeJitkcCompileKey(jitDefinition(directory, 0x12), "gfx942", nullptr));
-}
-
-// Explicit knobs are strict: a name the descriptor does not declare, or a value jitkc has no
-// setter for, refuses the kernel. The same field in the metadata is a graph-matching fact
-// and is skipped.
-TEST(TestJitkcPrebuilt, ExplicitKnobTheDescriptorCannotTakeIsRefused)
-{
-    const auto directory = rownormSourceDirectory();
-    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
-    const Context context("gfx942");
-    const auto problem = rownormProblem();
-
-    auto lenient = jitDefinition(directory, 0x13);
-    lenient.metadata["no_such_knob"] = int64_t{1};
-    EXPECT_EQ(checkJitkcMatch(context.get(), lenient, *problem), "");
-
-    auto undeclared = explicitKnobsDefinition(directory, 0x14, 256);
-    undeclared.source.knobs["no_such_knob"] = int64_t{1};
-    const std::string reason = checkJitkcMatch(context.get(), undeclared, *problem);
-    EXPECT_NE(reason.find("no_such_knob"), std::string::npos) << reason;
-    EXPECT_NE(reason.find("rownorm.jit"), std::string::npos) << reason;
-    // Declined before any compile starts.
-    EXPECT_EQ(statusOf([&] { loadJitkcKernel(context.get(), undeclared, nullptr); }),
-              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
-
-    auto mistyped = explicitKnobsDefinition(directory, 0x15, 256);
-    mistyped.source.knobs["block"] = 2.5;
-    const std::string typeReason = checkJitkcMatch(context.get(), mistyped, *problem);
-    EXPECT_NE(typeReason.find("knob 'block'"), std::string::npos) << typeReason;
-}
-
 // A fused compile that fails declines that fused plan only: the same entry still matches
 // unfused graphs (it runs prebuilt on its target), and the unfused key of its knob vector
 // is not marked failed.
@@ -620,200 +545,6 @@ TEST(TestJitkcPrebuilt, SpawnFailureRecordsWorkerUnavailabilityWithoutPoisoningK
 }
 
 #endif // HKP_JITKC_TEST_KERNELS_DIR
-
-#ifdef HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR
-
-/// The device cases: the first AOT rownorm UKD this build packed for device 0's arch.
-class TestJitkcPrebuiltOnDevice : public ::testing::Test
-{
-protected:
-    void SetUp() override
-    {
-        SKIP_IF_NO_DEVICES();
-        ASSERT_EQ(hipSetDevice(0), hipSuccess);
-        hipDeviceProp_t properties{};
-        ASSERT_EQ(hipGetDeviceProperties(&properties, 0), hipSuccess);
-        _deviceArch = properties.gcnArchName;
-        _arch = std::string(hipdnn_plugin_sdk::stripArchFeatures(_deviceArch));
-
-        const auto shard
-            = testing::descriptorSetRoot(HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR) / _arch;
-        const auto directory = shard / "jitkc" / "rownorm";
-        const std::string kdp = "rownorm." + _arch + ".kdp.json";
-        if(!std::filesystem::is_regular_file(directory / kdp))
-        {
-#ifdef HKP_JITKC_AOT_ARCHS_ROWNORM
-            // An arch the rownorm catalog is built for must have its packed objects: their
-            // absence is a packing regression, not an arch this build does not target.
-            const std::string built = std::string(",") + HKP_JITKC_AOT_ARCHS_ROWNORM + ",";
-            if(built.find("," + _arch + ",") != std::string::npos)
-            {
-                GTEST_FAIL() << "the rownorm AOT catalog is built for " << _arch << " ("
-                             << HKP_JITKC_AOT_ARCHS_ROWNORM << "), but " << (directory / kdp)
-                             << " is missing";
-            }
-#endif
-            GTEST_SKIP() << "this build packed no AOT rownorm objects for " << _arch
-                         << " (not an arch the rownorm test catalog is built for)";
-        }
-        ASSERT_NO_FATAL_FAILURE(testing::readPackedKernelDefinition(shard, kdp, _kernel));
-        _context.emplace(_deviceArch);
-        ASSERT_EQ(_kernel.source.kind, KernelSourceKind::KPACK);
-        ASSERT_FALSE(_kernel.getStringMetadata("jitkc_artifact").empty());
-        ASSERT_FALSE(_kernel.getStringMetadata("jitkc_descriptor").empty());
-    }
-
-    MatchContext context() const
-    {
-        return _context->get();
-    }
-
-    /// The UKD as packed, under another id so no earlier case's memo answers for it.
-    KernelDefinition variant(uint8_t id) const
-    {
-        KernelDefinition copy = _kernel;
-        copy.kernelId[15] ^= id;
-        return copy;
-    }
-
-    nlohmann::json artifactKnobs() const
-    {
-        return nlohmann::json::parse(_kernel.getStringMetadata("jitkc_artifact")).at("knobs");
-    }
-
-    std::string _deviceArch;
-    std::string _arch;
-    KernelDefinition _kernel;
-    std::optional<Context> _context;
-};
-
-/// The status of loadJitkcKernel, or SUCCESS with @p loaded set.
-hipdnnPluginStatus_t tryLoad(const MatchContext& context,
-                             const KernelDefinition& kernel,
-                             const char* fusion,
-                             std::optional<JitkcLoadedKernel>& loaded)
-{
-    try
-    {
-        loaded.emplace(loadJitkcKernel(context, kernel, fusion));
-    }
-    catch(const HipdnnPluginException& e)
-    {
-        return e.getStatus();
-    }
-    return HIPDNN_PLUGIN_STATUS_SUCCESS;
-}
-
-/// Checks that jitkc's compile worker can start. Fails loudly when JIT is unavailable unless
-/// JITKC_TEST_ALLOW_NO_JIT=1 is explicitly set (matching jitkc/tests/common/test_util.h).
-void requireJit()
-{
-    const std::string unavailable = jitkcWorkerUnavailableReason();
-    if(unavailable.empty())
-    {
-        return;
-    }
-    if(hipdnn_data_sdk::utilities::getEnv("JITKC_TEST_ALLOW_NO_JIT") == "1")
-    {
-        GTEST_SKIP() << "JIT unavailable (JITKC_TEST_ALLOW_NO_JIT=1): " << unavailable;
-    }
-    FAIL() << "JIT unavailable (set JITKC_TEST_ALLOW_NO_JIT=1 to skip): " << unavailable;
-}
-
-TEST_F(TestJitkcPrebuiltOnDevice, UnfusedPlanRunsTheShippedObject)
-{
-    const auto kernel = variant(0x01);
-    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rownormProblem()), "");
-    std::optional<JitkcLoadedKernel> loaded;
-    ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
-    EXPECT_TRUE(loaded->prebuilt);
-    EXPECT_EQ(std::string(jitkcArtifactSymbol(loaded->artifact.get())), kernel.source.symbol);
-
-    // Memoized per (UKD id, target): a second load answers from the memo.
-    std::optional<JitkcLoadedKernel> again;
-    ASSERT_EQ(tryLoad(context(), kernel, nullptr, again), HIPDNN_PLUGIN_STATUS_SUCCESS);
-    EXPECT_TRUE(again->prebuilt);
-    EXPECT_EQ(again->artifact, loaded->artifact);
-
-    // The adapter's cache reset forgets the prebuilt artifact: the next load reads the
-    // object again and builds a new one. The plan holding the old one keeps it.
-    resetJitkcPrebuiltCaches();
-    std::optional<JitkcLoadedKernel> reloaded;
-    ASSERT_EQ(tryLoad(context(), kernel, nullptr, reloaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
-    EXPECT_TRUE(reloaded->prebuilt);
-    EXPECT_NE(reloaded->artifact, loaded->artifact);
-    EXPECT_EQ(std::string(jitkcArtifactSymbol(loaded->artifact.get())), kernel.source.symbol);
-}
-
-TEST_F(TestJitkcPrebuiltOnDevice, FusedPlanJitCompilesTheArtifactKnobs)
-{
-    ASSERT_NO_FATAL_FAILURE(requireJit());
-    if(IsSkipped())
-    {
-        return;
-    }
-    std::optional<JitkcLoadedKernel> loaded;
-    ASSERT_EQ(tryLoad(context(), variant(0x02), RELU_FUSION, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
-    EXPECT_FALSE(loaded->prebuilt);
-    const auto metadata = nlohmann::json::parse(jitkcArtifactMetadataJson(loaded->artifact.get()));
-    EXPECT_EQ(metadata.at("knobs"), artifactKnobs());
-}
-
-TEST_F(TestJitkcPrebuiltOnDevice, AnotherTargetsArtifactIsNotPrebuilt)
-{
-    ASSERT_NO_FATAL_FAILURE(requireJit());
-    if(IsSkipped())
-    {
-        return;
-    }
-    auto kernel = variant(0x03);
-    auto artifact = nlohmann::json::parse(kernel.getStringMetadata("jitkc_artifact"));
-    artifact["target"] = _arch == "gfx942" ? "gfx950" : "gfx942";
-    kernel.metadata["jitkc_artifact"] = artifact.dump();
-    std::optional<JitkcLoadedKernel> loaded;
-    ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
-    EXPECT_FALSE(loaded->prebuilt);
-}
-
-TEST_F(TestJitkcPrebuiltOnDevice, CorruptObjectIsRefused)
-{
-    auto kernel = variant(0x04);
-    kernel.source.sha256 = std::string(64, '0');
-    std::optional<JitkcLoadedKernel> loaded;
-    EXPECT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
-}
-
-TEST_F(TestJitkcPrebuiltOnDevice, ArgumentLayoutMismatchIsRefused)
-{
-    auto kernel = variant(0x05);
-    ASSERT_FALSE(kernel.source.signature.empty());
-    kernel.source.signature.pop_back();
-    std::optional<JitkcLoadedKernel> loaded;
-    EXPECT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
-}
-
-TEST_F(TestJitkcPrebuiltOnDevice, SymbolMismatchIsRefused)
-{
-    auto kernel = variant(0x06);
-    auto artifact = nlohmann::json::parse(kernel.getStringMetadata("jitkc_artifact"));
-    artifact["symbol"] = "not_the_shipped_symbol";
-    kernel.metadata["jitkc_artifact"] = artifact.dump();
-    std::optional<JitkcLoadedKernel> loaded;
-    EXPECT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
-}
-
-TEST_F(TestJitkcPrebuiltOnDevice, FusedFailureThenUnfusedStillRunsPrebuilt)
-{
-    const auto kernel = variant(0x07);
-    std::optional<JitkcLoadedKernel> loaded;
-    EXPECT_EQ(tryLoad(context(), kernel, FAILING_FUSION, loaded),
-              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
-    EXPECT_EQ(checkJitkcMatch(context(), kernel, *rownormProblem()), "");
-    ASSERT_EQ(tryLoad(context(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_SUCCESS);
-    EXPECT_TRUE(loaded->prebuilt);
-}
-
-#endif // HIPKERNELPROVIDER_JITKC_FIXTURES_RELDIR
 
 } // namespace
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -442,6 +442,8 @@ if(JITKC_INSTALL_PACKAGE)
           PATTERN "__pycache__" EXCLUDE)
   # The operation library jitkc-tools run checks kernels against (tools/jitkc_run/ops.py finds it beside tools/).
   install(DIRECTORY ops DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc FILES_MATCHING PATTERN "*.json")
+  # jitkc's own test kernels (JITKC_TEST_KERNELS_DIR).
+  install(DIRECTORY tests/kernels/ DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/test_kernels)
 endif()
 
 # The same interface in this build, for the kernel trees added below (and any project that adds jitkc with
@@ -449,6 +451,9 @@ endif()
 add_library(jitkc::jitkc ALIAS jitkc)
 add_executable(jitkc::jitkc-worker ALIAS jitkc-worker)
 add_executable(jitkc::jitkc_cli ALIAS jitkc_cli)
+# The C API as a static library, for a host that links it into its own shared library and ships jitkc-worker beside
+# it (jitkc_host_worker); the installed package maps it onto jitkc::jitkc.
+add_library(jitkc::client ALIAS jitkc_client)
 # The test helpers include src/core/portable_math.h and src/core/env.h as "core/...": copies in the build tree, so
 # the include path exposes nothing else of src/.
 configure_file(src/core/portable_math.h ${CMAKE_CURRENT_BINARY_DIR}/jitkc_test_support/core/portable_math.h COPYONLY)
@@ -462,10 +467,14 @@ set(JITKC_ROCM_PATH "${ROCM_PATH}")
 set(JITKC_STD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/std")
 set(JITKC_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
 set(JITKC_ROOT "${CMAKE_CURRENT_BINARY_DIR}")
+# jitkc's own test kernels (tests/kernels), which a host's adapter tests may compile.
+set(JITKC_TEST_KERNELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernels")
 include(cmake/Jitkc.cmake)
-# A host that adds jitkc with add_subdirectory (the hip kernel provider) sees the target list too.
+# A host that adds jitkc with add_subdirectory sees the package variables find_package(jitkc) sets.
 if(NOT PROJECT_IS_TOP_LEVEL)
-  set(JITKC_TARGETS "${JITKC_TARGETS}" PARENT_SCOPE)
+  foreach(_jitkc_var JITKC_TARGETS JITKC_ROCM_PATH JITKC_STD_DIR JITKC_TOOLS_DIR JITKC_ROOT JITKC_TEST_KERNELS_DIR)
+    set(${_jitkc_var} "${${_jitkc_var}}" PARENT_SCOPE)
+  endforeach()
 endif()
 
 # CPU-only regression checks for agent-facing diagnostics: `ninja jitkc_check_diagnostics`.

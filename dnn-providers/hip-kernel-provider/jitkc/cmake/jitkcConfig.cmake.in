@@ -4,6 +4,8 @@
 #
 # Imported targets:
 #   jitkc::jitkc     the C API library (include/jitkc/jitkc.h)
+#   jitkc::client    the C API for a host that ships jitkc-worker beside itself (jitkc_host_worker); here the same
+#                    library as jitkc::jitkc
 #   jitkc::jitkc-worker     the compile worker (installed beside the library, where the library finds it)
 #   jitkc::jitkc_cli           the compiler command line
 #   jitkc::test_support   header-only test helpers for kernel tests (tests/common: test_util.h, error_budget.h)
@@ -13,8 +15,11 @@
 #   JITKC_ROOT            the directory those tools take as their <build> argument (this install prefix)
 #   JITKC_ROCM_PATH       the ROCm SDK jitkc was built against
 #   JITKC_TARGETS         every target jitkc compiles for (Jitkc.cmake)
-# Functions: jitkc_add_aot_catalog (Jitkc.cmake), jitkc_add_kernel_tests, jitkc_gpu_test, jitkc_linux_only_test
-# (JitkcTesting.cmake).
+#   JITKC_TEST_KERNELS_DIR  jitkc's own test kernels
+# Input: JITKC_HOST_ARCHS (optional, set before find_package): the host's GPU arch list; the default JITKC_TEST_TARGET
+# is the first of them jitkc compiles for.
+# Functions: jitkc_add_aot_catalog, jitkc_host_worker (Jitkc.cmake), jitkc_add_kernel_tests, jitkc_gpu_test,
+# jitkc_linux_only_test, jitkc_kernel_tree_test_environment (JitkcTesting.cmake).
 include_guard(GLOBAL)
 get_filename_component(_jitkc_prefix "${CMAKE_CURRENT_LIST_DIR}/@JITKC_CONFIG_TO_PREFIX@" ABSOLUTE)
 
@@ -22,6 +27,7 @@ set(JITKC_ROCM_PATH "@ROCM_PATH@")
 set(JITKC_STD_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/std")
 set(JITKC_TOOLS_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/tools")
 set(JITKC_ROOT "${_jitkc_prefix}")
+set(JITKC_TEST_KERNELS_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/test_kernels")
 
 if(NOT TARGET jitkc::jitkc)
   add_library(jitkc::jitkc SHARED IMPORTED)
@@ -43,6 +49,9 @@ if(NOT TARGET jitkc::jitkc)
   set_target_properties(jitkc::jitkc-worker PROPERTIES IMPORTED_LOCATION "${_jitkc_worker}")
   add_executable(jitkc::jitkc_cli IMPORTED)
   set_target_properties(jitkc::jitkc_cli PROPERTIES IMPORTED_LOCATION "${_jitkc_cli}")
+
+  add_library(jitkc::client INTERFACE IMPORTED)
+  set_target_properties(jitkc::client PROPERTIES INTERFACE_LINK_LIBRARIES jitkc::jitkc)
 
   add_library(jitkc::test_support INTERFACE IMPORTED)
   set(_jitkc_ts_inc "${_jitkc_prefix}/@CMAKE_INSTALL_INCLUDEDIR@/jitkc/testing")

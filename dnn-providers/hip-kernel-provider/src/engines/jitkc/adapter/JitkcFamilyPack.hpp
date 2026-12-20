@@ -15,8 +15,8 @@
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
 #include "core/Handle.hpp"
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
-#include "engines/kernel_ingestor_engine/JitkcEnginePacks.hpp"
 
 /**
  * @file JitkcFamilyPack.hpp
@@ -55,8 +55,6 @@ struct JitkcEngineDescription
     void (*resetModuleCache)();
     /// Its dispatch symbols.
     std::vector<std::string_view> dispatchSymbols;
-    /// Its order rules (EngineOrderRule).
-    std::vector<EngineOrderRule> orderRules;
 };
 
 using JitkcEngineDescriber = JitkcEngineDescription (*)();
@@ -126,8 +124,6 @@ JitkcEnginePack jitkcFamilyPack(std::string_view label)
         pack.dispatchSymbols.insert(pack.dispatchSymbols.end(),
                                     description.dispatchSymbols.begin(),
                                     description.dispatchSymbols.end());
-        pack.orderRules.insert(
-            pack.orderRules.end(), description.orderRules.begin(), description.orderRules.end());
         anyReset = anyReset || description.resetModuleCache != nullptr;
     }
     pack.pack
