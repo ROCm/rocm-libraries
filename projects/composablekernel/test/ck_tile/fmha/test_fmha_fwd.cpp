@@ -6353,10 +6353,8 @@ void RunQrTdmSchedM256Hc4Case(const M256Hc4TestCase& c)
     EXPECT_NE(selected_kernel.find("_qr_tdm_sched_"), std::string::npos)
         << c.label << ": " << selected_kernel;
     const bool expect_hc4_effective = c.expect_hc4 && (ck_tile::get_max_cluster_size() >= 4);
-    const bool expect_m128n256 = expect_hc4_effective && std::is_same_v<TypeConfig, FmhaFwdBf16>;
-    const char* expected_tile  = c.expected_tile_override != nullptr
-                                     ? c.expected_tile_override
-                                     : (expect_m128n256 ? "b128x256" : "b256x128");
+    const char* expected_tile =
+        c.expected_tile_override != nullptr ? c.expected_tile_override : "b128x256";
     EXPECT_NE(selected_kernel.find(expected_tile), std::string::npos)
         << c.label << ": " << selected_kernel;
     if(expect_hc4_effective)
@@ -6643,7 +6641,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              0,
              true,
              true},
-            // MHA (R=1) and GQA (R=2) must fall back to _hc1 M256 and stay exact.
+            // MHA (R=1) SWA and odd-K causal stay unclustered (_o1_qr_tdm_sched), while aligned
+            // R=1 causal and GQA R=2 upgrade to multi-axis / hc2 cluster launch (_o1_hc4_).
             {"FallbackMhaR1Swa",
              false,
              4,
@@ -6655,7 +6654,29 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              0,
              false,
              false},
-            {"FallbackGqaR2Causal",
+            {"FallbackMhaR1CausalOddK",
+             false,
+             4,
+             4,
+             {32768},
+             {32769},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             false},
+            {"MhaR1CausalAlignedMultiAxis",
+             false,
+             4,
+             4,
+             {32768},
+             {32768},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             true},
+            {"GqaR2CausalHc2Upgrade",
              false,
              4,
              2,
@@ -6665,7 +6686,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
              -1,
              0,
              true,
-             false},
+             true},
         };
 
         for(const auto& c : cases)
@@ -6682,7 +6703,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM256HeadClusterAndCausalUnroll3)
 
 TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
 {
-    if constexpr(std::is_same_v<DataTypeConfig, FmhaFwdBf16>)
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16>::value)
     {
         if(!ck_tile::is_gfx125_supported())
             GTEST_SKIP() << "gfx1250 D128 M128xN128 qr_tdm_sched hc4 test requires gfx125x";
@@ -6815,7 +6836,8 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              true,
              false,
              "b128x128"},
-            // MHA (R=1) and GQA (R=2) must fall back to _hc1 b128x128 and stay exact.
+            // MHA (R=1) SWA and 4K GQA (R=2) causal fall back to unclustered _o2 b128x128;
+            // aligned R=1 Dense and 2K R=2 causal upgrade to cluster launch (_o2_hc4).
             {"FallbackMhaR1Swa2048",
              false,
              4,
@@ -6829,7 +6851,7 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              false,
              true,
              "b128x128"},
-            {"FallbackGqaR2Causal2K",
+            {"GqaR2Causal2KHc2Upgrade",
              false,
              4,
              2,
@@ -6839,7 +6861,33 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
              -1,
              0,
              true,
+             true,
+             true,
+             "b128x128"},
+            {"FallbackGqaR2Causal4K",
              false,
+             4,
+             2,
+             {4096},
+             {4097},
+             mask_enum::mask_bottom_right,
+             -1,
+             0,
+             true,
+             false,
+             true,
+             "b128x128"},
+            {"MhaR1Dense1KMultiAxis",
+             false,
+             4,
+             4,
+             {1024},
+             {1024},
+             mask_enum::no_mask,
+             -1,
+             -1,
+             false,
+             true,
              true,
              "b128x128"},
         };
@@ -6852,6 +6900,6 @@ TEST(TestCkTileFmhaFwd, QrTdmSchedM128N128HeadCluster)
     }
     else
     {
-        GTEST_SKIP() << "D128 M128xN128 qr_tdm_sched hc4 test is bf16 only";
+        GTEST_SKIP() << "D128 M128xN128 qr_tdm_sched hc4 test is bf16/fp16 only";
     }
 }

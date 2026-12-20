@@ -496,6 +496,7 @@ def _check_sched_m64_twins(test, kernels):
         and k.F_hdim in (64, 128, 192)
         and k.F_tile.F_bn0 == (64 if k.F_hdim == 192 else 128)
         and k.F_tile.F_head_cluster == 1
+        and (k.F_hdim != 128 or k.F_tile.F_occupancy == 1)
         and (k.F_hdim != 192 or k.F_pipeline.F_mask in ("causal", "s_mask"))
     )
     m64_primary = [
@@ -521,6 +522,7 @@ def _check_sched_m64_twins(test, kernels):
         and k.F_hdim in (64, 128, 192)
         and k.F_tile.F_bn0 == 128
         and k.F_tile.F_head_cluster == 1
+        and (k.F_hdim != 128 or k.F_tile.F_occupancy == 1)
         and k.F_pipeline.F_mask != "generic"
     )
     test.assertEqual(Counter(key(k) for k in m64_wide), expected_wide)
@@ -1411,6 +1413,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         hdim=hdim,
                         bm0=64 if (hdim == 128 and group) else 128,
                         bn0=short_bn0,
+                        head_cluster=4 if (hdim == 128 and not group) else 1,
                         pipeline="qr_tdm_sched",
                         mask="s_no",
                         lse="f",
@@ -1700,7 +1703,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                         pipeline="qr_tdm_sched",
                         bm0=bm0,
                         bn0=128,
-                        head_cluster=4 if dtype == "bf16" and bm0 == 128 else 1,
+                        head_cluster=4 if bm0 == 128 else 1,
                         mask="s_mask" if masked else "s_no",
                         lse="f",
                         sink="f",
@@ -1777,7 +1780,7 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 pipeline="qr_tdm_sched",
                 bm0=128,
                 bn0=128,
-                head_cluster=4 if dtype == "bf16" else 1,
+                head_cluster=4,
                 mask="s_no",
                 lse="f",
                 sink="f",
@@ -2393,24 +2396,31 @@ class TestGfx125V128Codegen(unittest.TestCase):
         m128n256 = [
             k for k in kernels if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
         ]
-        m128n128_hc4 = [
+        m128n128_o2 = [
             k
             for k in kernels
             if k.F_tile.F_bm0 == 128
             and k.F_tile.F_bn0 == 128
-            and k.F_tile.F_head_cluster == 4
+            and k.F_tile.F_occupancy == 2
         ]
         m256 = [k for k in kernels if k.F_tile.F_bm0 == 256]
-        if dtype == "bf16" and 128 in selected_dims:
-            self.assertEqual(len(m128n256), 8 if receipt in (0, 600) else 4)
-            self.assertTrue(all(k.F_tile.F_head_cluster == 4 for k in m128n256))
-            self.assertEqual(len(m128n128_hc4), 8 if receipt in (0, 600) else 4)
-            self.assertTrue(all(k.F_tile.F_occupancy == 2 for k in m128n128_hc4))
+        self.assertFalse(m256)
+        if 128 in selected_dims:
+            self.assertEqual(len(m128n256), 16 if receipt in (0, 600) else 8)
+            self.assertEqual(
+                sum(k.F_tile.F_head_cluster == 4 for k in m128n256),
+                len(m128n256) // 2,
+            )
+            self.assertEqual(len(m128n128_o2), 16 if receipt in (0, 600) else 8)
+            self.assertEqual(
+                sum(k.F_tile.F_head_cluster == 4 for k in m128n128_o2),
+                len(m128n128_o2) // 2,
+            )
         else:
             self.assertFalse(m128n256)
-            self.assertFalse(m128n128_hc4)
+            self.assertFalse(m128n128_o2)
         self.assertEqual(
-            len(kernels) - len(m64) - len(m128n256) - len(m128n128_hc4) - len(m256),
+            len(kernels) - len(m64) - len(m128n256) - len(m128n128_o2),
             sum(
                 (
                     2 * {0: 12, 100: 8, 200: 4, 600: 12}[receipt]
@@ -3121,30 +3131,26 @@ class TestGfx125V128Codegen(unittest.TestCase):
         m128n256 = [
             k for k in family if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
         ]
-        m128n128_hc4 = [
+        m128n128_o2 = [
             k
             for k in family
             if k.F_tile.F_bm0 == 128
             and k.F_tile.F_bn0 == 128
-            and k.F_tile.F_head_cluster == 4
+            and k.F_tile.F_occupancy == 2
         ]
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
-        if dtype == "bf16":
-            self.assertEqual(len(m128n256), 8 if receipt in (0, 600) else 4)
-            self.assertTrue(all(k.F_tile.F_head_cluster == 4 for k in m128n256))
-            self.assertEqual(len(m128n128_hc4), 8 if receipt in (0, 600) else 4)
-            self.assertTrue(all(k.F_tile.F_occupancy == 2 for k in m128n128_hc4))
-            self.assertEqual(len(m256), 8 if receipt in (0, 600) else 4)
-            self.assertTrue(all(k.F_tile.F_head_cluster == 1 for k in m256))
-        else:
-            self.assertFalse(m128n256)
-            self.assertFalse(m128n128_hc4)
-            self.assertEqual(len(m256), 16 if receipt in (0, 600) else 8)
-            self.assertEqual(
-                sum(k.F_tile.F_head_cluster == 4 for k in m256), len(m256) // 2
-            )
+        self.assertFalse(m256)
+        self.assertEqual(len(m128n256), 16 if receipt in (0, 600) else 8)
         self.assertEqual(
-            len(family) - len(m64) - len(m128n256) - len(m128n128_hc4) - len(m256), count
+            sum(k.F_tile.F_head_cluster == 4 for k in m128n256), len(m128n256) // 2
+        )
+        self.assertEqual(len(m128n128_o2), 16 if receipt in (0, 600) else 8)
+        self.assertEqual(
+            sum(k.F_tile.F_head_cluster == 4 for k in m128n128_o2),
+            len(m128n128_o2) // 2,
+        )
+        self.assertEqual(
+            len(family) - len(m64) - len(m128n256) - len(m128n128_o2), count
         )
         self.assertEqual(len(family), len(kernels))
         self.assertEqual(len({k.filename for k in kernels}), len(kernels))
@@ -3156,16 +3162,12 @@ class TestGfx125V128Codegen(unittest.TestCase):
             )
             self.assertEqual(kernel.F_tile.F_bn1, 128)
             self.assertEqual(kernel.F_tile.F_bk0max, 128)
-            expected_occ = (
-                2
-                if (
-                    kernel.F_tile.F_bm0 == 128
-                    and kernel.F_tile.F_bn0 == 128
-                    and kernel.F_tile.F_head_cluster == 4
-                )
-                else 1
+            self.assertIn(
+                kernel.F_tile.F_occupancy,
+                (1, 2)
+                if (kernel.F_tile.F_bm0 == 128 and kernel.F_tile.F_bn0 == 128)
+                else (1,),
             )
-            self.assertEqual(kernel.F_tile.F_occupancy, expected_occ)
             self.assertIn("BlockFmhaPipelineQRKSVSTdmSched", kernel.render())
             self.assertIn("QRKSVS_TDM_SCHED", kernel.render())
         api = pool.render("test")
@@ -3184,20 +3186,20 @@ class TestGfx125V128Codegen(unittest.TestCase):
         m128n256 = [
             k for k in family if k.F_tile.F_bm0 == 128 and k.F_tile.F_bn0 == 256
         ]
-        m128n128_hc4 = [
+        m128n128_o2 = [
             k
             for k in family
             if k.F_tile.F_bm0 == 128
             and k.F_tile.F_bn0 == 128
-            and k.F_tile.F_head_cluster == 4
+            and k.F_tile.F_occupancy == 2
         ]
         m256 = [k for k in family if k.F_tile.F_bm0 == 256]
         self.assertTrue(m64)
-        self.assertEqual(len(m128n256), 8)
-        self.assertEqual(len(m128n128_hc4), 8)
-        self.assertEqual(len(m256), 24)
+        self.assertEqual(len(m128n256), 32)
+        self.assertEqual(len(m128n128_o2), 32)
+        self.assertEqual(len(m256), 0)
         self.assertEqual(
-            len(family) - len(m64) - len(m128n256) - len(m128n128_hc4) - len(m256), 56
+            len(family) - len(m64) - len(m128n256) - len(m128n128_o2), 56
         )
         rule = KernelComponentFactoryGfx125.get_rules()[-1]
         for kernel in family:
@@ -3269,6 +3271,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
             if k.F_pipeline.tag == "qr_tdm_sched"
             and k.F_tile.F_bm0 == 128
             and k.F_tile.F_bn0 == 128
+            and k.F_tile.F_occupancy == 1
             and k.F_tile.F_head_cluster == 1
         )
         asm_m128n128_hc4 = next(
@@ -3298,14 +3301,14 @@ class TestGfx125V128Codegen(unittest.TestCase):
             tile=asm_hc4.F_tile, pipeline=asm_hc4.F_pipeline, mask_impl="simplified"
         )
         self.assertTrue(rule(problem, asm_ctx))
-        self.assertFalse(rule(replace(problem, dtype="fp16"), asm_ctx))
+        self.assertTrue(rule(replace(problem, dtype="fp16"), asm_ctx))
         asm_n128_ctx = KernelContext(
             tile=asm_m128n128_hc4.F_tile,
             pipeline=asm_m128n128_hc4.F_pipeline,
             mask_impl="simplified",
         )
         self.assertTrue(rule(problem, asm_n128_ctx))
-        self.assertFalse(rule(replace(problem, dtype="fp16"), asm_n128_ctx))
+        self.assertTrue(rule(replace(problem, dtype="fp16"), asm_n128_ctx))
         self.assertFalse(rule(problem, replace(context, tile=legacy.F_tile)))
         self.assertFalse(rule(problem, replace(context, pipeline=legacy.F_pipeline)))
         for changes in (dict(dtype="fp32"), dict(hdim=192), dict(hdim_v=192)):
@@ -3321,9 +3324,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     for tile in inventory[(hdim, 128)]
                     if factory.is_tile_supported_by_qr_tdm_sched(tile, hdim)
                 ]
-                # D128: M64xN256, M64xN128, M128xN256_hc4, M128xN128_hc4, M128xN128, M256xN128_hc4, M256xN128;
+                # D128: M64xN256, M64xN128, M128xN256_hc4, M128xN256, M128xN128_o2_hc4, M128xN128_o2, M128xN128_o1, M256xN128_hc4, M256xN128;
                 # D192: M64xN128, M64xN64, M128xN128, M128xN96, M128xN64.
-                self.assertEqual(len(tiles), 7 if hdim == 128 else 5)
+                self.assertEqual(len(tiles), 9 if hdim == 128 else 5)
                 for tile in tiles:
                     # Runtime selection does not change tile compatibility.
                     self.assertTrue(
@@ -3335,12 +3338,24 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     for descriptor in fields(tile):
                         value = getattr(tile, descriptor.name)
                         if isinstance(value, int):
+                            mutated = (
+                                value + 2
+                                if (
+                                    descriptor.name == "F_occupancy"
+                                    and hdim == 128
+                                    and tile.F_bm0 == 128
+                                    and tile.F_bn0 == 128
+                                    and tile.F_head_cluster == 1
+                                    and value == 1
+                                )
+                                else value + 1
+                            )
                             with self.subTest(
                                 dtype=dtype, tile=tile.name, field=descriptor.name
                             ):
                                 self.assertFalse(
                                     factory.is_tile_supported_by_qr_tdm_sched(
-                                        replace(tile, **{descriptor.name: value + 1}),
+                                        replace(tile, **{descriptor.name: mutated}),
                                         hdim,
                                     )
                                 )
@@ -3419,6 +3434,7 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 ("bf16", 128, 128, 128, 4),
                 ("bf16", 128, 256, 128, 4),
                 ("fp16", 128, 128, 128, 4),
+                ("fp16", 128, 256, 128, 4),
             },
         )
         with tempfile.TemporaryDirectory(
@@ -3861,13 +3877,18 @@ int main() {
                 bm0=128,
                 bn0=128,
                 head_cluster=4 if not mask else 1,
+                occupancy=2 if not mask else 1,
                 **features,
             )
             args = dict(hdim_q=128, group=0, mask=mask, lse=lse)
             self.assertEqual(dispatch.run(**args), [candidate])
             if not mask:
-                m256_candidate = dispatch.expected_id(
-                    pipeline="qr_tdm_sched", bm0=256, head_cluster=1, **features
+                m128n256_candidate = dispatch.expected_id(
+                    pipeline="qr_tdm_sched",
+                    bm0=128,
+                    bn0=256,
+                    head_cluster=4,
+                    **features,
                 )
                 self.assertEqual(
                     dispatch.run(
@@ -3878,7 +3899,7 @@ int main() {
                         seqlen_k=16384,
                         **args,
                     ),
-                    [m256_candidate],
+                    [m128n256_candidate],
                 )
 
     def test_group_max_q_is_independent_of_member_length_and_head_ratio(self):
@@ -3974,6 +3995,11 @@ int main() {
                             head_cluster=(
                                 4 if dim == 128 and not group and mask == 0 else 1
                             ),
+                            **(
+                                {"occupancy": 1}
+                                if dim == 128 and not group and mask
+                                else {}
+                            ),
                             **features,
                         )
                         args = dict(hdim_q=dim, group=group, mask=mask, lse=lse)
@@ -4049,6 +4075,7 @@ int main() {
                             bm0=64 if m64 else 128,
                             bn0=128,
                             head_cluster=4 if not m64 and mask == 0 else 1,
+                            occupancy=2 if not m64 and mask == 0 else 1,
                             **features,
                         )
                         fallback = dispatch.expected_id(
@@ -4597,9 +4624,9 @@ class TestGfx125QrReplacement(unittest.TestCase):
 
     def test_instance_budget(self):
         # Padding-pruned inventory: gfx1250, receipt 0, --optdim=-1, no filter. Includes fp8 bm0=64
-        # blockscale tiles + BF16 D128 128x128 o2_hc4 ASM tiles with headroom.
+        # blockscale tiles + D128 BF16/FP16 hc1+hc4 ASM tiles (+32 net: retire 32 b256x128, add 64).
         for mask, total, q64_count in (
-            ("simplified", 12528, 160),
+            ("simplified", 12560, 160),
             ("generic", 17300, 192),
         ):
             with self.subTest(mask=mask):
@@ -5192,7 +5219,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             k = by_id[sel[0]]
             return (k.F_pipeline.tag, k.F_tile.F_bm0, k.F_tile.F_bn0)
 
-        # Exact seqlen_k threshold in batch mode (256 M256 blocks == 256 CUs): 16383 -> M128, 16384 -> M256.
+        # Exact seqlen_k threshold in batch mode (256 M256 blocks == 256 CUs): 16383 -> M128xN128, 16384 -> M128xN256.
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=32, nhead_q=8, nhead_k=8,
@@ -5205,9 +5232,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=256, group=0, batch=32, nhead_q=8, nhead_k=8,
                 seqlen_q=256, max_seqlen_q=256, seqlen_k=16384, mask=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
-        # Grid threshold get_num_blocks(256) >= num_cus: 255 blocks -> M128, 256 blocks -> M256.
+        # Grid threshold get_num_blocks(256) >= num_cus: 255 blocks -> M128xN128, 256 blocks -> M128xN256.
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=15, nhead_q=17, nhead_k=17,
@@ -5226,7 +5253,8 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         )
         # Group-mode average K thresholds:
         # - 1-wave grid (256 M256 blocks == num_cus): 16384 * batch
-        # - >= 2-wave grid (>= 512 M256 blocks): 8192 * batch
+        # - >= 2-wave grid (>= 512 M256 blocks): 4096 * batch
+        # - >= 4-wave grid on 256-CU (>= 1024 M256 blocks): 2048 * batch
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=8, nhead_q=8, nhead_k=8,
@@ -5239,21 +5267,21 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=256, group=1, batch=8, nhead_q=8, nhead_k=8,
                 seqlen_q=8 * 1024, max_seqlen_q=1024, seqlen_k=8 * 16384, mask=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=4, nhead_q=8, nhead_k=8,
-                seqlen_q=4 * 8192, max_seqlen_q=8192, seqlen_k=4 * 8192 - 1, mask=0,
+                seqlen_q=4 * 4096, max_seqlen_q=4096, seqlen_k=4 * 4096 - 1, mask=0,
             ),
             ("qr_tdm_sched", 128, 128),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=1, batch=4, nhead_q=8, nhead_k=8,
-                seqlen_q=4 * 8192, max_seqlen_q=8192, seqlen_k=4 * 8192, mask=0,
+                seqlen_q=4 * 4096, max_seqlen_q=4096, seqlen_k=4 * 4096, mask=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5271,16 +5299,16 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 128),
         )
-        # Causal mask: < 20-wave 16k square Causal stays on 2-WG/CU M128xN128 on 256-CU (2048 < 5120),
-        # while >= 20-wave 16k Causal (e.g. 96-CU: 2048 >= 1920) and long-prefix chunked Causal
-        # (prefix >= 24576 outside 256-CU <= 512-block GroupWgpL2) dispatch to M256xN128.
+        # Causal mask: >= 2-wave 16k square Causal (2048 >= 512 on 256-CU and >= 192 on 96-CU),
+        # >= 1-wave 32k Causal, and chunked Causal (prefix >= 6144 outside 256-CU <= 512-block
+        # GroupWgpL2) dispatch to M128xN256.
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=4, nhead_q=8, nhead_k=8,
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5288,7 +5316,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5317,7 +5345,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         for mask_val in (1, 2):
             self.assertEqual(
                 selected_tile(
-                    num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                    num_cus=256, group=0, batch=1, nhead_q=2, nhead_k=2,
                     seqlen_q=32767, max_seqlen_q=32767, seqlen_k=32768, mask=mask_val,
                     window_size_left=-1, window_size_right=0,
                 ),
@@ -5325,7 +5353,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             )
             self.assertEqual(
                 selected_tile(
-                    num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                    num_cus=256, group=0, batch=1, nhead_q=2, nhead_k=2,
                     seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32767, mask=mask_val,
                     window_size_left=-1, window_size_right=0,
                 ),
@@ -5333,54 +5361,53 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             )
             self.assertEqual(
                 selected_tile(
-                    num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
+                    num_cus=256, group=0, batch=1, nhead_q=2, nhead_k=2,
                     seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=mask_val,
                     window_size_left=-1, window_size_right=0,
                 ),
-                ("qr_tdm_sched", 256, 128),
+                ("qr_tdm_sched", 128, 256),
             )
-        # Group-mode Causal average Q/K >= 32768 * batch.
+        # Group-mode 1-wave Causal average Q/K >= 32768 * batch.
         self.assertEqual(
             selected_tile(
-                num_cus=256, group=1, batch=2, nhead_q=8, nhead_k=8,
-                seqlen_q=2 * 32768 - 1, max_seqlen_q=32768, seqlen_k=2 * 32768, mask=2,
+                num_cus=256, group=1, batch=1, nhead_q=2, nhead_k=2,
+                seqlen_q=32768 - 1, max_seqlen_q=32768, seqlen_k=32768, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
             ("qr_tdm_sched", 128, 128),
         )
         self.assertEqual(
             selected_tile(
-                num_cus=256, group=1, batch=2, nhead_q=8, nhead_k=8,
-                seqlen_q=2 * 32768, max_seqlen_q=32768, seqlen_k=2 * 32768, mask=2,
+                num_cus=256, group=1, batch=1, nhead_q=2, nhead_k=2,
+                seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
-        # Sliding-window SWA boundary: window_size_left <= 16383 stays on M128, >= 16384 selects M256;
-        # at 16384 Q/K, wide SWA requires >= 20 waves (staying on M128 at 8 waves on 256-CU and
-        # selecting M256 at 21.3 waves on 96-CU);
+        # Sliding-window SWA boundary: window_size_left <= 8191 stays on M128xN128, >= 8192 selects M128xN256;
+        # at 16384 Q/K, wide SWA requires >= 2 waves;
         # non-zero window_size_right or window_generic (mask=3) stays on M128.
         self.assertEqual(
             selected_tile(
-                num_cus=256, group=0, batch=4, nhead_q=8, nhead_k=8,
+                num_cus=256, group=0, batch=1, nhead_q=4, nhead_k=4,
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
-                window_size_left=16384, window_size_right=0,
+                window_size_left=8192, window_size_right=0,
             ),
             ("qr_tdm_sched", 128, 128),
         )
         self.assertEqual(
             selected_tile(
-                num_cus=96, group=0, batch=4, nhead_q=8, nhead_k=8,
+                num_cus=96, group=0, batch=1, nhead_q=4, nhead_k=4,
                 seqlen_q=16384, max_seqlen_q=16384, seqlen_k=16384, mask=2,
-                window_size_left=16384, window_size_right=0,
+                window_size_left=8192, window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         self.assertEqual(
             selected_tile(
                 num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
                 seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
-                window_size_left=16383, window_size_right=0,
+                window_size_left=8191, window_size_right=0,
             ),
             ("qr_tdm_sched", 128, 128),
         )
@@ -5388,9 +5415,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             selected_tile(
                 num_cus=256, group=0, batch=2, nhead_q=8, nhead_k=8,
                 seqlen_q=32768, max_seqlen_q=32768, seqlen_k=32768, mask=2,
-                window_size_left=16384, window_size_right=0,
+                window_size_left=8192, window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         self.assertEqual(
             selected_tile(
@@ -5409,8 +5436,8 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ("qr_tdm_sched", 128, 128),
         )
 
-        # Under -m generic, BF16 emits M128xN256 _hc4 (8 kernels: no/mc) and M256xN128 _hc1
-        # (8 kernels: no/mc; no shadowed BF16 M256 _hc4), while FP16 retains M256xN128 _hc4+_hc1.
+        # Under -m generic, M256xN128 is retired for both BF16 & FP16; both dtypes emit
+        # M128xN256 (_o1 + _o1_hc4, 16 kernels each) and M128xN128 (_o2 + _o2_hc4, 16 kernels each).
         gen_pool, gen_kernels = get_fwd_blobs(
             targets=["gfx1250"],
             kernel_filter="fmha_fwd_d128_bf16_*_b256x128*_*",
@@ -5418,16 +5445,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             optdim_list=[128],
             mask_impl="generic",
         )
-        self.assertEqual(
-            sorted({k.F_pipeline.F_mask for k in gen_kernels}),
-            ["causal", "no"],
-        )
-        self.assertEqual(len(gen_kernels), 8)
-        self.assertEqual(
-            sorted(k.F_tile.F_head_cluster for k in gen_kernels),
-            [1] * 8,
-        )
-        self.assertTrue(gen_pool.pool)
+        self.assertEqual(len(gen_kernels), 0)
 
         gen_m128n256_pool, gen_m128n256_kernels = get_fwd_blobs(
             targets=["gfx1250"],
@@ -5440,10 +5458,10 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             sorted({k.F_pipeline.F_mask for k in gen_m128n256_kernels}),
             ["causal", "no"],
         )
-        self.assertEqual(len(gen_m128n256_kernels), 8)
+        self.assertEqual(len(gen_m128n256_kernels), 16)
         self.assertEqual(
             sorted(k.F_tile.F_head_cluster for k in gen_m128n256_kernels),
-            [4] * 8,
+            [1] * 8 + [4] * 8,
         )
         self.assertTrue(gen_m128n256_pool.pool)
 
@@ -5454,11 +5472,15 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             optdim_list=[128],
             mask_impl="generic",
         )
-        self.assertEqual(len(gen_fp16_m128n256), 0)
+        self.assertEqual(len(gen_fp16_m128n256), 16)
+        self.assertEqual(
+            sorted(k.F_tile.F_head_cluster for k in gen_fp16_m128n256),
+            [1] * 8 + [4] * 8,
+        )
 
         gen_m128n128_hc4_pool, gen_m128n128_hc4_kernels = get_fwd_blobs(
             targets=["gfx1250"],
-            kernel_filter="fmha_fwd_d128_bf16_*_b128x128*o2_hc4_*",
+            kernel_filter="fmha_fwd_d128_bf16_*_b128x128*o2_*",
             receipt=0,
             optdim_list=[128],
             mask_impl="generic",
@@ -5467,25 +5489,29 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             sorted({k.F_pipeline.F_mask for k in gen_m128n128_hc4_kernels}),
             ["causal", "no"],
         )
-        self.assertEqual(len(gen_m128n128_hc4_kernels), 8)
+        self.assertEqual(len(gen_m128n128_hc4_kernels), 16)
         self.assertEqual(
             sorted(k.F_tile.F_head_cluster for k in gen_m128n128_hc4_kernels),
-            [4] * 8,
+            [1] * 8 + [4] * 8,
         )
         self.assertEqual(
             sorted(k.F_tile.F_occupancy for k in gen_m128n128_hc4_kernels),
-            [2] * 8,
+            [2] * 16,
         )
         self.assertTrue(gen_m128n128_hc4_pool.pool)
 
         _, gen_fp16_m128n128_hc4 = get_fwd_blobs(
             targets=["gfx1250"],
-            kernel_filter="fmha_fwd_d128_fp16_*_b128x128*o2_hc4_*",
+            kernel_filter="fmha_fwd_d128_fp16_*_b128x128*o2_*",
             receipt=0,
             optdim_list=[128],
             mask_impl="generic",
         )
-        self.assertEqual(len(gen_fp16_m128n128_hc4), 0)
+        self.assertEqual(len(gen_fp16_m128n128_hc4), 16)
+        self.assertEqual(
+            sorted(k.F_tile.F_head_cluster for k in gen_fp16_m128n128_hc4),
+            [1] * 8 + [4] * 8,
+        )
 
         _, gen_fp16_m256 = get_fwd_blobs(
             targets=["gfx1250"],
@@ -5494,10 +5520,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             optdim_list=[128],
             mask_impl="generic",
         )
-        self.assertEqual(
-            sorted(k.F_tile.F_head_cluster for k in gen_fp16_m256),
-            [1] * 8 + [4] * 8,
-        )
+        self.assertEqual(len(gen_fp16_m256), 0)
 
         # GQA hc4 TDM multicast dispatch: on BF16, R % 4 == 0 with max_cluster >= 4 selects
         # M128xN256 _hc4 ahead of M256xN128 _hc1; MHA (R=1), R=2, or max_cluster < 4 falls back
@@ -5549,7 +5572,8 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 256, 4),
         )
-        # MHA (R=1), GQA R=2, and non-cluster devices (max_cluster=1) stay on hc1.
+        # Aligned MHA (R=1) and GQA R=2 upgrade to multi-axis / hc2 cluster launch (_hc4);
+        # unaligned MHA (seqlen_q % 512 != 0) and non-cluster devices (max_cluster=1) stay on hc1.
         self.assertEqual(
             selected_m256(
                 num_cus=256,
@@ -5564,7 +5588,23 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128, 1),
+            ("qr_tdm_sched", 128, 256, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256,
+                group=0,
+                batch=1,
+                nhead_q=128,
+                nhead_k=128,
+                seqlen_q=131200,
+                max_seqlen_q=131200,
+                seqlen_k=131200,
+                mask=1,
+                window_size_left=-1,
+                window_size_right=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 1),
         )
         self.assertEqual(
             selected_m256(
@@ -5580,7 +5620,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128, 1),
+            ("qr_tdm_sched", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5597,11 +5637,12 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 window_size_left=-1,
                 window_size_right=0,
             ),
-            ("qr_tdm_sched", 256, 128, 1),
+            ("qr_tdm_sched", 128, 256, 1),
         )
-        # Dedicated M128xN256 _hc4 crossover boundaries (BF16 GQA R % 4 == 0):
-        # - Dense: >= 4k at >= 2 waves selects M128xN256 _hc4; 2k selects M128xN128 _hc4
-        #   (while MHA / R=2 / max_cluster=1 fall back to M128xN128 _hc1).
+        # Dedicated M128xN256 crossover boundaries (BF16/FP16 hc4 & hc1):
+        # - Dense: >= 4k at >= 2 waves selects M128xN256; on 96-CU 2k selects M128xN128
+        #   (aligned MHA upgrades to multi-axis _hc4, max_cluster=1 stays on _hc1); on 256-CU
+        #   >= 4-wave 2k Dense upgrades to M128xN256.
         self.assertEqual(
             selected_m256(
                 num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=16,
@@ -5614,7 +5655,14 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=128,
                 seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=0,
             ),
-            ("qr_tdm_sched", 128, 128, 1),
+            ("qr_tdm_sched", 128, 128, 4),
+        )
+        self.assertEqual(
+            selected_m256(
+                num_cus=256, group=0, batch=1, nhead_q=128, nhead_k=128,
+                seqlen_q=2048, max_seqlen_q=2048, seqlen_k=2048, mask=0,
+            ),
+            ("qr_tdm_sched", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5637,9 +5685,9 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ),
             ("qr_tdm_sched", 128, 256, 4),
         )
-        # - Causal: 4k and 96-CU 8k select occ=2 M128xN128 _hc4; 256-CU 8k dispatches M128xN256
-        #   _hc4 at >= 16 waves (b=1 h=128 / b=2 h=64) while keeping < 16-wave 256-CU 8k (b=1 h=64)
-        #   on M128xN128 _hc4; 16k dispatches M128xN256 _hc4 at >= 2 waves on both 96-CU & 256-CU.
+        # - Causal: 4k selects occ=2 M128xN128; 8k dispatches M128xN256 at >= 12 waves on both
+        #   96-CU (b=1 h=64/128) and 256-CU (b=1 h=128) while keeping < 12-wave 8k (96-CU h=32,
+        #   256-CU h=64) on M128xN128; 16k dispatches M128xN256 at >= 2 waves on both 96-CU & 256-CU.
         self.assertEqual(
             selected_m256(
                 num_cus=96, group=0, batch=1, nhead_q=128, nhead_k=16,
@@ -5678,7 +5726,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_sched", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5686,7 +5734,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
                 seqlen_q=8192, max_seqlen_q=8192, seqlen_k=8192, mask=2,
                 window_size_left=-1, window_size_right=0,
             ),
-            ("qr_tdm_sched", 128, 128, 4),
+            ("qr_tdm_sched", 128, 256, 4),
         )
         self.assertEqual(
             selected_m256(
@@ -5731,14 +5779,15 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
             ("qr_tdm_sched", 128, 256, 4),
         )
 
-        # Rendered M128xN256 _hc4 C++ source must emit make_cluster_kernel with dim3(4, 1, 1),
+        # Rendered M128xN256 _hc4 C++ source must emit make_cluster_kernel with k_::ClusterSize(kargs),
         # FmhaTdmSchedPolicyFor<..., 4>, and explicit kHeadCluster_ = 4 trait argument.
         hc4_kernels = [k for k in gen_m128n256_kernels if k.F_tile.F_head_cluster == 4]
-        hc1_kernels = [k for k in gen_kernels if k.F_tile.F_head_cluster == 1]
+        hc1_kernels = [k for k in gen_m128n256_kernels if k.F_tile.F_head_cluster == 1]
         self.assertEqual(len(hc4_kernels), 8)
+        self.assertEqual(len(hc1_kernels), 8)
         hc4_src = hc4_kernels[0].render()
         self.assertIn("make_cluster_kernel<kBlockPerCu,", hc4_src)
-        self.assertIn("dim3(4, 1, 1)", hc4_src)
+        self.assertIn("k_::ClusterSize(kargs)", hc4_src)
         self.assertIn("CK_TILE_ENABLE_CLUSTER_LAUNCH", hc4_src)
         self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem, 4>", hc4_src)
         self.assertIn("fmha_pipeline::kHeadCluster == 4", hc4_src)
@@ -5746,14 +5795,21 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         hc1_src = hc1_kernels[0].render()
         self.assertNotIn("make_cluster_kernel", hc1_src)
         self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false", hc1_src)
-        n128_hc4_src = gen_m128n128_hc4_kernels[0].render()
+        n128_hc4_src = next(
+            k for k in gen_m128n128_hc4_kernels if k.F_tile.F_head_cluster == 4
+        ).render()
+        n128_hc1_src = next(
+            k for k in gen_m128n128_hc4_kernels if k.F_tile.F_head_cluster == 1
+        ).render()
         self.assertIn("make_cluster_kernel<kBlockPerCu,", n128_hc4_src)
-        self.assertIn("dim3(4, 1, 1)", n128_hc4_src)
+        self.assertIn("k_::ClusterSize(kargs)", n128_hc4_src)
         self.assertIn("CK_TILE_ENABLE_CLUSTER_LAUNCH", n128_hc4_src)
         self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem, 4>", n128_hc4_src)
         self.assertIn("fmha_pipeline::kHeadCluster == 4", n128_hc4_src)
         self.assertIn("fmha_pipeline_problem::kBlockPerCu == k_::kBlockPerCu", n128_hc4_src)
         self.assertIn(", 2, false, false, 4>;", n128_hc4_src)
+        self.assertNotIn("make_cluster_kernel", n128_hc1_src)
+        self.assertIn("FmhaTdmSchedPolicyFor<fmha_pipeline_problem, 1, 2>, false", n128_hc1_src)
 
         # Verify the checked-in M128xN256 and M128xN128 inline-ASM headers match their generators.
         for gen_name in ("gen_qr_tdm_m128n256_asm.py", "gen_qr_tdm_m128n128_asm.py"):
@@ -5831,7 +5887,7 @@ class TestQrTdmSchedTileDispatchAndSpanBounds(unittest.TestCase):
         peer_k96 = by_id[peer_id_96]
         self.assertEqual(
             (peer_k96.F_pipeline.tag, peer_k96.F_tile.F_bm0, peer_k96.F_tile.F_bn0),
-            ("qr_tdm_sched", 256, 128),
+            ("qr_tdm_sched", 128, 256),
         )
         # Heterogeneous peer stream: current thread on gfx942 (-1), peer stream on gfx1250 (dispatches).
         self.assertEqual(
@@ -5918,6 +5974,7 @@ struct fmha_kernel {{
     static constexpr int kBlockPerCu = 1;
     static constexpr int kHeadCluster = {sample_hc};
     static dim3 BlockSize() {{ return {{}}; }}
+    static dim3 ClusterSize(Kargs) {{ return dim3({sample_hc}, 1, 1); }}
     static bool IsSupportedArgument(Kargs, dim3) {{ return true; }}
     static Kargs MakeKargsImpl(hipStream_t stream = nullptr) {{
         return Kargs{{stream == reinterpret_cast<hipStream_t>(std::uintptr_t{{0x200}})}};

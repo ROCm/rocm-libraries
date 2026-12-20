@@ -3628,7 +3628,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
             ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
             ASSERT_EQ(hipGetLastError(), hipSuccess);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-            EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+            EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
 
             o_dev.FromDevice(o.data());
             if(lse)
@@ -3662,7 +3662,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         }
     }
 
-    // 2. Group-mode generated dispatch into b256x128 exercising N=0, N=1 (64, 128), N=2 (256),
+    // 2. Group-mode generated dispatch into b128x256 exercising N=0, N=1 (64, 128), N=2 (256),
     //    N=3 (384), N=4 uneven (511), N=5 boundary (639), N=6 first steady triplet (767, R=3),
     //    N=7 (895, R=4), N=8 (1024, R=5), and long uneven N=1408 (180223, R=4) with all 11
     //    sequences numerically verified against FP32 reference.
@@ -3747,7 +3747,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+        EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
 
         o_dev.FromDevice(o.data());
         if(lse)
@@ -3871,7 +3871,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+        EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
         EXPECT_NE(selected_kernel.find("_nmask_"), std::string::npos) << selected_kernel;
 
         o_dev.FromDevice(o.data());
@@ -4007,7 +4007,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
             ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
             ASSERT_EQ(hipGetLastError(), hipSuccess);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-            EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+            EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
             EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
 
             o_dev.FromDevice(o.data());
@@ -4109,7 +4109,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
         ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
         ASSERT_EQ(hipGetLastError(), hipSuccess);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-        EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+        EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
         EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
 
         o_dev.FromDevice(o.data());
@@ -4138,7 +4138,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
         EXPECT_TRUE(metrics.passed) << "top_left M256 maxabs=" << metrics.max_abs_error;
     }
 
-    // 2. Group-mode generated dispatch into masked b256x128 exercising:
+    // 2. Group-mode generated dispatch into masked b128x256 exercising:
     //    - N=1 (256 x 128),
     //    - N=3 uneven non-square (511 x 639),
     //    - empty-tile early exit (q_tile=0 of 600 x 300 bottom-right causal -> num_total_loop<=0)
@@ -4229,7 +4229,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotMaskedCausalAndSwaDispatch)
             ASSERT_GE(fmha_fwd(traits, args, stream), 0.0f);
             ASSERT_EQ(hipGetLastError(), hipSuccess);
             ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
-            EXPECT_NE(selected_kernel.find("b256x128"), std::string::npos) << selected_kernel;
+            EXPECT_NE(selected_kernel.find("b128x256"), std::string::npos) << selected_kernel;
             EXPECT_NE(selected_kernel.find("_mask_"), std::string::npos) << selected_kernel;
 
             o_dev.FromDevice(o.data());

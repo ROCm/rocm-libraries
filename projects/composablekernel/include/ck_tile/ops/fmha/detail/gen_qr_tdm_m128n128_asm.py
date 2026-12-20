@@ -400,26 +400,31 @@ def emit_wave_wait_tensorcnt(e: AsmEmitter, wave_id: int, cnt: int, lbl: str) ->
 def emit_promoted_barrier_signal(e: AsmEmitter, lbl: str) -> None:
     """Always signal intra-WG -1; also issue Wave-0-only cluster signal -3 on csync tiles (0x80000000 guards 0xFFFFFFFF)."""
     e.raw("s_barrier_signal -1")
+    e.raw("// @CSYNC_BEGIN")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_TILE_IDX}, 0x80000000")
     e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_CSYNC_MASK}")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_TMP0}, s{S_WAVE_ID}")
     e.raw(f"s_cbranch_scc1 {lbl}_csig_skip")
     e.raw("s_barrier_signal -3")
     e.raw(f"{lbl}_csig_skip:")
+    e.raw("// @CSYNC_END")
 
 
 def emit_promoted_barrier_wait(e: AsmEmitter, lbl: str) -> None:
     """Always wait intra-WG -1; also wait cluster -3 on csync tiles."""
     e.raw("s_barrier_wait -1")
+    e.raw("// @CSYNC_BEGIN")
     e.raw(f"s_or_b32 s{S_TMP0}, s{S_TILE_IDX}, 0x80000000")
     e.raw(f"s_and_b32 s{S_TMP0}, s{S_TMP0}, s{S_CSYNC_MASK}")
     e.raw(f"s_cbranch_scc1 {lbl}_cwt_skip")
     e.raw("s_barrier_wait -3")
     e.raw(f"{lbl}_cwt_skip:")
+    e.raw("// @CSYNC_END")
 
 
 def emit_cluster_sync_full_if_enabled(e: AsmEmitter, lbl: str) -> None:
     """After an intra-WG -1 barrier, execute full cluster barrier -3 whenever S_CSYNC_MASK != 0xFFFFFFFF."""
+    e.raw("// @CSYNC_BEGIN")
     e.raw(f"s_cmp_eq_u32 s{S_CSYNC_MASK}, 0xFFFFFFFF")
     e.raw(f"s_cbranch_scc1 {lbl}_done")
     e.raw(f"s_cmp_eq_u32 s{S_WAVE_ID}, 0")
@@ -428,6 +433,7 @@ def emit_cluster_sync_full_if_enabled(e: AsmEmitter, lbl: str) -> None:
     e.raw(f"{lbl}_cwt:")
     e.raw("s_barrier_wait -3")
     e.raw(f"{lbl}_done:")
+    e.raw("// @CSYNC_END")
 
 
 def emit_softmax_update_state_cold(e: AsmEmitter, is_first_tile: bool) -> None:
@@ -2255,23 +2261,102 @@ def _uniquify_labels(asm_body: str) -> str:
     return out
 
 
+def _format_macro_body(asm_body: str) -> list[str]:
+    """Format parameterized macro lines and verify CSYNC/WMMA/CVT invariants."""
+    blocks: list[tuple[bool, list[str]]] = []
+    in_csync = False
+    cur: list[str] = []
+    for line in asm_body.splitlines():
+        st = line.strip()
+        if st == "// @CSYNC_BEGIN":
+            assert not in_csync, "Nested @CSYNC_BEGIN"
+            if cur:
+                blocks.append((False, cur))
+                cur = []
+            in_csync = True
+        elif st == "// @CSYNC_END":
+            assert in_csync, "Unmatched @CSYNC_END"
+            assert cur, "Empty @CSYNC block"
+            blocks.append((True, cur))
+            cur = []
+            in_csync = False
+        elif not st or st.startswith("//"):
+            continue
+        else:
+            cur.append(st)
+    assert not in_csync, "Unclosed @CSYNC_BEGIN"
+    if cur:
+        blocks.append((False, cur))
+
+    # Structural safety proofs:
+    # 1. Zero -3 cluster barriers outside @CSYNC blocks.
+    # 2. Zero s_set_vgpr_msb mutations inside @CSYNC blocks.
+    # 3. Zero external references to labels defined inside any @CSYNC block.
+    lbl_re = re.compile(r"\.L_[A-Za-z0-9_]+_%=")
+    non_csync_refs: set[str] = set()
+    for is_csync, lines in blocks:
+        for st in lines:
+            if not is_csync:
+                assert "s_barrier_signal -3" not in st and "s_barrier_wait -3" not in st, (
+                    f"Cluster barrier -3 escaped @CSYNC block: {st}"
+                )
+                if not st.endswith(":"):
+                    non_csync_refs.update(lbl_re.findall(st))
+            else:
+                assert not st.startswith("s_set_vgpr_msb"), (
+                    f"s_set_vgpr_msb inside @CSYNC breaks MSB tracking: {st}"
+                )
+    for bi, (is_csync, lines) in enumerate(blocks):
+        if not is_csync:
+            continue
+        csync_defs = {st[:-1] for st in lines if st.endswith(":")}
+        leaked = csync_defs & non_csync_refs
+        assert not leaked, f"External jump targets inside @CSYNC block {bi}: {leaked}"
+        for bj, (other_csync, other_lines) in enumerate(blocks):
+            if bj != bi and other_csync:
+                other_refs = {
+                    m for s in other_lines if not s.endswith(":") for m in lbl_re.findall(s)
+                }
+                assert not (csync_defs & other_refs), (
+                    f"Cross-@CSYNC label reference between blocks {bi} and {bj}"
+                )
+
+    def _fmt_inst(st: str) -> str:
+        if st.startswith("v_wmma_f32_16x16x32_bf16 "):
+            return f'WMMA_OP " {st[len("v_wmma_f32_16x16x32_bf16 "):]}\\n\\t"'
+        if st.startswith("v_cvt_pk_bf16_f32 "):
+            return f'CVT_OP " {st[len("v_cvt_pk_bf16_f32 "):]}\\n\\t"'
+        assert not st.startswith("v_wmma_") and not st.startswith("v_cvt_pk_"), (
+            f"Unparameterized dtype op: {st}"
+        )
+        return f'"{st}\\n\\t"'
+
+    out_lines: list[str] = []
+    for is_csync, lines in blocks:
+        if not is_csync:
+            for st in lines:
+                out_lines.append(f"    {_fmt_inst(st)} \\")
+        else:
+            for i, st in enumerate(lines):
+                prefix = "    CSYNC(" if i == 0 else "          "
+                suffix = ") \\" if i == len(lines) - 1 else " \\"
+                out_lines.append(f"{prefix}{_fmt_inst(st)}{suffix}")
+    assert out_lines and out_lines[-1].endswith(" \\")
+    out_lines[-1] = out_lines[-1][:-2]
+    return out_lines
+
+
 def render_header(
     ds_mode: str = "4ds2", allow_cross_exp: bool = True, quiet: bool = False
 ) -> str:
     asm_body = build_mainloop_asm(ds_mode=ds_mode, allow_cross_exp=allow_cross_exp)
     _audit_steady(asm_body, ds_mode=ds_mode, quiet=quiet)
     asm_body = _uniquify_labels(asm_body)
-    asm_cpp = []
-    for line in asm_body.splitlines():
-        st = line.strip()
-        if not st or st.startswith("//"):
-            asm_cpp.append(f"        {st}")
-        else:
-            asm_cpp.append(f'        "{st}\\n\\t"')
+    macro_lines = _format_macro_body(asm_body)
     vgpr_clob = [f'"v{i}"' for i in range(12, 256)]
     sgpr_clob = [f'"s{i}"' for i in ALL_CLOBBERED_SGPRS]
     all_clob = vgpr_clob + sgpr_clob + ['"vcc"', '"scc"', '"memory"']
-    rows = ["        " + ", ".join(all_clob[i:i+12]) for i in range(0, len(all_clob), 12)]
+    rows = ["            " + ", ".join(all_clob[i:i+12]) for i in range(0, len(all_clob), 12)]
     clobber_str = ",\n".join(rows)
     return f"""// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
@@ -2297,18 +2382,18 @@ inline constexpr std::uint32_t kLdsTotalBytes = {LDS_TOTAL}u;
 inline constexpr std::uint32_t kBridgeOTdm    = {BR_O_TDM_G0}u;
 inline constexpr std::uint32_t kBridgeMlOut   = {BR_ML_OUT}u;
 
-// Build a 2D 16-bit (BF16) gfx125 TDM descriptor into 12 uint32_t words (g0[0..3], g1[0..7]).
-CK_TILE_DEVICE void write_tdm_2d_bf16(std::uint32_t* dst,
-                                      std::uint32_t lds_addr,
-                                      std::uint64_t global_addr,
-                                      std::uint32_t tensor_dim0,
-                                      std::uint32_t tensor_dim1,
-                                      std::uint16_t tile_dim0,
-                                      std::uint16_t tile_dim1,
-                                      std::uint64_t row_stride_elems,
-                                      std::uint16_t wg_mask,
-                                      std::uint32_t pad_interval,
-                                      std::uint32_t pad_amount)
+// Build a 2D 16-bit (BF16/FP16) gfx125 TDM descriptor into 12 uint32_t words (g0[0..3], g1[0..7]).
+CK_TILE_DEVICE void write_tdm_2d_b16(std::uint32_t* dst,
+                                     std::uint32_t lds_addr,
+                                     std::uint64_t global_addr,
+                                     std::uint32_t tensor_dim0,
+                                     std::uint32_t tensor_dim1,
+                                     std::uint16_t tile_dim0,
+                                     std::uint16_t tile_dim1,
+                                     std::uint64_t row_stride_elems,
+                                     std::uint16_t wg_mask,
+                                     std::uint32_t pad_interval,
+                                     std::uint32_t pad_amount)
 {{
     // Group 0
     dst[0] = 1u; // count = 1
@@ -2342,6 +2427,14 @@ CK_TILE_DEVICE void fire_tdm_load(const std::uint32_t* tdm)
 #endif
 }}
 
+// clang-format off
+#define CK_TILE_QR_TDM_M128N128_CSYNC_ON(...) __VA_ARGS__
+#define CK_TILE_QR_TDM_M128N128_CSYNC_OFF(...) ""
+#define CK_TILE_QR_TDM_M128N128_ASM_BODY(WMMA_OP, CVT_OP, CSYNC) \\
+{chr(10).join(macro_lines)}
+// clang-format on
+
+template <bool IsFp16, bool HasClusterSync>
 CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std::uint32_t tid)
 {{
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
@@ -2350,13 +2443,54 @@ CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std
 #pragma clang diagnostic ignored "-Woverlength-strings"
 #endif
     // clang-format off
-    asm volatile(
-{chr(10).join(asm_cpp)}
-        :
-        : [br] "s"(bridge_lds_addr), [tid] "v"(tid)
-        :
+    if constexpr(!IsFp16 && HasClusterSync)
+    {{
+        asm volatile(
+            CK_TILE_QR_TDM_M128N128_ASM_BODY("v_wmma_f32_16x16x32_bf16",
+                                             "v_cvt_pk_bf16_f32",
+                                             CK_TILE_QR_TDM_M128N128_CSYNC_ON)
+            :
+            : [br] "s"(bridge_lds_addr), [tid] "v"(tid)
+            :
 {clobber_str}
-    );
+        );
+    }}
+    else if constexpr(IsFp16 && HasClusterSync)
+    {{
+        asm volatile(
+            CK_TILE_QR_TDM_M128N128_ASM_BODY("v_wmma_f32_16x16x32_f16",
+                                             "v_cvt_pk_f16_f32",
+                                             CK_TILE_QR_TDM_M128N128_CSYNC_ON)
+            :
+            : [br] "s"(bridge_lds_addr), [tid] "v"(tid)
+            :
+{clobber_str}
+        );
+    }}
+    else if constexpr(!IsFp16 && !HasClusterSync)
+    {{
+        asm volatile(
+            CK_TILE_QR_TDM_M128N128_ASM_BODY("v_wmma_f32_16x16x32_bf16",
+                                             "v_cvt_pk_bf16_f32",
+                                             CK_TILE_QR_TDM_M128N128_CSYNC_OFF)
+            :
+            : [br] "s"(bridge_lds_addr), [tid] "v"(tid)
+            :
+{clobber_str}
+        );
+    }}
+    else
+    {{
+        asm volatile(
+            CK_TILE_QR_TDM_M128N128_ASM_BODY("v_wmma_f32_16x16x32_f16",
+                                             "v_cvt_pk_f16_f32",
+                                             CK_TILE_QR_TDM_M128N128_CSYNC_OFF)
+            :
+            : [br] "s"(bridge_lds_addr), [tid] "v"(tid)
+            :
+{clobber_str}
+        );
+    }}
     // clang-format on
 #if defined(__clang__)
 #pragma clang diagnostic pop
@@ -2366,6 +2500,10 @@ CK_TILE_DEVICE void run_m128n128_asm_mainloop(std::uint32_t bridge_lds_addr, std
     (void)tid;
 #endif
 }}
+
+#undef CK_TILE_QR_TDM_M128N128_ASM_BODY
+#undef CK_TILE_QR_TDM_M128N128_CSYNC_OFF
+#undef CK_TILE_QR_TDM_M128N128_CSYNC_ON
 
 using f32x4_t = float __attribute__((ext_vector_type(4)));
 

@@ -340,10 +340,11 @@ struct FmhaFwdKernel
     static constexpr bool kSupportsGroupKvHeadSwizzle =
         kIsGroupMode && kPipelineName == "qr_tdm_sched" && !kHasDropout &&
         !kMergeNumHeadGroupsSeqLenQ && kHeadCluster == 1 &&
+        !detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> &&
         (kHasMask || (kOHeadBytes < FmhaFwdGroupWgpL2Config::kGl2cCacheLineBytes));
     static constexpr bool kAllowPersistentDoubleQ =
         kIsGroupMode && kHasMask && kPipelineName == "qr_tdm_sched" && FmhaPipeline::kM0 == 128 &&
-        kHeadCluster == 1 &&
+        kHeadCluster == 1 && !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> &&
         ((FmhaPipeline::kQKHeaddim == 128 && FmhaPipeline::kN0 == 128) ||
          (FmhaPipeline::kQKHeaddim == 192 &&
           (FmhaPipeline::kN0 == 64 || FmhaPipeline::kN0 == 96))) &&
@@ -365,14 +366,21 @@ struct FmhaFwdKernel
     static constexpr bool kUseBatchLocalCausalOrder =
         detail::uses_batch_local_causal_order_v<FmhaPipeline, detail::is_named_qr_tdm>;
 
-    // Scheduled BF16 D128 M128xN128 batch-mode causal XCD grouping (both LSE-off and FP32 LSE-on).
-    // GetTileIndex applies architecture and runtime layout/length/topology gates per workgroup.
+    // Scheduled BF16 (and FP16 ASM occ=2) D128 M128xN128 batch-mode causal XCD grouping (both
+    // LSE-off and FP32 LSE-on). GetTileIndex applies architecture and runtime
+    // layout/length/topology gates per workgroup.
     static constexpr bool kSupportsXcdCausalOrder =
         kHasMask && !kIsGroupMode && kIsTdmSchedD128 && FmhaPipeline::kM0 == 128 &&
         FmhaPipeline::kN0 == 128 && kHeadCluster == 1 &&
-        std::is_same_v<QDataType, ck_tile::bf16_t> && std::is_same_v<KDataType, ck_tile::bf16_t> &&
-        std::is_same_v<VDataType, ck_tile::bf16_t> && !kHasDropout && !kHasSink &&
-        !kHasLogitsSoftCap && BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
+        ((std::is_same_v<QDataType, ck_tile::bf16_t> &&
+          std::is_same_v<KDataType, ck_tile::bf16_t> &&
+          std::is_same_v<VDataType, ck_tile::bf16_t>) ||
+         (detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> &&
+          std::is_same_v<QDataType, ck_tile::half_t> &&
+          std::is_same_v<KDataType, ck_tile::half_t> &&
+          std::is_same_v<VDataType, ck_tile::half_t>)) &&
+        !kHasDropout && !kHasSink && !kHasLogitsSoftCap &&
+        BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
         QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE;
 
 #if defined(__gfx950__)
@@ -608,10 +616,16 @@ struct FmhaFwdKernel
         ck_tile::index_t min_seqlen_q = 0;
     };
 
-    struct FmhaFwdBatchWgpL2Kargs
+    struct alignas(4) FmhaFwdBatchWgpL2Kargs
     {
         bool enable_256cu_wgp_l2 = false;
         bool double_q_tiles      = false;
+    };
+
+    struct alignas(4) FmhaFwdClusterKargs
+    {
+        uint8_t cluster_size = static_cast<uint8_t>(kHeadCluster);
+        uint8_t cluster_q    = 1;
     };
 
     struct FmhaFwdBatchModeKargs
@@ -640,7 +654,8 @@ struct FmhaFwdKernel
           std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<6>>,
           std::conditional_t<kNeeds256Cu8XccTopologyKarg,
                              FmhaFwdBatchWgpL2Kargs,
-                             FmhaFwdEmptyKargs<7>>
+                             FmhaFwdEmptyKargs<7>>,
+          std::conditional_t<(kHeadCluster > 1), FmhaFwdClusterKargs, FmhaFwdEmptyKargs<8>>
     {
         ck_tile::index_t batch_stride_q;
         ck_tile::index_t batch_stride_k;
@@ -677,7 +692,8 @@ struct FmhaFwdKernel
           std::conditional_t<kHasDropout, FmhaFwdCommonDropoutKargs, FmhaFwdEmptyKargs<4>>,
           std::conditional_t<kHasLogitsSoftCap, FmhaFwdLogitsSoftCapKargs, FmhaFwdEmptyKargs<5>>,
           std::conditional_t<kSkipMinSeqlenQ, FmhaFwdSkipMinSeqlenQKargs, FmhaFwdEmptyKargs<6>>,
-          std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<7>>
+          std::conditional_t<kStoreMaxLogits, FmhaFwdMaxLogitsKargs, FmhaFwdEmptyKargs<7>>,
+          std::conditional_t<(kHeadCluster > 1), FmhaFwdClusterKargs, FmhaFwdEmptyKargs<8>>
     {
         const int32_t* seqstart_q_ptr;
         const int32_t* seqstart_k_ptr;
@@ -808,6 +824,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for logits_soft_cap
                     {},               // placeholder for max_logits
                     {},               // placeholder for wgp_l2
+                    {},               // placeholder for cluster
                     batch_stride_q,
                     batch_stride_k,
                     batch_stride_v,
@@ -957,6 +974,77 @@ struct FmhaFwdKernel
         (void)batch;
         (void)max_seqlen_q;
 #endif
+        if constexpr(kHeadCluster > 1)
+        {
+            kargs.cluster_size = static_cast<uint8_t>(kHeadCluster);
+            kargs.cluster_q    = 1;
+            if(nhead_ratio_qk > 0 && (nhead_ratio_qk % kHeadCluster) != 0)
+            {
+                kargs.cluster_size = 0;
+                constexpr bool kCanMultiAxisCluster =
+                    (kHeadCluster == 4) && (detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> ||
+                                            detail::uses_asm_m128n128_mainloop_v<FmhaPipeline>);
+                if constexpr(kCanMultiAxisCluster)
+                {
+#if !defined(__HIPCC_RTC__)
+                    const int max_cluster = ck_tile::get_max_cluster_size();
+#else
+                    const int max_cluster = kHeadCluster;
+#endif
+                    const index_t eff_sq  = (max_seqlen_q > 0) ? max_seqlen_q : seqlen_q;
+                    const index_t hc_head = ((nhead_ratio_qk % 2) == 0) ? 2 : 1;
+                    if(cu_seqlen_q_ptr == nullptr && cu_seqlen_k_ptr == nullptr && eff_sq > 0 &&
+                       seqlen_k > 0)
+                    {
+                        const index_t full_q_tiles =
+                            ck_tile::integer_divide_ceil(eff_sq, FmhaPipeline::kM0);
+                        bool dq = false;
+                        if constexpr(kSupportsAsmDoubleQ)
+                            dq = kargs.double_q_tiles;
+                        const index_t grid_q_tiles = dq ? (full_q_tiles / 2) : full_q_tiles;
+                        if constexpr(!kHasMask)
+                        {
+                            const index_t hc_q = kHeadCluster / hc_head;
+                            if(max_cluster >= kHeadCluster && (num_head_q % hc_head) == 0 &&
+                               grid_q_tiles > 0 && (grid_q_tiles % hc_q) == 0)
+                            {
+                                kargs.cluster_size = static_cast<uint8_t>(kHeadCluster);
+                                kargs.cluster_q    = static_cast<uint8_t>(hc_q);
+                            }
+                        }
+                        else if constexpr(kSupportsAsmDoubleQ)
+                        {
+                            const auto mt = static_cast<GenericAttentionMaskEnum>(mask_type);
+                            const bool causal_aligned =
+                                (window_size_left < 0 && window_size_right == 0) &&
+                                (eff_sq >= 256 && (eff_sq % 256) == 0) &&
+                                (mt == GenericAttentionMaskEnum::MASK_FROM_TOP_LEFT ||
+                                 (mt == GenericAttentionMaskEnum::MASK_FROM_BOTTOM_RIGHT &&
+                                  seqlen_k >= eff_sq && ((seqlen_k - eff_sq) % 256) == 0));
+                            const index_t c_sz = hc_head * 2;
+                            if(causal_aligned && max_cluster >= c_sz &&
+                               (num_head_q % hc_head) == 0 && grid_q_tiles > 0 &&
+                               (grid_q_tiles % 2) == 0)
+                            {
+                                kargs.cluster_size = static_cast<uint8_t>(c_sz);
+                                kargs.cluster_q    = 2;
+                            }
+                        }
+                    }
+                    // R % 2 == 0 shapes upgrade to head-only hc2 (2, 1) (2x TDM multicast, zero
+                    // alignment restrictions). On masked M128xN128 (Q-outer without StreamOrder),
+                    // gate hc2 to eff_sq <= 2048 so >= 4K Causal/SWA keep hc1's L2 head-locality.
+                    const bool allow_hc2 = !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> ||
+                                           !kHasMask || (eff_sq > 0 && eff_sq <= 2048);
+                    if(kargs.cluster_size == 0 && allow_hc2 && hc_head == 2 && max_cluster >= 2 &&
+                       (num_head_q % 2) == 0)
+                    {
+                        kargs.cluster_size = 2;
+                        kargs.cluster_q    = 1;
+                    }
+                }
+            }
+        }
         return kargs;
     }
 
@@ -1324,6 +1412,7 @@ struct FmhaFwdKernel
                     {},               // placeholder for logits_soft_cap
                     {},               // placeholder for min_seqlen_q
                     {},               // placeholder for max_logits
+                    {},               // placeholder for cluster
                     reinterpret_cast<const int32_t*>(seqstart_q_ptr),
                     reinterpret_cast<const int32_t*>(seqstart_k_ptr),
                     reinterpret_cast<const int32_t*>(seqlen_q_ptr),
@@ -1513,6 +1602,31 @@ struct FmhaFwdKernel
         (void)total_seqlen_k;
         (void)stream;
 #endif
+        if constexpr(kHeadCluster > 1)
+        {
+            kargs.cluster_size = 0;
+            kargs.cluster_q    = 1;
+            if(nhead_ratio_qk > 0 && (nhead_ratio_qk % kHeadCluster) == 0)
+            {
+                kargs.cluster_size = static_cast<uint8_t>(kHeadCluster);
+            }
+            else if constexpr((kHeadCluster == 4) &&
+                              (detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> ||
+                               detail::uses_asm_m128n128_mainloop_v<FmhaPipeline>))
+            {
+#if !defined(__HIPCC_RTC__)
+                const int max_cluster = ck_tile::get_max_cluster_size();
+#else
+                const int max_cluster = kHeadCluster;
+#endif
+                const bool allow_hc2 = !detail::uses_asm_m128n128_mainloop_v<FmhaPipeline> ||
+                                       !kHasMask || (max_seqlen_q > 0 && max_seqlen_q <= 2048);
+                if(allow_hc2 && nhead_ratio_qk > 0 && (nhead_ratio_qk % 2) == 0 && max_cluster >= 2)
+                {
+                    kargs.cluster_size = 2;
+                }
+            }
+        }
         return kargs;
     }
 
@@ -1886,16 +2000,31 @@ struct FmhaFwdKernel
 
         if constexpr(kHeadCluster > 1)
         {
-            // Head-clustered TDM multicast launches kHeadCluster consecutive query heads of the
-            // same KV head as one hardware cluster along grid.x and requires a single V tile.
-            if(kargs.nhead_ratio_qk <= 0 || kargs.nhead_ratio_qk % kHeadCluster != 0 ||
+            // Head- or multi-axis (head x Q-tile) clustered TDM multicast launches a 2D cluster
+            // dim3(hc_head, c_q, 1) of workgroups sharing the same KV head (single V tile).
+            const uint32_t c_sz = static_cast<uint32_t>(kargs.cluster_size);
+            const uint32_t c_q  = static_cast<uint32_t>(kargs.cluster_q);
+            if(c_sz < 2u || c_sz > static_cast<uint32_t>(kHeadCluster) || !FmhaFwdIsPow2U32(c_sz) ||
+               c_q == 0u || c_q > c_sz || !FmhaFwdIsPow2U32(c_q))
+                return false;
+            const index_t hc_head = static_cast<index_t>(c_sz / c_q);
+            if(kargs.nhead_ratio_qk <= 0 || kargs.nhead_ratio_qk % hc_head != 0 ||
                kargs.hdim_v > FmhaPipeline::kN1)
                 return false;
+            if(c_q > 1u)
+            {
+                if constexpr(kIsGroupMode)
+                    return false;
+                else if(kargs.cu_seqlen_q_ptr != nullptr || kargs.cu_seqlen_k_ptr != nullptr)
+                    return false;
+                if(grids.has_value() && (grids->y == 0u || grids->y % c_q != 0u))
+                    return false;
+            }
             if(grids.has_value() &&
-               (grids->x == 0u || grids->x % static_cast<uint32_t>(kHeadCluster) != 0u))
+               (grids->x == 0u || grids->x % static_cast<uint32_t>(hc_head) != 0u))
                 return false;
 #if !defined(__HIPCC_RTC__)
-            if(ck_tile::get_max_cluster_size() < kHeadCluster)
+            if(ck_tile::get_max_cluster_size() < static_cast<int>(c_sz))
                 return false;
 #endif
         }
@@ -1940,7 +2069,8 @@ struct FmhaFwdKernel
                 if(tile_span_bytes > kAsyncOTileSpanLimitBytes)
                     return false;
             }
-            if constexpr(detail::uses_asm_m128n256_mainloop_v<FmhaPipeline>)
+            if constexpr(detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> ||
+                         detail::uses_asm_m128n128_mainloop_v<FmhaPipeline>)
             {
                 if(kargs.stride_q < 0 || kargs.stride_k < 0 || kargs.stride_v < 0)
                     return false;
@@ -2125,6 +2255,20 @@ struct FmhaFwdKernel
             batch_size_, kargs.num_head_q, grid_seqlen_q, kargs.hdim_v, has_padded_seqlen_k);
     }
 
+    CK_TILE_HOST static constexpr dim3 ClusterSize([[maybe_unused]] const Kargs& kargs)
+    {
+        if constexpr(kHeadCluster > 1)
+        {
+            const unsigned int c_sz = static_cast<unsigned int>(kargs.cluster_size);
+            const unsigned int c_q =
+                (kargs.cluster_q > 1u) ? static_cast<unsigned int>(kargs.cluster_q) : 1u;
+            const unsigned int c_h = (c_sz >= c_q && (c_sz % c_q) == 0u) ? (c_sz / c_q) : c_sz;
+            return dim3(c_h, c_q, 1u);
+        }
+        else
+            return dim3(1u, 1u, 1u);
+    }
+
     // Uniform sequence lengths allow locality-oriented XCD partitioning. Causal
     // tiles within one sequence still have different amounts of work.
     CK_TILE_DEVICE static bool HasUniformSequenceLengths([[maybe_unused]] const Kargs& kargs)
@@ -2264,6 +2408,15 @@ struct FmhaFwdKernel
             }
         };
         index_t active_num_xcds = CK_TILE_XCD_REMAP_NUM_XCDS;
+        if constexpr(kSupportsAsmDoubleQ)
+        {
+            features.double_q_tiles = kargs.double_q_tiles;
+        }
+        if constexpr(kHeadCluster > 1)
+        {
+            features.cluster_size = kargs.cluster_size;
+            features.cluster_q    = kargs.cluster_q;
+        }
         if constexpr(kIsGroupMode)
         {
             features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2;
@@ -2274,14 +2427,15 @@ struct FmhaFwdKernel
                 if constexpr(kEnableM256StreamOrder)
                 {
                     features.causal_or_left_window = is_causal_or_left_window();
-                    if constexpr(kSupportsAsmDoubleQ)
+                    if constexpr(kSupportsAsmDoubleQ && kHeadCluster > 1)
                     {
                         // On 256-CU / 8-XCC gfx1250, G == 256 (e.g. 8K Causal double_q_tiles:
                         // T=32, R=8) prefers cluster-safe Q-outer head-parallel fallback (all
                         // KV heads active concurrently); keep StreamOrder for G > 256 (16K+).
                         const uint64_t g64 = static_cast<uint64_t>(grid.num_qv_tiles) *
                                              static_cast<uint64_t>(kargs.nhead_ratio_qk);
-                        if(kargs.enable_256cu_wgp_l2 && kargs.double_q_tiles &&
+                        if(kargs.cluster_q == 1 && kargs.enable_256cu_wgp_l2 &&
+                           kargs.double_q_tiles && grid.num_qv_tiles <= 32 &&
                            g64 <= FmhaFwdGroupWgpL2Config::kTargetCus)
                         {
                             features.causal_or_left_window = false;
@@ -2307,13 +2461,15 @@ struct FmhaFwdKernel
             features.enable_256cu_wgp_l2 = kargs.enable_256cu_wgp_l2;
             if constexpr(kHasMask)
             {
+                features.unrestricted_causal =
+                    (kargs.window_size_left < 0 && kargs.window_size_right == 0);
                 features.causal_or_left_window = is_causal_or_left_window();
-                if constexpr(kSupportsAsmDoubleQ)
+                if constexpr(kSupportsAsmDoubleQ && kHeadCluster > 1)
                 {
                     const uint64_t g64 = static_cast<uint64_t>(grid.num_qv_tiles) *
                                          static_cast<uint64_t>(kargs.nhead_ratio_qk);
-                    if(kargs.enable_256cu_wgp_l2 && kargs.double_q_tiles &&
-                       g64 <= FmhaFwdGroupWgpL2Config::kTargetCus)
+                    if(kargs.cluster_q == 1 && kargs.enable_256cu_wgp_l2 && kargs.double_q_tiles &&
+                       grid.num_qv_tiles <= 32 && g64 <= FmhaFwdGroupWgpL2Config::kTargetCus)
                     {
                         features.causal_or_left_window = false;
                     }
@@ -2356,6 +2512,16 @@ struct FmhaFwdKernel
                                                             kargs.nhead_ratio_qk,
                                                             seqlen_k,
                                                             kv_bytes_per_token);
+        if constexpr(detail::uses_asm_m128n256_mainloop_v<FmhaPipeline> ||
+                     detail::uses_asm_m128n128_mainloop_v<FmhaPipeline>)
+        {
+            // Guarantee SGPR-uniform tile coordinates across all hc1 fallback paths so the
+            // compiler never promotes i_m0 / o_ptr into high VGPRs (>=v256) around the inline
+            // ASM block.
+            const auto uniform_tile = FmhaFwdBroadcastTileIndex(tile);
+            return ck_tile::make_tuple(
+                uniform_tile.q_tile, uniform_tile.v_tile, uniform_tile.head, uniform_tile.batch);
+        }
         return ck_tile::make_tuple(tile.q_tile, tile.v_tile, tile.head, tile.batch);
     }
 
@@ -2581,6 +2747,9 @@ struct FmhaFwdKernel
             window_size_right = kargs.window_size_right;
             mask_type         = kargs.mask_type;
         }
+        uint32_t active_cluster_size = static_cast<uint32_t>(kHeadCluster);
+        if constexpr(kHeadCluster > 1)
+            active_cluster_size = static_cast<uint32_t>(kargs.cluster_size);
         FmhaPipeline::RunAsmM128N256(q_ptr,
                                      k_ptr,
                                      v_ptr,
@@ -2598,7 +2767,8 @@ struct FmhaFwdKernel
                                      window_size_right,
                                      mask_type,
                                      use_double_q,
-                                     i_m0_second);
+                                     i_m0_second,
+                                     active_cluster_size);
     }
 
     CK_TILE_DEVICE void run_asm_m128n128_(Kargs kargs) const
@@ -2727,6 +2897,9 @@ struct FmhaFwdKernel
             window_size_right = kargs.window_size_right;
             mask_type         = kargs.mask_type;
         }
+        uint32_t active_cluster_size = static_cast<uint32_t>(kHeadCluster);
+        if constexpr(kHeadCluster > 1)
+            active_cluster_size = static_cast<uint32_t>(kargs.cluster_size);
         FmhaPipeline::RunAsmM128N128(q_ptr,
                                      k_ptr,
                                      v_ptr,
@@ -2742,7 +2915,8 @@ struct FmhaFwdKernel
                                      kargs.scale_s,
                                      window_size_left,
                                      window_size_right,
-                                     mask_type);
+                                     mask_type,
+                                     active_cluster_size);
     }
 
     CK_TILE_DEVICE void run_(Kargs kargs) const

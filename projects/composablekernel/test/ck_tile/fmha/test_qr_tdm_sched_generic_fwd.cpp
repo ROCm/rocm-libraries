@@ -495,7 +495,7 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256SampledReference)
         ASSERT_GE(fmha_fwd(traits, args, {nullptr, false, 0, 0, 1}), 0.0f);
         ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
         ASSERT_NE(selected_kernel.find(expected_mode_tag), std::string::npos) << selected_kernel;
-        ASSERT_NE(selected_kernel.find("_b256x128x32x128x32x128_r8x1x1_"), std::string::npos)
+        ASSERT_NE(selected_kernel.find("_b128x256x32x128x32x128_r4x1x1_"), std::string::npos)
             << selected_kernel;
         ASSERT_NE(selected_kernel.find(mask == mask_enum::no_mask ? "_nmask_" : "_mc_"),
                   std::string::npos)

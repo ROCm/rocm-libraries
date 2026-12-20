@@ -1020,7 +1020,7 @@ class FmhaFwdKernel:
         if hc > 1:
             launch_stmt = (
                 "#if CK_TILE_ENABLE_CLUSTER_LAUNCH\n"
-                f"    return ck_tile::launch_kernel(s, ck_tile::make_cluster_kernel<kBlockPerCu, {kattr}>(k_{{}}, dim3({hc}, 1, 1), grids, blocks, 0, kargs));\n"
+                f"    return ck_tile::launch_kernel(s, ck_tile::make_cluster_kernel<kBlockPerCu, {kattr}>(k_{{}}, k_::ClusterSize(kargs), grids, blocks, 0, kargs));\n"
                 "#else\n"
                 '    ck_tile::CK_TILE_ERROR("Cluster launch is not enabled in this build! Skipping fmha_fwd!");\n'
                 "    return -1;\n"
@@ -1087,9 +1087,19 @@ class FmhaFwdKernel:
             # Virtual sink: none in qr_tdm_sched, F_sink in qr_tdm_fp8_sched; API checks sink_ptr.
             F_pipeline_extra_args=(
                 (
-                    f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem, {hc}>, false"
-                    if hc > 1
-                    else ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+                    f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem, {hc}, {self.F_tile.F_occupancy}>, false"
+                    if (
+                        hc == 1
+                        and self.F_hdim == 128
+                        and self.F_tile.F_bm0 == 128
+                        and self.F_tile.F_bn0 == 128
+                        and self.F_tile.F_occupancy == 2
+                    )
+                    else (
+                        f", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem, {hc}>, false"
+                        if hc > 1
+                        else ", ck_tile::FmhaTdmSchedPolicyFor<fmha_pipeline_problem>, false"
+                    )
                 )
                 if self.F_pipeline.tag == "qr_tdm_sched"
                 else (
@@ -2264,34 +2274,19 @@ GFX125_D128_SCHED_M256_N128_HC4_CONSTRAINT = (
     )
 )
 
-# D128 BF16 scheduled occ=1 M128xN256 hc4 hybrid inline-ASM + TDM multicast: uses 4 wave32 waves
-# (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 282 KiB LDS ring + bridge) with strict
-# Exact Online Softmax once per N=256, hc4 K/V multicast (workgroup_mask = 0xF), and Cluster-Aware
-# StreamOrder. Strictly expands BF16 GQA (R % 4 == 0) dispatch over M256xN128 hc4 using 2D
-# crossovers measured on gfx1250 96-CU (e21-4) and 256-CU (e15-13) BF16 prefill (2026-12-19):
-#   - unmasked Dense: >= 16384 avg K at >= 1 wave, or >= 4096 avg K at >= 2 waves (+4.1%..+11.2%
-#     at 4k while keeping 2k on 2-WG/CU M128xN128);
-#   - Causal (window_size_left < 0) or wide SWA (window_size_left >= 8192) with window_size_right == 0:
-#       (a) >= 32768 Q and avg Q/K at >= 1 wave,
-#       (b) >= 16384 Q and avg Q/K at >= 2 waves (+1.7%..+10.0% across h=8..128 and +5.8%..+8.1%
-#           on SWA8k while keeping SWA2k/4k on M128xN128),
-#       (c) >= 8192 Q and avg Q/K at >= 16 waves on 256-CU+ (num_cus >= 256 &&
-#           get_num_blocks(256) >= 16 * num_cus: beats AITER ASM on 256-CU 8k Causal b=1 h=128,
-#           while routing 96-CU 8k Causal and low-wave 256-CU 8k [h<=64] / 2k / 4k to the faster
-#           occ=2 M128xN128 hc4 hybrid inline-ASM kernel), or
-#       (d) chunked Causal (window_size_left < 0, >= 2048 Q and avg Q, avg K - Q >= 6144 outside
-#           256-CU <= 512-M256-WG GroupWgpL2/double_q_tiles grids, +7.6%..+16.3%).
-GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = CppConstraint(
+# D128 BF16/FP16 scheduled occ=1 M128xN256 hybrid inline-ASM (hc1 unclustered & hc4 TDM multicast):
+# uses 4 wave32 waves (1 wave/SIMD, 1,024 VGPRs across 4 co-located banks, 316 KiB LDS ring +
+# disjoint Q + bridge) with strict Exact Online Softmax once per N=256 and StreamOrder.
+GFX125_D128_SCHED_M128_N256_CONSTRAINT = CppConstraint(
     "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
     " && a.max_seqlen_q >= 256"
     " && get_num_blocks(256) >= num_cus"
-    " && a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-    " && (a.nhead_q / a.nhead_k) % 4 == 0"
-    " && ck_tile::get_max_cluster_size() >= 4"
     " && ((t.mask_type == mask_enum::no_mask"
     f" && ({_LL}(a.seqlen_k) >= {_LL}(16384) * (t.is_group_mode ? a.batch : 1)"
     f" || ({_LL}(a.seqlen_k) >= {_LL}(4096) * (t.is_group_mode ? a.batch : 1)"
-    f" && {_LL}(get_num_blocks(256)) >= {_LL}(2) * num_cus)))"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(2) * num_cus)"
+    f" || ({_LL}(a.seqlen_k) >= {_LL}(2048) * (t.is_group_mode ? a.batch : 1)"
+    f" && num_cus >= 256 && {_LL}(get_num_blocks(256)) >= {_LL}(4) * num_cus)))"
     " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
     " && a.window_size_right == 0"
     " && (((a.window_size_left < 0 || a.window_size_left >= 8192)"
@@ -2305,8 +2300,7 @@ GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = CppConstraint(
     " || (a.max_seqlen_q >= 8192"
     f" && {_LL}(a.seqlen_q) >= {_LL}(8192) * (t.is_group_mode ? a.batch : 1)"
     f" && {_LL}(a.seqlen_k) >= {_LL}(8192) * (t.is_group_mode ? a.batch : 1)"
-    " && num_cus >= 256"
-    f" && {_LL}(get_num_blocks(256)) >= {_LL}(16) * num_cus)))"
+    f" && {_LL}(get_num_blocks(256)) >= {_LL}(12) * num_cus)))"
     " || (a.window_size_left < 0"
     " && a.max_seqlen_q >= 2048"
     f" && {_LL}(a.seqlen_q) >= {_LL}(2048) * (t.is_group_mode ? a.batch : 1)"
@@ -2314,19 +2308,52 @@ GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = CppConstraint(
     " && (num_cus != 256 || get_num_blocks(256) > 512)))))"
 )
 
-# D128 BF16 scheduled occ=2 M128xN128 hc4 hybrid inline-ASM + TDM multicast: uses 4 wave32 waves
-# (2 WG/CU, 512 VGPRs across 2 banks, 145,408 B LDS double-buffered ring + bridge) with exact
-# online softmax, hc4 K/V multicast (workgroup_mask = 0xF), and periodic -3 cluster sync. Serves
-# BF16 GQA (R % 4 == 0, max_cluster >= 4) Dense and top-left/bottom-right Causal/SWA workloads
-# below the M128xN256 hc4 crossover (1k-2k Dense, 1k-4k Causal, low-wave 8k Causal, SWA <= 4k).
-GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = CppConstraint(
+GFX125_D128_SCHED_M128_N256_HC4_CONSTRAINT = (
+    GFX125_D128_SCHED_M128_N256_CONSTRAINT
+    & CppConstraint(
+        "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
+        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::get_max_cluster_size() >= 4)"
+        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::get_max_cluster_size() >= 2)"
+        " || (!t.is_group_mode && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+        " && a.seqlen_q > 0 && a.seqlen_k > 0"
+        " && ((t.mask_type == mask_enum::no_mask"
+        " && ck_tile::get_max_cluster_size() >= 4"
+        " && a.seqlen_q % 1024 == 0)"
+        " || (t.mask_type != mask_enum::no_mask"
+        " && a.window_size_left < 0 && a.window_size_right == 0"
+        " && a.seqlen_q >= 512 && a.seqlen_q % 512 == 0"
+        " && (t.mask_type == mask_enum::mask_top_left"
+        " || (t.mask_type == mask_enum::mask_bottom_right"
+        " && a.seqlen_k >= a.seqlen_q && (a.seqlen_k - a.seqlen_q) % 256 == 0))"
+        " && ck_tile::get_max_cluster_size() >= 2))))"
+    )
+)
+
+# D128 BF16/FP16 scheduled occ=2 M128xN128 hybrid inline-ASM (hc1 unclustered & hc4 TDM multicast):
+# uses 4 wave32 waves (2 WG/CU, 512 VGPRs across 2 banks, 145,408 B LDS double-buffered ring +
+# bridge) with exact online softmax. Serves Dense and top-left/bottom-right Causal/SWA workloads
+# below the M128xN256 crossover (1k-2k Dense, 1k-4k Causal, low-wave 8k Causal, SWA <= 4k).
+GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT = CppConstraint(
     "a.seqlen_k_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
-    " && a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
-    " && (a.nhead_q / a.nhead_k) % 4 == 0"
-    " && ck_tile::get_max_cluster_size() >= 4"
     " && (t.mask_type == mask_enum::no_mask"
     " || ((t.mask_type == mask_enum::mask_top_left || t.mask_type == mask_enum::mask_bottom_right)"
     " && a.window_size_right == 0))"
+)
+
+GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT = (
+    GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT
+    & CppConstraint(
+        "a.nhead_k > 0 && a.nhead_q % a.nhead_k == 0"
+        " && (((a.nhead_q / a.nhead_k) % 4 == 0 && ck_tile::get_max_cluster_size() >= 4)"
+        " || ((a.nhead_q / a.nhead_k) % 2 == 0 && ck_tile::get_max_cluster_size() >= 2"
+        " && (t.mask_type == mask_enum::no_mask"
+        " || ((a.max_seqlen_q > 0 ? a.max_seqlen_q : a.seqlen_q) > 0"
+        " && (a.max_seqlen_q > 0 ? a.max_seqlen_q : a.seqlen_q) <= 2048)))"
+        " || (!t.is_group_mode && t.mask_type == mask_enum::no_mask"
+        " && a.cu_seqlen_q_ptr == nullptr && a.cu_seqlen_k_ptr == nullptr"
+        " && a.seqlen_q > 0 && a.seqlen_k > 0"
+        " && ck_tile::get_max_cluster_size() >= 4 && ((a.seqlen_q + 127) / 128) % 4 == 0))"
+    )
 )
 
 # D192 scheduled M128xN96: 129 KiB LDS fits at occupancy 2 on multi-wave group-mode dense or
@@ -2450,12 +2477,26 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 F_head_cluster=4,
             ),
             FmhaFwdTileSize(
+                128, 256, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                1,
+                F_constraint=GFX125_D128_SCHED_M128_N256_CONSTRAINT,
+            ),
+            FmhaFwdTileSize(
                 128, 128, 32, 128, 32, 128,
                 4, 1, 1, 4, 1, 1,
                 16, 16, 32, 16, 16, 32,
                 2,
                 F_constraint=GFX125_D128_SCHED_M128_N128_HC4_CONSTRAINT,
                 F_head_cluster=4,
+            ),
+            FmhaFwdTileSize(
+                128, 128, 32, 128, 32, 128,
+                4, 1, 1, 4, 1, 1,
+                16, 16, 32, 16, 16, 32,
+                2,
+                F_constraint=GFX125_D128_SCHED_M128_N128_ASM_CONSTRAINT,
             ),
             FmhaFwdTileSize(128, 128, 32, 128, 32, 128, 4, 1, 1, 4, 1, 1, 16, 16, 32, 16, 16, 32, 1),
             FmhaFwdTileSize(
@@ -2853,23 +2894,24 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                 # cannot match mask_top_left/bottom_right.
                 if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
                     return False
-                # On BF16, occ=1 M128xN256 hc4 supersedes M256xN128 hc4 across the identical
-                # long-sequence GQA crossover domain; FP16 retains M256xN128 hc4, and both
-                # dtypes retain M256xN128 hc1 for MHA / R%4!=0 / non-cluster devices.
-                if kernel_ctx.tile.F_head_cluster == 4 and problem_ctx.dtype == "bf16":
-                    return False
+                # Superseded by BF16/FP16 occ=1 M128xN256 hc4/hc1 hybrid inline-ASM tiles
+                # (verified across 96-CU and 256-CU).
+                return False
 
             if (
                 problem_ctx.hdim == 128
                 and kernel_ctx.tile.F_bm0 == 128
-                and kernel_ctx.tile.F_head_cluster == 4
-                and kernel_ctx.tile.F_bn0 in (128, 256)
+                and (
+                    kernel_ctx.tile.F_bn0 == 256
+                    or (
+                        kernel_ctx.tile.F_bn0 == 128
+                        and kernel_ctx.tile.F_occupancy == 2
+                    )
+                )
             ):
-                # M128xN256 occ=1 hc4 and M128xN128 occ=2 hc4 hybrid inline-ASM kernels are
-                # BF16-only and serve Dense and top-left/bottom-right Causal/SWA (no unreachable
+                # M128xN256 occ=1 and M128xN128 occ=2 (hc4 & hc1, BF16 & FP16) hybrid inline-ASM
+                # kernels serve Dense and top-left/bottom-right Causal/SWA (no unreachable
                 # generic-window mg).
-                if problem_ctx.dtype != "bf16":
-                    return False
                 if kernel_ctx.pipeline.F_mask not in ("no", "s_no", "causal", "s_mask"):
                     return False
 

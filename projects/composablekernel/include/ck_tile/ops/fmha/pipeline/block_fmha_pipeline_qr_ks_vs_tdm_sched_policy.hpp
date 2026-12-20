@@ -47,24 +47,25 @@ template <typename Geometry_,
           index_t HeadCluster_   = 1>
 struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefaultPolicy
 {
-    using BasePolicy = BlockFmhaPipelineQRKSVSTdmDefaultPolicy;
-    using Geometry   = Geometry_;
-    using Tuning     = Tuning_;
-    using Schedule   = TileSchedule_;
+    using BasePolicy                     = BlockFmhaPipelineQRKSVSTdmDefaultPolicy;
+    using Geometry                       = Geometry_;
+    using Tuning                         = Tuning_;
+    using Schedule                       = TileSchedule_;
+    static constexpr bool kIsNative16Bit = std::is_same_v<typename Geometry::QDataType, bf16_t> ||
+                                           std::is_same_v<typename Geometry::QDataType, half_t>;
     static constexpr bool kUseAsmM128N256Mainloop =
-        std::is_same_v<typename Geometry::QDataType, bf16_t> && Geometry::kM == 128 &&
-        Geometry::kN == 256 && Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 &&
-        Geometry::kWaves == 4;
+        kIsNative16Bit && Geometry::kM == 128 && Geometry::kN == 256 &&
+        Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 && Geometry::kWaves == 4;
     static constexpr bool kUseAsmM128N128Mainloop =
-        std::is_same_v<typename Geometry::QDataType, bf16_t> && Geometry::kM == 128 &&
-        Geometry::kN == 128 && Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 &&
-        Geometry::kWaves == 4 && HeadCluster_ == 4;
+        kIsNative16Bit && Geometry::kM == 128 && Geometry::kN == 128 &&
+        Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 && Geometry::kWaves == 4 &&
+        Tuning::kBlockPerCu == 2;
     static constexpr index_t kHeadCluster = HeadCluster_;
     static_assert(kHeadCluster == 1 ||
                       (kHeadCluster == 4 &&
                        (Geometry::kM == 256 || kUseAsmM128N256Mainloop || kUseAsmM128N128Mainloop)),
                   "qr_tdm_sched supports kHeadCluster == 1, or kHeadCluster == 4 on M256 and "
-                  "BF16 D128 M128xN256/M128xN128 (gfx1250 TDM multicast hardware ceiling)");
+                  "BF16/FP16 D128 M128xN256/M128xN128 (gfx1250 TDM multicast hardware ceiling)");
     using Layout = FmhaTdmSchedLayout<Geometry>;
     using KLoad  = FmhaTdmSchedLoad<Geometry::kKSuLoadCount>;
     using VLoad  = FmhaTdmSchedTransposeLoad<Geometry::kVStageLoadCount>;
@@ -1727,28 +1728,31 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     }
 };
 
-template <typename Geometry, index_t HeadCluster = 1>
+template <typename Geometry, index_t HeadCluster = 1, index_t BlockPerCu = 0>
 struct FmhaTdmSchedTuningSelector
 {
-    static constexpr index_t kBlockPerCu =
+    static constexpr index_t kDefaultBlockPerCu =
         Geometry::kHeadDimQK == 64
             ? (Geometry::kN == 256 ? 2 : 3)
             : ((Geometry::kHeadDimQK == 192 && (Geometry::kN == 64 || Geometry::kN == 96)) ||
                        (HeadCluster == 4 && Geometry::kM == 128 && Geometry::kN == 128 &&
                         Geometry::kHeadDimQK == 128 && Geometry::kDv == 128 &&
-                        std::is_same_v<typename Geometry::QDataType, bf16_t>)
+                        (std::is_same_v<typename Geometry::QDataType, bf16_t> ||
+                         std::is_same_v<typename Geometry::QDataType, half_t>))
                    ? 2
                    : 1);
-    using type = FmhaTdmSchedDerivedTuning<Geometry, kBlockPerCu>;
+    static constexpr index_t kBlockPerCu = (BlockPerCu > 0) ? BlockPerCu : kDefaultBlockPerCu;
+    using type                           = FmhaTdmSchedDerivedTuning<Geometry, kBlockPerCu>;
 };
 
-template <typename Geometry, index_t HeadCluster = 1>
-using FmhaTdmSchedDefaultTuning = typename FmhaTdmSchedTuningSelector<Geometry, HeadCluster>::type;
+template <typename Geometry, index_t HeadCluster = 1, index_t BlockPerCu = 0>
+using FmhaTdmSchedDefaultTuning =
+    typename FmhaTdmSchedTuningSelector<Geometry, HeadCluster, BlockPerCu>::type;
 
-template <typename Problem, index_t HeadCluster = 1>
+template <typename Problem, index_t HeadCluster = 1, index_t BlockPerCu = 0>
 using FmhaTdmSchedPolicyFor = BlockFmhaPipelineQRKSVSTdmSchedPolicy<
     FmhaTdmSchedGeometryFor<Problem>,
-    FmhaTdmSchedDefaultTuning<FmhaTdmSchedGeometryFor<Problem>, HeadCluster>,
+    FmhaTdmSchedDefaultTuning<FmhaTdmSchedGeometryFor<Problem>, HeadCluster, BlockPerCu>,
     FmhaTdmSchedDefaultScheduleFor<FmhaTdmSchedGeometryFor<Problem>>,
     HeadCluster>;
 

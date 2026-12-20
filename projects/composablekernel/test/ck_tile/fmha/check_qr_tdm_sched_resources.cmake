@@ -162,10 +162,11 @@ foreach(co ${code_objects})
     endforeach()
 
     # Build-time ISA safety gate for M128xN256 occ=1 hybrid inline-ASM kernels:
-    # prove that (a) the inline-ASM entry/exit markers, TDM loads, and -3 cluster barriers
-    # are present, and (b) ZERO compiler-emitted instructions before ASM entry or between
-    # ASM exit and the hot s_endpgm reference high VGPRs v256..v1023 or s_set_vgpr_msb
-    # (guaranteeing zero hidden live-VGPR overlap with manual Banks 1..3).
+    # prove that (a) the inline-ASM entry/exit markers, TDM loads, dtype-matched WMMA/CVT ops,
+    # and bi-directional -3 cluster barrier presence (required on hc4, forbidden on hc1) hold,
+    # and (b) ZERO compiler-emitted instructions before ASM entry or between ASM exit and the
+    # hot s_endpgm reference high VGPRs v256..v1023 or s_set_vgpr_msb (guaranteeing zero hidden
+    # live-VGPR overlap with manual Banks 1..3).
     foreach(asm_kname ${m128n256_asm_names})
         execute_process(COMMAND "${LLVM_OBJDUMP}" -d --mcpu=gfx1250
                                 "--disassemble-symbols=${asm_kname}" "${co}"
@@ -173,6 +174,18 @@ foreach(co ${code_objects})
                         OUTPUT_VARIABLE disasm)
         if(NOT rc EQUAL 0)
             _fail_resource_check("llvm-objdump -d failed (${rc}) for ${asm_kname} in ${co}")
+        endif()
+        set(is_hc4 FALSE)
+        if(asm_kname MATCHES "EEELi4EEELb0EE")
+            set(is_hc4 TRUE)
+        elseif(NOT asm_kname MATCHES "EEELi1EEELb0EE")
+            list(APPEND failures "M128xN256 ASM unrecognized HeadCluster mangling in ${asm_kname}")
+        endif()
+        set(is_fp16 FALSE)
+        if(asm_kname MATCHES "24BlockFmhaPipelineProblemI(DF16_DF16_DF16_|DhDhDh)")
+            set(is_fp16 TRUE)
+        elseif(NOT asm_kname MATCHES "24BlockFmhaPipelineProblemIDF16bDF16bDF16b")
+            list(APPEND failures "M128xN256 ASM unrecognized dtype mangling in ${asm_kname}")
         endif()
         string(REPLACE "\n" ";" dlines "${disasm}")
         set(idx 0)
@@ -183,6 +196,10 @@ foreach(co ${code_objects})
         set(has_csig FALSE)
         set(has_cwait FALSE)
         set(has_entry_wsm0 FALSE)
+        set(has_wmma_bf16 FALSE)
+        set(has_wmma_f16 FALSE)
+        set(has_cvt_bf16 FALSE)
+        set(has_cvt_f16 FALSE)
         foreach(dline ${dlines})
             if(endpgm_idx EQUAL -1)
                 if(asm_start_idx EQUAL -1 AND dline MATCHES "s_mov_b32[ \t]+s74,[ \t]+0x76543210")
@@ -203,6 +220,18 @@ foreach(co ${code_objects})
                     if(dline MATCHES "s_barrier_wait[ \t]+(-3|0xfffd)")
                         set(has_cwait TRUE)
                     endif()
+                    if(dline MATCHES "v_wmma_f32_16x16x32_bf16")
+                        set(has_wmma_bf16 TRUE)
+                    endif()
+                    if(dline MATCHES "v_wmma_f32_16x16x32_f16")
+                        set(has_wmma_f16 TRUE)
+                    endif()
+                    if(dline MATCHES "v_cvt_pk_bf16_f32")
+                        set(has_cvt_bf16 TRUE)
+                    endif()
+                    if(dline MATCHES "v_cvt_pk_f16_f32")
+                        set(has_cvt_f16 TRUE)
+                    endif()
                 endif()
                 if(NOT asm_start_idx EQUAL -1 AND dline MATCHES "[ \t]s_endpgm([ \t]|$)")
                     set(endpgm_idx ${idx})
@@ -214,9 +243,23 @@ foreach(co ${code_objects})
             list(APPEND failures
                  "M128xN256 ASM markers missing (start=${asm_start_idx}, end=${asm_end_idx}, endpgm=${endpgm_idx}) in ${asm_kname}")
         else()
-            if(NOT has_entry_wsm0 OR NOT has_tdm_load OR NOT has_csig OR NOT has_cwait)
+            if(NOT has_entry_wsm0 OR NOT has_tdm_load)
                 list(APPEND failures
-                     "M128xN256 ASM missing entry-WSM0/TDM/cluster-sync ops (wsm0=${has_entry_wsm0}, tdm=${has_tdm_load}, csig=${has_csig}, cwait=${has_cwait}) in ${asm_kname}")
+                     "M128xN256 ASM missing entry-WSM0/TDM ops (wsm0=${has_entry_wsm0}, tdm=${has_tdm_load}) in ${asm_kname}")
+            endif()
+            if(is_hc4 AND (NOT has_csig OR NOT has_cwait))
+                list(APPEND failures
+                     "M128xN256 hc4 ASM missing -3 cluster-sync ops (csig=${has_csig}, cwait=${has_cwait}) in ${asm_kname}")
+            elseif((NOT is_hc4) AND (has_csig OR has_cwait))
+                list(APPEND failures
+                     "M128xN256 hc1 ASM emitted forbidden -3 cluster-sync ops (csig=${has_csig}, cwait=${has_cwait}) in ${asm_kname}")
+            endif()
+            if(is_fp16 AND (NOT has_wmma_f16 OR NOT has_cvt_f16 OR has_wmma_bf16 OR has_cvt_bf16))
+                list(APPEND failures
+                     "M128xN256 FP16 ASM dtype op mismatch (f16=${has_wmma_f16}/${has_cvt_f16}, bf16=${has_wmma_bf16}/${has_cvt_bf16}) in ${asm_kname}")
+            elseif((NOT is_fp16) AND (NOT has_wmma_bf16 OR NOT has_cvt_bf16 OR has_wmma_f16 OR has_cvt_f16))
+                list(APPEND failures
+                     "M128xN256 BF16 ASM dtype op mismatch (bf16=${has_wmma_bf16}/${has_cvt_bf16}, f16=${has_wmma_f16}/${has_cvt_f16}) in ${asm_kname}")
             endif()
             # The two instructions immediately preceding s_mov_b32 s74, 0x76543210 are the ASM
             # block's own `s_set_vgpr_msb 0x0` and `s_mov_b32 s82, ...`.
@@ -244,10 +287,11 @@ foreach(co ${code_objects})
     endforeach()
 
     # Build-time ISA safety gate for M128xN128 occ=2 hybrid inline-ASM kernels:
-    # prove that (a) entry WSM=0, inline-ASM entry/exit markers, TDM loads/stores, and -3 cluster
-    # barriers are present, and (b) ZERO compiler-emitted instructions before ASM entry or between
-    # ASM exit and the hot s_endpgm reference high VGPRs v256..v1023 or s_set_vgpr_msb
-    # (guaranteeing zero hidden live-VGPR overlap with manual Bank 1).
+    # prove that (a) entry WSM=0, inline-ASM entry/exit markers, TDM loads/stores, dtype-matched
+    # WMMA/CVT ops, and bi-directional -3 cluster barrier presence (required on hc4, forbidden on
+    # hc1) hold, and (b) ZERO compiler-emitted instructions before ASM entry or between ASM exit
+    # and the hot s_endpgm reference high VGPRs v256..v1023 or s_set_vgpr_msb (guaranteeing zero
+    # hidden live-VGPR overlap with manual Bank 1).
     foreach(asm_kname ${m128n128_asm_names})
         execute_process(COMMAND "${LLVM_OBJDUMP}" -d --mcpu=gfx1250
                                 "--disassemble-symbols=${asm_kname}" "${co}"
@@ -255,6 +299,18 @@ foreach(co ${code_objects})
                         OUTPUT_VARIABLE disasm)
         if(NOT rc EQUAL 0)
             _fail_resource_check("llvm-objdump -d failed (${rc}) for ${asm_kname} in ${co}")
+        endif()
+        set(is_hc4 FALSE)
+        if(asm_kname MATCHES "EEELi4EEELb0EE")
+            set(is_hc4 TRUE)
+        elseif(NOT asm_kname MATCHES "EEELi1EEELb0EE")
+            list(APPEND failures "M128xN128 ASM unrecognized HeadCluster mangling in ${asm_kname}")
+        endif()
+        set(is_fp16 FALSE)
+        if(asm_kname MATCHES "24BlockFmhaPipelineProblemI(DF16_DF16_DF16_|DhDhDh)")
+            set(is_fp16 TRUE)
+        elseif(NOT asm_kname MATCHES "24BlockFmhaPipelineProblemIDF16bDF16bDF16b")
+            list(APPEND failures "M128xN128 ASM unrecognized dtype mangling in ${asm_kname}")
         endif()
         string(REPLACE "\n" ";" dlines "${disasm}")
         set(idx 0)
@@ -266,6 +322,10 @@ foreach(co ${code_objects})
         set(has_csig FALSE)
         set(has_cwait FALSE)
         set(has_entry_wsm0 FALSE)
+        set(has_wmma_bf16 FALSE)
+        set(has_wmma_f16 FALSE)
+        set(has_cvt_bf16 FALSE)
+        set(has_cvt_f16 FALSE)
         foreach(dline ${dlines})
             if(endpgm_idx EQUAL -1)
                 if(asm_start_idx EQUAL -1 AND dline MATCHES "s_mov_b32[ \t]+s82,[ \t]+0x76543210")
@@ -289,6 +349,18 @@ foreach(co ${code_objects})
                     if(dline MATCHES "s_barrier_wait[ \t]+(-3|0xfffd)")
                         set(has_cwait TRUE)
                     endif()
+                    if(dline MATCHES "v_wmma_f32_16x16x32_bf16")
+                        set(has_wmma_bf16 TRUE)
+                    endif()
+                    if(dline MATCHES "v_wmma_f32_16x16x32_f16")
+                        set(has_wmma_f16 TRUE)
+                    endif()
+                    if(dline MATCHES "v_cvt_pk_bf16_f32")
+                        set(has_cvt_bf16 TRUE)
+                    endif()
+                    if(dline MATCHES "v_cvt_pk_f16_f32")
+                        set(has_cvt_f16 TRUE)
+                    endif()
                 endif()
                 if(NOT asm_start_idx EQUAL -1 AND dline MATCHES "[ \t]s_endpgm([ \t]|$)")
                     set(endpgm_idx ${idx})
@@ -300,9 +372,23 @@ foreach(co ${code_objects})
             list(APPEND failures
                  "M128xN128 ASM markers missing (start=${asm_start_idx}, end=${asm_end_idx}, endpgm=${endpgm_idx}) in ${asm_kname}")
         else()
-            if(NOT has_entry_wsm0 OR NOT has_tdm_load OR NOT has_tdm_store OR NOT has_csig OR NOT has_cwait)
+            if(NOT has_entry_wsm0 OR NOT has_tdm_load OR NOT has_tdm_store)
                 list(APPEND failures
-                     "M128xN128 ASM missing entry-WSM0/TDM/cluster-sync ops (wsm0=${has_entry_wsm0}, tdm_ld=${has_tdm_load}, tdm_st=${has_tdm_store}, csig=${has_csig}, cwait=${has_cwait}) in ${asm_kname}")
+                     "M128xN128 ASM missing entry-WSM0/TDM ops (wsm0=${has_entry_wsm0}, tdm_ld=${has_tdm_load}, tdm_st=${has_tdm_store}) in ${asm_kname}")
+            endif()
+            if(is_hc4 AND (NOT has_csig OR NOT has_cwait))
+                list(APPEND failures
+                     "M128xN128 hc4 ASM missing -3 cluster-sync ops (csig=${has_csig}, cwait=${has_cwait}) in ${asm_kname}")
+            elseif((NOT is_hc4) AND (has_csig OR has_cwait))
+                list(APPEND failures
+                     "M128xN128 hc1 ASM emitted forbidden -3 cluster-sync ops (csig=${has_csig}, cwait=${has_cwait}) in ${asm_kname}")
+            endif()
+            if(is_fp16 AND (NOT has_wmma_f16 OR NOT has_cvt_f16 OR has_wmma_bf16 OR has_cvt_bf16))
+                list(APPEND failures
+                     "M128xN128 FP16 ASM dtype op mismatch (f16=${has_wmma_f16}/${has_cvt_f16}, bf16=${has_wmma_bf16}/${has_cvt_bf16}) in ${asm_kname}")
+            elseif((NOT is_fp16) AND (NOT has_wmma_bf16 OR NOT has_cvt_bf16 OR has_wmma_f16 OR has_cvt_f16))
+                list(APPEND failures
+                     "M128xN128 BF16 ASM dtype op mismatch (bf16=${has_wmma_bf16}/${has_cvt_bf16}, f16=${has_wmma_f16}/${has_cvt_f16}) in ${asm_kname}")
             endif()
             # The two instructions immediately preceding s_mov_b32 s82, 0x76543210 are the ASM
             # block's own `s_set_vgpr_msb 0x0` and `s_mov_b32 s72, ...`.

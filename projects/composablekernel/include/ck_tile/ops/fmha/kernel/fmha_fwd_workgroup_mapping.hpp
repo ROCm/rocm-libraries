@@ -46,6 +46,9 @@ struct FmhaFwdWorkgroupFeatures
     bool unrestricted_causal   = false; // window_size_left < 0 && window_size_right == 0
     bool causal_or_left_window = false; // window_size_right == 0 && mask_type != MASK_GENERIC
     bool o_heads_line_isolated = false; // O head-major with >= 256 B head stride
+    bool double_q_tiles        = false; // ASM dual-Q compressed grid (equalized causal work)
+    uint8_t cluster_size       = 0;     // 0 => HeadCluster; else active pow2 cluster size
+    uint8_t cluster_q          = 1;     // Q-tiles per cluster (pow2 dividing cluster_size)
 };
 
 enum class FmhaFwdGroupWgpL2MultiWaveKind
@@ -616,6 +619,16 @@ CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,
     constexpr uint32_t kHc = static_cast<uint32_t>(HeadCluster);
     static_assert(Config::kCusPerXcc % kHc == 0u,
                   "kCusPerXcc must be divisible by HeadCluster for 8-XCC wave packing");
+    const uint32_t hc   = (HeadCluster > 1 && features.cluster_size > 0u)
+                              ? static_cast<uint32_t>(features.cluster_size)
+                              : kHc;
+    const uint32_t hc_q = (HeadCluster > 1 && features.cluster_q > 1u)
+                              ? static_cast<uint32_t>(features.cluster_q)
+                              : 1u;
+    if(!FmhaFwdIsPow2U32(hc) || hc > kHc || !FmhaFwdIsPow2U32(hc_q) || hc_q > hc ||
+       (Config::kCusPerXcc & (hc - 1u)) != 0u)
+        return false;
+    const uint32_t hc_head = hc >> FmhaFwdCtzU32(hc_q);
     if(grid.num_v_tiles != 1 || grid.has_padded_seqlen_k || grid.num_batches <= 0 ||
        grid.num_heads <= 0 || grid.num_qv_tiles <= 0)
         return false;
@@ -635,16 +648,22 @@ CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,
         static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk > 0 ? nhead_ratio_qk : index_t{1}));
     const uint64_t total64 = static_cast<uint64_t>(B) * H * T;
     const uint64_t g64     = static_cast<uint64_t>(T) * R;
-    if(R == 0u || (R & (kHc - 1u)) != 0u || total64 > 0xffffffffULL || g64 > 0xffffffffULL)
+    if(R == 0u || (H & (hc_head - 1u)) != 0u || (R & (hc_head - 1u)) != 0u ||
+       (T & (hc_q - 1u)) != 0u || total64 > 0xffffffffULL || g64 > 0xffffffffULL)
         return false;
     if constexpr(!HasMask)
     {
-        // On 256-CU / 8-XCC gfx1250, G == 256 (e.g. 8K Dense with double_q_tiles: T=32, R=8)
-        // performs better with cluster-safe Q-outer head-parallel fallback (all 16 KV heads
-        // active in parallel); require G > 256 (> 1 full wave per KV stream) on 256-CU while
-        // keeping G >= 256 on 96-CU where 8K Dense spans multiple 96-CU waves per KV stream.
+        // For ASM dual-Q launches with R % 4 != 0 (hc1 or multi-axis Q-tile clusters where
+        // hc_head < 4), allow StreamOrder from G >= 8 (2K+ Dense MHA/GQA2) so XCC wave packing
+        // avoids Path::GridXcd's 4 KiB head-stride aliasing on 256-CU and 8-XCD mismatch on 96-CU.
+        // Head-only hc4 (hc_head == 4) on 256-CU keeps G > 256 so 8K Dense R=8 uses Q-outer
+        // head-parallel fallback; legacy unclustered paths keep G >= 256.
         const uint64_t min_g =
-            features.enable_256cu_wgp_l2 ? (Config::kTargetCus + 1u) : Config::kTargetCus;
+            (features.double_q_tiles && hc_head < 4u)
+                ? uint64_t{8u}
+                : ((HeadCluster > 1 && hc_head == 4u && features.enable_256cu_wgp_l2 && T <= 32u)
+                       ? static_cast<uint64_t>(Config::kTargetCus + 1u)
+                       : static_cast<uint64_t>(Config::kTargetCus));
         if(g64 < min_g)
             return false;
     }
@@ -666,59 +685,123 @@ MapFmhaFwdM256StreamWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     static_assert(HeadCluster >= 1 && FmhaFwdIsPow2U32(static_cast<uint32_t>(HeadCluster)) &&
                       HeadCluster <= 16,
                   "HeadCluster must be a power of two in [1, 16]");
-    constexpr uint32_t kHc      = static_cast<uint32_t>(HeadCluster);
-    constexpr uint32_t kHcShift = FmhaFwdCtzU32(kHc);
+    constexpr uint32_t kHc = static_cast<uint32_t>(HeadCluster);
     static_assert(Config::kCusPerXcc % kHc == 0u,
                   "kCusPerXcc must be divisible by HeadCluster for 8-XCC wave packing");
-    const uint32_t B = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_batches));
-    const uint32_t H = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
-    const uint32_t T = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_qv_tiles));
+    const uint32_t hc            = (HeadCluster > 1 && features.cluster_size > 0u)
+                                       ? static_cast<uint32_t>(features.cluster_size)
+                                       : kHc;
+    const uint32_t hc_shift      = FmhaFwdCtzU32(hc);
+    const uint32_t hc_q          = (HeadCluster > 1 && features.cluster_q > 1u)
+                                       ? static_cast<uint32_t>(features.cluster_q)
+                                       : 1u;
+    const uint32_t hc_q_shift    = FmhaFwdCtzU32(hc_q);
+    const uint32_t hc_head       = hc >> hc_q_shift;
+    const uint32_t hc_head_shift = hc_shift - hc_q_shift;
+    const uint32_t B             = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_batches));
+    const uint32_t H             = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_heads));
+    const uint32_t T             = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_qv_tiles));
     const uint32_t R =
         static_cast<uint32_t>(FmhaFwdFirstLane(nhead_ratio_qk > 0 ? nhead_ratio_qk : index_t{1}));
-    const uint32_t L =
-        static_cast<uint32_t>(FmhaFwdFirstLane(FmhaFwdLinearWorkgroupId(grid, block)));
-    const uint32_t cluster_id   = L >> kHcShift;
-    const uint32_t w_in_cluster = L & (kHc - 1u);
-    const uint32_t total_c      = (B * H * T) >> kHcShift;
-    const uint32_t R_c          = R >> kHcShift;
-    const uint32_t HKV          = FmhaFwdIsPow2U32(R) ? (H >> FmhaFwdCtzU32(R)) : (H / R);
-    const uint32_t G_c          = T * R_c;
+    // 2D hardware cluster indexing: ClusterSize = dim3(hc_head, hc_q, 1) on grid (H, T, B).
+    // Reduces identically to (L >> hc_shift, L & (hc - 1), 0) whenever hc_q == 1.
+    const uint32_t bx         = static_cast<uint32_t>(FmhaFwdFirstLane(block.head));
+    const uint32_t by         = static_cast<uint32_t>(FmhaFwdFirstLane(block.tile));
+    const uint32_t bz         = static_cast<uint32_t>(FmhaFwdFirstLane(block.batch));
+    const uint32_t H_c        = H >> hc_head_shift;
+    const uint32_t T_c        = T >> hc_q_shift;
+    const uint32_t cluster_id = (bx >> hc_head_shift) + H_c * ((by >> hc_q_shift) + T_c * bz);
+    const uint32_t w_head     = bx & (hc_head - 1u);
+    const uint32_t w_q        = by & (hc_q - 1u);
+    const uint32_t total_c    = (B * H * T) >> hc_shift;
+    const uint32_t R_c        = R >> hc_head_shift;
+    const uint32_t HKV        = FmhaFwdIsPow2U32(R) ? (H >> FmhaFwdCtzU32(R)) : (H / R);
+    const uint32_t G_c        = T_c * R_c;
 
     uint32_t stream_c = cluster_id;
-    if constexpr(!HasMask)
+    const bool use_causal_xcc_pack =
+        HasMask && features.double_q_tiles && features.unrestricted_causal && (hc_head < 4u);
+    if(!HasMask || use_causal_xcc_pack)
     {
-        constexpr uint32_t kClustersPerWave      = Config::kTargetCus >> kHcShift;
-        constexpr uint32_t kClustersPerWaveShift = FmhaFwdCtzU32(kClustersPerWave);
-        constexpr uint32_t kClustersPerXcc       = Config::kCusPerXcc >> kHcShift;
-        constexpr uint32_t kClustersPerXccShift  = FmhaFwdCtzU32(kClustersPerXcc);
-        const uint32_t full_wave_c_end           = total_c & ~(kClustersPerWave - 1u);
+        const uint32_t clusters_per_wave       = Config::kTargetCus >> hc_shift;
+        const uint32_t clusters_per_wave_shift = FmhaFwdCtzU32(clusters_per_wave);
+        const uint32_t clusters_per_xcc        = Config::kCusPerXcc >> hc_shift;
+        const uint32_t clusters_per_xcc_shift  = FmhaFwdCtzU32(clusters_per_xcc);
+        const uint32_t full_wave_c_end         = total_c & ~(clusters_per_wave - 1u);
         // CanMapFmhaFwdM256StreamOrder<false> already enforces G >= kTargetCus. Group mode packs
         // physical workgroups across active sequences, whereas cu_seqlen_q_ptr batch mode skips
         // XCC chunk packing so padded empty high-q_ord chunks cannot imbalance XCCs.
-        const bool can_pack_xcc_waves = IsGroupMode || features.uniform_lengths;
+        // Unclustered hc1 dual-Q grids with small per-KV-head tiles (G_c <= 64, e.g. 4K/8K/16K
+        // MHA with H%4!=0) skip XCC-packing so 32 unclustered CUs per XCC do not hammer a single
+        // BSHD head's GL2C channels (hardware 8-XCC round-robin spreads each head across 8 XCCs).
+        const bool skip_hc1_hotspot = (hc == 1u) && features.double_q_tiles && (G_c <= 64u);
+        const bool can_pack_xcc_waves =
+            !skip_hc1_hotspot && (IsGroupMode || features.uniform_lengths);
         if(features.enable_256cu_wgp_l2 && can_pack_xcc_waves && cluster_id < full_wave_c_end)
         {
-            const uint32_t super    = cluster_id >> kClustersPerWaveShift;
+            const uint32_t super    = cluster_id >> clusters_per_wave_shift;
             const uint32_t xcc      = cluster_id & Config::kXccMask;
-            const uint32_t c_in_xcc = (cluster_id >> Config::kXccShift) & (kClustersPerXcc - 1u);
+            const uint32_t c_in_xcc = (cluster_id >> Config::kXccShift) & (clusters_per_xcc - 1u);
             const uint32_t lx       = Config::DecodeLogicalXcc(xcc);
-            stream_c = (super << kClustersPerWaveShift) | (lx << kClustersPerXccShift) | c_in_xcc;
+            const uint32_t four_wave_c = clusters_per_wave << 2u;
+            const uint32_t full_4w_end = total_c & ~(four_wave_c - 1u);
+            if(hc > 1u && T <= 64u && hc_head < 4u && clusters_per_xcc >= 4u &&
+               G_c > (clusters_per_xcc >> 2u) && cluster_id < full_4w_end)
+            {
+                const uint32_t super_grp = super >> 2u;
+                const uint32_t w_in_grp  = super & 3u;
+                const uint32_t sub_shift = clusters_per_xcc_shift - 2u;
+                const uint32_t sub_mask  = (1u << sub_shift) - 1u;
+                const uint32_t slot_h    = c_in_xcc >> sub_shift;
+                const uint32_t sub       = c_in_xcc & sub_mask;
+                stream_c                 = (super_grp << (clusters_per_wave_shift + 2u)) |
+                           (lx << (clusters_per_xcc_shift + 2u)) |
+                           (slot_h << clusters_per_xcc_shift) | (w_in_grp << sub_shift) | sub;
+            }
+            else if(hc > 1u && T <= 64u && hc_head < 4u && clusters_per_xcc >= 2u &&
+                    G_c > (clusters_per_xcc >> 1u) &&
+                    cluster_id < (total_c & ~((clusters_per_wave << 1u) - 1u)))
+            {
+                const uint32_t rem_super  = (cluster_id - full_4w_end) >> clusters_per_wave_shift;
+                const uint32_t sub_shift2 = clusters_per_xcc_shift - 1u;
+                const uint32_t sub_mask2  = (1u << sub_shift2) - 1u;
+                const uint32_t slot_h2    = c_in_xcc >> sub_shift2;
+                const uint32_t sub2       = c_in_xcc & sub_mask2;
+                stream_c                  = full_4w_end + ((lx << (clusters_per_xcc_shift + 1u)) |
+                                          (slot_h2 << clusters_per_xcc_shift) |
+                                          (rem_super << sub_shift2) | sub2);
+            }
+            else
+            {
+                stream_c =
+                    (super << clusters_per_wave_shift) | (lx << clusters_per_xcc_shift) | c_in_xcc;
+            }
         }
     }
 
-    const uint32_t kv_stream = stream_c / G_c;
-    uint32_t local_c         = stream_c - kv_stream * G_c;
+    const bool g_pow2        = FmhaFwdIsPow2U32(G_c);
+    const uint32_t kv_stream = g_pow2 ? (stream_c >> FmhaFwdCtzU32(G_c)) : (stream_c / G_c);
+    uint32_t local_c         = g_pow2 ? (stream_c & (G_c - 1u)) : (stream_c - kv_stream * G_c);
     if constexpr(HasMask)
     {
-        if(features.enable_256cu_wgp_l2 && ((local_c & 8u) != 0u) && ((local_c | 7u) < G_c))
+        if(!use_causal_xcc_pack && features.enable_256cu_wgp_l2 && ((local_c & 8u) != 0u) &&
+           ((local_c | 7u) < G_c))
             local_c ^= 7u;
     }
-    const uint32_t q_ord       = local_c / R_c;
-    const uint32_t gqa_cluster = local_c - q_ord * R_c;
-    const uint32_t q_tile      = HasMask ? (T - 1u - q_ord) : q_ord;
-    const uint32_t batch       = kv_stream / HKV;
-    const uint32_t kv_head     = kv_stream - batch * HKV;
-    const uint32_t head        = kv_head * R + (gqa_cluster << kHcShift) + w_in_cluster;
+    const bool rc_pow2         = FmhaFwdIsPow2U32(R_c);
+    const uint32_t q_c         = rc_pow2 ? (local_c >> FmhaFwdCtzU32(R_c)) : (local_c / R_c);
+    const uint32_t gqa_cluster = rc_pow2 ? (local_c & (R_c - 1u)) : (local_c - q_c * R_c);
+    const uint32_t q_c_ord     = HasMask ? (T_c - 1u - q_c) : q_c;
+    const uint32_t q_tile      = (q_c_ord << hc_q_shift) + w_q;
+    uint32_t batch             = 0u;
+    uint32_t kv_head           = kv_stream;
+    if(B != 1u)
+    {
+        const bool hkv_pow2 = FmhaFwdIsPow2U32(HKV);
+        batch               = hkv_pow2 ? (kv_stream >> FmhaFwdCtzU32(HKV)) : (kv_stream / HKV);
+        kv_head             = hkv_pow2 ? (kv_stream & (HKV - 1u)) : (kv_stream - batch * HKV);
+    }
+    const uint32_t head = kv_head * R + (gqa_cluster << hc_head_shift) + w_head;
     return {
         static_cast<index_t>(q_tile), 0, static_cast<index_t>(head), static_cast<index_t>(batch)};
 }
@@ -768,6 +851,33 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
     }
     if constexpr(HeadCluster > 1)
     {
+        if(features.cluster_q > 1u && grid.num_v_tiles == 1)
+        {
+            const uint32_t hc            = (features.cluster_size > 0u)
+                                               ? static_cast<uint32_t>(features.cluster_size)
+                                               : static_cast<uint32_t>(HeadCluster);
+            const uint32_t hc_shift      = FmhaFwdCtzU32(hc);
+            const uint32_t hc_q          = static_cast<uint32_t>(features.cluster_q);
+            const uint32_t hc_q_shift    = FmhaFwdCtzU32(hc_q);
+            const uint32_t hc_head       = hc >> hc_q_shift;
+            const uint32_t hc_head_shift = hc_shift - hc_q_shift;
+            const uint32_t T       = static_cast<uint32_t>(FmhaFwdFirstLane(grid.num_qv_tiles));
+            const uint32_t bx      = static_cast<uint32_t>(FmhaFwdFirstLane(block.head));
+            const uint32_t by      = static_cast<uint32_t>(FmhaFwdFirstLane(block.tile));
+            const uint32_t bz      = static_cast<uint32_t>(FmhaFwdFirstLane(block.batch));
+            const uint32_t T_c     = T >> hc_q_shift;
+            const uint32_t q_c     = by >> hc_q_shift;
+            const uint32_t h_c     = bx >> hc_head_shift;
+            const uint32_t w_head  = bx & (hc_head - 1u);
+            const uint32_t w_q     = by & (hc_q - 1u);
+            const uint32_t q_c_ord = HasMask ? (T_c - 1u - q_c) : q_c;
+            const uint32_t q_tile  = (q_c_ord << hc_q_shift) + w_q;
+            const uint32_t head    = (h_c << hc_head_shift) + w_head;
+            return FmhaFwdBroadcastTileIndex({static_cast<index_t>(q_tile),
+                                              0,
+                                              static_cast<index_t>(head),
+                                              static_cast<index_t>(bz)});
+        }
         // Hardware groups HeadCluster consecutive block.head values along grid.x into one cluster
         // sharing (block.tile, block.batch). Never fall through to HeadMajor, BhsdXcd, GridXcd,
         // or GroupKvHeadSwizzle, which would break cluster (batch, kv_head, q_tile) purity.

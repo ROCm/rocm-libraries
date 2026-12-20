@@ -537,9 +537,10 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_TRUE((P::template IsSupportedProblem<GenericWindowProblem>()));
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<SimplifiedMaskedProblem>()), 3);
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<GenericCausalProblem>()), 3);
-    EXPECT_FALSE((P::template UseM256UnifiedUnroll3<SimplifiedMaskedProblem>()));
-    EXPECT_FALSE((P::template UseM256UnifiedUnroll3<GenericCausalProblem>()));
-    EXPECT_FALSE((P::template UseM256UnifiedUnroll3<GenericWindowProblem>()));
+    EXPECT_EQ((P::template UseM256UnifiedUnroll3<SimplifiedMaskedProblem>()),
+              kExpectUnifiedWithLse);
+    EXPECT_EQ((P::template UseM256UnifiedUnroll3<GenericCausalProblem>()), kExpectUnifiedWithLse);
+    EXPECT_EQ((P::template UseM256UnifiedUnroll3<GenericWindowProblem>()), kExpectUnifiedWithLse);
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<SimplifiedMaskedProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericCausalProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericWindowProblem>()));

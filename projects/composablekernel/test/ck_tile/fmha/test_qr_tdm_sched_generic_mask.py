@@ -6,14 +6,14 @@
 The default codegen emits SimplifiedGenericAttentionMask kernels; generate.py -m generic
 emits the same pipelines with GenericAttentionMask. The dedicated generic-forward suites
 numerically check the masked (mc/mg) D64/D128/D192 M128 instances and the masked (mc) plus
-unmasked (nmask) D128 M256xN128 instances (test_qr_tdm_sched_generic_fwd), as well as the
+unmasked (nmask) D128 M128xN256 instances (test_qr_tdm_sched_generic_fwd), as well as the
 masked group-mode M64 instances (test_qr_tdm_sched_generic_m64_fwd). This module generates
 the -m generic qr_tdm_sched blobs, runs device-side semantic analysis (-fsyntax-only) on
 one blob per pipeline path across the remaining generic specializations, and runs full
 device codegen compiles (--offload-device-only -c: -O3 -UNDEBUG with CK top-level flags,
 plus builds omitting CK's top-level -amdgpu-function-calls=false / -amdgpu-early-inline-all
 flags at -O3, -Os, -UNDEBUG, -O1, and -O0 across generic NoMask/CausalMask and default
-SimplifiedGenericAttentionMask M256 blobs) to guard debug assertions and SGPR inline-asm
+SimplifiedGenericAttentionMask M128xN256 blobs) to guard debug assertions and SGPR inline-asm
 operands through register allocation. No GPU work is launched.
 """
 
@@ -49,29 +49,33 @@ _SELECTED_BLOBS = {
         r"^fmha_fwd_d128_bf16_batch_b128x128x.*_nbias_mg_lse_",
         "GenericMask",
     ),
-    "d128_m256_batch_causal": (
-        r"^fmha_fwd_d128_bf16_batch_b256x128x.*_nbias_mc_lse_",
+    "d128_m128n256_batch_causal": (
+        r"^fmha_fwd_d128_bf16_batch_b128x256x.*_o1_qr_tdm_sched_.*_nbias_mc_lse_",
         "CausalMask",
     ),
-    "d128_m256_group_causal": (
-        r"^fmha_fwd_d128_bf16_group_b256x128x.*_nbias_mc_lse_",
+    "d128_m128n256_group_causal": (
+        r"^fmha_fwd_d128_bf16_group_b128x256x.*_o1_qr_tdm_sched_.*_nbias_mc_lse_",
         "CausalMask",
     ),
-    "d128_m256_batch_unmasked": (
-        r"^fmha_fwd_d128_bf16_batch_b256x128x.*_nbias_nmask_lse_",
+    "d128_m128n256_batch_unmasked": (
+        r"^fmha_fwd_d128_bf16_batch_b128x256x.*_o1_qr_tdm_sched_.*_nbias_nmask_lse_",
         "NoMask",
     ),
-    "d128_m256_group_unmasked": (
-        r"^fmha_fwd_d128_bf16_group_b256x128x.*_nbias_nmask_lse_",
+    "d128_m128n256_group_unmasked": (
+        r"^fmha_fwd_d128_bf16_group_b128x256x.*_o1_qr_tdm_sched_.*_nbias_nmask_lse_",
         "NoMask",
     ),
-    "d128_m256_fp16_unmasked_nlse": (
-        r"^fmha_fwd_d128_fp16_batch_b256x128x.*_nbias_nmask_nlse_",
+    "d128_m128n256_fp16_unmasked_nlse": (
+        r"^fmha_fwd_d128_fp16_batch_b128x256x.*_o1_hc4_qr_tdm_sched_.*_nbias_nmask_nlse_",
         "NoMask",
     ),
-    "d128_m256_fp16_unmasked_lse": (
-        r"^fmha_fwd_d128_fp16_batch_b256x128x.*_nbias_nmask_lse_",
+    "d128_m128n256_fp16_unmasked_lse": (
+        r"^fmha_fwd_d128_fp16_batch_b128x256x.*_o1_qr_tdm_sched_.*_nbias_nmask_lse_",
         "NoMask",
+    ),
+    "d128_m128n128_o2_fp16_causal": (
+        r"^fmha_fwd_d128_fp16_batch_b128x128x.*_o2_qr_tdm_sched_.*_nbias_mc_lse_",
+        "CausalMask",
     ),
     "d128_m128_batch_unmasked": (
         r"^fmha_fwd_d128_bf16_batch_b128x128x.*_nbias_nmask_lse_",
@@ -291,23 +295,26 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
     def test_d128_countdown_window(self):
         self.check("d128_countdown_window")
 
-    def test_d128_m256_batch_causal(self):
-        self.check("d128_m256_batch_causal")
+    def test_d128_m128n256_batch_causal(self):
+        self.check("d128_m128n256_batch_causal")
 
-    def test_d128_m256_group_causal(self):
-        self.check("d128_m256_group_causal")
+    def test_d128_m128n256_group_causal(self):
+        self.check("d128_m128n256_group_causal")
 
-    def test_d128_m256_batch_unmasked(self):
-        self.check("d128_m256_batch_unmasked")
+    def test_d128_m128n256_batch_unmasked(self):
+        self.check("d128_m128n256_batch_unmasked")
 
-    def test_d128_m256_group_unmasked(self):
-        self.check("d128_m256_group_unmasked")
+    def test_d128_m128n256_group_unmasked(self):
+        self.check("d128_m128n256_group_unmasked")
 
-    def test_d128_m256_fp16_unmasked_nlse(self):
-        self.check("d128_m256_fp16_unmasked_nlse")
+    def test_d128_m128n256_fp16_unmasked_nlse(self):
+        self.check("d128_m128n256_fp16_unmasked_nlse")
 
-    def test_d128_m256_fp16_unmasked_lse(self):
-        self.check("d128_m256_fp16_unmasked_lse")
+    def test_d128_m128n256_fp16_unmasked_lse(self):
+        self.check("d128_m128n256_fp16_unmasked_lse")
+
+    def test_d128_m128n128_o2_fp16_causal(self):
+        self.check("d128_m128n128_o2_fp16_causal")
 
     def test_d128_m128_batch_unmasked(self):
         self.check("d128_m128_batch_unmasked")
@@ -377,14 +384,14 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         )
         self._assert_compile_ok(self.compile_blob(sink_src))
 
-    def test_m256_unmasked_non_ndebug_codegen(self):
+    def test_m128n256_unmasked_non_ndebug_codegen(self):
         if not self.gpu_target.startswith("gfx125"):
             self.skipTest(
-                f"M256 wave-uniform ballot assert check is gfx125-specific ({self.gpu_target})"
+                f"M128xN256 non-NDEBUG codegen check is gfx125-specific ({self.gpu_target})"
             )
-        obj_out = self.blob_dir / "d128_m256_batch_unmasked_non_ndebug.o"
+        obj_out = self.blob_dir / "d128_m128n256_batch_unmasked_non_ndebug.o"
         argv = self._build_device_compile_argv(
-            self.selected["d128_m256_batch_unmasked"],
+            self.selected["d128_m128n256_batch_unmasked"],
             extra_flags=(
                 "-O3",
                 "-UNDEBUG",
@@ -398,14 +405,14 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         )
         self._assert_compile_ok(self._run_device_compile(argv), obj_out)
 
-    def test_m256_codegen_without_no_function_calls(self):
+    def test_m128n256_codegen_without_no_function_calls(self):
         if not self.gpu_target.startswith("gfx125"):
             self.skipTest(
-                f"M256 SGPR inline-asm codegen check is gfx125-specific ({self.gpu_target})"
+                f"M128xN256 SGPR inline-asm codegen check is gfx125-specific ({self.gpu_target})"
             )
-        # Also generate one default-shipping SimplifiedGenericAttentionMask M256 masked blob
+        # Also generate one default-shipping SimplifiedGenericAttentionMask M128xN256 masked blob
         # so the regression matrix covers both -m generic and shipping -m simplified paths.
-        simp_dir = self.blob_dir / "simplified_m256"
+        simp_dir = self.blob_dir / "simplified_m128n256"
         simp_dir.mkdir(exist_ok=True)
         example = self.ck_root / "example" / "ck_tile" / "01_fmha"
         gen_argv = [
@@ -418,7 +425,7 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
             "--optdim",
             "128",
             "--filter",
-            "*bf16_batch_b256x128*qr_tdm_sched*nbias_mask_lse*",
+            "*bf16_batch_b128x256*o1_hc4_qr_tdm_sched*nbias_mask_lse*",
             "-m",
             "simplified",
             "--output_dir",
@@ -453,37 +460,37 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         # and default-shipping SimplifiedGenericAttentionMask (-O1).
         cases = (
             (
-                self.selected["d128_m256_batch_unmasked"],
+                self.selected["d128_m128n256_batch_unmasked"],
                 ("-O3", "-DNDEBUG"),
                 "unmasked_o3_ndebug",
             ),
             (
-                self.selected["d128_m256_group_unmasked"],
+                self.selected["d128_m128n256_group_unmasked"],
                 ("-Os", "-DNDEBUG"),
                 "group_unmasked_os_ndebug",
             ),
             (
-                self.selected["d128_m256_group_unmasked"],
+                self.selected["d128_m128n256_group_unmasked"],
                 ("-O0", "-DNDEBUG"),
                 "group_unmasked_o0_ndebug",
             ),
             (
-                self.selected["d128_m256_batch_causal"],
+                self.selected["d128_m128n256_batch_causal"],
                 ("-O3", "-UNDEBUG"),
                 "causal_o3_undebug",
             ),
             (
-                self.selected["d128_m256_batch_causal"],
+                self.selected["d128_m128n256_batch_causal"],
                 ("-Os", "-DNDEBUG"),
                 "causal_os_ndebug",
             ),
             (
-                self.selected["d128_m256_batch_causal"],
+                self.selected["d128_m128n256_batch_causal"],
                 ("-O1", "-DNDEBUG"),
                 "causal_o1_ndebug",
             ),
             (
-                self.selected["d128_m256_batch_causal"],
+                self.selected["d128_m128n256_batch_causal"],
                 ("-O0", "-DNDEBUG"),
                 "causal_o0_ndebug",
             ),
