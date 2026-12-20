@@ -80,6 +80,7 @@ from builders.common.convolution_backward_data import (
 )
 from dispatch.grouped_convolution import (
     ConvGroupedRequest,
+    launch_plan_for,
     registered_conv_grouped_instances,
 )
 from kernels.conv import aot_jobs, direct_aot_jobs
@@ -731,6 +732,71 @@ def test_a_patch_plan_zero_fills_only_between_patches(arch, catalog):
         full = all((h, w) in written for h in range(p.Hi) for w in range(p.Wi))
         assert full != gaps
         assert plan.zero_dx == gaps
+
+
+#: Problems whose records cover dX and problems whose records leave rows or columns
+#: of it out: a stride inside and past the filter, a strided dilation, patch
+#: embeddings that tile dX, leave gaps, or stop short of an odd extent.
+_ZERO_FILL_PROBLEMS = [
+    _p(2, 15, 15, 32, 48, 3, 3, s=(2, 2), p=(1, 1)),
+    _p(1, 9, 11, 24, 32, 1, 1, s=(3, 3)),
+    _p(1, 11, 9, 16, 24, 3, 3, s=(2, 2), d=(2, 2)),
+    _p(2, 64, 64, 3, 64, 4, 4, s=(4, 4)),
+    _p(2, 9, 17, 8, 32, 2, 2, s=(2, 2)),
+    _p(2, 28, 28, 64, 128, 1, 1, s=(2, 2), dtype="bf16"),
+    _p(2, 30, 30, 64, 64, 4, 4, s=(5, 5), dtype="bf16"),
+]
+
+
+def test_the_dispatchers_plan_zeroes_dx_where_this_plan_does(arch):
+    """Two plans launch one binary: this adapter's, which the native pack ports, and
+    the dispatcher's (``launch_plan_for``), which the dispatch benchmark and every
+    caller of the dispatcher run. They zero dX on the same problems (``zero_dx`` and
+    ``ConvLaunchPlan.zero_outputs``): a plan that does not leaves the rows and
+    columns the records skip, where the gradient is zero, as they were."""
+    seen = set()
+    for instance in registered_conv_grouped_instances(arch, direction="dgrad"):
+        identity = instance.identity
+        spec = _spec(identity)
+        for problem in _ZERO_FILL_PROBLEMS:
+            plan, _ = conv_dgrad_aot_plan(spec, problem)
+            if plan is None:
+                continue
+            request = ConvGroupedRequest(
+                N=problem.N,
+                C=problem.C,
+                K=problem.K,
+                Hi=problem.Hi,
+                Wi=problem.Wi,
+                Y=problem.Y,
+                X=problem.X,
+                G=problem.groups,
+                stride_h=problem.sH,
+                stride_w=problem.sW,
+                pad_h=problem.pH,
+                pad_w=problem.pW,
+                dilation_h=problem.dH,
+                dilation_w=problem.dW,
+                arch=arch,
+                dtype=problem.dtype,
+                direction="dgrad",
+            )
+            dispatched = launch_plan_for(request, instance)
+            assert dispatched.zero_outputs == (("dx",) if plan.zero_dx else ()), (
+                identity.label(),
+                problem,
+            )
+            form = (
+                "direct" if identity.is_direct else "patch" if spec.patch else "tilde"
+            )
+            seen.add((form, plan.zero_dx))
+    # Both answers for each implicit-GEMM form the arch ships; no direct pipeline
+    # leaves dX to the caller (gfx1250 serves patch embeddings with a direct kernel).
+    expected = {("tilde", False), ("tilde", True)}
+    if arch in _MFMA_ARCHES:
+        expected |= {("patch", False), ("patch", True)}
+    assert {s for s in seen if s[0] != "direct"} == expected
+    assert ("direct", True) not in seen
 
 
 def _covered_by_marking(extent: int, runs) -> bool:

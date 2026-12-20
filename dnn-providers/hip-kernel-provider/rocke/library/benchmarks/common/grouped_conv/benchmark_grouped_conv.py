@@ -860,8 +860,10 @@ def _run_case(args, cache, problem, dtype: str, sel) -> int:
                     continue
 
                 def run(bound=bound, zero=plan.zero_workspaces + plan.zero_outputs):
-                    # A wgrad plan accumulates into these: cleared every run,
-                    # as the product plan does (and timed with it).
+                    # A wgrad plan accumulates into these and a dgrad plan
+                    # whose records leave dX rows out stores only part of dX:
+                    # cleared every run, as the product plan does (and timed
+                    # with it).
                     for name in zero:
                         rt.memset_async(ptrs[name], 0, sizes[name], 0)
                     for launch in bound:
