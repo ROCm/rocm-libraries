@@ -129,6 +129,8 @@ _CONV_MODULE_PREFIXES = (
     "dispatch.grouped_convolution",
     "dispatch.conv",
     "benchmarks.common.grouped_conv",
+    "benchmarks.common.direct_kernel_sweep",
+    "tests._direct_nchw_numeric",
 )
 # The implicit-GEMM builders and the direction each builds.
 _IMPLICIT_GEMM_BUILDERS = {
@@ -313,7 +315,9 @@ def conv_test_files(tests: Path = TESTS) -> list[str]:
 
 def _imports_conv(source: str) -> bool:
     """Whether a line-start ``import``/``from`` names a conv module: one of
-    :data:`_CONV_MODULE_PREFIXES`, or a benchmark module with a conv token."""
+    :data:`_CONV_MODULE_PREFIXES`, or a benchmark or test helper module with a
+    conv token in any part of its name (``benchmarks.common.conv_blocks.stats``,
+    ``tests._direct_conv_numeric``)."""
     for line in source.splitlines():
         words = line.replace(",", " ").split()
         if len(words) < 2 or words[0] not in ("import", "from"):
@@ -326,8 +330,10 @@ def _imports_conv(source: str) -> bool:
         for module in modules:
             if (module + ".").startswith(_CONV_MODULE_PREFIXES):
                 return True
-            last = module.rsplit(".", 1)[-1].split("_")
-            if module.startswith("benchmarks.") and set(last) & set(_CONV_NAME_TOKENS):
+            tokens = module.replace(".", "_").split("_")
+            if module.startswith(("benchmarks.", "tests.")) and set(tokens) & set(
+                _CONV_NAME_TOKENS
+            ):
                 return True
     return False
 

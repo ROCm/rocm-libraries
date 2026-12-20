@@ -188,12 +188,22 @@ def test_conv_test_files_are_found_by_name_or_by_import(tmp_path):
         "test_uses.py": "    from kernels.common import conv_abi\n",
         "test_bench.py": "from benchmarks.common import benchmark_implicit_gemm_conv as B\n",
         "test_gdn.py": "from kernels.common.gdn_short_conv import build\n",
+        # A conv token deeper in a benchmark module's path, a conv helper of
+        # tests/, and the direct sweep.
+        "test_blocks.py": "import benchmarks.common.conv_blocks.stats as stats\n",
+        "test_helper.py": "from tests._direct_conv_numeric import check\n",
+        "test_nchw.py": "from tests._direct_nchw_numeric import run\n",
+        "test_sweep.py": "from benchmarks.common.direct_kernel_sweep import tol\n",
     }
     for name, text in sources.items():
         (tmp_path / name).write_text(text)
     assert cov.conv_test_files(tmp_path) == [
         "test_bench.py",
+        "test_blocks.py",
         "test_conv_x.py",
+        "test_helper.py",
+        "test_nchw.py",
+        "test_sweep.py",
         "test_uses.py",
     ]
 
