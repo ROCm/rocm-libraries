@@ -57,15 +57,35 @@ def _selected_instances() -> list[ci.ConvInstance]:
 INSTANCES = _selected_instances()
 
 
-def _tolerance(instance: ci.ConvInstance) -> float:
-    """The ``--verify`` bound of the instance's family and dtype."""
+#: Bounds tighter than the drivers' ``--verify`` one, by (arch, input dtype,
+#: output storage dtype), where the error of every instance was measured.
+#: The reference takes the stored inputs, so what is left is the output's
+#: rounding and the accumulation order: on gfx950, under the CI compiler and
+#: the system one, every fp16-output instance sits more than ten times below
+#: 1e-2 and every fp32-output one (the direct wgrad families' fp32 dW) more
+#: than ten times below 1e-5, while 5e-2 passes an element a few percent off.
+#: bf16 outputs keep the ``--verify`` bound: their worst instances (split-K
+#: wgrad, which rounds at every partial add) are within ten times of it.
+LOCAL_BOUNDS = {
+    ("gfx950", "fp16", "fp16"): 1e-2,
+    ("gfx950", "fp16", "fp32"): 1e-5,
+    ("gfx950", "bf16", "fp32"): 1e-5,
+}
+
+
+def _tolerance(instance: ci.ConvInstance, output_dtype: str) -> float:
+    """The ``--verify`` bound of the instance's family and dtype, or the
+    tighter :data:`LOCAL_BOUNDS` one for an output of ``output_dtype``."""
     if instance.identity.is_direct:
         from benchmarks.common.direct_kernel_sweep import direct_verify_tol
 
-        return direct_verify_tol(instance.dtype, instance.arch)
-    from benchmarks.common.benchmark_implicit_gemm_conv import verify_tol
+        bound = direct_verify_tol(instance.dtype, instance.arch)
+    else:
+        from benchmarks.common.benchmark_implicit_gemm_conv import verify_tol
 
-    return verify_tol(instance.dtype, instance.arch)
+        bound = verify_tol(instance.dtype, instance.arch)
+    local = LOCAL_BOUNDS.get((instance.arch, instance.dtype, output_dtype), bound)
+    return min(bound, local)
 
 
 def _reproduce(instance: ci.ConvInstance) -> str:
@@ -82,10 +102,17 @@ def test_instance_matches_reference(instance):
 
     current_device_arch_in((instance.arch,), subject=instance.id)
     shapes = ci.smallest_shapes(instance)
-    tol = _tolerance(instance)
     failures = []
     for shape in shapes:
-        verdict = ci.check(instance, shape, tol=tol)
+        built = ci.build(instance, shape)
+        inputs = ci.make_inputs(instance, shape)
+        got = ci.run(ci.compile(built), inputs)
+        out = built.plan.buffer_dtypes.get(ci.output_buffer(built), instance.dtype)
+        verdict = ci.compare(
+            got,
+            ci.reference(instance, shape, inputs),
+            tol=_tolerance(instance, out),
+        )
         if not verdict.passed:
             failures.append(f"{shape.short()}: {verdict.why}")
     assert not failures, (
@@ -183,3 +210,15 @@ def test_second_shape_reaches_past_the_first_tile():
     inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
     s = ci.smallest_shapes(inst)[-1]
     assert s.Hi > json.loads(inst.identity.knobs)["block_h"], s.short()
+
+
+def test_local_bounds_tighten_the_verify_bound_only():
+    """fp16 and fp32 outputs on gfx950 are held to the measured bound; bf16,
+    and every arch not measured, keep the drivers' ``--verify`` bound."""
+    fp16 = _first("gfx950", "fwd", "implicit_gemm", lambda i: i.dtype == "fp16")
+    bf16 = _first("gfx950", "fwd", "implicit_gemm", lambda i: i.dtype == "bf16")
+    assert _tolerance(fp16, "fp16") == 1e-2
+    assert _tolerance(fp16, "fp32") == 1e-5
+    assert _tolerance(bf16, "bf16") == 5e-2
+    other = _first("gfx942", "fwd", "implicit_gemm", lambda i: i.dtype == "fp16")
+    assert _tolerance(other, "fp16") == 5e-2
