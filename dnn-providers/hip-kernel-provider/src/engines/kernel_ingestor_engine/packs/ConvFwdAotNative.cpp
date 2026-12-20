@@ -83,6 +83,10 @@ struct Engine
     /// Whether the engine launches direct_depthwise_win: its Toeplitz MFMA form is
     /// gfx950-only, so the gfx942 engine refuses a win kernel its packs might carry.
     bool windowedDepthwise;
+    /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW input as
+    /// a 1x1 conv on C * H * W channels (conv_aot::fullWindowView): on until the engine's
+    /// own kernels have been checked on that view.
+    bool fullWindowView;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -106,6 +110,7 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                64,
                                "hipkernel:Gfx950ConvFwdAot",
                                true,
+                               true,
                                "hipkernel.gfx950_conv_fwd_aot.graph_match",
                                "hipkernel.gfx950_conv_fwd_aot.kernel_match",
                                "hipkernel.gfx950_conv_fwd_aot.score",
@@ -119,6 +124,7 @@ constexpr Engine GFX950_ENGINE{"gfx950",
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
                                "hipkernel:Gfx942ConvFwdAot",
+                               false,
                                false,
                                "hipkernel.gfx942_conv_fwd_aot.graph_match",
                                "hipkernel.gfx942_conv_fwd_aot.kernel_match",
@@ -134,6 +140,7 @@ constexpr Engine GFX942_ENGINE{"gfx942",
 constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 32,
                                 "hipkernel:Gfx1250ConvFwdAot",
+                                false,
                                 false,
                                 "hipkernel.gfx1250_conv_fwd_aot.graph_match",
                                 "hipkernel.gfx1250_conv_fwd_aot.kernel_match",
@@ -300,8 +307,8 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     }
     // Each operand packed NHWC or NCHW (W as KYXC or KCYX), the latter through an NHWC
     // copy (conv_nchw).
-    const auto xLayout = packedLayout(x);
-    const auto wLayout = packedLayout(w);
+    auto xLayout = packedLayout(x);
+    auto wLayout = packedLayout(w);
     const auto yLayout = packedLayout(y);
     if(!xLayout || !wLayout || !yLayout)
     {
@@ -323,15 +330,44 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     {
         return std::nullopt;
     }
+    // A filter covering the whole unpadded X is a 1x1 conv on C * H * W channels (a view of
+    // the same bytes, no copy).
+    int64_t channels = xDims->Get(1);
+    int64_t hi = xDims->Get(2);
+    int64_t wi = xDims->Get(3);
+    int64_t fy = wDims->Get(2);
+    int64_t fx = wDims->Get(3);
+    int64_t strideH = attributes.stride()->Get(0);
+    int64_t strideW = attributes.stride()->Get(1);
+    if(E.fullWindowView
+       && conv_aot::fullWindowView(channels,
+                                   hi,
+                                   wi,
+                                   channelsPerGroup,
+                                   fy,
+                                   fx,
+                                   attributes.pre_padding()->Get(0),
+                                   attributes.pre_padding()->Get(1),
+                                   attributes.dilation()->Get(0),
+                                   attributes.dilation()->Get(1),
+                                   conv_aot::hasPackedStrides(x, conv_aot::Layout::NCHW),
+                                   conv_aot::hasPackedStrides(w, conv_aot::Layout::NCHW),
+                                   true))
+    {
+        channels *= hi * wi;
+        hi = wi = fy = fx = 1;
+        strideH = strideW = 1;
+        xLayout = wLayout = conv_aot::Layout::NHWC;
+    }
     const conv::Problem problem{xDims->Get(0),
-                                xDims->Get(1),
+                                channels,
                                 wDims->Get(0),
-                                xDims->Get(2),
-                                xDims->Get(3),
-                                wDims->Get(2),
-                                wDims->Get(3),
-                                attributes.stride()->Get(0),
-                                attributes.stride()->Get(1),
+                                hi,
+                                wi,
+                                fy,
+                                fx,
+                                strideH,
+                                strideW,
                                 attributes.pre_padding()->Get(0),
                                 attributes.pre_padding()->Get(1),
                                 attributes.dilation()->Get(0),

@@ -810,6 +810,45 @@ TEST(TestGfx950ConvFwdAotGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLay
     EXPECT_FALSE(matchesGraph(GFX950_CONV_FWD_AOT, fixture.context()));
 }
 
+// A filter covering its whole unpadded NCHW input is the same bytes as a 1x1 conv on
+// C * H * W channels: gfx950 plans that view (NHWC layouts, so no transposes); gfx942,
+// whose kernels have not been checked on it, plans the conv as given.
+TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    auto shape = denseShape(32, 64, 7, 7);
+    shape.y = shape.x = 7;
+    shape.pH = shape.pW = 0;
+    const auto spec = withNchw(convSpec(shape), {true, true, true});
+    const auto valuesOf = [&](const PackSymbols& pack, const char* arch, const char* token) {
+        const GraphFixture fixture(buildGraph(spec), deviceProperties(arch));
+        const auto bound = matchesGraph(pack, fixture.context());
+        EXPECT_TRUE(bound) << arch;
+        return bound ? std::get<std::vector<int64_t>>(bound->at(token)) : std::vector<int64_t>{};
+    };
+    const auto viewed = valuesOf(GFX950_CONV_FWD_AOT, "gfx950", "_gfx950_conv_fwd.problem");
+    ASSERT_EQ(viewed.size(), 21U);
+    // n, c, k, hi, wi, y, x, strides, pads, dilations, groups.
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
+              (std::vector<int64_t>{2, 32 * 49, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    // X and W read as NHWC; Y (1x1 image) is NHWC either way.
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
+              (std::vector<int64_t>{0, 0, 0}));
+    const auto given = valuesOf(GFX942_FWD.pack, "gfx942", "_gfx942_conv_fwd.problem");
+    ASSERT_EQ(given.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
+              (std::vector<int64_t>{2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}));
+    EXPECT_EQ(given[18], 1);
+    // Padding, or a filter smaller than the image, is no full window.
+    auto padded = shape;
+    padded.pH = padded.pW = 1;
+    padded.h = padded.w = 5;
+    const GraphFixture fixture(buildGraph(withNchw(convSpec(padded), {true, true, true})),
+                               deviceProperties("gfx950"));
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    EXPECT_EQ(std::get<std::vector<int64_t>>(bound->at("_gfx950_conv_fwd.problem"))[4], 32);
+}
+
 // An NCHW operand runs through an NHWC copy in the caller's workspace, each copy aligned
 // to 256 bytes; a kernel serves such a graph only where the engine ships the transposes
 // in the kernel's archive.

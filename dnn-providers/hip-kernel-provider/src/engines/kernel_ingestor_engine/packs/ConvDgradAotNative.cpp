@@ -91,6 +91,10 @@ struct Engine
 {
     const dgrad::Target& target;
     std::string_view name;
+    /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW dX as a
+    /// 1x1 conv on C * H * W channels (conv_aot::fullWindowView): off until the engine's
+    /// own kernels have been checked on that view.
+    bool fullWindowView;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -104,6 +108,7 @@ struct Engine
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "hipkernel:Gfx950ConvDgradAot",
+                               true,
                                "hipkernel.gfx950_conv_dgrad_aot.graph_match",
                                "hipkernel.gfx950_conv_dgrad_aot.kernel_match",
                                "hipkernel.gfx950_conv_dgrad_aot.score",
@@ -115,6 +120,7 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                &gfx950ConvDgradAotKpackModuleCache};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
+                               false,
                                "hipkernel.gfx942_conv_dgrad_aot.graph_match",
                                "hipkernel.gfx942_conv_dgrad_aot.kernel_match",
                                "hipkernel.gfx942_conv_dgrad_aot.score",
@@ -126,6 +132,7 @@ constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                &gfx942ConvDgradAotKpackModuleCache};
 constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "hipkernel:Gfx1250ConvDgradAot",
+                                false,
                                 "hipkernel.gfx1250_conv_dgrad_aot.graph_match",
                                 "hipkernel.gfx1250_conv_dgrad_aot.kernel_match",
                                 "hipkernel.gfx1250_conv_dgrad_aot.score",
@@ -184,8 +191,8 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     const auto* w = (*tensors)[1];
     const auto* dx = (*tensors)[2];
     const auto dyLayout = packedLayout(dy);
-    const auto wLayout = packedLayout(w);
-    const auto dxLayout = packedLayout(dx);
+    auto wLayout = packedLayout(w);
+    auto dxLayout = packedLayout(dx);
     if(!dyLayout || !wLayout || !dxLayout)
     {
         return std::nullopt;
@@ -195,21 +202,54 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     const auto* dyDims = dy->dims();
     // hipDNN carries no groups attribute: a filter holding C / groups channels encodes it.
     // The layout checks above already made every extent positive.
-    const auto channelsPerGroup = wDims->Get(1);
+    auto channelsPerGroup = wDims->Get(1);
     if(dxDims->Get(1) % channelsPerGroup != 0)
     {
         return std::nullopt;
     }
     const auto groups = dxDims->Get(1) / channelsPerGroup;
+    // A filter covering the whole unpadded dX is a 1x1 conv on C * Hi * Wi channels (a view
+    // of the same bytes, no copy).
+    int64_t channels = dxDims->Get(1);
+    int64_t hi = dxDims->Get(2);
+    int64_t wi = dxDims->Get(3);
+    int64_t fy = wDims->Get(2);
+    int64_t fx = wDims->Get(3);
+    int64_t strideH = attributes.stride()->Get(0);
+    int64_t strideW = attributes.stride()->Get(1);
+    const auto view
+        = engine.fullWindowView
+              ? conv_aot::fullWindowView(channels,
+                                         hi,
+                                         wi,
+                                         channelsPerGroup,
+                                         fy,
+                                         fx,
+                                         attributes.pre_padding()->Get(0),
+                                         attributes.pre_padding()->Get(1),
+                                         attributes.dilation()->Get(0),
+                                         attributes.dilation()->Get(1),
+                                         conv_aot::hasPackedStrides(dx, conv_aot::Layout::NCHW),
+                                         conv_aot::hasPackedStrides(w, conv_aot::Layout::NCHW),
+                                         false)
+              : std::nullopt;
+    if(view)
+    {
+        channels = view->channels;
+        channelsPerGroup = view->channelsPerGroup;
+        hi = wi = fy = fx = 1;
+        strideH = strideW = 1;
+        wLayout = dxLayout = conv_aot::Layout::NHWC;
+    }
     const dgrad::Problem problem{dxDims->Get(0),
-                                 dxDims->Get(1),
+                                 channels,
                                  wDims->Get(0),
-                                 dxDims->Get(2),
-                                 dxDims->Get(3),
-                                 wDims->Get(2),
-                                 wDims->Get(3),
-                                 attributes.stride()->Get(0),
-                                 attributes.stride()->Get(1),
+                                 hi,
+                                 wi,
+                                 fy,
+                                 fx,
+                                 strideH,
+                                 strideW,
                                  attributes.pre_padding()->Get(0),
                                  attributes.pre_padding()->Get(1),
                                  attributes.dilation()->Get(0),

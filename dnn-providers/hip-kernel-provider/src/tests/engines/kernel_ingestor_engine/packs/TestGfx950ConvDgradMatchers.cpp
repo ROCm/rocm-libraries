@@ -196,6 +196,41 @@ TEST(TestGfx950ConvDgradGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayo
     }
 }
 
+// A filter covering its whole unpadded NCHW dX is the same bytes as a 1x1 conv on
+// C * H * W channels: the problem is that view, every operand NHWC. A grouped conv keeps
+// its own problem (no grouped kernel serves the view).
+TEST(TestGfx950ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    DgradShape shape;
+    shape.c = 16;
+    shape.k = 64;
+    shape.h = shape.w = shape.y = shape.x = 5;
+    shape.pH = shape.pW = 0;
+    const auto matchOf = [&](const DgradShape& s) {
+        auto spec = graphSpec(s);
+        for(auto& tensor : spec.tensors)
+        {
+            const auto& dims = tensor.dims;
+            tensor.strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
+        }
+        const GraphFixture fixture(buildGraph(spec), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+        EXPECT_TRUE(bound) << s;
+        return bound ? std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)))
+                     : std::vector<int64_t>(21, 0);
+    };
+    const auto viewed = matchOf(shape);
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
+              (std::vector<int64_t>{2, 16 * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
+              (std::vector<int64_t>{0, 0, 0}));
+    auto grouped = shape;
+    grouped.groups = 2;
+    const auto given = matchOf(grouped);
+    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
+              (std::vector<int64_t>{2, 16, 64, 5, 5, 5, 5, 1, 1, 0, 0, 1, 1, 2}));
+}
+
 // The matcher reads the 1.3.0 alignment field (the UED's sdk_version claims it): a declared
 // alignment that is a multiple of 16 bytes is served, as the 8-byte one is refused below.
 TEST(TestGfx950ConvDgradGraphMatcher, AcceptsAlignmentsThatAreMultiplesOf16Bytes)
