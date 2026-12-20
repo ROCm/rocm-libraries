@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import json
 import os
 import re
@@ -400,39 +401,280 @@ _LADDER = tuple(
 )
 
 
+def _with_dim(s: ConvShape, dim: str, v: int) -> ConvShape:
+    """``s`` with one extent set (``cpg`` / ``kpg`` per group)."""
+    if dim == "cpg":
+        return replace(s, C=v * s.G)
+    if dim == "kpg":
+        return replace(s, K=v * s.G)
+    if dim == "G":
+        return replace(s, G=v, C=s.cpg * v, K=s.kpg * v)
+    return replace(s, **{dim: v})
+
+
 def _shrink(start: ConvShape, keep) -> ConvShape:
     """A locally smallest shape below ``start`` for which ``keep`` holds:
     each extent in turn takes the smallest ladder value that keeps it, until
     none moves. ``N``, ``Hi``, ``Wi``, ``G`` and the per-group channel counts
-    shrink; the filter geometry stays the probe's."""
-
-    def with_dim(s: ConvShape, dim: str, v: int) -> ConvShape:
-        if dim == "cpg":
-            return replace(s, C=v * s.G)
-        if dim == "kpg":
-            return replace(s, K=v * s.G)
-        if dim == "G":
-            return replace(s, G=v, C=s.cpg * v, K=s.kpg * v)
-        return replace(s, **{dim: v})
-
-    def value(s: ConvShape, dim: str) -> int:
-        return getattr(s, dim)
+    shrink; the filter geometry stays ``start``'s."""
 
     shape = start
     for _ in range(4):
         moved = False
         for dim in ("N", "G", "cpg", "kpg", "Hi", "Wi"):
-            current = value(shape, dim)
+            current = getattr(shape, dim)
             for v in _LADDER:
                 if v >= current:
                     break
-                trial = with_dim(shape, dim, v)
+                trial = _with_dim(shape, dim, v)
                 if keep(trial):
                     shape, moved = trial, True
                     break
         if not moved:
             break
     return shape
+
+
+# ---------------------------------------------------------------------------
+# What the second shape has to exercise
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Rule:
+    """A property the second shape should have, so a kernel path the
+    smallest shapes never enter runs: ``holds`` judges a shape, ``grow``
+    proposes larger (or re-shaped) ones from a shape that lacks it."""
+
+    name: str
+    holds: Any
+    grow: Any
+
+
+def _grown(s: ConvShape, dims: Sequence[str], steps: int = 12) -> Iterator[ConvShape]:
+    """``s`` with one of ``dims`` raised through the next ``steps`` ladder values."""
+    for dim in dims:
+        current = getattr(s, dim)
+        for v in [v for v in _LADDER if v > current][:steps]:
+            yield _with_dim(s, dim, v)
+
+
+def _nudged(s: ConvShape, dims: Sequence[str], by: int = 3) -> Iterator[ConvShape]:
+    """``s`` with one of ``dims`` moved by 1 .. ``by`` either way."""
+    for dim in dims:
+        for d in range(1, by + 1):
+            for v in (getattr(s, dim) + d, getattr(s, dim) - d):
+                if v >= 1:
+                    yield _with_dim(s, dim, v)
+
+
+def _out_hw(s: ConvShape) -> tuple[int, int]:
+    return (
+        _out_extent(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h),
+        _out_extent(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
+    )
+
+
+def _far_pad_read(size: int, filt: int, stride: int, pad: int, dil: int) -> bool:
+    """Whether the last output's window ends on the last padding element (it
+    reads the far padding as far as the near side is padded)."""
+    return pad == 0 or (size + 2 * pad - (filt - 1) * dil - 1) % stride == 0
+
+
+#: Asymmetric geometries tried for an instance the dispatcher admits on any
+#: filter geometry (the implicit-GEMM families): stride, padding and dilation
+#: differ between the axes, so a kernel that uses one axis' value on the other
+#: is wrong somewhere.
+_ASYMMETRIC_GEOMETRIES = tuple(
+    dict(zip(("stride_h", "stride_w", "pad_h", "pad_w", "dilation_h", "dilation_w"), g))
+    for g in (
+        (2, 1, 1, 2, 1, 2),
+        (1, 2, 2, 1, 2, 1),
+        (2, 1, 1, 0, 1, 1),
+        (1, 1, 1, 0, 2, 1),
+    )
+)
+
+
+def _knobs(instance: ConvInstance) -> dict[str, Any]:
+    ident = instance.identity
+    return json.loads(ident.knobs) if ident.is_direct and ident.knobs else {}
+
+
+def _split_degree(instance: ConvInstance, s: ConvShape) -> int:
+    """The split-K degree the launch plan runs an implicit-GEMM wgrad
+    instance at on ``s`` (its grid z is groups / group_merge times it)."""
+    groups = max(1, s.G // max(1, instance.identity.group_merge))
+    return _grid_of(instance, s)[2] // groups
+
+
+def _rules(instance: ConvInstance) -> list[_Rule]:
+    """The properties the second shape should have, in the order they are
+    taken on; :func:`smallest_shapes` keeps each one the dispatcher admits
+    a shape for. Each closes a way a wrong kernel passed on the smallest
+    shapes:
+
+    * the reduction loop runs at least two iterations (a K loop that drops
+      every tile after the first);
+    * ``cpg != kpg`` (an input channel offset computed from ``kpg``);
+    * asymmetric stride, padding and dilation, for a family that takes any
+      geometry (one axis' value used on the other);
+    * the channel axis tiled with a partial last tile, and the rows of one
+      image tiled with a full tile and a halo of real rows after it (a tail
+      or halo path the batch axis alone never reaches);
+    * a split-capable wgrad binary launched split;
+    * the far padding read on both axes, and distinct H and W.
+    """
+    ident = instance.identity
+    direction = instance.direction
+    rules: list[_Rule] = []
+    if not ident.is_direct:
+        rules.append(
+            _Rule(
+                "geometry",
+                lambda s: (s.stride_h, s.pad_h, s.dilation_h)
+                != (s.stride_w, s.pad_w, s.dilation_w),
+                lambda s: (
+                    replace(s, Hi=s.Hi * k, Wi=s.Wi * k, **g)
+                    for g in _ASYMMETRIC_GEOMETRIES
+                    for k in (1, 2)
+                ),
+            )
+        )
+        tk, tm, tn = ident.tile_k, ident.tile_m, ident.tile_n
+        if direction == "fwd":
+            rules.append(
+                _Rule(
+                    "depth",
+                    lambda s: s.cpg * s.Y * s.X > tk,
+                    lambda s: _grown(s, ["cpg"]),
+                )
+            )
+        elif direction == "dgrad":
+            rules.append(
+                _Rule("depth", lambda s: s.kpg > tk, lambda s: _grown(s, ["kpg"]))
+            )
+        else:
+            rules.append(
+                _Rule(
+                    "depth",
+                    lambda s: s.N * _out_hw(s)[0] * _out_hw(s)[1] > 2 * tk,
+                    lambda s: _grown(s, ["Hi", "Wi"]),
+                )
+            )
+    else:
+        knobs = _knobs(instance)
+        if knobs.get("ck"):
+            ck = int(knobs["ck"])
+            rules.append(
+                _Rule("depth", lambda s: s.cpg > ck, lambda s: _grown(s, ["cpg"]))
+            )
+    rules.append(
+        _Rule("cpg!=kpg", lambda s: s.cpg != s.kpg, lambda s: _grown(s, ["kpg", "cpg"]))
+    )
+    if not ident.is_direct:
+        # The GEMM's channel axis: N of fwd (kpg) and dgrad (cpg), M of wgrad.
+        tile, dim = {"fwd": (tn, "kpg"), "dgrad": (tn, "cpg"), "wgrad": (tm, "kpg")}[
+            direction
+        ]
+        rules.append(
+            _Rule(
+                "channel tail",
+                lambda s: getattr(s, dim) % tile != 0,
+                lambda s: itertools.chain(_nudged(s, [dim], by=4), _grown(s, [dim])),
+            )
+        )
+        if direction != "wgrad":
+            # GEMM rows of one image: output pixels (fwd) or input pixels (dgrad).
+            def image_rows(s: ConvShape) -> bool:
+                h, w = _out_hw(s) if direction == "fwd" else (s.Hi, s.Wi)
+                return h * w > tm + w + 1
+
+            rules.append(
+                _Rule("image rows", image_rows, lambda s: _grown(s, ["Hi", "Wi"]))
+            )
+    else:
+        knobs = _knobs(instance)
+        if knobs.get("tile_k"):
+            tkk = int(knobs["tile_k"])
+            rules.append(
+                _Rule(
+                    "channel tail",
+                    lambda s: s.kpg % tkk != 0,
+                    lambda s: itertools.chain(
+                        _nudged(s, ["kpg"], by=8), _grown(s, ["kpg"])
+                    ),
+                )
+            )
+        rows = max(
+            (
+                int(knobs[k])
+                for k in ("block_h", "tile_h", "rows_per_seg", "rows_per_chunk")
+                if isinstance(knobs.get(k), int)
+            ),
+            default=0,
+        )
+        if rows > 1:
+            # The rows a tile produces (dgrad: input rows) or reduces (wgrad).
+            def image_rows(s: ConvShape) -> bool:
+                return (s.Hi if direction == "dgrad" else _out_hw(s)[0]) > rows
+
+            rules.append(
+                _Rule("image rows", image_rows, lambda s: _grown(s, ["Hi"], 16))
+            )
+    if (
+        direction == "wgrad"
+        and not ident.is_direct
+        and (ident.split_k > 1 or ident.two_stage)
+    ):
+        rules.append(
+            _Rule(
+                "split",
+                lambda s: _split_degree(instance, s) >= 2,
+                lambda s: _grown(s, ["Hi", "Wi"]),
+            )
+        )
+    rules.append(
+        _Rule(
+            "far padding",
+            lambda s: _far_pad_read(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+            and _far_pad_read(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w),
+            lambda s: (
+                replace(s, Hi=s.Hi + dh, Wi=s.Wi + dw)
+                for dh in (0, -1, 1, -2, 2, -3, 3)
+                for dw in (0, -1, 1, -2, 2, -3, 3)
+                if (dh or dw) and s.Hi + dh >= 1 and s.Wi + dw >= 1
+            ),
+        )
+    )
+    rules.append(
+        _Rule(
+            "H != W",
+            lambda s: s.Hi != s.Wi and _out_hw(s)[0] != _out_hw(s)[1],
+            lambda s: _nudged(s, ["Wi", "Hi"]),
+        )
+    )
+    return rules
+
+
+def _take_rules(
+    start: ConvShape, rules: Sequence[_Rule], fits
+) -> tuple[ConvShape, list[_Rule]]:
+    """``start`` grown until it has as many of ``rules`` (in order) as the
+    dispatcher admits, and the rules it has: a rule no proposed shape that
+    ``fits`` (with the rules already taken) has is dropped, not forced."""
+    taken: list[_Rule] = []
+    shape = start
+    for rule in rules:
+        if rule.holds(shape):
+            taken.append(rule)
+            continue
+        for trial in rule.grow(shape):
+            if fits(trial) and rule.holds(trial) and all(r.holds(trial) for r in taken):
+                shape = trial
+                taken.append(rule)
+                break
+    return shape, taken
 
 
 #: Batches, image rows and columns tried when the probe problem itself is
@@ -476,12 +718,18 @@ def _admitted_start(instance: ConvInstance, probe: ConvShape) -> ConvShape:
 def smallest_shapes(instance: ConvInstance) -> list[ConvShape]:
     """Small shapes ``instance`` accepts, smallest first: one or two.
 
-    Both keep the probe's filter geometry and are admitted by the
-    dispatcher. The first is the smallest the shrink finds that still has a
-    batch of two, two groups (when the probe is grouped), an output of at
-    least two rows and columns, and every filter tap reading the image. The
-    second, when it differs, also spans at least two workgroups on every
-    grid axis the probe spans several on: a full tile next to a partial one.
+    Both are admitted by the dispatcher. The first keeps the probe's filter
+    geometry and is the smallest the shrink finds that still has a batch of
+    two, two groups (when the probe is grouped), an output of at least two
+    rows and columns, and every filter tap reading the image. The second,
+    when it differs, also spans at least two workgroups on every grid axis
+    the probe spans several on (a full tile next to a partial one), and has
+    every property of :func:`_rules` the dispatcher admits a shape with: a
+    reduction loop of two iterations or more, ``cpg != kpg``, asymmetric
+    geometry where the family takes any, partial channel tiles, row tiles
+    within one image, a split-K launch of a split-capable wgrad binary, the
+    far padding read, distinct H and W. It is grown from the probe to have
+    them, then shrunk as far as they hold.
 
     Raises :class:`InstanceShapeError` naming why when none can be derived
     (an unbuildable identity, a probe the dispatcher refuses, ...).
@@ -528,7 +776,12 @@ def smallest_shapes(instance: ConvInstance) -> list[ConvShape]:
         grid = _grid_of(instance, s)
         return all(g >= 2 for g, pg in zip(grid, probe_grid) if pg >= 2)
 
-    second = _shrink(probe, spans)
+    start, taken = _take_rules(probe, _rules(instance), spans)
+
+    def exercises(s: ConvShape) -> bool:
+        return spans(s) and all(rule.holds(s) for rule in taken)
+
+    second = _shrink(start, exercises)
     return [first] if second == first else [first, second]
 
 

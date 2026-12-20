@@ -27,6 +27,7 @@ is a collection error).
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -130,3 +131,55 @@ def test_id_file_selects_by_id_or_label(tmp_path):
     assert ci.read_instance_ids(path) == {first.id, second.label}
     assert ci.instance_by_id(first.id) == first
     assert ci.instance_by_id(second.label) == second
+
+
+def _first(arch: str, direction: str, algorithm: str, accept) -> ci.ConvInstance:
+    for inst in ci.catalog_instances(arch, direction):
+        if inst.algorithm == algorithm and accept(inst):
+            return inst
+    pytest.skip(f"no {arch} {direction} {algorithm} instance of that kind")
+
+
+def test_second_shape_reaches_past_the_first_tile():
+    """The paths a smallest shape never enters: a K loop past its first
+    tile, an input channel offset with ``cpg != kpg``, one axis' stride or
+    dilation used on the other, a split-K launch, a second channel chunk, a
+    second row tile of one image. Each planted in a kernel passed on the
+    smallest shapes."""
+    # Implicit-GEMM forward with a K tile wider than a 3x3 tap of one channel.
+    inst = _first(
+        "gfx950",
+        "fwd",
+        "implicit_gemm",
+        lambda i: i.identity.tile_k > 9 and i.identity.group_merge == 1,
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.cpg * s.Y * s.X > inst.identity.tile_k, s.short()
+    assert s.cpg != s.kpg, s.short()
+    assert s.stride_h != s.stride_w and s.dilation_h != s.dilation_w, s.short()
+    assert s.Hi != s.Wi, s.short()
+
+    # A split-capable implicit-GEMM wgrad binary is launched split.
+    inst = _first(
+        "gfx950",
+        "wgrad",
+        "implicit_gemm",
+        lambda i: i.identity.split_k > 1 and not i.identity.two_stage,
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert ci.build(inst, s).plan.split_k >= 2, s.short()
+
+    # Direct non-grouped: two input channel chunks.
+    inst = _first(
+        "gfx950",
+        "fwd",
+        "direct_nongrouped",
+        lambda i: "split_c" not in json.loads(i.identity.knobs),
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.C > json.loads(inst.identity.knobs)["ck"], s.short()
+
+    # Windowed depthwise dgrad: two row tiles of one image.
+    inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.Hi > json.loads(inst.identity.knobs)["block_h"], s.short()
