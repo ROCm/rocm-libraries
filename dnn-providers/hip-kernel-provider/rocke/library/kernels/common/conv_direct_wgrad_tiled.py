@@ -237,6 +237,12 @@ class DirectWgradTiledSpec:
     # block zeroes its slab tile first and the epilogue adds the remainder.
     # Launched as its base; 0 = off.
     sf_rot: int = 0
+    # WIP (numerics, with sf_rot): flush period. The sf_rot flush runs on
+    # every ``sf_per``-th row-loop iteration only (a uniform branch per
+    # iteration between the flushing body and a plain one, each with its own
+    # exact counted waits), so each dW chain spans ``sf_per`` times as many
+    # rows at ``1 / sf_per`` of the atomics. 0 / 1 = every iteration.
+    sf_per: int = 0
 
     def __post_init__(self) -> None:
         # Every flag is refused unless it is exactly a bool: read by
@@ -405,6 +411,8 @@ class DirectWgradTiledSpec:
             flags["q2t"] = True
         if self.sf_rot:
             flags[f"sfr{self.sf_rot}"] = True
+        if self.sf_per > 1:
+            flags[f"sfp{self.sf_per}"] = True
         return kernel_name_join(
             self.name,
             f"f{p.KH}x{p.KW}p{p.PAD}" + (f"x{p.PAD_W}" if p.PAD_W != p.PAD else ""),
@@ -549,6 +557,8 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, "q2t: not with lds_acc / sflush"
     if spec.sf_rot < 0:
         return False, "sf_rot must be >= 0"
+    if spec.sf_per < 0 or (spec.sf_per > 1 and not spec.sf_rot):
+        return False, "sf_per: >= 0, a period of the sf_rot flush"
     if spec.sf_rot:
         n_quads = p.KH * p.KW * spec.wave_k16 * spec.wave_c16
         if not spec.slab or spec.sflush or spec.acc2 or spec.lds_acc:
@@ -719,6 +729,8 @@ def build_direct_wgrad_tiled(
     # sf_rot: quads flushed per row-loop iteration, and the rotation length.
     SFR = spec.sf_rot
     G_SFR = (KH * KW * WK16 * WC16) // SFR if SFR else 0
+    # sf_per: the flush runs on every SFP-th row-loop iteration.
+    SFP = max(spec.sf_per, 1)
     # A ring buffer holds one slice per wave group, group g's at g * G*_ELEMS.
     GDY_ELEMS = NW * IK * _WAVE * _VEC
     GX_ELEMS = NW * IC * _WAVE * _VEC
@@ -1357,33 +1369,63 @@ def build_direct_wgrad_tiled(
                 for j in range(1, KH)
             ]
             t_base = b.add(b.mul(rb, ci(U)), ci(T_PRO))
-            for u in range(U):
-                fl, xa, xa_lead = None, 0, 0
-                if SFR:
-                    # The flush goes out after step 0's DMA: the counted row
-                    # waits that follow it count its atomics, the mid waits of
-                    # steps 0 .. D - 1 (ping-pong in halves), else the lead
-                    # waits of steps 1 .. D (later ones in the next iteration
-                    # wait without them: conservative).
-                    if spec.pingpong_halves:
-                        xa = 4 * SFR if u < D else 0
-                    else:
-                        xa_lead = 4 * SFR if 1 <= u <= D else 0
-                    if u == 0:
-                        g_sel = b.mod(b.add(fbase, rb), ci(G_SFR))
-                        fl = lambda a, g_sel=g_sel: rot_flush(a, g_sel)
-                ring_i, accs_i = step(
-                    (T_PRO + u) % NB,
-                    b.add(t_base, ci(u)),
-                    ring_i,
-                    accs_i,
-                    True,
-                    issue,
-                    flush=fl,
-                    xa=xa,
-                    xa_lead=xa_lead,
-                )
-            b.scf_yield(*accs_i, *[v for j in range(1, KH) for v in ring_i[j]])
+
+            def row_body(ring_i, accs_i, g_sel):
+                """U rows; ``g_sel`` None: no sf_rot flush (no atomics)."""
+                for u in range(U):
+                    fl, xa, xa_lead = None, 0, 0
+                    if g_sel is not None:
+                        # The flush goes out after step 0's DMA: the counted
+                        # row waits that follow it count its atomics, the mid
+                        # waits of steps 0 .. D - 1 (ping-pong in halves),
+                        # else the lead waits of steps 1 .. D (later ones in
+                        # the next iteration wait without them: conservative).
+                        if spec.pingpong_halves:
+                            xa = 4 * SFR if u < D else 0
+                        else:
+                            xa_lead = 4 * SFR if 1 <= u <= D else 0
+                        if u == 0:
+                            fl = lambda a, g_sel=g_sel: rot_flush(a, g_sel)
+                    ring_i, accs_i = step(
+                        (T_PRO + u) % NB,
+                        b.add(t_base, ci(u)),
+                        ring_i,
+                        accs_i,
+                        True,
+                        issue,
+                        flush=fl,
+                        xa=xa,
+                        xa_lead=xa_lead,
+                    )
+                return ring_i, accs_i
+
+            def ring_flat(ring_i):
+                return [v for j in range(1, KH) for v in ring_i[j]]
+
+            if SFR and SFP > 1:
+                # sf_per: the flushing body on every SFP-th iteration, the
+                # plain body (no atomics, no xa in its waits) on the others.
+                it = b.add(fbase, rb)
+                now = b.cmp_eq(b.mod(it, ci(SFP)), c0)
+                outs = list(accs_i) + ring_flat(ring_i)
+                br = b.scf_if_else(now, [v.type for v in outs])
+                with br as (then_ctx, else_ctx):
+                    with then_ctx:
+                        g_sel = b.mod(b.div(it, ci(SFP)), ci(G_SFR))
+                        r_, a_ = row_body(ring_i, accs_i, g_sel)
+                        b.scf_yield(*a_, *ring_flat(r_))
+                    with else_ctx:
+                        r_, a_ = row_body(ring_i, accs_i, None)
+                        b.scf_yield(*a_, *ring_flat(r_))
+                res = list(br.results)
+                accs_i = res[:n_acc]
+                ring_i = [[zero_frag] * WK16] + [
+                    res[n_acc + (j - 1) * WK16 : n_acc + j * WK16] for j in range(1, KH)
+                ]
+            else:
+                g_sel = b.mod(b.add(fbase, rb), ci(G_SFR)) if SFR else None
+                ring_i, accs_i = row_body(ring_i, accs_i, g_sel)
+            b.scf_yield(*accs_i, *ring_flat(ring_i))
         accs_out = list(row_loop.results[:n_acc])
         if (spec.row_tail or spec.seg_tail) and U > 1:
             ring_t = [[zero_frag] * WK16] + [
@@ -1667,7 +1709,7 @@ def build_direct_wgrad_tiled(
                     n_it = ci(HPB // U)
                 # The groups add into one slab tile: half a rotation apart, so
                 # they flush different quads at a time.
-                fbase = b.add(b.mul(segi, n_it), b.mul(qg, ci(G_SFR // 2)))
+                fbase = b.add(b.mul(segi, n_it), b.mul(qg, ci((G_SFR // 2) * SFP)))
             accs_out = segment(
                 seg_start(carried),
                 *seg_origin(seg),
