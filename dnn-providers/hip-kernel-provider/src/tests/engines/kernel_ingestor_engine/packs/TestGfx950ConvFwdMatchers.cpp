@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -683,6 +684,13 @@ TEST(TestGfx950ConvFwdAotDirectKernelMatcher, EachVariantStatesOnlyItsOwnKnobs)
             SCOPED_TRACE(field);
             auto kernel = base;
             kernel.metadata[field] = value;
+            // block_q of a variant that does not read it is the catalog ordinal that keeps
+            // label-carried twins of one spec apart: the kernel is that spec.
+            if(std::string_view(field) == "block_q")
+            {
+                EXPECT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel));
+                continue;
+            }
             EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), kernel));
         }
         // Every field is required; the loader completes omitted ones from the KMD.

@@ -30,6 +30,7 @@
 
 #include "TestDescriptorRoot.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvDgradMatcherTestSupport.hpp"
@@ -941,6 +942,8 @@ TEST(TestGfx950ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
         GTEST_SKIP() << NOT_STAGED;
     }
     ASSERT_EQ(knobs.size(), 49U);
+    const auto catalogPacks = shipped::catalogShardPackIds("gfx950", "gfx950_conv_dgrad_aot");
+    ASSERT_FALSE(catalogPacks.empty());
 
     // Each served-matrix problem a graph can state, in its own dtype: the candidate set is
     // what the real matchers, the shipped metadata (with its KMD defaults) and the helper
@@ -962,7 +965,23 @@ TEST(TestGfx950ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
             = dtypeName == "fp16" ? data_objects::DataType::HALF : data_objects::DataType::BFLOAT16;
         const auto fixture = fixtureOf(shape, dtype);
         const auto shipped = manager->unsortedCatalog(fixture.context());
-        EXPECT_EQ(shipped.entries.size(), expected) << shape;
+        // The served matrix counts the catalog shards; the label-carried packs add to them.
+        // On 3x3 stride-1 graphs the candidate filter also drops the cold-refusal table's
+        // ids, so the catalog share can fall short of the matrix by at most that table.
+        const auto fromCatalog = static_cast<size_t>(
+            std::count_if(shipped.entries.begin(), shipped.entries.end(), [&](const auto* kernel) {
+                return catalogPacks.count(kernel->packId) != 0;
+            }));
+        const bool refusalScope = shape.y == 3 && shape.x == 3 && shape.sH == 1 && shape.sW == 1
+                                  && shape.dH == 1 && shape.dW == 1;
+        EXPECT_LE(fromCatalog, expected) << shape;
+        EXPECT_GE(fromCatalog
+                      + (refusalScope ? hip_kernel_provider::kernel_ingestor_engine::
+                                            conv_cold_refusal::refusedIds()
+                                                .size()
+                                      : size_t{0}),
+                  expected)
+            << shape;
         std::set<std::vector<int64_t>> tuples;
         for(const auto& kernel : shipped.entries)
         {
