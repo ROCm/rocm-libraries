@@ -589,6 +589,15 @@ def test_changed_files_map_through_import_closures(tmp_path):
     assert unmapped == ["library/tests/_lanes_of_tests.py"]
 
 
+def test_a_run_folder_that_holds_a_previous_run_is_refused(tmp_path):
+    # Its records would be counted as this run's (a stale failure, or a
+    # stale pass over a test this run never finished).
+    (tmp_path / "records").mkdir()
+    (tmp_path / "records" / "1-old.jsonl").write_text("")
+    with pytest.raises(SystemExit, match="not empty"):
+        conv_check.main(["gate", "--list", "--out", str(tmp_path)])
+
+
 def test_an_import_closure_that_cannot_be_read_is_unknown(tmp_path):
     good, bad = tmp_path / "test_good.py", tmp_path / "test_bad.py"
     good.write_text("import os\n")

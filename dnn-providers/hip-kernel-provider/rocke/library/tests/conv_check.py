@@ -695,6 +695,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.out
         else Path(tempfile.mkdtemp(prefix="rocke-conv-check-"))
     )
+    if out.is_dir() and any(out.iterdir()):
+        # Every record, log and counter under it would be read as this run's.
+        raise SystemExit(
+            f"conv_check: the run folder {out} is not empty; name a new or empty one"
+        )
     out.mkdir(parents=True, exist_ok=True)
     _say(f"conv_check {args.size}: run folder {out}")
     if args.size == "full" and args.cache:
