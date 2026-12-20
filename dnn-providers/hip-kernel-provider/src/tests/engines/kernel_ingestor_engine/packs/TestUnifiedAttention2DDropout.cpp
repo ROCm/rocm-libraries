@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -283,22 +284,28 @@ TYPED_TEST(UnifiedAttention2DDropoutByArch, DeclinesADropoutTheKernelsCannotTake
 }
 
 /// The split-KV engine, which takes decode without dropout, has no dropout kernels, so a
-/// dropout decode stays here.
+/// dropout decode stays here at every group the handoff depends on. The dropout-off decline
+/// shows the handoff applies to that group.
 TYPED_TEST(UnifiedAttention2DDropoutByArch, KeepsADropoutDecode)
 {
-    for(const auto form : {DropoutForm::PHILOX, DropoutForm::MASK})
+    for(const auto& [hq, hkv] : std::vector<std::pair<int64_t, int64_t>>{{8, 8}, {8, 2}, {16, 1}})
     {
-        auto spec = dropoutSpec<TypeParam>(form);
-        spec.seqLenQ = 1;
-        spec.seqLenKv = 4096;
-        spec.numQueryHeads = 8;
-        spec.numKvHeads = 8;
-        const auto bound = TypeParam::match(typename TypeParam::Graph(spec));
-        ASSERT_TRUE(bound.has_value()) << static_cast<int>(form);
-        EXPECT_EQ(tokenValue(*bound, TypeParam::FORM_TOKEN), static_cast<int64_t>(form));
+        for(const auto form : {DropoutForm::PHILOX, DropoutForm::MASK})
+        {
+            auto spec = dropoutSpec<TypeParam>(form);
+            spec.seqLenQ = 1;
+            spec.seqLenKv = 4096;
+            spec.numQueryHeads = hq;
+            spec.numKvHeads = hkv;
+            const auto bound = TypeParam::match(typename TypeParam::Graph(spec));
+            ASSERT_TRUE(bound.has_value())
+                << "form " << static_cast<int>(form) << ", Hq " << hq << " Hkv " << hkv;
+            EXPECT_EQ(tokenValue(*bound, TypeParam::FORM_TOKEN), static_cast<int64_t>(form));
 
-        spec.dropout = DropoutForm::NONE;
-        EXPECT_FALSE(TypeParam::match(typename TypeParam::Graph(spec)).has_value());
+            spec.dropout = DropoutForm::NONE;
+            EXPECT_FALSE(TypeParam::match(typename TypeParam::Graph(spec)).has_value())
+                << "Hq " << hq << " Hkv " << hkv;
+        }
     }
 }
 
