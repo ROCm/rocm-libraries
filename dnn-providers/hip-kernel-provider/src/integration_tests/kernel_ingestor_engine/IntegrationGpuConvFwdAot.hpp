@@ -51,6 +51,7 @@
 
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 
 /// @file IntegrationGpuConvFwdAot.hpp
 /// The GPU suites of the forward AOT-instance engines (hipkernel:Gfx950ConvFwdAot and
@@ -676,11 +677,25 @@ protected:
         return counts;
     }
 
-    /// The parameter's catalog count plus what the packs add to it.
-    size_t withPacks(size_t catalog, const std::vector<KnobSetting>& scope = {})
+    /// The parameter's candidates under @p scope, the packs' ones included.
+    size_t candidates(const std::vector<KnobSetting>& scope = {})
     {
         const auto& variant = GetParam();
-        return catalog + enumerateCandidates(variant.dtype, variant.problem, scope).packs;
+        const auto enumerated = enumerateCandidates(variant.dtype, variant.problem, scope);
+        return enumerated.catalog + enumerated.packs;
+    }
+
+    /// How many of the dtype's catalog instances the cold-refusal table lists: the engine
+    /// drops them on 3x3 stride-1 NHWC graphs, so a graph's catalog share can fall that far
+    /// below its table count.
+    size_t refusedCatalogInstances(DataType dtype) const
+    {
+        size_t refused = 0;
+        for(const auto& entry : shipped(dtype))
+        {
+            refused += conv_cold_refusal::refusedIds().count(ingestor::toString(entry.kernelId));
+        }
+        return refused;
     }
 
     /// Builds @p problem in @p dtype with @p knobs on a fresh handle, checks that the last
@@ -740,9 +755,12 @@ protected:
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
         const auto enumerated = enumerateCandidates(variant.dtype, variant.problem);
-        // The catalog shards' share is the table's; the label-carried packs add the rest.
-        EXPECT_EQ(enumerated.catalog, variant.directArms + variant.implicitArms);
-        const auto catalog = variant.directArms + variant.implicitArms + enumerated.packs;
+        // The catalog shards' share is the table's, less what the cold-refusal table drops;
+        // the label-carried packs add the rest.
+        const auto table = variant.directArms + variant.implicitArms;
+        EXPECT_LE(enumerated.catalog, table);
+        EXPECT_GE(enumerated.catalog + refusedCatalogInstances(variant.dtype), table);
+        const auto catalog = enumerated.catalog + enumerated.packs;
 
         auto graph = buildGraph(variant.dtype, variant.problem);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
@@ -757,7 +775,8 @@ protected:
         for(const auto& [family, arms] : {std::pair{IMPLICIT_GEMM_FAMILY, variant.implicitArms},
                                           std::pair{DIRECT_DEPTHWISE_FAMILY, variant.directArms}})
         {
-            const auto count = withPacks(arms, {kernelFamilyKnob(family)});
+            const auto count = candidates({kernelFamilyKnob(family)});
+            EXPECT_LE(count, arms + enumerated.packs) << "family " << family;
             if(count == 0)
             {
                 continue;
@@ -778,7 +797,7 @@ protected:
     void sampledSelectedInstancesMatchCpuReference()
     {
         const auto& variant = GetParam();
-        const auto catalog = withPacks(variant.directArms + variant.implicitArms);
+        const auto catalog = candidates();
         const std::vector<KnobSetting> knobs{enableBenchmarkingKnob()};
         std::vector<std::string> pinned;
         // A graph with fewer selected instances than TOP_BY_SCORE measures all of them.
@@ -865,7 +884,7 @@ protected:
         const auto& variant = GetParam();
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
-        const auto catalog = withPacks(variant.directArms + variant.implicitArms);
+        const auto catalog = candidates();
         const auto capped = std::min(BENCHMARK_LIMIT, catalog);
         _candidateLimit.setValue(std::to_string(BENCHMARK_LIMIT));
 

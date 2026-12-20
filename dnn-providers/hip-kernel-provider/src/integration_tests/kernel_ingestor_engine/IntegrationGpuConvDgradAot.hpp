@@ -54,6 +54,7 @@
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 
 /// @file IntegrationGpuConvDgradAot.hpp
 /// The GPU suites of the dgrad AOT-instance engines (one per Target: gfx950, gfx942,
@@ -686,14 +687,23 @@ protected:
         return count(graph, dtype, Traits::variants());
     }
 
-    /// How many instances of the label-carried packs (CatalogKernel::pack) the engine
-    /// enumerates for @p problem in @p dtype under @p scope; they add to the tables' counts,
-    /// which cover the catalog shards. With @p catalogShare, also checks that the shards'
-    /// share of the enumeration is @p catalogShare.
-    size_t packCandidates(DataType dtype,
-                          const DgradProblem& problem,
-                          const std::vector<KnobSetting>& scope = {},
-                          std::optional<size_t> catalogShare = std::nullopt)
+    /// Whether the cold-refusal table drops @p kernel on @p problem: it lists catalog
+    /// instances the engine refuses on 3x3 stride-1 NHWC graphs (the suites' graphs are NHWC).
+    static bool coldRefused(const CatalogKernel& kernel, const DgradProblem& problem)
+    {
+        return problem.y == 3 && problem.x == 3 && problem.strideH == 1 && problem.strideW == 1
+               && problem.dilationH == 1 && problem.dilationW == 1
+               && conv_cold_refusal::refusedIds().count(kernel.id) != 0;
+    }
+
+    /// The engine's candidates for @p problem in @p dtype under @p scope: the instances of
+    /// the catalog shards, which the tables count (less what the cold-refusal table drops),
+    /// plus those of the label-carried packs (CatalogKernel::pack). With @p tableShare,
+    /// checks the shards' share against it.
+    size_t enumeratedCandidates(DataType dtype,
+                                const DgradProblem& problem,
+                                const std::vector<KnobSetting>& scope = {},
+                                std::optional<size_t> tableShare = std::nullopt)
     {
         const auto graph = buildGraph(dtype, problem);
         const auto result = graph->build_operation_graph(_handle);
@@ -710,11 +720,20 @@ protected:
             const auto* kernel = catalog.find(canonicalUuid(id));
             ++(kernel != nullptr && !kernel->pack ? shards : packs);
         }
-        if(catalogShare)
+        if(tableShare)
         {
-            EXPECT_EQ(shards, *catalogShare);
+            size_t refused = 0;
+            for(const auto& kernel : catalog.kernels)
+            {
+                refused += !kernel.pack && kernel.dtype == dtypeToken(dtype)
+                                   && coldRefused(kernel, problem)
+                               ? 1
+                               : 0;
+            }
+            EXPECT_LE(shards, *tableShare);
+            EXPECT_GE(shards + refused, *tableShare);
         }
-        return packs;
+        return shards + packs;
     }
 
     /// Builds @p graph's plan for this engine with @p knobs. Returns the error text of the
@@ -953,7 +972,7 @@ protected:
         const auto& catalog = shippedCatalog();
         ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
         const auto shards = total(graphCase, variant.dtype);
-        const auto all = shards + packCandidates(variant.dtype, graphCase.problem, {}, shards);
+        const auto all = enumeratedCandidates(variant.dtype, graphCase.problem, {}, shards);
         if(all == 0)
         {
             GTEST_SKIP() << "no catalog instance serves " << graphCase.name;
@@ -1019,7 +1038,7 @@ protected:
         }
         for(auto& [knob, served] : forced)
         {
-            served += packCandidates(variant.dtype, graphCase.problem, {knob});
+            served = enumeratedCandidates(variant.dtype, graphCase.problem, {knob}, served);
             recorder.clearLogs();
             const auto pinned = buildGraph(variant.dtype, graphCase.problem);
             const auto error = tryBuild(*pinned, {knob, benchmarkingKnob(false)});
@@ -1044,8 +1063,7 @@ protected:
         const auto& graphCase = graphOf(variant);
         const ScopedPluginLogCapture capture(this);
         auto& recorder = capture.recorder();
-        const auto all
-            = total(graphCase, variant.dtype) + packCandidates(variant.dtype, graphCase.problem);
+        const auto all = enumeratedCandidates(variant.dtype, graphCase.problem);
         if(all == 0)
         {
             GTEST_SKIP() << "no catalog instance serves " << graphCase.name;
@@ -1405,13 +1423,18 @@ protected:
             SCOPED_TRACE(graphCase.name);
             auto reference = makeReference(variant, graphCase.problem, seed++);
             // A pinned build still counts the packs' candidates before knob filtering.
-            const auto candidates = total(graphCase, variant.dtype)
-                                    + packCandidates(variant.dtype, graphCase.problem);
+            const auto candidates = enumeratedCandidates(variant.dtype, graphCase.problem);
+            std::map<std::string, size_t> refused;
             std::map<std::string, size_t> served;
             for(const auto* kernel : selectable)
             {
                 if(!kernel->capabilityAdmits(graphCase.problem))
                 {
+                    continue;
+                }
+                if(coldRefused(*kernel, graphCase.problem))
+                {
+                    ++refused[kernel->variant];
                     continue;
                 }
                 const auto outcome = pinAndVerify(
@@ -1426,14 +1449,18 @@ protected:
             }
             for(const auto& name : Traits::variants())
             {
-                EXPECT_EQ(served[name], count(graphCase, variant.dtype, name)) << name;
+                EXPECT_LE(served[name], count(graphCase, variant.dtype, name)) << name;
+                EXPECT_GE(served[name] + refused[name], count(graphCase, variant.dtype, name))
+                    << name;
             }
         }
 
         std::vector<std::string> missing;
         for(const auto* kernel : selectable)
         {
-            if(covered.count(kernel->id) == 0)
+            // A refused instance may serve only graphs the cold-refusal table covers.
+            if(covered.count(kernel->id) == 0
+               && conv_cold_refusal::refusedIds().count(kernel->id) == 0)
             {
                 missing.push_back(kernel->name);
             }
