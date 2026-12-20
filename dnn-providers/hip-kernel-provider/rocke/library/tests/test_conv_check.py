@@ -576,6 +576,17 @@ def test_changed_files_map_through_import_closures(tmp_path):
     )
     assert affected == {"library/tests/test_conv_a.py"}
     assert unmapped == ["library/kernels/common/conv_gone.py"]
+    # A file only a conftest or a pytest plugin imports (which tests are
+    # exhaustive, how a time limit is judged) acts on every test.
+    shared = {"library/tests/_lanes_of_tests.py", "library/kernels/common/conv_x.py"}
+    affected, unmapped = affected_files(
+        ["library/tests/_lanes_of_tests.py", "library/kernels/common/conv_x.py"],
+        conv,
+        closures,
+        shared=shared,
+    )
+    assert affected == {"library/tests/test_conv_a.py"}
+    assert unmapped == ["library/tests/_lanes_of_tests.py"]
 
 
 def test_changed_paths_of_a_synthetic_tree(tmp_path):
