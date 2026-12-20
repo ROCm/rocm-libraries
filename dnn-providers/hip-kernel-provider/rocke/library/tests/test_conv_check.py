@@ -128,6 +128,10 @@ def test_conv_files_by_name_and_by_imported_module(tree):
         "",
         _scope(exclude=frozenset({"library/tests/test_conv_a.py"})),
     )
+    # A test file that does not parse (a conv file by its imports, maybe)
+    # counts, so its collection error fails the run instead of the file
+    # dropping out of the selection.
+    assert is_conv_file("library/tests/test_helpers.py", source + "def x(:\n", scope)
 
 
 def test_selection_keeps_conv_files_with_the_entry_filters(tree):

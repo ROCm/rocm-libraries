@@ -221,7 +221,8 @@ def is_conv_file(
     """Whether the test file at ``relative`` (rocke-relative) with ``source`` is
     a conv file of ``scope``. ``modules`` are the dotted names of the modules
     the tree holds, to tell a module from a name imported from one; empty,
-    every last part counts."""
+    every last part counts. A file that does not parse counts, so that its
+    entry collects it and the run fails on it, rather than leave it out."""
     if relative in scope.exclude:
         return False
     if relative in scope.include:
@@ -231,7 +232,7 @@ def is_conv_file(
     try:
         imports = module_imports(source)
     except SyntaxError:
-        return False
+        return True
     return any(_names_conv_module(name, scope, modules) for name in imports)
 
 
