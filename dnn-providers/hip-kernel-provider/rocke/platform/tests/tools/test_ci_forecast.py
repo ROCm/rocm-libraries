@@ -277,6 +277,26 @@ def test_a_test_file_moved_into_an_entry_touches_the_entry(tmp_path) -> None:
     )
 
 
+def test_closures_are_computed_by_spawned_workers_too(tmp_path, monkeypatch) -> None:
+    # Windows and macOS spawn the closure workers, which import this tool by
+    # name; the test loads it by path, so only the tool's own care makes that
+    # import work. Linux forks by default: spawn is asked for here.
+    import multiprocessing
+
+    monkeypatch.setattr(
+        forecast, "_WORKER_CONTEXT", multiprocessing.get_context("spawn")
+    )
+    scripts = []
+    for name in ("test_a.py", "test_b.py"):
+        script = tmp_path / name
+        script.write_text("import json\n\n\ndef test_x():\n    pass\n")
+        scripts.append(str(script))
+    # No serial fallback: the pool itself must do it.
+    closures = forecast._closures_of(scripts, serial_fallback=False)
+    assert closures == [forecast._closure_files(script) for script in scripts]
+    assert all(closures)
+
+
 def test_an_untimed_entry_the_base_never_names_is_the_changes() -> None:
     # A new platform pytest group registers rocke_pytest_<group>, a name no
     # changed line spells: it is new because the base never names it.
@@ -286,8 +306,10 @@ def test_an_untimed_entry_the_base_never_names_is_the_changes() -> None:
         text=True,
         check=False,
     )
-    if listed.returncode != 0:
-        skip_until(SOURCE_TREE, reason="the forecast's tree is not a git checkout")
+    if listed.returncode != 0 or not (forecast.ROCKE_DIR / "platform").is_dir():
+        # An installed copy of the tool may still sit inside a checkout (a build
+        # tree under the repository): its own tree is not the tracked rocKE one.
+        skip_until(SOURCE_TREE, reason="the forecast's tree is not a rocKE checkout")
     repo = Path(listed.stdout.strip())
     # Built here, so this file (in the tree at HEAD) never spells it.
     absent = "rocke_pytest_" + "no_such_group"

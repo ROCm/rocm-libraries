@@ -97,6 +97,7 @@ Windows gfx110X ``Test hipkernelprovider`` shard jobs; downloads are kept in
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import json
@@ -112,7 +113,9 @@ import urllib.error
 import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
+from pickle import PicklingError
 
 ROCKE_DIR = Path(__file__).resolve().parents[1]
 TOOLS_DIR = ROCKE_DIR / "tools"
@@ -472,6 +475,42 @@ def _selected_source_files(entry: Mapping, rocke_dir: Path) -> set[Path]:
     return sources
 
 
+# The start method of the closure workers; None is the platform's default.
+# Windows and macOS spawn their workers, Linux forks them.
+_WORKER_CONTEXT = None
+
+
+def _closures_of(
+    scripts: Sequence[str], *, serial_fallback: bool = True
+) -> list[frozenset[str]]:
+    """:func:`_closure_files` of each script, in worker processes.
+
+    A spawned worker unpickles the function by importing this module by name,
+    with the ``sys.path`` its parent had when it started; a module loaded by
+    its path (as its test loads it) is not on it. So this file's directory is
+    on ``sys.path`` while the pool runs. If the pool still cannot run (the
+    module was loaded under another name, or workers cannot start), the
+    closures are computed here, one by one."""
+    here = str(Path(__file__).resolve().parent)
+    added = here not in sys.path
+    if added:
+        sys.path.insert(0, here)
+    try:
+        with ProcessPoolExecutor(
+            max_workers=min(len(scripts), os.cpu_count() or 1),
+            mp_context=_WORKER_CONTEXT,
+        ) as pool:
+            return list(pool.map(_closure_files, scripts))
+    except (BrokenProcessPool, ImportError, AttributeError, PicklingError, OSError):
+        if not serial_fallback:
+            raise
+        return [_closure_files(script) for script in scripts]
+    finally:
+        if added:
+            with contextlib.suppress(ValueError):
+                sys.path.remove(here)
+
+
 def touched_entries(
     listing: Sequence[Mapping],
     names: Iterable[str],
@@ -513,10 +552,7 @@ def touched_entries(
         }
     )
     if scripts and changed:
-        with ProcessPoolExecutor(
-            max_workers=min(len(scripts), os.cpu_count() or 1)
-        ) as pool:
-            closures = dict(zip(scripts, pool.map(_closure_files, scripts)))
+        closures = dict(zip(scripts, _closures_of(scripts)))
         changed_text = {str(path) for path in changed}
         for name, files in selected.items():
             if name in touched:
