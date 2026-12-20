@@ -464,7 +464,7 @@ def cmd_counters(args) -> int:
     base["revision"], head["revision"] = args.base, "working tree"
     _write(out / "base" / "counters.json", base)
     _write(out / "head" / "counters.json", head)
-    print(counters.format_report(base))
+    print(counters.format_report(base, scale=False))
     print(counters.format_report(head))
     return _print_diff(out / "base", out / "head", out / "diff.md")
 
