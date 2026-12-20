@@ -46,6 +46,7 @@ def compiler(monkeypatch: pytest.MonkeyPatch) -> FakeCompiler:
         "_build_in_fresh_process",
         lambda text, *, isa, options: fake((text, "<fresh>"), isa=isa, options=options),
     )
+    monkeypatch.setattr(comgr, "_resolve_lib", lambda: None)
     monkeypatch.setattr(comgr, "_assert_ir_flavor_matches_lib", lambda ir: None)
     monkeypatch.setattr(hsaco_cache, "compiler_identity", lambda: "compiler-A")
     monkeypatch.delenv(hsaco_cache.SESSION_ENV, raising=False)
@@ -284,6 +285,22 @@ def test_the_fresh_compile_child_runs_uncached(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="stop"):
         comgr._build_in_fresh_process("IR", isa=ISA, options=["-O3"])
     assert seen and hsaco_cache.HSACO_CACHE_ENV not in seen
+
+
+def test_a_compile_that_cannot_load_comgr_reports_the_load_failure(
+    tmp_path, monkeypatch
+):
+    # The loader's own error (every path it tried) reaches the caller, as
+    # without the cache; not a later "cannot determine LLVM flavor".
+    monkeypatch.setenv(hsaco_cache.HSACO_CACHE_ENV, str(tmp_path))
+    monkeypatch.setattr(comgr, "_lib", None)
+    monkeypatch.setattr(comgr, "_llvm_version_lib", None)
+    monkeypatch.setattr(
+        comgr, "_load_lib", lambda: (_ for _ in ()).throw(comgr.ComgrError("tried X"))
+    )
+    with pytest.raises(comgr.ComgrError, match="tried X"):
+        comgr.build_hsaco_from_llvm_ir("IR", isa=ISA)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_command_line_reports_and_clears(cache, compiler, capsys):

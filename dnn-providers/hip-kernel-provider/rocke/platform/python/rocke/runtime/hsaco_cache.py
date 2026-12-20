@@ -385,6 +385,9 @@ def cached_build(
     root = cache_dir() if root is None else Path(root)
     if root is None:
         return build()
+    # COMGR is loaded first, as by a compile, so a load failure is reported
+    # as the loader's error and not as an unknown compiler.
+    comgr._resolve_lib()
     for text in ir_texts:
         comgr._assert_ir_flavor_matches_lib(text)
     key = entry_key(
