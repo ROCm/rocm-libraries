@@ -808,8 +808,10 @@ std::vector<TableChunk> tableChunks(const dgrad::Plan& plan)
 
 /// The plan's record tables in a device buffer the plan owns: the tables depend on the
 /// problem's shape alone, so they are written once at plan build and read by every launch,
-/// which then needs no upload kernel. The buffer is allocated and filled with this thread's
-/// capture mode relaxed, so another thread's global-mode stream capture stays valid. A
+/// which then needs no upload kernel. The buffer is allocated with this thread's capture
+/// mode relaxed and filled by an asynchronous copy on a private non-blocking stream: a
+/// synchronous copy runs on the legacy stream, which would depend on (and so invalidate)
+/// another thread's global-mode stream capture. A
 /// failed allocation or copy leaves the table empty and launch() falls back to writing the
 /// tables into the caller's workspace.
 class DeviceTable
@@ -833,10 +835,23 @@ public:
         hipStreamCaptureMode mode = hipStreamCaptureModeRelaxed;
         (void)hipThreadExchangeStreamCaptureMode(&mode);
         void* device = nullptr;
+        hipStream_t copyStream = nullptr;
         if(hipMalloc(&device, static_cast<size_t>(bytes)) == hipSuccess)
         {
-            if(hipMemcpy(device, image.data(), static_cast<size_t>(bytes), hipMemcpyHostToDevice)
-               == hipSuccess)
+            const bool copied
+                = hipStreamCreateWithFlags(&copyStream, hipStreamNonBlocking) == hipSuccess
+                  && hipMemcpyAsync(device,
+                                    image.data(),
+                                    static_cast<size_t>(bytes),
+                                    hipMemcpyHostToDevice,
+                                    copyStream)
+                         == hipSuccess
+                  && hipStreamSynchronize(copyStream) == hipSuccess;
+            if(copyStream != nullptr)
+            {
+                (void)hipStreamDestroy(copyStream);
+            }
+            if(copied)
             {
                 _ptr = device;
             }
