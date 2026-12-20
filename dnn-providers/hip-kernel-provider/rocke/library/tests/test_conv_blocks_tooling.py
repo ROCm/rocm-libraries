@@ -12,6 +12,10 @@ a wrong output. The timing itself is a developer tool and is not tested here.
 from __future__ import annotations
 
 import importlib
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,7 +23,7 @@ from rocke.analysis.lds import predict_lds_conflicts
 from rocke.analysis.lds.model import LdsAccess
 from rocke.core.ir_serialize import serialize
 
-from benchmarks.common.conv_blocks import ab, block_kernels, harness, stats
+from benchmarks.common.conv_blocks import ab, block_kernels, export, harness, stats
 from benchmarks.common.conv_blocks.__main__ import _catalog_records, build_parser
 from benchmarks.common.conv_blocks.config import (
     DEFAULT_CONFIGS,
@@ -438,6 +442,62 @@ def test_exported_kernargs_name_their_buffers():
     }
     assert ab._same_plan(plan, dict(plan)) == ""
     assert "shape differs" in ab._same_plan(plan, {**plan, "shape": {"N": 2}})
+
+
+# ---------------------------------------------------------------------
+# Base worktree
+# ---------------------------------------------------------------------
+
+
+def _git(cwd, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+@pytest.fixture
+def tiny_repo(tmp_path, monkeypatch):
+    """A one-commit repository with the rocke layout, as this package's
+    tree, and a private temporary directory for the base worktrees."""
+    if shutil.which("git") is None:
+        pytest.skip("needs git")
+    repo = tmp_path / "repo"
+    rocke = repo / "rocke"
+    (rocke / "platform" / "python" / "rocke").mkdir(parents=True)
+    (rocke / "library" / "kernels").mkdir(parents=True)
+    (rocke / "library" / "kernels" / "__init__.py").write_text("")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "init")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(export, "rocke_root_of", lambda path=None: rocke.resolve())
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    return repo, temp
+
+
+def _registered(repo):
+    return [
+        Path(line.split(" ", 1)[1]).resolve()
+        for line in _git(repo, "worktree", "list", "--porcelain").splitlines()
+        if line.startswith("worktree ")
+    ]
+
+
+def test_base_worktree_removes_a_worktree_left_locked(tiny_repo):
+    """An interrupted ``git worktree add`` leaves the worktree locked; the
+    base worktree is unregistered and deleted all the same."""
+    repo, temp = tiny_repo
+    with export.base_worktree("HEAD") as tree:
+        assert (tree / "library" / "kernels").is_dir()
+        checkout = tree.parent
+        _git(repo, "worktree", "lock", "--reason", "initializing", str(checkout))
+    assert _registered(repo) == [repo.resolve()]
+    assert list(temp.iterdir()) == []
 
 
 # ---------------------------------------------------------------------

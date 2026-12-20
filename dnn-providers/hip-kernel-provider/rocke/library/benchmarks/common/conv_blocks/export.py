@@ -242,7 +242,9 @@ def base_worktree(ref: str) -> Iterator[Path]:
             raise RuntimeError(f"git worktree add failed for {ref!r} ({sha})")
         yield tree / rel
     finally:
-        _git(Path(top), "worktree", "remove", "--force", str(tree))
+        # Twice forced: a worktree whose ``add`` was interrupted is still
+        # locked ("initializing"), and a single --force leaves it registered.
+        _git(Path(top), "worktree", "remove", "--force", "--force", str(tree))
         shutil.rmtree(tmp, ignore_errors=True)
 
 
