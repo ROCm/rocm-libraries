@@ -766,7 +766,7 @@ def test_wmma_auto_without_a_reduction_runs_unsplit(dtype):
 def test_wmma_fp16_atomic_degree_is_capped_for_accuracy():
     # gfx1250 fp16 dW, pointwise C=K=16 over a deep reduction (N*Ho*Wo =
     # 262144) on one tile: the fill and slice terms ask for far more than the
-    # packed fp16 atomic's accuracy cap (97, see atomic_rounding_degree_cap),
+    # packed fp16 atomic's accuracy cap (WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K),
     # so the automatic atomic degree stops there. The f32 workspace reduction
     # resolves as fp32 dW and keeps the general cap of 128.
     p = ConvProblem(N=64, Hi=64, Wi=64, C=16, K=16, Y=1, X=1)
@@ -779,7 +779,7 @@ def test_wmma_fp16_atomic_degree_is_capped_for_accuracy():
         "block_size": 256,
     }
     atomic = resolve_conv_split_k("wgrad", p, reduction="atomic", **kw)
-    assert (atomic.split_k, atomic.two_stage) == (97, False)
+    assert (atomic.split_k, atomic.two_stage) == (16, False)
     ws = resolve_conv_split_k("wgrad", p, reduction="workspace", **kw)
     assert (ws.split_k, ws.two_stage) == (128, True)
 

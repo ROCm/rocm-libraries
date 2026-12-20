@@ -34,6 +34,11 @@ constexpr int64_t HIP_MAX_BLOCK_THREADS = 1024;
 
 constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
 constexpr int64_t I32_MIN = std::numeric_limits<int32_t>::min();
+/// kernels.common.conv_split_k.ATOMIC_16BIT_MAX_SPLIT_K: the packed 16-bit atomic's
+/// accuracy cap (the error grows with the reduction degree).  gfx942 and gfx1250 share
+/// this cap; per-arch policies narrow it further (e.g. gfx950's WGRAD_ATOMIC_16BIT_MAX_SPLIT_K
+/// is 64).  Declared here so both wgrad geometry headers share one definition.
+constexpr int64_t ATOMIC_16BIT_MAX_SPLIT_K = 128;
 /// The hardware cap of grid y and z, and of every axis of the direct compute grids.
 constexpr int64_t MAX_GRID_DIM = HIP_GRID_YZ_MAX;
 /// A dispatch's x extent in work-items is 32-bit.

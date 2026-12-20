@@ -166,7 +166,7 @@ ATOMIC_16BIT_MAX_SPLIT_K = 128
 # gfx950_wgrad.json is unaffected: its split_k field bakes only
 # "split-capable" (1 vs 2), never the degree. The C++ mirror is
 # WGRAD_ATOMIC_16BIT_MAX_SPLIT_K in the provider's
-# packs/ConvWgradAotGeometry.hpp (a gfx950-only pack).
+# packs/ConvWgradAotGeometry.hpp (applied by its gfx950 engine only).
 WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64
 WGRAD_ATOMIC_16BIT_CAPPED_ARCHS = frozenset({"gfx950"})
 
@@ -304,12 +304,20 @@ _WGRAD_SPLIT_POLICY: dict[str, WgradSplitPolicy] = {
 # no longer fenced (it is an atomicrmw now). fp16 was not split automatically
 # before (cap 1): that cap was a symptom of the fenced atomic.
 #
-# The degree is capped by the packed fp16 atomic's rounding, as bf16's is: fp16
-# has 10 fraction bits (unit roundoff 2**-11), so 97 same-sign partials stay
-# within the 5e-2 tolerance. Beyond it valid inputs can miss it even where the
-# fitted shapes did not (at 128, one 1.0 partial followed by 127 partials of
-# 2**-11 rounds back to 1.0, a 5.8% error). The cap binds only the atomic
-# reduction: the f32 workspace (two-stage) degree is resolved as fp32 dW.
+# The degree is capped by the packed fp16 atomic's rounding. The same-sign
+# bound bf16's cap comes from is not enough for fp16
+# (atomic_rounding_degree_cap(10) = 97 at 5e-2):
+# hipDNN's cross-check compares every dW element at 2e-2 of itself plus one
+# fp16 ulp of the tensor's largest element, and with signed inputs the running
+# fp16 sum in dW wanders far above an element that cancels to a small value,
+# so each atomic add rounds at that larger magnitude. On gfx1250, hipdnn_bench
+# --sweep over the 1100-shape wgrad corpus failed that check on 177 shapes at
+# 97 (small C x K, N*Ho*Wo of 1M and more), on 137 of them at 64, on 20 at 32,
+# and on none at 16. There, the two-stage fp32 workspace is as fast as the atomic
+# at 16 or 32 on all but 2-3 shapes. The cap binds only the atomic reduction:
+# the f32 workspace (two-stage) degree is resolved as fp32 dW.
+WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K = 16
+
 _WGRAD_SPLIT_POLICY_BY_DTYPE: dict[tuple[str, str], WgradSplitPolicy] = {
     ("gfx1250", "fp16"): WgradSplitPolicy(
         target_ctas=1024,
@@ -317,7 +325,7 @@ _WGRAD_SPLIT_POLICY_BY_DTYPE: dict[tuple[str, str], WgradSplitPolicy] = {
         min_slice_k=64,
         grouped_min_slice_k=512,
         max_degree=128,
-        max_degree_by_dtype=(("fp16", atomic_rounding_degree_cap(10)),),
+        max_degree_by_dtype=(("fp16", WGRAD_GFX1250_FP16_ATOMIC_MAX_SPLIT_K),),
     ),
 }
 
