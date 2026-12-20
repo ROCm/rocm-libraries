@@ -25,6 +25,7 @@
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
 
 #include "../IntegrationGraphVerificationHarness.hpp"
+#include "IngestorIntegrationSupport.hpp"
 
 /// @file IntegrationGpuGfx950ConvWgrad.cpp
 /// hipkernel:Gfx950ConvWgradAot end to end on the GPU: builds a backward-filter (wgrad)
@@ -45,8 +46,9 @@
 /// direct_wgrad_tiled in each mode the catalog ships -- dw16 (the kernel stores the
 /// native-width dW itself) and the two wide-dW modes (the kernel adds, or with one_split
 /// stores, fp32 into a zeroed workspace, and the one-replica direct_wgrad_reduce casts it
-/// into dW). The last case captures execute() into a HIP graph and replays it, which the
-/// UED's supports_graph_capture note rests on.
+/// into dW). A capture case runs execute() under a HIP graph and replays it, which the
+/// UED's supports_graph_capture note rests on. The NCHW cases hold dY, X or dW packed NCHW
+/// (dW as KCYX), which the engine runs through NHWC copies in the workspace.
 ///
 /// Every case runs its plan twice. The first run uses the harness's own buffers, with the
 /// workspace poisoned before the execute, so a plan that forgot to zero or fully overwrite
@@ -173,10 +175,15 @@ struct WgradProblem
     }
 };
 
+/// Which of dY, X and dW a graph stores packed NCHW (dW as KCYX) rather than NHWC.
+using NchwOperands = std::array<bool, 3>;
+
 /// @p alignment is each tensor's declared byte alignment; anything but 16 makes the graph
 /// need graph schema 1.3.0.
-std::shared_ptr<Graph>
-    buildWgradGraph(DataType dtype, const WgradProblem& problem, int64_t alignment = 16)
+std::shared_ptr<Graph> buildWgradGraph(DataType dtype,
+                                       const WgradProblem& problem,
+                                       const NchwOperands& nchw = {},
+                                       int64_t alignment = 16)
 {
     auto graph = std::make_shared<Graph>();
     graph->set_name("gfx950_conv_wgrad")
@@ -186,20 +193,20 @@ std::shared_ptr<Graph>
 
     const auto ho = problem.ho();
     const auto wo = problem.wo();
-    // dY [N, K, Ho, Wo] stored NHWK.
+    // dY [N, K, Ho, Wo] stored NHWK (or NKHW).
     const auto dy = std::make_shared<TensorAttributes>();
     dy->set_uid(DY_UID)
         .set_name("DY")
         .set_dim({problem.n, problem.k, ho, wo})
-        .set_stride({problem.k * ho * wo, 1, wo * problem.k, problem.k})
+        .set_stride(packedStrides({problem.n, problem.k, ho, wo}, nchw[0]))
         .set_data_type(dtype)
         .set_alignment(alignment);
-    // X [N, C, Hi, Wi] stored NHWC.
+    // X [N, C, Hi, Wi] stored NHWC (or NCHW).
     const auto x = std::make_shared<TensorAttributes>();
     x->set_uid(X_UID)
         .set_name("X")
         .set_dim({problem.n, problem.c, problem.hi, problem.wi})
-        .set_stride({problem.c * problem.hi * problem.wi, 1, problem.wi * problem.c, problem.c})
+        .set_stride(packedStrides({problem.n, problem.c, problem.hi, problem.wi}, nchw[1]))
         .set_data_type(dtype)
         .set_alignment(alignment);
 
@@ -209,12 +216,12 @@ std::shared_ptr<Graph>
         .set_stride({problem.strideH, problem.strideW})
         .set_dilation({problem.dilationH, problem.dilationW});
     const auto dw = graph->conv_wgrad(dy, x, attributes);
-    // dW [K, C/groups, Y, X] stored KYXC over the group's channels.
+    // dW [K, C/groups, Y, X] stored KYXC (or KCYX) over the group's channels.
     const auto cpg = problem.cpg();
     dw->set_uid(DW_UID)
         .set_name("DW")
         .set_dim({problem.k, cpg, problem.y, problem.x})
-        .set_stride({cpg * problem.y * problem.x, 1, problem.x * cpg, cpg})
+        .set_stride(packedStrides({problem.k, cpg, problem.y, problem.x}, nchw[2]))
         .set_output(true)
         .set_data_type(dtype)
         .set_alignment(alignment);
@@ -344,14 +351,16 @@ protected:
         }
     }
 
-    /// Builds @p problem's graph at this case's dtype, pins its plan on this engine with
-    /// @p knobs, runs it through the harness (checking dW against the CPU reference), then
-    /// runs it again over guarded buffers (executeGuarded).
+    /// Builds @p problem's graph at this case's dtype (@p nchw's operands packed NCHW),
+    /// pins its plan on this engine with @p knobs, runs it through the harness (checking dW
+    /// against the CPU reference), then runs it again over guarded buffers
+    /// (executeGuarded).
     void verifyPinned(const WgradProblem& problem,
                       const std::vector<KnobSetting>& knobs,
-                      unsigned int seed)
+                      unsigned int seed,
+                      const NchwOperands& nchw = {})
     {
-        const auto graph = buildWgradGraph(dtype(), problem);
+        const auto graph = buildWgradGraph(dtype(), problem, nchw);
         ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
         GraphVerificationContext context(*graph);
         registerValidators(context, problem);
@@ -659,6 +668,89 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
         registerValidators(context, testCase.problem);
         ASSERT_NO_FATAL_FAILURE(verifyCapturedExecute(*graph, context, seed++));
     }
+}
+
+TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsMatchCpuReference)
+{
+    // NCHW operands (dW as KCYX) run through NHWC copies after the plan's own workspace:
+    // dY and X transposed in before the first step, dW out after the last. Each plan shape
+    // with a different mix: a single-stage implicit GEMM on all three NCHW, a two-stage
+    // reduce (its f32 scratch first) on dW alone, a folded depthwise direct pipeline on X
+    // alone (its [16, 1, 3, 3] dW is the same bytes either way), and a dw16 tiled kernel
+    // on dY and dW.
+    struct Case
+    {
+        const char* name;
+        WgradProblem problem;
+        std::vector<KnobSetting> knobs;
+        NchwOperands nchw;
+    };
+    const std::array<Case, 4> cases{{
+        {"implicit GEMM, all NCHW",
+         WgradProblem{},
+         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+          KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
+          KnobSetting(SPLIT_K_KNOB, int64_t{1})},
+         {true, true, true}},
+        {"two-stage reduce, KCYX dW",
+         WgradProblem{},
+         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+          KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
+         {false, false, true}},
+        {"folded depthwise direct, NCHW X",
+         depthwiseProblem(),
+         {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY)},
+         {false, true, false}},
+        {"dw16 tiled, NKHW dY and KCYX dW",
+         denseTiledProblem(),
+         {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+          KnobSetting(DW16_KNOB, int64_t{1}),
+          KnobSetting(ONE_SPLIT_KNOB, int64_t{1})},
+         {true, false, true}},
+    }};
+    unsigned int seed = 20;
+    for(const auto& testCase : cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        ASSERT_NO_FATAL_FAILURE(
+            verifyPinned(testCase.problem, testCase.knobs, seed++, testCase.nchw));
+    }
+}
+
+TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsRefuseAMissingOrMisalignedWorkspace)
+{
+    // An NCHW operand's NHWC copy lives in the caller's workspace, so a plan that copies one
+    // refuses to launch without a workspace or with one off 16-byte alignment -- even the
+    // dw16 tiled kernel, which needs none of its own -- before any kernel runs.
+    const auto graph = buildWgradGraph(dtype(), denseTiledProblem(), {true, true, true});
+    ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph,
+                                                engineId(),
+                                                {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                                                 KnobSetting(DW16_KNOB, int64_t{1}),
+                                                 KnobSetting(ONE_SPLIT_KNOB, int64_t{1})}));
+    int64_t workspaceSize = 0;
+    auto result = graph->get_workspace_size(workspaceSize);
+    ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+    ASSERT_GT(workspaceSize, 0);
+    GraphVerificationContext context(*graph);
+    registerValidators(context, denseTiledProblem());
+    VerificationRun run;
+    ASSERT_NO_FATAL_FAILURE(prepareVerification(context, /*seed=*/30, run));
+    auto variantPack = run.gpuBundle.toDeviceVariantPack();
+
+    const auto missing = graph->execute(_handle, variantPack, nullptr);
+    EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+    const hipdnn_data_sdk::utilities::Workspace workspace(static_cast<size_t>(workspaceSize) + 16);
+    const auto misaligned
+        = graph->execute(_handle, variantPack, static_cast<char*>(workspace.get()) + 8);
+    EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+    EXPECT_NE(misaligned.err_msg.find("requires a workspace aligned to 16 bytes"),
+              std::string::npos)
+        << misaligned.err_msg;
+    // The refusals launched nothing; the aligned workspace still serves the graph.
+    const auto served = graph->execute(_handle, variantPack, workspace.get());
+    EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
 }
 
 // Each case runs once per packaged dtype, under the Standard prefix, which keeps the device

@@ -7,14 +7,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -42,7 +38,9 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
 /// @file ConvWgradAotNative.cpp
 /// hipkernel:Gfx950ConvWgradAot: shape-generic AOT instances of rocKE's backward-weight
@@ -60,6 +58,9 @@
 /// dW KYXC, the opposite binding from dgrad's dY+W->dX) and to ConvWgradAotGeometry.hpp's
 /// plan shape (the 4th buffer slot for a two-stage Stage 1's workspace, zeroWs as well as
 /// zeroDw). IntegrationGpuGfx950ConvWgrad runs them end to end on a gfx950 device.
+///
+/// The bundle also ships the NCHW transposes of ConvNchwTranspose.hpp: an operand the graph
+/// holds packed NCHW (dW as KCYX) runs through an NHWC copy in the caller's workspace.
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
@@ -94,8 +95,9 @@ constexpr std::string_view DY_TOKEN = "gfx950_conv_wgrad.dy.uid";
 constexpr std::string_view X_TOKEN = "gfx950_conv_wgrad.x.uid";
 constexpr std::string_view DW_TOKEN = "gfx950_conv_wgrad.dw.uid";
 constexpr std::string_view PROBLEM_TOKEN = "_gfx950_conv_wgrad.problem";
-/// problemTokenValues' length: the binding (3), wgrad::Problem's 14 fields, the dtype (1).
-constexpr size_t PROBLEM_TOKEN_SIZE = 18;
+/// problemTokenValues' length: the binding (3), wgrad::Problem's 14 fields, the dtype (1),
+/// the layouts (3).
+constexpr size_t PROBLEM_TOKEN_SIZE = 21;
 constexpr std::string_view ARCH = "gfx950";
 
 struct Binding
@@ -111,7 +113,11 @@ struct MatchedProblem
     wgrad::Problem problem;
     wgrad::Geometry geometry;
     data_objects::DataType dtype;
+    /// How the graph stores dY, X and dW.
+    std::array<conv_aot::Layout, 3> layouts;
 };
+
+using conv_aot::packedLayout;
 
 /// The graph contract: one ConvolutionWrwAttributes node on gfx950 (at wave64) with
 /// FLOAT accumulation, cross-correlation, 2-D padding that is symmetric per axis (pre ==
@@ -119,11 +125,10 @@ struct MatchedProblem
 /// one padding per axis, so a graph whose post padding differs would lose it). pH need not
 /// equal pW; deriveGeometry/the instance's own admission decide whether the pair is servable
 /// (only direct_wgrad_tiled bakes pH != pW), three distinct device tensors of
-/// one 16-bit dtype in packed NHWC/NHWK/KYXC (dims [N|K, C|K, H, W] with the channel-like
-/// extent always at position 1, matching conv_aot::hasPackedNhwcStrides and dgrad's own W),
-/// dY NHWK, X NHWC, dW KYXC, groups = X.dims[1] / dW.dims[1] dividing dY's K. NOT YET
-/// IMPLEMENTED: NCHW staging for wgrad (the fwd and dgrad packs stage NCHW operands through
-/// ConvNchwTranspose.hpp); an NCHW graph is refused here and served by another engine.
+/// one 16-bit dtype (dims [N|K, C|K, H, W] with the channel-like extent always at position
+/// 1, like dgrad's own W), each packed NHWC or packed NCHW (dY NHWK or NKHW, X NHWC or
+/// NCHW, dW KYXC or KCYX; an NCHW one through an NHWC copy: conv_nchw), groups =
+/// X.dims[1] / dW.dims[1] dividing dY's K.
 std::optional<MatchedProblem> matchProblem(const MatchContext& context)
 {
     const auto* node
@@ -137,7 +142,7 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     const auto& attributes = *node;
     const Binding binding{
         attributes.dy_tensor_uid(), attributes.x_tensor_uid(), attributes.dw_tensor_uid()};
-    const auto tensors = conv_aot::packedTensorTriple(context, {binding.dy, binding.x, binding.dw});
+    const auto tensors = conv_aot::deviceTensorTriple(context, {binding.dy, binding.x, binding.dw});
     if(!tensors)
     {
         return std::nullopt;
@@ -145,12 +150,18 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     const auto* dy = (*tensors)[0];
     const auto* x = (*tensors)[1];
     const auto* dw = (*tensors)[2];
+    const auto dyLayout = packedLayout(dy);
+    const auto xLayout = packedLayout(x);
+    const auto dwLayout = packedLayout(dw);
+    if(!dyLayout || !xLayout || !dwLayout)
+    {
+        return std::nullopt;
+    }
     const auto* dyDims = dy->dims();
     const auto* xDims = x->dims();
-    const auto* dwDims = dw->dims(); // [K, C/groups, Y, X] KYXC, channel at position 1 like
-        // dgrad's W -- hasPackedNhwcStrides (ConvAotGraphPredicates
-        // .hpp) fixes every one of these tensors' channel-like
-        // extent at dims position 1, never position 3.
+    // [K, C/groups, Y, X], channel at position 1 like dgrad's W, whatever the layout:
+    // hipDNN dims are logical, the strides (packedLayout) place them.
+    const auto* dwDims = dw->dims();
     // hipDNN carries no groups attribute: dW's own channel-per-group extent encodes it.
     const auto cpg = dwDims->Get(1);
     if(cpg <= 0 || xDims->Get(1) % cpg != 0)
@@ -179,11 +190,13 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     {
         return std::nullopt;
     }
-    return MatchedProblem{binding, problem, *geometry, dy->data_type()};
+    return MatchedProblem{
+        binding, problem, *geometry, dy->data_type(), {*dyLayout, *xLayout, *dwLayout}};
 }
 
-/// The problem token's value: the binding, the problem in wgrad::Problem's field order, then
-/// the dtype. The geometry is derived from the problem again on reading.
+/// The problem token's value: the binding, the problem in wgrad::Problem's field order, the
+/// dtype, then the layouts of dY, X and dW. The geometry is derived from the problem again
+/// on reading.
 std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
 {
     const auto& p = matched.problem;
@@ -204,7 +217,10 @@ std::vector<int64_t> problemTokenValues(const MatchedProblem& matched)
             p.dilationH,
             p.dilationW,
             p.groups,
-            static_cast<int64_t>(matched.dtype)};
+            static_cast<int64_t>(matched.dtype),
+            static_cast<int64_t>(matched.layouts[0]),
+            static_cast<int64_t>(matched.layouts[1]),
+            static_cast<int64_t>(matched.layouts[2])};
 }
 
 std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
@@ -213,7 +229,8 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto it = bound.find(std::string(PROBLEM_TOKEN));
     const auto* values
         = it == bound.end() ? nullptr : std::get_if<std::vector<int64_t>>(&it->second);
-    // problemTokenValues' 18 values: the binding (3), wgrad::Problem's 14 fields, the dtype.
+    // problemTokenValues' 21 values: the binding (3), wgrad::Problem's 14 fields, the dtype,
+    // the layouts (3).
     if(values == nullptr || values->size() != PROBLEM_TOKEN_SIZE)
     {
         return matchProblem(context);
@@ -227,7 +244,11 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
         return std::nullopt;
     }
     return MatchedProblem{
-        Binding{v[0], v[1], v[2]}, problem, *geometry, static_cast<data_objects::DataType>(v[17])};
+        Binding{v[0], v[1], v[2]},
+        problem,
+        *geometry,
+        static_cast<data_objects::DataType>(v[17]),
+        {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])}};
 }
 
 std::optional<BoundTokens> graphMatches(const MatchContext& context)
@@ -272,8 +293,9 @@ struct HelperKey
     }
 };
 
-/// Every helper kernel the engine has loaded, filed by HelperKey (HelperRegistry.hpp,
-/// the dgrad pack's own).
+/// Every helper kernel the engine has loaded, filed by HelperKey (HelperRegistry.hpp): the
+/// kernel prepare hook files each helper when the engine's shared state is built, which
+/// precedes any match and any dispatch.
 HelperRegistry<HelperKey>& helperRegistry()
 {
     static HelperRegistry<HelperKey> s_registry;
@@ -331,7 +353,8 @@ AotPrepared decodeAot(const KernelDefinition& kernel)
 }
 
 /// The KernelPrepareFn registered under the kernel matcher's symbol: runs once per kernel
-/// when the engine loads. Also files each helper kernel for the main instances to find.
+/// when the engine loads. Also files each helper kernel for the main instances to find, and
+/// the NCHW transposes (conv_nchw::fileTranspose).
 std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
 {
     try
@@ -342,6 +365,10 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
            && (instance->dtype == "fp16" || instance->dtype == "bf16"))
         {
             helperRegistry().add(helperKey(kernel, instance->dtype, *instance->direct), kernel);
+        }
+        else if(!instance)
+        {
+            conv_nchw::fileTranspose(ENGINE_NAME, wgrad::WAVE_SIZE, kernel);
         }
         return prepared;
     }
@@ -361,10 +388,32 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
+/// The NHWC copies of @p matched's NCHW operands (dY, X, dW), after @p plan's workspace.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched, const wgrad::Plan& plan)
+{
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    // dW at its native 16-bit width, the graph tensor's own size.
+    const auto bytes = wgrad::tensorBytes(p, g, 2);
+    return conv_nchw::stage(
+        plan.workspaceBytes(),
+        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, bytes[0]},
+         conv_nchw::Operand{matched.layouts[1], true, p.n, p.c, p.hi * p.wi, bytes[1]},
+         conv_nchw::Operand{matched.layouts[2], false, p.k, g.cpg, p.y * p.x, bytes[2]}});
+}
+
+/// An instance's plan on NHWC operands and the NHWC copies it runs on.
+struct StagedPlan
+{
+    wgrad::Plan plan;
+    conv_nchw::Staging staging;
+};
+
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
-/// contract that computes it, with every helper its steps need present in its pack.
-std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
-                                         const KernelDefinition& kernel)
+/// contract that computes it, with every helper its steps need present in its pack and a
+/// transpose in the engine for every NCHW operand.
+std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
+                                        const KernelDefinition& kernel)
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf(kernel, scratch);
@@ -386,7 +435,12 @@ std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
             return std::nullopt;
         }
     }
-    return plan;
+    auto staging = stagingOf(matched, *plan);
+    if(!conv_nchw::stagingVariants(ENGINE_NAME, archiveOf(kernel), staging))
+    {
+        return std::nullopt;
+    }
+    return StagedPlan{std::move(*plan), std::move(staging)};
 }
 
 bool aotKernelMatches(const MatchContext& context,
@@ -413,7 +467,7 @@ double
         return -1.0;
     }
     AotPrepared scratch;
-    return wgrad::planScore(*preparedOf(kernel, scratch).instance, *plan);
+    return wgrad::planScore(*preparedOf(kernel, scratch).instance, plan->plan);
 }
 
 std::string engineMessage(std::string_view message)
@@ -490,13 +544,17 @@ public:
                       std::vector<PreparedStep> steps,
                       std::vector<wgrad::Workspace> workspaces,
                       bool zeroDw,
-                      bool zeroWs)
+                      bool zeroWs,
+                      conv_nchw::Staging staging,
+                      std::vector<conv_nchw::PreparedTranspose> transposes)
         : _binding(binding)
         , _bytes(bytes)
         , _steps(std::move(steps))
         , _workspaces(std::move(workspaces))
         , _zeroDw(zeroDw)
         , _zeroWs(zeroWs)
+        , _staging(std::move(staging))
+        , _transposes(std::move(transposes))
     {
     }
 
@@ -526,6 +584,16 @@ public:
     {
         return _zeroWs;
     }
+    /// The NHWC copies of the graph's NCHW operands, after the plan's regions.
+    const conv_nchw::Staging& staging() const
+    {
+        return _staging;
+    }
+    /// The loaded transpose of each staged operand.
+    const std::vector<conv_nchw::PreparedTranspose>& transposes() const
+    {
+        return _transposes;
+    }
 
 private:
     Binding _binding;
@@ -534,6 +602,8 @@ private:
     std::vector<wgrad::Workspace> _workspaces;
     bool _zeroDw;
     bool _zeroWs;
+    conv_nchw::Staging _staging;
+    std::vector<conv_nchw::PreparedTranspose> _transposes;
 };
 
 class ConvWgradDispatchHandler : public IKernelDispatchHandler<Handle>
@@ -545,17 +615,18 @@ public:
     }
 
     /// The plan's caller workspace: the two-stage f32 scratch, or a folded direct family's
-    /// partial-slot scratch; none for a single-kernel direct/implicit instance. A kernel the
-    /// graph does not admit needs none: prepare() refuses it. Both functions take the plan
-    /// from the same aotKernelPlan call on the same context, so the workspace sized here is
-    /// the one prepare() launches with and a kernel one refuses the other refuses too.
+    /// partial-slot scratch, then the NHWC copies of the graph's NCHW operands; none for a
+    /// single-kernel direct/implicit instance on NHWC. A kernel the graph does not admit
+    /// needs none: prepare() refuses it. Both functions take the plan from the same
+    /// aotKernelPlan call on the same context, so the workspace sized here is the one
+    /// prepare() launches with and a kernel one refuses the other refuses too.
     size_t workspaceBytes(const MatchContext& context,
                           const BoundTokens& /*bound*/,
                           const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(context);
         const auto plan = matched ? aotKernelPlan(*matched, kernel) : std::nullopt;
-        return plan ? static_cast<size_t>(plan->workspaceBytes()) : 0;
+        return plan ? static_cast<size_t>(plan->staging.workspaceBytes) : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -563,8 +634,8 @@ public:
                                               const KernelDefinition& kernel) const override
     {
         const auto matched = matchProblem(context);
-        auto plan = matched ? aotKernelPlan(*matched, kernel) : std::nullopt;
-        if(!plan)
+        auto staged = matched ? aotKernelPlan(*matched, kernel) : std::nullopt;
+        if(!staged)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -572,6 +643,7 @@ public:
                     "graph or packaged kernel does not satisfy the convolution contract"));
         }
         requireBindings(bound, matched->binding);
+        auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf(kernel, scratch);
         const auto [taps, reduceWsReplicas]
@@ -597,12 +669,16 @@ public:
         // dW's real (native-dtype) tensor bytes -- dwBytes = 2, never the fp32 scratch
         // width a folded/two-stage instance's workspace uses.
         const auto bytes = wgrad::tensorBytes(matched->problem, matched->geometry, 2);
+        auto transposes = conv_nchw::prepareTransposes(
+            _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
         return std::make_unique<PreparedConvWgrad>(matched->binding,
                                                    bytes,
                                                    std::move(steps),
                                                    plan->workspaces,
                                                    plan->zeroDw,
-                                                   plan->zeroWs);
+                                                   plan->zeroWs,
+                                                   std::move(staged->staging),
+                                                   std::move(transposes));
     }
 
     void launch(const Handle& handle,
@@ -631,26 +707,34 @@ public:
         {
             workspaceBytes = std::max(workspaceBytes, entry.offset + entry.bytes);
         }
-        if(const auto error = wgrad::launchBuffersError({reinterpret_cast<uintptr_t>(dy),
-                                                         reinterpret_cast<uintptr_t>(x),
-                                                         reinterpret_cast<uintptr_t>(dw)},
-                                                        bytes,
-                                                        !workspaces.empty(),
-                                                        reinterpret_cast<uintptr_t>(workspace),
-                                                        workspaceBytes))
+        const auto& staging = wgradPrepared.staging();
+        // The NHWC copies sit after the plan's own regions: the workspace spans both.
+        workspaceBytes = std::max(workspaceBytes, staging.workspaceBytes);
+        if(const auto error
+           = wgrad::launchBuffersError({reinterpret_cast<uintptr_t>(dy),
+                                        reinterpret_cast<uintptr_t>(x),
+                                        reinterpret_cast<uintptr_t>(dw)},
+                                       bytes,
+                                       !workspaces.empty() || !staging.operands.empty(),
+                                       reinterpret_cast<uintptr_t>(workspace),
+                                       workspaceBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                                                            engineMessage(*error));
         }
+        // Each buffer a step can bind, with its size: the graph tensors (or their NHWC
+        // copies) and the regions of the caller's workspace.
+        const std::array<void*, 3> tensors{dy, x, dw};
+        const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
         const auto region = [&](wgrad::Buffer name) -> std::pair<char*, int64_t> {
             switch(name)
             {
             case wgrad::Buffer::DY:
-                return {static_cast<char*>(dy), bytes[0]};
+                return {static_cast<char*>(operands[0]), bytes[0]};
             case wgrad::Buffer::X:
-                return {static_cast<char*>(x), bytes[1]};
+                return {static_cast<char*>(operands[1]), bytes[1]};
             case wgrad::Buffer::DW:
-                return {static_cast<char*>(dw), bytes[2]};
+                return {static_cast<char*>(operands[2]), bytes[2]};
             default:
                 break;
             }
@@ -666,6 +750,8 @@ public:
                 engineMessage("plan binds a buffer it does not lay out"));
         };
         const auto stream = handle.getStream();
+        // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
+        conv_nchw::launchInputTransposes(wgradPrepared.transposes(), stream, tensors, workspace);
         // Exactly one of zeroDw / zeroWs is ever set (never both): a single-split direct/
         // implicit instance atomic-adds into dW directly (zeroDw); a two-stage instance's
         // Stage 1, and an fp32-dW direct_wgrad_tiled instance, add into the workspace
@@ -674,7 +760,8 @@ public:
         // flag set).
         if(wgradPrepared.zeroDw())
         {
-            checkHip(hipMemsetAsync(dw, 0, static_cast<size_t>(bytes[2]), stream), "dW zero-fill");
+            checkHip(hipMemsetAsync(operands[2], 0, static_cast<size_t>(bytes[2]), stream),
+                     "dW zero-fill");
         }
         if(wgradPrepared.zeroWs())
         {
@@ -746,6 +833,8 @@ public:
             }
             code.kernelForStream(stream).launchWithParams(stream, params.data());
         }
+        // An NCHW dW out of its NHWC copy, after the last step wrote it.
+        conv_nchw::launchOutputTransposes(wgradPrepared.transposes(), stream, tensors, workspace);
     }
 
 private:

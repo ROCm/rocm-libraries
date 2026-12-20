@@ -30,9 +30,10 @@ divergence.
 
 ## What the pack serves
 
-- Dense NHWC storage, fp16 or bf16 only. NCHW staging through the shared transposes
-  (as the fwd and dgrad engines do) is NOT YET IMPLEMENTED for wgrad; an NCHW graph is
-  served by another engine.
+- fp16 or bf16 only, each of dY, X and dW packed NHWC or packed NCHW (dW as KCYX). An NCHW
+  operand runs through an NHWC copy in the caller's workspace, after the plan's own regions
+  (the bundle's `ConvNchwTranspose.cpp` kernels, as in the fwd and dgrad engines): dY and X
+  are transposed in before the first step, dW out after the last.
 - Implicit-GEMM instances: single-stage (split-K through the packed 16-bit atomic, which
   `atomic_16bit_split_k` pins off) and two-stage (an fp32 workspace and a reduce helper).
   `async_dma` is not modelled by the native plan.
@@ -63,7 +64,6 @@ trained on, and one it has not seen fails the census's scoring test
 
 ## Known follow-ups
 
-- NCHW staging for wgrad (above).
 - `direct_wgrad_dw_cols` stays out of the KDPs until a ranker trained on a shape it
   serves codes it.
 - Plain `direct_wgrad` has no cast-through-workspace plan yet.
