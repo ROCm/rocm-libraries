@@ -368,7 +368,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 1
     SolutionNameMin: Cijk_Alik_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
-    SolutionUID: 0uboP6yOQlSk
+    SolutionUID: 0uboP6yOm6cu
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -418,8 +418,8 @@
     _WorkspaceSizePerElemBias: 0
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 3
-    AssertStrideAEqual: {1: 768}
-    AssertStrideBEqual: {1: 768}
+    AssertStrideAEqual: {1: 3072}
+    AssertStrideBEqual: {1: 3072}
     AssertStrideCEqual: {1: 768}
     AssertStrideDEqual: {1: 768}
   - 1LDSBuffer: 0
@@ -542,7 +542,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 2
     SolutionNameMin: Cijk_Alik_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
-    SolutionUID: 0uboP6yOm6cu
+    SolutionUID: 0uboP6yOQlSk
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -592,8 +592,8 @@
     _WorkspaceSizePerElemBias: 0
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 3
-    AssertStrideAEqual: {1: 3072}
-    AssertStrideBEqual: {1: 3072}
+    AssertStrideAEqual: {1: 768}
+    AssertStrideBEqual: {1: 768}
     AssertStrideCEqual: {1: 768}
     AssertStrideDEqual: {1: 768}
   - 1LDSBuffer: 0
@@ -2697,38 +2697,36 @@
     - [0, 0.0]
   - - [512, 512, 1, 512]
     - [0, 0.0]
-  - - [768, 32, 1, 768]
-    - [1, 0.0]
   - - [768, 32, 1, 3072]
-    - [2, 0.0]
+    - [1, 0.0]
   - - [768, 64, 1, 768]
-    - [1, 0.0]
+    - [2, 0.0]
   - - [768, 64, 1, 3072]
-    - [2, 0.0]
+    - [1, 0.0]
   - - [768, 96, 1, 768]
-    - [1, 0.0]
+    - [2, 0.0]
   - - [768, 96, 1, 3072]
-    - [2, 0.0]
+    - [1, 0.0]
   - - [768, 127, 1, 768]
-    - [1, 0.0]
+    - [2, 0.0]
   - - [768, 127, 1, 3072]
-    - [2, 0.0]
+    - [1, 0.0]
   - - [768, 128, 1, 768]
-    - [1, 0.0]
+    - [2, 0.0]
   - - [768, 128, 1, 3072]
-    - [2, 0.0]
+    - [1, 0.0]
   - - [768, 192, 1, 768]
-    - [1, 0.0]
+    - [2, 0.0]
   - - [768, 192, 1, 3072]
-    - [2, 0.0]
+    - [1, 0.0]
   - - [768, 256, 1, 768]
-    - [1, 0.0]
+    - [2, 0.0]
   - - [768, 256, 1, 3072]
-    - [2, 0.0]
-  - - [768, 384, 1, 768]
     - [1, 0.0]
-  - - [768, 384, 1, 3072]
+  - - [768, 384, 1, 768]
     - [2, 0.0]
+  - - [768, 384, 1, 3072]
+    - [1, 0.0]
   - - [1024, 1, 1, 4096]
     - [3, 0.0]
   - - [1024, 8, 1, 4096]
@@ -2764,8 +2762,6 @@
   - - [1280, 127, 1, 1280]
     - [6, 0.0]
   - - [1280, 128, 1, 1280]
-    - [6, 0.0]
-  - - [1280, 256, 1, 1280]
     - [6, 0.0]
   - - [1280, 384, 1, 1280]
     - [6, 0.0]
