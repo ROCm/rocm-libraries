@@ -32,7 +32,7 @@ ends with a verdict and a block to paste into the pull request.
 | When | Command | What it runs |
 |---|---|---|
 | While editing | `python tests/conv_check.py smoke` | Host unit subset and one numeric case per family; a minute or less |
-| Before a pull request | `python tests/conv_check.py gate --cache <cache folder>` | Every conv test of the quick, standard and comprehensive entries but the exhaustive cohort, including L1 (every catalog instance compiled and held to its budgets) and L3 (every catalog instance of the local GPU's arch launched and checked against the CPU reference); the kernel health diff against the base |
+| Before a pull request | `python tests/conv_check.py gate --cache <cache folder>` | Every conv test of the quick, standard and comprehensive entries but the exhaustive cohort, including L1 (every catalog instance compiled, held to its budgets, and its scalar register allocation checked) and L3 (every catalog instance of the local GPU's arch launched and checked against the CPU reference); the kernel health diff against the base |
 | Weekly, per platform | `python tests/conv_check.py full` | Everything, the exhaustive cohort included; compiles cold (no cache) |
 
 Options worth knowing:
@@ -162,6 +162,14 @@ grew`, `scratch grew`, `occupancy down` (regressions), `LDS bytes up`,
 identical` (context). `conv_health changed --base REF` prints only the ids;
 `conv_health collect --filter <id> -o report.json` gives one instance's full
 static report.
+
+`conv_health alloc-check` asks a different static question: did the loaded
+compiler allocate the kernel's spilled scalar registers consistently (every
+lane reloaded from a spill slot was stored to it on every path)? It compiles
+each kernel of each instance's launch plan once more with an allocator dump
+and needs no GPU, so it covers the arches this machine cannot launch. It is
+trusted only on compiler builds it has been validated on (recorded beside the
+health budgets); on any other build it says so and checks nothing.
 
 **2. Counters and phases (GPU of the instance's arch, minutes).** For one
 instance the diff named, both revisions in one session:

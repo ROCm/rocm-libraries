@@ -342,6 +342,7 @@ DECLARATIONS = (
     C("test_conv_blocks_tooling.py", 0, "-", "-", "*", "tooling"),
     # ----- every catalog instance, one at a time -----
     C("test_conv_instance_health.py", 1, "*", "catalog", _ALL, "compile"),
+    C("test_conv_instance_allocation.py", 1, "*", "catalog", _ALL, "ir-structure"),
     C("test_conv_instance_numeric.py", 3, "*", "catalog", _ALL, "numpy"),
     # the helper steps of the gfx950 launch plans those instances run
     C("test_conv_instance_numeric.py", 2, "fwd dgrad wgrad", "direct_dgrad_reorganize* direct_dgrad_transpose* direct_split_reduce direct_wgrad_fold direct_wgrad_reduce", _950, "numpy"),
