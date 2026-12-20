@@ -516,3 +516,41 @@ def test_source_chain_of_a_newer_decoder(gemm):
     assert site["source"] == "platform/python/rocke/helpers/loads.py:383"
     assert site["kernel_line"] == "library/kernels/common/k.py:2286"
     assert trace.site_key(site) == "load: s_waitcnt at library/kernels/common/k.py:2286"
+
+
+def test_gfx12_split_counter_waits():
+    # gfx1250 waits on one counter per instruction (s_wait_loadcnt,
+    # s_wait_dscnt, ...): each takes the phase of the operation it waits for,
+    # like an s_waitcnt, instead of falling to "other".
+    lines = [
+        ("s_load_b128 s[0:3], s[4:5], 0x0", 8),  # 0
+        ("s_wait_kmcnt 0x0", 4),  # 1
+        ("buffer_load_b128 v[4:7], v1, s[0:3], null offen", 8),  # 2
+        ("s_wait_loadcnt 0x0", 4),  # 3 loop header: waits for 2 / 5
+        ("ds_store_b128 v2, v[4:7]", 8),  # 4
+        ("buffer_load_b128 v[4:7], v1, s[0:3], null offen", 8),  # 5
+        ("s_wait_dscnt 0x0", 4),  # 6
+        ("s_barrier_signal -1", 4),  # 7
+        ("s_barrier_wait -1", 4),  # 8
+        ("ds_load_b128 v[8:11], v3", 8),  # 9
+        ("s_wait_loadcnt_dscnt 0x100", 4),  # 10 loadcnt(1): done; dscnt(0): 9
+        ("v_wmma_f32_16x16x32_bf16 v[0:7], v[8:15], v[8:15], v[0:7]", 8),  # 11
+        ("s_add_co_i32 s6, s6, 1", 4),  # 12
+        ("s_cmp_lt_i32 s6, s7", 4),  # 13
+        ("s_cbranch_scc1 3", 4),  # 14 back-edge
+        ("buffer_store_b128 v[0:3], v1, s[0:3], null offen", 8),  # 15
+        ("s_wait_storecnt 0x0", 4),  # 16
+        ("s_endpgm", 4),  # 17
+    ]
+    text, _ = _objdump(lines)
+    pm = ph.classify(text, arch="gfx1250")
+    got = {i: c.phase for i, c in enumerate(pm.instructions)}
+    assert got[1] == ph.OTHER  # the kernel-argument load
+    assert got[3] == ph.LOAD
+    assert got[6] == ph.LOCAL
+    assert got[10] == ph.LOCAL
+    assert got[16] == ph.STORE
+    assert ph._wait_counts("0x100", "s_wait_loadcnt_dscnt") == {
+        "loadcnt": 1,
+        "dscnt": 0,
+    }
