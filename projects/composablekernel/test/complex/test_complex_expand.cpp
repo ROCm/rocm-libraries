@@ -1,6 +1,9 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <cstdint>
+#include <vector>
+
 #include "gtest/gtest.h"
 #include "ck/ck.hpp"
 #include "ck/utility/dtype_complex.hpp"
@@ -10,6 +13,8 @@
 namespace {
 
 using ck::complex_t;
+using ck::tensor_operation::device::ComplexPreparePlan;
+using ck::tensor_operation::device::make_complex_prepare_plan;
 using ck::tensor_operation::element_wise::ComplexExpand;
 using ck_complex_test::same_bits;
 
@@ -87,6 +92,136 @@ TYPED_TEST(ComplexExpandOperator, RowsGiveTheComplexProduct)
         }
     }
     EXPECT_EQ(bad, 0);
+}
+
+using Modes = std::vector<std::int64_t>;
+
+// The plan as lists, outermost mode first.
+struct PlanLists
+{
+    Modes len, in, out;
+    bool operator==(const PlanLists&) const = default;
+};
+
+PlanLists lists(const ComplexPreparePlan& p)
+{
+    PlanLists l;
+    for(int d = 0; d < p.nd; ++d)
+    {
+        l.len.push_back(p.len[d]);
+        l.in.push_back(p.in[d]);
+        l.out.push_back(p.out[d]);
+    }
+    return l;
+}
+
+TEST(ComplexPreparePlanTest, ContiguousTensorIsOneMode)
+{
+    ComplexPreparePlan p;
+    ASSERT_TRUE(make_complex_prepare_plan({4, 5, 6}, {30, 6, 1}, {30, 6, 1}, p));
+    EXPECT_EQ(lists(p), (PlanLists{{120}, {1}, {1}}));
+    EXPECT_EQ(p.total, 120);
+}
+
+// Column-major input, row-major output: the two modes are neighbours in the output only.
+TEST(ComplexPreparePlanTest, TransposeKeepsBothModes)
+{
+    ComplexPreparePlan p;
+    ASSERT_TRUE(make_complex_prepare_plan({4, 6}, {1, 4}, {6, 1}, p));
+    EXPECT_EQ(lists(p), (PlanLists{{4, 6}, {1, 4}, {6, 1}}));
+    EXPECT_EQ(p.total, 24);
+}
+
+// Rows of 6 numbers that are 8 apart in the input: a row doesn't continue into the next one.
+TEST(ComplexPreparePlanTest, PaddedInputKeepsBothModes)
+{
+    ComplexPreparePlan p;
+    ASSERT_TRUE(make_complex_prepare_plan({4, 6}, {8, 1}, {6, 1}, p));
+    EXPECT_EQ(lists(p), (PlanLists{{4, 6}, {8, 1}, {6, 1}}));
+}
+
+// The two inner modes merge (4 * 3 numbers, contiguous in both); the outer one has padding in
+// the output (stride 24 for 12 numbers) and stays.
+TEST(ComplexPreparePlanTest, MergesOnlyModesThatContinue)
+{
+    ComplexPreparePlan p;
+    ASSERT_TRUE(make_complex_prepare_plan({2, 3, 4}, {12, 4, 1}, {24, 4, 1}, p));
+    EXPECT_EQ(lists(p), (PlanLists{{2, 12}, {12, 1}, {24, 1}}));
+    EXPECT_EQ(p.total, 24);
+
+    // The same modes given in another order.
+    ComplexPreparePlan q;
+    ASSERT_TRUE(make_complex_prepare_plan({4, 2, 3}, {1, 12, 4}, {1, 24, 4}, q));
+    EXPECT_EQ(lists(q), lists(p));
+}
+
+TEST(ComplexPreparePlanTest, DropsModesOfLengthOne)
+{
+    ComplexPreparePlan p;
+    ASSERT_TRUE(make_complex_prepare_plan({1, 5, 1}, {7, 1, 9}, {3, 1, 2}, p));
+    EXPECT_EQ(lists(p), (PlanLists{{5}, {1}, {1}}));
+
+    // Strides of such modes are not looked at.
+    ASSERT_TRUE(make_complex_prepare_plan({1, 1}, {0, -3}, {0, 0}, p));
+    EXPECT_EQ(lists(p), (PlanLists{{1}, {1}, {1}}));
+    EXPECT_EQ(p.total, 1);
+
+    ASSERT_TRUE(make_complex_prepare_plan({}, {}, {}, p));
+    EXPECT_EQ(p.total, 1);
+}
+
+TEST(ComplexPreparePlanTest, EmptyTensor)
+{
+    ComplexPreparePlan p;
+    ASSERT_TRUE(make_complex_prepare_plan({3, 0}, {1, 3}, {1, 3}, p));
+    EXPECT_EQ(p.total, 0);
+}
+
+// Modes of length 2, row-major in the output and column-major in the input: no two of them
+// merge. 12 are the most the plan holds.
+TEST(ComplexPreparePlanTest, TwelveModesAtMost)
+{
+    for(const int n : {12, 13})
+    {
+        Modes len(n, 2), in(n), out(n);
+        for(int d = 0; d < n; ++d)
+        {
+            in[d]  = std::int64_t{1} << d;
+            out[d] = std::int64_t{1} << (n - 1 - d);
+        }
+        ComplexPreparePlan p;
+        EXPECT_EQ(make_complex_prepare_plan(len, in, out, p), n == 12);
+        if(n == 12)
+        {
+            EXPECT_EQ(p.nd, 12);
+            EXPECT_EQ(lists(p), (PlanLists{len, in, out}));
+        }
+    }
+}
+
+TEST(ComplexPreparePlanTest, RefusesWhatTheKernelCantRun)
+{
+    const std::int64_t k = std::int64_t{1} << 15;
+    ComplexPreparePlan p;
+    p.total = 77; // a refused layout leaves the plan as it was
+
+    // 2^30 numbers fit, 2^31 don't.
+    ComplexPreparePlan big;
+    EXPECT_TRUE(make_complex_prepare_plan({k, k}, {k, 1}, {k, 1}, big));
+    EXPECT_FALSE(make_complex_prepare_plan({2 * k, k}, {k, 1}, {k, 1}, p));
+    // The last number of the input is at 3 * 2^30 + 1, above the largest index.
+    EXPECT_FALSE(make_complex_prepare_plan({4, 2}, {k * k, 1}, {2, 1}, p));
+    // The same in the output.
+    EXPECT_FALSE(make_complex_prepare_plan({4, 2}, {2, 1}, {k * k, 1}, p));
+    // A stride that is no index at all.
+    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {4 * k * k, 1}, {2, 1}, p));
+    // Strides below 1.
+    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {0, 1}, {2, 1}, p));
+    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2, 1}, {2, -1}, p));
+    // A negative length, and lists of different lengths.
+    EXPECT_FALSE(make_complex_prepare_plan({2, -2}, {2, 1}, {2, 1}, p));
+    EXPECT_FALSE(make_complex_prepare_plan({2, 2}, {2}, {2, 1}, p));
+    EXPECT_EQ(p.total, 77);
 }
 
 } // namespace
