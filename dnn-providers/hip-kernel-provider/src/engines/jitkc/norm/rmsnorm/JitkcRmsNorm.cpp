@@ -215,6 +215,16 @@ bool isDeviceOperand(const data_objects::TensorAttributes& tensor)
            && !tensor.ragged_offset_tensor_uid().has_value();
 }
 
+/// The kernel loads and stores up to 16 bytes at a time (vec x dtype), so an operand must start on a
+/// 16-byte boundary. A graph declares each tensor's alignment from graph schema 1.3.0 on, the schema
+/// this engine's UED claims; a smaller one declines.
+constexpr int64_t REQUIRED_ALIGNMENT = 16;
+
+bool isAligned(const data_objects::TensorAttributes& tensor)
+{
+    return tensor.alignment() > 0 && tensor.alignment() % REQUIRED_ALIGNMENT == 0;
+}
+
 /// The dtypes the kernel's catalog covers; see the `dtype` knob in rmsnorm.jitkcd.json.
 bool isSupportedDataType(data_objects::DataType dataType)
 {
@@ -381,7 +391,8 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context)
                                                      : attributes->y_tensor_uid();
     const auto* y = findTensor(context, yUid);
     if(x == nullptr || scale == nullptr || y == nullptr || !isDeviceOperand(*x)
-       || !isDeviceOperand(*scale) || !isDeviceOperand(*y) || !isSupportedDataType(x->data_type())
+       || !isDeviceOperand(*scale) || !isDeviceOperand(*y) || !isAligned(*x) || !isAligned(*scale)
+       || !isAligned(*y) || !isSupportedDataType(x->data_type())
        || scale->data_type() != x->data_type() || y->data_type() != x->data_type()
        || !hasUsableShape(*x, 2) || !hasUsableShape(*y, 2) || !hasUsableShape(*scale, 1)
        || !sameShape(*x, *y) || !isPackedRowMajor(*x) || !isPackedRowMajor(*y)

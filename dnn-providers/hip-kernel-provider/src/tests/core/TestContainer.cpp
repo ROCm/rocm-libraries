@@ -528,7 +528,13 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
         {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
-        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
+        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"},
+#ifdef HIPDNN_ENGINE_JITKC
+        // jitkc:rmsnorm (src/engines/jitkc/norm/rmsnorm): its matcher declines ragged tensors and
+        // operands not aligned to 16 bytes.
+        {"jitkc:rmsnorm", "1.3.0"},
+#endif
+    };
     Container container;
     const auto& manager = container.getEngineManager();
     const auto baseline = providerBaselineGraphSchema();
