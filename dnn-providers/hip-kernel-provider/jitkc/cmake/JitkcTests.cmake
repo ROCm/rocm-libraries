@@ -162,6 +162,13 @@ block()
   # ISA rules of golden.py / kernel_policy.py and isa_stats' MFMA operand counts, with planted violations
   add_test(NAME jitkc_isa_rules COMMAND ${_py} ${_B}/tests/unit/check_isa_rules.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_isa_rules PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # The checking tools fail loudly when nothing is checked: check_isa_listing.py with a worker that exits 1,
+  # check_kernel_tree.py and run_cases.py --dry-run on an empty root (tests/unit/check_tool_faults.py).
+  foreach(_tool isa_listing kernel_tree run_cases)
+    add_test(NAME jitkc_tool_fault_${_tool} COMMAND ${_py} ${_B}/tests/unit/check_tool_faults.py ${_tool}
+                                                    ${CMAKE_BINARY_DIR} ${_K})
+    set_tests_properties(jitkc_tool_fault_${_tool} PROPERTIES LABELS "nogpu" TIMEOUT 1200)
+  endforeach()
   # golden.py budgets over a stratified sample of knob vectors (not only the defaults)
   add_test(NAME jitkc_catalog_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_K}
                                               --kernels rownorm,letarg,vadd --targets gfx942,gfx1151 --vectors sample:8)
