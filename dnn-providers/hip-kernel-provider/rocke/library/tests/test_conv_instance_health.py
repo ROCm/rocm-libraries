@@ -366,6 +366,7 @@ def test_diff_changed_only_writes_findings_and_touched_ids(tmp_path, monkeypatch
     head_ir["instances"]["d"] = {"status": collect.OK, "ir_sha256": "d"}
     spilled = _clean_record()
     spilled["resources"].update(vgpr_spill=2)
+    monkeypatch.setattr(collect, "ensure_llvm_tools", lambda *a: None)
     monkeypatch.setattr(changed_mod, "ir_reports", lambda *a, **k: (ir, head_ir))
     monkeypatch.setattr(
         changed_mod,
@@ -384,3 +385,75 @@ def test_diff_changed_only_writes_findings_and_touched_ids(tmp_path, monkeypatch
     found = json.loads((tmp_path / "d.json").read_text())
     assert found["summary"] == {"instance added": 1, "new spill": 1}
     assert cli.main(["diff", "--base", "HEAD", *touched]) == 2
+
+
+def _executables(folder: Path, *names: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        path = folder / (name + (".exe" if os.name == "nt" else ""))
+        path.write_text("")
+        path.chmod(0o755)
+
+
+def test_llvm_tools_off_path_are_found_beside_the_loaded_comgr(tmp_path, monkeypatch):
+    # The CI-matched venv has its ROCm's LLVM tools in <rocm>/lib/llvm/bin,
+    # off PATH: a static record is made with those.
+    rocm = tmp_path / "_rocm_sdk_core"
+    _executables(rocm / "lib" / "llvm" / "bin", *collect.LLVM_TOOLS)
+    _executables(tmp_path / "bin")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path / "no_rocm"))
+    comgr = rocm / "lib" / "libamd_comgr.so.3"
+    monkeypatch.setattr(collect, "_loaded_comgr", lambda: str(comgr))
+    said = []
+    folder = collect.ensure_llvm_tools(said.append)
+    assert folder == str((rocm / "lib" / "llvm" / "bin").resolve())
+    assert os.environ["PATH"].split(os.pathsep)[-1] == folder
+    assert said == [
+        f"conv_health: llvm-objdump, llvm-readelf not on PATH; using {folder} "
+        "(the ROCm of the loaded COMGR)"
+    ]
+    assert collect.ensure_llvm_tools(said.append) is None  # on PATH now
+
+
+def test_without_llvm_tools_a_compiling_command_stops_before_any_work(
+    tmp_path, monkeypatch, capsys
+):
+    _executables(tmp_path / "bin")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path / "no_rocm"))
+    monkeypatch.setattr(collect, "_loaded_comgr", lambda: "")
+    monkeypatch.setattr(collect, "llvm_tool_folders", lambda *_: [(tmp_path, "x")])
+
+    def work(*_, **__):
+        raise AssertionError("worked without the tools")
+
+    monkeypatch.setattr(collect, "run", work)
+    from benchmarks.common.conv_health import changed as changed_mod
+
+    monkeypatch.setattr(changed_mod, "ir_reports", work)
+    for argv in (["collect"], ["diff", "--base", "HEAD", "--changed-only"]):
+        assert cli.main(argv) == 2
+        shown = capsys.readouterr().err
+        assert "needs llvm-objdump and llvm-readelf" in shown
+        assert f"in none of: PATH, {tmp_path}" in shown
+        assert "export PATH=<rocm>/lib/llvm/bin:$PATH" in shown
+    with pytest.raises(collect.MissingToolsError):
+        collect.collect(ids=[])
+    # The IR alone needs no tools.
+    monkeypatch.setattr(collect, "run", lambda ids, **_: {})
+    assert collect.collect(ids=[], ir_only=True)["counts"]["instances"] == 0
+
+
+def test_progress_lines_only_on_a_terminal_or_when_asked(monkeypatch, capsys):
+    monkeypatch.delenv(collect.PROGRESS_ENV, raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: False)
+    collect._progress(200, 400)
+    assert capsys.readouterr().err == ""
+    monkeypatch.setenv(collect.PROGRESS_ENV, "1")
+    collect._progress(200, 400)
+    assert capsys.readouterr().err == "conv_health: 200/400\n"
+    monkeypatch.delenv(collect.PROGRESS_ENV)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    collect._progress(400, 400)
+    assert capsys.readouterr().err == "conv_health: 400/400\n"
