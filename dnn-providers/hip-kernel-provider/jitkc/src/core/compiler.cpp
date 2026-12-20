@@ -8,6 +8,7 @@
 #include "core/fusion.h"
 #include "core/input_limits.h"
 #include "core/phase.h"
+#include "core/secure_env.h"
 
 #include <nlohmann/json.hpp>
 
@@ -42,8 +43,18 @@ bool kernargPreloadFor(const std::string& target)
     {
         return false;
     }
-    static const bool s_on = getEnv("JITKC_KERNARG_PRELOAD").value_or("") == "1";
+    static const bool s_on = kernargPreloadRequested(isSecureExecution());
     return s_on;
+}
+
+bool kernargPreloadRequested(bool secure)
+{
+    return getSecureEnv("JITKC_KERNARG_PRELOAD", secure).value_or("") == "1";
+}
+
+bool debugLinesRequested(bool secure)
+{
+    return getSecureEnv("JITKC_DEBUG_LINES", secure).value_or("") == "1";
 }
 
 // FNV-1a over a list of fields with length prefixes, run with two offsets for a 128-bit key.

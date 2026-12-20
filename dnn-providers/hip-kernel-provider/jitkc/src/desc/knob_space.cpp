@@ -3,6 +3,7 @@
 #include "desc/knob_space.h"
 
 #include "core/env.h"
+#include "core/secure_env.h"
 
 #include <algorithm>
 #include <climits>
@@ -17,21 +18,26 @@
 namespace jitkc::desc
 {
 
-uint64_t knobWalkBudget(std::string& err)
+uint64_t knobWalkBudget(std::string& err, bool secure)
 {
-    const auto v = jitkc::getEnv("JITKC_KNOB_WALK_BUDGET");
+    const auto v = jitkc::getSecureEnv("JITKC_KNOB_WALK_BUDGET", secure);
     if(!v || v->empty())
     {
         return DEFAULT_KNOB_WALK_BUDGET;
     }
     char* end = nullptr;
     const unsigned long long n = std::strtoull(v->c_str(), &end, 10);
-    if(end == nullptr || *end != 0)
+    if(end == nullptr || *end != 0 || v->front() == '-')
     {
         err = "JITKC_KNOB_WALK_BUDGET: '" + *v + "' is not a number of visited nodes";
         return DEFAULT_KNOB_WALK_BUDGET;
     }
-    return n;
+    return n == 0 || n > MAX_KNOB_WALK_BUDGET ? MAX_KNOB_WALK_BUDGET : n;
+}
+
+uint64_t knobWalkBudget(std::string& err)
+{
+    return knobWalkBudget(err, jitkc::isSecureExecution());
 }
 
 bool knobSpaceSize(const std::vector<KnobAxis>& axes, uint64_t& out)

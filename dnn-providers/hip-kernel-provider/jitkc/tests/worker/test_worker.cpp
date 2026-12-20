@@ -29,11 +29,13 @@
 #include "api_internal.h"
 #include "codegen/backend.h"
 #include "codegen/toolchain.h"
+#include "core/compiler.h"
 #include "core/env.h"
 #include "core/input_limits.h"
 #include "core/local_compiler.h"
 #include "core/sanitizers.h"
 #include "core/secure_env.h"
+#include "desc/knob_space.h"
 #include "jitkc/jitkc.h"
 #include "runtime/hip_runtime.h"
 #include "worker/client.h"
@@ -1875,6 +1877,55 @@ void testSecureEnv()
               "secure execution must ignore JITKC_HIP_RUNTIME");
     }
     tp::unsetEnv("JITKC_HIP_RUNTIME");
+
+    // The code-changing switches (part of the content key) apply outside secure execution only.
+    tp::setEnv("JITKC_KERNARG_PRELOAD", "1");
+    tp::setEnv("JITKC_DEBUG_LINES", "1");
+    CHECK(jitkc::kernargPreloadRequested(false) && jitkc::debugLinesRequested(false),
+          "JITKC_KERNARG_PRELOAD and JITKC_DEBUG_LINES must apply outside secure execution");
+    CHECK(!jitkc::kernargPreloadRequested(true),
+          "secure execution must ignore JITKC_KERNARG_PRELOAD");
+    CHECK(!jitkc::debugLinesRequested(true), "secure execution must ignore JITKC_DEBUG_LINES");
+    tp::unsetEnv("JITKC_KERNARG_PRELOAD");
+    tp::unsetEnv("JITKC_DEBUG_LINES");
+
+    // Limits the environment relaxes are bounded (0, "none", included) and ignored in secure execution:
+    // JITKC_KNOB_WALK_BUDGET, and JITKC_MEMORY_CAP_MB through the same helper.
+    namespace kd = jitkc::desc;
+    for(const char* v : {"0", "18446744073709551615"})
+    {
+        tp::setEnv("JITKC_KNOB_WALK_BUDGET", v);
+        std::string err;
+        CHECK(kd::knobWalkBudget(err, false) == kd::MAX_KNOB_WALK_BUDGET && err.empty(),
+              "JITKC_KNOB_WALK_BUDGET=%s must be bounded",
+              v);
+        CHECK(kd::knobWalkBudget(err, true) == kd::DEFAULT_KNOB_WALK_BUDGET,
+              "secure execution must ignore JITKC_KNOB_WALK_BUDGET=%s",
+              v);
+    }
+    tp::setEnv("JITKC_KNOB_WALK_BUDGET", "5000");
+    {
+        std::string err;
+        CHECK(kd::knobWalkBudget(err, false) == 5000, "an in-range walk budget applies");
+    }
+    tp::unsetEnv("JITKC_KNOB_WALK_BUDGET");
+    tp::setEnv("JITKC_MEMORY_CAP_MB", "0");
+    {
+        std::string err;
+        CHECK(jitkc::boundedLimitFromEnv("JITKC_MEMORY_CAP_MB", 16, 64, err, false) == 64
+                  && err.empty(),
+              "JITKC_MEMORY_CAP_MB=0 must give the bound, not no cap");
+        CHECK(jitkc::boundedLimitFromEnv("JITKC_MEMORY_CAP_MB", 16, 64, err, true) == 16,
+              "secure execution must ignore JITKC_MEMORY_CAP_MB");
+    }
+    tp::setEnv("JITKC_MEMORY_CAP_MB", "32x");
+    {
+        std::string err;
+        CHECK(jitkc::boundedLimitFromEnv("JITKC_MEMORY_CAP_MB", 16, 64, err, false) == 16
+                  && !err.empty(),
+              "a malformed JITKC_MEMORY_CAP_MB must be refused");
+    }
+    tp::unsetEnv("JITKC_MEMORY_CAP_MB");
 
     // JITKC_INPUT_LIMITS: bounded, and ignored in secure execution.
     const jitkc::InputLimits defaults;

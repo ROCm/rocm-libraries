@@ -184,6 +184,11 @@ const char* buildId();
 // Kernarg preloading into SGPRs (JITKC_KERNARG_PRELOAD=1, gfx942 and gfx950 only; off by default).
 // It changes the code object, so the content key carries it.
 bool kernargPreloadFor(const std::string& target);
+// The environment's code-changing switches, read through the secure-environment helper: ignored in secure execution
+// (`secure` is for tests; the compiler passes isSecureExecution()). JITKC_KERNARG_PRELOAD=1 asks for kernarg
+// preloading, JITKC_DEBUG_LINES=1 for source-line tables.
+bool kernargPreloadRequested(bool secure);
+bool debugLinesRequested(bool secure);
 
 // jkl front end (front/jkl_front.cpp). Returns a generator that runs the kernel file's code.
 // Modules come from GenContext::modules.

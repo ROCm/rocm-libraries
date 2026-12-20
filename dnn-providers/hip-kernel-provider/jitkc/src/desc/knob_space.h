@@ -34,7 +34,12 @@ struct KnobAxis
 
 // Visited nodes (axis bindings, at any depth) per walk unless overridden: about a minute of walking.
 constexpr uint64_t DEFAULT_KNOB_WALK_BUDGET = uint64_t(1) << 25;
-// JITKC_KNOB_WALK_BUDGET (visited nodes; 0 = none) or DEFAULT_KNOB_WALK_BUDGET. err: a malformed value.
+// The most JITKC_KNOB_WALK_BUDGET can set: about two hours of walking.
+constexpr uint64_t MAX_KNOB_WALK_BUDGET = uint64_t(1) << 32;
+// JITKC_KNOB_WALK_BUDGET (visited nodes) or DEFAULT_KNOB_WALK_BUDGET. The environment relaxes a limit, so it is
+// bounded (0 or more than MAX_KNOB_WALK_BUDGET gives MAX_KNOB_WALK_BUDGET) and ignored in secure execution (`secure`
+// is for tests). err: a malformed value. The command line's --walk-budget is not bounded (0: none).
+uint64_t knobWalkBudget(std::string& err, bool secure);
 uint64_t knobWalkBudget(std::string& err);
 
 struct KnobWalk

@@ -10,6 +10,7 @@
 #include "core/input_limits.h"
 #include "core/line_endings.h"
 #include "core/portable_math.h"
+#include "core/secure_env.h"
 #include "runtime/hip_runtime.h"
 #include "worker/client.h"
 #include "worker/process.h"
@@ -1417,7 +1418,7 @@ static std::string compileRequest(const jitkcContext_t* ctx,
         return "jitkcCompileOptions_t.flags: unknown bits (flags " + std::to_string(flags) + ")";
     }
     req.debugLines = ((flags & JITKC_COMPILE_DEBUG_LINES) != 0u)
-                     || jitkc::getEnv("JITKC_DEBUG_LINES").value_or("") == "1";
+                     || jitkc::debugLinesRequested(jitkc::isSecureExecution());
     return {};
 }
 

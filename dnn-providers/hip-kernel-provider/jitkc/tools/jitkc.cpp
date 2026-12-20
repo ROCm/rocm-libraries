@@ -60,6 +60,7 @@
 #include "core/phase.h"
 #include "core/portable_path.h"
 #include "core/sanitizers.h"
+#include "core/secure_env.h"
 #include "desc/knob_space.h"
 #include "worker/process.h"
 
@@ -2632,6 +2633,9 @@ int runHipdnn(const Args& a,
 // allocation fails under the cap, the new-handler prints the run's result as JSON (allocation-free, from
 // what was recorded below) and ends the process.
 constexpr uint64_t DEFAULT_MEMORY_CAP_MB = 16384;
+// The largest cap JITKC_MEMORY_CAP_MB sets (1 TiB): the environment relaxes a limit, so it is bounded (0 gives this
+// too) and ignored in secure execution. --memory-cap-mb, a command-line choice, is not bounded (0: none).
+constexpr uint64_t MAX_ENV_MEMORY_CAP_MB = uint64_t(1) << 20;
 constexpr int EXIT_OUT_OF_MEMORY = 86;
 
 struct OomRecord
@@ -2742,15 +2746,23 @@ std::string capMemory(const std::string& flag,
                       const std::string& knobs)
 {
     uint64_t mb = DEFAULT_MEMORY_CAP_MB;
-    const std::string text
-        = !flag.empty() ? flag : jitkc::getEnv("JITKC_MEMORY_CAP_MB").value_or("");
-    if(!text.empty())
+    if(!flag.empty())
     {
         char* end = nullptr;
-        mb = std::strtoull(text.c_str(), &end, 10);
+        mb = std::strtoull(flag.c_str(), &end, 10);
         if(end == nullptr || *end != 0)
         {
-            return "memory cap: '" + text + "' is not a number of MiB";
+            return "memory cap: '" + flag + "' is not a number of MiB";
+        }
+    }
+    else
+    {
+        std::string err;
+        mb = jitkc::boundedLimitFromEnv(
+            "JITKC_MEMORY_CAP_MB", DEFAULT_MEMORY_CAP_MB, MAX_ENV_MEMORY_CAP_MB, err);
+        if(!err.empty())
+        {
+            return "memory cap: " + err;
         }
     }
     // None in a sanitizer build (core/sanitizers.h): its shadow mappings count against the cap.
