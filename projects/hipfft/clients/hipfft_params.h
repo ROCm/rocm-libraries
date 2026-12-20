@@ -475,7 +475,7 @@ private:
 public:
     hipfftResult_t set_stream(hipStream_t stream)
     {
-        if(plan == INVALID_HIPFFT_PLAN_HANDLE)
+        if(!plan)
             throw std::runtime_error("Plan must be created before setting a desired stream");
         return hipfftSetStream(plan, stream);
     }
@@ -930,7 +930,7 @@ private:
             switch(dim())
             {
             case 1:
-                if(plan == INVALID_HIPFFT_PLAN_HANDLE)
+                if(!plan)
                     ret = hipfftEstimate1d(
                         int_length[0], *hipfft_transform_type, nbatch, worksize_estimate.data());
                 else
@@ -941,7 +941,7 @@ private:
                                           worksize_estimate.data());
                 break;
             case 2:
-                if(plan == INVALID_HIPFFT_PLAN_HANDLE)
+                if(!plan)
                     ret = hipfftEstimate2d(int_length[0],
                                            int_length[1],
                                            *hipfft_transform_type,
@@ -954,7 +954,7 @@ private:
                                           worksize_estimate.data());
                 break;
             case 3:
-                if(plan == INVALID_HIPFFT_PLAN_HANDLE)
+                if(!plan)
                     ret = hipfftEstimate3d(int_length[0],
                                            int_length[1],
                                            int_length[2],
@@ -976,7 +976,7 @@ private:
         case CREATE_MAKE_PLAN_MANY:
         {
             auto layout_args = get_advanced_layout_args<int>();
-            if(plan == INVALID_HIPFFT_PLAN_HANDLE)
+            if(!plan)
                 ret = hipfftEstimateMany(
                     dim(),
                     int_length.data(),
@@ -1007,7 +1007,7 @@ private:
         }
         case CREATE_MAKE_PLAN_MANY64:
         {
-            if(plan == INVALID_HIPFFT_PLAN_HANDLE)
+            if(!plan)
             {
                 // no direct equivalent in estimate-fetching APIs
                 std::for_each(worksize_estimate.begin(),
@@ -1037,7 +1037,7 @@ private:
         }
         case CREATE_XT_MAKE_PLAN_MANY:
         {
-            if(plan == INVALID_HIPFFT_PLAN_HANDLE)
+            if(!plan)
             {
                 // no direct equivalent in estimate-fetching APIs
                 std::for_each(worksize_estimate.begin(),
@@ -1086,8 +1086,7 @@ private:
         {
             // the estimate can't have any knowledge about the number of GPUs being used if
             // the plan wasn't created first
-            const size_t num_values_to_check
-                = plan == INVALID_HIPFFT_PLAN_HANDLE ? 1 : worksize_estimate.size();
+            const size_t num_values_to_check = !plan ? 1 : worksize_estimate.size();
             for(size_t idx = 0; ret == HIPFFT_SUCCESS && idx < num_values_to_check; idx++)
             {
                 ret = worksize_estimate[idx] != absurd_init_worksize_estimate
