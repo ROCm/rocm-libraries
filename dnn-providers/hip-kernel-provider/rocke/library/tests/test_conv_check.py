@@ -370,6 +370,19 @@ def test_attestation_names_commit_platform_failures_and_gaps():
     assert "- base: `0123456789ab`, named" in based
 
 
+def test_budget_failures_under_another_compiler_are_called_so():
+    budget = "library/tests/test_conv_instance_health.py::test_fits[gfx950/x]"
+    failures = [{"node_id": budget, "state": "failed"}]
+    other = {"llvm_version": "22.0.0", "commit": "f58b06dce1f9", "blessed": False}
+    platform = {"host": "Linux x86_64", "gpus": {"gfx950": 2}, "compiler": other}
+    text = attestation(_summary(failures=failures, platform=platform))
+    assert "1 of them are per-instance budget checks (L1) under a compiler" in text
+    blessed = {**platform, "compiler": {**other, "blessed": True}}
+    assert "budget checks" not in attestation(
+        _summary(failures=failures, platform=blessed)
+    )
+
+
 def test_the_compiler_line_says_whether_the_budgets_are_blessed_for_it():
     blessed = {"llvm_version": "24.0.0", "commit": "22f991168c27", "blessed": True}
     assert compiler_note(blessed) == (
