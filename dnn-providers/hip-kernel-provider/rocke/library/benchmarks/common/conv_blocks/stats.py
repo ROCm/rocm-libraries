@@ -86,10 +86,13 @@ def ab_verdict(
     interval reaches from 1.0, never below :data:`BAND_FLOOR`: what two loads
     of one binary differ by in this run. The head is ``faster`` (``slower``)
     when the whole interval of its ratio lies below ``1 - band`` (above
-    ``1 + band``). A ratio inside the band is ``within noise`` when the band
-    is at most :data:`NOISY_P95`, and ``too noisy`` when it is wider: the run
-    could not have shown a change of the size the method resolves. Fewer than
-    :data:`MIN_ROUNDS` paired rounds are always ``too noisy``.
+    ``1 + band``). A ratio whose median lies inside the band is ``within
+    noise`` when the band is at most :data:`NOISY_P95`, and ``too noisy`` when
+    it is wider: the run could not have shown a change of the size the method
+    resolves. A median outside the band whose interval still reaches into it
+    is ``too noisy`` too: the run measured a change larger than the noise but
+    could not confirm it. Fewer than :data:`MIN_ROUNDS` paired rounds are
+    always ``too noisy``.
     """
     if change is None or control is None:
         return "too noisy", None
@@ -100,7 +103,9 @@ def ab_verdict(
         return "faster", band
     if change["lo"] > 1.0 + band:
         return "slower", band
-    return ("too noisy" if band > NOISY_P95 else "within noise"), band
+    if band > NOISY_P95 or abs(change["median"] - 1.0) > band:
+        return "too noisy", band
+    return "within noise", band
 
 
 def diff_verdict(
@@ -115,7 +120,8 @@ def diff_verdict(
     more than :data:`BAND_FLOOR`, ``slower`` in the mirrored case. When the
     intervals do not separate, a run whose own interval is wider than
     :data:`NOISY_P95` (or has fewer than :data:`MIN_ROUNDS` rounds) cannot
-    show a difference of that size: ``too noisy``.
+    show a difference of that size: ``too noisy``; so is a change of the
+    medians larger than :data:`BAND_FLOOR` that the intervals cannot confirm.
     """
     if base is None or head is None:
         return "too noisy", None
@@ -128,6 +134,8 @@ def diff_verdict(
         width = (run["hi"] - run["lo"]) / run["median"]
         if width > NOISY_P95 or run["rounds"] < MIN_ROUNDS:
             return "too noisy", change
+    if abs(change - 1.0) > BAND_FLOOR:
+        return "too noisy", change
     return "within noise", change
 
 

@@ -251,8 +251,11 @@ def test_ratio_to_ceiling_cancels_a_drift_both_arms_share():
         # cannot be judged, one well outside it still can.
         (98.5, 103.0, 0.0, 24, "too noisy"),
         (90.0, 103.0, 0.0, 24, "faster"),
-        # A change of 1.2% with a per-round wobble of 2%: its interval straddles the band.
-        (101.2, 100.0, 0.02, 24, "within noise"),
+        # A change of 1.2% with a per-round wobble of 2%: its interval straddles
+        # the band of 1%, so the change is measured but not confirmed.
+        (101.2, 100.0, 0.02, 24, "too noisy"),
+        # The same wobble around a change inside the band.
+        (100.4, 100.0, 0.02, 24, "within noise"),
         (90.0, 100.0, 0.0, 8, "too noisy"),
     ],
 )
@@ -290,6 +293,23 @@ def test_diff_verdict():
     # A wide interval does not hide a difference larger than itself.
     assert stats.diff_verdict(base, _summary(0.95, 0.02))[0] == "faster"
     assert stats.diff_verdict(None, base)[0] == "too noisy"
+
+
+def test_a_change_beyond_the_band_is_never_within_noise():
+    """A median change larger than the noise band, with an interval that
+    still reaches into the band, is unconfirmed: never "within noise"."""
+    control = _summary(1.0, 0.017)
+    verdict, band = stats.ab_verdict(_summary(1.03, 0.015), control)
+    assert band == pytest.approx(0.017)
+    assert verdict == "too noisy"
+    assert stats.ab_verdict(_summary(0.97, 0.015), control)[0] == "too noisy"
+    assert stats.ab_verdict(_summary(1.005, 0.003), control)[0] == "within noise"
+    base = _summary(0.80, 0.006)
+    verdict, change = stats.diff_verdict(base, _summary(0.80 * 1.02, 0.006))
+    assert verdict == "too noisy" and change == pytest.approx(1.02)
+    assert stats.diff_verdict(base, _summary(0.80 * 1.005, 0.006))[0] == (
+        "within noise"
+    )
 
 
 def _row(block, ratio, status="ok", sha="a"):
