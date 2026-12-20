@@ -443,6 +443,26 @@ extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS) ConvNchwPrep(p
         }
         break;
     }
+    case prep::Kind::FLIP_SWAP:
+    {
+        const auto* src = static_cast<const uint16_t*>(task.src);
+        auto* dst = static_cast<uint16_t*>(task.dst);
+        const int64_t k = task.batch;
+        const int64_t c = task.rows;
+        const int64_t taps = task.cols;
+        const int64_t total = k * c * taps;
+        for(int64_t i = static_cast<int64_t>(local) * prep::BLOCK_THREADS + tid; i < total;
+            i += static_cast<int64_t>(blocks) * prep::BLOCK_THREADS)
+        {
+            const int64_t ki = i % k;
+            const int64_t rest = i / k;
+            const int64_t ci = rest / taps;
+            const int64_t tap = rest % taps;
+            dst[i] = task.variant == 0 ? src[(ki * c + ci) * taps + (taps - 1 - tap)]
+                                       : src[(ki * taps + (taps - 1 - tap)) * c + ci];
+        }
+        break;
+    }
     case prep::Kind::TABLE:
     {
         auto* dst = static_cast<int32_t*>(task.dst);

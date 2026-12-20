@@ -306,7 +306,95 @@ struct AotInstance
     /// Conv groups one workgroup owns: > 1 for a group-merged depthwise kernel, whose
     /// widths the builder derives and the identity records as 0.
     int64_t groupMerge = 1;
+    /// A label-carried split-K instance (convolution_implicit_label.py): its tile_k and
+    /// the launch degree (ks_count). 1 launches the plain single-pass kernel.
+    int64_t tileK = 0;
+    int64_t splitK = 1;
+    /// A label-carried forward patch-embedding GEMM (ImplicitGemmConvSpec.patch): launched
+    /// on the width-folded problem (patchFoldedProblem), B along Y * C.
+    bool patch = false;
 };
+
+/// Stage 1 / Stage 2 of a label-carried split-K forward instance on top of its base launch
+/// @p base: grid z = groups * degree, the slice width ks (a multiple of tile_k covering
+/// K_gemm in degree slices), the fp32 [degree][M][K] workspace, and Stage 2's grid of
+/// SPLIT_REDUCE_VEC elements per thread. Mirrors ConvArgs._split_values, _grid_for and
+/// _extras_and_grid in rocKE (conv_args.py, benchmark_implicit_gemm_conv.py).
+struct SplitKValues
+{
+    LaunchGeometry stage1;
+    LaunchGeometry stage2;
+    int64_t ks;
+    int64_t ksCount;
+    int64_t elems;
+    int64_t wsBytes;
+};
+constexpr int64_t SPLIT_REDUCE_VEC = 4;
+constexpr int64_t SPLIT_REDUCE_BLOCK = 256;
+
+inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
+                                                const Geometry& geometry,
+                                                int64_t tileK,
+                                                int64_t degree,
+                                                const LaunchGeometry& base)
+{
+    if(degree < 2 || tileK < 1 || problem.groups <= 0 || problem.c % problem.groups != 0)
+    {
+        return std::nullopt;
+    }
+    const auto kGemm = problem.y * problem.x * (problem.c / problem.groups);
+    const auto elems = geometry.gemmM * problem.k;
+    const auto wsBytes = 4 * degree * elems;
+    const auto gridZ = static_cast<int64_t>(base.gridZ) * degree;
+    if(kGemm <= 0 || elems <= 0 || elems % SPLIT_REDUCE_VEC != 0 || wsBytes > INT32_MAX
+       || gridZ > 65535)
+    {
+        return std::nullopt;
+    }
+    auto stage1 = base;
+    stage1.gridZ = static_cast<unsigned int>(gridZ);
+    const auto perBlock = SPLIT_REDUCE_VEC * SPLIT_REDUCE_BLOCK;
+    return SplitKValues{
+        stage1,
+        LaunchGeometry{static_cast<unsigned int>((elems + perBlock - 1) / perBlock),
+                       1u,
+                       1u,
+                       static_cast<unsigned int>(SPLIT_REDUCE_BLOCK)},
+        (kGemm + tileK * degree - 1) / (tileK * degree) * tileK,
+        degree,
+        elems,
+        wsBytes};
+}
+
+/// The problem a forward patch kernel launches on: @p problem with its width folded into
+/// the channels (fold_width / width_fold in rocKE's conv_implicit_gemm_dgrad.py, as the
+/// dispatcher launches every foldable forward problem), when the fold is a patch problem
+/// (is_fwd_patch_problem: 2-D, ungrouped, X == 1, no padding or dilation, sH >= Y, not
+/// pointwise); std::nullopt otherwise. The NHWC tensors are the same bytes either way.
+inline std::optional<Problem> patchFoldedProblem(const Problem& problem)
+{
+    if(problem.groups != 1 || problem.dilationH != 1 || problem.dilationW != 1 || problem.x <= 0
+       || problem.strideW <= 0 || problem.wi <= 0 || problem.padW < 0)
+    {
+        return std::nullopt;
+    }
+    const auto f = std::gcd(std::gcd(problem.x, problem.strideW), std::gcd(problem.wi, problem.padW));
+    auto folded = problem;
+    if(f > 1)
+    {
+        folded.wi /= f;
+        folded.c *= f;
+        folded.x /= f;
+        folded.strideW /= f;
+        folded.padW /= f;
+    }
+    if(folded.x != 1 || folded.padH != 0 || folded.padW != 0 || folded.strideH < folded.y
+       || isPointwise(folded))
+    {
+        return std::nullopt;
+    }
+    return folded;
+}
 
 /// The launch of a group-merged @p instance on @p problem. Mirrors the merged rules of
 /// rocKE's identity_supports_problem (_group_merge_fits and _grid_fits in
