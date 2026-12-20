@@ -73,15 +73,16 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 6> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 7> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_wgrad_aot_bf16_direct",
     "hipkernel:gfx950_conv_wgrad_aot_bf16_implicit",
     "hipkernel:gfx950_conv_wgrad_aot_fp16_direct",
     "hipkernel:gfx950_conv_wgrad_aot_fp16_implicit",
     "hipkernel:gfx950_conv_wgrad_aot_nchw_prep",
+    "hipkernel:gfx950_conv_wgrad_aot_nchw_tail",
     "hipkernel:gfx950_conv_wgrad_aot_nchw_transpose",
 };
-constexpr std::array<const char*, 499> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 500> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_wgrad_aot_bf16_0061f3ab759a9eb70c3e622ed24964ef2993d709",
     "gfx950_conv_wgrad_aot_bf16_03a2045fa5bd73f7e46fbd0dbb8b6014f717f155",
     "gfx950_conv_wgrad_aot_bf16_04c041345d3719df1cdc92ff88ef3c68eda8e18f",
@@ -487,6 +488,7 @@ constexpr std::array<const char*, 499> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_wgrad_aot_grouped_mfma_fp16_d23fd143d27d62fd3aed67bc827f6976a25a49ac",
     "gfx950_conv_wgrad_aot_grouped_mfma_fp16_eb55ec237cad33c769a4e47dbc05e02c37b1602d",
     "gfx950_conv_wgrad_aot_nchw_prep",
+    "gfx950_conv_wgrad_aot_nchw_tail",
     "gfx950_conv_wgrad_aot_nchw_transpose_narrow_cols_v1",
     "gfx950_conv_wgrad_aot_nchw_transpose_narrow_cols_v2",
     "gfx950_conv_wgrad_aot_nchw_transpose_narrow_cols_v4",

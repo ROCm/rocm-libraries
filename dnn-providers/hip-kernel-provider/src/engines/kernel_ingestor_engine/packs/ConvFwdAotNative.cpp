@@ -1488,6 +1488,16 @@ public:
     {
         _prep = std::move(prep);
     }
+    /// The split-C fold and the output transpose as one launch, when fused (the fold is
+    /// then not launched).
+    const std::optional<conv_nchw::PreparedTail>& tail() const
+    {
+        return _tail;
+    }
+    void setTail(std::optional<conv_nchw::PreparedTail> tail)
+    {
+        _tail = std::move(tail);
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -1502,6 +1512,7 @@ private:
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
     std::optional<conv_nchw::PreparedPrep> _prep;
+    std::optional<conv_nchw::PreparedTail> _tail;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1607,10 +1618,53 @@ public:
             conv_nchw::prepareTransposes(
                 _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging));
         // NHWC kernels on NCHW operands: X and W transposed in one launch, when the bundle
-        // ships the merged prep kernel.
+        // ships the merged prep kernel; a split-C fold and the output transpose in another,
+        // when it ships the fused tail.
         prepared->setPrep(conv_nchw::preparePrep(
             _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging, 0, {}));
+        prepared->setTail(prepareFoldTail(*matched, *launch, kernel, context));
         return prepared;
+    }
+
+    /// The ConvNchwTail launch replacing a split-C fold and the transpose of an NCHW
+    /// output, when @p launch has such a fold over fp32 slabs at the start of the
+    /// workspace; nullopt otherwise.
+    std::optional<conv_nchw::PreparedTail> prepareFoldTail(const MatchedProblem& matched,
+                                                           const ConvLaunch& launch,
+                                                           const KernelDefinition& kernel,
+                                                           const MatchContext& context) const
+    {
+        if(!launch.reduce || !launch.batchChunks.empty())
+        {
+            return std::nullopt;
+        }
+        const auto* output = launch.staging.find(2);
+        if(output == nullptr || output->input)
+        {
+            return std::nullopt;
+        }
+        const auto& t = output->transpose;
+        const int64_t elems = t.batch * t.rows * t.cols;
+        if(elems < 1 || launch.workspaceBytes % (elems * 4) != 0)
+        {
+            return std::nullopt;
+        }
+        const int64_t slabs = launch.workspaceBytes / (elems * 4);
+        if(slabs < 1)
+        {
+            return std::nullopt;
+        }
+        return conv_nchw::prepareTail(_loader,
+                                      context,
+                                      E.name,
+                                      conv_nchw::archiveOf(kernel),
+                                      launch.staging,
+                                      {slabs,
+                                       elems,
+                                       std::numeric_limits<int32_t>::max(),
+                                       0,
+                                       t.rows * t.cols,
+                                       matched.dtype != data_objects::DataType::HALF});
     }
 
     void launch(const Handle& handle,
@@ -1687,7 +1741,14 @@ public:
         {
             conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
         }
-        launchConv(convPrepared, stream, operands, workspace);
+        const auto& tail = convPrepared.tail();
+        launchConv(convPrepared, stream, operands, workspace, tail.has_value());
+        if(tail)
+        {
+            // The fold and cast of the partial sums, stored straight into the NCHW Y.
+            conv_nchw::launchTail(*tail, stream, workspace, tensors);
+            return;
+        }
         conv_nchw::launchOutputTransposes(convPrepared.transposes(), stream, tensors, workspace);
     }
 
@@ -1703,7 +1764,8 @@ private:
     static void launchConv(const PreparedConvFwd& convPrepared,
                            hipStream_t stream,
                            const std::array<void*, 3>& operands,
-                           void* workspace)
+                           void* workspace,
+                           bool skipFold = false)
     {
         if(!convPrepared.batchChunks().empty())
         {
@@ -1753,6 +1815,10 @@ private:
                          {operands[0], operands[1], workspace},
                          {bytes[0], bytes[1], workspaceBytes},
                          convPrepared.kernargs());
+        if(skipFold)
+        {
+            return;
+        }
         launchConvKernel(*reduce,
                          stream,
                          {workspace, operands[1], operands[2]},

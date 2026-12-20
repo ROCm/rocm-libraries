@@ -26,6 +26,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwPrepContract.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwTransposeContract.hpp"
+#include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_fwd_aot/ConvNchwTailContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
@@ -447,13 +448,44 @@ inline bool isPrepKernel(const KernelDefinition& kernel, int64_t waveSize)
            && *pipelineName == "prep" && waveValue != nullptr && *waveValue == waveSize;
 }
 
+/// Every ConvNchwTail kernel the conv AOT engines have loaded.
+inline HelperRegistry<PrepKey>& tailRegistry()
+{
+    static HelperRegistry<PrepKey> s_registry;
+    return s_registry;
+}
+
+/// Whether @p kernel is a ConvNchwTail kernel of an engine of wave size @p waveSize:
+/// packaged code whose metadata names TRANSPOSE_VARIANT and the pipeline "tail".
+inline bool isTailKernel(const KernelDefinition& kernel, int64_t waveSize)
+{
+    const auto field = [&](const char* name) -> const auto* {
+        const auto it = kernel.metadata.find(name);
+        return it == kernel.metadata.end() ? nullptr : &it->second;
+    };
+    const auto* variant = field("direct_variant");
+    const auto* pipeline = field("pipeline");
+    const auto* wave = field("wave_size");
+    const auto* variantName = variant == nullptr ? nullptr : std::get_if<std::string>(variant);
+    const auto* pipelineName = pipeline == nullptr ? nullptr : std::get_if<std::string>(pipeline);
+    const auto* waveValue = wave == nullptr ? nullptr : std::get_if<int64_t>(wave);
+    return kernel.source.kind == KernelSourceKind::KPACK && variantName != nullptr
+           && *variantName == TRANSPOSE_VARIANT && pipelineName != nullptr
+           && *pipelineName == "tail" && waveValue != nullptr && *waveValue == waveSize;
+}
+
 /// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize), or
-/// its ConvNchwPrep kernel; returns whether it was one.
+/// its ConvNchwPrep or ConvNchwTail kernel; returns whether it was one.
 inline bool fileTranspose(std::string_view engine, int64_t waveSize, const KernelDefinition& kernel)
 {
     if(isPrepKernel(kernel, waveSize))
     {
         prepRegistry().add(PrepKey{std::string(engine), archiveOf(kernel)}, kernel);
+        return true;
+    }
+    if(isTailKernel(kernel, waveSize))
+    {
+        tailRegistry().add(PrepKey{std::string(engine), archiveOf(kernel)}, kernel);
         return true;
     }
     const auto variant = transposeVariantOf(kernel, waveSize);
@@ -732,6 +764,148 @@ inline void launchPrep(const PreparedPrep& prepared,
     {
         args.tasks[prepared.plan.tableTask].dst = table;
     }
+    std::array<void*, 1> params{static_cast<void*>(&args)};
+    prepared.code.kernelForStream(stream).launchWithParams(stream, params.data());
+}
+
+namespace tail = hkp_conv_nchw_tail;
+
+/// The most output elements a ConvNchwTail launch takes: above it the fold/cast and the
+/// transpose stay, each at its full memory rate.
+constexpr int64_t TAIL_MAX_ELEMENTS = int64_t{1} << 21;
+
+/// The most fp32 partial sums (slabs times output elements) a ConvNchwTail launch reads:
+/// above it the vector fold reads them faster than the tile does.
+constexpr int64_t TAIL_MAX_PARTIALS = int64_t{1} << 23;
+
+/// Where the fp32 partial sums of a staged NHWC output lie in the workspace, as
+/// ConvNchwTailContract.hpp addresses them, and the output's 16-bit type.
+struct TailSource
+{
+    int64_t slabs;
+    int64_t slabStride;
+    int64_t perGroup;
+    int64_t groupStride;
+    int64_t batchStride;
+    bool bf16;
+};
+
+/// A ConvNchwTail launch's arguments but the pointers, its grid and the operand it writes.
+struct TailPlan
+{
+    tail::Args args{};
+    int64_t blocks = 0;
+    size_t operand = 0;
+};
+
+/// The ConvNchwTail launch that folds @p source into @p staging's staged output and stores
+/// it NCHW, when the graph's output is staged, at most TAIL_MAX_ELEMENTS elements and its
+/// partials at most TAIL_MAX_PARTIALS; nullopt otherwise (the caller keeps its fold and the
+/// output transpose).
+inline std::optional<TailPlan> planTail(const Staging& staging, const TailSource& source)
+{
+    constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+    const StagedOperand* output = nullptr;
+    for(const auto& operand : staging.operands)
+    {
+        if(!operand.input)
+        {
+            output = &operand;
+        }
+    }
+    if(output == nullptr)
+    {
+        return std::nullopt;
+    }
+    const auto& t = output->transpose;
+    if(t.batch < 1 || t.rows < 1 || t.cols < 1 || t.batch > I32_MAX || t.rows > I32_MAX
+       || t.cols > I32_MAX || t.batch * t.rows * t.cols > TAIL_MAX_ELEMENTS || source.slabs < 1
+       || source.slabs * t.batch * t.rows * t.cols > TAIL_MAX_PARTIALS || source.slabs > I32_MAX
+       || source.perGroup < 1 || source.perGroup > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    const auto ceilDiv = [](int64_t a, int64_t b) { return (a + b - 1) / b; };
+    const int64_t tileRows = std::min<int64_t>(t.rows, 32);
+    const int64_t tileCols
+        = std::min<int64_t>({t.cols,
+                             std::max<int64_t>(16, tail::TILE_ELEMENTS / tileRows),
+                             tail::TILE_ELEMENTS / tileRows});
+    const auto tilesRows = ceilDiv(t.rows, tileRows);
+    const auto tilesCols = ceilDiv(t.cols, tileCols);
+    const auto blocks = t.batch * tilesRows * tilesCols;
+    if(blocks > I32_MAX)
+    {
+        return std::nullopt;
+    }
+    TailPlan plan;
+    auto& args = plan.args;
+    args.slabStride = source.slabStride;
+    args.groupStride = source.groupStride;
+    args.batchStride = source.batchStride;
+    args.slabs = static_cast<int32_t>(source.slabs);
+    args.batch = static_cast<int32_t>(t.batch);
+    args.rows = static_cast<int32_t>(t.rows);
+    args.cols = static_cast<int32_t>(t.cols);
+    args.perGroup = static_cast<int32_t>(source.perGroup);
+    args.tileRows = static_cast<int32_t>(tileRows);
+    args.tileCols = static_cast<int32_t>(tileCols);
+    args.tilesRows = static_cast<int32_t>(tilesRows);
+    args.tilesCols = static_cast<int32_t>(tilesCols);
+    args.bf16 = source.bf16 ? 1 : 0;
+    plan.blocks = blocks;
+    plan.operand = output->operand;
+    return plan;
+}
+
+/// A ConvNchwTail launch ready to run: its loaded kernel and plan.
+struct PreparedTail
+{
+    IngestorKernelCode code;
+    TailPlan plan;
+};
+
+/// The ABI of ConvNchwTail (ConvNchwTailContract.hpp): Args by value.
+inline const std::vector<KernelArgument>& tailSignature()
+{
+    static const std::vector<KernelArgument> s_signature{
+        {"by_value", static_cast<uint32_t>(sizeof(tail::Args)), 0, "args"}};
+    return s_signature;
+}
+
+/// The prepared ConvNchwTail launch of planTail(@p staging, @p source), when @p engine
+/// ships ConvNchwTail in @p archive and planTail takes the output; nullopt otherwise.
+inline std::optional<PreparedTail> prepareTail(const compilation::KpackKernelLoader& loader,
+                                               const MatchContext& context,
+                                               std::string_view engine,
+                                               const std::string& archive,
+                                               const Staging& staging,
+                                               const TailSource& source)
+{
+    const auto kernel = tailRegistry().find(PrepKey{std::string(engine), archive});
+    auto plan = kernel ? planTail(staging, source) : std::nullopt;
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    auto code = buildIngestorKernelCode(loader, context, *kernel, tailSignature());
+    code.setBlockSize(static_cast<unsigned int>(tail::BLOCK_THREADS), 1, 1);
+    code.setGridSize(static_cast<unsigned int>(plan->blocks), 1, 1);
+    // The tile stages through statically allocated LDS.
+    code.setSharedMemBytes(0);
+    return PreparedTail{std::move(code), *plan};
+}
+
+/// Launches @p prepared on @p stream: the partial sums at @p partials folded into the
+/// graph's output tensor among @p tensors.
+inline void launchTail(const PreparedTail& prepared,
+                       hipStream_t stream,
+                       const void* partials,
+                       const std::array<void*, 3>& tensors)
+{
+    auto args = prepared.plan.args;
+    args.src = static_cast<const float*>(partials);
+    args.dst = tensors[prepared.plan.operand];
     std::array<void*, 1> params{static_cast<void*>(&args)};
     prepared.code.kernelForStream(stream).launchWithParams(stream, params.data());
 }

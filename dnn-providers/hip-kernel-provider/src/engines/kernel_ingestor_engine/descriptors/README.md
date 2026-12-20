@@ -56,7 +56,13 @@ table as one launch whose workgroup ranges run independent tasks, and two 16-byt
 transpose tiles (square and tall) that replace a scalar or 2-wide tile on extents a wider
 vector does not divide. Its launch contract (`ConvNchwPrepContract.hpp`) is copied the same
 way and must stay byte-identical across the three bundles (`test_conv_nchw_prep_copies.py`);
-a bundle without the pack keeps its separate launches. Each bundle packs for a build that has
+a bundle without the pack keeps its separate launches. The gfx950 fwd and wgrad bundles
+also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail` (from the bundle's own
+`ConvNchwTail.cpp`, contract `ConvNchwTailContract.hpp`, copies byte-identical) folds the
+fp32 partial sums of an NHWC output (a forward split-C fold, a two-stage wgrad reduce), casts
+them and stores them transposed into the graph's NCHW tensor in one launch, replacing the
+fold or cast launch and the output transpose on outputs of at most 2^21 elements.
+Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
 walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942 and
 gfx1250 the DVC KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s and

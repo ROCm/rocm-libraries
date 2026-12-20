@@ -342,6 +342,64 @@ TEST(TestConvNchwTranspose, APrepKernelIsFiledBesideTheTransposesAndIsNoTranspos
               (nchw::Variant{nchw::SHAPE_TILE_U_TALL, 8}));
 }
 
+TEST(TestConvNchwTranspose, ATailPlanFoldsTheStagedOutputsPartialsInTiles)
+{
+    // Y [2, 64, 14 x 14] NCHW from its NHWC copy: 2 matrices of 196 rows x 64 cols.
+    const auto staging = nchw::stage(0,
+                                     {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
+                                      nchw::Operand{Layout::NHWC, true, 64, 64, 9, 73728},
+                                      nchw::Operand{Layout::NCHW, false, 2, 64, 196, 50176}});
+    const int64_t elems = 2 * 196 * 64;
+    const nchw::TailSource source{4, elems, std::numeric_limits<int32_t>::max(), 0, 196 * 64, true};
+    const auto plan = nchw::planTail(staging, source);
+    ASSERT_TRUE(plan);
+    EXPECT_EQ(plan->operand, 2U);
+    // 32-row tiles, 512 elements a block: 7 x 4 tiles a matrix.
+    EXPECT_EQ(plan->args.tileRows, 32);
+    EXPECT_EQ(plan->args.tileCols, 16);
+    EXPECT_EQ(plan->args.tilesRows, 7);
+    EXPECT_EQ(plan->args.tilesCols, 4);
+    EXPECT_EQ(plan->blocks, 2 * 7 * 4);
+    EXPECT_EQ(plan->args.slabs, 4);
+    EXPECT_EQ(plan->args.slabStride, elems);
+    EXPECT_EQ(plan->args.batch, 2);
+    EXPECT_EQ(plan->args.rows, 196);
+    EXPECT_EQ(plan->args.cols, 64);
+    EXPECT_EQ(plan->args.bf16, 1);
+
+    // Too many partials, too large an output, or no staged output: the fold and the
+    // transpose stay.
+    auto many = source;
+    many.slabs = nchw::TAIL_MAX_PARTIALS / elems + 1;
+    EXPECT_EQ(nchw::planTail(staging, many), std::nullopt);
+    const auto large = nchw::stage(
+        0, {nchw::Operand{Layout::NCHW, false, 64, 256, 4096, int64_t{64} * 256 * 4096 * 2}});
+    EXPECT_EQ(nchw::planTail(large, {1, 1, 1, 0, 1, false}), std::nullopt);
+    const auto inputsOnly = nchw::stage(0, {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176}});
+    EXPECT_EQ(nchw::planTail(inputsOnly, source), std::nullopt);
+    auto noSlab = source;
+    noSlab.slabs = 0;
+    EXPECT_EQ(nchw::planTail(staging, noSlab), std::nullopt);
+}
+
+TEST(TestConvNchwTranspose, ATailKernelIsFiledBesideTheTransposes)
+{
+    KernelDefinition kernel;
+    kernel.source.kind = KernelSourceKind::KPACK;
+    kernel.source.library = "test_conv_nchw_tail.kpack";
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    kernel.metadata["pipeline"] = std::string("tail");
+    kernel.metadata["vector_size_a"] = int64_t{8};
+    kernel.metadata["wave_size"] = int64_t{64};
+    kernel.kernelId[0] = 0x71;
+    EXPECT_TRUE(nchw::isTailKernel(kernel, 64));
+    EXPECT_FALSE(nchw::isPrepKernel(kernel, 64));
+    EXPECT_EQ(nchw::transposeVariantOf(kernel, 64), std::nullopt);
+    EXPECT_TRUE(nchw::fileTranspose("test:Tail", 64, kernel));
+    EXPECT_TRUE(nchw::tailRegistry().find(nchw::PrepKey{"test:Tail", nchw::archiveOf(kernel)}));
+    EXPECT_FALSE(nchw::prepRegistry().find(nchw::PrepKey{"test:Tail", nchw::archiveOf(kernel)}));
+}
+
 TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
 {
     const std::string archive = "test_conv_nchw_transpose.kpack";
