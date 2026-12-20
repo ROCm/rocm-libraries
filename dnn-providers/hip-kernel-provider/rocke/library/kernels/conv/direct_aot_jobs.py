@@ -3355,6 +3355,57 @@ _NCHW_DW_BWD_CAPS: Dict[str, Tuple[Tuple["DirectCaps", Tuple[str, ...]], ...]] =
 }
 
 
+# The packed (dot2) binaries, per "same"-padded row whose shapes lose to the
+# reference: exact-cover tiles for the 56 / 112-wide planes (8 x 56 or
+# 16 x 56, 4 x 8 outputs per thread) and the 28-wide ones (28 x 32), an
+# 8-plane 8 x 8 tile for the 7 x 7 outputs, and the main geometries the
+# smaller planes take.
+_DW_GEOMS.update(
+    {
+        "h28": (28, 32, 4, 4, 8),
+        "w56v8": (8, 56, 4, 8, 32),
+        "w56v8h16": (16, 56, 4, 8, 16),
+        "t8p8": (8, 8, 2, 4, 8),
+        "w56v8r2": (8, 56, 2, 8, 16),
+        "w64v8r2": (16, 64, 2, 8, 8),
+    }
+)
+_NCHW_DW_DOT2: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
+    DIRECT_NCHW_DW_FWD: {
+        (3, 1): ("big", "mid", "small", "w56v8", "w56v8h16"),
+        (3, 2): ("big", "w56v8r2", "w64v8r2"),
+        (5, 2): ("mid", "t8p8"),
+        (7, 1): ("small", "h28", "w56v8"),
+    },
+    DIRECT_NCHW_DW_DGRAD: {
+        (3, 1): ("w56v8",),
+        (7, 1): ("small", "h28", "w56v8"),
+    },
+}
+
+# The Toeplitz MFMA binaries (stride 1, 7 x 7 "same"): 16 x 16 sub-tiles,
+# ``rows`` waves per plane; tiles 32 / 64 rows x 64 columns for the 56 / 112-
+# wide maps, 32 x 32 for the 24-wide ones; on the fwd / dgrad 3x3 and 7x7 s1
+# rows they win.
+_DW_GEOMS.update(
+    {
+        "mf32": (32, 64, 1, 4, 4),
+        "mf64r2": (64, 64, 2, 4, 2),
+        "mf32x32": (32, 32, 1, 4, 4),
+    }
+)
+_NCHW_DW_MFMA: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
+    DIRECT_NCHW_DW_FWD: {
+        (3, 1): ("mf64r2", "mf32x32"),
+        (7, 1): ("mf32", "mf64r2"),
+    },
+    DIRECT_NCHW_DW_DGRAD: {
+        (3, 1): ("mf32", "mf64r2", "mf32x32"),
+        (7, 1): ("mf32", "mf64r2"),
+    },
+}
+
+
 def _nchw_dw_knobs(
     caps: Optional["DirectCaps"], variant: str = DIRECT_NCHW_DW_FWD
 ) -> Iterator[dict]:
@@ -3368,6 +3419,28 @@ def _nchw_dw_knobs(
         if variant == DIRECT_NCHW_DW_WGRAD:
             knobs["target_blocks"] = _DW_WGRAD_TARGET_BLOCKS
         yield knobs
+    # The packed (dot2) binaries of the row (_NCHW_DW_DOT2).
+    d2 = _NCHW_DW_DOT2.get(variant, {})
+    if caps is not None and (caps.KH, caps.stride) in d2:
+        if caps == DirectCaps(
+            KH=caps.KH, PAD=_same_pad(caps.KH), stride=caps.stride, cpg=1, kpg=1
+        ):
+            for name in d2[(caps.KH, caps.stride)]:
+                th, tw, rows, vec, planes = _DW_GEOMS[name]
+                yield dict(
+                    tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes, dot2=True
+                )
+    # The Toeplitz MFMA binaries of the row (_NCHW_DW_MFMA).
+    mf = _NCHW_DW_MFMA.get(variant, {})
+    if caps is not None and (caps.KH, caps.stride) in mf:
+        if caps == DirectCaps(
+            KH=caps.KH, PAD=_same_pad(caps.KH), stride=caps.stride, cpg=1, kpg=1
+        ):
+            for name in mf[(caps.KH, caps.stride)]:
+                th, tw, rows, vec, planes = _DW_GEOMS[name]
+                yield dict(
+                    tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes, mfma=True
+                )
 
 
 # Native-NCHW patch family (conv_direct_nchw_patch): the filters that tile the

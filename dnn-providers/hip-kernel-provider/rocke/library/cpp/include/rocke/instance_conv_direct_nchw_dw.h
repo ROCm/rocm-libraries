@@ -80,6 +80,12 @@ typedef struct rocke_direct_nchw_dw_fwd_spec
     int planes; /* default 4: (n, c) planes per workgroup */
     int wave_size; /* default 64 */
     int waves_per_eu; /* default 0 */
+    /* Opt-in packed path: the window staged as 16-bit pairs, the taps
+     * accumulated two at a time with v_dot2c_f32. Appended. */
+    bool dot2; /* default false */
+    /* Opt-in Toeplitz MFMA path (stride 1): 16 x 16 output sub-tiles, each
+     * filter row one 16x16x32 MFMA against a banded filter matrix. Appended. */
+    bool mfma; /* default false */
 } rocke_direct_nchw_dw_fwd_spec_t;
 
 typedef struct rocke_direct_nchw_dw_dgrad_spec
@@ -93,6 +99,8 @@ typedef struct rocke_direct_nchw_dw_dgrad_spec
     int planes; /* default 4 */
     int wave_size; /* default 64 */
     int waves_per_eu; /* default 0 */
+    bool dot2; /* default false (as the forward's; appended) */
+    bool mfma; /* default false (as the forward's; appended) */
 } rocke_direct_nchw_dw_dgrad_spec_t;
 
 /* ===================================================================== *
@@ -124,8 +132,8 @@ rocke_direct_nchw_dw_wgrad_spec_t rocke_direct_nchw_dw_wgrad_spec_default(void);
 
 /* kernel_name(): kernel_name_join(name, f"f{KH}x{KW}s{stride}p{PAD}" (+
  * f"q{PAD_W}" if PAD_W != PAD), f"t{tile_h}x{tile_w}", f"r{rows}v{vec}",
- * f"pl{planes}", f"wpe{waves_per_eu}" (if nonzero), "bf16" (if bf16)); the
- * wgrad joins f"tb{target_blocks}" to that. */
+ * f"pl{planes}", f"wpe{waves_per_eu}" (if nonzero), "bf16" (if bf16), "d2" (if
+ * dot2), "mf" (if mfma)); the wgrad joins f"tb{target_blocks}" to that. */
 rocke_status_t rocke_direct_nchw_dw_fwd_kernel_name(const rocke_direct_nchw_dw_fwd_spec_t* spec,
                                                     char* out,
                                                     size_t out_cap);

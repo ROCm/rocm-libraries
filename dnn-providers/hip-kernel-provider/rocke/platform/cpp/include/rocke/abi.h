@@ -239,10 +239,11 @@ extern "C" {
  *     changes their size; rocke_direct_nchw_wgrad_spec_t gained w_tail,
  *     c_tail, c_mask and grouped in its old tail padding (size unchanged, but
  *     an old caller leaves those bytes unset).
- * 35: rocke_direct_nchw_fwd_spec_t gained w_flip and w_kcyx, and
- *     rocke_direct_nchw_dgrad_spec_t gained w_kcyx, at their ends, in their
- *     old tail padding: sizes unchanged, but an old caller leaves those bytes
- *     unset. */
+ * 35: rocke_direct_nchw_fwd_spec_t gained w_flip and w_kcyx,
+ *     rocke_direct_nchw_dgrad_spec_t gained w_kcyx, and
+ *     rocke_direct_nchw_dw_fwd_spec_t / rocke_direct_nchw_dw_dgrad_spec_t
+ *     gained dot2 and mfma, at their ends, in their old tail padding: sizes
+ *     unchanged, but an old caller leaves those bytes unset. */
 #define ROCKE_ABI_VERSION 35
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
