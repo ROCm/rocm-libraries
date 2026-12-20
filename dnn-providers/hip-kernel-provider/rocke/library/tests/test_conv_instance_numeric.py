@@ -9,8 +9,10 @@ record added to a catalog is a test here with no other change, and sharding
 instance through :mod:`builders.common.conv_instances`: the small shapes the
 dispatcher admits it on (the smallest, then one spanning two workgroups on
 every grid axis), the pinned dispatch and its launch plan, every kernel of the
-plan compiled, run on the GPU, and the output compared with the float64 CPU
-reference within the ``--verify`` bound of the conv drivers
+plan compiled, run on the GPU, and every output element compared with the
+float64 CPU reference within its own forward-error bound
+(:func:`builders.common.conv_instances.judge`); fp32 and tf32 inputs keep the
+peak-relative ``--verify`` bound of the conv drivers
 (:func:`benchmarks.common.benchmark_implicit_gemm_conv.verify_tol`,
 :func:`benchmarks.common.direct_kernel_sweep.direct_verify_tol`).
 
@@ -27,7 +29,9 @@ is a collection error).
 
 from __future__ import annotations
 
+import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -57,7 +61,9 @@ INSTANCES = _selected_instances()
 
 
 def _tolerance(instance: ci.ConvInstance) -> float:
-    """The ``--verify`` bound of the instance's family and dtype."""
+    """The ``--verify`` bound of the instance's family and dtype: the
+    peak-relative bound where :func:`builders.common.conv_instances.error_bound`
+    has no per-element one (fp32 and tf32 inputs)."""
     if instance.identity.is_direct:
         from benchmarks.common.direct_kernel_sweep import direct_verify_tol
 
@@ -81,10 +87,12 @@ def test_instance_matches_reference(instance):
 
     current_device_arch_in((instance.arch,), subject=instance.id)
     shapes = ci.smallest_shapes(instance)
-    tol = _tolerance(instance)
     failures = []
     for shape in shapes:
-        verdict = ci.check(instance, shape, tol=tol)
+        built = ci.build(instance, shape)
+        inputs = ci.make_inputs(instance, shape)
+        got = ci.run(ci.compile(built), inputs)
+        verdict = ci.judge(built, inputs, got, tol=_tolerance(instance))
         if not verdict.passed:
             failures.append(f"{shape.short()}: {verdict.why}")
     assert not failures, (
@@ -130,3 +138,121 @@ def test_id_file_selects_by_id_or_label(tmp_path):
     assert ci.read_instance_ids(path) == {first.id, second.label}
     assert ci.instance_by_id(first.id) == first
     assert ci.instance_by_id(second.label) == second
+
+
+def _first(arch: str, direction: str, algorithm: str, accept) -> ci.ConvInstance:
+    for inst in ci.catalog_instances(arch, direction):
+        if inst.algorithm == algorithm and accept(inst):
+            return inst
+    pytest.skip(f"no {arch} {direction} {algorithm} instance of that kind")
+
+
+def test_second_shape_reaches_past_the_first_tile():
+    """The paths a smallest shape never enters: a K loop past its first
+    tile, an input channel offset with ``cpg != kpg``, one axis' stride or
+    dilation used on the other, a split-K launch, a second channel chunk, a
+    second row tile of one image, a tile's halo row, the rows past every
+    filter window. Each planted in a kernel passed on the smallest shapes
+    (the last is a real gap of the patch dgrad instances)."""
+    # Implicit-GEMM forward with a K tile wider than a 3x3 tap of one channel.
+    inst = _first(
+        "gfx950",
+        "fwd",
+        "implicit_gemm",
+        lambda i: i.identity.tile_k > 9 and i.identity.group_merge == 1,
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.cpg * s.Y * s.X > inst.identity.tile_k, s.short()
+    assert s.cpg != s.kpg, s.short()
+    assert s.stride_h != s.stride_w and s.dilation_h != s.dilation_w, s.short()
+    assert s.Hi != s.Wi, s.short()
+
+    # A split-capable implicit-GEMM wgrad binary is launched split.
+    inst = _first(
+        "gfx950",
+        "wgrad",
+        "implicit_gemm",
+        lambda i: i.identity.split_k > 1 and not i.identity.two_stage,
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert ci.build(inst, s).plan.split_k >= 2, s.short()
+
+    # Direct non-grouped: two input channel chunks.
+    inst = _first(
+        "gfx950",
+        "fwd",
+        "direct_nongrouped",
+        lambda i: "split_c" not in json.loads(i.identity.knobs),
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.C > json.loads(inst.identity.knobs)["ck"], s.short()
+
+    # Implicit-GEMM dgrad: a full M tile ending inside an image row with the
+    # next row in the image; at stride 2 without padding, input rows past
+    # every filter window (their dX is zero and has to be written).
+    for inst in ci.catalog_instances("gfx950", "dgrad"):
+        if inst.algorithm != "implicit_gemm":
+            continue
+        s = ci.smallest_shapes(inst)[-1]
+        if inst.record.get("dy_halo"):
+            tm = inst.identity.tile_m
+            assert s.Hi * s.Wi > tm + s.Wi + 1 and tm % s.Wi, (inst.id, s.short())
+        if inst.record.get("patch") and ci.admits(inst, replace(s, Wi=s.Wi + 1))[0]:
+            assert (s.Hi - s.Y) % s.stride_h or (s.Wi - s.X) % s.stride_w, (
+                inst.id,
+                s.short(),
+            )
+
+    # A family probed on one-column images: every filter tap reads the image.
+    inst = _first(
+        "gfx950",
+        "wgrad",
+        "direct_wgrad_dw_mfma",
+        lambda i: json.loads(i.identity.knobs).get("unfold_n", 1) > 1,
+    )
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.Wi >= (s.X + 1) // 2 and s.Hi >= (s.Y + 1) // 2, s.short()
+
+    # Windowed depthwise dgrad: two row tiles of one image.
+    inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
+    s = ci.smallest_shapes(inst)[-1]
+    assert s.Hi > json.loads(inst.identity.knobs)["block_h"], s.short()
+
+
+def _rounded(values: np.ndarray, dtype: str) -> np.ndarray:
+    from rocke.numeric import storage
+
+    return storage.decode(storage.encode(values, dtype), dtype)
+
+
+def test_element_bound_sees_what_a_peak_bound_cannot():
+    """A correctly rounded output passes its per-element bound; zeroing the
+    tenth of the elements with the smallest magnitude, or truncating instead
+    of rounding to nearest, fails it (both pass 5e-2 peak-relative)."""
+    rng = np.random.default_rng(1)
+    a = rng.uniform(-1, 1, (4096, 64))
+    b = rng.uniform(-1, 1, (64,))
+    ref = a @ b
+    mag = np.abs(a) @ np.abs(b)
+    for dtype in ("fp16", "bf16"):
+        u = ci.UNIT_ROUNDOFF[dtype]
+        bound = (
+            ci.BOUND_SAFETY * (u * np.abs(ref) + 64 * ci.UNIT_ROUNDOFF["fp32"] * mag)
+            + ci.SMALLEST_NORMAL[dtype]
+        )
+        rounded = _rounded(np.float32(ref), dtype)
+        assert ci.compare_to_bound(rounded, ref, bound).passed, dtype
+        holes = rounded.copy()
+        holes[np.argsort(np.abs(ref))[: ref.size // 10]] = 0.0
+        assert ci.compare(holes, ref, tol=5e-2).passed
+        assert not ci.compare_to_bound(holes, ref, bound).passed, dtype
+        if dtype == "bf16":
+            bits = np.float32(ref).view(np.uint32) & np.uint32(0xFFFF0000)
+            truncated = bits.view(np.float32).astype(np.float64)
+            assert ci.compare(truncated, ref, tol=5e-2).passed
+            assert not ci.compare_to_bound(truncated, ref, bound).passed
+    # The refusals stay: an unwritten element, an all-zero output.
+    unwritten = rounded.copy()
+    unwritten[7] = np.nan
+    assert not ci.compare_to_bound(unwritten, ref, bound).passed
+    assert not ci.compare_to_bound(np.zeros_like(ref), ref, bound).passed
