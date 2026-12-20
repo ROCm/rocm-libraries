@@ -1113,6 +1113,21 @@ def _instance_counts(
     }
 
 
+# Printed under the matrix: what a cell says, and what the levels are.
+LEGEND = (
+    "Cells `<state><n>`, n test files: C a CI job runs it on the row's arch, S a "
+    "standard entry selects it but no CI runner has the arch, X only the "
+    "comprehensive tier, U no entry, ? registration not listed, . no evidence.",
+    "Levels: L0 host logic, L1 host compile, L2 device numeric per family, L3 "
+    "device numeric per instance, L4 exhaustive.",
+)
+# With records, the marks a recorded run adds to a cell.
+RECORDS_LEGEND = (
+    "Marks from the records: + a run proved it on the row's arch, ~ may have "
+    "proved it (a builder of several families), ! contradicted it."
+)
+
+
 def _render_md(
     table: Mapping[Row, list[Cell]], launched: Mapping[Row, int], title: str
 ) -> str:
@@ -1144,6 +1159,9 @@ def _render_md(
             counts = "+".join(str(launched.get(r, 0)) for r in rows)
             line += f" {counts if rows[0].in_catalog else ''} |"
         out.append(line)
+    out += ["", *LEGEND]
+    if any(cell.observed for cells in table.values() for cell in cells):
+        out.append(RECORDS_LEGEND)
     return "\n".join(out)
 
 
@@ -1184,7 +1202,7 @@ def _report(arguments: argparse.Namespace, observations=(), context=None) -> int
     if arguments.format == "json":
         print(_render_json(table, launched))
     else:
-        print(_render_md(table, launched, "Conv coverage (cells: see `--help`)"))
+        print(_render_md(table, launched, "Conv coverage"))
     return 0
 
 
@@ -1458,7 +1476,22 @@ def _ratchet(arguments: argparse.Namespace) -> int:
     )
     for problem in problems:
         print(problem)
+    if not problems:
+        print(ratchet_summary(all_rows(), conv_test_files(), HOLES, HOLE_FLOOR))
     return 1 if problems else 0
+
+
+def ratchet_summary(
+    rows: Sequence[Row], files: Sequence[str], holes: Sequence[Hole], floor: int
+) -> str:
+    """The one line ``check`` prints when the map holds: what it checked."""
+    families = {(r.arch, r.direction, r.algorithm) for r in rows if r.in_catalog}
+    return (
+        f"conv coverage check: OK: {len(files)} conv test files declared, "
+        f"{len(DECLARATIONS)} declarations valid, {len(families)} catalog "
+        f"families each with numeric evidence on its arch or a hole, "
+        f"{len(holes)} holes still open (floor {floor})"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

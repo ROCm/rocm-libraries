@@ -590,3 +590,24 @@ def test_the_recorder_refuses_a_records_folder_it_cannot_write(monkeypatch, tmp_
     monkeypatch.setenv("ROCKE_RUN_RECORDS_DIR", str(blocked))
     with pytest.raises(pytest.UsageError, match="cannot write the kernel records"):
         register(_Config())
+
+
+def test_the_report_prints_its_legend_under_the_table():
+    cells = [cov.Cell(["t.py"], state="C"), *(cov.Cell() for _ in range(4))]
+    text = cov._render_md({_ROWS[0]: cells}, {}, "Conv coverage")
+    lines = text.splitlines()
+    assert "| C1 | . |" in text
+    assert lines[-2:] == list(cov.LEGEND)
+    assert "C a CI job runs it" in lines[-2] and "L3 device numeric" in lines[-1]
+    assert cov.RECORDS_LEGEND not in text
+    cells[0] = cov.Cell(["t.py"], state="C", observed="+")
+    observed = cov._render_md({_ROWS[0]: cells}, {}, "Conv coverage")
+    assert observed.splitlines()[-1] == cov.RECORDS_LEGEND
+
+
+def test_check_says_what_it_checked_when_the_map_holds(capsys):
+    assert cov.main(["check"]) == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    assert line.startswith("conv coverage check: OK: ")
+    assert f"{len(DECLARATIONS)} declarations valid" in line
+    assert f"(floor {HOLE_FLOOR})" in line
