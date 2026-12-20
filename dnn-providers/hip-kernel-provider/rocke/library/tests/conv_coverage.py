@@ -752,6 +752,13 @@ def normalized_label(label: str) -> str:
     return head if flavor.startswith("llvm") else label
 
 
+def _record_lines(path: Path) -> list[dict]:
+    """The lines of one records file; a last line without its newline (its
+    process ended while writing it) is left out."""
+    complete = path.read_text(encoding="utf-8").split("\n")[:-1]
+    return [json.loads(line) for line in complete if line.strip()]
+
+
 def read_records(
     directories: Iterable[Path],
     builders: Mapping[str, tuple[str, ...]],
@@ -772,8 +779,7 @@ def read_records(
             )
         lines = []
         for path in files:
-            with path.open(encoding="utf-8") as text:
-                lines.extend(json.loads(line) for line in text if line.strip())
+            lines.extend(_record_lines(path))
         built = {}
         for line in lines:
             if line["e"] == "built":

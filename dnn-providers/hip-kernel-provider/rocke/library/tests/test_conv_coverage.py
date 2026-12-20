@@ -332,6 +332,21 @@ def test_records_fold_into_launches_and_disagreements(tmp_path):
     assert table[_ROWS[1]][2].text() == "?1!"
 
 
+def test_a_record_cut_off_mid_line_is_left_out(tmp_path):
+    a = _test_id("test_a.py")
+    lines = [
+        {"e": "built", "t": a, "k": "k1", "algorithm": "implicit_gemm"},
+        {"e": "launched", "t": a, "k": "k1", "arch": "gfx950"},
+        {"e": "outcome", "t": a, "r": "passed"},
+    ]
+    directory = _write_records(tmp_path, lines)
+    [records] = (directory / KERNEL_RECORDS_SUBDIR).glob("*.jsonl")
+    with records.open("a", encoding="utf-8") as text:
+        text.write('{"e": "launched", "t": "' + a[:9])  # a process killed here
+    [seen] = cov.read_records([directory], _BUILDERS, _FAMILIES)
+    assert seen.outcomes["library/tests/test_a.py"] == {"passed": 1}
+
+
 def test_a_failing_test_proves_nothing(tmp_path):
     a = _test_id("test_a.py")
     lines = [
