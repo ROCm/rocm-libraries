@@ -213,6 +213,25 @@ def test_second_shape_reaches_past_the_first_tile():
     s = ci.smallest_shapes(inst)[-1]
     assert s.Wi >= (s.X + 1) // 2 and s.Hi >= (s.Y + 1) // 2, s.short()
 
+    # Implicit-GEMM dgrad on any geometry, and patch dgrad: some dX row or
+    # column that no filter window covers (its zero has to be stored).
+    def uncovered(size, filt, stride, pad, dil):
+        out = (size + 2 * pad - (filt - 1) * dil - 1) // stride + 1
+        read = {o * stride - pad + t * dil for o in range(out) for t in range(filt)}
+        return any(r not in read for r in range(size))
+
+    for inst in ci.catalog_instances("gfx950", "dgrad"):
+        rec = inst.record
+        if inst.algorithm != "implicit_gemm" or (
+            "stride" in rec and not rec.get("patch")
+        ):
+            continue
+        assert any(
+            uncovered(s.Hi, s.Y, s.stride_h, s.pad_h, s.dilation_h)
+            or uncovered(s.Wi, s.X, s.stride_w, s.pad_w, s.dilation_w)
+            for s in ci.smallest_shapes(inst)
+        ), inst.id
+
     # Windowed depthwise dgrad: two row tiles of one image.
     inst = _first("gfx950", "dgrad", "direct_depthwise_dgrad_win", lambda i: True)
     s = ci.smallest_shapes(inst)[-1]
