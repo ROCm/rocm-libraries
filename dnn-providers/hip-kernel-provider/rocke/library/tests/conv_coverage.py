@@ -1043,9 +1043,7 @@ def _fold(row: Row, cells: list[Cell], seen: Observation) -> None:
         cell.observed = "~"
     elif (
         seen.arch in cell.arches
-        and any(
-            seen.outcomes.get(_tests_path(t), {}).get("passed") for t in cell.tests
-        )
+        and any(seen.outcomes.get(_tests_path(t), {}).get("passed") for t in cell.tests)
         and not any(seen.unknown_launches.get(_tests_path(t)) for t in cell.tests)
     ):
         cell.observed = "!"
