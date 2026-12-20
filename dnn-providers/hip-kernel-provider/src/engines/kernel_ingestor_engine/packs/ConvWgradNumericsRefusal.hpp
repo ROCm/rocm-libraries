@@ -22,8 +22,10 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_numerics_refus
 /// a dW element near zero can land past the bf16 tolerance of a float64 reference.
 /// ConvWgradNumericsRefusalIds.inc lists, per problem (n, c, k, h, w), the kernel ids
 /// measured to miss that tolerance, or to pass it with too small a margin, on the
-/// validation input, as {"n,c,k,h,w", "kernel id"} pairs written by a script from the
-/// validation sweeps (regenerate, do not edit); an empty list refuses nothing.
+/// validation input, as {"n,c,k,h,w", "kernel id"} pairs (shapeKey), each followed by a
+/// comma, taken from validation sweeps run outside this repository (no generator ships
+/// here); an empty list refuses nothing. The key carries no padding: an entry applies to
+/// every padding of its n, c, k, h and w.
 struct Entry
 {
     const char* shape;

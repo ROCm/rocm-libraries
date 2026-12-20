@@ -183,6 +183,33 @@ TEST(TestGfx950ConvWgradGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayo
     }
 }
 
+// A filter covering its whole unpadded NCHW X is the same bytes as a 1x1 conv on
+// C * H * W channels: the problem is that view with X and dW NHWC. A grouped conv keeps its
+// own problem (the view serves dense convs only).
+TEST(TestGfx950ConvWgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    const auto matchOf = [](int64_t groups) {
+        GraphSpec spec;
+        spec.tensors = {nchw(2, 64, 1, 1), nchw(2, 16, 5, 5), nchw(64, 16 / groups, 5, 5)};
+        spec.prePadding = spec.postPadding = {0, 0};
+        const GraphFixture fixture(buildGraph(spec), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_WGRAD_AOT, fixture.context());
+        EXPECT_TRUE(bound) << groups;
+        return bound ? std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)))
+                     : std::vector<int64_t>(21, 0);
+    };
+    const auto viewed = matchOf(1);
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
+              (std::vector<int64_t>{2, 1, 1, 16 * 25, 64, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    EXPECT_EQ(viewed[19], 0);
+    EXPECT_EQ(viewed[20], 0);
+    const auto given = matchOf(2);
+    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
+              (std::vector<int64_t>{2, 5, 5, 16, 64, 5, 5, 1, 1, 0, 0, 1, 1, 2}));
+    EXPECT_EQ(given[19], 1);
+    EXPECT_EQ(given[20], 1);
+}
+
 struct RefusalCase
 {
     const char* name;
@@ -408,6 +435,50 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRefuseThePacked16BitAtomicInstance
     const auto bound = matchesGraph(GFX950_CONV_WGRAD_AOT, fixture.context());
     ASSERT_TRUE(bound);
     EXPECT_FALSE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), kernel, *bound));
+}
+
+/// An all-NHWC graph whose dY and X pass the i32 kernel ABI while one image fits: an
+/// instance whose slices add into one workspace serves it as batch slices, with the sliced
+/// plan's workspace; a single-stage split-K instance (packed 16-bit atomics) does not.
+TEST(TestGfx950ConvWgradDispatch, BatchesPastTheI32AbiRunAsSlices)
+{
+    const std::string archive = "test_gfx950_conv_wgrad_slices.kpack";
+    const wgrad::Problem whole{32, 768, 768, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    ASSERT_FALSE(wgrad::deriveGeometry(whole));
+    const auto& sliced = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
+        return candidate.instance && !candidate.isHelper()
+               && wgrad::batchSplitPlan(whole, *candidate.instance).has_value();
+    });
+    const auto plan = wgrad::batchSplitPlan(whole, *sliced.instance);
+    ASSERT_TRUE(plan);
+    const auto& atomic = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
+        return candidate.instance && !candidate.isHelper() && candidate.instance->implicit
+               && wgrad::usesPacked16BitAtomic(*candidate.instance->implicit);
+    });
+    const auto slicedKernel = preparedKernelOf(sliced, 3, archive);
+    const auto atomicKernel = preparedKernelOf(atomic, 4, archive);
+    // Every helper the catalog ships, in the same archive.
+    uint32_t helperId = 0x300U;
+    for(const auto& entry : catalog::catalog("fp16"))
+    {
+        if(entry.isHelper())
+        {
+            preparedKernelOf(entry, helperId++, archive);
+        }
+    }
+
+    GraphSpec spec;
+    spec.tensors = {nhwc(32, 64, 768, 768), nhwc(32, 64, 768, 768), nhwc(64, 64, 3, 3)};
+    const GraphFixture fixture(buildGraph(spec), gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_WGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    const auto& handler = dispatchHandler(GFX950_CONV_WGRAD_AOT);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), slicedKernel, *bound))
+        << sliced.text("instance_id");
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, slicedKernel),
+              static_cast<size_t>(plan->workspaceBytes()));
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), atomicKernel, *bound))
+        << atomic.text("instance_id");
 }
 
 } // namespace
