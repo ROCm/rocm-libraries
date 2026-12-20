@@ -130,6 +130,68 @@ TEST(TestGfx950ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
     }
 }
 
+// A batch whose dY or X passes the i32 kernel ABI while one image fits runs as balanced
+// batch slices: each slice's compute steps over its windows of dY and X, adding into one
+// accumulator, and the helper steps once at the end.
+TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
+{
+    // 768 x 768 x 64 channels: 72 MiB per image, 28 images within the ABI.
+    const wgrad::Problem whole{32, 768, 768, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    EXPECT_FALSE(wgrad::deriveGeometry(whole));
+    ASSERT_EQ(wgrad::batchSliceImages(whole), 16);
+    // A batch that fits, or one image that does not, takes no slices.
+    auto fits = whole;
+    fits.n = 16;
+    EXPECT_EQ(wgrad::batchSliceImages(fits), std::nullopt);
+    auto one = whole;
+    one.n = 1;
+    EXPECT_EQ(wgrad::batchSliceImages(one), std::nullopt);
+    const int64_t image = int64_t{768} * 768 * 64 * 2;
+    size_t sliced = 0;
+    for(const auto& entry : catalog::catalog("fp16"))
+    {
+        if(entry.isHelper())
+        {
+            continue;
+        }
+        const auto slicePlan = wgrad::instancePlan(fits, *entry.instance);
+        const auto plan = wgrad::batchSplitPlan(whole, *entry.instance);
+        if(!plan)
+        {
+            continue;
+        }
+        ASSERT_TRUE(slicePlan) << entry.text("instance_id");
+        ++sliced;
+        EXPECT_EQ(plan->launched.n, 32);
+        EXPECT_EQ(plan->workspaces.size(), slicePlan->workspaces.size());
+        // The slice's compute steps twice, then its helper steps once.
+        size_t compute = 0;
+        while(compute < slicePlan->steps.size()
+              && slicePlan->steps[compute].kernel == wgrad::PlanKernel::SELF)
+        {
+            ++compute;
+        }
+        ASSERT_EQ(plan->steps.size(), slicePlan->steps.size() + compute);
+        for(size_t i = 0; i < 2 * compute; ++i)
+        {
+            const auto& window = plan->steps[i].window;
+            ASSERT_TRUE(window) << i;
+            const int64_t first = i < compute ? 0 : 16;
+            EXPECT_EQ((*window)[0], first * image) << i;
+            EXPECT_EQ((*window)[1], 16 * image) << i;
+            EXPECT_EQ((*window)[2], first * image) << i;
+            EXPECT_EQ((*window)[3], 16 * image) << i;
+        }
+        for(size_t i = 2 * compute; i < plan->steps.size(); ++i)
+        {
+            EXPECT_FALSE(plan->steps[i].window) << i;
+        }
+        // Only plans that add into one accumulator are sliced.
+        EXPECT_TRUE(plan->zeroDw != plan->zeroWs);
+    }
+    EXPECT_GT(sliced, 0U) << "no catalog instance runs as batch slices";
+}
+
 TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)
 {
     ASSERT_GT(vectors::fullPlans().size(), 4U);

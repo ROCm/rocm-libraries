@@ -119,6 +119,33 @@ struct MatchedProblem
 
 using conv_aot::packedLayout;
 
+/// The geometry of @p problem: deriveGeometry's, or, for an all-NHWC batch whose dY or X
+/// passes the i32 kernel ABI as a whole while its batch slices fit, a slice's (the geometry
+/// does not depend on the batch); only batch-split plans (wgrad::batchSplitPlan) serve it.
+std::optional<wgrad::Geometry> matchedGeometry(const wgrad::Problem& problem,
+                                               const std::array<conv_aot::Layout, 3>& layouts)
+{
+    if(auto geometry = wgrad::deriveGeometry(problem))
+    {
+        return geometry;
+    }
+    for(const auto layout : layouts)
+    {
+        if(layout != conv_aot::Layout::NHWC)
+        {
+            return std::nullopt;
+        }
+    }
+    const auto images = wgrad::batchSliceImages(problem);
+    if(!images)
+    {
+        return std::nullopt;
+    }
+    auto slice = problem;
+    slice.n = *images;
+    return wgrad::deriveGeometry(slice);
+}
+
 /// The graph contract: one ConvolutionWrwAttributes node on gfx950 (at wave64) with
 /// FLOAT accumulation, cross-correlation, 2-D padding that is symmetric per axis (pre ==
 /// post on H and on W, enforced by conv_aot::matchBackwardConvNode: wgrad::Problem carries
@@ -214,7 +241,7 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
                                  attributes.dilation()->Get(0),
                                  attributes.dilation()->Get(1),
                                  groups};
-    const auto geometry = wgrad::deriveGeometry(problem);
+    const auto geometry = matchedGeometry(problem, {*dyLayout, *xLayout, *dwLayout});
     if(!geometry || dyDims->Get(0) != problem.n || dyDims->Get(1) != problem.k
        || dyDims->Get(2) != geometry->ho || dyDims->Get(3) != geometry->wo
        || cpgView != geometry->cpg)
@@ -269,7 +296,8 @@ std::optional<MatchedProblem> matchedFromBound(const MatchContext& context,
     const auto& v = *values;
     const wgrad::Problem problem{
         v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16]};
-    const auto geometry = wgrad::deriveGeometry(problem);
+    const auto geometry = matchedGeometry(
+        problem, {conv_aot::layoutOf(v[18]), conv_aot::layoutOf(v[19]), conv_aot::layoutOf(v[20])});
     if(!geometry)
     {
         return std::nullopt;
@@ -453,11 +481,22 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         return std::nullopt;
     }
     auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
+    // A batch past the i32 kernel ABI: the instance's plan on its batch slices.
+    const auto sliceImages = wgrad::batchSliceImages(matched.problem);
+    if(!plan && sliceImages)
+    {
+        plan = wgrad::batchSplitPlan(matched.problem, *prepared.instance);
+    }
     if(!plan)
     {
         return std::nullopt;
     }
-    const auto [taps, reduceWsReplicas] = wgrad::helperExtras(matched.problem, *prepared.instance);
+    auto helperProblem = matched.problem;
+    if(sliceImages)
+    {
+        helperProblem.n = *sliceImages;
+    }
+    const auto [taps, reduceWsReplicas] = wgrad::helperExtras(helperProblem, *prepared.instance);
     for(const auto& step : plan->steps)
     {
         if(step.kernel != wgrad::PlanKernel::SELF
@@ -904,6 +943,12 @@ public:
                     continue;
                 }
                 auto [base, size] = region(step.buffers[i]);
+                if(step.window && i < 2)
+                {
+                    // A batch-slice launch: its windows of dY and X.
+                    base += (*step.window)[2 * i];
+                    size = (*step.window)[2 * i + 1];
+                }
                 pointers[i] = base;
                 sizes[i] = static_cast<int32_t>(size);
             }
