@@ -102,6 +102,13 @@ JitkcArgs rownormProblem()
     return args;
 }
 
+std::string takeDiagText(jitkcDiag_t* diag)
+{
+    std::string text = diag != nullptr ? jitkcDiagMessage(diag) : "";
+    jitkcDiagDestroy(diag);
+    return text;
+}
+
 hipdnnPluginStatus_t statusOf(const std::function<void()>& call)
 {
     try
@@ -585,6 +592,62 @@ TEST(TestJitkcPrebuilt, DeeplyNestedArtifactIsRefusedBeforeItIsParsed)
     }
     EXPECT_NE(message.find("which is not a string, an integer or a bool"), std::string::npos)
         << message;
+}
+
+/// rownorm compiled in jitkc-worker for gfx942 at its default knobs (no GPU).
+std::shared_ptr<jitkcArtifact_t> compileRownorm(const std::filesystem::path& directory)
+{
+    jitkcContext_t* ctx = nullptr;
+    EXPECT_EQ(jitkcContextCreate(nullptr, &ctx), JITKC_STATUS_SUCCESS);
+    const std::shared_ptr<jitkcContext_t> context(ctx, &jitkcContextDestroy);
+    jitkcKernel_t* k = nullptr;
+    jitkcDiag_t* diag = nullptr;
+    const auto path = (directory / "rownorm.jitkcd.json").string();
+    if(jitkcKernelLoadFile(ctx, path.c_str(), &k, &diag) != JITKC_STATUS_SUCCESS)
+    {
+        ADD_FAILURE() << "rownorm does not load: " << takeDiagText(diag);
+        return nullptr;
+    }
+    const std::shared_ptr<jitkcKernel_t> kernel(k, &jitkcKernelDestroy);
+    jitkcKnobs_t* kn = nullptr;
+    EXPECT_EQ(jitkcKnobsCreate(k, &kn), JITKC_STATUS_SUCCESS);
+    const std::shared_ptr<jitkcKnobs_t> knobs(kn, &jitkcKnobsDestroy);
+    jitkcCompileOptions_t options{};
+    options.structSize = sizeof(options);
+    jitkcArtifact_t* artifact = nullptr;
+    diag = nullptr;
+    if(jitkcCompile(ctx, k, kn, "gfx942", &options, &artifact, &diag) != JITKC_STATUS_SUCCESS)
+    {
+        ADD_FAILURE() << "rownorm does not compile: " << takeDiagText(diag);
+        return nullptr;
+    }
+    // The artifact keeps the context it was compiled in alive.
+    return std::shared_ptr<jitkcArtifact_t>(
+        artifact, [context](jitkcArtifact_t* a) { jitkcArtifactDestroy(a); });
+}
+
+// A signature entry of size 0 is no argument layout of a compiled kernel. The SDK accepts any
+// size, and a size of 0 would otherwise be an alignment of 0.
+TEST(TestJitkcPrebuilt, AZeroSizeSignatureEntryIsNoArgumentLayout)
+{
+    const auto directory = rownormSourceDirectory();
+    SKIP_WITHOUT_ROWNORM_SOURCE(directory);
+    const auto artifact = compileRownorm(directory);
+    ASSERT_NE(artifact, nullptr);
+    // rownorm's arguments: x, gamma, y (pointers), rows, cols (i32), eps (f32).
+    std::vector<KernelArgument> signature{{"global_buffer", 8, 0, "x"},
+                                          {"global_buffer", 8, 0, "gamma"},
+                                          {"global_buffer", 8, 0, "y"},
+                                          {"by_value", 4, 0, "rows"},
+                                          {"by_value", 4, 0, "cols"},
+                                          {"by_value", 4, 0, "eps"}};
+    EXPECT_TRUE(hasArgumentLayout(*artifact, signature));
+    for(const size_t at : {size_t{0}, size_t{4}})
+    {
+        auto zero = signature;
+        zero[at].size = 0;
+        EXPECT_FALSE(hasArgumentLayout(*artifact, zero)) << "argument " << at;
+    }
 }
 
 #endif // HKP_JITKC_TEST_KERNELS_DIR

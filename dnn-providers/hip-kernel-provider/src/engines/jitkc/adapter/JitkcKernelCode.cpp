@@ -1041,6 +1041,12 @@ bool hasArgumentLayout(const jitkcArtifact_t& artifact,
     uint32_t offset = 0;
     for(size_t i = 0; i < count; ++i)
     {
+        // The SDK accepts any size; a zero-size argument occupies no kernel argument, so it is
+        // no layout of this artifact (and has no alignment).
+        if(signature[i].size == 0)
+        {
+            return false;
+        }
         const uint32_t alignment = std::min<uint32_t>(signature[i].size, 8);
         offset = (offset + alignment - 1) / alignment * alignment;
         if(offsets[i] != offset)
