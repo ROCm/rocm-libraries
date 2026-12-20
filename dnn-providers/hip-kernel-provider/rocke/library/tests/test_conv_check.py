@@ -538,7 +538,31 @@ def test_an_upstream_of_another_name_is_the_base(monkeypatch):
     assert base is None and "no upstream" in why
 
 
+def _tools(monkeypatch, *present: str) -> None:
+    """Make the tools named in ``present`` in this tree and the others not
+    (the runner tests them by their files)."""
+    here = Path(__file__).resolve()
+    nowhere = conv_check._ROCKE / "library" / "tests" / "no_such_tool.py"
+    monkeypatch.setattr(
+        conv_check,
+        "_TOOL_FILES",
+        {
+            name: (here if name in present else nowhere,)
+            for name in conv_check._TOOL_FILES
+        },
+    )
+
+
+def test_a_tool_not_in_this_tree_is_named_by_its_missing_file(monkeypatch):
+    assert set(conv_check._TOOL_FILES) == set(conv_check._WITHOUT)
+    _tools(monkeypatch, "CI forecast")
+    absent = conv_check._absent_tools()
+    assert set(absent) == {"kernel health", "code-object cache", "coverage map"}
+    assert absent["kernel health"] == "library/tests/no_such_tool.py"
+
+
 def test_a_run_with_no_base_stops_and_asks_for_it(tmp_path, monkeypatch):
+    _tools(monkeypatch, "kernel health")
     monkeypatch.setattr(conv_check, "resolve_base", lambda _: (None, "own remote copy"))
     with pytest.raises(SystemExit, match="no base .*own remote copy"):
         conv_check.main(["gate", "--devices", "none", "--out", str(tmp_path / "r")])
@@ -575,6 +599,7 @@ def test_health_diff_gives_findings_and_the_touched_ids(tmp_path, monkeypatch):
 
 
 def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypatch):
+    _tools(monkeypatch, "CI forecast")
     note = conv_check._forecast(tmp_path, None, None, None)
     assert not note["ran"] and "--install" in note["note"]
     (tmp_path / "logs").mkdir()
@@ -595,6 +620,7 @@ def test_the_forecast_needs_an_install_and_reports_its_counts(tmp_path, monkeypa
 
 def test_a_forecast_that_cannot_run_names_why(tmp_path, monkeypatch):
     # ci_forecast exits 2, with no report, for an install of another tree.
+    _tools(monkeypatch, "CI forecast")
     (tmp_path / "logs").mkdir()
 
     def run(process, timeout=None):
@@ -611,9 +637,10 @@ def test_a_forecast_that_cannot_run_names_why(tmp_path, monkeypatch):
     assert not conv_check._forecast(tmp_path, "install", None, "abc")["ran"]
 
 
-def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None):
+def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None, health=True):
     """``conv_check.main`` on a registration with no entries and no GPU:
-    its exit status and summary."""
+    its exit status and summary (``--no-health-diff`` unless ``health`` is
+    False)."""
     pre = {
         "devices": {},
         "arches": [],
@@ -631,8 +658,9 @@ def _empty_run(tmp_path, monkeypatch, *arguments, forecast=None):
     if forecast is not None:
         monkeypatch.setattr(conv_check, "_forecast", lambda *_: forecast)
     out = tmp_path / "run"
+    options = ["--no-health-diff"] if health else []
     status = conv_check.main(
-        ["gate", "--devices", "none", "--no-health-diff", "--out", str(out), *arguments]
+        ["gate", "--devices", "none", *options, "--out", str(out), *arguments]
     )
     return status, json.loads((out / "summary.json").read_text())
 
@@ -658,6 +686,91 @@ def test_the_forecast_is_given_the_resolved_base(tmp_path, monkeypatch):
     monkeypatch.setattr(conv_check, "_forecast", forecast)
     _empty_run(tmp_path, monkeypatch, "--forecast", "--install", "x")
     assert given == ["0123abc"]
+
+
+def test_without_a_tool_the_run_says_so_and_goes_on(tmp_path, monkeypatch, capsys):
+    # Each tool lands on its own: in a tree without them, gate needs no base
+    # (it has no health diff to run), --cache exports nothing and loads no
+    # plugin, and nothing counts the launched instances.
+    _tools(monkeypatch)
+
+    def unexpected(*_):
+        raise AssertionError("called a tool that is not in this tree")
+
+    for name in ("resolve_base", "health_diff", "_instances_launched"):
+        monkeypatch.setattr(conv_check, name, unexpected)
+    status, summary = _empty_run(
+        tmp_path, monkeypatch, "--cache", str(tmp_path / "cache"), health=False
+    )
+    shown = capsys.readouterr().out
+    assert (status, summary["verdict"]) == (0, "GREEN")
+    assert summary["health_diff"] == {
+        "ran": False,
+        "note": "not run: library/tests/no_such_tool.py (kernel health) is not "
+        "in this tree",
+    }
+    assert summary["base"] is None and summary["cache"] is None
+    assert "compiler" not in summary["platform"]
+    assert set(summary["absent_tools"]) == set(conv_check._TOOL_FILES)
+    assert "--cache is ignored" in shown
+    block = (tmp_path / "run" / "attestation.md").read_text()
+    assert "- tools not in this tree (not run): CI forecast (`library/" in block
+    assert "- kernel health diff: not run: library/tests/no_such_tool.py" in block
+    assert "compiler" not in block.split("- selection")[0]
+
+
+def test_with_every_tool_the_run_calls_each(tmp_path, monkeypatch):
+    _tools(monkeypatch, *conv_check._TOOL_FILES)
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: ("0123abc", "named"))
+    called = []
+
+    def health_diff(out, base, findings):
+        called.append("health")
+        return {"ran": False, "note": "x"}, None
+
+    monkeypatch.setattr(conv_check, "health_diff", health_diff)
+    status, summary = _empty_run(
+        tmp_path, monkeypatch, "--cache", str(tmp_path / "cache"), health=False
+    )
+    assert status == 0 and called == ["health"]
+    assert summary["base"]["commit"] == "0123abc"
+    assert summary["cache"] is not None and summary["absent_tools"] == {}
+    assert "tools not in this tree" not in attestation(summary)
+
+
+def test_without_the_forecast_tool_an_asked_forecast_is_red(tmp_path, monkeypatch):
+    # The verdict does not change with a missing tool: a check asked for
+    # that did not run is RED.
+    _tools(monkeypatch, "kernel health", "code-object cache", "coverage map")
+    monkeypatch.setattr(conv_check, "resolve_base", lambda _: ("0123abc", "named"))
+    status, summary = _empty_run(tmp_path, monkeypatch, "--forecast", "--install", "x")
+    assert (status, summary["verdict"]) == (1, "RED")
+    assert "(CI forecast) is not in this tree" in summary["forecast"]["note"]
+
+
+def test_the_cache_plugin_is_imported_only_when_in_this_tree(tmp_path, monkeypatch):
+    scope = _scope(roots=())
+    for present, loaded in (((), False), (("code-object cache",), True)):
+        _tools(monkeypatch, *present)
+        out = tmp_path / str(loaded)
+        conv_check._shared_sources(out, scope, [])
+        script = (out / "changed" / "pytest_plugins.py").read_text()
+        assert (conv_check._CACHE_PLUGIN in script) is loaded
+
+
+def test_without_the_health_tool_the_preflight_names_no_compiler(monkeypatch, capsys):
+    _tools(monkeypatch, "code-object cache", "CI forecast", "coverage map")
+    monkeypatch.setattr(conv_check, "_python", lambda *_: "unexpected")
+    pre = conv_check.preflight([], None, "gate")
+    assert pre["compiler"] is None
+    pre["reference_bundles"] = {"gfx950": {"published": ["a"], "installed": []}}
+    conv_check._print_preflight(pre, [])
+    shown = capsys.readouterr().out
+    assert (
+        "compiler: not named (library/tests/no_such_tool.py is not in this tree)"
+        in shown
+    )
+    assert "not in this tree: kernel health (library/tests/no_such_tool.py)" in shown
 
 
 def test_only_per_instance_skips_count_as_idle():

@@ -57,6 +57,11 @@ and misses (``full`` always compiles cold). ``--forecast --install PREFIX
 provider install of this tree while the tests run; a finding the change
 introduces makes the verdict RED, and so does a forecast asked for that
 could not run.
+
+Each of these tools (the kernel health, the code-object cache, the CI
+forecast, the coverage map that counts the launched instances) lands on its
+own. In a tree without one, the preflight and the attestation say that it is
+not in this tree and the run goes on without it; nothing else changes.
 """
 
 from __future__ import annotations
@@ -144,6 +149,25 @@ _INSTANCE_TESTS = {
     "library/tests/test_conv_instance_health.py": "ROCKE_CONV_HEALTH_IDS",
 }
 _HEALTH = [sys.executable, "-m", "benchmarks.common.conv_health"]
+# The tools this runner calls, each by the files it needs; a tool lands on its
+# own, and a tree without one runs without it (``_absent_tools``).
+_TOOL_FILES = {
+    "kernel health": (_LIBRARY / "benchmarks" / "common" / "conv_health",),
+    "code-object cache": (
+        _PLATFORM_PYTHON / "rocke" / "runtime" / "hsaco_cache.py",
+        _PLATFORM_PYTHON / "rocke" / "tests" / "hsaco_cache_report.py",
+    ),
+    "CI forecast": (_FORECAST_TOOL,),
+    "coverage map": (_LIBRARY / "tests" / "conv_coverage.py",),
+}
+# What a run does without each.
+_WITHOUT = {
+    "kernel health": "no compiler verdict, no health diff, per-instance cases "
+    "not narrowed",
+    "code-object cache": "--cache caches and counts nothing",
+    "CI forecast": "--forecast cannot run",
+    "coverage map": "the launched catalog instances are not counted",
+}
 # The loaded compiler and the health budgets' verdict on it.
 _COMPILER_PROBE = """
 import json
@@ -162,6 +186,21 @@ print(json.dumps({
 
 
 # ------------------------------------------------------------------ helpers
+
+
+def _absent_tools() -> dict[str, str]:
+    """The tools of ``_TOOL_FILES`` not in this tree: name -> the first of
+    its files that is missing (rocke-relative)."""
+    absent = {}
+    for name, files in _TOOL_FILES.items():
+        missing = [f for f in files if not f.exists()]
+        if missing:
+            absent[name] = missing[0].relative_to(_ROCKE).as_posix()
+    return absent
+
+
+def _not_in_tree(absent: dict[str, str], name: str) -> str:
+    return f"not run: {absent[name]} ({name}) is not in this tree"
 
 
 def _say(text: str = "") -> None:
@@ -293,10 +332,13 @@ def preflight(devices: list[str], cache: str | None, size: str) -> dict:
                 if p.with_suffix("").exists()
             ],
         }
-    try:
-        compiler = json.loads(_python(_COMPILER_PROBE, _child_environment()))
-    except ValueError:
-        compiler = None
+    absent = _absent_tools()
+    compiler = None
+    if "kernel health" not in absent:
+        try:
+            compiler = json.loads(_python(_COMPILER_PROBE, _child_environment()))
+        except ValueError:
+            compiler = None
     caches = {name: os.environ.get(name, "") for name in _CACHE_ENVS}
     if cache:
         caches[_CACHE_ENV] = cache
@@ -312,6 +354,7 @@ def preflight(devices: list[str], cache: str | None, size: str) -> dict:
         "compiler": compiler,
         "reference_bundles": bundles,
         "caches": caches,
+        "absent_tools": absent,
     }
 
 
@@ -365,7 +408,13 @@ def _print_preflight(pre: dict, entries: list[Entry]) -> None:
             "with ROCKE_BUILD_PYBIND=ON to run them)"
         )
     )
-    _say("compiler: " + compiler_note(pre["compiler"]))
+    tools_absent = pre.get("absent_tools", {})
+    if "kernel health" in tools_absent:
+        _say(
+            f"compiler: not named ({tools_absent['kernel health']} is not in this tree)"
+        )
+    else:
+        _say("compiler: " + compiler_note(pre["compiler"]))
     if pre["compiler"] and not pre["compiler"]["blessed"]:
         _say(
             "  the per-instance budget check (L1) runs with the strict rule and fails "
@@ -393,6 +442,8 @@ def _print_preflight(pre: dict, entries: list[Entry]) -> None:
         "compile cache: "
         + (", ".join(f"{k}={v}" for k, v in caches.items()) if caches else "none set")
     )
+    for name, path in tools_absent.items():
+        _say(f"not in this tree: {name} ({path}): {_WITHOUT[name]}")
 
 
 # ------------------------------------------------------------------ registration
@@ -625,7 +676,9 @@ def _shared_sources(out: Path, scope, entries: list[Entry]) -> set[str]:
     a conv test file (rocke-relative) and a script under ``out`` that
     imports every pytest plugin the run loads (the entries' ``-p`` ones and
     this runner's), so their import closures can be read."""
-    names = {*_PLUGINS.split(","), _CACHE_PLUGIN}
+    names = set(_PLUGINS.split(","))
+    if "code-object cache" not in _absent_tools():
+        names.add(_CACHE_PLUGIN)
     for entry in entries:
         options = list(entry.options)
         names.update(
@@ -707,7 +760,10 @@ def _parser() -> argparse.ArgumentParser:
         "not its own remote copy",
     )
     parser.add_argument(
-        "--cache", default=None, help=f"export {_CACHE_ENV}=DIR to the tests"
+        "--cache",
+        default=None,
+        help=f"export {_CACHE_ENV}=DIR to the tests (ignored when the "
+        "code-object cache is not in this tree)",
     )
     parser.add_argument(
         "--no-health-diff",
@@ -717,7 +773,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--forecast",
         action="store_true",
-        help="run tools/ci_forecast.py against --install; introduced findings fail the run",
+        help="run tools/ci_forecast.py (when it is in this tree) against "
+        "--install; introduced findings fail the run, and so does a forecast "
+        "that cannot run",
     )
     parser.add_argument(
         "--install", default=None, help="the forecast: a provider install of this tree"
@@ -827,24 +885,34 @@ def main(argv: list[str] | None = None) -> int:
         )
     out.mkdir(parents=True, exist_ok=True)
     _say(f"conv_check {args.size}: run folder {out}")
+    absent = _absent_tools()
+    # The health diff runs in gate and full when its tool is in this tree.
+    wants_health = args.size != "smoke" and not (args.no_health_diff or args.list)
+    findings = wants_health and "kernel health" not in absent
     # The base, when the run measures a change: --changed, the health diff,
     # the forecast (which would otherwise take its own default).
     base, base_note = None, ""
-    if (
-        args.changed is not None
-        or (args.forecast and not args.list)
-        or (args.size != "smoke" and not (args.no_health_diff or args.list))
-    ):
+    if args.changed is not None or (args.forecast and not args.list) or findings:
         base, base_note = resolve_base(args.changed or args.base)
         if base is None:
             raise SystemExit(
                 f"conv_check {args.size}: no base to measure the change against: "
                 f"{base_note}"
-                + ("" if args.changed is not None else " (or --no-health-diff)")
+                + (
+                    " (or --no-health-diff)"
+                    if findings and args.changed is None
+                    else ""
+                )
             )
         _say(f"base: {base[:12]}, {base_note}")
     if args.size == "full" and args.cache:
         _say("full compiles cold: --cache is ignored")
+        args.cache = None
+    if args.cache and "code-object cache" in absent:
+        _say(
+            f"--cache is ignored: {absent['code-object cache']} (code-object cache) "
+            "is not in this tree"
+        )
         args.cache = None
     scope = load_scope()
     devices = _resolve_devices(args.devices)
@@ -898,11 +966,14 @@ def main(argv: list[str] | None = None) -> int:
     (out / "logs").mkdir(parents=True, exist_ok=True)
     health = None
     touched = None  # the ids of the instances the change touched, when known
-    findings = args.size != "smoke" and not (args.no_health_diff or args.list)
     narrow = args.changed is not None and any(
         file in entry.files for entry in planned for file in _INSTANCE_TESTS
     )
-    if findings or narrow:
+    if "kernel health" in absent and (wants_health or narrow):
+        _say("\n== kernel health ==")
+        health = {"ran": False, "note": _not_in_tree(absent, "kernel health")}
+        _say(_health_text(health, touched))
+    elif findings or narrow:
         _say("\n== kernel health ==")
         health, touched = health_diff(out, base, findings)
         if not findings:
@@ -921,7 +992,12 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif narrow:
         selection_note += (
-            "; per-instance L1 and L3: every instance (changed ids unknown)"
+            "; per-instance L1 and L3: every instance (changed ids unknown"
+            + (
+                f": {absent['kernel health']} is not in this tree)"
+                if "kernel health" in absent
+                else ")"
+            )
         )
 
     unselected_files = sorted(
@@ -1241,7 +1317,11 @@ def main(argv: list[str] | None = None) -> int:
             "the health budgets under the compiler they are blessed for (this run: "
             f"{compiler_note(pre['compiler'])}; `{pre['compiler']['fix']}`)"
         )
-    launched = _instances_launched(records, local, not_proven)
+    launched = (
+        None
+        if "coverage map" in absent
+        else _instances_launched(records, local, not_proven)
+    )
     cache = _cache_totals(out / "hsaco_cache") if args.cache else None
     unexpected = [g for g in groups_of_skips if not g["expected"]]
     flagged = flags["no tests"] or flags["all skipped"]
@@ -1296,7 +1376,8 @@ def main(argv: list[str] | None = None) -> int:
             "host": f"{host_platform.system()} {host_platform.machine()}",
             "gpus": dict(gpus),
             "devices": pre["devices"],
-            "compiler": pre["compiler"],
+            # Unnamed without the kernel health tool, which names it.
+            **({} if "kernel health" in absent else {"compiler": pre["compiler"]}),
         },
         "preflight": pre,
         "selection": selection_note,
@@ -1316,6 +1397,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         "cache": cache,
         "forecast": forecast,
+        "absent_tools": {name: absent[name] for name in sorted(absent)},
         "durations": {
             "wall_s": round(time.monotonic() - started, 1),
             "run_wall_s": round(run_wall, 1),
@@ -1438,11 +1520,9 @@ def _forecast(
 ) -> dict:
     """Run ``tools/ci_forecast.py`` against ``install``: how many findings
     the change introduces and how many the base has, and its exit status."""
-    if not _FORECAST_TOOL.is_file():
-        return {
-            "ran": False,
-            "note": "not run: tools/ci_forecast.py is not in this tree",
-        }
+    absent = _absent_tools()
+    if "CI forecast" in absent:
+        return {"ran": False, "note": _not_in_tree(absent, "CI forecast")}
     if not install:
         return {
             "ran": False,

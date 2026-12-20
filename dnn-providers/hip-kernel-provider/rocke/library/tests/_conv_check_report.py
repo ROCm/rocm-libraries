@@ -371,6 +371,12 @@ def attestation(summary: Mapping) -> str:
         )
     if summary.get("forecast"):
         lines += _forecast_lines(summary["forecast"])
+    absent = summary.get("absent_tools")
+    if absent:
+        lines.append(
+            "- tools not in this tree (not run): "
+            + "; ".join(f"{name} (`{path}`)" for name, path in sorted(absent.items()))
+        )
     lines.append("- not proven on this machine:")
     lines += [f"  - {item}" for item in summary["not_proven"]] or ["  - nothing"]
     return "\n".join(lines)
