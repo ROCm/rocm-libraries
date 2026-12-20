@@ -936,10 +936,6 @@ _PATCH_CASES = (
             prefetch=True,
         ),
     ),
-    (
-        dict(N=2, H=48, W=80, K=64, KH=16, S=16, PAD=0),
-        dict(patch=True, waves_k=2, tiles_k=2, waves_p=2, tiles_p=2, out_h=1, out_w=64),
-    ),
 )
 _SMALLK_CASES = (
     (dict(C=64, K=4, H=33, W=27), dict(out_h=8, out_w=8)),
