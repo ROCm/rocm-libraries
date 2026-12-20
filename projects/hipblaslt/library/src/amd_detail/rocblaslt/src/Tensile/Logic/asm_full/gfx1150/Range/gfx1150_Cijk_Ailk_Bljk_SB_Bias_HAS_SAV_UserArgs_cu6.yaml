@@ -716,7 +716,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 3
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
-    SolutionUID: 0uboQ25lwqmP
+    SolutionUID: 0uboQ25moWjV
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -767,7 +767,7 @@
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 3
     AssertStrideAEqual: {1: 832}
-    AssertStrideBEqual: {1: 3072}
+    AssertStrideBEqual: {1: 768}
     AssertStrideCEqual: {1: 768}
     AssertStrideDEqual: {1: 768}
   - 1LDSBuffer: 0
@@ -890,7 +890,7 @@
     ScheduleLocalWrite: 1
     SolutionIndex: 4
     SolutionNameMin: Cijk_Ailk_Bljk_SB_Bias_HAS_SAV_UserArgs_MT16x16x8_SN_GSU1_SU32_SUM1_SUS256_TT2_2_WGM1
-    SolutionUID: 0uboQ25moWjV
+    SolutionUID: 0uboQ25lwqmP
     SourceSwap: false
     StaggerU: 32
     StaggerUMapping: 1
@@ -941,7 +941,7 @@
     _WorkspaceSizePerElemC: 4
     _staggerStrideShift: 3
     AssertStrideAEqual: {1: 832}
-    AssertStrideBEqual: {1: 768}
+    AssertStrideBEqual: {1: 3072}
     AssertStrideCEqual: {1: 768}
     AssertStrideDEqual: {1: 768}
   - 1LDSBuffer: 0
@@ -3221,24 +3221,18 @@
     - [1, 0.0]
   - - [768, 768, 8, 8, 1, 1, 3072, 3072]
     - [2, 0.0]
-  - - [768, 768, 96, 96, 1, 1, 3072, 3072]
-    - [3, 0.0]
-  - - [768, 768, 127, 127, 1, 1, 3072, 3072]
-    - [3, 0.0]
-  - - [768, 768, 128, 128, 1, 1, 3072, 3072]
-    - [3, 0.0]
   - - [768, 768, 192, 192, 1, 1, 768, 768]
-    - [4, 0.0]
+    - [3, 0.0]
   - - [768, 768, 192, 192, 1, 1, 3072, 3072]
-    - [3, 0.0]
+    - [4, 0.0]
   - - [768, 768, 256, 256, 1, 1, 768, 768]
-    - [4, 0.0]
+    - [3, 0.0]
   - - [768, 768, 256, 256, 1, 1, 3072, 3072]
-    - [3, 0.0]
-  - - [768, 768, 512, 512, 1, 1, 768, 768]
     - [4, 0.0]
-  - - [768, 768, 512, 512, 1, 1, 3072, 3072]
+  - - [768, 768, 512, 512, 1, 1, 768, 768]
     - [3, 0.0]
+  - - [768, 768, 512, 512, 1, 1, 3072, 3072]
+    - [4, 0.0]
   - - [1024, 1024, 16, 16, 1, 1, 1024, 1024]
     - [5, 0.0]
   - - [1024, 1024, 16, 16, 1, 1, 4096, 4096]
