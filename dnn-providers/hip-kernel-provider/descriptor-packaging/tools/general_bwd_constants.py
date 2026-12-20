@@ -196,6 +196,7 @@ def constants_header() -> str:
         ("int64_t", "HEAD_DIM_256", _int(HEAD_DIM_256)),
         ("int64_t", "LSE_MIN_ALIGNMENT", _int(H._LSE_MIN_ALIGNMENT)),
         ("int64_t", "DEFAULT_ALIGNMENT", _int(H.DEFAULT_ALIGNMENT)),
+        ("int64_t", "DENSE_MIN_ALIGNMENT", _int(P._DENSE_MIN_ALIGNMENT)),
         ("int64_t", "WORKLIST_HEADER_WORDS", _int(WL_HEADER_WORDS)),
         ("bool", "MIRROR_PAIRING_BUILT", _bool(P.MIRROR_PAIRING_BUILT)),
     ]
@@ -262,7 +263,7 @@ def constants_header() -> str:
         # compiled for (Layout::NONE on a general row, whose layout is read
         # from the request's strides at run time)
         "family": "Family",
-        "layout": "Layout",
+        "dense_layout": "Layout",
     }
     for field, cname in enc_names.items():
         parts.append(_enum(cname, dict(H.ENCODINGS[field])))
@@ -645,11 +646,11 @@ def _row_init(row) -> str:
         _str(row.kernels["convert_dk"]),
         _str(row.kernels["dq"] if dq is not None else ""),
         _enc("Family", "family", row.family),
-        _int(row.shape["seqlen_q"]),
-        _int(row.shape["seqlen_kv"]),
-        _int(row.shape["num_query_heads"]),
-        _int(row.shape["num_kv_heads"]),
-        _enc("Layout", "layout", row.shape["layout"]),
+        _int(row.shape["dense_seqlen_q"]),
+        _int(row.shape["dense_seqlen_kv"]),
+        _int(row.shape["dense_num_query_heads"]),
+        _int(row.shape["dense_num_kv_heads"]),
+        _enc("Layout", "dense_layout", row.shape["dense_layout"]),
         *(_int(row.shape[f]) for f in H.DENSE_BAND_FIELDS),
     ]
     if len(vals) != len(_ROW_FIELDS):

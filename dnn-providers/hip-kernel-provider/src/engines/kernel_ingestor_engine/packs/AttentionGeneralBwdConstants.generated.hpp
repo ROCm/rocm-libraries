@@ -116,6 +116,7 @@ inline constexpr int64_t OVERLAP_BUDGET = 65536;
 inline constexpr int64_t HEAD_DIM_256 = 256;
 inline constexpr int64_t LSE_MIN_ALIGNMENT = 4;
 inline constexpr int64_t DEFAULT_ALIGNMENT = 16;
+inline constexpr int64_t DENSE_MIN_ALIGNMENT = 16;
 inline constexpr int64_t WORKLIST_HEADER_WORDS = 2;
 inline constexpr bool MIRROR_PAIRING_BUILT = true;
 inline constexpr std::array<int64_t, 3> BWD_HEAD_SIZES = {{
@@ -292,11 +293,29 @@ inline constexpr std::array<std::string_view, 7> PREP_TOKENS = {{
     "narrow_vec",
 }};
 inline constexpr std::array<std::string_view, 23> MAIN_TOKENS = {{
-    "dtype",           "head_size",        "seq_mode",        "stage_vec",         "dkv_mode",
-    "mask_class",      "dq_mode",          "head_pack",       "lb_mirror",         "lb_interleave",
-    "tuning_key",      "main_block_n",     "main_worklist",   "main_static_scale", "family",
-    "seqlen_q",        "seqlen_kv",        "num_query_heads", "num_kv_heads",      "layout",
-    "dense_band_left", "dense_band_right", "dense_band_br",
+    "dtype",
+    "head_size",
+    "seq_mode",
+    "stage_vec",
+    "dkv_mode",
+    "mask_class",
+    "dq_mode",
+    "head_pack",
+    "lb_mirror",
+    "lb_interleave",
+    "tuning_key",
+    "main_block_n",
+    "main_worklist",
+    "main_static_scale",
+    "family",
+    "dense_seqlen_q",
+    "dense_seqlen_kv",
+    "dense_num_query_heads",
+    "dense_num_kv_heads",
+    "dense_layout",
+    "dense_band_left",
+    "dense_band_right",
+    "dense_band_br",
 }};
 inline constexpr std::array<std::string_view, 7> MAIN_PINNED_FIELDS = {{
     "dtype",

@@ -146,15 +146,22 @@ def _dense_alternate(req, arch: str, pick_prep, pick_record, out, declined) -> N
         return  # not a dense shape at all: there is no row to speak of
     entry = {
         "family": _FAMILY_ID[H.DENSE_FAMILY],
-        "tuning_key": H.tuning_key_id(arch, None if plan is None else H.plan_table_key(plan)),
+        "tuning_key": H.tuning_key_id(
+            arch, None if plan is None else H.plan_table_key(plan)
+        ),
         "head_pack": 0,  # the dense body never packs heads
     }
     if plan is None:
         declined.append({**entry, "reason": f"{code}: {detail}"})
         return
     record = H.plan_record(plan, arch)
-    if _prep_launch(record) != pick_prep or record["workspace"] != pick_record["workspace"]:
-        raise AssertionError("an admitted dense plan disagrees with the pick it stands in for")
+    if (
+        _prep_launch(record) != pick_prep
+        or record["workspace"] != pick_record["workspace"]
+    ):
+        raise AssertionError(
+            "an admitted dense plan disagrees with the pick it stands in for"
+        )
     out.append({**entry, "launches": _main_launches(record)})
 
 

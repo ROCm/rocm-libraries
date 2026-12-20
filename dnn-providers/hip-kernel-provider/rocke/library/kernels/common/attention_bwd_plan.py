@@ -1008,6 +1008,10 @@ def attn_bwd_feature_groups(req: AttnBwdRequest) -> frozenset:
 # ---------------------------------------------------------------------------
 
 
+# Smallest tensor base alignment the dense route takes, in bytes (its 16-byte loads).
+_DENSE_MIN_ALIGNMENT = 16
+
+
 def _dense_layout_of(req: AttnBwdRequest, names) -> Optional[str]:
     kinds = set()
     for n in names:
@@ -1039,7 +1043,7 @@ def dense_bwd_eligibility(req: AttnBwdRequest, arch: str) -> tuple[bool, str]:
         or q_layout is None
         or kv_layout is None
         or q_layout != kv_layout
-        or req.tensor_alignment < 16
+        or req.tensor_alignment < _DENSE_MIN_ALIGNMENT
     ):
         return False, "dense_ineligible_layout"
     if req.padding or req.has_seq_len_q or req.has_seq_len_kv:

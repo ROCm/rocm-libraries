@@ -16,7 +16,13 @@
       "name": "main",
       "metadata": "b0b95d84-8486-40a6-81d4-c03d0283e809",
       "sort_kernel_catalog": {
-        "default": "64afdd1c-1a2e-45a8-a8d6-692381eadcee"
+        "default": "64afdd1c-1a2e-45a8-a8d6-692381eadcee",
+        "gfx942": [
+          "26c3ff71-58b9-4d2a-ae3e-de0e6e493156"
+        ],
+        "gfx950": [
+          "a8c5f10c-0917-4aab-a2e3-eb7c1b26e5d9"
+        ]
       },
       "knobs": [
         "main_block_n",

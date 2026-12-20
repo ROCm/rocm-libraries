@@ -479,6 +479,11 @@ class AttnBwdDqSpec:
                 out = dataclasses.replace(out, agpr_alloc=(0, 0))
         return out
 
+    def catalog_mask_class(self) -> str:
+        """``"none"`` or ``"band"``: the mask class the kernel was compiled for (the
+        hipDNN main-slot KMD field, read as the main spec's accessor reads it)."""
+        return self.mask_class
+
     def non_default_fields(self) -> tuple[tuple[str, object], ...]:
         """Compile-time fields that differ from their declared default."""
         return non_default_fields(self, skip=("head_size", "name"))

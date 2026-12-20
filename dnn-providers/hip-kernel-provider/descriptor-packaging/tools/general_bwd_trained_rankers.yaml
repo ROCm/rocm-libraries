@@ -8,12 +8,9 @@
 #   trained_catalog_sha256:   arch -> projects/hipdnn/tools/IngestorGenerator/tools/
 #                             catalog_fingerprint.py over every main-slot KDP of that arch
 # Empty binds nothing: the main slot ranks by its native score alone.
-#
-# Unbound: the main slot's KMD gained the family and dense shape fields and the
-# `family_id` knob, so every arch's catalog fingerprint changed and the knob
-# vector went from seven to eight. The gfx942 and gfx950 models bound here were
-# trained on the seven-knob catalog, and a model cannot rank on a feature set it
-# never saw. Retrain both against the current catalog and bind them again (the
-# previous ids and fingerprints are in this file's history).
-sort_kernel_catalog: {}
-trained_catalog_sha256: {}
+sort_kernel_catalog:
+  gfx942: [26c3ff71-58b9-4d2a-ae3e-de0e6e493156]
+  gfx950: [a8c5f10c-0917-4aab-a2e3-eb7c1b26e5d9]
+trained_catalog_sha256:
+  gfx942: 776626faeb8d240b418227aefd665be74d839dd905de42e764a54f36e4ecbdad
+  gfx950: 42429cc7f74c780edd9cde8a7a4cd4eb71364444bb26e7bc4a44a0c9b2710bed

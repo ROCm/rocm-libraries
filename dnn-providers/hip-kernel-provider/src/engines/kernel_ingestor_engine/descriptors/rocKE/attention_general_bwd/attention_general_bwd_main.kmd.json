@@ -65,27 +65,27 @@
       "type": "string"
     },
     {
-      "name": "seqlen_q",
+      "name": "dense_seqlen_q",
       "type": "int",
       "default_value": 0
     },
     {
-      "name": "seqlen_kv",
+      "name": "dense_seqlen_kv",
       "type": "int",
       "default_value": 0
     },
     {
-      "name": "num_query_heads",
+      "name": "dense_num_query_heads",
       "type": "int",
       "default_value": 0
     },
     {
-      "name": "num_kv_heads",
+      "name": "dense_num_kv_heads",
       "type": "int",
       "default_value": 0
     },
     {
-      "name": "layout",
+      "name": "dense_layout",
       "type": "string",
       "default_value": ""
     },

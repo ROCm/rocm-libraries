@@ -261,6 +261,7 @@ FAMILY_MAX_CFG = {
     "attention_bwd_body": 512,
     "attention_bwd_spec": 512,
     "attention_bwd_unified_main": 512,
+    "attention_dense_bwd_main": 512,
     "conv_direct_grouped": 512,
     "gfx1250_lowering": 512,
     "gfx950_gdn_decode": 512,

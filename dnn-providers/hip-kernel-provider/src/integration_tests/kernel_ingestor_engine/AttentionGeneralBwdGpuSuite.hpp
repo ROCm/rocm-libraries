@@ -64,6 +64,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::integration::general_bwd_
 {
 
 inline constexpr const char* ENGINE = "hipkernel:AttentionGeneralBwd";
+/// The values of the main slot's `family_id` knob (rocKE's hipDNN adapter, `hipdnn.FAMILIES`).
+inline constexpr int64_t GENERAL_FAMILY_ID = 0;
+inline constexpr int64_t DENSE_FAMILY_ID = 1;
 
 /// Output bits no kernel writes: a NaN in fp16, a large finite value in bf16; compared bitwise.
 inline constexpr uint16_t SENTINEL = 0x7e00;
@@ -1045,13 +1048,19 @@ protected:
     /// Every main kernel the engine admits for @p c, forced through the main slot's knobs, runs
     /// twice on fresh data and matches the reference. A candidate stands in for the engine's
     /// pick (same prep launch and shared workspace), so each queries the pick's workspace size.
-    /// A (tuning key, head pack) pair no admitted kernel has is refused before any plan exists.
+    /// A (family, tuning key, head pack) triple no admitted kernel has is refused before any
+    /// plan exists.
+    ///
+    /// The family is part of the pin: a dense kernel states the default tuning key and no head
+    /// pack, as the default general kernel does, so only the family tells the two apart.
     ///
     /// Each pinned plan is held to the kernel it names: the runtime logs the main slot's
     /// selection, which must be one candidate (the pin narrowed the slot to it), the engine's own
-    /// pick for its own pair and another kernel for every other pair, and different from every
-    /// other pair's. Without that an engine that ignored the pin and always built the pick would
-    /// pass. The pairs that planned must also be exactly the candidates the unpinned plan reports.
+    /// pick for its own triple, the case's dense kernel for the dense family and another kernel
+    /// for every other triple, and different from every other triple's. Without that an engine
+    /// that ignored the pin and always built the pick would pass. The triples that planned must
+    /// also be exactly the candidates the unpinned plan reports, and a case that names a dense
+    /// candidate must have run it.
     void runEveryMainCandidate(const GpuCase& c)
     {
         if(c.code != "OK")
@@ -1061,7 +1070,9 @@ protected:
         const auto engineId = hipdnn_data_sdk::utilities::engineNameToId(ENGINE);
         std::vector<int64_t> keys;
         std::vector<int64_t> packs;
+        std::vector<int64_t> families;
         std::pair<int64_t, int64_t> knobDefault;
+        int64_t familyDefault = 0;
         int64_t pickWorkspace = 0;
         size_t admitted = 0;
         {
@@ -1079,82 +1090,136 @@ protected:
             ASSERT_TRUE(ok(probe.graph->get_knobs_for_engine(engineId, knobs)));
             std::tie(keys, knobDefault.first) = advertised(knobs, "main.tuning_key_id");
             std::tie(packs, knobDefault.second) = advertised(knobs, "main.head_pack_on");
+            std::tie(families, familyDefault) = advertised(knobs, "main.family_id");
         }
-        ASSERT_FALSE(keys.empty() || packs.empty());
+        ASSERT_FALSE(keys.empty() || packs.empty() || families.empty());
+        // The knob default is the kernel the slot ranks first: the engine's own pick, always a
+        // general kernel, under the native score, and whichever kernel a bound model picks
+        // otherwise. So it is the dense family only for a case that names a dense candidate.
+        if(familyDefault == DENSE_FAMILY_ID)
+        {
+            if(fullDevice())
+            {
+                EXPECT_FALSE(c.denseKernelId.empty())
+                    << "the main.family_id default is dense for a case with no dense candidate";
+            }
+        }
+        else
+        {
+            EXPECT_EQ(familyDefault, GENERAL_FAMILY_ID)
+                << "the main.family_id default is neither family";
+        }
         const auto native = nativePickPair(c);
         ASSERT_NE(native.first, -1) << "cannot read the engine's pick off " << c.mainKernel;
 
         size_t ran = 0;
         bool knobDefaultRan = false;
         bool nativeRan = false;
+        bool denseRan = false;
         std::set<std::string> selectedIds;
-        for(const auto key : keys)
+        struct Pin
         {
-            for(const auto pack : packs)
+            int64_t family;
+            int64_t key;
+            int64_t pack;
+        };
+        std::vector<Pin> pins;
+        for(const auto family : families)
+        {
+            for(const auto key : keys)
             {
-                const std::string what = std::string(c.name)
-                                         + " main.tuning_key_id=" + std::to_string(key)
-                                         + " main.head_pack_on=" + std::to_string(pack);
-                SCOPED_TRACE(what);
-                const ScopedPluginLogCapture capture(this);
-                Built built;
-                const auto error = plan(c,
-                                        built,
-                                        {hipdnn_frontend::KnobSetting("main.tuning_key_id", key),
-                                         hipdnn_frontend::KnobSetting("main.head_pack_on", pack)});
-                if(error.code != hipdnn_frontend::ErrorCode::OK)
+                for(const auto pack : packs)
                 {
-                    EXPECT_NE(error.err_msg.find("satisfying the requested knob"),
-                              std::string::npos)
-                        << "a pinned candidate failed to plan: " << error.err_msg;
-                    continue;
+                    pins.push_back({family, key, pack});
                 }
-                const auto selection = mainSelectionIn(capture.recorder());
-                ASSERT_TRUE(selection.found) << "the engine logged no main-slot selection:\n"
-                                             << capture.recorder().getRecordedLogsAsString();
-                EXPECT_EQ(selection.candidates, 1u)
-                    << "the pin did not narrow the main slot to one kernel";
-                EXPECT_TRUE(selectedIds.insert(selection.kernelId).second)
-                    << "another pair already selected kernel " << selection.kernelId
-                    << ": the pin is not honoured";
-                const bool isNative = std::pair<int64_t, int64_t>{key, pack} == native;
-                if(fullDevice())
-                {
-                    if(isNative)
-                    {
-                        EXPECT_EQ(selection.kernelId, std::string(c.mainKernelId))
-                            << "the engine's own pair did not select the engine's own pick";
-                    }
-                    else
-                    {
-                        EXPECT_NE(selection.kernelId, std::string(c.mainKernelId))
-                            << "a pinned alternate selected the engine's own pick: the engine "
-                               "ignored the pin";
-                    }
-                }
-                allocate(c, built);
-                ASSERT_FALSE(::testing::Test::HasFatalFailure());
-                EXPECT_EQ(built.workspaceBytes, pickWorkspace)
-                    << "a candidate must leave the pick's shared workspace layout";
-                for(const uint32_t seed : {21U, 22U})
-                {
-                    auto state = makeState(c, makeLengths(c, seed), seed);
-                    reference(c, state);
-                    upload(c, state, built);
-                    ASSERT_TRUE(ok(execute(built)));
-                    check(c, state, built);
-                    ASSERT_FALSE(::testing::Test::HasFatalFailure());
-                }
-                ++ran;
-                nativeRan = nativeRan || isNative;
-                knobDefaultRan
-                    = knobDefaultRan || (key == knobDefault.first && pack == knobDefault.second);
             }
         }
-        std::cout << "GBWD_CANDIDATES " << c.name << " " << ran << '\n';
+        for(const auto& pin : pins)
+        {
+            const auto family = pin.family;
+            const auto key = pin.key;
+            const auto pack = pin.pack;
+            const bool isDense = family == DENSE_FAMILY_ID;
+            const std::string what = std::string(c.name)
+                                     + " main.family_id=" + std::to_string(family)
+                                     + " main.tuning_key_id=" + std::to_string(key)
+                                     + " main.head_pack_on=" + std::to_string(pack);
+            SCOPED_TRACE(what);
+            const ScopedPluginLogCapture capture(this);
+            Built built;
+            const auto error = plan(c,
+                                    built,
+                                    {hipdnn_frontend::KnobSetting("main.family_id", family),
+                                     hipdnn_frontend::KnobSetting("main.tuning_key_id", key),
+                                     hipdnn_frontend::KnobSetting("main.head_pack_on", pack)});
+            if(error.code != hipdnn_frontend::ErrorCode::OK)
+            {
+                EXPECT_NE(error.err_msg.find("satisfying the requested knob"), std::string::npos)
+                    << "a pinned candidate failed to plan: " << error.err_msg;
+                continue;
+            }
+            const auto selection = mainSelectionIn(capture.recorder());
+            ASSERT_TRUE(selection.found) << "the engine logged no main-slot selection:\n"
+                                         << capture.recorder().getRecordedLogsAsString();
+            EXPECT_EQ(selection.candidates, 1u)
+                << "the pin did not narrow the main slot to one kernel";
+            EXPECT_TRUE(selectedIds.insert(selection.kernelId).second)
+                << "another pair already selected kernel " << selection.kernelId
+                << ": the pin is not honoured";
+            const bool isNative = !isDense && std::pair<int64_t, int64_t>{key, pack} == native;
+            if(fullDevice())
+            {
+                if(isNative)
+                {
+                    EXPECT_EQ(selection.kernelId, std::string(c.mainKernelId))
+                        << "the engine's own pair did not select the engine's own pick";
+                }
+                else if(isDense)
+                {
+                    EXPECT_FALSE(c.denseKernelId.empty())
+                        << "the engine admitted a dense kernel the reference offers none of";
+                    EXPECT_EQ(selection.kernelId, std::string(c.denseKernelId))
+                        << "the dense family did not select " << c.denseKernel;
+                }
+                else
+                {
+                    EXPECT_NE(selection.kernelId, std::string(c.mainKernelId))
+                        << "a pinned alternate selected the engine's own pick: the engine "
+                           "ignored the pin";
+                }
+            }
+            allocate(c, built);
+            ASSERT_FALSE(::testing::Test::HasFatalFailure());
+            EXPECT_EQ(built.workspaceBytes, pickWorkspace)
+                << "a candidate must leave the pick's shared workspace layout";
+            for(const uint32_t seed : {21U, 22U})
+            {
+                auto state = makeState(c, makeLengths(c, seed), seed);
+                reference(c, state);
+                upload(c, state, built);
+                ASSERT_TRUE(ok(execute(built)));
+                check(c, state, built);
+                ASSERT_FALSE(::testing::Test::HasFatalFailure());
+            }
+            ++ran;
+            nativeRan = nativeRan || isNative;
+            denseRan = denseRan || isDense;
+            knobDefaultRan = knobDefaultRan
+                             || (family == familyDefault && key == knobDefault.first
+                                 && pack == knobDefault.second);
+        }
+        std::cout << "GBWD_CANDIDATES " << c.name << " " << ran << (denseRan ? " dense" : "")
+                  << '\n';
         EXPECT_EQ(ran, admitted)
-            << "the pairs that planned are not the candidates the unpinned plan "
+            << "the triples that planned are not the candidates the unpinned plan "
                "reports";
+        if(fullDevice())
+        {
+            EXPECT_EQ(denseRan, !c.denseKernelId.empty())
+                << "the reference offers the dense kernel '" << c.denseKernel
+                << "' for this graph, and the engine "
+                << (denseRan ? "ran a dense one" : "ran none");
+        }
         EXPECT_TRUE(nativeRan) << "the engine's own pick (tuning key " << native.first
                                << ", head pack " << native.second
                                << ") was not among the candidates";
