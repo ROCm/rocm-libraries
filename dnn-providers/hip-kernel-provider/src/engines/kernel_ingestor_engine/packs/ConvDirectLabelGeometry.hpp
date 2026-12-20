@@ -116,6 +116,8 @@ struct Instance
     bool grp = false;
     /// rr chunk: the tile's 32 columns are 4 slots of 8 columns over the (image, chunk) axis.
     bool chunk = false;
+    /// rr wt8: the dgrad engine's weight format runs one thread per 8 x 8 (C, K) block.
+    bool wt8 = false;
 };
 
 namespace detail
@@ -284,7 +286,8 @@ inline std::optional<Instance> parseInstance(std::string_view text)
         bool unfold = false;
         ok = r.integer("kw16", s.kw16) && r.flag("odd_c", s.oddC) && r.flag("k4w", s.k4w)
              && r.flag("c_tail", s.cTail) && r.flag("one_c", s.oneC) && r.flag("grp", s.grp)
-             && r.flag("unfold", unfold) && r.flag("chunk", s.chunk);
+             && r.flag("unfold", unfold) && r.flag("chunk", s.chunk)
+             && r.flag("wt8", s.wt8);
         r.compileOnly("c64");
         r.compileOnly("xcd");
         // unfold runs a 1xS layer as Sx1 over a reshaped problem the engine does not stage.
@@ -588,6 +591,14 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         auto plan = fwdPlanOf(p, {std::min(tiles, PERSIST), 1, 1}, 8 * WAVE_SIZE);
         // FwdRrWfmtSpec.launch_geometry: one thread per 16-byte granule.
         plan.wfmtGrid = std::array<int64_t, 3>{ceilDiv(weightBytes / 2 / 8, 256), 1, 1};
+        if(s.wt8)
+        {
+            // FwdRrWfmtSpec.t8: one thread per 8 x 8 block, K groups of 64 padded.
+            plan.wfmtGrid = std::array<int64_t, 3>{
+                ceilDiv(ceilDiv(p.totalK(), 64) * ceilDiv(p.cpg, CK) * CK * 3 * p.kw, 256),
+                1,
+                1};
+        }
         plan.wfmtArgs = {static_cast<int32_t>(p.cpg), static_cast<int32_t>(p.kpg)};
         plan.workspaceBytes = weightBytes;
         return plan;
@@ -721,8 +732,9 @@ inline bool chunkServes(const Instance& s, const DirectProblem& p, int64_t minPi
 /// binary does not serve it.
 inline std::optional<Plan> fwdPlan(const Instance& s, const conv_nchw_native::Problem& problem)
 {
+    // wt8 (the dg weight format's block form) exists only in the dgrad engine.
     if(s.family == Family::PP_DGRAD || s.family == Family::WIN_DGRAD
-       || s.family == Family::SMALLC_DGRAD)
+       || s.family == Family::SMALLC_DGRAD || s.wt8)
     {
         return std::nullopt;
     }

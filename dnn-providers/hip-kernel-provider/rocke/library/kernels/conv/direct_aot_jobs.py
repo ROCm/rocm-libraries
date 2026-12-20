@@ -7375,7 +7375,9 @@ _RR_XCD_CELLS = (
 )
 
 
-def _rr_wfmt_knobs(kw16: int, fw: int = 3, nwk: int = 2, dg: bool = False) -> dict:
+def _rr_wfmt_knobs(
+    kw16: int, fw: int = 3, nwk: int = 2, dg: bool = False, t8: bool = False
+) -> dict:
     kn = {} if kw16 == 4 else {"kw16": kw16}
     if fw != 3:
         kn["fw"] = fw
@@ -7383,6 +7385,8 @@ def _rr_wfmt_knobs(kw16: int, fw: int = 3, nwk: int = 2, dg: bool = False) -> di
         kn["nwk"] = nwk
     if dg:
         kn["dg"] = True
+    if t8:
+        kn["t8"] = True
     return kn
 
 
@@ -7394,17 +7398,18 @@ def rr_wfmt_identity(
     fw: int = 3,
     nwk: int = 2,
     dg: bool = False,
+    t8: bool = False,
 ) -> KernelIdentity:
     """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
     K block, filter width and K wave count; WIP ``dg``: the dgrad-via-forward
-    form that reads the dgrad's own filter)."""
+    form that reads the dgrad's own filter; WIP ``t8``: its 8 x 8 block form)."""
     return _identity(
         arch,
         wave_size,
         _RR_WFMT,
         _FWD_HELPER,
         _NO_CAPS,
-        _rr_wfmt_knobs(kw16, fw, nwk, dg),
+        _rr_wfmt_knobs(kw16, fw, nwk, dg, t8),
         dtype,
     )
 
@@ -7417,11 +7422,12 @@ def _rr_wfmt_job(
     fw: int = 3,
     nwk: int = 2,
     dg: bool = False,
+    t8: bool = False,
 ) -> BuildJob:
     return _job(
-        rr_wfmt_identity(arch, wave_size, dtype, kw16, fw, nwk, dg),
+        rr_wfmt_identity(arch, wave_size, dtype, kw16, fw, nwk, dg, t8),
         _NO_CAPS,
-        _rr_wfmt_knobs(kw16, fw, nwk, dg),
+        _rr_wfmt_knobs(kw16, fw, nwk, dg, t8),
     )
 
 
@@ -8138,6 +8144,7 @@ def _caps_jobs(
                         caps.KW,
                         4 if knobs.get("k4w") else 2,
                         dg,
+                        dg and bool(knobs.get("wt8")),
                     )
                 )
         if (
@@ -8329,14 +8336,15 @@ def direct_job_for_identity(identity: KernelIdentity) -> BuildJob:
         kw16 = knobs.get("kw16", 4)
         fw, nwk = knobs.get("fw", 3), knobs.get("nwk", 2)
         dg = knobs.get("dg", False)
+        t8 = knobs.get("t8", False)
         rebuilt = rr_wfmt_identity(
-            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk, dg
+            identity.arch, identity.wave_size, identity.dtype_a, kw16, fw, nwk, dg, t8
         )
         if replace(rebuilt, llvm_flavor=identity.llvm_flavor) != identity:
             raise LookupError(
                 f"the direct grid cannot build this identity: {identity.label()}"
             )
-        return _job(identity, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk, dg))
+        return _job(identity, _NO_CAPS, _rr_wfmt_knobs(kw16, fw, nwk, dg, t8))
     if identity.direction == _FWD_HELPER and (
         identity.algorithm == DIRECT_NCHW_WINO23_FILTER
     ):

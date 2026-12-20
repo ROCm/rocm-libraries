@@ -282,6 +282,7 @@ def rr_wfmt_label_identity(label: str, dg: bool = False) -> KernelIdentity:
             identity.filter_w,
             nwk,
             dg,
+            dg and bool(knobs.get("wt8")),
         ),
         llvm_flavor=identity.llvm_flavor,
     )
