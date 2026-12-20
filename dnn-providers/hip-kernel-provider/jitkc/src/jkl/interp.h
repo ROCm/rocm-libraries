@@ -66,7 +66,13 @@ struct CallInfo
     bool isLua = false;
     bool tail = false; // reached through a tail call
     CallSite site;
-    std::vector<Value> varargs;
+    // The language function's extra arguments, in the state's budgeted memory.
+    SVec<Value> varargs;
+
+    explicit CallInfo(State* st)
+        : varargs(StateAlloc<Value>(st))
+    {
+    }
 };
 
 enum class Event : uint8_t
@@ -153,9 +159,9 @@ public:
     std::string typeName(const Value& v) const; // __name of the metatable when it is a string
     static const char* kindName(Kind k);
 
-    // ---- stack and frames
-    std::vector<Value> stack; // top = stack.size()
-    std::vector<CallInfo> cis; // cis[0] is the host's frame
+    // ---- stack and frames, in the state's budgeted memory
+    SVec<Value> stack; // top = stack.size()
+    SVec<CallInfo> cis; // cis[0] is the host's frame
     size_t top() const
     {
         return stack.size();

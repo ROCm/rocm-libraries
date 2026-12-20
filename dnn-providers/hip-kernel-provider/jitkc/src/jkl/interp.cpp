@@ -401,13 +401,15 @@ Value State::newClosure(const Proto* p, Chunk* chunk)
 // ================================================================ state
 
 State::State(AllocFn f, void* ud)
-    : _allocf(f)
+    : stack(StateAlloc<Value>(this))
+    , cis(StateAlloc<CallInfo>(this))
+    , _allocf(f)
     , _ud(ud)
 {
     _all.gcPrev = &_all;
     _all.gcNext = &_all;
     stack.reserve(256);
-    cis.emplace_back(); // the host's frame
+    cis.emplace_back(this); // the host's frame
     _memMsg = newString("not enough memory");
     for(size_t i = 0; i < EVENT_NAMES.size(); ++i)
     {
@@ -423,8 +425,9 @@ State::State(AllocFn f, void* ud)
 State::~State()
 {
     _closing = true;
-    stack.clear();
-    cis.clear();
+    // The stack and the frames live in budgeted memory: return it while the allocator is still the state's.
+    SVec<Value>(StateAlloc<Value>(this)).swap(stack);
+    SVec<CallInfo>(StateAlloc<CallInfo>(this)).swap(cis);
     registry = Value();
     globals = Value();
     loaded = Value();
@@ -771,7 +774,7 @@ void State::callNoCount(size_t funcIdx, int nresults, const CallSite* site)
     if(stack[funcIdx].tag() == Tag::HOSTFN)
     {
         const HostFn fn = stack[funcIdx].fn();
-        CallInfo ci;
+        CallInfo ci(this);
         ci.func = stack[funcIdx];
         ci.funcIdx = funcIdx;
         ci.base = funcIdx + 1;
@@ -805,7 +808,7 @@ void State::runLua(size_t funcIdx, int nresults, const CallSite* site)
         const size_t base = funcIdx + 1;
         const size_t nargs = stack.size() - base;
         const size_t np = p->params.size();
-        CallInfo ci;
+        CallInfo ci(this);
         ci.func = stack[funcIdx];
         ci.funcIdx = funcIdx;
         ci.base = base;
@@ -891,7 +894,7 @@ int State::pcall(size_t funcIdx, int nresults, size_t errfunc)
     }
     catch(const LangError& e)
     {
-        cis.resize(savedCis);
+        cis.erase(cis.begin() + static_cast<std::ptrdiff_t>(savedCis), cis.end());
         errFunc = savedErrFunc;
         _nCcalls = savedC;
         _luaDepth = savedDepth;
@@ -922,7 +925,7 @@ int State::load(std::string_view src, const std::string& chunkName)
     catch(const SyntaxError& e)
     {
         _nCcalls = savedC;
-        cis.resize(savedCis);
+        cis.erase(cis.begin() + static_cast<std::ptrdiff_t>(savedCis), cis.end());
         stack.resize(savedTop);
         stack.push_back(newString(e.msg));
         return ST_ERRSYNTAX;
@@ -930,7 +933,7 @@ int State::load(std::string_view src, const std::string& chunkName)
     catch(const LangError& e)
     {
         _nCcalls = savedC;
-        cis.resize(savedCis);
+        cis.erase(cis.begin() + static_cast<std::ptrdiff_t>(savedCis), cis.end());
         stack.resize(savedTop);
         stack.push_back(_err);
         return e.status;
@@ -1402,6 +1405,15 @@ Value State::concat(std::vector<Value>& vals, const std::vector<Expr*>* names)
                 for(n = 1; n < total && strable(vals[total - n - 1]); ++n)
                 {
                 }
+                // Operands may share one string, so the result can be far larger than the budget holds: the
+                // budgeted allocation fails before any of a too-large result is built.
+                size_t length = 0;
+                for(size_t i = total - n; i < total; ++i)
+                {
+                    length += vals[i].isNumber() ? numberText(vals[i]).size() : vals[i].str()->len;
+                }
+                allocCheck(length);
+                s.reserve(length);
                 for(size_t i = total - n; i < total; ++i)
                 {
                     if(vals[i].isNumber())
@@ -1638,7 +1650,7 @@ int State::evalMulti(const Expr* e, Frame& f)
     case EK::VARARG:
     {
         step();
-        const std::vector<Value>& va = cis[f.ci].varargs;
+        const SVec<Value>& va = cis[f.ci].varargs;
         const size_t n = va.size();
         chargeSteps(n); // one step per value expanded
         for(size_t i = 0; i < n; ++i)
@@ -1700,7 +1712,7 @@ Value State::eval(const Expr* e, Frame& f)
         return e->sval;
     case EK::VARARG:
     {
-        const std::vector<Value>& va = cis[f.ci].varargs;
+        const SVec<Value>& va = cis[f.ci].varargs;
         return va.empty() ? Value() : va[0];
     }
     case EK::FUNC:

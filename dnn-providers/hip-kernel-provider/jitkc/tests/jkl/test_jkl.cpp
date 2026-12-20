@@ -5,7 +5,9 @@
 // frees every object (cycles included), the step budget, the recursion and nesting limits, deterministic table
 // iteration, independent states on several threads, and recovery after errors.
 #include "jkl/api.h"
+#include "worker/process.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -291,6 +293,41 @@ void testStepsPerElement()
     gStepLimit = 0;
 }
 
+// The value stack, a call's varargs and the concatenation buffers are budgeted memory: a recursion carrying 50,000
+// varargs 15 deep needs more than 12 MiB of them and stops at a 6 MiB cap, and concatenating one shared 2 MiB string
+// 150 times fails at a 64 MiB cap before a 300 MiB buffer is built.
+void testInterpreterMemoryIsBudgeted()
+{
+    const uint64_t before = jitkc::worker::proc::maxRssKb();
+    for(const auto& [what, code] : {
+            std::pair{"table.concat",
+                      std::string("local s = string.rep('x', 2 << 20) local t = {} for i = 1, 150 "
+                                  "do t[i] = s end "
+                                  "local c = table.concat(t)")},
+            std::pair{"..",
+                      "local s = string.rep('x', 2 << 20) local c = s" + repeat(" .. s", 149)},
+        })
+    {
+        Memory m;
+        m.cap = size_t(64) << 20;
+        const Run r = run(code, &m);
+        check(r.status == JKL_ERRMEM && m.hit, std::string("budget: ") + what + " (" + r.err + ")");
+    }
+    // The process's peak (KiB; 0 where it is unknown): the 300 MiB results were never built outside the budget.
+    const uint64_t after = jitkc::worker::proc::maxRssKb();
+    check(after - before < 200U * 1024U,
+          "budget: concatenation buffers grew the process by " + std::to_string((after - before) / 1024)
+              + " MiB");
+    Memory m;
+    m.cap = size_t(6) << 20;
+    const Run r = run("local t = {} for i = 1, 50000 do t[i] = i end "
+                      "local function f(n, ...) if n == 0 then return select('#', ...) end "
+                      "return 1 + f(n - 1, ...) end local x = f(15, table.unpack(t))",
+                      &m);
+    check(r.status == JKL_ERRMEM && m.hit, "budget: stack and varargs (" + r.err + ")");
+    check(m.used == 0, "budget: stack and varargs returned after the error");
+}
+
 void testDeterministicIteration()
 {
     const Run r = run("local t = {}\n"
@@ -365,6 +402,8 @@ void testLengthOfHoles()
 
 int main()
 {
+    // First: it reads the process's peak memory, which later cases raise.
+    testInterpreterMemoryIsBudgeted();
     testCloseFreesEverything();
     testMemoryCap();
     testStepBudget();

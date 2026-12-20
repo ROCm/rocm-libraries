@@ -270,7 +270,8 @@ if(JITKC_BUILD_TESTS)
   #   jitkc_jkl_unit          memory accounting and cap, close with cycles, budgets, limits, iteration order, threads
   #   jitkc_jkl_semantics     tests/jkl/cases against their recorded outputs (tests/jkl/cases/semantics.expected)
   add_executable(jitkc_test_jkl ${_B}/tests/jkl/test_jkl.cpp)
-  target_link_libraries(jitkc_test_jkl PRIVATE jitkc_jkl Threads::Threads)
+  # jitkc_client for the process layer's peak-memory reading only.
+  target_link_libraries(jitkc_test_jkl PRIVATE jitkc_jkl jitkc_client Threads::Threads)
   add_test(NAME jitkc_jkl_unit COMMAND jitkc_test_jkl)
   set_tests_properties(jitkc_jkl_unit PROPERTIES LABELS "nogpu" TIMEOUT 300)
   add_executable(jitkc_jkl_mock_front ${_B}/tests/jkl/mock_front.cpp)

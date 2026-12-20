@@ -5,6 +5,7 @@
 #include "jkl/interp.h"
 #include "jkl/lib.h"
 
+#include <algorithm>
 #include <array>
 
 #include <climits>
@@ -55,6 +56,14 @@ int tblConcat(jkl_State* l)
         }
         size_t len = 0;
         const char* s = jkl_tolstring(l, -1, &len);
+        // Elements may share one string, so the result can be far larger than the budget holds: each growth of
+        // the buffer is checked against the budgeted allocator first.
+        if(b.size() + len + lsep > b.capacity())
+        {
+            const size_t grown = std::max(b.size() + len + lsep, b.capacity() * 2);
+            l->allocCheck(grown);
+            b.reserve(grown);
+        }
         b.append(s, len);
         jkl_pop(l, 1);
     };
