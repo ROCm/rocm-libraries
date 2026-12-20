@@ -630,8 +630,7 @@ private:
     EngineRunResult runEngineViaFirstExecuteCapture(GraphSession& session,
                                                     hipStreamCaptureMode mode,
                                                     CaptureResult& captureResult);
-    // The DECLINED result for a graph openGraph() found no engine to accept, or ERRORED when
-    // the ranked-engine query did not resolve (a frontend error is not a decline).
+    // The DECLINED result for a graph openGraph() found no engine to accept.
     EngineRunResult declinedByApplicability(const GraphSession& session) const;
     VerificationOutcome engineDidNotRun(const EngineRunResult& run) const;
 

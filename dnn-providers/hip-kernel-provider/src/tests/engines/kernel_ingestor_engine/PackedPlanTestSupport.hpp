@@ -518,9 +518,6 @@ public:
         std::map<std::string, std::vector<hipdnn_plugin_sdk::ingestor::KernelArgument>> signatures;
         // The restored prepared dispatch is a StubForeignPrepared.
         bool restoresForeignPrepared = false;
-        // Prepare gives code compiled in this process (as a JIT-compiled jitkc kernel does) for
-        // every launch, which exposes no code bytes, in place of the packed kernel's.
-        bool compiledInProcess = false;
     };
 
     struct Received
@@ -575,15 +572,7 @@ public:
         std::vector<StubKernelPrepared::Launch> launches;
         const auto add = [&](const std::string& name, const std::string& sourceKey) {
             const auto& source = sourceKey.empty() ? kernel.source : kernel.sources.at(sourceKey);
-            if(_config.compiledInProcess)
-            {
-                codes.emplace_back(std::make_unique<MockCompiledProgram>(),
-                                   std::make_unique<MockRunnableKernel>());
-            }
-            else
-            {
-                codes.push_back(packedKernelCode(kernel, source, _arch, _loader));
-            }
+            codes.push_back(packedKernelCode(kernel, source, _arch, _loader));
             launches.push_back({name, source.kind, source.signature});
         };
         if(_config.launches.empty())

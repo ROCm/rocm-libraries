@@ -5,7 +5,6 @@ from pathlib import Path
 
 from .agreement import digest
 from .errors import HkpPackError
-from .source_tree import SourceTree
 from .variant import _hash_payload
 
 #: The target name the dependency file names; only its prerequisites are read.
@@ -170,8 +169,7 @@ def resolve_descriptor_file(source_root, rel_dir, name, label, where=None):
     folders stays expressible by saying so: `"../shared/Kernel.cpp"`. `..`
     segments collapse lexically before symlinks are followed, so a name means
     the same file on every platform. The resolved path must stay inside the
-    root, or inside the extra root that holds the descriptor when `source_root`
-    is a SourceTree.
+    root.
 
     Missing file -> '<label> not found'; a path leaving the root -> '<label>
     escapes the source root'; a name the OS cannot resolve (NUL byte, over-long
@@ -179,10 +177,9 @@ def resolve_descriptor_file(source_root, rel_dir, name, label, where=None):
     skips.
     """
     prefix = f"{where}: " if where else ""
-    base, local_dir = SourceTree.of(source_root).locate(rel_dir)
-    root = base.resolve()
+    root = Path(source_root).resolve()
     try:
-        path = Path(os.path.normpath(root / local_dir / name)).resolve()
+        path = Path(os.path.normpath(root / rel_dir / name)).resolve()
         is_file = path.is_file()
     except (ValueError, OSError) as exc:
         raise HkpPackError(

@@ -40,9 +40,7 @@ struct IngestorPack
     void (*resetModuleCache)();
 };
 
-/// Every pack this provider ships. **Adding an engine edits this table**, except a jitkc
-/// engine: its pack is registered by its own hkp_engine.cmake (JitkcEnginePacks.hpp) and
-/// appended after the table.
+/// Every pack this provider ships. **Adding an engine edits this table.**
 const std::vector<IngestorPack>& ingestorPacks();
 
 /// One function per pack, one per file: each pack's matchers, scorer, and dispatch handler
@@ -346,14 +344,6 @@ inline constexpr std::array<EngineOrderRule, 3> ENGINE_ORDER_RULES{{
     {FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
     {FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
 }};
-
-/// Every order rule the provider applies, in order: in a build with jitkc (HIPDNN_ENGINE_JITKC),
-/// the rules each jitkc pack states (JitkcEnginePack::orderRules, in pack-name order), then
-/// ENGINE_ORDER_RULES. The jitkc rules come first because a rule moves only its preferred
-/// engine: one that places a jitkc engine after a shipped engine can move that shipped engine
-/// ahead of another, and the table's rules between shipped engines settle those afterwards. A
-/// build without jitkc engines applies ENGINE_ORDER_RULES alone.
-const std::vector<EngineOrderRule>& engineOrderRules();
 
 /// @see packs/Gfx1151WmmaAttentionNative.cpp, which serves both engines
 void registerGfx1151WmmaAttentionSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

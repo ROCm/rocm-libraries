@@ -1880,7 +1880,7 @@ TEST_F(TestApplicabilityManager, TheGuardKeepsTheThreadedPathForTheEnginesItAdmi
 // ---------------------------------------------------------------------------
 // Engine order rules
 //
-// The two engines of each engineOrderRules() pair serve the same graphs, and hipDNN keeps a
+// The two engines of each ENGINE_ORDER_RULES pair serve the same graphs, and hipDNN keeps a
 // provider's order between engines it has no rule for, so the provider states which comes
 // first.
 // ---------------------------------------------------------------------------
@@ -1888,8 +1888,8 @@ TEST_F(TestApplicabilityManager, TheGuardKeepsTheThreadedPathForTheEnginesItAdmi
 namespace
 {
 
+using hip_kernel_provider::kernel_ingestor_engine::ENGINE_ORDER_RULES;
 using hip_kernel_provider::kernel_ingestor_engine::EngineOrderRule;
-using hip_kernel_provider::kernel_ingestor_engine::engineOrderRules;
 
 int64_t preferredId(const EngineOrderRule& rule)
 {
@@ -1915,7 +1915,7 @@ std::ptrdiff_t position(const std::vector<int64_t>& ids, int64_t id)
 
 TEST(TestEngineOrderRules, PreferredEngineComesBeforeTheOtherInEveryArrangement)
 {
-    for(const auto& rule : engineOrderRules())
+    for(const auto& rule : ENGINE_ORDER_RULES)
     {
         SCOPED_TRACE(describe(rule));
         constexpr int64_t BEFORE = 0x41;
@@ -1946,7 +1946,7 @@ TEST(TestEngineOrderRules, PreferredEngineComesBeforeTheOtherInEveryArrangement)
 
 TEST(TestEngineOrderRules, LeavesAnOrderThatNeedsNoChangeAlone)
 {
-    for(const auto& rule : engineOrderRules())
+    for(const auto& rule : ENGINE_ORDER_RULES)
     {
         SCOPED_TRACE(describe(rule));
         for(const std::vector<int64_t>& original :
@@ -2007,24 +2007,16 @@ TEST(TestEngineOrderRules, FlydslRmsNormComesBeforeTheHandWrittenRmsNorm)
 
 TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
 {
-    // Every pair listed the wrong way round, a bystander after the pairs. Rules may share an
-    // engine (a jitkc engine's rules name shipped engines), which is listed once, where it first
-    // appears.
+    // Every pair listed the wrong way round, a bystander between the pairs.
     std::vector<int64_t> ids;
-    const auto add = [&ids](int64_t id) {
-        if(std::find(ids.begin(), ids.end(), id) == ids.end())
-        {
-            ids.push_back(id);
-        }
-    };
-    for(const auto& rule : engineOrderRules())
+    for(const auto& rule : ENGINE_ORDER_RULES)
     {
-        add(otherId(rule));
-        add(preferredId(rule));
+        ids.push_back(otherId(rule));
+        ids.push_back(preferredId(rule));
     }
     ids.push_back(0x41);
     applyEngineOrderRules(ids);
-    for(const auto& rule : engineOrderRules())
+    for(const auto& rule : ENGINE_ORDER_RULES)
     {
         EXPECT_LT(position(ids, preferredId(rule)), position(ids, otherId(rule))) << describe(rule);
     }
@@ -2036,7 +2028,7 @@ TEST(TestEngineOrderRules, AppliesEveryRuleToOneList)
 TEST_F(TestApplicabilityManager, ListsThePreferredEngineAheadOfTheOtherOnEveryPath)
 {
     using hipdnn_data_sdk::utilities::Version;
-    for(const auto& rule : engineOrderRules())
+    for(const auto& rule : ENGINE_ORDER_RULES)
     {
         for(const bool preferredRegisteredFirst : {true, false})
         {
