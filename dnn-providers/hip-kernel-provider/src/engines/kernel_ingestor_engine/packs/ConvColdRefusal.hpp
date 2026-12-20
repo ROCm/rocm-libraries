@@ -18,8 +18,8 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_cold_refusal
 /// candidates: ids whose median cold time over the measured corpus rows is well above their
 /// warm time. The autotuner ranks candidates by warm samples, so such a kernel wins warm
 /// near-ties and then runs slower in a cold call. The list is ConvColdRefusalIds.inc, one
-/// quoted kernel id per line, written by a script from the measurements (regenerate, do not
-/// edit); an empty list refuses nothing.
+/// quoted kernel id per line followed by a comma, taken from cold and warm timings measured
+/// outside this repository (no generator ships here); an empty list refuses nothing.
 inline const std::unordered_set<std::string>& refusedIds()
 {
     static const std::unordered_set<std::string> ids{
