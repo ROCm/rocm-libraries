@@ -16,7 +16,9 @@
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/ConvNchwNativeTestSupport.hpp"
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 #include "tests/engines/kernel_ingestor_engine/packs/ConvAotShippedCatalog.hpp"
 #endif
@@ -37,6 +39,8 @@ namespace
 
 using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 using namespace hipdnn_plugin_sdk::ingestor;
+using namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native_test;
+namespace conv_nchw_native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native;
 namespace dgrad = hip_kernel_provider::kernel_ingestor_engine::conv_dgrad_aot;
 using namespace hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test;
 
@@ -165,43 +169,9 @@ DgradShape splitShape(int64_t c, int64_t k)
     return shape;
 }
 
-void expectReachesCodeLoading(const IKernelDispatchHandler<Handle>& handler,
-                              const GraphFixture& fixture,
-                              const BoundTokens& bound,
-                              const KernelDefinition& kernel)
-{
-    try
-    {
-        handler.prepare(fixture.context(), bound, kernel);
-        ADD_FAILURE() << "preparation loaded a kernel from a missing archive";
-    }
-    catch(const std::exception& error)
-    {
-        const std::string message = error.what();
-        EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
-    }
-}
-
-void expectContractRefusal(const IKernelDispatchHandler<Handle>& handler,
-                           const GraphFixture& fixture,
-                           const BoundTokens& bound,
-                           const KernelDefinition& kernel)
-{
-    try
-    {
-        handler.prepare(fixture.context(), bound, kernel);
-        ADD_FAILURE() << "prepare accepted a kernel its workspace query refused";
-    }
-    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
-    {
-        EXPECT_NE(std::string(error.what()).find("convolution contract"), std::string::npos)
-            << error.what();
-    }
-}
-
 // An all-NCHW graph is offered the native kernel, ranked as native (-0.25), and the
 // engine's handler takes it up to code loading.
-TEST(TestGfx950ConvDgradAotNativeNchw, AnAllNchwGraphIsServedByTheNativeKernel)
+TEST(TestGfx950ConvDgradAotNativeNchw, AChannelsFirstGraphIsServedByTheNativeKernel)
 {
     const auto kernel = nativeKernel(KCYX, "test_gfx950_conv_dgrad_native_match.kpack");
     const auto fixture = fixtureOf(denseShape());
@@ -390,27 +360,11 @@ TEST(TestGfx950ConvDgradAotNativeNchw, DeclinesAPlanWhoseLaunchesTheKernelDoesNo
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 namespace shipped = hip_kernel_provider::kernel_ingestor_engine::conv_aot_shipped_catalog;
 
-/// Whether @p metadata is a native-NCHW instance's (layout NCHW, kernel_family 2,
-/// direct_variant "none"; the NCHW transposes name a variant of their own).
-bool isNativeNchw(const MetadataValues& metadata)
-{
-    const auto text = [&](const char* field) {
-        const auto found = metadata.find(field);
-        const auto* value
-            = found == metadata.end() ? nullptr : std::get_if<std::string>(&found->second);
-        return value == nullptr ? std::string() : *value;
-    };
-    const auto family = metadata.find("kernel_family");
-    return text("layout") == "NCHW" && text("direct_variant") == "none" && family != metadata.end()
-           && std::get_if<int64_t>(&family->second) != nullptr
-           && std::get<int64_t>(family->second) == 2;
-}
-
 // The shipped bundle routes each native-NCHW kernel to the handler that launches it: one
 // whose label splits C packages "conv" and "reduce" and sits in a pack of
 // gfx950_conv_dgrad_aot_nchw_split_c.udd.json (the split-C handler); every other one is a single launch in a pack of
 // the engine's own dispatch.
-TEST(TestGfx950ConvDgradAotNativeNchw, ShippedSplitCKernelsNameTheSplitCDispatch)
+TEST(TestGfx950ConvDgradAotNativeNchw, ShippedNativeKernelsParseAndNameTheirDispatch)
 {
     const auto& bundle = shipped::shippedCatalog(
         "gfx950", GFX950_CONV_DGRAD_AOT.engineName, "gfx950_conv_dgrad_aot");
@@ -418,30 +372,12 @@ TEST(TestGfx950ConvDgradAotNativeNchw, ShippedSplitCKernelsNameTheSplitCDispatch
     {
         GTEST_SKIP() << shipped::notStaged("gfx950", GFX950_CONV_DGRAD_AOT.engineName);
     }
-    size_t split = 0;
-    size_t single = 0;
-    for(const auto& kernel : bundle.kernels)
-    {
-        if(!isNativeNchw(kernel.metadata))
-        {
-            continue;
-        }
-        const auto& label = std::get<std::string>(kernel.metadata.at("instance_id"));
-        if(label.find("-split_c=") != std::string::npos)
-        {
-            ++split;
-            EXPECT_EQ(kernel.launches, (std::set<std::string>{"conv", "reduce"})) << kernel.name;
-            EXPECT_EQ(kernel.dispatchSymbol, SPLIT_C_DISPATCH) << kernel.name;
-        }
-        else
-        {
-            ++single;
-            EXPECT_TRUE(kernel.launches.empty()) << kernel.name;
-            EXPECT_EQ(kernel.dispatchSymbol, GFX950_CONV_DGRAD_AOT.dispatch) << kernel.name;
-        }
-    }
-    EXPECT_GT(split, 0U);
-    EXPECT_GT(single, 0U);
+    expectShippedNativeKernelsParseAndRoute(
+        bundle,
+        "gfx950",
+        GFX950_CONV_DGRAD_AOT.dispatch,
+        SPLIT_C_DISPATCH,
+        [](const std::string& label) { return conv_nchw_native::parseDgradInstance(label); });
 }
 #endif
 
