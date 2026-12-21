@@ -43,7 +43,7 @@
  *        (descriptors/hip/conv_fwd_grouped_rdna/): matching, scoring, dispatch, and the function
  *        that registers them.
  *
- * The engine serves a graph of exactly one conv-forward node on the gfx11 and gfx12 RDNA targets
+ * The engine serves a graph of exactly one conv-forward node on the supported RDNA targets
  * whose groups are narrow: 2 to 15 input channels per group and fewer than 16 output channels per
  * group, a multiple of the input count. These are the convolutions
  * `hip_conv_fwd_fma_igemm_rdna` declines (fewer than 16 output channels per group) other than

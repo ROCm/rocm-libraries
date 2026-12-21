@@ -4,7 +4,7 @@
 [meta]
 version = 1
 
-# The engine serves forward cross-correlation on the gfx11 and gfx12 RDNA targets with 2 to 15
+# The engine serves forward cross-correlation on the supported RDNA targets with 2 to 15
 # input channels per group and fewer than 16 output channels per group, a multiple of the input
 # count: 1D, 2D and 3D, packed NC(D)HW or N(D)HWC, fp32 / fp16 / bf16, any stride, dilation and
 # padding, with fp32 compute. It declines everything else, and the harness skips a declined
