@@ -1849,14 +1849,9 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
   regList = tileInfo.localSubtilesRegister[regListIdx]
   useSgpr = regList.is_sgpr
 
-  if tileInfo.isPreShuffledFp6:
-    assert int(tileInfo.mmaTileShape[1] * tileInfo.subtileShape[1]) == SWIZZLE_FP6_BLOCK_K
-    offsetK = sId1 * SWIZZLE_FP6_BLOCK_BYTES
-    assert offsetK <= SWIZZLE_DTL_OFFSET12_MAX
-  else:
-    offsetK = _globalKBytes(tileInfo, sId1)
-    if tileInfo.isPreShuffled:
-      offsetK = _preShuffledKStepBytes(tileInfo, offsetK)
+  offsetK = _globalKBytes(tileInfo, sId1)
+  if tileInfo.isPreShuffled:
+    offsetK = _preShuffledKStepBytes(tileInfo, offsetK)
 
   subtileOffset = int(math.ceil(tileInfo.loadRatioGR*tileInfo.ldsSubtileSize))
   # loadRatioGR folds in grLoadWaves, so subtileOffset is the bytes one
