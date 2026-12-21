@@ -78,8 +78,8 @@ CK_TILE_HOST auto make_gemm_e_permute_descriptor(const GemmEPermuteDesc& p)
 
 /// @brief GEMM whose E tile is stored through the [M0, M1, N0, N1] view of GemmEPermuteDesc: a
 ///        GEMM and a permute of its output in one kernel, with no dense C in memory.
-/// @note  v1: k_batch == 1, no D tensors, row-major E, no TDM epilogue, E span below 2 GB, the
-///        rows a masked M (N) tail folds into past M0 (N0) included.
+/// @note  Requires k_batch == 1, no D tensors, row-major E, no TDM epilogue, and an E span below
+///        2 GB, the rows a masked M (N) tail folds into past M0 (N0) included.
 template <typename TilePartitioner_, typename GemmPipeline_, typename EpiloguePipeline_>
 struct GemmEPermuteKernel
     : public UniversalGemmKernel<

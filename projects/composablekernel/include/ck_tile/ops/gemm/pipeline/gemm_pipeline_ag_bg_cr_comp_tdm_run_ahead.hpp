@@ -104,12 +104,11 @@ struct GemmPipelineAgBgCrCompTDMRunAhead
     static constexpr bool DoubleSmemBuffer = true;
     static constexpr bool UseClusterLaunch = false;
     // Validated only in the plain GEMM kernel, persistent or not, in the multi-D kernel with
-    // TdmMultiDEpilogue, in the Stream-K kernel and in GemmEPermuteKernel
-    // (test_gemm_e_permute_tdm): every other kernel that derives from or wraps UniversalGemmKernel
-    // (MX, batched, grouped, multi-ABD, batched contraction) rejects it at compile time
-    // (UniversalGemmKernel::kIsGemmKernelOnlyPipeline). An epilogue, or the next Stream-K segment,
-    // may reuse the ring's LDS: the pipeline returns after a barrier with no fill in flight,
-    // whatever num_loop (>= 1) it ran.
+    // TdmMultiDEpilogue, in the Stream-K kernel and in GemmEPermuteKernel: every other kernel that
+    // derives from or wraps UniversalGemmKernel (MX, batched, grouped, multi-ABD, batched
+    // contraction) rejects it at compile time (UniversalGemmKernel::kIsGemmKernelOnlyPipeline). An
+    // epilogue, or the next Stream-K segment, may reuse the ring's LDS: the pipeline returns after
+    // a barrier with no fill in flight, whatever num_loop (>= 1) it ran.
     static constexpr bool kGemmKernelOnly  = true;
     static constexpr bool kSupportsMultiD  = true;
     static constexpr bool kSupportsStreamK = true;
