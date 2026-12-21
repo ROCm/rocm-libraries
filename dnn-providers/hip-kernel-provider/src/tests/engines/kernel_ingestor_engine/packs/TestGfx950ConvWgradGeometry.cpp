@@ -1318,4 +1318,45 @@ TEST(TestGfx950ConvWgradGeometry, LaunchBuffersAreCheckedBeforeAnyLaunch)
         good, bytes, true, std::numeric_limits<uintptr_t>::max() - 31, 2048));
 }
 
+// The degree the split-K resolver runs every shipped single-stage split-K instance (packed
+// 16-bit atomics into dW) at on the shapes of
+// IntegrationGpuGfx950ConvWgrad.PackedAtomicSplitKErrorStaysWithinTheDegreeCap (its
+// longReductionProblem and stride2LongReductionProblem): at or near the cap, so the error
+// that test measures is the one the cap bounds.
+TEST(TestGfx950ConvWgradGeometry, PackedAtomicDegreeOfTheErrorCases)
+{
+    const std::array<wgrad::Problem, 2> shapes{{
+        {32, 28, 28, 16, 16, 3, 3, 1, 1, 1, 1},
+        {64, 56, 56, 16, 16, 3, 3, 2, 2, 1, 1},
+    }};
+    for(const char* dtype : {"fp16", "bf16"})
+    {
+        for(const auto& p : shapes)
+        {
+            size_t served = 0;
+            size_t atCap = 0;
+            for(const auto& entry : catalog::catalog(dtype))
+            {
+                if(entry.isHelper() || !entry.instance->implicit
+                   || !wgrad::usesPacked16BitAtomic(*entry.instance->implicit))
+                {
+                    continue;
+                }
+                const auto plan = wgrad::instancePlan(p, *entry.instance);
+                if(!plan)
+                {
+                    continue;
+                }
+                ++served;
+                EXPECT_GE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K * 3 / 4)
+                    << dtype << " " << describe(p) << " " << entry.text("instance_id");
+                EXPECT_LE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K);
+                atCap += plan->splitK == wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K ? 1 : 0;
+            }
+            EXPECT_GT(served, 0U) << dtype << " " << describe(p);
+            EXPECT_GT(atCap * 2, served) << dtype << " " << describe(p);
+        }
+    }
+}
+
 } // namespace

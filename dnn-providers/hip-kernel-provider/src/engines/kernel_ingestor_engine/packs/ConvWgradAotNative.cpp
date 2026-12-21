@@ -486,17 +486,21 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    // A single-stage split-K instance adds its partial sums into the 16-bit dW with packed
-    // atomics, rounding once per split: on long reductions its dW drifts past a 16-bit
-    // tolerance that a single rounding of the fp32 sum meets. The paths this engine serves
-    // beyond plain NHWC graphs (NCHW operands through their NHWC copies here, batch slices
-    // in wgrad::batchSplitPlan) take only the instances that round once. A full-window
-    // NCHW graph is matched as its 1x1 NHWC view (no copies, a reduction over N alone) and
-    // is served as that NHWC problem. Plain NHWC graphs keep the staging base's serving set
-    // unchanged: the drift depends on the reduction length (N*Ho*Wo per split), not on the
-    // layout, but no measured length threshold exists yet to gate every layout on, and
-    // refusing these instances for all NHWC problems would drop serving coverage the base
-    // ships. A reduction-length gate for every layout is a follow-up.
+    // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
+    // into the 16-bit dW with packed atomics, rounding dW once per split. On a long reduction
+    // the split-K resolver runs it at the degree cap (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), and dW
+    // then misses torch.testing.assert_close's default 16-bit tolerance that a plan rounding
+    // the fp32 sum once meets (IntegrationGpuGfx950ConvWgrad.
+    // PackedAtomicSplitKErrorStaysWithinTheDegreeCap measures both on gfx950). The error is
+    // that of the arithmetic, not of the layout: an NCHW operand runs through an exact NHWC
+    // copy. The paths this engine serves beyond plain NHWC graphs (NCHW operands through
+    // their NHWC copies here, batch slices in wgrad::batchSplitPlan) take only the
+    // instances that round once. A full-window NCHW graph is matched as its 1x1 NHWC view
+    // (no copies, a reduction over N alone) and is served as that NHWC problem. Plain NHWC
+    // graphs keep the staging base's serving set unchanged: gating every layout (on the
+    // degree, or on the reduction length) would drop serving coverage the base ships and
+    // belongs with the base engine's split-K policy. The atomic_16bit_split_k=0 pin drops
+    // these instances on every layout.
     const bool nchw
         = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
               return layout == conv_aot::Layout::NCHW;
