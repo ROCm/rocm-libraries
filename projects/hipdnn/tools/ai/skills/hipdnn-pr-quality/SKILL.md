@@ -137,7 +137,9 @@ only for docs/comments/skill-only changes with no ASIC impact.>
 ```
 
 Checklist discipline: `[x]` only for validation that actually passed; `[ ]` for pending/not-run/failed.
-Represent each required-but-not-yet-passed ASIC verification as its own unchecked gate.
+Represent each required-but-not-yet-passed ASIC verification as its own unchecked gate. Every
+literal CLI command, exit code, and output/byte count quoted in `## Testing Summary` must come from
+running that exact command on the current PR head.
 
 ### Adds — resource-ownership review checks (ASAN is in CI)
 
@@ -159,6 +161,10 @@ substantive finding, not a nit.
 - Registration uses the correct op type, tensor layouts, data types, compute types, behavior notes.
 - Workspace-size calculation, stream usage, async behavior, and external-library API calls are correct.
 - Unsupported cases fail predictably instead of dispatching to a partial/invalid implementation.
+- Provider workarounds (`Workarounds.hpp`) and test-config relaxations (`[conv_*_tolerance.*]`,
+  `[[tolerance_overrides]]`, `[[test_skips]]`) use the narrowest existing SDK/harness knob, check
+  the delegated external library's actual launch/arch limits across all supported arch families, and
+  state their tracking ticket and removal condition.
 
 ### Adds — cuDNN compatibility review checks (`cudnn-compat`)
 

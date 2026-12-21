@@ -81,7 +81,7 @@ hipCCL installs headers under ``install_prefix/include/hipccl/component_name``.
 For example, rocPRIM headers install under ``install_prefix/include/hipccl/rocprim``.
 Older standalone rocPRIM, hipCUB, and rocThrust installs used ``install_prefix/include/component_name``.
 
-During the deprecation window, the ``amdrocm-hipccl`` package also installs a compatibility symlink at each legacy location.
+The ``amdrocm-hipccl`` package also installs a compatibility symlink at each legacy location.
 Existing code that uses ``#include <rocprim/...>`` with ``-Iinstall_prefix/include`` continues to work unchanged.
 The symlink is temporary and will be removed.
 Details are in :doc:`../conceptual/hipccl-layout`.

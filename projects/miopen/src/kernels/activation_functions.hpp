@@ -49,14 +49,16 @@
 #endif
 #endif
 // TODO: this should also be deprecated
-#if MIOPEN_USE_FP32 == 1
+#if MIOPEN_USE_FP32 == 1 || MIOPEN_USE_BFP16 == 1
 #define FP_TYPE float
 #define FP_TYPE_PREC float
 #define EPSILON static_cast<FP_TYPE>(0.000001)
+#ifndef MAX_VAL
 #ifndef FLT_MAX
 #define MAX_VAL 3.402823466e+38F /* max value */
 #else
 #define MAX_VAL FLT_MAX
+#endif
 #endif
 #endif
 // TODO: this should also be deprecated
