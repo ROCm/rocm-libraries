@@ -13,13 +13,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from ck_search import (  # noqa: E402
-    BuildPreference,
     Observation,
     Param,
     SearchSpace,
     Status,
     TablePrior,
-    attach_build_preference,
     make_strategy,
 )
 from ck_search.surrogate import TPE  # noqa: E402
@@ -63,43 +61,46 @@ def _settle(strategy, trials):
         strategy.tell([Observation(t, strategy.space.key(t.genome), Status.OK, value=val)])
 
 
-def test_coupled_kde_avoids_univariate_chimera_trap():
-    space = _coupled_space()
-    seeded_obs = [
-        ({"pipeline": "compv4", "tile_k": 128, "tile_m": 256, "pad": True}, 0.10),
-        ({"pipeline": "compv4", "tile_k": 128, "tile_m": 64, "pad": False}, 0.11),
-        ({"pipeline": "mem", "tile_k": 32, "tile_m": 64, "pad": False}, 0.12),
-        ({"pipeline": "mem", "tile_k": 32, "tile_m": 256, "pad": True}, 0.125),
-        ({"pipeline": "compv3", "tile_k": 64, "tile_m": 64, "pad": False}, 0.60),
-        ({"pipeline": "compv3", "tile_k": 128, "tile_m": 64, "pad": True}, 0.70),
-        ({"pipeline": "compv3", "tile_k": 128, "tile_m": 128, "pad": False}, 0.75),
-        ({"pipeline": "mem", "tile_k": 64, "tile_m": 128, "pad": False}, 0.80),
-        ({"pipeline": "mem", "tile_k": 128, "tile_m": 64, "pad": False}, 2.20),
-        ({"pipeline": "mem", "tile_k": 128, "tile_m": 256, "pad": True}, 2.25),
-    ]
-    warm = [rec for rec, _ in seeded_obs]
-    s_coupled = make_strategy("coupled_tpe", space, seed=1, warm_records=warm,
-                              options={"n_startup": 1, "tr_budget": 0, "kappa": 0.5})
-    s_listed = make_strategy("tpe", space, seed=1, warm_records=warm,
-                             options={"candidate_pool": "listed", "n_startup": 1})
-    for strat in (s_coupled, s_listed):
-        asked = strat.ask(len(seeded_obs))
-        assert len(asked) == len(seeded_obs)
-        for t, (_rec, ms) in zip(asked, seeded_obs):
-            strat.tell([Observation(t, space.key(t.genome), Status.OK, value=ms)])
-    # Drain the single stratified anchor of coupled_tpe if present
-    if s_coupled._startup:
-        extra = s_coupled.ask(len(s_coupled._startup))
-        _settle(s_coupled, extra)
+CHIMERA_OBS = [
+    ({"pipeline": "compv4", "tile_k": 128, "tile_m": 256, "pad": True}, 0.10),
+    ({"pipeline": "compv4", "tile_k": 128, "tile_m": 64, "pad": False}, 0.11),
+    ({"pipeline": "mem", "tile_k": 32, "tile_m": 64, "pad": False}, 0.12),
+    ({"pipeline": "mem", "tile_k": 32, "tile_m": 256, "pad": True}, 0.125),
+    ({"pipeline": "compv3", "tile_k": 64, "tile_m": 64, "pad": False}, 0.60),
+    ({"pipeline": "compv3", "tile_k": 128, "tile_m": 64, "pad": True}, 0.70),
+    ({"pipeline": "compv3", "tile_k": 128, "tile_m": 128, "pad": False}, 0.75),
+    ({"pipeline": "mem", "tile_k": 64, "tile_m": 128, "pad": False}, 0.80),
+    ({"pipeline": "mem", "tile_k": 128, "tile_m": 64, "pad": False}, 2.20),
+    ({"pipeline": "mem", "tile_k": 128, "tile_m": 256, "pad": True}, 2.25),
+]
 
-    pick_listed = space.decode(s_listed.ask(1)[0].genome)
-    pick_coupled = space.decode(s_coupled.ask(1)[0].genome)
-    # Univariate listed TPE combines decoupled marginals (compv4 + tile_k=32) into the chimera
-    assert (pick_listed["pipeline"], pick_listed["tile_k"]) == ("compv4", 32)
-    assert (pick_coupled["pipeline"], pick_coupled["tile_k"]) in (
-        ("compv4", 128),
-        ("mem", 32),
-    )
+
+def _pick_after_chimera_obs(name, options):
+    """(pipeline, tile_k) of the first model pick after CHIMERA_OBS."""
+    space = _coupled_space()
+    strat = make_strategy(name, space, seed=1, options=options,
+                          warm_records=[rec for rec, _ in CHIMERA_OBS])
+    asked = strat.ask(len(CHIMERA_OBS))
+    assert len(asked) == len(CHIMERA_OBS)
+    for t, (_rec, ms) in zip(asked, CHIMERA_OBS):
+        strat.tell([Observation(t, space.key(t.genome), Status.OK, value=ms)])
+    if strat._startup:  # coupled_tpe's single stratified anchor
+        _settle(strat, strat.ask(len(strat._startup)))
+    pick = space.decode(strat.ask(1)[0].genome)
+    return pick["pipeline"], pick["tile_k"]
+
+
+def test_coupled_kde_avoids_univariate_chimera_trap():
+    pick = _pick_after_chimera_obs(
+        "coupled_tpe", {"n_startup": 1, "tr_budget": 0, "kappa": 0.5})
+    assert pick in (("compv4", 128), ("mem", 32))
+
+
+def test_contrast_listed_tpe_combines_marginals_into_the_chimera():
+    # The failure mode coupled_tpe addresses, not a property listed TPE must
+    # keep: its decoupled marginals (compv4, tile_k=32) give the chimera.
+    pick = _pick_after_chimera_obs("tpe", {"candidate_pool": "listed", "n_startup": 1})
+    assert pick == ("compv4", 32)
 
 
 def test_pending_batch_repulsion_stays_local_without_pipeline_poisoning():
@@ -162,8 +163,57 @@ def test_warm_seeds_trim_redundant_blind_startup_and_use_trust_region():
     assert len(nxt) == 2
 
 
-def test_prior_build_preference_gated_space_and_exhaustion():
-    # Gated conditional space (unlisted) + prior + build preference
+def test_trust_region_probes_a_neighbour_of_the_incumbent():
+    space = _coupled_space()
+    strat = make_strategy("coupled_tpe", space, seed=4,
+                          options={"n_startup": 4, "tr_budget": 2, "combo_knobs": 0})
+    _settle(strat, strat.ask(4))
+    assert strat._startup == []
+    best = min(strat.history, key=strat.history.get)
+    neighbours = {space.key(m) for m in space.moves(strat.genomes[best], ordinal_radius=1)}
+    (t,) = strat.ask(1)
+    assert space.key(t.genome) in neighbours
+    assert strat._tr_probes == {best: 1}
+
+
+def test_large_catalog_pool_is_unseen_deterministic_and_resumable():
+    # 54 listed configs > max_catalog: the Gumbel top-k pool, not the full catalog.
+    space = _coupled_space()
+    options = {"n_startup": 4, "tr_budget": 0, "max_catalog": 8}
+
+    def run(strategy, rounds):
+        out = []
+        for _ in range(rounds):
+            asked = strategy.ask(3)
+            _settle(strategy, asked)
+            out += asked
+        return out
+
+    a, b = (make_strategy("coupled_tpe", space, seed=3, options=options) for _ in range(2))
+    trials = run(a, 6)
+    keys = [space.key(t.genome) for t in trials]
+    assert len(set(keys)) == len(keys) == 18
+    assert run(b, 6) == trials
+    c = make_strategy("coupled_tpe", space, seed=999, options=options)
+    c.load_state_dict(json.loads(json.dumps(a.state_dict(), allow_nan=False)))
+    assert run(c, 3) == run(a, 3)
+
+
+def test_prior_puts_its_best_config_in_the_startup():
+    space = SearchSpace([
+        Param.boolean("use_tdm"),
+        Param.ordinal("stages", [1, 2, 4], gate="use_tdm"),
+        Param.categorical("pipe", ["a", "b", "c"]),
+    ])
+    prior = TablePrior({"True:4:c": 0.01},
+                       lambda r: f"{r['use_tdm']}:{r.get('stages', 0)}:{r['pipe']}")
+    strat = make_strategy("coupled_tpe", space, seed=5, prior=prior, options={"n_startup": 3})
+    first = space.decode(strat.ask(1)[0].genome)
+    assert (first["use_tdm"], first["stages"], first["pipe"]) == (True, 4, "c")
+
+
+def test_prior_gated_space_and_exhaustion():
+    # Gated conditional space (unlisted) + prior
     space = SearchSpace([
         Param.boolean("use_tdm"),
         Param.ordinal("stages", [1, 2, 4], gate="use_tdm"),
@@ -173,8 +223,6 @@ def test_prior_build_preference_gated_space_and_exhaustion():
                        lambda r: f"{r['use_tdm']}:{r.get('stages', 0)}:{r['pipe']}")
     strat = make_strategy("coupled_tpe", space, seed=5, prior=prior,
                           options={"n_startup": 3, "prior_weight": 50.0})
-    pref = BuildPreference(rank_fraction=0.5, explore_probability=0.0)
-    assert attach_build_preference(strat, pref) == 1
 
     seen = set()
     while True:
