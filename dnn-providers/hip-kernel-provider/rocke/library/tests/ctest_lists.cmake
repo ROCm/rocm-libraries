@@ -281,6 +281,12 @@ endif()
 set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS
     "test_attention_builds.py::TestAttentionHelpers::test_gfx950_signature_matches_the_built_kernels_params"
     "test_attention_builds.py::TestAttentionDenseGfx942RuntimeShapeCollision::test_runtime_shape_body_reads_every_kernarg")
+# The compile-backed test of test_attention_dense_gfx942_lds.py (the qk_lookahead code
+# object's LDS against the budget): it needs comgr and the HSACO tools, so it runs in
+# the builds entry below, which has the compiler environment, and the CPU entry
+# deselects it. Same node-id form as above.
+set(_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST
+    "test_attention_dense_gfx942_lds.py::test_qk_lookahead_lds_budget_is_what_comgr_allocates")
 
 # Library attention CPU tests (no GPU required): gfx942 Q staging when K is
 # read from HBM on the emitted IR, the paged attention tests' fp16/bf16-only
@@ -422,7 +428,8 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
 # The rocKE umbrella sets the requirement when it stages the provider's pack
 # headers (tests/hkp_packs); standalone platform builds leave it off, so the
 # reduce LDS cases skip there when no copy exists.
-set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu" -v -rs --timeout=30)
+set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu"
+    --deselect "${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}" -v -rs --timeout=30)
 if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
   list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS --rocke-require-hkp-pack-headers)
 endif()
@@ -531,7 +538,8 @@ rocke_library_pytest_entry(rocke_library_attention_bwd_hipdnn_pytest WORKERS
 # LDS, waves per SIMD), read with llvm-readelf / llvm-objdump. The entry takes
 # the compiler environment, so a missing tool fails instead of skipping. It
 # deselects _ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS, which
-# rocke_library_attention_cpu_pytest runs.
+# rocke_library_attention_cpu_pytest runs, and also runs
+# _ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST, which that entry deselects.
 #
 # Not registered on Windows: the compiler tool environment is Linux-only (see
 # platform/CMakeLists.txt), so the budget checks there would fail on the
@@ -545,7 +553,7 @@ if(WIN32)
 else()
   rocke_library_pytest_entry(rocke_library_attention_builds_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
-    TESTS test_attention_builds.py
+    TESTS test_attention_builds.py ${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}
     ARGUMENTS ${_ROCKE_LIBRARY_ATTENTION_BUILDS_DESELECT} -v -rs --timeout=120
     LABELS ckc python attention host standard
     TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
@@ -861,6 +869,10 @@ set(_ROCKE_LIBRARY_GDN_TESTS
     "dispatch/gdn/test_gfx950_prefill_wiring.py"
     "test_gdn_decode_prepare.py"
     "test_gdn_prefill_decay_guard.py"
+    "test_family_lowering.py"
+    "test_gdn_decode_i32_span.py"
+    "test_kda_i32_span_gfx942.py"
+    "test_kda_launch_guards_gfx950.py"
     "test_kda_chunkwise_spec.py"
     "test_kda_chunkwise_gfx942_spec.py"
     "test_kda_decode_reference.py"
@@ -940,6 +952,24 @@ if(ROCKE_BUILD_PYBIND AND NOT WIN32)
     TESTS test_selector_cpp_parity.py
     ARGUMENTS -m exhaustive -v -rs --timeout=60
     LABELS ckc python host comprehensive full
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx942_kda_chunkwise_bridge_pytest
+    TESTS test_gfx942_kda_chunkwise_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=60
+    LABELS ckc python host standard
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx950_kda_chunkwise_bridge_pytest
+    TESTS test_gfx950_kda_chunkwise_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=60
+    LABELS ckc python host standard
+    PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+  rocke_library_pytest_entry(rocke_library_gfx950_gdn_decode_bridge_pytest
+    TESTS test_gfx950_gdn_decode_cpp_bridge.py
+    ARGUMENTS -v -rs --timeout=120
+    LABELS ckc python host standard
     PYTHONPATH "${_ROCKE_LIBRARY_PYTHONPATH}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 else()

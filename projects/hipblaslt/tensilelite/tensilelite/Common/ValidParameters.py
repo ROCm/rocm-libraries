@@ -441,11 +441,12 @@ validParameters = { # we need to make sure this matches develop
     #    0 = off (default).
     #    1 = require interleave; allow additional LDS up to MaxLDS.
     #        Reject the kernel candidate if the layout or buffering is unsupported.
-    #   -1 = auto: enable only when supported and LDS usage does not exceed mode 0;
+    #    2 = require WTCB on [2,2] with VWB < WaveTileB and one or an even number of A vector groups.
+    #   -1 = auto. Use mode 1 if supported within mode 0's LDS budget,
     #        otherwise disable interleave.
     #
     # Recommended: set [0, 1] when tuning to compare baseline vs interleaved.
-    "LDSSegmentInterleave": [-1, 0, 1],
+    "LDSSegmentInterleave": [-1, 0, 1, 2],
     # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1; MIWaveGroup [2,2], [4,1] or [1,4]): split B into
     # two N-halves in different LDS segments and let SIMD pair 1 (odd waves) read its B vIdx groups
     # rotated by half (v -> (v + nV/2) mod nV), so the two LDS read ports never read the same
@@ -1518,15 +1519,16 @@ validParameters = { # we need to make sure this matches develop
 def validParametersForArch(gfxName: str) -> dict:
     """validParameters, widened where an architecture needs it.
 
-    Only gfx1250 resolves LdsPad and LdsBlockSizePerPad through a solver, and
-    only a config targeting it may name what that solver reports. Every other
+    Only the WMMA_V3 targets (gfx1250, gfx1251) resolve LdsPad and
+    LdsBlockSizePerPad through a solver, and only a config targeting them may
+    name what that solver reports. Every other
     architecture reads the table above, so a yaml for one can still name only
     what it could before.
 
     Returns a new dict rather than editing the table, which is a module-level
     object every other reader shares.
     """
-    if not gfxName.startswith("gfx1250"):
+    if not gfxName.startswith(("gfx1250", "gfx1251")):
         return validParameters
     wider = dict(validParameters)
     pads = sorted(set(validLdsPad) | ldsPadValues())

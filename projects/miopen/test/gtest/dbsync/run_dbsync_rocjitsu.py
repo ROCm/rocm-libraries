@@ -27,18 +27,20 @@
 # Handle::GetDbBasename's gfx11xx/gfx12xx branch, which uses GetMaxHardwareComputeUnits() ==
 # GetMaxComputeUnits() * 2 (CUs per WGP) in hex. The "cu" values below are therefore the arch's
 # PHYSICAL CU count, i.e. the number encoded in the shipped DB basename: gfx110060 = 0x60 = 96,
-# gfx110136 = 0x36 = 54, gfx120020 = 0x20 = 32, gfx120140 = 0x40 = 64.
+# gfx110136 = 0x36 = 54, gfx110220 = 0x20 = 32, gfx115010 = 0x10 = 16, gfx120020 = 0x20 = 32,
+# gfx120140 = 0x40 = 64.
 # Second, a family can span several shipped DBs (gfx120X-all covers gfx1200 and gfx1201), so
 # FAMILY_MAP's value is a LIST of targets and each one gets its own rocjitsu run.
 #
 # A wrong "cu" value or a missing "retarget" can make gtest pass with nothing checked: every
 # StaticFDBSync param skips when the device reports another arch, and a param with a nonzero
-# num_cu (gfx90a, gfx942, gfx950, gfx1101, gfx1201, gfx1250) skips when the device's CU count
-# selects another system DB. Only a num_cu == 0 param that runs against a missing DB file fails on
-# its own (SetupPaths). So each run writes gtest's JSON report and echoes the `FDB:` line db_sync.cpp
-# prints, and the runner fails unless exactly the expected param (full name, for example
-# StaticFDBSync/gfx942_228) ran unskipped and opened the expected SystemDB basename (gfx942e4). The
-# basename matters for gfx1100_0 and gfx1200_0, whose param name does not identify the DB.
+# num_cu (gfx90a, gfx942, gfx950, gfx1100, gfx1101, gfx1150, gfx1201, gfx1250) skips when the device's CU
+# count selects another system DB. Only a num_cu == 0 param that runs against a missing DB file
+# fails on its own (SetupPaths). So each run writes gtest's JSON report and echoes the `FDB:` line
+# db_sync.cpp prints, and the runner fails unless exactly the expected param (full name, for example
+# StaticFDBSync/gfx942_228) ran unskipped and opened the expected SystemDB basename
+# (gfx942e4). The basename matters for num_cu == 0 params (gfx1102_0, gfx1200_0), whose param name
+# does not identify the DB.
 # Before each run the compiled miopen_gtest's own `--gtest_list_tests` must list that param, so a
 # FAMILY_MAP entry that the binary under test does not register fails at once with a clear message.
 # The unit tests read db_sync.cpp as text and cannot see what was compiled.
@@ -60,16 +62,17 @@ from pathlib import Path, PurePosixPath
 #   db     the SystemDB basename that run must open, which is the shipped <db>.HIP.fdb.txt
 # gfx94X-dcgpu covers BOTH MI300X (304 -> gfx942130) and MI300A (228 -> gfx942e4) with a single
 # arch. Both are spelled out because neither follows from the arch name or the CU count alone:
-# gfx1100_0 and gfx1200_0 do not name their DB at all, and a gfx942_304 param that runs at 228 CU
+# gfx1102_0 and gfx1200_0 do not name their DB at all, and a gfx942_304 param that runs at 228 CU
 # opens the MI300X DB a second time and never reaches the MI300A one.
 #
-# "retarget": the upstream rocjitsu configs dir has no KMD config for gfx1101, gfx1102 or gfx1200,
-# so we derive one from the same-generation sibling that does exist (gfx1100_w7900.json for RDNA3,
-# gfx1201_r9700.json for RDNA4) by rewriting gfx_target_version. Each pair shares family_id, wave
+# "retarget": the upstream rocjitsu configs dir has no KMD config for gfx1101, gfx1102, gfx1150 or
+# gfx1200, so we derive one from the same-generation sibling that does exist (gfx1100_w7900.json
+# for RDNA3, gfx1151.json for RDNA3.5, gfx1201_r9700.json for RDNA4) by rewriting
+# gfx_target_version. Each pair shares family_id, wave
 # size and LDS size, and HIP only needs the target version to pick the right code object. Without
-# the rewrite the device reports the sibling arch and the run fails. For gfx1200 every param skips,
-# which check_one_param_ran turns into a failure. For gfx1101 the gfx1100 param runs at 54 CU and
-# fails on the missing gfx110036 DB.
+# the rewrite the device reports the sibling arch and the run fails. For gfx1101, gfx1102 and
+# gfx1200 every param skips (gfx1100_48 skips at 54 CU and 32 CU), which check_one_param_ran turns
+# into a failure.
 FAMILY_MAP = {
     "gfx94X-dcgpu": [
         {
@@ -104,7 +107,7 @@ FAMILY_MAP = {
         {
             "arch": "gfx1100",
             "rj_config": "gfx1100_w7900.json",
-            "runs": [{"cu": 96, "param": "gfx1100_0", "db": "gfx110060"}],
+            "runs": [{"cu": 96, "param": "gfx1100_48", "db": "gfx110060"}],
         },
         # gfx110136, Radeon Pro V710. No upstream config, so derived from the gfx1100 one.
         {
@@ -119,6 +122,15 @@ FAMILY_MAP = {
             "rj_config": "gfx1100_w7900.json",
             "retarget": True,
             "runs": [{"cu": 32, "param": "gfx1102_0", "db": "gfx110220"}],
+        },
+    ],
+    "gfx1150": [
+        # gfx115010, Strix Point 16 CU (8 WGP). No upstream config; derived from the gfx1151 one.
+        {
+            "arch": "gfx1150",
+            "rj_config": "gfx1151.json",
+            "retarget": True,
+            "runs": [{"cu": 16, "param": "gfx1150_8", "db": "gfx115010"}],
         },
     ],
     "gfx120X-all": [
@@ -361,7 +373,7 @@ def check_one_param_ran(report: Path, arch: str, expected: dict, fdb_paths: list
 
     The param is compared by its full name. The arch alone would accept gfx942_304 for a 228 CU
     run and check the MI300X DB twice. The name still does not say which DB a num_cu == 0 param
-    (gfx1100_0, gfx1200_0) opens, so the basename of the find-db db_sync.cpp announced for the run
+    (gfx1102_0, gfx1200_0) opens, so the basename of the find-db db_sync.cpp announced for the run
     must be the expected one as well.
     """
     cu = expected["cu"]
