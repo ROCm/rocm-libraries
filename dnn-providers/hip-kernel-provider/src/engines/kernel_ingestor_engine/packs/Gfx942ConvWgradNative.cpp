@@ -497,7 +497,13 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // A single-stage split-K instance adds its partial sums into the 16-bit dW with packed
     // atomics, rounding once per split: on long reductions its dW drifts past a 16-bit
     // tolerance that a single rounding of the fp32 sum meets. NCHW operands (through their
-    // NHWC copies) take only the instances that round dW once.
+    // NHWC copies) take only the instances that round dW once. Plain NHWC graphs keep the
+    // serving set they had before NCHW support: the drift depends on the reduction length,
+    // not on the layout, but no measured length threshold exists to gate every layout on,
+    // and refusing these instances on every NHWC problem would drop coverage NHWC ships.
+    // On NHWC the numerics refusal table (Gfx942ConvWgradNumericsRefusal.hpp, measured over
+    // every candidate) drops the (problem, kernel) pairs that miss the tolerance. A
+    // reduction-length gate for every layout is a follow-up.
     const bool nchw
         = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
               return layout == conv_aot::Layout::NCHW;

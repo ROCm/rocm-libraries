@@ -56,7 +56,11 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& r
 }
 
 /// The table key of @p p: "n,c,k,hi,wi,y,x,strideH,strideW,padH,padW,dilationH,dilationW,
-/// groups,dtype,dw" with dtype fp16 or bf16 and dw f32 (an fp32 graph dW) or a.
+/// groups,dtype,dw" with dtype fp16 or bf16 and dw f32 (an fp32 graph dW) or a. The key
+/// leaves out the operand layouts on purpose: an NCHW graph runs the same kernels on NHWC
+/// copies of its operands, and its fused tail (ConvNchwTail) sums the workspace slabs in
+/// the order of the fold or cast it replaces, rounding once, so a kernel's dW is the same
+/// value on either layout. The table holds the union of the NHWC and NCHW sweeps' rows.
 inline std::string problemKey(const gfx942_conv_wgrad::Problem& p)
 {
     std::string key;
@@ -84,15 +88,17 @@ inline std::string problemKey(const gfx942_conv_wgrad::Problem& p)
 
 /// Drops from @p keep the candidates @p ids refuses. When every kept candidate would go,
 /// keeps them all: a refusal re-ranks, it never takes away support.
-inline void dropRefused(const std::unordered_set<std::string>& ids,
-                        const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
-                        std::vector<bool>& keep)
+inline void
+    dropRefused(const std::unordered_set<std::string>& ids,
+                const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
+                std::vector<bool>& keep)
 {
     std::vector<bool> next = keep;
     bool any = false;
     for(size_t i = 0; i < candidates.size() && i < next.size(); ++i)
     {
-        if(next[i] && ids.count(hipdnn_plugin_sdk::ingestor::toString(candidates[i]->kernelId)) != 0)
+        if(next[i]
+           && ids.count(hipdnn_plugin_sdk::ingestor::toString(candidates[i]->kernelId)) != 0)
         {
             next[i] = false;
         }
@@ -105,9 +111,10 @@ inline void dropRefused(const std::unordered_set<std::string>& ids,
 }
 
 /// Drops the refused candidates of problem @p p from @p keep.
-inline void apply(const gfx942_conv_wgrad::Problem& p,
-                  const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
-                  std::vector<bool>& keep)
+inline void
+    apply(const gfx942_conv_wgrad::Problem& p,
+          const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
+          std::vector<bool>& keep)
 {
     const auto it = refused().find(problemKey(p));
     if(it != refused().end())
