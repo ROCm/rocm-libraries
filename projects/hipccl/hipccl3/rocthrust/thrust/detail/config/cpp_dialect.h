@@ -45,11 +45,7 @@
 #define THRUST_CPP_DIALECT THRUST_STD_VER
 
 // Define THRUST_COMPILER_DEPRECATION macro:
-#if THRUST_COMPILER(MSVC) || THRUST_COMPILER(NVRTC)
-#  define THRUST_COMP_DEPR_IMPL(msg) THRUST_PRAGMA(message(__FILE__ ":" THRUST_TO_STRING(__LINE__) ": warning: " #msg))
-#else // clang / gcc:
-#  define THRUST_COMP_DEPR_IMPL(msg) THRUST_PRAGMA(GCC warning #msg)
-#endif
+#define THRUST_COMP_DEPR_IMPL(msg) _CCCL_WARNING(#msg)
 
 // Compiler checks:
 // clang-format off
@@ -80,7 +76,7 @@ THRUST_COMPILER_DEPRECATION(MSVC 2019(19.20 / 16.0 / 14.20));
 #ifndef THRUST_IGNORE_DEPRECATED_CPP_DIALECT
 #  if THRUST_STD_VER < 2017
 #    error Thrust requires at least C++17. Define THRUST_IGNORE_DEPRECATED_CPP_DIALECT to suppress this message.
-#  endif // THRUST_STD_VER >= 2017
+#  endif // THRUST_STD_VER < 2017
 #endif
 
 #undef THRUST_COMP_DEPR_IMPL

@@ -23,9 +23,11 @@
  # THE SOFTWARE.
  #
  ###############################################################################
- set(ReductionCommonSources ${HIPTENSOR_COMMON_TEST_SOURCES}
+ add_hiptensor_test_objects(hiptensor_reduction_test_objects
  ${CMAKE_CURRENT_SOURCE_DIR}/reduction_resource.cpp
  ${CMAKE_CURRENT_SOURCE_DIR}/reduction_test.cpp)
+ set(ReductionCommonSources ${HIPTENSOR_COMMON_TEST_SOURCES}
+ $<TARGET_OBJECTS:hiptensor_reduction_test_objects>)
 
 #  tests
 set (ReductionTestSources ${ReductionCommonSources}
@@ -63,3 +65,14 @@ set (ReductionRank6TestSources ${ReductionCommonSources}
      ${CMAKE_CURRENT_SOURCE_DIR}/rank6_reduction_test.cpp)
 set (ReductionRank6TestConfig  ${CMAKE_CURRENT_SOURCE_DIR}/configs/validation/standard/rank6_test_params.yaml)
 add_hiptensor_test(rank6_reduction_test ${ReductionRank6TestConfig}  ${ReductionRank6TestSources})
+
+add_hiptensor_unit_test(reduction_keep_all_modes_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_keep_all_modes_test.cpp)
+add_hiptensor_unit_test(reduction_output_copy_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_output_copy_test.cpp)
+
+add_hiptensor_unit_test(reduction_zero_scales_test
+    ${HIPTENSOR_COMMON_TEST_SOURCES}
+    ${CMAKE_CURRENT_SOURCE_DIR}/reduction_zero_scales_test.cpp)

@@ -39,13 +39,15 @@
 #  pragma system_header
 #endif // no system header
 
+#include <thrust/iterator/detail/any_system_tag.h>
 #include <thrust/iterator/detail/device_system_tag.h>
 #include <thrust/iterator/detail/iterator_category_to_system.h>
 #include <thrust/iterator/detail/iterator_category_to_traversal.h>
+#include <thrust/iterator/detail/minimum_system.h>
 #include <thrust/iterator/iterator_categories.h>
 
-#include _THRUST_STD_INCLUDE(iterator)
 #if _THRUST_HAS_DEVICE_SYSTEM_STD
+#  include _THRUST_LIBCXX_INCLUDE(iterator)
 #  include _THRUST_STD_INCLUDE(__type_traits/void_t.h)
 #else
 #  include <type_traits>
@@ -79,6 +81,11 @@ struct lazy_trait
   using type = Trait<Args...>;
 };
 } // namespace detail
+
+//! \addtogroup iterators
+//! \addtogroup iterator_traits Iterator traits
+//! \ingroup iterators
+//! \{
 
 //! \p iterator_traits is a type trait class that provides a uniform interface for querying the properties of iterators
 //! at compile-time. You can specialize _THRUST_STD::iterator_traits for your own iterator types if needed.
@@ -163,15 +170,15 @@ using iterator_difference_t THRUST_DEPRECATED_BECAUSE(
 
 // traversal
 
+//! Trait obtaining the iterator traversal category of an iterator type.
 template <typename Iterator>
 struct iterator_traversal
     : detail::iterator_category_to_traversal<typename iterator_traits<Iterator>::iterator_category>
 {};
 
-#ifndef THRUST_DOXYGEN_INVOKED
+//! Alias to the iterator traversal category of an iterator type.
 template <typename Iterator>
 using iterator_traversal_t = typename iterator_traversal<Iterator>::type;
-#endif
 
 // system
 
@@ -189,6 +196,7 @@ struct iterator_system_impl<Iterator, _THRUST_STD::void_t<typename iterator_trai
 
 THRUST_SUPPRESS_DEPRECATED_POP
 
+//! Trait obtaining the iterator system of an iterator type, usually as the systems tag type.
 template <typename Iterator>
 struct iterator_system : detail::iterator_system_impl<Iterator>
 {};
@@ -202,11 +210,136 @@ template <>
 struct iterator_system<const void*> : iterator_system<const int*>
 {};
 
-#ifndef THRUST_DOXYGEN_INVOKED
+//! Alias to the iterator system (usually the tag type) of an iterator type
 template <typename Iterator>
 using iterator_system_t = typename iterator_system<Iterator>::type;
-#endif
+
+// specialize the respective cuda iterators
+template <>
+struct iterator_system<_THRUST_LIBCXX::discard_iterator>
+{
+  using type = any_system_tag;
+};
+template <>
+struct iterator_traversal<_THRUST_LIBCXX::discard_iterator>
+{
+  using type = random_access_traversal_tag;
+};
+
+template <class T, class Index>
+struct iterator_system<_THRUST_LIBCXX::constant_iterator<T, Index>>
+{
+  using type = any_system_tag;
+};
+template <class T, class Index>
+struct iterator_traversal<_THRUST_LIBCXX::constant_iterator<T, Index>>
+{
+  using type = random_access_traversal_tag;
+};
+
+template <class Start>
+struct iterator_system<_THRUST_LIBCXX::counting_iterator<Start>>
+{
+  using type = any_system_tag;
+};
+template <class Start>
+struct iterator_traversal<_THRUST_LIBCXX::counting_iterator<Start>>
+{
+  using type = random_access_traversal_tag;
+};
+
+template <class Iter, class Offset>
+struct iterator_system<_THRUST_LIBCXX::permutation_iterator<Iter, Offset>>
+{
+  using type = detail::minimum_system_t<iterator_system_t<Iter>, iterator_system_t<Offset>>;
+};
+template <class Iter, class Offset>
+struct iterator_traversal<_THRUST_LIBCXX::permutation_iterator<Iter, Offset>>
+{
+  using type = random_access_traversal_tag;
+};
+
+template <class Iter>
+struct iterator_system<_THRUST_STD::reverse_iterator<Iter>> : iterator_system<Iter>
+{};
+template <class Iter>
+struct iterator_traversal<_THRUST_STD::reverse_iterator<Iter>> : iterator_traversal<Iter>
+{};
+
+template <class IndexType, class Bijection>
+struct iterator_system<_THRUST_LIBCXX::shuffle_iterator<IndexType, Bijection>>
+{
+  using type = any_system_tag;
+};
+template <class IndexType, class Bijection>
+struct iterator_traversal<_THRUST_LIBCXX::shuffle_iterator<IndexType, Bijection>>
+{
+  using type = random_access_traversal_tag;
+};
+
+template <class Iter, class Stride>
+struct iterator_system<_THRUST_LIBCXX::strided_iterator<Iter, Stride>> : iterator_system<Iter>
+{};
+template <class Iter, class Stride>
+struct iterator_traversal<_THRUST_LIBCXX::strided_iterator<Iter, Stride>> : iterator_traversal<Iter>
+{};
+
+template <class Fn, class Index>
+struct iterator_system<_THRUST_LIBCXX::tabulate_output_iterator<Fn, Index>>
+{
+  using type = any_system_tag;
+};
+template <class Fn, class Index>
+struct iterator_traversal<_THRUST_LIBCXX::tabulate_output_iterator<Fn, Index>>
+{
+  using type = random_access_traversal_tag;
+};
+
+template <class InputFn, class OutputFn, class Iter>
+struct iterator_system<_THRUST_LIBCXX::transform_input_output_iterator<InputFn, OutputFn, Iter>> : iterator_system<Iter>
+{};
+template <class InputFn, class OutputFn, class Iter>
+struct iterator_traversal<_THRUST_LIBCXX::transform_input_output_iterator<InputFn, OutputFn, Iter>> : iterator_traversal<Iter>
+{};
+
+template <class Fn, class Iter>
+struct iterator_system<_THRUST_LIBCXX::transform_output_iterator<Fn, Iter>> : iterator_system<Iter>
+{};
+template <class Fn, class Iter>
+struct iterator_traversal<_THRUST_LIBCXX::transform_output_iterator<Fn, Iter>> : iterator_traversal<Iter>
+{};
+
+template <class Fn, class Iter>
+struct iterator_system<_THRUST_LIBCXX::transform_iterator<Fn, Iter>> : iterator_system<Iter>
+{};
+template <class Fn, class Iter>
+struct iterator_traversal<_THRUST_LIBCXX::transform_iterator<Fn, Iter>> : iterator_traversal<Iter>
+{};
+
+template <class... Iterators>
+struct iterator_system<_THRUST_LIBCXX::zip_iterator<Iterators...>>
+{
+  using type = detail::minimum_system_t<iterator_system_t<Iterators>...>;
+};
+template <class... Iterators>
+struct iterator_traversal<_THRUST_LIBCXX::zip_iterator<Iterators...>>
+{
+  using type = detail::minimum_type<iterator_traversal_t<Iterators>...>;
+};
+
+template <class Fn, class... Iterators>
+struct iterator_system<_THRUST_LIBCXX::zip_transform_iterator<Fn, Iterators...>>
+{
+  using type = detail::minimum_system_t<iterator_system_t<Iterators>...>;
+};
+template <class Fn, class... Iterators>
+struct iterator_traversal<_THRUST_LIBCXX::zip_transform_iterator<Fn, Iterators...>>
+{
+  using type = detail::minimum_type<iterator_traversal_t<Iterators>...>;
+};
+
+//! \} // end iterator_traits
 
 THRUST_NAMESPACE_END
 
-#include <thrust/iterator/detail/iterator_traversal_tags.h>
+#include <thrust/iterator/iterator_traversal_tags.h>

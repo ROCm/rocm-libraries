@@ -15,6 +15,8 @@
  *  limitations under the License.
  */
 
+#define CCCL_IGNORE_DEPRECATED_API
+
 #include <thrust/copy.h>
 #include <thrust/detail/libcxx_wrapper/std/__iterator/iterator_traits.h>
 #include <thrust/device_vector.h>
@@ -31,10 +33,6 @@
 #include <unittest/unittest.h>
 
 #include _THRUST_STD_INCLUDE(type_traits)
-
-#if !_THRUST_HAS_DEVICE_SYSTEM_STD
-#  include <iterator>
-#endif
 
 template <typename OutItT>
 struct host_write_op
@@ -98,7 +96,7 @@ struct index_to_gather_index_op
   }
 };
 
-// ensure that we properly support thrust::reverse_iterator from _THRUST_STD
+// ensure that we properly support thrust::tabulate_output_iterator from _THRUST_STD
 void TestTabulateOutputIteratorTraits()
 {
   using base_it = thrust::host_vector<int>::iterator;
@@ -119,17 +117,15 @@ void TestTabulateOutputIteratorTraits()
 
   static_assert(_THRUST_STD::is_same_v<thrust::iterator_traversal_t<it>, thrust::random_access_traversal_tag>);
 
-  static_assert(::internal::is_cpp17_random_access_iterator<it>::value);
+  static_assert(_THRUST_STD::__has_random_access_traversal<it>);
 
   // FIXME(bgruber): all up to and including random access should be true
-#if _THRUST_HAS_DEVICE_SYSTEM_STD || THRUST_STD_VER >= 2020
   static_assert(!_THRUST_STD::output_iterator<it, int>);
   static_assert(!_THRUST_STD::input_iterator<it>);
   static_assert(!_THRUST_STD::forward_iterator<it>);
   static_assert(!_THRUST_STD::bidirectional_iterator<it>);
   static_assert(!_THRUST_STD::random_access_iterator<it>);
   static_assert(!_THRUST_STD::contiguous_iterator<it>);
-#endif
 }
 DECLARE_UNITTEST(TestTabulateOutputIteratorTraits);
 
@@ -162,7 +158,7 @@ void TestTabulateOutputIterator()
   static constexpr std::size_t select_every_nth = 3;
   auto selected_it_end =
     thrust::copy_if(zipped_in, zipped_in + num_items, tabulate_out_it, select_op{select_every_nth});
-  const auto num_selected = static_cast<std::size_t>(thrust::distance(tabulate_out_it, selected_it_end));
+  const auto num_selected = static_cast<std::size_t>(_THRUST_STD::distance(tabulate_out_it, selected_it_end));
 
   // Prepare expected data
   Vector expected_output(num_items, T{42});

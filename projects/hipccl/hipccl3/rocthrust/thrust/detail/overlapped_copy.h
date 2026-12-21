@@ -35,7 +35,6 @@ THRUST_NAMESPACE_BEGIN
 
 namespace detail
 {
-
 template <typename InputIterator, typename OutputIterator>
 OutputIterator sequential_copy(InputIterator first, InputIterator last, OutputIterator result)
 {
@@ -63,10 +62,9 @@ sequential_copy_backward(BidirectionalIterator1 first, BidirectionalIterator1 la
 
 namespace dispatch
 {
-
 template <typename DerivedPolicy, typename RandomAccessIterator1, typename RandomAccessIterator2>
 RandomAccessIterator2 overlapped_copy(
-  thrust::system::cpp::detail::execution_policy<DerivedPolicy>&,
+  cpp::execution_policy<DerivedPolicy>&,
   RandomAccessIterator1 first,
   RandomAccessIterator1 last,
   RandomAccessIterator2 result)
@@ -101,7 +99,6 @@ RandomAccessIterator2 overlapped_copy(
   thrust::detail::temporary_array<value_type, DerivedPolicy> temp(exec, first, last);
   return thrust::copy(exec, temp.begin(), temp.end(), result);
 } // end overlapped_copy()
-
 } // namespace dispatch
 
 template <typename RandomAccessIterator1, typename RandomAccessIterator2>
@@ -111,14 +108,13 @@ overlapped_copy(RandomAccessIterator1 first, RandomAccessIterator1 last, RandomA
   using System1 = typename thrust::iterator_system<RandomAccessIterator2>::type;
   using System2 = typename thrust::iterator_system<RandomAccessIterator2>::type;
 
-  using System = typename thrust::detail::minimum_system<System1, System2>::type;
+  using System = minimum_system_t<System1, System2>;
 
   // XXX presumes System is default constructible
   System system;
 
   return thrust::detail::dispatch::overlapped_copy(system, first, last, result);
 } // end overlapped_copy()
-
 } // namespace detail
 
 THRUST_NAMESPACE_END

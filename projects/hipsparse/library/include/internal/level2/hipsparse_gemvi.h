@@ -47,10 +47,12 @@ extern "C" {
  *  nnz         number of non-zero entries in the sparse vector.
  *  @param[out]
  *  pBufferSizeInBytes temporary storage buffer size.
+ *                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p nnz, or
- *              \p pBufferSizeInBytes is invalid.
+ *              \p pBufferSizeInBytes is invalid, or \p transA is not a valid value of its
+ *              enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -82,10 +84,12 @@ hipsparseStatus_t hipsparseSgemvi_bufferSize(hipsparseHandle_t    handle,
  *  nnz         number of non-zero entries in the sparse vector.
  *  @param[out]
  *  pBufferSizeInBytes temporary storage buffer size.
+ *                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p nnz, or
- *              \p pBufferSizeInBytes is invalid.
+ *              \p pBufferSizeInBytes is invalid, or \p transA is not a valid value of its
+ *              enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -116,10 +120,12 @@ hipsparseStatus_t hipsparseDgemvi_bufferSize(hipsparseHandle_t    handle,
  *  nnz         number of non-zero entries in the sparse vector.
  *  @param[out]
  *  pBufferSizeInBytes temporary storage buffer size.
+ *                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p nnz, or
- *              \p pBufferSizeInBytes is invalid.
+ *              \p pBufferSizeInBytes is invalid, or \p transA is not a valid value of its
+ *              enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -150,10 +156,12 @@ hipsparseStatus_t hipsparseCgemvi_bufferSize(hipsparseHandle_t    handle,
  *  nnz         number of non-zero entries in the sparse vector.
  *  @param[out]
  *  pBufferSizeInBytes temporary storage buffer size.
+ *                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p nnz, or
- *              \p pBufferSizeInBytes is invalid.
+ *              \p pBufferSizeInBytes is invalid, or \p transA is not a valid value of its
+ *              enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -210,7 +218,7 @@ hipsparseStatus_t hipsparseZgemvi_bufferSize(hipsparseHandle_t    handle,
  *  @param[in]
  *  n           number of columns of the dense matrix.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  A           pointer to the dense matrix.
  *  @param[in]
@@ -222,7 +230,7 @@ hipsparseStatus_t hipsparseZgemvi_bufferSize(hipsparseHandle_t    handle,
  *  @param[in]
  *  xInd        array of \p nnz elements containing the indices of the sparse vector.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  y           array of \p m elements (\f$op(A) == A\f$) or \p n elements
  *              (\f$op(A) == A^T\f$ or \f$op(A) == A^H\f$).
@@ -233,7 +241,8 @@ hipsparseStatus_t hipsparseZgemvi_bufferSize(hipsparseHandle_t    handle,
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p lda, \p nnz, \p alpha,
- *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid.
+ *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid, or \p transA or
+ *              \p idxBase is not a valid value of its enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -296,7 +305,7 @@ hipsparseStatus_t hipsparseSgemvi(hipsparseHandle_t    handle,
  *  @param[in]
  *  n           number of columns of the dense matrix.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  A           pointer to the dense matrix.
  *  @param[in]
@@ -308,7 +317,7 @@ hipsparseStatus_t hipsparseSgemvi(hipsparseHandle_t    handle,
  *  @param[in]
  *  xInd        array of \p nnz elements containing the indices of the sparse vector.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  y           array of \p m elements (\f$op(A) == A\f$) or \p n elements
  *              (\f$op(A) == A^T\f$ or \f$op(A) == A^H\f$).
@@ -319,7 +328,8 @@ hipsparseStatus_t hipsparseSgemvi(hipsparseHandle_t    handle,
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p lda, \p nnz, \p alpha,
- *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid.
+ *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid, or \p transA or
+ *              \p idxBase is not a valid value of its enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -381,7 +391,7 @@ hipsparseStatus_t hipsparseDgemvi(hipsparseHandle_t    handle,
  *  @param[in]
  *  n           number of columns of the dense matrix.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  A           pointer to the dense matrix.
  *  @param[in]
@@ -393,7 +403,7 @@ hipsparseStatus_t hipsparseDgemvi(hipsparseHandle_t    handle,
  *  @param[in]
  *  xInd        array of \p nnz elements containing the indices of the sparse vector.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  y           array of \p m elements (\f$op(A) == A\f$) or \p n elements
  *              (\f$op(A) == A^T\f$ or \f$op(A) == A^H\f$).
@@ -404,7 +414,8 @@ hipsparseStatus_t hipsparseDgemvi(hipsparseHandle_t    handle,
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p lda, \p nnz, \p alpha,
- *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid.
+ *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid, or \p transA or
+ *              \p idxBase is not a valid value of its enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -466,7 +477,7 @@ hipsparseStatus_t hipsparseCgemvi(hipsparseHandle_t    handle,
  *  @param[in]
  *  n           number of columns of the dense matrix.
  *  @param[in]
- *  alpha       scalar \f$\alpha\f$.
+ *  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
  *  @param[in]
  *  A           pointer to the dense matrix.
  *  @param[in]
@@ -478,7 +489,7 @@ hipsparseStatus_t hipsparseCgemvi(hipsparseHandle_t    handle,
  *  @param[in]
  *  xInd        array of \p nnz elements containing the indices of the sparse vector.
  *  @param[in]
- *  beta        scalar \f$\beta\f$.
+ *  beta        scalar \f$\beta\f$, which can be in host or device memory.
  *  @param[inout]
  *  y           array of \p m elements (\f$op(A) == A\f$) or \p n elements
  *              (\f$op(A) == A^T\f$ or \f$op(A) == A^H\f$).
@@ -489,7 +500,8 @@ hipsparseStatus_t hipsparseCgemvi(hipsparseHandle_t    handle,
  *
  *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
  *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p lda, \p nnz, \p alpha,
- *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid.
+ *              \p A, \p x, \p xInd, \p beta, \p y, or \p pBuffer is invalid, or \p transA or
+ *              \p idxBase is not a valid value of its enumeration type.
  *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
  *              \p transA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
  *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.

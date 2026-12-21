@@ -2,10 +2,95 @@
 
 Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projects/rocPRIM/en/latest/](https://rocm.docs.amd.com/projects/rocPRIM/en/latest/).
 
+## rocPRIM 5.2.0 for ROCm 10.4.0
+
+### Added
+
+* gfx1251 support.
+* Added the following options to the kernel tuner (`tuning/`):
+  * `--tune-baseline {skip,current,fallback,both}` (default `current`) benchmarks the config rocPRIM currently picks for the tuned GPU, the config of the generic target, or both. The config generator keeps the faster of these unless the tuned config beats it by more than `--baseline-margin` (default 0.05).
+  * The results of each benchmark case are saved to `<output_dir>/cases/`. The config generator drops configs whose benchmark hit the noise timeout.
+  * `--default-tuning keep` in the config generator (the new default) keeps the config the existing header uses for unknown targets.
+* Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
+* Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
+* Added `rocprim::warp_scan::scan` variant without initial value.
+* Added support for predicated `rocprim::device_transform`.
+* Added support for nullary transform `rocprim::device_generate`.
+
+### Changed
+* Changed the following in the kernel tuner (`tuning/`):
+  * It uses brute force by default. `radix_sort_onesweep`, `segmented_radix_sort`, and `radix_sort_block_sort` keep using dual annealing, with 300 evaluations for `radix_sort_onesweep` and `segmented_radix_sort`.
+  * It compiles with `-O3 -DNDEBUG` like the benchmarks, and with `-O1` for `adjacent_difference`, whose benchmark is built at `-O1` to work around an LLVM issue.
+  * It detects the GPU from the device name like rocPRIM does and records it in the results, so the config generator no longer needs `--map-gfx` for new results.
+  * `histogram` is also tuned on the range and multi-range benchmarks.
+  * `adjacent_difference` configs are limited by their actual shared memory use.
+* Temporary storage size now includes padding so its pointers are aligned.
+
+### Optimizations
+* Added autotuned gfx950 (MI355X) configs for the following device algorithms:
+  * `device_adjacent_difference`
+  * `device_adjacent_difference_inplace`
+  * `device_binary_search`
+  * `device_find_first_of`
+  * `device_histogram`
+  * `device_lower_bound`
+  * `device_merge_sort_block_merge`
+  * `device_merge_sort_block_sort`
+  * `device_radix_sort_onesweep`
+  * `device_reduce_by_key`
+  * `device_segmented_radix_sort`
+  * `device_segmented_topk_air`
+  * `device_topk_air`
+  * `device_upper_bound`
+* Reduced branching in `device_search` and `device_find_end`.
+
+### Removed
+* Removed `--exclude-default-config` from the kernel tuner. Use `--tune-baseline skip` instead.
+
+### Resolved issues
+
+* Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+* Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
+* Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
+* Fixed a race in `rocprim::topk` and `rocprim::topk_pairs` with `Stable = false` where the last block could read an incomplete global histogram, which could return a wrong result and write past the `K` output elements. The histogram is now published and read with device-scope fences.
+* Fixed `rocprim::radix_sort_keys`, `rocprim::radix_sort_pairs` and the segmented radix sorts ordering 32-bit and 64-bit keys by the wrong bits when `end_bit` is the key width and `begin_bit` is greater than 0.
+
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
+### Added
+
+* Added support for large number of segments and large number of items to `rocprim::device_segmented_radix_sort`.
+* Added fixed-size-segments variant for `rocprim::device_segmented_reduce`.
+* Added support for large number of segments to `rocprim::device_segmented_reduce`.
+* Added support for large sizes to `rocprim::device_run_length_encode` and `rocprim::device_run_length_encode_non_trivial_runs`.
+* gfx1031 to gfx1036 now select the gfx1030-tuned configurations at run time instead of the generic fallback configuration.
+
+### Changed
+
+* Renamed the CMake option `BUILD_CODE_COVERAGE` to `ROCPRIM_ENABLE_COVERAGE`. The test-only preprocessor define `CODE_COVERAGE` is now `ROCPRIM_ENABLE_COVERAGE`.
+* The configuration summary now prints the coverage setting when `BUILD_TEST` is enabled.
+* Tests no longer set `LLVM_PROFILE_FILE` through CTest. A value set in the environment when running `ctest` is now used. The `coverage_analysis` target still writes profiles to `coverage-report/profraw`.
+
+### Optimizations
+
+* Optimize `warp_reduce` for less than full wavefront size.
+* Added autotuned gfx950 (MI355X) configs for the following device algorithms:
+  * `adjacent_find`, `merge`, `partition` (flag, predicate, three-way, two-way flag, two-way predicate), `radix_sort` (block sort), `reduce`, `run_length_encode`, `run_length_encode_non_trivial_runs`, `scan`, `scan_by_key`, `search_n`, `segmented_reduce`, `select` (flag, predicate, predicated flag, unique, unique by key), `transform`, and `transform` (pointer).
+
+### Removed
+
+* Deprecated `BUILD_CODE_COVERAGE`, use `ROCPRIM_ENABLE_COVERAGE` instead.
+
+### Known issues
+* TODO: Confirm on hardware that the gfx1030-tuned configurations outperform the generic fallback on gfx1031 to gfx1036. The change was validated on gfx1030 only.
+
 ### Resolved Issues
+
 * Fixed incorrect output in `device_segmented_topk_air.hpp:choose_pivot_bin` when `radix_bits` does not divide the `key` width.
+
+### Fixed
+
+* OOB memory access in `device_batch_memcpy`.
 
 ## rocPRIM 5.0.0 for ROCm 10.2.0
 

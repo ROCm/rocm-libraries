@@ -18,6 +18,8 @@
 #include "harness/bundle/OutputComparison.hpp"
 #include "harness/input-init/TensorAliases.hpp"
 
+#include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
+
 namespace hipdnn_integration_tests::bundle::detail
 {
 
@@ -59,9 +61,10 @@ VariantPack buildVariantPack(
 ///
 /// `onDevice` says the buffers will be handed to an executor as device pointers. Their
 /// sentinel is then written straight into device memory where the element type allows
-/// it, rather than filled on the host and uploaded; the rest are filled on the host as
-/// before. False never touches the device. A device failure while `onDevice` throws
-/// DeviceOutputError.
+/// it, rather than filled on the host and uploaded. For host buffers, packed plain
+/// tensors use a bulk repeated-pattern fill; other layouts and tensor types retain the
+/// generic tensor fill. False never touches the device. A device failure while
+/// `onDevice` throws DeviceOutputError.
 ///
 /// Shared for the same reason buildVariantPack() is: both harnesses allocate the
 /// same buffers from the same attributes, and two copies of that would drift.
@@ -77,7 +80,7 @@ OutputTensors allocateSentinelOutputs(
         tensorAttributes,
     const std::vector<int64_t>& outputTensorUids,
     const TensorMap& loadedTensors,
-    const std::unordered_map<int64_t, int64_t>& lengthUids,
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids,
     bool onDevice);
 
 // Moves the engine's view of some tensors to a copy that starts a given number of bytes

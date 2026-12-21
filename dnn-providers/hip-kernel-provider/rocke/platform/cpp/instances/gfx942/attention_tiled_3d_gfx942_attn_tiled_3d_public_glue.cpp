@@ -29,16 +29,6 @@
  * issuers) are PEERS implemented in sibling TUs (the segment + reduce body
  * buckets) and declared in rocke/instance_gfx942_attention_tiled_3d_internal.h.
  * This TU calls them through that header but does not implement them.
- *
- * ARCH GATE NOTE (validate_tiled_attention_arch). The Python validator
- * (instances/common/attention_arch.py) admits two families: the gfx950 wide-K +
- * ds_read_tr path and the gfx942 narrow 16x16x16 strided-V path. The C arch
- * surface (rocke/helper_rocke.core.arch.h) exposes op_for_shape but not the
- * memory.has_ds_read_tr predicate, so the wide-K admission is reproduced via the
- * catalogued 16x16x32 f16 atom only (the canonical wide-K marker). On gfx942 the
- * relevant branch is the narrow path (gfx942 in {_NARROW_TILED_2D_ARCHES} AND
- * the 16x16x16 f16+bf16 atoms present), which IS fully reproducible here. The
- * fallback reason strings mirror the Python text byte-for-byte.
  */
 #include <math.h>
 #include <stdio.h>
@@ -49,9 +39,12 @@
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_from_gfx, op_for_shape */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom, make_c_warp_dstr_encoding */
+#include "rocke/helper_rocke.helpers.attention_arch_caps.h"
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.distribution.h" /* make_static_tile_distribution */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
+#include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_validate_tiled_attention_arch */
 #include "rocke/instance_gfx942_attention_tiled_3d.h"
 #include "rocke/instance_gfx942_attention_tiled_3d_internal.h"
 #include "rocke/ir.h"
@@ -73,6 +66,11 @@ static bool rocke_attn3d_streq(const char* a, const char* b)
         return a == b;
     }
     return strcmp(a, b) == 0;
+}
+
+static bool rocke_attn3d_strided_kv(const rocke_unified_attention_3d_tiled_spec_t* s)
+{
+    return s->kv_layout != NULL && rocke_attn3d_streq(s->kv_layout, "strided");
 }
 
 /* Copy `msg` into (err, err_cap), NUL-terminated and truncated. No-op if err is
@@ -97,53 +95,43 @@ static void rocke_attn3d_set_err_buf(char* err, size_t err_cap, const char* msg)
     err[n] = '\0';
 }
 
-/* True iff the target catalog has the narrow 16x16x16 f16 AND bf16 (a,a,fp32)
- * atom (_narrow_k_mfma_available). */
-static bool rocke_attn3d_narrow_k_available(const rocke_archtarget_t* t)
+/* Refuse use_scalar_reduce on the gfx942 reduce entries with the same message
+ * text as Python before kernel naming so callers never see a generic
+ * kernel_name encode failure. */
+static bool
+    rocke_attn3d_check_scalar_reduce(const rocke_unified_attention_reduce_tiled_spec_t* spec,
+                                     const char* arch,
+                                     char* err,
+                                     size_t err_cap)
 {
-    const rocke_mmaop_t* f16
-        = rocke_archtarget_op_for_shape(t, "mma", "f16", "f16", "fp32", 16, 16, 16, nullptr);
-    const rocke_mmaop_t* bf16
-        = rocke_archtarget_op_for_shape(t, "mma", "bf16", "bf16", "fp32", 16, 16, 16, nullptr);
-    return f16 != NULL && bf16 != NULL;
-}
-
-/* True iff the target catalog has the wide-K 16x16x32 f16 atom
- * (_wide_k_mfma_available, the queryable half; the ds_read_tr cross-check is not
- * exposed by the C arch surface -- see the ARCH GATE NOTE above). */
-static bool rocke_attn3d_wide_k_available(const rocke_archtarget_t* t)
-{
-    return rocke_archtarget_op_for_shape(t, "mma", "f16", "f16", "fp32", 16, 16, 32, nullptr)
-           != NULL;
+    if(spec->use_scalar_reduce)
+    {
+        const char* eff_arch = (arch != NULL) ? arch : "gfx942";
+        if(err != NULL && err_cap > 0)
+        {
+            if(!rocke_attn3d_streq(eff_arch, "gfx950"))
+            {
+                snprintf(err,
+                         err_cap,
+                         "use_scalar_reduce is only supported on gfx950 (got arch='%s')",
+                         eff_arch);
+            }
+            else
+            {
+                snprintf(err, err_cap, "use_scalar_reduce is only supported on gfx950");
+            }
+        }
+        return false;
+    }
+    return true;
 }
 
 /* ===================================================================== *
- *  UnifiedAttention3DTiledSpec -- _default / _validate / @property
+ *  UnifiedAttention3DTiledSpec -- _validate / @property
  * ===================================================================== */
 
-rocke_unified_attention_3d_tiled_spec_t rocke_unified_attention_3d_tiled_spec_default(void)
-{
-    rocke_unified_attention_3d_tiled_spec_t s;
-    memset(&s, 0, sizeof(s));
-    /* required fields stay zero/NULL (caller must set). Defaulted fields: */
-    s.use_alibi = false;
-    s.use_qq_bias = false;
-    s.num_seqs = 0;
-    s.has_waves_per_eu = false;
-    s.waves_per_eu = 0;
-    s.kv_storage_dtype = NULL;
-    s.has_tile_size_override = false;
-    s.tile_size_override = 0;
-    s.use_invariant_hoist = false;
-    s.use_wide_kv_load = false;
-    s.use_decode_grid = false;
-    s.kv_cache_policy = "all";
-    s.use_kv_lds_swizzle = false;
-    s.use_wave_page_id_load = false;
-    return s;
-}
-
-/* __post_init__: kv_storage_dtype must be None or 'fp8e4m3'. */
+/* __post_init__: the sliding window below I32_FAR, kv_storage_dtype None or
+ * 'fp8e4m3', then the rest of the spec rules below. */
 bool rocke_unified_attention_3d_tiled_spec_validate(
     rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* s)
 {
@@ -154,6 +142,70 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
     if(s == NULL)
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_3d spec is NULL");
+        return false;
+    }
+    /* The window literal (dist < sliding_window) is i32. */
+    {
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, why, sizeof(why)))
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
+    }
+    /* The Python gfx942 spec has no band fields; only a hand-built C spec can
+     * carry one, so this message has no Python counterpart. */
+    if(s->causal_top_left || s->right_bound != 0)
+    {
+        const char* align = s->causal_top_left ? "top-left" : "bottom-right";
+        char upper[32];
+        if(s->right_bound == -1)
+            snprintf(upper, sizeof(upper), "unbounded");
+        else if(s->right_bound == 0)
+            snprintf(upper, sizeof(upper), "causal");
+        else
+            snprintf(upper, sizeof(upper), "right_bound=%d", s->right_bound);
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "gfx942 tiled attention does not implement %s/%s masks",
+                        align,
+                        upper);
+        return false;
+    }
+    /* The gfx942 Python spec has no additive-bias field, so this message has no
+     * Python counterpart: only a hand-built C spec can carry one. */
+    if(s->use_additive_bias)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "use_additive_bias is not implemented on gfx942 yet");
+        return false;
+    }
+    if(s->num_segments < 1)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "num_segments must be >= 1");
+        return false;
+    }
+    if(s->kv_layout != NULL && !rocke_attn3d_streq(s->kv_layout, "paged")
+       && !rocke_attn3d_streq(s->kv_layout, "strided"))
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "kv_layout must be 'paged' or 'strided'");
+        return false;
+    }
+    if(rocke_attn3d_strided_kv(s)
+       && (s->kv_storage_dtype != NULL || s->use_i64_kv_addr || s->use_wide_kv_load))
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "strided KV requires fp16/bf16 async loads without paged i64 addressing");
+        return false;
+    }
+    /* The segment loaders never read this flag, so accepting it would build a
+     * kernel with 32-bit KV addressing for a cache that needs 64-bit. */
+    if(s->use_i64_kv_addr)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_NOTIMPL,
+                        "gfx942 tiled 3D kernel does not support use_i64_kv_addr "
+                        "(paged KV cache > 2 GiB) yet");
         return false;
     }
     if(s->kv_storage_dtype != NULL && !rocke_attn3d_streq(s->kv_storage_dtype, "fp8e4m3"))
@@ -204,7 +256,7 @@ bool rocke_unified_attention_3d_tiled_spec_validate(
             return false;
         }
     }
-    if(s->use_wave_page_id_load && s->kv_storage_dtype != NULL)
+    if(s->use_wave_page_id_load && (rocke_attn3d_strided_kv(s) || s->kv_storage_dtype != NULL))
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "use_wave_page_id_load needs paged fp16/bf16 KV");
         return false;
@@ -289,7 +341,8 @@ int rocke_unified_attention_3d_tiled_spec_kernel_name(
      *   "dg" if use_decode_grid else "",
      *   "kvcp<policy>" if kv_cache_policy != "all" else "",
      *   "kvswz" if use_kv_lds_swizzle else "",
-     *   "wpid" if use_wave_page_id_load else "")
+     *   "wpid" if use_wave_page_id_load else "",
+     *   "stridedkv" if kv_layout == "strided" else "")
      *
      * The whole thing is a positional parts list (NOT flags=...): empty parts
      * are skipped by kernel_name_join. We materialise each part string and feed
@@ -378,6 +431,10 @@ int rocke_unified_attention_3d_tiled_spec_kernel_name(
     {
         parts[np++] = "wpid";
     }
+    if(rocke_attn3d_strided_kv(s))
+    {
+        parts[np++] = "stridedkv";
+    }
 
     /* kernel_name_join takes prefix + parts; we pass everything as parts with a
      * "" prefix so the join is identical (empty prefix is skipped). */
@@ -390,18 +447,8 @@ int rocke_unified_attention_3d_tiled_spec_kernel_name(
 }
 
 /* ===================================================================== *
- *  UnifiedAttentionReduceTiledSpec -- _default / dtype_ir / kernel_name
+ *  UnifiedAttentionReduceTiledSpec -- dtype_ir / kernel_name
  * ===================================================================== */
-
-rocke_unified_attention_reduce_tiled_spec_t rocke_unified_attention_reduce_tiled_spec_default(void)
-{
-    rocke_unified_attention_reduce_tiled_spec_t s;
-    memset(&s, 0, sizeof(s));
-    s.has_waves_per_eu = false;
-    s.waves_per_eu = 0;
-    s.emit_lse = false;
-    return s;
-}
 
 const rocke_type_t* rocke_unified_attention_reduce_tiled_spec_dtype_ir(
     const rocke_unified_attention_reduce_tiled_spec_t* s)
@@ -425,7 +472,7 @@ int rocke_unified_attention_reduce_tiled_spec_kernel_name(
     size_t out_len = 0;
     rocke_status_t st;
 
-    if(s == NULL || buf == NULL || cap == 0)
+    if(s == NULL || buf == NULL || cap == 0 || s->use_scalar_reduce)
     {
         return -1;
     }
@@ -471,8 +518,6 @@ bool rocke_gfx942_attention_tiled_3d_supports(int head_size,
 {
     static char reason_buf[ROCKE_ERR_MSG_CAP];
     const char* eff_arch = (arch != NULL) ? arch : "gfx942";
-    const rocke_archtarget_t* target;
-    bool arch_ok;
 
     (void)use_alibi;
     (void)use_qq_bias;
@@ -487,34 +532,8 @@ bool rocke_gfx942_attention_tiled_3d_supports(int head_size,
     } while(0)
 
     /* arch_ok, arch_reason = validate_tiled_attention_arch(arch) */
-    target = rocke_archtarget_from_gfx(eff_arch);
-    if(target == NULL)
+    if(!rocke_validate_tiled_attention_arch(eff_arch, reason_buf, sizeof(reason_buf)))
     {
-        /* KeyError str() wrapping (matches _build_target / ArchTarget.from_gfx). */
-        snprintf(reason_buf, sizeof(reason_buf), "\"unknown gfx target '%s'\"", eff_arch);
-        ATTN3D_REASON(reason_buf);
-        return false;
-    }
-    arch_ok = false;
-    if(rocke_attn3d_wide_k_available(target))
-    {
-        /* gfx950 wide-K + ds_read_tr path (ds_read_tr not queryable in C; the
-         * wide-K marker is taken as admission, see ARCH GATE NOTE). */
-        arch_ok = true;
-    }
-    else if(rocke_attn3d_streq(eff_arch, "gfx942") && rocke_attn3d_narrow_k_available(target))
-    {
-        arch_ok = true;
-    }
-    if(!arch_ok)
-    {
-        snprintf(reason_buf,
-                 sizeof(reason_buf),
-                 "tiled attention requires either the wide-K MFMA atoms "
-                 "(mfma_f32_16x16x32 / mfma_f32_32x32x16, gfx950) or, on a narrow "
-                 "variant arch (gfx942), the 16x16x16 f16/bf16 atom; neither path "
-                 "is available on %s",
-                 eff_arch);
         ATTN3D_REASON(reason_buf);
         return false;
     }
@@ -603,8 +622,6 @@ bool rocke_gfx942_attn_tiled_3d_config_from_spec(
     rocke_gfx942_attn_tiled_3d_config_t* out)
 {
     const char* eff_arch = (arch != NULL) ? arch : "gfx942";
-    const rocke_archtarget_t* target;
-    bool arch_ok;
     int nqk;
 
     if(b == NULL || !rocke_ir_builder_ok(b))
@@ -623,28 +640,8 @@ bool rocke_gfx942_attn_tiled_3d_config_from_spec(
         return false;
     }
 
-    /* require_tiled_attention_arch(arch): NotImplementedError on reject. */
-    target = rocke_archtarget_from_gfx(eff_arch);
-    arch_ok = false;
-    if(target != NULL)
+    if(!rocke_require_tiled_attention_arch(b, eff_arch))
     {
-        if(rocke_attn3d_wide_k_available(target))
-        {
-            arch_ok = true;
-        }
-        else if(rocke_attn3d_streq(eff_arch, "gfx942") && rocke_attn3d_narrow_k_available(target))
-        {
-            arch_ok = true;
-        }
-    }
-    if(!arch_ok)
-    {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_NOTIMPL,
-                        "tiled attention requires either the wide-K MFMA atoms "
-                        "(gfx950) or, on a narrow variant arch (gfx942), the "
-                        "16x16x16 f16/bf16 atom; neither path is available on %s",
-                        eff_arch);
         return false;
     }
 
@@ -700,7 +697,7 @@ bool rocke_gfx942_attn_tiled_3d_config_from_spec(
     }
 
     /* ---- async / wide / fp8 KV feed geometry (lines 549-667) ---- */
-    out->ASYNC_LDS_DWORDS = 1;
+    out->ASYNC_LDS_DWORDS = rocke_attn_max_lds_dma_dwords("gfx942");
     out->HALVES_PER_LANE = out->ASYNC_LDS_DWORDS * 2;
     out->KV_HALVES_PER_CALL = out->THREADS * out->HALVES_PER_LANE;
 
@@ -745,6 +742,17 @@ bool rocke_gfx942_attn_tiled_3d_config_from_spec(
         }
     }
     out->fp8_chunks_per_thread = out->fp8_total_chunks / out->THREADS;
+    if(out->KV_FP8 && out->fp8_chunks_per_thread > ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS)
+    {
+        rocke_i_set_err(b,
+                        ROCKE_ERR_VALUE,
+                        "fp8 loader: %d chunks per thread, at most %d (T=%d, HD=%d)",
+                        out->fp8_chunks_per_thread,
+                        ROCKE_GFX942_ATTN_3D_FP8_MAX_CHUNKS,
+                        out->T,
+                        out->HD);
+        return false;
+    }
 
     /* WIDE_KV = use_wide_kv_load && !KV_FP8 && WIDE_OK (line 703). */
     out->WIDE_KV = spec->use_wide_kv_load && !out->KV_FP8 && out->WIDE_OK;
@@ -806,6 +814,11 @@ bool rocke_gfx942_attn_tiled_3d_reduce_config_from_spec(
     if(spec == NULL || out == NULL)
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "attn_tiled_3d reduce config_from_spec: NULL spec/out");
+        return false;
+    }
+    if(spec->use_scalar_reduce)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_VALUE, "use_scalar_reduce is only supported on gfx950");
         return false;
     }
 
@@ -936,10 +949,8 @@ bool rocke_gfx942_attention_tiled_3d_ctx_init(
  *  waves_per_eu kernel attrs are set here (Python lines 276-278) before the
  *  param declarations.
  * ===================================================================== */
-static rocke_kernel_def_t* build_segment_gfx942(rocke_ir_builder_t* b,
-                                                const rocke_unified_attention_3d_tiled_spec_t* spec,
-                                                const char* arch,
-                                                bool strided_kv)
+rocke_kernel_def_t* rocke_build_unified_attention_3d_tiled_gfx942(
+    rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* spec, const char* arch)
 {
     return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
         rocke_gfx942_attention_tiled_3d_build_ctx_t ctx;
@@ -959,21 +970,6 @@ static rocke_kernel_def_t* build_segment_gfx942(rocke_ir_builder_t* b,
             return NULL;
         }
 
-        if(strided_kv
-           && (spec->kv_storage_dtype != NULL || spec->use_i64_kv_addr || spec->use_wide_kv_load))
-        {
-            rocke_i_set_err(
-                b,
-                ROCKE_ERR_VALUE,
-                "strided KV requires fp16/bf16 async loads without paged i64 addressing");
-            return NULL;
-        }
-        if(strided_kv && spec->use_wave_page_id_load)
-        {
-            rocke_i_set_err(b, ROCKE_ERR_VALUE, "use_wave_page_id_load needs paged fp16/bf16 KV");
-            return NULL;
-        }
-
         /* Name the kernel from spec.kernel_name() (Python b = IRBuilder(
          * spec.kernel_name())). The C entry reuses a caller-supplied builder. */
         if(b->kernel != NULL)
@@ -986,16 +982,6 @@ static rocke_kernel_def_t* build_segment_gfx942(rocke_ir_builder_t* b,
                     ROCKE_ERR_VALUE,
                     "build_unified_attention_3d_tiled_gfx942: kernel_name encode failed");
                 return NULL;
-            }
-            if(strided_kv)
-            {
-                const size_t len = strlen(name);
-                if(len + sizeof("_stridedkv") > sizeof(name))
-                {
-                    rocke_i_set_err(b, ROCKE_ERR_VALUE, "strided KV kernel name too long");
-                    return NULL;
-                }
-                memcpy(name + len, "_stridedkv", sizeof("_stridedkv"));
             }
             b->kernel->name = rocke_arena_strdup(&b->arena, name);
             if(b->kernel->name == NULL)
@@ -1011,7 +997,7 @@ static rocke_kernel_def_t* build_segment_gfx942(rocke_ir_builder_t* b,
             return NULL;
         }
 
-        ctx.strided_kv = strided_kv;
+        ctx.strided_kv = rocke_attn3d_strided_kv(spec);
 
         /* b.kernel.attrs["max_workgroup_size"] = THREADS (line 276). */
         if(b->kernel != NULL)
@@ -1047,18 +1033,6 @@ static rocke_kernel_def_t* build_segment_gfx942(rocke_ir_builder_t* b,
     });
 }
 
-rocke_kernel_def_t* rocke_build_unified_attention_3d_tiled_gfx942(
-    rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* spec, const char* arch)
-{
-    return build_segment_gfx942(b, spec, arch, false);
-}
-
-rocke_kernel_def_t* rocke_build_unified_attention_3d_tiled_strided_gfx942(
-    rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* spec, const char* arch)
-{
-    return build_segment_gfx942(b, spec, arch, true);
-}
-
 /* ===================================================================== *
  *  PUBLIC build entry -- reduce kernel (lines 1002-1133)
  * ===================================================================== */
@@ -1067,69 +1041,79 @@ rocke_kernel_def_t* rocke_build_unified_attention_reduce_tiled_gfx942(
     const rocke_unified_attention_reduce_tiled_spec_t* spec,
     const char* arch)
 {
-    rocke_gfx942_attention_tiled_3d_build_ctx_t ctx;
+    return ckc::guard_builder(b, [&]() -> rocke_kernel_def_t* {
+        rocke_gfx942_attention_tiled_3d_build_ctx_t ctx;
 
-    if(b == NULL)
-    {
-        return NULL;
-    }
-    if(!rocke_ir_builder_ok(b))
-    {
-        return NULL;
-    }
-    if(spec == NULL)
-    {
-        rocke_i_set_err(
-            b, ROCKE_ERR_VALUE, "build_unified_attention_reduce_tiled_gfx942: NULL spec");
-        return NULL;
-    }
-
-    if(b->kernel != NULL)
-    {
-        char name[256];
-        if(rocke_unified_attention_reduce_tiled_spec_kernel_name(spec, name, sizeof(name)) < 0)
+        if(b == NULL)
+        {
+            return NULL;
+        }
+        if(!rocke_ir_builder_ok(b))
+        {
+            return NULL;
+        }
+        if(spec == NULL)
         {
             rocke_i_set_err(
-                b, ROCKE_ERR_VALUE, "attn_reduce_tiled_gfx942: kernel_name encode failed");
+                b, ROCKE_ERR_VALUE, "build_unified_attention_reduce_tiled_gfx942: NULL spec");
             return NULL;
         }
-        b->kernel->name = rocke_arena_strdup(&b->arena, name);
-        if(b->kernel->name == NULL)
         {
-            rocke_i_set_err(b, ROCKE_ERR_OOM, "attn_reduce_tiled_gfx942: OOM kernel name");
+            char msg[ROCKE_ERR_MSG_CAP];
+            if(!rocke_attn3d_check_scalar_reduce(spec, arch, msg, sizeof(msg)))
+            {
+                rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", msg);
+                return NULL;
+            }
+        }
+
+        if(b->kernel != NULL)
+        {
+            char name[256];
+            if(rocke_unified_attention_reduce_tiled_spec_kernel_name(spec, name, sizeof(name)) < 0)
+            {
+                rocke_i_set_err(
+                    b, ROCKE_ERR_VALUE, "attn_reduce_tiled_gfx942: kernel_name encode failed");
+                return NULL;
+            }
+            b->kernel->name = rocke_arena_strdup(&b->arena, name);
+            if(b->kernel->name == NULL)
+            {
+                rocke_i_set_err(b, ROCKE_ERR_OOM, "attn_reduce_tiled_gfx942: OOM kernel name");
+                return NULL;
+            }
+        }
+
+        if(!rocke_gfx942_attention_tiled_3d_ctx_init(
+               &ctx, b, ROCKE_GFX942_ATTN_TILED_3D_REDUCE, NULL, spec, arch))
+        {
             return NULL;
         }
-    }
 
-    if(!rocke_gfx942_attention_tiled_3d_ctx_init(
-           &ctx, b, ROCKE_GFX942_ATTN_TILED_3D_REDUCE, NULL, spec, arch))
-    {
-        return NULL;
-    }
-
-    /* b.kernel.attrs["max_workgroup_size"] = THREADS (line 1018). */
-    if(b->kernel != NULL)
-    {
-        rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", ctx.cfg.THREADS);
-        if(spec->has_waves_per_eu)
+        /* b.kernel.attrs["max_workgroup_size"] = THREADS (line 1018). */
+        if(b->kernel != NULL)
         {
-            rocke_attr_set_int(b, &b->kernel->attrs, "waves_per_eu", spec->waves_per_eu);
+            rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", ctx.cfg.THREADS);
+            if(spec->has_waves_per_eu)
+            {
+                rocke_attr_set_int(b, &b->kernel->attrs, "waves_per_eu", spec->waves_per_eu);
+            }
         }
-    }
 
-    /* ---- reduce phase functions in Python execution order ----
-     * declare + prologue (1022-1058) -> pass1 max (1060-1083) -> pass2 combine
-     * (1085-1104) -> pass3 normalize (1106-1131). */
-    rocke_gfx942_attention_tiled_3d_reduce_declare_and_prologue(&ctx);
-    rocke_gfx942_attention_tiled_3d_reduce_max_pass(&ctx);
-    rocke_gfx942_attention_tiled_3d_reduce_combine_pass(&ctx);
-    rocke_gfx942_attention_tiled_3d_reduce_normalize_pass(&ctx);
+        /* ---- reduce phase functions in Python execution order ----
+         * declare + prologue (1022-1058) -> pass1 max (1060-1083) -> pass2 combine
+         * (1085-1104) -> pass3 normalize (1106-1131). */
+        rocke_gfx942_attention_tiled_3d_reduce_declare_and_prologue(&ctx);
+        rocke_gfx942_attention_tiled_3d_reduce_max_pass(&ctx);
+        rocke_gfx942_attention_tiled_3d_reduce_combine_pass(&ctx);
+        rocke_gfx942_attention_tiled_3d_reduce_normalize_pass(&ctx);
 
-    if(!rocke_ir_builder_ok(b))
-    {
-        return NULL;
-    }
-    return b->kernel; /* return b.kernel (line 1133) */
+        if(!rocke_ir_builder_ok(b))
+        {
+            return NULL;
+        }
+        return b->kernel; /* return b.kernel (line 1133) */
+    });
 }
 
 /* ===================================================================== *
@@ -1212,6 +1196,10 @@ rocke_status_t rocke_build_unified_attention_reduce_tiled_gfx942_lower_to_llvm(
     if(spec == NULL || out_ll == NULL)
     {
         rocke_attn3d_set_err_buf(err, err_cap, "lower_to_llvm: null spec/out");
+        return ROCKE_ERR_VALUE;
+    }
+    if(!rocke_attn3d_check_scalar_reduce(spec, arch, err, err_cap))
+    {
         return ROCKE_ERR_VALUE;
     }
 

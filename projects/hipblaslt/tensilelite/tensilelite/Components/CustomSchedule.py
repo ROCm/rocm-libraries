@@ -364,6 +364,9 @@ def customMainLoopSchedule(writer, kernel, tensorParametersA, tensorParametersB,
     mfmaCode = removeComments(mfmaCode)
 
     _, opt1 = hasCustomSchedule(kernel)
+    if not writer.states.staggerUCode:
+        for key in ('GRIncA', 'GRIncB'):
+            opt1.optSchedule[key] = [path[cmsv.NUM_STAGGER_GRINC_INSTS:] for path in opt1.optSchedule[key]]
     numCodePath = opt1.numCodePaths
     assert opt1.numMfma == len(mfmaCode)
 
@@ -398,7 +401,7 @@ def customMainLoopSchedule(writer, kernel, tensorParametersA, tensorParametersB,
     idMap['SYNC'] = opt1.syncCode
     idMap['SNOP'] = opt1.snopCode
 
-    status, message = cmsv.isValid(opt1, {'kernel' : kernel, "idMap": idMap})
+    status, message = cmsv.isValid(opt1, {'kernel' : kernel, "idMap": idMap, "staggerUCode": writer.states.staggerUCode})
     # create the case str (TN, NT, TT, or NN)
     if isTN(kernel):
         case_str = "TN"
@@ -3060,7 +3063,7 @@ def _get_schedule_240x256x64_16bit(kernel, useLDSTr, TLDS):
         numMfma = 120
         nglshift = nllshift = len(optSchedule["GRA"][0])/2 + len(optSchedule["GRB"][0])/2
         opt1 = ScheduleInfo(2, numMfma, optSchedule, syncCode, nglshift, nllshift)
-    elif isNT(kernel) and TLDS==0:
+    elif isNT(kernel) and TLDS==0 and useLDSTr:
         optSchedule = {
             'SYNC': [[-1,24,24,59,59]],
             'LRA0': [[0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13,14,14,15]],

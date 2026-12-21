@@ -22,6 +22,7 @@ from .rocke_compile import (
 )
 from .descriptors import (
     KPACK_DIR_NAME,
+    UHD_SHORT_DIR_PREFIX,
     canonical_id,
     _selected_entries,
     kdp_arch_matches,
@@ -30,7 +31,7 @@ from .descriptors import (
     reachable_generic_ids,
 )
 from .errors import HkpPackError
-from .generic_targets import GenericTargets
+from .generic_targets import GenericTargets, is_generic_shaped
 from .kernel_signature import kernel_signature
 from .kpack_resolver import load_kpack
 
@@ -85,7 +86,7 @@ class LaunchEntry:
 
     Which of the fields below are set follows `origin_kind`: rocke sets `source`,
     `builder`, `spec`, `compile_target`, `observations` and optionally `role`; hip
-    sets `source`, `entry` and `build`; hsaco sets `rel_file`.
+    sets `source`, `entry`, `build` and `observations`; hsaco sets `rel_file`.
     """
 
     variant_key: str
@@ -325,27 +326,36 @@ def _compile_hip_source(
     source_root,
     rel_dir,
     arch,
-    hipcc,
+    hip_compiler,
     inter_arch_dir,
     variant_co,
     variant_symbol,
+    variant_observations,
+    hip_path=None,
+    device_lib_path=None,
 ):
-    """Compile one hip kernel_source once per variant key.
+    """Compile one hip kernel_source once per variant key; returns its observations.
 
     The symbol is the authored `entry`: it is no part of the key, so kernels of
-    one translation unit and build share a code object.
+    one translation unit and build share a code object. The observations carry
+    the object's `code_object_identity` (`hip_compile.code_object_identity`).
     """
     if vk not in variant_co:
-        variant_co[vk] = compile_hip_variant(
-            hipcc,
+        variant_co[vk], variant_observations[vk] = compile_hip_variant(
+            hip_compiler,
             source_root,
             rel_dir,
             ks["source"],
             ks["build"],
             arch,
             inter_arch_dir,
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
         variant_symbol[vk] = ks["entry"]
+    # Empty when another kind already holds the key: the pack's toc_key check
+    # names that collision, and `_packed_identity` refuses a hip kernel without one.
+    return variant_observations.get(vk) or {}
 
 
 def _resolve_hsaco_source(ks, where, source_root, rel_dir, variant_co, variant_symbol):
@@ -407,7 +417,7 @@ def _compile_sources_ukd(
     source_root,
     rel_dir,
     arch,
-    hipcc,
+    hip_compiler,
     inter_arch_dir,
     variant_co,
     variant_symbol,
@@ -415,6 +425,8 @@ def _compile_sources_ukd(
     consumer_records,
     variant_observations,
     origins,
+    hip_path=None,
+    device_lib_path=None,
 ):
     """Compile every launch of a `sources` UKD; entries that share one compile
     share a code object.
@@ -454,22 +466,26 @@ def _compile_sources_ukd(
         launch_vk[name] = vk
         by_variant.setdefault(vk, []).append(name)
     compiled = {}
+    hip_observations = {}
     for vk, names in by_variant.items():
         if kind == "hsaco":
             continue
         first = entries[names[0]]
         try:
             if kind == "hip":
-                _compile_hip_source(
+                hip_observations[vk] = _compile_hip_source(
                     first,
                     vk,
                     source_root,
                     rel_dir,
                     arch,
-                    hipcc,
+                    hip_compiler,
                     inter_arch_dir,
                     variant_co,
                     variant_symbol,
+                    variant_observations,
+                    hip_path=hip_path,
+                    device_lib_path=device_lib_path,
                 )
                 continue
             compiled[vk] = _compile_rocke_launch(
@@ -536,6 +552,7 @@ def _compile_sources_ukd(
                 source=ks["source"],
                 entry=ks["entry"],
                 build=ks["build"],
+                observations=hip_observations[vk],
             )
         else:
             launches[name] = LaunchEntry(
@@ -565,7 +582,7 @@ def _compile_ukd_variant(
     source_root,
     rel_dir,
     arch,
-    hipcc,
+    hip_compiler,
     inter_arch_dir,
     variant_co,
     variant_symbol,
@@ -573,6 +590,8 @@ def _compile_ukd_variant(
     consumer_records,
     variant_observations,
     origins,
+    hip_path=None,
+    device_lib_path=None,
 ):
     """Compile one UKD variant for arch, deduped into variant_co per kind.
 
@@ -594,7 +613,7 @@ def _compile_ukd_variant(
             source_root,
             rel_dir,
             arch,
-            hipcc,
+            hip_compiler,
             inter_arch_dir,
             variant_co,
             variant_symbol,
@@ -602,6 +621,8 @@ def _compile_ukd_variant(
             consumer_records,
             variant_observations,
             origins,
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
     ks = entries[None]
     kind = ks["kind"]
@@ -613,16 +634,19 @@ def _compile_ukd_variant(
         entry = ks["entry"]
         build = ks["build"]
         vk = _variant_key_for(ukd, rel_dir)
-        _compile_hip_source(
+        observations = _compile_hip_source(
             ks,
             vk,
             source_root,
             rel_dir,
             arch,
-            hipcc,
+            hip_compiler,
             inter_arch_dir,
             variant_co,
             variant_symbol,
+            variant_observations,
+            hip_path=hip_path,
+            device_lib_path=device_lib_path,
         )
         symbol = entry
         fields = {
@@ -632,6 +656,7 @@ def _compile_ukd_variant(
             "build": build,
             "builder": None,
             "spec": None,
+            "observations": observations,
         }
     elif kind == "rocke":
         source = ks["source"]
@@ -775,7 +800,7 @@ class _VariantJob:
     """One distinct variant the prewarm compiles, as a picklable record.
 
     Every field is a str or a plain dict so the record crosses a process
-    boundary without a custom reducer. `hipcc` and `arch` travel by value
+    boundary without a custom reducer. `hip_compiler` and `arch` travel by value
     rather than through an environment variable or a module global, so the
     worker is a pure function of its argument.
     """
@@ -786,8 +811,10 @@ class _VariantJob:
     rel_dir: str
     source_root: str
     out_dir: str
-    hipcc: str
+    hip_compiler: str
     arch: str
+    hip_path: str = ""
+    device_lib_path: str = ""
     requests: dict = field(default_factory=dict)
     # The launches of `sources` UKDs that share this compile, in walk order; empty
     # for a single-launch UKD.
@@ -853,6 +880,37 @@ def offered_engines(flat):
             if any(kdp_survives(k.doc, flat, a) for a in sorted(candidates))
         }
     )
+
+
+def offered_engines_by_arch(flat):
+    """`shipped_engines` over every device `flat` can name, independent of the build's
+    arches: `{arch: [name, ...]}` for each concrete arch a KDP or UKD `arch` list names
+    (a generic expands to its members) and every member of the generic-targets table.
+
+    A shard's answer turns only on its own arch, so for each of these arches it equals
+    `shipped_engines(flat, arches)[arch]` in any build that packs that arch. A binary
+    built once for every target (a test binary TheRock packages as target-neutral) reads
+    this rather than the answer for its own build's arches. An arch named nowhere under
+    `flat` and in no generic is absent; only a wildcard KDP could ship for it.
+    """
+    table = flat.generic_targets
+    devices = set()
+    for generic in table.names():
+        devices.update(table.members(generic))
+    docs = [d.doc for d in flat.ukds()]
+    for k in flat.kdps():
+        docs.append(k.doc)
+        docs.extend(
+            e for e in k.doc.get("kernelDescriptors", []) if isinstance(e, dict)
+        )
+    for doc in docs:
+        for entry in doc.get("arch") or ():
+            if is_generic_shaped(entry):
+                if table.has(entry):
+                    devices.update(table.members(entry))
+            else:
+                devices.add(entry.split(":", 1)[0])
+    return shipped_engines(flat, sorted(devices))
 
 
 def _agreement_inputs(flat, arch):
@@ -950,7 +1008,7 @@ def _prewarm_jobs(flat, source_root, arch, observation_requests=None):
 
     Selection comes from the generator the walk consumes, and dedup on the variant
     key keeps first-seen (walk) order. A kind `_variant_key_for` declines is dropped
-    here, leaving the walk to report it; `out_dir` and `hipcc` are filled in by
+    here, leaving the walk to report it; `out_dir` and `hip_compiler` are filled in by
     `_prewarm_variants`. hsaco is declined deliberately: it has no compile, so it
     yields no job, and the walk keys it via `hsaco_variant_key`.
     """
@@ -980,7 +1038,7 @@ def _prewarm_jobs(flat, source_root, arch, observation_requests=None):
                         rel_dir=Path(rel_dir).as_posix(),
                         source_root=str(source_root),
                         out_dir="",
-                        hipcc="",
+                        hip_compiler="",
                         arch=arch,
                         requests=observation_requests.get(vk, {}),
                     )
@@ -1010,14 +1068,16 @@ def _compile_one_variant(job):
         observations = {}
         ks = job.ukd["kernel_source"]
         if job.kind == "hip":
-            co_path = compile_hip_variant(
-                job.hipcc,
+            co_path, observations = compile_hip_variant(
+                job.hip_compiler,
                 job.source_root,
                 job.rel_dir,
                 ks["source"],
                 ks["build"],
                 job.arch,
                 job.out_dir,
+                hip_path=job.hip_path or None,
+                device_lib_path=job.device_lib_path or None,
             )
             # The hip symbol is authored, not captured from the artifact, which
             # is why it is read here rather than returned by the producer.
@@ -1232,13 +1292,15 @@ def _prewarm_variants(
     flat,
     source_root,
     arch,
-    hipcc,
+    hip_compiler,
     inter_arch_dir,
     variant_co,
     variant_symbol,
     variant_observations,
     observation_requests,
     log=print,
+    hip_path=None,
+    device_lib_path=None,
 ):
     """Compile this arch's distinct variants concurrently into the caches.
 
@@ -1255,7 +1317,13 @@ def _prewarm_variants(
     walk skip compiles whose artefacts were never produced.
     """
     jobs = [
-        replace(job, out_dir=str(inter_arch_dir), hipcc=str(hipcc))
+        replace(
+            job,
+            out_dir=str(inter_arch_dir),
+            hip_compiler=str(hip_compiler),
+            hip_path=str(hip_path or ""),
+            device_lib_path=str(device_lib_path or ""),
+        )
         for job in _prewarm_jobs(flat, source_root, arch, observation_requests)
     ]
 
@@ -1332,7 +1400,16 @@ def _prewarm_variants(
     return origins
 
 
-def compile_intermediate(flat, source_root, arch, hipcc, inter_arch_dir, log=print):
+def compile_intermediate(
+    flat,
+    source_root,
+    arch,
+    hip_compiler,
+    inter_arch_dir,
+    log=print,
+    hip_path=None,
+    device_lib_path=None,
+):
     """Compile every hip and rocke UKD in the KDPs targeting arch and stage a per-arch tree.
 
     Writes inter_arch_dir with: hsaco-form KDP JSON (inline UKDs rewritten
@@ -1367,13 +1444,15 @@ def compile_intermediate(flat, source_root, arch, hipcc, inter_arch_dir, log=pri
         flat,
         source_root,
         arch,
-        hipcc,
+        hip_compiler,
         inter_arch_dir,
         variant_co,
         variant_symbol,
         variant_observations,
         observation_requests,
         log,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
     )
     for variant_origins in prewarmed_origins:
         origins.absorb(variant_origins)
@@ -1420,7 +1499,7 @@ def compile_intermediate(flat, source_root, arch, hipcc, inter_arch_dir, log=pri
                     source_root,
                     sdesc.rel_dir,
                     arch,
-                    hipcc,
+                    hip_compiler,
                     inter_arch_dir,
                     variant_co,
                     variant_symbol,
@@ -1428,6 +1507,8 @@ def compile_intermediate(flat, source_root, arch, hipcc, inter_arch_dir, log=pri
                     consumer_records,
                     variant_observations,
                     origins,
+                    hip_path=hip_path,
+                    device_lib_path=device_lib_path,
                 )
                 if key in standalone_ukds:
                     continue
@@ -1459,7 +1540,7 @@ def compile_intermediate(flat, source_root, arch, hipcc, inter_arch_dir, log=pri
                 source_root,
                 kdp.rel_dir,
                 arch,
-                hipcc,
+                hip_compiler,
                 inter_arch_dir,
                 variant_co,
                 variant_symbol,
@@ -1467,6 +1548,8 @@ def compile_intermediate(flat, source_root, arch, hipcc, inter_arch_dir, log=pri
                 consumer_records,
                 variant_observations,
                 origins,
+                hip_path=hip_path,
+                device_lib_path=device_lib_path,
             )
             # An authored code object keeps its authored form: no `.co` is staged
             # for it, its bytes are read from the authored file at pack time.
@@ -1525,22 +1608,31 @@ def compile_intermediate(flat, source_root, arch, hipcc, inter_arch_dir, log=pri
             )
         )
 
+    uhd_rel_dirs = _assign_uhd_packed_rel_dirs(flat.generics())
     for generic in flat.generics():
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
         _write_bytes_at(
             inter_arch_dir,
-            generic.rel_dir,
+            dest_rel_dir,
             generic.path.name,
             generic.path.read_bytes(),
         )
 
     # Sidecars are copied unpruned like their generics; pruning happens in pack_arch.
-    for sidecar in flat.sidecars_for(flat.generics()):
-        _write_bytes_at(
-            inter_arch_dir,
-            sidecar.rel_dir,
-            sidecar.name,
-            sidecar.source.read_bytes(),
-        )
+    for generic in flat.generics():
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
+        for sidecar in generic.sidecars:
+            subpath = (
+                sidecar.rel_dir.relative_to(generic.rel_dir)
+                if generic.rel_dir != Path(".")
+                else sidecar.rel_dir
+            )
+            _write_bytes_at(
+                inter_arch_dir,
+                dest_rel_dir / subpath,
+                sidecar.name,
+                sidecar.source.read_bytes(),
+            )
 
     origins.stable()
     return IntermediateArch(
@@ -1569,6 +1661,21 @@ def prune(flat, arch):
     )
 
 
+def _packed_identity(origin_kind, observations):
+    """The packed kernel_source's `identity` entry: `{"identity": digest}` for a
+    rocke compile, which digests what COMGR compiled (see
+    `rocke_compile.code_object_identity`), and for a hip compile, which digests its
+    options, source and user headers (see `hip_compile.code_object_identity`);
+    `{}` for an hsaco kernel, whose authored bytes are the kernel itself."""
+    if origin_kind not in ("rocke", "hip"):
+        return {}
+    if "code_object_identity" not in observations:
+        raise HkpPackError(
+            f"a {origin_kind} kernel was compiled without a code object identity"
+        )
+    return {"identity": observations["code_object_identity"]}
+
+
 def _rewrite_ukd_kpack(
     ukd,
     arch,
@@ -1588,15 +1695,23 @@ def _rewrite_ukd_kpack(
     and its `toc_key`, `sha256` and `signature` from `packed_launches`
     (`{launch: {toc_key, sha256, signature}}`, read off the object). Then
     `toc_key`, `sha256` and `signature` above are unused, and the UKD reads at
-    document version 1.1.
+    document version 1.1 or later.
 
     `toolchain_fields` carries the fields describing what actually produced the kernel
-    (hipcc version, resolved comgr, rocKE wheel digest) as opposed to what the
+    (HIP version, resolved comgr, rocKE wheel digest) as opposed to what the
     descriptor asked for. Merged into provenance rather than the variant key: in
     the key, a wheel bump would rename every rocKE artifact including ones it
     could not affect.
 
     An hsaco UKD records the authored file, its digest and its symbol.
+
+    A rocke or hip kernel_source, and each such `sources` entry, also carries
+    `identity`: for rocke a digest of the IR, ISA name and options its code object
+    was compiled from, for hip one of the compile options, the source and the user
+    headers it includes. The runtime's selector revision hashes it in place of
+    `sha256`, so a model trained against these kernels survives a compiler that
+    only changes their bytes. hsaco kernels carry none. A UKD carrying `identity` reads at
+    document version 1.2 or later.
     """
     if "effective_spec" in ukd.provenance:
         raise HkpPackError(
@@ -1651,6 +1766,7 @@ def _rewrite_ukd_kpack(
                 "toc_key": packed_launches[name]["toc_key"],
                 "symbol": launch.symbol,
                 "sha256": packed_launches[name]["sha256"],
+                **_packed_identity(ukd.origin_kind, launch.observations),
                 "signature": packed_launches[name]["signature"],
             }
             for name, launch in ukd.launches.items()
@@ -1663,6 +1779,7 @@ def _rewrite_ukd_kpack(
             "toc_key": toc_key,
             "symbol": ukd.symbol,
             "sha256": sha256,
+            **_packed_identity(ukd.origin_kind, ukd.observations),
             "signature": signature,
         }
     doc = {
@@ -1679,9 +1796,11 @@ def _rewrite_ukd_kpack(
             f"{sorted(set(doc) & ukd.extra.keys())}"
         )
     doc.update(ukd.extra)
-    if ukd.launches and not sources.reads_sources(doc["version"]):
-        # Before `publish`, so the digest binds the version that ships.
-        doc["version"] = sources.SOURCES_VERSION
+    # Before `publish`, so the digest binds the version that ships.
+    if ukd.launches:
+        doc["version"] = sources.at_least(doc["version"], sources.SOURCES_VERSION)
+    if any("identity" in ks for ks in sources.kernel_sources(doc).values()):
+        doc["version"] = sources.at_least(doc["version"], sources.IDENTITY_VERSION)
     # Every shipped UKD carries the single shard arch, matching the KDP. Set it
     # after the extra passthrough so a source multi-arch list can't leak through.
     doc["arch"] = [arch]
@@ -1747,7 +1866,7 @@ def _rewrite_passthrough_ukd(passthrough, arch, source_label=None):
     return doc
 
 
-def _toolchain_for(ukd, hipcc, rocke_wheel_stamp):
+def _toolchain_for(ukd, hip_path, rocke_wheel_stamp):
     """Toolchain provenance for one UKD, dispatched on its producer.
 
     A prebuilt hsaco object carries no toolchain claim: nothing here produced it.
@@ -1757,7 +1876,7 @@ def _toolchain_for(ukd, hipcc, rocke_wheel_stamp):
         return None
     if ukd.origin_kind == "rocke":
         return toolchain.rocke_provenance(rocke_wheel_stamp)
-    return toolchain.hip_provenance(hipcc)
+    return toolchain.hip_provenance(hip_path)
 
 
 def _launch_set(inter, entry):
@@ -1822,6 +1941,77 @@ def _check_launch_sets(flat, inter):
             )
 
 
+_UHD_SHORT_ID_LEN = 8
+_UHD_FLATTEN_MIN_REL_PATH_LEN = 48
+
+
+def _uhd_short_id_digest(uhd_id: str) -> str:
+    return hashlib.sha256(canonical_id(uhd_id).encode("utf-8")).hexdigest()
+
+
+def _uhd_max_packed_rel_path_len(generic) -> int:
+    lengths = [len((generic.rel_dir / generic.path.name).as_posix())]
+    for sidecar in getattr(generic, "sidecars", ()):
+        lengths.append(len((sidecar.rel_dir / sidecar.name).as_posix()))
+    return max(lengths)
+
+
+def _needs_uhd_short_dir(generic) -> bool:
+    return (
+        generic.type == "uhd"
+        and _uhd_max_packed_rel_path_len(generic) > _UHD_FLATTEN_MIN_REL_PATH_LEN
+    )
+
+
+def _assign_uhd_packed_rel_dirs(generics) -> dict[str, Path]:
+    """Map long-path UHD canonical IDs to short `h/<short_id>` dirs.
+
+    Shallow UHDs (`_uhd_max_packed_rel_path_len(g) <= _UHD_FLATTEN_MIN_REL_PATH_LEN`,
+    including root-level UHDs) keep their authored relative directory. UHDs whose
+    descriptor or sidecar relative path exceeds the threshold move side-by-side under
+    `h/<short_id>/` so packed paths stay well below Windows MAX_PATH without rewriting
+    `modelArtifactPath`.
+    """
+    generics = list(generics)
+    nested_uhds = sorted(
+        (g for g in generics if _needs_uhd_short_dir(g)),
+        key=lambda g: (canonical_id(g.id), g.rel_dir.as_posix(), g.path.name),
+    )
+    used_dirs: set[Path] = set()
+    for g in generics:
+        if not _needs_uhd_short_dir(g):
+            reserved_paths = [g.rel_dir, g.rel_dir / g.path.name]
+            for sidecar in getattr(g, "sidecars", ()):
+                reserved_paths.append(sidecar.rel_dir)
+                reserved_paths.append(sidecar.rel_dir / sidecar.name)
+            for reserved in reserved_paths:
+                used_dirs.add(reserved)
+                for parent in reserved.parents:
+                    if parent != Path("."):
+                        used_dirs.add(parent)
+    mapping: dict[str, Path] = {}
+    for generic in nested_uhds:
+        cid = canonical_id(generic.id)
+        digest = _uhd_short_id_digest(cid)
+        candidate = None
+        for length in range(_UHD_SHORT_ID_LEN, len(digest) + 1):
+            rel = Path(UHD_SHORT_DIR_PREFIX) / digest[:length]
+            if rel not in used_dirs:
+                candidate = rel
+                break
+        if candidate is None:
+            suffix = 2
+            while True:
+                rel = Path(UHD_SHORT_DIR_PREFIX) / f"{digest}_{suffix}"
+                if rel not in used_dirs:
+                    candidate = rel
+                    break
+                suffix += 1
+        used_dirs.add(candidate)
+        mapping[cid] = candidate
+    return mapping
+
+
 def pack_arch(
     flat,
     inter,
@@ -1829,7 +2019,7 @@ def pack_arch(
     kpack_mod,
     comp,
     expected_sha256=None,
-    hipcc=None,
+    hip_path=None,
     rocke_wheel_stamp=None,
     group=GROUP_NAME,
     source_label=None,
@@ -2030,7 +2220,7 @@ def pack_arch(
                         arch,
                         *args,
                         **packed,
-                        toolchain_fields=_toolchain_for(e, hipcc, rocke_wheel_stamp),
+                        toolchain_fields=_toolchain_for(e, hip_path, rocke_wheel_stamp),
                         # An inline UKD ships INSIDE this KDP file, so the
                         # runtime anchors its library on the KDP's directory,
                         # not the UKD's own notion of where it came from.
@@ -2051,7 +2241,7 @@ def pack_arch(
             arch,
             *args,
             **packed,
-            toolchain_fields=_toolchain_for(ukd, hipcc, rocke_wheel_stamp),
+            toolchain_fields=_toolchain_for(ukd, hip_path, rocke_wheel_stamp),
             # A standalone UKD is its own file, so it anchors on its own dir.
             rel_dir=ukd.rel_dir,
             group=group,
@@ -2070,23 +2260,32 @@ def pack_arch(
         for generic in flat.generics()
         if canonical_id(generic.id) in prune_result.reachable_generic_ids
     ]
+    uhd_rel_dirs = _assign_uhd_packed_rel_dirs(flat.generics())
     for generic in surviving_generics:
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
         _write_bytes_at(
             out_arch_dir,
-            generic.rel_dir,
+            dest_rel_dir,
             generic.path.name,
             generic.path.read_bytes(),
         )
 
     # Derived from the surviving descriptors: reachable_generic_ids holds ids only, so a
     # sidecar's fate is exactly its descriptor's.
-    for sidecar in flat.sidecars_for(surviving_generics):
-        _write_bytes_at(
-            out_arch_dir,
-            sidecar.rel_dir,
-            sidecar.name,
-            sidecar.source.read_bytes(),
-        )
+    for generic in surviving_generics:
+        dest_rel_dir = uhd_rel_dirs.get(canonical_id(generic.id), generic.rel_dir)
+        for sidecar in generic.sidecars:
+            subpath = (
+                sidecar.rel_dir.relative_to(generic.rel_dir)
+                if generic.rel_dir != Path(".")
+                else sidecar.rel_dir
+            )
+            _write_bytes_at(
+                out_arch_dir,
+                dest_rel_dir / subpath,
+                sidecar.name,
+                sidecar.source.read_bytes(),
+            )
 
     return ArchResult(arch=arch, out_dir=out_arch_dir, kpack_path=kpack_path)
 
@@ -2154,7 +2353,7 @@ def run_pipeline(
     source_root,
     arches,
     out_root,
-    hipcc,
+    hip_compiler,
     generic_targets_json,
     rocm_kpack_dir=None,
     inter_root=None,
@@ -2164,8 +2363,11 @@ def run_pipeline(
     source_label=None,
     exclude_folders=(),
     disabled_kinds=(),
+    op_schema_registry=None,
     require_dvc=False,
     log=print,
+    hip_path=None,
+    device_lib_path=None,
 ):
     """One invocation over the full arch list: compile, prune, pack, install.
 
@@ -2185,11 +2387,14 @@ def run_pipeline(
     `generic_targets_json` is the generic target table; generic passes are
     merged into member folders (descriptor-packaging/README.md).
 
-    `exclude_folders` names top-level child folders of the root this build does
-    not pack, and `disabled_kinds` the kernel_source kinds it has no producer for;
+    `exclude_folders` names folders of the root this build does not pack (a
+    top-level family folder or a `/`-separated bundle path), and `disabled_kinds`
+    the kernel_source kinds it has no producer for;
     both are pruned at load (load_flat_input) exactly as arch pruning prunes, so
     nothing downstream sees them.
 
+    `op_schema_registry` is the registry a UED's `graph_match.nodes` pattern
+    resolves against (see load_flat_input).
     `require_dvc` makes a model file that is absent but tracked by a DVC pointer an
     error; otherwise its UHD is left out with a warning (load_flat_input).
     """
@@ -2206,6 +2411,7 @@ def run_pipeline(
         log=log,
         exclude_folders=exclude_folders,
         disabled_kinds=disabled_kinds,
+        op_schema_registry=op_schema_registry,
         require_dvc=require_dvc,
     )
 
@@ -2231,7 +2437,14 @@ def run_pipeline(
             continue
         try:
             inter = compile_intermediate(
-                flat, source_root, arch, hipcc, inter_root / arch, log=log
+                flat,
+                source_root,
+                arch,
+                hip_compiler,
+                inter_root / arch,
+                log=log,
+                hip_path=hip_path,
+                device_lib_path=device_lib_path,
             )
             # Stage this arch into a sibling temp dir and rename it into place
             # only once pack_arch returns cleanly. pack_arch creates the arch
@@ -2250,7 +2463,7 @@ def run_pipeline(
                 kpack_mod,
                 comp,
                 expected_sha256=expected_sha256,
-                hipcc=hipcc,
+                hip_path=hip_path,
                 rocke_wheel_stamp=rocke_wheel_stamp,
                 group=group,
                 source_label=source_label,
@@ -2294,7 +2507,14 @@ def run_pipeline(
         generic_out = inter_root / ".generic-out" / generic
         try:
             inter = compile_intermediate(
-                flat, source_root, generic, hipcc, inter_root / generic, log=log
+                flat,
+                source_root,
+                generic,
+                hip_compiler,
+                inter_root / generic,
+                log=log,
+                hip_path=hip_path,
+                device_lib_path=device_lib_path,
             )
             if generic_out.exists():
                 shutil.rmtree(generic_out)
@@ -2305,7 +2525,7 @@ def run_pipeline(
                 kpack_mod,
                 comp,
                 expected_sha256=expected_sha256,
-                hipcc=hipcc,
+                hip_path=hip_path,
                 rocke_wheel_stamp=rocke_wheel_stamp,
                 group=group,
                 source_label=source_label,

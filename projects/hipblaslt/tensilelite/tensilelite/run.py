@@ -46,7 +46,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import __version__
+from . import GENERATOR_VERSION as __version__
 from .Common import print1, printExit, printWarning, ensurePath, HR, isRhel8, \
                            LIBRARY_LOGIC_DIR, setVerbosity, IsaInfo, makeDebugConfig, \
                            DebugConfig, IsaVersion, coVersionMap
@@ -60,7 +60,7 @@ from .Common.TimingInstrumentation import timing_context, flush_timing_buffer
 from .ExecutionPolicy import normalize_hybrid_assignment_policy
 from .Toolchain.Assembly import AssemblyToolchain, makeAssemblyToolchain
 from .Toolchain.Source import SourceToolchain, makeSourceToolchain
-from .Toolchain.Validators import validateToolchain, ToolchainDefaults
+from .Toolchain.Validators import deviceEnumeratorCandidates, validateToolchain, ToolchainDefaults
 from .Utilities.Decorators.Profile import profile
 from . import BenchmarkProblems
 from . import ClientWriter
@@ -71,6 +71,13 @@ from . import LibraryLogic
 TENSILE_SCRIPT_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
 TENSILE_CLIENT_PATH = Path('build_tmp') / 'tensilelite' / 'client' / 'tensilelite-client'
 TENSILE_CLIENT_PATH = TENSILE_SCRIPT_DIR.parent / TENSILE_CLIENT_PATH
+
+
+def _device_enumerator_candidates(gpu_targets, explicit):
+    if gpu_targets:
+        return None
+    return deviceEnumeratorCandidates(explicit)
+
 
 ###############################################################################
 # Execute Steps in Config
@@ -149,6 +156,7 @@ def executeStepsInConfig(
                 buildOnly,
                 solutionPoolFiles,
                 archNames=archNames,
+                hasLibraryLogic="LibraryLogic" in config,
             )
         flush_timing_buffer()
         print1("")
@@ -196,7 +204,7 @@ def executeStepsInConfig(
         else:
             libraryClientConfig = {}
         with timing_context("python_client_writer"):
-            ClientWriter.main(
+            libraryClientReturncode = ClientWriter.main(
                 libraryClientConfig,
                 asmToolchain.assembler,
                 cCompiler,
@@ -208,6 +216,10 @@ def executeStepsInConfig(
             )
         flush_timing_buffer()
         print1("")
+        # Same rule as the benchmark step: a failed client run (e.g. a problem with no selected
+        # solution, see --require-selected-solution in ClientWriter) fails Tensile.
+        if globalParameters["ExitOnFails"] and libraryClientReturncode:
+            printExit("LibraryClient exited with code {}".format(libraryClientReturncode))
 
 
 def addCommonArguments(argParser):
@@ -255,8 +267,13 @@ def addCommonArguments(argParser):
         action="store", default=ToolchainDefaults.ASSEMBLER, help="select which assembler to use")
     argParser.add_argument("--offload-bundler", dest="OffloadBundler", \
         action="store", default=ToolchainDefaults.OFFLOAD_BUNDLER, help="select which offload bundler to use")
-    argParser.add_argument("--device-enumerator", dest="DeviceEnumerator", \
-        action="store", default=ToolchainDefaults.DEVICE_ENUMERATOR, help="select which device enumerator to use")
+    argParser.add_argument(
+        "--device-enumerator",
+        "--rocm-agent-enumerator",
+        dest="device_enumerator",
+        default=None,
+        help="select a device enumerator instead of the selected ROCm fallback order",
+    )
     argParser.add_argument("--logic-format", dest="LogicFormat", choices=["yaml", "json"], \
         action="store", default="yaml", help="select which logic format to use")
     argParser.add_argument("--library-format", dest="LibraryFormat", choices=["yaml", "msgpack", "msgpack-indexed"], \
@@ -266,11 +283,17 @@ def addCommonArguments(argParser):
         type=os.path.abspath, help="Specify the full path to a pre-built tensilelite-client executable")
     argParser.add_argument("--mx-scale-format", dest="MXScaleFormat", type=int, default=0, \
         help="MX scale data format (0=none, 1=pre-swizzle for GPU kernel layout)")
-    argParser.add_argument("--rocm-agent-enumerator", default=None, action="store", dest="rocm_agent_enumerator")
     argParser.add_argument("--cpu-only", dest="cpuOnly", action="store_true", default=False, \
         help="Run the benchmark flow GPU-less for a target arch (requires --gpu-targets): spoof ISA "
              "detection, skip the GPU clock-frequency probe, and stub the client launch with a "
              "synthetic results CSV. For CPU-only CI/coverage; perf numbers are synthetic.")
+    scheduleGroup = argParser.add_mutually_exclusive_group()
+    scheduleGroup.add_argument("--dump-gir-schedule", dest="GIRScheduleDumpPath",
+        metavar="DIR", default="",
+        help="Write one compact, editable GIR schedule YAML per true-SIA0 kernel")
+    scheduleGroup.add_argument("--load-gir-schedule", dest="GIRScheduleLoadPath",
+        metavar="DIR", default="",
+        help="Apply edited GIR schedule YAML files from DIR to true-SIA0 kernels")
     # extend (not store): repeated --global-parameters accumulate instead of the last
     # occurrence clobbering earlier ones.
     argParser.add_argument("--global-parameters", nargs="+", type=splitExtraParameters,
@@ -302,6 +325,13 @@ def argUpdatedGlobalParameters(args):
     if args.MXScaleFormat:
         print1("# Command-line override: MXScaleFormat")
         rv["MXScaleFormat"] = args.MXScaleFormat
+
+    if getattr(args, "GIRScheduleDumpPath", ""):
+        rv["GIRScheduleDumpPath"] = os.path.abspath(
+            os.path.expanduser(args.GIRScheduleDumpPath))
+    if getattr(args, "GIRScheduleLoadPath", ""):
+        rv["GIRScheduleLoadPath"] = os.path.abspath(
+            os.path.expanduser(args.GIRScheduleLoadPath))
 
     for key, value in args.global_parameters:
         rv[key] = value
@@ -614,7 +644,7 @@ def main(argv=None):
     print1("#")
     print1("#  TensileLite v%s" % (__version__))
 
-    argParser = argparse.ArgumentParser()
+    argParser = argparse.ArgumentParser(prog="tensilelite run")
     argParser.add_argument("ConfigFile", type=os.path.realpath, nargs="+",
             help="Benchmark config.yaml file")
     argParser.add_argument("OutputPath", \
@@ -771,10 +801,7 @@ def main(argv=None):
                                        args.CCompiler,
                                        args.OffloadBundler)
 
-    if args.gpuTargets:
-        enumerator = None  # not needed — ISA comes from --gpu-targets
-    else:
-        enumerator = validateToolchain(ToolchainDefaults.DEVICE_ENUMERATOR if args.rocm_agent_enumerator is None else args.rocm_agent_enumerator)
+    enumerator = _device_enumerator_candidates(args.gpuTargets, args.device_enumerator)
 
     asmToolchain = makeAssemblyToolchain(
         cxxCompiler,
@@ -836,8 +863,8 @@ def main(argv=None):
             config["GlobalParameters"].get("Architecture", ""), isaList, archNames
         )
 
-    if IsaVersion(9, 5, 0) in isaList or IsaVersion(12, 5, 0) in isaList:
-        printWarning("HardwareMonitor currently disabled for gfx950 and gfx1250")
+    if IsaVersion(9, 5, 0) in isaList or IsaVersion(12, 5, 0) in isaList or IsaVersion(12, 5, 1) in isaList:
+        printWarning("HardwareMonitor currently disabled for gfx950, gfx1250, and gfx1251")
         globalParameters["HardwareMonitor"] = False
 
     isaInfoMap = makeIsaInfoMap(isaList, cxxCompiler)
@@ -861,6 +888,7 @@ def main(argv=None):
         printWarning("MaxFileName is no longer configurable, it will be automatically set to 64")
 
     executeStepsInConfig(config, outputPath, asmToolchain, srcToolchain, isaInfoMap, cCompiler, debugConfig, device_id, prob_sol_map, buildOnly, solutionPoolFiles, archNames=archNames)
+    return 0
 
 def TensileConfigPath(*args):
     return os.path.join(os.path.dirname(os.path.realpath(__file__)), "Configs", *args)

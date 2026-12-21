@@ -30,39 +30,46 @@ what keeps the gfx950 goldens untouched by anything in this file.
 """
 
 import dataclasses
+import functools
 import hashlib
 import inspect
 import re
 
 import pytest
 
+from kernels.common._attention_dense_strides import (
+    DENSE_STRIDE_NAMES,
+    packed_launch_strides,
+)
 from kernels.common.attention_dense_decode import FASTDIV_DIVIDEND_LIMIT
 from kernels.common.attention_dense_spec import attention_dense_cache_key
 from kernels.gfx942.attention_dense import (
+    _BLOCK_M,
+    _DEFAULT_LDS_ROW_PAD,
     AttentionDenseSpec,
     Gfx942AttentionDenseSpec,
+    _as_gfx942_spec,
+    _k_group_pad_active,
+    _k_group_stride,
+    _lds_bytes,
+    _tuned_waves_per_eu,
+    _use_kdb,
+    _use_vpf,
+    _v_row_pad,
+    _v_swizzle_width,
     attention_dense_block,
     attention_dense_grid,
     attention_dense_runtime_args,
     attention_dense_signature,
     bf16_cfvst_supported,
+    body_serves_strides,
     build_attention_dense,
     default_use_exp2_fast,
     gfx942_kernel_name,
     run_attention_dense_torch,
     supports_attention_dense,
-    _BLOCK_M,
-    _as_gfx942_spec,
-    _DEFAULT_LDS_ROW_PAD,
-    _k_group_pad_active,
-    _k_group_stride,
-    _lds_bytes,
-    _use_kdb,
-    _use_vpf,
-    _v_row_pad,
-    _v_swizzle_width,
-    _tuned_waves_per_eu,
 )
+from rocke.tests.bool_flags import bool_flag_refusal
 
 # Query rows per CTA baked into the P0 body; block_n must divide it. IMPORTED, not
 # restated: a local literal here would silently stop testing the shipped geometry the
@@ -169,6 +176,8 @@ def _lower(kd, arch: str = "gfx942") -> str:
     )
 
 
+# Memoized: the injectivity cases rebuild each base spec once per field.
+@functools.cache
 def _ir_body_sha(spec, *, arch: str = "gfx942", build=build_attention_dense) -> str:
     """SHA of the lowered IR with the kernel SYMBOL normalised out.
 
@@ -268,9 +277,6 @@ _UNBUILDABLE_SPEC_FIELDS = frozenset(
     {
         "varlen",
         "ragged",
-        "paged",
-        "block_size",
-        "num_kv_blocks",
     }
 )
 
@@ -302,9 +308,9 @@ _SPEC_PERTURBATIONS = {
     "sliding_window": (64, 128),  # multiples of block_n=64; base is causal
     "ragged": (),  # unbuildable
     "varlen": (),  # unbuildable
-    "paged": (),  # unbuildable (not yet supported)
-    "block_size": (),  # unbuildable (paged-only, paged not supported)
-    "num_kv_blocks": (),  # unbuildable (paged-only, paged not supported)
+    "paged": (False, True),  # legal only at the paged base
+    "block_size": (32, 64),  # paged-only
+    "num_kv_blocks": (128, 512),  # paged-only
     "block_m": (128, 512),
     "block_n": (32, 128),
     "waves_per_eu": (3, 4),
@@ -341,6 +347,13 @@ _PRIVATE_PERTURBATIONS = {
     "window_wave_skip": (True,),  # legal only with a causal window -> the *_swa base
     "emit_lse": (True, False),
     "kv_segments": (2, 4),  # default grid only; skipped on the persistent base
+    "use_additive_bias": (True,),
+    # Legal only with use_additive_bias=True -> the *_bias bases. A value equal to the
+    # policy's verdict is the same body and name, so on the bases where the policy picks
+    # the 4-wide loads only False moves the IR (and the name), and on the scalar-policy
+    # base only True does.
+    "use_bias_x4": (True, False),
+    "qk_lookahead": (False, True),  # on only in the *_qkla base's scope
 }
 
 _PERTURBATIONS = {**_SPEC_PERTURBATIONS, **_PRIVATE_PERTURBATIONS}
@@ -357,6 +370,8 @@ _PERTURBATIONS = {**_SPEC_PERTURBATIONS, **_PRIVATE_PERTURBATIONS}
 # lds_num_buffers no longer implicitly enables V prefetch. Every other knob is
 # also perturbed inside the combined pipeline body,
 # including iglp_mode (iglp base) and the persistent-grid fields (persistent base).
+# The paged base is the one baked-shape arm, and the only one paged/block_size/
+# num_kv_blocks can be perturbed at.
 _INJECTIVITY_BASES = {
     "d128_fp16_cfvst": dict(head_size=128, dtype="fp16"),
     "d128_fp16_cfvst_iglp": dict(head_size=128, dtype="fp16", iglp=True),
@@ -410,6 +425,24 @@ _INJECTIVITY_BASES = {
         seqlen_kv=4096,
         num_query_heads=32,
     ),
+    # The bias bases are what make use_bias_x4 reachable, and put every other knob
+    # through the bias-on body (a refused combination is skipped, not asserted on).
+    "d128_fp16_bias": dict(head_size=128, dtype="fp16", use_additive_bias=True),
+    "d64_bf16_bias": dict(head_size=64, dtype="bf16", use_additive_bias=True),
+    # fp16 D128, 256-row tile, no mask (the policy's former scalar group).
+    "d128_fp16_full_bias": dict(
+        head_size=128, dtype="fp16", causal=False, use_additive_bias=True
+    ),
+    "persistent_d128_bf16_bias": dict(
+        head_size=128,
+        dtype="bf16",
+        use_additive_bias=True,
+        persistent=True,
+        num_persistent=228,
+        seqlen_q=4096,
+        seqlen_kv=4096,
+        num_query_heads=32,
+    ),
     "persistent_d128_bf16_kdbvpf": dict(
         head_size=128,
         dtype="bf16",
@@ -421,6 +454,32 @@ _INJECTIVITY_BASES = {
         seqlen_q=4096,
         seqlen_kv=4096,
         num_query_heads=32,
+    ),
+    # qk_lookahead on, in its scope (persistent BF16 D128 KDB + VPF + diag split, K
+    # row pad 0) on its xcd_local decode (num_persistent 304, Hq 32).
+    "persistent_d128_bf16_qkla": dict(
+        qk_lookahead=True,
+        persist_decode="xcd_local",
+        head_size=128,
+        dtype="bf16",
+        use_cfvst=True,
+        lds_num_buffers=2,
+        v_reg_prefetch=True,
+        causal_diag_split=True,
+        lds_row_pad=0,
+        persistent=True,
+        num_persistent=304,
+        seqlen_q=4096,
+        seqlen_kv=4096,
+        num_query_heads=32,
+    ),
+    "paged_d128_fp16": dict(
+        head_size=128,
+        dtype="fp16",
+        sliding_window=256,
+        paged=True,
+        block_size=16,
+        num_kv_blocks=256,
     ),
 }
 
@@ -437,10 +496,10 @@ _PERSIST_DECODES = sorted(
 
 
 def _decode_kw(decode: str) -> dict:
-    """Pin ``decode``; hq_minor_swz also needs num_persistent divisible by the XCD
-    count (the base's 228 is not)."""
+    """Pin ``decode``; hq_minor_swz and xcd_local also need num_persistent divisible
+    by the XCD count (the base's 228 is not)."""
     kw = dict(persist_decode=decode)
-    if decode == "hq_minor_swz":
+    if decode in ("hq_minor_swz", "xcd_local"):
         kw["num_persistent"] = 224
     return kw
 
@@ -539,9 +598,10 @@ def test_kernel_name_covers_every_baked_parameter(field):
         base_spec = _spec(**base_kw)
         ok, why = supports_attention_dense(base_spec, arch="gfx942")
         assert ok, f"base {base_id} must be in scope: {why}"
-        assert set(base_spec.runtime_param_fields) == _RUNTIME_PARAM_FIELDS, (
+        expected_runtime = _RUNTIME_PARAM_FIELDS if not base_spec.paged else set()
+        assert set(base_spec.runtime_param_fields) == expected_runtime, (
             f"base {base_id} declares runtime fields "
-            f"{base_spec.runtime_param_fields}, expected {sorted(_RUNTIME_PARAM_FIELDS)}"
+            f"{base_spec.runtime_param_fields}, expected {sorted(expected_runtime)}"
         )
         base_name = gfx942_kernel_name(base_spec)
         base_sha = _ir_body_sha(base_spec)
@@ -568,7 +628,7 @@ def test_kernel_name_covers_every_baked_parameter(field):
             decode_flipped = alt_spec.persistent and (
                 alt_spec.resolved_persist_decode != base_spec.resolved_persist_decode
             )
-            if runtime_field and not decode_flipped:
+            if runtime_field and base_spec.runtime_shape and not decode_flipped:
                 runtime_tried += 1
                 runtime_tried_persistent += int(alt_spec.persistent)
                 moved = [
@@ -706,16 +766,18 @@ def test_persistent_grid_shares_one_kernel_across_head_configs(decode):
     kernarg values, fast-division pairs included. That the IR probe can see baked
     head counts is the gfx950 control
     (:func:`test_ir_body_probe_detects_a_baked_shape_on_the_gfx950_control`), so the
-    single-body assertion here is not vacuous. hq_minor_swz needs Hq divisible by
-    the XCD count, so it skips the configs that are not."""
+    single-body assertion here is not vacuous. hq_minor_swz and xcd_local need Hq
+    divisible by the XCD count, so they skip the configs that are not."""
     configs = [
         (hq, hkv)
         for hq, hkv in _HEAD_CONFIGS
-        if decode != "hq_minor_swz" or hq % 8 == 0
+        if decode not in ("hq_minor_swz", "xcd_local") or hq % 8 == 0
     ]
     assert len(configs) >= 3
     specs = [
-        _persistent_spec(num_query_heads=hq, num_kv_heads=hkv, **_decode_kw(decode))
+        _persistent_spec(
+            **{**_decode_kw(decode), "num_query_heads": hq, "num_kv_heads": hkv}
+        )
         for hq, hkv in configs
     ]
     for s in specs:
@@ -793,6 +855,8 @@ def test_ir_body_probe_detects_a_baked_shape_on_the_gfx950_control():
     """
     from kernels.gfx950.attention_dense import (
         Gfx950AttentionDenseSpec,
+    )
+    from kernels.gfx950.attention_dense import (
         build_attention_dense as build_gfx950,
     )
 
@@ -862,6 +926,33 @@ def test_supports_rejects_modes_deferred_to_later_phases(kw, marker):
     ok, why = supports_attention_dense(_spec(**kw), arch="gfx942")
     assert not ok, f"{marker} must be rejected at the supports layer"
     assert marker in why
+
+
+_PAGED = dict(sliding_window=256, paged=True, block_size=16, num_kv_blocks=256)
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_paged_is_supported_and_takes_the_dma_v_path(dtype):
+    """Paged builds at both dtypes and resolves cfvst off by policy, so its name
+    carries no ``cfvst0`` override tag. Its block-table arguments come right before
+    the 12 stride arguments every body takes last; paged is a packed-only body."""
+    spec = _spec(dtype=dtype, **_PAGED)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    assert not spec.resolved_use_cfvst()
+    assert not spec.resolved_use_v_swizzle()
+    assert "cfvst" not in gfx942_kernel_name(spec)
+    assert not body_serves_strides(spec)
+    params = [p.name for p in build_attention_dense(spec, arch="gfx942").params]
+    assert params[-12:] == list(DENSE_STRIDE_NAMES)
+    assert params[-15:-12] == ["block_tables", "kv_lens", "block_table_stride"]
+
+
+def test_paged_rejects_forced_cfvst():
+    ok, why = supports_attention_dense(
+        _spec(dtype="fp16", use_cfvst=True, **_PAGED), arch="gfx942"
+    )
+    assert not ok and "paged" in why
 
 
 def test_bottom_right_is_supported_without_a_window():
@@ -946,14 +1037,22 @@ def test_supports_rejects_block_n_larger_than_the_query_tile():
     assert not ok and "block_n" in why
 
 
-def test_supports_rejects_sliding_window_past_seqlen_kv():
-    """SWA + causal where the last query block's window starts past seqlen_kv:
-    start_tile >= n_up -> zero-trip KV loop -> l == 0 -> rcp(0) -> NaN. Same class
-    as the block_n zero-trip guards above."""
-    ok, why = supports_attention_dense(
-        _spec(seqlen_q=1024, seqlen_kv=256, sliding_window=128), arch="gfx942"
+@pytest.mark.parametrize("use_sinks", [False, True])
+@pytest.mark.parametrize("persistent", [False, True])
+def test_supports_accepts_window_past_seqlen_kv(persistent, use_sinks):
+    """The last query block's window starts past seqlen_kv. Its rows see no key and
+    the kernel writes 0 for them (the sink seed with sinks, the row_has_key store
+    mask without), so the shape is admitted on both grids and builds."""
+    spec = _spec(
+        seqlen_q=1024,
+        seqlen_kv=256,
+        sliding_window=128,
+        use_sinks=use_sinks,
+        persistent=persistent,
     )
-    assert not ok and "sliding_window" in why
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    build_attention_dense(spec, arch="gfx942")
 
 
 def test_supports_accepts_sliding_window_in_range():
@@ -968,24 +1067,6 @@ def test_supports_accepts_sinks_alone_and_with_sliding_window():
     for kw in (dict(), dict(sliding_window=128), dict(persistent=True)):
         ok, why = supports_attention_dense(_spec(use_sinks=True, **kw), arch="gfx942")
         assert ok, f"{kw}: {why}"
-
-
-@pytest.mark.parametrize("persistent", [False, True])
-def test_supports_accepts_empty_window_with_sinks(persistent):
-    """With sinks the zero-trip KV loop leaves l at the l0 = 1 seed and o at zero, so
-    the empty-window rows output 0 (softmax over the sink alone) instead of NaN. The
-    guard is lifted for sinks only; the same shape without sinks is still rejected
-    by test_supports_rejects_sliding_window_past_seqlen_kv."""
-    spec = _spec(
-        seqlen_q=1024,
-        seqlen_kv=256,
-        sliding_window=128,
-        use_sinks=True,
-        persistent=persistent,
-    )
-    ok, why = supports_attention_dense(spec, arch="gfx942")
-    assert ok, why
-    build_attention_dense(spec, arch="gfx942")
 
 
 def _sink_seed_sites(kernel):
@@ -1086,7 +1167,6 @@ def test_lds_budget_boundary_is_accepted_at_exactly_capacity():
     accident, and so the over-budget test above keeps a real margin.
     """
     from kernels.common.attention_arch import attention_lds_capacity_bytes
-
     from kernels.gfx942.attention_dense import _lds_bytes
 
     spec = _spec(
@@ -1222,11 +1302,15 @@ def test_cfvst_kdb_vpf_lds_budgets(overrides, expected_bytes):
     [
         (
             {"use_cfvst": "false"},
-            "use_cfvst must be None or a bool, got str",
+            bool_flag_refusal(
+                "use_cfvst", "false", what="Gfx942AttentionDenseSpec", allow_none=True
+            ),
         ),
         (
             {"use_cfvst": 1},
-            "use_cfvst must be None or a bool, got int",
+            bool_flag_refusal(
+                "use_cfvst", 1, what="Gfx942AttentionDenseSpec", allow_none=True
+            ),
         ),
         (
             {"lds_num_buffers": 2.0},
@@ -1238,15 +1322,17 @@ def test_cfvst_kdb_vpf_lds_budgets(overrides, expected_bytes):
         ),
         (
             {"v_reg_prefetch": "false"},
-            "v_reg_prefetch must be a bool, got str",
+            bool_flag_refusal(
+                "v_reg_prefetch", "false", what="Gfx942AttentionDenseSpec"
+            ),
         ),
         (
             {"v_reg_prefetch": 1},
-            "v_reg_prefetch must be a bool, got int",
+            bool_flag_refusal("v_reg_prefetch", 1, what="Gfx942AttentionDenseSpec"),
         ),
         (
             {"v_reg_prefetch": None},
-            "v_reg_prefetch must be a bool, got NoneType",
+            bool_flag_refusal("v_reg_prefetch", None, what="Gfx942AttentionDenseSpec"),
         ),
     ],
     ids=[
@@ -1266,6 +1352,18 @@ def test_cfvst_kdb_vpf_knobs_reject_non_exact_types(overrides, expected_message)
 
     assert type(exc_info.value) is ValueError
     assert str(exc_info.value) == expected_message
+
+
+@pytest.mark.parametrize("value", ["false", 1, None], ids=["str", "int", "none"])
+def test_qk_lookahead_rejects_non_exact_types(value):
+    """bool("false") is True, so a truthy qk_lookahead must raise, not build the
+    lookahead kernel."""
+    with pytest.raises(ValueError) as exc_info:
+        _spec(qk_lookahead=value)
+    assert type(exc_info.value) is ValueError
+    assert str(exc_info.value) == bool_flag_refusal(
+        "qk_lookahead", value, what="Gfx942AttentionDenseSpec"
+    )
 
 
 def test_cfvst_kdb_vpf_rejects_over_budget_lds():
@@ -1490,6 +1588,256 @@ def test_cfvst_pipeline_loop_keeps_lds_handoff_barriers(
         assert first_guard < drain < final_publish, names
 
 
+def _qkla_spec(**overrides):
+    """A legal qk_lookahead spec on the xcd_local decode, with ``overrides``."""
+    return _spec(
+        **{
+            "qk_lookahead": True,
+            "persist_decode": "xcd_local",
+            "num_query_heads": 32,
+            **_QKLA_SCOPE,
+            **overrides,
+        }
+    )
+
+
+_QKLA_PIPELINE_MESSAGE = (
+    "qk_lookahead is built on the KDB/VPF pipeline: it needs lds_num_buffers=2, "
+    "v_reg_prefetch, CFVST with the V swizzle and causal_diag_split"
+)
+_QKLA_LDS_MESSAGE = (
+    "qk_lookahead needs lds_row_pad=0 and v_row_pad=0: its two K and two V^T "
+    "slots fill the 64 KiB LDS"
+)
+_QKLA_SCHEDULE_MESSAGE = (
+    "qk_lookahead places every MFMA and VALU op itself: iglp, pv_priority and "
+    "pv_sched_fence_mask are exclusive with it"
+)
+_QKLA_SCOPE_MESSAGE = (
+    "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without LSE, "
+    "paging or KV segments"
+)
+
+
+# Modes the KDB/VPF gate refuses first (window, sinks, non-causal, bottom-right,
+# block_n, dtype) are covered by test_cfvst_kdb_vpf_rejects_unsupported_modes;
+# paged is refused by the persistent builder. These reach the qk_lookahead checks.
+@pytest.mark.parametrize(
+    "overrides,expected_message",
+    [
+        ({"emit_lse": True}, _QKLA_SCOPE_MESSAGE),
+        ({"kv_segments": 2}, _QKLA_SCOPE_MESSAGE),
+        ({"iglp": True}, _QKLA_SCHEDULE_MESSAGE),
+        ({"pv_priority": 1}, _QKLA_SCHEDULE_MESSAGE),
+        ({"pv_sched_fence_mask": 0}, _QKLA_SCHEDULE_MESSAGE),
+        ({"block_m": 128}, _QKLA_SCOPE_MESSAGE),
+        ({"lds_num_buffers": 1}, _QKLA_PIPELINE_MESSAGE),
+        ({"v_reg_prefetch": False}, _QKLA_PIPELINE_MESSAGE),
+        ({"causal_diag_split": False}, _QKLA_PIPELINE_MESSAGE),
+        (
+            {"waves_per_eu": 3},
+            "qk_lookahead fills the 64 KiB LDS with 8 waves (2 waves/SIMD on gfx942), "
+            "so waves_per_eu=3 exceeds the hardware cap",
+        ),
+        ({"lds_row_pad": 4}, _QKLA_LDS_MESSAGE),
+        ({"use_v_swizzle": False}, _QKLA_PIPELINE_MESSAGE),
+        # V^T row 128 keeps the swizzle legal; only the v_row_pad=0 clause refuses
+        # it, before the LDS budget would.
+        ({"v_row_pad": 64}, _QKLA_LDS_MESSAGE),
+        ({"v_row_pad": 8, "use_v_swizzle": False}, _QKLA_PIPELINE_MESSAGE),
+        (
+            {"use_cfvst": False},
+            (
+                "NOT_YET_IMPLEMENTED: lds_num_buffers=2 or v_reg_prefetch=True "
+                "requires persistent=True, bf16 D128 top-left causal CFVST at "
+                "block_n=64, without sliding_window or sinks"
+            ),
+        ),
+        (
+            {"o_store_width": 2},
+            (
+                "o_store_width=2 is rejected with qk_lookahead: it stores O "
+                "through LDS and does not read o_store_width"
+            ),
+        ),
+    ],
+    ids=[
+        "lse",
+        "kv_segments",
+        "iglp",
+        "pv_priority",
+        "pv_fence",
+        "block_m128",
+        "no_kdb",
+        "no_vpf",
+        "no_diag_split",
+        "wpe3",
+        "row_pad4",
+        "no_swizzle",
+        "v_row_pad64",
+        "v_row_pad8_no_swizzle",
+        "no_cfvst",
+        "o_store_width2",
+    ],
+)
+def test_qk_lookahead_rejects_unsupported_modes(overrides, expected_message):
+    assert supports_attention_dense(_qkla_spec(), arch="gfx942")[0]
+    ok, reason = supports_attention_dense(_qkla_spec(**overrides), arch="gfx942")
+    assert not ok
+    assert reason == expected_message
+    with pytest.raises(ValueError, match="unsupported gfx942 attention_dense spec"):
+        build_attention_dense(_qkla_spec(**overrides), arch="gfx942")
+
+
+@pytest.mark.parametrize(
+    "decode", ["auto", "qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"]
+)
+def test_qk_lookahead_is_legal_on_every_persistent_decode(decode):
+    """Every persistent decode feeds the same work-item body, so the gate accepts
+    qk_lookahead on each one (only dispatch keeps it to xcd_local) and it builds."""
+    assert sorted(Gfx942AttentionDenseSpec.supported_persist_decodes()) == sorted(
+        {"auto", "qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz", "xcd_local"}
+    )
+    spec = _qkla_spec(persist_decode=decode)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    assert build_attention_dense(spec, arch="gfx942") is not None
+
+
+_XCD_LOCAL_SPEC = {
+    "persistent": True,
+    "num_persistent": 304,
+    "persist_decode": "xcd_local",
+    "num_query_heads": 32,
+    "num_kv_heads": 8,
+}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"num_query_heads": 36, "num_kv_heads": 4},
+        {"num_persistent": 300},
+        {"chiplet_num_xcds": 6},
+    ],
+    ids=["hq36", "np300", "xcds6"],
+)
+def test_xcd_local_rejects_each_unsupported_layout(overrides):
+    """xcd_local splits the Q heads and the CTAs evenly over the XCDs, so each
+    count that chiplet_num_xcds does not divide rejects a spec on its own, and the
+    message reports the values received."""
+    _spec(**_XCD_LOCAL_SPEC)  # the reference layout is accepted
+    kw = {**_XCD_LOCAL_SPEC, **overrides}
+    expected = (
+        "xcd_local needs num_query_heads and num_persistent divisible by "
+        f"chiplet_num_xcds {kw.get('chiplet_num_xcds', 8)}, got num_query_heads "
+        f"{kw['num_query_heads']}, num_persistent {kw['num_persistent']}"
+    )
+    with pytest.raises(ValueError) as err:
+        _spec(**kw)
+    assert str(err.value) == expected
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"chiplet_num_xcds": 4},
+        {"num_persistent": 64},
+        {"num_query_heads": 64},
+        {"num_kv_heads": 4},
+    ],
+    ids=["xcds4", "np64", "hq64", "hkv4"],
+)
+def test_xcd_local_accepts_other_layouts(overrides):
+    """The XCD count, CTA count and head counts only move the balance, so a
+    layout off the reference one still builds (its decode coverage is
+    ``test_attention_dense_decode.test_xcd_local_covers_every_item_on_any_layout``)."""
+    spec = _spec(**{**_XCD_LOCAL_SPEC, **overrides})
+    assert spec.resolved_persist_decode == "xcd_local"
+    build_attention_dense(spec, arch="gfx942")
+
+
+# Every builder op that lowers to an s_barrier.
+_BARRIER_OPS = frozenset(
+    ("tile.sync", "tile.sync_lds_only", "tile.sync_half_block", "tile.s_barrier_bare")
+)
+
+
+def test_qk_lookahead_tile_loops_keep_one_lds_handoff_barrier():
+    """Both diagonal-split tile loops (masked and unmasked) end each tile with a
+    VMEM drain and one LDS barrier before the next tile reuses the slots, and hold
+    no other barrier of any kind, in the loop body or a region nested in it.
+
+    This examines emitted builder operations; the numeric tests cover the races a
+    correct-looking barrier sequence cannot rule out.
+    """
+    kernel = build_attention_dense(_qkla_spec(), arch="gfx942")
+
+    def walk(op):
+        yield op
+        for region in getattr(op, "regions", ()):
+            for child in region.ops:
+                yield from walk(child)
+
+    loops = [
+        op
+        for root in kernel.body.ops
+        for op in walk(root)
+        if op.name == "scf.for" and op.attrs.get("elide_trailing_barrier") is False
+    ]
+    assert len(loops) == 2
+    for loop in loops:
+        names = [op.name for op in loop.regions[0].ops]
+        assert names[-3:] == ["tile.s_waitcnt", "tile.sync_lds_only", "scf.yield"]
+        barriers = [
+            op.name
+            for child in loop.regions[0].ops
+            for op in walk(child)
+            if op.name in _BARRIER_OPS
+        ]
+        assert barriers == ["tile.sync_lds_only"], barriers
+
+
+def _starved_pacer(starve: int):
+    """A DeadlinePacer whose ``starve``-th instance (0: tile j's Region B head,
+    1: PV(j)) places no transcendental unit in any chunk."""
+    from rocke.helpers.schedule import DeadlinePacer
+
+    made = []
+
+    class Starved(DeadlinePacer):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.starved = len(made) == starve
+            made.append(self)
+
+        def fill_trans(self, si, allowed=None, only_if_due=False):
+            if self.starved:
+                return 0
+            return super().fill_trans(si, allowed, only_if_due)
+
+    return Starved
+
+
+@pytest.mark.parametrize(
+    "starve,message",
+    [
+        (0, r"^qk_lookahead: a Region B exp missed its MFMA$"),
+        (1, r"^qk_lookahead: P pack \d+ late$"),
+    ],
+    ids=["region-b-exp", "pv-pack-late"],
+)
+def test_qk_lookahead_schedule_refuses_an_unplaced_exp(monkeypatch, starve, message):
+    """The builder's schedule checks fire instead of emitting a wrong body: a pacer
+    that places none of Region B's exps fails the Region B check, and one that
+    places none of PV(j)'s leaves a P pack late for its PV MFMA."""
+    import kernels.gfx942.attention_dense as gfx942_dense
+
+    monkeypatch.setattr(gfx942_dense, "DeadlinePacer", _starved_pacer(starve))
+    with pytest.raises(AssertionError, match=message):
+        build_attention_dense(_qkla_spec(), arch="gfx942")
+
+
 @pytest.mark.parametrize(
     "request_changes,knobs",
     [
@@ -1666,6 +2014,36 @@ def test_gfx942_auto_decode_cannot_leak_to_gqa_pair():
     assert "gqapair" not in spec.kernel_name()
 
 
+def test_bias_x4_policy_ignores_runtime_shape_fields():
+    """_use_bias_x4 takes the whole spec, but the kernel name and the cache key drop
+    runtime_param_fields; a verdict that read one would put two bias bodies under
+    one symbol and one launcher slot."""
+    from kernels.gfx942.attention_dense import _use_bias_x4
+
+    for grid in ({}, {"persistent": True, "num_persistent": 304}):
+        for lse in (False, True):
+            base = Gfx942AttentionDenseSpec(
+                batch=1,
+                seqlen_q=512,
+                seqlen_kv=512,
+                num_query_heads=32,
+                num_kv_heads=8,
+                head_size=128,
+                causal=True,
+                dtype="bf16",
+                emit_lse=lse,
+                use_additive_bias=True,
+                **grid,
+            )
+            assert base.runtime_param_fields  # the runtime-shape path
+            for k in (2, 8, 64):
+                moved = dataclasses.replace(
+                    base,
+                    **{f: k * getattr(base, f) for f in base.runtime_param_fields},
+                )
+                assert _use_bias_x4(moved) == _use_bias_x4(base), (grid, lse, k)
+
+
 # --------------------------------------------------------------------------- #
 # the contract: supports is the single gate
 # --------------------------------------------------------------------------- #
@@ -1676,7 +2054,11 @@ def test_gfx942_auto_decode_cannot_leak_to_gqa_pair():
 #     always <= 0), so it is a perf A/B, not a correctness or tile-exactness
 #     hazard. Gating it would make the config unsweepable.
 #   emit_lse: an optional extra output, legal on every config the body accepts.
-_TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset({"use_exp2_fast", "emit_lse"})
+#   use_bias_x4: its one illegal value, a non-None choice with the bias off, fails in
+#     __post_init__ before supports() runs; both forms are legal on every bias body.
+_TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset(
+    {"use_exp2_fast", "emit_lse", "use_bias_x4"}
+)
 
 # Rows are kwargs for a single :class:`Gfx942AttentionDenseSpec` -- there is one spec
 # and one builder signature, so the shared and gfx942-private knobs go in the same
@@ -1685,12 +2067,23 @@ _TUNING_FIELDS_WITHOUT_A_REJECTED_REGION = frozenset({"use_exp2_fast", "emit_lse
 # on the knobs a sweep harness will actually turn. Every private field gets at least
 # two rows -- its default (or a second accepted value) and one that must land in the
 # REJECTED region -- so a new gate, or a gate that silently stops firing, shows up
-# here. The two fields with no rejected region by design, and why, are recorded once
+# here. The fields with no rejected region by design, and why, are recorded once
 # at _TUNING_FIELDS_WITHOUT_A_REJECTED_REGION above.
 #
 # Rows must be CONSTRUCTIBLE: a value the dataclass validator rejects in
 # ``__post_init__`` (e.g. waves_per_eu=0) raises before supports() is ever called, so
 # it belongs in a direct-construction test, not in this grid.
+# The qk_lookahead scope on the _spec() base.
+_QKLA_SCOPE = dict(
+    persistent=True,
+    num_persistent=304,
+    use_cfvst=True,
+    lds_num_buffers=2,
+    v_reg_prefetch=True,
+    causal_diag_split=True,
+    lds_row_pad=0,
+)
+
 _CONTRACT_GRID = [
     dict(),
     dict(dtype="fp16"),
@@ -1780,6 +2173,51 @@ _CONTRACT_GRID = [
     # --- private: emit_lse (no rejected region -- see the comment above) ---
     dict(emit_lse=False),
     dict(emit_lse=True, persistent=True, num_persistent=304),
+    # --- private: use_additive_bias (both grids; refused where the body cannot honour
+    #     it: KV segments, the KDB/VPF pipeline) and use_bias_x4 (bias only) ---
+    dict(use_additive_bias=False),
+    dict(use_additive_bias=True),  # accepted: default grid
+    dict(use_additive_bias=True, persistent=True, num_persistent=304),  # accepted
+    dict(use_additive_bias=True, kv_segments=2),  # REJECTED: segment store
+    dict(
+        use_additive_bias=True,
+        lds_num_buffers=2,
+        persistent=True,
+        num_persistent=304,
+    ),  # REJECTED: KDB pipeline
+    dict(
+        use_additive_bias=True,
+        v_reg_prefetch=True,
+        persistent=True,
+        num_persistent=304,
+    ),  # REJECTED: VPF pipeline
+    dict(use_additive_bias=True, use_bias_x4=True),  # accepted
+    dict(use_additive_bias=True, use_bias_x4=False),  # accepted
+    # --- private: qk_lookahead (persistent BF16 D128 KDB + VPF + dsplit) ---
+    dict(qk_lookahead=False),  # accepted: the default
+    # ACCEPTED on the auto decode: the kernel takes every persistent decode; the
+    # xcd_local pairing is dispatch's (test_tuning_space's qk_lookahead pin test).
+    dict(qk_lookahead=True, **_QKLA_SCOPE),
+    dict(qk_lookahead=True),  # REJECTED: default grid, no KDB / VPF
+    dict(qk_lookahead=True, **{**_QKLA_SCOPE, "lds_row_pad": 4}),  # REJECTED: pad
+    dict(qk_lookahead=True, **{**_QKLA_SCOPE, "causal_diag_split": False}),  # REJECTED
+    dict(qk_lookahead=True, dtype="fp16", **_QKLA_SCOPE),  # REJECTED: bf16 only
+    # qk_lookahead with the xcd_local decode (its own check raises at construction).
+    dict(
+        qk_lookahead=True,
+        persist_decode="xcd_local",
+        **_QKLA_SCOPE,
+        num_query_heads=32,
+    ),  # ACCEPTED
+    dict(
+        qk_lookahead=True,
+        persist_decode="xcd_local",
+        **_QKLA_SCOPE,
+        num_query_heads=32,
+        o_store_width=2,
+    ),  # REJECTED: o_store_width is not read under qk_lookahead
+    # xcd_local without qk_lookahead: a plain persist_decode value.
+    dict(persist_decode="xcd_local", **_QKLA_SCOPE, num_query_heads=32),  # ACCEPTED
 ]
 
 
@@ -2096,7 +2534,7 @@ def test_v_row_pad_policy_matches_the_cfvst_swizzle_matrix(
     any tile width; 8 (no swizzle) everywhere else. This
     pins the derived values so a future edit that flips one arm updates this on purpose.
     """
-    assert _v_row_pad(head_size, dtype, block_n) == expected
+    assert _v_row_pad(head_size, dtype, block_n, False) == expected
 
 
 @pytest.mark.parametrize("block_n", [32, 64, 128])
@@ -2106,10 +2544,10 @@ def test_cfvst_swizzle_engages_at_every_block_n(block_n):
     turns off (a constant pad dropped it + wasted LDS at block_n != 64). The non-cfvst
     path stays unpadded (no swizzle)."""
     for dtype in ("fp16", "bf16"):
-        v_ldrow = block_n + _v_row_pad(128, dtype, block_n)
+        v_ldrow = block_n + _v_row_pad(128, dtype, block_n, False)
         assert v_ldrow == _v_swizzle_width(block_n), (dtype, block_n, v_ldrow)
         assert v_ldrow >= 64 and (v_ldrow & (v_ldrow - 1)) == 0, (block_n, v_ldrow)
-    assert _v_row_pad(64, "bf16", block_n) == 8
+    assert _v_row_pad(64, "bf16", block_n, False) == 8
 
 
 @pytest.mark.parametrize("block_n", [64, 32])
@@ -2129,7 +2567,7 @@ def test_cfvst_swizzle_is_emitted_in_ir_with_matching_store_read_mask(block_n):
     import re
 
     spec = _spec(head_size=128, dtype="fp16", block_n=block_n)
-    expected_mask = (block_n + _v_row_pad(128, "fp16", block_n)) // 4 - 1
+    expected_mask = (block_n + _v_row_pad(128, "fp16", block_n, False)) // 4 - 1
 
     def _swz_masks(ir):
         consts = {int(c) for c in re.findall(r"\band i32 [^,]+, (\d+)", ir)}
@@ -2312,8 +2750,11 @@ def test_dispatch_applies_gfx942_waves_per_eu_and_leaves_gfx950_alone():
     assertion. Both are exercised here precisely because they are now two functions:
     the guard is that they stayed different in the intended direction only.
     """
-    from dispatch.attention import AttentionRequest
-    from dispatch.attention import attention_tuning_spec, tuning_spec_with_knobs
+    from dispatch.attention import (
+        AttentionRequest,
+        attention_tuning_spec,
+        tuning_spec_with_knobs,
+    )
 
     def _dense_spec(req, **knobs):
         if knobs:
@@ -2430,8 +2871,11 @@ def test_dispatch_ships_the_padded_d64_path_without_restating_the_pad():
     duplicate that collapsing ``d64_kpad`` into ``lds_k_group_pad`` removed, and would
     let the two drift. gfx950's own factory is exercised alongside to pin that this
     branch changed nothing for it."""
-    from dispatch.attention import AttentionRequest
-    from dispatch.attention import attention_tuning_spec, tuning_spec_with_knobs
+    from dispatch.attention import (
+        AttentionRequest,
+        attention_tuning_spec,
+        tuning_spec_with_knobs,
+    )
 
     def _dense_spec(req, **knobs):
         if knobs:
@@ -2547,6 +2991,7 @@ _CODEGEN_KNOB_DEFAULTS = {
     "pv_priority": 0,
     "pv_sched_fence_mask": None,
     "causal_diag_split": False,
+    "qk_lookahead": False,
 }
 _CODEGEN_KNOB_TOKENS = (
     "_kdb1",
@@ -2557,6 +3002,7 @@ _CODEGEN_KNOB_TOKENS = (
     "_prio",
     "_fence",
     "_dsplit",
+    "_qkla",
 )
 
 
@@ -2714,10 +3160,13 @@ def test_persistent_builds_for_both_decodes(dtype, d, decode):
     work-decode order. The decode is a build-time (Python) branch, so each must emit;
     GPU numeric correctness (the decode bijection) is verified in the live cohort."""
     spec = _spec(
-        head_size=d,
-        dtype=dtype,
-        persistent=True,
-        **{"num_persistent": 228, **_decode_kw(decode)},
+        **{
+            "head_size": d,
+            "dtype": dtype,
+            "persistent": True,
+            "num_persistent": 228,
+            **_decode_kw(decode),
+        }
     )
     ok, why = supports_attention_dense(spec, arch="gfx942")
     assert ok, why
@@ -2766,6 +3215,7 @@ _EXPECTED_FASTDIV_DIVISORS = {
     "hkv_major": ("batch", "gqa", "nqb"),
     "hq_minor_swz": ("nqb", "num_query_heads", "gqa"),
     "qb_major": ("batch", "num_query_heads", "gqa"),
+    "xcd_local": ("nqb", "num_query_heads", "gqa"),
 }
 
 
@@ -2779,9 +3229,9 @@ def _fastdiv(n: int, magic_i32: int, shift: int) -> int:
 def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
     """The persistent kernarg ABI is the five shape params, then one
     ``<divisor>_magic`` / ``<divisor>_shift`` i32 pair per divisor of the RESOLVED
-    decode order -- in the signature, in the built kernel's params and in the
-    runtime args, all in one order. A skew mis-binds kernargs and corrupts results on
-    GPU only.
+    decode order, then the 12 stride i32s -- in the signature, in the built
+    kernel's params and in the runtime args, all in one order. A skew mis-binds
+    kernargs and corrupts results on GPU only.
 
     The values are checked two ways: equal to
     :func:`rocke.helpers.magic_division.calculate_magic_numbers` for the divisor (magic
@@ -2794,13 +3244,16 @@ def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
     from rocke.helpers.magic_division import calculate_magic_numbers
 
     nqb = 14 if decode == "hq_minor_swz" else 13
+    hq = 40
     spec = _persistent_spec(
-        batch=3,
-        seqlen_q=nqb * _BLOCK_M,
-        seqlen_kv=4096,
-        num_query_heads=40,
-        num_kv_heads=8,
-        **_decode_kw(decode),
+        **{
+            **_decode_kw(decode),
+            "batch": 3,
+            "seqlen_q": nqb * _BLOCK_M,
+            "seqlen_kv": 4096,
+            "num_query_heads": hq,
+            "num_kv_heads": 8,
+        }
     )
     assert supports_attention_dense(spec, arch="gfx942")[0]
     divisors = _EXPECTED_FASTDIV_DIVISORS[decode]
@@ -2808,16 +3261,19 @@ def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
     pairs = tuple(f"{d}_{p}" for d in divisors for p in ("magic", "shift"))
     assert spec.runtime_kernarg_fields == spec.runtime_param_fields + pairs
 
+    # The strides are not shape kernargs of the spec: they follow them.
+    abi = spec.runtime_kernarg_fields + DENSE_STRIDE_NAMES
     head = ("q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale")
     sig = attention_dense_signature(spec)
-    assert tuple(p["name"] for p in sig) == head + spec.runtime_kernarg_fields
+    assert tuple(p["name"] for p in sig) == head + abi
     assert all(p["type"] == "i32" for p in sig[len(head) :])
     kd = build_attention_dense(spec, arch="gfx942")
-    assert tuple(p.name for p in kd.params) == head + spec.runtime_kernarg_fields
+    assert tuple(p.name for p in kd.params) == head + abi
 
     args = attention_dense_runtime_args(spec)
-    assert tuple(args) == spec.runtime_kernarg_fields
-    value = {"batch": 3, "num_query_heads": 40, "gqa": 5, "nqb": nqb}
+    assert tuple(args) == abi
+    assert {n: args[n] for n in DENSE_STRIDE_NAMES} == packed_launch_strides(spec)
+    value = {"batch": 3, "num_query_heads": hq, "gqa": hq // 8, "nqb": nqb}
     for d in divisors:
         magic, shift = calculate_magic_numbers(value[d])
         assert -(1 << 31) <= args[f"{d}_magic"] < (1 << 31), "magic must fit an i32"
@@ -2830,12 +3286,16 @@ def test_persistent_kernarg_abi_carries_the_fastdiv_pairs(decode):
 
 def test_non_persistent_kernarg_abi_has_no_fastdiv_pairs():
     """The default grid divides once per CTA, so its ABI is exactly the shape
-    params -- a stray fast-division pair there would shift nothing in the body but
-    would be a kernarg the launcher fills and the kernel never declared."""
+    params followed by the 12 stride i32s -- a stray fast-division pair there would
+    shift nothing in the body but would be a kernarg the launcher fills and the
+    kernel never declared."""
     spec = _spec(head_size=128, dtype="fp16")
     assert spec.fastdiv_divisors == ()
     assert spec.runtime_kernarg_fields == spec.runtime_param_fields
-    assert tuple(attention_dense_runtime_args(spec)) == spec.runtime_param_fields
+    assert (
+        tuple(attention_dense_runtime_args(spec))
+        == spec.runtime_param_fields + DENSE_STRIDE_NAMES
+    )
 
 
 def test_auto_persist_decode_keys_on_the_resolved_order():
@@ -2908,8 +3368,11 @@ def test_dispatch_persistent_auto_turns_on_for_d128_only():
     batch (num_persistent defaulted to 304), and stays off at D64. The
     ``persistent`` knob is honored; gfx950 keeps its 256 default and is otherwise
     untouched."""
-    from dispatch.attention import AttentionRequest
-    from dispatch.attention import attention_tuning_spec, tuning_spec_with_knobs
+    from dispatch.attention import (
+        AttentionRequest,
+        attention_tuning_spec,
+        tuning_spec_with_knobs,
+    )
 
     def _dense_spec(req, **knobs):
         if knobs:

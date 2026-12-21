@@ -198,9 +198,8 @@ _imp(
         "sig_scalar",
         "MANIFEST_SCHEMA",
         "make_simple_op_manifest",
-        "NUM_XCDS_MI300X",
-        "NUM_XCDS_MI325X",
-        "NUM_XCDS_MI350X",
+        "NUM_XCDS_GFX942",
+        "NUM_XCDS_GFX950",
         "SuperTileSwizzleResult",
         "chiplet_aware_super_tile",
         "chiplet_aware_super_tile_dynamic",
@@ -209,6 +208,8 @@ _imp(
         "chiplet_transform_chunked_runtime",
         "super_tile_swizzle",
         "super_tile_swizzle_dynamic",
+        "xcd_remap",
+        "xcd_remap_plane",
         "Autotuner",
         "AutotuneConfig",
         "AutotuneKey",
@@ -217,7 +218,11 @@ _imp(
         "make_autotune_key",
         "spec_replace",
         "compile_fn",
+        "compile_graph",
         "explain_fn",
+        "explain_graph",
+        "TracedGraph",
+        "TracedNode",
         "fuse_matmul_bias_relu",
         "EpilogueOp",
         "BiasAdd",
@@ -263,12 +268,12 @@ _imp(
         "LdsLayout",
         "TransposeLdsReader",
         "QDType",
-        "QUANT_MAX_ABS",
         "dequantize_scalar_to_f32",
         "ir_to_qdtype",
         "quant_ir_type",
         "quant_max_abs",
         "quantize_scalar_f32",
+        "quantize_prescaled_f32",
     ],
 )
 
@@ -304,14 +309,6 @@ _imp(
         "GroupedGemmSpec",
         "build_grouped_gemm",
         "grouped_gemm_problems",
-        "ConvProblem",
-        "ImplicitGemmConvSpec",
-        "build_implicit_gemm_conv",
-        "DirectConvProblem",
-        "DirectConv16cSpec",
-        "build_direct_conv_16c",
-        "DirectConv4cSpec",
-        "build_direct_conv_4c",
         "ElementwiseSpec",
         "build_elementwise",
         "Reduce2DSpec",
@@ -591,18 +588,6 @@ check("optimize_kernel CSE", t_passes)
 
 section("specs build + lower (LLVM / HIP / CK Tile)")
 
-from kernels.common.conv_implicit_gemm import (
-    ConvProblem,
-    ImplicitGemmConvSpec,
-    build_implicit_gemm_conv,
-)
-from kernels.common.conv_direct_grouped import (
-    DirectConvProblem,
-    DirectConv16cSpec,
-    DirectConv4cSpec,
-    build_direct_conv_16c,
-    build_direct_conv_4c,
-)
 from rocke.instances import (
     TileSpec,
     TraitSpec,
@@ -626,7 +611,6 @@ from rocke.instances import (
 from rocke.core.lower_cktile import (
     lower_spec_to_cktile,
     lower_universal_gemm_to_cktile,
-    lower_implicit_gemm_conv_to_cktile,
 )
 
 
@@ -660,49 +644,10 @@ gemm_out = check(
 )
 
 
-def t_conv_spec() -> None:
-    spec = ImplicitGemmConvSpec(
-        problem=ConvProblem(
-            N=8, Hi=56, Wi=56, C=64, K=64, Y=3, X=3, sH=1, sW=1, pH=1, pW=1, dH=1, dW=1
-        ),
-        tile_m=64,
-        tile_n=64,
-        tile_k=64,
-        warp_m=2,
-        warp_n=2,
-        warp_tile_m=32,
-        warp_tile_n=32,
-        warp_tile_k=16,
-        pipeline="mem",
-        epilogue="cshuffle",
-    )
-    kernel = build_implicit_gemm_conv(spec)
-    print_ir(kernel)
-    lower_kernel_to_llvm(kernel, arch="gfx950")
-    lower_kernel_to_hip(kernel)
-    lower_spec_to_cktile(spec)
-    lower_implicit_gemm_conv_to_cktile(spec)
-
-
-check("ImplicitGemmConvSpec: build + print_ir + LLVM + HIP + CK Tile", t_conv_spec)
-
-
-def t_direct_conv() -> None:
-    # DirectConvProblem(N, H, W, groups, cpg, kpg, KH=3, KW=3, PAD=1, stride=1)
-    # The 16c spec's default BLOCK_GROUPS=8; use groups=16 so divisibility holds.
-    p16 = DirectConvProblem(
-        N=8, H=56, W=56, groups=16, cpg=16, kpg=16, KH=3, KW=3, PAD=1, stride=1
-    )
-    s16 = DirectConv16cSpec(problem=p16)
-    lower_kernel_to_llvm(build_direct_conv_16c(s16), arch="gfx950")
-    p4 = DirectConvProblem(
-        N=8, H=56, W=56, groups=64, cpg=4, kpg=4, KH=3, KW=3, PAD=1, stride=1
-    )
-    s4 = DirectConv4cSpec(problem=p4)
-    lower_kernel_to_llvm(build_direct_conv_4c(s4), arch="gfx950")
-
-
-check("DirectConv16cSpec + DirectConv4cSpec: build + LLVM", t_direct_conv)
+# NOTE: convolution (kernels.*) doc verification -- the ImplicitGemmConvSpec and
+# DirectConv16cSpec/4cSpec build + lower checks -- has moved to
+# library/tests/test_verify_dsl_docs_conv.py, beside the doc it verifies
+# (library/kernels/conv/docs/convolution.md).
 
 
 def t_smallops() -> None:
@@ -778,7 +723,6 @@ check("BatchedGemmSpec + GroupedGemmSpec: build + LLVM", t_batched_grouped)
 section("quantization")
 
 from rocke.helpers import (
-    QUANT_MAX_ABS,
     quant_ir_type,
     quant_max_abs,
     ir_to_qdtype,
@@ -789,17 +733,18 @@ from rocke.helpers import (
 
 def t_quant() -> None:
     # The QDType "values" are plain strings.
-    assert quant_max_abs("fp8e4m3") == 448.0
-    assert quant_max_abs("bf8e5m2") == 57344.0
-    assert quant_max_abs("i8") == 127.0
-    assert QUANT_MAX_ABS["fp8e4m3"] == 448.0
+    assert quant_max_abs("fp8e4m3", arch="gfx950") == 448.0
+    assert quant_max_abs("fp8e4m3", arch="gfx942") == 240.0
+    assert quant_max_abs("bf8e5m2", arch="gfx950") == 57344.0
+    assert quant_max_abs("i8", arch="gfx950") == 127.0
     assert quant_ir_type("fp8e4m3").name == "fp8e4m3"
-    # round-trip via IR. quantize_scalar_f32 expects keyword inv_scale + qdtype.
+    # round-trip via IR. quantize_scalar_f32 expects keyword inv_scale, qdtype
+    # and arch.
     b = builder("t_quant")
     f = b.const_f32(0.5)
     inv_scale = b.const_f32(1.0)
     scale = b.const_f32(1.0)
-    q = quantize_scalar_f32(b, f, inv_scale=inv_scale, qdtype="fp8e4m3")
+    q = quantize_scalar_f32(b, f, inv_scale=inv_scale, qdtype="fp8e4m3", arch="gfx950")
     dequantize_scalar_to_f32(b, q, scale=scale)
     lower_kernel_to_llvm(b.kernel, arch="gfx950")
     assert ir_to_qdtype(quant_ir_type("fp8e4m3")) == "fp8e4m3"
@@ -815,21 +760,22 @@ check("QDType/quant_*/quantize round-trip", t_quant)
 section("chiplet")
 
 from rocke.helpers import (
-    NUM_XCDS_MI300X,
-    NUM_XCDS_MI325X,
-    NUM_XCDS_MI350X,
+    NUM_XCDS_GFX942,
+    NUM_XCDS_GFX950,
     chiplet_transform_chunked,
     chiplet_transform_chunked_runtime,
+    xcd_remap,
 )
 
 
 def t_chiplet() -> None:
-    assert NUM_XCDS_MI300X == 8 == NUM_XCDS_MI325X == NUM_XCDS_MI350X
+    assert NUM_XCDS_GFX942 == 8 == NUM_XCDS_GFX950
     b = builder("t_chiplet")
     wgid = b.block_id_x()
     chiplet_transform_chunked(b, wgid, num_wgs=512, num_xcds=8, chunk_size=64)
     n = b.param("n_wgs", I32)
     chiplet_transform_chunked_runtime(b, wgid, num_wgs=n, num_xcds=8)
+    xcd_remap(b, wgid, num_wgs=n, num_xcds=8, mode="contiguous")
     lower_kernel_to_llvm(b.kernel, arch="gfx950")
 
 
@@ -1485,37 +1431,8 @@ def t_sync_helpers() -> None:
 check("no_fence + sync/release helpers callable", t_sync_helpers)
 
 
-# =============================================================================
-# Implicit-GEMM conv end-to-end (GPU)
-# =============================================================================
-
-section("implicit-GEMM conv end-to-end")
-
-
-def t_implicit_conv_e2e() -> None:
-    spec = ImplicitGemmConvSpec(
-        problem=ConvProblem(
-            N=8, Hi=56, Wi=56, C=64, K=64, Y=3, X=3, sH=1, sW=1, pH=1, pW=1, dH=1, dW=1
-        ),
-        tile_m=64,
-        tile_n=64,
-        tile_k=64,
-        warp_m=2,
-        warp_n=2,
-        warp_tile_m=32,
-        warp_tile_n=32,
-        warp_tile_k=16,
-        pipeline="mem",
-        epilogue="cshuffle",
-    )
-    kernel = build_implicit_gemm_conv(spec)
-    art = compile_kernel(kernel)
-    assert art.hsaco_bytes > 0
-    # Don't allocate / launch (the README/run_manifest path handles that).
-    # The static build alone proves the IR + LLVM + comgr path.
-
-
-check("implicit-GEMM conv: build + LLVM + comgr", t_implicit_conv_e2e)
+# NOTE: the implicit-GEMM conv build + comgr check has moved to
+# library/tests/test_verify_dsl_docs_conv.py.
 
 
 # =============================================================================

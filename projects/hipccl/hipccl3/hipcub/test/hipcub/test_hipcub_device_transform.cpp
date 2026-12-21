@@ -92,7 +92,7 @@ struct NonCopyable
 static_assert(std::is_same_v<std::invoke_result_t<DoubleIt<int32_t>, int32_t>, int32_t>);
 
 // Params for tests
-template<class InputType, class UnaryOp = DoubleIt<InputType>, bool UseGraphs = false>
+template<class InputType, class UnaryOp = DoubleIt<InputType>>
 struct HipcubDeviceTransformParams
 {
     using input_type                 = InputType;
@@ -171,6 +171,415 @@ TYPED_TEST(HipcubDeviceTransformTests, Transform)
     }
 }
 
+TYPED_TEST(HipcubDeviceTransformTests, EnvTransform)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using input_type  = typename TestFixture::input_type;
+    using output_type = typename TestFixture::output_type;
+    using unary_op    = typename TestFixture::unary_op;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<input_type> h_input
+                = test_utils::get_random_data<input_type>(size, 1, 100, seed_value);
+            std::vector<output_type> h_output(size);
+
+            // Device pointers
+            input_type*  d_input;
+            output_type* d_output;
+
+            // Allocate memory
+            size_t num_input_bytes  = size * sizeof(input_type);
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_input, num_input_bytes));
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Prepare input
+            HIP_CHECK(hipMemcpy(d_input, h_input.data(), num_input_bytes, hipMemcpyHostToDevice));
+
+            // Do the thing
+            HIP_CHECK(hipcub::DeviceTransform::Transform(d_input, d_output, size, unary_op{}));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                ASSERT_EQ(unary_op{}(h_input[i]), h_output[i]);
+            }
+
+            HIP_CHECK(hipFree(d_input));
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
+template<class T>
+struct predicate_t
+{
+    __host__ __device__
+    auto operator()(const T& value) -> bool
+    {
+        if(value > T{10})
+        {
+            return true;
+        }
+        return false;
+    }
+};
+
+TYPED_TEST(HipcubDeviceTransformTests, TransformIf)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using input_type  = typename TestFixture::input_type;
+    using output_type = input_type;
+    using unary_op    = typename TestFixture::unary_op;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            hipStream_t stream = hipStreamDefault;
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<input_type> h_input
+                = test_utils::get_random_data<input_type>(size, 1, 100, seed_value);
+            std::vector<output_type> h_output(size);
+            auto                     predicate    = predicate_t<input_type>{};
+            auto                     transform_op = unary_op{};
+
+            // Device pointers
+            input_type*  d_input;
+            output_type* d_output;
+
+            // Allocate memory
+            size_t num_input_bytes  = size * sizeof(input_type);
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_input, num_input_bytes));
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Prepare input
+            HIP_CHECK(hipMemcpy(d_input, h_input.data(), num_input_bytes, hipMemcpyHostToDevice));
+
+            // Prepare output, TransformIf should not write to output if predicate is false
+            HIP_CHECK(hipMemcpy(d_output, h_input.data(), num_input_bytes, hipMemcpyHostToDevice));
+
+            // Do the thing
+            HIP_CHECK(hipcub::DeviceTransform::TransformIf(d_input,
+                                                           d_output,
+                                                           size,
+                                                           predicate,
+                                                           transform_op,
+                                                           stream));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                const auto h_input_val = h_input[i];
+                const auto expected
+                    = predicate(h_input_val) ? transform_op(h_input_val) : h_input_val;
+                ASSERT_EQ(expected, h_output[i]) << "where index = " << i;
+            }
+
+            HIP_CHECK(hipFree(d_input));
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
+TYPED_TEST(HipcubDeviceTransformTests, EnvTransformIf)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using input_type  = typename TestFixture::input_type;
+    using output_type = input_type;
+    using unary_op    = typename TestFixture::unary_op;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<input_type> h_input
+                = test_utils::get_random_data<input_type>(size, 1, 100, seed_value);
+            std::vector<output_type> h_output(size);
+            auto                     predicate    = predicate_t<input_type>{};
+            auto                     transform_op = unary_op{};
+
+            // Device pointers
+            input_type*  d_input;
+            output_type* d_output;
+
+            // Allocate memory
+            size_t num_input_bytes  = size * sizeof(input_type);
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_input, num_input_bytes));
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Prepare input
+            HIP_CHECK(hipMemcpy(d_input, h_input.data(), num_input_bytes, hipMemcpyHostToDevice));
+
+            // Prepare output, TransformIf should not write to output if predicate is false
+            HIP_CHECK(hipMemcpy(d_output, h_input.data(), num_input_bytes, hipMemcpyHostToDevice));
+
+            // Do the thing
+            HIP_CHECK(hipcub::DeviceTransform::TransformIf(d_input,
+                                                           d_output,
+                                                           size,
+                                                           predicate,
+                                                           transform_op));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                const auto h_input_val = h_input[i];
+                const auto expected
+                    = predicate(h_input_val) ? transform_op(h_input_val) : h_input_val;
+                ASSERT_EQ(expected, h_output[i]) << "where index = " << i;
+            }
+
+            HIP_CHECK(hipFree(d_input));
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
+template<class T>
+struct generate_op
+{
+    T        value;
+    __device__ __host__
+    inline T operator()() const
+    {
+        return T(value);
+    }
+};
+
+TYPED_TEST(HipcubDeviceTransformTests, Generate)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using output_type = typename TestFixture::output_type;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            hipStream_t stream = hipStreamDefault;
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<output_type> h_output(size);
+            const output_type value = test_utils::get_random_value<output_type>(1, 100, seed_value);
+
+            // Device pointers
+            output_type* d_output;
+
+            // Allocate memory
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Do the thing
+            HIP_CHECK(hipcub::DeviceTransform::Generate(d_output,
+                                                        size,
+                                                        generate_op<output_type>{value},
+                                                        stream));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                ASSERT_EQ(value, h_output[i]);
+            }
+
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
+TYPED_TEST(HipcubDeviceTransformTests, EnvGenerate)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using output_type = typename TestFixture::output_type;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<output_type> h_output(size);
+            const output_type value = test_utils::get_random_value<output_type>(1, 100, seed_value);
+
+            // Device pointers
+            output_type* d_output;
+
+            // Allocate memory
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Do the thing
+            HIP_CHECK(
+                hipcub::DeviceTransform::Generate(d_output, size, generate_op<output_type>{value}));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                ASSERT_EQ(value, h_output[i]);
+            }
+
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
+TYPED_TEST(HipcubDeviceTransformTests, Fill)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using output_type = typename TestFixture::output_type;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            hipStream_t stream = hipStreamDefault;
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<output_type> h_output(size);
+            const output_type value = test_utils::get_random_value<output_type>(1, 100, seed_value);
+
+            // Device pointers
+            output_type* d_output;
+
+            // Allocate memory
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Do the thing
+            HIP_CHECK(hipcub::DeviceTransform::Fill(d_output, size, value, stream));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                ASSERT_EQ(value, h_output[i]);
+            }
+
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
+TYPED_TEST(HipcubDeviceTransformTests, EnvFill)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using output_type = typename TestFixture::output_type;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<output_type> h_output(size);
+            const output_type value = test_utils::get_random_value<output_type>(1, 100, seed_value);
+
+            // Device pointers
+            output_type* d_output;
+
+            // Allocate memory
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Do the thing
+            HIP_CHECK(hipcub::DeviceTransform::Fill(d_output, size, value));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                ASSERT_EQ(value, h_output[i]);
+            }
+
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
 TYPED_TEST(HipcubDeviceTransformTests, TransformAddrStableNonCopyable)
 {
     int device_id = test_common_utils::obtain_device_from_ctest();
@@ -216,6 +625,65 @@ TYPED_TEST(HipcubDeviceTransformTests, TransformAddrStableNonCopyable)
                                                                                 size,
                                                                                 unary_op{},
                                                                                 stream));
+
+            // Fetch output
+            HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
+
+            // Check output
+            for(size_t i = 0; i < size; ++i)
+            {
+                ASSERT_EQ(unary_op{}(h_input[i]), h_output[i]);
+            }
+
+            HIP_CHECK(hipFree(d_input));
+            HIP_CHECK(hipFree(d_output));
+        }
+    }
+}
+
+TYPED_TEST(HipcubDeviceTransformTests, EnvTransformAddrStableNonCopyable)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using input_type  = typename TestFixture::input_type;
+    using output_type = typename TestFixture::output_type;
+    using unary_op    = DoubleIt<NonCopyable<input_type>>;
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_t size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            // Generate data
+            std::vector<input_type> h_input
+                = test_utils::get_random_data<input_type>(size, 1, 100, seed_value);
+            std::vector<output_type> h_output(size);
+
+            // Device pointers
+            NonCopyable<input_type>*  d_input;
+            NonCopyable<output_type>* d_output;
+
+            // Allocate memory
+            size_t num_input_bytes  = size * sizeof(input_type);
+            size_t num_output_bytes = size * sizeof(output_type);
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_input, num_input_bytes));
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_output, num_output_bytes));
+
+            // Prepare input
+            HIP_CHECK(hipMemcpy(d_input, h_input.data(), num_input_bytes, hipMemcpyHostToDevice));
+
+            // Do the thing
+            HIP_CHECK(hipcub::DeviceTransform::TransformStableArgumentAddresses(d_input,
+                                                                                d_output,
+                                                                                size,
+                                                                                unary_op{}));
 
             // Fetch output
             HIP_CHECK(hipMemcpy(h_output.data(), d_output, num_output_bytes, hipMemcpyDeviceToHost))
@@ -290,4 +758,95 @@ TYPED_TEST(HipcubDeviceTransformTests, TransformAddrStablePointerDiff)
             HIP_CHECK(hipFree(d_output));
         }
     }
+}
+
+template<class T>
+struct flag_expected_op_t
+{
+    bool* d_flag;
+    T     expected;
+    T     expected_above_limit;
+
+    HIPCUB_DEVICE
+    auto  operator()(const T& value) -> int
+    {
+        if(value == expected)
+        {
+            d_flag[0] = true;
+        }
+        if(value == expected_above_limit)
+        {
+            d_flag[1] = true;
+        }
+        return 0;
+    }
+};
+
+void test_large_indices()
+{
+    const int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T             = size_t;
+    using InputIterator = test_utils::counting_iterator<T>;
+
+    hipStream_t stream = 0; // default
+
+    for(size_t seed_index = 0; seed_index < random_seeds_count + seed_size; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(const auto size : test_utils::get_large_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            const InputIterator input{0};
+            auto                output = test_utils::make_discard_iterator();
+
+            // Using char instead of bool here, since C++ vectors pack bools in single bits
+            std::vector<char> flags           = {false, false};
+            size_t            num_flags_bytes = flags.size() * sizeof(char);
+            char*             d_flag;
+            HIP_CHECK(test_common_utils::hipMallocHelper(&d_flag, num_flags_bytes));
+            HIP_CHECK(hipMemcpy(d_flag, flags.data(), num_flags_bytes, hipMemcpyHostToDevice));
+
+            const auto expected = test_utils::get_random_value<T>(0, size - 1, seed_value);
+            const auto limit    = std::numeric_limits<unsigned int>::max();
+            const auto expected_above_limit
+                = size - 1 > limit ? test_utils::get_random_value<T>(limit, size - 1, seed_value)
+                                   : size - 1;
+
+            SCOPED_TRACE(testing::Message() << "expected = " << expected);
+            SCOPED_TRACE(testing::Message() << "expected_above_limit = " << expected_above_limit);
+
+            const auto flag_expected
+                = flag_expected_op_t<T>{(bool*)d_flag, expected, expected_above_limit};
+
+            // Run
+            HIP_CHECK(
+                hipcub::DeviceTransform::Transform(input, output, size, flag_expected, stream));
+
+            HIP_CHECK(hipGetLastError());
+            HIP_CHECK(hipDeviceSynchronize());
+
+            // Copy output to host
+            HIP_CHECK(hipMemcpy(flags.data(), d_flag, num_flags_bytes, hipMemcpyDeviceToHost))
+
+            ASSERT_TRUE(flags[0]);
+            ASSERT_TRUE(flags[1]);
+        }
+    }
+}
+
+TEST(RocprimDeviceTransformTests, LargeIndices)
+{
+#if HAS_VALGRIND_H
+    //Disable large tests to reduce valgrind run time
+    if(RUNNING_ON_VALGRIND)
+        GTEST_SKIP() << "Skipping LargeIndices test under Valgrind";
+#endif // HAS_VALGRIND_H
+    test_large_indices();
 }

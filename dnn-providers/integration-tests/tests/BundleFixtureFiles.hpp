@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <hipdnn_data_sdk/types.hpp>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -45,9 +46,12 @@ inline void writeMetadata(const std::filesystem::path& dir, const std::string& n
         << R"({"format_version": 1, "operation": "BatchnormInference"})";
 }
 
+/// `outputDataType` is y's JSON data type. A y of any type other than "float" has an
+/// all-zero golden, one byte per element, which is 0 in every fp8 format.
 inline void writeBundleFiles(const std::filesystem::path& dir,
                              const std::string& name,
-                             bool includeGoldenOutput)
+                             bool includeGoldenOutput,
+                             const std::string& outputDataType = "float")
 {
     std::filesystem::create_directories(dir);
     std::ofstream(dir / (name + ".json"))
@@ -66,7 +70,9 @@ inline void writeBundleFiles(const std::filesystem::path& dir,
            R"({"name": "", "uid": 4, "strides": [3, 1, 1, 1], "dims": [1, 3, 1, 1], )"
            R"("data_type": "float", "virtual": false}, )"
            R"({"name": "", "uid": 5, "strides": [60, 20, 5, 1], "dims": [2, 3, 4, 5], )"
-           R"("data_type": "float", "virtual": false}], "io_data_type": "float", )"
+           R"("data_type": ")"
+        << outputDataType
+        << R"(", "virtual": false}], "io_data_type": "float", )"
            R"("compute_data_type": "float", "intermediate_data_type": "float", "name": ""})";
 
     writeMetadata(dir, name);
@@ -85,9 +91,17 @@ inline void writeBundleFiles(const std::filesystem::path& dir,
     writeFloatBin(3, 3, 0.0f); // scale
     writeFloatBin(4, 3, 0.0f); // bias
 
-    if(includeGoldenOutput)
+    if(includeGoldenOutput && outputDataType == "float")
     {
         writeFloatBin(K_OUTPUT_UID, K_OUTPUT_ELEMS, K_OUTPUT_VALUE); // y (golden)
+    }
+    else if(includeGoldenOutput)
+    {
+        const std::vector<uint8_t> zeros(K_OUTPUT_ELEMS, 0);
+        std::ofstream out(basePath + ".tensor" + std::to_string(K_OUTPUT_UID) + ".bin",
+                          std::ios::binary);
+        out.write(reinterpret_cast<const char*>(zeros.data()),
+                  static_cast<std::streamsize>(zeros.size()));
     }
 }
 
@@ -178,13 +192,16 @@ constexpr int64_t K_SDPA_SEQ_LEN_KV_UID = 8;
 /// which then give every ragged tensor its per-batch lengths. `indexType` is the data type
 /// of the offset and seq_len tensors. With `raggedStats` false, Stats is a dense tensor of
 /// the `stats` dims and strides and the graph has no Stats offset tensor. With `raggedKv`
-/// false, K and V are dense tensors of the `qkvo` dims and strides.
+/// false, K and V are dense tensors of the `qkvo` dims and strides. When `useCuSeqLen` is true,
+/// `seqLen` holds the B+1 cumulative lengths and is attached to `cu_seq_len_q_tensor_uid` and
+/// `cu_seq_len_kv_tensor_uid` instead of `seq_len_q_tensor_uid` / `seq_len_kv_tensor_uid`.
 inline nlohmann::json raggedSdpaGraph(const RaggedLayout& qkvo,
                                       const RaggedLayout& stats,
                                       const std::vector<int32_t>& seqLen = {},
                                       const std::string& indexType = "int32",
                                       bool raggedStats = true,
-                                      bool raggedKv = true)
+                                      bool raggedKv = true,
+                                      bool useCuSeqLen = false)
 {
     using nlohmann::json;
     const bool hasSeqLen = !seqLen.empty();
@@ -192,31 +209,29 @@ inline nlohmann::json raggedSdpaGraph(const RaggedLayout& qkvo,
     json inputs = {{"q_tensor_uid", K_SDPA_Q_UID},
                    {"k_tensor_uid", K_SDPA_K_UID},
                    {"v_tensor_uid", K_SDPA_V_UID}};
-    for(const char* key : {"attn_mask_tensor_uid",
-                           "scale_tensor_uid",
-                           "seq_len_q_tensor_uid",
-                           "seq_len_kv_tensor_uid",
-                           "seed_tensor_uid",
-                           "offset_tensor_uid",
-                           "dropout_mask_tensor_uid",
-                           "dropout_scale_tensor_uid",
-                           "page_table_k_tensor_uid",
-                           "page_table_v_tensor_uid",
-                           "block_mask_tensor_uid",
-                           "sink_token_tensor_uid",
-                           "descale_q_tensor_uid",
-                           "descale_k_tensor_uid",
-                           "descale_v_tensor_uid",
-                           "descale_s_tensor_uid",
-                           "scale_s_tensor_uid",
-                           "scale_o_tensor_uid"})
+    for(const char* key :
+        {"attn_mask_tensor_uid",     "scale_tensor_uid",        "seq_len_q_tensor_uid",
+         "seq_len_kv_tensor_uid",    "cu_seq_len_q_tensor_uid", "cu_seq_len_kv_tensor_uid",
+         "seed_tensor_uid",          "offset_tensor_uid",       "dropout_mask_tensor_uid",
+         "dropout_scale_tensor_uid", "page_table_k_tensor_uid", "page_table_v_tensor_uid",
+         "block_mask_tensor_uid",    "sink_token_tensor_uid",   "descale_q_tensor_uid",
+         "descale_k_tensor_uid",     "descale_v_tensor_uid",    "descale_s_tensor_uid",
+         "scale_s_tensor_uid",       "scale_o_tensor_uid"})
     {
         inputs[key] = nullptr;
     }
     if(hasSeqLen)
     {
-        inputs["seq_len_q_tensor_uid"] = K_SDPA_SEQ_LEN_Q_UID;
-        inputs["seq_len_kv_tensor_uid"] = K_SDPA_SEQ_LEN_KV_UID;
+        if(useCuSeqLen)
+        {
+            inputs["cu_seq_len_q_tensor_uid"] = K_SDPA_SEQ_LEN_Q_UID;
+            inputs["cu_seq_len_kv_tensor_uid"] = K_SDPA_SEQ_LEN_KV_UID;
+        }
+        else
+        {
+            inputs["seq_len_q_tensor_uid"] = K_SDPA_SEQ_LEN_Q_UID;
+            inputs["seq_len_kv_tensor_uid"] = K_SDPA_SEQ_LEN_KV_UID;
+        }
     }
 
     json outputs = {{"o_tensor_uid", K_SDPA_O_UID}, {"stats_tensor_uid", K_SDPA_STATS_UID}};
@@ -523,10 +538,12 @@ inline std::shared_ptr<IntegrationTestBundle> loadWrittenBundle(const std::files
 /// Writes the bundle under `parentDir/name` and loads it.
 inline std::shared_ptr<IntegrationTestBundle> loadBundle(const std::filesystem::path& parentDir,
                                                          const std::string& name,
-                                                         bool includeGoldenOutput)
+                                                         bool includeGoldenOutput,
+                                                         const std::string& outputDataType
+                                                         = "float")
 {
     const auto dir = parentDir / name;
-    writeBundleFiles(dir, name, includeGoldenOutput);
+    writeBundleFiles(dir, name, includeGoldenOutput, outputDataType);
     return loadWrittenBundle(dir, name);
 }
 
@@ -536,6 +553,7 @@ struct RaggedRecipeOptions
     std::string indexType = "int32";
     bool raggedStats = true;
     bool raggedKv = true;
+    bool useCuSeqLen = false;
     /// Index tensors that get no `values` fill spec.
     std::set<int64_t> withoutValues;
     /// Keys merged into the metadata object.
@@ -543,8 +561,8 @@ struct RaggedRecipeOptions
 };
 
 /// Writes the case as a recipe bundle under `parentDir/name` and loads it: no blobs, and
-/// format_version 2 metadata whose `inputs` give each offset and seq_len tensor its exact
-/// values.
+/// format_version 2 metadata whose `inputs` give each offset and seq_len (or cu_seq_len when
+/// `options.useCuSeqLen` is true) tensor its exact values.
 inline std::shared_ptr<IntegrationTestBundle>
     writeRaggedSdpaRecipeBundle(const std::filesystem::path& parentDir,
                                 const std::string& name,
@@ -553,10 +571,27 @@ inline std::shared_ptr<IntegrationTestBundle>
 {
     const auto dir = parentDir / name;
     std::filesystem::create_directories(dir);
-    std::ofstream(dir / (name + ".json"))
-        << raggedSdpaGraph(
-               c.qkvo, c.stats, c.seqLen, options.indexType, options.raggedStats, options.raggedKv)
-               .dump();
+    std::vector<int32_t> lengthValues = c.seqLen;
+    if(options.useCuSeqLen && !c.seqLen.empty())
+    {
+        lengthValues.clear();
+        lengthValues.reserve(c.seqLen.size() + 1);
+        int32_t sum = 0;
+        lengthValues.push_back(sum);
+        for(const int32_t len : c.seqLen)
+        {
+            sum += len;
+            lengthValues.push_back(sum);
+        }
+    }
+    std::ofstream(dir / (name + ".json")) << raggedSdpaGraph(c.qkvo,
+                                                             c.stats,
+                                                             lengthValues,
+                                                             options.indexType,
+                                                             options.raggedStats,
+                                                             options.raggedKv,
+                                                             options.useCuSeqLen)
+                                                 .dump();
 
     nlohmann::json inputs = nlohmann::json::object();
     const auto addValues = [&](int64_t uid, const std::vector<int32_t>& values) {
@@ -571,10 +606,10 @@ inline std::shared_ptr<IntegrationTestBundle>
     {
         addValues(K_SDPA_STATS_OFFSET_UID, c.stats.offsets);
     }
-    if(!c.seqLen.empty())
+    if(!lengthValues.empty())
     {
-        addValues(K_SDPA_SEQ_LEN_Q_UID, c.seqLen);
-        addValues(K_SDPA_SEQ_LEN_KV_UID, c.seqLen);
+        addValues(K_SDPA_SEQ_LEN_Q_UID, lengthValues);
+        addValues(K_SDPA_SEQ_LEN_KV_UID, lengthValues);
     }
     nlohmann::json metadata
         = {{"format_version", 2}, {"operation", "SdpaFwd"}, {"seed", 7}, {"inputs", inputs}};
@@ -661,6 +696,13 @@ inline void writeOutput(VariantPack& variantPack, float value)
 {
     auto* ptr = static_cast<float*>(variantPack.at(K_OUTPUT_UID));
     std::fill(ptr, ptr + K_OUTPUT_ELEMS, value);
+}
+
+/// Fills the FP8_E4M3 output of a bundle loaded with outputDataType "fp8_e4m3".
+inline void writeFp8E4M3Output(VariantPack& variantPack, float value)
+{
+    auto* ptr = static_cast<hipdnn_data_sdk::types::fp8_e4m3*>(variantPack.at(K_OUTPUT_UID));
+    std::fill(ptr, ptr + K_OUTPUT_ELEMS, hipdnn_data_sdk::types::fp8_e4m3(value));
 }
 
 /// Fills the ragged bundle's output uid in `variantPack` with `value`.
