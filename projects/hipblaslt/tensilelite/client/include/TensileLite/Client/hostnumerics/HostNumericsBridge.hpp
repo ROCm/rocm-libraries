@@ -167,6 +167,10 @@ namespace TensileLite::Client
             return ScalarType::ComplexFloat32;
         case rocisa::DataType::ComplexDouble:
             return ScalarType::ComplexFloat64;
+        case rocisa::DataType::ComplexHalf:
+            return ScalarType::ComplexFloat16;
+        case rocisa::DataType::ComplexBFloat16:
+            return ScalarType::ComplexBFloat16;
         case rocisa::DataType::Half:
             return ScalarType::Float16;
         case rocisa::DataType::BFloat16:
@@ -206,65 +210,6 @@ namespace TensileLite::Client
         if(!result)
             throw std::runtime_error("rocisa data type has no scalar HostNumerics mapping.");
         return std::move(*result);
-    }
-
-    // ComplexHalf and ComplexBFloat16 store two 16-bit components and have no
-    // HostNumerics scalar type. The client decodes them exactly to
-    // std::complex<float> and rounds each component once when it stores them.
-    inline std::optional<rocisa::DataType> getInterleavedComplexComponentType(rocisa::DataType type)
-    {
-        switch(type)
-        {
-        case rocisa::DataType::ComplexHalf:
-            return rocisa::DataType::Half;
-        case rocisa::DataType::ComplexBFloat16:
-            return rocisa::DataType::BFloat16;
-        default:
-            return std::nullopt;
-        }
-    }
-
-    namespace hostnumerics::detail
-    {
-        template <typename Visitor>
-        decltype(auto) visitInterleavedComplexType(rocisa::DataType type, Visitor&& visitor)
-        {
-            switch(type)
-            {
-            case rocisa::DataType::ComplexHalf:
-                return visitor.template operator()<ComplexHalf>();
-            case rocisa::DataType::ComplexBFloat16:
-                return visitor.template operator()<ComplexBFloat16>();
-            default:
-                throw std::invalid_argument("Expected ComplexHalf or ComplexBFloat16.");
-            }
-        }
-    } // namespace hostnumerics::detail
-
-    inline void decodeInterleavedComplex(rocisa::DataType               type,
-                                         void const*                    source,
-                                         std::span<std::complex<float>> destination)
-    {
-        if(source == nullptr && !destination.empty())
-            throw std::runtime_error("Null interleaved complex source.");
-        hostnumerics::detail::visitInterleavedComplexType(type, [&]<typename Complex>() {
-            auto const* values = static_cast<Complex const*>(source);
-            for(size_t i = 0; i < destination.size(); ++i)
-                destination[i] = static_cast<std::complex<float>>(values[i]);
-        });
-    }
-
-    inline void encodeInterleavedComplex(rocisa::DataType                     type,
-                                         std::span<const std::complex<float>> source,
-                                         void*                                destination)
-    {
-        if(destination == nullptr && !source.empty())
-            throw std::runtime_error("Null interleaved complex destination.");
-        hostnumerics::detail::visitInterleavedComplexType(type, [&]<typename Complex>() {
-            auto* values = static_cast<Complex*>(destination);
-            for(size_t i = 0; i < source.size(); ++i)
-                values[i] = Complex(source[i]);
-        });
     }
 
     inline std::optional<roc::hostnumerics::ScalarType>
@@ -342,8 +287,10 @@ namespace TensileLite::Client
         using roc::hostnumerics::ScalarType;
 
         const ScalarType scalarType       = toHostNumericsScalarType(type);
+        // A complex type takes the tolerance of its components.
+        const ScalarType componentType    = roc::hostnumerics::scalarComponentType(scalarType);
         const double     defaultTolerance = [&] {
-            switch(scalarType)
+            switch(componentType)
             {
             case ScalarType::Float16:
                 return 0.01;
@@ -356,10 +303,8 @@ namespace TensileLite::Client
             case ScalarType::Float8E5M2Fnuz:
                 return 0.25;
             case ScalarType::Float32:
-            case ScalarType::ComplexFloat32:
                 return 0.0002;
             case ScalarType::Float64:
-            case ScalarType::ComplexFloat64:
                 return 1e-12;
             case ScalarType::Boolean:
             case ScalarType::UInt4:
@@ -380,6 +325,10 @@ namespace TensileLite::Client
             case ScalarType::E5M3:
             case ScalarType::E4M3:
                 return 0.0;
+            case ScalarType::ComplexFloat16:
+            case ScalarType::ComplexBFloat16:
+            case ScalarType::ComplexFloat32:
+            case ScalarType::ComplexFloat64:
             case ScalarType::Count:
                 break;
             }
@@ -394,10 +343,9 @@ namespace TensileLite::Client
             options.relativeTolerance          = tolerance;
             options.elementwiseToleranceModel  = ElementwiseToleranceModel::SymmetricUnitScaled;
             options.strictElementwiseTolerance = true;
-            options.arithmeticPrecision
-                = scalarType == ScalarType::Float64 || scalarType == ScalarType::ComplexFloat64
-                      ? ComparisonArithmeticPrecision::Float64
-                      : ComparisonArithmeticPrecision::Float32;
+            options.arithmeticPrecision        = componentType == ScalarType::Float64
+                                                     ? ComparisonArithmeticPrecision::Float64
+                                                     : ComparisonArithmeticPrecision::Float32;
         }
         return options;
     }
