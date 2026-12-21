@@ -6,8 +6,11 @@ The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` serve NCHW graphs by
 transposing every NCHW operand into an NHWC copy around their NHWC kernels.
 This module packages rocKE direct kernels next to those plans by their label:
 the native-NCHW families (the ``direct_nchw_*`` families of
-``kernels/conv/direct_variants.py``) and the flex families
-(``direct_fwd_flex_mfma`` / ``direct_dgrad_flex_mfma``, rocKE's NHWC
+``kernels/conv/direct_variants.py``: X, dY and Y stay NCHW; the filter is
+re-staged per call by the engines' own NCHW transposes, see
+``ConvNchwNativeGeometry.hpp``, unless the instance reads it as is: ``w_kcyx``,
+or a layout that needs no transpose and no channel padding) and the flex
+families (``direct_fwd_flex_mfma`` / ``direct_dgrad_flex_mfma``, rocKE's NHWC
 flattened-pixel MFMA kernels, which the engines run between their NCHW
 transposes, or on an NHWC graph's own tensors; see ``ConvFlexGeometry.hpp``).
 
@@ -23,7 +26,8 @@ features.
   ``direct_kernel_for_job`` of its identity's job, as rocKE's AOT cache builds it.
 * :func:`build_gfx950_conv_nchw_native_aot_split_reduce` -- the second launch
   of a split-C instance (rocKE's ``direct_split_reduce`` for the instance's
-  dtype and ``split_c``).
+  dtype and ``split_c``): native forward, the stride-1 dgrad through the
+  forward kernel, flex forward and flex dgrad.
 * :func:`build_gfx950_conv_nchw_native_aot_flex_transpose` -- the first launch
   of a flex dgrad instance that reads the transposed filter (no ``wt``).
 * :func:`nchw_native_label_reason` -- why a label cannot be packaged (None
@@ -31,8 +35,7 @@ features.
   fp16/bf16 mirror).
 
 An ``instance_id`` is a label, or ``<recipe>:<label>`` for a multi-launch
-recipe whose main kernel is the label's (:data:`RECIPES`; none is packaged
-here).
+recipe whose main kernel is the label's (:data:`RECIPES`; none is packaged yet).
 """
 
 from __future__ import annotations
@@ -88,6 +91,7 @@ NATIVE_ALGORITHMS = {
     ),
     "direct_dgrad": (
         "direct_nchw_dgrad",
+        "direct_nchw_dgrad_fprop",
         "direct_nchw_dw_dgrad",
         "direct_nchw_patch_dgrad",
     ),
@@ -100,7 +104,7 @@ NATIVE_ALGORITHMS = {
 
 
 #: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
-#: main kernel must have (none is packaged here).
+#: main kernel must have. None is packaged yet.
 RECIPES: dict[str, str] = {}
 #: A recipe whose main kernel has another algorithm in another direction.
 RECIPE_ALGORITHMS: dict[tuple[str, str], str] = {}
@@ -277,7 +281,8 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
 ) -> tuple[bool, str]:
     """hkp_pack's predicate for
     :func:`build_gfx950_conv_nchw_native_aot_split_reduce`: a packageable
-    split-C instance (native or flex forward, or flex dgrad)."""
+    split-C instance (native forward or the dgrad through it, flex forward or
+    flex dgrad)."""
     why = _spec_reason(spec, arch)
     if why:
         return False, why
@@ -285,6 +290,7 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
         return False, f"a {spec.recipe}: instance has no split-C reduction"
     if spec.identity().algorithm not in (
         "direct_nchw_fwd",
+        "direct_nchw_dgrad_fprop",
         "direct_fwd_flex_mfma",
         "direct_dgrad_flex_mfma",
     ):
@@ -326,7 +332,8 @@ def mirror_label(instance_id: str) -> str:
 def probe_spec(instance_id: str, arch: str = _ARCH):
     """The spec of ``instance_id``'s main kernel on the problem it is built for
     (the direct grid's probe)."""
-    identity = KernelIdentity.from_label(split_recipe(instance_id)[1])
+    _recipe, label = split_recipe(instance_id)
+    identity = KernelIdentity.from_label(label)
     job = direct_job_for_identity(identity)
     probe = probe_problem(
         DirectCaps(**job.caps), identity.dtype_a, identity.algorithm, job.spec_kwargs

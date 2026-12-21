@@ -44,6 +44,7 @@ __all__ = [
     "DIRECT_FWD_TAPOUTER_WMMA",
     "DIRECT_NCHW_FWD",
     "DIRECT_NCHW_DGRAD",
+    "DIRECT_NCHW_DGRAD_FPROP",
     "DIRECT_NCHW_WGRAD",
     "DIRECT_NCHW_DW_FWD",
     "DIRECT_NCHW_DW_DGRAD",
@@ -113,8 +114,9 @@ def direct_dgrad_kernarg_direction(algorithm: str) -> str:
     instance's kernargs come from: ``"fwd"``, over the transposed problem, for a
     FPROP_SINGLE algorithm (``direct_grouped_dgrad_4c``/``_fused`` and
     ``direct_dgrad_pp_mfma``: a forward pass over the transposed problem with no
-    weight-transform helpers to gate on, reading the original weights itself);
-    ``"dgrad"`` otherwise.
+    weight-transform helpers to gate on, reading the original weights itself)
+    and for :data:`DIRECT_NCHW_DGRAD_FPROP` (the same, reading the native-NCHW
+    dgrad's repacked weights); ``"dgrad"`` otherwise.
 
     The one place every reader of :data:`DIRECT_DGRAD_FPROP_SINGLE` -- the
     dispatcher's ``launch_plan_for``/``_signature``, the AOT adapter
@@ -123,7 +125,9 @@ def direct_dgrad_kernarg_direction(algorithm: str) -> str:
     independently drift on which orientation an instance's kernargs are built
     from.
     """
-    return "fwd" if algorithm in DIRECT_DGRAD_FPROP_SINGLE else "dgrad"
+    if algorithm in DIRECT_DGRAD_FPROP_SINGLE or algorithm == DIRECT_NCHW_DGRAD_FPROP:
+        return "fwd"
+    return "dgrad"
 
 
 # Depthwise (and 8..64-channel grouped) forward, stride 1 or 2, square filter,
@@ -172,6 +176,15 @@ DIRECT_NCHW_FWD = "direct_nchw_fwd"
 # gfx950 native-NCHW direct dgrad (dY NKHW -> dX NCHW, no host transpose);
 # stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet dispatch-wired.
 DIRECT_NCHW_DGRAD = "direct_nchw_dgrad"
+# The stride-1 native-NCHW dgrad (dense and grouped, dilation 1) through the
+# native-NCHW forward kernel: the forward conv of dY over the transposed
+# problem (dgrad_4c_transposed_problem: C <-> K, pad KH-1-PAD per axis) with
+# the filter rotated in the W loads (DirectNchwFwdSpec.w_flip), W in the
+# dgrad's CYXK repack (repack_weights_cyxk), or with w_kcyx the graph's KCYX
+# filter as it is. Forward kernargs over the
+# transposed problem (direct_dgrad_kernarg_direction). AOT-buildable, not
+# dispatch-wired.
+DIRECT_NCHW_DGRAD_FPROP = "direct_nchw_dgrad_fprop"
 # gfx950 native-NCHW direct wgrad (X NCHW + dY NKHW -> dW KCYX, no host
 # transpose); stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet
 # dispatch-wired.
@@ -199,6 +212,7 @@ DIRECT_NCHW_PATCH_WGRAD = "direct_nchw_patch_wgrad"
 DIRECT_NCHW_VARIANTS = (
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
     DIRECT_NCHW_WGRAD,
     DIRECT_NCHW_DW_FWD,
     DIRECT_NCHW_DW_DGRAD,
@@ -283,6 +297,7 @@ PER_AXIS_PAD_VARIANTS = (
     DIRECT_FWD_WMMA,
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
     DIRECT_NCHW_WGRAD,
     DIRECT_NCHW_DW_FWD,
     DIRECT_NCHW_DW_WGRAD,
@@ -378,6 +393,11 @@ def per_axis_pad_variants(
         {
             DIRECT_NCHW_FWD: direction == "fwd" and nchw,
             DIRECT_NCHW_DGRAD: direction == "dgrad" and nchw,
+            # The stride-1 native-NCHW dgrad through the forward kernel
+            # (dense and grouped, not dilated).
+            DIRECT_NCHW_DGRAD_FPROP: (
+                direction == "dgrad" and stride == 1 and not dilated
+            ),
             DIRECT_NCHW_WGRAD: direction == "wgrad" and nchw,
             # The native-NCHW depthwise forward and wgrad: any stride.
             DIRECT_NCHW_DW_FWD: direction == "fwd" and depthwise,
@@ -613,12 +633,30 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
     if variant == DIRECT_NCHW_FWD:
         from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
 
+        if knobs.get("w_flip"):
+            raise ValueError(
+                "w_flip is the dgrad through the forward's "
+                f"({DIRECT_NCHW_DGRAD_FPROP}); a plain forward does not flip"
+            )
         return DirectNchwFwdSpec(problem=problem, name="conv_direct_nchw_fwd", **knobs)
     if variant == DIRECT_NCHW_DGRAD:
         from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
 
         return DirectNchwDgradSpec(
             problem=problem, name="conv_direct_nchw_dgrad", **knobs
+        )
+    if variant == DIRECT_NCHW_DGRAD_FPROP:
+        # ``problem`` is the dgrad's (forward) problem; the spec runs the
+        # forward kernel on its transpose.
+        from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+
+        if "w_flip" in knobs:
+            raise ValueError(f"{DIRECT_NCHW_DGRAD_FPROP} sets w_flip itself")
+        return DirectNchwFwdSpec(
+            problem=dc.dgrad_4c_transposed_problem(problem),
+            name="conv_direct_nchw_dgrad_fprop",
+            w_flip=True,
+            **knobs,
         )
     if variant == DIRECT_NCHW_WGRAD:
         from kernels.common.conv_direct_nchw_wgrad import DirectNchwWgradSpec
@@ -1325,7 +1363,7 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
 
             why = fwd_rowstream_mfma_reason(spec, arch)
             return why is None, why or "ok"
-        if variant == DIRECT_NCHW_FWD:
+        if variant in (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD_FPROP):
             from kernels.common.conv_direct_nchw_fwd import (
                 is_valid_direct_nchw_fwd_spec,
             )
@@ -1436,6 +1474,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_FWD_GSTREAM_WMMA: fgs.build_fwd_gstream_wmma,
         DIRECT_FWD_TAPOUTER_WMMA: ft.build_direct_fwd_tapouter_wmma,
         DIRECT_NCHW_FWD: dnf.build_direct_conv_nchw_fwd,
+        DIRECT_NCHW_DGRAD_FPROP: dnf.build_direct_conv_nchw_fwd,
         DIRECT_NCHW_DGRAD: dnd.build_direct_conv_nchw_dgrad,
         DIRECT_NCHW_WGRAD: dnw.build_direct_conv_nchw_wgrad,
         DIRECT_NCHW_DW_FWD: dndw.build_direct_conv_nchw_dw_fwd,

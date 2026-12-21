@@ -3,11 +3,9 @@
 
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
-#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -18,8 +16,9 @@
 
 /// @file ConvNchwNativeGeometry.hpp
 /// The label layer of the label-carried direct conv instances of the gfx950 conv AOT
-/// engines (native NCHW, flex in ConvFlexGeometry.hpp, the generic label family in
-/// ConvDirectLabelGeometry.hpp).
+/// engines (native NCHW in ConvNchwNativeFwdGeometry.hpp and
+/// ConvNchwNativeDgradGeometry.hpp, flex in ConvFlexGeometry.hpp, the generic label
+/// family in ConvDirectLabelGeometry.hpp).
 ///
 /// Such an instance's descriptor names the kernel by its rocKE KernelIdentity label
 /// (instance_id, kernels/conv/kernel_label.py). The label holds the baked capabilities

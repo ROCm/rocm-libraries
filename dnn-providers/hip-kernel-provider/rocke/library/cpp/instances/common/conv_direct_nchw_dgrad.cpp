@@ -228,6 +228,13 @@ bool validate_host(const rocke_direct_nchw_dgrad_spec_t* s,
     {
         return false;
     }
+    if(s->w_kcyx
+       && (s->c_mask || s->row_bands || ((long long)p->cpg * p->KH * p->KW) % kAlign != 0))
+    {
+        rocke_spec_set_reason(
+            reason, reason_cap, "w_kcyx: no c_mask / row_bands, C * KH * KW % 8 == 0");
+        return false;
+    }
     if(s->c_mask)
     {
         if(s->c_tail)
@@ -345,6 +352,7 @@ extern "C" rocke_direct_nchw_dgrad_spec_t rocke_direct_nchw_dgrad_spec_default(v
     s.c_mask = false;
     s.grouped = false;
     s.row_bands = false;
+    s.w_kcyx = false;
     return s;
 }
 
@@ -383,6 +391,7 @@ extern "C" rocke_status_t rocke_direct_nchw_dgrad_kernel_name(
         s->c_mask ? "cm" : "",
         s->grouped ? "gr" : "",
         s->row_bands ? "rb" : "",
+        s->w_kcyx ? "wk" : "",
         problem_is_bf16(p) ? "bf16" : "",
     };
     return rocke_kernel_name_join(
@@ -468,6 +477,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     const bool CT = spec->c_tail || CM;
     const bool GR = spec->grouped;
     const bool RB = spec->row_bands;
+    const bool WK = spec->w_kcyx;
     const int DH = p->dil_h;
     const int pad_w = rocke_direct_conv_problem_pad_w(p);
 
@@ -781,7 +791,16 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         stage.x_grp = x_kg;
         stage.c_mask = CM;
     }
-    stage.stage_w(c_base, C, K_W, GR ? g_c0 : NULL, CT ? &w_kin : NULL);
+    if(WK)
+    {
+        /* KCYX: the rows of the chunk's K channels, [K][C][taps]. */
+        V row_off = GR ? e.mul(grp, K) : NULL;
+        stage.stage_w_rows(c_base, C, row_off, CT ? &w_kin : NULL);
+    }
+    else
+    {
+        stage.stage_w(c_base, C, K_W, GR ? g_c0 : NULL, CT ? &w_kin : NULL);
+    }
     if(CT)
     {
         stage.w_red_in = w_kin;
@@ -900,11 +919,34 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                 V d3 = e.sub(wq, j0);
                 V d4 = tail_in(d3, TJ);
                 ok = e.land(ok, d4);
-                V we1 = e.muli(c_row, N_TAPS);
-                V we2 = e.add(we1, tap);
-                V we3 = e.mul(we2, K_W);
-                V we4 = e.sub(K, c1);
-                V w_el = e.add(we3, we4);
+                V w_el;
+                if(WK)
+                {
+                    /* KCYX: row K-1 of the group, column (c, tap). */
+                    V k_row;
+                    if(GR)
+                    {
+                        V kr_1 = e.add(grp, c1);
+                        V kr_2 = e.mul(kr_1, K);
+                        k_row = e.sub(kr_2, c1);
+                    }
+                    else
+                    {
+                        k_row = e.sub(K, c1);
+                    }
+                    V wk_1 = e.mul(k_row, C);
+                    V wk_2 = e.add(wk_1, c);
+                    V wk_3 = e.muli(wk_2, N_TAPS);
+                    w_el = e.add(wk_3, tap);
+                }
+                else
+                {
+                    V we1 = e.muli(c_row, N_TAPS);
+                    V we2 = e.add(we1, tap);
+                    V we3 = e.mul(we2, K_W);
+                    V we4 = e.sub(K, c1);
+                    w_el = e.add(we3, we4);
+                }
                 V xe1 = e.mul(c_row, dx_c_stride);
                 V xe2 = e.add(dx_img_t, xe1);
                 V xe3 = e.mul(h, p_Wi);

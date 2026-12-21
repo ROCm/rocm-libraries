@@ -473,6 +473,59 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->problem = make_problem_full(1, 64, 64, 1, 64, 64, 3, 3, 1, 2, "fp16", 1, 1, -1);
         spec->row_bands = true;
         break;
+    case 69: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx. */
+        spec->problem = make_problem_full(2, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
+    case 70: /* fp16 3x3 s2 p1 C64 K96 W32: w_kcyx. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 96, 3, 3, 1, 2, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->tile_i = 4;
+        break;
+    case 71: /* fp16 3x3 s1 p1 g4 C128 K128 W32: w_kcyx + grouped. */
+        spec->problem = make_problem_full(1, 32, 32, 4, 32, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->grouped = true;
+        spec->atom = "16x16x32";
+        spec->tile_c = 32;
+        break;
+    case 72: /* bf16 3x3 s1 p1 C64 K48 W32: w_kcyx + c_tail. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 48, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_tail = true;
+        break;
+    case 73: /* fp16 3x3 s1 p1 C64 K64 W30: w_kcyx + w_tail. */
+        spec->problem = make_problem_full(1, 30, 30, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_tail = true;
+        break;
+    case 74: /* fp16 1x11 s1 p0/15 d1x3 C64 K64 W256: w_kcyx (dilated). */
+        spec->problem = make_problem_full(1, 1, 256, 1, 64, 64, 1, 11, 0, 1, "fp16", 1, 3, 15);
+        spec->w_kcyx = true;
+        spec->tile_i = 1;
+        spec->tile_j = 128;
+        spec->waves_n = 1;
+        spec->tile_c = 32;
+        spec->atom = "16x16x32";
+        break;
+    case 75: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx + atom 16x16x16 (4-element fragments). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "16x16x16";
+        spec->ck = 16;
+        spec->tile_c = 32;
+        break;
+    case 76: /* rejected by both engines: w_kcyx with c_mask. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 3, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->c_mask = true;
+        break;
+    case 77: /* rejected by both engines: w_kcyx with C * KH * KW % 8 != 0. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 3, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
     default:
         return -1;
     }
