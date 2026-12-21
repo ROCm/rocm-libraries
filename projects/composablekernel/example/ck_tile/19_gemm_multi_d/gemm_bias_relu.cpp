@@ -41,12 +41,16 @@ int main(int argc, char* argv[])
         parser.print();
         return 1;
     }
+    using Raw          = gemm_bias_relu::Kernel;
     using Packed       = gemm_bias_relu::PackedKernel;
     const bool prepack = pack == "1";
-    if(prepack && !gemm_bias_relu::is_supported<Packed>(gemm_bias_relu::make_args<Packed>(m, n, k)))
+    // Check the selected kernel before any host or device allocation.
+    if(prepack ? !gemm_bias_relu::is_supported<Packed>(gemm_bias_relu::make_args<Packed>(m, n, k))
+               : !gemm_bias_relu::is_supported<Raw>(gemm_bias_relu::make_args<Raw>(m, n, k)))
     {
-        std::cerr << "--prepack-w requires gfx950, full M/N/K tiles (64/128/64) and buffers below "
-                     "2 GiB\n";
+        std::cerr << (prepack ? "--prepack-w requires gfx950, full M/N/K tiles (64/128/64) and "
+                                "buffers below 2 GiB\n"
+                              : "Unsupported shape for raw W (see Limits in README.md)\n");
         return 1;
     }
 
