@@ -28,6 +28,7 @@ from .ir import SBarrier, SBranch, SMovB32, SMovB64, SWaitCnt, SWaitTensorcnt,\
 from rocisa.functions import BranchIfNotZero
 
 from .Common.DataType import DataType
+from .Common import clusterEnabled
 
 def tdmWait(states, kernel, tPA, tPB, tensorcnt: int, comment: str) -> Module:
   #TODO: refactor this
