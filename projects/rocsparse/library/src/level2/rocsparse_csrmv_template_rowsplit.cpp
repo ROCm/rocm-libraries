@@ -27,6 +27,7 @@
 #include "rocsparse_common.hpp"
 #include "rocsparse_control.hpp"
 #include "rocsparse_csrmv.hpp"
+#include "rocsparse_grid.hpp"
 #include "rocsparse_spmv_helpers.h"
 #include "rocsparse_utility.hpp"
 
@@ -293,7 +294,7 @@ rocsparse_status rocsparse::csrmv_rowsplit_template_dispatch(rocsparse_handle   
             wfsize = 64;
         }
 
-        J nblocks = std::min((m - 1) / (CSRMVN_DIM / wfsize) + 1, (J)2147483647);
+        J nblocks = (m - 1) / (CSRMVN_DIM / wfsize) + 1;
 
         int maxthreads = handle->properties.maxThreadsPerBlock;
         int nprocs     = 2 * handle->properties.multiProcessorCount;
@@ -331,7 +332,7 @@ rocsparse_status rocsparse::csrmv_rowsplit_template_dispatch(rocsparse_handle   
             wfsize = std::min(wfsize, handle->wavefront_size);
         }
 
-        nblocks = std::min((m - 1) / (CSRMVN_DIM / wfsize) + 1, (J)2147483647);
+        nblocks = (m - 1) / (CSRMVN_DIM / wfsize) + 1;
 
         if(handle->wavefront_size == 32)
         {
@@ -340,6 +341,9 @@ rocsparse_status rocsparse::csrmv_rowsplit_template_dispatch(rocsparse_handle   
                 nblocks = std::max((nblocks - 1) / wfsize + 1, (J)minblocks);
             }
         }
+
+        // The dispatch limit counts work-items. The kernel grid-strides over the rows.
+        nblocks = rocsparse::get_grid_size_x(handle, nblocks, CSRMVN_DIM);
 
         if(wfsize == 2)
         {

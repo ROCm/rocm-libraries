@@ -26,6 +26,8 @@
 
 #include "rocsparse_common.hpp"
 
+#include <type_traits>
+
 // gfx12 and gfx13 order the stores before releasing other workgroups with __threadfence; from
 // gfx1250 on there is no s_waitcnt. SPIR-V uses __threadfence on every processor, so it stays
 // correct on processors newer than this list.
@@ -68,20 +70,22 @@ namespace rocsparse
 
         const int lid = hipThreadIdx_x & (WF_SIZE - 1);
 
-        const J gid = hipBlockIdx_x * BLOCKSIZE + hipThreadIdx_x;
-        const J nwf = hipGridDim_x * (BLOCKSIZE / WF_SIZE);
+        // A legal dispatch can have more than INT32_MAX threads even when J is int32_t.
+        const int64_t gid = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE + hipThreadIdx_x;
+        const int64_t nwf = static_cast<int64_t>(hipGridDim_x) * (BLOCKSIZE / WF_SIZE);
 
         // Loop over rows
-        for(J row = gid / WF_SIZE; row < m; row += nwf)
+        for(int64_t row = gid / WF_SIZE; row < m; row += nwf)
         {
-            // Each wavefront processes one row
-            const I row_start = row_offset_begin[row] - idx_base;
-            const I row_end   = row_offset_end[row] - idx_base;
+            // A lane can step past the last signed offset on the final iteration.
+            using U           = std::make_unsigned_t<I>;
+            const U row_start = row_offset_begin[row] - idx_base;
+            const U row_end   = row_offset_end[row] - idx_base;
 
             T sum = static_cast<T>(0);
 
             // Loop over non-zero elements
-            for(I j = row_start + lid; j < row_end; j += WF_SIZE)
+            for(U j = row_start + lid; j < row_end; j += WF_SIZE)
             {
                 sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
                                         rocsparse::ldg(x + csr_col_ind[j] - idx_base),

@@ -30,6 +30,7 @@
 // through the v2 interface and compare the products with a host product.
 //
 #include "unit_test_device_level2_common.hpp"
+#include "unit_test_grid_clamp.hpp"
 
 #include "rocsparse_mat_info.hpp"
 #include "rocsparse_spmat_descr.hpp"
@@ -158,6 +159,94 @@ namespace
     {
         // 3000 rows of 130 entries.
         sweep(make_csr_by_length<float>(3000, 2011, 0, [](int32_t) { return 130; }), true);
+    }
+
+    template <typename I, typename J>
+    void check_rowsplit_grid(rocsparse_handle handle)
+    {
+        SCOPED_TRACE(::testing::Message()
+                     << "offset bytes=" << sizeof(I) << " index bytes=" << sizeof(J));
+        // With 64 entries per row on wave64, 2^26 rows need 2^32 work-items.
+        // Shrink the grid limit instead of allocating that matrix.
+        auto A = make_csr_by_length<float>(129, 64, 0, [](int32_t) { return 64; });
+        std::fill(A.val.begin(), A.val.end(), 1.0f);
+        device_csr<float, I, J> dA(A);
+        device_vector<float>    dx(std::vector<float>(A.n, 1)), dy(std::vector<float>(A.m, -7));
+        spmat_guard             mat;
+        ASSERT_EQ(rocsparse_create_csr_descr(&mat.d,
+                                             A.m,
+                                             A.n,
+                                             A.nnz(),
+                                             dA.ptr,
+                                             dA.ind,
+                                             dA.val,
+                                             rocsparse_ut::it_of<I>(),
+                                             rocsparse_ut::it_of<J>(),
+                                             rocsparse_index_base_zero,
+                                             rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        dnvec_guard vx, vy;
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vx.d, A.n, dx, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        ASSERT_EQ(rocsparse_create_dnvec_descr(&vy.d, A.m, dy, rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        spmv_descr_guard descr;
+        ASSERT_EQ(set_basic_inputs(handle,
+                                   descr.d,
+                                   rocsparse_spmv_alg_csr_rowsplit,
+                                   rocsparse_operation_none,
+                                   rocsparse_datatype_f32_r,
+                                   rocsparse_datatype_f32_r),
+                  rocsparse_status_success);
+        const float alpha = 1, beta = 0;
+        ASSERT_NO_FATAL_FAILURE(
+            run_v2_spmv(handle, descr.d, mat.d, vx.d, vy.d, &alpha, &beta, false));
+
+        // Checking y alone would also pass if the launcher ignored the reduced limit.
+        const rocsparse_ut::ScopedMaxGridSizeX limit(handle, 2);
+        owned<hipStream_t, hipStreamDestroy>   stream;
+        owned<hipGraph_t, hipGraphDestroy>     graph;
+        hipStream_t                            saved = nullptr;
+        ASSERT_EQ(rocsparse_get_stream(handle, &saved), rocsparse_status_success);
+        ASSERT_EQ(hipStreamCreate(&stream.d), hipSuccess);
+        ASSERT_EQ(rocsparse_set_stream(handle, stream.d), rocsparse_status_success);
+        ASSERT_EQ(hipStreamBeginCapture(stream.d, hipStreamCaptureModeThreadLocal), hipSuccess);
+        const auto status = rocsparse_v2_spmv(handle,
+                                              descr.d,
+                                              &alpha,
+                                              mat.d,
+                                              vx.d,
+                                              &beta,
+                                              vy.d,
+                                              rocsparse_v2_spmv_stage_compute,
+                                              0,
+                                              nullptr,
+                                              nullptr);
+        const auto end    = hipStreamEndCapture(stream.d, &graph.d);
+        ASSERT_EQ(rocsparse_set_stream(handle, saved), rocsparse_status_success);
+        ASSERT_EQ(end, hipSuccess);
+        ASSERT_EQ(status, rocsparse_status_success);
+        size_t count = 0;
+        ASSERT_EQ(hipGraphGetNodes(graph.d, nullptr, &count), hipSuccess);
+        ASSERT_EQ(count, 1u);
+        hipGraphNode_t node;
+        ASSERT_EQ(hipGraphGetNodes(graph.d, &node, &count), hipSuccess);
+        hipKernelNodeParams params{};
+        ASSERT_EQ(hipGraphKernelNodeGetParams(node, &params), hipSuccess);
+        EXPECT_EQ(params.gridDim.x, 2u);
+
+        owned<hipGraphExec_t, hipGraphExecDestroy> exec;
+        ASSERT_EQ(hipGraphInstantiate(&exec.d, graph.d, nullptr, nullptr, 0), hipSuccess);
+        ASSERT_EQ(hipGraphLaunch(exec.d, stream.d), hipSuccess);
+        ASSERT_EQ(hipStreamSynchronize(stream.d), hipSuccess);
+        EXPECT_EQ(to_host(dy), std::vector<float>(A.m, 64));
+    }
+
+    TEST_F(L2DeviceCsrmvRows, rowsplit_clamps_the_grid_and_writes_every_row)
+    {
+        ASSERT_NO_FATAL_FAILURE((check_rowsplit_grid<int32_t, int32_t>(handle)));
+        ASSERT_NO_FATAL_FAILURE((check_rowsplit_grid<int64_t, int32_t>(handle)));
+        ASSERT_NO_FATAL_FAILURE((check_rowsplit_grid<int64_t, int64_t>(handle)));
     }
 
     TEST_F(L2DeviceCsrmvRows, one_very_long_row_among_short_ones)
