@@ -1333,7 +1333,8 @@ protected:
                 const auto from = log.message.find(" from ", at == std::string::npos ? 0 : at);
                 if(at != std::string::npos && from != std::string::npos)
                 {
-                    count = log.message.substr(from + 6, log.message.find(' ', from + 6) - from - 6);
+                    count
+                        = log.message.substr(from + 6, log.message.find(' ', from + 6) - from - 6);
                 }
             }
             return count;

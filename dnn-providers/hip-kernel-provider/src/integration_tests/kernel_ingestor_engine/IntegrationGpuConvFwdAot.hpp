@@ -513,7 +513,8 @@ protected:
                 recorder.clearLogs();
                 const auto nchw = buildGraph(dtype, problem, {false, false, true});
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*nchw, knobs));
-                ASSERT_EQ(selectedKernel(recorder), nhwcKernel) << recorder.getRecordedLogsAsString();
+                ASSERT_EQ(selectedKernel(recorder), nhwcKernel)
+                    << recorder.getRecordedLogsAsString();
                 ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*nchw, dtype, seed));
                 const auto nchwBytes = executedOutput(*nchw, seed);
 
@@ -532,7 +533,8 @@ protected:
                                           : 0;
                     }
                 }
-                EXPECT_EQ(mismatched, 0U) << "elements of the fused tail differ from the separate fold";
+                EXPECT_EQ(mismatched, 0U)
+                    << "elements of the fused tail differ from the separate fold";
                 ++seed;
             }
         }
@@ -563,7 +565,8 @@ protected:
         {
             for(const auto& testCase : cases)
             {
-                SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16 " : "bf16 ") + testCase.name);
+                SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16 " : "bf16 ")
+                             + testCase.name);
                 const auto& p = testCase.problem;
                 ConvProblem view = p;
                 view.c = p.c * p.hi * p.wi;

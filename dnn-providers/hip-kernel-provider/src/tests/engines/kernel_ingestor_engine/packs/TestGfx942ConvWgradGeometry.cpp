@@ -977,7 +977,8 @@ TEST(TestGfx942ConvWgradGeometry, TheTwoStageNumericsFloorHoldsEachSliceToTheMea
     const auto gAt = wgrad::deriveGeometry(atBudget);
     ASSERT_TRUE(gAt);
     EXPECT_EQ(wgrad::resolveTwoStageSplitK(atBudget, *gAt, instance), std::optional<int64_t>(511));
-    const Problem pastBudget{1, 128, 128, 1, int64_t{2048} * 511 + 1, 1, 1, 1, 1, 0, 0, 1, 1, 128, FP16};
+    const Problem pastBudget{
+        1, 128, 128, 1, int64_t{2048} * 511 + 1, 1, 1, 1, 1, 0, 0, 1, 1, 128, FP16};
     const auto gPast = wgrad::deriveGeometry(pastBudget);
     ASSERT_TRUE(gPast);
     EXPECT_EQ(wgrad::resolveTwoStageSplitK(pastBudget, *gPast, instance), std::nullopt);
