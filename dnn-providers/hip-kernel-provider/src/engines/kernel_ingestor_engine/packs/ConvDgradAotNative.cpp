@@ -1031,6 +1031,33 @@ std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
     return plan;
 }
 
+/// The launches of a flex kernel's `sources` (make_conv_flex_kdp.py): none for a single
+/// launch, else transpose (no wt), conv and reduce (split-C).
+constexpr const char* FLEX_TRANSPOSE_LAUNCH = "transpose";
+constexpr const char* FLEX_CONV_LAUNCH = "conv";
+constexpr const char* FLEX_REDUCE_LAUNCH = "reduce";
+
+std::set<std::string> flexLaunchNames(const dgrad::Plan& plan)
+{
+    std::set<std::string> names;
+    for(const auto& step : plan.steps)
+    {
+        if(step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE)
+        {
+            names.insert(FLEX_TRANSPOSE_LAUNCH);
+        }
+        else if(step.kernel == dgrad::PlanKernel::FLEX_REDUCE)
+        {
+            names.insert(FLEX_REDUCE_LAUNCH);
+        }
+    }
+    if(!names.empty())
+    {
+        names.insert(FLEX_CONV_LAUNCH);
+    }
+    return names;
+}
+
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it: the dtype pinned, then the instance's plan, every helper
 /// the plan launches present in its pack, and a transpose in its engine for every NCHW
@@ -1087,6 +1114,22 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     if(!plan)
     {
         return std::nullopt;
+    }
+    // A flex kernel packages exactly its plan's launches (`sources`, none for a single
+    // launch): a kernel whose pack disagrees with its plan (say a prep-flip label packed
+    // split-C, which plans as a filter transpose, conv and fold) has no handler that
+    // launches it, so the engine does not offer it.
+    if(prepared.flex)
+    {
+        std::set<std::string> packaged;
+        for(const auto& launch : kernel.sources)
+        {
+            packaged.insert(launch.first);
+        }
+        if(flexLaunchNames(*plan) != packaged)
+        {
+            return std::nullopt;
+        }
     }
     for(const auto& step : plan->steps)
     {
@@ -1526,33 +1569,6 @@ std::atomic<int64_t>& implicitLaunchCount()
 /// The launches of an rr label kernel's `sources` (convolution_direct_label.RR_LAUNCHES).
 constexpr const char* LABEL_RR_WFMT_LAUNCH = "wfmt";
 constexpr const char* LABEL_RR_CONV_LAUNCH = "conv";
-
-/// The launches of a flex kernel's `sources` (make_conv_flex_kdp.py): none for a single
-/// launch, else transpose (no wt), conv and reduce (split-C).
-constexpr const char* FLEX_TRANSPOSE_LAUNCH = "transpose";
-constexpr const char* FLEX_CONV_LAUNCH = "conv";
-constexpr const char* FLEX_REDUCE_LAUNCH = "reduce";
-
-std::set<std::string> flexLaunchNames(const dgrad::Plan& plan)
-{
-    std::set<std::string> names;
-    for(const auto& step : plan.steps)
-    {
-        if(step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE)
-        {
-            names.insert(FLEX_TRANSPOSE_LAUNCH);
-        }
-        else if(step.kernel == dgrad::PlanKernel::FLEX_REDUCE)
-        {
-            names.insert(FLEX_REDUCE_LAUNCH);
-        }
-    }
-    if(!names.empty())
-    {
-        names.insert(FLEX_CONV_LAUNCH);
-    }
-    return names;
-}
 
 // ---------------------------------------------------------------------------------------
 // Native NCHW: prepare and launch
