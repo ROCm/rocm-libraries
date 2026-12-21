@@ -144,6 +144,10 @@ python -m pytest -q projects/hipdnn/python/frontend_wheel_package/tests
 The wheel package uses a `src/` layout, so running pytest from
 `frontend_wheel_package/` does not accidentally import the source package.
 
+`Tensor.create(dims, data_type)` generates packed strides for tensors of any
+rank. For example, dimensions `[2, 3, 4, 5, 6]` produce strides
+`[360, 120, 30, 6, 1]`.
+
 ## DLPack Interoperability
 
 `Graph.execute()`, `Graph.execute_timed_ext()`,

@@ -43,6 +43,32 @@ class TestTensorAttributes:
 
         assert tensor.get_stride() == [60, 20, 5, 1]
 
+    @pytest.mark.parametrize(
+        ("dims", "strides"),
+        [
+            ([], []),
+            ([2], [1]),
+            ([2, 3], [3, 1]),
+            ([2, 3, 4], [12, 4, 1]),
+        ],
+    )
+    def test_create_preserves_low_rank_strides(self, dims, strides):
+        tensor = hipdnn.Tensor.create(dims, hipdnn.DataType.FLOAT)
+
+        assert tensor.get_stride() == strides
+
+    @pytest.mark.parametrize(
+        ("dims", "strides"),
+        [
+            ([2, 3, 4, 5, 6], [360, 120, 30, 6, 1]),
+            ([2, 3, 4, 5, 6, 7], [2520, 840, 210, 42, 7, 1]),
+        ],
+    )
+    def test_create_generates_packed_high_rank_strides(self, dims, strides):
+        tensor = hipdnn.Tensor.create(dims, hipdnn.DataType.FLOAT)
+
+        assert tensor.get_stride() == strides
+
     def test_volume_is_product_of_dims(self):
         """get_volume() returns the product of all dimensions."""
         tensor = hipdnn.Tensor.create([2, 3, 4, 5], hipdnn.DataType.FLOAT)
