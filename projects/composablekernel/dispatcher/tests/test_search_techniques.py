@@ -488,9 +488,11 @@ def test_history_and_startup_settings_rules(tmp_path):
     pairs, tpe = {"pairs_file": str(picks)}, {"strategy": "tpe"}
     hist = {"history_file": history_file(tmp_path / "history.jsonl", {"P1": {"A": 1.0}})}
     for extra, message in [
-        ({**tpe, "tpe_n_startup": 5, "warm_start": pairs}, r"> warm_start.top_k \(5\)"),
-        ({**tpe, "tpe_n_startup": 2, "warm_start": {**pairs, **hist, "top_k": 2}},
-         r"> warm_start.top_k \(2\)"),
+        ({**tpe, "tpe_n_startup": 5, "warm_start": pairs}, "tpe_n_startup=5: expected > 5 "),
+        ({**tpe, "tpe_n_startup": 7, "trials_per_problem": 16,
+          "warm_start": {**pairs, **hist, "top_k": 2}}, "tpe_n_startup=7: expected > 7 "),
+        ({**tpe, "tpe_n_startup": 5, "trials_per_problem": 16, "warm_start": hist},
+         "tpe_n_startup=5: expected > 5 "),
         ({"warm_start": hist}, "history_file: strategy 'random' ignores it"),
         ({**tpe, "warm_start": {**pairs, "history_top_k": 3}}, "requires history_file"),
         ({**tpe, "warm_start": {**hist, "history_top_k": 0}}, ">= 1"),
@@ -498,12 +500,15 @@ def test_history_and_startup_settings_rules(tmp_path):
     ]:
         with pytest.raises(AS.SettingsError, match=message):
             settings(**extra)
-    # Only warm pairs count against the startup, history start points do not.
-    new = settings(**tpe, tpe_candidate_pool="listed", tpe_n_startup=3,
+    # The startup must exceed the warm pairs and the history start points.
+    new = settings(**tpe, tpe_candidate_pool="listed", tpe_n_startup=8, trials_per_problem=16,
                    tpe_gamma_schedule="sqrt", warm_start={**pairs, **hist, "top_k": 2})
     assert new.warm_start.history_top_k == 5
     assert AS.SearchSettings.from_json(new.to_json()) == new
-    assert settings(**tpe, tpe_n_startup=3, warm_start=hist).tpe_n_startup == 3
+    assert settings(**tpe, tpe_n_startup=6, trials_per_problem=16,
+                    warm_start=hist).tpe_n_startup == 6
+    assert settings(**tpe, tpe_n_startup=3,
+                    warm_start={**hist, "history_top_k": 2}).tpe_n_startup == 3
     assert "history_top_k" not in settings(**tpe, warm_start=pairs).to_json()["warm_start"]
     adapter = FakeAdapter({"P1": ABCD})
     with pytest.raises(AS.SettingsError, match="tpe_n_startup requires the default"):
@@ -791,19 +796,31 @@ def test_comparison_refuses_invalid_baseline_and_existing_output(tmp_path):
     assert not (tmp_path / "new").exists()
 
 
-@pytest.mark.parametrize("top_k, small_budget", [(7, True), (8, False), (10, False)])
-def test_comparison_leaves_out_the_arms_a_baseline_cannot_take(tmp_path, top_k, small_budget):
+SMALL = "its tpe_n_startup (8) must exceed its {} warm starts"
+
+
+@pytest.mark.parametrize("top_k, with_history, left_out", [
+    (2, True, {}),
+    # The history arm adds the default history_top_k (5) to the warm pairs.
+    (3, True, {"transfer_listed_small_budget": SMALL.format(8)}),
+    (8, True, {"listed_tpe_small_budget": SMALL.format(8),
+               "transfer_listed_small_budget": SMALL.format(13)}),
+    (3, False, {"transfer_listed": "no --history",
+                "transfer_listed_small_budget": "no --history; " + SMALL.format(8)}),
+])
+def test_comparison_leaves_out_the_arms_a_baseline_cannot_take(
+        tmp_path, top_k, with_history, left_out):
     warm = tmp_path / "warm.json"
     warm.write_text("{}")
     ranked = tmp_path / "ranked.csv"
     ranked.write_text("problem,rank,kernel,predicted_tflops\n1x1x1,1,A,1.5\n")
-    base = settings(strategy="tpe", warm_start={"pairs_file": str(warm), "top_k": top_k})
-    history = history_file(tmp_path / "history.jsonl", {"P2": {"A": 1.0}})
+    base = settings(strategy="tpe", trials_per_problem=16,
+                    warm_start={"pairs_file": str(warm), "top_k": top_k})
+    history = (history_file(tmp_path / "history.jsonl", {"P2": {"A": 1.0}})
+               if with_history else None)
     manifest = strict(compare.prepare(base.to_json(), ranked, warm, tmp_path / "new", [0], history))
-    arms = {c["arm"] for c in manifest["runs"]}
-    assert arms == {a for a in compare.ARMS if small_budget or "small_budget" not in a}
-    assert set(manifest["left_out"]) == set(compare.ARMS) - arms
-    assert all("warm_start.top_k" in why for why in manifest["left_out"].values())
+    assert manifest["left_out"] == left_out
+    assert {c["arm"] for c in manifest["runs"]} == set(compare.ARMS) - set(left_out)
 
 
 @pytest.mark.parametrize("value", ["0", "-1.5", "nan", "inf"])

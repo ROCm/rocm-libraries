@@ -892,13 +892,11 @@ against GP as well: its mean quality was better at the 64-trial budget.
 `tpe_n_startup` sets TPE's number of startup trials (default 10).
 `tpe_gamma_schedule: "sqrt"` (listed pool only) takes the best
 `ceil(sqrt(n))` of `n` observations as TPE's good set instead of
-`ceil(0.25 n)`. With warm pairs, `tpe_n_startup` must exceed
-`warm_start.top_k` (the limit, whatever the pairs file yields): a startup of
-warm pairs alone kept the model near them in replay. History start points
-are not counted by this rule. They and the warm pairs run first and
-stratified trials only fill what is left of `tpe_n_startup`, so with five of
-each the startup has no stratified trial and `tpe_n_startup: 8` does not
-change it.
+`ceil(0.25 n)`. With warm starts, `tpe_n_startup` must exceed their limit,
+`warm_start.top_k` with a `pairs_file` plus `history_top_k` with a
+`history_file` (whatever the files yield): a startup of warm starts alone kept
+the model near them in replay. The warm starts run first and stratified
+trials fill the rest of `tpe_n_startup`.
 
 `warm_start.history_file` reads what earlier runs measured on **other**
 problems and tries the `history_top_k` most promising kernels first. The
@@ -913,8 +911,7 @@ cat run_a/trials.jsonl run_b/trials.jsonl > history.jsonl
 
 ```json
 {"strategy": "tpe", "tpe_candidate_pool": "listed", "tpe_n_startup": 8,
- "tpe_gamma_schedule": "sqrt",
- "warm_start": {"pairs_file": "picks.json", "history_file": "history.jsonl"}}
+ "tpe_gamma_schedule": "sqrt", "warm_start": {"history_file": "history.jsonl"}}
 ```
 
 Each pick is the kernel that most lowers the mean, over the history's
@@ -953,9 +950,8 @@ showed no gain at 32 trials without warm pairs.
 The settings are opt-in, not defaults; the `listed_tpe_small_budget`,
 `transfer_listed` and `transfer_listed_small_budget` comparison arms measure
 them on the target workload. Their baseline has warm pairs, so they do not
-cover the first column, and with five warm pairs and five start points
-`transfer_listed_small_budget` differs from `transfer_listed` by the sqrt
-schedule only.
+cover the first column, and `transfer_listed_small_budget` needs a baseline
+`warm_start.top_k` of 2 or less (with the default `history_top_k` of 5).
 
 `strategy: "coupled_tpe"` addresses two failure modes of factorized catalog TPE
 under coupled GPU parameters (`pipeline`, `tile_m/n/k`, `wave_m/n`, `warp_tile`):
@@ -1049,10 +1045,11 @@ and `portfolio_control` controls, `transfer_listed_small_budget` (both history
 and small-budget settings) and `combined`. The `transfer_*` arms need
 `--history history.jsonl` (results of earlier runs on other problems).
 `listed_tpe` is the control of `listed_tpe_small_budget` and `transfer_listed`,
-and `transfer_listed` that of `transfer_listed_small_budget`. The two
-`*_small_budget` arms are left out when the baseline's `warm_start.top_k` is
-8 or more, which their `tpe_n_startup: 8` must exceed. The manifest's
-`left_out` gives the reason for every arm that was not written.
+and `transfer_listed` that of `transfer_listed_small_budget`. A
+`*_small_budget` arm is left out when its `tpe_n_startup: 8` does not exceed
+its warm starts: the baseline's `warm_start.top_k`, plus the default
+`history_top_k` of 5 in `transfer_listed_small_budget`. The manifest's
+`left_out` gives the reasons for every arm that was not written.
 The fixed-confirmation control and race share a maximum of
 `max(9, baseline.fresh_calls)` calls per finalist. Portfolio membership has its
 own control, so changing the search family is not mistaken for adding TPE.

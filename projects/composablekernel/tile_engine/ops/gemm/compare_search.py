@@ -20,7 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 from adaptive_search import (  # noqa: E402
-    EXIT_FAIL, SearchSettings, SettingsError, read_history, sha256_file, valid_latency,
+    EXIT_FAIL, SearchSettings, SettingsError, WarmStartSettings, read_history, sha256_file,
+    valid_latency,
 )
 from gemm_search import read_ranked_csv  # noqa: E402
 
@@ -95,12 +96,18 @@ def prepare(baseline, ranked_csv, diverse_pairs, output, seeds, history=None):
         "portfolio": {"strategy": "portfolio"},
         "tpe_member": {"portfolio_members": ["hill", "gp", "de", "tpe"]},
     }
-    absent = {}  # patch: why this baseline cannot take it
-    if history is None:
-        absent["history"] = "no --history"
-    if baseline.warm_start.top_k >= patches["small_budget"]["tpe_n_startup"]:
-        absent["small_budget"] = "its tpe_n_startup must exceed the baseline's warm_start.top_k"
-    left_out = {arm: absent[patch] for arm in ARMS for patch in ARMS[arm][1] if patch in absent}
+    startup = patches["small_budget"]["tpe_n_startup"]
+    left_out = {}  # arm: why this baseline cannot take it
+    for arm, (_, names) in ARMS.items():
+        why = ["no --history"] if history is None and "history" in names else []
+        # The arm's warm starts as from_json counts them; the history patch
+        # keeps the default history_top_k.
+        starts = baseline.warm_start.top_k + (
+            WarmStartSettings.history_top_k if "history" in names else 0)
+        if "small_budget" in names and startup <= starts:
+            why.append(f"its tpe_n_startup ({startup}) must exceed its {starts} warm starts")
+        if why:
+            left_out[arm] = "; ".join(why)
     output = Path(output).resolve()
     planned = []
     for seed in seeds:

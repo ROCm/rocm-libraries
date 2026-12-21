@@ -420,13 +420,15 @@ class SearchSettings:
                     f"{ww}.use_prior: only {PRIOR_STRATEGIES} read a prior, "
                     f"strategy is {strategy!r}"
                 )
-            if (tpe_startup is not None and warm.pairs_file is not None
-                    and tpe_startup <= warm.top_k):
-                # A startup of warm pairs alone kept the model near them. The
-                # history start points are not counted: they come on top.
+            # The most warm starts a problem can get: pairs, then history picks.
+            starts = ((warm.top_k if warm.pairs_file is not None else 0)
+                      + (warm.history_top_k if warm.history_file is not None else 0))
+            if tpe_startup is not None and tpe_startup <= starts:
+                # A startup of warm starts alone kept the model near them.
                 raise SettingsError(
-                    f"{w}.tpe_n_startup={tpe_startup}: expected > warm_start.top_k "
-                    f"({warm.top_k}), or the warm pairs alone can fill the startup")
+                    f"{w}.tpe_n_startup={tpe_startup}: expected > {starts} (warm_start."
+                    "top_k with a pairs_file plus history_top_k with a history_file), "
+                    "or the warm starts alone can fill the startup")
         cd, cw = data.get("confirm", {}), w + ".confirm"
         _check_keys(cd, [f for f in ConfirmSettings.__dataclass_fields__], cw)
         confirm = ConfirmSettings(
