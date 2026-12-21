@@ -229,48 +229,64 @@ bool run(hipStream_t stream, int time, int batch, bool benchmark)
     HIP_CHECK_ERROR(hipDeviceSynchronize());
     permute_reference<<<m, D, 0, stream>>>(data(dense), data(ref), time, batch);
     HIP_CHECK_ERROR(hipGetLastError());
-    HIP_CHECK_ERROR(hipMemsetAsync(data(out), 0xff, out.GetBufferSize(), stream));
     HIP_CHECK_ERROR(hipMemsetAsync(data(dense), 0xff, bytes, stream));
 #if !defined(CK_USE_GFX1250)
     HIP_CHECK_ERROR(hipMemsetAsync(data(wp_dense), 0xff, bytes, stream));
 #endif
-    fused();
-    astationary_fused();
-    two_ops();
+    const std::array<std::function<void()>, Outputs> writers{fused,
+                                                             astationary_fused,
+                                                             two_ops,
 #if !defined(CK_USE_GFX1250)
-    wp_two_ops();
+                                                             wp_two_ops
 #endif
+    };
     const std::array<std::string, 4> names{
         "library fused", "A-stationary fused", GemmOpName + std::string(" two-op"), "WP two-op"};
-    for(int i = 0; i < Outputs; ++i)
-    {
-        HIP_CHECK_ERROR(hipMemsetAsync(first.GetDeviceBuffer(), 0xff, sizeof(unsigned), stream));
-        compare<<<512, 256, 0, stream>>>(
-            y(i), data(ref), n, static_cast<unsigned*>(first.GetDeviceBuffer()));
-        HIP_CHECK_ERROR(hipGetLastError());
-        HIP_CHECK_ERROR(hipStreamSynchronize(stream));
-        unsigned mismatch;
-        first.FromDevice(&mismatch);
-        if(mismatch != UINT32_MAX)
+    // Compares every output with the reference and checks every guard; `when` tags the messages.
+    auto verify = [&](const char* when) {
+        for(int i = 0; i < Outputs; ++i)
         {
-            std::fprintf(stderr,
-                         "T=%d B=%d: %s first BF16 mismatch at Y[%u]\n",
-                         time,
-                         batch,
-                         names[i].c_str(),
-                         mismatch);
-            return false;
+            HIP_CHECK_ERROR(
+                hipMemsetAsync(first.GetDeviceBuffer(), 0xff, sizeof(unsigned), stream));
+            compare<<<512, 256, 0, stream>>>(
+                y(i), data(ref), n, static_cast<unsigned*>(first.GetDeviceBuffer()));
+            HIP_CHECK_ERROR(hipGetLastError());
+            HIP_CHECK_ERROR(hipStreamSynchronize(stream));
+            unsigned mismatch;
+            first.FromDevice(&mismatch);
+            if(mismatch != UINT32_MAX)
+            {
+                std::fprintf(stderr,
+                             "T=%d B=%d%s: %s first BF16 mismatch at Y[%u]\n",
+                             time,
+                             batch,
+                             when,
+                             names[i].c_str(),
+                             mismatch);
+                return false;
+            }
         }
-    }
-    for(int i = 0; i <= Outputs; ++i)
-    {
-        HIP_CHECK_ERROR(
-            hipMemcpy(guard.data(), data(out) + i * stride, sizeof(guard), hipMemcpyDeviceToHost));
-        if(!std::all_of(guard.begin(), guard.end(), [](uint16_t v) { return v == 0xffff; }))
+        for(int i = 0; i <= Outputs; ++i)
         {
-            std::fprintf(stderr, "T=%d B=%d: output guard overwritten\n", time, batch);
-            return false;
+            HIP_CHECK_ERROR(hipMemcpy(
+                guard.data(), data(out) + i * stride, sizeof(guard), hipMemcpyDeviceToHost));
+            if(!std::all_of(guard.begin(), guard.end(), [](uint16_t v) { return v == 0xffff; }))
+            {
+                std::fprintf(stderr, "T=%d B=%d%s: output guard overwritten\n", time, batch, when);
+                return false;
+            }
         }
+        return true;
+    };
+    // A stray write into the output of a path that runs later is overwritten by that path, so the
+    // paths run in both orders, each time into sentinel-filled outputs.
+    for(const bool reverse : {false, true})
+    {
+        HIP_CHECK_ERROR(hipMemsetAsync(data(out), 0xff, out.GetBufferSize(), stream));
+        for(int i = 0; i < Outputs; ++i)
+            writers[reverse ? Outputs - 1 - i : i]();
+        if(!verify(reverse ? " (paths in reverse order)" : ""))
+            return false;
     }
     std::printf("T=%d B=%d: both fused and %s two-op outputs (%d BF16) match the reference "
                 "bit-for-bit; guards intact\n",
@@ -314,6 +330,9 @@ bool run(hipStream_t stream, int time, int batch, bool benchmark)
             const size_t k = (i + j) % t.size();
             t[k][i]        = measure(paths[k].second);
         }
+    // The timed launches must leave the same outputs.
+    if(!verify(" (after the timed launches)"))
+        return false;
     std::array<float, paths.size()> median{};
     for(size_t k = 0; k < t.size(); ++k)
     {

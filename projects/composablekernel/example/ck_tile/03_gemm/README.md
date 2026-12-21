@@ -176,7 +176,9 @@ cmake --build . --target tile_example_gemm_permute
 
 The driver compares every output bit of both fused paths and of the unfused baselines (two on
 gfx950, one on gfx1250) with `reference_gemm_gpu` followed by an independent permute, and checks
-guard regions around every output. Inputs are multiples of 0.25 in [-2, 1.75], so FP32 sums are exact in any order. The
+guard regions around every output. It runs the paths in both orders, so a stray write into another
+path's output cannot be overwritten before the check, and with `--benchmark` checks again after
+the timed launches. Inputs are multiples of 0.25 in [-2, 1.75], so FP32 sums are exact in any order. The
 benchmark times each path with its weight reorder included on every call, as the median of 11
 interleaved, rotated samples of 20 back-to-back launches, against two existing CK-Tile op pairs
 launched back to back: the weight-preshuffle `GemmKernel`
