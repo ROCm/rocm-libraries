@@ -381,6 +381,16 @@ def main(argv=None) -> int:
                 raise SystemExit(
                     f"{label}: {name}={value!r} is unknown to the engine's ranker"
                 )
+        # The engines' label parser reads split_c from the label's knobs; the routing
+        # here reads the resolved spec: they must agree.
+        label_split = int(
+            (json.loads(identity.knobs) if identity.knobs else {}).get("split_c", 1)
+        )
+        if label_split != getattr(spec, "split_c", 1):
+            raise SystemExit(
+                f"{instance_id}: split_c {label_split} in the label, "
+                f"{getattr(spec, 'split_c', 1)} in its spec"
+            )
         is_split = getattr(spec, "split_c", 1) > 1 and identity.algorithm in (
             "direct_nchw_fwd",
             "direct_nchw_dgrad_fprop",
