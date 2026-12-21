@@ -471,3 +471,130 @@ TEST(PredictionLibraryTest, Int4MapsToOrigamiInt4)
 {
     EXPECT_EQ(datatypeToAnalyticalDatatype(rocisa::DataType::Int4), origami::data_type_t::Int4);
 }
+
+TEST(PredictionLibraryTest, Gfx1201Fp8TnCalibrationPrefersAntiCampingAndPreservesOtherModes)
+{
+    hip::HipAMDGPU hardware;
+    hardware.processor          = AMDGPU::Processor::gfx1201;
+    hardware.computeUnitCount   = 64;
+    hardware.deviceName         = "gfx1201-fp8-calibration-test";
+    hardware.analyticalHardware = std::make_shared<origami::hardware_t>(
+        origami::hardware_t::architecture_t::gfx1201,
+        64,
+        65536,
+        8388608,
+        1,
+        5.74,
+        2.937,
+        0.464,
+        2350000,
+        1.5,
+        2,
+        std::make_tuple(0.0, 0.17, 0.0));
+
+    auto makeCandidate = [](int index, int wgm, size_t sumap) {
+        auto s                            = makeMappedSolution(index);
+        s->sizeMapping.macroTile          = TensileLite::dim3(128, 256, 1);
+        s->sizeMapping.depthU             = 64;
+        s->sizeMapping.matrixInstruction  = {16, 16, 16, 1};
+        s->sizeMapping.waveGroup          = {2, 4};
+        s->sizeMapping.CUOccupancy        = 2;
+        s->sizeMapping.globalSplitU       = 1;
+        s->sizeMapping.grvwA              = 16;
+        s->sizeMapping.grvwB              = 16;
+        s->sizeMapping.workGroupMapping   = wgm;
+        s->sizeMapping.staggerUMapping    = sumap;
+        return s;
+    };
+
+    auto camping  = makeCandidate(0, 16, 1);
+    auto antiCamp = makeCandidate(1, 1, 3);
+
+    SolutionMap<ContractionSolution> solutions{{0, camping}, {1, antiCamp}};
+    ContractionProblemPredictionLibrary lib;
+    loadPredictionLibrary({0, 1}, solutions, lib);
+
+    const size_t M = 8192, N = 16384, K = 1024;
+    auto fp8Tn = ContractionProblemGemm::GEMM_Strides(true,
+                                                      false,
+                                                      rocisa::DataType::Float8,
+                                                      rocisa::DataType::Float8,
+                                                      rocisa::DataType::BFloat16,
+                                                      rocisa::DataType::BFloat16,
+                                                      M,
+                                                      N,
+                                                      K,
+                                                      1,
+                                                      K,
+                                                      M * K,
+                                                      K,
+                                                      N * K,
+                                                      M,
+                                                      M * N,
+                                                      M,
+                                                      M * N,
+                                                      0.0);
+    fp8Tn.setComputeInputTypeA(rocisa::DataType::Float8);
+    fp8Tn.setComputeInputTypeB(rocisa::DataType::Float8);
+    fp8Tn.setHighPrecisionAccumulate(true);
+
+    auto rankedFp8Tn = lib.findTopSolutions(fp8Tn, hardware, 2);
+    ASSERT_EQ(rankedFp8Tn.size(), 2u);
+    EXPECT_EQ(rankedFp8Tn[0], antiCamp);
+
+    // Non-TN (NN) FP8 must bypass gfx1201 FP8 TN calibration.
+    auto fp8Nn = ContractionProblemGemm::GEMM_Strides(false,
+                                                      false,
+                                                      rocisa::DataType::Float8,
+                                                      rocisa::DataType::Float8,
+                                                      rocisa::DataType::BFloat16,
+                                                      rocisa::DataType::BFloat16,
+                                                      M,
+                                                      N,
+                                                      K,
+                                                      1,
+                                                      M,
+                                                      M * K,
+                                                      K,
+                                                      N * K,
+                                                      M,
+                                                      M * N,
+                                                      M,
+                                                      M * N,
+                                                      0.0);
+    fp8Nn.setComputeInputTypeA(rocisa::DataType::Float8);
+    fp8Nn.setComputeInputTypeB(rocisa::DataType::Float8);
+    fp8Nn.setHighPrecisionAccumulate(true);
+
+    auto rankedFp8Nn = lib.findTopSolutions(fp8Nn, hardware, 2);
+    ASSERT_EQ(rankedFp8Nn.size(), 2u);
+    EXPECT_EQ(rankedFp8Nn[0], camping);
+
+    // BF16 TN must also bypass gfx1201 FP8 TN calibration.
+    auto bf16Tn = ContractionProblemGemm::GEMM_Strides(true,
+                                                       false,
+                                                       rocisa::DataType::BFloat16,
+                                                       rocisa::DataType::BFloat16,
+                                                       rocisa::DataType::BFloat16,
+                                                       rocisa::DataType::BFloat16,
+                                                       M,
+                                                       N,
+                                                       K,
+                                                       1,
+                                                       K,
+                                                       M * K,
+                                                       K,
+                                                       N * K,
+                                                       M,
+                                                       M * N,
+                                                       M,
+                                                       M * N,
+                                                       0.0);
+    bf16Tn.setComputeInputTypeA(rocisa::DataType::BFloat16);
+    bf16Tn.setComputeInputTypeB(rocisa::DataType::BFloat16);
+    bf16Tn.setHighPrecisionAccumulate(true);
+
+    auto rankedBf16Tn = lib.findTopSolutions(bf16Tn, hardware, 2);
+    ASSERT_EQ(rankedBf16Tn.size(), 2u);
+    EXPECT_EQ(rankedBf16Tn[0], camping);
+}
