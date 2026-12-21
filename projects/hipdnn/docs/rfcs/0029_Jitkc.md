@@ -3,17 +3,19 @@
 - Contributors: Brad Pepers, Daryl Hawkins
 - **Owners**: the jitKC maintainers (HKP)
 - **Status**: In progress
-- **Status notes**: jitKC is built on `users/brpepers/jitkc` behind `HIPKERNELPROVIDER_ENABLE_JITKC` (default OFF; ON
-  only in the hipDNN superbuild CI). The branch holds the core, the HKP adapter with generic engine registration, and
-  a test-only engine, and this RFC with its decision registry; the test tiers are not yet built. Until jitKC merges to `develop`,
-  the status, every "Built" entry and every "Not yet built." refer to `users/brpepers/jitkc`.
-- **Last verified**: 2026-12-19 against `users/brpepers/jitkc` (85769548360)
+- **Status notes**: jitKC is built on `users/brpepers/jitkc-landing` behind `HIPKERNELPROVIDER_ENABLE_JITKC`
+  (default OFF; ON only in the hipDNN superbuild CI). The branch holds the core, the HKP adapter with generic engine
+  registration, one engine (`jitkc:rmsnorm`), the plugin SDK `jitkc` kind, and this RFC with its decision registry;
+  the test tiers are not yet built. Until jitKC merges to `develop`, the status, every "Built" entry and every
+  "Not yet built." refer to `users/brpepers/jitkc-landing`.
+- **Last verified**: 2026-12-21 against `users/brpepers/jitkc-landing` (438629011d0)
 - **Follows**: [RFC 0017](./0017_UniversalKernelDescriptor.md) §9.3 (JIT follow-up)
 
 **Paths.** `jitkc/...` means `dnn-providers/hip-kernel-provider/jitkc/...`, and `<hkp>/...` means
 `dnn-providers/hip-kernel-provider/...`. "design" is `jitkc/docs/design.md`, "plan" is `jitkc/docs/wip/plan.md`,
-"status" is `jitkc/docs/wip/status.md`, and "testing strategy" is `jitkc/docs/wip/testing-strategy.md`. Statements
-marked **[inference]** are reasoning from the cited sources, not recorded facts.
+"status" is `jitkc/docs/wip/status.md`, and "testing strategy" is
+[`jitkc/docs/testing-strategy.md`](../../../../dnn-providers/hip-kernel-provider/jitkc/docs/testing-strategy.md).
+Statements marked **[inference]** are reasoning from the cited sources, not recorded facts.
 
 **Terms.**
 
@@ -37,6 +39,9 @@ marked **[inference]** are reasoning from the cited sources, not recorded facts.
 | UKD, UED, UMD, UHD, KMD, UDD, KDP | hipDNN descriptor formats: Universal Kernel, Engine, Match and Heuristic Descriptors (RFCs 0017-0020), Kernel Metadata Descriptor, Universal Dispatch Descriptor, Kernel Descriptor Pack |
 | DVC / kpack | the store for checked-in prebuilt kernel objects / HKP's per-arch archive of code objects, built with the package |
 | lane | an integration test run pinned to one engine and one GPU architecture |
+| L1 / L2 / L3 | catalog levels: L1, a fully specified entry backed by a prebuilt object; L2, a fully specified entry compiled at plan build; L3, knobs not fixed in the catalog, chosen per problem at run time |
+| generic target | a code-object target that runs on every member processor, such as `gfx11-generic` (gfx1100-1103, gfx1150-1153); the plugin SDK's table lists them |
+| J1 | the plugin SDK `jitkc` kernel-source kind (§3.3, D64) |
 | `nogpu` | the CTest label of tests that need no GPU |
 | F*n*, N*n*, D*n* | functional and non-functional requirements (§4), decisions (§6) |
 
@@ -66,10 +71,16 @@ and may change if the compiler is productized.
 | Modes | JIT: the C API compiles at plan build. AOT: the `jitkc` CLI runs the same compile at build time. With the same toolchain both give the same bytes (§4.5). |
 | Pipeline | jkl → BIR → LLVM IR (through the LLVM C API) → object → comgr link, all in a supervised `jitkc-worker`; `libjitkc` links no LLVM |
 
-**What lands.** The core, `jitkc/`: compiler, C API, CLI, worker, std, KB, tools, docs, and tests with their own
-test kernels. Separately, the HKP adapter (§3.1) runs jitKC kernels as hipDNN engines, and a test-only engine,
-`test:rownorm`, proves it. `jitkc/ops` holds operation contracts (signatures such as `conv3d_fwd`), not kernels;
-`jitkc/examples` holds demos. Engines land in their own PRs (D5).
+**What lands** (D62).
+- The core, `jitkc/`: compiler, C API, CLI, worker, std, KB, tools, docs, and tests with their own test kernels.
+  `jitkc/ops` holds operation contracts (signatures such as `conv3d_fwd`), not kernels; `jitkc/examples` holds demos.
+  The core ships no kernels (D5).
+- The HKP adapter (§3.1), which runs jitKC kernels as hipDNN engines.
+- One HKP engine, `jitkc:rmsnorm`: RMSNorm forward inference, optionally with one parameter-free unary pointwise
+  epilogue, in fp32, fp16 and bf16. L1: the default tuning vector of each dtype ships prebuilt. L2: every other shipped vector compiles at
+  plan build. Fused graphs compile at plan build. L3 is later work.
+- The plugin SDK `jitkc` kind (J1, §3.3).
+- Further engines land in their own PRs.
 
 **Example** (`jitkc/examples/vector_add`, descriptor abridged):
 
@@ -94,8 +105,8 @@ code:
   end)
 ```
 
-A UKD selecting one knob vector:
-`"kernel_source": {"kind": "jitkc", "descriptor": "vector_add.jitkcd.json", "knobs": {"dtype": "f16", "block": 128}}`.
+A UKD selecting one knob vector, which is its metadata:
+`{"kernel_source": {"kind": "jitkc", "descriptor": "vector_add.jitkcd.json"}, "metadata": {"dtype": "f16", "block": 128}}`.
 
 ## 2. Motivation
 
@@ -150,15 +161,24 @@ Developer tools (`jitkc-tools`, `golden.py`, KB tools) are Python and never in t
 
 ### 3.1 The HKP adapter
 
-The adapter (`<hkp>/src/engines/kernel_ingestor_engine/JitkcKernelCode.cpp`, `<hkp>/cmake/HkpJitkcAot.cmake`) is
-HKP code, outside the core, built only with the flag ON (`jitkc/docs/hipdnn-integration.md`).
+The adapter (`<hkp>/src/engines/jitkc/adapter/`, `JitkcKernelCode.cpp`) is HKP code, outside the core, built
+only with the flag ON (`jitkc/docs/hipdnn-integration.md`). `<hkp>/cmake/HkpJitkc.cmake` holds every jitKC CMake
+function of HKP.
 
-- **Knob vector.** The first present of: the prebuilt `jitkc_artifact`, the source's `knobs`, or the UKD metadata
+- **Knob vector.** The prebuilt `jitkc_artifact`'s knobs when the UKD carries one; otherwise the UKD metadata
   without the `jitkc_*` fields.
-- **UKD kinds.** Prebuilt knob vectors ship as `hsaco` UKDs, which the packer moves into the per-arch kpack; the
-  adapter runs one after checking its symbol, target and argument layout. Every other vector ships as a `jitkc` UKD
-  and compiles at plan build. A prebuilt UKD also carries `jitkc_artifact` and `jitkc_descriptor`, so a fused graph
-  can JIT-compile the same vector.
+- **UKD kinds.** Prebuilt knob vectors ship as `hsaco` UKDs, which develop's packer moves into the per-arch kpack;
+  the adapter runs one after checking its symbol, target and argument layout. Every other vector ships as a `jitkc`
+  UKD and compiles at plan build. A prebuilt UKD also carries `jitkc_artifact` and `jitkc_descriptor`, so a fused
+  graph can JIT-compile the same vector.
+- **Targets** (D68). An instance compiles for exactly the target it declares and is never retargeted: a
+  `gfx11-generic` object runs prebuilt on every member, and a `gfx11-generic` JIT entry or fused plan compiles for
+  `gfx11-generic`. A processor-specific instance is a catalog entry of its own. HKP compiles an RDNA processor that
+  is a member of a plugin SDK generic target for that generic target when the engine's `ARCHS` admits it; CDNA
+  compiles per processor. Develop's packer copies a generic object into each member's shard (accepted for now).
+- **Staging.** `<hkp>/src/engines/jitkc/tools/hkp_jitkc_stage.py` packs each catalog's prebuilt objects with
+  develop's packer, in an archive group of their own, after the product pack, and copies the JIT KDPs and the
+  descriptor bundle beside them in the product content root.
 - **Compile failure at plan build** (policy, D49). A failed compile is accepted as a failure: the adapter logs a
   warning naming the kernel, target and diagnostic, declines the UKD with `NOT_APPLICABLE` so hipDNN moves to the
   next candidate, and remembers the failure for the process, so later matches decline that key without compiling.
@@ -166,15 +186,21 @@ HKP code, outside the core, built only with the flag ON (`jitkc/docs/hipdnn-inte
   malformed descriptor or kernel file is `INVALID_VALUE`. `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1` (set on jitKC
   lanes) turns a missing worker into a failure. Not yet built: a retry for failures that may reflect a transient
   environment problem (low memory or disk, a worker killed by the OS, a deadline hit under load).
-- **Rules for engines.** Each pack states order rules (`EngineOrderRule`) that rank it after every shipped engine
-  it overlaps; these are a fallback when no heuristic model ranks it (§3.4), changed only with measurements in the
-  engine's PR. Each engine writes its graph matching in its own C++ pack until generated matching exists (plan,
+- **Engine order** (D67). A jitKC engine ranks after every shipped engine it overlaps. `jitkc:rmsnorm`'s two rows
+  (after `hipkernel:RmsNormFwd` and after `hipkernel:flydsl_rmsnorm`) are fallback rows at the start of HKP's
+  `ENGINE_ORDER_RULES`, under `#ifdef HIPDNN_ENGINE_JITKC`. They are not measurements; a UHD engine heuristic
+  replaces them. Without rows, engine order is hash order.
+- **Instance ranking** (D67, §3.4). For jitKC engines only, the family-pack helper registers each engine's score.
+  Keys, in order: specificity (a specific entry before a generic one), the engine's tie-break, an instance for the
+  device's processor before one for a generic target, a shipped object before a JIT entry. No other engine's
+  ranking and no shared catalog sort changes.
+- **Matching.** Each engine writes its graph matching in its own C++ pack until generated matching exists (plan,
   "Longer term" phase 4).
 
 **Generic engine registration** (`<hkp>/docs/jitkc-engines.md`, also the engine PR checklist). Each engine has its
-own directory under `<hkp>/src/engines/jitkc/` (created with the first engine) with one `hkp_engine.cmake`, found by
-a glob, so a new engine edits no shared file. The file calls `hkp_jitkc_pack(PACK SOURCES [INCLUDE_DIRECTORIES])`
-for its host code and, per engine:
+own directory under `<hkp>/src/engines/jitkc/` with one `hkp_engine.cmake`, found by a glob, so a new engine edits
+no shared file. The file calls `hkp_jitkc_pack(PACK SOURCES [INCLUDE_DIRECTORIES])` for its host code (one pack per
+family) and, per engine:
 
 ```cmake
 hkp_jitkc_engine(NAME <name> DESCRIPTOR <path> AOT_SELECT <none|defaults|all>
@@ -183,14 +209,14 @@ hkp_jitkc_engine(NAME <name> DESCRIPTOR <path> AOT_SELECT <none|defaults|all>
                  [LANE_TOML <file>] [LANE_ENVIRONMENT <VAR=value>...])
 ```
 
-- `NAME`: unique; the descriptor's `hipdnn.engine` must be `jitkc:<NAME>` (`test:<NAME>` for a test-only engine).
-- `AOT_SELECT`: prebuild nothing, the vectors with default tuning knobs, or every shipped vector.
+- `NAME`: unique; the descriptor's `hipdnn.engine` must be `jitkc:<NAME>`.
+- `AOT_SELECT`: prebuild nothing (L2 only), the vectors with default tuning knobs (L1 for those, L2 for the rest),
+  or every shipped vector (L1 only).
 - `ARTIFACT_FIELDS` (default ON): prebuilt UKDs carry `jitkc_artifact` and `jitkc_descriptor`.
 - `ARCHS`: the engine's architectures, intersected with the build's targets and jitKC's target table.
 - `BUNDLES`, `CATEGORIES`, `LANE_TOML`, `LANE_ENVIRONMENT`: the engine's integration lanes; without bundles, no lane.
-
-A test-only engine lives under `<hkp>/src/tests/engines/jitkc/test/`, is read only with tests enabled, and is never
-installed.
+  `hkp_jitkc_register_lanes()` registers them through HKP's lane-registrar hook (§3.3); every lane sets
+  `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1`.
 
 ### 3.2 Placement
 
@@ -199,26 +225,44 @@ Its tests pass with no kernel tree present; `jitkc/tests/kernel_tree` is the exa
 Engines live in HKP's engine tree, each with its kernels, references, tolerances, registration, matching and support
 claims (D5).
 
+**Package boundary** (D65):
+
+| Rule | Statement | Check |
+|---|---|---|
+| A | Nothing under `jitkc/` outside its docs references HKP paths, targets, CMake names or scripts. Docs may describe hipDNN integration. `jitkc hipdnn` writes hipDNN's formats; that is format knowledge, not an HKP dependency. | `jitkc_check_boundaries` |
+| B | HKP uses jitKC only through the `jitkc::` targets, the package's CMake functions (`jitkc_add_aot_catalog`, `jitkc_host_worker`, ...) and exported variables (`JITKC_TEST_KERNELS_DIR`, `JITKC_KB_DIR`, ...). `add_subdirectory(jitkc)` and `find_package(jitkc)` provide the same interface. | `hkp_jitkc_isolation`, also a pre-commit hook |
+| C | HKP's changes are the minimum to build, package and test jitKC and its engines. | `hkp_jitkc_isolation` (gate files and allowed paths) |
+
+So `jitkc/` is a package that could move out of HKP with no change inside it.
+
 ### 3.3 Changes outside the flag
 
-These change in every build, whatever `HIPKERNELPROVIDER_ENABLE_JITKC` says (D41):
+One option, `HIPKERNELPROVIDER_ENABLE_JITKC`, gates jitKC in HKP (D66). With it OFF, behaviour changes in exactly two
+places:
 
-| Area | Change |
+| Change | What it does in every build |
 |---|---|
-| Plugin SDK `Descriptors.hpp` | `KernelSourceKind::JITKC` and `toString` → `"jitkc"`; a tenth `KernelSource` field, `knobs` (`std::map<std::string, MetadataValue>`), in `operator==` and the field-count `static_assert` |
-| Plugin SDK `DescriptorLoader.hpp` | parses kind `jitkc` with `descriptor` and optional `knobs`; refuses `knobs` on any other kind; refuses `jitkc` entries in multi-launch `sources` (the adapter serves single launches only) |
-| Plugin SDK `KernelIngestorStateManager.hpp` | `JITKC` counts as adaptable |
-| Plugin SDK `MakeEngine.hpp` | selector code 4 for `JITKC`; `describeKnobs` adds a source's `knobs` to the selector identity (no key when empty, so existing revisions do not move) |
-| HKP `KpackKernelLoader`, `KpackModuleCache` | `load` refactored through a shared helper; new `loadWithCodeObject` / `getOrLoadWithCodeObject` return the verified bytes with the module, under the same cache key |
-| HKP `IngestorKernelCode.hpp` | the kpack path check moves into `resolveInsideDescriptorTree`, shared with the adapter; a name starting with two dots (`..cache`) now stays inside the tree |
-| HKP `IngestorPacks`, `ApplicabilityManager` | `ENGINE_ORDER_RULES` is read through `engineOrderRules()`; jitKC packs and rules are appended only under `HIPDNN_ENGINE_JITKC` |
-| HKP packaging (`descriptor-packaging`) | `jitkc` is a known UKD kind; with the flag OFF it is a disabled kind, so no `jitkc` UKD is packed |
-| HKP CMake and tests | the two options; lane registration that is empty with no engine; `TestKernelIngestorEngine` saving census extended under `HIPDNN_ENGINE_JITKC` |
-| Integration test harness | an unresolved ranked-engine query is `ERRORED`, not a decline |
-| CI | superbuild builds jitKC ON in its own step; TheRock gains an opt-in `enable_jitkc` dispatch input (D23) |
+| **J1**, the plugin SDK `jitkc` kind (D64) | `Descriptors.hpp`: `KernelSourceKind::JITKC`, `toString` → `"jitkc"`; no new `KernelSource` field. `DescriptorLoader.hpp`: parses kind `jitkc` with its `descriptor` key (a `knobs` key is unknown and refused); refuses a `jitkc` launch in a multi-launch `sources` map; the "no implementation yet" message lists `jitkc`. `KernelIngestorStateManager.hpp`: `JITKC` is adaptable. `MakeEngine.hpp`: selector code 4. `version.json`: 1.3.0. |
+| HKP's lane-registrar hook | `src/CMakeLists.txt` calls each command in the global property `HKP_LANE_REGISTRARS`; with jitKC OFF the property is empty. |
 
 **SDK version.** RFC 0005 §4.2 requires a minor bump for an API addition, with an "Introduced in" note on each new
-symbol. The branch bumps `plugin_sdk/version.json` to 1.3.0 with those notes on `JITKC` and `knobs`.
+symbol. `hipdnn_plugin_sdk` is 1.3.0, with the note on `JITKC` and its selector code. `jitkc:rmsnorm`'s UED declares
+`sdk_version` 1.3.0, so its matcher gates the 1.3.0 graph fields (alignment and ragged offsets).
+
+**Inert with the flag OFF.** These edits sit outside `jitkc/` and HKP's jitKC directories, and compile or run to
+develop's behaviour with the flag OFF:
+
+| Area | Edit |
+|---|---|
+| HKP `CMakeLists.txt` | the two options and two gate blocks (`hkp_jitkc_configure()`, `hkp_jitkc_attach()`) |
+| HKP `IngestorPacks.hpp`, `IngestorPacks.cpp` | `ENGINE_ORDER_RULES` built through a variadic helper, with the same three rules OFF; jitKC packs and order rows under `#ifdef HIPDNN_ENGINE_JITKC` |
+| HKP tests | `TestKernelIngestorEngine` census and `TestContainer` schema pin, extended under `#ifdef HIPDNN_ENGINE_JITKC` |
+| Integration-test bundles | `jitkc:rmsnorm` support claims in two RMSNorm `support.json` sidecars; read only for that engine's lanes **[inference]** |
+| CI | the superbuild builds jitKC ON with its own test step; TheRock has an opt-in `enable_jitkc` dispatch input (D23); the pre-commit isolation hook |
+| Docs and metadata | this RFC, HKP docs, `environment-variables.rst`, `TESTING.md`, CODEOWNERS, AGENTS.md |
+
+These tables describe the branch; the check is `hkp_jitkc_isolation`, which fails when a mention of jitKC outside
+`jitkc/` and documentation sits neither in an allowed path nor in a gate block.
 
 A flag-OFF HKP keeps `jitkc` UKDs from an external descriptor tree, since the SDK calls them adaptable; plan build
 then fails with "no kernel source adapter" (`INVALID_VALUE`) **[inference]**. Shipped trees hold none.
@@ -230,6 +274,11 @@ then fails with "no kernel source adapter" (`INVALID_VALUE`) **[inference]**. Sh
   knob vector, and hipDNN autotuning ([RFC 0013](./0013_Autotune.md)) can measure candidates. The models are built
   with hipDNN's UHD pipeline, which has an MCP interface for driving it.
 - jitKC compiles whatever vector is chosen, prebuilt or not, if it passes the descriptor's domains and constraints.
+- Until a trained UHD model exists for a jitKC engine, its entries rank by the interim jitKC-only rule (§3.1, D67).
+  Specificity is how many problems of a fixed lattice (every integer scalar parameter over 1..1024) the entry's knobs
+  decline, evaluated by `jitkcKernelCheckArgs` without compiling: a generic entry declines none, `cols % 8 == 0`
+  declines 896. A specific entry ranks first; at equal specificity and tie-break, an instance for the device's
+  processor ranks above a generic-target one.
 - **Direction, not built:** lower this selection into a layer between hipDNN and jitKC, so jitKC users who do not
   want all of hipDNN still get knob selection. It has no owner yet (§9).
 
@@ -265,6 +314,7 @@ then fails with "no kernel source adapter" (`INVALID_VALUE`) **[inference]**. Sh
 | Memory, 4 GiB per worker | Address space on Linux, commit on Windows; a hit fails that compile | Treated as a defect to root-cause (N7) |
 | Deadline, 120 s | A hung or slow compile fails and is remembered (D49) | Typical compiles take tens of ms (N11) |
 | Worker must be found | After `JITKC_WORKER_PATH`, searched beside the plugin library, then beside the executable, then the install directory; `JITKC_WORKER_PATH` is ignored under secure execution | HKP installs `jitkc-worker` beside the plugin |
+| Worker libraries (Linux) | Installed `RUNPATH`s are `$ORIGIN`-relative only (D10), so an install outside the SDK prefix needs `LD_LIBRARY_PATH` | The supervisor forwards `LD_LIBRARY_PATH` to the worker, except under secure execution (D71) |
 | Windows Job Object | Each worker runs in a Job Object (memory limit, kill-on-close); hosts that restrict job creation or nesting can block it [inference] | JIT declines; AOT objects serve |
 | No persistent cache | Each process repays its compiles | AOT objects; saved plans once §3.7 is built; the shared caching RFC (D58) when it lands |
 
@@ -314,7 +364,7 @@ jitKC compiles code that the GPU runs, so a kernel source is code, not data. Inp
 | Descriptors, kernel sources (`.jitkc`), std modules, `jitkc/ops` | The install tree, written by engine authors and reviewed with their engine | Trusted code, like a shipped code object. `jitkc.asm` and `jitkc.intrinsic` are allowed. | Validated for well-formedness and limits (N2, §4.4); never treated as hostile |
 | Runtime descriptor trees (`HIPDNN_DESCRIPTOR_RUNTIME_DIR`, RFC 0017) | A directory the deployment points at | Same trust as installing a plugin: whoever can write there can run code on the GPU | Read through `getSecureEnv`, so ignored under secure execution; protected by file permissions, as plugin directories are |
 | Fusion requests, knob vectors, launch arguments, shapes, saved plans and artifacts | The caller, or HKP built from the caller's graph | Untrusted data | Bounded parsers and input limits, deterministic jkl budgets; a malformed input is a diagnostic, never a host crash; a loaded artifact's code-object digest must match its metadata |
-| Environment settings (`JITKC_*`) | The process environment | Configuration | Every setting that selects a binary or library, changes generated code or relaxes a limit is read through the secure-environment helper and ignored under secure execution; limit overrides are bounded, and `JITKC_LLVM_ARGS` is part of every content key |
+| Environment settings (`JITKC_*`) | The process environment | Configuration | Read through the secure-environment helper and ignored under secure execution: the binary and library choices (`JITKC_WORKER_PATH`, `JITKC_HIP_RUNTIME`), the code switches (`JITKC_LLVM_ARGS`, `JITKC_KERNARG_PRELOAD`, `JITKC_DEBUG_LINES`), and the limit settings (`JITKC_WORKER_POOL`, `_DEADLINE_MS`, `_MEMORY_MB`, `JITKC_INPUT_LIMITS`, `JITKC_KNOB_WALK_BUDGET`, `JITKC_MEMORY_CAP_MB`), each bounded. The code switches are part of the content key. `JITKC_WORKER_ENV_PASS` is ignored and `LD_LIBRARY_PATH` stays in the host. Debug and measurement switches (`JITKC_PHASE_TIMES`, `JITKC_ISA_DISASSEMBLE`, `JITKC_LLVM_PREOPT`, `JITKC_WORKER_CORE`, `JITKC_EXPERIMENT_NO_INTRINSIC_TABLE`) are plain reads. |
 
 **What N2 covers.** Robustness: a malformed input of any class never crashes, hangs or corrupts the host, and resource
 use stays within §4.4. It does not cover confinement: the worker runs with the host's privileges (D8), and a hostile
@@ -334,9 +384,9 @@ Sources: `jitkc/docs/wip/requirements.md`, design and status.
 | F4 | JIT (C API) and AOT (CLI) share one compile path and, with the same toolchain, give the same bytes (design §5, §4.5) | Built |
 | F5 | Launch helpers: argument packing (each integer must fit its declared type), grid and LDS evaluation, launch on the caller's stream, HIP graph capture. HIP is loaded on first launch, never linked. | Built |
 | F6 | Fusion fills declared hooks with pointwise chains, the same for every consumer (design §10) | Built (`jitkc.fusion/v0`); graph fusion is future work |
-| F7 | Targets: every target in jitKC's target table (`jitkc/README.md`), including gfx11-generic and gfx12-generic for RDNA and per-chip CDNA targets. A descriptor can restrict its targets; any other target is declined with a diagnostic, never miscompiled. Each engine chooses the targets it ships. | Built; some targets are compile-only |
+| F7 | Targets: every target in jitKC's target table (`jitkc/README.md`), including gfx11-generic and gfx12-generic for RDNA and per-chip CDNA targets. A descriptor can restrict its targets; any other target is declined with a diagnostic, never miscompiled. Each engine chooses the targets it ships. An instance compiles for exactly the target it declares (D68). | Built; some targets are compile-only |
 | F8 | The non-goals of §2.1 belong to the consumer (design §1, §6) | Built |
-| F9 | `jitkc hipdnn` writes hipDNN descriptors and AOT catalogs. On a kernel change the author bumps `hipdnn.revision` in the descriptor; `jitkc hipdnn` copies it into the UED, whose engine id stays the same. | Built |
+| F9 | `jitkc hipdnn` writes hipDNN descriptors and AOT catalogs. On a kernel change the author bumps `hipdnn.revision` in the descriptor; `jitkc hipdnn` copies it into the UED, whose engine id stays the same. | Built. Known gap (D72): a `jitkc` entry enters the selector revision as `{"sha256": ""}`, so a kernel change relies on the manual `hipdnn.revision` bump and a compiler change is not caught. |
 
 ### 4.2 Non-functional
 
@@ -349,9 +399,9 @@ Sources: `jitkc/docs/wip/requirements.md`, design and status.
 | N5 | **Public interfaces only, both ways** | Inbound: each dependency only through its public, supported API; for LLVM the C API, never textual IR. Outbound: declared public surfaces, each with a compatibility rule (§4.3); everything else may change. D6. |
 | N6 | **Portability**: Linux and Windows, with the same output on both | Platform layer; `jitkc_portable` lint; jitKC's own float formatter; `LLVM-C.dll` and a Job Object on Windows. Windows is built and `nogpu`-tested in the superbuild CI (`jitkc/docs/building.md`). Not yet built: the Linux-Windows byte check (§5). |
 | N7 | **Bounded resources**: a cap hit is a defect to root-cause, never fixed by raising the cap | Every compile runs under fixed limits: worker deadline and memory cap, BIR size, jkl step and memory budgets, nesting depths and input sizes (§4.4; `jitkc/kb/policy/memory.md`). |
-| N8 | **Optional**: with the flag OFF no jitKC code is built and existing engines behave unchanged | `HIPKERNELPROVIDER_ENABLE_JITKC`, default OFF (D23). With it OFF no jitKC target, test, worker, adapter or `jitkc` UKD is built or packed. The additive SDK kind and the shared HKP refactors are always present (§3.3). Validation: the provider quick tests pass at the tip with the flag OFF. |
+| N8 | **Optional**: with the flag OFF no jitKC code is built and existing engines behave unchanged | `HIPKERNELPROVIDER_ENABLE_JITKC`, default OFF (D23, D66). With it OFF no jitKC target, test, worker, adapter, engine or `jitkc` UKD is built or packed. J1 and the empty lane-registrar hook are always present (§3.3). Validation: the provider quick tests pass at the tip with the flag OFF; `hkp_jitkc_isolation`. Not yet built: an automated flag-OFF equivalence check against `develop` (post-landing 3i, §7). |
 | N9 | **Numerics**: the std library and the test kernels meet the tolerance policy (`jitkc/kb/policy/tolerances.md`) on every target. NaN and Inf follow PyTorch. Reduced precision never happens silently. | IR defaults follow clang's HIP compile, each with a scoped opt-out (design §4); fusion keeps each node's compute type. |
-| N10 | **Separable**: the core can move out of HKP | Standalone CMake build; installed package `find_package(jitkc)` with `jitkc::jitkc` and `jitkc_add_aot_catalog`; no link or include dependency on HKP or hipDNN. Not yet built: HKP consuming the core only through the package (D43). |
+| N10 | **Separable**: the core can move out of HKP | Standalone CMake build; installed package `find_package(jitkc)` with the `jitkc::` targets, its CMake functions and exported variables; no link or include dependency on HKP or hipDNN. Rules A and B (§3.2, D65) are checked by `jitkc_check_boundaries` and `hkp_jitkc_isolation`; `jitkc_install_runpath` checks `find_package(jitkc)` against an install. Not yet built: a CI job that builds the core standalone (D43). |
 | N11 | **Compile latency**: tens of milliseconds for typical kernels, low hundreds at most; an order of magnitude or more below HIP C++ | `jitkc/docs/wip/requirements.md`: "SHOULD: compile typical convolution, GEMM and pointwise kernels in tens of milliseconds." The team observes jitKC, like rocKE, FlyDSL and Triton, compiling most kernels in tens of milliseconds, some in the low hundreds; HIP C++ takes 1 s or more. Published numbers are open (Q7). |
 
 **Guiding compile times** (one laptop CPU run, WSL2, 2 cores, C API, median of 5 fresh processes; gfx942 and gfx1151
@@ -381,8 +431,8 @@ developer tools are internal and may change without notice.
 | CLI, `jitkc/docs/cli.md` | One JSON object per command; exit codes 0, 1, 2 (usage) and 86 (memory cap) |
 | jkl and the builder API (`jitkc/kb/language/jkl.md`) | Defined by the reviewed semantics record; the `language:` header is part of the content key |
 | std modules | `jitkc/std/VERSION` (MAJOR.MINOR.PATCH, 1.1.0), per-module `M.VERSION`, `jitkc/std/CHANGELOG.md`. A descriptor pins the std major and fails closed against another. Versioning follows the API and semantic contract, not code-object bytes: see std versioning below. |
-| Descriptor and fusion formats | Exact schema strings (`jitkc.descriptor/v0`, `jitkc.fusion/v0`); unknown keys are rejected. v1 comes with a v0 converter that keeps code objects identical. Not yet built: the content key hashes the descriptor's raw JSON today, so v1 must hash a canonical form (or the converted v1 form for both) to keep content keys, caches and AOT objects valid across the migration. |
-| CMake package | `find_package(jitkc)`, `jitkc_add_aot_catalog` |
+| Descriptor and fusion formats | Exact schema strings (`jitkc.descriptor/v0`, `jitkc.fusion/v0`); unknown keys are rejected. The content key hashes the descriptor's canonical form (parsed and re-serialized), so layout and key order never move a key. v1 comes with a v0 converter that keeps code objects identical. |
+| CMake package | `find_package(jitkc)`: the `jitkc::` targets, `jitkc_add_aot_catalog`, `jitkc_host_worker`, `jitkc_add_kernel_tests`, and the exported variables (`JITKC_TOOLS_DIR`, `JITKC_KB_DIR`, `JITKC_TEST_KERNELS_DIR`, ...). The KB installs under `share/jitkc/kb` (D69). |
 
 **std versioning.**
 
@@ -426,46 +476,53 @@ Sources: `jitkc.h`, design §5, `jitkc/kb/language/jkl.md`, `input_limits.h`, st
 
 ## 5. Testing strategy
 
-Details are in the testing strategy, planned to move to `jitkc/docs/testing-strategy.md` (not yet built). Built
-today: the core's CTest suites, labelled `nogpu`, `gpu` and `slow`, run by the superbuild CI (`nogpu`, Linux and
-Windows) and by hand on GPUs, and the adapter's test-only engine. The tiers, the cross-platform byte check and the
-determinism sweep are not yet built.
+The [testing strategy](../../../../dnn-providers/hip-kernel-provider/jitkc/docs/testing-strategy.md) holds the
+details. Built: the core's CTest suites (labels `jitkc`, `nogpu`, `gpu`, `slow`) with their prerequisite tests, run by
+the superbuild CI (`nogpu`, Linux and Windows; `slow` nightly) and by hand on GPUs; HKP's jitKC tests and
+`jitkc:rmsnorm`'s lanes.
 
-**Principles**
+**Rules**
 - Fail loudly: no log-and-pass, no skip-as-pass, no compile failure filed as "unsupported".
-- With tests enabled, a missing prerequisite is a configure error.
-- Skips are enumerated (family does not apply, platform cannot run it); an unknown target fails.
+- No test inventory. Each prerequisite (Python and its modules, the LLVM tools, the HIP runtime, `jitkc-worker`, a
+  GPU) is a CTest fixture setup that fails with a clear message; dependent tests use `FIXTURES_REQUIRED` and report
+  as not run (D70).
+- The only skips: a GPU of another family for a family-specific test, a platform stub, a named sub-check.
 - Zero tests run, or nothing checked, is a failure.
 - Every check names its oracle: independent reference, recorded semantics, property, mutation or pseudo-oracle.
 - Python is allowed at test time, never in the compile path.
 
-**Tiers** (not yet built)
+**Tiers.** Budgets are shared across HKP (D32); jitKC's slices are open (Q1).
 
-| Tier | Where it runs | Owner | Budget |
-|---|---|---|---|
-| pre-commit hook | pre-commit CI, developer; each check also runs as a ctest in quick | pre-commit job | none |
-| quick | developer loop; superbuild; TheRock with jitKC ON | HKP | ~5 min |
-| standard | superbuild PR (`nogpu`); TheRock lanes with jitKC ON | HKP; superbuild job | ~30 min |
-| comprehensive | superbuild nightly; TheRock nightly with jitKC ON | HKP; superbuild job | 60 min (RFC 0022) |
-| full | release only | none | none |
-| dev-optional | on demand (torch, emulator, mutation) | none | none |
+| Tier | Budget | jitKC content |
+|---|---|---|
+| pre-commit hook | at most 5 s per hook | built: the HKP isolation hook. Each hook check also runs as a CTest in `quick`. |
+| quick | about 5 min | HKP's jitKC host tests, isolation and staging tests |
+| standard | about 30 min | `jitkc:rmsnorm`'s device suite (`Standard/`) and lanes |
+| comprehensive | 60 min (RFC 0022) | lanes' comprehensive bundles |
+| full | none; release only | full bundles |
+| dev-optional | none | torch references, the emulator, mutation checks |
 
-Budgets are shared across HKP (Q1). TheRock runs the provider's jitKC tests and lanes; jitKC's own tests run only
-in the superbuild.
+- TheRock never builds jitKC's own tests; they run in the superbuild. Not yet built: tier labels on them.
+- A TheRock dispatch with the `enable_jitkc` input runs the jitKC suites of the installed
+  `hip_kernel_provider_tests` in its tiers (D36).
 
 **Oracles by layer**
-- **jkl:** the reviewed 225-case semantics record; budget and memory properties; a mutation check.
+- **jkl:** the 225-case semantics record (`semantics.expected`), the maintained jkl record; every change is
+  explained in its commit; no Lua cross-check (D17). Budget and memory properties; a mutation check.
 - **Front end and codegen:** determinism, ISA side path, budgets, no crash; target facts against LLVM; device
   conformance against the CPU.
 - **C API:** one mutated descriptor per loader rule; input limits; "compile never loads HIP".
 - **CLI:** exit code agrees with the JSON; `enumerate` equals a brute-force walk.
-- **Worker:** fault injection; worker output equals in-process output byte for byte.
+- **Worker:** fault injection; worker output equals in-process output byte for byte; secure-execution reads.
 - **std:** GPU self-tests against independently derived values; a std change leaves other code objects unchanged.
-- **HKP adapter:** `test:rownorm` end to end; a missing worker fails. Engines add lanes against a CPU reference,
-  pinned by their support claims.
+- **HKP adapter and engines:** host cases on jitKC's test kernel `rownorm`; `jitkc:rmsnorm`'s device suite plans
+  and executes an L1 graph, an L2 graph and a fused graph against a host reference; lanes run hipDNN bundles,
+  pinned by support claims; a missing worker fails.
 - **KB:** drift checks against the source; content rules.
-- **Determinism:** a path-filtered PR check. Not yet built: a perturbed nightly sweep and one at each toolchain
-  bump.
+- **torch references:** dev opt-in; CI requires them only when `refs.py` or `ops/*.json` change (D33). Not yet
+  built.
+- **Determinism:** built: `jitkc_determinism` and `jitkc_isa_listing`, nightly. Not yet built: a path-filtered check on
+  superbuild PRs, and a perturbed nightly sweep in the superbuild that also runs at each toolchain bump (D34).
 - **Cross-platform (N6). Not yet built.** The superbuild CI compiles the test kernels on Linux and Windows and
   compares content keys and bytes.
 
@@ -485,56 +542,87 @@ so the IDs below have gaps.
 | D21 | No ties to FlyDSL | Keeps the landing independent |
 | D23 | The flag is OFF in every TheRock build and ON only in the superbuild CI | Strictly opt-in until accepted |
 | D24 | Generic engine registration, with no per-op flags | A new engine edits no shared file |
-| D30 | Tests fail loudly; missing prerequisites are errors | A green result must mean the checks ran |
 | D32 | Test budgets are shared across HKP: comprehensive 60 min, full at release only | HKP is tested as one component |
 | D36 | GPU tests run on internal GPUs and opt-in TheRock dispatches until the flag is enabled, then in TheRock CI under HKP's tiers | The superbuild CI has no GPU; dispatches prove the CI path first |
-| D40 | The landing gate is test coverage and green runs, with no engine runs | The core ships no engines |
-| D41 | The plugin SDK accepts the `jitkc` kind in every build (§3.3) | An additive kind; flag-gating a header-only SDK would split one SDK version into two |
 | D43 | The core lives in HKP while it incubates, is separable, and is consumed through its CMake package; where it lives long term is decided later | Any other home now adds effort and wider product oversight during incubation; separability keeps the later move cheap |
 | D48 | Knob selection is hipDNN's (UHD, autotuning); jitKC compiles the chosen vector (§3.4) | Selection depends on the consumer's models and measurements |
 | D49 | A compile failure at plan build is accepted as a failure: the UKD declines and the failure is remembered for the process (§3.1); a transient-failure retry is future work | A bad candidate must not fail the plan or be recompiled per match |
+| D62 | The landing ships one engine, `jitkc:rmsnorm`, at L1 and L2 with fused graphs compiled at plan build; L3 is later (§1) | One real engine proves adapter, staging, ranking and lanes end to end |
+| D63 | Landing gate: test coverage with oracles, green superbuild CI, green GPU runs of the test kernels and of `jitkc:rmsnorm` on gfx942, gfx950 and gfx1151, flag-OFF quick tests, reviews (§7) | The landing ships one engine, so its tests join the gate |
+| D64 | J1: the plugin SDK accepts the `jitkc` kind in every build, with no `knobs` field; SDK 1.3.0 (§3.3) | An additive kind; flag-gating a header-only SDK would split one SDK version into two; the knobs are the UKD metadata |
+| D65 | Rules A, B and C: jitKC references nothing in HKP; HKP uses jitKC only as a package; HKP's changes are minimal (§3.2) | jitKC can move out of HKP with no change inside `jitkc/` |
+| D66 | One gate and one CMake module; outside the gate only J1 and the lane-registrar hook (§3.3) | A leak outside the gate fails a check |
+| D67 | Fallback order rows and a jitKC-only interim instance ranking, specific before generic, until UHD models replace them (§3.1, §3.4) | Hash order otherwise; a specific entry was written for the problem |
+| D68 | An instance compiles for exactly its declared target; RDNA ships generic targets, CDNA per chip (§3.1) | One object serves every member |
+| D70 | Tests fail loudly; prerequisites are failing CTest fixtures, not configure errors or skips; no test inventory (§5) | A green result must mean the checks ran |
+| D71 | An install outside the SDK prefix sets `LD_LIBRARY_PATH`, which reaches the worker except under secure execution (§3.6) | No build-machine path in an installed tree |
 
 ## 7. Roadmap
 
-**Step 1: initial landing, core only, flag OFF by default** (D40). Gate:
+**Step 1: initial landing, flag OFF by default** (D62, D63). Scope: the core, the HKP adapter, `jitkc:rmsnorm`
+and J1. Gate:
 
 - every layer has the tests §5 assigns to it, each with an oracle;
 - the test-signal rules hold, so nothing passes on a failure;
 - the superbuild CI jitKC steps are green on PR and nightly;
-- GPU runs of the test kernels are green on gfx942, gfx950 and gfx1151 (internal runs, then opt-in TheRock
-  dispatches; D36);
+- GPU runs of the test kernels and of `jitkc:rmsnorm`'s device suite and lanes are green on gfx942, gfx950 and
+  gfx1151 (internal runs, then opt-in TheRock dispatches; D36);
 - with the flag OFF, the provider quick tests pass at the tip (N8);
-- the plugin SDK minor version bump (§3.3);
-- `test:rownorm` proves the adapter end to end;
-- licence and doc review, a deep review with no open major finding, and one landing PR.
+- licence and doc review, a deep review with no open blocking or important finding, and one landing PR.
 
 | Later step | Gate |
 |---|---|
-| 2. Norms PR | Engines registered through `hkp_jitkc_engine`; reference-checked; hipDNN bundles pass |
-| 3. Conv PR | Conv bundles pass on gfx942, gfx950 and gfx1151; performance at or above the replaced kernels under hipDNN autotuning; their DVC objects are removed |
+| 2. Norm engines | The rest of the norm domain, registered through `hkp_jitkc_engine`; reference-checked; hipDNN bundles pass |
+| 3. Conv PR | Shared PRs 3k-3n below land first. Conv bundles pass on gfx942, gfx950 and gfx1151; performance at or above the replaced kernels under hipDNN autotuning; their DVC objects are removed |
 | 4. Default on | TheRock multi-arch, Windows and package builds (wheels, tar.gz, deb, rpm) with jitKC ON run a jitKC engine; an installed tree JIT-compiles with no `LD_LIBRARY_PATH` or `LD_PRELOAD`; plans using jitKC engines save and load (§3.7); hermetic SDK dependencies; signed binaries, ASAN and device tests on every multi-arch target; sign-off by the HKP and TheRock owners |
 
 Later phases, each with its own gate, are in the plan under "Longer term".
+
+**Post-landing PRs against `develop`.** Each is its own change; none is needed for the landing.
+
+| PR | Change | Need |
+|---|---|---|
+| 3a | Integration-test harness: an unresolved ranked-engine query fails instead of skipping, with `TestEnforcementRungs` cases | Every provider: broken frontend queries stop passing as skips |
+| 3b | `exposesCodeObject()` and the plan-save refusal, with tests | A save of a plan whose launch code keeps no bytes is `INCOMPATIBLE`, not `INTERNAL_ERROR` |
+| 3c | One shared path-confinement check (`resolveInsideDescriptorTree`) with a `..name` test | The adapter drops its local copy |
+| 3d | `loadWithCodeObject()` / `getOrLoadWithCodeObject()` | One verified read per prebuilt load |
+| 3e | Pack-extension seam: `engineOrderRules()`, order rules declared by engine packs, lane registration through the seam | Removes the remaining `#ifdef` blocks; jitKC engines declare their own order rules |
+| 3f | Packer extra roots | Optional: generated catalogs join the product pack, visible to the probe and census |
+| 3g | Packer kind registry with an opt-in `--enable-kind jitkc` | Optional: the packer knows the `jitkc` kind with a flag-OFF command line identical to develop's |
+| 3h | Plugin SDK extras: provider-declared adaptable kinds; a `knobs` field only if a producer needs one | A flag-OFF HKP drops `jitkc` UKDs at load |
+| 3i | Flag-OFF equivalence job (configure, build and package diff against `develop`) | N8 checked by CI; the isolation lint is in the landing |
+| 3j | (in the landing: the TheRock `enable_jitkc` input and `hkp_jitkc_register_lanes()`) | - |
+| 3k | Per-launch grid and a split of module load from kernel lookup (HKP `compilation/`) | Conv engines |
+| 3l | Plugin SDK concurrent prepare for benchmarking | Conv autotune compile time |
+| 3m | Numerical-note tolerance classes | Conv lanes |
+| 3n | CPU convolution-mode references and pointwise reference fixes | Conv lanes |
+| 3o | Comprehensive ConvolutionBwd and Wrw sweep cases | Coverage |
+
+Also after the landing: the JIT staleness fix (D72), and for the first UHD-trained jitKC engine, a UHD pipeline that
+builds jitKC ON, collects with `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`, and accounts for one compile per JIT candidate
+per graph.
 
 ## 8. Relationship to other RFCs
 
 | RFC | Relationship |
 |---|---|
-| [0002](./0002_PluginSdkDesign.md) Plugin SDK | jitKC engines are HKP plugin engines; compiles happen at plan build, never in applicability. jitKC adds one source kind and the `KernelSource::knobs` field to the ingestor SDK, in every build (§3.3, D41). |
-| [0005](./0005_Versioning.md) Versioning | The SDK addition takes a minor bump of `hipdnn_plugin_sdk` with "Introduced in" notes; not yet built (§3.3). |
+| [0002](./0002_PluginSdkDesign.md) Plugin SDK | jitKC engines are HKP plugin engines; compiles happen at plan build, never in applicability. jitKC adds one source kind to the ingestor SDK, in every build, with no new `KernelSource` field (§3.3, D64). |
+| [0005](./0005_Versioning.md) Versioning | The SDK addition takes a minor bump: `hipdnn_plugin_sdk` 1.3.0, with "Introduced in" notes (§3.3). |
 | [0009](./0009_CompiledPlanSerialization.md) Plan serialization | Plans using jitKC engines are refused as `INCOMPATIBLE` today; the design saves the compiled object with its metadata under a new minor version of the ingestor plan format (§3.7). |
 | [0013](./0013_Autotune.md) Autotune | Can measure jitKC candidates; a declined compile drops the candidate (§3.4). |
-| [0015](./0015_EngineSupportClaims.md) Support claims | Each engine adds claims for its lanes; a claimed shape that the engine declines fails the claim test. The core adds none. |
+| [0015](./0015_EngineSupportClaims.md) Support claims | Each engine adds claims for its lanes; a claimed shape that the engine declines fails the claim test. The core adds none; `jitkc:rmsnorm` claims RMSNorm cases. |
 | [0017](./0017_UniversalKernelDescriptor.md) UKD | jitKC is the §9.3 JIT follow-up. It adds the `jitkc` kernel-source kind (single launch; multi-launch `sources` refuse it); prebuilt objects use `hsaco` UKDs (§3.1). Not yet built: the §7 amendment listing the kind. |
-| [0019](./0019_UniversalHeuristicDescriptor.md) UHD | Models pick the engine and knob vector (§3.4); §8.1 content revision via F9, so stale models are detected |
-| [0020](./0020_UniversalEngineDescriptor.md) UED | Generated by `jitkc hipdnn`. Names are `jitkc:<name>`; ids are stable. |
+| [0019](./0019_UniversalHeuristicDescriptor.md) UHD | Models pick the engine and knob vector (§3.4); a trained model replaces the interim jitKC ranking (D67); §8.1 content revision via F9, so stale models are detected, except for compiler changes to JIT entries (D72). L3 needs a role that produces knob vectors (§4.3 reserves one). |
+| [0020](./0020_UniversalEngineDescriptor.md) UED | Generated by `jitkc hipdnn`. Names are `jitkc:<name>`; ids are stable; `jitkc:rmsnorm` declares `sdk_version` 1.3.0. |
 | [0022](./0022_PerOpTestPlans.md) Per-op test plans | jitKC uses its tier labels and 60-min comprehensive budget; jitKC's full tier runs at release only, not weekly. Engine PRs follow the per-op template. |
 | [0028](./0028_LazyEngineLoading.md) Lazy loading | Once UED 1.2 lands, `jitkc hipdnn` emits `operations` tags; compiling only at plan build fits host-only completion [inference]. |
 
 ## 9. Risks
 
-- **SDK surface ahead of acceptance.** The `jitkc` kind and `knobs` field enter the public plugin SDK before jitKC
-  is enabled anywhere (§3.3). Mitigation: additive only, with a minor version bump; D41.
+- **SDK surface ahead of acceptance.** The `jitkc` kind enters the public plugin SDK before jitKC is enabled
+  anywhere (§3.3). Mitigation: additive only, no new field, with a minor version bump; D64.
+- **Stale JIT entries.** A compiler change does not move a JIT entry's selector revision (D72). Mitigation: the
+  `hipdnn.revision` bump on kernel changes; a fix after the landing.
 - **LLVM churn.** Each ROCm LLVM bump can change intrinsics, metadata and generated code (§4.5). Mitigation:
   runtime adaptations, the toolchain-bump sweep and golden checks, owned by the jitKC maintainers.
 - **Worker spawning in restricted hosts.** Containers, seccomp profiles and some launchers can forbid process
@@ -552,8 +640,8 @@ Later phases, each with its own gate, are in the plan under "Longer term".
    another shard.
 2. A packaged C++ smoke for TheRock quick at default-on.
 3. A hook to enforce "no engine kernel imports a std direction module".
-4. *Decided (D41):* the plugin SDK accepts the `jitkc` kind in every build (§3.3). Still open: the RFC 0017 §7
-   amendment.
+4. *Decided (D64):* the plugin SDK accepts the `jitkc` kind in every build (§3.3). Still open: the RFC 0017 §7
+   amendment (D56).
 5. Default-on scope: everywhere, or rocm-libraries builds only.
 6. Design questions in `jitkc/docs/wip/open-decisions.md`: descriptor v1, fusion request v1, recipe kernels,
    low-precision types.
@@ -561,3 +649,5 @@ Later phases, each with its own gate, are in the plan under "Longer term".
 8. *Decided (D58):* persistent compile caching waits for, and will use, the shared caching design in a separate team's RFC; jitKC builds no cache of its own (§3.5).
 9. Decline telemetry: should compile counts, compile times and declines be visible without debug logging?
 10. Do we need an opt-in in-process compile mode (§3.6, option (a)), and for which environments?
+11. How JIT entries track compiler changes in their selector revision (D72): an `identity` digest stamped by
+    `jitkc hipdnn`, or the compiler build id in the revision.
