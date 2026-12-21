@@ -17,8 +17,8 @@ helpers of ``conv_label_kdp_common.py``:
 * ``<bundle>_nchw_flex_rtc[_split_c]_<dtype>.kdp.json`` (dgrad): instances that read the
   transposed filter (``sources`` ``transpose``, ``conv`` [, ``reduce``]).
 
-The packs go to the bundle's ``artifacts/`` (DVC content; a pack the bundle already ships
-is rewritten where it is), and a rerun keeps the ordinals and the order of the instances
+The packs go to the bundle's ``artifacts/`` (DVC content: run ``dvc add artifacts``
+after), and a rerun keeps the ordinals and the order of the instances
 those packs already hold (``conv_label_kdp_common.Kept``; ``--renumber`` opts out).
 
 Each kernel's ``instance_id`` is its rocKE label, ``layout`` ``NCHW`` and
@@ -93,7 +93,7 @@ def main(argv=None) -> int:
         "--out-dir",
         type=Path,
         default=None,
-        help="write the packs here (default: where the bundle ships them, else its artifacts/)",
+        help="write the packs here (default: the bundle's artifacts/)",
     )
     parser.add_argument(
         "--suffix",

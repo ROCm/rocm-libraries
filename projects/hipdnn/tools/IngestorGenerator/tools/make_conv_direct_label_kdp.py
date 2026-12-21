@@ -12,8 +12,8 @@ the two-launch rr instances (``wfmt``, ``conv``) dispatched by ``--rr-udd``. Eac
 ``instance_id`` is its rocKE label, ``layout`` NHWC and ``kernel_family`` 3; the other KMD
 fields hold the label's capabilities (ranking features) and placeholder values the
 engine's ranker knows. Instances whose enrolled knob tuples collide carry an ordinal in
-``--ordinal-field``. The packs go to the bundle's ``artifacts/`` (a pack the bundle
-already ships is rewritten where it is), and a rerun keeps the ordinals and the order of
+``--ordinal-field``. The packs go to the bundle's ``artifacts/`` (DVC content: run
+``dvc add artifacts`` after), and a rerun keeps the ordinals and the order of
 the instances those packs hold (``conv_label_kdp_common.Kept``; ``--renumber`` opts out).
 
     python tools/make_conv_direct_label_kdp.py --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot \\
@@ -64,7 +64,7 @@ def main(argv=None) -> int:
         "--out-dir",
         type=Path,
         default=None,
-        help="write the packs here (default: where the bundle ships them, else its artifacts/)",
+        help="write the packs here (default: the bundle's artifacts/)",
     )
     parser.add_argument("--report", type=Path, default=None)
     parser.add_argument(

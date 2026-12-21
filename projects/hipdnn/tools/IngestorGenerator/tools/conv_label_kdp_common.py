@@ -13,10 +13,8 @@ descriptor; this module holds what they share: the bundle reader, the KMD comple
 the specialization contract and the ranking fields, and how a rerun keeps the packs it
 rewrites stable:
 
-* A pack is DVC content (``descriptors/README.md``): a new pack goes to the bundle's
-  ``artifacts/``; a pack the bundle already ships is rewritten where it is (its
-  ``artifacts/`` or, until it moves there, the bundle directory), so a rerun never
-  leaves two copies of one pack (:func:`pack_path`).
+* A pack is DVC content (``descriptors/README.md``): it is read from and written to
+  the bundle's ``artifacts/`` (:func:`pack_path`); run ``dvc add artifacts`` after.
 * Every instance of a pack the run rewrites keeps its ordinal and its place in that
   pack; an instance the pack does not hold yet comes after them, and where it needs an
   ordinal it takes one past every ordinal its knob tuple already uses
@@ -173,15 +171,11 @@ def check_dvc_outputs(bundle: Path) -> None:
 
 
 def pack_path(bundle: Path, file_name: str, out_dir: Path | None = None) -> Path:
-    """Where a run writes the pack ``file_name``: ``out_dir`` when given, else where the
-    bundle already ships it (``artifacts/`` first, then the bundle directory), else
-    ``artifacts/``."""
-    if out_dir is not None:
-        return Path(out_dir) / file_name
-    for folder in (Path(bundle) / ARTIFACTS, Path(bundle)):
-        if (folder / file_name).exists():
-            return folder / file_name
-    return Path(bundle) / ARTIFACTS / file_name
+    """Where a run writes the pack ``file_name``: ``out_dir`` when given, else the
+    bundle's ``artifacts/``, where it ships its packs."""
+    return (
+        Path(out_dir if out_dir is not None else Path(bundle) / ARTIFACTS) / file_name
+    )
 
 
 def write_json(path: Path, document) -> None:

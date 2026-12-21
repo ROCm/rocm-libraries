@@ -89,13 +89,9 @@ def binaries(compiler, tmp_path_factory):
 
 def _packs(direction, pattern):
     bundle = _DESCRIPTORS / f"gfx950_conv_{direction}_aot"
-    found = sorted(
-        p
-        for folder in (bundle, bundle / common.ARTIFACTS)
-        for p in folder.glob(pattern)
-    )
+    found = sorted((bundle / common.ARTIFACTS).glob(pattern))
     if not found:
-        pytest.skip(f"{bundle} ships no {pattern} here")
+        pytest.skip(f"KDPs not fetched: dvc pull -r ingestor {bundle}/artifacts.dvc")
     return found
 
 
@@ -134,9 +130,7 @@ def test_the_cpp_geometry_matches_rocke(
     if harness is direct_label_harness:
         argv = ["emit", *argv]
     assert harness.main(argv) == 0
-    exe = binaries[
-        "direct_label_harness" if family == "label" else "nchw_flex_harness"
-    ]
+    exe = binaries["direct_label_harness" if family == "label" else "nchw_flex_harness"]
     _cpp(exe, cases, cpp)
     capsys.readouterr()
     status = direct_label_harness.main(["compare", str(py), str(cpp), "--show", "5"])

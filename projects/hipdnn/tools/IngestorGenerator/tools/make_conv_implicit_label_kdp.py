@@ -18,8 +18,7 @@ ships is dropped (reported). The KDP header (contract, engine, dispatch) is copi
 bundle's own implicit KDP, so the existing KDPs stay byte-identical. Every label is checked
 before the first pack is written; a run that keeps no label writes nothing and fails.
 
-The packs go to the bundle's artifacts/ (a pack the bundle already ships is rewritten where
-it is). A rerun keeps the ordinals and the order of the instances those packs hold, and a
+The packs go to the bundle's artifacts/ (DVC content: run `dvc add artifacts` after). A rerun keeps the ordinals and the order of the instances those packs hold, and a
 new label takes an ordinal past every one in use (conv_label_kdp_common.Kept; --renumber
 numbers every label afresh).
 """
@@ -110,7 +109,7 @@ def main(argv=None) -> int:
         "--out-dir",
         type=Path,
         default=None,
-        help="write the packs here (default: where the bundle ships them, else its artifacts/)",
+        help="write the packs here (default: the bundle's artifacts/)",
     )
     ap.add_argument(
         "--renumber",

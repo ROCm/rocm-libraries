@@ -9,8 +9,7 @@ arguments, the label lists beside it and the packs the run writes:
 ``make_conv_direct_label_kdp.py`` (``*_label*``), ``make_conv_implicit_label_kdp.py``
 (``*_ig*``) and ``make_conv_direct_kdp.py`` (``*_fx*``). Each run is replayed on a
 temporary copy of its bundle, and every pack it writes must equal the shipped pack byte
-for byte (wherever the bundle ships it: its ``artifacts/`` or, until the packs move
-there, the bundle directory); it may write no other pack.
+for byte (the bundle's ``artifacts/``, DVC content); it may write no other pack.
 
 A rerun keeps the ordinals and the order of the instances the packs already hold, so
 the copy's own packs drive that; the test also checks that a rerun from no pack at all
@@ -58,10 +57,9 @@ def _run_id(run):
 
 
 def shipped_pack(bundle: str, file_name: str) -> Path:
-    for folder in (_DESCRIPTORS / bundle / common.ARTIFACTS, _DESCRIPTORS / bundle):
-        if (folder / file_name).exists():
-            return folder / file_name
-    raise AssertionError(f"{bundle} ships no {file_name}")
+    path = _DESCRIPTORS / bundle / common.ARTIFACTS / file_name
+    assert path.exists(), f"{bundle} ships no {file_name}"
+    return path
 
 
 def _pulled_copy(bundle: str, tmp_path: Path) -> Path:

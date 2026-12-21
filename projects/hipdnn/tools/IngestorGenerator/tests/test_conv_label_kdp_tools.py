@@ -94,13 +94,12 @@ def test_kept_entries_keep_their_place_and_new_ones_follow(tmp_path):
     assert kept.sorted("q.kdp.json", ["b", "a"], lambda e: e) == ["b", "a"]
 
 
-def test_pack_path_prefers_where_the_bundle_ships_the_pack(tmp_path):
+def test_pack_path_is_the_bundles_artifacts_unless_told_otherwise(tmp_path):
     bundle = tmp_path / "b"
-    (bundle / "artifacts").mkdir(parents=True)
     assert common.pack_path(bundle, "n.kdp.json") == bundle / "artifacts/n.kdp.json"
+    # A pack beside the descriptors is not where the bundle ships it.
+    bundle.mkdir()
     (bundle / "n.kdp.json").write_text("{}")
-    assert common.pack_path(bundle, "n.kdp.json") == bundle / "n.kdp.json"
-    (bundle / "artifacts/n.kdp.json").write_text("{}")
     assert common.pack_path(bundle, "n.kdp.json") == bundle / "artifacts/n.kdp.json"
     assert common.pack_path(bundle, "n.kdp.json", tmp_path) == tmp_path / "n.kdp.json"
 

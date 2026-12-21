@@ -26,8 +26,8 @@ matchers) is the one of the catalog's own direct shard. Kernel ids are
 An instance whose enrolled knob tuple another one takes is tagged with an ordinal in
 ``block_q``.
 
-The packs go to the bundle's ``artifacts/`` (a pack the bundle already ships is rewritten
-where it is; one that comes out empty is removed). A rerun keeps the ordinals and the order
+The packs go to the bundle's ``artifacts/`` (DVC content: run ``dvc add artifacts`` after;
+a pack that comes out empty is removed). A rerun keeps the ordinals and the order
 of the instances those packs hold (``conv_label_kdp_common.Kept``; ``--renumber`` opts
 out).
 
@@ -135,7 +135,7 @@ def main(argv=None) -> int:
         "--out-dir",
         type=Path,
         default=None,
-        help="write the packs here (default: where the bundle ships them, else its artifacts/)",
+        help="write the packs here (default: the bundle's artifacts/)",
     )
     ap.add_argument(
         "--renumber",
