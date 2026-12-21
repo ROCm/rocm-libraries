@@ -840,8 +840,7 @@ bool isNativeNchw(const KernelDefinition& kernel)
 {
     const auto text = [&](const char* field) {
         const auto it = kernel.metadata.find(field);
-        return it == kernel.metadata.end() ? std::string()
-                                           : std::get<std::string>(it->second);
+        return it == kernel.metadata.end() ? std::string() : std::get<std::string>(it->second);
     };
     const auto family = kernel.metadata.find("kernel_family");
     return text("layout") == "NCHW" && text("direct_variant") == "none"
