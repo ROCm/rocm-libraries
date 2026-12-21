@@ -61,7 +61,7 @@ long_index_t offset(const Desc& p, long_index_t m, long_index_t n)
 }
 
 // Host arguments of the permuted binding (plain = false) or of the plain binding (p from
-// plain_desc), with the trace's K unless given.
+// plain_desc), with the trace's K unless given; sA = 0 means stride_A = K.
 template <typename K_ = Trace>
 typename K_::KernelArgs host_kargs(const Desc& p,
                                    bool plain     = false,
@@ -69,22 +69,25 @@ typename K_::KernelArgs host_kargs(const Desc& p,
                                    index_t kbatch = 1,
                                    const void* a  = nullptr,
                                    const void* w  = nullptr,
-                                   void* e        = nullptr)
+                                   void* e        = nullptr,
+                                   index_t sA     = 0)
 {
+    const index_t stride_A = sA ? sA : K;
     if(plain)
         return K_::MakeKernelArgs(
-            ck_tile::GemmHostArgs(a, w, e, kbatch, p.M0, p.N1, K, K, 0, p.stride_M0));
-    return K_::MakeKernelArgs(ck_tile::GemmEPermuteHostArgs(a, w, e, kbatch, K, K, 0, p));
+            ck_tile::GemmHostArgs(a, w, e, kbatch, p.M0, p.N1, K, stride_A, 0, p.stride_M0));
+    return K_::MakeKernelArgs(ck_tile::GemmEPermuteHostArgs(a, w, e, kbatch, K, stride_A, 0, p));
 }
 
 // Runs kernel K_ into a sentinel-filled buffer and compares the whole buffer with the reference
-// GEMM scattered through the view p. The weight is repacked on the host (RunOnHost).
+// GEMM scattered through the view p. The weight is repacked on the host (RunOnHost). A row stride
+// stride_A past K pads the rows of A; the fill covers the padding, so reading it gives a mismatch.
 template <typename K_>
-void run_and_check(const Desc& p, bool plain = false)
+void run_and_check(const Desc& p, bool plain = false, index_t stride_A = K_::Pipeline::kK)
 {
     using Repack    = ck_tile::GemmAStationaryWeightRepackKernel<typename K_::Pipeline>;
     const index_t K = K_::Pipeline::kK, M = p.M0 * p.M1, N = p.N0 * p.N1;
-    ck_tile::HostTensor<Bf16> a({M, K}, {K, 1}), w({K, N}, {N, 1}), w_flat({K * N}, {1}),
+    ck_tile::HostTensor<Bf16> a({M, K}, {stride_A, 1}), w({K, N}, {N, 1}), w_flat({K * N}, {1}),
         c({M, N}, {N, 1});
     ck_tile::FillUniformDistributionIntegerValue<Bf16>{-5, 5, 11939}(a);
     ck_tile::FillUniformDistributionIntegerValue<Bf16>{-5, 5, 11940}(w);
@@ -105,7 +108,8 @@ void run_and_check(const Desc& p, bool plain = false)
                                       1,
                                       a_dev.GetDeviceBuffer(),
                                       w_flat_dev.GetDeviceBuffer(),
-                                      static_cast<Bf16*>(e_dev.GetDeviceBuffer()) + Guard);
+                                      static_cast<Bf16*>(e_dev.GetDeviceBuffer()) + Guard,
+                                      stride_A);
     ASSERT_TRUE(K_::IsSupportedArgument(kargs));
     ck_tile::launch_kernel(ck_tile::stream_config{},
                            ck_tile::make_kernel<K_::kBlockPerCu>(
@@ -322,6 +326,14 @@ TEST_F(GemmAStationary, ShortK)
 {
     run_and_check<ShortK>(meta_desc(259, 2, 2, 256));
     run_and_check<ShortK>(plain_desc(769, 512, 512 + 64), true);
+}
+
+// A with padded rows (stride_A = K + 64), both bindings: a tail tile with M1 = 2, where the rows
+// of a tile are 2 * stride_A apart, and a full tile plus a tail.
+TEST_F(GemmAStationary, PaddedA)
+{
+    run_and_check<ShortK>(meta_desc(67, 2, 2, 256), false, 128 + 64);
+    run_and_check<ShortK>(plain_desc(259, 512, 512), true, 128 + 64);
 }
 
 } // namespace
