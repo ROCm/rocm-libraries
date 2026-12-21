@@ -11,7 +11,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from .params import ORDINAL, Genome, SearchSpace
-from .surrogate import POOL_REPAIR_CHECKS, Prior, _ModelStrategy, prior_ranked
+from .surrogate import POOL_REPAIR_CHECKS, TPE, Prior, _ModelStrategy, prior_ranked
 
 
 class CoupledTPE(_ModelStrategy):
@@ -169,11 +169,7 @@ class CoupledTPE(_ModelStrategy):
         self._tr_probes = {str(k): int(v) for k, v in d.get("tr_probes", {}).items()}
         self._ask_count = int(d.get("ask_count", 0))
 
-    def _genome_of(self, key: str) -> Optional[Genome]:
-        for g in self.pending.values():
-            if self.space.key(g) == key:
-                return g
-        return None
+    _genome_of = TPE._genome_of  # a pending trial's genome by its space key
 
     def _axis_kernel_tables(self, n_obs: int, tau_d: float) -> Dict[int, np.ndarray]:
         tables: Dict[int, np.ndarray] = {}
