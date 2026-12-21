@@ -22,6 +22,9 @@ from ._hostnumerics import (
     ScalarConversionOptions,
     Tensor,
     scalar_type_info,
+    max,
+    mean,
+    sum,
 )
 from ._hostnumerics import __version__ as __version__
 from ._numpy import (
@@ -38,6 +41,9 @@ __all__ = [
     "ScalarType",
     "ScalarTypeInfo",
     "scalar_type_info",
+    "max",
+    "mean",
+    "sum",
     "Permutation",
     "Shape",
     "IndexRange",
