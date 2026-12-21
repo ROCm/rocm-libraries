@@ -41,6 +41,13 @@ SOFTWARE.
 
 namespace rpp {
 
+// Maps reading consecutive coordinate tables benefit from keeping a wave on one row.
+template <typename MakeMap>
+struct HipSamplerSchedule {
+    static constexpr int kBlockX = 16;
+    static constexpr int kBlockY = 16;
+};
+
 // One thread per output pixel of one image. The taps are resolved once and read for every
 // channel; a tap the border sends to the constant reads black.
 template <typename Interp, BorderMode B, typename T, typename MakeMap>
@@ -96,8 +103,10 @@ RppStatus sampler_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
                       Handle& handle, MakeMap makeMap) {
     return with_interp(interp, [&](auto policy) {
         using Interp = decltype(policy);
-        const dim3 block(16, 16, 1);
-        const dim3 grid((dstDesc->w + 15) / 16, (dstDesc->h + 15) / 16, dstDesc->n);
+        using Schedule = HipSamplerSchedule<MakeMap>;
+        const dim3 block(Schedule::kBlockX, Schedule::kBlockY);
+        const dim3 grid((dstDesc->w + block.x - 1) / block.x, (dstDesc->h + block.y - 1) / block.y,
+                        dstDesc->n);
         sampler_hip_kernel<Interp, B><<<grid, block, 0, handle.GetStream()>>>(
             src, hip_plane_steps(srcDesc), dst, hip_plane_steps(dstDesc),
             static_cast<int>(srcDesc->c), roi, roiType, makeMap);

@@ -25,6 +25,17 @@ SOFTWARE.
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_sampler.hpp"
 
+namespace rpp {
+
+// Read contiguous runs of both coordinate tables, including when mapped from host memory.
+template <>
+struct HipSamplerSchedule<RemapMaps> {
+    static constexpr int kBlockX = 64;
+    static constexpr int kBlockY = 4;
+};
+
+}  // namespace rpp
+
 template <typename T>
 RppStatus hip_exec_remap_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
