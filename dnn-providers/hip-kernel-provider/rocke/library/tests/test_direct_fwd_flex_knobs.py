@@ -168,6 +168,29 @@ _FWD_ROWS = [
     ("bx192_bk128", dict(C=512, K=96), dict(bx=192, bk=128)),
     ("bx192_xt8", dict(C=512, K=96), dict(bx=192, bk=256, xt8=True)),
     ("bx192_split2_sw", dict(C=512, K=96), dict(bx=192, bk=256, split_c=2, sw=True)),
+    # knob combinations the gfx950 conv packs ship (their labels' knobs on small
+    # problems); spx at split_c 4 / 5 with an item count off a multiple of 8, so
+    # the XCD remap is not the identity
+    (
+        "bx192_xt8_sw_split8",
+        dict(C=512, K=96),
+        dict(bx=192, bk=256, split_c=8, sw=True, xt8=True),
+    ),
+    ("spx_split4_sw", dict(C=512, K=96), dict(split_c=4, sw=True, spx=True)),
+    ("spx_split5_sw", dict(C=320, K=96), dict(split_c=5, sw=True, spx=True)),
+    (
+        "hcw_pf5_split4",
+        dict(C=512, K=96),
+        dict(bx=128, cs=2, hcw=True, pf=5, split_c=4),
+    ),
+    ("rb1_cs4_split4", dict(C=512, K=96), dict(bx=128, bk=128, cs=4, rb=1, split_c=4)),
+    # spx past one round of the persistent grid: 260 items on 256 blocks (four
+    # full XCD runs of 32 and a partial last round of 4 in the dealt order)
+    (
+        "spx_split5_sw_multi_round",
+        dict(N=4, H=40, W=41, C=320, K=512),
+        dict(split_c=5, sw=True, spx=True),
+    ),
 ]
 
 # Own-filter rows (wt): the kernel reads a dgrad's filter as it is, so these
@@ -201,6 +224,22 @@ _WT_ROWS = [
         "grp_sw_wt_bx128",
         dict(C=128, K=256, groups=2),
         dict(bx=128, grp=True, sw=True, wt=True),
+    ),
+    # shipped label combinations (see _FWD_ROWS)
+    (
+        "spx_split4_sw_xt8",
+        dict(C=512, K=96),
+        dict(split_c=4, sw=True, wt=True, xt8=True, spx=True),
+    ),
+    (
+        "spx_split5_sw_cold_pf1",
+        dict(C=320, K=96),
+        dict(bk=128, split_c=5, sw=True, wt=True, cold_pf=1, spx=True),
+    ),
+    (
+        "cold_pf1_xt8_sw_dil1x3",
+        dict(C=128, K=96, KH=1, KW=11, PAD=0, pad_w=15, dil=(1, 3)),
+        dict(bk=128, sw=True, wt=True, xt8=True, cold_pf=1),
     ),
 ]
 
