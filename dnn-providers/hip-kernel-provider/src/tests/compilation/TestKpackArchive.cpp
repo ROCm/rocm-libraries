@@ -1,7 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#ifdef HIPDNN_HAS_KPACK
 
 #include <cstdint>
 
@@ -64,4 +64,4 @@ TEST(TestKpackArchive, DoesNotOverflowOnAHugeArchive)
 } // namespace
 } // namespace hip_kernel_provider::compilation
 
-#endif // HIPDNN_ENABLE_KERNEL_INGESTOR
+#endif // HIPDNN_HAS_KPACK

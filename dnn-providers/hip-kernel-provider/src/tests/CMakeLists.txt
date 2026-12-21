@@ -23,6 +23,7 @@ add_executable(
     core/TestContext.cpp
     core/TestUtils.cpp
     core/TestPluginPublic.cpp
+    compilation/TestCodeObjectValidation.cpp
     compilation/TestProgramAndKernel.cpp
     compilation/TestKernelCompileOptions.cpp
     compilation/TestModuleCache.cpp
@@ -166,6 +167,12 @@ if(ENABLE_ASM_SDPA_ENGINE)
     add_subdirectory(engines/asm_sdpa_engine)
 endif()
 
+if(ENABLE_ASM_SDPA_ENGINE OR HIPDNN_ENABLE_KERNEL_INGESTOR)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        compilation/TestKpackArchive.cpp
+    )
+endif()
+
 if(ENABLE_HIP_FLASH2_ENGINE)
     add_subdirectory(engines/hip_flash2_engine)
 endif()
@@ -277,7 +284,6 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     target_sources(hip_kernel_provider_tests PRIVATE
         compilation/TestCodeObjectLoad.cpp
         compilation/TestKpackArchSelection.cpp
-        compilation/TestKpackArchive.cpp
         compilation/TestKpackCodeObjectRead.cpp
         compilation/TestKpackGenericArchive.cpp
         compilation/TestKpackKernelLoader.cpp

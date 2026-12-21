@@ -14,12 +14,16 @@
 #include <rocm_kpack/kpack.h>
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <vector>
 
@@ -34,6 +38,8 @@
 #include "AsmSdpaTestSupport.hpp"
 #include "SdpaTestArchive.hpp"
 #include "asm_fmha_v3_bwd_configs.hpp"
+#include "asm_sdpa_kpack_digests.hpp"
+#include "compilation/CodeObjectValidation.hpp"
 #include "engines/asm_sdpa_engine/asm/AsmKernelPath.hpp"
 #include "engines/asm_sdpa_engine/asm/AsmKpackArchive.hpp"
 #include "engines/asm_sdpa_engine/plans/SdpaKernelUtils.hpp"
@@ -216,10 +222,16 @@ TEST(TestAsmKpackLoading, EveryRegistryRowResolvesInItsArchive)
                 ADD_FAILURE() << "The " << arch << " archive has no object '" << entry.tocKey
                               << "'";
             }
-            else if(std::string_view(static_cast<const char*>(data), size).find(entry.knlName)
-                    == std::string_view::npos)
+            else
             {
-                ADD_FAILURE() << "'" << entry.tocKey << "' does not define " << entry.knlName;
+                const auto validation
+                    = hip_kernel_provider::compilation::validateCodeObjectBounds(data, size);
+                EXPECT_TRUE(validation.valid) << entry.tocKey << ": " << validation.reason;
+                if(std::string_view(static_cast<const char*>(data), size).find(entry.knlName)
+                   == std::string_view::npos)
+                {
+                    ADD_FAILURE() << "'" << entry.tocKey << "' does not define " << entry.knlName;
+                }
             }
             if(data != nullptr)
             {
@@ -385,7 +397,7 @@ TEST(TestAsmKpackLoading, AsmKpackArchiveNamesAZeroFilledArchive)
     expectGetKernelNamesArchive(scratch.path(), DAMAGE_TOC_KEY, copy);
 }
 
-// The only case that reaches getKernel's own throw: the damage cases fail in kpack_open.
+// Unknown TOC keys are rejected fail-closed by the build-time digest table before kpack_get_kernel.
 TEST(TestAsmKpackLoading, AsmKpackArchiveNamesTheArchiveForAMissingTocKey)
 {
     if(!std::filesystem::exists(kpackPath("gfx942")))
@@ -398,10 +410,273 @@ TEST(TestAsmKpackLoading, AsmKpackArchiveNamesTheArchiveForAMissingTocKey)
     const std::string missingTocKey = "fmha_v3_fwd/MI300/no_such_object.co";
     const auto message = expectGetKernelNamesArchive(scratch.path(), missingTocKey, copy);
 
-    // kpack_open also throws naming the archive, so pin the failure to getKernel's own throw.
-    EXPECT_NE(message.find("kpack_get_kernel failed for tocKey='" + missingTocKey + "'"),
-              std::string::npos)
+    EXPECT_NE(message.find(missingTocKey), std::string::npos) << message;
+    EXPECT_NE(message.find("unknown ASM SDPA kernel"), std::string::npos) << message;
+    EXPECT_NE(message.find("SHA-256"), std::string::npos) << message;
+    EXPECT_EQ(message.find("kpack_get_kernel failed"), std::string::npos) << message;
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveNamesTheArchiveWhenKnownTocKeyIsAbsentFromArchive)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto copy = stageGfx942Archive(scratch.path());
+
+    std::string bytes;
+    {
+        std::ifstream in(copy, std::ios::binary | std::ios::ate);
+        ASSERT_TRUE(in.is_open());
+        const auto fileSize = static_cast<size_t>(in.tellg());
+        in.seekg(0);
+        bytes.resize(fileSize);
+        in.read(bytes.data(), static_cast<std::streamsize>(fileSize));
+    }
+
+    const std::string target = DAMAGE_TOC_KEY;
+    const auto pos = bytes.find(target);
+    ASSERT_NE(pos, std::string::npos);
+    // Mutate the last 'e' before ".co" to 'x' (same byte length, so MessagePack string length stays valid).
+    const size_t dotCo = target.rfind(".co");
+    ASSERT_NE(dotCo, std::string::npos);
+    ASSERT_GT(dotCo, 0u);
+    bytes[pos + dotCo - 1] = 'x';
+
+    {
+        std::ofstream out(copy, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+
+    const auto message = expectGetKernelNamesArchive(scratch.path(), DAMAGE_TOC_KEY, copy);
+    EXPECT_NE(
+        message.find("kpack_get_kernel failed for tocKey='" + std::string(DAMAGE_TOC_KEY) + "'"),
+        std::string::npos)
         << message;
+    EXPECT_NE(message.find("KPACK_ERROR_KERNEL_NOT_FOUND"), std::string::npos) << message;
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveRejectsDigestMismatchAndEvictsHandle)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto copy = stageGfx942Archive(scratch.path());
+
+    std::string bytes;
+    {
+        std::ifstream in(copy, std::ios::binary | std::ios::ate);
+        ASSERT_TRUE(in.is_open());
+        const auto fileSize = static_cast<size_t>(in.tellg());
+        in.seekg(0);
+        bytes.resize(fileSize);
+        in.read(bytes.data(), static_cast<std::streamsize>(fileSize));
+    }
+
+    const std::string keyA = DAMAGE_TOC_KEY;
+    const std::string keyB = "fmha_v3_fwd/MI308/fwd_hd128_bf16_rtne.co";
+    ASSERT_EQ(keyA.size(), keyB.size());
+
+    const auto posA = bytes.find(keyA);
+    const auto posB = bytes.find(keyB);
+    ASSERT_NE(posA, std::string::npos);
+    ASSERT_NE(posB, std::string::npos);
+
+    // Swap the two equal-length TOC keys in-place.
+    std::memcpy(bytes.data() + posA, keyB.data(), keyB.size());
+    std::memcpy(bytes.data() + posB, keyA.data(), keyA.size());
+
+    {
+        std::ofstream out(copy, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+
+    const auto expectedMi300 = expectedAsmKernelSha256("gfx942", keyA);
+    const auto expectedMi308 = expectedAsmKernelSha256("gfx942", keyB);
+    ASSERT_TRUE(expectedMi300.has_value());
+    ASSERT_TRUE(expectedMi308.has_value());
+
+    AsmKpackArchive archive(scratch.path());
+    try
+    {
+        archive.getKernel(DAMAGE_TOC_KEY, "gfx942");
+        FAIL() << "Expected SHA-256 mismatch to throw";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+        const std::string what = e.what();
+        EXPECT_NE(what.find(copy.string()), std::string::npos) << what;
+        EXPECT_NE(what.find("SHA-256 mismatch"), std::string::npos) << what;
+        EXPECT_NE(what.find(std::string(*expectedMi300)), std::string::npos) << what;
+        EXPECT_NE(what.find(std::string(*expectedMi308)), std::string::npos) << what;
+    }
+
+    // Overwrite with intact archive; on Windows this also confirms the cached handle was evicted & closed.
+    std::filesystem::copy_file(
+        kpackPath("gfx942"), copy, std::filesystem::copy_options::overwrite_existing);
+
+    const auto kernel = archive.getKernel(DAMAGE_TOC_KEY, "gfx942");
+    EXPECT_NE(kernel.data, nullptr);
+    EXPECT_GT(kernel.size, 0u);
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveCatchesCorruptMsgpackTocException)
+{
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto copy = scratch.path() / "gfx942" / "hip_kernel_provider_sdpa_gfx942.kpack";
+    ASSERT_TRUE(std::filesystem::create_directories(copy.parent_path()));
+
+    // 68-byte synthetic .kpack:
+    // 16-byte header: 'K','P','A','K', LE uint32_t(1), LE uint64_t(16)
+    // MessagePack 2-entry fixmap (0x82):
+    //   "compression_scheme" (0xb2 + 18 bytes) -> "zstd-per-kernel" (0xaf + 15 bytes)
+    //   "zstd_offset" (0xab + 11 bytes) -> "bad" (0xa3 + 3 bytes)
+    const std::array<uint8_t, 68> synthetic = {
+        'K',  'P',  'A',  'K',  0x01, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x82, 0xb2, 'c',  'o',  'm',  'p',  'r',  'e',  's',  's',  'i',  'o',
+        'n',  '_',  's',  'c',  'h',  'e',  'm',  'e',  0xaf, 'z',  's',  't',  'd',  '-',
+        'p',  'e',  'r',  '-',  'k',  'e',  'r',  'n',  'e',  'l',  0xab, 'z',  's',  't',
+        'd',  '_',  'o',  'f',  'f',  's',  'e',  't',  0xa3, 'b',  'a',  'd',
+    };
+    {
+        std::ofstream out(copy, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(synthetic.data()),
+                  static_cast<std::streamsize>(synthetic.size()));
+    }
+
+    const auto message = expectGetKernelNamesArchive(scratch.path(), DAMAGE_TOC_KEY, copy);
+    EXPECT_NE(message.find("KPACK_ERROR_MSGPACK_PARSE_FAILED"), std::string::npos) << message;
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveRejectsSymlinkedArchiveFile)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto realArchive = scratch.path() / "outside_gfx942.kpack";
+    std::filesystem::copy_file(kpackPath("gfx942"), realArchive);
+
+    const auto archDir = scratch.path() / "root" / "gfx942";
+    ASSERT_TRUE(std::filesystem::create_directories(archDir));
+    const auto linkArchive = archDir / "hip_kernel_provider_sdpa_gfx942.kpack";
+
+    std::error_code ec;
+    std::filesystem::create_symlink(realArchive, linkArchive, ec);
+    if(ec || !std::filesystem::exists(std::filesystem::symlink_status(linkArchive)))
+    {
+        GTEST_SKIP() << "create_symlink unavailable on this machine: " << ec.message();
+    }
+    ASSERT_TRUE(std::filesystem::is_symlink(linkArchive));
+
+    expectGetKernelNamesArchive(scratch.path() / "root", DAMAGE_TOC_KEY, linkArchive);
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveRejectsSymlinkedArchDirectory)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto outsideDir = scratch.path() / "outside_gfx942";
+    ASSERT_TRUE(std::filesystem::create_directories(outsideDir));
+    std::filesystem::copy_file(kpackPath("gfx942"),
+                               outsideDir / "hip_kernel_provider_sdpa_gfx942.kpack");
+
+    const auto root = scratch.path() / "root";
+    ASSERT_TRUE(std::filesystem::create_directories(root));
+    const auto linkDir = root / "gfx942";
+
+    std::error_code ec;
+    std::filesystem::create_directory_symlink(outsideDir, linkDir, ec);
+    if(ec || !std::filesystem::exists(std::filesystem::symlink_status(linkDir)))
+    {
+        GTEST_SKIP() << "create_directory_symlink unavailable on this machine: " << ec.message();
+    }
+    ASSERT_TRUE(std::filesystem::is_symlink(linkDir));
+
+    expectGetKernelNamesArchive(
+        root, DAMAGE_TOC_KEY, linkDir / "hip_kernel_provider_sdpa_gfx942.kpack");
+}
+
+TEST(TestAsmKpackLoading, AsmKpackArchiveAcceptsSymlinkAboveArchiveRoot)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto realRoot = scratch.path() / "real_root";
+    stageGfx942Archive(realRoot);
+
+    const auto linkRoot = scratch.path() / "link_root";
+    std::error_code ec;
+    std::filesystem::create_directory_symlink(realRoot, linkRoot, ec);
+    if(ec || !std::filesystem::exists(std::filesystem::symlink_status(linkRoot)))
+    {
+        GTEST_SKIP() << "create_directory_symlink unavailable on this machine: " << ec.message();
+    }
+
+    AsmKpackArchive archive(linkRoot);
+    const auto kernel = archive.getKernel(DAMAGE_TOC_KEY, "gfx942");
+    EXPECT_NE(kernel.data, nullptr);
+    EXPECT_GT(kernel.size, 0u);
+}
+
+#ifdef _WIN32
+TEST(TestAsmKpackLoading, AsmKpackArchiveAcceptsJunctionAboveArchiveRoot)
+{
+    if(!std::filesystem::exists(kpackPath("gfx942")))
+    {
+        GTEST_SKIP() << "gfx942 archive not found at " << kpackPath("gfx942");
+    }
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("asmkpack");
+    const auto realRoot = scratch.path() / "real_root";
+    stageGfx942Archive(realRoot);
+
+    const auto junctionRoot = scratch.path() / "junction_root";
+    const std::string command
+        = "mklink /J \"" + junctionRoot.string() + "\" \"" + realRoot.string() + "\" >nul 2>&1";
+    if(std::system(command.c_str()) != 0)
+    {
+        GTEST_SKIP() << "mklink /J failed on this machine";
+    }
+
+    AsmKpackArchive archive(junctionRoot);
+    const auto kernel = archive.getKernel(DAMAGE_TOC_KEY, "gfx942");
+    EXPECT_NE(kernel.data, nullptr);
+    EXPECT_GT(kernel.size, 0u);
+}
+#endif // _WIN32
+
+TEST(TestAsmKpackLoading, LoadKernelModuleFromMemoryRejectsMalformedImagesWithoutGpu)
+{
+    EXPECT_FALSE(loadKernelModuleFromMemory(nullptr, 0, "dummy", 0).has_value());
+
+    const std::array<uint8_t, 256> garbage = {};
+    std::array<uint8_t, 256> nonElf = garbage;
+    nonElf.fill(0xAB);
+    EXPECT_FALSE(loadKernelModuleFromMemory(nonElf.data(), nonElf.size(), "dummy", 0).has_value());
+
+    // 64-byte ELF64 header with e_phoff=64, e_phentsize=56, e_phnum=1 (OOB program header table)
+    std::array<uint8_t, 64> oobElf = {};
+    oobElf[0] = 0x7F;
+    oobElf[1] = 'E';
+    oobElf[2] = 'L';
+    oobElf[3] = 'F';
+    oobElf[4] = 2; // ELFCLASS64
+    oobElf[5] = 1; // ELFDATA2LSB
+    oobElf[6] = 1; // EV_CURRENT
+    oobElf[32] = 64; // e_phoff = 64
+    oobElf[54] = 56; // e_phentsize = 56
+    oobElf[56] = 1; // e_phnum = 1
+    EXPECT_FALSE(loadKernelModuleFromMemory(oobElf.data(), oobElf.size(), "dummy", 0).has_value());
 }
 
 // =============================================================================

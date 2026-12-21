@@ -115,15 +115,62 @@ TEST(TestCodeObjectLoad, LoadsAPackagedCodeObjectFromBytes)
     EXPECT_EQ(packs::packModuleCacheEntries(), cachedBefore);
 }
 
-TEST(TestCodeObjectLoad, ReportsTheStageAndTheHipError)
+std::vector<uint8_t> makeStrippedElf64(uint16_t machine)
+{
+    std::vector<uint8_t> elf(64, 0);
+    elf[0] = 0x7f;
+    elf[1] = 'E';
+    elf[2] = 'L';
+    elf[3] = 'F';
+    elf[4] = 2; // ELFCLASS64
+    elf[5] = 1; // ELFDATA2LSB
+    elf[6] = 1; // EV_CURRENT
+    elf[18] = static_cast<uint8_t>(machine & 0xffU);
+    elf[19] = static_cast<uint8_t>((machine >> 8U) & 0xffU);
+    elf[52] = 64; // e_ehsize
+    return elf;
+}
+
+TEST(TestCodeObjectLoad, RejectsOutOfBoundsCodeObjectBeforeDriver)
 {
     SKIP_IF_NO_DEVICES();
 
     const std::vector<uint8_t> notACodeObject(256, 0xAB);
+    std::vector<uint8_t> truncatedElf = makeStrippedElf64(0);
+    truncatedElf[40] = 64; // e_shoff = 64
+    truncatedElf[58] = 64; // e_shentsize = 64
+    truncatedElf[60] = 1; // e_shnum = 1 (OOB for 64-byte buffer)
+
+    for(const auto& badBytes : {notACodeObject, truncatedElf})
+    {
+        static_cast<void>(hipGetLastError());
+        try
+        {
+            static_cast<void>(loadCodeObjectOnDevice(badBytes, "ConvFwd", 0, "test bytes"));
+            ADD_FAILURE() << "expected invalid code object bytes to be refused";
+        }
+        catch(const CodeObjectLoadFailure& failure)
+        {
+            EXPECT_EQ(failure.stage(), CodeObjectLoadStage::MODULE_LOAD) << failure.what();
+            EXPECT_EQ(failure.hipStatus(), hipErrorInvalidImage) << failure.what();
+            EXPECT_NE(std::string(failure.what()).find("hipModuleLoadData"), std::string::npos)
+                << failure.what();
+            EXPECT_NE(std::string(failure.what()).find("test bytes"), std::string::npos)
+                << failure.what();
+        }
+        EXPECT_EQ(hipPeekAtLastError(), hipSuccess);
+    }
+}
+
+TEST(TestCodeObjectLoad, ReportsTheStageAndTheHipError)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<uint8_t> unsupportedElf = makeStrippedElf64(0); // EM_NONE
     hipError_t refused = hipSuccess;
     try
     {
-        static_cast<void>(loadCodeObjectOnDevice(notACodeObject, "ConvFwd", 0, "test bytes"));
+        static_cast<void>(loadCodeObjectOnDevice(unsupportedElf, "ConvFwd", 0, "test bytes"));
         ADD_FAILURE() << "expected bytes that are not a code object to be refused";
     }
     catch(const CodeObjectLoadFailure& failure)

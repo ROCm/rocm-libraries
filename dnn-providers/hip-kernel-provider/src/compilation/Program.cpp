@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "Program.hpp"
+#include "CodeObjectValidation.hpp"
 #include "Utils.hpp"
 #include "device/ScopedDevice.hpp"
 
@@ -33,6 +34,15 @@ Program::Program(std::string programName, Binary binary, int deviceOrdinal)
         throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
                                                        "no compiled code object to load for "
                                                            + _programName);
+    }
+
+    const CodeObjectValidationResult validation
+        = validateCodeObjectBounds(_binary->data(), _binary->size());
+    if(!validation.valid)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+            "hipModuleLoadData was not called for " + _programName + ": " + validation.reason);
     }
 
     // Bound before the load, not after: the device current at hipModuleLoadData is the
