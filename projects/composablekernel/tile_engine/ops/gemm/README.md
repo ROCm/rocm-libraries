@@ -682,9 +682,9 @@ The output directory must not hold an earlier run.
 
 #### gfx1250 / MI450: TDM pipelines
 
-In the gfx1250 default config the bridged TDM/async pipelines are 2.7-3.2% of
-the `rcr` space, so a search rarely tries them. Restrict it with
-`--pipelines`:
+In the gfx1250 default config the bridged TDM/async pipelines are about 5% of
+the `rcr` kernels (5.0-5.1% with `example_problems.json`, every dtype), so a
+search rarely tries them. Restrict it with `--pipelines`:
 
 ```bash
 RUN="gemm_universal/configs/default_config_gfx1250.json \
@@ -700,20 +700,22 @@ problem, 1200 builds (sized for about 8 problems), `build_timeout_s` 300 and
 `warm_start.cover` `"pipeline"`, which tries every pipeline on every problem
 first (gfx1250 has no heuristic model; an earlier `winners.json` can be the
 `pairs_file` next to `cover`). The pipelines: `comp_async` (`rcr` only,
-fully padded), `comp_tdm`, `comp_tdm_v2` and `comp_tdm_pc` (`tdm` epilogue,
-unpadded), tile_k 64 to 256, warp tile 16x16. Kernels per layout, each paired
-with every aligned problem of `example_problems.json`:
+`cshuffle` epilogue, fully padded, persistent or not), `comp_tdm` and
+`comp_tdm_v2` (`tdm` or `tdmstaged` epilogue, unpadded), `comp_tdm_pc`
+(`cshuffle`, `tdm` or `tdmstaged`, unpadded); tile_k 64 to 256, warp tile
+16x16. Kernels per layout, each paired with every problem of
+`example_problems.json` (5 aligned problems):
 
 | Pipeline selection | dtype | `rcr` | `rrr` | `crr` | `ccr` |
 |---|---|---|---|---|---|
-| all four | fp16, bf16 | 1207 | 595 | 583 | 595 |
-| | fp8, bf8 | 1618 | 1234 | 1234 | 1234 |
-| without `comp_tdm_pc` | fp16, bf16 | 1071 | 459 | 459 | 459 |
-| | fp8, bf8 | 1248 | 864 | 864 | 864 |
+| all four | fp16, bf16 | 1917 | 1305 | 1269 | 1305 |
+| | fp8, bf8 | 3152 | 2768 | 2768 | 2768 |
+| without `comp_tdm_pc` | fp16, bf16 | 1530 | 918 | 918 | 918 |
+| | fp8, bf8 | 2112 | 1728 | 1728 | 1728 |
 
 - The candidates depend on the shape: an odd K pairs with no `comp_async`
-  kernel, and a misaligned problem adds fixed-vector-width variants of its
-  own. Check with `--list-pairs`.
+  kernel (fp16 `rcr` 245760x352x3595: 1190 kernels), and a misaligned problem
+  adds fixed-vector-width variants of its own. Check with `--list-pairs`.
 - `build_timeout_s` 300 is a placeholder; TDM compile times are not measured
   yet. Build about 20 kernels per pipeline in a plain run (script below) and
   set it to 1.6x the slowest one that built. With misaligned problems, include
@@ -730,9 +732,10 @@ with every aligned problem of `example_problems.json`:
   there, in the search and in the reference run.
 - On a host that may hang or reboot, run one problem per run and copy each
   output directory off the node when it ends.
-- The example's pipeline filter omits `comp_tdm_v3`; its bridge is available,
-  so add it to `--pipelines` to include it from the full default config.
-- Not covered: `preshuffle_tdm` (the `gemm_preshuffle` variant) and the MX,
+- Not in `default_config_gfx1250.json`: `comp_tdm_v3` and `comp_tdm_ra`. They
+  have their own configs (`gemm_universal/configs/gfx1250_{fp8,bf16}_comp_tdm_v3.json`,
+  `gfx1250_comp_tdm_ra.json`); pass one as the config to search them. Not
+  covered: `preshuffle_tdm` (the `gemm_preshuffle` variant) and the MX,
   batched, grouped and quant TDM kernels. Stream-K TDM kernels: see below.
 
 <details>
