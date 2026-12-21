@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "id": "ef32e4a9-b7b1-54ac-b2d9-5b373fd1ff62",
+  "id": "bbc32442-6bf6-5f9f-b3c4-159353e8dcd7",
   "name": "hipkernel:gfx950_conv_fwd_aot_nchw_flex_fm_fp16",
   "matchers": [
     "82b9c4b0-88ef-4fd1-bbd5-81b2f6db5802"
@@ -99,7 +99,7 @@
     {
       "version": "1.0",
       "id": "ecccefb6-17c7-54af-8211-d4ac7bc90d8d",
-      "name": "gfx950_conv_fwd_aot_nchw_flex_fp16_31e64adfdf94fbd9dba5",
+      "name": "gfx950_conv_fwd_aot_nchw_flex_fm_fp16_31e64adfdf94fbd9dba5",
       "kernel_source": {
         "kind": "rocke",
         "source": "builders/common/convolution_nchw_native.py",
@@ -174,7 +174,7 @@
     {
       "version": "1.0",
       "id": "740d2389-182b-50cc-af7c-153bc74080e7",
-      "name": "gfx950_conv_fwd_aot_nchw_flex_fp16_2ab65da72141ffb97810",
+      "name": "gfx950_conv_fwd_aot_nchw_flex_fm_fp16_2ab65da72141ffb97810",
       "kernel_source": {
         "kind": "rocke",
         "source": "builders/common/convolution_nchw_native.py",
@@ -249,7 +249,7 @@
     {
       "version": "1.0",
       "id": "d5ded5c5-a751-5980-8472-83d055c68ec6",
-      "name": "gfx950_conv_fwd_aot_nchw_flex_fp16_d930a89bc10daeaa8587",
+      "name": "gfx950_conv_fwd_aot_nchw_flex_fm_fp16_d930a89bc10daeaa8587",
       "kernel_source": {
         "kind": "rocke",
         "source": "builders/common/convolution_nchw_native.py",
