@@ -139,11 +139,18 @@ def read_labels(paths) -> list:
     return labels
 
 
-def target_arch(bundle: Path, requested=None) -> str:
+def target_arch(bundle: Path, requested=None, supported=None) -> str:
     """The arch the labels and KDPs of ``bundle`` are for: the ``<arch>_`` prefix
-    of its name. ``requested`` (``--arch``) must name the same arch: a pack built
-    for another arch would be served by this engine."""
+    of its name, which must be one of ``supported`` (when given: the archs
+    native-NCHW instances are packaged for). ``requested`` (``--arch``) only
+    asserts that arch, it never overrides it: a pack built for another arch
+    would be served by this engine."""
     arch = Path(bundle).resolve().name.split("_", 1)[0]
+    if supported is not None and arch not in supported:
+        raise ValueError(
+            f"bundle {Path(bundle).name}: native-NCHW instances are packaged for "
+            f"{', '.join(supported)}, not {arch}"
+        )
     if requested is not None and requested != arch:
         raise ValueError(f"--arch {requested} does not match the bundle's {arch}")
     return arch
@@ -245,18 +252,20 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--arch",
         default=None,
-        help="target arch of the labels and the KDPs; must equal the bundle name's "
-        "<arch>_ prefix (the default), e.g. gfx942 for gfx942_conv_fwd_aot",
+        help="assert the target arch: the arch always comes from the bundle name's "
+        "<arch>_ prefix (e.g. gfx942 for gfx942_conv_fwd_aot); a different --arch "
+        "fails instead of overriding it",
     )
     args = parser.parse_args(argv)
-    try:
-        arch = target_arch(args.bundle, args.arch)
-    except ValueError as error:
-        parser.error(str(error))
 
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_nchw_native as native
     from kernels.conv.kernel_identity import KernelIdentity
+
+    try:
+        arch = target_arch(args.bundle, args.arch, native.ARCHES)
+    except ValueError as error:
+        parser.error(str(error))
 
     bundle = load_bundle(args.bundle)
     # The catalogs are DVC content (descriptors/README.md), beside the bundle's NHWC KDPs.

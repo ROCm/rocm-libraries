@@ -51,6 +51,33 @@ def test_the_arch_is_the_bundle_prefix():
         tool.target_arch(bundle, "gfx950")
 
 
+def test_an_unsupported_bundle_arch_is_refused():
+    """The bundle-derived arch must be one native-NCHW instances are packaged
+    for; --arch can only assert it, so it cannot make such a bundle pass."""
+    native = _native_builder()
+    assert tool.target_arch(
+        _DESCRIPTORS / "gfx942_conv_fwd_aot", None, native.ARCHES
+    ) == ("gfx942")
+    bundle = _DESCRIPTORS / "gfx1250_conv_fwd_aot"
+    for requested in (None, "gfx1250", "gfx950"):
+        with pytest.raises(
+            ValueError, match="packaged for gfx950, gfx942, not gfx1250"
+        ):
+            tool.target_arch(bundle, requested, native.ARCHES)
+
+
+def test_main_refuses_an_unsupported_bundle_arch(tmp_path):
+    bundle = tmp_path / "gfx1250_conv_fwd_aot"
+    bundle.mkdir()
+    labels = tmp_path / "labels.txt"
+    labels.write_text("")
+    argv = ["--bundle", str(bundle), "--direction", "fwd", "--labels", str(labels)]
+    with pytest.raises(SystemExit) as raised:
+        tool.main(argv)
+    assert raised.value.code == 2
+    assert list(bundle.iterdir()) == []
+
+
 def test_a_foreign_arch_is_refused_before_anything_is_written(tmp_path):
     bundle = tmp_path / "gfx942_conv_fwd_aot"
     shutil.copytree(_DESCRIPTORS / bundle.name, bundle)
