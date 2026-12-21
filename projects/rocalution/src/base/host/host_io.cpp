@@ -564,10 +564,7 @@ namespace rocalution
             in.read((char*)&nnz, sizeof(int64_t));
         }
 
-        // Local CSR operations must be able to represent nrow + 1, including the sentinel.
-        if(!in || nrow < 0 || nrow >= std::numeric_limits<int>::max() || ncol < 0
-           || ncol > std::numeric_limits<int>::max() || nnz < 0
-           || (nnz > 0 && (nrow == 0 || ncol == 0)))
+        if(!in || !valid_binary_csr_sizes(nrow, ncol, nnz))
         {
             LOG_INFO("ReadFileCSR: invalid matrix sizes");
             return false;
@@ -3572,6 +3569,13 @@ namespace rocalution
                           const ValueType*   val,
                           const char*        filename)
     {
+        // Reject unsupported sizes before opening (and truncating) the destination.
+        if(!valid_binary_csr_sizes(nrow, ncol, nnz))
+        {
+            LOG_INFO("WriteFileCSR: invalid matrix sizes");
+            return false;
+        }
+
         std::ofstream out(filename, std::ios::out | std::ios::binary);
 
         if(!out.is_open())

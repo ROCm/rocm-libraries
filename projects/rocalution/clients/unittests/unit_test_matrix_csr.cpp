@@ -1944,6 +1944,37 @@ TEST(binary_csr, offset_width_includes_the_largest_32_bit_nnz)
     EXPECT_FALSE(rocalution::binary_csr_uses_32_bit_offsets(max + 1));
 }
 
+TEST(binary_csr, row_count_leaves_room_for_the_final_offset)
+{
+    const int64_t max = std::numeric_limits<int>::max();
+    EXPECT_TRUE(rocalution::valid_binary_csr_sizes(max - 1, max, 0));
+    EXPECT_FALSE(rocalution::valid_binary_csr_sizes(max, 1, 0));
+    EXPECT_FALSE(rocalution::valid_binary_csr_sizes(max, 1, 1));
+}
+
+TEST(binary_csr, rejected_write_preserves_existing_file)
+{
+    const std::string file = temp_file("csr");
+    const Csr<double> ref  = general<double>(4);
+    ASSERT_TRUE(ref.host_csr()->WriteFileCSR(file));
+
+    // An unsupported column count exercises the same check without a huge row array.
+    const int64_t cols = int64_t{std::numeric_limits<int>::max()} + 1;
+    EXPECT_FALSE(rocalution::write_matrix_csr(ref.n,
+                                              cols,
+                                              ref.nnz(),
+                                              ref.row_offset.data(),
+                                              ref.col.data(),
+                                              ref.val.data(),
+                                              file.c_str()));
+
+    HostMatrixCSR<double> A(descriptor());
+    const bool            read = A.ReadFileCSR(file);
+    std::remove(file.c_str());
+    ASSERT_TRUE(read);
+    expect_csr_eq(A, ref, false);
+}
+
 TYPED_TEST(host_matrix_csr, reads_binary_csr_files_from_before_version_3)
 {
     using T = typename TypeParam::value_type;
