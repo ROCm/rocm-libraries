@@ -29,6 +29,10 @@ The gfx942 MLA prefill kernels get the same check over their own golden's case
 table (``test_mla_prefill_gfx942_golden._cases``), at every LLVM flavor that
 golden records: MLA is not a harness family, but the C++ lowerer is
 family-agnostic, so its IR must match the Python lowering byte for byte too.
+
+The DSA top-k kernel gets the same check the same way, over its own golden's
+case table (``test_dsa_topk_golden._cases``): it is a library-owned family, and
+the platform harness may not grow a new import of a library kernel.
 """
 
 from __future__ import annotations
@@ -148,6 +152,27 @@ def test_attention_ir_cpp_python_byte_identity():
             }
         )
 
+    # Opt-in gfx942 qk_lookahead=True body: the C++ spec mirrors its validation,
+    # LDS budget and tags, while the C++ builder body is a tracked follow-up
+    # (known_gaps.md §7), so keep its Python-built IR gated through the shared
+    # C++ lowerer here. Every non-qk_lookahead gfx942 golden (including xcd_local)
+    # is built and gated end-to-end by the independent C++ builder below and in
+    # test_attention_dense_gfx942_builder.py.
+    import test_attention_dense_gfx942_golden as gfx942_golden
+
+    qkla = {
+        cid: build for cid, build in gfx942_golden._cases().items() if "_qkla" in cid
+    }
+    assert qkla, "gfx942 golden declares no qk_lookahead cases"
+    for cid, build in qkla.items():
+        cases.append(
+            {
+                "family": "attention_dense",
+                "case_id": cid,
+                "arch": "gfx942",
+                "build": build,
+            }
+        )
     prev = os.environ.get("ROCKE_CPP_STRICT")
     os.environ["ROCKE_CPP_STRICT"] = "1"
     mism = []
@@ -247,7 +272,9 @@ def test_gfx942_dense_cpp_builder_matches_python(cid, monkeypatch):
 
     Independent of the shared lowerer checks above: the kernel under test is built by
     ``rocke_library_engine`` from the spec fields, not lowered from a Python-built
-    kernel. Skips (waiting for the build-variant lane) only where the build makes no
+    kernel. Opt-in ``qk_lookahead=True`` specs must be refused loudly with
+    ``NOT_YET_IMPLEMENTED`` until their C++ builder follow-up lands (known_gaps.md §7).
+    Skips (waiting for the build-variant lane) only where the build makes no
     ``rocke_library_engine``, as ``test_attention_dense_gfx942_binding.py`` does."""
     from dataclasses import asdict
 
@@ -259,6 +286,10 @@ def test_gfx942_dense_cpp_builder_matches_python(cid, monkeypatch):
     arch = _dense_942_golden._ARCH
     spec = _DENSE_942_SPECS[cid]
     fields = asdict(spec)
+    if getattr(spec, "qk_lookahead", False):
+        with pytest.raises(RuntimeError, match="NOT_YET_IMPLEMENTED.*qk_lookahead"):
+            native.gfx942_attention_dense_serialize_ir(fields, arch)
+        return
     monkeypatch.setenv("ROCKE_BACKEND", "python")
     kernel = _dense_942_golden._build_case(spec)
     assert native.gfx942_attention_dense_serialize_ir(fields, arch) == serialize(
@@ -273,7 +304,60 @@ def test_gfx942_dense_cpp_builder_matches_python(cid, monkeypatch):
         ), f"{cid}: LLVM {flavor}"
 
 
+def test_dsa_topk_ir_cpp_python_byte_identity():
+    """Every DSA top-k golden case, at every golden flavor, lowers to identical
+    IR through both engines. Same outcome classification as the tests above."""
+    import pytest
+
+    try:
+        from rocke.core.backend import BackendCoverageGap, BackendError
+        from rocke.core.ir_golden import GOLDEN_FLAVORS
+        from rocke.helpers.compile import _lower_llvm_via_backend
+    except ImportError as e:  # pragma: no cover
+        pytest.skip(f"backend lowering unavailable: {e}")
+    import test_dsa_topk_golden as topk
+
+    prev = os.environ.get("ROCKE_CPP_STRICT")
+    os.environ["ROCKE_CPP_STRICT"] = "1"
+    mism = []
+    gaps = []
+    compared = 0
+    try:
+        for flavor in GOLDEN_FLAVORS:
+            # Both engines resolve the flavor from the environment.
+            with topk._flavor_env(flavor):
+                for cid, (arch, build) in topk._cases().items():
+                    kernel = build()
+                    py = _lower_llvm_via_backend(
+                        kernel, arch=arch, backend="python", spec=None
+                    )
+                    try:
+                        cpp = _lower_llvm_via_backend(
+                            kernel, arch=arch, backend="cpp", spec=None
+                        )
+                    except BackendCoverageGap:
+                        gaps.append(f"{flavor}/{cid}")
+                        continue
+                    except BackendError as e:
+                        skip_without_cpp_engine(
+                            e, f"C++ engine not importable: {str(e)[:200]}"
+                        )
+                    compared += 1
+                    if py != cpp:
+                        mism.append(f"{flavor}/{cid}")
+    finally:
+        if prev is None:
+            os.environ.pop("ROCKE_CPP_STRICT", None)
+        else:
+            os.environ["ROCKE_CPP_STRICT"] = prev
+    assert not mism, "DSA top-k cpp/python IR byte-mismatch:\n  " + "\n  ".join(mism)
+    assert compared, "no DSA top-k case was compared"
+    if gaps:
+        pytest.skip("CPP_UNPORTED_ARCHES cases not gated:\n  " + "\n  ".join(gaps))
+
+
 if __name__ == "__main__":
     test_attention_ir_cpp_python_byte_identity()
     test_mla_prefill_ir_cpp_python_byte_identity()
+    test_dsa_topk_ir_cpp_python_byte_identity()
     print("PASS")

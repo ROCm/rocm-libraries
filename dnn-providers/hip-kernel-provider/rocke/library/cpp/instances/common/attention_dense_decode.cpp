@@ -294,6 +294,45 @@ Decoded hq_minor_swz(const DecodeShape& d, V wi)
     return {qb, hq, bt, nullptr};
 }
 
+Decoded xcd_local(const DecodeShape& d, V wi)
+{
+    auto* b = d.b;
+    const int64_t x = d.s.chiplet_num_xcds;
+    const int64_t c_per_xcd = d.s.num_persistent / x;
+    V h = d.val(Heads, x);
+    auto div_h = [&](V n) { return d.div(n, Heads, x); };
+    V owner = DENSE_OP(mod, wi, d.c(x));
+    V stream = DENSE_OP(div, wi, d.c(x));
+    V nqb = d.val(Nqb);
+    V per_bt = DENSE_OP(mul, nqb, h);
+    V base_jobs = DENSE_OP(div, per_bt, d.c(c_per_xcd));
+    V n_long = DENSE_OP(mod, per_bt, d.c(c_per_xcd));
+    V n_short = DENSE_OP(sub, d.c(c_per_xcd), n_long);
+    V bt = d.div(div_h(stream), Nqb);
+    V local = DENSE_OP(sub, stream, DENSE_OP(mul, bt, per_bt));
+    V rnd = DENSE_OP(div, local, d.c(c_per_xcd));
+    V slot = DENSE_OP(mod, local, d.c(c_per_xcd));
+    V base_pos = DENSE_OP(select,
+                          DENSE_OP(cmp_lt, slot, n_long),
+                          DENSE_OP(add, n_short, slot),
+                          DENSE_OP(sub, slot, n_long));
+    V even = DENSE_OP(cmp_eq, DENSE_OP(mod, rnd, d.c(2)), d.c(0));
+    V full_rank
+        = DENSE_OP(add,
+                   DENSE_OP(mul, rnd, d.c(c_per_xcd)),
+                   DENSE_OP(select, even, base_pos, DENSE_OP(sub, d.c(c_per_xcd - 1), base_pos)));
+    V part_rank = DENSE_OP(
+        add,
+        DENSE_OP(mul, base_jobs, d.c(c_per_xcd)),
+        DENSE_OP(select, even, slot, DENSE_OP(sub, DENSE_OP(sub, n_long, d.c(1)), slot)));
+    V rank = DENSE_OP(select, DENSE_OP(cmp_lt, rnd, base_jobs), full_rank, part_rank);
+    V rank_h = div_h(rank);
+    V qb = DENSE_OP(sub, DENSE_OP(sub, nqb, d.c(1)), rank_h);
+    V lhq = DENSE_OP(sub, rank, DENSE_OP(mul, rank_h, h));
+    V hq = DENSE_OP(add, DENSE_OP(mul, owner, h), lhq);
+    return {qb, hq, bt, nullptr};
+}
+
 // Both baked GQA orders first split cta into (lane, batch, kv head, qb pair).
 // In the two-phase order the whole GQA group (rather than two CTAs) is a unit.
 Decoded gqa_pair(const DecodeShape& d, V wi, bool two_phase)
@@ -376,6 +415,8 @@ Decoded decode_persistent(Builder* b,
         return bt_hkv_minor(d, wi);
     if(order == "hq_minor_swz")
         return hq_minor_swz(d, wi);
+    if(order == "xcd_local")
+        return xcd_local(d, wi);
     assert(order == "gqa_pair" || order == "gqa_pair_2phase");
     return gqa_pair(d, wi, order == "gqa_pair_2phase");
 }

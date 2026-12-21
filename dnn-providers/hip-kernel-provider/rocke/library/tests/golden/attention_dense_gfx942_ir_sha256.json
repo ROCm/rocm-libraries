@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "8efa4f7fcffb197a0e30a5be43cfb89e764ae99eeaa910bbd6e0274fa1f1440c",
+  "fingerprint": "f8d28a255791c90f4f5b27ae0c51101d2bc74ccbdb57a0d7442fa6f22cd4d89d",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -104,7 +104,7 @@
           "differential_config": 1
         },
         "attention_dense_gfx942/default_d64_bf16_bn128": {
-          "sha256": "5cd4caccafc6fdb0e5f0672413448a8db0602678ec72f03e5c54dafe38c04834"
+          "differential_config": 154
         },
         "attention_dense_gfx942/default_d64_bf16_causal": {
           "differential_config": 4
@@ -119,31 +119,31 @@
           "differential_config": 112
         },
         "attention_dense_gfx942/dispatch_bias_d64_fp16_causal": {
-          "sha256": "4d018e2d2a94cd0535718be502f72a9043469c80aab52556d3f2d548511fc9ca"
+          "differential_config": 169
         },
         "attention_dense_gfx942/dispatch_bias_lse_d128_fp16_full": {
-          "sha256": "1f3b971b2ee6b572371145cb83fda4a8b4acd4c84333cdaf5f66d7c7b27d42a6"
+          "differential_config": 168
         },
         "attention_dense_gfx942/dispatch_bias_lse_d64_bf16_causal": {
           "differential_config": 113
         },
         "attention_dense_gfx942/dispatch_d64_bf16_causal": {
-          "sha256": "c6429cab0b0a6f6c2e44244c0b0606777cac8a2305d30952895ee55b68febd80"
+          "differential_config": 152
         },
         "attention_dense_gfx942/dispatch_d64_fp16_causal": {
-          "sha256": "ede3bf29ad66426245ff50bffd8c3e574a0dde1270b516add13cdc91ae2d1eac"
+          "differential_config": 153
         },
         "attention_dense_gfx942/dispatch_lse_d128_bf16_causal": {
-          "sha256": "87635baf5482a627546532615424a0719adc24795eb08a6ebb1ea88e11076734"
+          "differential_config": 167
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
-          "sha256": "ee5684d9ac377e92659d5038f0a3f8c371cd04e04fc66b9dd3516c4c47d5fc3c"
+          "differential_config": 166
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
-          "sha256": "02751fbc668157b600f552e289c3e6daf5d9c85dc50252688012d34b2ff0a4a6"
+          "differential_config": 158
         },
         "attention_dense_gfx942/dispatch_swa_sink_d64_bf16_w128": {
-          "sha256": "31ee97c2134b60e73f112fad190bfd8fd217406d1578ec96f5ef2523ebdfffef"
+          "differential_config": 159
         },
         "attention_dense_gfx942/lse_d128_bf16_causal": {
           "differential_config": 50
@@ -191,10 +191,10 @@
           "differential_config": 31
         },
         "attention_dense_gfx942/persist_d64_bf16_hkvmaj": {
-          "sha256": "1f801917031556b084365f9e9be6c738f27d0d27619c6e62c40e8f92a196dadb"
+          "differential_config": 156
         },
         "attention_dense_gfx942/persist_d64_fp16_qbmaj": {
-          "sha256": "bd117639816972cd1e52e72283736eb467ef1ebb26e4a8ce64a5404c4dde0e5e"
+          "differential_config": 155
         },
         "attention_dense_gfx942/persist_kdb_d128_bf16_qbmaj": {
           "differential_config": 64
@@ -203,10 +203,10 @@
           "differential_config": 66
         },
         "attention_dense_gfx942/persist_sink_d128_bf16_qbmaj": {
-          "sha256": "620c12f91d41129a918437827cb3b18916239722d1626d6a3307705f4370581f"
+          "differential_config": 164
         },
         "attention_dense_gfx942/persist_sink_d128_fp16_hkvmaj": {
-          "sha256": "86aed7dc21f4c1db1cf2491cca934b533849a35411ea7f9d1d4efd995ae2e089"
+          "differential_config": 165
         },
         "attention_dense_gfx942/persist_swa_d128_bf16_w128": {
           "differential_config": 40
@@ -218,28 +218,40 @@
           "differential_config": 48
         },
         "attention_dense_gfx942/persist_swa_wskip_d128_fp16_w128": {
-          "sha256": "d9d6550e5ed562deb170f765b856d8cfb706776035008630aebb6d5df9efe5c1"
+          "differential_config": 160
         },
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "differential_config": 65
+        },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "differential_config": 170
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "sha256": "eeece1f8e7da200c8b699d779481fa83d371ffd454ff2d3d95920ff7834b5c80"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "sha256": "58194f6058f19d5bbadbc8fede639aa1f7cf028cbec11c3bd6b1baea46a2d948"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "sha256": "269ac16db28de9759573e178a93bc59044e3b32d902d14e7b2b1eabb64fe4091"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45
         },
         "attention_dense_gfx942/sink_d128_fp16_full": {
-          "sha256": "0e93ade0181f7f24af97e71be2060295e91a0560025bad7b7f8badc6334652a8"
+          "differential_config": 162
         },
         "attention_dense_gfx942/sink_d64_fp16_causal": {
-          "sha256": "88e1b149c3934028cfa6e9b66c167c6f8309acbe50c483d27938dd11d097d376"
+          "differential_config": 163
         },
         "attention_dense_gfx942/swa_d128_bf16_w128": {
           "differential_config": 35
         },
         "attention_dense_gfx942/swa_d128_fp16_w256": {
-          "sha256": "8dfaae42eaf0b0068e0266d9084186e23558cc2f66167a4400bd535fbaff30b4"
+          "differential_config": 157
         },
         "attention_dense_gfx942/swa_d64_bf16_w128": {
-          "sha256": "434e32740172b5efdb66b164f6e079bcac6db0ae37f5d7f6f7ce41dd1e67bf7e"
+          "differential_config": 161
         },
         "attention_dense_gfx942/swa_sink_d128_bf16_w128": {
           "differential_config": 47
@@ -348,7 +360,7 @@
           "differential_config": 1
         },
         "attention_dense_gfx942/default_d64_bf16_bn128": {
-          "sha256": "3d4e2cbb42e850bcedc4a0fa07a6dfe3ecdb9ed28f517ff7258d8802f8a3728d"
+          "differential_config": 154
         },
         "attention_dense_gfx942/default_d64_bf16_causal": {
           "differential_config": 4
@@ -363,31 +375,31 @@
           "differential_config": 112
         },
         "attention_dense_gfx942/dispatch_bias_d64_fp16_causal": {
-          "sha256": "89b3384f003b4d836e4becfe2ef2646d0273117a45cdd42dab4554d1fc49fa93"
+          "differential_config": 169
         },
         "attention_dense_gfx942/dispatch_bias_lse_d128_fp16_full": {
-          "sha256": "acae552e38282a5c663922ce5720c0ac5886fd74cd286cf15e151d3945d4f65d"
+          "differential_config": 168
         },
         "attention_dense_gfx942/dispatch_bias_lse_d64_bf16_causal": {
           "differential_config": 113
         },
         "attention_dense_gfx942/dispatch_d64_bf16_causal": {
-          "sha256": "76cd21eab31dad56d856989280c9da461b5ba69cba81c8f16dfdc74202fa057a"
+          "differential_config": 152
         },
         "attention_dense_gfx942/dispatch_d64_fp16_causal": {
-          "sha256": "b510b8ce85c7dd7c9c7fc0e44f487d92e40dc132de58c9d5f628348af9cb9e99"
+          "differential_config": 153
         },
         "attention_dense_gfx942/dispatch_lse_d128_bf16_causal": {
-          "sha256": "c2a8d2eb6d44f413343b69f5dc91e7da83569513cfa0404efa58a5084a20aa93"
+          "differential_config": 167
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
-          "sha256": "2d9c1f33acad8b39dd5bc400f664e6a68657060e730ea15fcb1ba1b5dc6bb370"
+          "differential_config": 166
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
-          "sha256": "d67d6cd6c15a8d9c825fc08067308a1dabacb459afb9b32d59d359b0a7654203"
+          "differential_config": 158
         },
         "attention_dense_gfx942/dispatch_swa_sink_d64_bf16_w128": {
-          "sha256": "e90f1caaf2877d2c2e13dfd146c40d0a1b57274f630c4a5a67d383d87b4ae9c5"
+          "differential_config": 159
         },
         "attention_dense_gfx942/lse_d128_bf16_causal": {
           "differential_config": 50
@@ -435,10 +447,10 @@
           "differential_config": 31
         },
         "attention_dense_gfx942/persist_d64_bf16_hkvmaj": {
-          "sha256": "4410768adb40d778bfd001e301dcc06d9f73cf1754ecd038d9037dd529dbdbd2"
+          "differential_config": 156
         },
         "attention_dense_gfx942/persist_d64_fp16_qbmaj": {
-          "sha256": "28acd10b2dd274b78fa2b581a2c7c8f100eb55b5b8f440b58ae2445cba0266ce"
+          "differential_config": 155
         },
         "attention_dense_gfx942/persist_kdb_d128_bf16_qbmaj": {
           "differential_config": 64
@@ -447,10 +459,10 @@
           "differential_config": 66
         },
         "attention_dense_gfx942/persist_sink_d128_bf16_qbmaj": {
-          "sha256": "ca787011ccf2b2bdbce95fa922ae3fcf2bf8dc637080552548acc2db540cfd5d"
+          "differential_config": 164
         },
         "attention_dense_gfx942/persist_sink_d128_fp16_hkvmaj": {
-          "sha256": "76b9751c3b724394ea0a16737a88bed9a0548515788745a3600c16ac85ccb09f"
+          "differential_config": 165
         },
         "attention_dense_gfx942/persist_swa_d128_bf16_w128": {
           "differential_config": 40
@@ -462,28 +474,40 @@
           "differential_config": 48
         },
         "attention_dense_gfx942/persist_swa_wskip_d128_fp16_w128": {
-          "sha256": "1c0b7f370553b2c309f00a5fe47f29957d5553a91bab2eda2e7b6290968c9298"
+          "differential_config": 160
         },
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "differential_config": 65
+        },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "differential_config": 170
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "sha256": "89e795762bc4ad3191aefb29f4cb343309872278756ce99289adc7e0b0d1b9d1"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "sha256": "34a521ff9ba8badb662cb26cf91b2891bdf9664b6c2bd1def19cd66f76b9a481"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "sha256": "6937ada47fff39f64149a5495cf5b54b6b539bccd404c0f15d5d7a90eb1607e2"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45
         },
         "attention_dense_gfx942/sink_d128_fp16_full": {
-          "sha256": "731afc53ba5f82c058445468dc56cf38c06ddf852ee4f23972ea16e0af7579a2"
+          "differential_config": 162
         },
         "attention_dense_gfx942/sink_d64_fp16_causal": {
-          "sha256": "f8d1874cf6f72a8b0382c19b4885d0004b2d7e62c993f5aed137f35300d10bec"
+          "differential_config": 163
         },
         "attention_dense_gfx942/swa_d128_bf16_w128": {
           "differential_config": 35
         },
         "attention_dense_gfx942/swa_d128_fp16_w256": {
-          "sha256": "9a529bf00d16482bebbfe0b3dcd6911efd12067b5decd0efc3e3d8cee1db94f2"
+          "differential_config": 157
         },
         "attention_dense_gfx942/swa_d64_bf16_w128": {
-          "sha256": "56993708a186f1d393e6b47acba27d11a1248e69c5755e4816a16dbb94c3e35b"
+          "differential_config": 161
         },
         "attention_dense_gfx942/swa_sink_d128_bf16_w128": {
           "differential_config": 47
@@ -592,7 +616,7 @@
           "differential_config": 1
         },
         "attention_dense_gfx942/default_d64_bf16_bn128": {
-          "sha256": "71aba41c3b71aa643fe2b4882225acfa8f9a5104ef5bf6e7708ae4e4ef21b8da"
+          "differential_config": 154
         },
         "attention_dense_gfx942/default_d64_bf16_causal": {
           "differential_config": 4
@@ -607,31 +631,31 @@
           "differential_config": 112
         },
         "attention_dense_gfx942/dispatch_bias_d64_fp16_causal": {
-          "sha256": "9d6544bff9ad46e2872f514e2bb3b23bf32848a03c97277d966d8538368ff968"
+          "differential_config": 169
         },
         "attention_dense_gfx942/dispatch_bias_lse_d128_fp16_full": {
-          "sha256": "c28d8fd50835383d41aa1b1874af3fa20319ee2005108e1cc284d6864db90b0e"
+          "differential_config": 168
         },
         "attention_dense_gfx942/dispatch_bias_lse_d64_bf16_causal": {
           "differential_config": 113
         },
         "attention_dense_gfx942/dispatch_d64_bf16_causal": {
-          "sha256": "f657f2533c4faba4479bddbb49aae9a705e058ae3387fad9e9e02b19c46f5eac"
+          "differential_config": 152
         },
         "attention_dense_gfx942/dispatch_d64_fp16_causal": {
-          "sha256": "e2e56d7d3949c31b067a9f39936f10fb62bf83103ce58de402c1e39d860f6271"
+          "differential_config": 153
         },
         "attention_dense_gfx942/dispatch_lse_d128_bf16_causal": {
-          "sha256": "67a0661f126ff02c0f9bf0a07c6e776b3110d471cc5489008e9d64315173292b"
+          "differential_config": 167
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
-          "sha256": "8c18a36ca9bfcdddfc0dd7c43e12408c5d4a3dce17e187198d1cda1decd2b6ab"
+          "differential_config": 166
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
-          "sha256": "d83dd1fcc79789538a4fc020cd99cb50d21f29155ccb6e9a5b6321a51fde4094"
+          "differential_config": 158
         },
         "attention_dense_gfx942/dispatch_swa_sink_d64_bf16_w128": {
-          "sha256": "1050ac597c6f788e4713cbd3024f64ecca2630d8939483f3002c66aab93831ee"
+          "differential_config": 159
         },
         "attention_dense_gfx942/lse_d128_bf16_causal": {
           "differential_config": 50
@@ -679,10 +703,10 @@
           "differential_config": 31
         },
         "attention_dense_gfx942/persist_d64_bf16_hkvmaj": {
-          "sha256": "105d46e2836d14784d41d17dd04e98c48f9d6133ce2313793db8be657f87f1d3"
+          "differential_config": 156
         },
         "attention_dense_gfx942/persist_d64_fp16_qbmaj": {
-          "sha256": "a4f12ce94ee6c8dd0a4062ff0c13a5b22666fa61ba98084a8cb12343d408f00d"
+          "differential_config": 155
         },
         "attention_dense_gfx942/persist_kdb_d128_bf16_qbmaj": {
           "differential_config": 64
@@ -691,10 +715,10 @@
           "differential_config": 66
         },
         "attention_dense_gfx942/persist_sink_d128_bf16_qbmaj": {
-          "sha256": "475920007fa0d63da576137756da859c13c0803c841fd9a0fcee94a5c63cddf7"
+          "differential_config": 164
         },
         "attention_dense_gfx942/persist_sink_d128_fp16_hkvmaj": {
-          "sha256": "301dff48ff8d6246ebf65943978964352900e85bdba9f4d929f9f69de36dd738"
+          "differential_config": 165
         },
         "attention_dense_gfx942/persist_swa_d128_bf16_w128": {
           "differential_config": 40
@@ -706,28 +730,40 @@
           "differential_config": 48
         },
         "attention_dense_gfx942/persist_swa_wskip_d128_fp16_w128": {
-          "sha256": "e0de19ecdab370238ea2c18fafb5115ba1c503ffefca9acd6865013f2a39a841"
+          "differential_config": 160
         },
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "differential_config": 65
+        },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "differential_config": 170
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "sha256": "7a8e1fc8fcc0e6adcefcf32975ec5fd2782f95897c7fa9b694db7b5298eb7450"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "sha256": "37bbea2b9ccfc42cc3dce54b185b61e015ff926cb371518a3615fcd9156f698e"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "sha256": "f04eb7fd9389cebea3390f912a6c5a337ce86d93d03fa779c98c91aa9f9414d1"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45
         },
         "attention_dense_gfx942/sink_d128_fp16_full": {
-          "sha256": "db875ef1ab7369a6a40c98e18c8713c5356789441fd64d4e6a8306d3b26c1c4c"
+          "differential_config": 162
         },
         "attention_dense_gfx942/sink_d64_fp16_causal": {
-          "sha256": "f2cb110550b680ca076dcfdce4df699a4da6d06fabdb1196f95fb4afb0ed622d"
+          "differential_config": 163
         },
         "attention_dense_gfx942/swa_d128_bf16_w128": {
           "differential_config": 35
         },
         "attention_dense_gfx942/swa_d128_fp16_w256": {
-          "sha256": "71793d0714f5bdba83bc0e76fb0fd9a12589dc01b4ade2a46de39f08c6cb92e7"
+          "differential_config": 157
         },
         "attention_dense_gfx942/swa_d64_bf16_w128": {
-          "sha256": "ff8ef7ff2a521583fd98db6582a11d11455825ebe2b69adbfd5fcc29065489ce"
+          "differential_config": 161
         },
         "attention_dense_gfx942/swa_sink_d128_bf16_w128": {
           "differential_config": 47
@@ -836,7 +872,7 @@
           "differential_config": 1
         },
         "attention_dense_gfx942/default_d64_bf16_bn128": {
-          "sha256": "02696ba9c6940b053ddd82d59481dc03d4967dbd332c2bfa2b1088762ec1ecde"
+          "differential_config": 154
         },
         "attention_dense_gfx942/default_d64_bf16_causal": {
           "differential_config": 4
@@ -851,31 +887,31 @@
           "differential_config": 112
         },
         "attention_dense_gfx942/dispatch_bias_d64_fp16_causal": {
-          "sha256": "23a7b4ca6859f74ef33714a187bd4fb57f683f63807956bf9440917ea2b27419"
+          "differential_config": 169
         },
         "attention_dense_gfx942/dispatch_bias_lse_d128_fp16_full": {
-          "sha256": "d1ff822afdd465175587213dcdee0436c4dd57de81beec70897aefc49d3976d3"
+          "differential_config": 168
         },
         "attention_dense_gfx942/dispatch_bias_lse_d64_bf16_causal": {
           "differential_config": 113
         },
         "attention_dense_gfx942/dispatch_d64_bf16_causal": {
-          "sha256": "c771c771376d7008d6091c4d539a87f8820ef6e6673cb5bcb203f09894514fcb"
+          "differential_config": 152
         },
         "attention_dense_gfx942/dispatch_d64_fp16_causal": {
-          "sha256": "9e4bb4f746285cb068ae5d749bfcea6bc3f9717ca26325355a8e84f2c853117a"
+          "differential_config": 153
         },
         "attention_dense_gfx942/dispatch_lse_d128_bf16_causal": {
-          "sha256": "94bc9ee44a0d170c6b078aae8cb659ebb65d106d7dfb441de453ff5a908cfda3"
+          "differential_config": 167
         },
         "attention_dense_gfx942/dispatch_sink_d64_bf16_causal": {
-          "sha256": "7ba41bd23cb94ca074fc17f18a4812c2a07c027b3a07472476be42a6510b4f0a"
+          "differential_config": 166
         },
         "attention_dense_gfx942/dispatch_swa_d128_bf16_w128": {
-          "sha256": "4e19f4bbe8179cf8072c701acd653a642c01945dd1c80a84938b5ae8f42fe9b8"
+          "differential_config": 158
         },
         "attention_dense_gfx942/dispatch_swa_sink_d64_bf16_w128": {
-          "sha256": "1753f3b87bad298e3eec12726ab4d4f87fbbbc07d65181601f1500620539c0e7"
+          "differential_config": 159
         },
         "attention_dense_gfx942/lse_d128_bf16_causal": {
           "differential_config": 50
@@ -923,10 +959,10 @@
           "differential_config": 31
         },
         "attention_dense_gfx942/persist_d64_bf16_hkvmaj": {
-          "sha256": "da0edc6ee9cc67e3f305b942a2a23def196610ef2ede966f0d80d031008dd0fb"
+          "differential_config": 156
         },
         "attention_dense_gfx942/persist_d64_fp16_qbmaj": {
-          "sha256": "322e44c1e6d7cfcfb278c08c4ba393882c14a6450cf66f2a32387889b881fa39"
+          "differential_config": 155
         },
         "attention_dense_gfx942/persist_kdb_d128_bf16_qbmaj": {
           "differential_config": 64
@@ -935,10 +971,10 @@
           "differential_config": 66
         },
         "attention_dense_gfx942/persist_sink_d128_bf16_qbmaj": {
-          "sha256": "184c38683b4ac3861a47303b3e8c7419f9636e771f5d8b712fa4de74fbb295f0"
+          "differential_config": 164
         },
         "attention_dense_gfx942/persist_sink_d128_fp16_hkvmaj": {
-          "sha256": "d7e5c54a2d0feef19b098b00a2df2cefa514f6a91ce32b720f5393e6a6a59ec2"
+          "differential_config": 165
         },
         "attention_dense_gfx942/persist_swa_d128_bf16_w128": {
           "differential_config": 40
@@ -950,28 +986,40 @@
           "differential_config": 48
         },
         "attention_dense_gfx942/persist_swa_wskip_d128_fp16_w128": {
-          "sha256": "ae0da46f82649f2469bc2241915e73d9fde2f79ad03fdae12f3309ebc61abf91"
+          "differential_config": 160
         },
         "attention_dense_gfx942/persist_vpf_d128_bf16_qbmaj": {
           "differential_config": 65
+        },
+        "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
+          "differential_config": 170
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
+          "sha256": "7f50b1a8c5bd995038e449e2e8ae98262a29452653dbc84a78393fc49dc43212"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_kmajor": {
+          "sha256": "09ad2f9497711391e52ffe3ad691f8b7a8ced6b7b5f1ce001d2cd6b9c2c2ff9e"
+        },
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_plainexp2": {
+          "sha256": "158fa44aa5dcf6200155a4a1acf3eb8cd64950c48a3aef0f175f25fa5ca7bd14"
         },
         "attention_dense_gfx942/sink_d128_bf16_causal": {
           "differential_config": 45
         },
         "attention_dense_gfx942/sink_d128_fp16_full": {
-          "sha256": "a0d5cd84222250e531ca1909ee35eb1e743962b4815bb298d3620b996936d560"
+          "differential_config": 162
         },
         "attention_dense_gfx942/sink_d64_fp16_causal": {
-          "sha256": "3f10354e59993afde0f1105efe78f7196ba97d015be8a5ea5933c54acc238733"
+          "differential_config": 163
         },
         "attention_dense_gfx942/swa_d128_bf16_w128": {
           "differential_config": 35
         },
         "attention_dense_gfx942/swa_d128_fp16_w256": {
-          "sha256": "131116213c6e7a8a41cfda1aeff0b3fda680f791079b694a3fd11567d09b2252"
+          "differential_config": 157
         },
         "attention_dense_gfx942/swa_d64_bf16_w128": {
-          "sha256": "bda509c6fb0df92426f5e43bfd03a7cb831e102d328864e68d4df78b2da7943f"
+          "differential_config": 161
         },
         "attention_dense_gfx942/swa_sink_d128_bf16_w128": {
           "differential_config": 47

@@ -54,6 +54,7 @@ typedef struct rocke_gfx942_attention_dense_spec
     bool use_additive_bias; /* false */
     bool has_use_bias_x4;
     bool use_bias_x4;
+    bool qk_lookahead; /* false */
 } rocke_gfx942_attention_dense_spec_t;
 
 rocke_gfx942_attention_dense_spec_t rocke_gfx942_attention_dense_spec_default(void);

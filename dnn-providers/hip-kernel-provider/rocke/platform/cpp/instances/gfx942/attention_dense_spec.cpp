@@ -26,7 +26,7 @@ constexpr int kSchedBarrierMaskMax = 0x7ff;
 constexpr int kDmaElemsPerInstr = 128; /* 64 lanes * 1 dword (4 B) / 2 B */
 
 const char* const kPersistDecodes[]
-    = {"auto", "bt_hkv_minor", "hkv_major", "hq_minor_swz", "qb_major"};
+    = {"auto", "bt_hkv_minor", "hkv_major", "hq_minor_swz", "qb_major", "xcd_local"};
 
 bool streq(const char* a, const char* b)
 {
@@ -152,6 +152,8 @@ std::string tuning_name_tags(const rocke_gfx942_attention_dense_spec_t& s)
         if(x4 != use_bias_x4_policy(s))
             push(x4 ? "bx41" : "bx40");
     }
+    if(s.qk_lookahead)
+        push("qkla");
     return out;
 }
 
@@ -185,6 +187,7 @@ rocke_gfx942_attention_dense_spec_t rocke_gfx942_attention_dense_spec_default(vo
     s.emit_lse = false;
     s.kv_segments = 1;
     s.use_additive_bias = false;
+    s.qk_lookahead = false;
     return s;
 }
 
@@ -355,7 +358,8 @@ rocke_status_t rocke_gfx942_dense_lds_bytes(const rocke_gfx942_attention_dense_s
     {
         const int64_t vrow = rocke_gfx942_dense_v_row_stride(s);
         if(!rocke_intexpr_checked_mul(b.head_size, vrow, &v_bytes)
-           || !rocke_intexpr_checked_mul(v_bytes, 2, &v_bytes))
+           || !rocke_intexpr_checked_mul(v_bytes, 2, &v_bytes)
+           || (s->qk_lookahead && !rocke_intexpr_checked_mul(v_bytes, 2, &v_bytes)))
             return ROCKE_ERR_VALUE;
     }
     else
@@ -705,6 +709,42 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
             reason,
             cap,
             "causal_diag_split applies only to causal attention without a sliding window");
+    if(s->qk_lookahead
+       && !(use_kdb(*s) && use_vpf(*s) && cfvst
+            && rocke_gfx942_attention_dense_resolved_use_v_swizzle(s) && s->causal_diag_split))
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "qk_lookahead is built on the KDB/VPF pipeline: it needs "
+                        "lds_num_buffers=2, v_reg_prefetch, CFVST with the V swizzle and "
+                        "causal_diag_split");
+    if(s->qk_lookahead
+       && (s->lds_row_pad != 0 || rocke_gfx942_attention_dense_resolved_v_row_pad(s) != 0))
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "qk_lookahead needs lds_row_pad=0 and v_row_pad=0: its two K and two "
+                        "V^T slots fill the 64 KiB LDS");
+    if(s->qk_lookahead && b.waves_per_eu > 2)
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "qk_lookahead fills the 64 KiB LDS with 8 waves (2 waves/SIMD on "
+                        "gfx942), so waves_per_eu=%d exceeds the hardware cap",
+                        b.waves_per_eu);
+    if(s->qk_lookahead && (s->iglp || s->pv_priority != 0 || s->has_pv_sched_fence_mask))
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "qk_lookahead places every MFMA and VALU op itself: iglp, pv_priority "
+                        "and pv_sched_fence_mask are exclusive with it");
+    if(s->qk_lookahead && (b.block_m != 256 || s->emit_lse || b.paged || s->kv_segments != 1))
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "NOT_YET_IMPLEMENTED: qk_lookahead supports block_m 256 only, without "
+                        "LSE, paging or KV segments");
+    if(s->qk_lookahead && s->o_store_width != kDefaultOStoreWidth)
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "o_store_width=%d is rejected with qk_lookahead: "
+                        "it stores O through LDS and does not read o_store_width",
+                        s->o_store_width);
 
     if(!rocke_attention_dense_check_kv_segments(
            &b, s->kv_segments, s->emit_lse, s->use_additive_bias, reason, cap))

@@ -427,6 +427,9 @@ _CONFIGS = (
         num_persistent=304,
         use_additive_bias=True,
     ),  # 169: golden dispatch_bias_d64_fp16_causal
+    dict(
+        num_query_heads=32, num_kv_heads=8, persist_decode="xcd_local", **_PERSIST
+    ),  # 170: golden persist_xcdlocal_d128_bf16_causal
 )
 
 

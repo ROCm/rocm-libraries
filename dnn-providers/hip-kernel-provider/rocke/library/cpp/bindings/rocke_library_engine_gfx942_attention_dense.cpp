@@ -36,6 +36,7 @@ struct DenseSpec
         r.field("kv_segments", spec.kv_segments);
         r.field("use_additive_bias", spec.use_additive_bias);
         r.field("use_bias_x4", spec.use_bias_x4, &spec.has_use_bias_x4);
+        r.field("qk_lookahead", spec.qk_lookahead);
         r.finish();
     }
 };

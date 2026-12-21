@@ -240,10 +240,17 @@ Bias validation is not shared everywhere yet. The host checks of a bias launch
 and dense runners, but the gfx1151 dispatch binding (`dispatch/attention/bindings.py`)
 and the two hipDNN code paths that accept `attn_mask` (the shared dense matcher
 `AttentionDenseNative.cpp`, enabled by both gfx942 and gfx950 dense packs, and
-`Gfx1151WmmaAttentionNative.cpp`) keep their own copies of the layout rules. The
-two C++ copies already differ on a broadcast axis's stride and on bounding bytes
-versus element indices; consolidating those checks is separate from mirroring
-the dense builder.
+`Gfx1151WmmaAttentionNative.cpp`) keep their own copies of the layout rules, and
+the two C++ copies already differ on a broadcast axis's stride and on bounding
+bytes versus element indices. Both log the cause of each decline with the same
+keys (`attn_mask`, `size_limit`). Merging them is a follow-up.
+
+The RDNA WMMA kernels (gfx11 / gfx12) are not part of this gap: they build the
+bias in their own body (`wmma_fmha_fwd_v2` and `wmma_fmha_decode`, spec field
+`bias: "f32" | "q"`), on the dense, ragged and paged layouts; see
+[RDNA additive bias](../instances/attention.md#rdna-additive-bias). The hipDNN
+catalog that serves them has its own gaps, listed under
+[RDNA hipDNN catalog gaps](../../../library/dispatch/attention/README.md#rdna-hipdnn-catalog-gaps).
 
 ---
 
@@ -274,7 +281,7 @@ mirrors; until then, keep emission changes gated by the two tests above.
 `library/kernels/gfx942/attention_dense.py`,
 `library/dispatch/attention/`
 
-Both gfx942 and gfx950 dense prefill kernels have full C++ twins of their
+Both gfx942 and gfx950 dense prefill kernels have C++ twins of their
 architecture specs (`platform/cpp/instances/gfx942/attention_dense_spec.cpp`,
 `platform/cpp/instances/gfx950/attention_dense_spec.cpp`, sharing
 `platform/cpp/instances/common/attention_dense_spec.cpp`) and of their builders
@@ -288,6 +295,7 @@ C++ dense selector yet.
 
 | What's missing | Where |
 |---|---|
+| Opt-in gfx942 `qk_lookahead=True` C++ builder body | `library/cpp/instances/gfx942/attention_dense_body.cpp` (spec validation, LDS budget, and tuning tags are mirrored in `platform/cpp/instances/gfx942/attention_dense_spec.cpp`; the C++ builder refuses `qk_lookahead=True` with `NOT_YET_IMPLEMENTED` until ported in a follow-up, while the shared C++ lowerer gates its Python-built IR in `test_attention_ir_cpp_parity.py`) |
 | A C selector / spec builder | `cpp/instances/common/attention_unified_selectors.cpp` covers the unified tiled path only; dense has no selector to mirror into |
 
 **Why deferred:** this change mirrors the dense specs and builders, while the
@@ -309,6 +317,21 @@ D64 or paged KV are not implemented in either engine. Their `NOT_YET_IMPLEMENTED
 refusals are matched support limits, not missing C++ parity. Extending them requires
 both builders and refusal/emitter coverage together; this mirror does not relax
 their admission.
+
+**Recorded `NOT_YET_IMPLEMENTED` scope clauses (`xcd_local` / `qk_lookahead`):**
+
+- **`persist_decode="xcd_local"` on `gfx950`:** `PersistXcdLocal` is
+  arch-neutral (same `{nqb, num_query_heads, gqa}` fast-division triple as
+  `hq_minor_swz`, which gfx950 runs), but `Gfx950AttentionDenseSpec.supported_persist_decodes()`
+  excludes it because it has not yet been validated or timed on gfx950.
+  Unblocked by enabling it on gfx950 with gfx950 numeric, C++ spec-vector, and
+  benchmark verification.
+- **`qk_lookahead=True` `NOT_YET_IMPLEMENTED` backlog on `gfx942`:**
+  `supports_attention_dense()` reserves `NOT_YET_IMPLEMENTED` only for the
+  unimplemented scope shortcuts (`block_m=256` only, without LSE, paged KV, or
+  `kv_segments > 1`). Hardware and algorithm invariants live in the single
+  authoritative gate list at
+  [`gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating`](../../../library/builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating).
 
 ## 8. Tiling primitives — Python-only authoring layer
 
@@ -366,6 +389,53 @@ adding buffer-resource fields `{rsrc, soffset, num_bytes}` to
 TUs. This was intentionally **not** made under the conservative byte-identity
 rule (the branch is unreachable dead code today). It is recorded here so the
 header change is a conscious decision when a `ROCKE_ADDR_BUFFER` producer lands.
+
+---
+
+## 9. DSA top-k (`dsa_topk`) — Python-only builder, spec and dispatch
+
+**Subsystem:** `library/kernels/common/dsa_topk.py`, `library/dispatch/dsa/`
+
+The DSA top-k family has **no C++ twin** of its kernel builder, `TopkSpec`,
+`is_valid_spec`, `TopkRequest`, the `DimRelation` or the candidate
+registration. It is built and selected in Python only, following the gfx942
+MLA prefill family (§6) and `attention_dense` (§7). The gap covers the spec and
+dispatch halves as well as the builder.
+
+**What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity
+against the Python lowerer runs on every top-k golden case at every
+`GOLDEN_FLAVORS` flavor under `ROCKE_CPP_STRICT=1`
+(`library/tests/test_attention_ir_cpp_parity.py::test_dsa_topk_ir_cpp_python_byte_identity`).
+The Python IR is pinned by the top-k golden through `check_golden`
+(`library/tests/test_dsa_topk_golden.py`), whose tile table derives from
+`topk_tile_space()` so a newly admitted tile has no recorded lowering until it
+is re-recorded.
+
+**What is NOT gated, and is follow-up work:**
+
+1. **A C++ twin** of the builder, spec and dispatch, if per-family mirrors are
+   restored.
+2. **Indexer-side type discipline.** The reject-not-coerce rule holds across
+   the top-k validators, both manifests' shape handling and the top-k dispatch
+   request. The indexer's own `_validate_q_pos_base`, `_validate_offsets` and
+   `IndexerRequest` coerce, so `'5'`, `1.9` and `True` are accepted there.
+   `resolve_shape` is shared, so the indexer's launched dims are checked.
+
+Until then, keep emission changes gated by the two tests above.
+
+**Guard coverage.** A guard here needs a negative test that fails when the
+guard is deleted, and a compound condition needs one per half: several guards
+in this family were covered only on one side of an `or` and read as tested.
+Deleting the guard and re-running the DSA tests is the check that the test is
+real, and it is worth doing rather than assuming.
+
+Three guards deliberately have no such test, each stated in place: the LDS
+budget gate in `is_valid_spec`, which no admitted tile can breach and whose
+unreachability is itself pinned by a test, `select`'s re-check of `admits`,
+and the `isinstance` assertion in `_spec`. The last two are defensive, reached
+only by a caller that bypasses the check in front of them.
+The loop-headroom bound on `seqlen_k` and `k` must stay in
+`validate_runtime_dims`, because only that function sees the launched dims.
 
 ---
 

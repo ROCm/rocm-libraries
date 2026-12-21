@@ -145,6 +145,14 @@ _CASES: tuple[dict, ...] = (
     dict(chiplet_num_xcds=-1),
     dict(nonpersist_decode="hq_minor_swz", num_query_heads=7, num_kv_heads=1),
     dict(persistent=True, persist_decode="hq_minor_swz", num_persistent=257),
+    dict(persistent=True, persist_decode="xcd_local", num_persistent=257),
+    dict(
+        persistent=True,
+        persist_decode="xcd_local",
+        num_persistent=256,
+        num_query_heads=12,
+        num_kv_heads=2,
+    ),
     dict(
         persistent=True, persist_decode="hq_minor_swz", num_persistent=256, seqlen_q=768
     ),
@@ -368,6 +376,7 @@ _CASES: tuple[dict, ...] = (
     ),
     dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
     dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
+    dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
     dict(batch=64, seqlen_q=4096, num_query_heads=8, num_kv_heads=8),
     # The auto persist decode one CTA either side of its threshold.
     dict(persistent=True, num_persistent=32, batch=8),
@@ -481,6 +490,8 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
             persistent=True, num_persistent=4, persist_decode="gqa_pair", right_bound=64
         ),
         dict(persist_decode="bogus"),  # the gfx950 decode set, in the reason
+        # gfx950's persist set has no xcd_local: rejected where the base accepts.
+        dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
         dict(lds_k_row_pad=16, lds_v_row_pad=16),  # layout parts; shape parts off
         dict(right_bound=64),  # band part
         dict(sliding_window=256, right_bound=64),  # band part with shape parts on
@@ -515,6 +526,7 @@ _HOOK_CASES: dict[type, tuple[dict, ...]] = {
         dict(persistent=True, num_persistent=4, persist_decode="gqa_pair"),
         dict(persistent=True, num_persistent=8, persist_decode="gqa_pair_2phase"),
         dict(persistent=True, num_persistent=256, persist_decode="hq_minor_swz"),
+        dict(persistent=True, num_persistent=256, persist_decode="xcd_local"),
         dict(persistent=True, num_persistent=304),
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(causal=False, sliding_window=128),  # no noncausal window on gfx942
@@ -1045,6 +1057,13 @@ _GFX950_SEED = 2711
 _GFX950_COUNT = 192
 
 
+def _gfx950_persist_decodes():
+    """The persist orders gfx950's spec accepts, in registry order (the shared
+    registry also holds gfx942's xcd_local)."""
+    accepted = _G950.supported_persist_decodes()
+    return [d for d in PERSIST_DECODES if d in accepted]
+
+
 def _gfx950_cases():
     cases = [dict(c) for c in _CASES if all(v is not None for v in c.values())]
     cases += [
@@ -1218,7 +1237,10 @@ def _gfx950_cases():
             for n in (32, 64)
         ],
     ]
-    for persistent, decodes in ((True, PERSIST_DECODES), (False, NONPERSIST_DECODES)):
+    for persistent, decodes in (
+        (True, _gfx950_persist_decodes()),
+        (False, NONPERSIST_DECODES),
+    ):
         for decode in decodes:
             cases.append(
                 dict(
@@ -1432,7 +1454,7 @@ def test_gfx950_vectors_cover_host_boundaries():
     ]
     supported = [c for c in cases if c["expect"]["supports"]]
     for persistent, key, decodes in (
-        (True, "resolved_persist_decode", PERSIST_DECODES),
+        (True, "resolved_persist_decode", _gfx950_persist_decodes()),
         (False, "resolved_nonpersist_decode", NONPERSIST_DECODES),
     ):
         got = {
@@ -1640,6 +1662,80 @@ def _gfx942_manual_cases():
         dict(persistent=True, persist_decode="hkv_major", num_persistent=304),
         dict(persistent=True, persist_decode="bt_hkv_minor", num_persistent=304),
         dict(persistent=True, persist_decode="qb_major", num_persistent=304),
+        dict(persistent=True, persist_decode="xcd_local", num_persistent=304),
+        dict(
+            persistent=True,
+            persist_decode="xcd_local",
+            num_persistent=304,
+            num_query_heads=12,
+            num_kv_heads=4,
+        ),
+        # Opt-in qk_lookahead: valid spec (64 KiB LDS) + each support refusal class.
+        dict(
+            persistent=True,
+            persist_decode="xcd_local",
+            num_persistent=304,
+            block_m=256,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=0,
+            qk_lookahead=True,
+        ),
+        dict(qk_lookahead=True),
+        dict(
+            persistent=True,
+            num_persistent=304,
+            block_m=256,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=8,
+            qk_lookahead=True,
+        ),
+        dict(
+            persistent=True,
+            num_persistent=304,
+            block_m=256,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=0,
+            waves_per_eu=4,
+            qk_lookahead=True,
+        ),
+        dict(
+            persistent=True,
+            num_persistent=304,
+            block_m=256,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=0,
+            iglp=True,
+            qk_lookahead=True,
+        ),
+        dict(
+            persistent=True,
+            num_persistent=304,
+            block_m=128,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=0,
+            qk_lookahead=True,
+        ),
+        dict(
+            persistent=True,
+            num_persistent=304,
+            block_m=256,
+            lds_num_buffers=2,
+            v_reg_prefetch=True,
+            causal_diag_split=True,
+            lds_row_pad=0,
+            o_store_width=2,
+            qk_lookahead=True,
+        ),
         dict(nonpersist_decode="qb_minor"),
         dict(nonpersist_decode="bt_hkv_minor"),
         dict(nonpersist_decode="hq_minor_swz"),

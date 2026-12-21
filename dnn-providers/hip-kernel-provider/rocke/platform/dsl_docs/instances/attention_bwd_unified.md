@@ -131,8 +131,9 @@ owns the workspace; nothing is allocated and no memset is issued.
 
 Ordered reason codes (first failure wins): `ARCH_UNSUPPORTED`,
 `ARCH_NOT_VALIDATED`, `DROPOUT`, `BIAS_IN_BACKWARD`, `DBIAS`, `ALIBI`, `FP8`,
-`DETERMINISTIC`, `UNSUPPORTED_FEATURE`, `SCALE_DEVICE_TENSOR`, `DTYPE`,
-`OUT_DTYPE`, `LSE_FORMAT`, `DQK_NE_DV`, `HEAD_DIM_256_BWD`, `HEAD_DIM`,
+`DETERMINISTIC`, `UNSUPPORTED_FEATURE`, `SCALE_DEVICE_TENSOR`, `SCALE_RANGE`
+(as the general entry), `DTYPE`, `OUT_DTYPE`, `LSE_FORMAT`, `DQK_NE_DV`,
+`HEAD_DIM_256_BWD`, `HEAD_DIM`,
 `GQA_RATIO`, `BAND_BOUND`, `STRIDE_FORMAT`, `STRIDE_D`, `STRIDE_NEGATIVE`,
 `OUTPUT_OVERLAP`, `STRIDE_ALIGN`, `INDEX_RANGE` (also `num_blocks * page >=
 2^31` and `max_blocks_per_seq * page >= 2^30`), `GRID_LIMIT`, `SEQ_LEN_FORMAT`,

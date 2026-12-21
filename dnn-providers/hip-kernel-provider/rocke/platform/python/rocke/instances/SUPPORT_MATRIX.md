@@ -176,16 +176,18 @@ as described in the notes.
 | `kda_chunk_prep` | ✅ | ✅ | ❌ | bf16 only; split path phase 1, one workgroup per chunk |
 | `kda_chunk_scan` | ✅ | ✅ | ❌ | bf16 only; split path phase 2, consumes what prep wrote |
 
-## Sparse attention (DSA lightning indexer)
+## Sparse attention (DSA lightning indexer + top-k)
 
-Added with the DSA lightning-indexer family. The kernel is arch-neutral
-(`kernels/common/lightning_indexer.py`): the ✅ cells are compile- and
-golden-verified (spec, wiring, IR sha, Python/C++ byte-identity); on-GPU numeric
-parity runs on the matching device and is not implied by the ✅ here.
+Added with the DSA lightning-indexer family. Both kernels are arch-neutral
+(`kernels/common/lightning_indexer.py`, `kernels/common/dsa_topk.py`): the ✅
+cells are compile- and golden-verified (spec, wiring, IR sha, Python/C++
+byte-identity); on-GPU numeric parity runs on the matching device and is not
+implied by the ✅ here.
 
 | Instance | gfx942 | gfx950 | gfx1151 | Notes |
 |---|:--:|:--:|:--:|---|
 | `lightning_indexer` | ✅ | ✅ | ❌ | bf16; score-only DSA scorer (no softmax/value); runtime seqlen_q/seqlen_k; scalar body (sub-tile seqlen_q / single-query decode fallback, correctness oracle) + MFMA body (tail-masked for any seqlen_q/seqlen_k; index_head_dim 16-aligned); fp8 is a later phase; gfx1151 (RDNA wave32) unsupported |
+| `dsa_topk` | ✅ | ✅ | ❌ | f32 scores; DSA stage-two selection over the indexer's score matrix; counting-only radix select + order-preserving compaction (sorted-ascending output, lowest-position tie-break); runtime seqlen_q/seqlen_k/k, so one binary per tile serves every shape, bounded by `seqlen_q*seqlen_k < 2^31` because element offsets are i32 (NOT_YET_IMPLEMENTED, not a hardware limit); tiles are exactly `TOPK_BLOCK_SIZES = (64, 256, 1024)` x `TOPK_BITS_PER_PASS = (4, 8)` minus `(64, 8)`, which needs 256 bins through a 64-wide single-block scan and has no primitive, so five tiles; 128 and 512 are refused `NOT_YET_IMPLEMENTED`; `seqlen_k <= k` is admitted by the kernel validator and refused by the dispatch relation as the dense-fallback shape; `seqlen_q*k < 2^31` bounds the output offset, and `seqlen_k` and `k` each need `block_size` of headroom below i32 for the loop counters; standalone form (fusing onto the indexer is a later phase); gfx1151 (RDNA wave32) unsupported |
 
 ## Linear attention / recurrent-state decode
 

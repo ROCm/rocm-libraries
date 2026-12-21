@@ -267,6 +267,8 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
             s->use_additive_bias = true);
         ROW(169, b->head_size = 64; b->dtype = "fp16"; b->block_m = 128; b->num_persistent = 304;
             s->use_additive_bias = true);
+        ROW(170, b->num_query_heads = 32; b->num_kv_heads = 8; b->persist_decode = "xcd_local";
+            PERSIST);
     default:
         return -1;
     }

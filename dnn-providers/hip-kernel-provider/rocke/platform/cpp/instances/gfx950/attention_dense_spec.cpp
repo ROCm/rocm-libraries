@@ -412,10 +412,21 @@ rocke_gfx950_attention_dense_spec_t rocke_gfx950_attention_dense_spec_default(vo
 
 rocke_attention_dense_traits_t rocke_gfx950_attention_dense_traits(void)
 {
+    /* Gfx950AttentionDenseSpec.supported_persist_decodes(), sorted: the shared
+     * registry less gfx942's xcd_local. */
+    static const char* const k_persist_decodes[] = {"auto",
+                                                    "bt_hkv_minor",
+                                                    "gqa_pair",
+                                                    "gqa_pair_2phase",
+                                                    "hkv_major",
+                                                    "hq_minor_swz",
+                                                    "qb_major"};
     auto t = rocke_attention_dense_traits_base();
     t.type_name = "Gfx950AttentionDenseSpec";
     t.supports_noncausal_window = true;
     t.supports_noncausal_cross_length_ragged = true;
+    t.persist_decodes = k_persist_decodes;
+    t.num_persist_decodes = sizeof(k_persist_decodes) / sizeof(k_persist_decodes[0]);
     return t;
 }
 
