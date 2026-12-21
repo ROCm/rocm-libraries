@@ -143,11 +143,11 @@ A **model** would be a small set of files under `models/<op>/`:
   - `blocked_by_framework`: the runner cannot generate it yet.
   - `reference_unsupported`: the GPU reference cannot check it (§10.4).
 
-  The schema check (no GPU, runs in CI; §10.2) fails when a field is neither set nor listed. An
-  entry may name a combination of values to keep out; it is always `reference_unsupported`. A value
-  the GPU reference cannot check can stay in its axis: its entry names the field and forbids that
-  value, so no tier's list uses it, and the `model-reference-gaps` run (§7) can still probe a case
-  with it.
+  The schema check (no GPU, runs in CI; §10.2) fails when a field is neither set nor listed, or when
+  a field-only exclusion (no `forbid:`) names a field or value the model already binds. An entry may
+  name a combination of values to keep out; it is always `reference_unsupported`. A value the GPU
+  reference cannot check can stay in its axis: its entry names the field and forbids that value, so
+  no tier's list uses it, and the `model-reference-gaps` run (§7) can still probe a case with it.
 - `model.graph-template.json`: the operation's graph in hipDNN's serialized-graph JSON format, with
   placeholders the generator fills in; a filled template is an ordinary binary hipDNN graph.
 - A fingerprint the runner checks: a hash of the model, its pins, its graph template, and the
@@ -212,15 +212,18 @@ pairs the full tier reaches, so more seeds test more pairs. So every generator i
 fuzzer over the model's combinations; fuzzing (§12) extends the idea to data values and
 boundaries a generator does not reach.
 
-A generator would use its own code to make random numbers and turn them into choices, not a
-compiler's. It would never let a C++ hash set or map (`std::unordered_set`, `std::unordered_map`)
-set the case order, since their order differs between systems. A case's key would come from its
-settings sorted by setting name. The same model, version, and seed give the same list on Linux and
-Windows; changing shared logic needs a new version.
+**Choosing cases** would match identically across Linux and Windows. A generator would use its own
+random-number code and ordered containers (never `std::unordered_set` or `std::unordered_map`), so
+the same model, version, and seed yield the same list; logic changes bump the version. A case's
+`key` would hash only its sorted active settings (plus any pin inline fill), never seed, generator,
+position, engine, or GPU — so for a given model fingerprint (§13), `op` + `key` identifies the same
+case across runs and GPUs.
 
-A case's data is seeded from its key and a data seed, with each tensor's seed derived in a fixed
-order. Input values may differ between operating systems and between host and device fills (the
-library's shared fill). Each run stays consistent.
+**Filling tensor data**, by contrast, may differ across OSes and host vs. device fills while staying
+repeatable per run. Data would be seeded from `key` and a data seed in fixed tensor order via the
+shared harness fill — including op defaults and derived inputs (like running SDPA forward on `Q`,
+`K`, and `V` for `SdpaBackward`'s `O` and `Stats`). Per-op hooks would build interdependent index
+tensors (`seq_len_q`/`seq_len_kv`, `ragged_offset`, `page_table`) and `live_rows` output masks.
 
 ## 7. Tiers and Streaming Execution
 
@@ -239,19 +242,51 @@ default, no `all`). That option also enters the mode: a run with `--cases` runs 
 the bundle runner does not take it. The case kinds are:
 - `generated`: the generator's list for the tier.
 - `pins`: the pins of the tier and the tiers below it.
-- `model-reference-gaps`: the cases the model leaves out for recorded model-reference gaps (§10.4),
-  run probe-only (§8) on each engine; no tier needed.
+- `model-reference-gaps`: the cases the model leaves out for modeled `reference_unsupported`
+  exclusions (entries with `forbid:`, §10.4), run probe-only (§8) on each engine; no tier needed.
 
 A `model-reference-gaps` run tests what the model leaves out. An engine that accepts such a case
 fails (an engine-reference gap, §10.5), and a claimed case fails either way (an engine-claims gap,
-§10.6). With `GPU_REF` as the engine, the GPU reference accepting a case means the model excludes
-more than the GPU reference needs (§10.4), and fails the run.
+§10.6). With `GPU_REF` as the engine, acceptance means the model excludes more than the GPU
+reference needs (§10.4) and fails the run. Unmodeled `exclusions` entries (a `field` with no axis or
+template slot) are tracked by the schema check (§5), while noticing later `GPU_REF` support stays
+manual. Probe-only `GPU_REF` checks would rely on the GPU reference's `isApplicable()` check
+enforcing every graph-level limit guarded by exclusions; for limits involving runtime tensor data, a
+reference defect skip (§8) would silence the probe, or a permanent tag on input-value settings would
+trigger `GPU_REF` execution on rules naming those settings.
 
-`--start` and `--count` pick positions in one case kind. `--increment` (run only the cases a lower
-does not cover) applies to `generated` and `pins`. `--generator` (choose the generator), `--shapes`
-(keep only real-model cases or only the others) and `--narrow` (§8) apply to `generated` only.
-`--fuzz` (§12) refuses `--cases`. `--list` (print the cases of a case kind without running them)
-needs a case kind.
+`--start` and `--count` pick positions in one case kind. `--increment` (cases a lower tier does not
+cover) applies to `generated` and `pins`. `--generator` (choose the generator), `--shapes` (keep
+only real-model cases or only the others), and `--narrow` (§8) apply to `generated` only. `--fuzz`
+(§12) refuses `--cases`. `--list` (print cases without running them) needs a case kind and no GPU or
+engine; `--list --narrow` with an engine and target GPU name would preview narrowed lists and
+shortfalls offline.
+
+The flow below summarizes how committed inputs and run options connect:
+
+```text
+Committed inputs (models/<op>/: model, template, pins, envelopes, fingerprint.txt)
+  │
+  ▼
+1. Fingerprint check: hash(model, template, pins, generator version) vs. fingerprint.txt
+   ── mismatch ──▶ abort before any case runs
+  │ match
+  ▼
+2. Case source (one per run):
+   • --cases generated: optional --narrow (engine + GPU envelope applied to model BEFORE
+     generation) ──▶ generator (seed, --generator, engine base) ──▶ tier prefix & slice/shard
+   • --cases pins: pins.yaml up to tier ──▶ slice/shard
+   • --cases model-reference-gaps: modeled forbid: exclusions (always probe-only)
+   • --fuzz: unbounded (model, seed, i) stream (machine split & resume; no --cases)
+  │
+  ├── --list (--cases only) ──▶ print cases & stop (no GPU/engine; --list --narrow takes
+  │                             an engine and target GPU name to preview offline)
+  ▼
+3. Per-case streaming loop (GPU + engine):
+   fill template ──▶ check engine acceptance (--probe stops here, grades & records)
+   ──▶ fill inputs (key + data seed, op-specific/derived/hook fills) ──▶ run engine & oracle
+   ──▶ compare ──▶ append to records.jsonl (starts with one run-header line, §13)
+```
 
 A run uses one generator; all generators share the model's tier counts (pins excluded). A generator
 can end a tier early when its cost limit (below) or the model's space leaves no case; the runner
@@ -411,10 +446,10 @@ schema-model gap; value ranges and combinations a tier reaches are coverage, not
 
 **Effect**: no case sets the field or value.
 
-**Checked**: by the schema check, automatically in CI (§7). It fails on a schema field
-nobody classified (the gap appearing). It only reports a field the model now uses but still lists
-(the gap disappearing), for a person to review; a value kept in its axis with a forbidding entry is
-meant to appear there (§5).
+**Checked**: by the schema check, automatically in CI (§7). It fails on a schema field nobody
+classified (the gap appearing) and when a field-only exclusion (no `forbid:`) names a field or value
+the model already binds (the gap disappearing); a hybrid entry with `forbid:` for a value kept in
+its axis remains valid (§5).
 
 ### 10.3 Model-harness gaps
 
@@ -437,8 +472,10 @@ as does a case only the CPU reference cannot check (a defect skip, §8, can sile
 **Checked**, automatically in CI:
 - The gap is not recorded (a case the GPU reference cannot check is left in): found by the regular
   runs, but only if an engine accepts it; otherwise it stays hidden.
-- The gap is too big (the model excludes more than the GPU reference needs): found by the
-  model-reference-gaps run with `GPU_REF` as the engine (§7).
+- The gap is too big (the model excludes more than the GPU reference needs): for modeled
+  (`forbid:`) exclusions, found by the `model-reference-gaps` run with `GPU_REF` (§7), relying on
+  `isApplicable()` to enforce graph-level limits; unmodeled field entries are tracked by the schema
+  check (§5) and reviewed manually for `GPU_REF` support.
 
 ### 10.5 Engine-reference gaps
 
@@ -523,9 +560,13 @@ another would write `NaN` or infinity into a few elements.
 - An option splits a fuzz run across machines, with no overlap between the parts.
 - An output element holding the same non-finite value in the engine and the reference (both `NaN`,
   both `+inf` or both `-inf`) would count as equal. Any other mismatch fails, such as `NaN` on one
-  side only, opposite infinities, or an element the engine never wrote. `max|ref_g|` (§11) would be
-  taken over finite elements only, so one infinite reference value cannot make every allowance
-  unlimited.
+  side only, opposite infinities, or an element the engine never wrote. On formats with `NaN`
+  payload bits (`fp32`, `fp64`, `fp16`, `bf16`), non-finite fuzzing would poison outputs with a
+  distinct quiet-`NaN` payload so unwritten slots do not match computed `NaN`. On formats with no
+  spare `NaN` payload bits (such as `fp8_e4m3_fnuz` and `fp8_e5m2_fnuz`, whose only `NaN` is
+  `0x80`), unwritten detection would relax where the reference is `NaN` (unless a two-pass non-`NaN`
+  poison is used). `max|ref_g|` (§11) would use finite elements only, so infinite reference values
+  never make allowances unlimited.
 
 Two follow-ups are proposed: keeping fuzzing inside an engine's supported area, and a "shrinker"
 that reduces a failing case to the smallest one that still fails. Other planned ideas: more sampling
@@ -535,11 +576,14 @@ fuzz pair-coverage map, and defect skips that apply to one data mode only.
 
 ## 13. Reporting
 
-Given a report directory, the runner would write one JSON line per case to `records.jsonl` and
-print a summary line per case and a final outcome count. With an option enabled, it could also
-propose support claims for pins that passed (§9): an entry in the pin's engine list, or in the
-ledger if one is used. These records would feed the ledger tool and any
-later tool that classifies or summarizes results, including the triage workflow in Appendix A.
+Given a report directory, the runner would write `records.jsonl` (one run-header JSON line followed
+by one JSON line per case) and print a summary line per case and a final outcome count. The
+run-header line (on each shard too) would record `fingerprint`, `generator_version`, and run
+settings (`op`, case kind, tier, generator, seed, data seed, base, engine, GPU, narrow, probe,
+oracle) so tools can verify run comparability without repeating constants per case. With an option
+enabled, it could also propose support claims for pins that passed (§9): an entry in the pin's
+engine list, or in the ledger if one is used. These records would feed the ledger tool and any later
+tool that classifies or summarizes results, including the triage workflow in Appendix A.
 
 Each case line has these fields, left out when empty: `op`, `name`, `key` (the case's stable id),
 `verdict`, `cause`, `ticket`, `engine`, `gpu`, `i` (its position), `pin`, `wall_ms`,
@@ -607,7 +651,7 @@ where bundles hold detail the proposed mode does not yet have. "Stored cases" ar
 | Per-case tolerance class | Chosen offline per case | A flat default to start, plus the shared convolution-forward formula; a per-case class at grading time is proposed as a later step |
 | Grading against stored "golden" reference data | 114 cases | Not planned: stays in the existing standalone golden-data test program (§14.1) |
 | Bundle template extras (`tensor_patches`, `aliases`, `start_offsets`, `rng_dump` checks) | Used by SDPA bundles | Out of scope; they stay in bundles |
-| Input value ranges beyond the default | 906 special-range SDPA backward cases | Only the default fill to start; per-case fill is proposed as a later step |
+| Input value ranges beyond the default | 906 special-range SDPA backward cases | Shared harness default, op-specific, derived, and structural/index fills to start; per-case custom data ranges are proposed later |
 | Support claims, including by operating system | Full per-OS detail | One envelope per engine, envelope rules tagged by GPU, with an optional `platforms` list, to start; per-OS data comes later |
 | Operation coverage | Every bundle folder, roughly 29 operations | A handful of operations to prove the approach first, expanding afterward |
 | Maturity | Already in `develop` | New proposal |
@@ -633,8 +677,9 @@ built from the replacement, they would have to: take OS-qualified (`linux`, `win
 claims; map model cases, or envelope regions, to `support_features` options without a GPU, by a
 route chosen at that point; count a graph that a bundle and a model both claim once; and show
 declared claims as they do today, with the test runs enforcing them. The existing support-features
-test does not read bundles and keeps running unchanged. A model's own coverage of the schema is
-checked by the schema check (§5).
+test keeps running unchanged for the `support_features` catalog and bundle extraction, while the
+schema check (§5) checks each model against the schema; the two guard different artifacts and
+coexist.
 
 ### Single-graph bundles
 
@@ -646,9 +691,10 @@ place.
 
 ### Relationship to RFC 0015 and RFC 0022
 
-RFC 0022 and RFC 0015 stay in force for bundle mode and for operations with no model; this RFC
-applies to operations with a model. The sections in the table would be amended on retiring a bundle
-path:
+RFC 0022 and RFC 0015 stay in force for bundle mode and operations without a model; this RFC applies
+to operations with a model. Bundle-generation plans (such as `test-plans/sdpa-fwd/`) stay tied to
+bundle mode and would retire with their sweep bundles rather than parallel `models/<op>/`. The
+table sections would be amended on retiring a bundle path:
 
 | Point | RFC 0022 and RFC 0015 | This RFC |
 |---|---|---|
@@ -666,12 +712,14 @@ and found relative to the executable.
 
 ### Existing options
 
-Once merged into the bundle runner, the generated-cases mode is expected to support
-`--validator`, `--benchmark`, `--graph-capture` and `--benchmark-reference`, since the harness code
-behind them is shared. `--verification-mode` stays for bundles. The generated-cases mode chooses its
-reference with `--oracle` (`gpu` or `cpu`, default `gpu`), with no automatic fallback from the GPU
-to the CPU reference as bundle `auto` has, and golden data stays in its own program (§14.1). A case
-the chosen reference cannot run follows the model-reference gap rules (§10.4).
+Once merged into the bundle runner, the generated-cases mode is expected to support `--validator`,
+`--benchmark`, `--graph-capture`, and `--benchmark-reference`, since the harness code behind them is
+shared. Engine and config selection would reuse `--te`/`--test-engine`, `--ta`/`--test-article`, and
+`--tc`/`--test-config`; exact spellings of new mode-specific options (operation, tier, seed, data
+seed, report directory) are set at implementation time. `--verification-mode` stays for bundles. The
+generated-cases mode chooses its reference with `--oracle` (`gpu` or `cpu`, default `gpu`), with no
+automatic GPU-to-CPU fallback as bundle `auto` has, and golden data stays in its own program
+(§14.1). A case the chosen reference cannot run follows the model-reference gap rules (§10.4).
 
 ## 16. Feasibility Evidence
 
@@ -1095,9 +1143,9 @@ rules:
 
 ### B.5 A result line (`records.jsonl`)
 
-Each line of `records.jsonl` is one case. This one is from SDPA backward: the engine accepted a case
-inside its envelope and was right. `values` (cut short) lists every setting, so the case can be
-rebuilt. `wall_ms` is the time taken.
+After the initial run-header line (§13), each result line of `records.jsonl` is one case. This one
+is from SDPA backward: the engine accepted a case inside its envelope and was right. `values` (cut
+short) lists every setting, so the case can be rebuilt. `wall_ms` is the time taken.
 
 ```json
 {"op":"sdpa_bwd","name":"SdpaBwd.bf16_22e4c11cf9c6f03a","key":"22e4c11cf9c6f03a","verdict":"PASS","cause":"accepted","engine":"ASM_SDPA_ENGINE","gpu":"gfx942","i":0,"wall_ms":3969.041,"envelope":"inside","values":"dtype_io=bf16,sequence_lengths=uniform,batch_size=one,seq_q=many,..."}
