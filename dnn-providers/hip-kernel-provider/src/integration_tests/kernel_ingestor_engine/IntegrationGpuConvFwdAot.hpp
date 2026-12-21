@@ -537,7 +537,7 @@ protected:
     bool selectedNativeNchw(const LogRecorderBase& recorder, DataType dtype) const
     {
         return shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype)
-            .count(selectedKernel(recorder))
+                   .count(selectedKernel(recorder))
                != 0;
     }
 
