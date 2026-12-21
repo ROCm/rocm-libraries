@@ -91,7 +91,7 @@ FIXED = {
 
 
 def _int(value) -> int:
-    return int(value) if not isinstance(value, bool) else int(value)
+    return int(value)
 
 
 def ranking_fields(identity, spec) -> dict:
@@ -258,7 +258,12 @@ def main(argv=None) -> int:
     requested = read_labels(args.labels)
     wanted = list(dict.fromkeys(requested))
     if args.mirror:
-        mirrors = [native.mirror_label(label) for label in wanted]
+        mirrors = []
+        for label in wanted:
+            try:
+                mirrors.append(native.mirror_label(label))
+            except (KeyError, ValueError, TypeError):
+                pass  # not a label: dropped below with its reason
         wanted = list(dict.fromkeys(wanted + mirrors))
     dropped, kept = {}, []
     for instance_id in wanted:
@@ -274,10 +279,18 @@ def main(argv=None) -> int:
         else:
             dropped[instance_id] = why
     kept.sort(key=lambda entry: entry[0])
+    if not kept:
+        for instance_id, why in dropped.items():
+            print(f"dropped {instance_id}: {why}", file=sys.stderr)
+        parser.error("no requested label is a packageable native instance")
     recipe_udds = {}
     for item in args.recipe_udd:
         name, _, path = item.partition("=")
         recipe_udds[name] = json.loads(Path(path).read_text())
+    # Checked before any catalog is rewritten.
+    for recipe in sorted({recipe for _, recipe, _ in kept if recipe}):
+        if recipe not in recipe_udds:
+            parser.error(f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>")
 
     single, split = [], []
     recipes = collections.defaultdict(list)
@@ -466,10 +479,6 @@ def main(argv=None) -> int:
             split_udd["id"] if split_udd else None,
         )
         for recipe, entries in sorted(recipes.items()):
-            if recipe not in recipe_udds:
-                parser.error(
-                    f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>"
-                )
             write(
                 f"_nchw_native{tag}_{recipe}_{dtype}",
                 of(entries),

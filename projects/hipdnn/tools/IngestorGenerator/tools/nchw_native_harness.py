@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Python half of the native-NCHW geometry harness.
 
-Proves the C++ restatement in ``packs/ConvNchwNativeGeometry.hpp`` (and
+Proves the C++ restatement in ``packs/ConvNchwNativeFwdGeometry.hpp`` (and
 ``ConvNchwNativeDgradGeometry.hpp`` with ``--direction dgrad``) equal to rocKE's
 own launch plan for every (graph, native catalog entry) pair: accept or decline,
 grid, block, kernargs, byte counts, the split-C reduce, the workspace and the
@@ -263,7 +263,7 @@ def python_record(identity, label, problem, rocke, base=None) -> str:
         spec, "w_kcyx", False
     )
     fields += [str(ws_bytes), "KRSC" if krsc else "KCYX", str(align), str(w_bytes)]
-    # The engines' filter staging (ConvNchwNativeGeometry.hpp weightStaging).
+    # The engines' filter staging (ConvNchwNativeFwdGeometry.hpp weightStaging).
     taps = kh * kw
     transpose = krsc and taps > 1
     pad = krsc and p.cpg % align != 0
@@ -411,7 +411,6 @@ def dgrad_record(identity, label, problem, rocke) -> str:
         or getattr(spec, "w_kcyx", False)
         else "CYXK"
     )
-    xs_bytes = 0
     kpg, cpg = k // g, c // g
     if layout == "CYXK":
         w_bytes = 2 * g * cpg * taps * (-(-kpg // align) * align)
@@ -423,9 +422,8 @@ def dgrad_record(identity, label, problem, rocke) -> str:
         "w": w_bytes,
         "dx": dx_bytes,
         "ws_split": ws_bytes,
-        "xs": xs_bytes,
     }
-    if max(dy_bytes, w_bytes, dx_bytes, xs_bytes) > OOB_BASE:
+    if max(dy_bytes, w_bytes, dx_bytes) > OOB_BASE:
         # The engine's own rule: every byte count is an i32 kernarg below the masked offset.
         return "D"
     if len(steps) not in (1, 2) or (len(steps) == 2) != bool(ws_bytes):
@@ -444,7 +442,7 @@ def dgrad_record(identity, label, problem, rocke) -> str:
     fields = ["A"] + step_fields(steps[0])
     fields += step_fields(steps[1]) if len(steps) == 2 else ["-", "-", "-", "-"]
     fields += [str(ws_bytes), layout, str(align), str(w_bytes)]
-    base = xs_bytes or ws_bytes
+    base = ws_bytes
     cols = cpg * taps
     transpose = layout == "CYXK" and kpg > 1 and cols > 1
     pad = layout == "CYXK" and kpg % align != 0
