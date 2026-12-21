@@ -3,7 +3,11 @@
 """Contracts for shared capability data, the skip policy and cache priming."""
 
 import copy
+import os
+from pathlib import Path
 import pickle
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +16,7 @@ import rocisa
 import toolchain_test_helpers as helpers
 from tensilelite.Common.Architectures import SUPPORTED_ISA
 from tensilelite.Common.Types import IsaInfo, IsaVersion
-from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+from rocisa_test_state import preserve_rocisa_kernel_state
 
 
 @pytest.mark.parametrize("arch", ["gfx1200", (12, 0, 0)])
@@ -52,17 +56,285 @@ def test_use_isa_state_can_be_restored():
     ri.setVgprIdx("saved", 7)
     ri.setVgprMsb(23)
     ri.setForceScaledWMMA(True)
+    opts = ri.getOutputOptions()
+    opts.outputNoComment = True
+    ri.setOutputOptions(opts)
     with preserve_rocisa_kernel_state():
         helpers.use_isa("gfx1200", 32)
         ri.setVgprIdx("temporary", 11)
         ri.setVgprMsb(31)
         ri.setForceScaledWMMA(False)
+        inner_opts = ri.getOutputOptions()
+        inner_opts.outputNoComment = False
+        ri.setOutputOptions(inner_opts)
 
     assert tuple(ri.getKernel().isa) == (9, 4, 2)
     assert ri.getKernel().wavefrontSize == 64
     assert dict(ri.getVgprIdx()) == {"saved": 7}
     assert ri.getVgprMsb() == 23
     assert ri.getForceScaledWMMA()
+    assert ri.getOutputOptions().outputNoComment is True
+
+
+def test_preserve_rocisa_kernel_state_cleans_empty_cache_entries_and_restores_replaced():
+    ri = rocisa.rocIsa.getInstance()
+    ri.setData({})
+    ri.setKernel((0, 0, 0), 0)
+    assert not ri.isInit()
+
+    # Cold lookup before init() inserts an empty IsaInfo via operator[];
+    # teardown must drop it so a later init() actually probes capabilities.
+    with preserve_rocisa_kernel_state():
+        ri.setKernel((9, 4, 2), 64)
+        assert ri.getAsmCaps() == {}
+        assert ri.isInit()
+
+    assert not ri.isInit()
+    assert ri.getData() == {}
+
+    # Probed entries are retained, while setData() wipes or replacements of
+    # pre-existing entries are undone on exit.
+    with preserve_rocisa_kernel_state():
+        ri.init((9, 4, 2), helpers.cxx_compiler(), False)
+        ri.setKernel((9, 4, 2), 64)
+        probed_caps = (
+            dict(ri.getAsmCaps()),
+            dict(ri.getArchCaps()),
+            dict(ri.getRegCaps()),
+            dict(ri.getAsmBugs()),
+        )
+        assert probed_caps[0]
+
+    assert any(tuple(k) == (9, 4, 2) for k in ri.getData())
+
+    with preserve_rocisa_kernel_state():
+        ri.setData({})
+        assert not ri.isInit()
+
+    ri.setKernel((9, 4, 2), 64)
+    assert (
+        dict(ri.getAsmCaps()),
+        dict(ri.getArchCaps()),
+        dict(ri.getRegCaps()),
+        dict(ri.getAsmBugs()),
+    ) == probed_caps
+
+    key = next(k for k in ri.getData() if tuple(k) == (9, 4, 2))
+    with preserve_rocisa_kernel_state():
+        ri.setData({key: rocisa.IsaInfo()})
+        ri.setKernel((9, 4, 2), 64)
+        assert ri.getAsmCaps() == {}
+
+    ri.setKernel((9, 4, 2), 64)
+    assert (
+        dict(ri.getAsmCaps()),
+        dict(ri.getArchCaps()),
+        dict(ri.getRegCaps()),
+        dict(ri.getAsmBugs()),
+    ) == probed_caps
+
+
+def test_conftest_module_guard_isolates_unwrapped_module_fixture(tmp_path):
+    tests_dir = Path(__file__).resolve().parents[1]
+    (tmp_path / "conftest.py").write_text(
+        "import importlib.util\n"
+        "from pathlib import Path\n"
+        "import sys\n"
+        f"sys.path.insert(0, {str(tests_dir)!r})\n"
+        f"spec = importlib.util.spec_from_file_location('_root_conftest', {str(tests_dir / 'conftest.py')!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "_isolate_rocisa_state_module = mod._isolate_rocisa_state_module\n"
+        "_isolate_rocisa_state_class = mod._isolate_rocisa_state_class\n"
+        "_isolate_rocisa_state = mod._isolate_rocisa_state\n"
+    )
+    (tmp_path / "test_a_producer.py").write_text(
+        "import pytest, rocisa\n"
+        "@pytest.fixture(scope='module', autouse=True)\n"
+        "def _leak_module_state():\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    ri.setKernel((12, 5, 0), 32)\n"
+        "    _ = ri.getAsmCaps()\n"
+        "    ri.setVgprIdx('leaked', 9)\n"
+        "    ri.setVgprMsb(15)\n"
+        "    ri.setForceScaledWMMA(True)\n"
+        "    opts = ri.getOutputOptions()\n"
+        "    opts.outputNoComment = True\n"
+        "    ri.setOutputOptions(opts)\n"
+        "def test_producer():\n"
+        "    assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+    )
+    (tmp_path / "test_b_consumer.py").write_text(
+        "import rocisa\n"
+        "def test_consumer_sees_clean_state():\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    k = ri.getKernel()\n"
+        "    assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+        "    assert dict(ri.getVgprIdx()) == {}\n"
+        "    assert ri.getVgprMsb() == 0\n"
+        "    assert ri.getForceScaledWMMA() is False\n"
+        "    assert ri.getOutputOptions().outputNoComment is False\n"
+        "    assert not ri.isInit()\n"
+    )
+    (tmp_path / "test_c_classes.py").write_text(
+        "import pytest, rocisa\n"
+        "def _dirty(name, msb):\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    ri.setKernel((12, 5, 0), 32)\n"
+        "    _ = ri.getAsmCaps()\n"
+        "    ri.setVgprIdx(name, msb)\n"
+        "    ri.setVgprMsb(msb)\n"
+        "    ri.setForceScaledWMMA(True)\n"
+        "    opts = ri.getOutputOptions()\n"
+        "    opts.outputNoComment = True\n"
+        "    ri.setOutputOptions(opts)\n"
+        "def _assert_clean():\n"
+        "    ri = rocisa.rocIsa.getInstance()\n"
+        "    k = ri.getKernel()\n"
+        "    assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+        "    assert dict(ri.getVgprIdx()) == {}\n"
+        "    assert ri.getVgprMsb() == 0\n"
+        "    assert ri.getForceScaledWMMA() is False\n"
+        "    assert ri.getOutputOptions().outputNoComment is False\n"
+        "    assert not ri.isInit()\n"
+        "def test_1_fn_producer():\n"
+        "    _dirty('fn_leaked', 7)\n"
+        "def test_2_fn_consumer():\n"
+        "    _assert_clean()\n"
+        "@pytest.fixture(scope='class')\n"
+        "def _free_fn_class_fixture():\n"
+        "    _dirty('free_cls_leaked', 9)\n"
+        "def test_3_free_fn_with_class_fixture(_free_fn_class_fixture):\n"
+        "    assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+        "def test_4_after_free_fn_class_fixture():\n"
+        "    _assert_clean()\n"
+        "class TestClassProducer:\n"
+        "    @pytest.fixture(scope='class', autouse=True)\n"
+        "    def _leak_class_state(self):\n"
+        "        _dirty('cls_leaked', 11)\n"
+        "    def test_in_producer_class(self):\n"
+        "        assert tuple(rocisa.rocIsa.getInstance().getKernel().isa) == (12, 5, 0)\n"
+        "class TestClassConsumer:\n"
+        "    def test_sibling_class_sees_clean_state(self):\n"
+        "        _assert_clean()\n"
+    )
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:xdist",
+            "-p",
+            "no:cacheprovider",
+            "-q",
+            "--no-header",
+            str(tmp_path / "test_a_producer.py"),
+            str(tmp_path / "test_b_consumer.py"),
+            str(tmp_path / "test_c_classes.py"),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "8 passed" in res.stdout, res.stdout + res.stderr
+
+
+def test_unit_conftest_collection_and_unpinned_run_leave_rocisa_cache_clean():
+    target = Path(__file__).resolve().parent / "test_subtile_store_cacheline_align.py"
+    script = (
+        "import pytest, rocisa\n"
+        "ri = rocisa.rocIsa.getInstance()\n"
+        "assert not ri.isInit()\n"
+        "rc = pytest.main([\n"
+        "    '-o', 'addopts=', '-p', 'no:cacheprovider',\n"
+        f"    '--collect-only', '-q', {str(target)!r},\n"
+        "])\n"
+        "assert rc == 0, rc\n"
+        "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
+        "rc = pytest.main([\n"
+        "    '-o', 'addopts=', '-p', 'no:cacheprovider',\n"
+        f"    '-q', '-k', 'not gfx1250_isa', {str(target)!r},\n"
+        "])\n"
+        "assert rc == 0, rc\n"
+        "assert not ri.isInit(), [tuple(k) for k in ri.getData()]\n"
+        "k = ri.getKernel()\n"
+        "assert (tuple(k.isa), k.wavefrontSize) == ((0, 0, 0), 0)\n"
+    )
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("rocisa_first", [True, False], ids=["rocisa_first", "unit_first"])
+def test_mixed_suite_cleans_collection_cache_before_first_item(rocisa_first):
+    repo_root = Path(__file__).resolve().parents[3]
+    rocisa_item = next(
+        (
+            candidate
+            for candidate in (
+                repo_root / "rocisa" / "test" / "test_code.py",
+                repo_root / "rocisa_tests" / "test_code.py",
+            )
+            if candidate.is_file()
+        ),
+        None,
+    )
+    unit_item = Path(__file__).resolve().parent / "test_ReuseAcrossPersistent.py"
+    if rocisa_item is None:
+        pytest.skip("rocisa test suite not present alongside tensilelite/Tests")
+
+    rocisa_node = f"{rocisa_item}::test_signature_metadata_version"
+    unit_node = f"{unit_item}::test_rap_is_valid_solution_parameter"
+    nodes = [rocisa_node, unit_node] if rocisa_first else [unit_node, rocisa_node]
+    expected_first = "test_signature_metadata_version" if rocisa_first else "test_rap_is_valid_solution_parameter"
+
+    script = (
+        "import pytest, rocisa\n"
+        "from rocisa.base import IsaVersion\n"
+        "seen = []\n"
+        "class _Recorder:\n"
+        "    def pytest_collection_finish(self, session):\n"
+        "        # Seed the (0, 0, 0) entry after imports so each order needs its cleanup fixture.\n"
+        "        ri = rocisa.rocIsa.getInstance()\n"
+        "        data = ri.getData()\n"
+        "        data[IsaVersion()] = rocisa.IsaInfo()\n"
+        "        ri.setData(data)\n"
+        "    def pytest_runtest_call(self, item):\n"
+        "        ri = rocisa.rocIsa.getInstance()\n"
+        "        empty = [tuple(k) for k, v in ri.getData().items()\n"
+        "                 if not (v.asmCaps or v.archCaps or v.regCaps or v.asmBugs)]\n"
+        "        seen.append((item.name, empty))\n"
+        "rc = pytest.main([\n"
+        "    '-o', 'addopts=', '-p', 'no:cacheprovider', '-q',\n"
+        f"    {nodes[0]!r},\n"
+        f"    {nodes[1]!r},\n"
+        "], plugins=[_Recorder()])\n"
+        "assert rc == 0, rc\n"
+        "assert len(seen) == 2, seen\n"
+        f"assert seen[0] == ({expected_first!r}, []), seen\n"
+        "assert seen[1][1] == [], seen\n"
+    )
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
+    res = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
 
 
 def test_use_isa_rejects_unknown_arch_without_changing_kernel():

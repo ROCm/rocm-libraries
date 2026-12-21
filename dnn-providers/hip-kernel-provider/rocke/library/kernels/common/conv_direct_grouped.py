@@ -87,12 +87,12 @@ from rocke.core.ir import (
     Value,
     VectorType,
 )
+from kernels.common._conv_layouts import ConvKOuterFragmentReader
 from kernels.common.conv_abi import conv_direct_arg_names
 from rocke.helpers.fuse import dtype_to_ir
 from rocke.helpers.spec import ceil_div
 from rocke.helpers.grid import chiplet_transform_chunked_runtime
 from rocke.helpers.io import concat_tree, smem_load_fragment
-from rocke.helpers.layouts import ConvKOuterFragmentReader
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
     TensorDescriptor,
@@ -4914,7 +4914,7 @@ def build_direct_conv(spec: "DirectConvSpec", arch: str = "gfx950") -> KernelDef
                 trip,
                 c1,
                 [
-                    (f"rg_y{y_local}_{i}", acc_tiles[qt][m][slot])
+                    (f"rg_y{y_local}_i{i}", acc_tiles[qt][m][slot])
                     for i, (qt, m, slot) in enumerate(guard_keys)
                 ],
                 iv_name=f"rg_y{y_local}",
@@ -5940,7 +5940,7 @@ def _wgrad_small_c_reason(spec: "DirectConvWgradSpec") -> str:
 
 # The C++ engine stores the per-tap accumulators and the delta ring in
 # fixed-size arrays sized by ``ROCKE_DCONV_WGRAD_MAX_K{H,W}``
-# (``platform/cpp/include/rocke/instance_conv_direct_grouped.h``), so the cap is
+# (``library/cpp/include/rocke/instance_conv_direct_grouped.h``), so the cap is
 # part of the spec contract rather than a C-side implementation detail: both
 # engines reject above it, or a KH=9 spec would build here and fail there.
 _WGRAD_MAX_KH = 8
@@ -8542,9 +8542,9 @@ def build_direct_depthwise_wgrad(
             pend0 = _issue_dy(dy_base, c0)
             pend0 += _issue_x(x_bases, c0, HC, XSPAN)
             it = (
-                [(f"dwa{i}_{k}", a) for k, a in enumerate(accs)]
-                + [(f"dwh{i}_{k}", v) for k, v in enumerate(head0)]
-                + [(f"dwp{i}_{k}", v) for k, v in enumerate(pend0)]
+                [(f"dwa{i}_k{k}", a) for k, a in enumerate(accs)]
+                + [(f"dwh{i}_k{k}", v) for k, v in enumerate(head0)]
+                + [(f"dwp{i}_k{k}", v) for k, v in enumerate(pend0)]
             )
             loop = b.scf_for_iter(c0, n_chunks, c1, it, iv_name=f"dwj{i}")
             with loop as (j, carried):
@@ -8558,8 +8558,8 @@ def build_direct_depthwise_wgrad(
                 cur = _fma(cur, pend[:V], spans)
                 b.scf_yield(*cur, *(_next_head(spans) if HC else []), *nxt)
         else:
-            it = [(f"dwa{i}_{k}", a) for k, a in enumerate(accs)] + [
-                (f"dwh{i}_{k}", v) for k, v in enumerate(head0)
+            it = [(f"dwa{i}_k{k}", a) for k, a in enumerate(accs)] + [
+                (f"dwh{i}_k{k}", v) for k, v in enumerate(head0)
             ]
             loop = b.scf_for_iter(c0, n_chunks, c1, it, iv_name=f"dwj{i}")
             with loop as (j, carried):
@@ -10468,7 +10468,7 @@ def build_direct_depthwise_dgrad_streaming(
         n_fma_groups_v,
         n_groups_v,
         c1,
-        [(f"dgs_tail_acc_{i}", fma_loop.results[i]) for i in range(n_acc)],
+        [(f"dgs_tail_acc_i{i}", fma_loop.results[i]) for i in range(n_acc)],
         iv_name="dgs_tail",
     )
     with flush_loop as (grp_iv, loop_vals):
@@ -10631,7 +10631,7 @@ def _build_direct_depthwise_dgrad_streaming_packed(
 
     PF = min(p.KH, -(-16 // n_cols))
     n_flat = n_slots * BLOCK_W
-    slot_args = [(f"dgp_acc_{f}_{k}", zero2) for f in range(n_flat) for k in range(NP)]
+    slot_args = [(f"dgp_acc_{f}_k{k}", zero2) for f in range(n_flat) for k in range(NP)]
     row_args = []
     for k in range(PF):
         for d, v in zip(range(n_cols), load_row(b.const_i32(k))):
@@ -10674,7 +10674,7 @@ def _build_direct_depthwise_dgrad_streaming_packed(
         n_fma_groups_v,
         n_groups_v,
         c1,
-        [(f"dgp_tail_{i}", fma_loop.results[i]) for i in range(n_acc)],
+        [(f"dgp_tail_i{i}", fma_loop.results[i]) for i in range(n_acc)],
         iv_name="dgp_tail",
     )
     with flush_loop as (grp_iv, loop_vals):
@@ -11009,12 +11009,19 @@ def _depthwise_dgrad_win_mfma_check(
     if spec.dot2 or spec.ch_per_lane != 1:
         return False, "mfma excludes dot2 and ch_per_lane > 1"
     if spec.fwd and _dw_toeplitz_lanes(spec.wave_size).k_chunks != 1:
-        # The forward mode is a wave64 MFMA mode. The Toeplitz builder loads
-        # the grouped form's dense A row as one 8-channel K chunk per lane
-        # (k_chunks == 1); at k_chunks == 2 (the wave32 WMMA) that A operand
-        # would hold the wrong taps. The depthwise forward is validated only
-        # at wave64 (the gfx950 forward AOT variant).
-        return False, "fwd needs the wave64 MFMA form (got wave_size=32)"
+        # The wave32 WMMA runs the depthwise forward (its tap index is
+        # computed per K chunk). The grouped form loads its dense A row as
+        # one 8-channel K chunk per lane (k_chunks == 1); at k_chunks == 2
+        # that A operand would hold the wrong taps. The stride-2 output is
+        # validated only on the wave64 MFMA (the gfx950 forward AOT variant).
+        if spec.grouped:
+            return False, (
+                "the grouped fwd form needs the wave64 MFMA (got wave_size=32)"
+            )
+        if spec.out_stride != 1:
+            return False, (
+                f"fwd at wave_size=32 needs out_stride=1 (got {spec.out_stride})"
+            )
     if spec.w_fold not in DW_DGRAD_MFMA_W_FOLDS:
         return False, f"w_fold must be 1, 2 or 4 (got {spec.w_fold})"
     if spec.prefetch_rows > DW_DGRAD_MFMA_MAX_PREFETCH_ROWS:
@@ -11163,18 +11170,11 @@ def is_valid_depthwise_dgrad_win_spec(
     return _depthwise_dgrad_win_check(spec)
 
 
-def _dw_win_byte_strides(
-    b: IRBuilder,
-    params: Dict[str, Value],
-    fwd: bool = False,
-    c2: Optional[Value] = None,
-):
+def _dw_win_byte_strides(b: IRBuilder, params: Dict[str, Value], fwd: bool = False):
     """Byte strides of the dgrad tensors from the element-stride kernargs:
     ``(dy_img, dy_row, dy_px, dx_img, dx_row, dx_px)``. Under the forward
-    ABI (``fwd``) dY is the forward input A and dX the forward output D.
-    ``c2`` is the caller's i32 constant 2 (made here when ``None``)."""
-    if c2 is None:
-        c2 = b.const_i32(2)
+    ABI (``fwd``) dY is the forward input A and dX the forward output D."""
+    c2 = b.const_i32(2)
     names = (
         (
             "p_A_stride_n",
@@ -11451,7 +11451,7 @@ def build_direct_depthwise_dgrad_windowed(
                 c0,
                 trip,
                 c1,
-                [(f"dww_y{y}_{i}", v) for i, v in enumerate(accs)],
+                [(f"dww_y{y}_i{i}", v) for i, v in enumerate(accs)],
                 iv_name=f"dww_y{y}",
             )
             with loop as (_, carried):
@@ -11558,7 +11558,9 @@ def _dw_toeplitz_atom(
 
 
 def _build_dw_dgrad_win_toeplitz(
-    spec: DirectDepthwiseDgradWindowedSpec, arch: str
+    spec: DirectDepthwiseDgradWindowedSpec,
+    arch: str,
+    kernel_name: Optional[str] = None,
 ) -> KernelDef:
     """Toeplitz form of the windowed depthwise dgrad kernel (``spec.mfma``):
     the 16x16x32 MFMA at wave64 (gfx950) or the 16x16x32 WMMA at wave32
@@ -11595,9 +11597,16 @@ def _build_dw_dgrad_win_toeplitz(
     and drop their stores through the lane sentinel; rows outside the image
     through the uniform one.
 
-    ``fwd`` (the rotated filter, its ``out_stride`` and the grouped form) is
-    a wave64 MFMA mode: the grouped A row below is one K chunk per lane, and
-    the validator rejects ``fwd`` at wave32.
+    ``fwd`` reads the rotated filter. Its grouped form and ``out_stride=2``
+    are wave64 MFMA modes (the grouped A row below is one K chunk per lane);
+    the depthwise ``fwd`` at stride 1 also runs on the wave32 WMMA, where it
+    serves the gfx1250 depthwise forward (:mod:`conv_direct_dw_fwd_wmma`,
+    which builds through ``kernel_name``). In ``fwd`` the window columns are
+    offset by the row padding (the forward ``-pad`` on both axes), so a
+    rectangular filter keeps one forward ``PAD``.
+
+    ``kernel_name`` overrides ``spec.kernel_name()`` (no validation here:
+    the caller has validated ``spec``).
     """
     p = spec.problem
     KH, KW, PAD = p.KH, p.KW, p.PAD
@@ -11615,8 +11624,11 @@ def _build_dw_dgrad_win_toeplitz(
 
     FWD = spec.fwd
     S = spec.out_stride
+    # First window column relative to the tile: the forward pads both axes
+    # by the same amount, the row's (equal to the dgrad's for a square filter).
+    COL0 = PAD - (KH - 1) if FWD else PAD - (KW - 1)
 
-    b = IRBuilder(spec.kernel_name())
+    b = IRBuilder(kernel_name or spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
     params = emit_direct_params(b, direction="fwd" if FWD else "dgrad", io_type=io_type)
     p_N = params["p_N"]
@@ -11794,7 +11806,7 @@ def _build_dw_dgrad_win_toeplitz(
         px = b.div(idx, c_per_px)
         ch8 = b.mul(b.mod(idx, c_per_px), c8)
         img_i = b.add(img0, b.div(px, c_U))
-        wo = b.add(x0, b.add(b.mod(px, c_U), b.const_i32(PAD - (KW - 1))))
+        wo = b.add(x0, b.add(b.mod(px, c_U), b.const_i32(COL0)))
         ch_i = b.add(ch_blk, ch8)
         ok = b.land(
             b.land(b.cmp_lt(idx, b.const_i32(n_in)), b.cmp_lt(img_i, p_N)),
@@ -11930,7 +11942,7 @@ def _build_dw_dgrad_win_toeplitz(
                 c0,
                 trip,
                 c1,
-                [(f"dwm_y{y}_{i}", acc[sl]) for i, sl in enumerate(slots)],
+                [(f"dwm_y{y}_i{i}", acc[sl]) for i, sl in enumerate(slots)],
                 iv_name=f"dwm_y{y}",
             )
             with loop as (_, accs):
@@ -12027,7 +12039,7 @@ class DirectDepthwiseSpec:
 
 # The C++ engine holds the KH x KW depthwise weights (regular and spatial
 # forward) in fixed-size register tables sized by ``ROCKE_DCONV_DW_MAX_K{H,W}``
-# (``platform/cpp/include/rocke/instance_conv_direct_grouped.h``): both engines'
+# (``library/cpp/include/rocke/instance_conv_direct_grouped.h``): both engines'
 # validators reject above it, so a spec that validates builds in either.
 _DW_MAX_KH = 32
 _DW_MAX_KW = 32
@@ -12576,7 +12588,7 @@ def _build_direct_depthwise_packed(spec: "DirectDepthwiseSpec", arch: str) -> Ke
 
     PF = min(p.KH, -(-16 // n_cols))
     n_flat = p.KH * BLOCK_W
-    slot_args = [(f"dwp_acc_{f}_{k}", zero2) for f in range(n_flat) for k in range(NP)]
+    slot_args = [(f"dwp_acc_{f}_k{k}", zero2) for f in range(n_flat) for k in range(NP)]
     row_args = []
     for k in range(PF):
         for col, v in zip(row_cols, load_row(b.const_i32(p.PAD + k))):
@@ -12623,7 +12635,7 @@ def _build_direct_depthwise_packed(spec: "DirectDepthwiseSpec", arch: str) -> Ke
         n_fma_groups_v,
         n_groups_v,
         c1,
-        [(f"dwp_tail_{i}", fma_loop.results[i]) for i in range(n_acc)],
+        [(f"dwp_tail_i{i}", fma_loop.results[i]) for i in range(n_acc)],
         iv_name="dwp_tail",
         elide_trailing_barrier=False,
     )
@@ -13043,7 +13055,7 @@ def build_direct_depthwise_tiled(
         # phase per iteration.
         n_r = -(-(KH - ph) // S)
         phase_base = b.add(hi_tile, b.const_i32(ph))
-        iter_args = [(f"dwt_acc{ph}_{i}", a) for i, a in enumerate(accs)]
+        iter_args = [(f"dwt_acc{ph}_i{i}", a) for i, a in enumerate(accs)]
         for t in range(TH - 1):
             row = to_f32(load_row(b.add(phase_base, b.const_i32(S * t))))
             iter_args += [(f"dwt_x{ph}_r{t}_c{c}", v) for c, v in enumerate(row)]
@@ -13222,12 +13234,12 @@ def _build_direct_depthwise_tiled_packed(
     for ph in range(S):
         n_r = -(-(KH - ph) // S)
         phase_base = b.add(hi_tile, b.const_i32(ph))
-        iter_args = [(f"dwtp_acc{ph}_{i}", a) for i, a in enumerate(accs)]
+        iter_args = [(f"dwtp_acc{ph}_i{i}", a) for i, a in enumerate(accs)]
         for t in range(TH - 1):
             row = pairs_of(load_row(b.add(phase_base, b.const_i32(S * t))))
-            iter_args += [(f"dwtp_x{ph}_r{t}_{c}", v) for c, v in enumerate(row)]
+            iter_args += [(f"dwtp_x{ph}_r{t}_c{c}", v) for c, v in enumerate(row)]
         w0 = load_w_row(b.const_i32(ph))
-        iter_args += [(f"dwtp_w{ph}_{i}", v) for i, v in enumerate(w0)]
+        iter_args += [(f"dwtp_w{ph}_i{i}", v) for i, v in enumerate(w0)]
         n_win = (TH - 1) * n_row
 
         loop = b.scf_for_iter(
@@ -14043,7 +14055,7 @@ def build_direct_depthwise_spatial(
     # latency before the next one issues. PF keeps ~16 loads in flight
     # without carrying a whole KH x KW window for the large filters.
     PF = min(p.KH, -(-16 // p.KW))
-    iter_args = [(f"sp_acc_{kh}", zero_f32) for kh in range(p.KH)]
+    iter_args = [(f"sp_acc_kh{kh}", zero_f32) for kh in range(p.KH)]
     for k in range(PF):
         for s_const, a_h in enumerate(load_row(b.const_i32(k))):
             iter_args.append((f"sp_a_r{k}_s{s_const}", a_h))
@@ -14150,8 +14162,17 @@ def is_valid_dgrad_4c_problem(problem: DirectConvProblem) -> tuple[bool, str]:
 
 
 def dgrad_4c_transposed_problem(problem: DirectConvProblem) -> DirectConvProblem:
-    """The forward problem the 4c dgrad kernel runs: ``(dY, W_T) -> dX`` with
-    ``H = Ho, W = Wo, cpg' = kpg, kpg' = cpg, PAD' = KH-1-PAD`` (no check)."""
+    """The forward problem a single-kernel stride-1 dgrad runs (the 4c dgrad
+    and ``conv_direct_dgrad_pp_mfma``): ``(dY, W_T) -> dX`` with ``H = Ho,
+    W = Wo, cpg' = kpg, kpg' = cpg, PAD' = dil_h*(KH-1)-PAD`` and
+    ``pad_w' = dil_w*(KW-1)-PAD_W``. An implicit ``pad_w`` (-1) stays -1
+    when ``dil_w*(KW-1) == dil_h*(KH-1)`` (the column flip then equals the
+    row flip). A negative column flip, or a ``pad_w`` below -1, gives a
+    ``pad_w'`` below -1 (never the implicit -1), which the validators refuse.
+    The flipped padding is the general one, so the transposed
+    problem's ``Ho, Wo`` are the dgrad's ``H, W`` for any dilation (it is
+    ``KH-1-PAD`` at dilation 1). Stride and dilation are kept, so the forward
+    validators refuse a strided or dilated dgrad (no check here)."""
     p = problem
     return DirectConvProblem(
         N=p.N,
@@ -14162,10 +14183,25 @@ def dgrad_4c_transposed_problem(problem: DirectConvProblem) -> DirectConvProblem
         kpg=p.cpg,
         KH=p.KH,
         KW=p.KW,
-        PAD=p.KH - 1 - p.PAD,
-        stride=1,
+        PAD=p.dil_h * (p.KH - 1) - p.PAD,
+        stride=p.stride,
         dtype=p.dtype,
+        dil_h=p.dil_h,
+        dil_w=p.dil_w,
+        pad_w=_dgrad_transposed_pad_w(p),
     )
+
+
+def _dgrad_transposed_pad_w(p: DirectConvProblem) -> int:
+    """``pad_w`` of :func:`dgrad_4c_transposed_problem`: the column flip
+    ``dil_w*(KW-1)-PAD_W``, left implicit (-1) when it equals the row flip.
+    A negative flip maps below -1, so it never reads as the implicit -1."""
+    if p.pad_w < -1:
+        return p.pad_w
+    if p.pad_w == -1 and p.dil_w * (p.KW - 1) == p.dil_h * (p.KH - 1):
+        return -1
+    flip = p.dil_w * (p.KW - 1) - p.PAD_W
+    return flip if flip >= 0 else min(flip, -2)
 
 
 def make_dgrad_4c_spec(

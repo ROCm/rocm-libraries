@@ -1,5 +1,5 @@
 import pytest
-from tensilelite.SolutionStructs.segment_interleave import evaluate, aligned_budget_ok, SEG
+from tensilelite.SolutionStructs.segment_interleave import evaluate, aligned_budget_ok, SEG, _footprint, _tensor_footprint
 
 pytestmark = pytest.mark.unit
 
@@ -29,7 +29,7 @@ def _vw8_state(**ovr):
              ISA=(12, 5, 0),
              LdsOffsetA=0, LdsBlockSizePerPadA=2048, LdsBlockSizePerPadB=2048,
              LdsPadA=8, LdsPadB=8, VectorWidthA=8, VectorWidthB=8,
-             MatrixInstM=16, MatrixInstN=16, MIWaveGroup=[2, 2], MIWaveTile=[8, 8], TDMSplit=0, enableTDMA=1, enableTDMB=1,
+             MatrixInstM=16, MatrixInstN=16, MatrixInstK=128, MIWaveGroup=[2, 2], MIWaveTile=[8, 8], TDMSplit=0, enableTDMA=1, enableTDMB=1,
              UnrollMajorLDSA=1, UnrollMajorLDSB=1,
              ProblemType=dict(Sparse=0, DataType=_FakeDataType(), MXBlockA=0, MXBlockB=0))
     s["ProblemType"] = {**s["ProblemType"], **ovr.pop("ProblemType", {})}
@@ -85,7 +85,6 @@ def test_vwb_halfvw_unaligned_uses_bcontig():
     # fA=33024, fB=28896 -> ldsBaseB=fA, A stride=fA+2fB, B not interleaved.
     assert o["ldsBaseB"] == 33024 and o["writeStrideBytes"] == 33024 + 2 * 28896
     assert o["bBaseline"] is True and r["blockSpan"] == 0
-    assert "BCONTIG" in r["segmentMap"]
 
 def test_bcontig_small_mt_aligned_applies():
     # Small footprint where fA+2fB stays in one segment: bcontig pushes A1 to the next segment
@@ -98,7 +97,6 @@ def test_bcontig_small_mt_aligned_applies():
     # fA=16512; A stride pushed to the segment boundary; B (fB=14448) stays contiguous/baseline.
     assert o["ldsBaseB"] == 16512 and o["writeStrideBytes"] == SEG and o["bBaseline"] is True
     assert r["blockSpan"] == SEG + 16512               # A1 ends at base+pre+fA
-    assert "BCONTIG-ALIGNED" in r["segmentMap"]
 
 def test_bcontig_small_mt_auto_skips():
     # Auto (-1) refuses the LDS-growing bcontig-aligned branch (like split aligned).
@@ -109,6 +107,24 @@ def test_bcontig_small_mt_allows_pgr1():
     r = evaluate(_vw8_state(MIWaveTile=[8, 7], DepthU=64, VectorWidthB=1,
                             PrefetchGlobalRead=1, LDSSegmentInterleave=1))
     assert r["applicable"] is True and r["aligned"] is True
+
+
+@pytest.mark.parametrize("whole_b", [False, True])
+@pytest.mark.parametrize("base,depth,aligned,segments", [
+    (SEG, 64, True, (1, 2)),
+    (2 * SEG, 64, True, (2, 3)),
+    (SEG + 48 * 1024, 64, False, (1, 2)),
+    (2 * SEG, 128, False, (2, 3)),
+])
+def test_component_selection_uses_absolute_segments(whole_b, base, depth, aligned, segments):
+    state = _vw8_state(LdsOffsetA=base, DepthU=depth, PrefetchGlobalRead=2,
+                       LDSSegmentInterleave=1, MIWaveTile=[8, 7 if whole_b else 8],
+                       VectorWidthB=1 if whole_b else 4)
+    result = evaluate(state)
+    assert result["applicable"] is True
+    assert result["aligned"] is aligned
+    a1 = base + result["offsets"]["writeStrideBytes"]
+    assert (base // SEG, a1 // SEG) == segments
 
 def test_vwa_smaller_than_half_skips():
     # VWA=2 (numVec=4) is smaller than WaveTileA/2 -> TDMSplit's 2-way split can't place it -> reject.
@@ -143,7 +159,6 @@ def test_aligned_applies_small_mt():
                             "footprintPacked": True}
     assert r["blockSpan"] == SEG + 16512 + 16512    # base(0) + pre(SEG) + fA + fB
     assert _aligned_tiles_disjoint(r, 16512, 16512)
-    assert "ALIGNED" in r["segmentMap"]
 
 def test_aligned_halfvw_vwb_applies():
     # VWB=WaveTileB/2 is supported on the aligned branch too (per-vIdx component jump + enough
@@ -264,11 +279,11 @@ def test_asym_componentsplit_tdmsplit():
 
 def test_asym_componentsplit_aligned_labels_compaxis():
     # componentSplit that falls into the aligned branch (small DepthU -> both components fit one
-    # segment) must report compaxis, not portaxis, in reason/segmentMap and in the PGR reject.
+    # segment) must report compaxis, not portaxis, in reason and in the PGR reject.
     r = evaluate(_vw8_state(MIWaveGroup=[4, 1], TDMSplit=1, VectorWidthA=4, DepthU=64,
                             PrefetchGlobalRead=2, LDSSegmentInterleave=1))
     assert r["applicable"] is True and r["aligned"] is True
-    assert r["reason"] == "compaxis-asym-aligned" and "COMPAXIS-ALIGNED" in r["segmentMap"]
+    assert r["reason"] == "compaxis-asym-aligned"
     assert r["offsets"].get("componentSplit") is True
     r = evaluate(_vw8_state(MIWaveGroup=[4, 1], TDMSplit=1, VectorWidthA=4, DepthU=64,
                             PrefetchGlobalRead=1, LDSSegmentInterleave=1))
@@ -449,10 +464,11 @@ def test_not_wave_separated_tdm_skips():
     r = evaluate(_vw8_state(enableTDMA=0))
     assert r["applicable"] is False and "not wave-separated TDM" in r["reason"]
 
-def test_localsplitu_skips():
-    # LocalSplitU>1 changes the LDS reduction layout the offsets assume -> reject.
-    r = evaluate(_vw8_state(LocalSplitU=2))
-    assert r["applicable"] is False and "LocalSplitU" in r["reason"]
+def test_localsplitu_eight_waves_skips():
+    # LocalSplitU>1 interleaves only 4-wave kernels ([2,1]/[1,2] LSU=2, [1,1] LSU=4; see
+    # test_segment_interleave_lsu.py). [2,2] with LSU=2 is 8 waves -> 4 components -> reject.
+    r = evaluate(_vw8_state(NumWaves=8, LocalSplitU=2))
+    assert r["applicable"] is False and "LocalSplitU>1: needs 4 waves" in r["reason"]
 
 def test_numcomp_not_2_skips():
     # NumWaves//2 != 2 (NumWaves=6 -> 3 components); write/read both assume exactly 2 comps.
@@ -616,7 +632,7 @@ def _brot_state(**ovr):
     assert r["applicable"] and r["aligned"], r["reason"]
     s.update({"LDSSegInterleaveOffsets": r["offsets"], "NumLdsBlk": 2, "1LDSBuffer": 0,
               "LdsOffsetA_Blk": 131072, "StoreSwapAddr": False, "ExpandPointerSwap": 0,
-              "LDSSegmentBRotate": 1, "HalfPLR": 0, "LocalSplitU": 1})
+              "LDSSegmentBRotate": 1, "HalfPLR": 0, "_HalfPLR": 0, "LocalSplitU": 1})
     s.update(ovr)
     return s
 
@@ -629,6 +645,46 @@ def test_brotate_applies_on_aligned_22():
 def test_brotate_needs_even_vidx_count():
     assert "even" in b_rotate_reason(_brot_state(VectorWidthB=4))
 
+def _brot_odd_state(miwt1, vwb, **ovr):
+    pt = dict(DataType=_FakeDataType(bf16=False, f8=True, nbytes=1.0))
+    pt.update(ovr.pop("ProblemType", {}))
+    s = _vw8_state(DepthU=256, MatrixInstM=16, MatrixInstN=16, MIWaveTile=[4, miwt1],
+                   VectorWidthA=4, VectorWidthB=vwb, LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=256,
+                   LdsPadA=16, LdsPadB=16, PrefetchGlobalRead=2, LDSSegmentInterleave=1, MaxLDS=5*SEG,
+                   LDSSegmentBRotate=1, ProblemType=pt)
+    s.update(ovr)
+    r = evaluate(s)
+    assert r["applicable"], r["reason"]
+    s.update({"LDSSegInterleaveOffsets": r["offsets"], "NumLdsBlk": 2, "1LDSBuffer": 0,
+              "LdsOffsetA_Blk": 131072, "StoreSwapAddr": False, "ExpandPointerSwap": 0,
+              "HalfPLR": 0, "LocalSplitU": 1})
+    return s
+
+@pytest.mark.parametrize("miwt1, vwb", [(3, 1), (5, 1), (7, 1), (6, 2)])
+def test_brotate_accepts_odd_vidx_count(miwt1, vwb):
+    from tensilelite.SolutionStructs.segment_interleave import b_rotate_mid_group
+    s = _brot_odd_state(miwt1, vwb)
+    assert not s["LDSSegInterleaveOffsets"].get("bBaseline")
+    assert b_rotate_reason(s) is None
+    assert b_rotate_mid_group(s) == miwt1 // vwb // 2
+
+def test_odd_vidx_without_rotate_keeps_b_whole():
+    from tensilelite.SolutionStructs.segment_interleave import b_rotate_mid_group
+    r = evaluate(_vw8_state(DepthU=256, MatrixInstM=16, MatrixInstN=16, MIWaveTile=[4, 5],
+                            VectorWidthA=4, VectorWidthB=1, PrefetchGlobalRead=2,
+                            LDSSegmentInterleave=1, LDSSegmentBRotate=0))
+    assert r["applicable"] and r["offsets"].get("bBaseline") is True
+    assert b_rotate_mid_group({"LDSSegmentBRotate": 0, "MIWaveGroup": [2, 2],
+                               "VectorWidthB": 1, "MIWaveTile": [4, 5]}) == 0
+
+def test_brotate_odd_vidx_rejects():
+    assert "even" in b_rotate_reason(_brot_odd_state(4, 4))
+    s = _brot_odd_state(5, 1)
+    o = s["LDSSegInterleaveOffsets"]
+    S = o.get("readStrideBytesB", o["writeStrideBytes"])
+    s["LDSSegInterleaveOffsets"] = {**o, "ldsBaseB": S - SEG}
+    assert "one B wave block" in b_rotate_reason(s)
+
 def test_brotate_needs_lsi_aligned_layout():
     assert "LDSSegmentInterleave" in b_rotate_reason(_brot_state(LDSSegmentInterleave=0))
     s = _brot_state()
@@ -638,7 +694,6 @@ def test_brotate_needs_lsi_aligned_layout():
 def test_brotate_rejects_unsupported():
     assert "gfx1250" in b_rotate_reason(_brot_state(ISA=(9, 5, 0)))
     assert "TDMSplit" in b_rotate_reason(_brot_state(TDMSplit=1))
-    assert "persistent" in b_rotate_reason(_brot_state(), persistent=True)
 
 def _brot_tight_state(**ovr):
     # F8 MT256x256x256 [2,2]: A0+B0 exceed 64K, so the oracle packs tight [A0][B0][A1][B1]
@@ -651,7 +706,7 @@ def _brot_tight_state(**ovr):
     assert r["applicable"] and r["reason"] == "tight", r["reason"]
     s.update({"LDSSegInterleaveOffsets": r["offsets"], "NumLdsBlk": 2, "1LDSBuffer": 0,
               "LdsOffsetA_Blk": 2 * r["offsets"]["writeStrideBytes"], "StoreSwapAddr": True,
-              "ExpandPointerSwap": 0, "LDSSegmentBRotate": 1, "HalfPLR": 3, "LocalSplitU": 1})
+              "ExpandPointerSwap": 0, "LDSSegmentBRotate": 1, "HalfPLR": 3, "_HalfPLR": 3, "LocalSplitU": 1})
     s.update(ovr)
     return s
 
@@ -674,11 +729,45 @@ def test_brotate_mx_applies_on_tilespan_single_group():
     assert b_rotate_reason(_brot_mx_state()) is None
 
 def test_brotate_mx_rejects_unsupported_scale_layouts():
-    assert "MIWaveTile[1]/VectorWidthB == 2" in b_rotate_reason(_brot_mx_state(VectorWidthB=1))
-    assert "MIWaveTile[1]/VectorWidthB == 2" in b_rotate_reason(_brot_mx_state(VectorWidthB=2))
+    s = _brot_mx_state(VectorWidthB=2, LdsPadMXSB=16)
+    assert "padded MXSB" in b_rotate_reason(s)
     assert "DirectToVgprMXSB" in b_rotate_reason(_brot_mx_state(DirectToVgprMXSB=True))
     assert "InMemorySwizzle" in b_rotate_reason(_brot_mx_state(MXScaleFormat="NoSwizzle"))
     assert "(12, 5, 0)" in b_rotate_reason(_brot_mx_state(ISA=(12, 5, 1)))
+
+def test_brotate_mx_applies_on_tilespan_any_even_nv():
+    from tensilelite.Common.MxScaleLayout import mxsbRotateGroups, mxsbRotateSplit
+    for mt, vwb, groups in (([8, 8], 4, 1), ([8, 8], 2, 2), ([8, 8], 1, 4), ([8, 12], 2, 3), ([8, 6], 1, 3)):
+        s = _brot_mx_state(MIWaveTile=mt, VectorWidthB=vwb)
+        assert b_rotate_reason(s) is None, (mt, vwb)
+        assert mxsbRotateGroups(s) == groups
+        assert not mxsbRotateSplit(s)
+    s = _brot_mx_state(VectorWidthB=2)
+    s["ProblemType"] = {**s["ProblemType"], "MXBlockFreeB": 128}
+    assert "2D MXSB" in b_rotate_reason(s)
+
+def test_brotate_mx_applies_on_full_wave_split():
+    # MatrixInstN == wave (32x16 MI with SourceSwap): one ds_load per vIdx, any even vIdx count.
+    from tensilelite.Common.MxScaleLayout import mxsbRotateSplit
+    for vwb in (4, 2):
+        s = _brot_mx_state(MatrixInstN=32, VectorWidthB=vwb)
+        assert b_rotate_reason(s) is None
+        assert mxsbRotateSplit(s)
+    assert not mxsbRotateSplit(_brot_mx_state())
+    assert not mxsbRotateSplit(_brot_mx_state(MatrixInstN=32, LDSSegmentBRotate=0))
+
+def test_brotate_mx_rejects_full_wave_unsupported():
+    assert "even" in b_rotate_reason(_brot_mx_state(MatrixInstN=32, VectorWidthB=8))
+    s = _brot_mx_state(MatrixInstN=32)
+    s["ProblemType"] = {**s["ProblemType"], "MXBlockFreeB": 128}
+    assert "2D MXSB" in b_rotate_reason(s)
+    assert "WavefrontSize/2 or WavefrontSize" in b_rotate_reason(_brot_mx_state(MatrixInstN=8))
+
+def _with_mx(state, **mx):
+    state["ProblemType"] = {**state["ProblemType"], **mx}
+    state["MXScaleFormat"] = "InMemorySwizzle"
+    state["WavefrontSize"] = 32
+    return state
 
 def _brot_rejects(state, text):
     reason = b_rotate_reason(state)
@@ -706,13 +795,13 @@ def test_brotate_rejects_buffering_and_schedule_modes():
     _brot_rejects(_brot_state(ExpandPointerSwap=1), "ExpandPointerSwap=0")
 
 def test_brotate_rejects_wave_config():
-    _brot_rejects(_brot_state(MIWaveGroup=[4, 1]), "[2,2]")
+    _brot_rejects(_brot_state(MIWaveGroup=[1, 8]), "[2,2]")
     _brot_rejects(_brot_state(NumWaves=8), "[2,2]")
     _brot_rejects(_brot_state(WavefrontSize=64), "wave32")
     _brot_rejects(_brot_state(VectorWidthB=0), "even")
 
 def test_brotate_rejects_mx_matrix_inst_and_sparse():
-    _brot_rejects(_brot_mx_state(MatrixInstN=32), "MatrixInstN")
+    _brot_rejects(_brot_mx_state(MatrixInstN=64), "MatrixInstN")
     s = _brot_state()
     s["ProblemType"] = {**s["ProblemType"], "Sparse": 1}
     _brot_rejects(s, "sparse")
@@ -720,10 +809,34 @@ def test_brotate_rejects_mx_matrix_inst_and_sparse():
 def test_brotate_rejects_each_unsupported_knob():
     for key in ("UseSubtileImpl", "DirectToVgprA", "DirectToVgprB", "DirectToLdsB", "enableLDSTrA",
                 "enableLDSTrB", "UseDotInstruction", "UseCustomMainLoopSchedule",
-                "PrefetchAcrossPersistent", "TDMFuse"):
+                "PrefetchAcrossPersistent"):
         _brot_rejects(_brot_state(**{key: 1}), key)
     _brot_rejects(_brot_state(LocalSplitU=2), "LocalSplitU")
     _brot_rejects(_brot_state(NumWaveSplitK=2), "NumWaveSplitK")
+
+
+def test_brotate_admits_the_unfused_groupings_only():
+    """Rows 0/1 give each data tensor its own set, which the per-set swap masks carry.
+
+    `TDMInst=3` is load-bearing: without it every row declines to the fused default, and a state
+    where all values collapse would assert nothing -- so require the unfused shape to appear.
+    """
+    from tensilelite.Components.TDMFuse import liveGroups, tdmPairedSwapMask, tdmSetOwner
+    shapes = set()
+    for fuse in (0, 1):
+        state = _brot_tight_state(TDMFuse=fuse, TDMInst=3)
+        assert b_rotate_reason(state) is None, fuse
+        shapes.add(tuple(sorted(tuple(group) for group in liveGroups(state))))
+        # Two DISTINCT descriptor sets sharing one mask is the clobber the per-set masks removed.
+        owners = {}
+        for tc in ("A", "B"):
+            owners.setdefault(tdmPairedSwapMask(state, tc), set()).add(tdmSetOwner(state, tc))
+        assert all(len(v) == 1 for v in owners.values()), (fuse, owners)
+    assert (("A",), ("B",)) in shapes, shapes
+    # 2/3 share a block-layout set and put a scale on one wave; 4 stages a later region.
+    for fuse in (2, 3, 4):
+        _brot_rejects(_brot_tight_state(TDMFuse=fuse, TDMInst=3), "TDMFuse=%d" % fuse)
+
 def test_brotate_uses_per_component_buffer_masks():
     # Tight layouts use paired StoreSwapAddr masks; aligned layouts retain
     # whole-buffer swapping. The BRotate gate accepts either layout.
@@ -794,6 +907,8 @@ def test_brotate_paired_buffers_read_write_and_swap_agree(make_state):
 @pytest.mark.parametrize("padding", [0, 16])
 @pytest.mark.parametrize("mx", [False, True])
 def test_brotate_reuses_common_physical_layout(make_state, depth, padding, mx):
+    from tensilelite.SolutionStructs.segment_interleave import _footprint
+
     s = make_state(DepthU=depth, LdsPadA=padding, LdsPadB=padding,
                    VectorWidthB=2 if make_state is _brot_state else 4,
                    MXScaleFormat="InMemorySwizzle",
@@ -809,7 +924,9 @@ def test_brotate_reuses_common_physical_layout(make_state, depth, padding, mx):
     physical = lambda offsets: {k: v for k, v in offsets.items() if k not in readKeys}
     assert physical(rotated) == physical(ordinary)
     assert "readAddressWindowsB" not in rotated
-    assert rotated["readStrideBytesB"] == s["LDSSegInterleaveOffsets"]["writeStrideBytes"]
+    # MXSA slots change physical spacing, while rotation retains the A/B half offset.
+    logicalStride = SEG if evaluate(s)["aligned"] else _footprint(s, "A") + _footprint(s, "B")
+    assert rotated["readStrideBytesB"] == logicalStride
     for tc in ("A", "B"):
         size = rotated["bufferStride" + tc]
         for buffer in (0, 1):
@@ -852,25 +969,38 @@ def test_brotate_paired_mx_copies_do_not_overlap_data(make_state, direct_a):
     s["LDSSegInterleaveOffsets"] = original["offsets"]
     assert b_rotate_reason(s) is None
     o = paired_buffer_offsets(s)
-    data_end = o["ldsBaseB"] + o["writeStrideBytes"] + 2 * o["bufferStrideB"]
-    regions = [(s["LdsOffsetA"], data_end)]
+    # Split scales occupy holes between A/B components. Check every allocation
+    # instead of treating the entire A/B address span as one occupied block.
+    regions = []
+    for tc in ("A", "B"):
+        for component in range(2):
+            for buf in range(2):
+                start = (o["ldsBase" + tc] + component * o["writeStrideBytes"]
+                         + buf * o["bufferStride" + tc])
+                regions.append((start, start + o["bufferStride" + tc]))
+    assert bool(o.get("mxsSplitA")) is not direct_a
     for tc in ("MXSA", "MXSB"):
         if tc == "MXSA" and direct_a:
             assert "ldsBaseMXSA" not in o
             continue
-        size = s["LdsNumElementsAligned" + tc]
+        split = tc == "MXSA"
+        size = (s["MacroTile0"] * (s["DepthU"] // 32) // 2
+                if split else s["LdsNumElementsAligned" + tc])
         assert o["bufferStride" + tc] == size
-        for buf in range(2):
-            start = o["ldsBase" + tc] + buf * size
-            regions.append((start, start + size))
+        for component in range(2 if split else 1):
+            base = o["ldsBase" + tc] + (component * o["mxsaStrideBytes"] if split else 0)
+            for buf in range(2):
+                start = base + buf * size
+                regions.append((start, start + size))
             # Per-wave TDM and per-lane local-read masks must both round-trip.
             for within in (0, size // 2, size - 1):
-                ping = o["ldsBase" + tc] + within
+                ping = base + within
                 mask = ping ^ (ping + size)
                 assert (ping ^ mask) == ping + size
                 assert ((ping + size) ^ mask) == ping
     regions.sort()
-    assert all(a[1] == b[0] for a, b in zip(regions, regions[1:]))
+    assert all(a[1] <= b[0] for a, b in zip(regions, regions[1:]))
+    assert regions[-1][1] == o["pairedUsedBytes"]
     one_scale_copy = (0 if direct_a else 2048) + 4096
     assert regions[-1][1] <= 2 * (s["LdsOffsetA_Blk"] + one_scale_copy)
     s["LDSSegInterleaveOffsets"] = o
@@ -1012,7 +1142,7 @@ def test_paired_mx_alignment_counts_gaps_but_not_unused_final_tail():
 @pytest.fixture
 def _gfx1250_read_swap():
     from rocisa import rocIsa
-    from tensilelite.Tests.rocisa_test_state import preserve_rocisa_kernel_state
+    from rocisa_test_state import preserve_rocisa_kernel_state
     from tensilelite.Toolchain.Validators import validateToolchain
 
     with preserve_rocisa_kernel_state():
@@ -1306,3 +1436,168 @@ def test_rows_without_scales_place_pieces_like_tdmfuse1(tdmFuse, layout):
     row, paired = _unscaled_tdmfuse_state(tdmFuse, layout), _unscaled_tdmfuse_state(1, layout)
     for tc in ("A", "B"):
         assert _piece_lds_addrs(row, tc) == _piece_lds_addrs(paired, tc), tc
+
+@pytest.mark.parametrize("miwt1, vwb, mid", [(5, 1, 2), (7, 1, 3), (6, 2, 1)])
+def test_brotate_mx_odd_vidx_uses_split_scales(miwt1, vwb, mid):
+    from tensilelite.Common.MxScaleLayout import mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+    s = _brot_odd_state(miwt1, vwb, ProblemType=dict(MXBlockA=32, MXBlockB=32),
+                        MXScaleFormat="InMemorySwizzle", WavefrontSize=32)
+    assert b_rotate_reason(s) is None
+    assert mxsbRotateMidGroup(s) == mid and mxsbRotateSplit(s) and mxsbRotateGroups(s) == 0
+    s2d = _brot_odd_state(miwt1, vwb, ProblemType=dict(MXBlockA=32, MXBlockB=32, MXBlockFreeB=2),
+                          MXScaleFormat="InMemorySwizzle", WavefrontSize=32)
+    assert "2D MXSB" in b_rotate_reason(s2d)
+    padded = _brot_odd_state(miwt1, vwb, ProblemType=dict(MXBlockA=32, MXBlockB=32),
+                             MXScaleFormat="InMemorySwizzle", WavefrontSize=32, LdsPadMXSB=16)
+    assert "padded MXSB" in b_rotate_reason(padded)
+
+def test_mxsb_split_unchanged_for_even_tilespan():
+    from tensilelite.Common.MxScaleLayout import mxsbRotateMidGroup, mxsbRotateSplit
+    s = _brot_odd_state(6, 1, ProblemType=dict(MXBlockA=32, MXBlockB=32),
+                        MXScaleFormat="InMemorySwizzle", WavefrontSize=32)
+    assert mxsbRotateMidGroup(s) == 0 and not mxsbRotateSplit(s)
+
+def _brot41_state(tight=False, **ovr):
+    # F8 [4,1] with B split into two components via the [2,2] layout. Aligned: MT256x128, A0+B0 fit
+    # one segment so comp 1 is padded to 64K. Tight: MT256x256, A0+B0 exceed 64K (S = fA+fB).
+    kw = dict(DepthU=256, MatrixInstM=16, MatrixInstN=16, MIWaveGroup=[4, 1], MIWaveTile=[4, 16 if tight else 8],
+              VectorWidthA=4, VectorWidthB=4, LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=256,
+              LdsPadA=16, LdsPadB=16, PrefetchGlobalRead=2, LDSSegmentInterleave=1, LDSSegmentBRotate=1,
+              ProblemType=dict(DataType=_FakeDataType(bf16=False, f8=True, nbytes=1.0)))
+    kw.update(ovr)
+    s = _vw8_state(**kw)
+    s["LDSSegInterleaveOffsets"] = evaluate(s)["offsets"] or {}
+    s.update({"NumLdsBlk": 2, "1LDSBuffer": 0, "ExpandPointerSwap": 0, "HalfPLR": 0, "LocalSplitU": 1,
+              "StoreSwapAddr": tight, "LdsOffsetA_Blk": 262144 if tight else 131072})
+    return s
+
+def test_brotate_41_splits_b_and_applies():
+    for tight in (False, True):
+        s = _brot41_state(tight=tight)
+        r = evaluate(s)
+        assert r["applicable"] and r["reason"] == ("tight" if tight else "aligned"), r["reason"]
+        assert "bBaseline" not in r["offsets"] and "aBaseline" not in r["offsets"]
+        assert r["offsets"]["ldsBaseB"] == _footprint(s, "A")
+        assert SEG <= r["offsets"]["writeStrideBytes"] < 2 * SEG
+        assert b_rotate_reason(s) is None
+        # nV = MIWaveTile[1]/VWB = 4 and 8 are both even
+        assert b_rotate_reason(_brot41_state(tight=tight, VectorWidthB=2)) is None
+
+def test_brotate_41_off_or_auto_keeps_asymmetric_layout():
+    for ovr in (dict(LDSSegmentBRotate=0), dict(LDSSegmentInterleave=-1), dict(TDMSplit=1)):
+        r = evaluate(_brot41_state(tight=True, **ovr))
+        assert r["applicable"] and r["offsets"].get("bBaseline") is True, (ovr, r["reason"])
+
+def test_brotate_41_rejects_unsupported():
+    _brot_rejects(_brot41_state(VectorWidthB=8), "even")  # nV == 1: B stays one component
+    _brot_rejects(_with_mx(_brot41_state(VectorWidthB=2), MXBlockB=32), "MIWaveTile[1]/VectorWidthB == 2")
+    # A not coarse (VWA != WaveTileA) and no TDMSplit: no split layout, so no B-rotate.
+    s = _brot41_state(VectorWidthA=2)
+    assert not evaluate(s)["applicable"]
+    assert b_rotate_reason(s) is not None
+    # [1,4] with nV == 1 (VWB == WaveTileB) has no B component to rotate.
+    assert not evaluate(_brot41_state(MIWaveGroup=[1, 4], MIWaveTile=[16, 4]))["applicable"]
+    assert b_rotate_reason(_brot41_state(tight=True, TDMSplit=1)) is not None
+
+
+def _brot_paired_cases():
+    return [("41", False), ("41", True), ("14", False)]
+
+@pytest.mark.parametrize("wg,tight", _brot_paired_cases())
+def test_brotate_paired_buffers_read_write_agree_asym(wg, tight):
+    # [4,1] / [1,4] B-rotate on the common paired layout: every byte of each B component, for both
+    # pairs, both buffers and both halves, is read from where TDM wrote it.
+    from tensilelite.SolutionStructs.segment_interleave import paired_buffer_layout_reason
+    s = (_brot41_state(tight=tight, MaxLDS=5 * SEG) if wg == "41" else _brot14_state(MaxLDS=5 * SEG))
+    assert b_rotate_reason(s) is None
+    o = paired_buffer_offsets(s)
+    assert o is not None and paired_buffer_layout_reason(s, o) is None
+    physical, logical = o["writeStrideBytes"], o["readStrideBytesB"]
+    for pair in range(2):
+        root = o["ldsBaseB"] + pair * physical
+        delta = physical - logical % SEG - pair * 2 * physical
+        for within in range(0, o["bufferStrideB"], 4):
+            for buf in range(2):
+                addr = root + within + buf * o["bufferStrideB"]
+                for half in range(2):
+                    read = addr + half * delta + half * (logical % SEG)
+                    written = (o["ldsBaseB"] + (half ^ pair) * physical
+                               + buf * o["bufferStrideB"] + within)
+                    assert read == written
+
+
+def _brot14_state(**ovr):
+    # F8 [1,4] MT128x128x256, WaveTile [8,2], VWB 1 (nV = 2): B component (17408) + whole A (34816)
+    # fit one segment, so the aligned layout [B0][A][pad][B1] with S = 64K applies.
+    kw = dict(DepthU=256, MatrixInstM=16, MatrixInstN=16, MIWaveGroup=[1, 4], MIWaveTile=[8, 2],
+              VectorWidthA=8, VectorWidthB=1, LdsBlockSizePerPadA=256, LdsBlockSizePerPadB=256,
+              LdsPadA=16, LdsPadB=16, PrefetchGlobalRead=2, LDSSegmentInterleave=1, LDSSegmentBRotate=1,
+              ProblemType=dict(DataType=_FakeDataType(bf16=False, f8=True, nbytes=1.0)))
+    kw.update(ovr)
+    s = _vw8_state(**kw)
+    s["LDSSegInterleaveOffsets"] = evaluate(s)["offsets"] or {}
+    s.update({"NumLdsBlk": 2, "1LDSBuffer": 0, "ExpandPointerSwap": 0, "HalfPLR": 0, "LocalSplitU": 1,
+              "StoreSwapAddr": False, "LdsOffsetA_Blk": 131072})
+    return s
+
+def test_brotate_14_aligned_layout_and_gate():
+    s = _brot14_state()
+    r = evaluate(s)
+    fB, aSpan = _footprint(s, "B"), _tensor_footprint(s, "A")
+    assert r["applicable"] and r["aligned"] and r["reason"] == "brotate-1x4-aligned", r["reason"]
+    o = r["offsets"]
+    assert o["aBaseline"] is True and o["activeTC"] == "B" and "bBaseline" not in o
+    assert o["ldsBaseB"] == 0 and o["ldsBaseA"] == fB and o["writeStrideBytes"] == SEG
+    assert fB + aSpan < SEG and r["blockSpan"] == SEG + fB
+    assert b_rotate_reason(s) is None
+    # nV = 4 (WaveTile [4,4], VWB 1) is fine too
+    assert b_rotate_reason(_brot14_state(MIWaveTile=[4, 4])) is None
+
+def test_brotate_14_off_or_auto_or_tdmsplit_keep_other_layouts():
+    # B-rotate off: the existing asymmetric layout (B coarse, split per wave pair).
+    r = evaluate(_brot14_state(LDSSegmentBRotate=0, VectorWidthB=2))
+    assert r["applicable"] and "asym" in r["reason"] and r["offsets"].get("aBaseline") is True
+    # auto LSI never takes the B-rotate layout.
+    assert evaluate(_brot14_state(LDSSegmentInterleave=-1))["reason"] != "brotate-1x4-aligned"
+    # TDMSplit never takes it either, and the gate rejects it.
+    s = _brot14_state(TDMSplit=1)
+    assert evaluate(s)["reason"] != "brotate-1x4-aligned"
+    assert b_rotate_reason(s) is not None
+
+def test_brotate_14_rejects_unsupported():
+    # tight: B component + A >= 64K (MT256)
+    r = evaluate(_brot14_state(MIWaveTile=[16, 2]))
+    assert not r["applicable"] and "tight" in r["reason"], r["reason"]
+    # odd nV (VWB == WaveTileB)
+    r = evaluate(_brot14_state(VectorWidthB=2))
+    assert not r["applicable"] and "even" in r["reason"], r["reason"]
+    # aligned layout needs PGR=2
+    r = evaluate(_brot14_state(PrefetchGlobalRead=1))
+    assert not r["applicable"] and "PGR=2" in r["reason"], r["reason"]
+    # B components must be in different 64K segments
+    s = _brot14_state()
+    s["StoreSwapAddr"] = True
+    s["LDSSegInterleaveOffsets"] = {**s["LDSSegInterleaveOffsets"], "ldsBaseB": 50000}
+    _brot_rejects(s, "different 64K segments")
+    # aBaseline is only accepted for [1,4] with B active
+    s = _brot14_state()
+    s["LDSSegInterleaveOffsets"] = {**s["LDSSegInterleaveOffsets"], "activeTC": "A"}
+    _brot_rejects(s, "aBaseline")
+    s = _brot_state()
+    s["LDSSegInterleaveOffsets"] = {**s["LDSSegInterleaveOffsets"], "aBaseline": True, "activeTC": "B"}
+    _brot_rejects(s, "aBaseline")
+
+
+def test_brotate_mx_scales_on_41_and_14():
+    for mx in (dict(MXBlockB=32), dict(MXBlockA=32, MXBlockB=32)):
+        assert b_rotate_reason(_with_mx(_brot41_state(), **mx)) is None
+    s = _with_mx(_brot14_state(MIWaveTile=[8, 2], VectorWidthA=8, VectorWidthB=1), MXBlockA=32, MXBlockB=32)
+    assert b_rotate_reason(s) is None
+    s = _with_mx(_brot14_state(MIWaveTile=[8, 2], VectorWidthA=2, VectorWidthB=1), MXBlockA=32, MXBlockB=32)
+    assert b_rotate_reason(s) is None
+
+def test_brotate_rejects_full_wave_mxsb_outside_2x2():
+    for build in (_brot41_state, _brot14_state):
+        s = _with_mx(build(MatrixInstN=32, DepthU=128), MXBlockB=32)
+        reason = b_rotate_reason(s)
+        assert reason is not None and "full-wave MXSB rotation needs MIWaveGroup [2,2]" in reason, (build.__name__, reason)

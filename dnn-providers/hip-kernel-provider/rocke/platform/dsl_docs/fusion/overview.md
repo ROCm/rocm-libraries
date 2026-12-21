@@ -36,6 +36,17 @@ launcher(A, B, bias)
 out = fuse_matmul_bias_relu(A, B, bias)
 ```
 
+`explain_fn` and `compile_fn` trace `my_fn` with torch.fx; `explain_graph` and
+`compile_graph` take a graph that is already traced and need no torch to match
+it. The graph is a `TracedGraph`: a `torch.fx.Graph`, or any object whose
+`nodes` carry the `TracedNode` fields of a torch.fx node.
+
+```python
+from rocke.helpers import explain_graph
+
+explain_graph(graph_module.graph)  # e.g. the GraphModule torch.compile hands a backend
+```
+
 `torch_backend.py` wires `compile_fn` into `torch.compile(backend=...)`, so you can use it as a torch Inductor-style backend on the patterns it covers.
 
 ## Epilogue Ops (`helpers/fuse.py`)

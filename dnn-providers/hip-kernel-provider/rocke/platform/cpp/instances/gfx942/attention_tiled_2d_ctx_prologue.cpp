@@ -36,7 +36,10 @@
 #include <string.h>
 
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_binary_search_seq_idx */
+#include "rocke/helper_rocke.helpers.attention_arch_caps.h"
+#include "rocke/helper_rocke.instances.common.attention_arch.h" /* rocke_require_tiled_attention_arch */
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
+#include "rocke/ir_internal.h" /* rocke_i_type_bits */
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -47,56 +50,6 @@ static bool rocke_a2d_streq(const char* a, const char* c)
     if(!a || !c)
         return false;
     return strcmp(a, c) == 0;
-}
-
-/* The narrow-atom arch gate. Faithful inline port of
- * instances/common/attention_arch.validate_tiled_attention_arch +
- * require_tiled_attention_arch for the gfx942 narrow path: a target is admitted
- * when it has the wide-K + ds_read_tr path (gfx950) OR, restricted to the
- * narrow-tiled-2d arch set ({"gfx942"}), the narrow 16x16x16 f16 AND bf16 atom.
- * Returns true on accept; on reject latches a NotImplementedError on b. */
-static bool rocke_a2d_require_tiled_attention_arch(rocke_ir_builder_t* b, const char* arch)
-{
-    const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
-    if(target == NULL)
-    {
-        /* Python: KeyError from ArchTarget.from_gfx -> str(e) reason. */
-        if(b)
-        {
-            b->status = ROCKE_ERR_NOTIMPL;
-            snprintf(b->err, ROCKE_ERR_MSG_CAP, "unknown gfx target: %s", arch ? arch : "(null)");
-        }
-        return false;
-    }
-    const rocke_arch_mma_catalog_t* mma = rocke_archtarget_mma(target);
-    bool wide_k = rocke_mma_catalog_has_shape(mma, "mma", "f16", "f16", "fp32", 16, 16, 32)
-                  || target->memory.has_ds_read_tr;
-    if(wide_k && target->memory.has_ds_read_tr)
-        return true;
-    bool narrow_arch = rocke_a2d_streq(arch, "gfx942");
-    bool narrow_k = rocke_mma_catalog_has_shape(mma, "mma", "f16", "f16", "fp32", 16, 16, 16)
-                    && rocke_mma_catalog_has_shape(mma, "mma", "bf16", "bf16", "fp32", 16, 16, 16);
-    if(narrow_arch && narrow_k)
-        return true;
-    if(b)
-    {
-        b->status = ROCKE_ERR_NOTIMPL;
-        if(!wide_k)
-            snprintf(b->err,
-                     ROCKE_ERR_MSG_CAP,
-                     "tiled attention requires either the wide-K MFMA atoms "
-                     "(mfma_f32_16x16x32 / mfma_f32_32x32x16, gfx950) or, on a narrow "
-                     "variant arch (gfx942), the 16x16x16 f16/bf16 atom; neither path is "
-                     "available on %s",
-                     arch ? arch : "(null)");
-        else
-            snprintf(b->err,
-                     ROCKE_ERR_MSG_CAP,
-                     "tiled attention requires LDS transpose reads (ds_read_b64_tr_b16) "
-                     "for the wide-K path, absent on %s",
-                     arch ? arch : "(null)");
-    }
-    return false;
 }
 
 /* ===================================================================== *
@@ -119,7 +72,7 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->arch = arch;
 
     /* ---- require_tiled_attention_arch(arch) (lines 1139-1141) ---- */
-    if(!rocke_a2d_require_tiled_attention_arch(b, arch))
+    if(!rocke_require_tiled_attention_arch(b, arch))
         return false;
 
     /* ---- dtype gate (lines 1143-1145) ---- */
@@ -131,6 +84,14 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     }
     const rocke_type_t* dtype = rocke_attention_tiled_2d_spec_dtype_ir(spec);
     ctx->dtype = dtype;
+
+    /* The gfx942 spec has no lse_layout: refuse rather than write token-major. */
+    if(spec->lse_head_major)
+    {
+        b->status = ROCKE_ERR_NOTIMPL;
+        snprintf(b->err, ROCKE_ERR_MSG_CAP, "lse_layout='head_major' is gfx950-only");
+        return false;
+    }
 
     /* ---- narrow 16x16x16 atom select (lines 1147-1159) ---- */
     const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
@@ -189,6 +150,8 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->SKIP_LEGACY_QREG = spec->use_mfma32_skip_legacy_qreg;
     ctx->TRANSPOSED_MASK_LIMIT = spec->use_transposed_mask_limit;
     ctx->GROUPED_KV2 = spec->use_grouped_kv2_softmax;
+    ctx->CAUSAL_MASK_PHASE_SPLIT = spec->use_causal_mask_phase_split;
+    ctx->V_HBM_DIRECT = spec->use_v_hbm_direct;
     ctx->FAST_PAGED_KV_DESC = spec->use_fast_paged_kv_desc;
     ctx->I64_KV_ADDR = spec->use_i64_kv_addr;
     ctx->EARLY_V_SCHEDULE = spec->use_early_v_schedule;
@@ -210,25 +173,22 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->CONFLICT_FREE_V_STORE = CONFLICT_FREE_V_STORE;
     ctx->K_SINGLE_BUF = spec->use_k_single_buffer;
     const bool K_SLICED_RING = spec->use_k_sliced_ring;
-    /* The sliced-K ring is carried in the spec but not emitted by this engine.
-     * Python's __post_init__ accepts it and the Python builder emits it; this
-     * twin has the ring's shape and none of its schedule -- K_lds is sized as
-     * [ring_depth, T, k_slice_hd] below, but no slice DMA is ever issued and the
-     * QK body still reads K_lds through the double-buffer index, so a ring spec
-     * would lower to a kernel reading slices nothing staged. Reject rather than
-     * emit that, the same contract the gfx950 twin applies to its unported
-     * V-double-buffer family. Replace this with the real emit when the schedule
-     * is ported; the geometry fields it needs are already carried. */
-    if(K_SLICED_RING)
+    /* This shared narrow/default-geometry driver has no additive-bias score
+     * site (that lives only in the gfx950-specific ctx-init/driver). Reject
+     * rather than silently build an ordinary kernel under a biased name --
+     * the real check this mirrors (`rocke_attention_tiled_2d_spec_validate`,
+     * gfx942/attention_tiled_2d.cpp) is unreachable from this build path. */
+    if(spec->use_additive_bias)
     {
-        b->status = ROCKE_ERR_NOTIMPL;
+        b->status = ROCKE_ERR_VALUE;
         snprintf(b->err,
                  ROCKE_ERR_MSG_CAP,
-                 "use_k_sliced_ring: the gfx942 C twin does not emit the sliced-K "
-                 "ring schedule (not yet ported)");
+                 "use_additive_bias: the narrow/default tiled-2D driver does not "
+                 "emit additive bias");
         return false;
     }
     ctx->K_SLICED_RING = K_SLICED_RING;
+    ctx->K_HBM_DIRECT = spec->use_k_hbm_direct;
     ctx->K_SLICED_LDSSEQ = spec->use_k_sliced_ldsseq;
     ctx->USE_IGLP_OPT = spec->use_iglp_opt;
     ctx->USE_GLOBAL_LOAD_LDS_K = spec->use_global_load_lds_k;
@@ -299,19 +259,21 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->WAVE = WAVE;
     ctx->THREADS = THREADS;
 
-    const int ASYNC_LDS_MAX_DWORDS = 1;
+    /* The widest gfx942 LDS-DMA width, from the attention capability table. */
+    const int ASYNC_LDS_MAX_DWORDS = rocke_attn_max_lds_dma_dwords("gfx942");
     const int ASYNC_LDS_MAX_BYTES_PER_LANE = ASYNC_LDS_MAX_DWORDS * 4;
     ctx->ASYNC_LDS_MAX_DWORDS = ASYNC_LDS_MAX_DWORDS;
     ctx->ASYNC_LDS_MAX_BYTES_PER_LANE = ASYNC_LDS_MAX_BYTES_PER_LANE;
 
-    /* K/V async-DMA payload width. The gfx950 tiled-2D builder uses dwords=4
-     * (16 bytes/lane = 8 bf16 halves: KV_HALVES_PER_CALL = THREADS*8,
-     * lane_half_base = tid*8, WAVE_BYTES = WAVE*16); gfx942 uses dwords=1 (4
-     * bytes/lane = 2 halves). Keyed off the wide ds_read_tr path (gfx950). */
+    /* K/V async-DMA payload width. The gfx950 tiled-2D builder uses the
+     * target's widest LDS-DMA width (4 dwords = 16 bytes/lane = 8 bf16 halves:
+     * KV_HALVES_PER_CALL = THREADS*8, lane_half_base = tid*8, WAVE_BYTES =
+     * WAVE*16); gfx942 uses its widest, 1 dword (4 bytes/lane = 2 halves).
+     * Keyed off the wide ds_read_tr path (gfx950). */
     if(target->memory.has_ds_read_tr)
     {
-        ctx->KV_DMA_HALVES_PER_LANE = 8;
-        ctx->KV_DMA_DWORDS = 4;
+        ctx->KV_DMA_DWORDS = rocke_arch_async_lds_max_dwords(target);
+        ctx->KV_DMA_HALVES_PER_LANE = ctx->KV_DMA_DWORDS * 2;
     }
     else
     {
@@ -397,7 +359,7 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
         ctx->softcap_p = rocke_b_param(b, "softcap", rocke_f32(), NULL);
         ctx->num_seqs_p = rocke_b_param(b, "num_seqs", rocke_i32(), NULL);
         ctx->bt_stride_p = rocke_b_param(b, "block_table_stride", rocke_i32(), NULL);
-        ctx->qq_bias_stride0_p = rocke_b_param(b, "qq_bias_stride_0", rocke_i32(), NULL);
+        ctx->qq_bias_stride0_p = rocke_b_param(b, "qq_bias_stride0", rocke_i32(), NULL);
         ctx->num_qh_p = rocke_b_param(b, "num_query_heads", rocke_i32(), NULL);
         ctx->num_kv_p = rocke_b_param(b, "num_kv_heads", rocke_i32(), NULL);
         ctx->sliding_window_p = rocke_b_param(b, "sliding_window", rocke_i32(), NULL);
@@ -480,7 +442,6 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     ctx->V_LDS_DTYPE = V_LDS_DTYPE;
     ctx->P_LDS_DTYPE = P_LDS_DTYPE;
 
-    const int Q_BYTES = BLOCK_M * HD * 2;
     /* Ring geometry comes from the spec (Python: K_SLICE_HD = spec.k_slice_hd,
      * K_SLICE_SLOTS = RING_DEPTH = spec.ring_depth). Both used to be pinned here
      * at the shipped values, which silently ignored a spec that asked for any
@@ -488,38 +449,83 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
     const int K_SLICE_HD = spec->k_slice_hd;
     const int K_SLICE_SLOTS = spec->ring_depth;
     const bool K_SLICED_ACTIVE = K_SLICED_RING && USE_MFMA_32X32X8 && ctx->TRANSPOSED_QK_32X32;
-    const int K_LDS_ELEM_BYTES = rocke_type_eq(K_LDS_DTYPE, rocke_fp8e4m3()) ? 1 : 2;
-    const int K_BUF_BYTES = (K_SLICED_ACTIVE ? (T * K_SLICE_HD) : (T * HD)) * K_LDS_ELEM_BYTES;
     const int K_BUFS = K_SLICED_ACTIVE ? K_SLICE_SLOTS : (ctx->K_SINGLE_BUF ? 1 : 2);
-    const int K_TOTAL_BYTES = K_BUFS * K_BUF_BYTES;
-    ctx->Q_BYTES = Q_BYTES;
+
+    /* The shape K_lds is allocated with. It is the one source for the slot byte
+     * stride and for where Q is staged, so both follow the buffer that actually
+     * exists rather than the logical K tile: the sliced-K ring holds only a
+     * head-dim slice per row, and use_k_hbm_direct allocates a one-element stub
+     * per buffer. */
+    int K_LDS_SHAPE[3] = {K_BUFS, T, HD};
+    const char* K_LDS_NAME = "Klds";
+    if(K_SLICED_ACTIVE)
+    {
+        K_LDS_SHAPE[2] = K_SLICE_HD;
+        K_LDS_NAME = "KldsS";
+    }
+    else if(ctx->K_HBM_DIRECT)
+    {
+        K_LDS_SHAPE[1] = 1;
+        K_LDS_SHAPE[2] = 1;
+        K_LDS_NAME = "KldsStub";
+    }
+    const int K_LDS_ROWS = K_LDS_SHAPE[1];
+    const int K_LDS_ROW_ELEMS = K_LDS_SHAPE[2];
+    /* Bytes of one K_lds slot. */
+    const int K_BUF_BYTES = K_LDS_ROWS * K_LDS_ROW_ELEMS * (rocke_i_type_bits(K_LDS_DTYPE) / 8);
     ctx->K_SLICE_HD = K_SLICE_HD;
     ctx->K_SLICE_SLOTS = K_SLICE_SLOTS;
     ctx->K_SLICED_ACTIVE = K_SLICED_ACTIVE;
-    ctx->K_LDS_ELEM_BYTES = K_LDS_ELEM_BYTES;
+    if(K_SLICED_ACTIVE)
+    {
+        /* The ring's partial vmcnt fence counts one slice's DMA calls: the slice
+         * must split into whole calls, and the count must fit the 6-bit vmcnt
+         * field. */
+        const int kv_halves_per_call = ctx->THREADS * ctx->KV_DMA_HALVES_PER_LANE;
+        if((T * K_SLICE_HD) % kv_halves_per_call != 0)
+        {
+            b->status = ROCKE_ERR_VALUE;
+            snprintf(b->err,
+                     ROCKE_ERR_MSG_CAP,
+                     "T=%d * k_slice_hd=%d must be a multiple of KV_HALVES_PER_CALL=%d so the "
+                     "ring's partial vmcnt fence counts whole slice prefetches",
+                     T,
+                     K_SLICE_HD,
+                     kv_halves_per_call);
+            return false;
+        }
+        if((T * K_SLICE_HD) / kv_halves_per_call > 63)
+        {
+            b->status = ROCKE_ERR_VALUE;
+            snprintf(b->err,
+                     ROCKE_ERR_MSG_CAP,
+                     "ring partial-vmcnt count %d exceeds the 6-bit vmcnt field (T=%d, "
+                     "k_slice_hd=%d, KV_HALVES_PER_CALL=%d)",
+                     (T * K_SLICE_HD) / kv_halves_per_call,
+                     T,
+                     K_SLICE_HD,
+                     kv_halves_per_call);
+            return false;
+        }
+    }
     ctx->K_BUF_BYTES = K_BUF_BYTES;
-    ctx->K_BUFS = K_BUFS;
-    ctx->K_TOTAL_BYTES = K_TOTAL_BYTES;
 
-    const bool Q_DIRECT_GLOBAL = K_SLICED_ACTIVE || spec->use_q_direct_global;
-    const bool Q_ALIAS_K
-        = (!Q_DIRECT_GLOBAL) && rocke_type_eq(K_LDS_DTYPE, dtype) && (Q_BYTES <= K_TOTAL_BYTES);
+    /* Q is staged through K_lds only when every slot holds full [T, HD] K rows.
+     * A K_lds without them (the sliced-K ring, the K stub) reads Q straight from
+     * global memory rather than falling back to a Q_lds slab. Q can alias K_lds
+     * when the dtypes match and the K_lds rows of all slots hold the BLOCK_M Q
+     * rows. */
+    const bool K_LDS_HAS_FULL_ROWS = (K_LDS_ROWS == T) && (K_LDS_ROW_ELEMS == HD);
+    const bool Q_DIRECT_GLOBAL = spec->use_q_direct_global || !K_LDS_HAS_FULL_ROWS;
+    const bool Q_ALIAS_K = (!Q_DIRECT_GLOBAL) && rocke_type_eq(K_LDS_DTYPE, dtype)
+                           && (BLOCK_M <= K_BUFS * K_LDS_ROWS);
     const bool Q_USES_DUAL_SLOT = Q_ALIAS_K && (BLOCK_M > T);
     ctx->Q_DIRECT_GLOBAL = Q_DIRECT_GLOBAL;
     ctx->Q_ALIAS_K = Q_ALIAS_K;
     ctx->Q_USES_DUAL_SLOT = Q_USES_DUAL_SLOT;
 
-    /* ---- K_lds smem_alloc (lines 1531-1534) ---- */
-    if(K_SLICED_ACTIVE)
-    {
-        int shp[3] = {K_BUFS, T, K_SLICE_HD};
-        ctx->K_lds = rocke_b_smem_alloc(b, K_LDS_DTYPE, shp, 3, "KldsS");
-    }
-    else
-    {
-        int shp[3] = {K_BUFS, T, HD};
-        ctx->K_lds = rocke_b_smem_alloc(b, K_LDS_DTYPE, shp, 3, "Klds");
-    }
+    /* ---- K_lds smem_alloc (Python: K_LDS_SHAPE / b.smem_alloc) ---- */
+    ctx->K_lds = rocke_b_smem_alloc(b, K_LDS_DTYPE, K_LDS_SHAPE, 3, K_LDS_NAME);
 
     const int V_BUFS = 1;
     ctx->V_BUFS = V_BUFS;
@@ -1035,6 +1041,48 @@ void rocke_gfx942_attn2d_emit_licm_hoist(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 b, ctx->alibi_slopes_ptr, qh_r, qh_ok, rocke_b_const_f32(b, 0.0), f32, 4);
             /* The softmax bucket reads the per-reg slope from hoist_q_head. */
             ctx->hoist_q_head[reg] = slope;
+        }
+    }
+
+    /* Transposed-32x32 per-lane invariants, once before the KV loop. */
+    ctx->st_qp_hoist = NULL;
+    ctx->st_row_ok_hoist = NULL;
+    ctx->st_causal_lim_hoist = NULL;
+    ctx->st_alibi_slope_hoist = NULL;
+    if(ctx->USE_MFMA_32X32 && ctx->TRANSPOSED_QK_32X32 && ctx->TRANSPOSED_INVARIANT_HOIST)
+    {
+        rocke_value_t* st_q_row
+            = rocke_b_add(b, ctx->wave_row_base, rocke__mfma_32x32_c_col(b, ctx->lane, 0));
+        rocke_value_t* st_qp = rocke_b_add(
+            b, ctx->qb_start_pos, rocke_b_div(b, st_q_row, rocke_b_const_i32(b, ctx->NQK)));
+        rocke_value_t* st_qh_mul = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, ctx->NQK));
+        rocke_value_t* st_qh_mod = rocke_b_mod(b, st_q_row, rocke_b_const_i32(b, ctx->NQK));
+        rocke_value_t* st_qh = rocke_b_add(b, st_qh_mul, st_qh_mod);
+        rocke_value_t* st_ok_qp = rocke_b_cmp_lt(b, st_qp, ctx->cur_batch_q_len);
+        rocke_value_t* st_ok_qh = rocke_b_cmp_lt(b, st_qh, ctx->num_qh_p);
+        rocke_value_t* st_ok_inner = rocke_b_land(b, st_ok_qp, st_ok_qh);
+        if(ctx->VALID_ROWS < ctx->BLOCK_M)
+        {
+            rocke_value_t* st_ok_vr
+                = rocke_b_cmp_lt(b, st_q_row, rocke_b_const_i32(b, ctx->VALID_ROWS));
+            ctx->st_row_ok_hoist = rocke_b_land(b, st_ok_inner, st_ok_vr);
+        }
+        else
+        {
+            ctx->st_row_ok_hoist = st_ok_inner;
+        }
+        ctx->st_qp_hoist = st_qp;
+        ctx->st_causal_lim_hoist = rocke_b_add(b, ctx->context_len, st_qp);
+        if(ctx->USE_ALIBI)
+        {
+            rocke_value_t* st_qh_ok = rocke_b_cmp_lt(b, st_qh, ctx->num_qh_p);
+            ctx->st_alibi_slope_hoist = rocke_b_masked_global_load(b,
+                                                                   ctx->alibi_slopes_ptr,
+                                                                   st_qh,
+                                                                   st_qh_ok,
+                                                                   rocke_b_const_f32(b, 0.0),
+                                                                   rocke_f32(),
+                                                                   4);
         }
     }
 }

@@ -1,5 +1,5 @@
 # ########################################################################
-# Copyright 2024-2025 Advanced Micro Devices, Inc.
+# Copyright 2024-2026 Advanced Micro Devices, Inc.
 # ########################################################################
 
 function(add_hipstdpar_test TEST TEST_TYPE INTERPOSE_ALLOC)
@@ -18,7 +18,10 @@ function(add_hipstdpar_test TEST TEST_TYPE INTERPOSE_ALLOC)
         set(TEST_TARGET "${TEST}_${TEST_TYPE}.hip")
     endif()
 
+    # Each test calls rocthrust_test::warn_on_xnack_config_mismatch() at the top
+    # of main() (see ../xnack_config_check.hpp), which needs the compiled target list.
     add_executable(${TEST_TARGET} ${TEST_SOURCE})
+    target_compile_definitions(${TEST_TARGET} PRIVATE ${ROCTHRUST_XNACK_CONFIG_CHECK_DEFINITIONS})
     target_compile_options(${TEST_TARGET} PRIVATE ${COMPILE_OPTIONS})
     target_compile_options(${TEST_TARGET}
         PRIVATE

@@ -7,14 +7,11 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
-#include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
@@ -38,15 +35,18 @@
  * `build_attention_dense`, packaged (kind: rocke -> kpack) for gfx942 only. Matching and
  * dispatch, the [2^-64, 2^4] scale range included, are shared with the gfx950 twin
  * (AttentionDenseNative.cpp); what is gfx942's own is bound here: the gfx942 tile rules, the
- * causal sliding window baked per candidate with its zero-trip guard, the stats (LSE) output
- * an emit_lse candidate writes, the launch grid each candidate is built for (the qb_minor,
- * bt_hkv_minor or hq_minor_swz block order, or the D128 persistent grid), and the v1
- * launch contract.
+ * causal sliding window baked per candidate, the stats
+ * (LSE) output an emit_lse candidate writes, the launch grid each candidate is built for
+ * (the qb_minor, bt_hkv_minor or hq_minor_swz block order, or the D128 persistent grid),
+ * and the launch contracts: the strided one the catalog dispatches through (a kernel with an
+ * additive bias takes its own strided bias contract: the bias pointer and its strides before
+ * the twelve), and the legacy v1 (no bias) and v2 (bias) ones older plans restore through.
+ * The bias itself (fp32 attn_mask) is matched and launched by the shared code, as on gfx950;
+ * its body addresses packed Q/K/V/O and ignores the strides.
  *
  * The body reads both head counts at runtime as well as batch and the sequence lengths
- * (`Gfx942AttentionDenseSpec.runtime_param_fields`). Unlike the gfx950 twin, whose
- * catalog lists each head configuration and whose kernelMatches compares them, a
- * candidate here is never compared against the graph's head counts.
+ * (`Gfx942AttentionDenseSpec.runtime_param_fields`). Like the gfx950 twin, a candidate
+ * here is never compared against the graph's head counts.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -66,7 +66,7 @@ constexpr std::string_view DISPATCH_SYMBOL = "hipkernel.gfx942_attention_dense.d
 // AttentionDenseNative.cpp). The cold ranking reads lds_row_pad and pv_priority to order
 // arms; they do not enter the launch. emit_lse selects the candidates of a graph that
 // binds a stats output, and the launch's trailing lse_ptr. persistent, num_persistent,
-// persist_decode and nonpersist_decode are the launch grid: its CTA count and order, and
+// persist_decode and nonpersist_decode are the launch grid: its workgroup count and order, and
 // the persistent grid's fast-division kernargs. lds_num_buffers, v_reg_prefetch,
 // causal_diag_split, o_store_width, pv_loop_order, use_cfvst, use_exp2_fast and
 // lds_k_group_pad are body-only and enter only the cold ranking. waves_per_eu and the other
@@ -118,7 +118,7 @@ constexpr int64_t PERSISTENT_HEAD_SIZE = 128;
 /// ...and only without a narrow window: a causal band of at most this many keys goes to the
 /// grid (_NARROW_WINDOW)...
 constexpr int64_t NARROW_WINDOW = 256;
-/// ...and only where the catalog's persistent CTA count (_GFX942_NUM_PERSISTENT, the one
+/// ...and only where the catalog's persistent workgroup count (_GFX942_NUM_PERSISTENT, the one
 /// every persistent variant bakes) is a multiple of the device's CU count.
 constexpr int64_t CATALOG_NUM_PERSISTENT = 304;
 
@@ -135,13 +135,41 @@ std::optional<bool> candidateWritesLse(const KernelDefinition& kernel)
 }
 
 /**
+ * @brief Whether a candidate's body, taken as one without an additive bias, addresses Q, K, V
+ *        and O through the twelve stride arguments: the grid and persistent bodies do, with or
+ *        without LSE; the opt-in KDB and VPF pipelines keep packed addressing and ignore them.
+ *
+ * rocKE's `body_serves_strides` (`_reads_dense_strides`, kernels/gfx942/attention_dense.py): a
+ * runtime-shape body (not ragged), not two K LDS buffers (KDB, lds_num_buffers 2) and not the
+ * next-tile V prefetch (VPF, v_reg_prefetch 1). The additive-bias bodies do not read them either,
+ * but this rule does not read use_additive_bias: for a bias record it answers as for the body
+ * without the bias, which may be true. AttentionDenseArch::readsStrides, its only caller, answers
+ * for the bias bodies before it asks this rule. A record without
+ * the fields reaches here completed to the baseline (0, 1 and 0) through the KMD defaults, so an
+ * absent, mistyped or other value is malformed and answers false: a graph with packed operands
+ * still matches such a record, one with strided operands does not.
+ *
+ * This and AttentionDenseArch::readsStrides are the one place the served set lives. The census
+ * compares readsStrides with rocKE's own `body_serves_strides` on every shipped kernel and on one
+ * flip of each body class (TestGfx942AttentionDenseCatalogTiles.cpp).
+ */
+bool candidateReadsStrides(const KernelDefinition& kernel)
+{
+    const auto ragged = attention_dense::integerMetadata(kernel, attention_dense::RAGGED_FIELD);
+    const auto buffers = attention_dense::integerMetadata(kernel, LDS_NUM_BUFFERS_FIELD);
+    const auto prefetch = attention_dense::integerMetadata(kernel, V_REG_PREFETCH_FIELD);
+    return ragged == 0 && buffers == BASELINE_LDS_NUM_BUFFERS
+           && prefetch == BASELINE_V_REG_PREFETCH;
+}
+
+/**
  * @brief The launch grid a candidate is built for: the nonpersist_decode block order when
- *        persistent is 0, or num_persistent CTAs at persist_decode when it is 1.
+ *        persistent is 0, or num_persistent workgroups at persist_decode when it is 1.
  *
  * A record without the fields reaches here completed to the qb_minor grid through the KMD
  * defaults, so an absent, mistyped or unknown value is malformed and answers nullopt. So
  * does a persistent record whose decode is `auto` (it resolves from the build shape, so its
- * kernel arguments are unknown here) or gqa_pair* (it bakes the shape), or whose CTA count
+ * kernel arguments are unknown here) or gqa_pair* (it bakes the shape), or whose workgroup count
  * is not in [1, INT32_MAX].
  */
 std::optional<attention_dense::AttentionDenseGrid> candidateGrid(const KernelDefinition& kernel)
@@ -206,24 +234,38 @@ constexpr attention_dense::AttentionDenseArch gfx942Arch()
     arch.tokens.slidingWindow = "gfx942_attention_dense.sliding_window";
     arch.tokens.scaleBits = "gfx942_attention_dense.scale_bits";
     arch.tokens.stats = "gfx942_attention_dense.stats.uid";
+    arch.tokens.bias = "gfx942_attention_dense.bias";
+    arch.tokens.biasUid = "gfx942_attention_dense.bias.uid";
+    arch.tokens.biasStrideBatch = "gfx942_attention_dense.bias.stride_batch";
+    arch.tokens.biasStrideHead = "gfx942_attention_dense.bias.stride_head";
+    arch.tokens.biasStrideQuery = "gfx942_attention_dense.bias.stride_query";
     // The head fields of the KMD are canonical build inputs, never compared.
-    arch.matchesHeadCounts = false;
     arch.isSupportedTile = &isSupportedGfx942AttentionDenseTile;
     arch.geometry = &gfx942Geometry;
-    arch.windowReachesKeys = &gfx942AttentionDenseWindowReachesKeys;
+    arch.servesWindows = true;
     // An emit_lse candidate writes the stats output; the catalog pairs each kernel with one.
     arch.candidateWritesLse = &candidateWritesLse;
-    // Each candidate's grid: a block order of the one-CTA-per-block grid, or (D128) the
+    // Each candidate's grid: a block order of the one-workgroup-per-block grid, or (D128) the
     // persistent grid with its fast-division kernargs.
     arch.candidateGrid = &candidateGrid;
-    arch.currentContract = {GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V1,
-                            attention_dense::AttentionDenseAbi::RUNTIME_HEAD_COUNTS};
-    // No gfx942 kernel ever baked the head counts, so there is no superseded contract.
-    arch.legacyContract = {};
+    // The grid and persistent bodies read the strides; the KDB and VPF pipelines (12 library
+    // rows) and the bias bodies address packed storage, so they serve packed graphs only.
+    arch.candidateReadsStrides = &candidateReadsStrides;
+    // A use_additive_bias candidate adds the bias, which appends four kernel arguments; the
+    // catalog pairs each kernel with a graph that has one or has none. The shared hook reads
+    // the field as gfx950 does: absent is the KMD default 0, not a malformed record.
+    arch.candidateAddsBias = &attention_dense::candidateAdditiveBias;
+    // A bias kernel takes the strided arguments and the bias's before the strides, so its
+    // plans are saved under their own name; the current handler serves both.
+    arch.setContracts(GFX942_ATTENTION_DENSE_CONTRACTS);
     return arch;
 }
 
 constexpr attention_dense::AttentionDenseArch GFX942_ARCH = gfx942Arch();
+static_assert(GFX942_ARCH.isConsistent(),
+              "gfx942Arch(): the descriptor is not coherent (AttentionDenseArch::isConsistent "
+              "names each rule: the stride rule, the contracts' names and kernel-argument forms, "
+              "and the tokens of a served feature)");
 
 std::optional<BoundTokens> gfx942AttentionDenseGraphMatches(const MatchContext& context)
 {
@@ -256,12 +298,28 @@ int64_t armRank(int64_t value, int64_t policy, int64_t step, int64_t span)
     return std::min(span - 1, 1 + value / step);
 }
 
+/// gridRank's rank counts: the three one-CTA-per-block orders (the AttentionDenseGridOrder
+/// values before PERSISTENT), and the persistent decode ranks, 0 for the policy decode, then
+/// 1 + each runtime decode's AttentionDensePersistDecode value (RUNTIME_PERSIST_DECODES, the
+/// decodes candidateGrid() can parse, lists them in that order).
+constexpr int64_t ORDERS = 3;
+constexpr int64_t DECODE_RANKS = 6;
+constexpr auto PERSIST_DECODE_COUNT
+    = static_cast<int64_t>(attention_dense::RUNTIME_PERSIST_DECODES.size());
+static_assert(ORDERS == static_cast<int64_t>(attention_dense::AttentionDenseGridOrder::PERSISTENT),
+              "ORDERS must count the block orders before PERSISTENT");
+static_assert(DECODE_RANKS == 1 + PERSIST_DECODE_COUNT,
+              "DECODE_RANKS must be 1 + the runtime persistent decode count");
+static_assert(static_cast<int64_t>(attention_dense::RUNTIME_PERSIST_DECODES.back())
+                  == PERSIST_DECODE_COUNT - 1,
+              "a decode's rank 1 + value must stay below DECODE_RANKS");
+
 /**
  * @brief The rank of a candidate's grid among the grids of one tile, 0 first.
  *
- * Persistent is the cold choice where it measured ahead and its baked CTA count fills the
+ * Persistent is the cold choice where it measured ahead and its baked workgroup count fills the
  * device evenly: head size 128, no window or one wider than NARROW_WINDOW keys, and the
- * catalog's 304 CTAs a multiple of the device's CU count (a 304- or 38-CU part, not a 228-
+ * catalog's 304 workgroups a multiple of the device's CU count (a 304- or 38-CU part, not a 228-
  * or 80-CU one, where the last round leaves CUs idle). The choice is the graph's and the
  * device's, so every candidate of a graph ranks under the same one. Otherwise the qb_minor grid,
  * the order every graph was served with before, comes first and persistent last. The other
@@ -281,9 +339,6 @@ int64_t gridRank(const attention_dense::AttentionDenseGrid& grid,
     const bool persistentFirst
         = headSize == PERSISTENT_HEAD_SIZE && (window == 0 || window > NARROW_WINDOW)
           && multiProcessorCount > 0 && CATALOG_NUM_PERSISTENT % multiProcessorCount == 0;
-    // The three block orders, and up to five persistent decode ranks (0, then 1 + index).
-    constexpr int64_t ORDERS = 3;
-    constexpr int64_t DECODE_RANKS = 5;
     if(!grid.persistent())
     {
         const auto orderRank = static_cast<int64_t>(grid.order);
@@ -382,7 +437,9 @@ double scoreKernel(const MatchContext& context,
     }
 
     // block_m <= 512 and block_n <= block_m, both multiples of 32: at most 17 * 17 tiles.
-    constexpr int64_t GRID_SPAN = 8;
+    // ORDERS + DECODE_RANKS = 9 grid ranks, held in the next power of two.
+    constexpr int64_t GRID_SPAN = 16;
+    static_assert(ORDERS + DECODE_RANKS <= GRID_SPAN, "GRID_SPAN must hold every grid rank");
     constexpr int64_t TILE_SPAN = 512;
     constexpr int64_t PAD_SPAN = 16;
     constexpr int64_t PRIORITY_SPAN = 8;
@@ -427,12 +484,9 @@ double scoreKernel(const MatchContext& context,
 
 } // namespace
 
-MetadataValues gfx942AttentionDenseLaunchValues(const AttentionDenseBinding& binding,
-                                                const AttentionDenseProblem& problem,
-                                                int64_t blockM,
-                                                const attention_dense::AttentionDenseGrid& grid)
+const attention_dense::AttentionDenseArch& gfx942AttentionDenseArch()
 {
-    return attention_dense::launchValues(binding, problem, blockM, GFX942_ARCH, grid);
+    return GFX942_ARCH;
 }
 
 Gfx942AttentionDenseLaunchInputs
@@ -455,14 +509,15 @@ void resetGfx942AttentionDenseModuleCache()
 namespace
 {
 
-/// This engine's dispatch handler, process-lifetime.
-const IKernelDispatchHandler<Handle>& gfx942AttentionDenseDispatchHandler()
+/// This engine's dispatch handlers, one per handler-owning row of
+/// GFX942_ATTENTION_DENSE_CONTRACTS, process-lifetime. All share one module cache and loader.
+const attention_dense::AttentionDenseDispatchHandlers& gfx942AttentionDenseDispatchHandlers()
 {
     static const compilation::KpackKernelLoader s_kpackLoader(
         gfx942AttentionDenseKpackModuleCache());
-    static const auto s_dispatchHandler = attention_dense::makeDispatchHandler(
-        s_kpackLoader, GFX942_ARCH, GFX942_ARCH.currentContract);
-    return *s_dispatchHandler;
+    static const attention_dense::AttentionDenseDispatchHandlers s_handlers(s_kpackLoader,
+                                                                            GFX942_ARCH);
+    return s_handlers;
 }
 
 } // namespace
@@ -472,11 +527,12 @@ void registerGfx942AttentionDenseSymbols(SymbolScope<Handle>& scope)
     scope.add(std::string(GRAPH_MATCHER_SYMBOL), &gfx942AttentionDenseGraphMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &kernelMatches);
     scope.add(std::string(SCORE_SYMBOL), &scoreKernel);
-    // One handler under both names: the UDD's unversioned name dispatches the catalog, and
-    // a save stores the versioned name, which must resolve to the handler that saved it.
-    scope.add(std::string(DISPATCH_SYMBOL), &gfx942AttentionDenseDispatchHandler());
-    scope.add(std::string(GFX942_ATTENTION_DENSE_DISPATCH_SYMBOL_V1),
-              &gfx942AttentionDenseDispatchHandler());
+    // The UDD's unversioned name dispatches the catalog, and a save stores the versioned
+    // name, which must resolve to the handler that saved it: the strided handler serves the
+    // strided name and the strided bias name (a plain plan saves under the first, a plan
+    // with an additive bias under the second). The legacy rows keep plans saved under v2 and
+    // v1 loading and launching their code objects without strides.
+    gfx942AttentionDenseDispatchHandlers().registerWith(scope, DISPATCH_SYMBOL);
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

@@ -34,6 +34,10 @@ PER_ARCH_REQUIRED = {
     "gfx950": ("rr_custom_kernels_gfx950.co",),
 }
 
+# Files that sit in an arch subtree but are shared across it, so their names carry no
+# architecture. origami_nn_index maps logic stems to tilewright manifests (NN builds only).
+ARCH_NEUTRAL_FILES = frozenset({"metadata.yaml", "origami_nn_index"})
+
 FORBIDDEN_FLAT_ROOT_BASENAMES = (
     "TensileLibrary.dat",
     "TensileLibrary.dat.zlib",
@@ -217,7 +221,7 @@ def validate(install_root: Path) -> List[str]:
                 )
 
         for fname in entries:
-            if fname == "metadata.yaml":
+            if fname in ARCH_NEUTRAL_FILES:
                 continue
             if not _filename_arch_matches_dir(fname, arch_dir.name):
                 if stepping_of:

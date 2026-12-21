@@ -64,6 +64,7 @@ extern "C" {
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     hipsparseSgebsr2gebsc(), hipsparseDgebsr2gebsc(), hipsparseCgebsr2gebsc(), and
 *                     hipsparseZgebsr2gebsc().
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrRowPtr, \p bsrColInd,
@@ -119,6 +120,7 @@ hipsparseStatus_t hipsparseSgebsr2gebsc_bufferSize(hipsparseHandle_t handle,
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     hipsparseSgebsr2gebsc(), hipsparseDgebsr2gebsc(), hipsparseCgebsr2gebsc(), and
 *                     hipsparseZgebsr2gebsc().
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrRowPtr, \p bsrColInd,
@@ -172,6 +174,7 @@ hipsparseStatus_t hipsparseDgebsr2gebsc_bufferSize(hipsparseHandle_t handle,
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     hipsparseSgebsr2gebsc(), hipsparseDgebsr2gebsc(), hipsparseCgebsr2gebsc(), and
 *                     hipsparseZgebsr2gebsc().
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrRowPtr, \p bsrColInd,
@@ -225,6 +228,7 @@ hipsparseStatus_t hipsparseCgebsr2gebsc_bufferSize(hipsparseHandle_t handle,
 *  pBufferSizeInBytes number of bytes of the temporary storage buffer required by
 *                     hipsparseSgebsr2gebsc(), hipsparseDgebsr2gebsc(), hipsparseCgebsr2gebsc(), and
 *                     hipsparseZgebsr2gebsc().
+*                     \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrRowPtr, \p bsrColInd,
@@ -315,6 +319,10 @@ hipsparseStatus_t hipsparseZgebsr2gebsc_bufferSize(hipsparseHandle_t       handl
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
+*  \note
+*  If \p mb, \p nb, or \p nnzb is zero, \p bsrVal, \p bsrRowPtr, \p bsrColInd, \p bscVal,
+*  \p bscRowInd, and \p bscColPtr may be null.
+*
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
 *  @param[in]
@@ -354,7 +362,8 @@ hipsparseStatus_t hipsparseZgebsr2gebsc_bufferSize(hipsparseHandle_t       handl
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrVal,
 *              \p bsrRowPtr, \p bsrColInd, \p bscVal, \p bscRowInd, \p bscColPtr, or
-*              \p temp_buffer pointer is invalid.
+*              \p temp_buffer pointer is invalid, or \p copyValues or \p idxBase is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
@@ -447,6 +456,10 @@ hipsparseStatus_t hipsparseSgebsr2gebsc(hipsparseHandle_t    handle,
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
+*  \note
+*  If \p mb, \p nb, or \p nnzb is zero, \p bsrVal, \p bsrRowPtr, \p bsrColInd, \p bscVal,
+*  \p bscRowInd, and \p bscColPtr may be null.
+*
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
 *  @param[in]
@@ -486,7 +499,8 @@ hipsparseStatus_t hipsparseSgebsr2gebsc(hipsparseHandle_t    handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrVal,
 *              \p bsrRowPtr, \p bsrColInd, \p bscVal, \p bscRowInd, \p bscColPtr, or
-*              \p temp_buffer pointer is invalid.
+*              \p temp_buffer pointer is invalid, or \p copyValues or \p idxBase is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
@@ -578,6 +592,10 @@ hipsparseStatus_t hipsparseDgebsr2gebsc(hipsparseHandle_t    handle,
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
+*  \note
+*  If \p mb, \p nb, or \p nnzb is zero, \p bsrVal, \p bsrRowPtr, \p bsrColInd, \p bscVal,
+*  \p bscRowInd, and \p bscColPtr may be null.
+*
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
 *  @param[in]
@@ -617,7 +635,8 @@ hipsparseStatus_t hipsparseDgebsr2gebsc(hipsparseHandle_t    handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrVal,
 *              \p bsrRowPtr, \p bsrColInd, \p bscVal, \p bscRowInd, \p bscColPtr, or
-*              \p temp_buffer pointer is invalid.
+*              \p temp_buffer pointer is invalid, or \p copyValues or \p idxBase is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */
@@ -709,6 +728,10 @@ hipsparseStatus_t hipsparseCgebsr2gebsc(hipsparseHandle_t    handle,
 *  This function is non-blocking and executed asynchronously with respect to the host.
 *  It can return before the actual computation has finished.
 *
+*  \note
+*  If \p mb, \p nb, or \p nnzb is zero, \p bsrVal, \p bsrRowPtr, \p bsrColInd, \p bscVal,
+*  \p bscRowInd, and \p bscColPtr may be null.
+*
 *  @param[in]
 *  handle      handle to the hipSPARSE library context queue.
 *  @param[in]
@@ -748,7 +771,8 @@ hipsparseStatus_t hipsparseCgebsr2gebsc(hipsparseHandle_t    handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p mb, \p nb, \p nnzb, \p bsrVal,
 *              \p bsrRowPtr, \p bsrColInd, \p bscVal, \p bscRowInd, \p bscColPtr, or
-*              \p temp_buffer pointer is invalid.
+*              \p temp_buffer pointer is invalid, or \p copyValues or \p idxBase is not a valid
+*              value of its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_INTERNAL_ERROR an internal error occurred.
 */

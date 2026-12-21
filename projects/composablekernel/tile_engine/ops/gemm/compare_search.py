@@ -19,8 +19,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
-from adaptive_search import (SearchSettings, SettingsError, read_history,  # noqa: E402
-                             sha256_file, valid_latency)
+from adaptive_search import (  # noqa: E402
+    EXIT_FAIL, SearchSettings, SettingsError, read_history, sha256_file, valid_latency,
+)
+from gemm_search import read_ranked_csv  # noqa: E402
 
 # Each arm names its control and the settings patches it applies, in order.
 ARMS = {
@@ -41,6 +43,8 @@ ARMS = {
     "combined": ("baseline", (
         "prior", "warm", "long_confirm", "race", "build", "portfolio", "tpe_member")),
 }
+# Unusable input files or run records (not invocation errors: those exit 2).
+DATA_ERRORS = (OSError, ValueError, KeyError, TypeError)
 
 
 def prepare(baseline, ranked_csv, diverse_pairs, output, seeds, history=None):
@@ -55,11 +59,26 @@ def prepare(baseline, ranked_csv, diverse_pairs, output, seeds, history=None):
             or baseline.warm_start.history_file is not None):
         raise SettingsError("baseline must be fixed-confirmation TPE with warm pairs, "
                             "no prior, and no experimental controls")
+    if baseline.deadline_s is not None:
+        raise SettingsError("baseline must not set deadline_s: it makes the arms' "
+                            "trial budgets depend on wall-clock time")
     if not seeds or len(set(seeds)) != len(seeds):
         raise SettingsError("seeds must be a nonempty distinct list")
     ranked_csv, diverse_pairs = Path(ranked_csv).resolve(), Path(diverse_pairs).resolve()
     if not ranked_csv.is_file() or not diverse_pairs.is_file():
         raise SettingsError("ranked CSV and diverse pairs must be existing files")
+    # read_ranked_csv rejects a malformed file but skips rows without a finite
+    # positive prediction, which would leave those kernels out of the prior.
+    read_ranked_csv(ranked_csv)
+    unusable = {}
+    with open(ranked_csv, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            tflops = float(row["predicted_tflops"])
+            if not (math.isfinite(tflops) and tflops > 0):
+                unusable[row["problem"]] = unusable.get(row["problem"], 0) + 1
+    if unusable:
+        raise SettingsError(f"{ranked_csv}: rows without a finite positive "
+                            f"predicted_tflops, per problem: {unusable}")
     history = history and Path(history).resolve()
     if history:
         read_history(history)  # an unusable history fails here, not in its arms
@@ -165,6 +184,8 @@ def _check_comparable(a, b, directory):
     differences = [k for k in fields if ca.get(k) != cb.get(k)]
     if ca.get("domain_sha256") is None:
         differences.append("missing domain_sha256")
+    if ca.get("sources", {}).get("ck_commit") is None:
+        differences.append("unknown sources.ck_commit")
     differences.extend("measurement." + k
                        for k in ("verify", "verify_tol", "kernel_timeout", "batch_size")
                        if ca.get("measurement", {}).get(k) != cb.get("measurement", {}).get(k))
@@ -186,26 +207,41 @@ def _check_comparable(a, b, directory):
 
 
 def summarize(manifest, stream):
+    """Write one CSV row per run; a run that fails a check is an ``invalid``
+    row with the reason, and the others are still summarized. 0 when every
+    run is complete and valid, else ``EXIT_FAIL``."""
     cases = json.loads(Path(manifest).read_text())["runs"]
-    runs = {(c["arm"], c["seed"]): _read_run(c) for c in cases}
+    runs = {}  # (arm, seed) -> (meta, summary), None (missing) or the read error
+    for c in cases:
+        try:
+            runs[(c["arm"], c["seed"])] = _read_run(c)
+        except DATA_ERRORS as e:
+            runs[(c["arm"], c["seed"])] = e
     fields = ("arm", "seed", "control_arm", "status", "exit_code", "error", "winners", "problems",
               "exhaustive_problems", "history_problems", "paired_winners", "same_winners",
-              "control_relative_quality", "builds", "measurements", "confirmation_calls",
-              "wall_s", "ask_s", "build_s", "measure_s", "confirm_s", "ck_commit")
+              "control_relative_quality", "stop_reason", "builds", "measurements",
+              "confirmation_calls", "wall_s", "ask_s", "build_s", "measure_s", "confirm_s",
+              "ck_commit")
     writer = csv.DictWriter(stream, fieldnames=fields)
     writer.writeheader()
     complete = True
     for case in sorted(cases, key=lambda c: (c["seed"], list(ARMS).index(c["arm"]))):
         row = dict.fromkeys(fields, "")
         control = ARMS[case["arm"]][0]
-        row.update(arm=case["arm"], seed=case["seed"], control_arm=control)
+        ids = {"arm": case["arm"], "seed": case["seed"], "control_arm": control}
+        row.update(ids)
         current = runs[(case["arm"], case["seed"])]
-        if current is None:
-            row["status"] = "missing"
-            complete = False
-        else:
+        try:
+            if isinstance(current, Exception):
+                raise current
+            if current is None:
+                row["status"] = "missing"
+                complete = False
+                writer.writerow(row)
+                continue
             meta, summary = current
-            row.update(status=summary["status"], exit_code=summary["exit_code"],
+            row.update(status=summary["status"], stop_reason=summary.get("stop_reason", ""),
+                       exit_code=summary["exit_code"],
                        error=summary["error"], winners=len(summary["winners"]))
             if _setup_failed(meta, summary):
                 row.update(status="setup_failed", error=summary["error"] or meta["error"])
@@ -227,7 +263,8 @@ def summarize(manifest, stream):
                                ("measure", "measure_pairs"), ("confirm", "confirm")):
                 row[label + "_s"] = summary.get("phase_s", {}).get(key, "")
             complete &= summary["status"] == "complete" and summary["exit_code"] == 0
-            if baseline is not None and not _setup_failed(*baseline):
+            # An invalid or setup-failed control leaves the paired metrics empty.
+            if isinstance(baseline, tuple) and not _setup_failed(*baseline):
                 base_meta, base_summary = baseline
                 _check_comparable(meta, base_meta, case["output_dir"])
                 paired = set(summary["winners"]) & set(base_summary["winners"])
@@ -241,8 +278,12 @@ def summarize(manifest, stream):
                         - math.log(summary["winners"][p]["median_ms"])
                         for p in sorted(paired)
                     ) / n)
+        except DATA_ERRORS as e:
+            row = {**dict.fromkeys(fields, ""), **ids, "status": "invalid",
+                   "error": f"{type(e).__name__}: {e}"}
+            complete = False
         writer.writerow(row)
-    return 0 if complete else 1
+    return 0 if complete else EXIT_FAIL
 
 
 def main(argv=None):
@@ -265,8 +306,9 @@ def main(argv=None):
                           args.output, args.seeds, args.history))
             return 0
         return summarize(args.manifest, sys.stdout)
-    except (OSError, ValueError, KeyError) as e:
-        parser.error(str(e))
+    except DATA_ERRORS as e:
+        print(f"compare_search: {type(e).__name__}: {e}", file=sys.stderr)
+        return EXIT_FAIL
 
 
 if __name__ == "__main__":

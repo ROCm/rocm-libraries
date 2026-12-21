@@ -28,6 +28,8 @@
 
 #include "core/Handle.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "tests/engines/kernel_ingestor_engine/EmptyDescriptorTree.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/UnifiedAttentionTestGraphs.hpp"
 
 /**
@@ -64,6 +66,7 @@ inline constexpr std::string_view MASK_TOKEN = "gfx950_attention_unified_3d.mask
 inline constexpr std::string_view SLIDING_WINDOW_TOKEN
     = "gfx950_attention_unified_3d.sliding_window";
 inline constexpr std::string_view SCALE_BITS_TOKEN = "gfx950_attention_unified_3d.scale_bits";
+inline constexpr std::string_view STATS_TOKEN = "gfx950_attention_unified_3d.stats.uid";
 
 using namespace unified_attention;
 
@@ -100,6 +103,8 @@ struct KernelSpec
     int64_t slidingWindow = 0;
     int64_t numSegments = 16;
     int64_t useDecodeGrid = 1;
+    /// 1 for an LSE-on kernel, which serves only graphs that ask for stats.
+    int64_t emitLse = 0;
     /// The launch names the record's `sources` carries; the engine needs exactly `segment`
     /// and `reduce`. Empty is a single-launch record.
     std::vector<std::string> launches = {"segment", "reduce"};
@@ -120,6 +125,7 @@ inline hipdnn_plugin_sdk::ingestor::MetadataValues metadataOf(const KernelSpec& 
         {std::string("sliding_window"), spec.slidingWindow},
         {std::string("num_segments"), spec.numSegments},
         {std::string("use_decode_grid"), spec.useDecodeGrid},
+        {std::string("emit_lse"), spec.emitLse},
     };
 }
 
@@ -172,52 +178,18 @@ inline double scoreOf(const GraphSpec& graphSpec, const KernelSpec& kernelSpec)
     return scorer(graph.context(), bound.value_or(BoundTokens{}), makeKernel(kernelSpec));
 }
 
-/// The 22-argument segment-kernel ABI the rocKE builder declares, under its own names.
+/// The segment-kernel ABI the rocKE builder declares, under its own names (generated from
+/// rocKE: RockeKernelSignatures.hpp).
 inline std::vector<KernelArgument> pythonSegmentAbi()
 {
-    constexpr uint32_t POINTER_BYTES = 8;
-    constexpr uint32_t SCALAR_BYTES = 4;
-    const auto buffer
-        = [](const char* name) { return KernelArgument{"global_buffer", POINTER_BYTES, 0, name}; };
-    const auto scalar
-        = [](const char* name) { return KernelArgument{"by_value", SCALAR_BYTES, 0, name}; };
-    return {buffer("segm_output_ptr"),
-            buffer("segm_max_ptr"),
-            buffer("segm_expsum_ptr"),
-            buffer("query_ptr"),
-            buffer("key_cache_ptr"),
-            buffer("value_cache_ptr"),
-            buffer("sink_ptr"),
-            buffer("block_tables_ptr"),
-            buffer("seq_lens_ptr"),
-            buffer("alibi_slopes_ptr"),
-            buffer("qq_bias_ptr"),
-            buffer("query_start_len_ptr"),
-            scalar("scale"),
-            scalar("k_scale"),
-            scalar("v_scale"),
-            scalar("softcap"),
-            scalar("num_seqs"),
-            scalar("block_table_stride"),
-            scalar("qq_bias_stride_0"),
-            scalar("num_query_heads"),
-            scalar("num_kv_heads"),
-            scalar("sliding_window")};
+    return rockeKernelSignature("gfx950.unified_3d.segment");
 }
 
-/// The reduce-kernel ABI: 5 pointers and the query head count.
+/// The reduce-kernel ABI the rocKE builder declares (generated from rocKE:
+/// RockeKernelSignatures.hpp).
 inline std::vector<KernelArgument> pythonReduceAbi()
 {
-    constexpr uint32_t POINTER_BYTES = 8;
-    constexpr uint32_t SCALAR_BYTES = 4;
-    const auto buffer
-        = [](const char* name) { return KernelArgument{"global_buffer", POINTER_BYTES, 0, name}; };
-    return {buffer("output_ptr"),
-            buffer("segm_output_ptr"),
-            buffer("segm_max_ptr"),
-            buffer("segm_expsum_ptr"),
-            buffer("seq_lens_ptr"),
-            KernelArgument{"by_value", SCALAR_BYTES, 0, "num_query_heads"}};
+    return rockeKernelSignature("gfx950.unified_3d.reduce");
 }
 
 /// A KPACK descriptor for this engine naming an archive that is not there, its `segment`
@@ -242,8 +214,8 @@ inline KernelDefinition makeKpackKernel(const KernelSpec& spec,
         source.symbol = isReduce ? "rocke_uattn_reduce_tiled" : "rocke_uattn3d_tiled";
         source.signature = isReduce ? reduce : segment;
     }
-    kernel.originDirectory = "/tmp/hkp-unified-3d-no-such-tree";
-    kernel.treeRoot = "/tmp/hkp-unified-3d-no-such-tree";
+    kernel.originDirectory = emptyDescriptorTree();
+    kernel.treeRoot = emptyDescriptorTree();
     return kernel;
 }
 

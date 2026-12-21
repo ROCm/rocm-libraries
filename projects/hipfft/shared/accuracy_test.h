@@ -36,6 +36,7 @@
 #include "fft_params.h"
 #include "fftw_transform.h"
 #include "gpubuf.h"
+#include "input_preservation.h"
 #include "reference_fft_data.h"
 #include "rocfft_against_fftw.h"
 #include "sys_mem.h"
@@ -122,7 +123,6 @@ template <class Tparams>
 inline void execute_gpu_fft(Tparams&              params,
                             std::vector<void*>&   pibuffer,
                             std::vector<void*>&   pobuffer,
-                            std::vector<gpubuf>&  obuffer,
                             std::vector<hostbuf>& gpu_output,
                             bool                  round_trip_inverse = false)
 {
@@ -163,7 +163,7 @@ inline void execute_gpu_fft(Tparams&              params,
 
     // if output is in multiple bricks, collect it into the
     // host buffer where the results need to go
-    params.multi_gpu_finalize(gpu_output, obuffer, pobuffer);
+    params.collect_output_brick_buffers(gpu_output, pobuffer);
 
     if(params.ofields.empty())
     {
@@ -336,13 +336,13 @@ void check_output_strides(const std::vector<hostbuf>& output, Tparams& params)
     }
 }
 
-// run rocFFT inverse transform
+// run the inverse transform on the forward transform's output, left in its device buffers
 template <class Tparams>
-inline void run_round_trip_inverse(Tparams&              params,
-                                   std::vector<gpubuf>&  obuffer,
-                                   std::vector<void*>&   pibuffer,
-                                   std::vector<void*>&   pobuffer,
-                                   std::vector<hostbuf>& gpu_output)
+inline void run_round_trip_inverse(Tparams&                           params,
+                                   std::vector<void*>&                pibuffer,
+                                   std::vector<void*>&                pobuffer,
+                                   std::vector<hostbuf>&              gpu_output,
+                                   input_preservation_check<Tparams>& input_check)
 {
     if(params.run_callbacks == fft_callback_type_jit)
     {
@@ -365,7 +365,8 @@ inline void run_round_trip_inverse(Tparams&              params,
 
     auto obuffer_sizes = params.obuffer_sizes();
 
-    if(params.placement != fft_placement_inplace)
+    // with an output field, pobuffer holds brick buffers smaller than obuffer_sizes
+    if(params.placement != fft_placement_inplace && params.ofields.empty())
     {
         for(unsigned int i = 0; i < obuffer_sizes.size(); ++i)
         {
@@ -384,21 +385,17 @@ inline void run_round_trip_inverse(Tparams&              params,
         }
     }
 
-    if(params.multiGPU > 1)
-    {
-        if(verbose > 0)
-        {
-            std::cout << "scattering data for multi-GPU inverse" << std::endl;
-        }
-        std::vector<hostbuf> cpu_input;
-        params.multi_gpu_prepare(cpu_input, obuffer, pibuffer, pobuffer);
-    }
+    // Arm the check here rather than at the call site: validate() above is what
+    // computes this transform's isize, and pibuffer is only final now.
+    input_check = input_preservation_check<Tparams>(params, pibuffer);
 
     // execute GPU transform
-    execute_gpu_fft(params, pibuffer, pobuffer, obuffer, gpu_output, true);
+    execute_gpu_fft(params, pibuffer, pobuffer, gpu_output, true);
+
+    input_check.snapshot_after();
 }
 
-// compare rocFFT inverse transform with forward transform input
+// compare the round-trip inverse transform's output with the forward transform's input
 template <class Tparams>
 inline void compare_round_trip_inverse(Tparams&                    params,
                                        const fft_params&           contiguous_params,
@@ -505,8 +502,8 @@ inline void compare_round_trip_inverse(Tparams&                    params,
         << params.str();
 }
 
-// run CPU + rocFFT transform with the given params and compare
-template <class Tfloat, class Tparams>
+// run the CPU reference and GPU transforms with the given params and compare
+template <class Tparams>
 inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
 {
     // Call hipGetLastError to reset any errors
@@ -547,6 +544,10 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
     }
     // Make sure FFT buffers fit in device memory
     check_problem_fits_device_memory(params, verbose);
+
+    // checks rocFFT's choice of execution device, independently of the results below
+    if constexpr(requires { params.validate_work_memory_devices(); })
+        params.validate_work_memory_devices();
 
     auto ibuffer_sizes = params.ibuffer_sizes();
     auto obuffer_sizes = params.obuffer_sizes();
@@ -654,9 +655,19 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
     {
         pobuffer[i] = obuffer->at(i).data();
     }
-    // scatter data out to multi-GPUs if this is a multi-GPU test
-    params.multi_gpu_prepare(
-        reference_results.get_buffers<fft_io::fft_io_in>(), ibuffer, pibuffer, pobuffer);
+    // a side with a field uses one device buffer per brick instead of the buffer above
+    if(params.uses_fields())
+    {
+        std::vector<void*> ibrick_ptrs;
+        std::vector<void*> obrick_ptrs;
+        params.alloc_brick_buffers(ibrick_ptrs, obrick_ptrs);
+        if(!params.ifields.empty())
+            pibuffer = ibrick_ptrs;
+        if(!params.ofields.empty())
+            pobuffer = obrick_ptrs;
+        params.init_input_brick_buffers(reference_results.get_buffers<fft_io::fft_io_in>(),
+                                        pibuffer);
+    }
 
     std::shared_future<VectorNorms> cpu_output_norm;
     if(fftw_compare)
@@ -670,7 +681,13 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
     std::vector<hostbuf> gpu_output
         = allocate_host_buffer(params.precision, params.otype, params.osize);
 
-    execute_gpu_fft(params, pibuffer, pobuffer, *obuffer, gpu_output);
+    input_preservation_check input_check(params, pibuffer);
+
+    execute_gpu_fft(params, pibuffer, pobuffer, gpu_output);
+
+    // Grab the input image before the round-trip inverse below, which writes
+    // its output into pibuffer and so destroys this transform's input.
+    input_check.snapshot_after();
 
     params.free();
 
@@ -732,17 +749,20 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
     if(compare_output.valid())
         compare_output.get();
 
-    Tparams              params_inverse;
-    std::vector<hostbuf> roundtrip_output_buffers;
+    Tparams                           params_inverse;
+    std::vector<hostbuf>              roundtrip_output_buffers;
+    input_preservation_check<Tparams> inverse_input_check;
 
     if(round_trip)
     {
         params_inverse.inverse_from_forward(params);
         params_inverse.compute_osize();
+        if(params.uses_fields())
+            params_inverse.cross_swap_brick_buffers(params);
         roundtrip_output_buffers = allocate_host_buffer(params_inverse.obuffer_sizes());
 
         run_round_trip_inverse<Tparams>(
-            params_inverse, *obuffer, pobuffer, pibuffer, roundtrip_output_buffers);
+            params_inverse, pobuffer, pibuffer, roundtrip_output_buffers, inverse_input_check);
     }
 
     if(fftw_compare)
@@ -819,6 +839,20 @@ inline void fft_vs_reference_impl(Tparams& params, bool round_trip)
                                                 cpu_input_norm.get(),
                                                 total_length);
         }
+    }
+
+    // Report a clobbered input only once the transform is known to be
+    // otherwise correct.  A transform that gets the wrong answer is diagnosed
+    // by the accuracy failure above, and adding a second failure on top of it
+    // just obscures which one to chase.
+    if(!::testing::Test::HasFailure())
+    {
+        const auto input_modified = input_check.verify();
+        EXPECT_TRUE(input_modified.empty()) << input_modified << params.str();
+
+        const auto inverse_input_modified = inverse_input_check.verify();
+        EXPECT_TRUE(inverse_input_modified.empty())
+            << "round-trip inverse: " << inverse_input_modified << params_inverse.str();
     }
 }
 

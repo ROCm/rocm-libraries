@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include <HipblasltPlugin.hpp>
+#include <algorithm>
+#include <array>
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/EngineDetailsWrapper.hpp>
 #include <hipdnn_plugin_sdk/EnginePluginApi.h>
@@ -11,9 +13,12 @@
 #include <hipdnn_plugin_sdk/PluginGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <memory>
 
+#include "HipblasltContainer.hpp"
 #include "HipdnnEnginePluginExecutionContext.hpp"
 #include "HipdnnEnginePluginHandle.hpp"
+#include "TestWorkarounds.hpp"
 #include "mocks/MockHipdnnEnginePluginExecutionContext.hpp"
 
 using namespace hipdnn_data_sdk::utilities;
@@ -219,7 +224,7 @@ TEST(TestGpuHipblasltEnginePluginApi, CreateAlsoCreatesHipblasltHandleOnSuccess)
     SKIP_IF_NO_DEVICES();
     hipdnnEnginePluginHandle_t handle = nullptr;
 
-    auto status = hipdnnEnginePluginCreateImpl(&handle);
+    const auto status = hipdnnEnginePluginCreateImpl(&handle);
 
     EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
     ASSERT_NE(handle, nullptr);
@@ -232,10 +237,10 @@ TEST(TestGpuHipblasltEnginePluginApi, CreateTwiceGivesTheSameContainerHandle)
 {
     SKIP_IF_NO_DEVICES();
     hipdnnEnginePluginHandle_t handle1 = nullptr;
-    auto status1 = hipdnnEnginePluginCreateImpl(&handle1);
+    const auto status1 = hipdnnEnginePluginCreateImpl(&handle1);
 
     hipdnnEnginePluginHandle_t handle2 = nullptr;
-    auto status2 = hipdnnEnginePluginCreateImpl(&handle2);
+    const auto status2 = hipdnnEnginePluginCreateImpl(&handle2);
 
     EXPECT_EQ(status1, HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_EQ(status2, HIPDNN_PLUGIN_STATUS_SUCCESS);
@@ -250,7 +255,7 @@ TEST(TestGpuHipblasltEnginePluginApi, CreateNonNullHandlePointer)
 {
     SKIP_IF_NO_DEVICES();
     auto handle = reinterpret_cast<hipdnnEnginePluginHandle_t>(0x1234);
-    auto status = hipdnnEnginePluginCreateImpl(&handle);
+    const auto status = hipdnnEnginePluginCreateImpl(&handle);
     EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
     ASSERT_NE(handle, nullptr);
     // Clean up
@@ -291,14 +296,14 @@ TEST(TestGpuHipblasltEnginePluginApi, GetEngineDetailsValid)
 
     auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
     auto serializedGraph = builder.Release();
-    hipdnnPluginConstData_t const opGraph
+    const hipdnnPluginConstData_t opGraph
         = hipdnn_plugin_sdk::createValidConstDataGraph(serializedGraph);
     hipdnnPluginConstData_t engineDetailsOut;
 
-    auto status = hipdnnEnginePluginGetEngineDetailsImpl(
+    const auto status = hipdnnEnginePluginGetEngineDetailsImpl(
         handle, HIPBLASLT_ENGINE_ID, &opGraph, &engineDetailsOut);
 
-    hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper const engineDetails(
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineDetailsWrapper engineDetails(
         engineDetailsOut.ptr, engineDetailsOut.size);
 
     EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
@@ -313,27 +318,66 @@ TEST(TestGpuHipblasltEnginePluginApi, GetEngineDetailsValid)
 TEST(TestGpuHipblasltEnginePluginApi, GetWorkspaceSizeValid)
 {
     SKIP_IF_NO_DEVICES();
+    SKIP_IF_WORKAROUND_ISSUE_9962(nullptr);
     hipdnnEnginePluginHandle_t handle = nullptr;
     ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
 
     // Create a valid flatbuffer graph and engine config
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    auto builder = hipdnn_test_sdk::utilities::createValidMatmulGraph();
     auto serializedGraph = builder.Release();
-    hipdnnPluginConstData_t const opGraph
+    const hipdnnPluginConstData_t opGraph
         = hipdnn_plugin_sdk::createValidConstDataGraph(serializedGraph);
 
     auto engineConfigBuilder
         = hipdnn_test_sdk::utilities::createValidEngineConfig(HIPBLASLT_ENGINE_ID);
     auto serializedEngineConfig = engineConfigBuilder.Release();
-    hipdnnPluginConstData_t const engineConfig
+    const hipdnnPluginConstData_t engineConfig
         = hipdnn_plugin_sdk::createValidConstDataEngineConfig(serializedEngineConfig);
 
+    // The engine must serve the graph for the workspace query to be meaningful.
+    std::array<int64_t, 8> engineIds = {};
+    uint32_t numEngines = 0;
+    ASSERT_EQ(hipdnnEnginePluginGetApplicableEngineIdsImpl(
+                  handle, &opGraph, engineIds.data(), engineIds.size(), &numEngines),
+              HIPDNN_PLUGIN_STATUS_SUCCESS);
+    ASSERT_LE(numEngines, engineIds.size());
+    ASSERT_NE(std::find(engineIds.begin(), engineIds.begin() + numEngines, HIPBLASLT_ENGINE_ID),
+              engineIds.begin() + numEngines);
+
     size_t workspaceSize = 0;
-    auto status
+    const auto status
         = hipdnnEnginePluginGetWorkspaceSizeImpl(handle, &engineConfig, &opGraph, &workspaceSize);
 
     EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
-    EXPECT_EQ(workspaceSize, 0u);
+
+    EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+}
+
+TEST(TestGpuHipblasltEnginePluginApi, GetWorkspaceSizeReturnsInternalErrorForUnservedGraph)
+{
+    SKIP_IF_NO_DEVICES();
+    hipdnnEnginePluginHandle_t handle = nullptr;
+    ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+
+    // No hipBLASLt plan builder serves batchnorm, so the workspace query must fail.
+    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    auto serializedGraph = builder.Release();
+    const hipdnnPluginConstData_t opGraph
+        = hipdnn_plugin_sdk::createValidConstDataGraph(serializedGraph);
+
+    auto engineConfigBuilder
+        = hipdnn_test_sdk::utilities::createValidEngineConfig(HIPBLASLT_ENGINE_ID);
+    auto serializedEngineConfig = engineConfigBuilder.Release();
+    const hipdnnPluginConstData_t engineConfig
+        = hipdnn_plugin_sdk::createValidConstDataEngineConfig(serializedEngineConfig);
+
+    constexpr size_t SENTINEL_WORKSPACE_SIZE = 12345u;
+    size_t workspaceSize = SENTINEL_WORKSPACE_SIZE;
+    const auto status
+        = hipdnnEnginePluginGetWorkspaceSizeImpl(handle, &engineConfig, &opGraph, &workspaceSize);
+
+    EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    EXPECT_EQ(workspaceSize, SENTINEL_WORKSPACE_SIZE);
 
     EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
 }
@@ -341,22 +385,23 @@ TEST(TestGpuHipblasltEnginePluginApi, GetWorkspaceSizeValid)
 TEST(TestGpuHipblasltEnginePluginApi, CreateExecutionContextValid)
 {
     SKIP_IF_NO_DEVICES();
+    SKIP_IF_WORKAROUND_ISSUE_9962(nullptr);
     hipdnnEnginePluginHandle_t handle = nullptr;
     ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
 
-    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    auto builder = hipdnn_test_sdk::utilities::createValidMatmulGraph();
     auto serializedGraph = builder.Release();
-    hipdnnPluginConstData_t const opGraph
+    const hipdnnPluginConstData_t opGraph
         = hipdnn_plugin_sdk::createValidConstDataGraph(serializedGraph);
 
     auto engineConfigBuilder
         = hipdnn_test_sdk::utilities::createValidEngineConfig(HIPBLASLT_ENGINE_ID);
     auto serializedEngineConfig = engineConfigBuilder.Release();
-    hipdnnPluginConstData_t const engineConfig
+    const hipdnnPluginConstData_t engineConfig
         = hipdnn_plugin_sdk::createValidConstDataEngineConfig(serializedEngineConfig);
 
     hipdnnEnginePluginExecutionContext_t executionContext = nullptr;
-    auto status = hipdnnEnginePluginCreateExecutionContextImpl(
+    const auto status = hipdnnEnginePluginCreateExecutionContextImpl(
         handle, &engineConfig, &opGraph, &executionContext);
 
     EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
@@ -365,4 +410,76 @@ TEST(TestGpuHipblasltEnginePluginApi, CreateExecutionContextValid)
     EXPECT_EQ(hipdnnEnginePluginDestroyExecutionContextImpl(handle, executionContext),
               HIPDNN_PLUGIN_STATUS_SUCCESS);
     EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+}
+
+TEST(TestGpuHipblasltEnginePluginApi, CreateExecutionContextReturnsInternalErrorForUnservedGraph)
+{
+    SKIP_IF_NO_DEVICES();
+    hipdnnEnginePluginHandle_t handle = nullptr;
+    ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+
+    // No hipBLASLt plan builder serves batchnorm, so no context is created.
+    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    auto serializedGraph = builder.Release();
+    const hipdnnPluginConstData_t opGraph
+        = hipdnn_plugin_sdk::createValidConstDataGraph(serializedGraph);
+
+    auto engineConfigBuilder
+        = hipdnn_test_sdk::utilities::createValidEngineConfig(HIPBLASLT_ENGINE_ID);
+    auto serializedEngineConfig = engineConfigBuilder.Release();
+    const hipdnnPluginConstData_t engineConfig
+        = hipdnn_plugin_sdk::createValidConstDataEngineConfig(serializedEngineConfig);
+
+    hipdnnEnginePluginExecutionContext_t executionContext = nullptr;
+    const auto status = hipdnnEnginePluginCreateExecutionContextImpl(
+        handle, &engineConfig, &opGraph, &executionContext);
+
+    EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    EXPECT_EQ(executionContext, nullptr);
+
+    EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+}
+
+namespace
+{
+// Counts releases so a test can tell whether a buffer parked in a handle was freed.
+class CountingAllocator : public flatbuffers::DefaultAllocator
+{
+public:
+    void deallocate(uint8_t* p, size_t size) override
+    {
+        ++deallocations;
+        flatbuffers::DefaultAllocator::deallocate(p, size);
+    }
+
+    int deallocations = 0;
+};
+} // namespace
+
+TEST(TestHipblasltEnginePluginApi, DestroyFreesHandleWhenHipblasltDestroyFails)
+{
+    // A handle with no hipBLASLt handle makes hipBLASLt reject the destroy, so the plugin's
+    // destroy reports failure. No device is needed.
+    auto* handle = new HipdnnEnginePluginHandle();
+    CountingAllocator allocator;
+    handle->hipblasltContainer = std::make_shared<hipblaslt_plugin::HipblasltContainer>();
+    const std::weak_ptr<hipblaslt_plugin::HipblasltContainer> container
+        = handle->hipblasltContainer;
+
+    // Park a buffer in the handle, as creating engine details does.
+    {
+        flatbuffers::FlatBufferBuilder builder(64, &allocator);
+        builder.Finish(builder.CreateString("engine details"));
+        auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+        const void* key = buffer.get();
+        handle->storeEngineDetailsDetachedBuffer(key, std::move(buffer));
+    }
+    allocator.deallocations = 0;
+
+    EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+
+    // The plugin handle is released despite the failure: its parked buffer is freed and it no
+    // longer holds the shared container.
+    EXPECT_EQ(allocator.deallocations, 1);
+    EXPECT_TRUE(container.expired());
 }

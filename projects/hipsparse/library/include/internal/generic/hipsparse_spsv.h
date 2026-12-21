@@ -66,7 +66,7 @@ hipsparseStatus_t hipsparseSpSV_destroyDescr(hipsparseSpSVDescr_t descr);
 *  @param[in]
 *  opA                 matrix operation type.
 *  @param[in]
-*  alpha               scalar \f$\alpha\f$.
+*  alpha               scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA                sparse matrix descriptor.
 *  @param[in]
@@ -81,11 +81,13 @@ hipsparseStatus_t hipsparseSpSV_destroyDescr(hipsparseSpSVDescr_t descr);
 *  spsvDescr           SpSV descriptor.
 *  @param[out]
 *  pBufferSizeInBytes  number of bytes of the temporary storage buffer.
+*                      \p pBufferSizeInBytes is always a host variable, regardless of the pointer mode.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p x, \p y, \p spsvDescr, or
-*          \p pBufferSizeInBytes is nullptr, or \p opA is invalid.
+*          \p pBufferSizeInBytes is nullptr, or \p opA, \p computeType, or \p alg is not a valid
+*          value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p computeType, or \p alg is currently not supported.
 */
 HIPSPARSE_EXPORT
@@ -131,7 +133,7 @@ hipsparseStatus_t hipsparseSpSV_bufferSize(hipsparseHandle_t           handle,
 *  @param[in]
 *  opA             matrix operation type.
 *  @param[in]
-*  alpha           scalar \f$\alpha\f$.
+*  alpha           scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA            matrix descriptor.
 *  @param[in]
@@ -149,7 +151,8 @@ hipsparseStatus_t hipsparseSpSV_bufferSize(hipsparseHandle_t           handle,
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p x, \p y, \p spsvDescr, or
-*               \p externalBuffer pointer is invalid.
+*               \p externalBuffer pointer is invalid, or \p opA, \p computeType, or \p alg is not a
+*               valid value of its enumeration type.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p computeType, or \p alg is
 *               currently not supported.
 */
@@ -224,7 +227,7 @@ hipsparseStatus_t hipsparseSpSV_analysis(hipsparseHandle_t           handle,
 *  @param[in]
 *  opA             matrix operation type.
 *  @param[in]
-*  alpha           scalar \f$\alpha\f$.
+*  alpha           scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA            matrix descriptor.
 *  @param[in]
@@ -240,7 +243,8 @@ hipsparseStatus_t hipsparseSpSV_analysis(hipsparseHandle_t           handle,
 *
 *  \retval      HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval      HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p matA, \p x, \p y, or \p spsvDescr
-*               pointer is invalid.
+*               pointer is invalid, or \p opA, \p computeType, or \p alg is not a valid value of its
+*               enumeration type.
 *  \retval      HIPSPARSE_STATUS_NOT_SUPPORTED \p opA, \p computeType, or \p alg is
 *               currently not supported.
 */

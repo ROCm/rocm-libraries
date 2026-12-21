@@ -93,7 +93,7 @@ function(add_instance_library INSTANCE_NAME)
         endif()
         # Do not build XDL gemm_universal_f8 or gemm_multiply_multiply_f8 for any targets except gfx94, gfx95 and gfx12
         if(NOT CK_USE_FP8_ON_UNSUPPORTED_ARCH)
-            if(NOT INST_TARGETS MATCHES "gfx94|gfx95|gfx12" AND source_name MATCHES "gemm_multiply_multiply" AND source_name MATCHES "_f8_")
+            if(NOT INST_TARGETS MATCHES "gfx94|gfx95|gfx12" AND source_name MATCHES "gemm_multiply_multiply" AND source_name MATCHES "_xdl_" AND source_name MATCHES "_f8_")
                 message(DEBUG "removing gemm_multiply_multiply_f8 instance ${source} ")
                 list(REMOVE_ITEM ARGN "${source}")
             endif()
@@ -107,12 +107,12 @@ function(add_instance_library INSTANCE_NAME)
             endif()
         endif()
         # Do not build WMMA gemm_universal_f8 for any targets except gfx12+
-        if((NOT INST_TARGETS MATCHES "gfx12" OR FORCE_DISABLE_WMMA) AND source_name MATCHES "gemm_wmma_universal" AND source_name MATCHES "_f8_")
+        if((NOT INST_TARGETS MATCHES "gfx12|gfx117|gfx11-7-generic" OR FORCE_DISABLE_WMMA) AND source_name MATCHES "gemm_wmma_universal" AND source_name MATCHES "_f8_")
             message(DEBUG "removing gemm_wmma_universal_f8 instance ${source} ")
             list(REMOVE_ITEM ARGN "${source}")
         endif()
         # Do not build WMMA grouped conv 3d fwd fp8 / bf8 for any targets except gfx12+
-        if(NOT INST_TARGETS MATCHES "gfx12" AND source_name MATCHES "grouped_conv3d_fwd_wmma" AND source_name MATCHES "_(f8|fp8|bf8)_")
+        if(NOT INST_TARGETS MATCHES "gfx12|gfx117|gfx11-7-generic" AND source_name MATCHES "grouped_conv3d_fwd_wmma" AND source_name MATCHES "_(f8|fp8|bf8)_")
             message(DEBUG "removing grouped_conv3d_fwd_wmma fp8/bf8 instance ${source} ")
             list(REMOVE_ITEM ARGN "${source}")
         endif()
@@ -122,12 +122,12 @@ function(add_instance_library INSTANCE_NAME)
             list(REMOVE_ITEM ARGN "${source}")
         endif()
         # Do not build gemm_ab_scale_f8 for any targets except gfx94, gfx95 and gfx12
-        if(NOT (INST_TARGETS MATCHES "gfx942" OR INST_TARGETS MATCHES "gfx950" OR INST_TARGETS MATCHES "gfx12") AND (source_name MATCHES "gemm_ab_scale") AND (source_name MATCHES "_f8_f8_"))
+        if(NOT (INST_TARGETS MATCHES "gfx942" OR INST_TARGETS MATCHES "gfx950" OR INST_TARGETS MATCHES "gfx12" OR INST_TARGETS MATCHES "gfx117|gfx11-7-generic") AND (source_name MATCHES "gemm_ab_scale") AND (source_name MATCHES "_f8_f8_"))
             message(DEBUG "removing gemm_ab_scale_f8 instance ${source} ")
             list(REMOVE_ITEM ARGN "${source}")
         endif()
         # Do not build gemm_blockscale_wp_f8 for any targets except gfx94, gfx95 and gfx12
-        if(NOT (INST_TARGETS MATCHES "gfx942" OR INST_TARGETS MATCHES "gfx950" OR INST_TARGETS MATCHES "gfx12") AND (source_name MATCHES "gemm_blockscale_wp") AND (source_name MATCHES "_f8_f8_"))
+        if(NOT (INST_TARGETS MATCHES "gfx942" OR INST_TARGETS MATCHES "gfx950" OR INST_TARGETS MATCHES "gfx12") AND NOT source_name MATCHES "_wmma" AND (source_name MATCHES "gemm_blockscale_wp") AND (source_name MATCHES "_f8_f8_"))
             message(DEBUG "removing gemm_blockscale_wp_f8 instance ${source} ")
             list(REMOVE_ITEM ARGN "${source}")
         endif()
@@ -145,9 +145,11 @@ function(add_instance_library INSTANCE_NAME)
     set(UNSUPPORTED_TARGETS "gfx900;gfx906;gfx906:xnack-;gfx90c")
     set(NON_XDL_TARGETS ${UNSUPPORTED_TARGETS} gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036 gfx10-3-generic amdgcnspirv)
     set(NON_WMMA_TARGETS ${NON_XDL_TARGETS} gfx908 gfx90a gfx942 gfx950 gfx908:xnack+ gfx908:xnack- gfx90a:xnack+ gfx90a:xnack-)
-    set(NON_MHA_TARGETS ${NON_XDL_TARGETS} gfx908:xnack- gfx908:xnack+ gfx908 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1170 gfx1171 gfx11-7-generic gfx1200 gfx1201 gfx11-generic gfx12-generic gfx1250 gfx1250-strict)
+    set(NON_MHA_TARGETS ${NON_XDL_TARGETS} gfx908:xnack- gfx908:xnack+ gfx908 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1170 gfx1171 gfx11-7-generic gfx1200 gfx1201 gfx11-generic gfx12-generic gfx1250 gfx1250-strict gfx1251)
     set(NON_MX_TARGETS ${NON_XDL_TARGETS} gfx908:xnack- gfx908:xnack+ gfx90a:xnack+ gfx90a:xnack- gfx908 gfx90a gfx942 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1170 gfx1171 gfx11-7-generic gfx1200 gfx1201 gfx11-generic gfx12-generic)
     set(NON_F8_TARGETS ${NON_XDL_TARGETS} gfx908:xnack- gfx908:xnack+ gfx90a:xnack+ gfx90a:xnack- gfx908 gfx90a gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1170 gfx1171 gfx11-7-generic gfx11-generic)
+    # gfx117 (gfx1170/gfx1171) supports OCP FP8 via WMMA; keep them out of NON_F8_TARGETS for WMMA-only paths
+    set(NON_WMMA_F8_TARGETS ${NON_XDL_TARGETS} gfx908:xnack- gfx908:xnack+ gfx90a:xnack+ gfx90a:xnack- gfx908 gfx90a gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx11-generic)
 
     message(DEBUG "remaining instances: ${ARGN}")
     #only continue if there are some source files left on the list
@@ -171,15 +173,23 @@ function(add_instance_library INSTANCE_NAME)
             #only build the fp8 gemm instances for gfx90a if the build argument is set, otherwise only build for gfx942/gfx950 and gfx1200/gfx1201
             if(NOT CK_USE_FP8_ON_UNSUPPORTED_ARCH)
                 if(source_name MATCHES "gemm_xdl_universal|gemm_multiply_multiply|gemm_universal_preshuffle|gemm_blockscale" AND source_name MATCHES "_f8_")
-                    list(REMOVE_ITEM INST_TARGETS ${NON_F8_TARGETS})
+                    if(source_name MATCHES "_wmma")
+                        list(REMOVE_ITEM INST_TARGETS ${NON_WMMA_F8_TARGETS})
+                    else()
+                        list(REMOVE_ITEM INST_TARGETS ${NON_F8_TARGETS})
+                    endif()
                 endif()
             else()
                 if(source_name MATCHES "gemm_xdl_universal|gemm_multiply_multiply|gemm_universal_preshuffle|gemm_blockscale" AND source_name MATCHES "_f8_")
-                    list(REMOVE_ITEM INST_TARGETS ${NON_F8_TARGETS})
+                    if(source_name MATCHES "_wmma")
+                        list(REMOVE_ITEM INST_TARGETS ${NON_WMMA_F8_TARGETS})
+                    else()
+                        list(REMOVE_ITEM INST_TARGETS ${NON_F8_TARGETS})
+                    endif()
                 endif()
             endif()
             if(source_name MATCHES "gemm_wmma_universal" AND source_name MATCHES "f8")
-                list(FILTER INST_TARGETS INCLUDE REGEX "gfx12")
+                list(FILTER INST_TARGETS INCLUDE REGEX "gfx12|gfx117|gfx11-7-generic")
             endif()
             set(offload_targets)
             foreach(target IN LISTS INST_TARGETS)
@@ -253,6 +263,25 @@ set(CK_DEVICE_CONV_INSTANCES)
 set(CK_DEVICE_MHA_INSTANCES)
 set(CK_DEVICE_CONTRACTION_INSTANCES)
 set(CK_DEVICE_REDUCTION_INSTANCES)
+
+set(BUILD_DEVICE_OTHER_LIB TRUE)
+set(BUILD_DEVICE_GEMM_LIB TRUE)
+set(BUILD_DEVICE_CONV_LIB TRUE)
+set(BUILD_DEVICE_MHA_LIB TRUE)
+set(BUILD_DEVICE_CONTRACTION_LIB TRUE)
+set(BUILD_DEVICE_REDUCTION_LIB TRUE)
+if(MIOPEN_REQ_LIBS_ONLY OR HIPTENSOR_REQ_LIBS_ONLY)
+    set(BUILD_DEVICE_GEMM_LIB FALSE)
+    set(BUILD_DEVICE_MHA_LIB FALSE)
+    if(NOT MIOPEN_REQ_LIBS_ONLY)
+        set(BUILD_DEVICE_CONV_LIB FALSE)
+    endif()
+    if(NOT HIPTENSOR_REQ_LIBS_ONLY)
+        set(BUILD_DEVICE_OTHER_LIB FALSE)
+        set(BUILD_DEVICE_CONTRACTION_LIB FALSE)
+        set(BUILD_DEVICE_REDUCTION_LIB FALSE)
+    endif()
+endif()
 
 # Track convolution operations that are now split by layout
 set(layout_split_ops
@@ -418,25 +447,33 @@ FOREACH(subdir_path ${dir_list})
             set(add_inst 0)
         endif()
 
+        # Classify the target library before add_subdirectory so object libraries
+        # belonging to disabled umbrella libraries are not compiled and discarded.
+        if("${cmake_instance}" MATCHES "gemm")
+            set(instance_lib "GEMM")
+        elseif("${cmake_instance}" MATCHES "conv")
+            set(instance_lib "CONV")
+        elseif("${cmake_instance}" MATCHES "mha")
+            set(instance_lib "MHA")
+        elseif("${cmake_instance}" MATCHES "contr")
+            set(instance_lib "CONTRACTION")
+        elseif("${cmake_instance}" MATCHES "reduce")
+            set(instance_lib "REDUCTION")
+        else()
+            set(instance_lib "OTHER")
+        endif()
+
+        if(NOT BUILD_DEVICE_${instance_lib}_LIB)
+            set(add_inst 0)
+        endif()
+
         if((add_inst EQUAL 1))
             get_filename_component(target_dir ${subdir_path} NAME)
 
             if(NOT target_dir IN_LIST layout_split_ops)
                 add_subdirectory(${target_dir})
                 if (TARGET device_${target_dir}_instance)
-                    if("${cmake_instance}" MATCHES "gemm")
-                        list(APPEND CK_DEVICE_GEMM_INSTANCES $<TARGET_OBJECTS:device_${target_dir}_instance>)
-                    elseif("${cmake_instance}" MATCHES "conv")
-                        list(APPEND CK_DEVICE_CONV_INSTANCES $<TARGET_OBJECTS:device_${target_dir}_instance>)
-                    elseif("${cmake_instance}" MATCHES "mha")
-                        list(APPEND CK_DEVICE_MHA_INSTANCES $<TARGET_OBJECTS:device_${target_dir}_instance>)
-                    elseif("${cmake_instance}" MATCHES "contr")
-                        list(APPEND CK_DEVICE_CONTRACTION_INSTANCES $<TARGET_OBJECTS:device_${target_dir}_instance>)
-                    elseif("${cmake_instance}" MATCHES "reduce")
-                        list(APPEND CK_DEVICE_REDUCTION_INSTANCES $<TARGET_OBJECTS:device_${target_dir}_instance>)
-                    else()
-                        list(APPEND CK_DEVICE_OTHER_INSTANCES $<TARGET_OBJECTS:device_${target_dir}_instance>)
-                    endif()
+                    list(APPEND CK_DEVICE_${instance_lib}_INSTANCES $<TARGET_OBJECTS:device_${target_dir}_instance>)
                     message(DEBUG "add_instance_directory ${subdir_path}")
                 endif()
             endif()  # NOT IN_LIST check
@@ -452,7 +489,7 @@ ENDFOREACH()
 # These operations are now split by data layout for selective linking.
 # Each operation includes multiple layout subdirectories (gnhwc, nhwgc, etc.)
 
-if(NOT HIPTENSOR_REQ_LIBS_ONLY OR MIOPEN_REQ_LIBS_ONLY)
+if(BUILD_DEVICE_CONV_LIB)
     message(STATUS "Including layout-split convolution operations...")
 
     # 1D convolutions
@@ -544,7 +581,7 @@ endif()
 # End of Layout-Split Operations
 # =============================================================================
 
-if(CK_DEVICE_OTHER_INSTANCES AND (NOT MIOPEN_REQ_LIBS_ONLY OR HIPTENSOR_REQ_LIBS_ONLY))
+if(CK_DEVICE_OTHER_INSTANCES AND BUILD_DEVICE_OTHER_LIB)
         add_library(device_other_operations ${CK_DEVICE_OTHER_INSTANCES})
         add_library(composablekernels::device_other_operations ALIAS device_other_operations)
         set_target_properties(device_other_operations PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -580,7 +617,7 @@ if(CK_DEVICE_OTHER_INSTANCES AND (NOT MIOPEN_REQ_LIBS_ONLY OR HIPTENSOR_REQ_LIBS
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/composable_kernel
         )
 endif()
-if(CK_DEVICE_GEMM_INSTANCES AND NOT MIOPEN_REQ_LIBS_ONLY AND NOT HIPTENSOR_REQ_LIBS_ONLY)
+if(CK_DEVICE_GEMM_INSTANCES AND BUILD_DEVICE_GEMM_LIB)
         add_library(device_gemm_operations ${CK_DEVICE_GEMM_INSTANCES})
         add_library(composablekernels::device_gemm_operations ALIAS device_gemm_operations)
         target_compile_features(device_gemm_operations PUBLIC)
@@ -602,7 +639,7 @@ if(CK_DEVICE_GEMM_INSTANCES AND NOT MIOPEN_REQ_LIBS_ONLY AND NOT HIPTENSOR_REQ_L
         )
 endif()
 
-if(CK_DEVICE_MHA_INSTANCES AND NOT MIOPEN_REQ_LIBS_ONLY AND NOT HIPTENSOR_REQ_LIBS_ONLY AND BUILD_MHA_LIB)
+if(CK_DEVICE_MHA_INSTANCES AND BUILD_DEVICE_MHA_LIB AND BUILD_MHA_LIB)
         set(gpu_list ${INST_TARGETS})
         if(gpu_list MATCHES "gfx94" OR gpu_list MATCHES "gfx90a" OR gpu_list MATCHES "gfx95")
             add_library(device_mha_operations ${CK_DEVICE_MHA_INSTANCES})
@@ -624,7 +661,7 @@ if(CK_DEVICE_MHA_INSTANCES AND NOT MIOPEN_REQ_LIBS_ONLY AND NOT HIPTENSOR_REQ_LI
             )
         endif()
 endif()
-if(CK_DEVICE_CONTRACTION_INSTANCES AND (NOT MIOPEN_REQ_LIBS_ONLY OR HIPTENSOR_REQ_LIBS_ONLY))
+if(CK_DEVICE_CONTRACTION_INSTANCES AND BUILD_DEVICE_CONTRACTION_LIB)
         add_library(device_contraction_operations ${CK_DEVICE_CONTRACTION_INSTANCES})
         add_library(composablekernels::device_contraction_operations ALIAS device_contraction_operations)
         target_compile_features(device_contraction_operations PUBLIC)
@@ -646,7 +683,7 @@ if(CK_DEVICE_CONTRACTION_INSTANCES AND (NOT MIOPEN_REQ_LIBS_ONLY OR HIPTENSOR_RE
             DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/composable_kernel
         )
 endif()
-if(CK_DEVICE_REDUCTION_INSTANCES AND (NOT MIOPEN_REQ_LIBS_ONLY OR HIPTENSOR_REQ_LIBS_ONLY))
+if(CK_DEVICE_REDUCTION_INSTANCES AND BUILD_DEVICE_REDUCTION_LIB)
         add_library(device_reduction_operations ${CK_DEVICE_REDUCTION_INSTANCES})
         add_library(composablekernels::device_reduction_operations ALIAS device_reduction_operations)
         target_compile_features(device_reduction_operations PUBLIC)
@@ -676,7 +713,7 @@ endif()
 # Conditional on MIOPEN_REQ_LIBS_ONLY to include only required layouts or all layouts
 
 # Create device_conv_operations from CK_DEVICE_CONV_INSTANCES (like the old approach)
-if(CK_DEVICE_CONV_INSTANCES AND (NOT HIPTENSOR_REQ_LIBS_ONLY OR MIOPEN_REQ_LIBS_ONLY))
+if(CK_DEVICE_CONV_INSTANCES AND BUILD_DEVICE_CONV_LIB)
     add_library(device_conv_operations ${CK_DEVICE_CONV_INSTANCES})
     add_library(composablekernels::device_conv_operations ALIAS device_conv_operations)
     target_compile_features(device_conv_operations PUBLIC)
@@ -766,14 +803,7 @@ if(NOT MIOPEN_REQ_LIBS_ONLY AND NOT HIPTENSOR_REQ_LIBS_ONLY)
     message(STATUS "Created top-level device_operations interface library")
 endif()
 
-# =============================================================================
-# Header Installation
-# =============================================================================
-
-set(DEV_OPS_INC_DIRS
-    ${PROJECT_SOURCE_DIR}/include/ck/
-    ${PROJECT_SOURCE_DIR}/library/include/ck/
-)
-rocm_install(DIRECTORY ${DEV_OPS_INC_DIRS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ck)
+# The CK headers are installed from the top-level CMakeLists.txt, so they are also
+# installed when no instance libraries are built (CK_HEADERS_ONLY).
 
 # =============================================================================

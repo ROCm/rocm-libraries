@@ -9,6 +9,7 @@ is merged and applies relevant changes to the corresponding sub-repositories usi
 
 - Uses the merge commit of the monorepo PR to extract subtree changes.
 - Generates patch files per changed subtree.
+- Reads the public mirror commit message directly from the source commit object.
 - Skips a mirror that already contains the exact provenance commit.
 - Applies each patch strictly, then falls back to a three-way merge for drifted context.
 - Records provenance even when the patch content is already present in the mirror.
@@ -18,13 +19,13 @@ is merged and applies relevant changes to the corresponding sub-repositories usi
 Arguments:
     --repo      : Full repository name (e.g., org/repo)
     --pr        : Pull request number
-    --subtrees  : A newline-separated list of subtree paths in category/name format (e.g., projects/rocBLAS)
+    --subtrees  : A newline-separated list of subtree paths in category/name format (e.g., projects/rocblas)
     --config    : OPTIONAL, path to the repos-config.json file
     --dry-run   : If set, will only log actions without making changes.
     --debug     : If set, enables detailed debug logging.
 
 Example Usage:
-    python pr_merge_sync_patches.py --repo ROCm/rocm-libraries --pr 123 --subtrees "$(printf 'projects/rocBLAS\nprojects/hipBLASLt\nshared/rocSPARSE')" --dry-run --debug
+    python pr_merge_sync_patches.py --repo ROCm/rocm-libraries --pr 123 --subtrees "$(printf 'projects/rocblas\nprojects/hipblaslt\nprojects/rocsparse')" --dry-run --debug
 """
 
 import argparse
@@ -75,15 +76,15 @@ def parse_arguments(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 def get_subtree_info(config: List[RepoEntry], subtrees: List[str]) -> List[RepoEntry]:
-    """Return config entries matching the given subtrees in category/name format."""
+    """Return configured entries, rejecting every unknown requested subtree."""
     requested = set(subtrees)
     matched = [
         entry for entry in config if f"{entry.category}/{entry.name}" in requested
     ]
     missing = requested - {f"{e.category}/{e.name}" for e in matched}
     if missing:
-        logger.warning(
-            f"Some subtrees not found in config: {', '.join(sorted(missing))}"
+        raise RuntimeError(
+            f"Requested subtrees are not configured: {', '.join(sorted(missing))}"
         )
     return matched
 
@@ -190,28 +191,14 @@ def _has_staged_changes(repo_path: Path) -> bool:
     return bool(_run_git(["diff", "--cached", "--name-only"], cwd=repo_path))
 
 
-def _extract_commit_message_from_patch(patch_path: Path) -> str:
-    """Extract and clean the original commit message from the patch file,
-    removing '[PATCH]' and trailing PR references like (#NN) from the title."""
-    with open(patch_path, "r", encoding="utf-8") as f:
-        lines = f.readlines()
-    commit_msg_lines = []
-    in_msg = False
-    for line in lines:
-        if line.startswith("Subject: "):
-            subject = line[len("Subject: ") :].strip()
-            # Remove leading "[PATCH]" if present
-            if subject.startswith("[PATCH]"):
-                subject = subject[len("[PATCH]") :].strip()
-            # Remove trailing PR refs like (#NN)
-            subject = re.sub(r"\s*\(#\d+\)$", "", subject)
-            commit_msg_lines.append(subject + "\n")
-            in_msg = True
-        elif in_msg:
-            if line.startswith("---"):
-                break
-            commit_msg_lines.append(line)
-    return "".join(commit_msg_lines).strip()
+def _read_source_commit_message(
+    merge_sha: str, source_repo_path: Optional[Path] = None
+) -> str:
+    """Read the source commit message and remove its destination-ambiguous PR suffix."""
+    message = _run_git(["log", "-1", "--format=%B", merge_sha], cwd=source_repo_path)
+    subject, separator, body = message.partition("\n")
+    subject = re.sub(r"\s*\(#\d+\)$", "", subject)
+    return subject + (separator + body if separator else "")
 
 
 def _format_commit_message(
@@ -241,7 +228,7 @@ def _commit_changes(
 
 def _set_authenticated_remote(repo_path: Path, repo_url: str) -> None:
     """Set the push URL to use the GitHub App token from GH_TOKEN env."""
-    token = os.environ["GH_TOKEN"]
+    token = os.getenv("GH_TOKEN")
     if not token:
         raise RuntimeError("GH_TOKEN environment variable is not set")
     remote_url = f"https://x-access-token:{token}@github.com/{repo_url}.git"
@@ -369,6 +356,7 @@ def apply_patch_to_subrepo(
     author_name: str,
     author_email: str,
     merge_sha: str,
+    original_commit_msg: str,
     dry_run: bool = False,
 ) -> None:
     """Synchronize one patch into its mirror with provenance and attribution.
@@ -400,7 +388,6 @@ def apply_patch_to_subrepo(
                 f"Patch content for {entry.url} is already present; "
                 "recording provenance with an empty commit"
             )
-        original_commit_msg = _extract_commit_message_from_patch(patch_path)
         commit_msg = _format_commit_message(
             monorepo_url, monorepo_pr, merge_sha, original_commit_msg
         )
@@ -418,6 +405,47 @@ def apply_patch_to_subrepo(
         )
 
 
+def sync_pull_request(
+    client: GitHubCLIClient,
+    config: List[RepoEntry],
+    repo: str,
+    pr_number: int,
+    subtrees: List[str],
+    *,
+    expected_merge_sha: Optional[str] = None,
+    dry_run: bool = False,
+) -> None:
+    """Synchronize one merged pull request to its requested subrepositories."""
+    relevant_subtrees = get_subtree_info(config, subtrees)
+    merge_sha = client.get_squash_merge_commit(repo, pr_number)
+    if not merge_sha:
+        raise RuntimeError(f"PR #{pr_number} has no merged commit SHA")
+    if expected_merge_sha and merge_sha != expected_merge_sha:
+        raise RuntimeError(
+            f"PR #{pr_number} resolved to {merge_sha}, expected {expected_merge_sha}"
+        )
+    logger.debug(f"Merge commit for PR #{pr_number} in {repo}: {merge_sha}")
+    original_commit_msg = _read_source_commit_message(merge_sha)
+    author_name, author_email = resolve_patch_author(client, repo, pr_number)
+    for entry in relevant_subtrees:
+        prefix = f"{entry.category}/{entry.name}"
+        logger.debug(f"Processing subtree {prefix}")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            patch_file = Path(tmpdir) / f"{entry.name}.patch"
+            generate_patch(prefix, merge_sha, patch_file)
+            apply_patch_to_subrepo(
+                entry,
+                repo,
+                pr_number,
+                patch_file,
+                author_name,
+                author_email,
+                merge_sha,
+                original_commit_msg,
+                dry_run,
+            )
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     """Main function to apply patches to sub-repositories."""
     args = parse_arguments(argv)
@@ -425,26 +453,14 @@ def main(argv: Optional[List[str]] = None) -> None:
     client = GitHubCLIClient()
     config = load_repo_config(args.config)
     subtrees = [line.strip() for line in args.subtrees.splitlines() if line.strip()]
-    relevant_subtrees = get_subtree_info(config, subtrees)
-    merge_sha = client.get_squash_merge_commit(args.repo, args.pr)
-    logger.debug(f"Merge commit for PR #{args.pr} in {args.repo}: {merge_sha}")
-    for entry in relevant_subtrees:
-        prefix = f"{entry.category}/{entry.name}"
-        logger.debug(f"Processing subtree {prefix}")
-        with tempfile.TemporaryDirectory() as tmpdir:
-            patch_file = Path(tmpdir) / f"{entry.name}.patch"
-            generate_patch(prefix, merge_sha, patch_file)
-            author_name, author_email = resolve_patch_author(client, args.repo, args.pr)
-            apply_patch_to_subrepo(
-                entry,
-                args.repo,
-                args.pr,
-                patch_file,
-                author_name,
-                author_email,
-                merge_sha,
-                args.dry_run,
-            )
+    sync_pull_request(
+        client,
+        config,
+        args.repo,
+        args.pr,
+        subtrees,
+        dry_run=args.dry_run,
+    )
 
 
 if __name__ == "__main__":

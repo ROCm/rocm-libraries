@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "ck_tile/core/arch/arch.hpp"
 #include "ck_tile/core/arch/utility.hpp"
 #include "ck_tile/core/algorithm/space_filling_curve.hpp"
 #include "ck_tile/core/config.hpp"
@@ -682,15 +683,14 @@ struct tile_scatter_gather
         });
     }
 
-    // TODO: currently async load only implemented in inline asm
+    // Each issue writes LDS at p_data_ + size_per_buf + size_per_wave * warp_id + k *
+    // size_per_issue (k counts the preceding issues that advanced the destination).
     template <typename LdsTileWindow_,
               index_t i_access_unsupport_ = -1,
-              bool oob_conditional_check  = true,
-              bool pre_nop                = false>
+              bool oob_conditional_check  = true>
     CK_TILE_DEVICE auto async_load_raw(LdsTileWindow_&& lds_tile,
                                        number<i_access_unsupport_>          = {},
-                                       bool_constant<oob_conditional_check> = {},
-                                       bool_constant<pre_nop>               = {}) const
+                                       bool_constant<oob_conditional_check> = {}) const
     {
         using LdsTileWindow = remove_cvref_t<LdsTileWindow_>;
         // using LdsTensorView = typename LdsTileWindow::BottomTensorView;
@@ -717,9 +717,9 @@ struct tile_scatter_gather
                 sizeof(LdsDataType) -
             size_per_buf;
 
-        const index_t m0_init_value = size_per_buf + size_per_wave * get_warp_id();
-        m0_set_with_memory(
-            amd_wave_read_first_lane(m0_init_value)); // This should be wave independent
+        const index_t lds_init_offset = size_per_buf + size_per_wave * get_warp_id();
+        // Byte offset of the current issue's LDS destination; must be wave uniform.
+        index_t lds_offset = amd_wave_read_first_lane(lds_init_offset);
 
         using Traits = load_store_traits;
 
@@ -736,17 +736,13 @@ struct tile_scatter_gather
             auto bottom_tensor_thread_coord  = pre_computed_coords_[iCoord][I1];
 
             static_for<0, NumAccessPerCoord, 1>{}([&](auto iCoordAccess) {
-                constexpr auto iAccess  = number<iCoord * NumAccessPerCoord + iCoordAccess>{};
-                constexpr auto pre_nop_ = [&]() {
-                    if constexpr(pre_nop && iCoord == 0 && iCoordAccess == 0)
-                        return bool_constant<true>{};
-                    else
-                        return bool_constant<false>{};
-                }();
+                constexpr auto iAccess = number<iCoord * NumAccessPerCoord + iCoordAccess>{};
 
                 constexpr auto idx_ys_start = SFC_Ys::get_index(iAccess);
                 constexpr auto idx_gather   = get_gather_index(idx_ys_start);
                 const auto page_offset      = page_idx_[idx_gather];
+                auto* smem_issue =
+                    reinterpret_cast<LdsDataType*>(reinterpret_cast<char*>(smem) + lds_offset);
 
                 // read from bottom tensor
                 if constexpr(kUseGlobalLoad_)
@@ -763,22 +759,24 @@ struct tile_scatter_gather
                     const auto* addr = base_ptr + total_offset;
                     // global_load_lds takes a byte address; addr (const DataType*)
                     // converts implicitly to const void*, no explicit cast needed.
-                    async_global_load_lds_dwordxn<vector_size>(smem, addr, pre_nop_);
+                    async_global_load_lds_dwordxn<vector_size>(smem_issue, addr);
+#if CK_TILE_HAS_ASYNCMARK
+                    asyncmark();
+#endif
                 }
                 else if constexpr(std::is_same_v<ValidArray, std::nullptr_t>)
                 {
                     get_bottom_tensor_view().template async_get_vectorized_elements_raw<vector_t>(
-                        smem, bottom_tensor_thread_coord, page_offset, 0, pre_nop_);
+                        smem_issue, bottom_tensor_thread_coord, page_offset, 0);
                 }
                 else
                 {
                     get_bottom_tensor_view().template async_get_vectorized_elements_raw<vector_t>(
-                        smem,
+                        smem_issue,
                         bottom_tensor_thread_coord,
                         page_offset,
                         valids_[idx_gather],
-                        0,
-                        pre_nop_);
+                        0);
                 }
 
                 // move thread coordinate
@@ -797,7 +795,7 @@ struct tile_scatter_gather
                     move_window_adaptor_and_bottom_tensor_thread_coordinate(
                         window_adaptor_thread_coord, bottom_tensor_thread_coord, idx_diff_ps_ys);
 
-                    m0_inc_with_memory(size_per_issue);
+                    lds_offset += size_per_issue;
                 }
             });
         });
@@ -835,6 +833,13 @@ struct tile_scatter_gather
 
             auto window_adaptor_warp_coord = pre_computed_warp_coords_[iCoord][I0];
             auto bottom_tensor_warp_coord  = pre_computed_warp_coords_[iCoord][I1];
+#if defined(__gfx125__)
+            // gfx1250 async global->LDS loads take a per-lane LDS address (gfx950 takes a
+            // per-wave one), and the LDS tile is not gathered: its coordinate follows the thread
+            // and steps through every Y, including the gather dimensions.
+            auto lds_window_adaptor_coord = pre_computed_coords_[iCoord][I0];
+            auto lds_bottom_tensor_coord  = pre_computed_coords_[iCoord][I1];
+#endif
 
             static_for<0, NumAccessPerCoord, 1>{}([&](auto iCoordAccess) {
                 constexpr auto iAccess = number<iCoord * NumAccessPerCoord + iCoordAccess>{};
@@ -859,8 +864,13 @@ struct tile_scatter_gather
                 }();
 
                 // Use precomputed window origin & tensor descriptor
+#if defined(__gfx125__)
+                auto lds_bottom_tensor_thread_idx =
+                    window_origin + lds_window_adaptor_coord.get_bottom_index();
+#else
                 auto lds_bottom_tensor_thread_idx =
                     window_origin + window_adaptor_warp_coord.get_bottom_index();
+#endif
                 const auto lds_coord =
                     make_tensor_coordinate(tensor_descriptor, lds_bottom_tensor_thread_idx);
 
@@ -869,11 +879,32 @@ struct tile_scatter_gather
                                                      lds_coord.get_offset() / Traits::PackedSize +
                                                      lds_ys_offset / Traits::PackedSize;
 
+#if defined(__gfx125__)
+                // The DRAM address of a gathered row comes from page_idx_, so the gather
+                // dimensions must not add to the static Y offset of the DRAM access (they still
+                // do for the LDS address above).
+                constexpr auto dram_idx_ys_offset = [&]() {
+                    constexpr auto idx_off_ys = SFC_Ys::get_step_between(number<0>{}, iAccess);
+                    constexpr auto idx_off_ys_scatter = generate_array(
+                        [&](auto i) {
+                            return is_gather_dim(i) ? index_t{0} : index_t{idx_off_ys[i]};
+                        },
+                        number<NDimY>{});
+                    constexpr auto adapter_ys_offset = make_tensor_adaptor_coordinate(
+                        StaticTileDistribution_{}.get_ps_ys_to_xs_adaptor(),
+                        container_concat(array<index_t, NDimP>{0},
+                                         to_array<index_t, NDimY>(idx_off_ys_scatter)));
+                    return adapter_ys_offset.get_bottom_index();
+                }();
+#else
+                constexpr auto dram_idx_ys_offset = idx_ys_offset;
+#endif
                 const auto dram_ys_offset = [&]() {
                     if constexpr(static_move_ys)
                     {
                         const auto coord_ys_offset = make_tensor_coordinate(
-                            this->get_bottom_tensor_view().get_tensor_descriptor(), idx_ys_offset);
+                            this->get_bottom_tensor_view().get_tensor_descriptor(),
+                            dram_idx_ys_offset);
                         return coord_ys_offset.get_offset();
                     }
                     else
@@ -927,6 +958,16 @@ struct tile_scatter_gather
                     if constexpr(!static_move_ys)
                         move_window_adaptor_and_bottom_tensor_thread_coordinate(
                             window_adaptor_warp_coord, bottom_tensor_warp_coord, idx_diff_ps_ys);
+#if defined(__gfx125__)
+                    if constexpr(!static_move_ys)
+                    {
+                        constexpr auto lds_idx_diff_ps_ys = container_concat(
+                            generate_tuple([&](auto) { return number<0>{}; }, number<NDimP>{}),
+                            idx_diff_ys);
+                        move_window_adaptor_and_bottom_tensor_thread_coordinate(
+                            lds_window_adaptor_coord, lds_bottom_tensor_coord, lds_idx_diff_ps_ys);
+                    }
+#endif
                 }
             });
         });

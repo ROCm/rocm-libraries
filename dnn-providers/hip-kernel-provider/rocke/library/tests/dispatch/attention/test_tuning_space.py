@@ -35,7 +35,7 @@ from dispatch.attention.axes import (
     KNOWN_WRONG_KNOBS,
     tuning_axes,
 )
-from dispatch.attention.common import _problem
+from dispatch.attention.common import attention_problem
 from dispatch.attention.dense_rules import (
     dense_axes_for,
     resolve_dense_num_persistent,
@@ -48,6 +48,7 @@ from dispatch.attention.unified_rules import (
     unified_space,
 )
 from rocke.core.arch import ArchTarget
+from rocke.dispatch.core import PinRefused
 from kernels.common.attention_unified import (
     _num_segments,
     _tiled_2d_impl,
@@ -168,8 +169,20 @@ class TestTuningSpace(unittest.TestCase):
             seqlen_k=4096,
         )
         # waves_per_eu (5) x kv_cache_policy ("stream" or "all") x
-        # use_kv_lds_swizzle x use_wave_page_id_load.
+        # use_kv_lds_swizzle x use_wave_page_id_load x use_scalar_reduce.
+        self.assertEqual(len(specs), 80)
+
+    def test_3d_space_drops_use_scalar_reduce_above_64_segments(self):
+        specs = _sampled(
+            "attention_gfx950_u3d_splitkv_seg128_t1xb",
+            256,
+            seqlen_q=1,
+            seqlen_k=8192,
+        )
+        # waves_per_eu (5) x kv_cache_policy (2) x use_kv_lds_swizzle (2) x
+        # use_wave_page_id_load (2); use_scalar_reduce is gated to seg <= 64.
         self.assertEqual(len(specs), 40)
+        self.assertFalse(any(s.reduce_spec.use_scalar_reduce for s in specs))
 
     def test_3d_space_drops_kv_lds_swizzle_at_head_size_192(self):
         """24 chunks per K/V row: the XOR swizzle would leave the row."""
@@ -187,46 +200,53 @@ class TestTuningSpace(unittest.TestCase):
                 self.assertTrue(specs)
                 self.assertFalse(any(s.kernel_spec.use_kv_lds_swizzle for s in specs))
 
-    def test_3d_cache_policy_base_follows_the_problem(self):
+    # One test per arch, so the two halves of the sweep can run on different
+    # CI shards.
+    def test_3d_cache_policy_base_follows_the_problem_on_gfx950(self):
+        self._check_3d_cache_policy_base_follows_the_problem("gfx950")
+
+    def test_3d_cache_policy_base_follows_the_problem_on_gfx942(self):
+        self._check_3d_cache_policy_base_follows_the_problem("gfx942")
+
+    def _check_3d_cache_policy_base_follows_the_problem(self, arch: str):
         """The 3D builder resolves the K/V cache policy per problem
         (``_kv_cache_policy_3d``): restating it names the default kernel, the
         other value stays reachable, and every id records the policy built."""
-        for arch in ("gfx950", "gfx942"):
-            # Decode streams K/V past the caches only when it exceeds the
-            # last-level cache (64 x 4096 tokens x 8 heads here, not 1 x 4096).
-            for seqlen_q, batch, auto in (
-                (1, 64, "stream"),
-                (1, 1, "all"),
-                (1024, 1, "all"),
-            ):
-                with self.subTest(arch=arch, seqlen_q=seqlen_q, batch=batch):
-                    prefix = f"attention_{arch}_u3d_splitkv_seg64_t1xb"
-                    kw = dict(arch=arch, batch=batch, seqlen_q=seqlen_q, seqlen_k=4096)
-                    specs = _sampled(prefix, 1000, **kw)
-                    kernels = {repr(s.kernel_spec) for s in specs}
-                    self.assertEqual(len(kernels), len(specs))
+        # Decode streams K/V past the caches only when it exceeds the
+        # last-level cache (64 x 4096 tokens x 8 heads here, not 1 x 4096).
+        for seqlen_q, batch, auto in (
+            (1, 64, "stream"),
+            (1, 1, "all"),
+            (1024, 1, "all"),
+        ):
+            with self.subTest(arch=arch, seqlen_q=seqlen_q, batch=batch):
+                prefix = f"attention_{arch}_u3d_splitkv_seg64_t1xb"
+                kw = dict(arch=arch, batch=batch, seqlen_q=seqlen_q, seqlen_k=4096)
+                specs = _sampled(prefix, 1000, **kw)
+                kernels = {(repr(s.kernel_spec), repr(s.reduce_spec)) for s in specs}
+                self.assertEqual(len(kernels), len(specs))
+                self.assertEqual(
+                    {s.kernel_spec.kv_cache_policy for s in specs},
+                    {"stream", "all"},
+                )
+                for s in specs:
                     self.assertEqual(
-                        {s.kernel_spec.kv_cache_policy for s in specs},
-                        {"stream", "all"},
+                        dict(s.knobs)["kv_cache_policy"],
+                        s.kernel_spec.kv_cache_policy,
                     )
-                    for s in specs:
-                        self.assertEqual(
-                            dict(s.knobs)["kv_cache_policy"],
-                            s.kernel_spec.kv_cache_policy,
-                        )
-                    candidate, req, _ = _specs_for(prefix, n=1, **kw)
-                    default = tuning_spec_with_knobs(req, candidate.spec_id, {})
-                    self.assertEqual(default.kernel_spec.kv_cache_policy, auto)
-                    others = {k: v for k, v in default.knobs if k != "kv_cache_policy"}
-                    restated = tuning_spec_with_knobs(
-                        req, candidate.spec_id, {**others, "kv_cache_policy": auto}
+                candidate, req, _ = _specs_for(prefix, n=1, **kw)
+                default = tuning_spec_with_knobs(req, candidate.spec_id, {})
+                self.assertEqual(default.kernel_spec.kv_cache_policy, auto)
+                others = {k: v for k, v in default.knobs if k != "kv_cache_policy"}
+                restated = tuning_spec_with_knobs(
+                    req, candidate.spec_id, {**others, "kv_cache_policy": auto}
+                )
+                self.assertEqual(restated.tuning_id, default.tuning_id)
+                for policy in ("stream", "all"):
+                    pinned = tuning_spec_with_knobs(
+                        req, candidate.spec_id, {"kv_cache_policy": policy}
                     )
-                    self.assertEqual(restated.tuning_id, default.tuning_id)
-                    for policy in ("stream", "all"):
-                        pinned = tuning_spec_with_knobs(
-                            req, candidate.spec_id, {"kv_cache_policy": policy}
-                        )
-                        self.assertEqual(pinned.kernel_spec.kv_cache_policy, policy)
+                    self.assertEqual(pinned.kernel_spec.kv_cache_policy, policy)
 
     def test_3d_auto_segment_variant_defaults_to_the_dispatched_spec(self):
         """At the dispatcher's tile, an auto-segment variant's default spec is
@@ -250,7 +270,7 @@ class TestTuningSpace(unittest.TestCase):
                     seqlen_k=seqlen_k,
                     num_cus=cus[arch],
                 )
-                problem = _problem(_request(**kw))
+                problem = attention_problem(_request(**kw))
                 want = _tiled_3d_spec_from_problem(problem, arch)
                 tile = want.tile_size // problem.block_size
                 prefix = f"attention_{arch}_u3d_splitkv_segauto_t{tile}xb"
@@ -262,7 +282,7 @@ class TestTuningSpace(unittest.TestCase):
         prefix = "attention_gfx950_u3d_splitkv_segauto_t1xb"
         kw = dict(batch=16, seqlen_q=1, seqlen_k=8192, num_cus=256)
         candidate, req, _ = _specs_for(prefix, n=1, **kw)
-        rule = _num_segments(_problem(req), "gfx950")
+        rule = _num_segments(attention_problem(req), "gfx950")
         default = tuning_spec_with_knobs(req, candidate.spec_id, {})
         self.assertEqual(dict(default.knobs)["num_segments"], rule)
         self.assertEqual(default.kernel_spec.num_segments, rule)
@@ -276,7 +296,7 @@ class TestTuningSpace(unittest.TestCase):
             )
         # The same knobs on a device where the rule splits differently.
         _c, smaller, _ = _specs_for(prefix, n=1, **{**kw, "num_cus": 128})
-        self.assertNotEqual(_num_segments(_problem(smaller), "gfx950"), rule)
+        self.assertNotEqual(_num_segments(attention_problem(smaller), "gfx950"), rule)
         with self.assertRaisesRegex(ValueError, "split rule"):
             tuning_spec_with_knobs(smaller, candidate.spec_id, dict(default.knobs))
 
@@ -578,7 +598,7 @@ class TestBandTuning(unittest.TestCase):
             else dict(seqlen_q=2, seqlen_k=8192)
         )
         req = _request(**shape, **kw)
-        problem = _problem(req)
+        problem = attention_problem(req)
         return problem, list(islice(iter_tuning_specs(req, variant), 3))
 
     def test_specs_carry_the_requested_band(self):
@@ -652,7 +672,7 @@ class TestGfx950UnifiedLegality(unittest.TestCase):
         au._RESOLVED_ATTENTION_ARCH = "gfx950"  # conftest restores it
         for spec_id, shape, knobs in cases:
             with self.subTest(spec_id=spec_id, knobs=knobs):
-                problem = _problem(_request(**shape))
+                problem = attention_problem(_request(**shape))
                 space = unified_space(_gfx950_variant(spec_id))
                 spec = space.build(problem, {**space.fixed(problem), **knobs})
                 ir = lower_kernel_to_llvm(
@@ -670,7 +690,7 @@ class TestGfx950UnifiedLegality(unittest.TestCase):
             nhead_q=16, nhead_k=2, seqlen_q=1, seqlen_k=8192, kv_block_size=64
         )
         variant = _gfx950_variant("gfx950_u2d_narrow_nw1_mw16_t4xb_llvm")
-        spec, why = canonicalize_tuning_spec(_problem(req), variant, {})
+        spec, why = canonicalize_tuning_spec(attention_problem(req), variant, {})
         self.assertIsNone(spec)
         self.assertIn("LDS budget", why)
         auto = attention_tuning_spec(req, variant.spec_id)
@@ -684,7 +704,11 @@ class TestGfx950UnifiedLegality(unittest.TestCase):
     def test_padded_k_with_aliased_q_is_refused(self):
         req = _request(mask_type=1, kv_block_size=64)
         spec_id = "gfx950_u2d_transposed32_nw2_mw32_t2xb_llvm"
-        with self.assertRaisesRegex(ValueError, "aliased Q"):
+        with self.assertRaisesRegex(
+            ValueError,
+            "KQ LDS pad failed - use_q_reread=False, use_q_direct_reg=False, "
+            "expected one of them True",
+        ):
             tuning_spec_with_knobs(req, spec_id, _KQ_PAD)
         reread = tuning_spec_with_knobs(req, spec_id, {**_KQ_PAD, "use_q_reread": True})
         self.assertTrue(reread.kernel_spec.use_kq_lds_pad)
@@ -692,17 +716,40 @@ class TestGfx950UnifiedLegality(unittest.TestCase):
     def test_a_pad_the_kernel_lays_out_as_none_names_the_unpadded_spec(self):
         req = _request(mask_type=1, kv_block_size=64)
         variant = _gfx950_variant("gfx950_u2d_transposed32_nw2_mw32_t2xb_hipcc")
-        unpadded, _why = canonicalize_tuning_spec(_problem(req), variant, {})
+        unpadded, _why = canonicalize_tuning_spec(attention_problem(req), variant, {})
         for halves in (8, 16, 24, 32):
             with self.subTest(halves=halves):
                 padded, why = canonicalize_tuning_spec(
-                    _problem(req),
+                    attention_problem(req),
                     variant,
                     {"use_kq_lds_pad": True, "kq_lds_pad_halves": halves},
                 )
                 self.assertIsNotNone(padded, why)
                 self.assertEqual(padded.tuning_id, unpadded.tuning_id)
                 self.assertEqual(padded.knobs, ())
+
+    def test_a_zero_width_pad_names_the_unpadded_spec(self):
+        # Single K with Q re-read lays out any pad of nonzero width; a zero
+        # width lays out none, so the pin is the unpadded kernel's id, and a
+        # stored id for those knobs that is not that id is refused on replay.
+        req = _request(mask_type=1, kv_block_size=64)
+        spec_id = "gfx950_u2d_transposed32_nw2_mw32_t2xb_llvm"
+        single_k = {"use_k_single_buffer": True, "use_q_reread": True}
+        zero_width_knobs = {**single_k, "use_kq_lds_pad": True, "kq_lds_pad_halves": 0}
+        unpadded = tuning_spec_with_knobs(req, spec_id, single_k)
+        zero_width = tuning_spec_with_knobs(req, spec_id, zero_width_knobs)
+        self.assertEqual(zero_width.tuning_id, unpadded.tuning_id)
+        self.assertEqual(dict(zero_width.knobs), single_k)
+
+        stem = unpadded.tuning_id.split("@")[0]
+        with self.assertRaises(PinRefused) as refused:
+            attention_tuning_spec(
+                req, spec_id, tuning_id=f"{stem}@{'0' * 16}", knobs=zero_width_knobs
+            )
+        self.assertIn(
+            f"tuning_knobs canonicalize to tuning_id '{unpadded.tuning_id}'",
+            str(refused.exception),
+        )
 
     def test_offered_pads_are_laid_out_and_never_alias_q(self):
         shape = dict(mask_type=1, kv_block_size=64)
@@ -1074,7 +1121,11 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
                 _gfx942_request(sliding_window=512),
             )
         )
-        missing = _dense_swept_fields("gfx942") - changed
+        # qk_lookahead needs KDB, VPF, the diagonal split, lds_row_pad 0,
+        # block_m 256 and the xcd_local decode together, more than the one
+        # prerequisite a production point pairs; the full sweep and an
+        # explicit knob pin reach it.
+        missing = _dense_swept_fields("gfx942") - changed - {"qk_lookahead"}
         self.assertFalse(missing, sorted(missing))
 
     def test_bf16_cfvst_kdb_vpf_sweep_and_explicit_selection(self):
@@ -1188,6 +1239,56 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
                 self.assertIn("defaults they are relative to", why)
                 self.assertIn(stored.tuning_id, why)
                 self.assertIn(fresh.tuning_id, why)
+
+    def test_default_off_qk_lookahead_keeps_pre_field_ids(self):
+        """qk_lookahead=False stays out of _dense_defaults and
+        attention_dense_cache_key (DEFAULT_OFF_DENSE_OPTIONS), so each gfx942 dense
+        tuning_id and spec_hash is the value it had before the field existed;
+        qk_lookahead=True enters the cache key."""
+        from dispatch.attention import gfx942_dense
+        from dispatch.attention.dense_rules import _dense_defaults
+        from kernels.common.attention_dense_spec import attention_dense_cache_key
+
+        req = _gfx942_request(dtype="bf16", seqlen_q=4096, seqlen_k=4096)
+        current = gfx942_dense._make_gfx942_attention_dense_candidate()
+        # Recorded on the tree before qk_lookahead existed.
+        pre_field = (
+            ("gfx942_dense", "dense_wpe2@97efb6b0becd94ce", "e9547e8c2e02d3dd"),
+            (
+                "gfx942_dense_qbminor",
+                "qbminor_wpe2@0e7770ce2f507d66",
+                "d3ee1355cc3f9d45",
+            ),
+            (
+                "gfx942_dense_persist_aot",
+                "persist_aot_wpe2@8ce457f8c40aa5ab",
+                "266ad3821685fdcc",
+            ),
+        )
+        for spec_id, want_tid, want_hash in pre_field:
+            with self.subTest(spec_id=spec_id):
+                tuning = attention_tuning_spec(req, spec_id)
+                self.assertFalse(tuning.kernel_spec.qk_lookahead)
+                dispatched = dispatch_attention(
+                    replace(req, algorithm=current.algorithm, spec_id=spec_id)
+                )
+                self.assertEqual(tuning.tuning_id, want_tid)
+                self.assertEqual(dispatched.kernel_id.spec_hash, want_hash)
+                defaults = dict(_dense_defaults(tuning.kernel_spec, frozenset()))
+                self.assertNotIn("qk_lookahead", defaults)
+                key_names = {
+                    name
+                    for name, _ in attention_dense_cache_key(
+                        tuning.kernel_spec, arch="gfx942"
+                    )[2]
+                }
+                self.assertNotIn("qk_lookahead", key_names)
+        base = attention_tuning_spec(req, "gfx942_dense").kernel_spec
+        on = replace(base, qk_lookahead=True)
+        self.assertIn(
+            "qk_lookahead",
+            {name for name, _ in attention_dense_cache_key(on, arch="gfx942")[2]},
+        )
 
     def test_diag_split_keeps_bf16_cfvst_axes_reachable(self):
         """A diagonal-split base keeps the CFVST axes the kernel accepts."""
@@ -1321,6 +1422,64 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
         self.assertEqual(replay.tuning_id, selected.tuning_id)
         self.assertEqual(replay.kernel_name(), name)
 
+    def test_qk_lookahead_explicit_pin_replays(self):
+        """qk_lookahead is reachable as a knob pin on gfx942_dense: the flag, its
+        prerequisites and the xcd_local decode it runs on. The pin replays, the
+        shipped default leaves it off. The kernel accepts it on every persistent
+        decode, but dispatch refuses a pin on any decode but xcd_local (the measured
+        pairing), and a pin missing its prerequisites."""
+        req = _gfx942_request(
+            dtype="bf16",
+            hdim_q=128,
+            hdim_v=128,
+            seqlen_q=4096,
+            seqlen_k=4096,
+            batch=1,
+            nhead_q=32,
+            nhead_k=8,
+        )
+        knobs = {
+            "qk_lookahead": True,
+            "block_m": 256,
+            "lds_num_buffers": 2,
+            "v_reg_prefetch": True,
+            "causal_diag_split": True,
+            "lds_row_pad": 0,
+            "persist_decode": "xcd_local",
+        }
+        selected = tuning_spec_with_knobs(req, "gfx942_dense", knobs)
+        spec = selected.kernel_spec
+        self.assertTrue(spec.qk_lookahead)
+        self.assertTrue(spec.persistent)
+        self.assertEqual(spec.resolved_persist_decode, "xcd_local")
+        ok, why = supports_gfx942(spec, arch="gfx942")
+        self.assertTrue(ok, why)
+        name = selected.kernel_name()
+        for marker in ("_qkla", "xcdlb"):
+            self.assertIn(marker, name)
+        replay = tuning_spec_with_knobs(req, "gfx942_dense", dict(selected.knobs))
+        self.assertEqual(replay.kernel_spec, spec)
+        self.assertEqual(replay.tuning_id, selected.tuning_id)
+        self.assertEqual(replay.kernel_name(), name)
+        # The shipped default is unchanged.
+        self.assertFalse(
+            tuning_spec_with_knobs(req, "gfx942_dense", {}).kernel_spec.qk_lookahead
+        )
+        # On any other decode (auto included) dispatch refuses the pairing; without
+        # its prerequisites the kernel refuses it.
+        no_decode = {k: v for k, v in knobs.items() if k != "persist_decode"}
+        for bad, why in (
+            (no_decode, "offers qk_lookahead only with persist_decode='xcd_local'"),
+            (
+                {**knobs, "persist_decode": "qb_major"},
+                "offers qk_lookahead only with persist_decode='xcd_local'",
+            ),
+            ({"qk_lookahead": True}, "qk_lookahead is built on the KDB/VPF pipeline"),
+        ):
+            with self.subTest(knobs=sorted(bad.items())):
+                with self.assertRaisesRegex(ValueError, why):
+                    tuning_spec_with_knobs(req, "gfx942_dense", bad)
+
     def test_pipeline_axis_values_remain_declared(self):
         """Both independent pipeline levers and their prerequisite remain tunable."""
         axes = {axis.name: axis for axis in tuning_axes("gfx942", "dense")}
@@ -1438,6 +1597,251 @@ class TestAutoDispatchUnchanged(unittest.TestCase):
         finally:
             au._RESOLVED_ATTENTION_ARCH = old
         self.assertEqual(result.candidate.name, "attention_unified_3d")
+
+
+class TestGfx950ScalarKnobGates(unittest.TestCase):
+    """Pin include/exclude sets for scalar_dma_offset and scalar_mask_key."""
+
+    def test_scalar_dma_offset_and_scalar_mask_key_scope_gates(self):
+        base = dict(
+            batch=1,
+            seqlen_q=512,
+            seqlen_kv=512,
+            num_query_heads=8,
+            num_kv_heads=2,
+            head_size=128,
+            dtype="bf16",
+            causal=False,
+        )
+        # Each row: (label, spec overrides, want scalar_dma_offset, want scalar_mask_key).
+        # scalar_dma_offset: admits standard + varlen; excludes wide_lds_dma, paged, fp8e4m3.
+        # scalar_mask_key: excludes plain aligned non-causal; admits causal, SWA, ragged.
+        cases = (
+            ("aligned_noncausal", {}, True, False),
+            ("varlen", {"varlen": True, "batch": 2, "causal": True}, True, True),
+            (
+                "wide_lds_dma",
+                {"persistent": True, "num_persistent": 256, "wide_lds_dma": True},
+                False,
+                False,
+            ),
+            (
+                "paged",
+                {"paged": True, "block_size": 16, "num_kv_blocks": 64, "causal": True},
+                False,
+                True,
+            ),
+            ("fp8e4m3", {"kv_storage_dtype": "fp8e4m3"}, False, False),
+            ("causal", {"causal": True}, True, True),
+            ("sliding_window", {"sliding_window": 256}, True, True),
+            ("ragged", {"seqlen_q": 500, "seqlen_kv": 500, "ragged": True}, True, True),
+        )
+        for label, overrides, want_dma, want_mask in cases:
+            with self.subTest(case=label):
+                spec = Gfx950AttentionDenseSpec(**{**base, **overrides})
+                axes = {axis.name for axis in dense_axes_for(spec, "gfx950")}
+                self.assertEqual("scalar_dma_offset" in axes, want_dma)
+                self.assertEqual("scalar_mask_key" in axes, want_mask)
+
+    def test_dispatch_attention_pinned_tuning_id_resolves_scalar_knobs(self):
+        req = _dense_request()
+        for algorithm, spec_id in (
+            (DENSE_GRID_ALGORITHM, "gfx950_dense_grid"),
+            (DENSE_PERSIST_ALGORITHM, "gfx950_dense_persist"),
+        ):
+            base_res = dispatch_attention(
+                replace(req, algorithm=algorithm, spec_id=spec_id)
+            )
+            base_ks = base_res.spec.kernel_spec
+            self.assertIsInstance(base_ks, Gfx950AttentionDenseSpec)
+            self.assertFalse(base_ks.scalar_dma_offset)
+            self.assertFalse(base_ks.scalar_mask_key)
+            for knobs, use_tuning_knobs in (
+                ({"scalar_dma_offset": True}, False),
+                ({"scalar_mask_key": True}, False),
+                ({"scalar_dma_offset": True, "scalar_mask_key": True}, True),
+            ):
+                with self.subTest(spec_id=spec_id, **knobs):
+                    expected_tuning = tuning_spec_with_knobs(req, spec_id, knobs)
+                    expected_ks = replace(base_ks, **knobs)
+                    pin_kw = {"tuning_id": expected_tuning.tuning_id}
+                    if use_tuning_knobs:
+                        pin_kw["tuning_knobs"] = expected_tuning.knobs
+                    dispatched = dispatch_attention(
+                        replace(req, algorithm=algorithm, spec_id=spec_id, **pin_kw)
+                    )
+                    self.assertEqual(dispatched.spec, expected_tuning)
+                    self.assertEqual(dispatched.spec.kernel_spec, expected_ks)
+                    self.assertNotEqual(
+                        dispatched.spec.kernel_name(), base_res.spec.kernel_name()
+                    )
+
+    def test_default_off_scalar_knobs_preserve_pre_pr_tuning_id_and_spec_hash(self):
+        """Default-off scalar_dma_offset and scalar_mask_key must stay omitted
+        from _dense_defaults and attention_dense_cache_key while False, keeping
+        each pinned gfx950 dense tuning_id and spec_hash the value the spec had
+        before the two options existed."""
+        from dispatch.attention.common import DEFAULT_OFF_DENSE_OPTIONS
+        from dispatch.attention.dense_rules import _dense_defaults
+        from kernels.common.attention_dense_spec import attention_dense_cache_key
+
+        self.assertEqual(
+            DEFAULT_OFF_DENSE_OPTIONS,
+            ("scalar_dma_offset", "scalar_mask_key", "qk_lookahead"),
+        )
+        # The gfx950 spec fields among them (qk_lookahead is gfx942's).
+        gfx950_options = ("scalar_dma_offset", "scalar_mask_key")
+        pre_pr_pins = (
+            (
+                "gfx950_dense_grid",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "grid_wpe2@5a4aef08d6dce69b",
+                "5d5ecdd4d3a07e9b",
+            ),
+            (
+                "gfx950_dense_grid",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=2,
+                    nhead_q=16,
+                    nhead_k=4,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=64,
+                    hdim_v=64,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="fp16",
+                ),
+                "grid_wpe2@5a4aef08d6dce69b",
+                "335853429accf232",
+            ),
+            (
+                "gfx950_dense_persist",
+                DENSE_PERSIST_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "persist_wpe2@fb762cc1cf0d9959",
+                "cc4d718a014501a5",
+            ),
+            (
+                "gfx950_dense_persist_widedma",
+                DENSE_PERSIST_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=16,
+                    nhead_k=16,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="fp16",
+                ),
+                "persist_widedma_wpe2@c3c60c00cfa3c95d",
+                "9f925ebf21d93e2c",
+            ),
+            (
+                "gfx950_dense_qbminor",
+                DENSE_GRID_ALGORITHM,
+                dict(
+                    batch=1,
+                    nhead_q=32,
+                    nhead_k=8,
+                    seqlen_q=512,
+                    seqlen_k=512,
+                    hdim_q=128,
+                    hdim_v=128,
+                    arch="gfx950",
+                    mask_type=1,
+                    dtype="bf16",
+                ),
+                "qbminor_wpe2@3a9bb604cee3ebb2",
+                "c772fd3d94964a80",
+            ),
+        )
+        for spec_id, algorithm, req_kw, want_tid, want_hash in pre_pr_pins:
+            with self.subTest(spec_id=spec_id, dtype=req_kw["dtype"]):
+                req = AttentionRequest(**req_kw)
+                tuning = attention_tuning_spec(req, spec_id)
+                dispatched = dispatch_attention(
+                    replace(req, algorithm=algorithm, spec_id=spec_id)
+                )
+                self.assertEqual(tuning.tuning_id, want_tid)
+                self.assertEqual(dispatched.kernel_id.spec_hash, want_hash)
+                default_names = {
+                    name for name, _ in _dense_defaults(tuning.kernel_spec, frozenset())
+                }
+                key_names = {
+                    name
+                    for name, _ in attention_dense_cache_key(
+                        tuning.kernel_spec, arch="gfx950"
+                    )[2]
+                }
+                for opt in DEFAULT_OFF_DENSE_OPTIONS:
+                    self.assertNotIn(opt, default_names)
+                    self.assertNotIn(opt, key_names)
+
+        # Turning either option True must split cache_key, tuning_id, and spec_hash.
+        req = AttentionRequest(
+            batch=1,
+            nhead_q=32,
+            nhead_k=8,
+            seqlen_q=512,
+            seqlen_k=512,
+            hdim_q=128,
+            hdim_v=128,
+            arch="gfx950",
+            mask_type=1,
+            dtype="bf16",
+        )
+        base = dispatch_attention(
+            replace(req, algorithm=DENSE_GRID_ALGORITHM, spec_id="gfx950_dense_grid")
+        )
+        for opt in gfx950_options:
+            with self.subTest(enabled=opt):
+                on_tuning = tuning_spec_with_knobs(
+                    req, "gfx950_dense_grid", {opt: True}
+                )
+                on_disp = dispatch_attention(
+                    replace(
+                        req,
+                        algorithm=DENSE_GRID_ALGORITHM,
+                        spec_id="gfx950_dense_grid",
+                        tuning_id=on_tuning.tuning_id,
+                    )
+                )
+                self.assertNotEqual(on_tuning.tuning_id, base.spec.tuning_id)
+                self.assertNotEqual(
+                    on_disp.kernel_id.spec_hash, base.kernel_id.spec_hash
+                )
+                self.assertNotEqual(
+                    attention_dense_cache_key(on_tuning.kernel_spec, arch="gfx950"),
+                    attention_dense_cache_key(base.spec.kernel_spec, arch="gfx950"),
+                )
 
 
 if __name__ == "__main__":

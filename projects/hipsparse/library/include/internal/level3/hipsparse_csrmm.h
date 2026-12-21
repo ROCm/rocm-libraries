@@ -87,7 +87,7 @@ extern "C" {
 *  @param[in]
 *  nnz                 number of non-zero entries of the sparse CSR matrix \f$A\f$. Must be non-negative.
 *  @param[in]
-*  alpha               scalar \f$\alpha\f$.
+*  alpha               scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA              descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *                      \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -106,7 +106,7 @@ extern "C" {
 *  ldb                 leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$
 *                      (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta                scalar \f$\beta\f$.
+*  beta                scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C                   array of dimension \p ldc*n.
 *  @param[in]
@@ -117,7 +117,8 @@ extern "C" {
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
 *          \p m, \p n, \p k, or \p nnz is negative, \p ldb or \p ldc is invalid, or
-*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr.
+*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr, or
+*          \p transA is not a valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \ref hipsparseMatrixType_t is not
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -199,7 +200,7 @@ hipsparseStatus_t hipsparseScsrmm(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnz                 number of non-zero entries of the sparse CSR matrix \f$A\f$. Must be non-negative.
 *  @param[in]
-*  alpha               scalar \f$\alpha\f$.
+*  alpha               scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA              descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *                      \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -218,7 +219,7 @@ hipsparseStatus_t hipsparseScsrmm(hipsparseHandle_t         handle,
 *  ldb                 leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$
 *                      (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta                scalar \f$\beta\f$.
+*  beta                scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C                   array of dimension \p ldc*n.
 *  @param[in]
@@ -229,7 +230,8 @@ hipsparseStatus_t hipsparseScsrmm(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
 *          \p m, \p n, \p k, or \p nnz is negative, \p ldb or \p ldc is invalid, or
-*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr.
+*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr, or
+*          \p transA is not a valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \ref hipsparseMatrixType_t is not
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -310,7 +312,7 @@ hipsparseStatus_t hipsparseDcsrmm(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnz                 number of non-zero entries of the sparse CSR matrix \f$A\f$. Must be non-negative.
 *  @param[in]
-*  alpha               scalar \f$\alpha\f$.
+*  alpha               scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA              descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *                      \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -329,7 +331,7 @@ hipsparseStatus_t hipsparseDcsrmm(hipsparseHandle_t         handle,
 *  ldb                 leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$
 *                      (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta                scalar \f$\beta\f$.
+*  beta                scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C                   array of dimension \p ldc*n.
 *  @param[in]
@@ -340,7 +342,8 @@ hipsparseStatus_t hipsparseDcsrmm(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
 *          \p m, \p n, \p k, or \p nnz is negative, \p ldb or \p ldc is invalid, or
-*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr.
+*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr, or
+*          \p transA is not a valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \ref hipsparseMatrixType_t is not
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -421,7 +424,7 @@ hipsparseStatus_t hipsparseCcsrmm(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnz                 number of non-zero entries of the sparse CSR matrix \f$A\f$. Must be non-negative.
 *  @param[in]
-*  alpha               scalar \f$\alpha\f$.
+*  alpha               scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA              descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *                      \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -440,7 +443,7 @@ hipsparseStatus_t hipsparseCcsrmm(hipsparseHandle_t         handle,
 *  ldb                 leading dimension of \f$B\f$, must be at least \f$\max{(1, k)}\f$
 *                      (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta                scalar \f$\beta\f$.
+*  beta                scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C                   array of dimension \p ldc*n.
 *  @param[in]
@@ -451,7 +454,8 @@ hipsparseStatus_t hipsparseCcsrmm(hipsparseHandle_t         handle,
 *  \retval HIPSPARSE_STATUS_NOT_INITIALIZED \p handle is not initialized.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p descrA, \p alpha, or \p beta is nullptr,
 *          \p m, \p n, \p k, or \p nnz is negative, \p ldb or \p ldc is invalid, or
-*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr.
+*          \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA, \p B, or \p C is nullptr, or
+*          \p transA is not a valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED \ref hipsparseMatrixType_t is not
 *          \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -544,7 +548,7 @@ hipsparseStatus_t hipsparseZcsrmm(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnz         number of non-zero entries of the sparse CSR matrix \f$A\f$.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA      descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -563,7 +567,7 @@ hipsparseStatus_t hipsparseZcsrmm(hipsparseHandle_t         handle,
 *  ldb         leading dimension of \f$B\f$. Must be at least \f$\max{(1, k)}\f$
 *              (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C           array of dimension \p ldc*n.
 *  @param[in]
@@ -573,7 +577,8 @@ hipsparseStatus_t hipsparseZcsrmm(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p k, \p nnz, \p ldb, \p ldc,
 *              \p descrA, \p alpha, \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA,
-*              \p B, \p beta, or \p C is invalid.
+*              \p B, \p beta, or \p C is invalid, or \p transA or \p transB is not a valid value of
+*              its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -664,7 +669,7 @@ hipsparseStatus_t hipsparseScsrmm2(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnz         number of non-zero entries of the sparse CSR matrix \f$A\f$.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA      descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -683,7 +688,7 @@ hipsparseStatus_t hipsparseScsrmm2(hipsparseHandle_t         handle,
 *  ldb         leading dimension of \f$B\f$. Must be at least \f$\max{(1, k)}\f$
 *              (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C           array of dimension \p ldc*n.
 *  @param[in]
@@ -693,7 +698,8 @@ hipsparseStatus_t hipsparseScsrmm2(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p k, \p nnz, \p ldb, \p ldc,
 *              \p descrA, \p alpha, \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA,
-*              \p B, \p beta, or \p C is invalid.
+*              \p B, \p beta, or \p C is invalid, or \p transA or \p transB is not a valid value of
+*              its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -783,7 +789,7 @@ hipsparseStatus_t hipsparseDcsrmm2(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnz         number of non-zero entries of the sparse CSR matrix \f$A\f$.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA      descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -802,7 +808,7 @@ hipsparseStatus_t hipsparseDcsrmm2(hipsparseHandle_t         handle,
 *  ldb         leading dimension of \f$B\f$. Must be at least \f$\max{(1, k)}\f$
 *              (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C           array of dimension \p ldc*n.
 *  @param[in]
@@ -812,7 +818,8 @@ hipsparseStatus_t hipsparseDcsrmm2(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p k, \p nnz, \p ldb, \p ldc,
 *              \p descrA, \p alpha, \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA,
-*              \p B, \p beta, or \p C is invalid.
+*              \p B, \p beta, or \p C is invalid, or \p transA or \p transB is not a valid value of
+*              its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.
@@ -902,7 +909,7 @@ hipsparseStatus_t hipsparseCcsrmm2(hipsparseHandle_t         handle,
 *  @param[in]
 *  nnz         number of non-zero entries of the sparse CSR matrix \f$A\f$.
 *  @param[in]
-*  alpha       scalar \f$\alpha\f$.
+*  alpha       scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  descrA      descriptor of the sparse CSR matrix \f$A\f$. Currently, only
 *              \ref HIPSPARSE_MATRIX_TYPE_GENERAL is supported.
@@ -921,7 +928,7 @@ hipsparseStatus_t hipsparseCcsrmm2(hipsparseHandle_t         handle,
 *  ldb         leading dimension of \f$B\f$. Must be at least \f$\max{(1, k)}\f$
 *              (\f$op(B) == B\f$), \f$\max{(1, n)}\f$ otherwise.
 *  @param[in]
-*  beta        scalar \f$\beta\f$.
+*  beta        scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[inout]
 *  C           array of dimension \p ldc*n.
 *  @param[in]
@@ -931,7 +938,8 @@ hipsparseStatus_t hipsparseCcsrmm2(hipsparseHandle_t         handle,
 *  \retval     HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval     HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p m, \p n, \p k, \p nnz, \p ldb, \p ldc,
 *              \p descrA, \p alpha, \p csrSortedValA, \p csrSortedRowPtrA, \p csrSortedColIndA,
-*              \p B, \p beta, or \p C is invalid.
+*              \p B, \p beta, or \p C is invalid, or \p transA or \p transB is not a valid value of
+*              its enumeration type.
 *  \retval     HIPSPARSE_STATUS_ARCH_MISMATCH the device is not supported.
 *  \retval     HIPSPARSE_STATUS_NOT_SUPPORTED
 *              \ref hipsparseMatrixType_t != \ref HIPSPARSE_MATRIX_TYPE_GENERAL.

@@ -4,6 +4,7 @@
   "_comment_has_global_float_atomic_add": "Float add global atomics: scalar f32 global_atomic_add and the packed <2 x bf16> / <2 x f16> global_atomic_pk_add. Like the other gfx1250 memory flags, set only where these were run on a device; MFMA targets reach them through their own validated paths and do not consult it.",
   "_comment_async_lds_max_dwords": "Widest per-lane DRAM->LDS DMA the buffer_load_lds family can do, in dwords; 0 where the arch has no such instruction. This is NOT buffer_load_max_dwords: that one is the *register* vector buffer-load width (4 everywhere), while the load-*to-LDS* form is narrower. CDNA3 (gfx942) has only the dword form; the b96/b128 forms (dwords 3 and 4) arrived with CDNA4 (gfx950). Emitting a wider one than the arch supports does not produce a diagnostic -- the AMDGPU backend aborts the process with 'LLVM ERROR: Do not know how to expand this operator's operand!'.",
   "_comment_vmcnt_bits": "Width in bits of the vector-memory counter an s_waitcnt can wait on. On gfx9 the field is split across bits [3:0] and [15:14] of the immediate, so it is 6 bits wide, not 4. Measured with llvm-mc -show-encoding (LLVM 20, 22, 23 and 24): vmcnt(63) encodes and vmcnt(64) is refused on gfx90a, gfx942, gfx950, gfx1151 and gfx11-generic.",
+  "_comment_gemm": "What the universal GEMM admits on an arch, read by its validators in both engines (Python GemmCapabilities, C++ rocke_ati_gemm_caps_t). wmma_atoms: the (m, n, k) warp-tile atoms of the WMMA path (empty on MFMA targets). fp8_ab: fp8/bf8 A and B with a 16-bit C. wmma_cshuffle: the cshuffle epilogue on the WMMA path. cshuffle_lds_aliased: the cshuffle C tile reuses the A/B LDS, so the budget is max(AB, C) instead of AB + C. Unlike the hardware facts, a flag here is set only once the GEMM has been built and verified on the arch; an absent block means none of it.",
   "generic_targets": {
     "_comment": "LLVM generic processors catalogued in arches, mapped to the concrete processors whose devices load their code objects (llvm.org/docs/AMDGPUUsage.html, generic processor table). Single source of membership for target.py; mirrored by rocke_ati_generic_targets in cpp/core/arch/data.cpp.",
     "gfx11-generic": ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1154"],
@@ -37,7 +38,8 @@
         {"family": "mma", "a": "i8",   "b": "i8",   "c": "i32",  "m": 16, "n": 16, "k": 16, "op_id": "mfma_i32_16x16x16_i8"},
         {"family": "mma", "a": "i8",   "b": "i8",   "c": "i32",  "m": 32, "n": 32, "k": 8,  "op_id": "mfma_i32_32x32x8_i8"},
         {"family": "mma", "a": "bf16", "b": "bf16", "c": "fp32", "m": 16, "n": 16, "k": 8,  "op_id": "mfma_f32_16x16x8_bf16"},
-        {"family": "mma", "a": "bf16", "b": "bf16", "c": "fp32", "m": 32, "n": 32, "k": 4,  "op_id": "mfma_f32_32x32x4_bf16"}
+        {"family": "mma", "a": "bf16", "b": "bf16", "c": "fp32", "m": 32, "n": 32, "k": 4,  "op_id": "mfma_f32_32x32x4_bf16"},
+        {"family": "mma", "a": "fp16", "b": "fp16", "c": "fp32", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f32_4x4x4_f16"}
       ]
     },
     "gfx90a": {
@@ -70,7 +72,10 @@
         {"family": "mma", "a": "fp32", "b": "fp32", "c": "fp32", "m": 32, "n": 32, "k": 2,  "op_id": "mfma_f32_32x32x2_f32"},
         {"family": "mma", "a": "i8",   "b": "i8",   "c": "i32",  "m": 16, "n": 16, "k": 16, "op_id": "mfma_i32_16x16x16_i8"},
         {"family": "mma", "a": "i8",   "b": "i8",   "c": "i32",  "m": 32, "n": 32, "k": 8,  "op_id": "mfma_i32_32x32x8_i8"},
-        {"family": "mma", "a": "fp64", "b": "fp64", "c": "fp64", "m": 16, "n": 16, "k": 4,  "op_id": "mfma_f64_16x16x4_f64"}
+        {"family": "mma", "a": "fp64", "b": "fp64", "c": "fp64", "m": 16, "n": 16, "k": 4,  "op_id": "mfma_f64_16x16x4_f64"},
+        {"family": "mma", "a": "fp64", "b": "fp64", "c": "fp64", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f64_4x4x4_f64"},
+        {"family": "mma", "a": "fp16", "b": "fp16", "c": "fp32", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f32_4x4x4_f16"},
+        {"family": "mma", "a": "bf16", "b": "bf16", "c": "fp32", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f32_4x4x4_bf16"}
       ]
     },
     "gfx942": {
@@ -111,7 +116,9 @@
         {"family": "mma", "a": "fp8",  "b": "bf8",  "c": "fp32", "m": 16, "n": 16, "k": 32, "op_id": "mfma_f32_16x16x32_fp8_bf8"},
         {"family": "mma", "a": "bf8",  "b": "fp8",  "c": "fp32", "m": 16, "n": 16, "k": 32, "op_id": "mfma_f32_16x16x32_bf8_fp8"},
         {"family": "mma", "a": "fp8",  "b": "bf8",  "c": "fp32", "m": 32, "n": 32, "k": 16, "op_id": "mfma_f32_32x32x16_fp8_bf8"},
-        {"family": "mma", "a": "bf8",  "b": "fp8",  "c": "fp32", "m": 32, "n": 32, "k": 16, "op_id": "mfma_f32_32x32x16_bf8_fp8"}
+        {"family": "mma", "a": "bf8",  "b": "fp8",  "c": "fp32", "m": 32, "n": 32, "k": 16, "op_id": "mfma_f32_32x32x16_bf8_fp8"},
+        {"family": "mma", "a": "fp16", "b": "fp16", "c": "fp32", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f32_4x4x4_f16"},
+        {"family": "mma", "a": "bf16", "b": "bf16", "c": "fp32", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f32_4x4x4_bf16"}
       ]
     },
     "gfx950": {
@@ -120,6 +127,9 @@
       "wave_size": 64,
       "lds_capacity_bytes": 163840,
       "vmcnt_bits": 6,
+      "gemm": {
+        "cshuffle_lds_aliased": true
+      },
       "memory": {
         "has_async_lds": true,
         "async_lds_max_dwords": 4,
@@ -150,6 +160,7 @@
         {"family": "mma", "a": "i8",   "b": "i8",   "c": "i32",  "m": 16, "n": 16, "k": 32, "op_id": "mfma_i32_16x16x32_i8"},
         {"family": "mma", "a": "i8",   "b": "i8",   "c": "i32",  "m": 32, "n": 32, "k": 16, "op_id": "mfma_i32_32x32x16_i8"},
         {"family": "mma", "a": "fp64", "b": "fp64", "c": "fp64", "m": 16, "n": 16, "k": 4,  "op_id": "mfma_f64_16x16x4_f64"},
+        {"family": "mma", "a": "fp64", "b": "fp64", "c": "fp64", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f64_4x4x4_f64"},
         {"family": "mma", "a": "fp8",  "b": "bf8",  "c": "fp32", "m": 16, "n": 16, "k": 32, "op_id": "mfma_f32_16x16x32_fp8_bf8"},
         {"family": "mma", "a": "bf8",  "b": "fp8",  "c": "fp32", "m": 16, "n": 16, "k": 32, "op_id": "mfma_f32_16x16x32_bf8_fp8"},
         {"family": "mma", "a": "fp8",  "b": "bf8",  "c": "fp32", "m": 32, "n": 32, "k": 16, "op_id": "mfma_f32_32x32x16_fp8_bf8"},
@@ -232,7 +243,9 @@
         {"family": "mfma_scaled", "a": "fp4e2m1", "b": "fp6e3m2", "c": "fp32", "m": 32, "n": 32, "k": 64, "op_id": "mfma_gfx950_f32_32x32x64_fp4_bf6_scale_e8m0_e8m0_k32", "a_scale_dtype": "e8m0", "b_scale_dtype": "e8m0", "scale_block_k": 32},
         {"family": "mfma_scaled", "a": "fp4e2m1", "b": "fp4e2m1", "c": "fp32", "m": 32, "n": 32, "k": 64, "op_id": "mfma_gfx950_f32_32x32x64_fp4_fp4_scale_e8m0_e8m0_k32", "a_scale_dtype": "e8m0", "b_scale_dtype": "e8m0", "scale_block_k": 32},
         {"family": "mma", "a": "tf32", "b": "tf32", "c": "fp32", "m": 16, "n": 16, "k": 32,  "op_id": "mfma_f32_16x16x32_xf32", "emulation": {"recipe": "bf16x3", "physical_op_id": "mfma_f32_16x16x32_bf16"}},
-        {"family": "mma", "a": "tf32", "b": "tf32", "c": "fp32", "m": 32, "n": 32, "k": 16,  "op_id": "mfma_f32_32x32x16_xf32", "emulation": {"recipe": "bf16x3", "physical_op_id": "mfma_f32_32x32x16_bf16"}}
+        {"family": "mma", "a": "tf32", "b": "tf32", "c": "fp32", "m": 32, "n": 32, "k": 16,  "op_id": "mfma_f32_32x32x16_xf32", "emulation": {"recipe": "bf16x3", "physical_op_id": "mfma_f32_32x32x16_bf16"}},
+        {"family": "mma", "a": "fp16", "b": "fp16", "c": "fp32", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f32_4x4x4_f16"},
+        {"family": "mma", "a": "bf16", "b": "bf16", "c": "fp32", "m": 4,  "n": 4,  "k": 4,  "op_id": "mfma_f32_4x4x4_bf16"}
       ]
     },
     "gfx1100": {
@@ -294,6 +307,12 @@
       "wave_size": 32,
       "lds_capacity_bytes": 327680,
       "vmcnt_bits": 6,
+      "gemm": {
+        "wmma_atoms": [[16, 16, 32], [16, 16, 64], [16, 16, 128]],
+        "fp8_ab": true,
+        "wmma_cshuffle": true,
+        "cshuffle_lds_aliased": true
+      },
       "memory": {
         "has_async_lds": false,
         "async_lds_max_dwords": 0,
@@ -397,6 +416,9 @@
       "wave_size": 32,
       "lds_capacity_bytes": 65536,
       "vmcnt_bits": 6,
+      "gemm": {
+        "wmma_atoms": [[16, 16, 16]]
+      },
       "memory": {
         "has_async_lds": false,
         "async_lds_max_dwords": 0,
@@ -431,6 +453,9 @@
       "wave_size": 32,
       "lds_capacity_bytes": 65536,
       "vmcnt_bits": 6,
+      "gemm": {
+        "wmma_atoms": [[16, 16, 16]]
+      },
       "memory": {
         "has_async_lds": false,
         "async_lds_max_dwords": 0,

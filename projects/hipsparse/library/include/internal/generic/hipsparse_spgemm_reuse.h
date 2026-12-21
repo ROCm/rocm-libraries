@@ -60,16 +60,20 @@ extern "C" {
 *  spgemmDescr      SpGEMM descriptor.
 *  @param[out]
 *  bufferSize1      number of bytes of the temporary storage buffer.
+*                   \p bufferSize1 is always a host variable, regardless of the pointer mode.
 *  @param[in]
 *  externalBuffer1  temporary storage buffer allocated by the user.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
-*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, \p matC, or \p bufferSize1 pointer is invalid.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, \p matC, or \p bufferSize1
+*          pointer is invalid, or \p opA, \p opB, or \p alg is not a valid value of its enumeration
+*          type.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED additional buffer for long rows could not be
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or the value type of \p matC is
+*          currently not supported.
 *
 *  \par Example (see full example below)
 *  \code{.c}
@@ -142,25 +146,30 @@ hipsparseStatus_t hipsparseSpGEMMreuse_workEstimation(hipsparseHandle_t      han
 *  spgemmDescr      SpGEMM descriptor.
 *  @param[out]
 *  bufferSize2      number of bytes of the temporary storage \p externalBuffer2.
+*                   \p bufferSize2 is always a host variable, regardless of the pointer mode.
 *  @param[in]
 *  externalBuffer2  temporary storage buffer allocated by the user.
 *  @param[out]
 *  bufferSize3      number of bytes of the temporary storage \p externalBuffer3.
+*                   \p bufferSize3 is always a host variable, regardless of the pointer mode.
 *  @param[in]
 *  externalBuffer3  temporary storage buffer allocated by the user.
 *  @param[out]
 *  bufferSize4      number of bytes of the temporary storage \p externalBuffer4.
+*                   \p bufferSize4 is always a host variable, regardless of the pointer mode.
 *  @param[in]
 *  externalBuffer4  temporary storage buffer allocated by the user.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, \p matC, \p bufferSize2, \p bufferSize3,
-*                                         or \p bufferSize4 pointer is invalid.
+*                                         or \p bufferSize4 pointer is invalid, or \p opA, \p opB,
+*                                         or \p alg is not a valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED additional buffer for long rows could not be
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or the value type of \p matC is
+*          currently not supported.
 *
 *  \par Example (see full example below)
 *  \code{.c}
@@ -246,16 +255,20 @@ hipsparseStatus_t hipsparseSpGEMMreuse_nnz(hipsparseHandle_t      handle,
 *  spgemmDescr      SpGEMM descriptor.
 *  @param[out]
 *  bufferSize5      number of bytes of the temporary storage \p externalBuffer5.
+*                   \p bufferSize5 is always a host variable, regardless of the pointer mode.
 *  @param[in]
 *  externalBuffer5  temporary storage buffer allocated by the user.
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
-*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, \p matC, or \p bufferSize5 pointer is invalid.
+*  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p matA, \p matB, \p matC, or \p bufferSize5
+*          pointer is invalid, or \p opA, \p opB, or \p alg is not a valid value of its enumeration
+*          type.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED additional buffer for long rows could not be
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or the value type of \p matC is
+*          currently not supported.
 *
 *  \par Example (see full example below)
 *  \code{.c}
@@ -327,13 +340,13 @@ hipsparseStatus_t hipsparseSpGEMMreuse_copy(hipsparseHandle_t      handle,
 *  @param[in]
 *  opB              sparse matrix \f$B\f$ operation type.
 *  @param[in]
-*  alpha            scalar \f$\alpha\f$.
+*  alpha            scalar \f$\alpha\f$, which can be in host or device memory.
 *  @param[in]
 *  matA             sparse matrix \f$A\f$ descriptor.
 *  @param[in]
 *  matB             sparse matrix \f$B\f$ descriptor.
 *  @param[in]
-*  beta             scalar \f$\beta\f$.
+*  beta             scalar \f$\beta\f$, which can be in host or device memory.
 *  @param[out]
 *  matC             sparse matrix \f$C\f$ descriptor.
 *  @param[in]
@@ -345,12 +358,14 @@ hipsparseStatus_t hipsparseSpGEMMreuse_copy(hipsparseHandle_t      handle,
 *
 *  \retval HIPSPARSE_STATUS_SUCCESS the operation completed successfully.
 *  \retval HIPSPARSE_STATUS_INVALID_VALUE \p handle, \p alpha, \p beta, \p matA, \p matB, or \p matC
-*                                         pointer is invalid.
+*                                         pointer is invalid, or \p opA, \p opB, \p computeType, or
+*                                         \p alg is not a valid value of its enumeration type.
 *  \retval HIPSPARSE_STATUS_ALLOC_FAILED additional buffer for long rows could not be
 *          allocated.
 *  \retval HIPSPARSE_STATUS_NOT_SUPPORTED
 *          \p opA != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE or
-*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE.
+*          \p opB != \ref HIPSPARSE_OPERATION_NON_TRANSPOSE, or \p computeType or the value type of
+*          \p matC is currently not supported.
 */
 HIPSPARSE_EXPORT
 hipsparseStatus_t hipsparseSpGEMMreuse_compute(hipsparseHandle_t          handle,

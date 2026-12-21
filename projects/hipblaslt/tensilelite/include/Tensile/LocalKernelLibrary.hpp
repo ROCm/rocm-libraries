@@ -12,10 +12,13 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <Tensile/AMDGPU.hpp>
@@ -46,10 +49,52 @@ namespace TensileLite
     };
 
     /**
-     * Exact match key: the shape, the transposes and the data types. Mapping a
-     * kernel takes the transposes and types from the kernel, so mappings for
-     * different data types or transposes at one shape never displace each
-     * other.
+     * The devices a mapping is for: one kernel target, compute unit count and,
+     * where the device reports one, PCI chip ID. A mapping is tuned on one
+     * kind of device, so another kind in the same process does not take it,
+     * even where the kernel could run there.
+     *
+     * The target is the architecture name the runtime reports, which tells
+     * apart devices that Processor folds together but that the shipped
+     * library serves from different directories, such as gfx1250-strict.
+     *
+     * findExact takes the class from the Hardware it is given. hipBLASLt
+     * gives every query the one Hardware it keeps for the device's
+     * architecture name, so devices of one architecture name are taken to be
+     * of one class, as the shipped library's compute unit count and chip ID
+     * predicates take them to be. A process whose devices of one architecture
+     * name differ in class is not supported: hipBLASLt's local kernel calls
+     * fail on a device of another class than that Hardware's.
+     */
+    struct LocalDeviceClass
+    {
+        AMDGPU::Processor  processor        = AMDGPU::Processor::gfx000;
+        int                computeUnitCount = 0;
+        std::optional<int> pciChipId;
+        // The architecture the runtime reports, without target features; e.g.
+        // "gfx942" or "gfx1250-strict".
+        std::string target;
+
+        static LocalDeviceClass of(AMDGPU const& gpu)
+        {
+            std::string target = gpu.archName();
+            target             = target.substr(0, target.find(':'));
+            return LocalDeviceClass{
+                gpu.processor, gpu.computeUnitCount, gpu.pciChipId(), std::move(target)};
+        }
+
+        bool operator==(LocalDeviceClass const& rhs) const
+        {
+            return processor == rhs.processor && computeUnitCount == rhs.computeUnitCount
+                   && pciChipId == rhs.pciChipId && target == rhs.target;
+        }
+    };
+
+    /**
+     * Exact match key: the shape, the transposes, the data types and the
+     * device class. Mapping a kernel takes the transposes and types from the
+     * kernel, so mappings for different data types or transposes at one shape
+     * never displace each other.
      *
      * The key only narrows the candidates. Whether a kernel serves a problem
      * is decided by its own problem predicate, which TensileLite generates
@@ -66,6 +111,7 @@ namespace TensileLite
         rocisa::DataType cType       = rocisa::DataType::Float;
         rocisa::DataType dType       = rocisa::DataType::Float;
         rocisa::DataType computeType = rocisa::DataType::Float;
+        LocalDeviceClass device;
 
         auto tie() const
         {
@@ -79,7 +125,11 @@ namespace TensileLite
                                          bType,
                                          cType,
                                          dType,
-                                         computeType);
+                                         computeType,
+                                         device.processor,
+                                         device.computeUnitCount,
+                                         device.pciChipId,
+                                         device.target);
         }
         bool operator==(LocalExactKey const& rhs) const
         {
@@ -106,7 +156,11 @@ namespace TensileLite
                             size_t(key.bType),
                             size_t(key.cType),
                             size_t(key.dType),
-                            size_t(key.computeType)})
+                            size_t(key.computeType),
+                            size_t(key.device.processor),
+                            size_t(key.device.computeUnitCount),
+                            size_t(key.device.pciChipId.value_or(-1)),
+                            std::hash<std::string>{}(key.device.target)})
                 h ^= std::hash<size_t>{}(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
             return h;
         }
@@ -119,9 +173,9 @@ namespace TensileLite
             problem.freeSizeA(0), problem.freeSizeB(0), problem.batchSize(0), problem.boundSize(0)};
     }
 
-    /// The key a problem is looked up by.
+    /// The key a problem is looked up by on a device of class `device`.
     template <typename MyProblem>
-    inline LocalExactKey localExactKeyFor(MyProblem const& problem)
+    inline LocalExactKey localExactKeyFor(MyProblem const& problem, LocalDeviceClass const& device)
     {
         return LocalExactKey{localExactShapeFor(problem),
                              problem.transA(),
@@ -130,15 +184,26 @@ namespace TensileLite
                              problem.b().dataType(),
                              problem.c().dataType(),
                              problem.d().dataType(),
-                             problem.computeType()};
+                             problem.computeType(),
+                             device};
     }
 
-    /// The key a kernel of this problem type is mapped under at `shape`.
+    /// The key a kernel of this problem type is mapped under at `shape`, for
+    /// devices of class `device`.
     template <typename ProblemType>
-    inline LocalExactKey localExactKeyFor(LocalExactShape const& shape, ProblemType const& pt)
+    inline LocalExactKey localExactKeyFor(LocalExactShape const&  shape,
+                                          ProblemType const&      pt,
+                                          LocalDeviceClass const& device)
     {
-        return LocalExactKey{
-            shape, pt.transA, pt.transB, pt.aType, pt.bType, pt.cType, pt.dType, pt.computeType};
+        return LocalExactKey{shape,
+                             pt.transA,
+                             pt.transB,
+                             pt.aType,
+                             pt.bType,
+                             pt.cType,
+                             pt.dType,
+                             pt.computeType,
+                             device};
     }
 
     inline bool pinsProcessor(Predicates::Predicate<AMDGPU> const& predicate,
@@ -197,6 +262,13 @@ namespace TensileLite
      * Kernels that differ only in fields outside the key share it. Each key
      * keeps a list, newest mapping first, and selection takes the first kernel
      * that can serve the problem.
+     *
+     * `indexByUid` holds the SolutionUID of each kernel that kept one at
+     * registration (see addSolutions), so a UID names at most one kernel, and
+     * `uidByIndex` the same pairs by index. They, not a solution's
+     * `solutionUid`, say which UID a kernel has now: a kernel can give its
+     * UID up (reserveKeptUids). `reservedUids` holds UIDs that no kernel may
+     * keep and that name none.
      */
     template <typename MySolution>
     struct LocalKernelSnapshot
@@ -205,6 +277,9 @@ namespace TensileLite
 
         std::map<int, std::shared_ptr<MySolution>>                       solutions;
         std::unordered_map<LocalExactKey, Candidates, LocalExactKeyHash> exactTable;
+        std::unordered_map<uint64_t, int>                                indexByUid;
+        std::unordered_map<int, uint64_t>                                uidByIndex;
+        std::unordered_set<uint64_t>                                     reservedUids;
     };
 
     /**
@@ -234,18 +309,21 @@ namespace TensileLite
         LocalKernelLibrary& operator=(LocalKernelLibrary const&) = delete;
 
         /**
-         * The newest kernel mapped under this problem's key that can serve
-         * it, or null. It is tagged Equal, like a shipped exact match, so the
-         * caller reports it as tuned.
+         * The newest kernel mapped under this problem's key, for this
+         * device's class, that can serve it, or null. It is tagged Equal,
+         * like a shipped exact match, so the caller reports it as tuned.
          */
         std::shared_ptr<MySolution> findExact(MyProblem const& problem,
                                               Hardware const&  hardware) const
         {
             if(!m_hasExact.load(std::memory_order_acquire))
                 return std::shared_ptr<MySolution>();
+            auto const* gpu = dynamic_cast<AMDGPU const*>(&hardware);
+            if(!gpu)
+                return std::shared_ptr<MySolution>();
 
             auto snap = current();
-            auto it   = snap->exactTable.find(localExactKeyFor(problem));
+            auto it = snap->exactTable.find(localExactKeyFor(problem, LocalDeviceClass::of(*gpu)));
             if(it == snap->exactTable.end())
                 return std::shared_ptr<MySolution>();
 
@@ -317,10 +395,76 @@ namespace TensileLite
             return it == snap->solutions.end() ? std::shared_ptr<MySolution>() : it->second;
         }
 
+        /// The index of the registered kernel that kept this SolutionUID, or
+        /// -1. Zero is never kept.
+        int indexOfUid(uint64_t uid) const
+        {
+            if(uid == 0 || !m_hasAny.load(std::memory_order_acquire))
+                return -1;
+
+            auto snap = current();
+            auto it   = snap->indexByUid.find(uid);
+            return it == snap->indexByUid.end() ? -1 : it->second;
+        }
+
+        /// The SolutionUID the registered kernel at `index` has now, or 0.
+        uint64_t uidOfIndex(int index) const
+        {
+            if(!isLocalKernelIndex(index) || !m_hasAny.load(std::memory_order_acquire))
+                return 0;
+
+            auto snap = current();
+            auto it   = snap->uidByIndex.find(index);
+            return it == snap->uidByIndex.end() ? 0 : it->second;
+        }
+
+        /**
+         * The kernels at `indices` give up the UIDs they kept, which become
+         * reserved: they name no kernel from now on, and no kernel registered
+         * later keeps them. For a caller that can no longer tell whether those
+         * kernels are the UIDs' owners, as after the journal they were
+         * registered from is replaced.
+         */
+        void reserveKeptUids(std::vector<int> const& indices)
+        {
+            std::unique_lock<std::shared_mutex> lock(m_snapshotMutex);
+
+            std::shared_ptr<Snapshot> next;
+            for(int index : indices)
+            {
+                auto it = m_snapshot->uidByIndex.find(index);
+                if(it == m_snapshot->uidByIndex.end())
+                    continue;
+                if(!next)
+                    next = std::make_shared<Snapshot>(*m_snapshot);
+                next->indexByUid.erase(it->second);
+                next->reservedUids.insert(it->second);
+                next->uidByIndex.erase(index);
+            }
+            if(next)
+                publishLocked(std::move(next));
+        }
+
         /**
          * Registers solutions and returns their indices in order. Each solution
          * gets a new index in the local range, written back to
          * `solution->index`. Indices are valid only in this process.
+         *
+         * A solution keeps the SolutionUID its library file gave it only if no
+         * other solution can be found by it: `uidTaken` says whether a UID is
+         * already in use elsewhere, such as in the shipped library, and a UID
+         * an earlier registered kernel kept, or an earlier solution in this
+         * call, is in use too, and so is a reserved UID. Otherwise its
+         * `solutionUid` is set to 0, and it can be found by index only. A
+         * payload copied from a shipped library file therefore keeps no UID,
+         * since its UIDs are the shipped solutions'. `uidTaken` is called
+         * before the library is locked.
+         *
+         * A solution marked in `reserveUid` keeps no UID either, and reserves
+         * its UID if no kernel has kept it: no solution registered later keeps
+         * it, and it names no kernel. A caller marks a solution whose UID might
+         * belong to a solution it has not registered yet, which would keep it
+         * if registered first.
          *
          * The library keeps and modifies the objects passed in, so it takes
          * only solutions with no index yet (a negative one). A solution the
@@ -342,10 +486,19 @@ namespace TensileLite
          *
          * Registers all of them, or none and returns an empty vector if any is
          * null, repeated, or already has an index, or if the local range cannot
-         * hold them all.
+         * hold them all. A call that registers none changes no solution.
          */
-        std::vector<int> addSolutions(std::vector<std::shared_ptr<MySolution>> const& incoming)
+        std::vector<int> addSolutions(std::vector<std::shared_ptr<MySolution>> const& incoming,
+                                      std::function<bool(uint64_t)> const& uidTaken   = {},
+                                      std::vector<bool> const&             reserveUid = {})
         {
+            std::vector<bool> takenElsewhere(incoming.size(), false);
+            for(size_t i = 0; i < incoming.size(); ++i)
+            {
+                if(incoming[i] && incoming[i]->solutionUid != 0 && uidTaken)
+                    takenElsewhere[i] = uidTaken(incoming[i]->solutionUid);
+            }
+
             std::unique_lock<std::shared_mutex> lock(m_snapshotMutex);
 
             constexpr int64_t indexEnd = int64_t(std::numeric_limits<int>::max()) + 1;
@@ -359,14 +512,28 @@ namespace TensileLite
                     return {};
             }
 
-            auto             next = std::make_shared<Snapshot>(*m_snapshot);
-            std::vector<int> assigned;
+            auto              next = std::make_shared<Snapshot>(*m_snapshot);
+            std::vector<int>  assigned;
+            std::vector<bool> keepsUid(incoming.size(), false);
             assigned.reserve(incoming.size());
-            for(auto const& solution : incoming)
+            for(size_t i = 0; i < incoming.size(); ++i)
             {
                 const int index        = static_cast<int>(m_nextIndex + int64_t(assigned.size()));
-                next->solutions[index] = solution;
+                next->solutions[index] = incoming[i];
                 assigned.push_back(index);
+
+                const uint64_t uid = incoming[i]->solutionUid;
+                if(uid == 0 || takenElsewhere[i] || next->reservedUids.count(uid))
+                    continue;
+                if(i < reserveUid.size() && reserveUid[i])
+                {
+                    if(!next->indexByUid.count(uid))
+                        next->reservedUids.insert(uid);
+                    continue;
+                }
+                keepsUid[i] = next->indexByUid.emplace(uid, index).second;
+                if(keepsUid[i])
+                    next->uidByIndex.emplace(index, uid);
             }
 
             // Map insertion can throw. Finish allocating before modifying the
@@ -375,6 +542,8 @@ namespace TensileLite
             {
                 incoming[i]->index = assigned[i];
                 incoming[i]->tag   = MySolution::MatchingTag::Equal;
+                if(!keepsUid[i])
+                    incoming[i]->solutionUid = 0;
             }
             m_nextIndex += int64_t(assigned.size());
 
@@ -384,27 +553,47 @@ namespace TensileLite
 
         /**
          * Maps a registered kernel to one exact shape, under its own transposes
-         * and data types, making it selectable for the problems it can serve
-         * there. It takes priority over kernels mapped under the same key
-         * before; mapping it again moves it back to the front. Returns false if
-         * the index is not registered.
+         * and data types, on devices of class `device`, making it selectable
+         * there for the problems it can serve. It takes priority over kernels
+         * mapped under the same key before; mapping it again moves it back to
+         * the front. Returns false if the index is not registered.
          */
-        bool setExactMatch(LocalExactShape const& shape, int index)
+        bool setExactMatch(LocalExactShape const& shape, int index, LocalDeviceClass const& device)
+        {
+            return setExactMatches({{shape, index}}, device) == 1;
+        }
+
+        /**
+         * setExactMatch for each mapping in order, published as one snapshot,
+         * so applying many mappings copies the table once. Returns how many
+         * were applied; one whose index is not registered is skipped.
+         */
+        size_t setExactMatches(std::vector<std::pair<LocalExactShape, int>> const& mappings,
+                               LocalDeviceClass const&                             device)
         {
             std::unique_lock<std::shared_mutex> lock(m_snapshotMutex);
 
-            auto it = m_snapshot->solutions.find(index);
-            if(it == m_snapshot->solutions.end())
-                return false;
+            std::shared_ptr<Snapshot> next;
+            size_t                    applied = 0;
+            for(auto const& [shape, index] : mappings)
+            {
+                auto it = m_snapshot->solutions.find(index);
+                if(it == m_snapshot->solutions.end())
+                    continue;
 
-            auto  next       = std::make_shared<Snapshot>(*m_snapshot);
-            auto& candidates = next->exactTable[localExactKeyFor(shape, it->second->problemType)];
-            candidates.erase(std::remove(candidates.begin(), candidates.end(), it->second),
-                             candidates.end());
-            candidates.insert(candidates.begin(), it->second);
+                if(!next)
+                    next = std::make_shared<Snapshot>(*m_snapshot);
+                auto& candidates
+                    = next->exactTable[localExactKeyFor(shape, it->second->problemType, device)];
+                candidates.erase(std::remove(candidates.begin(), candidates.end(), it->second),
+                                 candidates.end());
+                candidates.insert(candidates.begin(), it->second);
+                ++applied;
+            }
 
-            publishLocked(std::move(next));
-            return true;
+            if(next)
+                publishLocked(std::move(next));
+            return applied;
         }
 
         size_t registeredCount() const
@@ -412,8 +601,8 @@ namespace TensileLite
             return current()->solutions.size();
         }
 
-        /// Number of keys (shape, transposes and data types) with a kernel
-        /// mapped.
+        /// Number of keys (shape, transposes, data types and device class)
+        /// with a kernel mapped.
         size_t selectableCount() const
         {
             return current()->exactTable.size();
