@@ -111,6 +111,8 @@ def main(argv=None) -> int:
     wanted = list(dict.fromkeys(requested))
     if args.mirror:
         wanted = list(dict.fromkeys(wanted + [native.mirror_label(x) for x in wanted]))
+        # a prep-flip label's mirrored twin is a prep-flip single launch too
+        prep_flip |= {native.mirror_label(x) for x in prep_flip}
     dropped, kept = {}, []
     for label in wanted:
         why = native.nchw_native_label_reason(label)
@@ -120,8 +122,12 @@ def main(argv=None) -> int:
         if why is None:
             knobs = json.loads(identity.knobs) if identity.knobs else {}
             if args.direction == "fwd":
-                if identity.direction != "direct_fwd" or knobs.get("wt"):
-                    why = "the forward engine takes direct_fwd_flex_mfma without wt"
+                if (
+                    identity.direction != "direct_fwd"
+                    or knobs.get("wt")
+                    or knobs.get("onchw")
+                ):
+                    why = "the forward engine takes direct_fwd_flex_mfma without wt or onchw"
             elif identity.direction not in ("direct_dgrad", "direct_fwd"):
                 why = "the dgrad engine takes dgrad flex and forward flex kernels"
         if why is None:
