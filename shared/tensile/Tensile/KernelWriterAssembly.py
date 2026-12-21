@@ -23,14 +23,15 @@
 ################################################################################
 
 from . import Code
-from .Common import gfxName, globalParameters, getCOVFromParam, isGfx12, isUnprobedAsmCaps, tPrint, printExit, printWarning, roundUp
+from .Common import gfxName, true16AsmArgs, globalParameters, getCOVFromParam, isGfx12, isUnprobedAsmCaps, tPrint, printExit, printWarning, roundUp
 from .Component import Component
 from .KernelWriter import KernelWriter
 from .SolutionStructs import isPackedIndex
 from .Utils import ceil_divide
 from .AsmMemoryInstruction import MemoryInstruction, getGlcBitName, getSlcBitName
 from .AsmRegisterPool import RegisterPool
-from .AsmUtils import inst, vgpr, sgpr, accvgpr, log2, vectorStaticDivideAndRemainder, vectorStaticDivide, vectorStaticRemainder, scalarStaticDivideAndRemainder, vectorStaticMultiply, staticMultiply, scalarStaticMultiply, instCommentOnly
+from .AsmUtils import inst, vgpr, sgpr, accvgpr, log2, vectorStaticDivideAndRemainder, vectorStaticDivide, vectorStaticRemainder, scalarStaticDivideAndRemainder, vectorStaticMultiply, staticMultiply, scalarStaticMultiply, instCommentOnly, \
+                      HighBitSel, t16, cvtF16toF32Args, cvtF32toF16Args, cvtF8toF32, cvtPkF8toF32
 
 from math import ceil, trunc, modf, log
 from copy import deepcopy
@@ -284,6 +285,7 @@ class KernelWriterAssembly(KernelWriter):
     rv += ['-mcode-object-version=%s' % (cov)]
 
     rv += ['-mcpu=' + gfxName(isa)]
+    rv += true16AsmArgs(isa)
 
     if wavefrontSize == 64:
       rv += ['-mwavefrontsize64']
@@ -9815,13 +9817,14 @@ class KernelWriterAssembly(KernelWriter):
                 for iter in range(0, numIters):
                   vgprsrc = vgpr("G2L%s+%u"%(tc, g2lIdx+iter))
 
-                  localWriteCode.addInst("v_cvt_f32_f16", vgpr("G2Lpipe0"), vgprsrc,"")
+                  # true16 .l/.h half-select on NoSDWA (gfx11/gfx12), SDWA WORD_1 on legacy.
+                  localWriteCode.addInst(*cvtF16toF32Args(vgpr("G2Lpipe0"), vgprsrc, HighBitSel.LOW, self.archCaps["NoSDWA"], ""))
                   if kernel["ProblemType"]["Fp16AltImplRound"]:
                     localWriteCode.addInst("v_cmp_u_f32", sgpr("Fp16AltNanCheck", self.laneSGPRCount), vgpr("G2Lpipe0"), vgpr("G2Lpipe0"), "check NaN" )
                     localWriteCode.addInst("v_add_u32", vgpr("Fp16AltTmp"), sgpr("Fp16AltOffset"), vgpr("G2Lpipe0"), "")
                     localWriteCode.addInst("v_cndmask_b32", vgpr("G2Lpipe0"), vgpr("Fp16AltTmp"), vgpr("G2Lpipe0"), sgpr("Fp16AltNanCheck",self.laneSGPRCount), "" )
 
-                  localWriteCode.addInst("v_cvt_f32_f16", vgpr("G2Lpipe1"), vgprsrc, "src0_sel:WORD_1", "")
+                  localWriteCode.addInst(*cvtF16toF32Args(vgpr("G2Lpipe1"), vgprsrc, HighBitSel.HIGH, self.archCaps["NoSDWA"], ""))
                   if kernel["ProblemType"]["Fp16AltImplRound"]:
                     localWriteCode.addInst("v_cmp_u_f32", sgpr("Fp16AltNanCheck",self.laneSGPRCount), vgpr("G2Lpipe1"), vgpr("G2Lpipe1"), "check NaN" )
                     localWriteCode.addInst("v_add_u32", vgpr("Fp16AltTmp"), sgpr("Fp16AltOffset"), vgpr("G2Lpipe1"), "")
@@ -12494,22 +12497,19 @@ class KernelWriterAssembly(KernelWriter):
 
           #restructuring the code to handle edge case
           if kernel["ProblemType"]["Fp8NoPackUpConversion"] or gwvw == 1:
-            byteSel = "src0_sel:BYTE_0" if vi%4==0 else "src0_sel:BYTE_1" if vi%4==1 else "src0_sel:BYTE_2" if vi%4==2 else "src0_sel:BYTE_3"
-            if kernel["ProblemType"]["DestDataType"].isFloat8():
-              kStr += "v_cvt_f32_fp8 v%u, %s %s   // convert fp8 in lo_byte[0] to f32%s"%(vgprF8Temp0, vgpr(dataCExternal), byteSel, self.endLine)
-            else:
-              kStr += "v_cvt_f32_bf8 v%u, %s %s   // convert bf8 in lo_byte[0] to f32%s"%(vgprF8Temp0, vgpr(dataCExternal), byteSel, self.endLine)
+            # VOP3 byte_sel on NoSDWA (gfx12), SDWA src0_sel:BYTE_n on legacy.
+            isBF8 = not kernel["ProblemType"]["DestDataType"].isFloat8()
+            kStr += cvtF8toF32(vgpr(vgprF8Temp0), vgpr(dataCExternal), vi%4, isBF8, self.archCaps["NoSDWA"], \
+                              "convert %s in byte[%u] to f32" % ("bf8" if isBF8 else "fp8", vi%4))
             kStr += inst("v_add_f32", vgpr("ValuC+%u"%sumIdxV), vgpr("ValuC+%u"%sumIdxV), vgpr(vgprF8Temp0), "accum partials")
           else: ## use packing inst
-            if kernel["ProblemType"]["DestDataType"].isFloat8():
-              f32Tof8PkInst="V_cvt_pk_f32_fp8"
-            else: #bf8
-              f32Tof8PkInst="V_cvt_pk_f32_bf8"
-
             if (vi%2) == 1: ## vi%4 == 1 or vi%4 == 3
-              wordSel = "" if vi%4 == 1 else "src0_sel:WORD_1"
+              # true16 .l/.h on NoSDWA (gfx12), SDWA src0_sel:WORD_1 on legacy.
+              wordSel = HighBitSel.LOW if vi%4 == 1 else HighBitSel.HIGH
               wordTxt = "lo_16" if vi%4==1 else "hi_16"
-              kStr += f32Tof8PkInst + " v[%u:%u], %s  %s  // convert two f8 in %s to f32%s"%(vgprF8Temp0, vgprF8Temp1, vgpr(dataCExternal), wordSel, wordTxt, self.endLine)
+              kStr += cvtPkF8toF32(vgpr(vgprF8Temp0, 2), vgpr(dataCExternal), wordSel, \
+                                   not kernel["ProblemType"]["DestDataType"].isFloat8(), self.archCaps["NoSDWA"], \
+                                   "convert two f8 in %s to f32" % wordTxt)
 
               kStr += inst("v_add_f32", vgpr("ValuC+%u"%(sumIdxV-1)), vgpr("ValuC+%u"%(sumIdxV-1)), vgpr(vgprF8Temp0), "accum partials")
               kStr += inst("v_add_f32", vgpr("ValuC+%u"%sumIdxV), vgpr("ValuC+%u"%sumIdxV), vgpr(vgprF8Temp1), "accum partials")
@@ -15008,23 +15008,20 @@ class KernelWriterAssembly(KernelWriter):
 
               #restructuring the code to handle edge case
               if kernel["ProblemType"]["Fp8NoPackUpConversion"] or gwvw == 1:
-                byteSel = "src0_sel:BYTE_0" if vi%4==0 else "src0_sel:BYTE_1" if vi%4==1 else "src0_sel:BYTE_2" if vi%4==2 else "src0_sel:BYTE_3"
-                if kernel["ProblemType"]["DestDataType"].isFloat8():
-                  kStr += "v_cvt_f32_fp8 v%u, %s %s   // convert fp8 in lo_byte[0] to f32%s"%(vgprF8Temp0, vgpr(dataCExternal), byteSel, self.endLine)
-                else:
-                  kStr += "v_cvt_f32_bf8 v%u, %s %s   // convert bf8 in lo_byte[0] to f32%s"%(vgprF8Temp0, vgpr(dataCExternal), byteSel, self.endLine)
+                # VOP3 byte_sel on NoSDWA (gfx12), SDWA src0_sel:BYTE_n on legacy.
+                isBF8 = not kernel["ProblemType"]["DestDataType"].isFloat8()
+                kStr += cvtF8toF32(vgpr(vgprF8Temp0), vgpr(dataCExternal), vi%4, isBF8, self.archCaps["NoSDWA"], \
+                                  "convert %s in byte[%u] to f32" % ("bf8" if isBF8 else "fp8", vi%4))
                 kStr += inst("_v_mac_f32", vgpr("ValuC+%u"%sumIdxV), vgpr(vgprF8Temp0), sgpr("Beta"), \
                   "finalSum = sum*alpha + C*beta")
               else: ## use packing inst
-                if kernel["ProblemType"]["DestDataType"].isFloat8():
-                  f32Tof8PkInst="V_cvt_pk_f32_fp8"
-                else: #bf8
-                  f32Tof8PkInst="V_cvt_pk_f32_bf8"
-
                 if (vi%2) == 1: ## vi%4 == 1 or vi%4 == 3
-                  wordSel = "" if vi%4 == 1 else "src0_sel:WORD_1"
+                  # true16 .l/.h on NoSDWA (gfx12), SDWA src0_sel:WORD_1 on legacy.
+                  wordSel = HighBitSel.LOW if vi%4 == 1 else HighBitSel.HIGH
                   wordTxt = "lo_16" if vi%4==1 else "hi_16"
-                  kStr += f32Tof8PkInst + " v[%u:%u], %s  %s  // convert two f8 in %s to f32%s"%(vgprF8Temp0, vgprF8Temp1, vgpr(dataCExternal), wordSel, wordTxt, self.endLine)
+                  kStr += cvtPkF8toF32(vgpr(vgprF8Temp0, 2), vgpr(dataCExternal), wordSel, \
+                                       not kernel["ProblemType"]["DestDataType"].isFloat8(), self.archCaps["NoSDWA"], \
+                                       "convert two f8 in %s to f32" % wordTxt)
 
                   kStr += inst("_v_mac_f32", vgpr("ValuC+%u"%(sumIdxV-1)), vgpr(vgprF8Temp0), sgpr("Beta"), \
                     "finalSum = sum*alpha + C*beta")
@@ -15104,7 +15101,8 @@ class KernelWriterAssembly(KernelWriter):
           for vi in range(0, gwvw):
             sumIdxV = ss.elementSumIdx[elementIdx] + vi
             if kernel["ProblemType"]["DestDataType"].isHalf():
-              kStr += inst("v_cvt_f16_f32", vgpr("ValuC+%u"%sumIdxV), vgpr("ValuC+%u"%sumIdxV), "convert C to fp16" )
+              # Writes vD.l on NoSDWA (true16); plain cvt (low half) on legacy.
+              kStr += inst(*cvtF32toF16Args(vgpr("ValuC+%u"%sumIdxV), vgpr("ValuC+%u"%sumIdxV), self.archCaps["NoSDWA"], comment="convert C to fp16"))
               if vi%2 == 1:
                 assert (gwvw % 2 == 0)
                 d = ss.elementSumIdx[elementIdx] + vi//2
@@ -17223,6 +17221,11 @@ class KernelWriterAssembly(KernelWriter):
     if self.db["EnableAsserts"]:
       kStr += inst("s_or_saveexec_b{}".format(self.kernel["WavefrontSize"]), sgpr("SaveExecMask",self.laneSGPRCount), 0, \
           "assert: saved execmask")
+      # true16: 16-bit compares need a .l suffix on their vgpr operands
+      # (no-op on legacy SDWA targets and for sgpr/literal operands).
+      if cond.endswith(("i16", "u16", "f16")):
+        val0 = t16(val0, HighBitSel.LOW, self.archCaps["NoSDWA"])
+        val1 = t16(val1, HighBitSel.LOW, self.archCaps["NoSDWA"])
       kStr += inst("_v_cmpx_%s"%cond, self.vcc, val0, val1, "v_cmp" )
       kStr += self.assertCommon(cookie)
       kStr += inst("s_or_saveexec_b{}".format(self.kernel["WavefrontSize"]), self.vcc, sgpr("SaveExecMask",self.laneSGPRCount), \
