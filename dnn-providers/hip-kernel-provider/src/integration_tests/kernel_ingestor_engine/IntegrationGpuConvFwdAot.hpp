@@ -275,6 +275,49 @@ inline const std::vector<ingestor::RankedEntry>& shippedCatalog(const std::strin
     return entries;
 }
 
+/// The kernel ids (canonical, as the selection log prints them) of the shipped native NCHW
+/// <descriptorPrefix>_nchw_native*_<dtype>.kdp.json shards, read from the product tree
+/// main() loads (HIPDNN_DESCRIPTOR_RUNTIME_DIR). Empty when there are none. Read once per
+/// prefix and dtype.
+inline const std::set<std::string>& shippedNativeNchwKernelIds(const std::string& descriptorPrefix,
+                                                               DataType dtype)
+{
+    static std::map<std::pair<std::string, DataType>, std::set<std::string>> s_ids;
+    const auto [slot, inserted] = s_ids.try_emplace({descriptorPrefix, dtype});
+    auto& ids = slot->second;
+    if(!inserted)
+    {
+        return ids;
+    }
+    const std::filesystem::path root
+        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
+    const std::string prefix = descriptorPrefix + "_nchw_native";
+    const std::string suffix
+        = std::string("_") + (dtype == DataType::HALF ? "fp16" : "bf16") + ".kdp.json";
+    std::error_code error;
+    if(root.empty() || !std::filesystem::is_directory(root, error))
+    {
+        return ids;
+    }
+    for(const auto& file : std::filesystem::recursive_directory_iterator(root, error))
+    {
+        const auto name = file.path().filename().string();
+        if(name.size() <= prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
+           || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+        {
+            continue;
+        }
+        std::ifstream stream(file.path());
+        const auto document = nlohmann::json::parse(stream);
+        for(const auto& kernel : document.at("kernelDescriptors"))
+        {
+            ids.insert(ingestor::toString(
+                hipdnn_flatbuffers_sdk::utilities::parseUuid(kernel.at("id").get<std::string>())));
+        }
+    }
+    return ids;
+}
+
 /// FNV-1a, so each graph draws its own fixed sample on every platform.
 inline uint32_t sampleSeed(const std::string& name)
 {
@@ -420,6 +463,7 @@ protected:
         {
             SCOPED_TRACE(nchwLabel(nchw));
             const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
+            const ScopedPluginLogCapture capture(this);
             ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
             // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or
             // NHWC, so the plan copies nothing for it.
@@ -431,10 +475,10 @@ protected:
                    nchw))
             {
                 // A native NCHW instance (gfx942 catalog) reads the operands as they
-                // are and needs no workspace.
-                if(!nativeNchwMayServe(variant.dtype))
+                // are and needs no workspace; any other plan copies them.
+                if(!selectedNativeNchw(capture.recorder(), variant.dtype))
                 {
-                    EXPECT_GT(_workspaceSize, 0);
+                    EXPECT_GT(_workspaceSize, 0) << capture.recorder().getRecordedLogsAsString();
                 }
             }
             ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
@@ -449,8 +493,9 @@ protected:
     {
         const auto& variant = GetParam();
         const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
+        const ScopedPluginLogCapture capture(this);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-        if(nativeNchwMayServe(variant.dtype) && _workspaceSize == 0)
+        if(selectedNativeNchw(capture.recorder(), variant.dtype))
         {
             GTEST_SKIP() << "a native NCHW instance serves this plan: no operand copies";
         }
@@ -486,11 +531,14 @@ protected:
         ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
-    /// The gfx942 catalog carries native NCHW instances in fp16 only, which the unbenchmarked
-    /// plan of an fp16 graph may pick (IntegrationGpuGfx942ConvFwd.cpp runs each of them).
-    bool nativeNchwMayServe(DataType dtype) const
+    /// Whether the plan build @p recorder captured selected a native NCHW instance (one of the
+    /// shipped <descriptorPrefix>_nchw_native* shards of @p dtype), which reads NCHW operands
+    /// as they are and needs no workspace (IntegrationGpuGfx942ConvFwd.cpp runs each of them).
+    bool selectedNativeNchw(const LogRecorderBase& recorder, DataType dtype) const
     {
-        return _arch.rfind("gfx942", 0) == 0 && dtype == DataType::HALF;
+        return shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype)
+            .count(selectedKernel(recorder))
+               != 0;
     }
 
     std::filesystem::path winnerShardPath() const
