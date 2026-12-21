@@ -44,7 +44,7 @@
  *        function that registers them.
  *
  * The engine serves a graph of exactly one 1-D conv_dgrad node with groups == 1 or at least two
- * dx channels per group (not depthwise) on the gfx11 and gfx12 RDNA targets: rank 3, or rank 4
+ * dx channels per group (not depthwise) on the supported RDNA targets: rank 3, or rank 4
  * with a unit H axis,
  * packed channels-first or channels-last, FLOAT / HALF / BFLOAT16, any stride, dilation and
  * padding. That is the backward data of a 1-D convolution and the forward of a ConvTranspose1d.
