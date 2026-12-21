@@ -86,7 +86,7 @@ bool HipConvPlugin::Load(const std::string& gpu)
     get(find_kernel, "hipconv_plugin_find_kernel");
     get(is_applicable, "hipconv_plugin_is_applicable");
     get(is_deterministic, "hipconv_plugin_is_deterministic");
-    get(throughput_index, "hipconv_plugin_get_weighted_throughput_index");
+    get(predicted_time, "hipconv_plugin_get_predicted_time");
     get(get_workspace_size, "hipconv_plugin_get_workspace_size");
     get(describe, "hipconv_plugin_describe");
     get(launch, "hipconv_plugin_launch");
@@ -168,12 +168,12 @@ bool HipConvPlugin::IsDeterministic(hipconv::ConvKernelHandle kernel,
     return out;
 }
 
-float HipConvPlugin::GetWeightedThroughputIndex(hipconv::ConvKernelHandle kernel,
-                                                const hipconv::Device& device,
-                                                const hipconv::ConvParams& par) const
+float HipConvPlugin::GetPredictedTime(hipconv::ConvKernelHandle kernel,
+                                      const hipconv::Device& device,
+                                      const hipconv::ConvParams& par) const
 {
-    float out = 0.0f;
-    Check(throughput_index(kernel, &device, &par, &out));
+    float out = hipconv::PREDICTED_TIME_UNAVAILABLE;
+    Check(predicted_time(kernel, &device, &par, &out));
     return out;
 }
 
