@@ -702,7 +702,7 @@ class TileInfo:
     self.isCachelineImages = False
     self.kRingSlots = 0
     self.fp6Paired = False
-    self.grAddrVgpr = None     # fp6 paired GR address VGPR (SubtileGREmit._emitFp6PairedLoads)
+    self.grAddrVgpr = None     # GR address VGPR (SubtileGREmit._emitFp6PairedLoads, emitSingleBufferLoad)
     if isinstance(geometry, ABTilePair):
       self.loadWidthGR = geometry.gr.loadWidth
       self.loadWidthLR = geometry.lr.loadWidth

@@ -250,6 +250,9 @@ def _allocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
   tile.sharedVgprGROffset = []
   for i in range(ti.numGRPerSubtile):
     tile.sharedVgprGROffset.append(writer.vgprPool.checkOut(1, tag="_allocGROffsetRegs_TLU0_sharedVgprGROffset"))
+  # Cacheline images take the subtile-row offset in an address VGPR (emitSingleBufferLoad).
+  ti.grAddrVgpr = (writer.vgprPool.checkOut(1, tag="_allocGROffsetRegs_grAddrVgpr")
+                   if ti.isCachelineImages else None)
 
   # Per-subtile-row soffset registers.
   # perpDimSize = how many GR subtile shapes tile the perpendicular (M) dimension
@@ -2003,6 +2006,10 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     if baseSoffset != 0:
       module.add(SAddU32(dst=sgpr(kWindowSoffset), src0=sgpr(kWindowSoffset),
                  src1=baseSoffset, comment="%s: + subtile-row M soffset" % tc))
+  # An SGPR soffset costs the load issue cycles, so where an address VGPR is
+  # set aside the subtile-row offset goes into it instead.
+  soffsetInVgpr = (tileInfo.grAddrVgpr is not None and not isTLU1
+                   and not isinstance(baseSoffset, int))
   for i in range(tileInfo.numGRPerSubtile):
     if isTLU1:
       m0Offset = int(i * subtileOffset
@@ -2015,6 +2022,9 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
     if padBytes:
       m0Offset += i * padBytes
     voff = tileInfo.sharedVgprGROffset[i] if useSgpr or len(regList) == 0 else regList.indices[i]
+    if soffsetInVgpr:
+      module.add(VAddU32(dst=vgpr(tileInfo.grAddrVgpr), src0=baseSoffset, src1=vgpr(voff),
+                         comment="%s: + subtile-row offset" % tc))
     if isTLU1:
       # LDS m0 already carries the window placement; the K-window global step
       # rides on soffset, so no offset12 immediate is needed here.
@@ -2025,6 +2035,8 @@ def emitSingleBufferLoad(tileInfo, kernel, sId0, sId1, writer=None, mt=None):
       module.add(SAddU32(dst=mgpr(0), src0=sgpr(WriteBaseAddr), src1=(m0Offset - offsetK)))
       mubuf = MUBUFModifiers(offen=True, offset12=offsetK, lds=True, **_ntModifiers(kernel, tc))
       soffset = baseSoffset
+    if soffsetInVgpr:
+      voff, soffset = tileInfo.grAddrVgpr, 0
     if mt is None:
       loadComment = "grBaseId = %u, i= %u" % (grBaseId, i)
     else:
