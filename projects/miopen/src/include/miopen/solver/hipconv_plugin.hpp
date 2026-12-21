@@ -47,9 +47,9 @@ public:
     bool IsDeterministic(hipconv::ConvKernelHandle kernel,
                          const hipconv::Device& device,
                          const hipconv::ConvParams& par) const;
-    float GetWeightedThroughputIndex(hipconv::ConvKernelHandle kernel,
-                                     const hipconv::Device& device,
-                                     const hipconv::ConvParams& par) const;
+    float GetPredictedTime(hipconv::ConvKernelHandle kernel,
+                           const hipconv::Device& device,
+                           const hipconv::ConvParams& par) const;
     std::size_t GetWorkspaceSize(hipconv::ConvKernelHandle kernel,
                                  const hipconv::Device& device,
                                  const hipconv::ConvParams& par) const;
@@ -73,18 +73,18 @@ private:
 
     std::string path;
     std::string config_version;
-    decltype(&hipconv_plugin_last_error) last_error                          = nullptr;
-    decltype(&hipconv_plugin_resolve_arch) resolve_arch                      = nullptr;
-    decltype(&hipconv_plugin_unfold) unfold                                  = nullptr;
-    decltype(&hipconv_plugin_get_valid_configs) get_valid_configs            = nullptr;
-    decltype(&hipconv_plugin_find_config) find_config                        = nullptr;
-    decltype(&hipconv_plugin_find_kernel) find_kernel                        = nullptr;
-    decltype(&hipconv_plugin_is_applicable) is_applicable                    = nullptr;
-    decltype(&hipconv_plugin_is_deterministic) is_deterministic              = nullptr;
-    decltype(&hipconv_plugin_get_weighted_throughput_index) throughput_index = nullptr;
-    decltype(&hipconv_plugin_get_workspace_size) get_workspace_size          = nullptr;
-    decltype(&hipconv_plugin_describe) describe                              = nullptr;
-    decltype(&hipconv_plugin_launch) launch                                  = nullptr;
+    decltype(&hipconv_plugin_last_error) last_error                 = nullptr;
+    decltype(&hipconv_plugin_resolve_arch) resolve_arch             = nullptr;
+    decltype(&hipconv_plugin_unfold) unfold                         = nullptr;
+    decltype(&hipconv_plugin_get_valid_configs) get_valid_configs   = nullptr;
+    decltype(&hipconv_plugin_find_config) find_config               = nullptr;
+    decltype(&hipconv_plugin_find_kernel) find_kernel               = nullptr;
+    decltype(&hipconv_plugin_is_applicable) is_applicable           = nullptr;
+    decltype(&hipconv_plugin_is_deterministic) is_deterministic     = nullptr;
+    decltype(&hipconv_plugin_get_predicted_time) predicted_time     = nullptr;
+    decltype(&hipconv_plugin_get_workspace_size) get_workspace_size = nullptr;
+    decltype(&hipconv_plugin_describe) describe                     = nullptr;
+    decltype(&hipconv_plugin_launch) launch                         = nullptr;
 };
 
 } // namespace conv
