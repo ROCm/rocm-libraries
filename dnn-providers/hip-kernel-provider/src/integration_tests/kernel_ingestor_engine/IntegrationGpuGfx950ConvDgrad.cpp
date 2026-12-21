@@ -226,6 +226,15 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCp
         GetParam(), Gfx950Traits::nativeGraphs(), MINIMUM_KERNELS_RUN);
 }
 
+TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryPackInstanceMatchesCpuReference)
+{
+    // The pack kernels of a dtype their own graphs ran when last raised: 265 of 293 fp16,
+    // 102 of 142 bf16 (the rest are declined on every rung; their graphs need shapes
+    // packGraphOf does not build).
+    const size_t minimumKernelsRun = GetParam().dtype == DataType::HALF ? 265 : 102;
+    everyPackInstanceServingItsGraphMatchesCpuReference(GetParam(), minimumKernelsRun);
+}
+
 // The native launch's own workspace refusals (missing, misaligned, over dY), on a native
 // kernel that stages its filter.
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog,

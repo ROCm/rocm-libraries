@@ -321,6 +321,18 @@ struct CatalogKernel
     /// From a label-carried pack (<prefix>_<pack>_<dtype>.kdp.json) rather than the
     /// catalog's <prefix>_<dtype>_*.kdp.json shards: the graph tables count the shards only.
     bool pack = false;
+    /// The pack's name, its descriptor file's between "<prefix>_" and ".kdp.json" with the
+    /// "_<dtype>" suffix dropped ("nchw_flex", "label_rr"); empty for a catalog shard.
+    std::string packName;
+    /// The kernel's own layout field (NHWC or NCHW), the operands its pack serves.
+    std::string layout;
+    /// The rocKE instance id (instance_id), whose leading direction names the conv the
+    /// kernel computes: "fwd-" in a dgrad pack is a forward kernel serving dgrad on a
+    /// flipped filter.
+    std::string label;
+    /// The named launches of a multi-launch kernel ("conv+reduce"), sorted and joined by
+    /// '+'; empty for a single-launch kernel.
+    std::string launches;
     /// Every UED knob, at the kernel's value (an ordinal for a string field).
     std::vector<KnobSetting> knobs;
 
@@ -454,6 +466,28 @@ inline DgradCatalog readShippedCatalog(const std::string& prefix)
             metadata["__id"] = kernel.at("id");
             metadata["__name"] = kernel.at("name");
             metadata["__pack"] = !catalogShard(shard.filename().string());
+            std::string launches;
+            if(kernel.contains("sources") && kernel.at("sources").is_object())
+            {
+                // nlohmann's object iterates its keys sorted.
+                for(const auto& launch : kernel.at("sources").items())
+                {
+                    launches += (launches.empty() ? "" : "+") + launch.key();
+                }
+            }
+            metadata["__launches"] = launches;
+            auto packName = shard.filename().string();
+            packName = packName.substr(shardPrefix.size(),
+                                       packName.size() - shardPrefix.size() - suffix.size());
+            for(const std::string dtype : {"_fp16", "_bf16"})
+            {
+                if(packName.size() > dtype.size()
+                   && packName.compare(packName.size() - dtype.size(), dtype.size(), dtype) == 0)
+                {
+                    packName.resize(packName.size() - dtype.size());
+                }
+            }
+            metadata["__packName"] = catalogShard(shard.filename().string()) ? "" : packName;
             documents.emplace_back(kernel.at("id").get<std::string>(), std::move(metadata));
         }
     }
@@ -494,6 +528,10 @@ inline DgradCatalog readShippedCatalog(const std::string& prefix)
         kernel.cpg = metadata.at("cpg").get<int64_t>();
         kernel.kpg = metadata.at("kpg").get<int64_t>();
         kernel.pack = metadata.at("__pack").get<bool>();
+        kernel.packName = metadata.at("__packName").get<std::string>();
+        kernel.layout = metadata.value("layout", std::string());
+        kernel.label = metadata.value("instance_id", std::string());
+        kernel.launches = metadata.at("__launches").get<std::string>();
         for(const auto& knob : ued.at("knobs"))
         {
             const auto name = knob.get<std::string>();
@@ -1716,6 +1754,241 @@ protected:
                   << " pinned executions checked against the CPU reference\n";
         EXPECT_GE(covered.size(), minimumKernelsRun)
             << "fewer native NCHW kernels ran than the graphs covered before";
+    }
+
+    /// The rungs packGraphOf climbs for a kernel the engine declines: channels (each side,
+    /// ungrouped) and the input's extent. 64 serves most; split-C needs 64 channels per
+    /// slab, the rr kernels an even (256) or odd (192) count of 64-channel chunks, and the
+    /// rr chunk kernels at least 256 channels over 4096 output pixels.
+    static constexpr std::array<std::pair<int64_t, int64_t>, 4> PACK_GRAPH_RUNGS{
+        {{64, 16}, {256, 16}, {192, 16}, {256, 48}}};
+
+    /// The graph a pack-carried kernel's baked capability names at @p rung of
+    /// PACK_GRAPH_RUNGS: its filter, stride, padding and dilation (a runtime 0 filter is 3x3
+    /// p1, a runtime stride or dilation 1), the rung's channels each side (grouped 4 ways at
+    /// baked per-group channels, depthwise at 1/1), on a batch of 2 at the rung's extent.
+    static DgradProblem packGraphOf(const CatalogKernel& kernel, size_t rung)
+    {
+        const auto [channels, extent] = PACK_GRAPH_RUNGS.at(rung);
+        DgradProblem problem;
+        problem.n = 2;
+        problem.hi = extent;
+        problem.wi = extent;
+        const auto or1 = [](int64_t baked) { return baked > 0 ? baked : int64_t{1}; };
+        problem.y = kernel.filterH > 0 ? kernel.filterH : 3;
+        problem.x = kernel.filterW > 0 ? kernel.filterW : 3;
+        problem.padH = kernel.filterH > 0 ? kernel.padH : 1;
+        problem.padW = kernel.filterW > 0 ? kernel.padW : 1;
+        problem.strideH = or1(kernel.strideH);
+        problem.strideW = or1(kernel.strideW);
+        problem.dilationH = or1(kernel.dilationH);
+        problem.dilationW = or1(kernel.dilationW);
+        problem.c = channels;
+        problem.k = channels;
+        problem.groups = 1;
+        if(kernel.cpg > 0 || kernel.kpg > 0)
+        {
+            const auto cpg = kernel.cpg > 0 ? kernel.cpg : 16;
+            const auto kpg = kernel.kpg > 0 ? kernel.kpg : 16;
+            problem.groups = cpg == 1 && kpg == 1 ? 64 : 4;
+            problem.c = cpg * problem.groups;
+            problem.k = kpg * problem.groups;
+        }
+        return problem;
+    }
+
+    static std::vector<int64_t> problemKey(const DgradProblem& p)
+    {
+        return {p.n,
+                p.c,
+                p.k,
+                p.hi,
+                p.wi,
+                p.y,
+                p.x,
+                p.strideH,
+                p.strideW,
+                p.padH,
+                p.padW,
+                p.dilationH,
+                p.dilationW,
+                p.groups};
+    }
+
+    /// Every pack-carried (non-helper) kernel of the dtype, which everyInstanceMatches-
+    /// CpuReference leaves out, pinned on the graph its baked capability names (packGraphOf),
+    /// with every operand in its own layout and, where the engine declines that, in the
+    /// other; a kernel declined on both climbs to the next rung. Each plan the engine builds
+    /// must select the kernel (or a sibling with every knob equal) and match the CPU
+    /// reference with dX poisoned and guarded. The engine judges the channel and spatial
+    /// rules, so a declined kernel is not a failure; but every pack and every launch shape
+    /// (the named launches of the multi-launch kernels) must run at least once, a forward
+    /// kernel serving dgrad on the filter the prep launch flips must run with operands in
+    /// each layout those kernels carry,
+    /// and at least @p minimumKernelsRun distinct kernels must run, so a new engine refusal
+    /// that drops shipped kernels fails.
+    void everyPackInstanceServingItsGraphMatchesCpuReference(const DgradVariant& variant,
+                                                             size_t minimumKernelsRun)
+    {
+        const auto& catalog = shippedCatalog();
+        ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
+        std::vector<const CatalogKernel*> pending;
+        std::set<std::string> packs;
+        std::set<std::string> shapes;
+        std::set<std::string> flipLayouts;
+        // A forward kernel of one launch that does not transpose its own filter (no wt)
+        // reads the filter the merged ConvNchwPrep launch flips (FLIP_SWAP).
+        const auto flips = [](const CatalogKernel& kernel) {
+            return kernel.label.rfind("fwd-", 0) == 0 && kernel.launches.empty()
+                   && kernel.label.find("-wt=true") == std::string::npos;
+        };
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(!kernel.pack || kernel.dtype != dtypeToken(variant.dtype)
+               || kernel.family == HELPER_FAMILY)
+            {
+                continue;
+            }
+            pending.push_back(&kernel);
+            packs.insert(kernel.packName);
+            shapes.insert(kernel.launches);
+            if(flips(kernel))
+            {
+                flipLayouts.insert(kernel.layout);
+            }
+        }
+        ASSERT_FALSE(packs.empty()) << "no pack-carried kernel in the shipped dgrad bundle";
+        const auto candidates = pending.size();
+
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
+        std::set<std::string> covered;
+        std::map<std::string, size_t> perPack;
+        std::set<std::string> ranShapes;
+        std::set<std::string> ranFlipLayouts;
+        size_t executions = 0;
+        unsigned int seed = 701;
+        for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
+        {
+            // Grouped by graph, so each graph's references are built once; a kernel whose
+            // graph this rung does not change was declined on it already.
+            std::map<std::vector<int64_t>, std::vector<const CatalogKernel*>> graphs;
+            for(const auto* kernel : pending)
+            {
+                const auto key = problemKey(packGraphOf(*kernel, rung));
+                if(rung == 0 || key != problemKey(packGraphOf(*kernel, rung - 1)))
+                {
+                    graphs[key].push_back(kernel);
+                }
+            }
+            std::set<const CatalogKernel*> served;
+            for(const auto& [key, kernels] : graphs)
+            {
+                const auto problem = packGraphOf(*kernels.front(), rung);
+                SCOPED_TRACE(kernels.front()->name + " rung " + std::to_string(rung));
+                std::map<bool, Reference> references;
+                for(const auto* kernel : kernels)
+                {
+                    const bool own = kernel->layout == "NCHW";
+                    for(const bool nchw : {own, !own})
+                    {
+                        const NchwOperands operands{nchw, nchw, nchw};
+                        recorder.clearLogs();
+                        const auto graph = buildGraph(variant.dtype, problem, 16, operands);
+                        auto knobs = kernel->knobs;
+                        knobs.push_back(benchmarkingKnob(false));
+                        const auto error = tryBuild(*graph, knobs);
+                        if(!error.empty())
+                        {
+                            EXPECT_TRUE(knobsUnsatisfiable(error, recorder))
+                                << kernel->name << ": " << error << "\n"
+                                << recorder.getRecordedLogsAsString();
+                            continue;
+                        }
+                        served.insert(kernel);
+                        // Kernels that differ only in what no knob names share every knob;
+                        // the engine may serve the pin with a sibling.
+                        const auto* selected = catalog.find(selectedKernel(recorder));
+                        const auto sameKnobs = [&] {
+                            return std::equal(selected->knobs.begin(),
+                                              selected->knobs.end(),
+                                              kernel->knobs.begin(),
+                                              kernel->knobs.end(),
+                                              [](const auto& lhs, const auto& rhs) {
+                                                  return lhs.knobId() == rhs.knobId()
+                                                         && lhs.value() == rhs.value();
+                                              });
+                        };
+                        if(selected == nullptr || !sameKnobs())
+                        {
+                            ADD_FAILURE()
+                                << kernel->name << " pinned, but '" << selectedKernel(recorder)
+                                << "' selected: " << recorder.getRecordedLogsAsString();
+                            break;
+                        }
+                        if(references.count(nchw) == 0)
+                        {
+                            references.emplace(nchw,
+                                               makeReference(variant, problem, seed++, operands));
+                        }
+                        const auto partsBefore = ::testing::UnitTest::GetInstance()
+                                                     ->current_test_info()
+                                                     ->result()
+                                                     ->total_part_count();
+                        executeAndVerify(*graph, variant.dtype, references.at(nchw));
+                        const auto* result
+                            = ::testing::UnitTest::GetInstance()->current_test_info()->result();
+                        for(int part = partsBefore; part < result->total_part_count(); ++part)
+                        {
+                            if(result->GetTestPartResult(part).failed())
+                            {
+                                ADD_FAILURE()
+                                    << "wrong dX from " << selected->name << " (" << selected->id
+                                    << ") on " << (nchw ? "NCHW" : "NHWC") << " operands";
+                                break;
+                            }
+                        }
+                        ++executions;
+                        if(covered.insert(selected->id).second)
+                        {
+                            ++perPack[selected->packName];
+                        }
+                        ranShapes.insert(selected->launches);
+                        if(flips(*selected))
+                        {
+                            ranFlipLayouts.insert(nchw ? "NCHW" : "NHWC");
+                        }
+                        break;
+                    }
+                }
+            }
+            pending.erase(std::remove_if(pending.begin(),
+                                         pending.end(),
+                                         [&](const auto* kernel) { return served.count(kernel); }),
+                          pending.end());
+        }
+        for(const auto& pack : packs)
+        {
+            EXPECT_GT(perPack[pack], 0U) << "no kernel of the " << pack << " pack ran";
+            std::cout << "[ dgrad    ] " << variant.name << " pack " << pack << ": "
+                      << perPack[pack] << " kernel(s) ran\n";
+        }
+        for(const auto& shape : shapes)
+        {
+            EXPECT_EQ(ranShapes.count(shape), 1U)
+                << "no kernel launching '" << (shape.empty() ? "one kernel" : shape) << "' ran";
+        }
+        for(const auto& layout : flipLayouts)
+        {
+            EXPECT_EQ(ranFlipLayouts.count(layout), 1U)
+                << "no forward kernel served dgrad on a prep-flipped filter with " << layout
+                << " operands";
+        }
+        std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
+                  << candidates << " pack kernels ran, " << executions
+                  << " pinned executions checked against the CPU reference\n";
+        EXPECT_GE(covered.size(), minimumKernelsRun)
+            << "fewer pack kernels ran than their graphs covered before";
     }
 
     /// A native NCHW kernel that stages its filter in the workspace, pinned on @p problem
