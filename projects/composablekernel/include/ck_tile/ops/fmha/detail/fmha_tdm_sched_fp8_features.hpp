@@ -63,8 +63,12 @@ struct FmhaTdmSchedFp8Features
         (QScale == BlockAttentionQuantScaleEnum::PERHEAD || kBlockScale);
     // Quantized modes cast P to fp8 against this fixed scale and undo it in the epilogue.
     static constexpr float kPScale = 256.0f;
+    // D64 MX without LSE or sink sums the quantized P with WMMAs inside its PV stream.
+    static constexpr bool kD64MxWmmaRowSum = kMx && Geometry::kHeadDimQK == 64 &&
+                                             !Problem::kStoreLSE && !Problem::kHasSink &&
+                                             !EnableVirtualSink;
     // Normalize O by the row sum of the fp8 P gemm_1 consumed, so a common rounding gain cancels.
-    static constexpr bool kNormalizeQuantizedP = kQuantized && !kMx;
+    static constexpr bool kNormalizeQuantizedP = kQuantized && (!kMx || kD64MxWmmaRowSum);
     // P is rounded stochastically where O is normalized by the sum of the same quantized P.
     static constexpr bool kStochasticP = kNormalizeQuantizedP;
     // Without LSE or sink nothing needs the unquantized row sum, so l sums q(P) directly.
@@ -77,13 +81,19 @@ struct FmhaTdmSchedFp8Features
         : Bias == BlockAttentionBiasEnum::NO_BIAS ? FmhaTdmSchedFp8KDescale::InSoftmax
                                                   : FmhaTdmSchedFp8KDescale::WithScaleS;
     // Every-tile sink escape: one P seed per wavefront (not blockscale); other SR draws, same mean.
-    static constexpr bool kScalarPSeed = kSinkEscapeEveryTile && !kBlockScale;
+    // MX stochastic rounding (D64 only) also takes one scalar seed per wavefront to save VGPRs.
+    static constexpr bool kScalarPSeed =
+        (kSinkEscapeEveryTile && !kBlockScale) || (kStochasticP && kMx);
 
     // ISA tuning only: same values, chosen for register use or the instruction schedule.
     // Merged D192 at two workgroups per CU cannot afford IsOutOfBoundUnsigned's per-row VGPRs.
     static constexpr bool kUnpinnedMaskWidth = Problem::kMergeNumHeadGroupsSeqLenQ &&
                                                Geometry::kHeadDimQK == 192 &&
                                                Policy::kBlockPerCu > 1;
+    // D64 MX packs its scale operands by lane half; with a sink it spills.
+    static constexpr bool kD64MxPackedScales = kMx && Geometry::kHeadDimQK == 64 &&
+                                               !Problem::kStoreLSE && !Problem::kHasSink &&
+                                               !EnableVirtualSink;
     // Only D256 MX folds each QK stage into a lane row max as it lands; others use one tree.
     static constexpr bool kProgressiveMax = kD256 && kUseCountdownLoop && kMx;
     // Blockscale keeps the per-stage K read order; other modes issue the next K group early.
