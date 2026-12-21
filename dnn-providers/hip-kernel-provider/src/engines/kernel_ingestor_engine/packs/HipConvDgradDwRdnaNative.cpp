@@ -44,7 +44,7 @@
  *        that registers them.
  *
  * The engine serves a graph of exactly one depthwise conv_dgrad node (groups == C >= 2, K a
- * multiple of C) on the gfx11 and gfx12 RDNA targets, packed channels-first or channels-last,
+ * multiple of C) on the supported RDNA targets, packed channels-first or channels-last,
  * 1-D to 3-D, FLOAT / HALF / BFLOAT16, any stride, dilation and padding. That is the backward
  * data of a depthwise convolution and the forward of a depthwise transposed convolution. The
  * problem is read in the forward view: x is dx, y is dy.
