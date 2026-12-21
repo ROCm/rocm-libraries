@@ -4893,7 +4893,8 @@ public:
      * @c config.engineIdFilter empty, apply no deselect_engines(), select_numeric_notes(),
      * deselect_numeric_notes(), select_behavior_notes(), deselect_behavior_notes() or
      * deselect_workspace_greater_than() filter, and pass a @c workspaceSize at least as
-     * large as get_autotune_workspace_size() reports. Each of these can hold an applicable
+     * large as get_estimated_max_workspace_size() reports after the plan specs are added.
+     * Each of these can hold an applicable
      * engine out of the timing loop while leaving it a live candidate for a later
      * unrestricted run -- an engine the ranking never measured. Rather than persist an
      * unusable record, this call declines the write and reports
@@ -6120,7 +6121,13 @@ public:
      * When previous running statistics are provided:
      * @code
      * nextRunningMean = (1 - momentum) * prevRunningMean + momentum * mean
-     * nextRunningVar  = (1 - momentum) * prevRunningVar  + momentum * var
+     * nextRunningVar  = (1 - momentum) * prevRunningVar  + momentum * unbiasedVar
+     * @endcode
+     *
+     * Normalization uses the biased variance @c var. The running variance update uses the
+     * Bessel-corrected variance, where m = N*H*W is the number of values reduced per channel:
+     * @code
+     * unbiasedVar = (m == 1) ? var : (m / (m - 1)) * var
      * @endcode
      *
      * @param x Input tensor with batch, channel, and spatial dimensions
