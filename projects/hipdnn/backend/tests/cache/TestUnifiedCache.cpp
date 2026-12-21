@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1211,6 +1212,42 @@ TEST(TestUnifiedCache, AnUnpreparedRelocatedRootThatTurnsNonPrivateIsNotRead)
     EXPECT_TRUE(victim.preparedRelocated.empty());
 }
 
+TEST(TestUnifiedCache, PreparedRelocatedRootIsRecheckedBeforeReadWriteMergeAndTouch)
+{
+    for(const auto state : {DirectoryState::NOT_PRIVATE, DirectoryState::MISSING})
+    {
+        Harness harness;
+        harness.placement.relocated = true;
+        auto writer = harness.makeCache();
+        ASSERT_EQ(writer->put(codeSpec(), KEY, bytesOf("cached")), CacheWrite::STORED);
+        auto* store = harness.lastStore;
+        auto reader = harness.makeCache();
+        ASSERT_TRUE(reader->info().storeOpened);
+        auto* readStore = harness.lastStore;
+        auto merger = harness.makeCache();
+        ASSERT_TRUE(merger->info().storeOpened);
+        auto updater = harness.makeCache();
+        ASSERT_TRUE(updater->info().storeOpened);
+
+        harness.relocatedReadState = state;
+        harness.now += harness.tuning.l1TouchInterval;
+        EXPECT_EQ(textOf(writer->get(codeSpec(), KEY)), "cached");
+        EXPECT_EQ(store->touches.load(), 0);
+        EXPECT_FALSE(reader->get(codeSpec(), KEY));
+        EXPECT_EQ(readStore->gets.load(), 0);
+        EXPECT_EQ(merger->merge(recordSpec(), KEY, bytesOf("x"), appendRule()),
+                  CacheWrite::MEMORY_ONLY);
+        EXPECT_EQ(updater->put(codeSpec(), bytesOf("new"), bytesOf("new")),
+                  CacheWrite::MEMORY_ONLY);
+        // A new directory at that path must not revive any of these stores.
+        harness.relocatedReadState = DirectoryState::DIRECTORY;
+        for(auto* cache : {writer.get(), reader.get(), merger.get(), updater.get()})
+        {
+            EXPECT_FALSE(cache->info().storeOpened);
+        }
+    }
+}
+
 TEST(TestUnifiedCache, AnUnknownFlagOrNewerFormatEntryIsAMissAndIsKeptInPlace)
 {
     Harness harness;
@@ -1272,6 +1309,183 @@ TEST(TestUnifiedCache, PutIfAbsentOnReplaceableNamespacePreservesReplaceableFlag
     EXPECT_NE(entry.flags & hipdnn_data_sdk::utilities::cache::CACHE_ENTRY_REPLACEABLE, 0U);
 }
 
+TEST(TestUnifiedCache, ConcurrentMemoryOnlyIfAbsentKeepsExactlyOneWriter)
+{
+    Harness harness;
+    harness.config.persistenceDisabled = true;
+    auto cache = harness.makeCache();
+    const auto spec = recordSpec();
+    // Create the store before the workers start: the harness's lastStore is test-only state.
+    ASSERT_FALSE(cache->get(spec, KEY));
+    constexpr size_t WRITERS = 8;
+    std::atomic<size_t> ready{0};
+    std::vector<std::thread> threads;
+    std::vector<CacheWrite> results(WRITERS);
+    for(size_t i = 0; i < WRITERS; ++i)
+    {
+        threads.emplace_back([&, i] {
+            const auto value = bytesOf(std::to_string(i));
+            ++ready;
+            while(ready.load() < WRITERS)
+            {
+                std::this_thread::yield();
+            }
+            results[i] = cache->put(spec, KEY, value, 0, PutMode::IF_ABSENT);
+        });
+    }
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+    const auto winner = textOf(cache->get(spec, KEY));
+    int inserted = 0;
+    for(size_t i = 0; i < WRITERS; ++i)
+    {
+        if(results[i] == CacheWrite::MEMORY_ONLY)
+        {
+            ++inserted;
+            EXPECT_EQ(winner, std::to_string(i));
+        }
+        else
+        {
+            EXPECT_EQ(results[i], CacheWrite::KEPT_EXISTING);
+        }
+    }
+    EXPECT_EQ(inserted, 1);
+    harness.config.maxRecordEntryBytes = 1;
+    EXPECT_EQ(cache->put(spec, KEY, bytesOf("oversize"), 0, PutMode::IF_ABSENT),
+              CacheWrite::SKIPPED);
+    EXPECT_EQ(textOf(cache->get(spec, KEY)), winner);
+}
+
+TEST(TestUnifiedCache, IfAbsentFallbackRechecksTheWinnerAfterL1Access)
+{
+    Harness harness;
+    harness.faults.noIfAbsent = true;
+    const auto spec = recordSpec();
+    std::unique_ptr<UnifiedCache> cache;
+    // Force another writer between the first L0 lookup and the fallback insertion. The
+    // second put skips the space check because the next check has already been scheduled.
+    harness.tuning.freeSpace = [&](const std::filesystem::path&) {
+        EXPECT_EQ(cache->put(spec, KEY, bytesOf("winner"), 0, PutMode::IF_ABSENT),
+                  CacheWrite::MEMORY_ONLY);
+        return std::nullopt;
+    };
+    cache = harness.makeCache();
+    EXPECT_EQ(cache->put(spec, KEY, bytesOf("loser"), 0, PutMode::IF_ABSENT),
+              CacheWrite::KEPT_EXISTING);
+    EXPECT_EQ(textOf(cache->get(spec, KEY)), "winner");
+}
+
+TEST(TestUnifiedCache, LosingReplaceableWriterNeverMemoizesItsOwnValueOnFailedReadback)
+{
+    Harness harness;
+    const auto spec = recordSpec();
+    ASSERT_EQ(harness.makeCache()->put(spec, KEY, bytesOf("winner")), CacheWrite::STORED);
+    harness.faults.failGets = true;
+    auto peer = harness.makeCache();
+    EXPECT_EQ(peer->put(spec, KEY, bytesOf("loser"), 0, PutMode::IF_ABSENT),
+              CacheWrite::KEPT_EXISTING);
+    EXPECT_FALSE(peer->get(spec, KEY));
+}
+
+TEST(TestUnifiedCache, LocalFileIdentitiesNeverCrossNodesEvenWhenSharedL1IsForced)
+{
+    Harness harness;
+    auto spec = recordSpec();
+    spec.name = "identity/files";
+    spec.localOnly = true;
+    // Seed the shared tree with an older writer's entry for the same file metadata.
+    ASSERT_EQ(harness.makeCache()->put(spec, KEY, bytesOf("foreign")), CacheWrite::STORED);
+    harness.placement.l1Kind = FilesystemKind::SHARED;
+    auto first = harness.makeCache();
+    EXPECT_FALSE(first->get(spec, KEY));
+    EXPECT_EQ(first->put(spec, KEY, bytesOf("local")), CacheWrite::MEMORY_ONLY);
+    EXPECT_EQ(textOf(first->get(spec, KEY)), "local");
+    EXPECT_EQ(harness.lastStore->gets.load(), 0);
+    EXPECT_EQ(harness.lastStore->puts.load(), 0);
+    EXPECT_FALSE(harness.makeCache()->get(spec, KEY));
+
+    // A genuinely node-local destination after relocation remains eligible for L1.
+    harness.placement.relocated = true;
+    harness.placement.l1Kind = FilesystemKind::RAM;
+    harness.l1 = std::make_shared<MemoryCacheStore>();
+    ASSERT_EQ(harness.makeCache()->put(spec, KEY, bytesOf("digest")), CacheWrite::STORED);
+    EXPECT_EQ(textOf(harness.makeCache()->get(spec, KEY)), "digest");
+}
+
+TEST(TestUnifiedCache, PluginOpenBacksOffAndRecoversWithoutLosingProcessMemory)
+{
+    CacheConfig config;
+    config.storeUrl = "testmem://host/bucket";
+    CacheTuning tuning;
+    auto now = std::chrono::steady_clock::time_point{};
+    tuning.clock = [&] { return now; };
+    unsigned attempts = 0;
+    UnifiedCache cache([&] { return config; },
+                       [](const CacheConfig& cfg) { return defaultPlacement(cfg, false); },
+                       [&](const Placement&) -> std::unique_ptr<ICacheStore> {
+                           ++attempts;
+                           // A synchronous plugin diagnostic can query configuration during open.
+                           EXPECT_FALSE(cache.info().storeOpened);
+                           if(attempts == 1)
+                           {
+                               throw std::runtime_error("transient open failure");
+                           }
+                           if(attempts == 2)
+                           {
+                               return nullptr;
+                           }
+                           return std::make_unique<MemoryCacheStore>();
+                       },
+                       {},
+                       tuning);
+    EXPECT_EQ(cache.put(codeSpec(), KEY, bytesOf("memo")), CacheWrite::MEMORY_ONLY);
+    EXPECT_FALSE(cache.info().storeOpened);
+    EXPECT_EQ(attempts, 1U);
+    now += std::chrono::seconds(1);
+    EXPECT_EQ(textOf(cache.get(codeSpec(), KEY)), "memo");
+    EXPECT_EQ(attempts, 2U);
+    now += std::chrono::seconds(1);
+    EXPECT_FALSE(cache.info().storeOpened);
+    EXPECT_EQ(attempts, 2U);
+    now += std::chrono::seconds(1);
+    EXPECT_EQ(cache.put(codeSpec(), bytesOf("new"), bytesOf("value")), CacheWrite::STORED);
+    EXPECT_TRUE(cache.info().storeOpened);
+    EXPECT_EQ(textOf(cache.get(codeSpec(), KEY)), "memo");
+    EXPECT_EQ(attempts, 3U);
+}
+
+TEST(TestUnifiedCache, PluginOpenBackoffStopsGrowingAtFiveMinutes)
+{
+    CacheConfig config;
+    config.storeUrl = "testmem://offline/bucket";
+    auto now = std::chrono::steady_clock::time_point{};
+    CacheTuning tuning;
+    tuning.clock = [&] { return now; };
+    int opens = 0;
+    UnifiedCache cache([&] { return config; },
+                       [](const CacheConfig& cfg) { return defaultPlacement(cfg, false); },
+                       [&](const Placement&) -> std::unique_ptr<ICacheStore> {
+                           ++opens;
+                           return nullptr;
+                       },
+                       {},
+                       tuning);
+    EXPECT_FALSE(cache.info().storeOpened);
+    int expectedOpens = 1;
+    for(int seconds : {1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300})
+    {
+        now += std::chrono::seconds(seconds) - std::chrono::milliseconds(1);
+        EXPECT_FALSE(cache.get(recordSpec(), KEY));
+        EXPECT_EQ(opens, expectedOpens);
+        now += std::chrono::milliseconds(1);
+        EXPECT_FALSE(cache.get(recordSpec(), KEY));
+        ++expectedOpens;
+        EXPECT_EQ(opens, expectedOpens);
+    }
+}
+
 TEST(TestUnifiedCache, SharedL1IsNotPrunedAtRuntime)
 {
     Harness harness;
@@ -1286,6 +1500,8 @@ TEST(TestUnifiedCache, SharedL1IsNotPrunedAtRuntime)
     StoreUsage usage;
     ASSERT_EQ(harness.l1->usage(usage), StoreStatus::OK);
     EXPECT_EQ(usage.rotatingEntries, 5U);
+    EXPECT_EQ(harness.lastStore->usages.load(), 0) << "no per-rank NFS tree scans";
+    EXPECT_EQ(harness.lastStore->prunes.load(), 0);
 }
 
 TEST(TestUnifiedCache, LargeWritesTriggerUsageResyncBeforeWriteCountThreshold)

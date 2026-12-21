@@ -261,13 +261,16 @@ TEST_F(IntegrationCacheControlApi, CustomStorePluginCanBeDiscoveredAndSelectedPr
 
     // Selecting the loaded plugin's scheme succeeds and redacts credentials on readback.
     hipdnn_frontend::CacheConfig pluginCfg;
-    pluginCfg.storeUrl = "testmem-alias://alice:topsecret@fixture-host/jit-bucket";
+    pluginCfg.storeUrl = "testmem-alias://alice:topsecret@fixture-host/jit-bucket"
+                         "?pass%77ord=querysecret&mode=read";
     ASSERT_TRUE(hipdnn_frontend::setCacheConfig(pluginCfg).is_good());
 
     const auto [effective, getErr] = hipdnn_frontend::getCacheConfig();
     ASSERT_TRUE(getErr.is_good()) << getErr.get_message();
     EXPECT_EQ(effective.activeScheme, "testmem-alias");
     EXPECT_EQ(effective.storeUrl.find("topsecret"), std::string::npos) << effective.storeUrl;
+    EXPECT_EQ(effective.storeUrl.find("querysecret"), std::string::npos);
+    EXPECT_NE(effective.storeUrl.find("mode=read"), std::string::npos);
     EXPECT_NE(effective.storeUrl.find("alice:***@"), std::string::npos) << effective.storeUrl;
 }
 

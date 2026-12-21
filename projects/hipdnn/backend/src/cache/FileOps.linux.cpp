@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -46,6 +47,8 @@ FileError classifyErrno(int error) noexcept
     case EACCES:
     case EPERM:
         return FileError::READ_ONLY;
+    case EFBIG:
+        return FileError::TOO_LARGE;
     case ENOSPC:
     case EDQUOT:
         return FileError::NO_SPACE;
@@ -125,6 +128,29 @@ FileError writeAll(const FileHandle& file,
                    hipdnn_data_sdk::utilities::cache::ConstBytes bytes) noexcept
 {
     beginCall();
+    // A write past the soft limit can terminate the host with SIGXFSZ, not just fail with
+    // EFBIG. Check the entire request before writing even a prefix. Do not change the host's
+    // signal disposition or cache its limit: it can change between writes.
+    struct rlimit limit
+    {
+    };
+    if(::getrlimit(RLIMIT_FSIZE, &limit) != 0)
+    {
+        return lastError();
+    }
+    if(limit.rlim_cur != RLIM_INFINITY && bytes.size != 0)
+    {
+        const auto offset = ::lseek(file.get(), 0, SEEK_CUR);
+        if(offset < 0)
+        {
+            return lastError();
+        }
+        const auto start = static_cast<uint64_t>(offset);
+        if(start > limit.rlim_cur || bytes.size > limit.rlim_cur - start)
+        {
+            return classifyErrno(EFBIG);
+        }
+    }
     size_t written = 0;
     while(written < bytes.size)
     {
@@ -301,7 +327,7 @@ FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexc
     int fd = -1;
     do
     {
-        fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOCTTY, FILE_MODE);
+        fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOCTTY | O_NOFOLLOW, FILE_MODE);
     } while(fd < 0 && errno == EINTR);
     if(fd < 0)
     {

@@ -310,5 +310,37 @@ TEST(TestCacheConfig, RedactStoreUrlPreservesQueryAtSignsAndRedactsComplexSecret
               "postgresql://db.example.com/hipdnn?token=***");
 }
 
+TEST(TestCacheConfig, RedactStoreUrlDecodesOnlySecretParameterNames)
+{
+    EXPECT_EQ(redactStoreUrl("postgresql://alice:p%40ss@[::1]:5432/db?pass%77ord=secret"
+                             "&user=svc@corp.local;ACCESS%5fTOKEN=abc%26def%3Dghi"
+                             "&X%2DAMZ%2dSiGnaTure=xyz&sslmode=require#section"),
+              "postgresql://alice:***@[::1]:5432/db?pass%77ord=***"
+              "&user=svc@corp.local;ACCESS%5fTOKEN=***"
+              "&X%2DAMZ%2dSiGnaTure=***&sslmode=require#section");
+    EXPECT_EQ(redactStoreUrl("s://host?%50%41%53%53%57%44=p&%54OK%45N=t;api%5Fkey=k"
+                             "&s%65cret=s&Signat%75re=sig&ToKeN=again#part"),
+              "s://host?%50%41%53%53%57%44=***&%54OK%45N=***;api%5Fkey=***"
+              "&s%65cret=***&Signat%75re=***&ToKeN=***#part");
+    const std::string safe = "s://host/path?mytoken=public&%75ser=a%26b%3Dc&token%5Ftype=bearer"
+                             "&bad%2=kept&%zz=kept#svc@corp.local";
+    EXPECT_EQ(redactStoreUrl(safe), safe);
+}
+
+TEST(TestCacheConfig, RedactStoreUrlHidesEntireSecretValues)
+{
+    EXPECT_EQ(redactStoreUrl("s://host?password=one two;three%26four&user=alice"
+                             "&TOKEN='a\\'b&c;d#e'tail=more&sslmode=require"),
+              "s://host?password=***&user=alice&TOKEN=***&sslmode=require");
+    EXPECT_EQ(redactStoreUrl("s://host?%61pi_key=\"head\\\"&body\" suffix;mode=ro&secret=&n=2"),
+              "s://host?%61pi_key=***;mode=ro&secret=***&n=2");
+    EXPECT_EQ(redactStoreUrl("s://host?user=svc&token='unterminated&still=private"),
+              "s://host?user=svc&token=***");
+    EXPECT_EQ(redactStoreUrl("s://host?pass%77ord=don't&token='a&b'&user=svc@corp.local"),
+              "s://host?pass%77ord=***&token=***&user=svc@corp.local");
+    EXPECT_EQ(redactStoreUrl("host=db PASS%57ORD = 'two words' user=svc token = YWJjZA== mode=ro"),
+              "host=db PASS%57ORD=*** user=svc token=*** mode=ro");
+}
+
 } // namespace
 } // namespace hipdnn_backend::cache

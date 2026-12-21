@@ -750,13 +750,24 @@ FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexc
                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                     nullptr,
                                     OPEN_ALWAYS,
-                                    FILE_ATTRIBUTE_NORMAL,
+                                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
                                     nullptr);
         if(handle == INVALID_HANDLE_VALUE)
         {
             return GetLastError();
         }
-        out = FileHandle(handle);
+        FileHandle owned(handle);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if(!GetFileInformationByHandle(handle, &info))
+        {
+            return GetLastError();
+        }
+        if((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+           && isNameSurrogateHandle(handle))
+        {
+            return ERROR_CANT_ACCESS_FILE;
+        }
+        out = std::move(owned);
         return ERROR_SUCCESS;
     });
 }

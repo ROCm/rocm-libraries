@@ -100,8 +100,9 @@ private:
         std::set<std::filesystem::path> loadedFiles;
     };
 
-    PathSetRegistry& ensureLoaded(const std::vector<std::filesystem::path>& paths);
-    std::vector<std::filesystem::path> effectiveSearchPathsLocked() const;
+    /// Published registries are immutable and never erased, even when the active paths change.
+    const PathSetRegistry& ensureLoaded();
+    std::vector<std::filesystem::path> effectiveSearchPaths();
 
     const bool _dynamicEnvPaths = false;
     std::vector<std::filesystem::path> _fixedPaths;

@@ -24,9 +24,9 @@
 ///
 /// A program compiled with hiprtc is looked up in the backend cache's `code` namespace before
 /// it is compiled, and stored there after. The key names everything the compiler reads that the
-/// backend does not: the target, the options, the program and the text of its source and of
-/// every embedded header. The backend adds the compiler fingerprint and this plugin's version
-/// and build ID itself.
+/// backend does not: the target, explicit and appended options, the program and the text of
+/// its source and every embedded header. The backend adds the compiler fingerprint and this
+/// plugin's version and build ID.
 namespace hip_kernel_provider::compilation
 {
 
@@ -35,7 +35,7 @@ inline constexpr std::string_view K_CODE_OBJECT_SUFFIX = "code";
 /// Version of the key and value format under K_CODE_OBJECT_SUFFIX.
 inline constexpr uint32_t K_CODE_OBJECT_SCHEMA = 1U;
 /// Tag starting every code object key.
-inline constexpr std::string_view K_CODE_OBJECT_KEY_TAG = "hkp.hip_mlops.code.v1";
+inline constexpr std::string_view K_CODE_OBJECT_KEY_TAG = "hkp.hip_mlops.code.v2";
 
 /// Counts of the code object cache's outcomes in this plugin, for tests and diagnostics.
 struct CodeObjectCacheCounters
@@ -52,18 +52,17 @@ CodeObjectCacheCounters& codeObjectCacheCounters();
 /// The target ID hiprtc compiles for: the value of the first `--offload-arch=` option, or
 /// nullopt if there is none. Every option is in the key too, so a later one is still covered.
 std::optional<std::string_view> offloadTarget(const std::vector<std::string>& options);
-/// True when @p options or the hipRTC/comgr append environment variables enable debug symbols,
-/// relocatable device code, or LLVM temp-saving (`-g*`, `--gpu-debug`, `-fdebug-info-for-profiling`,
-/// `--gpu-rdc`, `-fgpu-rdc`, `-save-temps*`), keeping the compile in process memory only
-/// (RFC 0026 §7.1, §10.1).
-bool embedsPerCompilePath(const std::vector<std::string>& options);
 
-/// The cache key of the code object compiled from @p sources as @p programName for
-/// @p targetId with @p options, in that order.
-std::vector<uint8_t> codeObjectKey(std::string_view targetId,
-                                   const std::vector<std::string>& options,
-                                   std::string_view programName,
-                                   const ProgramSources& sources);
+/// Process-local key for a binary compiled from the plugin's fixed embedded sources.
+/// Both key builders return nullopt to bypass all reuse for unsupported compiler inputs.
+std::optional<std::string> hiprtcBinaryKey(std::string_view programName,
+                                            const std::vector<std::string>& options);
+
+/// The code object key also identifies the target and all embedded source and header text.
+std::optional<std::vector<uint8_t>> codeObjectKey(std::string_view targetId,
+                                                  const std::vector<std::string>& options,
+                                                  std::string_view programName,
+                                                  const ProgramSources& sources);
 
 /**
  * @brief Loads a program through the backend cache.

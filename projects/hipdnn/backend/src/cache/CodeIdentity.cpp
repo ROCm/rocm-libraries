@@ -734,58 +734,22 @@ std::optional<DeviceBitcode> findDeviceBitcode(const std::filesystem::path& libr
     }
 }
 
-std::vector<std::string> compilerEnvironment()
+namespace
 {
-    // Variables that change generated code without changing a file (RFC 0026 §7.1), in a fixed
-    // order. Where each is read upstream:
-    //   AMD_COMGR_DRIVER_OPTIONS_APPEND   comgr/src/comgr-env.cpp:245
-    //   AMD_COMGR_USE_EMBEDDED_LIBCXX     comgr/src/comgr-env.cpp:250
-    //   GPU_ENABLE_WGP_MODE               clr/rocclr/utils/flags.hpp:150, used by
-    //                                     clr/hipamd/src/hiprtc/hiprtcInternal.cpp:56 (-mcumode)
-    //   HIPRTC_COMPILE_OPTIONS_APPEND     clr/rocclr/utils/flags.hpp:232, used by
-    //                                     clr/hipamd/src/hiprtc/hiprtcInternal.hpp:132
-    //   HIPRTC_LINK_OPTIONS_APPEND        clr/rocclr/utils/flags.hpp:234, used by
-    //                                     clr/hipamd/src/hip_comgr_helper.hpp:236
-    // HIP_DEVICE_LIB_PATH is covered by the bitcode it selects (findDeviceBitcode). Pure install
-    // roots (HIP_PATH, ROCM_PATH) are left out so identical toolchains under different prefixes
-    // share a fingerprint, whereas LLVM_PATH, CLANG_NO_DEFAULT_CONFIG, CLANG_CONFIG_PATH, and
-    // AMD_COMGR_SAVE_LLVM_TEMPS alter driver/toolchain resolution or emitted sections and are
-    // included below. Logging, cache, VFS and timing variables (AMD_COMGR_SAVE_TEMPS,
-    // AMD_COMGR_LOG_LEVEL, AMD_COMGR_CACHE*, AMD_COMGR_USE_VFS, AMD_COMGR_TIME_STATISTICS,
-    // AMD_LOG_LEVEL, ...) do not change output and are left out.
-    static constexpr std::array<const char*, 9> NAMES = {"AMD_COMGR_DRIVER_OPTIONS_APPEND",
-                                                         "AMD_COMGR_USE_EMBEDDED_LIBCXX",
-                                                         "AMD_COMGR_SAVE_LLVM_TEMPS",
-                                                         "GPU_ENABLE_WGP_MODE",
-                                                         "HIPRTC_COMPILE_OPTIONS_APPEND",
-                                                         "HIPRTC_LINK_OPTIONS_APPEND",
-                                                         "LLVM_PATH",
-                                                         "CLANG_NO_DEFAULT_CONFIG",
-                                                         "CLANG_CONFIG_PATH"};
-    std::vector<std::string> inputs;
-    for(const char* name : NAMES)
-    {
-        const auto value = hipdnn_data_sdk::utilities::getSecureEnv(name);
-        if(!value.empty())
-        {
-            inputs.push_back(std::string(name) + "=" + value);
-        }
-    }
-    return inputs;
-}
 
-std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
-                                                  const CompilerInputs& inputs,
-                                                  const std::vector<std::string>& environment)
+std::optional<Sha256Digest> compilerFilesDigest(UnifiedCache& cache, const CompilerInputs& inputs)
 {
     try
     {
-        CacheKeyBuilder builder("hipdnn.compiler_fingerprint.v2");
+        CacheKeyBuilder builder("hipdnn.compiler_files.v1");
         builder.addUnsigned(inputs.libraries.size());
         for(const auto& library : inputs.libraries)
         {
             // "build-id:<hex>" on ELF, "pe-cv:<hex>" on PE/RSDS, else "sha256:<hex>".
-            const auto identity = libraryRevisionFallback(cache, library.path);
+            const auto identity
+                = library.mappedStamp
+                      ? libraryRevisionFallback(cache, library.path, *library.mappedStamp)
+                      : libraryRevisionFallback(cache, library.path);
             if(!identity)
             {
                 return std::nullopt;
@@ -802,11 +766,6 @@ std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
             }
             builder.addString(file.filename().u8string()).addDigest(*digest);
         }
-        builder.addUnsigned(environment.size());
-        for(const auto& input : environment)
-        {
-            builder.addString(input);
-        }
         const auto& bytes = builder.bytes();
         return hipdnn_data_sdk::utilities::sha256(bytes.data(), bytes.size());
     }
@@ -816,20 +775,55 @@ std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
     }
 }
 
-std::optional<Sha256Digest> compilerFingerprint()
+std::optional<Sha256Digest> processCompilerFilesDigest()
 {
     static auto* s_mutex = new std::mutex();
-    static auto* s_fingerprint = new std::optional<Sha256Digest>();
+    static auto* s_digest = new std::optional<Sha256Digest>();
     const std::lock_guard<std::mutex> lock(*s_mutex);
-    if(!s_fingerprint->has_value())
+    if(!*s_digest)
     {
         if(const auto inputs = compilerFiles())
         {
-            *s_fingerprint
-                = compilerFingerprintOf(UnifiedCache::instance(), *inputs, compilerEnvironment());
+            *s_digest = compilerFilesDigest(UnifiedCache::instance(), *inputs);
         }
     }
-    return *s_fingerprint;
+    return *s_digest;
+}
+
+std::optional<Sha256Digest> withEnvironment(const std::optional<Sha256Digest>& files,
+                                            const std::vector<std::string>& environment)
+{
+    if(!files)
+    {
+        return std::nullopt;
+    }
+    // Never hit a v2 entry potentially populated with another compile's settings.
+    CacheKeyBuilder builder("hipdnn.compiler_fingerprint.v3");
+    builder.addDigest(*files);
+    for(const auto& input : environment)
+    {
+        builder.addString(input);
+    }
+    const auto& bytes = builder.bytes();
+    return hipdnn_data_sdk::utilities::sha256(bytes.data(), bytes.size());
+}
+
+} // namespace
+
+std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
+                                                  const CompilerInputs& inputs,
+                                                  const std::vector<std::string>& environment)
+{
+    return withEnvironment(compilerFilesDigest(cache, inputs), environment);
+}
+
+std::optional<Sha256Digest> compilerFingerprint(const CompilerEnvironment& environment)
+{
+    if(!environment.cacheable)
+    {
+        return std::nullopt;
+    }
+    return withEnvironment(processCompilerFilesDigest(), environment.entries);
 }
 
 } // namespace hipdnn_backend::cache

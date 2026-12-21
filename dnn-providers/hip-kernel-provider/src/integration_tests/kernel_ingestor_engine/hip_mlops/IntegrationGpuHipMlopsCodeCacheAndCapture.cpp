@@ -327,9 +327,11 @@ protected:
         if(!childPhase.empty() && !childCacheDir.empty() && !childOutPath.empty())
         {
             const bool isWarm = (childPhase == "warm");
+            const bool disabled = (childPhase == "disabled");
             const ScopedEnvironmentVariableSetter setCacheDir("HIPDNN_CACHE_DIR", childCacheDir);
             const ScopedEnvironmentVariableSetter setSharedL1("HIPDNN_CACHE_SHARED_L1", "1");
-            const ScopedEnvironmentVariableSetter clearDisable("HIPDNN_DISABLE_CACHE", "");
+            const ScopedEnvironmentVariableSetter setDisable("HIPDNN_DISABLE_CACHE",
+                                                             disabled ? "1" : "0");
             const ScopedEnvironmentVariableSetter clearUrl("HIPDNN_CACHE_STORE_URL", "");
             const ScopedEnvironmentVariableSetter clearNamespaces("HIPDNN_CACHE_NAMESPACES", "");
             const ScopedEnvironmentVariableSetter setTrace("HIPDNN_CACHE_TRACE", "1");
@@ -410,6 +412,13 @@ protected:
                 EXPECT_TRUE(
                     recorder.hasLogContaining(HIPDNN_SEV_INFO, "unified cache: miss plugins/"))
                     << recorder.getRecordedLogsAsString();
+                if(disabled)
+                {
+                    EXPECT_FALSE(recorder.hasLogContaining("unified cache: hit L1 plugins/"));
+                    EXPECT_TRUE(recorder.hasLogContaining(
+                        HIPDNN_SEV_INFO, "Code object cache miss for kernels/RMSNormFwd.cpp"))
+                        << recorder.getRecordedLogsAsString();
+                }
             }
 
             std::ofstream out(std::filesystem::path(childOutPath), std::ios::binary);
@@ -438,23 +447,19 @@ protected:
         const ScopedEnvironmentVariableSetter setChildDir("HIPDNN_TEST_MLOPS_CHILD_DIR",
                                                           _cacheDir.u8string());
 
-        {
-            const ScopedEnvironmentVariableSetter setPhase("HIPDNN_TEST_MLOPS_CHILD_PHASE", "cold");
+        const auto runChild = [&](const char* phase, const std::filesystem::path& output) {
+            const ScopedEnvironmentVariableSetter setPhase("HIPDNN_TEST_MLOPS_CHILD_PHASE", phase);
             const ScopedEnvironmentVariableSetter setOut("HIPDNN_TEST_MLOPS_CHILD_OUT",
-                                                         coldFile.u8string());
-            ASSERT_EQ(std::system(cmd.c_str()), 0);
-        }
+                                                         output.u8string());
+            return std::system(cmd.c_str());
+        };
+        ASSERT_EQ(runChild("cold", coldFile), 0);
 
         // Cold process must persist at least one framed code object under
         // <cacheDir>/rotating/plugins/.
         ASSERT_GE(countRegularFiles(_cacheDir / "rotating" / "plugins"), 1U);
 
-        {
-            const ScopedEnvironmentVariableSetter setPhase("HIPDNN_TEST_MLOPS_CHILD_PHASE", "warm");
-            const ScopedEnvironmentVariableSetter setOut("HIPDNN_TEST_MLOPS_CHILD_OUT",
-                                                         warmFile.u8string());
-            ASSERT_EQ(std::system(cmd.c_str()), 0);
-        }
+        ASSERT_EQ(runChild("warm", warmFile), 0);
 
         const auto readFloats = [](const std::filesystem::path& p) {
             std::ifstream in(p, std::ios::binary | std::ios::ate);
@@ -468,6 +473,14 @@ protected:
         const auto warmOut = readFloats(warmFile);
         ASSERT_FALSE(coldOut.empty());
         EXPECT_EQ(warmOut, coldOut);
+        if(!verifyWarm)
+        {
+            // Same populated root, fresh process: disabling persistence must force a real
+            // compilation and produce the same values as loading the stored object.
+            const auto disabledFile = _cacheDir / "disabled_out.bin";
+            ASSERT_EQ(runChild("disabled", disabledFile), 0);
+            EXPECT_EQ(readFloats(disabledFile), coldOut);
+        }
     }
 
     int _deviceId = 0;

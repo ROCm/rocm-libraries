@@ -37,10 +37,10 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginHelpers.hpp>
 
-#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -78,34 +78,48 @@ public:
     /// Copies @p callbacks into inline static storage and makes it current.
     void install(const hipdnnPluginCacheCallbacks_t& callbacks) noexcept
     {
-        while(_writeLock.exchange(true, std::memory_order_acquire))
-        {
-        }
-        auto& slot = _slots[_nextSlot % K_SLOT_COUNT];
-        ++_nextSlot;
-        slot = callbacks;
-        _current.store(&slot, std::memory_order_release);
-        _writeLock.store(false, std::memory_order_release);
+        const std::lock_guard<SpinLock> lock(_lock);
+        _callbacks = callbacks;
     }
 
     /// Makes no table current.
     void clear() noexcept
     {
-        _current.store(nullptr, std::memory_order_release);
+        const std::lock_guard<SpinLock> lock(_lock);
+        _callbacks.reset();
     }
 
-    /// The current table, or nullptr.
-    const hipdnnPluginCacheCallbacks_t* current() const noexcept
+    /// Copy under the lock: no reader borrows storage that a later install can overwrite.
+    /// The lock is released before calling the backend, which may re-enter the plugin.
+    std::optional<hipdnnPluginCacheCallbacks_t> snapshot() const noexcept
     {
-        return _current.load(std::memory_order_acquire);
+        const std::lock_guard<SpinLock> lock(_lock);
+        return _callbacks;
     }
 
 private:
-    static constexpr size_t K_SLOT_COUNT = 8;
-    std::atomic<bool> _writeLock{false};
-    size_t _nextSlot = 0;
-    std::array<hipdnnPluginCacheCallbacks_t, K_SLOT_COUNT> _slots{};
-    std::atomic<const hipdnnPluginCacheCallbacks_t*> _current{nullptr};
+    // std::mutex need not be trivially destructible. Only a fixed-size copy or reset is guarded.
+    class SpinLock
+    {
+    public:
+        void lock() noexcept
+        {
+            while(_busy.test_and_set(std::memory_order_acquire))
+            {
+            }
+        }
+
+        void unlock() noexcept
+        {
+            _busy.clear(std::memory_order_release);
+        }
+
+    private:
+        std::atomic_flag _busy = ATOMIC_FLAG_INIT;
+    };
+
+    mutable SpinLock _lock;
+    std::optional<hipdnnPluginCacheCallbacks_t> _callbacks;
 };
 
 static_assert(std::is_trivially_destructible_v<CacheCallbacksStore>,
@@ -263,7 +277,7 @@ private:
  */
 HIPDNN_HIDDEN inline bool available() noexcept
 {
-    return detail::cacheCallbacksStore().current() != nullptr;
+    return detail::cacheCallbacksStore().snapshot().has_value();
 }
 
 /**
@@ -280,8 +294,8 @@ HIPDNN_HIDDEN inline bool available() noexcept
 HIPDNN_HIDDEN inline std::optional<CachedEntry>
     get(std::string_view suffix, uint32_t schema, ConstBytes key) noexcept
 {
-    const auto* callbacks = detail::cacheCallbacksStore().current();
-    if(callbacks == nullptr)
+    const auto snapshot = detail::cacheCallbacksStore().snapshot();
+    if(!snapshot.has_value())
     {
         return std::nullopt;
     }
@@ -292,22 +306,21 @@ HIPDNN_HIDDEN inline std::optional<CachedEntry>
         {
             return std::nullopt;
         }
-        const auto snapshot = *callbacks;
         hipdnnPluginCacheValue_t value{nullptr, 0, nullptr};
-        const auto status = snapshot.get(snapshot.user_data,
-                                         snapshot.process_scope,
-                                         terminated->c_str(),
-                                         schema,
-                                         key.data,
-                                         key.size,
-                                         &value);
+        const auto status = snapshot->get(snapshot->user_data,
+                                          snapshot->process_scope,
+                                          terminated->c_str(),
+                                          schema,
+                                          key.data,
+                                          key.size,
+                                          &value);
         if(status == HIPDNN_PLUGIN_CACHE_HIT)
         {
-            return CachedEntry(snapshot, value, false);
+            return CachedEntry(*snapshot, value, false);
         }
         if(status == HIPDNN_PLUGIN_CACHE_HIT_NEGATIVE)
         {
-            return CachedEntry(snapshot, value, true);
+            return CachedEntry(*snapshot, value, true);
         }
         return std::nullopt;
     }
@@ -339,8 +352,8 @@ HIPDNN_HIDDEN inline bool put(std::string_view suffix,
                               ConstBytes value,
                               uint32_t flags = 0U) noexcept
 {
-    const auto* callbacks = detail::cacheCallbacksStore().current();
-    if(callbacks == nullptr)
+    const auto snapshot = detail::cacheCallbacksStore().snapshot();
+    if(!snapshot.has_value())
     {
         return false;
     }
@@ -351,16 +364,15 @@ HIPDNN_HIDDEN inline bool put(std::string_view suffix,
         {
             return false;
         }
-        const auto snapshot = *callbacks;
-        const auto status = snapshot.put(snapshot.user_data,
-                                         snapshot.process_scope,
-                                         terminated->c_str(),
-                                         schema,
-                                         key.data,
-                                         key.size,
-                                         value.data,
-                                         value.size,
-                                         flags);
+        const auto status = snapshot->put(snapshot->user_data,
+                                          snapshot->process_scope,
+                                          terminated->c_str(),
+                                          schema,
+                                          key.data,
+                                          key.size,
+                                          value.data,
+                                          value.size,
+                                          flags);
         return status == HIPDNN_PLUGIN_CACHE_HIT;
     }
     catch(...)

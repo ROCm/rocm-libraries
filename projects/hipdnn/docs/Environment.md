@@ -425,7 +425,7 @@ export HIPDNN_CACHE_DIR=$PWD/.hipdnn-cache
   leaving the cache enabled. Use `HIPDNN_DISABLE_CACHE` (below) to turn it off.
 - Cache entries are stamped with the hipDNN version that produced them, so an upgrade does not read measurements taken by a different build. Stale directories from older versions are not removed automatically. A build made without git metadata cannot tell commits apart, so its stamp changes with the release version, not with each commit.
 - The ingestor winner-cache shard path is `ingestor-winners/<version>/<engine>/<uhd-id>/<engine-revision>-<model-hash>/<arch>/winners.jsonl`. The engine directory name is a filesystem-safe form of the engine name. `<uhd-id>` is `no-uhd` for an engine without a UHD, and `<model-hash>` is the first 16 hex digits of the engine's model content hash, or `unhashed` when it ships no heuristic. The architecture is the base target id with its feature suffixes stripped, so `gfx942:sramecc+:xnack-` appears as `gfx942`.
-- Deleting the cache root at any time is safe on Linux and Windows. hipDNN recreates it on the next write, and a run in progress keeps working.
+- To clear a cache, stop its writers first. If a previously validated relocated directory goes missing or fails the privacy checks, the unified cache falls back to process memory for that root. Restart after fixing the directory.
 - On Windows, another program, such as an antivirus scanner or an indexer, can hold a cache file open without delete sharing, which blocks replacing it. A unified cache write that replaces such a file retries for up to about 0.1 s and is then skipped with a one-time warning. With the built-in file store, a warning about a failed read or write names the file operation that failed and its system error code.
 - Two checkouts, or two CI jobs, that should not share measurements need different values here. Records are keyed by graph content and device, not by checkout.
 - The winner cache is append-only and is never compacted, so a long-lived cache directory grows with the number of distinct graphs benchmarked.
@@ -468,11 +468,29 @@ Selects the persistent `L1` backing store for the unified cache by URL, overridi
 | `file://<path>`  | Use the built-in per-entry file store at `<path>` (`~` expanded as for `HIPDNN_CACHE_DIR`) |
 | `<scheme>://...` | Open the store through the loaded cache-store plugin serving `<scheme>` (e.g. `postgresql://host:5432/db`) |
 
-Credentials in userinfo (`user:password@`) must percent-encode reserved RFC 3986 delimiters (`/` as `%2F`, `?` as `%3F`, `#` as `%23`, and `@` as `%40`) so URL parsing does not split the authority early. Userinfo credentials and secret query parameters (`password`, `passwd`, `token`, `access_token`, `api_key`, `secret`, `signature`, `x-amz-signature`) are redacted in logs and in `hipdnnBackendGetCacheConfig_ext()`. Node-local metadata namespaces (`identity/files`) stay in process memory when `L1` is a non-`file://` store. Ignored under secure execution (`AT_SECURE`).
+Credentials in userinfo (`user:password@`) must percent-encode reserved RFC 3986 delimiters (`/` as `%2F`, `?` as `%3F`, `#` as `%23`, and `@` as `%40`) so URL parsing does not split the authority early. Userinfo passwords and secret query parameters (`password`, `passwd`, `token`, `access_token`, `api_key`, `secret`, `signature`, `x-amz-signature`) are redacted in logs and in `hipdnnBackendGetCacheConfig_ext()`. Node-local file identities (`identity/files`) stay in process memory on shared filesystems and plugin stores. Ignored under secure execution (`AT_SECURE`).
+
+If opening a plugin store fails, the unified cache continues in memory. A later access retries the open after one second. Each unsuccessful retry doubles the delay up to five minutes. There is no background retry or replay of earlier writes.
 
 #### HIPDNN_CACHE_SHARED_L1
 
 When set to a truthy value (`1`, `true`, `on`, `yes`, `enable`, `enabled`), keeps the unified cache's `L1` file store on `HIPDNN_CACHE_DIR` even when filesystem detection classifies that root as shared/network storage, suppressing automatic relocation to `${TMPDIR:-/tmp}/hipdnn-<uid>` and disabling runtime pruning on that shared tree.
+
+##### Multi-node and container launches on Linux
+
+For distributed jobs, choose a **node-local** cache directory before starting the ranks. For example, have the job launcher provision a private directory on local SSD and mount it at `/cache/hipdnn` in each container on that node. Use the same directory only for ranks that trust each other: the cache holds executable GPU code. Set these variables inside the container:
+
+```bash
+unset HIPDNN_CACHE_STORE_URL HIPDNN_CACHE_SHARED_L1
+export HIPDNN_CACHE_DIR=/cache/hipdnn
+```
+
+Use a Docker bind mount, an Apptainer `--bind` or a node-local Kubernetes volume. An `emptyDir` is shared only within one pod. With Slurm, use the site's node-local scratch path; hipDNN does not interpret scheduler variables. Query `hipdnnBackendGetCacheConfig_ext()` inside each container to check the effective store URL. An empty URL means there is no active persistent store.
+
+- **NFS home or explicit NFS root:** Only the unified cache relocates. It does not read the original directory as a second tier or publish entries back to it. The ingestor winner and autotune ranking caches still use their configured root. If `TMPDIR` is set but shared or unsafe, the unified cache falls back to memory, not another search of `/tmp`.
+- **Cold starts:** Concurrent ranks can compile the same missing kernel before any of them writes it. Atomic publication prevents partial reads, not duplicate compilation. To reduce duplication, run a representative warm-up once per node and GPU target before launching the other ranks, using the same cache mount and compiler settings.
+- **Container storage:** A private `/tmp` gives each container a separate cache. OverlayFS is classified as local even if the underlying storage is remote. A `tmpfs` cache can count against the job's memory limit. Budget `HIPDNN_CACHE_L0_MAX_SIZE` per process and `HIPDNN_CACHE_MAX_SIZE` per independent local directory.
+- **NFS outages:** Even the initial filesystem probe can block on a hard-mounted NFS path. Store retries cannot interrupt a blocked filesystem call. Set an explicit local root to avoid probing an NFS home for cache placement. If you force shared `L1`, every rank can generate metadata traffic, cross-node record merges are not atomic, and size limits do not trigger runtime pruning. Arrange quotas and cleanup outside the job.
 
 #### Unified-Cache Size Limits
 
@@ -529,7 +547,9 @@ Diagnostic switches for the unified cache (truthy values `1`, `true`, `on`, `yes
 
 #### Compiler and Runtime Environment Mixed into Unified-Cache Keys
 
-To prevent cross-contaminating cached GPU code objects across altered toolchains, the backend's unified-cache compiler fingerprint mixes the presence and value of the following HIP/COMGR/Clang environment variables into every `code` namespace key (in addition to loaded HIP/COMGR/device-library binaries): `AMD_COMGR_DRIVER_OPTIONS_APPEND`, `AMD_COMGR_USE_EMBEDDED_LIBCXX`, `AMD_COMGR_SAVE_LLVM_TEMPS`, `GPU_ENABLE_WGP_MODE`, `HIPRTC_COMPILE_OPTIONS_APPEND`, `HIPRTC_LINK_OPTIONS_APPEND`, `HIP_DEVICE_LIB_PATH`, `LLVM_PATH`, `CLANG_NO_DEFAULT_CONFIG`, and `CLANG_CONFIG_PATH`. When `HIPRTC_COMPILE_OPTIONS_APPEND`, `HIPRTC_LINK_OPTIONS_APPEND`, or `AMD_COMGR_DRIVER_OPTIONS_APPEND` contains debug-info or `-save-temps` flags (or `AMD_COMGR_SAVE_LLVM_TEMPS` is truthy), `hip-kernel-provider` bypasses persistent caching so debug artifacts and source line info are preserved.
+The cache distinguishes code generated with different compiler settings, including `GPU_ENABLE_WGP_MODE`, `AMD_COMGR_USE_EMBEDDED_LIBCXX`, `CLANG_NO_DEFAULT_CONFIG` and supported flags in `HIPRTC_COMPILE_OPTIONS_APPEND`, `HIPRTC_LINK_OPTIONS_APPEND` and `AMD_COMGR_DRIVER_OPTIONS_APPEND`. Set the environment before launching workers. Do not change it during a compilation.
+
+The HIP kernel provider bypasses reuse for unrecognized options, debug and temporary output, and inputs such as `-include`, `--config` and `@response` files whose contents can change without a change to the command line. Nonempty `AMD_COMGR_SAVE_LLVM_TEMPS`, `HIP_DEVICE_LIB_PATH`, `LLVM_PATH` or `CLANG_CONFIG_PATH` also prevent reuse.
 
 ### Autotune Ranking Cache (`autotune-rankings/`)
 

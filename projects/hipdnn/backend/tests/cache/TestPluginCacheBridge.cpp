@@ -146,10 +146,11 @@ struct Identity
     PluginCodeIdentitySources sources() const
     {
         PluginCodeIdentitySources sources;
-        sources.compilerFingerprint = [fingerprint = fingerprint, calls = fingerprintCalls] {
-            ++*calls;
-            return fingerprint;
-        };
+        sources.compilerFingerprint
+            = [fingerprint = fingerprint, calls = fingerprintCalls](const CompilerEnvironment&) {
+                  ++*calls;
+                  return fingerprint;
+              };
         sources.libraryBuildId = [buildId = buildId, calls = buildIdCalls] {
             ++*calls;
             return buildId;
@@ -466,7 +467,7 @@ TEST_F(TestPluginCacheBridge, CodeKeysDependOnFingerprintVersionAndBuildId)
               HIPDNN_PLUGIN_CACHE_HIT);
 }
 
-TEST_F(TestPluginCacheBridge, CodeIdentityIsComputedOnceAndOnlyForCode)
+TEST_F(TestPluginCacheBridge, OnlyCodeSamplesTheCompilerAndCachesTheLibraryBuildId)
 {
     const Identity identity;
     const auto context = makeContext("Test.Plugin", "1.0.0", identity);
@@ -477,8 +478,59 @@ TEST_F(TestPluginCacheBridge, CodeIdentityIsComputedOnceAndOnlyForCode)
     ASSERT_EQ(put(*context, "code", "kernel", "code object"), HIPDNN_PLUGIN_CACHE_HIT);
     ASSERT_EQ(get(*context, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_HIT);
     ASSERT_EQ(get(*context, "code", "other").status, HIPDNN_PLUGIN_CACHE_MISS);
-    EXPECT_EQ(identity.fingerprintCalls->load(), 1);
+    EXPECT_EQ(identity.fingerprintCalls->load(), 3);
     EXPECT_EQ(identity.buildIdCalls->load(), 1);
+}
+
+TEST_F(TestPluginCacheBridge, SameContextResamplesSettingsForReadsAndWritesEvenInMemoryOnlyMode)
+{
+    using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
+    ScopedEnvironmentVariableSetter flags("HIPRTC_COMPILE_OPTIONS_APPEND");
+    for(const bool memoryOnly : {false, true})
+    {
+        auto sources = Identity{}.sources();
+        sources.compilerFingerprint
+            = [this,
+               memoryOnly](const CompilerEnvironment& environment) -> std::optional<Sha256Digest> {
+            if(memoryOnly)
+            {
+                return std::nullopt;
+            }
+            // Exercise the real fingerprint composition without requiring host compiler DSOs.
+            return compilerFingerprintOf(*_cache, CompilerInputs{}, environment.entries);
+        };
+        const PluginCacheContext context(
+            *_cache, "Test.Plugin", "1", sources, [] { return false; });
+        ASSERT_EQ(put(context, "code", "a", "normal"), HIPDNN_PLUGIN_CACHE_HIT);
+        flags.setValue("-ffast-math");
+        EXPECT_EQ(get(context, "code", "a").status, HIPDNN_PLUGIN_CACHE_MISS);
+        ASSERT_EQ(put(context, "code", "b", "fast"), HIPDNN_PLUGIN_CACHE_HIT);
+        EXPECT_EQ(get(context, "code", "b").value, "fast");
+        flags.setValue("");
+        EXPECT_EQ(get(context, "code", "b").status, HIPDNN_PLUGIN_CACHE_MISS);
+        EXPECT_EQ(get(context, "code", "a").value, "normal");
+    }
+    EXPECT_EQ(_harness.entriesIn("plugins/test_plugin/code"), 2U);
+}
+
+TEST_F(TestPluginCacheBridge, UnsafeCompilerSettingsBypassEvenL0ButNotRecords)
+{
+    using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
+    ScopedEnvironmentVariableSetter flags("HIPRTC_LINK_OPTIONS_APPEND");
+    const auto context = makeContext();
+    ASSERT_EQ(put(*context, "code", "kernel", "normal"), HIPDNN_PLUGIN_CACHE_HIT);
+    for(const auto* flag : {"-g", "--config=options.cfg", "-include header.h", "@args"})
+    {
+        flags.setValue(flag);
+        EXPECT_EQ(get(*context, "code", "kernel").status, HIPDNN_PLUGIN_CACHE_MISS) << flag;
+        EXPECT_EQ(put(*context, "code", "other", "unsafe"), HIPDNN_PLUGIN_CACHE_MISS) << flag;
+        EXPECT_EQ(get(*context, "code", "other").status, HIPDNN_PLUGIN_CACHE_MISS) << flag;
+        EXPECT_EQ(put(*context, "records", "key", "value"), HIPDNN_PLUGIN_CACHE_HIT);
+        EXPECT_EQ(get(*context, "records", "key").value, "value");
+    }
+    flags.setValue("");
+    EXPECT_EQ(get(*context, "code", "kernel").value, "normal");
+    EXPECT_EQ(_harness.entriesIn("plugins/test_plugin/code"), 1U);
 }
 
 TEST_F(TestPluginCacheBridge, CodeRunsMemoryOnlyWhenItsIdentityIsUnknown)
@@ -749,14 +801,13 @@ TEST(TestPluginCacheBridgeRegistry,
     const auto cache = harness.makeCache();
     bool fingerprintReady = false;
     PluginCodeIdentitySources delayedIdentity;
-    delayedIdentity.compilerFingerprint = [&fingerprintReady]() -> std::optional<Sha256Digest> {
+    delayedIdentity.compilerFingerprint
+        = [&fingerprintReady](const CompilerEnvironment&) -> std::optional<Sha256Digest> {
         if(!fingerprintReady)
         {
             return std::nullopt;
         }
-        Sha256Digest d{};
-        d.fill(0x42);
-        return d;
+        return digestOf(0x42);
     };
     delayedIdentity.libraryBuildId
         = []() -> std::optional<std::string> { return "build-id:delay"; };
@@ -937,7 +988,7 @@ TEST(TestPluginCacheBridgeRegistry, ReplacedPluginFileBetweenCreateAndFirstCodeU
     const auto loadStamp = stampOf(harnessFile);
     ASSERT_TRUE(loadStamp.has_value());
     PluginCodeIdentitySources stampedSources;
-    stampedSources.compilerFingerprint = [] { return digestOf(7); };
+    stampedSources.compilerFingerprint = [](const CompilerEnvironment&) { return digestOf(7); };
     stampedSources.libraryBuildId = [cachePtr = cache.get(), harnessFile, loadStamp] {
         return libraryRevisionFallback(*cachePtr, harnessFile, *loadStamp);
     };

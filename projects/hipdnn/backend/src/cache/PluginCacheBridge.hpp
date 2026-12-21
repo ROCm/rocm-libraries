@@ -6,6 +6,7 @@
 #include "cache/UnifiedCache.hpp"
 
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
+#include <hipdnn_data_sdk/utilities/cache/CompilerEnvironment.hpp>
 #include <hipdnn_plugin_sdk/PluginCacheApi.h>
 
 #include <atomic>
@@ -29,11 +30,13 @@
 namespace hipdnn_backend::cache
 {
 
-/// Where a context gets the parts of a code key that the plugin does not supply. Each is called
-/// at most once, the first time the plugin uses its code namespace.
+/// The compiler fingerprint depends on each request's environment. Only a successful library
+/// build ID is immutable for the lifetime of the plugin.
 struct PluginCodeIdentitySources
 {
-    std::function<std::optional<hipdnn_data_sdk::utilities::Sha256Digest>()> compilerFingerprint;
+    std::function<std::optional<hipdnn_data_sdk::utilities::Sha256Digest>(
+        const hipdnn_data_sdk::utilities::cache::CompilerEnvironment&)>
+        compilerFingerprint;
     std::function<std::optional<std::string>()> libraryBuildId;
 };
 
@@ -161,8 +164,11 @@ private:
         void* scope, const char* nsSuffix, uint32_t schema, const void* key, size_t keySize);
     /// The key the cache sees: the plugin's key for records, the wrapped key for code (falling
     /// back to a memory-only per-context key when the code identity cannot be computed, §7.1).
-    std::vector<uint8_t> cacheKeyFor(NamespaceSpec& spec, const void* key, size_t keySize);
-    std::optional<CodeIdentity> codeIdentity();
+    /// No key, even for memory, when the compiler can read untracked inputs.
+    std::optional<std::vector<uint8_t>>
+        cacheKeyFor(NamespaceSpec& spec, const void* key, size_t keySize);
+    std::optional<CodeIdentity>
+        codeIdentity(const hipdnn_data_sdk::utilities::cache::CompilerEnvironment& environment);
     void logBadArgumentsOnce(const char* what);
 
     UnifiedCache& _cache;
@@ -174,7 +180,7 @@ private:
     std::atomic<uint64_t> _instanceId{0};
 
     std::mutex _identityMutex;
-    std::optional<CodeIdentity> _identity;
+    std::optional<std::string> _buildId;
     std::atomic<bool> _loggedMissingIdentity{false};
     std::atomic<bool> _loggedBadArguments{false};
 

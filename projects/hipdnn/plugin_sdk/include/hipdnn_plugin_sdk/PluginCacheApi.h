@@ -24,8 +24,8 @@
  * toolchain or another build of the plugin. Every other suffix is a record namespace whose
  * entries are replaced by later writes (last writer wins).
  *
- * Every failure inside the cache is a miss or a dropped write: no callback blocks on a failing
- * store, and none throws across the boundary.
+ * Cache errors are misses or dropped writes. No exception crosses the callback boundary.
+ * Calls are synchronous: a stalled filesystem can delay a callback until the OS returns.
  *
  * Introduced in hipdnn_plugin_sdk 1.3.0.
  * @since 1.3.0

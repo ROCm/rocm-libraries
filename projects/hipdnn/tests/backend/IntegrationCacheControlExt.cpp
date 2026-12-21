@@ -13,9 +13,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <random>
 #include <string>
@@ -66,6 +70,19 @@ std::filesystem::path cacheFixturePluginDir()
                                                                                 : lib64Fixture;
 #endif
 }
+
+struct ScopedUserLogCallback
+{
+    hipdnnSeverity_t savedLevel;
+    hipdnnUserLogCallback_t callback;
+    void* token;
+    ~ScopedUserLogCallback()
+    {
+        (void)hipdnnSetUserLogCallback_ext(
+            callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, token);
+        (void)hipdnnBackendSetGlobalLogLevel_ext(savedLevel);
+    }
+};
 
 class IntegrationCacheControlExt : public ::testing::Test
 {
@@ -403,6 +420,57 @@ TEST_F(IntegrationCacheControlExt, ValidatesCacheConfigArgumentsAndCpuActiveHand
     EXPECT_EQ(hipdnnBackendSetCacheConfig_ext(&cfgB), HIPDNN_STATUS_SUCCESS);
 }
 
+TEST_F(IntegrationCacheControlExt, DuplicateSchemeWarningCanReenterBackendCount)
+{
+    // A fresh path set triggers discovery regardless of which tests populated the singleton.
+    const auto fixture = cacheFixturePluginDir().u8string();
+    const auto empty = makeTempDir().u8string();
+    const std::array<const char*, 2> paths = {fixture.c_str(), empty.c_str()};
+    ASSERT_EQ(
+        hipdnnSetCachePluginPaths_ext(paths.size(), paths.data(), HIPDNN_PLUGIN_LOADING_ABSOLUTE),
+        HIPDNN_STATUS_SUCCESS);
+
+    struct CallbackState
+    {
+        size_t warnings = 0;
+        size_t count = 0;
+        hipdnnStatus_t status = HIPDNN_STATUS_INTERNAL_ERROR;
+    } state;
+    const hipdnnUserLogCallback_t callback =
+        [](void* token, hipdnnSeverity_t level, const char* msg) {
+            if(level == HIPDNN_SEV_WARN && std::strstr(msg, "skipping duplicate scheme") != nullptr)
+            {
+                auto& nested = *static_cast<CallbackState*>(token);
+                if(++nested.warnings == 1)
+                {
+                    nested.status = hipdnnBackendGetCacheBackendCount_ext(&nested.count);
+                }
+            }
+        };
+    hipdnnSeverity_t originalLevel = HIPDNN_SEV_OFF;
+    ASSERT_EQ(hipdnnBackendGetGlobalLogLevel_ext(&originalLevel), HIPDNN_STATUS_SUCCESS);
+    const ScopedUserLogCallback cleanup{originalLevel, callback, &state};
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(callback, HIPDNN_SEV_WARN, HIPDNN_LOG_CALLBACK_SYNC, &state),
+        HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_WARN), HIPDNN_STATUS_SUCCESS);
+
+    size_t count = 0;
+    auto worker = std::async(std::launch::async, hipdnnBackendGetCacheBackendCount_ext, &count);
+    if(worker.wait_for(std::chrono::seconds(10)) == std::future_status::timeout)
+    {
+        // A deadlocked callback cannot be joined, even by the future's destructor.
+        std::fprintf(stderr, "FAILED: synchronous cache discovery callback did not return\n");
+        std::fflush(nullptr);
+        std::_Exit(EXIT_FAILURE);
+    }
+    ASSERT_EQ(worker.get(), HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(count, 3U); // Built-in file store plus both fixture plugins.
+    EXPECT_EQ(state.warnings, 1U);
+    EXPECT_EQ(state.status, HIPDNN_STATUS_SUCCESS);
+    EXPECT_EQ(state.count, count);
+}
+
 TEST_F(IntegrationCacheControlExt, GetCacheConfigDoesNotQueryStoreUsage)
 {
     const ScopedEnvironmentVariableSetter clearDisable("HIPDNN_DISABLE_CACHE", "");
@@ -412,20 +480,8 @@ TEST_F(IntegrationCacheControlExt, GetCacheConfigDoesNotQueryStoreUsage)
     hipdnnSeverity_t originalLevel = HIPDNN_SEV_OFF;
     ASSERT_EQ(hipdnnBackendGetGlobalLogLevel_ext(&originalLevel), HIPDNN_STATUS_SUCCESS);
 
-    struct ScopedUserLogCallback
-    {
-        hipdnnSeverity_t savedLevel;
-        void* token;
-        ~ScopedUserLogCallback()
-        {
-            (void)hipdnnSetUserLogCallback_ext(
-                IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
-                HIPDNN_SEV_OFF,
-                HIPDNN_LOG_CALLBACK_SYNC,
-                token);
-            (void)hipdnnBackendSetGlobalLogLevel_ext(savedLevel);
-        }
-    } const logCleanup{originalLevel, this};
+    const ScopedUserLogCallback logCleanup{
+        originalLevel, IsolatedLogRecorder::getIsolatedUserRecordingCallback(), this};
 
     ASSERT_EQ(hipdnnSetUserLogCallback_ext(IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
                                            HIPDNN_SEV_INFO,

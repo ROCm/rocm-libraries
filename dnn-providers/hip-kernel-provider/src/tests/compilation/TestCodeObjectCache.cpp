@@ -9,12 +9,14 @@
 #include <hipdnn_plugin_sdk/PluginCacheApi.h>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
@@ -48,7 +50,8 @@ const std::vector<std::string>& sampleOptions()
 
 Bytes sampleKey()
 {
-    return codeObjectKey("gfx942:sramecc+:xnack-", sampleOptions(), "program.cpp", sampleSources());
+    return codeObjectKey("gfx942:sramecc+:xnack-", sampleOptions(), "program.cpp", sampleSources())
+        .value();
 }
 
 TEST(TestCodeObjectKey, StableForTheSameInputs)
@@ -77,10 +80,11 @@ TEST(TestCodeObjectKey, ChangesWithAnyOption)
     for(size_t i = 0; i < sampleOptions().size(); ++i)
     {
         auto options = sampleOptions();
-        options[i] += 'x';
-        EXPECT_NE(codeObjectKey("gfx942:sramecc+:xnack-", options, "program.cpp", sampleSources()),
-                  sampleKey())
-            << "option " << i;
+        options[i] = "-DCHANGED=1";
+        const auto changed
+            = codeObjectKey("gfx942:sramecc+:xnack-", options, "program.cpp", sampleSources());
+        ASSERT_TRUE(changed.has_value());
+        EXPECT_NE(*changed, sampleKey()) << "option " << i;
     }
 
     auto added = sampleOptions();
@@ -148,40 +152,58 @@ TEST(TestOffloadTarget, IsTheValueOfTheOffloadArchOption)
     EXPECT_FALSE(offloadTarget({"--offload-arch"}).has_value());
 }
 
-TEST(TestEmbedsPerCompilePath, DetectsDebugAndSaveTempsOptionsOrEnvironment)
+TEST(TestCodeObjectKey, OnlySelfContainedCompilerOptionsAreCacheable)
 {
     using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
-    const ScopedEnvironmentVariableSetter clearHiprtc("HIPRTC_COMPILE_OPTIONS_APPEND", "");
-    const ScopedEnvironmentVariableSetter clearComgr("AMD_COMGR_DRIVER_OPTIONS_APPEND", "");
-    const ScopedEnvironmentVariableSetter clearTemps("AMD_COMGR_SAVE_LLVM_TEMPS", "");
-
-    EXPECT_FALSE(embedsPerCompilePath(sampleOptions()));
-    EXPECT_FALSE(embedsPerCompilePath({"-g0", "--offload-arch=gfx942"}));
-    EXPECT_FALSE(embedsPerCompilePath({"-fno-gpu-rdc", "--offload-arch=gfx942"}));
-    EXPECT_FALSE(embedsPerCompilePath({"-fno-debug-info-for-profiling", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"-g", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"-gmlt", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"--gpu-debug", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"-ggdb", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"-gline-tables-only", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"-fdebug-info-for-profiling", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"--gpu-rdc", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"-fgpu-rdc", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"-save-temps=obj", "--offload-arch=gfx942"}));
-    EXPECT_TRUE(embedsPerCompilePath({"--save-temps", "--offload-arch=gfx942"}));
+    const ScopedEnvironmentVariableSetter clearHiprtc("HIPRTC_COMPILE_OPTIONS_APPEND");
+    const ScopedEnvironmentVariableSetter clearLink("HIPRTC_LINK_OPTIONS_APPEND");
+    const ScopedEnvironmentVariableSetter clearComgr("AMD_COMGR_DRIVER_OPTIONS_APPEND");
+    const ScopedEnvironmentVariableSetter clearTemps("AMD_COMGR_SAVE_LLVM_TEMPS");
+    const ScopedEnvironmentVariableSetter clearBitcode("HIP_DEVICE_LIB_PATH");
+    const ScopedEnvironmentVariableSetter clearLlvm("LLVM_PATH");
+    const ScopedEnvironmentVariableSetter clearConfig("CLANG_CONFIG_PATH");
+    const auto key = [](const std::vector<std::string>& options) {
+        return codeObjectKey("gfx942", options, "program.cpp", sampleSources());
+    };
+    ASSERT_TRUE(key(sampleOptions()));
+    EXPECT_TRUE(key({"-g0", "-fno-gpu-rdc", "-fno-debug-info-for-profiling"}));
+    EXPECT_TRUE(key({"-nostdinc", "-nostdinc++", "-DPRELU_STRIDES={{1LL,2LL,},}"}));
+    EXPECT_FALSE(key({"-include", "header.h"}));
+    EXPECT_FALSE(key({"--config", "options.cfg"}));
+    for(const auto* flag : {"-g",
+                            "-gmlt",
+                            "--gpu-debug",
+                            "-ggdb",
+                            "-gline-tables-only",
+                            "-fdebug-info-for-profiling",
+                            "--gpu-rdc",
+                            "-fgpu-rdc",
+                            "-save-temps=obj",
+                            "--save-temps",
+                            "-includeheader.h",
+                            "-include header.h",
+                            "-Iexternal",
+                            "--config=flags.cfg",
+                            "@args.rsp",
+                            "-Xclang -include",
+                            "-Wl,@response",
+                            "\"-g\""})
     {
-        const ScopedEnvironmentVariableSetter hiprtcDebug("HIPRTC_COMPILE_OPTIONS_APPEND",
-                                                          "-O2 -g");
-        EXPECT_TRUE(embedsPerCompilePath(sampleOptions()));
+        SCOPED_TRACE(flag);
+        EXPECT_FALSE(key({flag}));
+        for(const auto* name : {"HIPRTC_COMPILE_OPTIONS_APPEND",
+                                "HIPRTC_LINK_OPTIONS_APPEND",
+                                "AMD_COMGR_DRIVER_OPTIONS_APPEND"})
+        {
+            const ScopedEnvironmentVariableSetter append(name, std::string("-O2 ") + flag);
+            EXPECT_FALSE(key(sampleOptions())) << name;
+        }
     }
+    for(const auto* name :
+        {"AMD_COMGR_SAVE_LLVM_TEMPS", "HIP_DEVICE_LIB_PATH", "LLVM_PATH", "CLANG_CONFIG_PATH"})
     {
-        const ScopedEnvironmentVariableSetter comgrDriver("AMD_COMGR_DRIVER_OPTIONS_APPEND",
-                                                          "--save-temps");
-        EXPECT_TRUE(embedsPerCompilePath(sampleOptions()));
-    }
-    {
-        const ScopedEnvironmentVariableSetter comgrTemps("AMD_COMGR_SAVE_LLVM_TEMPS", "1");
-        EXPECT_TRUE(embedsPerCompilePath(sampleOptions()));
+        const ScopedEnvironmentVariableSetter external(name, "1");
+        EXPECT_FALSE(key(sampleOptions())) << name;
     }
 }
 
@@ -507,6 +529,44 @@ TEST_F(TestCodeObjectCache, SecondLoadHitsWhatTheFirstPut)
     EXPECT_EQ(d.hits, 1U);
 }
 
+TEST_F(TestCodeObjectCache, ChangingCompilerEnvironmentCannotHitAStaleCodeObject)
+{
+    using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
+    ScopedEnvironmentVariableSetter options("HIPRTC_COMPILE_OPTIONS_APPEND");
+    backend.install();
+    run(sampleKey());
+    options.setValue("-ffast-math");
+    run(sampleKey());
+    ASSERT_EQ(compileCalls, 2);
+    ASSERT_EQ(backend.puts.size(), 2U);
+    EXPECT_NE(backend.puts[0].key, backend.puts[1].key);
+    options.setValue("");
+    run(sampleKey());
+    EXPECT_EQ(compileCalls, 2);
+    EXPECT_EQ(delta().hits, 1U);
+}
+
+TEST_F(TestCodeObjectCache, RewritingAnIncludedHeaderAtTheSamePathAlwaysRecompiles)
+{
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("hiprtc_include");
+    const auto header = scratch.path() / "override.h";
+    const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter include(
+        "HIPRTC_COMPILE_OPTIONS_APPEND", "-include " + header.string());
+    backend.install();
+    for(const auto* contents : {"#define SCALE 1", "#define SCALE 2"})
+    {
+        {
+            std::ofstream output(header);
+            output << contents;
+            ASSERT_TRUE(output.good());
+        }
+        run(codeObjectKey("gfx942", sampleOptions(), "program.cpp", sampleSources()));
+    }
+    EXPECT_EQ(compileCalls, 2);
+    EXPECT_EQ(backend.gets, 0);
+    EXPECT_TRUE(backend.puts.empty());
+}
+
 TEST_F(TestCodeObjectCache, NegativeEntryCompiles)
 {
     backend.install();
@@ -603,13 +663,13 @@ TEST_F(TestCodeObjectCache, LoadProgramBypassesCacheOnDebugFlagsOrMissingOffload
     backend.install();
     backend.store(K_KEY, asBytes(K_CACHED));
 
-    EXPECT_THROW(loadProgram("vector_add.cpp",
-                             {"-g", "--offload-arch=gfx942", "--definitely-invalid-hiprtc-flag"}),
+    // A self-contained but undefined type forces a compile error independent of bypass.
+    EXPECT_THROW(loadProgram("vector_add.cpp", {"-g", "--offload-arch=gfx942", "-DFLOAT=badType"}),
                  hipdnn_plugin_sdk::HipdnnPluginException);
     EXPECT_EQ(backend.gets, 0);
     EXPECT_TRUE(backend.puts.empty());
 
-    EXPECT_THROW(loadProgram("vector_add.cpp", {"-O3", "--definitely-invalid-hiprtc-flag"}),
+    EXPECT_THROW(loadProgram("vector_add.cpp", {"-O3", "-DFLOAT=badType"}),
                  hipdnn_plugin_sdk::HipdnnPluginException);
     EXPECT_EQ(backend.gets, 0);
     EXPECT_TRUE(backend.puts.empty());
@@ -635,10 +695,10 @@ TEST_P(TestGpuCodeObjectCache, RealProgramRoundTripsThroughTheCache)
     const auto compiled = loadProgram("vector_add.cpp", options);
     ASSERT_EQ(backend.puts.size(), 1U);
     EXPECT_EQ(backend.puts.front().value, asBytes(compiled->binary()));
-    EXPECT_EQ(
-        backend.puts.front().key,
-        codeObjectKey(
-            props.gcnArchName, options, "vector_add.cpp", loadProgramSources("vector_add.cpp")));
+    const auto expectedKey = codeObjectKey(
+        props.gcnArchName, options, "vector_add.cpp", loadProgramSources("vector_add.cpp"));
+    ASSERT_TRUE(expectedKey.has_value());
+    EXPECT_EQ(backend.puts.front().key, *expectedKey);
 
     const auto cached = loadProgram("vector_add.cpp", options);
     EXPECT_EQ(cached->binary(), compiled->binary());
@@ -658,13 +718,14 @@ TEST_P(TestGpuCodeObjectCache, CorruptCachedCodeObjectRepairsWithoutLeavingStick
     ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
     const std::vector<std::string> options
         = {"-O3", "-DFLOAT=float", std::string("--offload-arch=") + props.gcnArchName};
-    const Bytes key = codeObjectKey(
+    const auto key = codeObjectKey(
         props.gcnArchName, options, "vector_add.cpp", loadProgramSources("vector_add.cpp"));
+    ASSERT_TRUE(key.has_value());
 
     backend.install();
     // >= 64 non-ELF bytes so hipModuleLoadData enters the ELF header check and sets HIP's
     // sticky per-thread last-error state before throwing.
-    backend.store(key, Bytes(256, 0xAB));
+    backend.store(*key, Bytes(256, 0xAB));
 
     (void)hipGetLastError();
     (void)hipExtGetLastError();

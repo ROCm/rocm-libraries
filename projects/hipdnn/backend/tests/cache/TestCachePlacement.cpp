@@ -510,6 +510,30 @@ TEST_F(TestCachePlacement, MissingRelocationDirectoryIsCreatedOwnerOnly)
     EXPECT_EQ(checkRelocatedDirectory(candidate), DirectoryState::DIRECTORY);
 }
 
+TEST_F(TestCachePlacement, MissingParentCannotHideUnsafeTempDirectoryBehindDotDot)
+{
+    const auto unsafe = makeDir("unsafe");
+    setMode(unsafe, 0777);
+    const auto missing = _dir / "missing";
+    const auto leaf = missing / ".." / "unsafe" / "nested" / detail::relocatedDirectoryName();
+    EXPECT_EQ(checkRelocatedDirectory(leaf), DirectoryState::NOT_PRIVATE);
+    EXPECT_EQ(createRelocatedDirectory(leaf), DirectoryState::NOT_PRIVATE);
+    EXPECT_FALSE(std::filesystem::exists(missing));
+    EXPECT_TRUE(std::filesystem::is_empty(unsafe));
+}
+
+TEST_F(TestCachePlacement, MissingParentsBelowSafeTempSymlinkAreCreatedPrivately)
+{
+    const auto target = makeTmpDir();
+    const auto link = _dir / "tmp-link";
+    ASSERT_TRUE(makeDirectorySymlink(target, link));
+    const auto candidate = link / "missing" / detail::relocatedDirectoryName();
+    EXPECT_EQ(checkRelocatedDirectory(candidate), DirectoryState::MISSING);
+    ASSERT_EQ(createRelocatedDirectory(candidate), DirectoryState::DIRECTORY);
+    EXPECT_EQ(modeOf(target / "missing"), static_cast<mode_t>(0700));
+    EXPECT_EQ(modeOf(target / "missing" / candidate.filename()), static_cast<mode_t>(0700));
+}
+
 TEST_F(TestCachePlacement, PrivateRelocationDirectoryIsUsed)
 {
     const auto root = makeDir("shared");
@@ -764,16 +788,14 @@ TEST_F(TestCachePlacement, MissingTmpDirParentIsCreatedOwnerOnlyAndUnsafeGrandpa
     ASSERT_EQ(::stat(missingParent.c_str(), &parentStat), 0);
     EXPECT_EQ(parentStat.st_mode & 0777, 0700);
 
-    if(!isRoot())
-    {
-        const auto unsafeGrandparent = _dir / "world_writable_non_sticky";
-        const auto innerTmp = unsafeGrandparent / "user_tmp";
-        std::filesystem::create_directories(innerTmp);
-        ASSERT_EQ(::chmod(unsafeGrandparent.c_str(), 0777), 0);
-        ASSERT_EQ(::chmod(innerTmp.c_str(), 0700), 0);
-        EXPECT_EQ(createRelocatedDirectory(innerTmp / "hipdnn-test"), DirectoryState::NOT_PRIVATE);
-        EXPECT_EQ(checkRelocatedDirectory(innerTmp / "hipdnn-test"), DirectoryState::NOT_PRIVATE);
-    }
+    const auto unsafeGrandparent = _dir / "world_writable_non_sticky";
+    const auto innerTmp = unsafeGrandparent / "user_tmp";
+    std::filesystem::create_directories(innerTmp);
+    ASSERT_EQ(::chmod(unsafeGrandparent.c_str(), 0777), 0);
+    ASSERT_EQ(::chmod(innerTmp.c_str(), 0700), 0);
+    EXPECT_EQ(createRelocatedDirectory(innerTmp / "hipdnn-test"), DirectoryState::NOT_PRIVATE);
+    EXPECT_EQ(checkRelocatedDirectory(innerTmp / "hipdnn-test"), DirectoryState::NOT_PRIVATE);
+    EXPECT_TRUE(std::filesystem::is_empty(innerTmp));
 }
 #endif
 

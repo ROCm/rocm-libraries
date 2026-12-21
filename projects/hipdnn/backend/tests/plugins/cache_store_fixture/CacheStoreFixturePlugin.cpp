@@ -156,6 +156,7 @@ struct StoreInstance
     bool readOnly = false;
     bool flipReadOnlyOnWrite = false;
     bool forceTimeout = false;
+    bool retryMerge = false;
     bool abortOnDestroy = false;
     bool badUsageShort = false;
     bool badValueShort = false;
@@ -293,12 +294,28 @@ hipdnnCacheStoreStatus_t storeMerge(void* userData,
             const size_t existingSize = hasExisting ? existing->size() : 0U;
             const void* outData = nullptr;
             size_t outSize = 0;
-            const int action = resolve(resolveContext,
-                                       hasExisting ? 1 : 0,
-                                       existingData,
-                                       existingSize,
-                                       &outData,
-                                       &outSize);
+            const auto resolveOnce = [&] {
+                return resolve(resolveContext,
+                               hasExisting ? 1 : 0,
+                               existingData,
+                               existingSize,
+                               &outData,
+                               &outSize);
+            };
+            int action = resolveOnce();
+            if(inst.retryMerge && action > 0 && outSize > 0)
+            {
+                // A compare-and-swap retry may still refer to the first proposal, including
+                // when the retried resolver decides to keep the existing value instead.
+                const auto* first = static_cast<const uint8_t*>(outData);
+                const std::vector<uint8_t> saved(first, first + outSize);
+                action = resolveOnce();
+                if(!std::equal(saved.begin(), saved.end(), first))
+                {
+                    aborted = true;
+                    return std::nullopt;
+                }
+            }
             if(action < 0)
             {
                 aborted = true;
@@ -582,15 +599,16 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(
     }
     const bool writable = (options->flags & HIPDNN_CACHE_PLUGIN_OPEN_FLAG_WRITABLE) != 0U;
     const std::string_view urlView(options->url);
-    HIPDNN_PLUGIN_LOG_INFO("opening fixture cache store: " << urlView);
     if(hasQueryFlag(urlView, "open_fail=1"))
     {
-        tLastError = "simulated open failure";
+        // Simulate an upstream error that contains both private details and the raw URL.
+        tLastError = "fixture-private-detail: " + std::string(urlView);
         return HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR;
     }
 
     const auto scheme = parseScheme(urlView);
     const auto bucketKey = parseBucketKey(urlView);
+    HIPDNN_PLUGIN_LOG_INFO("opening fixture cache store: " << scheme << "://" << bucketKey);
     auto bucket = BucketRegistry::get(bucketKey);
 
     const size_t callerTableSize = table->struct_size;
@@ -613,6 +631,7 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(
     instance->readOnly = !writable;
     instance->flipReadOnlyOnWrite = hasQueryFlag(urlView, "flip_readonly=1");
     instance->forceTimeout = hasQueryFlag(urlView, "timeout=1");
+    instance->retryMerge = hasQueryFlag(urlView, "retry_merge=1");
     instance->abortOnDestroy = hasQueryFlag(urlView, "crash_on_destroy=1");
     instance->badUsageShort = hasQueryFlag(urlView, "bad_usage=short");
     instance->badValueShort = hasQueryFlag(urlView, "bad_value=short");
@@ -664,6 +683,14 @@ HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t hipdnnCachePluginOpen(
     else if(hasQueryFlag(urlView, "bad_table=null_release"))
     {
         table->release = nullptr;
+    }
+    else if(hasQueryFlag(urlView, "bad_table=null_usage"))
+    {
+        table->usage = nullptr;
+    }
+    else if(hasQueryFlag(urlView, "bad_table=null_prune"))
+    {
+        table->prune = nullptr;
     }
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }

@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -33,6 +34,7 @@ namespace hipdnn_backend::cache
 namespace
 {
 
+using hipdnn_test_sdk::utilities::IsolatedLogRecorder;
 using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
 
 std::filesystem::path fixturePluginDir()
@@ -41,6 +43,46 @@ std::filesystem::path fixturePluginDir()
     return root / hipdnn_backend::plugin_constants::getTestPluginDefaultDir()
            / "cache_store_fixture";
 }
+
+std::filesystem::path fixturePluginFile()
+{
+    for(const auto& entry : std::filesystem::directory_iterator(fixturePluginDir()))
+    {
+        if(entry.is_regular_file()
+           && entry.path().extension() == hipdnn_data_sdk::utilities::SHARED_LIB_EXT)
+        {
+            return entry.path();
+        }
+    }
+    return {};
+}
+
+struct ScopedPluginLogCapture
+{
+    IsolatedLogRecorder recorder = IsolatedLogRecorder::withCurrentLevel();
+    hipdnnSeverity_t originalLevel = HIPDNN_SEV_OFF;
+
+    ScopedPluginLogCapture()
+    {
+        EXPECT_EQ(logging::getGlobalLogLevel(originalLevel), HIPDNN_STATUS_SUCCESS);
+        EXPECT_EQ(
+            logging::setUserLogCallback(IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
+                                        HIPDNN_SEV_INFO,
+                                        HIPDNN_LOG_CALLBACK_SYNC,
+                                        this),
+            HIPDNN_STATUS_SUCCESS);
+        EXPECT_EQ(logging::setGlobalLogLevel(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+    }
+
+    ~ScopedPluginLogCapture()
+    {
+        (void)logging::setUserLogCallback(IsolatedLogRecorder::getIsolatedUserRecordingCallback(),
+                                          HIPDNN_SEV_OFF,
+                                          HIPDNN_LOG_CALLBACK_SYNC,
+                                          this);
+        (void)logging::setGlobalLogLevel(originalLevel);
+    }
+};
 
 CacheAddress makeAddr(std::string_view ns, uint8_t tag, bool pinned = false)
 {
@@ -96,6 +138,66 @@ TEST(TestCacheStorePlugin, ReadOnlyMinimalPluginNeedsOnlyGetAndRelease)
     EXPECT_EQ(out, bytesOf("framed-payload"));
     EXPECT_EQ(reader->put(addr, bytesOf("x"), PutMode::REPLACE), StoreStatus::READ_ONLY);
     EXPECT_EQ(reader->remove(addr), StoreStatus::READ_ONLY);
+}
+
+TEST(TestCacheStorePlugin, MissingUsageOrPrunePreservesReadsButDisablesAllWrites)
+{
+    CacheStorePluginManager manager({fixturePluginDir()});
+    const auto addr = makeAddr("plugins/test/code", 0x43);
+    auto writer = manager.open("testmem-alias://managed", true);
+    ASSERT_NE(writer, nullptr);
+    ASSERT_EQ(writer->put(addr, bytesOf("original"), PutMode::REPLACE), StoreStatus::OK);
+
+    for(const char* url : {"testmem-alias://managed?bad_table=null_usage",
+                           "testmem-alias://managed?bad_table=null_prune",
+                           "testro://managed"})
+    {
+        SCOPED_TRACE(url);
+        auto store = manager.open(url, true);
+        ASSERT_NE(store, nullptr);
+        EXPECT_FALSE(store->capabilities().writable);
+        EXPECT_EQ(store->put(addr, bytesOf("replacement"), PutMode::REPLACE),
+                  StoreStatus::READ_ONLY);
+        EXPECT_EQ(store->merge(addr, [](const auto&) { return bytesOf("merged"); }),
+                  StoreStatus::READ_ONLY);
+        EXPECT_EQ(store->remove(addr), StoreStatus::READ_ONLY);
+        PruneResult result;
+        EXPECT_EQ(store->prune({}, result), StoreStatus::READ_ONLY);
+        EXPECT_EQ(store->clear(), StoreStatus::READ_ONLY);
+        std::vector<uint8_t> out;
+        ASSERT_EQ(store->get(addr, out), StoreStatus::OK);
+        EXPECT_EQ(out, bytesOf("original"));
+    }
+}
+
+TEST(TestCacheStorePlugin, MergeRetryRetainsEarlierResolverBuffersUntilReturn)
+{
+    CacheStorePluginManager manager({fixturePluginDir()});
+    auto store = manager.open("testmem-alias://merge-retries?retry_merge=1", true);
+    ASSERT_NE(store, nullptr);
+    const auto addr = makeAddr("plugins/test/code", 0x44);
+    ASSERT_EQ(store->put(addr, bytesOf("initial"), PutMode::REPLACE), StoreStatus::OK);
+    for(bool keep : {false, true})
+    {
+        int calls = 0;
+        const auto resolve = [&](const auto& existing) -> std::optional<std::vector<uint8_t>> {
+            EXPECT_EQ(existing, bytesOf(keep ? "committed" : "initial"));
+            if(++calls == 1)
+            {
+                return bytesOf("first proposal");
+            }
+            if(keep)
+            {
+                return std::nullopt;
+            }
+            return bytesOf("committed");
+        };
+        ASSERT_EQ(store->merge(addr, resolve), StoreStatus::OK);
+        EXPECT_EQ(calls, 2);
+        std::vector<uint8_t> out;
+        ASSERT_EQ(store->get(addr, out), StoreStatus::OK);
+        EXPECT_EQ(out, bytesOf("committed"));
+    }
 }
 
 TEST(TestCacheStorePlugin, ReadOnlyStatusLatchesWritableOffAndOmittedDescribeRedactsSecrets)
@@ -226,6 +328,22 @@ TEST(TestCacheStorePlugin, RejectsReservedFileSchemeNonCachePluginsOpenFailuresA
     EXPECT_EQ(manager.open("testmem://bad-rel?bad_table=null_release", true), nullptr);
 }
 
+TEST(TestCacheStorePlugin, FailedOpenLogsRedactedUrlAndStatusWithoutPluginError)
+{
+    CacheStorePluginManager manager({fixturePluginDir()});
+    const ScopedPluginLogCapture capture;
+    EXPECT_EQ(
+        manager.open("testmem-alias://alice:s3cr3t@host/db?open_fail=1&token=private_tok", true),
+        nullptr);
+    const auto& recorder = capture.recorder;
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN,
+                                          "could not open testmem-alias://alice:***@host/db"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_WARN, "HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR"));
+    EXPECT_FALSE(recorder.hasLogContaining("fixture-private-detail"));
+    EXPECT_FALSE(recorder.hasLogContaining("s3cr3t"));
+    EXPECT_FALSE(recorder.hasLogContaining("private_tok"));
+}
+
 TEST(TestCacheStorePlugin, GlobalLogLevelUpdatesPropagateToLoadedCachePlugins)
 {
     const ScopedEnvironmentVariableSetter pluginEnv("HIPDNN_CACHE_PLUGIN_DIR",
@@ -234,29 +352,8 @@ TEST(TestCacheStorePlugin, GlobalLogLevelUpdatesPropagateToLoadedCachePlugins)
     (void)CacheStorePluginManager::defaultInstance().getBackendInfos();
 
     // Raise global log level and verify HIPDNN_PLUGIN_LOG_INFO inside hipdnnCachePluginOpen fires.
-    int callbackToken = 0;
-    hipdnnSeverity_t originalLevel = HIPDNN_SEV_OFF;
-    ASSERT_EQ(logging::getGlobalLogLevel(originalLevel), HIPDNN_STATUS_SUCCESS);
-    const auto recorder
-        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
-    const auto cb
-        = hipdnn_test_sdk::utilities::IsolatedLogRecorder::getIsolatedUserRecordingCallback();
-    ASSERT_EQ(
-        logging::setUserLogCallback(cb, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &callbackToken),
-        HIPDNN_STATUS_SUCCESS);
-    ASSERT_EQ(logging::setGlobalLogLevel(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
-    const struct RestoreLogGuard
-    {
-        hipdnnUserLogCallback_t callback;
-        void* token;
-        hipdnnSeverity_t saved;
-        ~RestoreLogGuard()
-        {
-            (void)logging::setUserLogCallback(
-                callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, token);
-            (void)logging::setGlobalLogLevel(saved);
-        }
-    } restore{cb, &callbackToken, originalLevel};
+    const ScopedPluginLogCapture capture;
+    const auto& recorder = capture.recorder;
 
     const auto store
         = CacheStorePluginManager::defaultInstance().open("testmem://loglevel-check", true);
@@ -298,6 +395,34 @@ TEST(TestCacheStorePlugin, ConcurrentDefaultInstanceAccessAndPathUpdatesAreRaceF
         w.join();
     }
 }
+
+#if defined(__linux__)
+TEST(TestCacheStorePlugin, VersionedLibrarySymlinksLoadOnceByCanonicalPath)
+{
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("cache_plugin_version");
+    const auto& dir = scratch.path();
+    const auto plugin = fixturePluginFile();
+    ASSERT_FALSE(plugin.empty());
+    const auto versioned = dir / "libstore.so.1.2";
+    ASSERT_TRUE(std::filesystem::copy_file(plugin, versioned));
+    std::filesystem::create_symlink(versioned.filename(), dir / "libstore.so.1");
+    std::filesystem::create_symlink("libstore.so.1", dir / "libstore.so");
+    std::filesystem::create_symlink("libstore.so", dir / "libalias.so");
+
+    const ScopedPluginLogCapture capture;
+    CacheStorePluginManager manager({dir, dir / "libstore.so"});
+    ASSERT_NE(manager.open("testmem://versioned", true), nullptr);
+    EXPECT_FALSE(capture.recorder.hasLogContaining("skipping duplicate scheme"));
+    size_t count = 0;
+    size_t maxLen = 0;
+    manager.getLoadedPluginFiles(&count, nullptr, &maxLen);
+    ASSERT_EQ(count, 1U);
+    std::vector<char> path(maxLen);
+    char* buffer = path.data();
+    manager.getLoadedPluginFiles(&count, &buffer, &maxLen);
+    EXPECT_EQ(std::filesystem::path(buffer), std::filesystem::canonical(versioned));
+}
+#endif
 
 TEST(TestCacheStorePlugin, DirectoryDiscoverySkipsCyclicSymlinksAndLoadsValidPlugins)
 {
@@ -394,16 +519,7 @@ TEST(TestCacheStorePlugin, StructSizeValidationRejectsShortOutputsAndInvalidOpen
     EXPECT_EQ(shortPruneRemStore->prune(pruneTarget, pruneResult), StoreStatus::FAILED);
 
     // Direct C ABI checks on hipdnnCachePluginOpen options and struct_size validation.
-    std::filesystem::path pluginFile;
-    for(const auto& entry : std::filesystem::directory_iterator(fixturePluginDir()))
-    {
-        if(entry.is_regular_file()
-           && entry.path().extension() == hipdnn_data_sdk::utilities::SHARED_LIB_EXT)
-        {
-            pluginFile = entry.path();
-            break;
-        }
-    }
+    const auto pluginFile = fixturePluginFile();
     ASSERT_FALSE(pluginFile.empty());
 
     const plugin::SharedLibrary lib(pluginFile);

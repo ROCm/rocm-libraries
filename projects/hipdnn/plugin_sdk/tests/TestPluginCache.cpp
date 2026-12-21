@@ -7,9 +7,15 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <functional>
+#include <future>
 #include <optional>
 #include <string>
+#include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -118,6 +124,67 @@ hipdnnPluginCacheCallbacks_t tableFor(FakeCache& fake)
     table.get = &fakeGet;
     table.release = &fakeRelease;
     table.put = &fakePut;
+    return table;
+}
+
+// Only the reader invokes callbacks. The writer publishes immutable tables and never touches
+// the probes. Distinct callback functions, user data and scopes must travel together.
+struct CallbackProbe
+{
+    int tag;
+    bool mismatch = false;
+    int releases = 0;
+    std::function<void()> onCall{};
+
+    void check(int expected, void* scope)
+    {
+        if(tag != expected || scope != &tag)
+        {
+            mismatch = true;
+        }
+        if(onCall)
+        {
+            onCall();
+        }
+    }
+};
+
+template <int Tag>
+hipdnnPluginCacheCallbacks_t probeTable(CallbackProbe& probe)
+{
+    hipdnnPluginCacheCallbacks_t table{};
+    table.struct_size = sizeof(table);
+    table.version = HIPDNN_PLUGIN_CACHE_CALLBACKS_VERSION;
+    table.user_data = &probe;
+    table.process_scope = &probe.tag;
+    table.get = [](void* userData,
+                   void* scope,
+                   const char*,
+                   uint32_t,
+                   const void*,
+                   size_t,
+                   hipdnnPluginCacheValue_t* out) {
+        static_cast<CallbackProbe*>(userData)->check(Tag, scope);
+        out->release_context = scope;
+        return HIPDNN_PLUGIN_CACHE_HIT_NEGATIVE;
+    };
+    table.release = [](void* userData, void* context) {
+        auto& owner = *static_cast<CallbackProbe*>(userData);
+        owner.check(Tag, context);
+        ++owner.releases;
+    };
+    table.put = [](void* userData,
+                   void* scope,
+                   const char*,
+                   uint32_t,
+                   const void*,
+                   size_t,
+                   const void*,
+                   size_t,
+                   uint32_t) {
+        static_cast<CallbackProbe*>(userData)->check(Tag, scope);
+        return HIPDNN_PLUGIN_CACHE_HIT;
+    };
     return table;
 }
 
@@ -385,10 +452,89 @@ TEST_F(TestPluginCache, InstalledTableIsACopy)
     EXPECT_EQ(other.getCalls, 0);
 }
 
+TEST_F(TestPluginCache, ConcurrentInstallsKeepGetPutAndReleaseCoherent)
+{
+    CallbackProbe first{1};
+    CallbackProbe second{2};
+    const auto a = probeTable<1>(first);
+    const auto b = probeTable<2>(second);
+    auto& store = plugin_cache::detail::cacheCallbacksStore();
+    store.install(a);
+
+    constexpr int ITERATIONS = 10000;
+    std::atomic<bool> start{false};
+    std::thread writer([&]() {
+        while(!start.load())
+        {
+            std::this_thread::yield();
+        }
+        for(int i = 0; i < ITERATIONS; ++i)
+        {
+            // A period of three changes the contents on reuse of the old eight-slot ring.
+            store.install(i % 3 == 0 ? a : b);
+        }
+    });
+
+    start.store(true);
+    int hits = 0;
+    int writes = 0;
+    for(int i = 0; i < ITERATIONS; ++i)
+    {
+        const auto entry = plugin_cache::get("code", 1, K_KEY);
+        if(entry && entry->negative())
+        {
+            ++hits;
+        }
+        if(plugin_cache::put("code", 1, K_KEY, K_KEY))
+        {
+            ++writes;
+        }
+    }
+    writer.join();
+    EXPECT_EQ(hits, ITERATIONS);
+    EXPECT_EQ(writes, ITERATIONS);
+    EXPECT_EQ(first.releases + second.releases, hits);
+    EXPECT_FALSE(first.mismatch);
+    EXPECT_FALSE(second.mismatch);
+}
+
+TEST_F(TestPluginCache, ClearCanCompleteInsideGetPutAndRelease)
+{
+    // Keep the future outside the callback so a lock regression fails by timeout, not deadlock.
+    std::future<void> cleared;
+    CallbackProbe probe{1};
+    probe.onCall = [&]() {
+        cleared
+            = std::async(std::launch::async, plugin_cache::detail::clearCacheCallbacksForTesting);
+        EXPECT_EQ(cleared.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    };
+    const auto table = probeTable<1>(probe);
+    auto& store = plugin_cache::detail::cacheCallbacksStore();
+    store.install(table);
+    auto entry = plugin_cache::get("code", 1, K_KEY);
+    ASSERT_TRUE(entry.has_value());
+    cleared.get();
+    EXPECT_FALSE(plugin_cache::available());
+
+    store.install(table);
+    EXPECT_TRUE(plugin_cache::put("code", 1, K_KEY, K_KEY));
+    cleared.get();
+    EXPECT_FALSE(plugin_cache::available());
+
+    store.install(table);
+    entry.reset();
+    cleared.get();
+    EXPECT_FALSE(plugin_cache::available());
+    EXPECT_EQ(probe.releases, 1);
+    EXPECT_FALSE(probe.mismatch);
+}
+
 TEST_F(TestPluginCache, EntrySurvivesRepeatedTableReplacementsAndTrivialStoreTeardown)
 {
     static_assert(std::is_trivially_destructible_v<plugin_cache::detail::CacheCallbacksStore>);
     install();
+    const auto original = plugin_cache::detail::cacheCallbacksStore().snapshot();
+    ASSERT_TRUE(original.has_value());
     _fake.getStatus = HIPDNN_PLUGIN_CACHE_HIT;
     auto entry = plugin_cache::get("code", 1, K_KEY);
     ASSERT_TRUE(entry.has_value());
@@ -399,6 +545,9 @@ TEST_F(TestPluginCache, EntrySurvivesRepeatedTableReplacementsAndTrivialStoreTea
         const auto next = tableFor(replacement);
         ASSERT_EQ(plugin_cache::detail::setCacheCallbacks(&next), HIPDNN_PLUGIN_STATUS_SUCCESS);
     }
+    plugin_cache::detail::clearCacheCallbacksForTesting();
+    EXPECT_EQ(original->user_data, &_fake);
+    EXPECT_EQ(original->process_scope, &_fake.processScopeTag);
     entry.reset();
     EXPECT_EQ(_fake.releaseCount, 1);
     EXPECT_EQ(replacement.releaseCount, 0);

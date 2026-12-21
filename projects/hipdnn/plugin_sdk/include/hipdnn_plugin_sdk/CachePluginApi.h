@@ -228,7 +228,8 @@ typedef struct hipdnnCacheStorePruneResult
  * @brief Resolver callback passed to `merge`.
  *
  * Invoked by the plugin inside its atomic merge step with the existing entry (`has_existing != 0`)
- * or `has_existing == 0` when absent.
+ * or `has_existing == 0` when absent. A plugin may retry by invoking the resolver again
+ * sequentially. Each returned buffer remains valid across retries until `merge` returns.
  *
  * @return `1` when `*out_data` / `*out_size` hold the merged bytes to write (owned by
  *         `resolve_context` and valid until `merge` returns); `0` to keep the existing entry
@@ -264,17 +265,18 @@ typedef int (*hipdnnCacheStoreEnumerateFn_t)(void* enumerate_context, const uint
  *
  * Callback and capability invariants enforced by the backend adapter:
  * - `get` and `release` are required (`NULL` is rejected on open).
- * - A writable store (`HIPDNN_CACHE_STORE_CAP_WRITABLE`) MUST provide non-NULL `put` AND `remove`;
- *   if either is `NULL`, the adapter treats the store as read-only (`capabilities().writable ==
- *   false`) and refuses `put`, `merge`, `remove`, `prune`, and `clear` with `READ_ONLY`.
+ * - A writable store (`HIPDNN_CACHE_STORE_CAP_WRITABLE`) MUST provide `put`, `remove`, `usage`
+ *   and `prune` so the backend can enforce cache limits (C7). If any is `NULL`, the adapter
+ *   treats the store as read-only, skips `touch`, and refuses `put`, `merge`, `remove`, `prune`
+ *   and `clear` with `READ_ONLY`. A read-only store needs only `get` and `release`.
  * - `merge` is invoked only when both `merge != NULL` and `HIPDNN_CACHE_STORE_CAP_ATOMIC_MERGE`
  *   is set; `enumerate` is invoked only when both `enumerate != NULL` and
  *   `HIPDNN_CACHE_STORE_CAP_ENUMERABLE` is set.
- * - `destroy`, `touch`, `usage`, `prune`, `clear`, and `describe` have no capability bit and are
- *   invoked whenever non-NULL.
+ * - `destroy`, `touch`, `clear`, and `describe` are optional. `touch` and `clear` are invoked
+ *   only on writable stores.
  * - Returning `HIPDNN_CACHE_STORE_READ_ONLY` from any callback permanently latches the store
  *   instance read-only for the rest of its lifetime (use `HIPDNN_CACHE_STORE_UNSUPPORTED` when an
- *   optional operation such as `prune` or `clear` is simply not implemented).
+ *   optional operation such as `clear` is simply not implemented).
  * - Every populated callback must be thread-safe and must not throw across the C boundary.
  *
  * @since 1.3.0
@@ -359,11 +361,12 @@ typedef struct hipdnnCacheStoreTable
                                           hipdnnCacheStoreEnumerateFn_t sink,
                                           void* enumerate_context);
 
-    /** @brief Optional. Populates `*out` with rotating and pinned byte and entry totals. */
+    /** @brief Required for writable stores. Reports rotating and pinned byte and entry totals. */
     hipdnnCacheStoreStatus_t (*usage)(void* user_data, hipdnnCacheStoreUsage_t* out);
 
     /**
-     * @brief Optional. Evicts entries oldest-first toward `*target` and populates `*result`.
+     * @brief Required for writable stores. Evicts entries oldest-first toward `*target` and
+     *        populates `*result`.
      *        `remaining` may be NULL; when non-NULL, the caller initializes
      *        `remaining->struct_size = sizeof(*remaining)` and the plugin populates `*remaining`
      *        when setting `result->remaining_known != 0`.
@@ -447,6 +450,7 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
  *
  * When `HIPDNN_CACHE_PLUGIN_OPEN_FLAG_WRITABLE` is set in `options->flags`, the caller may write,
  * merge, remove, prune, or clear; when clear, the store is opened strictly as a read-only source.
+ * The URL may contain credentials. Do not log it verbatim or include secrets in diagnostics.
  *
  * @param[in] options Open options with `struct_size` initialized by caller. Never NULL.
  * @param[in,out] table Caller-allocated dispatch table with `struct_size` initialized by caller.

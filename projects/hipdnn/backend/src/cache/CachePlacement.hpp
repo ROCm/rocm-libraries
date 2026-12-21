@@ -123,6 +123,13 @@ Placement resolvePlacement(const PlacementInputs& inputs, const FilesystemClassi
 const char* toString(FilesystemKind kind);
 const char* toString(DirectoryState state);
 
+#if defined(__linux__)
+namespace file_ops
+{
+class FileHandle;
+}
+#endif
+
 namespace detail
 {
 
@@ -140,6 +147,13 @@ std::filesystem::path relocatedDirectoryName();
 std::filesystem::path leafOf(const std::filesystem::path& path);
 
 #if defined(__linux__)
+/// The check behind checkRelocatedDirectory(). On DIRECTORY transfers the very handle that
+/// passed the check to @p out. If requested, also verifies and returns its /proc/self/fd path
+/// for I/O; failure to obtain that path is not permission to use the original name instead.
+DirectoryState openRelocatedDirectory(const std::filesystem::path& path,
+                                      file_ops::FileHandle& out,
+                                      std::filesystem::path* handlePath);
+
 /// Returns 0 and populates `stat` on success, or an `errno` value (`ENOENT`, `EACCES`, ...) on
 /// failure.
 using LstatFn = std::function<int(const std::filesystem::path&, struct stat&)>;

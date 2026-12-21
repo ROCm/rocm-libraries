@@ -131,7 +131,8 @@ FileError makeDirectory(const std::filesystem::path& directory) noexcept;
 /// Creates @p file for writing, failing with EXISTS if the name exists (O_EXCL; CREATE_NEW).
 FileError createExclusive(const std::filesystem::path& file, FileHandle& out) noexcept;
 
-/// Writes every byte of @p bytes.
+/// Writes every byte of @p bytes. On Linux refuses a request crossing RLIMIT_FSIZE before
+/// issuing the first write, so a cache write need not trigger SIGXFSZ.
 FileError writeAll(const FileHandle& file,
                    hipdnn_data_sdk::utilities::cache::ConstBytes bytes) noexcept;
 
@@ -171,7 +172,7 @@ FileError linkFile(const std::filesystem::path& existing,
 /// Removes a file. NOT_FOUND if it does not exist.
 FileError removeFile(const std::filesystem::path& file) noexcept;
 
-/// Opens @p file for locking, creating it if missing.
+/// Opens @p file for locking, creating it if missing. Never follows a final symlink.
 FileError openLockFile(const std::filesystem::path& file, FileHandle& out) noexcept;
 
 /// Takes an exclusive lock on the whole file without waiting (flock LOCK_EX | LOCK_NB;

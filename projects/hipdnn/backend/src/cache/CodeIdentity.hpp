@@ -4,6 +4,7 @@
 #pragma once
 
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
+#include <hipdnn_data_sdk/utilities/cache/CompilerEnvironment.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -23,6 +24,8 @@ namespace hipdnn_backend::cache
 {
 
 using hipdnn_data_sdk::utilities::Sha256Digest;
+using hipdnn_data_sdk::utilities::cache::CompilerEnvironment;
+using hipdnn_data_sdk::utilities::cache::compilerEnvironment;
 
 class UnifiedCache;
 struct NamespaceSpec;
@@ -50,6 +53,11 @@ struct FileStamp
 
 /// The stamp of @p file, following symlinks; nothing if it cannot be read.
 std::optional<FileStamp> stampOf(const std::filesystem::path& file);
+
+#if defined(__linux__)
+/// The file stamp only if @p address belongs to the same device and inode as @p path.
+std::optional<FileStamp> mappedLibraryStamp(const std::filesystem::path& path, uintptr_t address);
+#endif
 
 /// The memo of file digests, `identity/files`, keyed by a file's path and stamp. Rotating
 /// (unpinned) so digests of superseded files age out under LRU without consuming the pinned
@@ -102,6 +110,7 @@ struct CompilerLibrary
 {
     std::string logicalName;
     std::filesystem::path path;
+    std::optional<FileStamp> mappedStamp = std::nullopt;
 };
 
 /// The device-library bitcode a JIT compile links (RFC 0026 §7.1). @p source names the
@@ -140,11 +149,6 @@ std::optional<CompilerInputs>
 /// own directory. Nothing if comgr or hipRTC cannot be found.
 std::optional<CompilerInputs> compilerFiles();
 
-/// "NAME=value" for each set environment variable that changes the code hipRTC and comgr
-/// generate without changing any file, in a fixed order. Read now, not memoized. Logging,
-/// cache, timing and temporary-directory variables are excluded: they do not change output.
-std::vector<std::string> compilerEnvironment();
-
 /// The compiler fingerprint (RFC 0026 §7.1): SHA-256 over
 ///   - each library's logical name and identity: "build-id:<hex>" when it carries a GNU build
 ///     ID, else "pe-cv:<hex>" on PE images with RSDS debug info, else "sha256:<hex>" of its bytes;
@@ -156,8 +160,9 @@ std::optional<Sha256Digest> compilerFingerprintOf(UnifiedCache& cache,
                                                   const CompilerInputs& inputs,
                                                   const std::vector<std::string>& environment);
 
-/// compilerFingerprintOf(compilerFiles(), compilerEnvironment()) through the process-wide
-/// cache. Files and environment are read once per process.
-std::optional<Sha256Digest> compilerFingerprint();
+/// Only the successful file digest is process-wide. The environment is sampled on each
+/// request; callers may pass the same snapshot they use for the bypass decision.
+std::optional<Sha256Digest> compilerFingerprint(const CompilerEnvironment& environment
+                                                = compilerEnvironment());
 
 } // namespace hipdnn_backend::cache

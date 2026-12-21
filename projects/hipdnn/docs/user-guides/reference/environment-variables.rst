@@ -175,6 +175,18 @@ Selects the unified cache's persistent ``L1`` backing store by URL (``file://<pa
 
 Set to a true value (same values as ``HIPDNN_DISABLE_CACHE``) to keep the unified cache's ``file`` store on ``HIPDNN_CACHE_DIR`` even when filesystem detection classifies that root as shared/network storage, disabling automatic relocation and runtime pruning on that shared tree.
 
+For multi-node jobs, set ``HIPDNN_CACHE_DIR`` to a private directory on local disk before launch.
+Bind-mount the same directory into trusted containers on each node. A container-private ``/tmp``
+prevents reuse across containers, and a RAM-backed directory counts against the job's memory budget.
+If the root is on NFS, only the unified cache relocates to ``${TMPDIR:-/tmp}/hipdnn-<uid>``.
+If that location is also shared or unsafe, the unified cache uses process memory only.
+Relocation does not make the NFS directory a read-only cache source.
+
+Even detecting the filesystem can block on an unavailable hard-mounted NFS share.
+Forcing shared ``L1`` adds per-rank metadata traffic and requires external cleanup.
+Atomic writes do not prevent simultaneous cold ranks from compiling the same kernel.
+To reduce redundant compilation, warm the local cache on each node before starting the other ranks.
+
 Unified-cache size limits
 -------------------------
 

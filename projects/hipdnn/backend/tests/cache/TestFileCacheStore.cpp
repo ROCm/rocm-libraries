@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "CacheStoreHelperValues.hpp"
+#include "cache/CachePlacement.hpp"
 #include "cache/FileCacheStore.hpp"
 #include "cache/FileOps.hpp"
 
@@ -27,9 +28,11 @@
 #if defined(__linux__)
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -193,6 +196,18 @@ protected:
     {
         FileStoreOptions result;
         result.root = _root;
+        return result;
+    }
+
+    FileStoreOptions relocatedOptions() const
+    {
+#if defined(__linux__)
+        // The shared test runner may have a permissive umask.
+        fs::permissions(_base, fs::perms::owner_all);
+#endif
+        auto result = options();
+        result.root = _base / detail::relocatedDirectoryName();
+        result.relocated = true;
         return result;
     }
 
@@ -376,6 +391,73 @@ TEST_F(TestFileCacheStore, PutWithMissingRootFailsAndCreatesNothing)
     EXPECT_TRUE(store.capabilities().writable);
 }
 
+TEST_F(TestFileCacheStore, RelocatedStoreWaitsForRootPreparation)
+{
+    const auto relocated = relocatedOptions();
+    FileCacheStore store(relocated);
+    const auto address = makeAddress(CODE_NAMESPACE, "late");
+    std::vector<uint8_t> bytes{1};
+    EXPECT_EQ(store.get(address, bytes), StoreStatus::MISS);
+    EXPECT_TRUE(bytes.empty());
+    EXPECT_EQ(store.put(address, bytesOf("value"), PutMode::REPLACE), StoreStatus::FAILED);
+    StoreUsage usage;
+    EXPECT_EQ(store.usage(usage), StoreStatus::OK);
+    EXPECT_EQ(usage.rotatingEntries, 0u);
+    PruneResult result;
+    EXPECT_EQ(store.prune(PruneTarget{}, result), StoreStatus::OK);
+    EXPECT_TRUE(result.remainingKnown);
+    EXPECT_FALSE(fs::exists(relocated.root));
+
+    ASSERT_EQ(createRelocatedDirectory(relocated.root), DirectoryState::DIRECTORY);
+    ASSERT_EQ(store.put(address, bytesOf("value"), PutMode::REPLACE), StoreStatus::OK);
+    EXPECT_EQ(store.get(address, bytes), StoreStatus::OK);
+    EXPECT_EQ(bytes, bytesOf("value"));
+}
+
+TEST_F(TestFileCacheStore, RelocatedStoreRefusesLinkThatAppearedBeforeFirstAccess)
+{
+    const auto relocated = relocatedOptions();
+    FileCacheStore store(relocated);
+    FileCacheStore victim(options());
+    const auto address = makeAddress(CODE_NAMESPACE, "existing");
+    ASSERT_EQ(victim.put(address, bytesOf("outside"), PutMode::REPLACE), StoreStatus::OK);
+    const auto entry = victim.entryPath(address);
+    setAge(entry, std::chrono::hours(3));
+    const auto before = fs::last_write_time(entry);
+    std::error_code ec;
+    fs::create_directory_symlink(_root, relocated.root, ec);
+    if(ec)
+    {
+        GTEST_SKIP() << "cannot create a directory symlink: " << ec.message();
+    }
+
+    std::vector<uint8_t> bytes{1};
+    EXPECT_EQ(store.get(address, bytes), StoreStatus::FAILED);
+    EXPECT_TRUE(bytes.empty());
+    EXPECT_EQ(store.put(address, bytesOf("new"), PutMode::REPLACE), StoreStatus::FAILED);
+    EXPECT_EQ(store.merge(address,
+                          [](const auto&) {
+                              ADD_FAILURE() << "resolver saw an untrusted root";
+                              return std::nullopt;
+                          }),
+              StoreStatus::FAILED);
+    store.touch(address);
+    EXPECT_EQ(fs::last_write_time(entry), before);
+    EXPECT_EQ(store.remove(address), StoreStatus::FAILED);
+    std::vector<Sha256Digest> digests;
+    EXPECT_EQ(store.enumerate(CODE_NAMESPACE, digests), StoreStatus::FAILED);
+    EXPECT_TRUE(digests.empty());
+    StoreUsage usage;
+    EXPECT_EQ(store.usage(usage), StoreStatus::FAILED);
+    PruneResult result;
+    EXPECT_EQ(store.prune(PruneTarget{}, result), StoreStatus::FAILED);
+    EXPECT_EQ(store.clear(), StoreStatus::FAILED);
+    EXPECT_FALSE(fs::exists(_root / FileCacheStore::PRUNE_LOCK_NAME));
+    EXPECT_FALSE(fs::exists(entry.parent_path() / FileCacheStore::SHARD_LOCK_NAME));
+    ASSERT_EQ(victim.get(address, bytes), StoreStatus::OK);
+    EXPECT_EQ(bytes, bytesOf("outside"));
+}
+
 TEST_F(TestFileCacheStore, InvalidNamespacesRejected)
 {
     FileCacheStore store(options());
@@ -545,18 +627,43 @@ TEST_F(TestFileCacheStore, PruneRemovesOnlyAbandonedTempFiles)
     const auto address = makeAddress(CODE_NAMESPACE, "key");
     ASSERT_EQ(store.put(address, bytesOf("v"), PutMode::REPLACE), StoreStatus::OK);
     const auto shard = store.entryPath(address).parent_path();
-    const auto abandoned = shard / "entry.host.1.2.3.tmp";
-    const auto fresh = shard / "entry.host.4.5.6.tmp";
+    const auto digest = store.entryPath(address).filename().string();
+    const auto abandoned = shard / (digest + ".host-1.a.2.3.tmp");
+    const auto fresh = shard / (digest + ".host.4.5.6.tmp");
     writeFile(abandoned, "old");
     writeFile(fresh, "new");
     setAge(abandoned, std::chrono::hours(25));
     setAge(fresh, std::chrono::hours(23));
+
+    auto otherDigest = digest;
+    otherDigest[0] = digest[0] == '0' ? '1' : '0';
+    const std::vector<fs::path> unrelated{
+        _root / "application.tmp",
+        _root / abandoned.filename(),
+        shard.parent_path() / abandoned.filename(),
+        shard / "entry.host.1.2.3.tmp",
+        shard / (otherDigest + ".host.1.2.3.tmp"),
+        shard / (digest + ".tmp"),
+        shard / (digest + ".host.1.2.tmp"),
+        shard / (digest + ".host.1.2.3.4.tmp"),
+        shard / (digest + ".host.1.xyz.3.tmp"),
+        shard / (digest + "..1.2.3.tmp"),
+    };
+    for(const auto& file : unrelated)
+    {
+        writeFile(file, "unrelated");
+        setAge(file, std::chrono::hours(25));
+    }
 
     const PruneTarget target{1000, 1000, 1000, 1000};
     PruneResult result;
     EXPECT_EQ(store.prune(target, result), StoreStatus::OK);
     EXPECT_FALSE(fs::exists(abandoned));
     EXPECT_TRUE(fs::exists(fresh));
+    for(const auto& file : unrelated)
+    {
+        EXPECT_TRUE(fs::exists(file)) << file;
+    }
     EXPECT_TRUE(fs::exists(store.entryPath(address)));
     EXPECT_EQ(result.removedEntries, 0u);
     EXPECT_EQ(result.removedBytes, 0u);
@@ -967,6 +1074,10 @@ TEST_F(TestFileCacheStore, ClearAndGetRefuseClassDirectoryLinksAndEntrySymlinks)
     {
         file_ops::FileHandle fh;
         EXPECT_NE(file_ops::openForRead(entryPath, fh), file_ops::FileError::OK);
+        setAge(canary, std::chrono::hours(2));
+        const auto before = fs::last_write_time(canary);
+        store.touch(address);
+        EXPECT_EQ(fs::last_write_time(canary), before);
         std::vector<uint8_t> out;
         EXPECT_EQ(store.get(address, out), StoreStatus::FAILED);
         EXPECT_TRUE(out.empty());
@@ -996,6 +1107,179 @@ void setTreeMode(const fs::path& directory, mode_t mode)
 }
 
 } // namespace
+
+TEST_F(TestFileCacheStore, RelocatedStoreRejectsNonPrivateRootBeforeCreatingShards)
+{
+    const auto relocated = relocatedOptions();
+    ASSERT_TRUE(fs::create_directory(relocated.root));
+    ASSERT_EQ(::chmod(relocated.root.c_str(), 0777), 0);
+    FileCacheStore store(relocated);
+    const auto address = makeAddress(CODE_NAMESPACE, "unsafe");
+    EXPECT_EQ(store.put(address, bytesOf("value"), PutMode::REPLACE), StoreStatus::FAILED);
+    PruneResult result;
+    EXPECT_EQ(store.prune(PruneTarget{}, result), StoreStatus::FAILED);
+    EXPECT_TRUE(fs::is_empty(relocated.root));
+}
+
+TEST_F(TestFileCacheStore, RelocatedStorePinsExistingRootAcrossReplacement)
+{
+    if(!_hasFlock)
+    {
+        GTEST_SKIP() << "the temp directory's file system has no local flock";
+    }
+    const auto relocated = relocatedOptions();
+    ASSERT_EQ(createRelocatedDirectory(relocated.root), DirectoryState::DIRECTORY);
+    auto ordinary = relocated;
+    ordinary.relocated = false;
+    FileCacheStore byName(ordinary);
+    const auto address = makeAddress(CODE_NAMESPACE, "existing");
+    ASSERT_EQ(byName.put(address, bytesOf("original"), PutMode::REPLACE), StoreStatus::OK);
+    FileCacheStore store(relocated);
+
+    // Even a replacement with the right owner and permissions must not redirect the first read.
+    const auto moved = _base / "moved";
+    fs::rename(relocated.root, moved);
+    ASSERT_EQ(createRelocatedDirectory(relocated.root), DirectoryState::DIRECTORY);
+    ASSERT_EQ(byName.put(address, bytesOf("replacement"), PutMode::REPLACE), StoreStatus::OK);
+    const auto other = makeAddress(CODE_NAMESPACE, "replacement-only");
+    ASSERT_EQ(byName.put(other, bytesOf("other"), PutMode::REPLACE), StoreStatus::OK);
+    const auto before = treeOf(relocated.root);
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(store.get(address, bytes), StoreStatus::OK);
+    EXPECT_EQ(bytes, bytesOf("original"));
+    EXPECT_EQ(store.get(other, bytes), StoreStatus::MISS);
+    std::vector<Sha256Digest> digests;
+    ASSERT_EQ(store.enumerate(CODE_NAMESPACE, digests), StoreStatus::OK);
+    EXPECT_EQ(digests, std::vector<Sha256Digest>{address.digest});
+    StoreUsage usage;
+    ASSERT_EQ(store.usage(usage), StoreStatus::OK);
+    EXPECT_EQ(usage.rotatingEntries, 1u);
+    EXPECT_EQ(usage.rotatingBytes, 8u);
+
+    const auto pinned = makeAddress(RECORD_NAMESPACE, "new", true);
+    ASSERT_EQ(store.put(pinned, bytesOf("record"), PutMode::REPLACE), StoreStatus::OK);
+    EXPECT_EQ(byName.get(pinned, bytes), StoreStatus::MISS);
+    EXPECT_EQ(store.remove(pinned), StoreStatus::OK);
+    const auto entry = moved / store.entryPath(address).lexically_relative(relocated.root);
+    setAge(entry, std::chrono::hours(2));
+    const auto oldTime = fs::last_write_time(entry);
+    store.touch(address);
+    EXPECT_GT(fs::last_write_time(entry), oldTime);
+    PruneResult result;
+    ASSERT_EQ(store.prune(PruneTarget{}, result), StoreStatus::OK);
+    EXPECT_EQ(result.removedEntries, 1u);
+    EXPECT_FALSE(fs::exists(entry));
+    EXPECT_TRUE(fs::exists(moved / FileCacheStore::PRUNE_LOCK_NAME));
+    ASSERT_EQ(store.clear(), StoreStatus::OK);
+    EXPECT_FALSE(fs::exists(moved / "rotating"));
+    EXPECT_EQ(treeOf(relocated.root), before);
+    ASSERT_EQ(byName.get(address, bytes), StoreStatus::OK);
+    EXPECT_EQ(bytes, bytesOf("replacement"));
+}
+
+TEST_F(TestFileCacheStore, RelocatedMergeStaysUnderLockWhenResolverReplacesRoot)
+{
+    if(!_hasFlock)
+    {
+        GTEST_SKIP() << "the temp directory's file system has no local flock";
+    }
+    const auto relocated = relocatedOptions();
+    FileCacheStore store(relocated);
+    ASSERT_EQ(createRelocatedDirectory(relocated.root), DirectoryState::DIRECTORY);
+    const auto address = makeAddress(RECORD_NAMESPACE, "record", true);
+    ASSERT_EQ(store.put(address, bytesOf("before"), PutMode::REPLACE), StoreStatus::OK);
+    const auto merged = store.merge(address, [&](const auto& existing) {
+        EXPECT_EQ(existing, bytesOf("before"));
+        fs::rename(relocated.root, _base / "moved");
+        fs::create_directory_symlink(_root, relocated.root);
+        return bytesOf("after");
+    });
+    ASSERT_EQ(merged, StoreStatus::OK);
+    EXPECT_TRUE(fs::is_empty(_root));
+    std::vector<uint8_t> bytes;
+    ASSERT_EQ(store.get(address, bytes), StoreStatus::OK);
+    EXPECT_EQ(bytes, bytesOf("after"));
+}
+
+TEST_F(TestFileCacheStore, RelocatedStoreNeverRebindsAfterDeletion)
+{
+    const auto relocated = relocatedOptions();
+    ASSERT_EQ(createRelocatedDirectory(relocated.root), DirectoryState::DIRECTORY);
+    FileCacheStore store(relocated);
+    ASSERT_TRUE(fs::remove(relocated.root));
+    ASSERT_EQ(createRelocatedDirectory(relocated.root), DirectoryState::DIRECTORY);
+    const auto address = makeAddress(CODE_NAMESPACE, "after-deletion");
+    EXPECT_EQ(store.put(address, bytesOf("value"), PutMode::REPLACE), StoreStatus::FAILED);
+    EXPECT_TRUE(fs::is_empty(relocated.root));
+}
+
+TEST_F(TestFileCacheStore, LockFileSymlinksCannotCreateExternalFiles)
+{
+    FileCacheStore store(options());
+    const auto address = makeAddress(RECORD_NAMESPACE, "key", true);
+    ASSERT_EQ(store.put(address, bytesOf("first"), PutMode::REPLACE), StoreStatus::OK);
+    const auto shard = store.entryPath(address).parent_path();
+    const auto outside = _base / "outside";
+    fs::create_symlink(outside, shard / FileCacheStore::SHARD_LOCK_NAME);
+    fs::create_symlink(outside, _root / FileCacheStore::PRUNE_LOCK_NAME);
+    EXPECT_EQ(store.merge(address, [](const auto&) { return bytesOf("other"); }),
+              StoreStatus::FAILED);
+    PruneResult result;
+    EXPECT_EQ(store.prune(PruneTarget{}, result), StoreStatus::FAILED);
+    EXPECT_FALSE(fs::exists(outside));
+    EXPECT_TRUE(fs::exists(store.entryPath(address)));
+}
+
+TEST_F(TestFileCacheStore, FileSizeLimitFailsWriteWithoutSignallingOrReplacingEntry)
+{
+    // The limit and signal disposition are process-wide. Run only in a freshly exec'd child,
+    // so a regression reports SIGXFSZ as a test failure rather than killing the test runner.
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    const auto exercise = [&] {
+        FileCacheStore store(options());
+        const auto address = makeAddress(CODE_NAMESPACE, "limited");
+        struct rlimit limit
+        {
+        };
+        if(::getrlimit(RLIMIT_FSIZE, &limit) != 0 || std::signal(SIGXFSZ, SIG_DFL) == SIG_ERR)
+        {
+            return false;
+        }
+        limit.rlim_cur = 4;
+        if(::setrlimit(RLIMIT_FSIZE, &limit) != 0
+           || store.put(address, bytesOf("four"), PutMode::REPLACE) != StoreStatus::OK
+           || store.put(address, bytesOf("large"), PutMode::REPLACE) != StoreStatus::FAILED)
+        {
+            return false;
+        }
+        // A second write relative to an existing offset must not write a partial prefix.
+        const auto path = _base / "partial";
+        file_ops::FileHandle file;
+        if(file_ops::createExclusive(path, file) != file_ops::FileError::OK
+           || file_ops::writeAll(file, bytesOf("ab")) != file_ops::FileError::OK
+           || file_ops::writeAll(file, bytesOf("cde")) != file_ops::FileError::TOO_LARGE
+           || fs::file_size(path) != 2u)
+        {
+            return false;
+        }
+        std::vector<uint8_t> bytes;
+        return store.get(address, bytes) == StoreStatus::OK && bytes == bytesOf("four")
+               && filesEndingWith(_root, ".tmp").empty()
+               && store.put(address, bytesOf("ok"), PutMode::REPLACE) == StoreStatus::OK;
+    };
+    // EXPECT_EXIT expands to a switch without a default case.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch-default"
+    EXPECT_EXIT(
+        {
+            const bool success = exercise();
+            fs::remove_all(_base); // The child has its own fixture and bypasses TearDown().
+            std::_Exit(success ? 0 : 1);
+        },
+        testing::ExitedWithCode(0),
+        "");
+#pragma clang diagnostic pop
+}
 
 TEST_F(TestFileCacheStore, ReadOnlyRootTurnsStoreReadOnly)
 {

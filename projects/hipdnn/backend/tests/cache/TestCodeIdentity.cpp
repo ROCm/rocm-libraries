@@ -21,6 +21,12 @@
 #include <utility>
 #include <vector>
 
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
 /// @file TestCodeIdentity.cpp
 /// @brief RFC 0026 §7.1: identities of the code behind cached values, computed from file
 /// contents and remembered per file so large libraries are hashed once per node.
@@ -763,29 +769,80 @@ TEST_F(TestCodeIdentity, CodegenEnvironmentChangesTheFingerprintButLoggingDoesNo
     auto cache = makeCache();
     const auto inputs = libraries(writeFile("lib/libamd_comgr.so.3", "comgr"),
                                   writeFile("lib/libhiprtc.so.7", "hiprtc"));
+    const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH");
+    const ScopedEnvironmentVariableSetter noLlvm("LLVM_PATH");
+    const ScopedEnvironmentVariableSetter noConfig("CLANG_CONFIG_PATH");
+    const ScopedEnvironmentVariableSetter noTemps("AMD_COMGR_SAVE_LLVM_TEMPS");
+    const ScopedEnvironmentVariableSetter noDriver("AMD_COMGR_DRIVER_OPTIONS_APPEND");
+    const ScopedEnvironmentVariableSetter noCompile("HIPRTC_COMPILE_OPTIONS_APPEND");
+    const ScopedEnvironmentVariableSetter noLink("HIPRTC_LINK_OPTIONS_APPEND");
     const ScopedEnvironmentVariableSetter wgp("GPU_ENABLE_WGP_MODE", "");
     const ScopedEnvironmentVariableSetter logLevel("AMD_COMGR_LOG_LEVEL", "");
-    const auto baseline = compilerFingerprintOf(*cache, inputs, compilerEnvironment());
+    const auto baseline = compilerFingerprintOf(*cache, inputs, compilerEnvironment().entries);
     ASSERT_TRUE(baseline.has_value());
 
     const ScopedEnvironmentVariableSetter logging("AMD_COMGR_LOG_LEVEL", "3");
     const ScopedEnvironmentVariableSetter saveTemps("AMD_COMGR_SAVE_TEMPS", "1");
-    EXPECT_EQ(compilerFingerprintOf(*cache, inputs, compilerEnvironment()), baseline);
+    EXPECT_EQ(compilerFingerprintOf(*cache, inputs, compilerEnvironment().entries), baseline);
 
     const ScopedEnvironmentVariableSetter cuMode("GPU_ENABLE_WGP_MODE", "0");
-    const auto environment = compilerEnvironment();
+    const auto environment = compilerEnvironment().entries;
     EXPECT_NE(std::find(environment.begin(), environment.end(), "GPU_ENABLE_WGP_MODE=0"),
               environment.end());
     EXPECT_NE(compilerFingerprintOf(*cache, inputs, environment), baseline);
 
     const ScopedEnvironmentVariableSetter noDefaultCfg("CLANG_NO_DEFAULT_CONFIG", "1");
-    const auto cfgEnv = compilerEnvironment();
+    const auto cfgEnv = compilerEnvironment().entries;
     EXPECT_NE(std::find(cfgEnv.begin(), cfgEnv.end(), "CLANG_NO_DEFAULT_CONFIG=1"), cfgEnv.end());
     EXPECT_NE(compilerFingerprintOf(*cache, inputs, cfgEnv),
               compilerFingerprintOf(*cache, inputs, environment));
 }
 
 #if defined(__linux__)
+TEST_F(TestCodeIdentity, AtomicUpgradeNeverAttributesMappedCompilerToReplacement)
+{
+    const auto path = writeFile("libhiprtc.so.7", "mapped compiler");
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    ASSERT_GE(fd, 0);
+    void* mapping = ::mmap(nullptr, 1, PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    ASSERT_NE(mapping, MAP_FAILED);
+    const auto unmap = [](void* address) { ::munmap(address, 1); };
+    const std::unique_ptr<void, decltype(unmap)> guard(mapping, unmap);
+    const auto address = reinterpret_cast<uintptr_t>(mapping);
+    const auto stamp = mappedLibraryStamp(path, address);
+    ASSERT_TRUE(stamp.has_value());
+    auto cache = makeCache();
+    auto inputs = libraries(writeFile("libamd_comgr.so.3", "comgr"), path);
+    inputs.libraries.back().mappedStamp = stamp;
+    ASSERT_TRUE(compilerFingerprintOf(*cache, inputs, {}).has_value());
+
+    fs::rename(writeFile("replacement", "other compiler!"), path);
+    EXPECT_FALSE(mappedLibraryStamp(path, address).has_value());
+    EXPECT_FALSE(compilerFingerprintOf(*cache, inputs, {}).has_value());
+}
+
+TEST_F(TestCodeIdentity, ProcessFingerprintResamplesOptionsAfterSuccess)
+{
+    ScopedEnvironmentVariableSetter options("HIPRTC_COMPILE_OPTIONS_APPEND");
+    const ScopedEnvironmentVariableSetter noOverride("HIP_DEVICE_LIB_PATH");
+    const ScopedEnvironmentVariableSetter noLlvm("LLVM_PATH");
+    const ScopedEnvironmentVariableSetter noConfig("CLANG_CONFIG_PATH");
+    const ScopedEnvironmentVariableSetter noTemps("AMD_COMGR_SAVE_LLVM_TEMPS");
+    const ScopedEnvironmentVariableSetter noDriver("AMD_COMGR_DRIVER_OPTIONS_APPEND");
+    const ScopedEnvironmentVariableSetter noLink("HIPRTC_LINK_OPTIONS_APPEND");
+    const auto baseline = compilerFingerprint();
+    ASSERT_TRUE(baseline.has_value());
+    options.setValue("-ffast-math");
+    const auto fast = compilerFingerprint();
+    ASSERT_TRUE(fast.has_value());
+    EXPECT_NE(fast, baseline);
+    options.setValue("--config=mutable.cfg");
+    EXPECT_FALSE(compilerFingerprint().has_value());
+    options.setValue("");
+    EXPECT_EQ(compilerFingerprint(), baseline);
+}
+
 TEST_F(TestCodeIdentity, CompilerFilesAreTheOnesBesideTheLoadedHipRuntime)
 {
     const auto inputs = compilerFiles();

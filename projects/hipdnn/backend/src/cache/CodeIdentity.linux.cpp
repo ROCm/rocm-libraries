@@ -6,12 +6,16 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cinttypes>
+#include <cstdio>
+#include <fstream>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <iterator>
 #include <link.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <system_error>
 #include <tuple>
 #include <utility>
@@ -24,15 +28,23 @@ namespace
 
 namespace fs = std::filesystem;
 
-/// The path of every shared object loaded in this process.
-std::vector<fs::path> loadedObjects()
+// The loader retains the original name even after an atomic upgrade. Its program headers
+// still reside in the mapped image, so use their address to identify the backing inode.
+struct LoadedObject
 {
-    std::vector<fs::path> objects;
+    fs::path path;
+    uintptr_t address;
+};
+
+std::vector<LoadedObject> loadedObjects()
+{
+    std::vector<LoadedObject> objects;
     dl_iterate_phdr(
         [](dl_phdr_info* info, size_t /*size*/, void* data) {
             if(info->dlpi_name != nullptr && info->dlpi_name[0] != '\0')
             {
-                static_cast<std::vector<fs::path>*>(data)->emplace_back(info->dlpi_name);
+                static_cast<std::vector<LoadedObject>*>(data)->push_back(
+                    {info->dlpi_name, reinterpret_cast<uintptr_t>(info->dlpi_phdr)});
             }
             return 0;
         },
@@ -225,6 +237,45 @@ std::optional<FileStamp> stampOf(const fs::path& file)
     return stamp;
 }
 
+std::optional<FileStamp> mappedLibraryStamp(const fs::path& path, uintptr_t address)
+{
+    const auto stamp = stampOf(path);
+    if(!stamp)
+    {
+        return std::nullopt;
+    }
+    // Compare kernel device/inode numbers, not the displayed path (which can be a symlink,
+    // escaped, or suffixed with " (deleted)"). Missing procfs also disables persistence.
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while(std::getline(maps, line))
+    {
+        uintptr_t start = 0;
+        uintptr_t end = 0;
+        unsigned int deviceMajor = 0;
+        unsigned int deviceMinor = 0;
+        uint64_t inode = 0;
+        if(std::sscanf(line.c_str(),
+                       "%" SCNxPTR "-%" SCNxPTR " %*s %*s %x:%x %" SCNu64,
+                       &start,
+                       &end,
+                       &deviceMajor,
+                       &deviceMinor,
+                       &inode)
+               == 5
+           && start <= address && address < end)
+        {
+            if(stamp->device == static_cast<uint64_t>(makedev(deviceMajor, deviceMinor))
+               && stamp->inode == inode)
+            {
+                return stamp;
+            }
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<CompilerInputs>
     compilerFiles(const std::vector<std::filesystem::path>& loadedLibraries)
 {
@@ -374,7 +425,58 @@ std::optional<CompilerInputs> compilerFiles()
 {
     try
     {
-        return compilerFiles(loadedObjects());
+        const auto objects = loadedObjects();
+        std::vector<fs::path> paths;
+        paths.reserve(objects.size());
+        for(const auto& object : objects)
+        {
+            paths.push_back(object.path);
+        }
+        auto inputs = compilerFiles(paths);
+        if(!inputs)
+        {
+            return std::nullopt;
+        }
+        for(const auto& object : objects)
+        {
+            const auto name = object.path.filename().string();
+            const bool runtime = isVersionedLibrary(name, "libamdhip64");
+            const bool compiler = isVersionedLibrary(name, "libamd_comgr")
+                                  || isVersionedLibrary(name, "libhiprtc")
+                                  || isVersionedLibrary(name, "libhiprtc-builtins");
+            if(!runtime && !compiler && !dynamicLlvmStem(name))
+            {
+                continue;
+            }
+            // Do not silently switch to a sibling DSO if the loaded path went missing.
+            const auto path = canonicalOf(object.path);
+            if(!path)
+            {
+                return std::nullopt;
+            }
+            const auto library
+                = std::find_if(inputs->libraries.begin(),
+                               inputs->libraries.end(),
+                               [&](const auto& candidate) { return candidate.path == *path; });
+            if(!runtime && library == inputs->libraries.end())
+            {
+                if(compiler)
+                {
+                    return std::nullopt;
+                }
+                continue; // Unrelated host LLVM.
+            }
+            const auto stamp = mappedLibraryStamp(*path, object.address);
+            if(!stamp)
+            {
+                return std::nullopt;
+            }
+            if(library != inputs->libraries.end())
+            {
+                library->mappedStamp = stamp;
+            }
+        }
+        return inputs;
     }
     catch(...)
     {

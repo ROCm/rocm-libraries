@@ -127,11 +127,20 @@ int realLstat(const std::filesystem::path& path, struct stat& info)
     return errno != 0 ? errno : EIO;
 }
 
+/// The starting point for mkdirat(). Keep the checked parent open even if a temp-directory
+/// cleaner removes it before the first mkdirat().
+struct ExistingParent
+{
+    std::filesystem::path path;
+    file_ops::FileHandle handle;
+};
+
 bool isSafeAncestorChainImpl(const std::filesystem::path& start,
                              uid_t euid,
                              std::optional<uid_t> unmappedOverflowUid,
                              const detail::LstatFn& lstatFn,
-                             int symlinkDepth)
+                             int symlinkDepth,
+                             ExistingParent* nearestExisting = nullptr)
 {
     if(symlinkDepth > 16 || !lstatFn)
     {
@@ -155,8 +164,10 @@ bool isSafeAncestorChainImpl(const std::filesystem::path& start,
         const int lstatErr = lstatFn(current, info);
         if(lstatErr == ENOENT && !seenExisting)
         {
+            // Creating a missing component before ".." could expose a different, unchecked
+            // ancestor further down the path. Never create such a suffix.
             auto parent = current.parent_path();
-            if(parent.empty() || parent == current)
+            if(current.filename() == ".." || parent.empty() || parent == current)
             {
                 return false;
             }
@@ -166,6 +177,17 @@ bool isSafeAncestorChainImpl(const std::filesystem::path& start,
         if(lstatErr != 0)
         {
             return false;
+        }
+        auto* anchor = seenExisting ? nullptr : nearestExisting;
+        if(anchor != nullptr && S_ISDIR(info.st_mode))
+        {
+            anchor->handle = file_ops::FileHandle(
+                ::open(current.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            // Judge the same directory we will create in, not the prior lstat result.
+            if(!anchor->handle.valid() || ::fstat(anchor->handle.get(), &info) != 0)
+            {
+                return false;
+            }
         }
         seenExisting = true;
 
@@ -183,7 +205,8 @@ bool isSafeAncestorChainImpl(const std::filesystem::path& start,
             const auto resolved = std::filesystem::canonical(current, ec);
             if(ec
                || !isSafeAncestorChainImpl(
-                   resolved, euid, unmappedOverflowUid, lstatFn, symlinkDepth + 1))
+                   resolved, euid, unmappedOverflowUid, lstatFn, symlinkDepth + 1, anchor)
+               || (anchor != nullptr && anchor->path != resolved))
             {
                 return false;
             }
@@ -210,6 +233,10 @@ bool isSafeAncestorChainImpl(const std::filesystem::path& start,
             return false;
         }
 
+        if(anchor != nullptr)
+        {
+            anchor->path = current;
+        }
         childWasOverflow = isOverflow;
         auto parent = current.parent_path();
         if(parent.empty() || parent == current)
@@ -223,36 +250,16 @@ bool isSafeAncestorChainImpl(const std::filesystem::path& start,
 
 /// Checks that every existing ancestor of @p leaf's parent directory cannot have children renamed
 /// or replaced by an unprivileged third party (§9.2).
-bool isSafeRelocatedParent(const std::filesystem::path& leaf)
+bool isSafeRelocatedParent(const std::filesystem::path& leaf, ExistingParent& nearestExisting)
 {
     const auto parent = leaf.parent_path();
-    if(parent.empty())
+    if(parent.empty() || leaf.filename() == "..")
     {
-        return true;
+        return false;
     }
     const uid_t euid = ::geteuid();
-    return detail::isSafeAncestorChain(parent, euid, detectUnmappedOverflowUid(euid), realLstat);
-}
-
-void createMissingParentsOwnerOnly(const std::filesystem::path& parent)
-{
-    std::error_code ec;
-    const auto abs = std::filesystem::absolute(parent, ec);
-    const auto& target = ec ? parent : abs;
-    std::filesystem::path current;
-    for(const auto& part : target)
-    {
-        current /= part;
-        if(current.empty() || current == "/")
-        {
-            continue;
-        }
-        std::error_code existsEc;
-        if(!std::filesystem::exists(current, existsEc) && !existsEc)
-        {
-            ::mkdir(current.c_str(), OWNER_ONLY);
-        }
-    }
+    return isSafeAncestorChainImpl(
+        parent, euid, detectUnmappedOverflowUid(euid), realLstat, 0, &nearestExisting);
 }
 
 } // namespace
@@ -297,21 +304,20 @@ FilesystemKind classifyFilesystem(const std::filesystem::path& path)
     return classifyFilesystemMagic(static_cast<uint32_t>(info.f_type));
 }
 
-DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
+namespace
 {
-    const auto leaf = detail::leafOf(path);
-    if(!isSafeRelocatedParent(leaf))
-    {
-        return DirectoryState::NOT_PRIVATE;
-    }
-    // One handle is opened and judged, so the check cannot be steered to another directory
-    // between lookup and stat. O_NOFOLLOW refuses a symlink; O_PATH needs no read permission,
-    // so another user's private directory is NOT_PRIVATE rather than FAILED. Once the directory
-    // is known to be ours in a sticky or private parent, others cannot rename or remove it (§9.2).
+
+DirectoryState openPrivateDirectoryAt(int parent,
+                                      const std::filesystem::path& leaf,
+                                      file_ops::FileHandle& out,
+                                      std::filesystem::path* handlePath)
+{
+    // O_PATH needs no read permission, so another user's private directory is NOT_PRIVATE
+    // rather than FAILED. O_NOFOLLOW refuses links even if they point at a private directory.
     int fd = -1;
     do
     {
-        fd = ::open(leaf.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        fd = ::openat(parent, leaf.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     } while(fd < 0 && errno == EINTR);
     if(fd < 0)
     {
@@ -326,7 +332,7 @@ DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
             return DirectoryState::FAILED;
         }
     }
-    const file_ops::FileHandle handle(fd);
+    file_ops::FileHandle handle(fd);
 
     struct stat info
     {
@@ -343,27 +349,92 @@ DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
     {
         return DirectoryState::NOT_PRIVATE;
     }
+    if(handlePath != nullptr)
+    {
+        // The store uses path-based filesystem operations. Bind all of them to this handle,
+        // not a second lookup of the name in the shared temp directory.
+        std::filesystem::path pinned = "/proc/self/fd/" + std::to_string(fd);
+        struct stat resolved
+        {
+        };
+        if(::stat(pinned.c_str(), &resolved) != 0 || resolved.st_dev != info.st_dev
+           || resolved.st_ino != info.st_ino)
+        {
+            return DirectoryState::FAILED;
+        }
+        *handlePath = std::move(pinned);
+    }
+    out = std::move(handle);
     return DirectoryState::DIRECTORY;
+}
+
+DirectoryState accessRelocatedDirectory(const std::filesystem::path& path,
+                                        bool create,
+                                        file_ops::FileHandle& out,
+                                        std::filesystem::path* handlePath)
+{
+    std::error_code ec;
+    const auto leaf = detail::leafOf(std::filesystem::absolute(path, ec));
+    if(ec || leaf.empty() || leaf.native().find('\0') != std::string::npos)
+    {
+        return DirectoryState::FAILED;
+    }
+    ExistingParent ancestor;
+    if(!isSafeRelocatedParent(leaf, ancestor))
+    {
+        return DirectoryState::NOT_PRIVATE;
+    }
+    auto& parent = ancestor.handle;
+    const auto parentPath = detail::leafOf(leaf.parent_path());
+    if(parentPath != ancestor.path)
+    {
+        if(!create)
+        {
+            return DirectoryState::MISSING;
+        }
+        // A peer could win the race to create any missing TMPDIR component. Check each one
+        // (also on EEXIST) before creating anything inside it. Never repair existing modes.
+        for(const auto& part : parentPath.lexically_relative(ancestor.path))
+        {
+            if(part.empty() || part == ".")
+            {
+                continue;
+            }
+            ::mkdirat(parent.get(), part.c_str(), OWNER_ONLY);
+            const auto state = openPrivateDirectoryAt(parent.get(), part, parent, nullptr);
+            if(state != DirectoryState::DIRECTORY)
+            {
+                return state;
+            }
+        }
+    }
+    const auto name = leaf.has_filename() ? leaf.filename() : std::filesystem::path(".");
+    if(create)
+    {
+        ::mkdirat(parent.get(), name.c_str(), OWNER_ONLY);
+    }
+    return openPrivateDirectoryAt(parent.get(), name, out, handlePath);
+}
+
+} // namespace
+
+DirectoryState detail::openRelocatedDirectory(const std::filesystem::path& path,
+                                              file_ops::FileHandle& out,
+                                              std::filesystem::path* handlePath)
+{
+    return accessRelocatedDirectory(path, false, out, handlePath);
+}
+
+DirectoryState checkRelocatedDirectory(const std::filesystem::path& path)
+{
+    file_ops::FileHandle directory;
+    return detail::openRelocatedDirectory(path, directory, nullptr);
 }
 
 DirectoryState createRelocatedDirectory(const std::filesystem::path& path)
 {
-    const auto leaf = detail::leafOf(path);
-    if(!isSafeRelocatedParent(leaf))
-    {
-        return DirectoryState::NOT_PRIVATE;
-    }
-    const auto parent = leaf.parent_path();
-    if(!parent.empty())
-    {
-        // Create missing TMPDIR parents with 0700 regardless of process umask.
-        createMissingParentsOwnerOnly(parent);
-    }
-    // Created owner-only in one step, so the directory is never open to others. An existing
-    // directory is not changed: EEXIST and every other failure are judged by the check below,
-    // which rejects a directory another user created first.
-    ::mkdir(leaf.c_str(), OWNER_ONLY);
-    return checkRelocatedDirectory(leaf);
+    file_ops::FileHandle directory;
+    return accessRelocatedDirectory(path, true, directory, nullptr);
 }
 
 PlacementInputs placementInputsFromEnvironment(std::filesystem::path configuredRoot,

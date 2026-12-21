@@ -4,11 +4,13 @@
 #pragma once
 
 #include "cache/CacheStore.hpp"
+#include "cache/FileOps.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -30,6 +32,9 @@ struct FileStoreOptions
     /// Flush rotating entries to stable storage before rename, as for a publish destination.
     /// Pinned entries and shared roots are always flushed (§8.8).
     bool syncRotating = false;
+    /// Automatically relocated L1 under the shared temp directory. The core still creates the
+    /// root on first write. On Linux the store keeps the validated directory open for all I/O.
+    bool relocated = false;
 };
 
 /// Stores each entry in its own file:
@@ -66,7 +71,8 @@ public:
     /// leading or trailing '/'.
     static bool isValidNamespace(std::string_view nameSpace);
 
-    /// The file that holds @p address, or an empty path if its namespace is invalid.
+    /// The logical file name for @p address, or an empty path if its namespace is invalid.
+    /// For diagnostics only: relocated stores must do I/O through the validated root instead.
     std::filesystem::path entryPath(const CacheAddress& address) const;
 
     std::string describe() const override;
@@ -89,10 +95,16 @@ private:
     bool writable() const noexcept;
     void markReadOnly() noexcept;
 
-    /// The directory of one class: `<root>/pinned` or `<root>/rotating`.
-    std::filesystem::path classDirectory(bool pinned) const;
-    /// Creates the directories from the class directory down to @p address's shard directory.
-    StoreStatus createShardDirectories(const CacheAddress& address);
+    struct RootAccess
+    {
+        StoreStatus status;
+        const std::filesystem::path* path = nullptr; ///< Non-null only on OK.
+    };
+    /// MISS for a not-yet-created relocated root; FAILED if it cannot be used safely.
+    RootAccess accessRoot() const;
+    StoreStatus entryForIO(const CacheAddress& address, std::filesystem::path& entry) const;
+    /// Creates the directories from the class directory down to @p entry's shard directory.
+    StoreStatus createShardDirectories(const std::filesystem::path& entry);
     /// Writes @p bytes to @p entry through a temp file (see the class comment).
     StoreStatus writeEntry(const CacheAddress& address,
                            const std::filesystem::path& entry,
@@ -110,6 +122,12 @@ private:
     FileStoreOptions _options;
     std::string _hostName;
     std::atomic<bool> _readOnly;
+#if defined(__linux__)
+    // Published together, once. A missing root at construction is retried after preparation.
+    mutable std::mutex _rootMutex;
+    mutable file_ops::FileHandle _rootHandle;
+    mutable std::filesystem::path _pinnedRoot;
+#endif
 };
 
 } // namespace hipdnn_backend::cache

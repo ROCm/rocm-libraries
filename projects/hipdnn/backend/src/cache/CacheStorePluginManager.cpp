@@ -153,9 +153,6 @@ public:
         _schemes = splitSchemes(rawSchemes);
 
         (void)setLoggingCallback(logging::backendLoggingCallback);
-        hipdnnSeverity_t level{};
-        logging::getGlobalLogLevel(level);
-        (void)setLogLevel(level);
     }
 
     const std::filesystem::path& libraryPath() const
@@ -194,11 +191,6 @@ public:
         return status;
     }
 
-    std::string lastError() const noexcept
-    {
-        return std::string(getLastErrorString());
-    }
-
 private:
     std::string _version;
     std::string _apiVersion;
@@ -219,35 +211,39 @@ public:
         return *s_pool;
     }
 
-    const LoadedCachePlugin* load(const std::filesystem::path& filePath)
+    const LoadedCachePlugin* load(const std::filesystem::path& filePath,
+                                  const std::filesystem::path& canonical)
     {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        try
         {
-            std::error_code ec;
-            auto key = std::filesystem::weakly_canonical(filePath, ec);
-            if(ec)
-            {
-                key = filePath;
-            }
-            if(const auto found = _byPath.find(key); found != _byPath.end())
+            const std::lock_guard<std::mutex> lock(_mutex);
+            if(const auto found = _byPath.find(canonical); found != _byPath.end())
             {
                 return found->second.get();
             }
+        }
 
+        // Loading, probing and even unloading a racing candidate can run plugin or user code.
+        // Only publish under the lock; try_emplace leaves a losing candidate owned by this frame.
+        try
+        {
             plugin::SharedLibrary lib(filePath);
             // Register after dlopen so sProcessExiting is set before this DSO's static destructors run.
             registerProcessExitFlag();
-            const auto actualKey = lib.libraryPath();
-            if(const auto found = _byPath.find(actualKey); found != _byPath.end())
-            {
-                return found->second.get();
-            }
-
             auto loaded = std::make_unique<LoadedCachePlugin>(std::move(lib));
             const auto* ptr = loaded.get();
-            _inLoadOrder.push_back(ptr);
-            _byPath.emplace(actualKey, std::move(loaded));
+            {
+                const std::lock_guard<std::mutex> lock(_mutex);
+                const auto [it, inserted]
+                    = _byPath.try_emplace(ptr->libraryPath(), std::move(loaded));
+                if(!inserted)
+                {
+                    return it->second.get();
+                }
+            }
+            // Read the current level after publication so a concurrent update cannot miss us.
+            hipdnnSeverity_t level{};
+            logging::getGlobalLogLevel(level);
+            (void)ptr->setLogLevel(level);
             return ptr;
         }
         catch(const std::exception& e)
@@ -261,8 +257,16 @@ public:
 
     void setPluginLogLevel(hipdnnSeverity_t level)
     {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        for(const auto* loaded : _inLoadOrder)
+        std::vector<const LoadedCachePlugin*> plugins;
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            plugins.reserve(_byPath.size());
+            for(const auto& entry : _byPath)
+            {
+                plugins.push_back(entry.second.get());
+            }
+        }
+        for(const auto* loaded : plugins)
         {
             (void)loaded->setLogLevel(level);
         }
@@ -271,7 +275,6 @@ public:
 private:
     std::mutex _mutex;
     std::map<std::filesystem::path, std::unique_ptr<LoadedCachePlugin>> _byPath;
-    std::vector<const LoadedCachePlugin*> _inLoadOrder;
 };
 
 bool isSharedLibraryCandidate(const std::filesystem::path& path)
@@ -314,8 +317,10 @@ StoreUsage fromPluginUsage(const hipdnnCacheStoreUsage_t& u)
 
 struct MergeCallbackContext
 {
-    const MergeResolver* resolver = nullptr;
-    std::optional<std::vector<uint8_t>> produced;
+    const MergeResolver& resolver;
+    // Each retry lends another buffer until merge returns. Moving the vectors on growth
+    // transfers their allocations without invalidating the byte pointers held by the plugin.
+    std::vector<std::vector<uint8_t>> produced;
 };
 
 int mergeResolveTrampoline(void* contextPtr,
@@ -336,15 +341,16 @@ int mergeResolveTrampoline(void* contextPtr,
                            ? std::vector<uint8_t>(bytes, bytes + existingSize)
                            : std::vector<uint8_t>{};
         }
-        ctx.produced = (*ctx.resolver)(existing);
-        if(!ctx.produced.has_value())
+        auto result = ctx.resolver(existing);
+        if(!result)
         {
             *outData = nullptr;
             *outSize = 0;
             return 0;
         }
-        *outData = ctx.produced->empty() ? nullptr : ctx.produced->data();
-        *outSize = ctx.produced->size();
+        const auto& bytes = ctx.produced.emplace_back(std::move(*result));
+        *outData = bytes.empty() ? nullptr : bytes.data();
+        *outSize = bytes.size();
         return 1;
     }
     catch(...)
@@ -395,7 +401,10 @@ public:
         , _exitCheck(std::move(exitCheck))
         , _latchedReadOnly(!openedWritable
                            || (_table.capabilities & HIPDNN_CACHE_STORE_CAP_WRITABLE) == 0
-                           || _table.put == nullptr || _table.remove == nullptr)
+                           || _table.put == nullptr
+                           || _table.remove == nullptr
+                           // C7: the core must be able to measure and bound a writable store.
+                           || _table.usage == nullptr || _table.prune == nullptr)
     {
     }
 
@@ -439,9 +448,7 @@ public:
     {
         StoreCapabilities caps;
         const uint32_t raw = _table.capabilities;
-        caps.writable = !_latchedReadOnly.load(std::memory_order_acquire)
-                        && (raw & HIPDNN_CACHE_STORE_CAP_WRITABLE) != 0 && _table.put != nullptr
-                        && _table.remove != nullptr;
+        caps.writable = !_latchedReadOnly.load(std::memory_order_acquire);
         caps.persistent = (raw & HIPDNN_CACHE_STORE_CAP_PERSISTENT) != 0;
         caps.sharedReadSafe = (raw & HIPDNN_CACHE_STORE_CAP_SHARED_READ_SAFE) != 0;
         caps.sharedWriteSafe = (raw & HIPDNN_CACHE_STORE_CAP_SHARED_WRITE_SAFE) != 0;
@@ -509,7 +516,7 @@ public:
         {
             return StoreStatus::FAILED;
         }
-        if(_latchedReadOnly.load(std::memory_order_acquire) || _table.put == nullptr)
+        if(_latchedReadOnly.load(std::memory_order_acquire))
         {
             return StoreStatus::READ_ONLY;
         }
@@ -544,7 +551,7 @@ public:
         try
         {
             const auto cAddr = makeAddress(address);
-            MergeCallbackContext ctx{&resolve, std::nullopt};
+            MergeCallbackContext ctx{resolve, {}};
             return mapStatus(_table.merge(_table.user_data, &cAddr, &mergeResolveTrampoline, &ctx));
         }
         catch(...)
@@ -559,7 +566,7 @@ public:
         {
             return StoreStatus::FAILED;
         }
-        if(_latchedReadOnly.load(std::memory_order_acquire) || _table.remove == nullptr)
+        if(_latchedReadOnly.load(std::memory_order_acquire))
         {
             return StoreStatus::READ_ONLY;
         }
@@ -660,10 +667,6 @@ public:
         if(_latchedReadOnly.load(std::memory_order_acquire))
         {
             return StoreStatus::READ_ONLY;
-        }
-        if(_table.prune == nullptr)
-        {
-            return StoreStatus::UNSUPPORTED;
         }
         try
         {
@@ -847,22 +850,28 @@ CacheStorePluginManager::CacheStorePluginManager(std::vector<std::filesystem::pa
     registerInitialProcessExitFlag();
 }
 
-std::vector<std::filesystem::path> CacheStorePluginManager::effectiveSearchPathsLocked() const
+std::vector<std::filesystem::path> CacheStorePluginManager::effectiveSearchPaths()
 {
     if(!_dynamicEnvPaths)
     {
         return _fixedPaths;
     }
-    std::vector<std::filesystem::path> result;
-    if(_loadingMode == HIPDNN_PLUGIN_LOADING_ADDITIVE)
+    std::vector<std::filesystem::path> custom;
     {
-        result = resolveCacheStorePluginPaths();
+        const std::lock_guard<std::mutex> lock(_mutex);
+        custom.assign(_customPaths.begin(), _customPaths.end());
+        if(_loadingMode == HIPDNN_PLUGIN_LOADING_ABSOLUTE)
+        {
+            return custom;
+        }
     }
-    for(const auto& path : _customPaths)
+    // Resolving the module directory may itself need the OS loader lock.
+    auto result = resolveCacheStorePluginPaths();
+    for(auto& path : custom)
     {
         if(std::find(result.begin(), result.end(), path) == result.end())
         {
-            result.push_back(path);
+            result.push_back(std::move(path));
         }
     }
     return result;
@@ -908,29 +917,35 @@ uint64_t CacheStorePluginManager::pathConfigRevision() const noexcept
     return _pathConfigRevision.load(std::memory_order_acquire);
 }
 
-CacheStorePluginManager::PathSetRegistry&
-    CacheStorePluginManager::ensureLoaded(const std::vector<std::filesystem::path>& paths)
+const CacheStorePluginManager::PathSetRegistry& CacheStorePluginManager::ensureLoaded()
 {
-    if(const auto found = _registries.find(paths); found != _registries.end())
+    auto paths = effectiveSearchPaths();
     {
-        return found->second;
+        const std::lock_guard<std::mutex> lock(_mutex);
+        if(const auto found = _registries.find(paths); found != _registries.end())
+        {
+            return found->second;
+        }
     }
 
-    PathSetRegistry registry;
+    // A loader diagnostic or a plugin initializer can re-enter before publication. Do not
+    // recurse into the loader or cache a partial result. Other threads can discover normally.
+    thread_local bool s_discovering = false;
+    if(s_discovering)
+    {
+        static const PathSetRegistry s_empty;
+        return s_empty;
+    }
+    s_discovering = true;
+    const struct DiscoveryGuard
+    {
+        ~DiscoveryGuard()
+        {
+            s_discovering = false;
+        }
+    } guard;
+
     std::vector<std::filesystem::path> candidateFiles;
-    std::set<std::filesystem::path> seenCanonical;
-    const auto addCandidate = [&](const std::filesystem::path& file) {
-        std::error_code canonEc;
-        auto canonical = std::filesystem::weakly_canonical(file, canonEc);
-        if(canonEc)
-        {
-            canonical = file;
-        }
-        if(seenCanonical.insert(canonical).second)
-        {
-            candidateFiles.push_back(std::move(canonical));
-        }
-    };
     const auto moduleDir = platform_utilities::getCurrentModuleDirectory();
     for(const auto& rawPath : paths)
     {
@@ -939,12 +954,12 @@ CacheStorePluginManager::PathSetRegistry&
         const auto decorated = plugin::detail::decoratedLibraryPath(resolved);
         if(decorated && std::filesystem::is_regular_file(*decorated, ec) && !ec)
         {
-            addCandidate(*decorated);
+            candidateFiles.push_back(*decorated);
             continue;
         }
         if(std::filesystem::is_regular_file(resolved, ec) && !ec)
         {
-            addCandidate(resolved);
+            candidateFiles.push_back(resolved);
             continue;
         }
         if(std::filesystem::is_directory(resolved, ec) && !ec)
@@ -959,39 +974,75 @@ CacheStorePluginManager::PathSetRegistry&
                     dirEntries.insert(it->path());
                 }
             }
-            for(const auto& file : dirEntries)
-            {
-                addCandidate(file);
-            }
+            candidateFiles.insert(candidateFiles.end(), dirEntries.begin(), dirEntries.end());
         }
     }
 
+    struct DuplicateScheme
+    {
+        std::string_view pluginName;
+        std::string_view scheme;
+        std::string_view owner;
+    };
+    std::vector<DuplicateScheme> duplicates;
+    PathSetRegistry registry;
+    std::set<std::filesystem::path> seenCanonical;
     for(const auto& file : candidateFiles)
     {
-        const auto* loaded = ImmortalPluginPool::instance().load(file);
-        if(loaded == nullptr)
+        // SharedLibrary validates the requested extension before resolving symlinks. Keep
+        // libfoo.so for loading even when the identity used for dedup is libfoo.so.1.2.
+        if(!isSharedLibraryCandidate(file))
         {
             continue;
         }
-        registry.loadedFiles.insert(loaded->libraryPath());
+        std::error_code ec;
+        auto canonical = std::filesystem::weakly_canonical(file, ec);
+        if(ec)
+        {
+            canonical = file;
+        }
+        if(!seenCanonical.insert(canonical).second)
+        {
+            continue;
+        }
+        const auto* loaded = ImmortalPluginPool::instance().load(file, canonical);
+        if(loaded == nullptr || !registry.loadedFiles.insert(loaded->libraryPath()).second)
+        {
+            continue;
+        }
         for(const auto& scheme : loaded->schemes())
         {
             if(const auto existing = registry.schemes.find(scheme);
                existing != registry.schemes.end())
             {
-                HIPDNN_BACKEND_LOG_WARN(
-                    "unified cache: plugin '{}' claims scheme '{}', already registered by '{}'; "
-                    "skipping duplicate scheme",
-                    loaded->cachedName(),
-                    scheme,
-                    existing->second.pluginName);
+                duplicates.push_back({loaded->cachedName(), scheme, existing->second.pluginName});
                 continue;
             }
             registry.schemes.emplace(scheme, SchemeEntry{loaded->cachedName(), loaded});
         }
     }
 
-    return _registries.emplace(paths, std::move(registry)).first->second;
+    const PathSetRegistry* published = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        const auto [it, inserted] = _registries.try_emplace(std::move(paths), std::move(registry));
+        if(!inserted)
+        {
+            return it->second;
+        }
+        published = &it->second;
+    }
+    // Only the publishing thread warns, and a synchronous callback sees the complete registry.
+    for(const auto& duplicate : duplicates)
+    {
+        HIPDNN_BACKEND_LOG_WARN(
+            "unified cache: plugin '{}' claims scheme '{}', already registered by '{}'; "
+            "skipping duplicate scheme",
+            duplicate.pluginName,
+            duplicate.scheme,
+            duplicate.owner);
+    }
+    return *published;
 }
 
 void CacheStorePluginManager::getLoadedPluginFiles(size_t* numPlugins,
@@ -1003,19 +1054,15 @@ void CacheStorePluginManager::getLoadedPluginFiles(size_t* numPlugins,
     THROW_IF_FALSE(
         maxStringLen != nullptr, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER, "maxStringLen is null");
 
+    const auto& registry = ensureLoaded();
     std::vector<std::string> pathStrings;
     size_t requiredLen = 0;
+    pathStrings.reserve(registry.loadedFiles.size());
+    for(const auto& file : registry.loadedFiles)
     {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto paths = effectiveSearchPathsLocked();
-        const auto& registry = ensureLoaded(paths);
-        pathStrings.reserve(registry.loadedFiles.size());
-        for(const auto& file : registry.loadedFiles)
-        {
-            auto s = file.string();
-            requiredLen = std::max(requiredLen, s.size() + 1);
-            pathStrings.push_back(std::move(s));
-        }
+        auto s = file.string();
+        requiredLen = std::max(requiredLen, s.size() + 1);
+        pathStrings.push_back(std::move(s));
     }
 
     if(pluginPaths == nullptr)
@@ -1059,25 +1106,21 @@ std::vector<CacheBackendDescriptor> CacheStorePluginManager::getBackendInfos()
         std::vector<std::string> wonSchemes;
     };
     std::vector<PluginGroup> groups;
+    const auto& registry = ensureLoaded();
+    for(const auto& [scheme, entry] : registry.schemes)
     {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto paths = effectiveSearchPathsLocked();
-        const auto& registry = ensureLoaded(paths);
-        for(const auto& [scheme, entry] : registry.schemes)
+        const auto* loaded = static_cast<const LoadedCachePlugin*>(entry.libraryToken);
+        const auto found
+            = std::find_if(groups.begin(), groups.end(), [loaded](const PluginGroup& g) {
+                  return g.plugin == loaded;
+              });
+        if(found == groups.end())
         {
-            const auto* loaded = static_cast<const LoadedCachePlugin*>(entry.libraryToken);
-            const auto found
-                = std::find_if(groups.begin(), groups.end(), [loaded](const PluginGroup& g) {
-                      return g.plugin == loaded;
-                  });
-            if(found == groups.end())
-            {
-                groups.push_back(PluginGroup{loaded, {scheme}});
-            }
-            else
-            {
-                found->wonSchemes.push_back(scheme);
-            }
+            groups.push_back(PluginGroup{loaded, {scheme}});
+        }
+        else
+        {
+            found->wonSchemes.push_back(scheme);
         }
     }
     std::sort(groups.begin(), groups.end(), [](const PluginGroup& lhs, const PluginGroup& rhs) {
@@ -1123,9 +1166,7 @@ bool CacheStorePluginManager::hasSchemeForUrl(std::string_view url)
     {
         return false;
     }
-    const std::lock_guard<std::mutex> lock(_mutex);
-    const auto paths = effectiveSearchPathsLocked();
-    const auto& registry = ensureLoaded(paths);
+    const auto& registry = ensureLoaded();
     return registry.schemes.find(scheme) != registry.schemes.end();
 }
 
@@ -1141,18 +1182,13 @@ std::unique_ptr<ICacheStore> CacheStorePluginManager::open(const std::string& ur
         return nullptr;
     }
 
-    const LoadedCachePlugin* plugin = nullptr;
+    const auto& registry = ensureLoaded();
+    const auto found = registry.schemes.find(scheme);
+    if(found == registry.schemes.end())
     {
-        const std::lock_guard<std::mutex> lock(_mutex);
-        const auto paths = effectiveSearchPathsLocked();
-        const auto& registry = ensureLoaded(paths);
-        const auto found = registry.schemes.find(scheme);
-        if(found == registry.schemes.end())
-        {
-            return nullptr;
-        }
-        plugin = static_cast<const LoadedCachePlugin*>(found->second.libraryToken);
+        return nullptr;
     }
+    const auto* plugin = static_cast<const LoadedCachePlugin*>(found->second.libraryToken);
 
     static_assert(sizeof(hipdnnCacheStoreTable_t) == HIPDNN_CACHE_STORE_TABLE_V1_SIZE,
                   "hipdnnCacheStoreTable_t grew: update prefix copy and validation");
@@ -1161,11 +1197,11 @@ std::unique_ptr<ICacheStore> CacheStorePluginManager::open(const std::string& ur
     const auto status = plugin->openStore(url.c_str(), writable, &rawTable);
     if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
     {
-        HIPDNN_BACKEND_LOG_WARN("unified cache: plugin '{}' could not open {}: {} ({})",
+        // A plugin's last error may echo credentials or other secrets from the full URL.
+        HIPDNN_BACKEND_LOG_WARN("unified cache: plugin '{}' could not open {}: {}",
                                 plugin->cachedName(),
                                 redactStoreUrl(url),
-                                toString(status),
-                                plugin->lastError());
+                                toString(status));
         return nullptr;
     }
 

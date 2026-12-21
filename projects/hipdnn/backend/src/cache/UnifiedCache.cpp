@@ -3,6 +3,7 @@
 
 #include "cache/UnifiedCache.hpp"
 
+#include "cache/BackoffCacheStore.hpp"
 #include "cache/CacheStorePluginManager.hpp"
 #include "cache/FileCacheStore.hpp"
 #include "logging/Logging.hpp"
@@ -35,10 +36,13 @@ using hipdnn_data_sdk::utilities::cache::readFramedCacheEntry;
 struct UnifiedCache::StoreState
 {
     std::string identity;
-    /// The configuration this state was built from, to re-resolve placement once (§9.2).
-    CacheConfig config;
     Placement placement;
+    /// A plugin store is published once under mutex and never replaced. During an open,
+    /// concurrent callers (including synchronous log callbacks) use L0 without waiting.
     std::unique_ptr<ICacheStore> store;
+    bool opening = false;
+    std::chrono::steady_clock::time_point nextOpen{};
+    std::chrono::milliseconds openDelay = BackoffOptions{}.firstBackoff;
     uint64_t maxBytes = 0;
     uint64_t maxEntries = 0;
     /// The share of the caps that pinned entries keep (§8.7).
@@ -238,25 +242,15 @@ const char* frameCheckName(FrameCheck check)
     }
 }
 
-std::unique_ptr<ICacheStore> networkedStore(const std::string& url)
-{
-    if(auto store = CacheStorePluginManager::defaultInstance().open(url, true))
-    {
-        return store;
-    }
-    HIPDNN_BACKEND_LOG_WARN("unified cache: no store plugin for {}; caching in process memory only",
-                            redactStoreUrl(url));
-    return nullptr;
-}
-
 std::unique_ptr<ICacheStore> defaultStore(const Placement& placement)
 {
     if(!placement.storeUrl.empty())
     {
-        return networkedStore(placement.storeUrl);
+        return CacheStorePluginManager::defaultInstance().open(placement.storeUrl, true);
     }
     FileStoreOptions options;
     options.root = *placement.l1Root;
+    options.relocated = placement.relocated;
     options.nodeLocal = placement.l1Kind != FilesystemKind::SHARED;
     return std::make_unique<FileCacheStore>(std::move(options));
 }
@@ -353,11 +347,10 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
     // Placement reads the filesystem but creates nothing (C3).
     auto state = std::make_shared<StoreState>();
     state->identity = identity;
-    state->config = config;
     state->placement = _placementResolver(config);
     state->codeAllowed = state->placement.codeAllowed;
     state->allowSymlink = config.explicitRoot && !state->placement.relocated;
-    if(state->placement.l1Root || !state->placement.storeUrl.empty())
+    if(state->placement.l1Root && state->placement.storeUrl.empty())
     {
         state->store = _storeFactory(state->placement);
     }
@@ -373,6 +366,45 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
         logOnce(what, "unified cache: " + warning, true);
     }
     return state;
+}
+
+void UnifiedCache::openPluginStore(StoreState& state)
+{
+    {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        if(state.store || state.opening || _tuning.clock() < state.nextOpen)
+        {
+            return;
+        }
+        state.opening = true;
+    }
+
+    // The C9 wrapper can only handle failures *after* a successful open. Back off here
+    // as well, without holding either cache mutex while a plugin or logger calls out.
+    std::unique_ptr<ICacheStore> opened;
+    try
+    {
+        opened = _storeFactory(state.placement);
+    }
+    catch(...)
+    {
+        // Treat a throwing factory like a failed open; never log a connection string.
+    }
+    {
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        state.opening = false;
+        if(opened)
+        {
+            state.store = std::move(opened);
+            return;
+        }
+        state.nextOpen = _tuning.clock() + state.openDelay;
+        state.openDelay = std::min(state.openDelay * 2, BackoffOptions{}.maxBackoff);
+    }
+    logOnce("open|" + state.identity,
+            "unified cache: cannot open " + redactStoreUrl(state.placement.storeUrl)
+                + "; using process memory and retrying on later accesses",
+            true);
 }
 
 std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConfig& config)
@@ -405,18 +437,22 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConf
             existing = found->second;
         }
     }
-    if(existing)
+    if(!existing)
     {
-        // Storage identity is the root; limits are policy and follow the environment on every
-        // lookup (§11.2).
-        applyLimits(*existing, config);
-        return existing;
+        auto state = makeStoreState(config, identity);
+        const std::lock_guard<std::mutex> lock(_mutex);
+        existing = _stores.try_emplace(identity, std::move(state)).first->second;
     }
-
-    auto state = makeStoreState(config, identity);
-    const std::lock_guard<std::mutex> lock(_mutex);
-    const auto [entry, inserted] = _stores.emplace(identity, std::move(state));
-    return entry->second;
+    else
+    {
+        // Storage identity is the root; limits follow the environment on every lookup (§11.2).
+        applyLimits(*existing, config);
+    }
+    if(!existing->placement.storeUrl.empty())
+    {
+        openPluginStore(*existing);
+    }
+    return existing;
 }
 
 UnifiedCache::Context UnifiedCache::resolve(const NamespaceSpec& spec, ConstBytes key)
@@ -425,19 +461,21 @@ UnifiedCache::Context UnifiedCache::resolve(const NamespaceSpec& spec, ConstByte
     context.config = _configSource();
     applyL0Limits(context.config);
     context.mode = context.config.modeFor(spec.name);
-    // A local-only namespace stays in memory when L1 itself is a shared/networked store
-    // (HIPDNN_CACHE_STORE_URL, §8.5).
+    context.store = storeFor(context.config);
     if(spec.localOnly)
     {
-        context.mode = std::min(context.mode,
-                                context.config.storeUrl.empty() ? NamespaceMode::LOCAL
-                                                                : NamespaceMode::MEMORY);
+        // A shared file root kept by HIPDNN_CACHE_SHARED_L1 has no store URL. Conversely,
+        // a relocated L1 on local scratch is safe even if the configured root was NFS.
+        const auto& placement = context.store->placement;
+        const bool shared
+            = placement.l1Kind == FilesystemKind::SHARED || !placement.storeUrl.empty();
+        context.mode
+            = std::min(context.mode, shared ? NamespaceMode::MEMORY : NamespaceMode::LOCAL);
     }
     if(context.config.persistenceDisabled || spec.memoryOnly)
     {
         context.mode = std::min(context.mode, NamespaceMode::MEMORY);
     }
-    context.store = storeFor(context.config);
     if(!context.config.salt.empty())
     {
         context.saltedKey = CacheKeyBuilder("hipdnn.salted_key.v1")
@@ -462,13 +500,12 @@ UnifiedCache::Context UnifiedCache::resolve(const NamespaceSpec& spec, ConstByte
 bool UnifiedCache::l1Usable(const Context& context, const NamespaceSpec& spec)
 {
     const auto& state = *context.store;
-    if(state.store == nullptr || context.mode == NamespaceMode::OFF
-       || context.mode == NamespaceMode::MEMORY)
+    if(context.mode == NamespaceMode::OFF || context.mode == NamespaceMode::MEMORY)
     {
         return false;
     }
     const std::lock_guard<std::mutex> lock(context.store->mutex);
-    return !state.unusable && (!spec.code || state.codeAllowed);
+    return state.store && !state.unusable && (!spec.code || state.codeAllowed);
 }
 
 uint64_t UnifiedCache::entryLimit(const NamespaceSpec& spec, const CacheConfig& config)
@@ -531,27 +568,34 @@ std::mutex& UnifiedCache::mergeLockFor(const std::string& l0Key)
 bool UnifiedCache::prepareForWrite(const std::shared_ptr<StoreState>& statePtr)
 {
     auto& state = *statePtr;
+    bool prepared = false;
     {
         const std::lock_guard<std::mutex> lock(state.mutex);
-        if(state.prepared || state.unusable)
+        if(state.unusable)
         {
-            return state.prepared;
+            return false;
         }
+        if(!state.placement.l1Root)
+        {
+            return true;
+        }
+        prepared = state.prepared;
     }
-    if(!state.placement.l1Root)
+    if(prepared)
     {
-        // A networked store has no directory to create.
-        const std::lock_guard<std::mutex> lock(state.mutex);
-        state.prepared = true;
-        return true;
+        return !state.placement.relocated || inspectStore(state) == RelocatedState::READY;
     }
 
-    // The root is created on the first write only (C3).
+    // Create a missing root only on the first write (C3).
     const auto directory
         = _rootPreparer(*state.placement.l1Root, state.allowSymlink, state.placement.relocated);
     const bool usable = directory == DirectoryState::DIRECTORY;
     {
         const std::lock_guard<std::mutex> lock(state.mutex);
+        if(state.unusable)
+        {
+            return false;
+        }
         state.prepared = usable;
         state.unusable = !usable;
     }
@@ -623,7 +667,10 @@ std::optional<CachedValue> UnifiedCache::l0Get(const std::string& l0Key, bool* l
     return entry.value;
 }
 
-void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value, bool inL1)
+bool UnifiedCache::l0Put(const std::string& l0Key,
+                         const CachedValue& value,
+                         bool inL1,
+                         PutMode mode)
 {
     // The key is held twice, in the map and in the recency list, and every entry has a fixed
     // overhead, so empty values (negative entries) count against the budget too.
@@ -638,6 +685,11 @@ void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value, boo
     const auto found = _l0.find(l0Key);
     if(found != _l0.end())
     {
+        if(mode == PutMode::IF_ABSENT)
+        {
+            _l0Order.splice(_l0Order.end(), _l0Order, found->second.position);
+            return false;
+        }
         _l0Bytes -= found->second.cost;
         if(!keep)
         {
@@ -670,29 +722,28 @@ void UnifiedCache::l0Put(const std::string& l0Key, const CachedValue& value, boo
         _l0.erase(oldest);
         _l0Order.pop_front();
     }
+    return true;
 }
 
 UnifiedCache::RelocatedState UnifiedCache::inspectStore(StoreState& state)
 {
-    if(state.store == nullptr)
-    {
-        return RelocatedState::UNUSABLE;
-    }
-    bool needsCheck = false;
+    bool prepared = false;
     {
         const std::lock_guard<std::mutex> lock(state.mutex);
-        if(state.unusable)
+        if(!state.store || state.unusable)
         {
             return RelocatedState::UNUSABLE;
         }
-        needsCheck = state.placement.relocated && state.placement.l1Root && !state.prepared;
+        prepared = state.prepared;
     }
-    if(!needsCheck || !_tuning.relocatedRootChecker)
+    if(!state.placement.relocated || !state.placement.l1Root || !_tuning.relocatedRootChecker)
     {
         return RelocatedState::READY;
     }
     const auto directory = _tuning.relocatedRootChecker(*state.placement.l1Root);
-    if(directory == DirectoryState::MISSING)
+    // Only latch a missing directory if this check began after preparation. A concurrent
+    // first write can finish between a not-found result and reacquiring the lock.
+    if(directory == DirectoryState::MISSING && !prepared)
     {
         return RelocatedState::MISSING;
     }
@@ -704,8 +755,8 @@ UnifiedCache::RelocatedState UnifiedCache::inspectStore(StoreState& state)
             state.unusable = true;
         }
         logOnce("relocated-read|" + state.identity + "|" + pathText(*state.placement.l1Root),
-                "unified cache: cannot read relocated directory "
-                    + pathText(*state.placement.l1Root) + " (" + toString(directory) + ")",
+                "unified cache: cannot use relocated directory " + pathText(*state.placement.l1Root)
+                    + " (" + toString(directory) + ")",
                 true);
         return RelocatedState::UNUSABLE;
     }
@@ -717,6 +768,7 @@ UnifiedCache::RelocatedState UnifiedCache::inspectStore(StoreState& state)
     state.prepared = true;
     return RelocatedState::READY;
 }
+
 void UnifiedCache::l0Erase(const std::string& l0Key)
 {
     const std::lock_guard<std::mutex> lock(_mutex);
@@ -789,7 +841,8 @@ std::optional<CachedValue>
     bool touchL1 = false;
     if(auto value = l0Get(context.l0Key, &touchL1))
     {
-        if(touchL1 && l1Usable(context, spec))
+        if(touchL1 && l1Usable(context, spec)
+           && inspectStore(*context.store) == RelocatedState::READY)
         {
             // An L0 hit is a use of the L1 entry too. Without a refresh, other processes would
             // see it as cold and evict it first; once per interval is enough (§8.7).
@@ -827,6 +880,12 @@ std::optional<CachedValue>
 
 void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
 {
+    if(state.placement.l1Kind == FilesystemKind::SHARED && state.placement.storeUrl.empty())
+    {
+        // A shared file root is never pruned at runtime (§8.8). Don't make every rank
+        // walk the entire NFS tree to compute a usage estimate it will never use.
+        return;
+    }
     const auto now = _tuning.clock();
     std::unique_lock<std::mutex> lock(state.mutex);
     const uint64_t resyncBytes
@@ -870,12 +929,6 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         state.bytesSinceScan += bytes;
     }
 
-    if(state.placement.l1Kind == FilesystemKind::SHARED && state.placement.storeUrl.empty())
-    {
-        // Never prune a HIPDNN_CACHE_SHARED_L1 file root at runtime: only explicit prune does
-        // (§8.8). A networked store (HIPDNN_CACHE_STORE_URL) prunes under its server lock (§8.7).
-        return;
-    }
     if(state.bytes <= state.maxBytes && state.entries <= state.maxEntries)
     {
         return;
@@ -1047,16 +1100,18 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
         {
             return CacheWrite::SKIPPED;
         }
+        const auto mode
+            = modeOverride.value_or(spec.replaceable ? PutMode::REPLACE : PutMode::IF_ABSENT);
         if(value.size > entryLimit(spec, context.config))
         {
-            // Not stored anywhere: an oversize entry would also crowd out L0 (§8.7).
             count(spec.name, &CacheCounters::oversize);
-            l0Erase(context.l0Key);
+            if(mode == PutMode::REPLACE)
+            {
+                l0Erase(context.l0Key);
+            }
             return CacheWrite::SKIPPED;
         }
 
-        const auto mode
-            = modeOverride.value_or(spec.replaceable ? PutMode::REPLACE : PutMode::IF_ABSENT);
         const auto flags = static_cast<uint16_t>(flagsFor(spec) | extraFlags);
         if(context.config.verify)
         {
@@ -1092,11 +1147,15 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
         {
             return CacheWrite::KEPT_EXISTING;
         }
+        // The fast-path lookup above avoids a copy or L1 call, but is not a reservation.
+        // Recheck under the insertion lock, including when an attempted L1 write failed.
+        const auto memoize = [&] {
+            return l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false, mode);
+        };
         if(!l1Usable(context, spec))
         {
             trace(context.config, "write L0", spec, context);
-            l0Put(context.l0Key, CachedValue{copyBytes(value), flags});
-            return CacheWrite::MEMORY_ONLY;
+            return memoize() ? CacheWrite::MEMORY_ONLY : CacheWrite::KEPT_EXISTING;
         }
         trace(context.config, "write", spec, context);
         const auto written = l1Put(context, spec, value, flags, mode);
@@ -1110,14 +1169,16 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
             {
                 l0Put(context.l0Key, *existing, true);
             }
-            else if(spec.replaceable || !context.config.verify)
+            else if(!spec.replaceable && !context.config.verify)
             {
-                l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
+                // Only immutable entries have equivalent bytes. Never publish the losing
+                // writer's replaceable value when the winner cannot be read back.
+                memoize();
             }
         }
-        else if(written == CacheWrite::MEMORY_ONLY || written == CacheWrite::FAILED)
+        else if((written == CacheWrite::MEMORY_ONLY || written == CacheWrite::FAILED) && !memoize())
         {
-            l0Put(context.l0Key, CachedValue{copyBytes(value), flags}, false);
+            return CacheWrite::KEPT_EXISTING;
         }
         return written;
     }

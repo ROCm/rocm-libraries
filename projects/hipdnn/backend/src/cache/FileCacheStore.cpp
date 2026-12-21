@@ -3,6 +3,7 @@
 
 #include "cache/FileCacheStore.hpp"
 
+#include "cache/CachePlacement.hpp"
 #include "cache/FileOps.hpp"
 
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
@@ -57,10 +58,49 @@ bool isShardName(std::string_view name)
     return name.size() == 2 && isLowerHex(name[0]) && isLowerHex(name[1]);
 }
 
-bool isTempName(std::string_view name)
+/// Only the names tempSuffix() produces, in the matching namespace and digest shard. Neither
+/// an old .tmp extension nor even a correctly named file outside its shard grants ownership.
+bool isStoreTemp(const fs::path& file, std::string_view name, const fs::path& classDirectory)
 {
-    return name.size() > TEMP_EXTENSION.size()
-           && name.substr(name.size() - TEMP_EXTENSION.size()) == TEMP_EXTENSION;
+    if(name.size() <= DIGEST_HEX_LENGTH || name[DIGEST_HEX_LENGTH] != '.'
+       || !isEntryName(name.substr(0, DIGEST_HEX_LENGTH)))
+    {
+        return false;
+    }
+    auto suffix = name.substr(DIGEST_HEX_LENGTH + 1);
+    const auto hostEnd = suffix.find('.');
+    if(hostEnd == 0 || hostEnd > 32
+       || suffix.substr(0, hostEnd)
+                  .find_first_not_of(
+                      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+              != std::string_view::npos)
+    {
+        return false;
+    }
+    suffix.remove_prefix(hostEnd);
+    // Process ID, thread hash and nonce, each rendered by appendHex().
+    for(int field = 0; field < 3; ++field)
+    {
+        suffix.remove_prefix(1);
+        const auto end = suffix.find('.');
+        const auto hex = suffix.substr(0, end);
+        if(end == 0 || end > 16 || (end > 1 && hex.front() == '0')
+           || !std::all_of(hex.begin(), hex.end(), isLowerHex))
+        {
+            return false;
+        }
+        suffix.remove_prefix(end);
+    }
+    if(suffix != TEMP_EXTENSION)
+    {
+        return false;
+    }
+    const auto second = file.parent_path();
+    const auto first = second.parent_path();
+    return first.filename().u8string() == name.substr(0, 2)
+           && second.filename().u8string() == name.substr(2, 2)
+           && FileCacheStore::isValidNamespace(
+               first.parent_path().lexically_relative(classDirectory).generic_u8string());
 }
 
 Sha256Digest parseDigest(std::string_view hex)
@@ -282,6 +322,35 @@ bool scanFile(const fs::directory_entry& entry, ScannedFile& out)
     return true;
 }
 
+std::string_view className(bool pinned)
+{
+    return pinned ? PINNED_DIRECTORY : ROTATING_DIRECTORY;
+}
+
+fs::path namespacePath(const fs::path& root, bool pinned, std::string_view nameSpace)
+{
+    auto path = root / className(pinned);
+    // Use native separators even for extended-length Win32 paths.
+    size_t start = 0;
+    while(start < nameSpace.size())
+    {
+        const auto end = std::min(nameSpace.find('/', start), nameSpace.size());
+        path /= nameSpace.substr(start, end - start);
+        start = end + 1;
+    }
+    return path;
+}
+
+fs::path makeEntryPath(const fs::path& root, const CacheAddress& address)
+{
+    auto path = namespacePath(root, address.pinned, address.nameSpace);
+    const auto hex = hipdnn_data_sdk::utilities::toHex(address.digest);
+    path /= hex.substr(0, 2);
+    path /= hex.substr(2, 2);
+    path /= hex;
+    return path;
+}
+
 } // namespace
 
 FileCacheStore::FileCacheStore(FileStoreOptions options)
@@ -290,6 +359,13 @@ FileCacheStore::FileCacheStore(FileStoreOptions options)
 {
     try
     {
+#if defined(__linux__)
+        // Pin an existing directory before even the first operation can encounter a replacement.
+        if(_options.relocated)
+        {
+            accessRoot();
+        }
+#endif
         _hostName = file_ops::hostName();
     }
     catch(...)
@@ -318,9 +394,38 @@ bool FileCacheStore::isValidNamespace(std::string_view nameSpace)
     return true;
 }
 
-fs::path FileCacheStore::classDirectory(bool pinned) const
+FileCacheStore::RootAccess FileCacheStore::accessRoot() const
 {
-    return _options.root / (pinned ? PINNED_DIRECTORY : ROTATING_DIRECTORY);
+    if(_options.root.empty())
+    {
+        return {StoreStatus::FAILED};
+    }
+    if(!_options.relocated)
+    {
+        return {StoreStatus::OK, &_options.root};
+    }
+#if defined(__linux__)
+    const std::lock_guard<std::mutex> lock(_rootMutex);
+    if(!_rootHandle.valid())
+    {
+        const auto state = detail::openRelocatedDirectory(_options.root, _rootHandle, &_pinnedRoot);
+        if(state != DirectoryState::DIRECTORY)
+        {
+            return {state == DirectoryState::MISSING ? StoreStatus::MISS : StoreStatus::FAILED};
+        }
+    }
+    // Neither member changes again. Even a rename during a merge or walk cannot redirect it.
+    return {StoreStatus::OK, &_pinnedRoot};
+#else
+    // Windows has no /proc/self/fd. Recheck ownership, the DACL and reparse tag before I/O,
+    // including maintenance operations that need not pass through the core's read/write checks.
+    const auto state = checkRelocatedDirectory(_options.root);
+    if(state != DirectoryState::DIRECTORY)
+    {
+        return {state == DirectoryState::MISSING ? StoreStatus::MISS : StoreStatus::FAILED};
+    }
+    return {StoreStatus::OK, &_options.root};
+#endif
 }
 
 fs::path FileCacheStore::entryPath(const CacheAddress& address) const
@@ -329,19 +434,21 @@ fs::path FileCacheStore::entryPath(const CacheAddress& address) const
     {
         return {};
     }
-    auto path = classDirectory(address.pinned);
-    size_t start = 0;
-    while(start <= address.nameSpace.size())
+    return makeEntryPath(_options.root, address);
+}
+
+StoreStatus FileCacheStore::entryForIO(const CacheAddress& address, fs::path& entry) const
+{
+    if(!isValidNamespace(address.nameSpace))
     {
-        const auto end = std::min(address.nameSpace.find('/', start), address.nameSpace.size());
-        path /= address.nameSpace.substr(start, end - start);
-        start = end + 1;
+        return StoreStatus::FAILED;
     }
-    const auto hex = hipdnn_data_sdk::utilities::toHex(address.digest);
-    path /= hex.substr(0, 2);
-    path /= hex.substr(2, 2);
-    path /= hex;
-    return path;
+    const auto root = accessRoot();
+    if(root.status == StoreStatus::OK)
+    {
+        entry = makeEntryPath(*root.path, address);
+    }
+    return root.status;
 }
 
 std::string FileCacheStore::describe() const
@@ -419,10 +526,11 @@ StoreStatus FileCacheStore::get(const CacheAddress& address, std::vector<uint8_t
 StoreStatus FileCacheStore::getImpl(const CacheAddress& address, std::vector<uint8_t>& out) const
 {
     out.clear();
-    const auto entry = entryPath(address);
-    if(entry.empty())
+    fs::path entry;
+    const auto status = entryForIO(address, entry);
+    if(status != StoreStatus::OK)
     {
-        return StoreStatus::FAILED;
+        return status;
     }
     FileHandle file;
     const char* operation = "openForRead";
@@ -463,24 +571,27 @@ StoreStatus FileCacheStore::putImpl(const CacheAddress& address, ConstBytes fram
     {
         return StoreStatus::READ_ONLY;
     }
-    const auto entry = entryPath(address);
-    if(entry.empty() || framed.size > MAX_ENTRY_BYTES)
+    fs::path entry;
+    if(framed.size > MAX_ENTRY_BYTES || entryForIO(address, entry) != StoreStatus::OK)
     {
         return StoreStatus::FAILED;
     }
     return writeEntry(address, entry, framed, mode);
 }
 
-StoreStatus FileCacheStore::createShardDirectories(const CacheAddress& address)
+StoreStatus FileCacheStore::createShardDirectories(const fs::path& entry)
 {
-    // The root must exist (the core creates it on first write). Each directory below it is
-    // created in turn; a missing root shows up as NOT_FOUND on the first one.
-    auto directory = classDirectory(address.pinned);
-    const auto shard = entryPath(address).parent_path();
-    const auto relative = shard.lexically_relative(directory);
-    auto next = relative.begin();
-    while(true)
+    // The core, not this store, creates the root. Never append a relative shard to an absent
+    // or untrusted root, even when creation races a clear().
+    const auto root = accessRoot();
+    if(root.status != StoreStatus::OK)
     {
+        return StoreStatus::FAILED;
+    }
+    auto directory = *root.path;
+    for(const auto& part : entry.parent_path().lexically_relative(directory))
+    {
+        directory /= part;
         switch(file_ops::makeDirectory(directory))
         {
         case FileError::OK:
@@ -493,13 +604,8 @@ StoreStatus FileCacheStore::createShardDirectories(const CacheAddress& address)
             noteFailure("makeDirectory");
             return StoreStatus::FAILED;
         }
-        if(next == relative.end())
-        {
-            return StoreStatus::OK;
-        }
-        directory /= *next;
-        ++next;
     }
+    return StoreStatus::OK;
 }
 
 std::string FileCacheStore::tempSuffix() const
@@ -541,7 +647,7 @@ StoreStatus FileCacheStore::writeEntry(const CacheAddress& address,
             break;
         case FileError::NOT_FOUND:
         {
-            const auto status = createShardDirectories(address);
+            const auto status = createShardDirectories(entry);
             if(status != StoreStatus::OK)
             {
                 return status;
@@ -650,8 +756,8 @@ StoreStatus FileCacheStore::mergeImpl(const CacheAddress& address, const MergeRe
     {
         return StoreStatus::UNSUPPORTED;
     }
-    const auto entry = entryPath(address);
-    if(entry.empty() || !resolve)
+    fs::path entry;
+    if(!resolve || entryForIO(address, entry) != StoreStatus::OK)
     {
         return StoreStatus::FAILED;
     }
@@ -662,7 +768,7 @@ StoreStatus FileCacheStore::mergeImpl(const CacheAddress& address, const MergeRe
     auto opened = file_ops::openLockFile(lockPath, lockFile);
     if(opened == FileError::NOT_FOUND)
     {
-        const auto status = createShardDirectories(address);
+        const auto status = createShardDirectories(entry);
         if(status != StoreStatus::OK)
         {
             return status;
@@ -710,6 +816,13 @@ StoreStatus FileCacheStore::mergeImpl(const CacheAddress& address, const MergeRe
     {
         return StoreStatus::FAILED;
     }
+#if defined(_WIN32)
+    // The resolver is caller code; the path may have changed while it ran.
+    if(_options.relocated && accessRoot().status != StoreStatus::OK)
+    {
+        return StoreStatus::FAILED;
+    }
+#endif
     return writeEntry(address, entry, ConstBytes(*resolved), PutMode::REPLACE);
 }
 
@@ -722,10 +835,11 @@ StoreStatus FileCacheStore::remove(const CacheAddress& address)
         {
             return StoreStatus::READ_ONLY;
         }
-        const auto entry = entryPath(address);
-        if(entry.empty())
+        fs::path entry;
+        const auto status = entryForIO(address, entry);
+        if(status != StoreStatus::OK)
         {
-            return StoreStatus::FAILED;
+            return status;
         }
         switch(file_ops::removeFile(entry))
         {
@@ -756,8 +870,8 @@ void FileCacheStore::touch(const CacheAddress& address)
         {
             return;
         }
-        const auto entry = entryPath(address);
-        if(entry.empty())
+        fs::path entry;
+        if(entryForIO(address, entry) != StoreStatus::OK || file_ops::isReparseOrSymlink(entry))
         {
             return;
         }
@@ -799,18 +913,18 @@ StoreStatus FileCacheStore::enumerateImpl(std::string_view nameSpace,
                                           std::vector<Sha256Digest>& out) const
 {
     out.clear();
-    CacheAddress address;
-    address.nameSpace = nameSpace;
+    if(!isValidNamespace(nameSpace))
+    {
+        return StoreStatus::FAILED;
+    }
+    const auto root = accessRoot();
+    if(root.status != StoreStatus::OK)
+    {
+        return root.status == StoreStatus::MISS ? StoreStatus::OK : root.status;
+    }
     for(const bool pinned : {false, true})
     {
-        address.pinned = pinned;
-        // The namespace directory is three levels above any entry path in it.
-        const auto entry = entryPath(address);
-        if(entry.empty())
-        {
-            return StoreStatus::FAILED;
-        }
-        const auto namespaceDirectory = entry.parent_path().parent_path().parent_path();
+        const auto namespaceDirectory = namespacePath(*root.path, pinned, nameSpace);
 
         // Only `<aa>/<bb>/<digest>` below the namespace directory, so a nested namespace's
         // entries are not counted as this one's.
@@ -881,9 +995,10 @@ StoreStatus FileCacheStore::usage(StoreUsage& out)
 StoreStatus FileCacheStore::usageImpl(StoreUsage& out) const
 {
     out = {};
-    if(_options.root.empty())
+    const auto root = accessRoot();
+    if(root.status != StoreStatus::OK)
     {
-        return StoreStatus::FAILED;
+        return root.status == StoreStatus::MISS ? StoreStatus::OK : root.status;
     }
     bool complete = true;
     for(const bool pinned : {false, true})
@@ -903,7 +1018,7 @@ StoreStatus FileCacheStore::usageImpl(StoreUsage& out) const
                 ++entries;
             }
         };
-        complete = walkFiles(classDirectory(pinned), MAX_WALK_DEPTH, visit) && complete;
+        complete = walkFiles(*root.path / className(pinned), MAX_WALK_DEPTH, visit) && complete;
     }
     return complete ? StoreStatus::OK : StoreStatus::FAILED;
 }
@@ -928,12 +1043,14 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
     {
         return StoreStatus::READ_ONLY;
     }
-    if(_options.root.empty())
+    const auto root = accessRoot();
+    if(root.status != StoreStatus::OK)
     {
-        return StoreStatus::FAILED;
+        result.remainingKnown = root.status == StoreStatus::MISS;
+        return result.remainingKnown ? StoreStatus::OK : root.status;
     }
     std::error_code ec;
-    if(!fs::is_directory(file_ops::filesystemPath(_options.root), ec))
+    if(!fs::is_directory(file_ops::filesystemPath(*root.path), ec))
     {
         // Nothing has been written yet. The root is not created here.
         if(ec && !isVanished(ec))
@@ -950,7 +1067,7 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
     std::optional<HeldLock> held;
     if(_options.nodeLocal)
     {
-        switch(file_ops::openLockFile(_options.root / PRUNE_LOCK_NAME, lockFile))
+        switch(file_ops::openLockFile(*root.path / PRUNE_LOCK_NAME, lockFile))
         {
         case FileError::OK:
             break;
@@ -969,38 +1086,31 @@ StoreStatus FileCacheStore::pruneImpl(const PruneTarget& target, PruneResult& re
     }
 
     const auto abandonedBefore = fs::file_time_type::clock::now() - ABANDONED_TEMP_AGE;
-    auto removeIfAbandoned = [&](const fs::directory_entry& file) {
-        ScannedFile scanned;
-        if(isTempName(file.path().filename().u8string()) && scanFile(file, scanned)
-           && scanned.modified < abandonedBefore)
-        {
-            file_ops::removeFile(scanned.path);
-        }
-    };
-
-    // Temp files directly in the root, left by a crashed writer of an earlier layout or tool.
-    bool complete = walkFiles(_options.root, 0, removeIfAbandoned, /*allowRootSymlink=*/true);
-
+    bool complete = true;
     std::vector<ScannedFile> pinnedEntries;
     std::vector<ScannedFile> rotatingEntries;
     for(const bool pinned : {false, true})
     {
+        const auto directory = *root.path / className(pinned);
+        const auto& fsDirectory = file_ops::filesystemPath(directory);
         auto& entries = pinned ? pinnedEntries : rotatingEntries;
         auto visit = [&](const fs::directory_entry& file) {
-            if(isEntryName(file.path().filename().u8string()))
+            const auto name = file.path().filename().u8string();
+            ScannedFile scanned;
+            if(isEntryName(name))
             {
-                ScannedFile scanned;
                 if(scanFile(file, scanned))
                 {
                     entries.push_back(std::move(scanned));
                 }
             }
-            else
+            else if(isStoreTemp(file.path(), name, fsDirectory) && scanFile(file, scanned)
+                    && scanned.modified < abandonedBefore)
             {
-                removeIfAbandoned(file);
+                file_ops::removeFile(scanned.path);
             }
         };
-        complete = walkFiles(classDirectory(pinned), MAX_WALK_DEPTH, visit) && complete;
+        complete = walkFiles(fsDirectory, MAX_WALK_DEPTH, visit) && complete;
     }
 
     const auto oldestFirst
@@ -1084,15 +1194,16 @@ StoreStatus FileCacheStore::clear()
         {
             return StoreStatus::READ_ONLY;
         }
-        if(_options.root.empty())
+        const auto root = accessRoot();
+        if(root.status != StoreStatus::OK)
         {
-            return StoreStatus::FAILED;
+            return root.status == StoreStatus::MISS ? StoreStatus::OK : root.status;
         }
         bool complete = true;
         bool denied = false;
         for(const bool pinned : {false, true})
         {
-            const auto directory = classDirectory(pinned);
+            const auto directory = *root.path / className(pinned);
             if(file_ops::isReparseOrSymlink(directory))
             {
                 // Never traverse a symlinked or NTFS-junctioned class directory; unlink only the

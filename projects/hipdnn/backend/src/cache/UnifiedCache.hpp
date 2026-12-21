@@ -152,7 +152,7 @@ struct CacheTuning
         = CacheLimitDefaults::USAGE_RESYNC_INTERVAL;
     std::function<std::chrono::steady_clock::time_point()> clock
         = [] { return std::chrono::steady_clock::now(); };
-    /// Checks a relocated L1 directory before reads that precede the first write (§9.2).
+    /// Rechecks the private relocated directory before L1 access, even after a write (§9.2).
     std::function<DirectoryState(const std::filesystem::path&)> relocatedRootChecker
         = checkRelocatedDirectory;
     /// Reports the filesystem space under an L1 root, for the free-space floor (§8.7).
@@ -248,6 +248,7 @@ private:
     std::shared_ptr<StoreState> storeFor(const CacheConfig& config);
     std::shared_ptr<StoreState> makeStoreState(const CacheConfig& config,
                                                const std::string& identity);
+    void openPluginStore(StoreState& state);
     static bool l1Usable(const Context& context, const NamespaceSpec& spec);
     RelocatedState inspectStore(StoreState& state);
     bool prepareForWrite(const std::shared_ptr<StoreState>& state);
@@ -271,7 +272,11 @@ private:
     /// in L1 and its L1 recency is due for a refresh, which is then recorded as done.
     std::optional<CachedValue> l0Get(const std::string& l0Key, bool* l1TouchDue = nullptr);
     /// Stores @p value in L0. @p inL1 is true when L1 holds the entry, so L0 hits refresh it.
-    void l0Put(const std::string& l0Key, const CachedValue& value, bool inL1 = false);
+    /// Returns false if IF_ABSENT kept a concurrent winner.
+    bool l0Put(const std::string& l0Key,
+               const CachedValue& value,
+               bool inL1 = false,
+               PutMode mode = PutMode::REPLACE);
     void l0Erase(const std::string& l0Key);
 
     std::optional<CachedValue> l1Get(const Context& context, const NamespaceSpec& spec);

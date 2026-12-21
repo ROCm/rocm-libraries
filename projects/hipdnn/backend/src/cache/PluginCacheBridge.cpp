@@ -190,7 +190,7 @@ std::shared_ptr<PluginCacheContext> PluginCacheContext::create(std::string_view 
     }
 
     PluginCodeIdentitySources identity;
-    identity.compilerFingerprint = [] { return compilerFingerprint(); };
+    identity.compilerFingerprint = compilerFingerprint;
     identity.libraryBuildId = [library, loadStamp]() -> std::optional<std::string> {
         if(!loadStamp)
         {
@@ -226,7 +226,7 @@ void PluginCacheContext::markAlive()
     _instanceId.store(nextInstanceId(), std::memory_order_relaxed);
     {
         const std::lock_guard<std::mutex> lock(_identityMutex);
-        _identity.reset();
+        _buildId.reset();
     }
     _loggedMissingIdentity.store(false, std::memory_order_relaxed);
     _loggedBadArguments.store(false, std::memory_order_relaxed);
@@ -284,24 +284,25 @@ std::optional<NamespaceSpec> PluginCacheContext::specFor(
     return spec;
 }
 
-std::optional<PluginCacheContext::CodeIdentity> PluginCacheContext::codeIdentity()
+std::optional<PluginCacheContext::CodeIdentity>
+    PluginCacheContext::codeIdentity(const CompilerEnvironment& environment)
 {
-    const std::lock_guard<std::mutex> lock(_identityMutex);
-    if(_identity.has_value())
-    {
-        return _identity;
-    }
     try
     {
         const auto fingerprint = _identitySources.compilerFingerprint
-                                     ? _identitySources.compilerFingerprint()
+                                     ? _identitySources.compilerFingerprint(environment)
                                      : std::nullopt;
-        auto buildId
-            = _identitySources.libraryBuildId ? _identitySources.libraryBuildId() : std::nullopt;
-        if(fingerprint && buildId)
+        if(fingerprint)
         {
-            _identity = CodeIdentity{*fingerprint, std::move(*buildId)};
-            return _identity;
+            const std::lock_guard<std::mutex> lock(_identityMutex);
+            if(!_buildId && _identitySources.libraryBuildId)
+            {
+                _buildId = _identitySources.libraryBuildId();
+            }
+            if(_buildId)
+            {
+                return CodeIdentity{*fingerprint, *_buildId};
+            }
         }
         if(!_loggedMissingIdentity.exchange(true))
         {
@@ -324,23 +325,32 @@ std::optional<PluginCacheContext::CodeIdentity> PluginCacheContext::codeIdentity
     return std::nullopt;
 }
 
-std::vector<uint8_t>
+std::optional<std::vector<uint8_t>>
     PluginCacheContext::cacheKeyFor(NamespaceSpec& spec, const void* key, size_t keySize)
 {
     const ConstBytes pluginKey(static_cast<const uint8_t*>(key), keySize);
     if(!spec.code)
     {
-        return {pluginKey.data, pluginKey.data + pluginKey.size};
+        return std::vector<uint8_t>(pluginKey.data, pluginKey.data + pluginKey.size);
     }
-    const auto identity = codeIdentity();
+    const auto environment = compilerEnvironment();
+    if(!environment.cacheable)
+    {
+        return std::nullopt;
+    }
+    const auto identity = codeIdentity(environment);
     if(!identity)
     {
         spec.memoryOnly = true;
-        return CacheKeyBuilder(CODE_KEY_TAG)
+        CacheKeyBuilder builder(CODE_KEY_TAG);
+        builder
             .addString("memory-only:" + std::to_string(_instanceId.load(std::memory_order_relaxed)))
-            .addString(_version)
-            .addBytes(pluginKey)
-            .take();
+            .addString(_version);
+        for(const auto& entry : environment.entries)
+        {
+            builder.addString(entry);
+        }
+        return builder.addBytes(pluginKey).take();
     }
     return CacheKeyBuilder(CODE_KEY_TAG)
         .addDigest(identity->fingerprint)
@@ -373,8 +383,12 @@ hipdnnPluginCacheStatus_t PluginCacheContext::get(void* scope,
         return HIPDNN_PLUGIN_CACHE_MISS;
     }
     const auto cacheKey = cacheKeyFor(*spec, key, keySize);
+    if(!cacheKey)
+    {
+        return HIPDNN_PLUGIN_CACHE_MISS;
+    }
 
-    const auto found = _cache.get(*spec, cacheKey);
+    const auto found = _cache.get(*spec, *cacheKey);
     if(!found || !found->bytes)
     {
         return HIPDNN_PLUGIN_CACHE_MISS;
@@ -424,6 +438,10 @@ hipdnnPluginCacheStatus_t PluginCacheContext::put(void* scope,
         return HIPDNN_PLUGIN_CACHE_MISS;
     }
     const auto cacheKey = cacheKeyFor(*spec, key, keySize);
+    if(!cacheKey)
+    {
+        return HIPDNN_PLUGIN_CACHE_MISS;
+    }
 
     const ConstBytes bytes(static_cast<const uint8_t*>(value), valueSize);
     const auto extraFlags = (flags & HIPDNN_PLUGIN_CACHE_FLAG_NEGATIVE) != 0
@@ -438,7 +456,7 @@ hipdnnPluginCacheStatus_t PluginCacheContext::put(void* scope,
     {
         modeOverride = PutMode::REPLACE;
     }
-    return statusOf(_cache.put(*spec, cacheKey, bytes, extraFlags, modeOverride));
+    return statusOf(_cache.put(*spec, *cacheKey, bytes, extraFlags, modeOverride));
 }
 
 hipdnnPluginCacheStatus_t PluginCacheContext::getCallback(void* userData,

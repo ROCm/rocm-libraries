@@ -9,13 +9,14 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace hip_kernel_provider::compilation
 {
 
-/// HIPRTC binaries by (kernel file, compile options). A binary is compiled for the
+/// HIPRTC binaries by (kernel file, options, compiler environment). A binary targets the
 /// architecture its options name and touches no device, so one entry serves every
 /// device of that architecture.
 class HiprtcBinaryCache : public ModuleCache<HiprtcBinaryCache,
@@ -24,18 +25,10 @@ class HiprtcBinaryCache : public ModuleCache<HiprtcBinaryCache,
                                              const std::vector<std::string>&>
 {
 public:
-    static std::string makeKey(const std::string& kernelFileName,
-                               const std::vector<std::string>& options)
+    static std::optional<std::string> makeKey(const std::string& kernelFileName,
+                                              const std::vector<std::string>& options)
     {
-        std::string key(kernelFileName);
-
-        for(const std::string& option : options)
-        {
-            key.append("::");
-            key.append(option);
-        }
-
-        return key;
+        return hiprtcBinaryKey(kernelFileName, options);
     }
 
     static Program::Binary load(const std::string& kernelFileName,
@@ -52,7 +45,7 @@ public:
     }
 };
 
-/// Loaded programs by (kernel file, compile options, device ordinal).
+/// Loaded programs by (binary key, device ordinal).
 ///
 /// The ordinal is in the key because a module belongs to the device it was loaded on:
 /// every device has its own HIP context, so two devices of one architecture must not
@@ -66,12 +59,16 @@ class HiprtcModuleCache : public ModuleCache<HiprtcModuleCache,
                                              int>
 {
 public:
-    static std::string makeKey(const std::string& kernelFileName,
-                               const std::vector<std::string>& options,
-                               int deviceOrdinal)
+    static std::optional<std::string> makeKey(const std::string& kernelFileName,
+                                              const std::vector<std::string>& options,
+                                              int deviceOrdinal)
     {
-        return HiprtcBinaryCache::makeKey(kernelFileName, options) + "@"
-               + std::to_string(deviceOrdinal);
+        auto key = HiprtcBinaryCache::makeKey(kernelFileName, options);
+        if(key)
+        {
+            key->append(std::to_string(deviceOrdinal));
+        }
+        return key;
     }
 
     /// Loads through the backend cache (CodeObjectCache.hpp) when callbacks are installed,

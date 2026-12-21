@@ -9,9 +9,10 @@
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 
+#include <array>
+#include <charconv>
 #include <limits>
 #include <mutex>
-#include <regex>
 #include <unordered_set>
 
 namespace hipdnn_backend::cache
@@ -55,6 +56,136 @@ bool hasValidUriScheme(std::string_view scheme) noexcept
         }
     }
     return true;
+}
+
+constexpr std::string_view WHITESPACE = " \t\n\r\f\v";
+constexpr std::string_view PARAMETER_SEPARATORS = "?&;# \t\n\r\f\v";
+
+// Decode only the name, once, after finding the raw delimiters. In particular, %26 and %3B
+// in a value are data, not the start of another parameter. Keep the original spelling for logs.
+bool isSecretParameter(std::string_view name)
+{
+    constexpr std::string_view LONGEST_NAME = "x-amz-signature";
+    std::array<char, LONGEST_NAME.size()> decoded{};
+    size_t length = 0;
+    while(!name.empty())
+    {
+        char c = name.front();
+        name.remove_prefix(1);
+        if(c == '%')
+        {
+            unsigned int byte = 0;
+            if(name.size() < 2
+               || std::from_chars(name.data(), name.data() + 2, byte, 16).ptr != name.data() + 2)
+            {
+                return false;
+            }
+            c = static_cast<char>(byte);
+            name.remove_prefix(2);
+        }
+        if(length == decoded.size())
+        {
+            return false;
+        }
+        decoded[length++] = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    const std::string_view key(decoded.data(), length);
+    return key == "password" || key == "passwd" || key == "token" || key == "access_token"
+           || key == "api_key" || key == "secret" || key == "signature" || key == LONGEST_NAME;
+}
+
+struct StoreParameter
+{
+    std::string_view name;
+    size_t valueStart;
+};
+
+std::optional<StoreParameter> storeParameter(std::string_view text)
+{
+    const auto end = text.find_first_of("=?&;# \t\n\r\f\v");
+    if(end == 0 || end == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    const auto equals = text.find_first_not_of(WHITESPACE, end);
+    if(equals == std::string_view::npos || text[equals] != '=')
+    {
+        return std::nullopt;
+    }
+    return StoreParameter{text.substr(0, end), equals + 1};
+}
+
+// A closing quote isn't the end of a value: hide any following bytes too. An unterminated
+// quote consumes the rest rather than leaking a suffix after an embedded delimiter.
+size_t secretValueLength(std::string_view value, bool connectionString)
+{
+    // Whitespace immediately after '=' is padding, not a connection-string separator, even
+    // when the secret itself looks like another assignment (e.g. a padded base64 token).
+    const auto first = value.find_first_not_of(WHITESPACE);
+    char quote = '\0';
+    for(size_t i = first; i < value.size(); ++i)
+    {
+        const char c = value[i];
+        if(c == '\\' && i + 1 < value.size())
+        {
+            ++i;
+        }
+        else if(quote != '\0')
+        {
+            if(c == quote)
+            {
+                quote = '\0';
+            }
+        }
+        else if((c == '\'' || c == '"') && (i == first || value[i - 1] == c))
+        {
+            // An apostrophe within an unquoted word is data, not an opening quote.
+            quote = c;
+        }
+        else if(c == '&' || c == '#')
+        {
+            return i;
+        }
+        else if(c == ';' || (connectionString && WHITESPACE.find(c) != std::string_view::npos))
+        {
+            // Semicolons can also be password data. Only resume at another assignment.
+            const auto next = value.find_first_not_of(WHITESPACE, i + 1);
+            if(next == std::string_view::npos)
+            {
+                break;
+            }
+            if(storeParameter(value.substr(next)))
+            {
+                return i;
+            }
+            i = next - 1;
+        }
+    }
+    return value.size();
+}
+
+void appendRedactedParameters(std::string& result, std::string_view text, bool connectionString)
+{
+    while(!text.empty())
+    {
+        const auto param = storeParameter(text);
+        if(param && isSecretParameter(param->name))
+        {
+            result.append(param->name);
+            result += "=***";
+            text.remove_prefix(param->valueStart);
+            text.remove_prefix(secretValueLength(text, connectionString));
+            continue;
+        }
+        const auto separator = text.find_first_of(PARAMETER_SEPARATORS);
+        if(separator == std::string_view::npos)
+        {
+            break;
+        }
+        result.append(text.substr(0, separator + 1));
+        text.remove_prefix(separator + 1);
+    }
+    result.append(text);
 }
 
 #if defined(_WIN32)
@@ -560,35 +691,36 @@ std::string redactStoreUrl(const std::string& url)
 {
     try
     {
-        std::string redacted = url;
+        std::string redacted;
+        redacted.reserve(url.size());
+        std::string_view remaining = url;
         // RFC 3986 §3.2: the authority component begins after "scheme://" and is terminated by
         // the next '/', '?', or '#', or the end of the URI. Stopping at '?' and '#' even when
         // '/path' is absent prevents '@' in query/fragment parameters (e.g.
         // "host:5432?user=a@b" or "u:p@host?user=a@b") from being mistaken for userinfo, while
         // percent-encoded delimiters inside userinfo (e.g. "%3F%23%2F") stay inside authority.
-        const auto schemeEnd = redacted.find("://");
-        if(schemeEnd != std::string::npos
-           && hasValidUriScheme(std::string_view(redacted).substr(0, schemeEnd)))
+        const auto schemeEnd = remaining.find("://");
+        if(schemeEnd != std::string_view::npos && hasValidUriScheme(remaining.substr(0, schemeEnd)))
         {
             const size_t authStart = schemeEnd + 3;
-            const size_t authEnd = redacted.find_first_of("/?#", authStart);
-            const auto authority = std::string_view(redacted).substr(
-                authStart,
-                authEnd == std::string::npos ? std::string_view::npos : authEnd - authStart);
+            const auto afterScheme = remaining.substr(authStart);
+            const auto authority = afterScheme.substr(0, afterScheme.find_first_of("/?#"));
             const auto atPos = authority.rfind('@');
             if(atPos != std::string_view::npos)
             {
                 const auto colonPos = authority.substr(0, atPos).find(':');
                 if(colonPos != std::string_view::npos)
                 {
-                    redacted.replace(authStart + colonPos + 1, atPos - colonPos - 1, "***");
+                    redacted.append(remaining.substr(0, authStart + colonPos + 1));
+                    redacted += "***";
+                    remaining.remove_prefix(authStart + atPos);
                 }
             }
         }
-        static const std::regex s_secretParam(
-            R"(((?:^|[?&;\s])(?:password|passwd|token|access_token|api_key|secret|signature|x-amz-signature))\s*=\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^&;\s]+))",
-            std::regex::icase);
-        return std::regex_replace(redacted, s_secretParam, "$1=***");
+        const bool connectionString
+            = schemeEnd == std::string_view::npos && url.find('?') == std::string::npos;
+        appendRedactedParameters(redacted, remaining, connectionString);
+        return redacted;
     }
     catch(...)
     {
