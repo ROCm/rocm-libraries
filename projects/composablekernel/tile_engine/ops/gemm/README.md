@@ -239,10 +239,10 @@ python gemm_full_benchmark.py $RUN --pairs runs/search-001/winners.json \
 ```
 
 The warm start needs a heuristic model for the run's dtype and arch
-(`dispatcher/heuristics/models`: gfx950 `gemm_universal` fp16 and fp8). Any
-`--pairs` file of good kernels works too, such as an earlier `winners.json`;
-with no model, use `warm_start.cover` or `warm_start.history_file`. Without a
-warm start the result depends on the seed:
+(`select_kernels.py` refuses another; `dispatcher/heuristics/models`: gfx950
+`gemm_universal` fp16 and fp8). Any `--pairs` file of good kernels works too,
+such as an earlier `winners.json`; with no model, use `warm_start.cover` or
+`warm_start.history_file`. Without a warm start the result depends on the seed:
 
 | Setting | Mean | p10 | Min | Runs >= 99% | Builds (8 problems) |
 |---|---|---|---|---|---|
@@ -250,17 +250,47 @@ warm start the result depends on the seed:
 | `tpe`, `shared`, warm start top 5 | 98.9-99.2% | 97.5-98.2% | 95% | 62-72% | 356-357 |
 
 Speed of the confirmed winner relative to the best kernel, geometric mean over
-the problems. Oracle replay of the real driver and coordinator against an
-exhaustive sweep: fp16 `rcr`, 8 problems x 5520 candidates, MI350X (gfx950) CPX
-partitions, 100 and 60 seeds under two timing-noise models (hence the ranges).
+the problems. Oracle replay of the real driver, adapter, coordinator and
+strategies, with builds and GPU calls answered from an exhaustive sweep: fp16
+`rcr`, 8 problems x 5520 candidates, the settings above. The sweep ran on CPX
+partitions of an MI350X (gfx950), each an eighth of the GPU, whose kernel
+rankings differ from the full GPU's: "best" is the partition's best. Ranges:
+two timing-noise models, 100 and 60 seeds. The replay used the search code
+from before the deterministic TPE patch (`VENDOR.md` patch 5), with which a
+seed can take another path.
 
 - The heuristic's top 5 alone reach 79% of the best: the warm start points the
   search at good regions, it does not hand it the answer.
 - Best kernel after 50 / 75 / 100 trials: about 94% / 98.5% / 99.5% with the
-  warm start, 81% / 86% / 89% without.
-- The runs built about 45 kernels per problem (356 of the 1200 allowed). Scale
-  `new_builds_per_run` with the number of problems so that it does not bind: a
-  cap of 150 builds for the 8 problems cut the result from 99.4% to 91%.
+  warm start, 81% / 86% / 89% without, in both noise models. The confirmed
+  winner is a little lower: noise can swap near-ties.
+- The runs built about 45 kernels per problem (356 of the 1200 allowed; the
+  bf16 `ccr` GPU group, whose misaligned problems build their own
+  fixed-width variants, about 80). Scale `new_builds_per_run` with the number
+  of problems so that it does not bind: in the original noise model, a cap of
+  150 builds for the 8 problems cut a warm-started `per_problem` search from
+  99.4% to 91%.
+
+<details>
+<summary>Replay details: noise models and the GPU check</summary>
+
+- Noise models: one calibrated on the GPU's own search runs (a persistent
+  offset per problem and kernel plus the run-to-run spread; 100 seeds), and
+  heavy-tailed Student-t noise (60 seeds).
+- Runs >= 99% depends most on the noise model. A third GPU calibration, which
+  drew the offsets of kernels the GPU never measured regardless of how close
+  they are to the best, gave 38% with the warm start (mean 98.6%). The drop
+  came mostly from one problem whose 91%-of-best kernel drew a large
+  speed-up and won half the runs; it was judged an artifact of that model.
+- In the replay's original, lighter noise model, `per_problem` seeds without a
+  warm start did not help (88%, at 616 builds), and patch 5 left the `shared`
+  means unchanged (88.9% without and 99.6% with the warm start).
+- GPU check on one CPX partition, against the best kernel known for each
+  problem: the seeds that missed without the warm start (seed 0: 85%, seed 1:
+  72%) reached 100% with it at seed 1, `shared` (every problem got its
+  best-known kernel), and 98.9% at seed 0, `per_problem` (worst problem 92%).
+
+</details>
 
 #### Strategies
 
@@ -281,18 +311,21 @@ TPE (tree-structured Parzen estimator) works per problem, in four steps:
 1. **Startup** (first `tpe_n_startup` trials, default 10): the warm starts,
    then the prior's top picks (if a prior is given), then stratified samples
    of the candidates.
-2. **Split**: sort the verified results by latency. The fastest 25% are *good*;
-   the rest, the failed kernels and the kernels still in flight are *bad*.
+2. **Split**: sort the verified results by latency. The fastest quarter are
+   *good* (the variants below change this); the rest, the failed kernels and
+   the kernels still in flight are *bad*.
 3. **Model**: fit a density over the kernel parameters (pipeline, tile, warp,
    ...) to each group: `l(x)` for good, `g(x)` for bad.
 4. **Propose** the scored candidate with the highest `log l(x) - log g(x)`
    (plus a prior term that fades as results arrive, when a prior is given).
 
-Three variants differ in the density and in the candidates that step 4 scores:
+Three variants differ in the density, the good set and the candidates that
+step 4 scores:
 
 | | `tpe` | `tpe` with `"tpe_candidate_pool": "listed"` | `coupled_tpe` |
 |---|---|---|---|
 | Density | one per parameter, multiplied | same | per parameter, blended with a joint density over whole kernels |
+| Good set | fastest 25% | fastest 25%, or the best `ceil(sqrt(n))` of `n` with `"tpe_gamma_schedule": "sqrt"` | 25% up to 16 results, then `4 + 0.15 (n - 16)`; at least 2 from 3 results on |
 | Candidates scored | 48 drawn from `l(x)`, neighbors of the 2 best, the prior's top 8 | every candidate of the problem | every candidate (a drawn pool above 1536), or the neighbors of the best kernel |
 | Weight of a good result | equal | equal | 0.25 to 1.25, higher for faster kernels |
 | Kernels in flight | bad in every parameter | same | bad in the joint density only |
@@ -302,10 +335,11 @@ Three variants differ in the density and in the candidates that step 4 scores:
 **Listed pool.** Sampled TPE can propose only what its 48 draws contain.
 `"tpe_candidate_pool": "listed"` scores every candidate instead; ties break in
 a reproducible random order, and still only the proposed kernels are built.
-Scoring time grows with the catalog, and a wrong model is followed more
-closely. Measured on an MI355X (gfx950), 144 kernels, 6 fp16 `rcr` shapes, 20
-seeds, 32 trials (mean excess latency over the catalog's best kernel, lower is
-better):
+Scoring time grows with the catalog (compare total tuning time, not only
+trials), and a wrong model is followed more closely. Measured on an MI355X
+(gfx950): 144 kernels, 6 fp16 `rcr` shapes, 20 seeds, 32 trials, separate
+discovery and scoring calls (2,592 verified GPU calls); mean excess latency
+over the catalog's best kernel, lower is better:
 
 | | sampled | listed |
 |---|---|---|
@@ -314,6 +348,8 @@ better):
 
 Use it only with a warm start. It did not help at 16 trials, and `gp` was
 better at 64: this supports an opt-in experiment, not a default change.
+Measure it on your workload with the `listed_tpe` arm of
+[`compare_search.py`](#comparing-techniques-compare_searchpy).
 
 **Small budget and history start points.** Two opt-in additions for runs with
 few trials (replay only, see below):
@@ -451,7 +487,7 @@ measurement is recorded for it yet: evaluate it with the `coupled_tpe` arm of
 `compare_search.py` before use.
 
 Background: TPE, [Bergstra et al. (2011)](https://papers.nips.cc/paper/4443-algorithms-for-hyper-parameter-optimization)
-and [Watanabe (2026), sections 3.3.3 and 4.1.2](https://arxiv.org/html/2304.11127v5);
+and [Watanabe (2023, v5 2026), sections 3.3.3 and 4.1.2](https://arxiv.org/html/2304.11127v5);
 joint kernel densities, [Falkner et al. (2018)](https://proceedings.mlr.press/v80/falkner18a.html)
 and [Song et al. (2022)](https://proceedings.mlr.press/v162/song22b.html);
 trust region, [Wan et al. (2021)](https://arxiv.org/abs/2102.07188).
@@ -470,7 +506,7 @@ trust region, [Wan et al. (2021)](https://arxiv.org/abs/2102.07188).
 | `deadline_s` | none | no trial is admitted after it; the round in flight (its preparations included) and the confirmation still finish |
 | `build_timeout_s` | `180` (native kernels) | limit per codegen, compile and link step, see "Build timeout" below |
 | `warm_start.pairs_file`, `top_k` | none, `5` | a `--pairs` file: the first `top_k` kernels of each problem are tried first |
-| `warm_start.cover` | none | a candidate field such as `"pipeline"`, or a list of fields covered in turn such as `["pipeline", "persistent"]`: one kernel per value is tried first, after the `pairs_file` picks. Needs no `pairs_file`. The picks count as trials and builds, so cover a field with few values. Not for `random` or `exhaustive`. `run.json` lists them (`warm_cover`) |
+| `warm_start.cover` | none | a candidate field such as `"pipeline"`, or a list such as `["pipeline", "persistent"]`, see below |
 | `warm_start.history_file`, `history_top_k` | none, `5` | start points from earlier runs on other problems, see "Small budget and history start points" |
 | `warm_start.ranked_csv`, `use_prior` | none, `false` | `select_kernels.py --out_ranked` predictions as a prior (`tpe`, `gp`, `coupled_tpe`, `portfolio`); give both or neither |
 | `tpe_candidate_pool` | `sampled` | `listed` scores every candidate (`tpe` only) |
@@ -485,6 +521,17 @@ trust region, [Wan et al. (2021)](https://arxiv.org/abs/2102.07188).
 
 Unknown keys are an error. Relative warm-start and `host_cache.dir` paths are
 read from the settings file's directory.
+
+`warm_start.cover`: one kernel per value of the field is tried first, after
+the `pairs_file` picks and not limited by `top_k`; values those picks already
+have are skipped. A list covers its fields in turn, each adding the values
+the picks so far lack. Each value's kernel is drawn from the problem's seed,
+field and value alone. Needs no `pairs_file`. The picks count as trials and
+builds, so cover a field with few values: the run ends with an error before
+any work if a problem's warm picks reach `trials_per_problem`, or if no
+candidate of a problem has the field. With `hill` the picks replace its
+stratified start probe; `tpe` and `gp` count them in their startup. Not for
+`random` or `exhaustive`. `run.json` lists them per problem (`warm_cover`).
 
 **Build timeout.** A round measures its kernels once all its builds end, so
 one kernel that never builds holds the round for the full limit. Of the 5520
@@ -558,12 +605,14 @@ compare. Verification results are the same with or without the cache.
 
 | Topic | Rule |
 |---|---|
-| Gain | a call took 0.34 s instead of 0.62 s (8 fp16 `rcr` shapes) and 5.75 s instead of 17.2 s (4 large bf16 `crr` shapes) on an MI350X, cache on `/dev/shm` |
+| Gain | a call took 0.34 s instead of 0.62 s (8 fp16 `rcr` shapes) and 5.75 s instead of 17.2 s (4 large bf16 `crr` shapes) on a full MI350X, cache on `/dev/shm`. Averages over all calls, each problem's first (uncached) call included; measured before the preparation step existed |
 | Entry size | `4*M*N` bytes plus `(M+N)*K` encoded elements: 1.7 GiB for bf16 256x768x874159 |
 | Not stored | an entry over `max_entry_gib`, past `max_total_gib` in all, or one that would leave the filesystem under 10% free. Its problem then computes on every call |
 | Location | a tmpfs (`/dev/shm`) or a local disk. NFS locks are slow (`Host cache: NOTE`). A tmpfs holds the entries in RAM: keep `max_total_gib` within what the build workers leave free |
-| Call timeout | `--kernel-timeout + ceil(2*M*N*K / 5e10 + (M+N)*K * r)` s, with `r` = 75 ns (fp16, bf16, fp32) or 400 ns (fp8, bf8); the largest among the round's problems |
-| Memory guard | before a problem's first call. To compute: `(M+N)*K*(e+4) + 16*M*N + 1 GiB` (`e` = bytes per encoded element: 1 for fp8 and bf8, 2 for fp16 and bf16, else 4). To read an entry: `12*M*N + 1 GiB`. Compared with `MemAvailable` (or the cgroup limit) less 10% of the total. A problem that does not fit is skipped as `host_memory`; the run goes on and ends `partial` |
+| Call timeout | `--kernel-timeout + ceil(2*M*N*K / 5e10 + (M+N)*K * r)` s, with `r` = 75 ns (fp16, bf16, fp32) or 400 ns (fp8, bf8); the largest among the round's problems. When the cache is on but did not store a problem's entry, its calls get at least 2 x its preparation time x the number of devices |
+| Guard: compute | `(M+N)*K*(e+4) + 16*M*N + 1 GiB` (`e` = bytes per encoded element: 1 for fp8 and bf8, 2 for fp16 and bf16, else 4), plus the entry itself when the cache is on a tmpfs |
+| Guard: read | `12*M*N + 1 GiB` to read an entry |
+| Guard: decision | before a problem's first call, against `MemAvailable` (or the cgroup limit) less 10% of the total. A problem that does not fit is skipped as `host_memory`; the run goes on and ends `partial` |
 | CPUs | inside a CPU allocation smaller than the node, set `OPENBLAS_NUM_THREADS` to about the CPUs per device, or raise `--kernel-timeout` |
 | Locks | a preparation waits while another search run on the host builds or prepares (`ck_search_host.lock`); search runs of one checkout build one at a time (`ck_search_build.lock`). A plain run takes no lock: do not start one in the same checkout as a search |
 
@@ -776,7 +825,7 @@ budget, history start points, `coupled_tpe`):
 |---|---|---|
 | Broad prior | selector `--ranked_top_k 0`; `warm_start.ranked_csv` with `use_prior: true` | the prior covers every ranked candidate, not only the selector's top K |
 | Diverse warm starts | selector `--family_cap 1` | at most one warm pick per family (tile/warp geometry, pipeline, scheduler, epilogue, persistence), backfilled by rank |
-| Build-aware proposals | `"build_aware": {"rank_fraction": 0.1, "explore_probability": 0.2}` | among the top 10% of the scored candidates, prefer one that is already built or planned; with probability 0.2 keep the plain winner. `tpe`, `gp`, `coupled_tpe` |
+| Build-aware proposals | `"build_aware": {"rank_fraction": 0.1, "explore_probability": 0.2}` | among the top 10% of the scored candidates, prefer one that is already built or planned; with probability 0.2 keep the plain winner. `tpe`, `gp` or `coupled_tpe`, alone or in a portfolio |
 | TPE in the portfolio | `"strategy": "portfolio"`, `"portfolio_members": ["hill", "gp", "de", "tpe"]` | the default members are `hill`, `gp`, `de` |
 | Race confirmation | `"confirm": {"mode": "race", ...}` | confirmation stops once the finalists separate |
 
@@ -792,14 +841,21 @@ Race confirmation:
   verified.
 - After `min_calls`, paired t tests on log time compare the surviving
   finalists with Holm correction. Each look spends at most
-  `alpha / (fresh_calls - min_calls + 1)`.
-- Finalists that do not separate use the full budget. The lowest verified
-  median is exported with `selection: "budget_exhausted"` and `tied_kernels`:
-  a tie, not a proof that the kernels are equal.
+  `alpha / (fresh_calls - min_calls + 1)`. A finalist is dropped only when it
+  is more than `margin` (relative) slower than another.
+- `selection` is `single_survivor` when one finalist is left (it stops early),
+  else `budget_exhausted`: the lowest verified median is exported with
+  `tied_kernels`, a tie, not a proof that the kernels are equal.
+- The tests assume independent timing blocks and roughly normal log
+  differences: check this on the target GPU. `summary.json` records the race
+  under `confirmation`.
 
-`summary.json` then also records the portfolio allocations, the
-`build_preferred` selections, the phase wall times (`phase_s`) and the race
-record (`confirmation`). `run.json` hashes the warm-start and prior files.
+Every run records `phase_s` (wall time of `ask`, `build_missing`,
+`measure_pairs` and `confirm`, parallel work and host overhead included) and
+`confirmation` (empty in fixed mode) in `summary.json`, and
+`warm_start_sha256` in `run.json`. Each problem in `summary.json` also records
+`portfolio_allocation` with a portfolio and `build_preferred` with
+`build_aware`.
 
 #### Comparing techniques (`compare_search.py`)
 
