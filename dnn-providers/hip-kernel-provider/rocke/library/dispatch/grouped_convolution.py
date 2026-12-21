@@ -1242,7 +1242,7 @@ def _sub_gemms(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple:
 #: Each Stage 1 slice of a gfx942 two-stage wgrad instance sums its share of the reduction
 #: (N * Ho * Wo) in fp32 before adding it into the workspace. On a long reduction a dW
 #: element near zero is the difference of running sums far larger than itself, and a long
-#: slice rounds them past the 16-bit tolerance of a float64 reference. Measured on MI300X:
+#: slice rounds them past the 16-bit tolerance of a float64 reference. Measured on gfx942:
 #: slices of at most this many reduction rows keep every such element in tolerance ...
 GFX942_TWO_STAGE_NUMERICS_CHAIN = 2048
 #: ... up to this many slices (more slices add their own rounding in the workspace).
@@ -1252,7 +1252,10 @@ GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024
 def gfx942_two_stage_numerics_floor(problem: ConvProblem) -> int:
     """The smallest gfx942 two-stage wgrad degree whose slices sum at most
     :data:`GFX942_TWO_STAGE_NUMERICS_CHAIN` rows of ``problem``'s reduction,
-    capped at :data:`GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K`."""
+    capped at :data:`GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K`. The C++ geometry
+    (``Gfx942ConvWgradGeometry.hpp``'s ``twoStageNumericsFloor``) restates both
+    constants and reads ``N * Ho * Wo``: the gfx942 wgrad engine serves 2-D problems
+    only, whose ``Do`` is ``None`` here."""
     reduction = problem.N * (problem.Do or 1) * problem.Ho * problem.Wo
     chain = GFX942_TWO_STAGE_NUMERICS_CHAIN
     return min(GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K, max(1, -(-reduction // chain)))

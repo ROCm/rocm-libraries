@@ -1024,3 +1024,43 @@ def test_a_folded_scratch_past_i32_is_refused():
     with mock.patch.object(type(spec), "workspace_bytes", return_value=1 << 31):
         why = gc.gfx942_wgrad_launch_reason(ident, _req(_STEM_OK))
     assert why == "the workspace exceeds the signed 32-bit kernel ABI"
+
+
+@pytest.mark.parametrize(
+    "rows, want",
+    [
+        (1, 1),
+        (2048, 1),
+        (2049, 2),
+        (4096, 2),
+        (4097, 3),
+        (2048 * 1024, 1024),
+        (2048 * 1024 + 1, 1024),
+        (2048 * 4096, 1024),
+    ],
+)
+def test_the_gfx942_two_stage_numerics_floor_at_its_boundaries(rows, want):
+    """``gfx942_two_stage_numerics_floor``: the fewest slices of at most
+    GFX942_TWO_STAGE_NUMERICS_CHAIN (2048) reduction rows, capped at
+    GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K (1024) slices. The C++ geometry
+    (Gfx942ConvWgradGeometry.hpp's twoStageNumericsFloor) restates both constants;
+    TestGfx942ConvWgradGeometry's floor test pins the same boundaries there."""
+    from kernels.common.conv_implicit_gemm import ConvProblem
+
+    assert gc.GFX942_TWO_STAGE_NUMERICS_CHAIN == 2048
+    assert gc.GFX942_TWO_STAGE_NUMERICS_MAX_SPLIT_K == 1024
+    # The reduction is N * Ho * Wo: a 1x1 filter over a rows-wide single-row image.
+    problem = ConvProblem(N=1, Hi=1, Wi=rows, C=8, K=8, Y=1, X=1)
+    assert problem.N * problem.Ho * problem.Wo == rows
+    assert gc.gfx942_two_stage_numerics_floor(problem) == want
+
+
+def test_the_gfx942_two_stage_numerics_floor_counts_a_3d_depth():
+    """A 3-D problem's reduction is N * Do * Ho * Wo. The gfx942 wgrad engine
+    serves 2-D problems only, so the C++ floor reads N * Ho * Wo."""
+    from kernels.common.conv_implicit_gemm import ConvProblem
+
+    flat = ConvProblem(N=1, Hi=1, Wi=2048, C=8, K=8, Y=1, X=1)
+    deep = replace(flat, Di=3, Z=1, sD=1, pD=0, dD=1)
+    assert gc.gfx942_two_stage_numerics_floor(flat) == 1
+    assert gc.gfx942_two_stage_numerics_floor(deep) == 3

@@ -1187,15 +1187,26 @@ inline std::optional<int64_t>
 /// Stage 1 slice sums its share of the reduction (N * Ho * Wo) in fp32 before adding it
 /// into the workspace. On a long reduction a dW element near zero is the difference of
 /// running sums far larger than itself, and a long slice rounds them past the 16-bit
-/// tolerance of a float64 reference. Measured on MI300X: slices of at most 2048 reduction
+/// tolerance of a float64 reference. Measured on gfx942: slices of at most 2048 reduction
 /// rows keep every such element in tolerance, up to 1024 slices (more slices add their own
 /// rounding in the workspace).
+///
+/// The cap bounds how far the floor raises one launch's degree; it is not a bound on the
+/// partial sums the workspace takes. The CK formula alone may request more slices (up to
+/// the z budget), and a batch past the i32 ABI (batchSplitPlan) resolves each batch slice
+/// as a problem of its own, so its launches together add up to slices x their degree
+/// partial sums into the one workspace. Each batch slice's chains are held to the floor
+/// as one launch over that many images would be; capping the slices' total instead would
+/// lengthen those chains, the error the floor exists to bound. The two constants restate Python's; the floor's
+/// boundary tests in TestGfx942ConvWgradGeometry.cpp and
+/// test_convolution_backward_filter_gfx942_aot_packaging.py pin the same values.
 constexpr int64_t TWO_STAGE_NUMERICS_CHAIN = 2048;
 constexpr int64_t TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024;
 
 /// gfx942_two_stage_numerics_floor: the smallest two-stage degree whose slices sum at most
 /// TWO_STAGE_NUMERICS_CHAIN rows of a @p reduction (N * Ho * Wo) long reduction, capped at
-/// TWO_STAGE_NUMERICS_MAX_SPLIT_K.
+/// TWO_STAGE_NUMERICS_MAX_SPLIT_K. Python multiplies the depth Do into the reduction; this
+/// engine serves 2-D problems only (matchProblem), so the reduction has no depth here.
 inline int64_t twoStageNumericsFloor(int64_t reduction)
 {
     return std::min(TWO_STAGE_NUMERICS_MAX_SPLIT_K,
@@ -1950,7 +1961,10 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
 /// independent, so the slices compute what one launch would. Served only where the slices
 /// add into one accumulator: a single-launch plan that atomically adds into a zeroed dW,
 /// or a plan whose compute steps add into a zeroed workspace that its helper then folds or
-/// casts into dW. Every slice must lay out the same workspace and helper steps.
+/// casts into dW. Every slice must lay out the same workspace and helper steps. A two-stage
+/// instance resolves each slice's degree on that slice (resolveTwoStageSplitK), so the
+/// numerics floor and its cap apply per launch, not to the slices' total (see
+/// TWO_STAGE_NUMERICS_MAX_SPLIT_K).
 inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& instance)
 {
     const auto images = batchSliceImages(p);
