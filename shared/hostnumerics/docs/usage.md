@@ -63,9 +63,12 @@ from values of another type (`Tensor::scalar`, `copyValuesWithConversion`) and
 `copyConvertedTo` take `ScalarConversionOptions`, as `encodeScalar` and
 `decodeScalar` do. Constructing a tensor from native values of the matching type
 (`Tensor(value)`, `copyNativeValues`, `copyNativeStorage`) is exact and takes no
-options. Operations that round results to an output type, including a native
-number operand and recipe generation without options, truncate and wrap integers
-as a C++ cast does, saturate Int4 and UInt4, and use the floating defaults.
+options. Operations that round results to an output type, including recipe
+generation without options, truncate and wrap integers as a C++ cast does,
+saturate Int4 and UInt4, and use the floating defaults. A native number operand
+also truncates and wraps integers, but rounds a floating-point value once to the
+other operand's type (`FloatingSourcePrecision::Direct`), as NumPy converts a
+Python scalar operand.
 
 `PeriodicInitialization` repeats an encoded seed tensor across a logical shape
 of the same rank. It owns a compact snapshot: changing the original seed cannot
