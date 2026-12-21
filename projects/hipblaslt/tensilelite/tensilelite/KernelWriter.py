@@ -8696,11 +8696,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module.add(self.a2aExitTally(kernel))
 
-    # Drop GlobalReadIncs* from the free pool so endSummation's store-phase SRDs don't
-    # re-check-out an already-grabbed slot.
-    for grIncName in ("GlobalReadIncsA", "GlobalReadIncsB", "GlobalReadIncsMXSA", "GlobalReadIncsMXSB"):
-      self.removeSgprVarFromPool(grIncName)
-
     module.add(self.endSummation(kernel, tensorParametersA, tensorParametersB))
     if isPersistent(kernel):
       module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
@@ -10571,7 +10566,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # whose vIdx groups reach it through the read immediate ([2,2] VWB=WaveTileB/2, [1,1] A and B)
         # needs extra LocalReadAddr registers. Where the jump lives in the base-register value (one
         # wave per component, or bcontig) the baseline reach reservation already covers it.
-        if kernel.get("LDSSegmentInterleave") == 1:
+        if kernel.get("LDSSegmentInterleave") in (1, 2):
           numComp = segNumComponents(kernel)
           segOffsets = kernel["LDSSegInterleaveOffsets"]
           for tc in ("A", "B"):
@@ -12375,6 +12370,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                  printRP=self.db["PrintRP"])
     self.savedVgprPool = None
     self.savedSgprPool = None
+    self.savedFreeSgprVarPool = None
 
     ## accumulator Buffer for storeCinUnroll feature
     self.agprPool = RegisterPool(self.states.totalAgprs, RegisterType.Accvgpr, defaultPreventOverflow=False, printRP=False)
