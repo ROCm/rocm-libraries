@@ -427,12 +427,13 @@ class FwdFlexMfmaSpec:
     # row, input granule, transposing-read lane part) formed again from an
     # opaque lane at each use instead of held through the kernel.
     rb: int = 0
-    # WIP cold-robust loads (0: off). 1: sw only, a third LDS stage: every
-    # wave's DMAs of step j + 2 go out at the start of step j and each step
-    # waits only for step j + 1's (vmcnt = the DMAs of one step), so the
-    # next stage's loads stay in flight across the barrier (two steps of
-    # latency instead of one; cold HBM). bk 128 (wt: bk 128), not the bk 256
-    # x256 plain kernel.
+    # WIP cold-robust loads (0: off). Forward (no ds): 1 only, with sw, bk 128
+    # and no grp: a third LDS stage; every wave's DMAs of step j + 2 go out at
+    # the start of step j and each step waits only for step j + 1's (vmcnt =
+    # the DMAs of one step), so the next stage's loads stay in flight across
+    # the barrier (two steps of latency instead of one; cold HBM). ds (with
+    # wt, cs 1, no zf / h1; bk 128, or bk 256 with bx 128): 1 or 2, the ds
+    # cursor walk over 2 + cold_pf LDS stages (look-ahead of 1 + cold_pf).
     cold_pf: int = 0
     # WIP split-C item order (split_c > 1): the walk is piece-major (item u
     # = piece * tiles + tile) and block b is renumbered so each of the 8 XCDs
