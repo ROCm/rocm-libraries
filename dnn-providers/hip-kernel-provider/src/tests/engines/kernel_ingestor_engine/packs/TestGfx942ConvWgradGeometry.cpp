@@ -8,6 +8,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -24,11 +25,14 @@
 #include <utility>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_wrw_attributes_generated.h>
+#include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
+#include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
+#include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradNumericsRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #endif
 
@@ -1047,6 +1051,58 @@ TEST(TestGfx942ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
     EXPECT_GT(oneStage, 0U);
 }
 
+/// An fp32 dW: the direct pipelines that add atomically into a zeroed fp32 dW (direct_wgrad
+/// and _tiled: one launch, no workspace) run the batch as slices into that dW, each slice's
+/// launch over its window of dY and X, with no helper step. The shipped catalog holds no
+/// such instance today, so the instances are the serialized cases'.
+TEST(TestGfx942ConvWgradGeometry, ABatchPastTheI32AbiAddsAtomicallyIntoAnFp32Dw)
+{
+    // 768 x 768 x 256 channels: 288 MiB per image, 7 images within the ABI.
+    const Problem whole{8, 256, 256, 768, 768, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16, true};
+    ASSERT_EQ(wgrad::batchSliceImages(whole), 4);
+    auto fits = whole;
+    fits.n = 4;
+    const int64_t image = int64_t{768} * 768 * 256 * 2;
+    size_t atomic = 0;
+    for(const auto& c : serializedCases())
+    {
+        if(!c.instance.direct || wgrad::isFoldedVariant(c.instance.direct->variant))
+        {
+            continue;
+        }
+        ++atomic;
+        const auto slicePlan = wgrad::instancePlan(fits, c.instance);
+        const auto plan = wgrad::batchSplitPlan(whole, c.instance);
+        ASSERT_TRUE(slicePlan) << c.family;
+        ASSERT_TRUE(plan) << c.family;
+        EXPECT_TRUE(plan->zeroDw) << c.family;
+        EXPECT_FALSE(plan->zeroWs) << c.family;
+        EXPECT_TRUE(plan->workspaces.empty()) << c.family;
+        ASSERT_EQ(slicePlan->steps.size(), 1U) << c.family;
+        ASSERT_EQ(plan->steps.size(), 2U) << c.family;
+        for(size_t s = 0; s < 2; ++s)
+        {
+            const auto& step = plan->steps[s];
+            EXPECT_EQ(step.kernel, wgrad::PlanKernel::SELF) << c.family;
+            EXPECT_EQ(step.buffers[2], wgrad::Buffer::DW) << c.family;
+            ASSERT_TRUE(step.window) << c.family;
+            EXPECT_EQ(step.values, slicePlan->steps[0].values) << c.family;
+            EXPECT_EQ((*step.window)[0], static_cast<int64_t>(s) * 4 * image) << c.family;
+            EXPECT_EQ((*step.window)[1], 4 * image) << c.family;
+            EXPECT_EQ((*step.window)[2], static_cast<int64_t>(s) * 4 * image) << c.family;
+            EXPECT_EQ((*step.window)[3], 4 * image) << c.family;
+        }
+        // A 16-bit dW goes through the fp32 workspace and its cast instead.
+        auto half = whole;
+        half.dwFloat = false;
+        const auto halfPlan = wgrad::batchSplitPlan(half, c.instance);
+        ASSERT_TRUE(halfPlan) << c.family;
+        EXPECT_TRUE(halfPlan->zeroWs && !halfPlan->zeroDw) << c.family;
+        EXPECT_EQ(halfPlan->steps.size(), 3U) << c.family;
+    }
+    EXPECT_EQ(atomic, 2U);
+}
+
 TEST(TestGfx942ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
 {
     // gfx942_conv_wgrad_aot_plan over every catalog instance of the problem's dtype: the
@@ -1563,10 +1619,110 @@ std::vector<KernelDefinition> transposeKernels(uint8_t engine, const std::string
     return out;
 }
 
+/// The engine's candidate filter (registered under the kernel matcher's symbol) applies the
+/// numerics refusal of the bound problem: on the table's first problem, bound once all NHWC
+/// and once all NCHW (the key leaves out the layouts), a listed kernel is dropped and an
+/// unlisted one kept; when every candidate is listed, none is kept.
+TEST(TestGfx942ConvWgradNative, TheCandidateFilterDropsTheListedKernelsOfTheBoundProblem)
+{
+    namespace refusal
+        = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad_numerics_refusal;
+    std::string key;
+    for(const auto& [k, ids] : refusal::refused())
+    {
+        if(key.empty() || k < key)
+        {
+            key = k;
+        }
+    }
+    ASSERT_FALSE(key.empty());
+    std::vector<int64_t> fields;
+    std::string dtype;
+    std::string dw;
+    std::stringstream stream(key);
+    for(std::string field; std::getline(stream, field, ',');)
+    {
+        if(fields.size() < 14)
+        {
+            fields.push_back(std::stoll(field));
+        }
+        else if(dtype.empty())
+        {
+            dtype = field;
+        }
+        else
+        {
+            dw = field;
+        }
+    }
+    ASSERT_EQ(fields.size(), 14U) << key;
+    const Problem p{fields[0],
+                    fields[1],
+                    fields[2],
+                    fields[3],
+                    fields[4],
+                    fields[5],
+                    fields[6],
+                    fields[7],
+                    fields[8],
+                    fields[9],
+                    fields[10],
+                    fields[11],
+                    fields[12],
+                    fields[13],
+                    dtype == "bf16" ? BF16 : FP16,
+                    dw == "f32"};
+    ASSERT_EQ(refusal::problemKey(p), key);
+    std::vector<std::string> listed(refusal::refused().at(key).begin(),
+                                    refusal::refused().at(key).end());
+    std::sort(listed.begin(), listed.end());
+
+    std::vector<KernelDefinition> kernels(2);
+    kernels[0].kernelId = hipdnn_flatbuffers_sdk::utilities::parseUuid(listed.front());
+    kernels[1].kernelId = idOf(1, 90);
+    ASSERT_EQ(refusal::refused().at(key).count(
+                  hipdnn_plugin_sdk::ingestor::toString(kernels[1].kernelId)),
+              0U);
+    std::vector<const KernelDefinition*> candidates{&kernels[0], &kernels[1]};
+    std::vector<KernelDefinition> allListed(listed.size());
+    std::vector<const KernelDefinition*> allCandidates;
+    for(size_t i = 0; i < listed.size(); ++i)
+    {
+        allListed[i].kernelId = hipdnn_flatbuffers_sdk::utilities::parseUuid(listed[i]);
+        allCandidates.push_back(&allListed[i]);
+    }
+
+    hip_kernel_provider::kernel_ingestor_engine::registerNativeIngestorSymbols();
+    const auto filter = hipdnn_plugin_sdk::ingestor::CandidateFilterRegistry::resolve(
+        std::string(GFX942_CONV_WGRAD_AOT.kernelMatcher));
+    DeviceProperties properties;
+    properties.gcnArchName = "gfx942";
+    properties.warpSize = 64;
+    for(const bool nchw : {false, true})
+    {
+        SCOPED_TRACE(nchw ? "all NCHW" : "all NHWC");
+        const GraphFixture fixture(buildWgradGraph(p, p.dwFloat, {nchw, nchw, nchw}), properties);
+        const auto bound = matchesGraph(GFX942_CONV_WGRAD_AOT, fixture.context());
+        ASSERT_TRUE(bound);
+        EXPECT_EQ(filter(fixture.context(), *bound, candidates), (std::vector<bool>{false, true}));
+        EXPECT_EQ(filter(fixture.context(), *bound, allCandidates),
+                  std::vector<bool>(allCandidates.size(), false));
+    }
+    // A problem the table does not list keeps every candidate.
+    const auto other
+        = wgradFixture(Problem{2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16}, false);
+    const auto otherBound = matchesGraph(GFX942_CONV_WGRAD_AOT, other.context());
+    ASSERT_TRUE(otherBound);
+    EXPECT_EQ(filter(other.context(), *otherBound, allCandidates),
+              std::vector<bool>(allCandidates.size(), true));
+}
+
 /// NCHW operands run through NHWC copies in the caller's workspace, after the plan's own
 /// regions, each copy aligned to 256 bytes; a kernel serves such a graph only where its
 /// archive ships the transposes. A single-stage split-K instance (packed 16-bit atomics,
-/// one rounding per split) serves the NHWC graph but no graph with an NCHW operand.
+/// one rounding per split) serves an NCHW graph exactly where it serves the NHWC one: the
+/// NCHW operands run through exact NHWC copies, so the layout changes neither the plan nor
+/// its rounding.
 TEST(TestGfx942ConvWgradNative, NchwOperandsRunThroughNhwcCopiesAfterThePlansWorkspace)
 {
     const std::string archive = "test_gfx942_conv_wgrad_nchw.kpack";
@@ -1624,9 +1780,11 @@ TEST(TestGfx942ConvWgradNative, NchwOperandsRunThroughNhwcCopiesAfterThePlansWor
         {"two-stage, all NCHW", all, *allBound, 1, true, WS + 2 * ACTIVATION + FILTER},
         {"two-stage, KCYX dW", dwOnly, *dwBound, 1, true, WS + FILTER},
         {"two-stage, NHWC", nhwc, *nhwcBound, 1, true, WS},
-        {"packed atomic, all NCHW", all, *allBound, 3, false, 0},
-        {"packed atomic, KCYX dW", dwOnly, *dwBound, 3, false, 0},
-        {"packed atomic, NCHW X", xOnly, *xBound, 3, false, 0},
+        // Packed 16-bit atomics serve every layout alike: the NHWC plan (it zeroes dW and
+        // launches once), plus the copies.
+        {"packed atomic, all NCHW", all, *allBound, 3, true, 2 * ACTIVATION + FILTER},
+        {"packed atomic, KCYX dW", dwOnly, *dwBound, 3, true, FILTER},
+        {"packed atomic, NCHW X", xOnly, *xBound, 3, true, ACTIVATION},
         {"packed atomic, NHWC", nhwc, *nhwcBound, 3, true, 0},
     };
     static_assert(WS % 256 == 0 && ACTIVATION % 256 == 0, "copies start where they end");

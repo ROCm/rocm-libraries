@@ -1246,7 +1246,6 @@ TEST_P(IntegrationGpuGfx942ConvWgradAotCatalog, EveryAdmittedInstanceMatchesCpuR
 // two-stage instance (the fused tail), against the CPU reference over a poisoned workspace.
 TEST_P(IntegrationGpuGfx942ConvWgradAot, NchwOperandsMatchCpuReference)
 {
-    namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad;
     const auto& variant = GetParam();
     const auto& graphCase = graphOf(variant);
     const auto& catalog = shippedCatalog();
@@ -1285,11 +1284,9 @@ TEST_P(IntegrationGpuGfx942ConvWgradAot, NchwOperandsMatchCpuReference)
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
         const auto* selected = catalog.find(selectedKernel(recorder));
         ASSERT_NE(selected, nullptr) << recorder.getRecordedLogsAsString();
-        // NCHW operands take only the instances that round dW once.
+        // Any serving instance may be chosen, packed 16-bit atomics included: the NCHW
+        // operands run through exact NHWC copies, so the plan is the NHWC graph's.
         ASSERT_TRUE(selected->instance);
-        EXPECT_FALSE(selected->instance->implicit
-                     && wgrad::usesPacked16BitAtomic(*selected->instance->implicit))
-            << selected->name;
         ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
         graph.reset();
         if(twoStage != nullptr

@@ -187,10 +187,15 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     // X and dY packed NHWC or NCHW; a 16-bit dW packed KYXC or KCYX, an fp32 one KYXC.
     const auto xLayout = packedLayout(x);
     const auto dyLayout = packedLayout(dy);
-    const auto dwLayout = dwElementBytes == 2 ? packedLayout(dw)
-                          : hasPackedNhwcStrides(dw, dwElementBytes)
-                              ? std::optional<conv_aot::Layout>(conv_aot::Layout::NHWC)
-                              : std::nullopt;
+    std::optional<conv_aot::Layout> dwLayout;
+    if(dwElementBytes == 2)
+    {
+        dwLayout = packedLayout(dw);
+    }
+    else if(hasPackedNhwcStrides(dw, dwElementBytes))
+    {
+        dwLayout = conv_aot::Layout::NHWC;
+    }
     if(!xLayout || !dyLayout || !dwLayout)
     {
         return std::nullopt;
@@ -492,25 +497,15 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    // A single-stage split-K instance adds its partial sums into the 16-bit dW with packed
-    // atomics, rounding once per split: on long reductions its dW drifts past a 16-bit
-    // tolerance that a single rounding of the fp32 sum meets. NCHW operands (through their
-    // NHWC copies) take only the instances that round dW once. Plain NHWC graphs keep the
-    // serving set they had before NCHW support: the drift depends on the reduction length,
-    // not on the layout, but no measured length threshold exists to gate every layout on,
-    // and refusing these instances on every NHWC problem would drop coverage NHWC ships.
-    // On NHWC the numerics refusal table (Gfx942ConvWgradNumericsRefusal.hpp, measured over
-    // every candidate) drops the (problem, kernel) pairs that miss the tolerance. A
-    // reduction-length gate for every layout is a follow-up.
-    const bool nchw
-        = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
-              return layout == conv_aot::Layout::NCHW;
-          });
-    if(nchw && prepared.instance->implicit
-       && wgrad::usesPacked16BitAtomic(*prepared.instance->implicit))
-    {
-        return std::nullopt;
-    }
+    // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
+    // into the 16-bit dW with packed atomics, rounding dW once per split. It is served on
+    // every layout alike, as on gfx950: an NCHW operand runs through an exact NHWC copy, so
+    // the arithmetic and the rounding are those of the NHWC graph, which serves it. Its error
+    // depends on the split degree, which the split-K resolver caps
+    // (ATOMIC_16BIT_MAX_SPLIT_K), and the numerics refusal table
+    // (Gfx942ConvWgradNumericsRefusal.hpp, keyed without the layouts) drops the measured
+    // (problem, kernel) pairs on either layout. Batch slices do not take them
+    // (wgrad::batchSplitPlan).
     auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
     if(!plan && wgrad::batchSliceImages(matched.problem))
     {

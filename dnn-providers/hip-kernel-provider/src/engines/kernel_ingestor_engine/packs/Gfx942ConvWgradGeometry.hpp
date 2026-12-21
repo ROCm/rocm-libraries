@@ -1197,8 +1197,8 @@ inline std::optional<int64_t>
 /// as a problem of its own, so its launches together add up to slices x their degree
 /// partial sums into the one workspace. Each batch slice's chains are held to the floor
 /// as one launch over that many images would be; capping the slices' total instead would
-/// lengthen those chains, the error the floor exists to bound. The two constants restate Python's; the floor's
-/// boundary tests in TestGfx942ConvWgradGeometry.cpp and
+/// lengthen those chains, the error the floor exists to bound. The two constants restate
+/// Python's; the floor's boundary tests in TestGfx942ConvWgradGeometry.cpp and
 /// test_convolution_backward_filter_gfx942_aot_packaging.py pin the same values.
 constexpr int64_t TWO_STAGE_NUMERICS_CHAIN = 2048;
 constexpr int64_t TWO_STAGE_NUMERICS_MAX_SPLIT_K = 1024;
@@ -1961,7 +1961,8 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
 /// independent, so the slices compute what one launch would. Served only where the slices
 /// add into one accumulator: a single-launch plan that atomically adds into a zeroed dW,
 /// or a plan whose compute steps add into a zeroed workspace that its helper then folds or
-/// casts into dW. Every slice must lay out the same workspace and helper steps. A two-stage
+/// casts into dW. Every slice must lay out the same workspace and helper steps, and no
+/// helper step may bind dY or X (helpers launch once, unwindowed). A two-stage
 /// instance resolves each slice's degree on that slice (resolveTwoStageSplitK), so the
 /// numerics floor and its cap apply per launch, not to the slices' total (see
 /// TWO_STAGE_NUMERICS_MAX_SPLIT_K).
@@ -1997,6 +1998,17 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
         if(!atomicDw && !accumulatingWs)
         {
             return std::nullopt;
+        }
+        // Helper steps launch once, unwindowed: a whole dY or X past the i32 ABI cannot be
+        // bound, so no helper may bind them.
+        for(size_t i = compute; i < plan->steps.size(); ++i)
+        {
+            const auto& buffers = plan->steps[i].buffers;
+            if(std::find(buffers.begin(), buffers.end(), Buffer::DY) != buffers.end()
+               || std::find(buffers.begin(), buffers.end(), Buffer::X) != buffers.end())
+            {
+                return std::nullopt;
+            }
         }
         const auto& g = plan->geometry;
         const auto dyImage = g.tensorBytes[0] / sub.n;
