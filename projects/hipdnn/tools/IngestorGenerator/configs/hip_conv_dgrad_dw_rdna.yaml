@@ -8,8 +8,8 @@
 # k = 12 at stride 2 (BigVGAN-style 2x upsampling), k = 29 / 43 at stride 2 / 3 (Hann
 # resamplers) and k = 7 at stride 1, with one output phase per lane in fp32 and two in fp16 /
 # bf16. Every other problem runs on the generic kernel of the same file (ConvDgradDepthwise).
-# The native matcher (HipConvDgradDwRdnaNative.cpp, geometryOf) picks one variant per graph;
-# the shapes here must match it.
+# The native matcher (HipConvDgradDwRdnaNative.cpp, with ConvRdnaDgradDw.cpp's geometryOf)
+# picks one variant per graph; the shapes here must match it.
 
 dialect: packaged
 authored_subpath: hip/conv_dgrad_dw_rdna

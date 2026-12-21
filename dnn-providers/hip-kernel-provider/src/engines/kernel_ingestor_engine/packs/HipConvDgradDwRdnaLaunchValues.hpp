@@ -12,6 +12,7 @@
 #include <hipdnn_plugin_sdk/ingestor/SavedDispatch.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/ConvRdnaCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvRdnaDgradDw.hpp"
 
 /**
  * @file HipConvDgradDwRdnaLaunchValues.hpp
@@ -26,16 +27,8 @@
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
-/// How a depthwise backward-data variant walks dx; the grid depends on it. Dtype, layout, the
-/// specialized filter width and stride are compiled into the variant and only matter for
-/// picking it.
-struct HipConvDgradDwRdnaGeometry
-{
-    /// The runtime-parameter kernel (filter, padding, stride and dilation as launch arguments).
-    bool generic = false;
-    /// Output phases per lane of the specialized kernel (DW_TW); 1 for the generic kernel.
-    int tileQ = 1;
-};
+/// How a depthwise backward-data variant walks dx (conv_rdna::dgrad_dw::Geometry).
+using HipConvDgradDwRdnaGeometry = conv_rdna::dgrad_dw::Geometry;
 
 /// The tensor uids a matched depthwise conv_dgrad graph binds, in kernel argument order.
 struct HipConvDgradDwRdnaBinding
