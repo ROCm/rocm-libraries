@@ -162,18 +162,19 @@ TEST_P(RemapTest, Correctness) {
 
 // halfshift is a half-texel column offset that exercises the bilinear blend, including the
 // black-border tap at the right edge.
-INSTANTIATE_TEST_SUITE_P(Image_Geometric, RemapTest,
-                         ::testing::ValuesIn(with_params<RemapParams>(
-                             make_configs({DType::U8, DType::F16, DType::F32, DType::I8},
-                                          {{Layout::PKD3, Layout::PKD3},
-                                           {Layout::PLN3, Layout::PLN3},
-                                           {Layout::PLN1, Layout::PLN1},
-                                           {Layout::PKD3, Layout::PLN3},
-                                           {Layout::PLN3, Layout::PKD3}},
-                                          {Roi::Full, Roi::Partial},
-                                          {presets::kDefaultSize, presets::kTailWidthSize}),
-                             {RemapParams{RemapKind::Identity, NEAREST_NEIGHBOR, "identity"},
-                              RemapParams{RemapKind::Hflip, NEAREST_NEIGHBOR, "hflip"},
-                              RemapParams{RemapKind::Identity, BILINEAR, "identity"},
-                              RemapParams{RemapKind::Halfshift, BILINEAR, "halfshift"}})),
-                         op_config_name<RemapParams>);
+INSTANTIATE_TEST_SUITE_P(
+    Image_Geometric, RemapTest,
+    ::testing::ValuesIn(with_params<RemapParams>(
+        concat_configs({
+            make_configs({DType::U8, DType::F16, DType::F32, DType::I8}, presets::kLayoutsFullConv,
+                         {Roi::Full, Roi::Partial},
+                         {presets::kDefaultSize, presets::kTailWidthSize}),
+            // Cross a 512-pixel tile with a full group and a scalar tail.
+            // The odd table stride also exercises unaligned coordinate loads.
+            make_configs({DType::F32}, presets::kLayouts3ChConv, {Roi::Full}, {Size{2, 11, 523}}),
+        }),
+        {RemapParams{RemapKind::Identity, NEAREST_NEIGHBOR, "identity"},
+         RemapParams{RemapKind::Hflip, NEAREST_NEIGHBOR, "hflip"},
+         RemapParams{RemapKind::Identity, BILINEAR, "identity"},
+         RemapParams{RemapKind::Halfshift, BILINEAR, "halfshift"}})),
+    op_config_name<RemapParams>);
