@@ -26,7 +26,13 @@ sys.path.insert(0, str(_TOOLS))
 import launch_surface  # noqa: E402
 from catalog_fingerprint import catalog_fingerprint  # noqa: E402
 import make_conv_aot_config as tool  # noqa: E402
-from tests.helpers import is_native_nchw_pack, native_nchw_packs  # noqa: E402
+from tests.helpers import (  # noqa: E402
+    hand_made_pack_kind,
+    hand_made_packs,
+    is_hand_made_pack,
+    is_native_nchw_pack,
+    native_nchw_packs,
+)
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
@@ -85,9 +91,11 @@ _NATIVE_NCHW_PACKS = {
 #: the KDPs. Stated here, not read from the bundle under test, so a regenerated bundle
 #: that drops its ranker fails.
 _SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
-# The gfx950 forward bundle's hand-made packs beside its catalog shards (the KDPs in
-# its DVC artifacts/, the UDD in git): the direct label, flex and implicit-GEMM families (make_conv_direct_label_kdp.py,
-# make_conv_flex_kdp.py) and the dispatch of the two-launch label kernels.
+# The gfx950 forward bundle's hand-made packs (tests/helpers.py is_hand_made_pack)
+# beside its catalog shards, in its DVC artifacts/: the direct, label, flex and
+# implicit-GEMM families (make_conv_direct_kdp.py, make_conv_direct_label_kdp.py,
+# make_conv_flex_kdp.py, make_conv_implicit_label_kdp.py); and in git the dispatch of
+# the two-launch label kernels.
 _GFX950_FWD_EXTRA_PACKS = [
     f"gfx950_conv_fwd_aot_{name}.kdp.json"
     for name in (
@@ -112,6 +120,15 @@ _GFX950_FWD_EXTRA_PACKS = [
         "nhwc_flex_split_c_bf16",
     )
 ] + ["gfx950_conv_fwd_aot_label_rr.udd.json"]
+#: The dispatch (``<slug>_<name>.udd.json``) a gfx950 forward hand-made pack of each
+#: kind launches through; every other kind launches through the bundle's own UDD.
+_GFX950_FWD_HAND_MADE_DISPATCH = {
+    "fx_split": "split_c",
+    "ig_sk": "split_c",
+    "nchw_flex_split_c": "split_c",
+    "nhwc_flex_split_c": "split_c",
+    "label_rr": "label_rr",
+}
 #: Per bundle, the fingerprint (tools/catalog_fingerprint.py over every shard) of the
 #: catalog its shipped ranker was trained on, or None when none is recorded: the seed
 #: ships no ranker, and gfx950's predates this table. No forward AOT config is committed,
@@ -178,13 +195,12 @@ def _kdps(folder: Path) -> list[Path]:
 
 def _catalog_kdps(folder: Path) -> list[Path]:
     """``folder``'s AOT catalog shards: its KDPs less the native NCHW packs
-    (make_conv_nchw_native_kdp.py) and the hand-made label, flex and implicit-GEMM
-    packs (_GFX950_FWD_EXTRA_PACKS), which share artifacts/ but are not catalog
-    instances."""
+    (make_conv_nchw_native_kdp.py) and the hand-made packs (is_hand_made_pack),
+    which share artifacts/ but are not catalog instances."""
     return [
         path
         for path in _kdps(folder)
-        if not is_native_nchw_pack(path) and path.name not in _GFX950_FWD_EXTRA_PACKS
+        if not is_native_nchw_pack(path) and not is_hand_made_pack(path)
     ]
 
 
@@ -275,8 +291,13 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         for path in folder.iterdir()
         if path.is_file() and path.suffix != ".dvc" and path.name != ".gitignore"
     ]
-    # The native NCHW packs are DVC content: under artifacts/, never beside it.
-    assert not [path.name for path in files if is_native_nchw_pack(path)]
+    # The native NCHW packs and the hand-made packs are DVC content: under artifacts/,
+    # never beside it.
+    assert not [
+        path.name
+        for path in files
+        if is_native_nchw_pack(path) or is_hand_made_pack(path)
+    ]
     assert {path.name for path in native_nchw_packs(folder)} == {
         f"{slug}_nchw_native_{suffix}.kdp.json" for suffix in _NATIVE_NCHW_PACKS[name]
     }
@@ -338,6 +359,17 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
     # No operation-scoped matcher: every shard names the shared kernel matcher only.
     for kdp in kdps:
         assert json.loads(kdp.read_text())["matchers"] == [matcher["id"]]
+    # A hand-made pack also names the bundle's engine and the dispatch its kind
+    # launches through.
+    ued = json.loads((folder / f"{slug}.ued.json").read_text())
+    for kdp in hand_made_packs(folder):
+        pack = json.loads(kdp.read_text())
+        dispatch = _GFX950_FWD_HAND_MADE_DISPATCH.get(hand_made_pack_kind(kdp))
+        udd = f"{slug}_{dispatch}.udd.json" if dispatch else f"{slug}.udd.json"
+        assert pack["engine"] == ued["id"], kdp.name
+        assert (
+            pack["dispatch"] == json.loads((folder / udd).read_text())["id"]
+        ), kdp.name
 
 
 def test_committed_instance_lists_and_census_are_below_the_hosting_size_limit():

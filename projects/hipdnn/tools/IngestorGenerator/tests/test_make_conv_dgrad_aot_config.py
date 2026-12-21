@@ -33,7 +33,13 @@ sys.path.insert(0, str(_TOOLS))
 import enumerate_conv_dgrad_aot_instances as enumerate_tool  # noqa: E402
 from catalog_fingerprint import kdp_files_fingerprint  # noqa: E402
 import launch_surface  # noqa: E402
-from tests.helpers import is_native_nchw_pack, native_nchw_packs  # noqa: E402
+from tests.helpers import (  # noqa: E402
+    hand_made_pack_kind,
+    hand_made_packs,
+    is_hand_made_pack,
+    is_native_nchw_pack,
+    native_nchw_packs,
+)
 import conv_aot_common  # noqa: E402
 import make_conv_dgrad_aot_config as tool  # noqa: E402
 
@@ -159,20 +165,14 @@ def load_specs(arch):
     return tuple(sorted(out, key=lambda s: (s.dtype, s.instance_id)))
 
 
-def is_extra_pack(kdp) -> bool:
-    """Whether ``kdp`` is one of gfx950's hand-made label, flex and implicit-GEMM
-    packs (_GFX950_DGRAD_EXTRA_FILES), DVC content beside the catalog shards."""
-    return kdp.name in _GFX950_DGRAD_ARTIFACT_PACKS
-
-
 def catalog_kdps(arch):
     """``arch``'s shipped AOT catalog shards: its artifacts/ KDPs less the native
     NCHW packs (make_conv_nchw_native_kdp.py) and the hand-made packs
-    (is_extra_pack), which are not catalog instances."""
+    (is_hand_made_pack), which are not catalog instances."""
     return sorted(
         kdp
         for kdp in (shipped_dir(arch) / "artifacts").glob("*.kdp.json")
-        if not is_native_nchw_pack(kdp) and not is_extra_pack(kdp)
+        if not is_native_nchw_pack(kdp) and not is_hand_made_pack(kdp)
     )
 
 
@@ -312,8 +312,9 @@ def test_the_shipped_bundle_is_its_catalog_with_instance_derived_ids(
         )
 
 
-#: gfx950's hand-made label, flex and implicit-GEMM packs (make_conv_direct_label_kdp.py,
-#: make_conv_flex_kdp.py, make_conv_implicit_label_kdp.py): DVC content under artifacts/.
+#: gfx950's hand-made packs (tests/helpers.py is_hand_made_pack: make_conv_direct_kdp.py,
+#: make_conv_direct_label_kdp.py, make_conv_flex_kdp.py, make_conv_implicit_label_kdp.py):
+#: DVC content under artifacts/.
 _GFX950_DGRAD_ARTIFACT_PACKS = [
     f"gfx950_conv_dgrad_aot_{name}.kdp.json"
     for name in (
@@ -344,6 +345,13 @@ _GFX950_DGRAD_EXTRA_FILES = [
     "gfx950_conv_dgrad_aot_nchw_flex_rtc.udd.json",
     "gfx950_conv_dgrad_aot_nchw_flex_split_c.udd.json",
 ] + _GFX950_DGRAD_ARTIFACT_PACKS
+#: The dispatch (``<slug>_<name>.udd.json``) a gfx950 dgrad hand-made pack of each kind
+#: launches through; every other kind launches through the bundle's own UDD.
+_GFX950_DGRAD_HAND_MADE_DISPATCH = {
+    "label_rr": "label_rr",
+    "nchw_flex_rtc": "nchw_flex_rtc",
+    "nchw_flex_split_c": "nchw_flex_split_c",
+}
 
 
 def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs):
@@ -363,14 +371,10 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
     assert not [
         name
         for name in top_level_names
-        if is_native_nchw_pack(Path(name)) or is_extra_pack(Path(name))
+        if is_native_nchw_pack(Path(name)) or is_hand_made_pack(Path(name))
     ]
     native_names = [path.name for path in native_nchw_packs(folder)]
-    extra_names = [
-        path.name
-        for path in (folder / "artifacts").glob("*.kdp.json")
-        if is_extra_pack(path)
-    ]
+    extra_names = [path.name for path in hand_made_packs(folder)]
     names = sorted(top_level_names + native_names + extra_names)
     shards = {tool.shard_name(spec) for spec in specs}
     assert shards == {
@@ -426,12 +430,17 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
     for path in top_level + instance_lists(arch) + [census(arch)]:
         assert path.stat().st_size < _FILE_SIZE_LIMIT, path.name
     for kdp in (folder / "artifacts").glob("*.kdp.json"):
-        if is_extra_pack(kdp):
-            # A hand-made pack may launch through a dispatch of its own.
-            continue
         kdp_document = json.loads(kdp.read_text())
         assert kdp_document["matchers"] == [matcher["id"]]
         assert kdp_document["engine"] == document(arch, "ued")["id"]
+        if is_hand_made_pack(kdp):
+            # A hand-made pack launches through the dispatch of its kind.
+            name = _GFX950_DGRAD_HAND_MADE_DISPATCH.get(hand_made_pack_kind(kdp))
+            udd = f"{slug(arch)}_{name}.udd.json" if name else f"{slug(arch)}.udd.json"
+            assert (
+                kdp_document["dispatch"] == json.loads((folder / udd).read_text())["id"]
+            ), kdp.name
+            continue
         # A native split-C pack launches through the split-C dispatch.
         split_c = kdp.name.startswith(f"{slug(arch)}_nchw_native_") and (
             "_split_c_" in kdp.name
