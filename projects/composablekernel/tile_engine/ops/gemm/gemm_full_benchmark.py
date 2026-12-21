@@ -1539,7 +1539,7 @@ def main():
 
     if fail_writer:
         for key, name, why in unmeasured:
-            M, N, K = key.split("x")
+            M, N, K = key.partition(":")[0].split("x")
             fail_writer.writerow(
                 {
                     "kernel": name,

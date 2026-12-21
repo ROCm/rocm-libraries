@@ -16,6 +16,7 @@ problem of those files to the mapping test.
 Run: python3 -m pytest dispatcher/tests/test_d_tensor_bridge.py -v
 """
 
+import csv
 import ctypes
 import json
 import os
@@ -1089,6 +1090,29 @@ class TestDriverDTensorHandling(unittest.TestCase):
         }
         self.assertEqual(len(keys), 3)
         self.assertEqual(gdrv.problem_key(base), "128x128x64")
+
+    def test_failures_csv_records_unmeasured_d_pair_shape(self):
+        # The 2-D kernel is listed for the bias problem, which it cannot run.
+        one_d, two_d = self._d_cfg(1, 1), self._d_cfg(2, 0)
+        full = ([128, 128], [128, 1], "bf16")
+        problems = [
+            _problem(128, 128, ([128], [1], "bf16")),
+            _problem(128, 128, full, full),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            pairs = Path(td) / "pairs.json"
+            pairs.write_text(json.dumps({"128x128x64:d=0/0": [two_d.name]}))
+            fails = Path(td) / "fails.csv"
+            self._run_generic_driver(
+                problems, [one_d, two_d],
+                "--pairs", str(pairs), "--failures-csv", str(fails),
+            )  # fmt: skip
+            with open(fails, newline="") as f:
+                rows = list(csv.DictReader(f))
+        self.assertEqual(
+            [(r["M"], r["N"], r["K"], r["kind"]) for r in rows],
+            [("128", "128", "64", "not-measured")],
+        )
 
 
 if __name__ == "__main__":
