@@ -466,7 +466,14 @@ class TestGfx942DenseIngestorGrids(unittest.TestCase):
         "gfx942_dense_btminor_aot": "bt_hkv_minor",
         "gfx942_dense_hqswz_aot": "hq_minor_swz",
     }
-    _RUNTIME_DECODES = {"qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"}
+    # xcd_local: the ingestor launches it with its nqb/heads/gqa fast-division pairs.
+    _RUNTIME_DECODES = {
+        "qb_major",
+        "hkv_major",
+        "bt_hkv_minor",
+        "hq_minor_swz",
+        "xcd_local",
+    }
 
     def _specs(self, spec_id, level, **kw):
         req = _req(

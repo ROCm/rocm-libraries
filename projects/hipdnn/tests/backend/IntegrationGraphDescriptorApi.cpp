@@ -459,8 +459,8 @@ flatbuffers::DetachedBuffer serializeReductionGraphWithUnstampedVersion()
 // serialized through the backend C API. `runtimePassByValue` toggles the
 // runtime flag on the reduction input tensor; `tensorAlignment` sets the input
 // tensor's byte alignment (16 is the schema default and leaves it unstamped);
-// `raggedOffsetMultiplier` sets the input tensor's ragged offset multiplier (1 is
-// the schema default and leaves it unstamped).
+// `raggedOffsetMultiplier` sets the input tensor's ragged offset multiplier and
+// attaches an offset tensor when the multiplier is not the default (1).
 hipdnn_data_sdk::utilities::Version buildAndReadStampedVersion(bool runtimePassByValue,
                                                                int64_t tensorAlignment = 16,
                                                                int64_t raggedOffsetMultiplier = 1)
@@ -501,6 +501,23 @@ hipdnn_data_sdk::utilities::Version buildAndReadStampedVersion(bool runtimePassB
     EXPECT_EQ(hipdnnBackendSetAttribute(
                   xDesc, HIPDNN_ATTR_TENSOR_BYTE_ALIGNMENT, HIPDNN_TYPE_INT64, 1, &tensorAlignment),
               HIPDNN_STATUS_SUCCESS);
+    if(raggedOffsetMultiplier != 1)
+    {
+        auto offsetDesc = createAndFinalizeTensorDesc(
+            3, "offsets", {inDims.front() + 1, 1}, {1, 1}, false, HIPDNN_DATA_INT64);
+        owned.push_back(offsetDesc);
+        if(::testing::Test::HasFatalFailure())
+        {
+            cleanup();
+            return hipdnn_data_sdk::utilities::Version{0, 0, 0};
+        }
+        EXPECT_EQ(hipdnnBackendSetAttribute(xDesc,
+                                            HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC,
+                                            HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                            1,
+                                            static_cast<const void*>(&offsetDesc)),
+                  HIPDNN_STATUS_SUCCESS);
+    }
     EXPECT_EQ(hipdnnBackendSetAttribute(xDesc,
                                         HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_MULTIPLIER,
                                         HIPDNN_TYPE_INT64,

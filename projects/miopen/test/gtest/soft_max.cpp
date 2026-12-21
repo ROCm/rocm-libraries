@@ -84,7 +84,26 @@ void AddTestCasesForDifferentScales(std::vector<TestCase>& test_cases,
     }
 }
 
-template <typename T>
+enum class InputGroup
+{
+    Standard,
+    Huge
+};
+
+bool IsHugeInput(const std::vector<size_t>& in_dim)
+{
+    // This is the smallest shape in network_data.hpp's huge-tensor group. Keep that group
+    // out of per-PR runs while retaining every case in the nightly comprehensive tier.
+    constexpr size_t min_huge_input_elements = 19 * 1024 * 2048;
+
+    size_t elements = 1;
+    for(const auto dimension : in_dim)
+        elements *= dimension;
+
+    return elements >= min_huge_input_elements;
+}
+
+template <typename T, InputGroup Group>
 std::vector<TestCase> GenCases()
 {
     int batch_factor = 0;
@@ -100,6 +119,9 @@ std::vector<TestCase> GenCases()
 
     for(const auto& in_dim : in_dim_set)
     {
+        if(IsHugeInput(in_dim) != (Group == InputGroup::Huge))
+            continue;
+
         for(const int algo : algos)
         {
             for(const int mode : modes)
@@ -114,10 +136,10 @@ std::vector<TestCase> GenCases()
     return test_cases;
 }
 
-template <typename T>
+template <typename T, InputGroup Group>
 auto GetCases()
 {
-    static const auto cases = testing::ValuesIn(GenCases<T>());
+    static const auto cases = testing::ValuesIn(GenCases<T, Group>());
     return cases;
 }
 
@@ -592,9 +614,18 @@ TEST_P(GPU_Softmax_BFP16, TestBFloat16) { this->Run(); }
 TEST_P(GPU_Softmax_BetaZeroNaN_FP32, ForwardTest) { RunForward(); }
 TEST_P(GPU_Softmax_BetaZeroNaN_FP32, BackwardTest) { RunBackward(); }
 
-INSTANTIATE_TEST_SUITE_P(Standard, GPU_Softmax_FP32, GetCases<float>());
-INSTANTIATE_TEST_SUITE_P(Standard, GPU_Softmax_FP16, GetCases<half_float::half>());
-INSTANTIATE_TEST_SUITE_P(Standard, GPU_Softmax_BFP16, GetCases<bfloat16>());
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_Softmax_FP32, (GetCases<float, InputGroup::Standard>()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         GPU_Softmax_FP16,
+                         (GetCases<half_float::half, InputGroup::Standard>()));
+INSTANTIATE_TEST_SUITE_P(Standard, GPU_Softmax_BFP16, (GetCases<bfloat16, InputGroup::Standard>()));
+INSTANTIATE_TEST_SUITE_P(Comprehensive, GPU_Softmax_FP32, (GetCases<float, InputGroup::Huge>()));
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         GPU_Softmax_FP16,
+                         (GetCases<half_float::half, InputGroup::Huge>()));
+INSTANTIATE_TEST_SUITE_P(Comprehensive,
+                         GPU_Softmax_BFP16,
+                         (GetCases<bfloat16, InputGroup::Huge>()));
 INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_Softmax_BetaZeroNaN_FP32,
                          testing::Combine(testing::Values(MIOPEN_SOFTMAX_FAST,
