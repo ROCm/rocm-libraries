@@ -138,7 +138,7 @@ def test_physical_grid_and_f2_admission_guards(tmp_path: Path) -> None:
     g4 = mid.MIDesign.calculate_granularities(32, 32, 256, 256, 2, 512, 4, 2, (1, 1))
     assert g1.TotalTiles == g4.TotalTiles == 256 and (g1.waveGranularity, g4.waveGranularity) == (0.25, 1.0)
 
-    # Split GSU=2 must not evict unsplit GSU=1 via max_unsplit; giant 320x320 must not cap 256x256/256x224 rounds.
+    # GSU=2 must not evict GSU=1; a 320x320 tile must not cap rounds for 256x256 and 256x224.
     dp = mid.MIDesign(tmp_path, dict(_config(False), MI_FILTER=2))
     unsplit, split = mid.MFMA(16, 16, 16, 1, 1, 1, 2, 2, 2), mid.MFMA(16, 16, 16, 1, 1, 1, 3, 2, 2)
     found, _ = dp._find_mi_for_size([unsplit, split], 16, 16, (256, 1536, 1, 512))
