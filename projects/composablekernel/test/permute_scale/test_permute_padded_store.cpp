@@ -64,7 +64,7 @@ void permute_three_by(ck::index_t n)
     std::size_t wrong = 0, first = size;
     for(std::size_t i = 0; i < size; ++i)
     {
-        if(out[i] != in[i % n * rows + i / n])
+        if(static_cast<int>(out[i]) != static_cast<int>(in[i % n * rows + i / n]))
         {
             first = std::min(first, i);
             ++wrong;
