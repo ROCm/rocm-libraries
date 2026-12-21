@@ -3092,7 +3092,7 @@ TYPED_TEST(preconditioners, multielimination_with_two_levels_and_an_inversion_mo
 }
 
 // The saddle point preconditioner solves with K = A(I1, I1) on the rows with a
-// stored diagonal I1, and with S = A(I2, I1) diag(K)^-1 A(I1, I2) on the others
+// nonzero diagonal I1, and with S = A(I2, I1) diag(K)^-1 A(I1, I2) on the others
 TYPED_TEST(preconditioners, saddle_point_solves_the_two_diagonal_blocks)
 {
     using T                  = typename TypeParam::value_type;

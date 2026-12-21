@@ -2757,9 +2757,10 @@ namespace rocalution
         {
             for(PtrType aj = this->mat_.row_offset[ai]; aj < this->mat_.row_offset[ai + 1]; ++aj)
             {
-                if(ai == this->mat_.col[aj])
+                if(ai == this->mat_.col[aj] && this->mat_.val[aj] != static_cast<ValueType>(0))
                 {
                     ++size;
+                    break;
                 }
             }
         }
@@ -2773,11 +2774,12 @@ namespace rocalution
 
             for(PtrType aj = this->mat_.row_offset[ai]; aj < this->mat_.row_offset[ai + 1]; ++aj)
             {
-                if(ai == this->mat_.col[aj])
+                if(ai == this->mat_.col[aj] && this->mat_.val[aj] != static_cast<ValueType>(0))
                 {
                     cast_perm->vec_[ai] = k_nz;
                     ++k_nz;
                     hit = true;
+                    break;
                 }
             }
 

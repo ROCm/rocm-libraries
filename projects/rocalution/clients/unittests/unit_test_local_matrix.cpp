@@ -2936,8 +2936,12 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
     for_each_type<RealTypes>([&](auto type) {
         using T = typename decltype(type)::type;
 
-        const Csr<T> ref
-            = filtered(pentadiagonal<T>(), [](int i, int j, T) { return !(i == j && i % 3 == 1); });
+        // Missing diagonals at 1 and 7, stored zeros at 4 and 10. BCSR padding
+        // can turn missing diagonals into stored zeros without changing the permutation.
+        const Csr<T> ref = filtered(
+            transformed(pentadiagonal<T>(),
+                        [](int i, int j, T v) { return i == j && (i == 4 || i == 10) ? T(0) : v; }),
+            [](int i, int j, T) { return i != j || (i != 1 && i != 7); });
 
         auto             A    = make(ref);
         int              size = 0;
@@ -2950,21 +2954,8 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
         expect_fallback_warning(log, "ZeroBlockPermutation", native(*A, "ZeroBlockPermutation"));
         EXPECT_EQ(backend_of(perm), backend_name(backend()));
 
-        // A stored zero counts as a diagonal entry, so BCSR blocks fill in every diagonal here
-        const std::vector<std::set<int>> stored = pattern_of(csr_of(*A));
-        std::vector<int>                 expected(ref.n);
-        int                              with_diagonal = 0;
-        for(int i = 0; i < ref.n; ++i)
-        {
-            with_diagonal += stored[i].count(i) > 0;
-        }
-        for(int i = 0, first = 0, last = with_diagonal; i < ref.n; ++i)
-        {
-            expected[i] = stored[i].count(i) > 0 ? first++ : last++;
-        }
-        EXPECT_EQ(with_diagonal, is(BCSR) ? ref.n : 8);
-        EXPECT_EQ(size, with_diagonal);
-        EXPECT_EQ(values_of(perm), expected);
+        EXPECT_EQ(size, 8);
+        EXPECT_EQ(values_of(perm), (std::vector<int>{0, 8, 1, 2, 9, 3, 4, 10, 5, 6, 11, 7}));
     });
 }
 
