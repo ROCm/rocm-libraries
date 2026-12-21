@@ -16,6 +16,7 @@ through register allocation. No GPU work is launched.
 
 import argparse
 import concurrent.futures
+import os
 import re
 import shlex
 import subprocess
@@ -158,6 +159,7 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
             text=True,
             timeout=300,
             check=False,
+            env={**os.environ, "CK_TILE_FMHA_BATCH_SIZE": "1"},
         )
         if result.returncode != 0:
             raise RuntimeError(f"{shlex.join(argv)} failed:\n{result.stdout}")
@@ -187,6 +189,7 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
             "-fsyntax-only",
             "-fno-color-diagnostics",
             "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+            "-DCK_TILE_VALIDATE_TDM_AFFINE=1",
             *("-D" + define for define in cls.defines),
             "-I" + str(cls.ck_build / "include"),
             "-I" + str(cls.ck_root / "include"),
@@ -351,6 +354,7 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
             "-mllvm",
             "-structurizecfg-skip-uniform-regions",
             "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+            "-DCK_TILE_VALIDATE_TDM_AFFINE=1",
             *("-D" + define for define in filtered_defines),
             "-I" + str(self.ck_build / "include"),
             "-I" + str(self.ck_root / "include"),

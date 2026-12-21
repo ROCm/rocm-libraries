@@ -99,6 +99,7 @@ endif()
 
 string(REPLACE ";" "," FMHA_FWD_APIS "${FMHA_FWD_ENABLE_APIS}")
 include(${CMAKE_CURRENT_LIST_DIR}/cmake/fmha_fwd_source_flags.cmake)
+set(FMHA_BATCH_SIZE 16 CACHE STRING "Number of sibling FMHA kernels compiled per generated source file")
 set(FMHA_FWD_CODEGEN_RECEIPT 0 CACHE STRING "Codegen receipt for FMHA forward instances")
 set(FMHA_BWD_CODEGEN_RECEIPT 3 CACHE STRING "Codegen receipt for FMHA backward instances")
 set(FMHA_FWD_CODE_GEN_COMMON_ARGS
@@ -156,7 +157,8 @@ endif()
 
 # generate a list of kernels, but not actually emit files at config sta
 execute_process(
-  COMMAND ${Python3_EXECUTABLE} ${FMHA_FWD_CODE_GEN_COMMON_ARGS}
+  COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=${FMHA_BATCH_SIZE}
+          ${Python3_EXECUTABLE} ${FMHA_FWD_CODE_GEN_COMMON_ARGS}
   --list_blobs ${CMAKE_CURRENT_BINARY_DIR}/fwd_blob_list.txt
   RESULT_VARIABLE ret
 )
@@ -165,7 +167,8 @@ if(ret AND NOT ret EQUAL 0)
 endif()
 
 execute_process(
-  COMMAND ${Python3_EXECUTABLE} ${FMHA_BWD_CODE_GEN_COMMON_ARGS}
+  COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=${FMHA_BATCH_SIZE}
+          ${Python3_EXECUTABLE} ${FMHA_BWD_CODE_GEN_COMMON_ARGS}
   --list_blobs ${CMAKE_CURRENT_BINARY_DIR}/bwd_blob_list.txt
   RESULT_VARIABLE ret
 )
@@ -180,7 +183,8 @@ file(STRINGS ${CMAKE_CURRENT_BINARY_DIR}/bwd_blob_list.txt FMHA_BWD_GEN_BLOBS)
 
 add_custom_command(
   OUTPUT ${FMHA_FWD_GEN_BLOBS}
-  COMMAND ${Python3_EXECUTABLE} ${FMHA_FWD_CODE_GEN_COMMON_ARGS}
+  COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=${FMHA_BATCH_SIZE}
+          ${Python3_EXECUTABLE} ${FMHA_FWD_CODE_GEN_COMMON_ARGS}
   --output_dir ${CMAKE_CURRENT_BINARY_DIR}
   DEPENDS ${CODE_GEN_SCRIPTS}
   COMMENT "Generate CK Tile FMHA FWD kernels"
@@ -189,7 +193,8 @@ add_custom_command(
 
 add_custom_command(
   OUTPUT ${FMHA_BWD_GEN_BLOBS}
-  COMMAND ${Python3_EXECUTABLE} ${FMHA_BWD_CODE_GEN_COMMON_ARGS}
+  COMMAND ${CMAKE_COMMAND} -E env CK_TILE_FMHA_BATCH_SIZE=${FMHA_BATCH_SIZE}
+          ${Python3_EXECUTABLE} ${FMHA_BWD_CODE_GEN_COMMON_ARGS}
   --output_dir ${CMAKE_CURRENT_BINARY_DIR}
   DEPENDS ${CODE_GEN_SCRIPTS}
   COMMENT "Generate CK Tile FMHA BWD kernels"

@@ -83,7 +83,10 @@ def _run_generate(target, output_dir, optdim="64,128"):
         "--output_dir",
         str(output_dir),
     ]
-    return subprocess.run(cmd, cwd=_FMHA_EX, capture_output=True, text=True)
+    return subprocess.run(
+        cmd, cwd=_FMHA_EX, capture_output=True, text=True,
+        env={**os.environ, "CK_TILE_FMHA_BATCH_SIZE": "1"},
+    )
 
 
 def _decode_instances(output_dir):
