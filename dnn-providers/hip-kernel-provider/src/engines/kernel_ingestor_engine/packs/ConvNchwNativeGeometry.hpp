@@ -17,8 +17,8 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 
 /// @file ConvNchwNativeGeometry.hpp
-/// The label layer of the label-carried direct conv instances of the gfx950 conv AOT
-/// engines (native NCHW in ConvNchwNativeFwdGeometry.hpp and
+/// The label layer of the label-carried direct conv instances of the gfx950/gfx942 conv
+/// AOT engines (native NCHW in ConvNchwNativeFwdGeometry.hpp and
 /// ConvNchwNativeDgradGeometry.hpp).
 ///
 /// Such an instance's descriptor names the kernel by its rocKE KernelIdentity label

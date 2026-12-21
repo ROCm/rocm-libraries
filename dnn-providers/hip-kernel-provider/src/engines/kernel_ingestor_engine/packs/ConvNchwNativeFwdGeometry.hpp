@@ -16,11 +16,11 @@
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 
 /// @file ConvNchwNativeFwdGeometry.hpp
-/// Native-NCHW direct conv forward instances of the gfx950 conv AOT engines: rocKE's
-/// direct_nchw_* kernels (rocke/library/kernels/common/conv_direct_nchw_*.py), which read
-/// X and write Y in NCHW as the graph holds them. Only the filter is staged per call (KCYX
-/// to KRSC through the engines' NCHW transposes, zero-padded where a c_mask binary needs
-/// it).
+/// Native-NCHW direct conv forward instances of the gfx950/gfx942 conv AOT engines:
+/// rocKE's direct_nchw_* kernels (rocke/library/kernels/common/conv_direct_nchw_*.py),
+/// which read X and write Y in NCHW as the graph holds them. Only the filter is staged per
+/// call (KCYX to KRSC through the engines' NCHW transposes, zero-padded where a c_mask
+/// binary needs it).
 ///
 /// The label layer (ConvNchwNativeGeometry.hpp) parses the instance's rocKE label; this
 /// header restates, per forward family, the rules rocKE's plan_for
