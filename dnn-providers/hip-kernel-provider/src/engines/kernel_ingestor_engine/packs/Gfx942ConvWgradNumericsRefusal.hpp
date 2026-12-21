@@ -24,9 +24,12 @@ namespace hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad_numeric
 /// element outside the 16-bit tolerance of a float64 reference. Which kernels miss it
 /// depends on their accumulation order, so the refusal is per problem and kernel:
 /// Gfx942ConvWgradNumericsRefusalIds.inc lists {"problem key", "kernel id"} pairs measured
-/// to miss that tolerance, or to pass it with too small a margin, on the validation input
-/// (written by a script from validation sweeps; regenerate, do not edit). An empty list
-/// refuses nothing.
+/// to miss that tolerance, or to pass it with too small a margin, on the validation input.
+/// The list is taken from gfx942 validation sweeps run outside this repository (no
+/// generator ships here): replace it from a new sweep rather than edit rows by hand. It
+/// covers only the problems swept; a neighbouring shape on the same long-reduction path is
+/// not refused (a rule-based gate on the reduction is a follow-up). An empty list refuses
+/// nothing.
 struct Entry
 {
     const char* problem;
