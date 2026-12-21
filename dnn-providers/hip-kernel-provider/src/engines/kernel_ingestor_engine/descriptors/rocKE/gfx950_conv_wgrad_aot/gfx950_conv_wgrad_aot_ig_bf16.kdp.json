@@ -90,7 +90,9 @@
             "taps",
             "reduce_ws_replicas"
           ],
-          "matcher_only_fields": [],
+          "matcher_only_fields": [
+            "atomic_16bit_split_k"
+          ],
           "bindings": {
             "dtype": {
               "field": "dtype"
