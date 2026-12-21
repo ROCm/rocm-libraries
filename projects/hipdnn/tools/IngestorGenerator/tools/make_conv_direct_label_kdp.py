@@ -150,7 +150,9 @@ def main(argv=None) -> int:
         for e in mine:
             md = e["metadata"]
             spec_dict = {k: md[k] for k in _native.SPEC_FIELDS}
-            digest = hashlib.sha1(e["label"].encode()).hexdigest()[:20]
+            digest = hashlib.sha1(
+                e["label"].encode(), usedforsecurity=False
+            ).hexdigest()[:20]
             body = {
                 "version": "1.1" if rr else "1.0",
                 # a forward label in the dgrad bundle is also a kernel of the forward one

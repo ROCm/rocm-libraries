@@ -223,7 +223,7 @@ def main(argv=None) -> int:
         md = entry["metadata"]
         label = entry["key"]
         spec_dict = {name: md[name] for name in _native.SPEC_FIELDS}
-        digest = hashlib.sha1(label.encode()).hexdigest()[:20]
+        digest = hashlib.sha1(label.encode(), usedforsecurity=False).hexdigest()[:20]
         body = {
             "version": "1.1" if entry["launches"] else "1.0",
             "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label)),
