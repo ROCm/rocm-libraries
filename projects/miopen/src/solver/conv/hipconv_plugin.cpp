@@ -226,6 +226,8 @@ hipError_t HipConvPlugin::Launch(hipconv::ConvKernelHandle kernel,
     return status;
 }
 
+std::string HipConvPlugin::LastError() const { return last_error(); }
+
 } // namespace conv
 } // namespace solver
 } // namespace miopen
