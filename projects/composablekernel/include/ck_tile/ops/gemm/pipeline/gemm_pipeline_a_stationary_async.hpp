@@ -74,6 +74,10 @@ struct GemmPipelineAStationaryAsync : public GemmPipelineAStationaryBase<Problem
     // The weight loads and E stores issue in WMMA group IssueGroup of a K step; one store
     // instruction's 32 lanes cover RowsPerStore whole rows (RowUnits a power of two: XOR swizzle).
     static_assert(MT > IssueGroup && RowUnits * RowsPerStore == 32);
+    // The only geometry tested. Another one changes how many async copies a lane has in flight
+    // (AChunks A loads, Stores E stores), which the ASYNCcnt waits depend on.
+    static_assert(kMPerBlock == 256 && kNPerWave == 64 && kWaves == 8 && Base::kRowGroups == 2,
+                  "only the 256 x K x 64 tile with 8 waves in 2 row groups is tested");
 
     CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
     {
