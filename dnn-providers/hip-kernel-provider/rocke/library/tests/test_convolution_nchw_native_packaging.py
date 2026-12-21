@@ -110,7 +110,7 @@ def test_split_reduce_refusals(fwd, dgrad):
     assert reason(fwd) == (False, "only a split-C instance has a split reduction")
     assert reason(dgrad) == (
         False,
-        "only a native forward kernel has a split-C reduction",
+        "only a native forward or a flex kernel has a split-C reduction",
     )
     assert reason(fwd.replace("-gfx950-", "-gfx942-"))[0] is False
 
