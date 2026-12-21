@@ -41,6 +41,7 @@
 #include <rocprim/types.hpp>
 
 // std library
+#include <algorithm>
 #include <unordered_set>
 #include <vector>
 
@@ -952,4 +953,257 @@ TEST(RocprimDeviceTopkTests, TopkLargeSizesUnstable)
                           use_indirect_iterator,
                           size_in_type,
                           size_out_type>(debug_synchronous);
+}
+
+// Last-block histogram TopK tests
+//
+// In the AIR path (Stable = false) every block adds its counts to a global histogram, and the
+// last block to finish reads it to choose the pivot bin. Without device-scope fences around this
+// handoff, the last block could read a short count, which gives a wrong result and writes past
+// the K-th output element.
+//
+// The k + 1 smallest keys are spread over the first-pass bins 64..254 and k = size / 2 - 1, so
+// the result must be exactly those keys without the largest one, and a short count in any of
+// those bins writes past K, which a guard region after the K output elements catches. With 256
+// bins and 256 threads per block, thread b merges bin b, so these bins are merged by every thread
+// outside the first wave. Thread 0 counts the block as finished, and without the fences its wave
+// had already waited for its own adds, so only the other waves' adds could be missed.
+//
+// The race is rare. It is far more likely when several streams each run calls back to back with
+// nothing else in between, so the test runs bursts of calls on several streams and checks the
+// results on the device after each burst. Without the fences, almost every run of these tests
+// failed on MI350X (gfx950).
+
+namespace
+{
+
+// Small key j: top byte 64 + j % 191, so first-pass bin 64..254 with 8 radix bits, and j in the
+// low bits, so that j can be recovered from the key.
+__host__ __device__
+inline unsigned int last_block_histogram_small_key(const unsigned int j)
+{
+    return ((64u + j % 191u) << 24) | j;
+}
+
+// Checks one result. Each of the first k keys must be a distinct small key other than the largest
+// one, and with values, the value of key j must be its position 2 * j. Nothing may be written to
+// the guard_size elements after them. Counts the elements written past K in errors[0], and the
+// wrong ones in errors[1].
+template<bool with_values>
+__global__
+void check_last_block_histogram_result(const unsigned int* keys_output,
+                                       const unsigned int* values_output,
+                                       const size_t        k,
+                                       const size_t        guard_size,
+                                       const unsigned int  largest_small_key,
+                                       unsigned int*       seen,
+                                       unsigned int*       errors)
+{
+    const size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+    if(i >= k + guard_size)
+    {
+        return;
+    }
+    if(i >= k)
+    {
+        if(keys_output[i] != 0xFFFFFFFF || (with_values && values_output[i] != 0xFFFFFFFF))
+        {
+            atomicAdd(&errors[0], 1u);
+        }
+        return;
+    }
+    const unsigned int key = keys_output[i];
+    const unsigned int j   = key & 0x00FFFFFF;
+    bool ok = j <= k && key == last_block_histogram_small_key(j) && key != largest_small_key;
+    if(ok)
+    {
+        const unsigned int bit = 1u << (j % 32);
+        ok                     = (atomicOr(&seen[j / 32], bit) & bit) == 0;
+    }
+    if(ok && with_values)
+    {
+        ok = values_output[i] == 2 * j;
+    }
+    if(!ok)
+    {
+        atomicAdd(&errors[1], 1u);
+    }
+}
+
+} // namespace
+
+template<bool with_values>
+void topk_last_block_histogram_test()
+{
+    using key_type                          = unsigned int;
+    using value_type                        = unsigned int;
+    using config                            = rocprim::default_config;
+    constexpr bool         descending       = false;
+    constexpr bool         ordered          = false;
+    constexpr bool         deterministic    = false;
+    constexpr bool         stable           = false;
+    constexpr size_t       size             = size_t{1} << 20;
+    constexpr size_t       k                = size / 2 - 1;
+    constexpr size_t       guard_size       = 1024;
+    constexpr size_t       output_size      = k + guard_size;
+    constexpr size_t       seen_size        = (k + 1 + 31) / 32;
+    constexpr unsigned int streams          = 4;
+    constexpr unsigned int calls_per_stream = 4; // Back to back in each burst
+    constexpr unsigned int calls_per_burst  = streams * calls_per_stream;
+    constexpr unsigned int bursts           = 1024;
+    constexpr unsigned int calls            = bursts * calls_per_burst;
+
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    // Even positions hold the k + 1 small keys, odd positions hold larger keys (top byte 0xFF,
+    // first-pass bin 255). Each value is the position of its key.
+    std::vector<key_type>   keys(size);
+    std::vector<value_type> values(size);
+    key_type                largest_small_key = 0;
+    for(size_t i = 0; i < size; ++i)
+    {
+        const auto j = static_cast<unsigned int>(i / 2);
+        keys[i]      = i % 2 == 0 ? last_block_histogram_small_key(j) : (0xFF000000u | j);
+        values[i]    = static_cast<value_type>(i);
+        if(i % 2 == 0)
+        {
+            largest_small_key = std::max(largest_small_key, keys[i]);
+        }
+    }
+    common::device_ptr<key_type>   d_keys_input(keys);
+    common::device_ptr<value_type> d_values_input(values);
+
+    auto run_topk = [&](void*       d_temp_storage,
+                        size_t&     temp_storage_size_bytes,
+                        key_type*   d_keys_output,
+                        value_type* d_values_output,
+                        hipStream_t stream)
+    {
+        if constexpr(with_values)
+        {
+            return rocprim::topk_pairs<config, descending, ordered, deterministic, stable>(
+                d_temp_storage,
+                temp_storage_size_bytes,
+                d_keys_input.get(),
+                d_keys_output,
+                d_values_input.get(),
+                d_values_output,
+                size,
+                k,
+                rocprim::identity_decomposer{},
+                stream,
+                false);
+        }
+        else
+        {
+            (void)d_values_output;
+            return rocprim::topk<config, descending, ordered, deterministic, stable>(
+                d_temp_storage,
+                temp_storage_size_bytes,
+                d_keys_input.get(),
+                d_keys_output,
+                size,
+                k,
+                rocprim::identity_decomposer{},
+                stream,
+                false);
+        }
+    };
+
+    size_t temp_storage_size_bytes;
+    HIP_CHECK(run_topk(nullptr, temp_storage_size_bytes, nullptr, nullptr, hipStream_t{0}));
+    ASSERT_GT(temp_storage_size_bytes, 0);
+    const size_t temp_storage_stride = (temp_storage_size_bytes + 255) / 256 * 256;
+
+    // Each call of a burst has its own temporary storage and output
+    common::device_ptr<unsigned char> d_temp_storage(calls_per_burst * temp_storage_stride);
+    common::device_ptr<key_type>      d_keys_output(calls_per_burst * output_size);
+    common::device_ptr<value_type> d_values_output(with_values ? calls_per_burst * output_size : 1);
+    common::device_ptr<unsigned int> d_seen(calls_per_burst * seen_size);
+    common::device_ptr<unsigned int> d_errors(2 * calls);
+    d_errors.memset(0, 0, 2 * calls * sizeof(unsigned int));
+
+    std::vector<hipStream_t> stream_list(streams);
+    for(auto& stream : stream_list)
+    {
+        HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+    }
+
+    for(unsigned int burst = 0; burst < bursts; ++burst)
+    {
+        // Run the calls of the burst, with nothing else in between
+        for(unsigned int c = 0; c < calls_per_burst; ++c)
+        {
+            HIP_CHECK(hipMemsetAsync(d_keys_output.get() + c * output_size,
+                                     0xFF,
+                                     output_size * sizeof(key_type),
+                                     stream_list[c % streams]));
+            if constexpr(with_values)
+            {
+                HIP_CHECK(hipMemsetAsync(d_values_output.get() + c * output_size,
+                                         0xFF,
+                                         output_size * sizeof(value_type),
+                                         stream_list[c % streams]));
+            }
+        }
+        for(unsigned int c = 0; c < calls_per_burst; ++c)
+        {
+            size_t bytes = temp_storage_size_bytes;
+            HIP_CHECK(run_topk(d_temp_storage.get() + c * temp_storage_stride,
+                               bytes,
+                               d_keys_output.get() + c * output_size,
+                               d_values_output.get() + (with_values ? c * output_size : 0),
+                               stream_list[c % streams]));
+        }
+        HIP_CHECK(hipGetLastError());
+        HIP_CHECK(hipDeviceSynchronize());
+
+        // Then check their results
+        for(unsigned int c = 0; c < calls_per_burst; ++c)
+        {
+            HIP_CHECK(hipMemsetAsync(d_seen.get() + c * seen_size,
+                                     0,
+                                     seen_size * sizeof(unsigned int),
+                                     stream_list[0]));
+            check_last_block_histogram_result<with_values>
+                <<<dim3((output_size + 255) / 256), dim3(256), 0, stream_list[0]>>>(
+                    d_keys_output.get() + c * output_size,
+                    d_values_output.get() + (with_values ? c * output_size : 0),
+                    k,
+                    guard_size,
+                    largest_small_key,
+                    d_seen.get() + c * seen_size,
+                    d_errors.get() + 2 * (burst * calls_per_burst + c));
+        }
+        HIP_CHECK(hipGetLastError());
+        HIP_CHECK(hipDeviceSynchronize());
+    }
+
+    for(auto& stream : stream_list)
+    {
+        HIP_CHECK(hipStreamDestroy(stream));
+    }
+
+    const auto   errors       = d_errors.load();
+    unsigned int calls_past_k = 0;
+    unsigned int calls_wrong  = 0;
+    for(unsigned int c = 0; c < calls; ++c)
+    {
+        calls_past_k += errors[2 * c] != 0;
+        calls_wrong += errors[2 * c + 1] != 0;
+    }
+    EXPECT_EQ(calls_past_k, 0u) << "calls that wrote past K, out of " << calls;
+    EXPECT_EQ(calls_wrong, 0u) << "calls with a wrong result, out of " << calls;
+}
+
+TEST(RocprimDeviceTopkTests, TopkLastBlockHistogram)
+{
+    topk_last_block_histogram_test<false>();
+}
+
+TEST(RocprimDeviceTopkTests, TopkPairsLastBlockHistogram)
+{
+    topk_last_block_histogram_test<true>();
 }

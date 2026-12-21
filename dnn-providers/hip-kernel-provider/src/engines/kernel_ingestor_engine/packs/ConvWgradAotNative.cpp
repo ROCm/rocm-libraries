@@ -485,16 +485,30 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         return std::nullopt;
     }
     // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
-    // into the 16-bit dW with packed atomics, rounding dW once per split. It is served on
-    // every layout alike: an NCHW operand runs through an exact NHWC copy, so the arithmetic
-    // and the rounding are those of the NHWC graph. Its error depends on the split degree
-    // alone, which the split-K resolver caps (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), not on the
-    // reduction length N*Ho*Wo. Measured on gfx950 against an fp64 sum, fp16 and bf16, NHWC
-    // and NCHW alike: at the capped degree 64 the largest error stays 2-5 ulp of the exact
-    // value from N*Ho*Wo = 25k to 800k; stride-2 shapes at degree ~50 reach ~20 ulp (99th
-    // percentile ~8); a plan that rounds once stays within 0.5 ulp. The
-    // atomic_16bit_split_k=0 pin drops these instances on every layout. Batch slices do not
-    // take them (wgrad::batchSplitPlan).
+    // into the 16-bit dW with packed atomics, rounding dW once per split. On a long reduction
+    // the split-K resolver runs it at the degree cap (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), and dW
+    // then misses torch.testing.assert_close's default 16-bit tolerance that a plan rounding
+    // the fp32 sum once meets (IntegrationGpuGfx950ConvWgrad.
+    // PackedAtomicSplitKErrorStaysWithinTheDegreeCap measures both on gfx950). The error is
+    // that of the arithmetic, not of the layout: an NCHW operand runs through an exact NHWC
+    // copy. The paths this engine serves beyond plain NHWC graphs (NCHW operands through
+    // their NHWC copies here, batch slices in wgrad::batchSplitPlan) take only the
+    // instances that round once. A full-window NCHW graph is matched as its 1x1 NHWC view
+    // (no copies, a reduction over N alone) and is served as that NHWC problem. Plain NHWC
+    // graphs keep the staging base's serving set unchanged: gating every layout (on the
+    // degree, or on the reduction length) would drop serving coverage the base ships and
+    // belongs with the base engine's split-K policy. The atomic_16bit_split_k=0 pin drops
+    // these instances on every layout.
+    const bool nchw
+        = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
+              return layout == conv_aot::Layout::NCHW;
+          });
+    const bool packedAtomic
+        = prepared.instance->implicit && wgrad::usesPacked16BitAtomic(*prepared.instance->implicit);
+    if(nchw && packedAtomic)
+    {
+        return std::nullopt;
+    }
     auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
     // A batch past the i32 kernel ABI: the instance's plan on its batch slices.
     const auto sliceImages = wgrad::batchSliceImages(matched.problem);
@@ -1027,7 +1041,10 @@ const ConvWgradDispatchHandler& dispatchHandler()
 /// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
 /// 3x3 stride-1 dilation-1 ungrouped problems of any layout (an NCHW graph runs the same
 /// instances on its NHWC copies); every other serving instance is a candidate and the
-/// ranker chooses.
+/// ranker chooses. Scope and key read the matched problem, so a full-window graph (matchProblem's
+/// view) is keyed as the 1x1 problem it runs, and an entry of its 3x3 extents does not
+/// apply to it: the view runs other arithmetic (a 1x1 conv over C*H*W channels, reducing
+/// over N alone) than the 3x3 problems the table's entries were measured on.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)

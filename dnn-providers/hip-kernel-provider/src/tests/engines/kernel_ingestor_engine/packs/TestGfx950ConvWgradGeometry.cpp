@@ -207,8 +207,9 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
     EXPECT_GT(packedAtomic, 0U) << "no single-stage split-K instance in the catalog";
 }
 
-// batchSliceImages restates deriveGeometry's i32 limits per image: every slice size it
-// returns must derive, or the slicer would quietly serve nothing.
+// batchSliceImages sizes its slices from one image's tensorBytes: every problem past the
+// i32 ABI whose one image fits is sliced, and every slice size it returns derives. A slicer
+// whose per-image size drifts from deriveGeometry's refuses some of them and fails here.
 TEST(TestGfx950ConvWgradGeometry, EverySliceSizeDerives)
 {
     size_t sliced = 0;
@@ -223,7 +224,14 @@ TEST(TestGfx950ConvWgradGeometry, EverySliceSizeDerives)
                     for(const int64_t stride : {1, 2})
                     {
                         const wgrad::Problem p{n, hw, hw, c, k, 3, 3, stride, stride, 1, 1};
+                        auto one = p;
+                        one.n = 1;
+                        // Past the ABI as a whole while one image fits: sliced, always.
+                        const bool sliceable
+                            = !wgrad::deriveGeometry(p) && wgrad::deriveGeometry(one);
                         const auto images = wgrad::batchSliceImages(p);
+                        EXPECT_EQ(images.has_value(), sliceable)
+                            << n << " " << hw << " " << c << " " << k << " " << stride;
                         if(!images)
                         {
                             continue;
@@ -1316,6 +1324,47 @@ TEST(TestGfx950ConvWgradGeometry, LaunchBuffersAreCheckedBeforeAnyLaunch)
     }
     EXPECT_TRUE(wgrad::launchBuffersError(
         good, bytes, true, std::numeric_limits<uintptr_t>::max() - 31, 2048));
+}
+
+// The degree the split-K resolver runs every shipped single-stage split-K instance (packed
+// 16-bit atomics into dW) at on the shapes of
+// IntegrationGpuGfx950ConvWgrad.PackedAtomicSplitKErrorStaysWithinTheDegreeCap (its
+// longReductionProblem and stride2LongReductionProblem): at or near the cap, so the error
+// that test measures is the one the cap bounds.
+TEST(TestGfx950ConvWgradGeometry, PackedAtomicDegreeOfTheErrorCases)
+{
+    const std::array<wgrad::Problem, 2> shapes{{
+        {32, 28, 28, 16, 16, 3, 3, 1, 1, 1, 1},
+        {64, 56, 56, 16, 16, 3, 3, 2, 2, 1, 1},
+    }};
+    for(const char* dtype : {"fp16", "bf16"})
+    {
+        for(const auto& p : shapes)
+        {
+            size_t served = 0;
+            size_t atCap = 0;
+            for(const auto& entry : catalog::catalog(dtype))
+            {
+                if(entry.isHelper() || !entry.instance->implicit
+                   || !wgrad::usesPacked16BitAtomic(*entry.instance->implicit))
+                {
+                    continue;
+                }
+                const auto plan = wgrad::instancePlan(p, *entry.instance);
+                if(!plan)
+                {
+                    continue;
+                }
+                ++served;
+                EXPECT_GE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K * 3 / 4)
+                    << dtype << " " << describe(p) << " " << entry.text("instance_id");
+                EXPECT_LE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K);
+                atCap += plan->splitK == wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K ? 1 : 0;
+            }
+            EXPECT_GT(served, 0U) << dtype << " " << describe(p);
+            EXPECT_GT(atCap * 2, served) << dtype << " " << describe(p);
+        }
+    }
 }
 
 } // namespace
