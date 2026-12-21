@@ -34,7 +34,7 @@
  * platform/python/rocke/portable_ir/src/abi.py; then update the pin. The fwd
  * spec's pin lives in conv_direct_dw_dgrad_host.cpp. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_dgrad_spec_t) == 128 && ROCKE_ABI_VERSION >= 22,
+static_assert(sizeof(rocke_direct_nchw_dgrad_spec_t) == 136 && ROCKE_ABI_VERSION >= 39,
               "rocke_direct_nchw_dgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 168 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_wgrad_spec_t changed size: bump ROCKE_ABI_VERSION");

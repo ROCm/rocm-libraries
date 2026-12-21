@@ -253,8 +253,11 @@ extern "C" {
  * 38: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained
  *     out_nchw at their end (after dtl), and rocke_cshuffle_epilogue_t gained
  *     m_major_vec and m_major_x at its end (after no_alias), which changes
- *     their sizes. */
-#define ROCKE_ABI_VERSION 38
+ *     their sizes.
+ * 39: rocke_direct_nchw_dgrad_spec_t gained tap_gemm, tg_ng and tg_kchunks at
+ *     its end (after w_kcyx), which changes its size;
+ *     rocke_nchw_subsample_spec_t and rocke_nchw_scatter_spec_t are new. */
+#define ROCKE_ABI_VERSION 39
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
