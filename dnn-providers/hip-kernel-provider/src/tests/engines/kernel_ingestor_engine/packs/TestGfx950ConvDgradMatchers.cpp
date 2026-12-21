@@ -974,6 +974,28 @@ TEST(TestGfx950ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
     ASSERT_EQ(knobs.size(), 49U);
     const auto catalogPacks = shipped::catalogShardPackIds("gfx950", "gfx950_conv_dgrad_aot");
     ASSERT_FALSE(catalogPacks.empty());
+    // Per dtype, in served-matrix order: whether each catalog instance's kernel id is in the
+    // cold-refusal table.
+    const auto kernelIds = shipped::catalogKernelIdsByInstance("gfx950", "gfx950_conv_dgrad_aot");
+    const auto& refused
+        = hip_kernel_provider::kernel_ingestor_engine::conv_cold_refusal::refusedIds();
+    std::map<std::string, std::vector<bool>> refusedByDtype;
+    for(const auto& instance : vectors::catalogInstances())
+    {
+        const std::string_view fields = instance.fields;
+        const std::string_view key = "instance_id=";
+        auto begin = fields.find(key);
+        bool isRefused = false;
+        if(begin != std::string_view::npos)
+        {
+            begin += key.size();
+            const auto end = fields.find(';', begin);
+            const auto found = kernelIds.find(std::string(fields.substr(
+                begin, end == std::string_view::npos ? std::string_view::npos : end - begin)));
+            isRefused = found != kernelIds.end() && refused.count(found->second) != 0;
+        }
+        refusedByDtype[instance.dtype].push_back(isRefused);
+    }
 
     // Each served-matrix problem a graph can state, in its own dtype: the candidate set is
     // what the real matchers, the shipped metadata (with its KMD defaults) and the helper
@@ -997,7 +1019,8 @@ TEST(TestGfx950ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
         const auto shipped = manager->unsortedCatalog(fixture.context());
         // The served matrix counts the catalog shards; the label-carried packs add to them.
         // On 3x3 stride-1 graphs the candidate filter also drops the cold-refusal table's
-        // ids, so the catalog share can fall short of the matrix by at most that table.
+        // ids, so the catalog share can fall short of the matrix by the refused ids among
+        // this graph's served catalog instances.
         const auto fromCatalog = static_cast<size_t>(
             std::count_if(shipped.entries.begin(), shipped.entries.end(), [&](const auto* kernel) {
                 return catalogPacks.count(kernel->packId) != 0;
@@ -1005,13 +1028,17 @@ TEST(TestGfx950ConvDgradCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
         const bool refusalScope = shape.y == 3 && shape.x == 3 && shape.sH == 1 && shape.sW == 1
                                   && shape.dH == 1 && shape.dW == 1;
         EXPECT_LE(fromCatalog, expected) << shape;
-        EXPECT_GE(fromCatalog
-                      + (refusalScope ? hip_kernel_provider::kernel_ingestor_engine::
-                                            conv_cold_refusal::refusedIds()
-                                                .size()
-                                      : size_t{0}),
-                  expected)
-            << shape;
+        size_t refusedServed = 0;
+        if(refusalScope)
+        {
+            const auto& flags = refusedByDtype[dtypeName];
+            const std::string_view served = row.served;
+            for(size_t i = 0; i < served.size() && i < flags.size(); ++i)
+            {
+                refusedServed += (served[i] == '1' && flags[i]) ? 1 : 0;
+            }
+        }
+        EXPECT_GE(fromCatalog + refusedServed, expected) << shape;
         std::set<std::vector<int64_t>> tuples;
         for(const auto& kernel : shipped.entries)
         {

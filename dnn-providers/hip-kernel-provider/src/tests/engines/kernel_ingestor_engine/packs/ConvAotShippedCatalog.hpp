@@ -137,6 +137,44 @@ inline std::set<hipdnn_plugin_sdk::ingestor::DescriptorId>
     return ids;
 }
 
+/// The kernel id of every catalog-shard kernel (see catalogShardPackIds) of folder
+/// rocKE/@p bundleFolder of the @p arch shard, keyed by its instance_id. Empty when the
+/// bundle is not staged.
+inline std::map<std::string, std::string>
+    catalogKernelIdsByInstance(const std::string& arch, const std::string& bundleFolder)
+{
+    std::map<std::string, std::string> ids;
+    const auto shard = packedShard(arch, bundleFolder);
+    if(shard.empty())
+    {
+        return ids;
+    }
+    std::error_code error;
+    for(const auto& file :
+        std::filesystem::recursive_directory_iterator(shard / "rocKE" / bundleFolder, error))
+    {
+        const auto name = file.path().filename().string();
+        const bool catalogShard = name.rfind(bundleFolder + "_fp16_", 0) == 0
+                                  || name.rfind(bundleFolder + "_bf16_", 0) == 0;
+        if(!catalogShard || file.path().extension() != ".json")
+        {
+            continue;
+        }
+        std::ifstream stream(file.path());
+        const auto document = nlohmann::json::parse(stream);
+        for(const auto& kernel : document.value("kernelDescriptors", nlohmann::json::array()))
+        {
+            const auto metadata = kernel.find("metadata");
+            if(metadata != kernel.end() && metadata->contains("instance_id"))
+            {
+                ids[metadata->at("instance_id").get<std::string>()]
+                    = kernel.at("id").get<std::string>();
+            }
+        }
+    }
+    return ids;
+}
+
 /// Why a shipped-catalog test skips when the bundle is not staged.
 inline std::string notStaged(const std::string& arch, std::string_view engineName)
 {
