@@ -132,10 +132,13 @@ def test_the_gfx942_packs_regenerate_from_their_labels(
         str(shipped / split_udd),
     ]
     assert tool.main(argv) == 0
+    # The tool writes the catalogs into the bundle's DVC folder (artifacts/); the
+    # gfx942 ones are still committed beside the bundle's other descriptors.
+    written = bundle / "artifacts"
     for pack in packs:
-        assert (bundle / pack.name).read_bytes() == pack.read_bytes(), pack.name
-    assert sorted(bundle.glob(f"{slug}_nchw_native*.kdp.json")) == [
-        bundle / pack.name for pack in packs
+        assert (written / pack.name).read_bytes() == pack.read_bytes(), pack.name
+    assert sorted(written.glob(f"{slug}_nchw_native*.kdp.json")) == [
+        written / pack.name for pack in packs
     ]
 
 

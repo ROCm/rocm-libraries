@@ -82,7 +82,8 @@ def test_label_refused_when_the_spec_does_not_validate(fwd, monkeypatch):
 @pytest.mark.parametrize(
     "fields, arch, reason",
     [
-        ({}, "gfx942", "native-NCHW instances are packaged for gfx950"),
+        ({}, "gfx1250", "native-NCHW instances are packaged for"),
+        ({}, "gfx942", "arch 'gfx950' is not 'gfx942'"),
         (dict(layout="NHWC"), "gfx950", "layout 'NHWC' / kernel_family 2 is not"),
         (dict(kernel_family=1), "gfx950", "layout 'NCHW' / kernel_family 1 is not"),
         (dict(dtype="bf16"), "gfx950", "dtype 'bf16' / wave size 64 disagree"),
