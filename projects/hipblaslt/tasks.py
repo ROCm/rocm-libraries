@@ -100,7 +100,9 @@ def _setup_msvc_env():
         return
     result = subprocess.run(
         f'"{vcvarsall}" amd64 && set',
-        capture_output=True, text=True, encoding="mbcs", errors="replace", shell=True,
+        # The shell is needed to run the batch file and then `set`; the command is built
+        # only from the vcvarsall.bat path found above, not from user input.
+        capture_output=True, text=True, encoding="mbcs", errors="replace", shell=True,  # nosec B602
     )
     original_lib = os.environ.get("LIB", "")
     for line in result.stdout.splitlines():
@@ -170,7 +172,8 @@ def _setup_clang_shims(build_subdir: Path):
 def _rmtree(path: Path):
     """Remove a directory tree, handling read-only files on Windows."""
     def _on_error(func, path, _exc):
-        os.chmod(path, 0o666)
+        # Clears the read-only bit so the file can be deleted on the next line.
+        os.chmod(path, 0o666)  # nosec B103
         func(path)
     shutil.rmtree(path, onexc=_on_error)
 
