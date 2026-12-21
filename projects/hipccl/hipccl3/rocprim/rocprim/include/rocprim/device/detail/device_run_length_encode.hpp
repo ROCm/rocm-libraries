@@ -92,23 +92,17 @@ ROCPRIM_KERNEL ROCPRIM_LAUNCH_BOUNDS(ROCPRIM_DEFAULT_MAX_BLOCK_SIZE) void
 template<typename OffsetType, typename CountType>
 using offset_count_pair_type_t = ::rocprim::tuple<OffsetType, CountType>;
 
-/// \brief Derives the offset and count types from an output iterator.
-template<typename OffsetCountOutputIterator>
-struct derive_counter_type
-{
-    // The value type of an iterator can be void, so we may need to derive
-    // it from the reference type.
-    using stored_type = ::rocprim::detail::value_type_or_reference_t<OffsetCountOutputIterator>;
+// Derives the offset and count types:
+// * small integral types are promoted to int, larger ones kept as is;
+// * all other types are mapped to size_t.
+template<typename Iterator, typename StoredType = ::rocprim::detail::value_type_or_reference_t<Iterator>, bool IsIntegral = ::rocprim::is_integral<StoredType>::value>
+struct derive_counter_type {
+    using type = size_t;
+};
 
-    // Promote types:
-    // * small integral types are promoted to be at least int
-    // * floating types are promoted to be size_t
-    // * other types are kept as is.
-    // rocprim::is_floating_point also covers half and bfloat16.
-    using type = std::conditional_t<
-        ::rocprim::is_integral<stored_type>::value && (sizeof(stored_type) < sizeof(int)),
-        int,
-        std::conditional_t<::rocprim::is_floating_point<stored_type>::value, size_t, stored_type>>;
+template<typename Iterator, typename StoredType>
+struct derive_counter_type<Iterator, StoredType, true> {
+    using type = std::conditional_t<sizeof(StoredType) < sizeof(int), int, StoredType>;
 };
 
 template<typename OffsetCountOutputIterator>
