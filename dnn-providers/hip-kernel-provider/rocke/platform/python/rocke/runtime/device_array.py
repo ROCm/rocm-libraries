@@ -46,7 +46,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from ..core.dtypes import dtype_info
-from ..numeric.storage import element_type_of, host_dtype
+from ..numeric.storage import FNUZ_STORAGE_DTYPES, element_type_of, host_dtype
 from .byte_spans import byte_spans_overlap
 from .hip_module import Runtime, current_device
 from .host_buffers import as_u8_buffer
@@ -81,8 +81,10 @@ class ArrayInfo:
     """What a launch check needs to know about one device array.
 
     ``dtype`` is a :func:`rocke.core.dtypes.dtype_info` name, or one of the FNUZ
-    fp8 storage encodings ``"fp8e4m3fnuz"`` / ``"bf8e5m2fnuz"`` that only a torch
-    tensor holds (the kernels read them as bytes; the IR has no type for them).
+    fp8 storage encodings ``"fp8e4m3fnuz"`` / ``"bf8e5m2fnuz"``
+    (:data:`rocke.numeric.storage.FNUZ_STORAGE_DTYPES`; the kernels read them as
+    bytes, the IR has no type for them), which a torch tensor or a
+    :class:`DeviceArray` of raw bytes holds.
     ``strides`` and every extent are in elements; ``device`` is the HIP device
     ordinal the memory lives on, or ``None`` for host memory. ``backed_elements``
     is how many elements the allocation holds from ``data_ptr`` on, so a check
@@ -540,7 +542,9 @@ class DeviceArray:
     def _element_type(array_dtype: np.dtype, dtype: str | None) -> str:
         if dtype is None:
             return element_type_of(array_dtype)
-        name = dtype_info(dtype).name
+        # An FNUZ fp8 encoding (gfx942's FP8) has no IR element type; the
+        # kernels read its bytes, so it travels as one raw byte per element.
+        name = dtype if dtype in FNUZ_STORAGE_DTYPES else dtype_info(dtype).name
         expected = host_dtype(name)
         raw_bits = (
             array_dtype.kind in "iu" and array_dtype.itemsize == expected.itemsize

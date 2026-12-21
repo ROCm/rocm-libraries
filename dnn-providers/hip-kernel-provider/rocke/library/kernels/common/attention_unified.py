@@ -89,6 +89,8 @@ __all__ = [
     "UnifiedAttentionProblem",
     "UnifiedAttentionReduceSpec",
     "attention_3d_workspace_nbytes",
+    "auto_launch_path",
+    "auto_prefers_2d",
     "build_unified_attention_2d",
     "build_unified_attention_3d",
     "build_unified_attention_reduce",
@@ -106,6 +108,7 @@ __all__ = [
     "supports_native_unified_attention",
     "supports_native_unified_attention_3d_tiled",
     "supports_native_unified_attention_tiled",
+    "tiled_2d_kernel_name",
     "tiled_2d_signature",
     "tiled_3d_signatures",
 ]
@@ -558,13 +561,13 @@ def _reject_fp8_format_arch_mismatch(
         return None
     from rocke.core.arch import ArchTarget
 
-    from .fmha_fwd_fp8 import _FNUZ_FP8_TARGET_FAMILIES
+    from .fmha_fwd_fp8 import fp8_is_fnuz
 
     try:
         target = ArchTarget.from_gfx(arch)
     except KeyError as e:
         return False, str(e)
-    arch_is_fnuz = target.target_family in _FNUZ_FP8_TARGET_FAMILIES
+    arch_is_fnuz = fp8_is_fnuz(arch)
     if problem.fp8_fnuz != arch_is_fnuz:
         native = "e4m3fnuz/e5m2fnuz" if arch_is_fnuz else "OCP e4m3fn/e5m2"
         declared = "fnuz" if problem.fp8_fnuz else "OCP"
@@ -5438,6 +5441,42 @@ def select_auto_path(problem: UnifiedAttentionProblem, arch: str) -> str:
     return path
 
 
+def auto_prefers_2d(problem: UnifiedAttentionProblem, arch: str) -> bool:
+    """Whether ``backend="auto"`` with no tuning spec tries tiled 2D first.
+
+    :func:`select_auto_path`, except FP8 K/V prefill that no tiled 2D kernel
+    serves (gfx942 has no FP8 2D path) goes to split-KV, which handles
+    multi-token query blocks, instead of the scalar fallback. When split-KV
+    then declines, auto falls back to tiled 2D (else scalar).
+    """
+    if select_auto_path(problem, arch) != "2d":
+        return False
+    # use_fp8 is checked first so other problems skip the support walk.
+    return not (
+        problem.use_fp8 and not _explicit_path_supported(problem, None, "2d", arch)[0]
+    )
+
+
+def auto_launch_path(problem: UnifiedAttentionProblem, arch: str) -> str:
+    """The path ``run_unified_attention_torch`` launches for ``problem`` with
+    ``backend="auto"`` and no tuning spec: ``"3d"``, ``"2d"`` or ``"scalar"``.
+
+    Split-KV when :func:`auto_prefers_2d` says not and the split-KV gate admits
+    the problem, else tiled 2D when its gate does, else the scalar fallback
+    (which an LSE request does not reach: the runner raises instead). The
+    runner makes the same choice inline;
+    ``tests/dispatch/attention/test_auto_launch_path.py`` checks the two agree.
+    """
+    if (
+        not auto_prefers_2d(problem, arch)
+        and _explicit_path_supported(problem, None, "3d", arch)[0]
+    ):
+        return "3d"
+    if _explicit_path_supported(problem, None, "2d", arch)[0]:
+        return "2d"
+    return "scalar"
+
+
 def _recommend_graph_replay(problem: UnifiedAttentionProblem) -> bool:
     """Graph-vs-ungraph heuristic.
 
@@ -6088,6 +6127,16 @@ def _tiled_2d_kernel(problem: UnifiedAttentionProblem, arch: str):
         # (the 1-warp std-QK is far behind).
         return route.builder(spec, arch=arch)
     return build_unified_attention_2d_tiled(spec, arch=arch)
+
+
+def tiled_2d_kernel_name(problem: UnifiedAttentionProblem, arch: str) -> str:
+    """The name of the tiled 2D kernel :func:`_tiled_2d_kernel` builds for
+    ``problem``, without lowering or compiling it. The gfx942 4-warp route's
+    builder owns its name (including head folding), so only that route builds
+    the kernel's IR; every other problem takes its spec's name."""
+    spec = _tiled_spec_from_problem(problem, arch)
+    route = _gfx942_4warp_route(problem, arch)
+    return route.builder(spec, arch=arch).name if route else spec.kernel_name()
 
 
 def _get_2d_launcher(
@@ -6762,24 +6811,14 @@ def run_unified_attention_torch(
     # is fine" branch of ``use_2d_kernel``). An LSE request the tiled 2D gate
     # declines goes to split-KV, the only other path that writes LSE
     # (``select_auto_path``); an explicit spec keeps ``select_path(arch)``.
-    auto_path = (
-        problem.select_path(_launch_arch)
+    # FP8 K/V prefill that no tiled 2D kernel serves goes to split-KV
+    # (auto_prefers_2d, also read by the dispatch explainers).
+    prefer_2d = backend == "auto" and (
+        problem.select_path(_launch_arch) == "2d"
         if tuning_spec is not None
-        else select_auto_path(problem, _launch_arch)
+        else auto_prefers_2d(problem, _launch_arch)
     )
-    prefer_2d = backend == "auto" and auto_path == "2d"
     reason_3d = None  # split-KV verdict, named by the auto LSE refusal below
-    # FP8 K/V prefill that no tiled 2D kernel serves (gfx942 has no FP8 2D
-    # path) runs on the 3D split-KV kernel, which handles multi-token query
-    # blocks, instead of the scalar fallback. use_fp8 is checked first so other
-    # launches skip the support walk.
-    if (
-        prefer_2d
-        and problem.use_fp8
-        and tuning_spec is None
-        and not _explicit_path_supported(problem, None, "2d", _launch_arch)[0]
-    ):
-        prefer_2d = False
     if backend == "3d" or (backend == "auto" and not prefer_2d):
         ok_3d, reason_3d = _explicit_path_supported(
             problem, tuning_spec, "3d", _launch_arch

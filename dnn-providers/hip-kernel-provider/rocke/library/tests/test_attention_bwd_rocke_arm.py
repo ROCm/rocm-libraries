@@ -120,7 +120,9 @@ def test_request_from_tensor_strides():
     req = ra.request_for_cell(bshd, _tensors(bshd), scale=0.1)
     assert req.strides["q"] == (1024 * 32 * 128, 128, 32 * 128, 1)
     assert req.strides["k"] == (1024 * 8 * 128, 128, 8 * 128, 1)
-    assert req.causal and req.layout == "dense" and req.tensor_alignment == 256
+    # top-left causal, stated as a band (tailoring never sets the deprecated booleans)
+    assert req.resolved_band() == (-1, 0, False)
+    assert req.layout == "dense" and req.tensor_alignment == 256
     thd = cells["d128_h32_kv8_thd_n8_t16384_causal_tl_bf16"]
     r2 = ra.request_for_cell(thd, _tensors(thd), scale=0.1)
     assert r2.layout == "thd" and r2.b == 8 and r2.s_q == max(thd.seqlens)
@@ -129,6 +131,54 @@ def test_request_from_tensor_strides():
     t = _tensors(bshd)
     t["q"]._p = (1 << 20) + 2
     assert ra.request_for_cell(bshd, t, scale=0.1).tensor_alignment == 2
+
+
+def test_request_for_cell_edge_cases():
+    # Padded cell and h_v != hkv pass through cleanly.
+    padded = bb.Cell(
+        "pad_hv",
+        128,
+        8,
+        4,
+        2,
+        64,
+        64,
+        "causal_tl",
+        "bf16",
+        "bshd",
+        hv=2,
+        padded_q=(64, 32),
+        padded_kv=(64, 32),
+    )
+    req = ra.request_for_cell(padded, _tensors(padded), scale=0.1)
+    assert req.h_v == 2 and req.padding and req.has_seq_len_q and req.has_seq_len_kv
+
+    # THD tensor token count mismatch raises ValueError instead of silently clamping.
+    thd = bb.Cell(
+        "thd_mismatch",
+        128,
+        8,
+        4,
+        2,
+        64,
+        64,
+        "causal_tl",
+        "bf16",
+        "thd",
+        seqlens=(32, 64),
+    )
+    bad_tensors = _thd(thd)
+    bad_tensors["q"] = _T((128, 8, 128), (8 * 128, 128, 1))
+    with pytest.raises(ValueError, match="q token count"):
+        ra.request_for_cell(thd, bad_tensors, scale=0.1)
+
+    # Unsupported spec fields (e.g. hq % hkv != 0 or fp32) raise Unsupported.
+    for bad_cell in (
+        bb.Cell("bad_gqa", 128, 7, 4, 1, 64, 64, "causal_tl", "bf16", "bshd"),
+        bb.Cell("bad_fp32", 128, 8, 4, 1, 64, 64, "causal_tl", "fp32", "bshd"),
+    ):
+        with pytest.raises(ra.Unsupported):
+            ra.request_for_cell(bad_cell, _tensors(bad_cell), scale=0.1)
 
 
 @pytest.mark.parametrize("arch", ["gfx942", "gfx950"])

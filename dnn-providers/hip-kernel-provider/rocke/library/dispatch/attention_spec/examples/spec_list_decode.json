@@ -1,0 +1,21 @@
+{
+  "schema": "rocke_attention_specs/v1",
+  "meta": {"description": "Paged decode sweep over batch and context length"},
+  "defaults": {
+    "schema_version": 1,
+    "dtype": "bf16",
+    "heads": {"q": 32, "kv": 8},
+    "head_dim": 128,
+    "mask": "causal",
+    "kv_cache": {"paged": true},
+    "fwd": {},
+    "labels": {"suite": "decode"}
+  },
+  "specs": [
+    {"id": "decode_b1_4k", "batch": 1, "seq_len": {"q": 1, "kv": 4096}},
+    {"id": "decode_b16_4k", "batch": 16, "seq_len": {"q": 1, "kv": 4096}},
+    {"id": "decode_b16_32k", "batch": 16, "seq_len": {"q": 1, "kv": 32768}},
+    {"id": "decode_b64_8k_p64", "batch": 64, "seq_len": {"q": 1, "kv": 8192},
+     "kv_cache": {"page_size": 64}}
+  ]
+}

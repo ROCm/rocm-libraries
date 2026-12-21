@@ -83,6 +83,7 @@ from .common import (
     _device_num_cus,
     _request_errors,
     _selector_matches,
+    band_field_error,
 )
 from .wmma_rules import (
     WMMA_DECODE_PATH,
@@ -213,8 +214,24 @@ def _resolve_layout(req: AttentionRequest) -> str:
     return "dense" if layout == "auto" else layout
 
 
+def _band_vocabulary(req: AttentionRequest) -> bool:
+    """Whether ``req`` names its band in the cuDNN vocabulary the band arches
+    read (``right_bound`` / ``diagonal_alignment``, see
+    :func:`dispatch.attention.common.normalize_band`). ``_request_errors``
+    rejects those fields beside the explicit ``window_*`` ones."""
+    return int(req.right_bound) != -1 or req.diagonal_alignment is not None
+
+
 def _window_bounds(req: AttentionRequest) -> tuple[int, int]:
-    """Resolve explicit bounds and the legacy left-width/right-bound API."""
+    """Resolve explicit bounds, the cuDNN band fields and the legacy
+    left-width API.
+
+    ``sliding_window = L`` keeps L keys (``window_left = L - 1``). The right
+    side is the explicit ``window_right``; else 0 for a causal kind; else
+    ``right_bound`` when the request uses the band vocabulary (``-1`` =
+    unbounded, as on the band arches); else 0 under a left bound (the legacy
+    causal window).
+    """
     if req.window_left is not None:
         left = int(req.window_left)
     elif int(req.sliding_window) > 0:
@@ -227,9 +244,13 @@ def _window_bounds(req: AttentionRequest) -> tuple[int, int]:
     )
     if req.window_right is not None:
         right = int(req.window_right)
-    elif left >= 0 or causal:
+    elif causal:
         # A causal mask keeps its diagonal even with an unbounded left side
         # (cuDNN's causal + window_left=-1 is plain causal, not "no mask").
+        right = 0
+    elif _band_vocabulary(req):
+        right = int(req.right_bound)
+    elif left >= 0:
         right = 0
     else:
         right = -1
@@ -242,12 +263,26 @@ def _windowed(req: AttentionRequest) -> bool:
         or int(req.sliding_window) > 0
         or req.window_left is not None
         or (req.window_right is not None and int(req.window_right) >= 0)
+        or int(req.right_bound) >= 0
     )
 
 
 def mask_arguments(req: AttentionRequest) -> Tuple[bool, int, int]:
     """``(bottom_right, window_left, window_right)``: the runtime mask both
-    kernels take (``-1`` = unbounded side, ``window_right = 0`` = causal)."""
+    kernels take (``-1`` = unbounded side, ``window_right = 0`` = causal).
+
+    The cuDNN band fields (``right_bound``, ``diagonal_alignment``) are
+    translated into these arguments, so a band-vocabulary request computes the
+    band the band arches compute for it (:func:`_band_field_refusal` declines
+    the contradictory ones).
+
+    The kernels add a bound to a query index and the alignment offset in
+    int32, where a bound near ``2**31`` would wrap and mask every key. A bound
+    of ``seqlen_q + seqlen_k`` or more already reaches past every key
+    (``seqlen_q`` / ``seqlen_k`` are the batch maxima on ragged and paged
+    requests), so it is passed as unbounded (``-1``) and keeps the same keys.
+    With :func:`dispatch.attention.common.band_field_error` holding the length
+    sum below ``2**30``, every index the kernels form then fits in int32."""
     mask_type = AttentionMaskType(int(req.mask_type))
     if _windowed(req):
         left, right = _window_bounds(req)
@@ -258,9 +293,19 @@ def mask_arguments(req: AttentionRequest) -> Tuple[bool, int, int]:
         left, right = -1, 0
     else:
         left, right = -1, -1
-    bottom_right = mask_type == AttentionMaskType.BOTTOM_RIGHT_CAUSAL or (
-        mask_type == AttentionMaskType.SLIDING_WINDOW and bool(req.window_bottom_right)
-    )
+    if mask_type == AttentionMaskType.BOTTOM_RIGHT_CAUSAL:
+        bottom_right = True
+    elif mask_type == AttentionMaskType.TOP_LEFT_CAUSAL:
+        bottom_right = False
+    elif req.diagonal_alignment is not None:
+        bottom_right = int(req.diagonal_alignment) == 1
+    else:
+        bottom_right = mask_type == AttentionMaskType.SLIDING_WINDOW and bool(
+            req.window_bottom_right
+        )
+    past_every_key = int(req.seqlen_q) + int(req.seqlen_k)
+    left = -1 if left >= past_every_key else left
+    right = -1 if right >= past_every_key else right
     return bool(bottom_right), left, right
 
 
@@ -549,7 +594,23 @@ def _wmma_request_refusal(req: AttentionRequest) -> Optional[str]:
         left, right = _window_bounds(req)
         if left == -1 and right == -1:
             return "window attention requires at least one finite bound"
-    return None
+    return _band_field_refusal(req)
+
+
+def _band_field_refusal(req: AttentionRequest) -> Optional[str]:
+    """Why ``req``'s cuDNN band fields name no band, or None.
+
+    :func:`mask_arguments` translates ``right_bound`` / ``diagonal_alignment``
+    into the kernels' window arguments; the values with no translation are
+    refused by :func:`dispatch.attention.common.band_field_error`, the rules
+    :func:`~dispatch.attention.common.normalize_band` applies on the band
+    arches. Its no-bound rule applies only to a request naming its band in that
+    vocabulary: the explicit ``window_*`` fields and the legacy
+    ``sliding_window`` carry their own bounds (:func:`_wmma_request_refusal`
+    checks those).
+    """
+    explicit = req.window_left is not None or req.window_right is not None
+    return band_field_error(req, require_bound=_band_vocabulary(req) and not explicit)
 
 
 def _wmma_request_errors(req: OperatorRequest):

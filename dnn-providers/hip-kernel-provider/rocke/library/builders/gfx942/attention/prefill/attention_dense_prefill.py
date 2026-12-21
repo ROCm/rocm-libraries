@@ -8,9 +8,9 @@ Mirrors the gfx950 builder (``builders/gfx950/attention/prefill/
 attention_dense_prefill.py``): spec construction, compilation, ABI signature,
 launch, a torch/SDPA parity check, and a TFLOPS benchmark. Targets ``arch="gfx942"``.
 
-This is the single-shape smoke path. Full-cohort parity + perf is driven by
-``benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py``, which is the
-numeric gate for this kernel.
+This is the single-shape smoke path. Full-cohort perf is driven by
+``benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py``; with
+``--bench-arg=--check`` it also checks every shape against the reference.
 
 THE SPEC COMES FROM DISPATCH, NOT FROM THIS FILE
 ------------------------------------------------

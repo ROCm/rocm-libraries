@@ -296,8 +296,8 @@ python attention_dense_prefill.py --nonpersist-decode hq_minor_swz  # pin the de
 ```
 
 Full-cohort parity and perf are driven by the live harness at
-`benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py` (`--mode all`),
-which is the numeric gate for this kernel — the same role the bench plays on gfx950.
+`benchmarks/gfx942/attention/prefill/benchmark_dense_prefill_live.py` (`--mode all`;
+add `--bench-arg=--check` to check every shape against the reference).
 
 The Step-0 lever sweep for bf16 D128 causal prefill is
 [`benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py`](../../../../benchmarks/gfx942/attention/prefill/dense_step0_lever_sweep.py)
