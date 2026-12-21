@@ -51,7 +51,7 @@ from rocke.core.ir import KernelDef
 _ARCH = "gfx950"
 #: Archs whose conv AOT engines package native-NCHW instances. A label is built
 #: for the arch it names (its MFMA atoms and LDS budget are that arch's).
-_ARCHES = ("gfx950", "gfx942")
+ARCHES = ("gfx950", "gfx942")
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 
@@ -185,8 +185,8 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
 def _spec_reason(spec: Gfx950ConvNchwNativeAotSpec, arch: str) -> str | None:
     if not isinstance(spec, Gfx950ConvNchwNativeAotSpec):
         return "expected Gfx950ConvNchwNativeAotSpec"
-    if arch not in _ARCHES:
-        return f"native-NCHW instances are packaged for {_ARCHES}, not {arch!r}"
+    if arch not in ARCHES:
+        return f"native-NCHW instances are packaged for {ARCHES}, not {arch!r}"
     why = nchw_native_label_reason(spec.instance_id, arch)
     if why is not None:
         return why
@@ -288,9 +288,10 @@ def mirror_label(instance_id: str) -> str:
     return f"{recipe}:{mirrored}" if recipe else mirrored
 
 
-def probe_spec(instance_id: str, arch: str = _ARCH):
+def probe_spec(instance_id: str):
     """The spec of ``instance_id``'s main kernel on the problem it is built for
-    (the direct grid's probe)."""
+    (the direct grid's probe). Arch-independent: the label's own fields fix the
+    spec, and the arch it is built for is checked by nchw_native_label_reason."""
     _recipe, label = split_recipe(instance_id)
     identity = KernelIdentity.from_label(label)
     job = direct_job_for_identity(identity)

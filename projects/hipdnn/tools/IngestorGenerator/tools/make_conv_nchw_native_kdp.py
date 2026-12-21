@@ -329,7 +329,7 @@ def main(argv=None) -> int:
     ]
     for instance_id, recipe, identity, split_degree in expanded:
         label = identity.label()
-        spec = native.probe_spec(instance_id, arch)
+        spec = native.probe_spec(instance_id)
         metadata = {**ranking_fields(identity, spec), **FIXED}
         metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
         metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
