@@ -56,8 +56,8 @@ The following table lists the operations currently executable through the GPU gr
 | Convolution Backward Data | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `ConvolutionRules.hpp`; cross-correlation only |
 | Convolution Backward Weights | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `ConvolutionRules.hpp`; cross-correlation only |
 | Matmul | Float storage, each tensor independent | Stride-based | GPU Reference | Rule: `MatmulRules.hpp`; rank 2 to 5 |
-| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; mean and variance are required inputs |
-| BatchNorm Forward Inference with Variance | Same as inference | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp` |
+| BatchNorm Forward Inference | Data: float storage; scale/bias, statistics: FP32, FP16, BFP16 | Packed channel-first or channel-last, rank 3 to 5, y in the layout of x | GPU Reference | Rule: `BatchnormRules.hpp`; mean and variance are required inputs |
+| BatchNorm Forward Inference with Variance | Same as inference | Packed channel-first or channel-last, rank 3 to 5, y in the layout of x | GPU Reference | Rule: `BatchnormRules.hpp` |
 | BatchNorm Forward Training | Data: float storage; scale/bias, statistics, running statistics: FP32, FP16, BFP16 | Stride-based | GPU Reference | Rule: `BatchnormRules.hpp`; mean/variance outputs optional; see [BatchNormalization Operations](#batchnormalization-operations) for the node shapes the plan declines |
 | BatchNorm Backward | Data: float storage; scale and its gradients, saved statistics: FP32, FP16, BFP16 | Packed channel-first or channel-last | GPU Reference | Rule: `BatchnormRules.hpp`; saved mean/inv-variance optional, as a pair |
 | BlockScale Quantize / Dequantize | FP32, FP16, BFP16, FP8, FP6 E2M3/E3M2, FP4 E2M1; FP8 E8M0 scales | Stride-based | GPU Reference | Rule: `BlockScaleRules.hpp`; compact MX formats use FP8 E8M0 scales; FP32 compute |
@@ -204,8 +204,11 @@ Builder-level limits, which are not data-type questions: the training and backwa
 peer statistics tensors; the training plan requires `momentum`, takes `mean` and `inv_variance` together or not
 at all, and takes the four running-statistics tensors together or not at all; the backward plan takes the saved
 `mean` and `inv_variance` together or not at all. Without saved statistics the backward operation computes mean
-and variance internally. Tensor dimensions and layouts are validated by the operation at execution time, not by
-the graph plan's applicability check.
+and variance internally. The two forward inference plans decline in their applicability check any shape the
+operation would reject: a rank other than 3 to 5, a zero dimension, strides that are not packed channel-first or
+channel-last, a y whose stride order differs from x's (unless at most one of y's dimensions is above 1), or
+statistics that are not channel-only. The training and backward plans validate tensor dimensions
+and layouts at execution time, not in the graph plan's applicability check.
 
 The direct `GpuFpReferenceBatchnorm` API has run-time typed entry points that take the same data types as the
 rule and compile the kernel for the combination on first use. Its static type checks accept `double`, `float`,
@@ -293,7 +296,7 @@ Notes:
 
 **Where the references differ.** Data types are not a difference: both executors call the same rule. The
 differences are builder-level mode and feature limits. The GPU lacks the sixteen modes in the table above, addresses
-at most 5 dimensions, and declines ragged tensors and runtime pass-by-value operands. The CPU reference
+at most 5 dimensions, and declines ragged tensors and all pass-by-value operands (both compile-time baked constant scalars and runtime pass-by-value scalars). The CPU reference
 implements every mode and has no rank limit. See the
 [CPU document](../../../projects/hipdnn/docs/OperationSupport-ReferenceImpl.md#pointwise-restrictions).
 
@@ -307,8 +310,7 @@ deeper is declined in `isApplicable`, which is a capability miss: the default `a
 on to the CPU reference, and `--verification-mode gpu` fails the bundle, as it does for any op the GPU cannot
 run. The node never reaches the kernel launch, which would throw.
 
-A pointwise node with a runtime pass-by-value operand is rejected, as are Convolution Forward, Backward Data and
-Backward Weights nodes with such an operand.
+A pointwise node with any pass-by-value operand (compile-time baked constant scalar or runtime pass-by-value scalar) is declined in `GpuPointwisePlanBuilder`, falling back to the CPU reference executor; Convolution Forward, Backward Data and Backward Weights nodes decline runtime pass-by-value operands.
 
 `TestPointwiseReferenceParity` and `TestGpuPointwiseDataTypeParity` (`tests/TestGpuPointwiseDataTypeParity.cpp`)
 check that both executors accept a pointwise graph exactly when the rule accepts its data types, with the GPU

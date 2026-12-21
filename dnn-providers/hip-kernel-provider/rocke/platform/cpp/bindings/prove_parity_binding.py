@@ -881,6 +881,29 @@ def cfgs_gfx1151_wmma_fmha_fwd_v2():
             out.append((feat(row), arch))
     # gfx11 ships head 96 at pages 32 and 64 with block_m 64.
     out.append((dict(feat(shipped_paged_gfx11), block_m=64), "gfx11-generic"))
+    # Shipped paged objects with an additive bias (no sinks).
+    shipped_paged_bias = (
+        ("bf16", 128, 128, "causal", "f32", "du", "paged", 16, 32, None),
+        ("fp16", 64, 64, "causal", "q", "u", "paged", 64, 32, None),
+        ("bf16", 256, 256, "causal", "q", "du", "paged", 32, 32, None),
+        ("fp16", 256, 256, "causal", "f32", "u", "paged", 64, 32, None),
+    )
+    for arch in archs:
+        for row in shipped_paged_bias:
+            out.append((feat(row), arch))
+    shipped_paged_bias_gfx11 = (
+        "bf16",
+        96,
+        96,
+        "causal",
+        "f32",
+        "u",
+        "paged",
+        64,
+        32,
+        None,
+    )
+    out.append((dict(feat(shipped_paged_bias_gfx11), block_m=64), "gfx11-generic"))
     return out
 
 
