@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 #include <cmath>
+#include <complex>
 #include <gtest/gtest.h>
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace hn     = roc::hostnumerics;
 namespace client = hipblaslt::hostnumerics;
@@ -43,11 +45,12 @@ TEST(HostUnitMatrixInitialization, MixedInfinitiesRejectIntegerStorage)
 }
 
 // Complex FP16 and BF16 matrices are initialized as rows of components: row 2k holds the real
-// parts of complex row k and row 2k + 1 the imaginary parts.
+// parts of complex row k and row 2k + 1 the imaginary parts. C may also be complex FP32.
 TEST(HostUnitMatrixInitialization, ComplexAccumulatorProbeFillsInterleavedComponents)
 {
     constexpr hn::ScalarConversionOptions exact{hn::IntegerRounding::TowardZero,
                                                 hn::IntegerOverflow::ModuloWrap};
+    const client::MatrixInitializationOptions probe{.complexAccumulatorProbe = true};
     // K = 4 complex rows of B in 3 columns with a leading dimension of 5.
     const hn::Layout b(hn::Shape{4, 3}, {1, 5}, 0);
     const hn::Layout a(hn::Shape{2, 4}, {1, 2}, 0);
@@ -63,11 +66,8 @@ TEST(HostUnitMatrixInitialization, ComplexAccumulatorProbeFillsInterleavedCompon
 
         const auto initialize = [&](client::MatrixRole role, const hn::Layout& rows) {
             hn::Tensor tensor(component, rows);
-            client::initializeMatrix(tensor,
-                                     role,
-                                     hipblaslt_initialization::fp16_accumulator_probe,
-                                     0,
-                                     {.interleavedComplexRows = true});
+            client::initializeMatrix(
+                tensor, role, hipblaslt_initialization::fp16_accumulator_probe, 0, probe);
             return tensor;
         };
         const auto probeB = initialize(client::MatrixRole::B, rowsB);
@@ -87,4 +87,17 @@ TEST(HostUnitMatrixInitialization, ComplexAccumulatorProbeFillsInterleavedCompon
                 EXPECT_EQ(probeC.loadAs<double>({i, j}, exact), 0.0);
             }
     }
+
+    std::vector<std::complex<float>> values(4, {3.0f, -5.0f});
+    const auto                       complexC
+        = hn::Tensor::copyNativeValues<std::complex<float>>(hn::Shape{2, 2}, values);
+    client::initializeMatrix(complexC,
+                             client::MatrixRole::C,
+                             hipblaslt_initialization::fp16_accumulator_probe,
+                             0,
+                             probe);
+    for(size_t i = 0; i < 2; ++i)
+        for(size_t j = 0; j < 2; ++j)
+            EXPECT_EQ(complexC.loadAs<std::complex<float>>({i, j}, exact),
+                      std::complex<float>(0.0f, 0.0f));
 }

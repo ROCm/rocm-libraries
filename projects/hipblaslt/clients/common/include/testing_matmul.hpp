@@ -2855,7 +2855,8 @@ void testing_matmul_with_bias(const Arguments&                                  
                  .integerExact
                  = {.pattern = iePattern, .reductionAxis = transA != HIPBLAS_OP_N ? 0u : 1u},
                  .batchIndex = separateBatchStorage && matrix.batchStride() != 0 ? batch : 0,
-                 .interleavedComplexRows = complexComponentType.has_value()});
+                 .complexAccumulatorProbe
+                 = hipblaslt::hostnumerics::getInterleavedComplexComponentType(TiA).has_value()});
             using hipblaslt::hostnumerics::MatrixRole;
             const bool fillRows = (ucRows && role == MatrixRole::A && transA == HIPBLAS_OP_N)
                                   || (ucCols && role == MatrixRole::B && transB != HIPBLAS_OP_N)
