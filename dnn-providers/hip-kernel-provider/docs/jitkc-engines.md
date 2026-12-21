@@ -56,15 +56,24 @@ hkp_jitkc_pack(PACK <Pack> SOURCES <file>... [INCLUDE_DIRECTORIES <dir>...])
 | `DESCRIPTOR` | The engine's jitKC descriptor (`.jitkcd.json`): absolute, or relative to the `hkp_engine.cmake`. |
 | `AOT_SELECT` | `none`: JIT descriptors only, compiled at plan build. `defaults`: an AOT catalog of the vectors whose tuning knobs are at their defaults, the rest as JIT descriptors. `all`: an AOT catalog of every shipped vector. |
 | `ARTIFACT_FIELDS` | AOT catalogs only, default `ON`: the prebuilt descriptors carry `jitkc_artifact` and `jitkc_descriptor`, so the adapter can compile the same vector for a fused plan or another target. |
-| `ARCHS` | The engine's own architectures; `ALL` is every architecture jitKC and the build have. The catalog is compiled for the architectures in this set, in `JITKC_TARGETS` and in the build's `GPU_TARGETS`. |
+| `ARCHS` | The engine's own architectures; `ALL` is every architecture jitKC and the build have. The catalog is staged for the architectures in this set, in `JITKC_TARGETS` and in the build's `GPU_TARGETS`. It is compiled for their targets: an RDNA architecture that is a member of a generic target in the plugin SDK's table (`gfx11-generic`, `gfx12-generic`) is compiled for that generic target when the set admits it (`ALL`, or the set lists it), so one object serves every member. CDNA architectures, and an RDNA architecture whose generic target the set does not list, are compiled per architecture. |
 | `BUNDLES`, `CATEGORIES` | The integration-test bundles the engine's engine-pinned lane runs (`ConvolutionFwd`, `RMSNorm`, ...), and the test-categories YAML that labels the lane's tiers. Each lane gets a copy of the YAML that keeps only the engine's bundles. Without `BUNDLES` the engine has no lane. |
 | `LANE_TOML` | Optional TOML appended to each of the engine's lane configurations: tolerance tables and test skips, with the evidence for each in a comment. |
 | `LANE_ENVIRONMENT` | Optional `VAR=value` entries added to the lanes' environment, for an engine that serves only when opted in. Every lane already sets `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1` (a missing or unrunnable `jitkc-worker` fails the JIT cases instead of declining them); do not repeat it here. |
 
 The build stages each catalog into the provider's product architecture content root, after the product pack
 (`src/engines/jitkc/tools/hkp_jitkc_stage.py`). The descriptor packer packs the prebuilt objects into an archive
-group of their own, `jitkc_<NAME>`. The JIT entries and the descriptor bundle sit beside them. The staging stamp and
-the record of the staged files live outside the content root.
+group of their own, `jitkc_<NAME>`; it places a generic target's objects in each member's shard. The JIT entries and
+the descriptor bundle, with each auxiliary kernel's own bundle (`jitkc_aux/<name>/`), sit beside them. A JIT
+descriptor pack goes to each architecture its `arch` names directly or through a generic target, and keeps the
+generic target there, so the adapter compiles its entries for that target. An architecture no prebuilt object
+reaches (every architecture of an `AOT_SELECT none` catalog) gets the engine's descriptors copied as the catalog
+wrote them. The staging stamp and the record of the staged files live outside the content root.
+
+An instance compiles for exactly the target it declares, and the adapter never retargets it: a `gfx11-generic`
+object runs prebuilt on every member, a fused plan of it compiles for `gfx11-generic`, and a `gfx11-generic` JIT
+entry compiles for `gfx11-generic` on whichever member it runs (`jitkcInstanceTarget`). A processor-specific
+instance is a catalog entry of its own.
 
 `hkp_jitkc_pack()` builds host code into the plugin. One of `SOURCES` (absolute, or relative to the
 `hkp_engine.cmake`) defines, inside namespace `hip_kernel_provider::kernel_ingestor_engine` and on a line of its own,
@@ -164,7 +173,7 @@ jitKC engines only. The jitKC family-pack helper registers it under each engine'
 (`JitkcEngineDescription::scoreSymbol`, the descriptor's `hipdnn.symbols.score`); an engine's own
 `registerSymbols` must not register that symbol. No other engine's ranking, and no shared catalog sort, changes.
 
-The score orders entries by three keys, each deciding only among entries the keys before it tie:
+The score orders entries by four keys, each deciding only among entries the keys before it tie:
 
 1. **Specificity** (`jitkcSpecificity`, `src/engines/jitkc/adapter/JitkcKernelCode.hpp`): how many problems of a
    fixed lattice the entry's knob vector declines on the device. The lattice gives each integer scalar param of the
@@ -174,8 +183,10 @@ The score orders entries by three keys, each deciding only among entries the key
    declines nearly all of it. The value comes from the descriptor and the entry's knobs alone, never compiles, and
    is memoized per descriptor, knob vector and target.
 2. **The engine's tie-break** (`JitkcEngineDescription::tieBreak`, higher first; none when null).
-3. **Shipped before JIT:** a prebuilt object for the device before a JIT entry, among tie-break scores equal to a
-   relative 3e-8.
+3. **Processor before generic target:** an instance for the device's processor before one for a generic target
+   that contains it, shipped or not, among tie-break scores equal to a relative 3e-8.
+4. **Shipped before JIT:** a prebuilt object for the device (its processor's, or its generic target's) before a JIT
+   entry.
 
 Ranking sees only entries the engine's kernel matcher accepted, so an entry that is more specific than the problem
 allows is never a candidate, and a problem only a generic entry serves gets the generic entry.
@@ -195,7 +206,7 @@ engine's `NAME` upper-cased.
 |---|---|
 | `HKP_JITKC_ENGINES_DIR` | The product engine tree root, `src/engines/jitkc` (absolute). |
 | `HKP_JITKC_ENGINE_DIR_<NAME>` | The directory of the engine's `hkp_engine.cmake` (absolute). |
-| `HKP_JITKC_AOT_ARCHS_<NAME>` | The architectures the engine's catalog compiled for, comma-separated; empty when none. |
+| `HKP_JITKC_AOT_ARCHS_<NAME>` | The architectures the engine's catalog is staged for, comma-separated; empty when none. |
 
 The binary also gets `JitkcTestEnvironment.cpp`, a GoogleTest environment. Before the first test it sets
 `JITKC_WORKER_PATH` to the `jitkc-worker` staged beside the plugin, unless the caller set it.

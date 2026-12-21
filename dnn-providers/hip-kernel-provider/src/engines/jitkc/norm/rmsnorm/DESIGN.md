@@ -21,8 +21,10 @@ SPDX-License-Identifier:  MIT
   - Fusion: one parameter-free unary pointwise node on y (relu, sigmoid, tanh, swish, gelu-tanh, neg, abs,
     exp). A pointwise mode with attributes or a second operand declines.
   - Limits: rows, columns and rows x columns each fit in int32.
-- **Arches:** every jitkc target. Unfused plans use the shipped AOT objects for the arches the build compiled;
-  fused plans and other arches compile at plan build (JIT).
+- **Arches:** every jitkc target. RDNA arches are built for their generic target (`gfx11-generic`,
+  `gfx12-generic`), so one object per vector serves every member; CDNA arches are built per arch. Unfused plans use
+  the shipped AOT objects for the arches the build staged; fused plans and JIT entries compile at plan build, for
+  the entry's own target (the generic target on an RDNA member).
 - **Instances:** knobs `dtype`, `block` (threads per row: 64 to 1024, a multiple of the wave size) and `vec`
   (elements per load: 1, 2, 4 or 8; at most 4 for fp32). The descriptor's applicability requires
   `cols % vec == 0`.

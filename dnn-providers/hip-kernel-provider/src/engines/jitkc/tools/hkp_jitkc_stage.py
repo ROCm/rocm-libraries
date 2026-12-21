@@ -12,9 +12,15 @@ catalog is split:
    jitkc_<name>, so its objects land in a kpack of their own.
 2. Each packed arch shard is merged into the content root. A file another pack wrote there is an error, never
    overwritten.
-3. The JIT KDPs (every UKD `jitkc`), each narrowed to the shard's arch as the packer narrows the KDPs it passes
-   through, and the descriptor bundle (*.jitkcd.json, the kernel files, jitkc_modules/**) are copied beside the
-   packed KDPs, where the adapter resolves them.
+3. The JIT KDPs (every UKD `jitkc`) and the descriptor bundle (*.jitkcd.json, the kernel files, jitkc_modules/**
+   and each auxiliary's jitkc_aux/<name>/**) are copied beside the packed KDPs, where the adapter resolves them.
+   A JIT KDP goes to each shard its `arch` admits: one naming the shard's processor, or a generic target
+   (--generic-targets-json, the table the packer reads) that has the processor as a member. Its `arch` is narrowed
+   to the entries that admit the shard, so a generic instance keeps its generic target there: the adapter compiles
+   it for that target, never for the processor.
+4. A shard the pack wrote nothing for (no AOT KDP reaches it: an AOT_SELECT none catalog, or an arch with no AOT
+   variant) still gets the engine's descriptors (UED, UDD, UMD, KMD, UHD) when a JIT KDP reaches it. The packer
+   copies those unchanged, so they are copied here as they are.
 
 The files it wrote are listed in --record (outside the content root): the next run removes them first, so a catalog
 change restages without a product repack. The stamp is written last, also outside the content root.
@@ -60,11 +66,47 @@ def is_jit_kdp(path):
 
 
 def bundle_files(catalog):
-    """The descriptor bundle: every .jitkcd.json, the kernel files, jitkc_modules/**."""
+    """The descriptor bundle: every .jitkcd.json, the kernel files, jitkc_modules/**, and each auxiliary's
+    jitkc_aux/<name>/** (its descriptor, kernel file and its own jitkc_modules/)."""
     out = set(catalog.rglob("*.jitkcd.json")) | set(catalog.rglob("*.jitkc"))
-    modules = catalog / "jitkc_modules"
-    if modules.is_dir():
-        out.update(p for p in modules.rglob("*") if p.is_file())
+    for tree in ("jitkc_modules", "jitkc_aux"):
+        root = catalog / tree
+        if root.is_dir():
+            out.update(p for p in root.rglob("*") if p.is_file())
+    return out
+
+
+def read_generics(path):
+    """{generic target: [member processors]} from the plugin SDK's generic-targets JSON."""
+    doc = read_json(path)
+    generics = doc.get("generics") if isinstance(doc, dict) else None
+    if not isinstance(generics, dict):
+        raise StageError("%s has no `generics` object" % path)
+    return {name: set(members) for name, members in generics.items()}
+
+
+def admitting(arch, shard, generics):
+    """The entries of an `arch` list that admit the processor `shard`: the processor itself, or a generic target
+    with it as a member."""
+    return [e for e in arch if e == shard or shard in generics.get(e, ())]
+
+
+def narrowed_jit_kdp(doc, shard, generics):
+    """The JIT KDP `doc` as staged into `shard`, or None when nothing in it reaches the shard. The KDP's `arch`
+    and any UKD's own `arch` keep only their entries that admit the shard."""
+    arch = admitting(doc["arch"], shard, generics)
+    if not arch:
+        return None
+    out = dict(doc, arch=arch)
+    ukds = []
+    for ukd in doc.get("kernelDescriptors", []):
+        if isinstance(ukd, dict) and isinstance(ukd.get("arch"), list) and ukd["arch"]:
+            own = admitting(ukd["arch"], shard, generics)
+            if not own:
+                continue
+            ukd = dict(ukd, arch=own)
+        ukds.append(ukd)
+    out["kernelDescriptors"] = ukds
     return out
 
 
@@ -97,6 +139,7 @@ def stage(a):
     arches = [x for x in a.arches.replace(";", ",").split(",") if x]
     if not arches:
         raise StageError("no arch to stage")
+    generics = read_generics(a.generic_targets_json)
     sub = Path("jitkc") / a.name
     src_root = a.work / "src"
     packed = a.work / "packed"
@@ -105,63 +148,94 @@ def stage(a):
 
     bundle = bundle_files(a.catalog)
     jit_kdps = []
+    descriptors = []
+    aot_kdps = 0
     for path in sorted(p for p in a.catalog.rglob("*") if p.is_file()):
         if path in bundle or path.name.endswith((".manifest.json", ".d")):
             continue
         if is_jit_kdp(path):
-            arch = read_json(path).get("arch")
+            doc = read_json(path)
+            arch = doc.get("arch")
             if not isinstance(arch, list) or not arch:
                 raise StageError(
                     "%s has no `arch` list; a JIT KDP ships only to the shards it names"
                     % path
                 )
-            jit_kdps.append(path)
+            jit_kdps.append((path, doc))
             continue
+        if path.name.endswith(".kdp.json"):
+            aot_kdps += 1
+        elif path.name.endswith(".json"):
+            descriptors.append(path)
         dest = src_root / sub / path.relative_to(a.catalog)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dest)
 
-    cmd = [
-        a.python,
-        str(a.pack_tool),
-        "--source-root",
-        str(src_root),
-        "--out-root",
-        str(packed),
-        "--inter-root",
-        str(a.work / "inter"),
-        "--arches",
-        ",".join(arches),
-        "--group",
-        "jitkc_" + a.name,
-        "--source-label",
-        "jitkc_" + a.name,
-    ] + [x for x in a.pack_args if x != "--"]
-    print("hkp_jitkc_stage: " + " ".join(cmd), flush=True)
-    if subprocess.run(cmd).returncode != 0:
-        raise StageError("hkp_pack.py failed on %s" % src_root)
+    if aot_kdps:
+        cmd = [
+            a.python,
+            str(a.pack_tool),
+            "--source-root",
+            str(src_root),
+            "--out-root",
+            str(packed),
+            "--inter-root",
+            str(a.work / "inter"),
+            "--arches",
+            ",".join(arches),
+            "--group",
+            "jitkc_" + a.name,
+            "--source-label",
+            "jitkc_" + a.name,
+            "--generic-targets-json",
+            str(a.generic_targets_json),
+        ] + [x for x in a.pack_args if x != "--"]
+        print("hkp_jitkc_stage: " + " ".join(cmd), flush=True)
+        if subprocess.run(cmd).returncode != 0:
+            raise StageError("hkp_pack.py failed on %s" % src_root)
 
     unstage(a.record, a.content_root)
     written = []
     try:
         for arch in arches:
             shard = packed / arch
-            if not shard.is_dir():
-                raise StageError("the pack wrote no %s shard" % arch)
             dest_shard = a.content_root / arch
-            for path in sorted(p for p in shard.rglob("*") if p.is_file()):
-                place(
-                    path, dest_shard / path.relative_to(shard), a.content_root, written
-                )
             engine_dir = dest_shard / sub
-            for kdp in jit_kdps:
-                doc = read_json(kdp)
-                if arch not in doc["arch"]:
-                    continue
-                doc["arch"] = [arch]
+            staged = [
+                (path, doc)
+                for path, doc in (
+                    (path, narrowed_jit_kdp(doc, arch, generics))
+                    for path, doc in jit_kdps
+                )
+                if doc is not None
+            ]
+            if shard.is_dir():
+                for path in sorted(p for p in shard.rglob("*") if p.is_file()):
+                    place(
+                        path,
+                        dest_shard / path.relative_to(shard),
+                        a.content_root,
+                        written,
+                    )
+            elif staged:
+                # No AOT KDP reached this shard, so the pack wrote nothing for it; the JIT entries still
+                # need the engine's descriptors.
+                for path in descriptors:
+                    place(
+                        path,
+                        engine_dir / path.relative_to(a.catalog),
+                        a.content_root,
+                        written,
+                    )
+            else:
+                raise StageError(
+                    "neither the pack nor a JIT KDP reaches %s, which the catalog compiled for"
+                    % arch
+                )
+            for path, doc in staged:
                 place(
                     json.dumps(doc, indent=2) + "\n",
-                    engine_dir / kdp.relative_to(a.catalog),
+                    engine_dir / path.relative_to(a.catalog),
                     a.content_root,
                     written,
                 )
@@ -195,7 +269,7 @@ def main():
     ap.add_argument(
         "--arches",
         required=True,
-        help="comma-separated arches the catalog compiled for",
+        help="comma-separated processors to stage (the catalog's generic targets stand for their members)",
     )
     ap.add_argument(
         "--work", required=True, type=Path, help="a private work directory (wiped)"
@@ -211,6 +285,12 @@ def main():
     )
     ap.add_argument(
         "--stamp", required=True, type=Path, help="touched last, outside the root"
+    )
+    ap.add_argument(
+        "--generic-targets-json",
+        required=True,
+        type=Path,
+        help="the plugin SDK's generic-targets JSON (also passed to the packer)",
     )
     ap.add_argument("--python", required=True)
     ap.add_argument("--pack-tool", required=True, type=Path)

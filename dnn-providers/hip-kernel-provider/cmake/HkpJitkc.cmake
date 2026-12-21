@@ -16,7 +16,7 @@
 #       - adds the jitkc package (its own tests with HIPKERNELPROVIDER_JITKC_TESTS);
 #       - reads every engine's hkp_engine.cmake (src/engines/jitkc/<family>/.../hkp_engine.cmake, paths sorted);
 #       - compiles each engine's catalog at build time for the arches this build, jitkc and the engine share
-#         (jitkc_add_aot_catalog);
+#         (jitkc_add_aot_catalog), an RDNA arch as its plugin SDK generic target (_hkp_jitkc_catalog_targets);
 #       - stages each catalog into the product arch content root after the product pack (_hkp_jitkc_stage);
 #       - adds every family's kernel-tree tests (src/tests/engines/jitkc/<family>/kernel_trees/);
 #       - registers hkp_jitkc_register_lanes() as a lane registrar that src/CMakeLists.txt calls.
@@ -34,7 +34,7 @@
 # Variables hkp_jitkc_configure() sets in the provider's scope (src/ inherits them):
 #   HKP_JITKC_ENGINES                the engines, in registration order
 #   HKP_JITKC_ENGINE_DIR_<name>      the directory of each engine's hkp_engine.cmake
-#   HKP_JITKC_AOT_ARCHS_<name>       the arches each engine's catalog compiled for (empty when none)
+#   HKP_JITKC_AOT_ARCHS_<name>       the arches each engine's catalog is staged for (empty when none)
 #   HKP_JITKC_ENGINE_BUNDLES_<name>, HKP_JITKC_ENGINE_CATEGORIES_<name>, HKP_JITKC_ENGINE_LANE_TOML_<name>,
 #   HKP_JITKC_ENGINE_LANE_ENVIRONMENT_<name>   each engine's integration lane (hkp_jitkc_register_lanes)
 #   HKP_JITKC_PACKS                  every pack, in label order; HKP_JITKC_PACK_SOURCES_<Pack>,
@@ -263,6 +263,48 @@ function(_hkp_jitkc_engine_archs out_var selected set_name)
     set(${out_var} "${_archs}" PARENT_SCOPE)
 endfunction()
 
+# _hkp_jitkc_catalog_targets(<out_var> <processors> <name of the engine's arch set variable, or ALL>)
+#   The targets an engine's catalog compiles for. An RDNA processor that is a member of a generic target in the
+#   plugin SDK's table (HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON) becomes that generic target, when jitkc compiles
+#   for it (JITKC_TARGETS) and the engine's set admits it (ALL, or the set lists it); one object then serves every
+#   member, and staging places it in each member's shard. Every other processor stays itself: CDNA is compiled per
+#   processor, and an engine that lists an RDNA processor but not its generic target gets a processor-specific
+#   catalog. Order follows <processors>; each target appears once.
+function(_hkp_jitkc_catalog_targets out_var processors set_name)
+    file(READ "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}" _table)
+    string(JSON _generics GET "${_table}" generics)
+    string(JSON _count LENGTH "${_generics}")
+    set(_targets "")
+    foreach(_processor IN LISTS processors)
+        set(_target "${_processor}")
+        if(_processor MATCHES "^gfx1[0-9]" AND _count GREATER 0)
+            math(EXPR _last "${_count} - 1")
+            # cmake-lint: disable=E1120
+            foreach(_i RANGE ${_last})
+                string(JSON _generic MEMBER "${_generics}" ${_i})
+                if(NOT _generic IN_LIST JITKC_TARGETS
+                   OR NOT (set_name STREQUAL "ALL" OR _generic IN_LIST ${set_name}))
+                    continue()
+                endif()
+                string(JSON _members GET "${_generics}" "${_generic}")
+                string(JSON _n LENGTH "${_members}")
+                math(EXPR _n_last "${_n} - 1")
+                # cmake-lint: disable=E1120
+                foreach(_j RANGE ${_n_last})
+                    string(JSON _member GET "${_members}" ${_j})
+                    if(_member STREQUAL _processor)
+                        set(_target "${_generic}")
+                    endif()
+                endforeach()
+            endforeach()
+        endif()
+        if(NOT _target IN_LIST _targets)
+            list(APPEND _targets "${_target}")
+        endif()
+    endforeach()
+    set(${out_var} "${_targets}" PARENT_SCOPE)
+endfunction()
+
 # _hkp_jitkc_stage(<name> <archs> <catalog dir> <catalog manifest> <catalog target>)
 #   Stages one engine's catalog into the product arch content root (src/engines/jitkc/tools/hkp_jitkc_stage.py): its
 #   prebuilt objects packed by the descriptor packer as develop ships it (archive group jitkc_<name>), its JIT KDPs
@@ -297,12 +339,12 @@ function(_hkp_jitkc_stage name archs catalog manifest catalog_target)
                 --stamp "${_stamp}"
                 --python "${Python3_EXECUTABLE}"
                 --pack-tool "${_pack_tool}"
+                --generic-targets-json "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}"
                 --
                 --hip-compiler "${CMAKE_CXX_COMPILER}"
                 --hip-path "${ROCM_PATH}"
                 --hip-device-lib-path "${_compiler_dir}/../amdgcn/bitcode"
                 --kpack-python-dir "${_kpack_dir}"
-                --generic-targets-json "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}"
                 --op-schema-registry "${HIPKERNELPROVIDER_OP_SCHEMA_REGISTRY}"
         DEPENDS "${_product_stamp}" "${manifest}" "${_script}" "${_pack_tool}" ${_packer_sources}
                 "${HIPDNN_PLUGIN_SDK_GPU_GENERIC_TARGETS_JSON}" ${catalog_target} hkp_packaging_product
@@ -331,6 +373,8 @@ function(_hkp_jitkc_add_catalogs)
         list(GET _fields 4 _set)
 
         _hkp_jitkc_engine_archs(_archs "${_selected}" "${_set}")
+        # The shards it is staged into (and its lanes and tests) are the processors; the catalog compiles for
+        # their targets, an RDNA processor's generic target where the table has one.
         set(HKP_JITKC_AOT_ARCHS_${_name} "${_archs}" PARENT_SCOPE)
         if(NOT _archs)
             message(STATUS "hkp: jitkc:${_name} has no catalog; none of this build's arches (${_selected}) is one "
@@ -344,16 +388,17 @@ function(_hkp_jitkc_add_catalogs)
         if(_select STREQUAL "none")
             set(_aot_args "")
         endif()
+        _hkp_jitkc_catalog_targets(_targets "${_archs}" "${_set}")
         jitkc_add_aot_catalog(
             NAME ${_target}
             DESCRIPTOR "${_descriptor}"
-            ARCHS ${_archs}
+            ARCHS ${_targets}
             OUTPUT_DIR "${_out}"
             MANIFEST "${_manifest}"
             AOT_SELECT ${_select}
             ${_aot_args})
         _hkp_jitkc_stage(${_name} "${_archs}" "${_out}" "${_manifest}" ${_target})
-        message(STATUS "hkp: jitkc:${_name} catalog (AOT_SELECT ${_select}) for ${_archs}")
+        message(STATUS "hkp: jitkc:${_name} catalog (AOT_SELECT ${_select}) for ${_targets}, staged for ${_archs}")
     endforeach()
     set(HKP_JITKC_STAGE_TARGETS "${HKP_JITKC_STAGE_TARGETS}" PARENT_SCOPE)
 endfunction()
@@ -518,6 +563,11 @@ function(hkp_jitkc_attach)
     add_test(NAME hkp_jitkc_isolation
              COMMAND "${Python3_EXECUTABLE}" "${HIPKERNELPROVIDER_SOURCE_DIR}/src/tests/scripts/check_jitkc_isolation.py")
     set_tests_properties(hkp_jitkc_isolation PROPERTIES LABELS "quick;jitkc;nogpu" TIMEOUT 120)
+    # The staging step's logic (src/engines/jitkc/tools/hkp_jitkc_stage.py), with a stub in place of the packer.
+    add_test(NAME hkp_jitkc_stage_tests
+             COMMAND "${Python3_EXECUTABLE}" -I
+                     "${HIPKERNELPROVIDER_SOURCE_DIR}/src/tests/engines/jitkc/tools/test_hkp_jitkc_stage.py")
+    set_tests_properties(hkp_jitkc_stage_tests PROPERTIES LABELS "quick;jitkc;nogpu" TIMEOUT 300)
 endfunction()
 
 # _hkp_jitkc_lane_categories_yaml(<out_var> <name> <source yaml> <bundle>...)

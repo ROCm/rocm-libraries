@@ -32,6 +32,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/rmsnorm_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/GpuGenericTargets.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DeviceProperties.hpp>
@@ -173,6 +174,23 @@ std::vector<std::string> catalogArchs()
     }
 #endif
     return out;
+}
+
+/// The target the catalog compiled @p arch's objects for, restated from cmake/HkpJitkc.cmake's
+/// rule for an engine with ARCHS ALL: an RDNA arch's plugin SDK generic target, else the arch.
+std::string catalogTarget(const std::string& arch)
+{
+    if(arch.rfind("gfx1", 0) == 0)
+    {
+        for(const auto& row : hipdnn_plugin_sdk::generated::GENERIC_TARGET_ROWS)
+        {
+            if(hipdnn_plugin_sdk::genericTargetContains(row.name, arch))
+            {
+                return std::string(row.name);
+            }
+        }
+    }
+    return arch;
 }
 
 // ---------------------------------------------------------------------------
@@ -537,16 +555,28 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogShipsTheDefaultsPrebuiltAndTheRestAsJitEn
         const auto shard = hip_kernel_provider::testing::descriptorSetRoot(
                                HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR)
                            / arch;
+        // Each instance keeps the target it was compiled for: on an RDNA member the generic
+        // target's object runs as shipped, and the JIT entries compile for the generic target.
+        const std::string target = catalogTarget(arch);
         KernelDefinition prebuiltEntry;
         ASSERT_NO_FATAL_FAILURE(hip_kernel_provider::testing::readPackedKernelDefinition(
-            shard, "rmsnorm." + arch + ".kdp.json", prebuiltEntry));
+            shard, "rmsnorm." + target + ".kdp.json", prebuiltEntry));
         ASSERT_EQ(prebuiltEntry.source.kind, KernelSourceKind::KPACK);
         KernelDefinition jitEntry;
         ASSERT_NO_FATAL_FAILURE(hip_kernel_provider::testing::readPackedKernelDefinition(
             shard, "rmsnorm.kdp.json", jitEntry));
         ASSERT_EQ(jitEntry.source.kind, KernelSourceKind::JITKC);
+        // A JIT UKD has no `arch` of its own; the loader gives it its pack's.
+        ASSERT_TRUE(jitEntry.arch.empty());
+        const nlohmann::json jitKdp = nlohmann::json::parse(
+            std::ifstream(shard / "jitkc" / "rmsnorm" / "rmsnorm.kdp.json"));
+        EXPECT_EQ(jitKdp.at("arch"), nlohmann::json::array({target}));
+        jitEntry.arch = jitKdp.at("arch").get<std::vector<std::string>>();
         const Context context(arch);
         const auto problem = rmsnormProblem();
+        EXPECT_TRUE(isJitkcShippedFor(context.get(), prebuiltEntry));
+        EXPECT_EQ(jitkcInstanceTarget(context.get(), prebuiltEntry), target);
+        EXPECT_EQ(jitkcInstanceTarget(context.get(), jitEntry), target);
         EXPECT_EQ(checkJitkcMatch(context.get(), prebuiltEntry, *problem), "");
         EXPECT_EQ(checkJitkcMatch(context.get(), jitEntry, *problem), "");
     }
@@ -901,7 +931,7 @@ protected:
         const auto shard = hip_kernel_provider::testing::descriptorSetRoot(
                                HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR)
                            / _arch;
-        const std::string kdp = "rmsnorm." + _arch + ".kdp.json";
+        const std::string kdp = "rmsnorm." + catalogTarget(_arch) + ".kdp.json";
         // An arch the catalog compiled for must have its staged objects: their absence is a
         // staging regression.
         ASSERT_TRUE(std::filesystem::is_regular_file(shard / "jitkc" / "rmsnorm" / kdp))
