@@ -812,7 +812,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
     // The bias layouts and types the kernels cannot read; its key extent is max_seq_len_kv.
     add("an additive bias narrower than max_seq_len_kv",
         "attn_mask",
-        "with Sk = 128 at unit stride",
+        "with Skv = 128 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.biasDims = std::vector<int64_t>{4, 8, 1, 64};
@@ -821,7 +821,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
     // every sequence): the table's 128 keys stay the bound, and the bias is declined.
     add("a key-broadcast additive bias with max_seq_len_kv unset",
         "attn_mask",
-        "with Sk = 128 at unit stride",
+        "with Skv = 128 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv.reset();
@@ -829,7 +829,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("a zero-key additive bias with max_seq_len_kv unset",
         "attn_mask",
-        "with Sk = 128 at unit stride",
+        "must be a rank-4 tensor in the graph with positive extents",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv.reset();
@@ -837,7 +837,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("a rank-3 additive bias with max_seq_len_kv unset",
         "attn_mask",
-        "rank-4 [B|1, Hq|1, Sq|1, Sk] with Sk = 128 at unit stride",
+        "must be a rank-4 tensor in the graph",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv.reset();
@@ -854,7 +854,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("an additive bias narrower than an explicit max_seq_len_kv",
         "attn_mask",
-        "with Sk = 100 at unit stride",
+        "with Skv = 100 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv = 100;
@@ -862,7 +862,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("an additive bias wider than an explicit smaller max_seq_len_kv",
         "attn_mask",
-        "with Sk = 100 at unit stride",
+        "with Skv = 100 at unit stride",
         [](PagedSpec& s) {
             s.bias = true;
             s.maxSeqLenKv = 100;
@@ -881,7 +881,7 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
         });
     add("an additive bias with a negative batch stride",
         "attn_mask",
-        "axis 0 must have extent 1 or 4 and a stride in [0, 2^31)",
+        "axis 0 must have extent 1 or 4 and, when it is not 1, a stride of at least 0",
         [](PagedSpec& s) {
             s.bias = true;
             s.biasStrides = std::vector<int64_t>{-(int64_t{8} * 128), 128, 128, 1};
@@ -898,10 +898,13 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.biasDtype = data_objects::DataType::HALF;
         });
     // A batch stride of 2^29 FP32 elements: the second sequence starts at 2^31 bytes.
-    add("an additive bias past I32 bytes", "size_limit", "32-bit byte offsets", [](PagedSpec& s) {
-        s.bias = true;
-        s.biasStrides = std::vector<int64_t>{int64_t{1} << 29, 128, 128, 1};
-    });
+    add("an additive bias past I32 bytes",
+        "size_limit",
+        "reaches an element index past 536870910",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.biasStrides = std::vector<int64_t>{int64_t{1} << 29, 128, 128, 1};
+        });
     add(
         "stats of a ragged Q",
         "stats",

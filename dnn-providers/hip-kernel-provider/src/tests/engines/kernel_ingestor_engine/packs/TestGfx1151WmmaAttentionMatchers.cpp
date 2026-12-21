@@ -1239,9 +1239,9 @@ TEST(TestGfx1151WmmaAttentionMatchers, LogsTheCauseOfEachBiasDecline)
     };
     auto passByValue = packedBias({1, 1, 1, 65});
     passByValue.passByValue = true;
-    const char* layout = "must be rank-4 [B|1, Hq|1, Sq|1, Sk] with Sk = 65";
+    const char* layout = "must be rank-4 [B|1, Hq|1, Sq|1, Skv] with Skv = 65 at unit stride";
     const std::vector<Case> cases{
-        {"rank 3", packedBias({8, 33, 65}), "attn_mask", layout},
+        {"rank 3", packedBias({8, 33, 65}), "attn_mask", "must be a rank-4 tensor in the graph"},
         {"key stride 2",
          BiasSpec{{2, 8, 33, 65},
                   {int64_t{2} * 8 * 33 * 65, int64_t{2} * 33 * 65, int64_t{2} * 65, 2},
@@ -1257,7 +1257,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, LogsTheCauseOfEachBiasDecline)
                   data_objects::DataType::FLOAT,
                   false},
          "attn_mask",
-         "axis 0 must have extent 1 or 2 and a stride in [0, 2^31)"},
+         "axis 0 must have extent 1 or 2 and, when it is not 1, a stride of at least 0"},
         {"BF16 under FP16 Q",
          packedBias({2, 8, 33, 65}, data_objects::DataType::BFLOAT16),
          "attn_mask",
@@ -1274,7 +1274,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, LogsTheCauseOfEachBiasDecline)
                   data_objects::DataType::FLOAT,
                   false},
          "size_limit",
-         "32-bit byte offsets"},
+         "reaches an element index past 536870910"},
     };
     for(const auto& c : cases)
     {
