@@ -90,11 +90,12 @@ namespace TensileLite
             // A/B type code of the file names holding each class's prediction rows.
             char const* fileToken(std::string const& dtype)
             {
-                return dtype == "bf16"   ? "BB"
-                       : dtype == "tf32" ? "SS"
-                       : dtype == "fp8"  ? "F8F8"
-                       : dtype == "fp16" ? "HH"
-                                         : nullptr;
+                return dtype == "bf16"    ? "BB"
+                       : dtype == "tf32"  ? "SS"
+                       : dtype == "fp8"   ? "F8F8"
+                       : dtype == "fp16"  ? "HH"
+                       : dtype == "mxfp4" ? "F4F4"
+                                          : nullptr;
             }
 
             bool inClass(ContractionSolution::ProblemType const& t, std::string const& dtype)
@@ -107,6 +108,8 @@ namespace TensileLite
                            && t.cType == DataType::BFloat16 && t.dType == DataType::BFloat16;
                 if(dtype == "fp16")
                     return t.aType == DataType::Half && t.bType == DataType::Half;
+                if(dtype == "mxfp4")
+                    return t.aType == DataType::Float4 && t.bType == DataType::Float4;
                 return t.aType == DataType::Float && t.bType == DataType::Float
                        && t.cType == DataType::Float && t.dType == DataType::Float
                        && t.f32XdlMathOp == DataType::XFloat32;
@@ -142,7 +145,7 @@ namespace TensileLite
 
         std::vector<std::string> const& dtypes()
         {
-            static const std::vector<std::string> d{"bf16", "tf32", "fp8", "fp16"};
+            static const std::vector<std::string> d{"bf16", "tf32", "fp8", "fp16", "mxfp4"};
             return d;
         }
 
@@ -181,6 +184,12 @@ namespace TensileLite
                && problem.useScaleAlphaVec() == 0 && problem.mxBlockA() == 0
                && problem.mxBlockB() == 0 && !problem.swizzleTensorA() && !problem.swizzleTensorB())
                 return "fp8";
+            // Experimental: MXFP4, Float4 A and B with MX blocks of 32, operands not swizzled.
+            if(problem.a().dataType() == DataType::Float4
+               && problem.b().dataType() == DataType::Float4 && problem.mxBlockA() == 32
+               && problem.mxBlockB() == 32 && !problem.swizzleTensorA()
+               && !problem.swizzleTensorB())
+                return "mxfp4";
             // Experimental: half-precision A and B (HHS, HSS).
             if(problem.a().dataType() == DataType::Half && problem.b().dataType() == DataType::Half)
                 return "fp16";

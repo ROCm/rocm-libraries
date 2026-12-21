@@ -74,7 +74,8 @@ status_t corrector_t::check_problem(const problem_t&  problem,
   // The model's dtype class: bf16 = A and B BFloat16; tf32 = A/B/C/D Float with XFloat32
   // math (strict f32 is a different problem and never uses a tf32 model); fp8 = F8BS, A and B
   // Float8 into Float8 math with BFloat16 C and D and no MX blocks; fp16 = A and B Half
-  // (experimental). Any other class is refused.
+  // (experimental); mxfp4 = A and B Float4 with MX blocks of 32 (experimental). Any other class
+  // is refused.
   const char* not_in_class = nullptr;
   switch (dtype_class_) {
     case dtype_class_t::bf16:
@@ -98,6 +99,11 @@ status_t corrector_t::check_problem(const problem_t&  problem,
     case dtype_class_t::fp16:
       if (!(problem.a_dtype == data_type_t::Half && problem.b_dtype == data_type_t::Half))
         not_in_class = "problem is not fp16";
+      break;
+    case dtype_class_t::mxfp4:
+      if (!(problem.a_dtype == data_type_t::Float4 && problem.b_dtype == data_type_t::Float4 &&
+            problem.a_mx_block_size == 32 && problem.b_mx_block_size == 32))
+        not_in_class = "problem is not mxfp4 (A/B Float4 with MX blocks of 32)";
       break;
     case dtype_class_t::unknown:
       not_in_class = "unknown dtype class";
