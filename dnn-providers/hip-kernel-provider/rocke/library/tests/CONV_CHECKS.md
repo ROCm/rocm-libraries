@@ -409,3 +409,28 @@ but launched nothing, or launched a family it does not declare).
    `--fix local-run`; the bookkeeping goes in its own last commit.
 5. **Run `gate`** (with `--changed` while iterating) and paste the
    attestation.
+
+## 6. When CI's compiler changes
+
+CI compiles kernels with the COMGR of the TheRock revision the branch pins
+(`therock-ref` in `.github/actions/ci-env/action.yml`). When that pin moves,
+`python tools/setup_dev_env.py` builds a new environment for it, and
+`conv_check.py` then reports the loaded compiler as one the health budgets are
+not blessed for. Two records follow the compiler, each refreshed with one
+command under the new environment, from `rocke/library`:
+
+```bash
+python -m benchmarks.common.conv_health bless --reason "<why these instances may spill under this build>"
+python -m benchmarks.common.conv_health alloc-check --validate --record --reason "<what was validated>"
+```
+
+`bless` prints every allowance it adds, raises, lowers or drops for the new
+build; read them, because an instance that newly spills or loses occupancy
+under the new compiler is a finding for its owner, not bookkeeping
+(`conv_health diff OLD.json NEW.json` on two `collect` reports, one per
+compiler, names them). `alloc-check --validate` plants faults into the new
+compiler's own dumps and records the build only when every one is reported.
+Then run `gate`: the per-instance numeric check must pass for the local arch
+under the new compiler, and the allocation check covers the arches this
+machine cannot launch. Commit the two data files with the change that needs
+them, or on their own.
