@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -154,6 +155,18 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.flag("hcw", instance.hcw);
     read.integer("pf", instance.pf);
     if(!read.complete())
+    {
+        return std::nullopt;
+    }
+    // The closed value sets of fwd_flex_mfma_reason's spec rules (bk and bx are divisors
+    // of items(), split_c the slab count): a descriptor outside them is malformed.
+    const auto in = [](int64_t value, std::initializer_list<int64_t> set) {
+        return std::find(set.begin(), set.end(), value) != set.end();
+    };
+    if(!in(instance.bk, {64, 128, 192, 256}) || !in(instance.bx, {128, 192, 256})
+       || (instance.bx == 128 && instance.bk == 64) || !in(instance.cs, {1, 2, 4})
+       || instance.splitC < 1 || instance.zl < 0 || instance.pf < 0 || instance.pf > 6
+       || instance.rb < 0 || instance.rb > 3 || instance.coldPf < 0 || instance.coldPf > 2)
     {
         return std::nullopt;
     }
