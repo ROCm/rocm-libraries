@@ -57,8 +57,11 @@ static const char* read_env(const char* env_var)
 #endif
 }
 
-// This variable can be set in hipBLAS or other libraries to change the default
-// device memory size
+// This variable can be set in hipBLAS or other libraries to change the initial
+// device memory size of the next handle created on this thread. It is consumed
+// (reset to 0) by that handle's constructor, so it applies to one handle only.
+// It is ignored when ROCBLAS_DEVICE_MEMORY_SIZE is set. See
+// rocblas_device_malloc_set_default_memory_size in rocblas-functions.h.
 static thread_local size_t t_rocblas_device_malloc_default_memory_size;
 
 extern "C" void rocblas_device_malloc_set_default_memory_size(size_t size)
@@ -94,58 +97,16 @@ _rocblas_handle::_rocblas_handle()
                                                              : rocblas_atomics_not_allowed;
     }
 
-    // Device memory size
-    const char* env = read_env("ROCBLAS_DEVICE_MEMORY_SIZE");
-    if(env)
-        device_memory_size = strtoul(env, nullptr, 0);
-
-    if(env && device_memory_size)
+    // Initial pool: ROCBLAS_DEVICE_MEMORY_SIZE if set, else the one-shot thread-local
+    // size if set, else the architecture default.
+    rocblas_status status = allocate_default_managed_device_memory(this, true);
+    if(status != rocblas_status_success)
     {
-        device_memory_owner = rocblas_device_memory_ownership::user_managed;
-    }
-    else
-    {
-        device_memory_owner = rocblas_device_memory_ownership::rocblas_managed;
-
-        if(!env)
-        {
-            if(t_rocblas_device_malloc_default_memory_size)
-            {
-                device_memory_size = t_rocblas_device_malloc_default_memory_size;
-                t_rocblas_device_malloc_default_memory_size = 0;
-            }
-            else
-            {
-
-                device_memory_size = getDefaultDeviceMemorySize();
-            }
-        }
-    }
-
-    if(!stream_order_alloc)
-    { // Allocate device memory
-        if(device_memory_size)
-            THROW_IF_HIP_ERROR((hipMalloc)(&device_memory, device_memory_size));
-    }
-    else
-    {
-// hipMallocAsync and hipFreeAsync are defined in hip version 5.2.0
-// Support for default stream added in hip version 5.3.0
-#if HIP_VERSION >= 50300000
-        // The following allocation & free of device memory using hipMallocAsync/hipFreeAsync will allocate memory from
-        // the OS and release it to default memory pool. Further allocation of memory using hipMallocAsync
-        // will be from the memory pool and it will be faster.
-        THROW_IF_HIP_ERROR((hipMallocAsync)(&device_memory, device_memory_size, stream));
-
-        THROW_IF_HIP_ERROR((hipFreeAsync)(device_memory, stream));
-
-        device_memory = nullptr;
-#else
-        rocblas_cerr
-            << "rocBLAS internal error: Stream order allocation is supported on ROCm 5.3 and above."
-            << std::endl;
-        rocblas_abort();
-#endif
+        // The destructor does not run when a constructor throws. If a failed free left the
+        // priming allocation behind, make one best-effort attempt to release it.
+        // The original failure is what gets reported, so ignore this result.
+        (void)free_existing_device_memory(this);
+        throw status;
     }
 
     // Initialize logging
@@ -199,6 +160,14 @@ _rocblas_handle::~_rocblas_handle()
             << std::endl;
         rocblas_abort();
     }
+    // Free any allocation detached during stream capture. It is skipped (and so leaked)
+    // only if the stream is still capturing.
+    rocblas_status deferred_status = release_deferred_device_memory();
+    if(deferred_status != rocblas_status_success)
+        rocblas_cerr << "rocBLAS error during freeing of deferred device memory in handle "
+                        "destructor: "
+                     << rocblas_status_to_string(deferred_status) << std::endl;
+
     // Free device memory unless it's user-owned
     if(device_memory_owner != rocblas_device_memory_ownership::user_owned)
     {
@@ -218,9 +187,6 @@ _rocblas_handle::~_rocblas_handle()
         }
         else
         {
-// hipMallocAsync and hipFreeAsync are defined in hip version 5.2.0
-// Support for default stream added in hip version 5.3.0
-#if HIP_VERSION >= 50300000
             hipStatus = (device_memory) ? (hipFreeAsync)(device_memory, stream) : hipSuccess;
             if(hipStatus != hipSuccess)
             {
@@ -256,7 +222,6 @@ _rocblas_handle::~_rocblas_handle()
                              << device << ")" << std::endl;
                 rocblas_abort();
             }
-#endif
         }
     }
 
@@ -281,6 +246,24 @@ _rocblas_handle::~_rocblas_handle()
 bool _rocblas_handle::device_allocator(size_t size)
 {
     bool success = size <= device_memory_size - device_memory_in_use;
+
+    // A restored default pool is a size budget without an allocation. Allocate it on first use.
+    if(success && size && !device_memory
+       && device_memory_owner == rocblas_device_memory_ownership::rocblas_managed)
+    {
+        // cppcheck-suppress unreadVariable
+        auto saved_device_id = push_device_id();
+
+        if((hipMalloc)(&device_memory, device_memory_size) != hipSuccess)
+        {
+            // Leave the handle with no pool so the next request takes the growth path below
+            device_memory      = nullptr;
+            device_memory_size = 0;
+            success            = false;
+        }
+        return success;
+    }
+
     if(!success && device_memory_owner == rocblas_device_memory_ownership::rocblas_managed)
     {
         if(device_memory_in_use)
@@ -636,18 +619,28 @@ static rocblas_status free_existing_device_memory(rocblas_handle handle)
     if(handle->device_memory_in_use)
         return rocblas_status_internal_error;
 
+    // Release any allocation detached earlier during stream capture (no-op while capturing)
+    rocblas_status status = handle->release_deferred_device_memory();
+    if(status != rocblas_status_success)
+        return status;
+
     // Free existing device memory in handle, unless owned by user
     if(handle->device_memory
        && handle->device_memory_owner != rocblas_device_memory_ownership::user_owned)
     {
-        if(!handle->stream_order_alloc)
+        if(handle->is_stream_in_capture_mode())
+        {
+            // hipFree/hipFreeAsync of memory allocated outside the capture is not permitted
+            // while the stream is capturing. Detach it so a new workspace can be bound now,
+            // and free it at the next change outside capture or in the destructor.
+            if(handle->deferred_free_memory)
+                return rocblas_status_internal_error;
+            handle->deferred_free_memory = handle->device_memory;
+        }
+        else if(!handle->stream_order_alloc)
             RETURN_IF_HIP_ERROR((hipFree)(handle->device_memory));
-// hipMallocAsync and hipFreeAsync are defined in hip version 5.2.0
-// Support for default stream added in hip version 5.3.0
-#if HIP_VERSION >= 50300000
         else
             RETURN_IF_HIP_ERROR((hipFreeAsync)(handle->device_memory, handle->stream));
-#endif
     }
 
     // Clear the memory size and address, and set the memory to be rocBLAS-managed
@@ -655,6 +648,117 @@ static rocblas_status free_existing_device_memory(rocblas_handle handle)
     handle->device_memory       = nullptr;
     handle->device_memory_owner = rocblas_device_memory_ownership::rocblas_managed;
 
+    return rocblas_status_success;
+}
+
+/*******************************************************************************
+ * Free an allocation detached during stream capture. Stays deferred while the
+ * stream is still capturing.
+ ******************************************************************************/
+rocblas_status _rocblas_handle::release_deferred_device_memory()
+{
+    if(!deferred_free_memory || is_stream_in_capture_mode())
+        return rocblas_status_success;
+
+    if(!stream_order_alloc)
+        RETURN_IF_HIP_ERROR((hipFree)(deferred_free_memory));
+    else
+        RETURN_IF_HIP_ERROR((hipFreeAsync)(deferred_free_memory, stream));
+
+    deferred_free_memory = nullptr;
+    return rocblas_status_success;
+}
+
+/*******************************************************************************
+ * Allocate the initial device-memory pool.
+ *
+ * Restore (for_new_handle == false): the pool is rocBLAS-managed at the
+ * architecture default size. ROCBLAS_DEVICE_MEMORY_SIZE and the thread-local
+ * size are ignored.
+ *
+ * New handle (for_new_handle == true): ROCBLAS_DEVICE_MEMORY_SIZE, when set,
+ * wins. A positive value is user-managed; zero leaves the handle rocBLAS-managed
+ * with no initial allocation. When the variable is unset, the one-shot
+ * thread-local size is used if set, otherwise the architecture default. All
+ * but a positive environment value are rocBLAS-managed.
+ *
+ * Caller has already released any previous allocation.
+ ******************************************************************************/
+static rocblas_status allocate_default_managed_device_memory(rocblas_handle handle,
+                                                             bool           for_new_handle)
+{
+    const char* env  = for_new_handle ? read_env("ROCBLAS_DEVICE_MEMORY_SIZE") : nullptr;
+    size_t      size = 0;
+    if(env)
+        size = strtoul(env, nullptr, 0);
+    else if(for_new_handle && t_rocblas_device_malloc_default_memory_size)
+    {
+        size                                        = t_rocblas_device_malloc_default_memory_size;
+        t_rocblas_device_malloc_default_memory_size = 0;
+    }
+    else
+        size = static_cast<size_t>(handle->getDefaultDeviceMemorySize());
+
+    if(env && size)
+        handle->device_memory_owner = rocblas_device_memory_ownership::user_managed;
+    else
+        handle->device_memory_owner = rocblas_device_memory_ownership::rocblas_managed;
+
+    // A restore only records the default size as the handle's budget. The allocation is made
+    // by the first device_malloc that needs it (see _rocblas_handle::device_allocator), or
+    // is not needed at all in stream-ordered mode, where each request allocates separately.
+    // Frameworks such as PyTorch bind a workspace before each call and restore the default
+    // afterwards with rocblas_set_workspace(handle, nullptr, 0). Allocating here would then
+    // hipMalloc and hipFree the default pool around every call, and is not permitted while
+    // the stream is capturing.
+    if(!for_new_handle)
+    {
+        handle->device_memory_size = size;
+        return rocblas_status_success;
+    }
+
+    if(!handle->stream_order_alloc)
+    {
+        if(!size)
+            return rocblas_status_success;
+
+        hipError_t hipStatus = (hipMalloc)(&handle->device_memory, size);
+        if(hipStatus != hipSuccess)
+        {
+            handle->device_memory = nullptr;
+            return rocblas_internal_convert_hip_to_rocblas_status(hipStatus);
+        }
+        handle->device_memory_size = size;
+        return rocblas_status_success;
+    }
+
+    // Prime the pool, then keep only the size as the budget. Size 0 still primes, matching
+    // a handle created with ROCBLAS_DEVICE_MEMORY_SIZE=0 and stream-ordered allocation.
+    hipError_t hipStatus = (hipMallocAsync)(&handle->device_memory, size, handle->stream);
+    if(hipStatus != hipSuccess)
+    {
+        handle->device_memory = nullptr;
+        return rocblas_internal_convert_hip_to_rocblas_status(hipStatus);
+    }
+
+    // A fixed user-managed pool (ROCBLAS_DEVICE_MEMORY_SIZE > 0) is carved up by
+    // device_allocator instead of allocating each request separately, so it must stay
+    // allocated. Freeing it would leave a size with a null base address.
+    if(handle->device_memory_owner == rocblas_device_memory_ownership::user_managed)
+    {
+        handle->device_memory_size = size;
+        return rocblas_status_success;
+    }
+
+    // Keep the pointer until the free succeeds. If it fails, the allocation is still live and
+    // the pointer is the only reference to it, so leave it for free_existing_device_memory()
+    // and the destructor to retry. The size stays 0 so nothing allocates from it meanwhile.
+    hipStatus = (hipFreeAsync)(handle->device_memory, handle->stream);
+    if(hipStatus != hipSuccess)
+        return rocblas_internal_convert_hip_to_rocblas_status(hipStatus);
+
+    handle->device_memory      = nullptr;
+    handle->device_memory_size = size;
     return rocblas_status_success;
 }
 
@@ -676,9 +780,10 @@ try
     if(status != rocblas_status_success)
         return status;
 
-    // A zero specified size makes it rocBLAS-managed, and defers allocation
+    // A zero specified size returns the handle to rocBLAS-managed memory and
+    // restores the default allocation a new handle receives.
     if(!size)
-        return rocblas_status_success;
+        return allocate_default_managed_device_memory(handle, false);
 
     // Allocate size rounded up to MIN_CHUNK_SIZE
     size = roundup_device_memory_size(size);
@@ -686,12 +791,8 @@ try
     hipError_t hipStatus;
     if(!handle->stream_order_alloc)
         hipStatus = (hipMalloc)(&handle->device_memory, size);
-// hipMallocAsync and hipFreeAsync are defined in hip version 5.2.0
-// Support for default stream added in hip version 5.3.0
-#if HIP_VERSION >= 50300000
     else
         hipStatus = (hipMallocAsync)(&handle->device_memory, size, handle->stream);
-#endif
 
     if(hipStatus != hipSuccess)
     {
@@ -732,15 +833,17 @@ try
         return status;
 
     // For nonzero size and non-nullptr address, mark device memory as user-owned,
-    // with a specific size and address; otherwise leave it as rocBLAS-managed
+    // with a specific size and address. A null address or zero size returns the
+    // handle to rocBLAS-managed memory and restores the default allocation.
     if(size && addr)
     {
         handle->device_memory_owner = rocblas_device_memory_ownership::user_owned;
         handle->device_memory_size  = size;
         handle->device_memory       = addr;
+        return rocblas_status_success;
     }
 
-    return rocblas_status_success;
+    return allocate_default_managed_device_memory(handle, false);
 }
 catch(...)
 {

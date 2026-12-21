@@ -3,6 +3,7 @@ include: set_get_matrix_gtest.yaml
 include: set_get_vector_gtest.yaml
 include: logging_mode_gtest.yaml
 include: set_get_pointer_mode_gtest.yaml
+include: handle_memory_reset_gtest.yaml
 include: set_get_atomics_mode_gtest.yaml
 include: set_get_alpha_beta_stride_gtest.yaml
 include: ostream_threadsafety_gtest.yaml
