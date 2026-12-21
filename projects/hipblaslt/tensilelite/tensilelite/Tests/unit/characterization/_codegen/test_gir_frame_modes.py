@@ -11,13 +11,15 @@ import pytest
 
 import legacy_gir_corpus as corpus
 from config_harness import emit_kernels_from_config
-from tensilelite.Components.GirFrame import Families
+from tensilelite.Components.GirFrame import Families, Mode
 
 pytestmark = pytest.mark.unit
 
 _ULM = "tensilelite/Tests/common/gemm/gfx12/ulm_bf16_tn_wio1_gfx1250.yaml"
 _TDMPLUSLDS = os.path.join(corpus._DESIGNED, "loopmodel_tdmpluslds.yaml")
 _OWN_TDM3 = {"StinkyTofuGirFrameMode": "", "StinkyTofuGirFrameOwnFamilies": ["tdm3"]}
+_OWN_TDM2_PGR1 = {"StinkyTofuGirFrameMode": "",
+                  "StinkyTofuGirFrameOwnFamilies": ["tdm3", "tdm2_pgr1"]}
 
 
 def _mode(value):
@@ -34,17 +36,17 @@ def test_loop_model_kernels_come_out_of_observe_as_of_off():
     assert corpus.compareDigests(off, observe, asmOnly=True) == []
 
 
-def test_legacy_kernels_come_out_of_observe_unchanged(tmp_path):
-    # Observe records tdm3 alone, so it has nothing to import for a legacy kernel of any other
-    # family and must not even change its token stream. A forced mode changes a tdm3 kernel by
+def test_legacy_kernels_come_out_of_observe_as_of_off(tmp_path):
+    # Observe imports and drops the contract of every kernel it records, so a legacy kernel must
+    # come out as with the mode off, token stream included. A forced mode changes a tdm3 kernel by
     # design: it decides whether the kernel keeps its third LDS buffer.
     entries = tuple(entry for entry in corpus.MANIFEST
                     if all(family != Families.TDM3 for family, _ in entry.expect))
-    default = corpus.digestManifest(entries, os.path.join(str(tmp_path), "default"))
+    off = corpus.digestManifest(entries, os.path.join(str(tmp_path), "off"), overrides=_mode("off"))
     observe = corpus.digestManifest(entries, os.path.join(str(tmp_path), "observe"),
                                     overrides=_mode("observe"))
-    assert len(entries) > 1 and len(default["kernels"]) >= len(entries)
-    assert corpus.compareDigests(default, observe) == []
+    assert len(entries) > 1 and len(off["kernels"]) >= len(entries)
+    assert corpus.compareDigests(off, observe) == []
 
 
 @pytest.mark.parametrize("skipped", [1, 2])
@@ -147,3 +149,50 @@ def test_an_owned_tdm3_kernel_keeps_a_fill_in_flight_through_its_main_loop(probl
     entry = src.index("\nlabel_openLoopL:")
     assert "s_wait_tensorcnt 0" not in src[entry:src.index("s_barrier_signal", entry)]
     assert "s_wait_tensorcnt 0" in src[src.index("\nlabel_toPGR1:"):]
+
+
+def _emitEntry(entry, overrides=None):
+    return emit_kernels_from_config(
+        entry.config, limit=entry.limit, arch="gfx1250", canonical=False,
+        problem_index=entry.problem,
+        global_overrides={**(entry.overrides or {}), **(overrides or {})}, with_kernels=True)
+
+
+def _ownablePgr1(kernel):
+    return Families.classify(kernel) == Families.TDM2_PGR1 and Mode.ownable(kernel)
+
+
+def test_owning_tdm2_pgr1_changes_its_ownable_kernels_alone():
+    # GIR owns a tdm2_pgr1 kernel at PGR1 on more than one wave (Mode.ownable): the corpus's PGR0,
+    # one-wave, HalfPLR and ScheduleIterAlg 3 tdm2_pgr1 kernels, and the kernels of the other
+    # families its entries hold, come out as they do when the family is not owned.
+    entries = [entry for entry in corpus.MANIFEST
+               if any(family == Families.TDM2_PGR1 for family, _ in entry.expect)]
+    owned = []
+    for entry in entries:
+        before = {base: src for base, src, err, _kernel in _emitEntry(entry, _OWN_TDM3) if not err}
+        for base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR1):
+            assert err == 0 and base in before
+            changed = corpus.canonicalAsm(src) != corpus.canonicalAsm(before[base])
+            assert changed == _ownablePgr1(kernel), base
+            owned += [base] if changed else []
+    assert len(owned) >= 2
+
+
+@pytest.mark.parametrize("name", ["decouple_pgr_tdm_fuse_gfx1250-0", "tdmpluslds_tdm_gfx1250-0"])
+def test_an_owned_tdm2_pgr1_kernel_takes_gir_s_fences_in_place_of_the_writer_s(name):
+    # The writer syncs twice before a trip reads the tile it loads; GIR fences the refill (WAR) and
+    # the reads of what it loads (RAW) instead. Each trip reads the tile it loads, so its loop
+    # drains the tensor counter behind the RAW fence, after the refill.
+    entry = next(entry for entry in corpus.MANIFEST if corpus.entryName(entry) == name)
+    [src] = [src for _base, src, err, kernel in _emitEntry(entry, _OWN_TDM2_PGR1)
+             if not err and _ownablePgr1(kernel)]
+    assert "PGR, and wait until LW done to sync" not in src
+    assert "PGR1 and TDM, another wait to sync" not in src
+    assert "bypass sync" not in src and "auto token transition barrier" not in src
+    start = src.index("\nlabel_LoopBeginL:")
+    end = re.compile(r"s_cbranch_\w+\s+label_LoopBeginL\b").search(src, start).start()
+    loop = src[start:end]
+    assert "GIR fence (WAR)" in loop
+    drain = loop.index("s_wait_tensorcnt 0", loop.index("tensor_load_to_lds"))
+    assert "GIR fence (RAW)" in loop[drain:]
