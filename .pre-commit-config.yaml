@@ -44,8 +44,6 @@ exclude: |
     # ==========================================================================
     # Binary files
     projects/hipdnn/.*\.bin$|
-    # Vendored third-party sources (jitkc's Lua), kept byte-identical to upstream
-    dnn-providers/hip-kernel-provider/jitkc/third_party/.*|
     # Generated hipDNN FlatBuffers headers. The cache-key and op-schema registry
     # headers stay visible so their codegen hooks fire on a hand edit; the
     # formatting hooks skip them through &opted_out_but_scanned and
