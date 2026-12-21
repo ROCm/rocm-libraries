@@ -51,6 +51,7 @@
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
 #include "ScopedPluginLogCapture.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 
 // ---- hipkernel:Gfx942ConvWgradAot: the shipped wgrad catalog on the GPU ----
@@ -395,6 +396,63 @@ struct CatalogKernel
                                                : wgrad::ElementType::FP16,
                                false};
         return wgrad::instancePlan(p, *instance).has_value();
+    }
+
+    /// Whether the engine's plan for @p problem on this kernel, with the operands @p nchw
+    /// marks NCHW (dY, X, dW), ends in the workspace fold on a staged KCYX dW that the
+    /// fused ConvNchwTail replaces: the conditions Gfx942ConvWgradNative's prepareFoldTail
+    /// reads (the last step the WS_REDUCE helper, a tail source over the staged dW, and a
+    /// tail plan within its limits), over the same staging stagingOf lays out.
+    bool foldsThroughTheTail(const WgradProblem& problem, const NchwOperands& nchw) const
+    {
+        namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad;
+        namespace conv_nchw = hip_kernel_provider::kernel_ingestor_engine::conv_nchw;
+        using hip_kernel_provider::kernel_ingestor_engine::conv_aot::Layout;
+        if(!instance)
+        {
+            return false;
+        }
+        const bool bf16 = dtype == "bf16";
+        const wgrad::Problem p{problem.n,
+                               problem.c,
+                               problem.k,
+                               problem.hi,
+                               problem.wi,
+                               problem.y,
+                               problem.x,
+                               problem.strideH,
+                               problem.strideW,
+                               problem.padH,
+                               problem.padW,
+                               problem.dilationH,
+                               problem.dilationW,
+                               problem.groups,
+                               bf16 ? wgrad::ElementType::BF16 : wgrad::ElementType::FP16,
+                               false};
+        const auto plan = wgrad::instancePlan(p, *instance);
+        if(!plan || plan->steps.empty())
+        {
+            return false;
+        }
+        const auto& last = plan->steps.back();
+        if(last.kernel != wgrad::PlanKernel::WS_REDUCE || last.abi != wgrad::Abi::WS_REDUCE
+           || last.values.size() != wgrad::WS_REDUCE_KERNARG_NAMES.size())
+        {
+            return false;
+        }
+        const auto& g = plan->geometry;
+        const auto layout = [&](size_t i) { return nchw[i] ? Layout::NCHW : Layout::NHWC; };
+        const auto staging = conv_nchw::stageWgrad(
+            plan->workspaceBytes(),
+            {layout(0), layout(1), layout(2)},
+            {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
+            {p.n * g.ho * g.wo * p.k * 2, p.n * p.hi * p.wi * p.c * 2, g.dwElements * 2});
+        const int64_t replicas = instance->implicit
+                                     ? wgrad::effectiveWsReplicas(*instance->implicit)
+                                     : wgrad::CAST_WS_REPLICAS;
+        const auto source = conv_nchw::wgradFoldTailSource(
+            staging, replicas, last.values[0], last.values[1], last.values[4], bf16);
+        return source && conv_nchw::planTail(staging, *source);
     }
 };
 
@@ -1296,6 +1354,10 @@ TEST_P(IntegrationGpuGfx942ConvWgradAot, NchwOperandsMatchCpuReference)
            && pinLayoutsAndVerify(variant, graphCase.problem, nchw, *twoStage, reference, recorder)
            && nchw[2])
         {
+            // A plan ending in the fold on a KCYX dW: the fused ConvNchwTail replaces the
+            // fold and dW's transpose, so the check above is the tail's dW, not the
+            // separate fold's.
+            EXPECT_TRUE(twoStage->foldsThroughTheTail(graphCase.problem, nchw)) << twoStage->name;
             ++tails;
         }
     }
