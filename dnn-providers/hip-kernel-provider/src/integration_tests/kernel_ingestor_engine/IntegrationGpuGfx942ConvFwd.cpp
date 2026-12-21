@@ -211,45 +211,6 @@ INSTANTIATE_TEST_SUITE_P(Dtype,
 // instances skips. The Standard prefix keeps it out of the quick tier.
 class IntegrationGpuGfx942ConvFwdAotNative : public IntegrationGpuGfx942ConvFwdAotCatalog
 {
-protected:
-    /// The pinned plan of @p graph, or the error text of the first failing stage.
-    std::string tryBuild(Graph& graph, const std::vector<KnobSetting>& knobs)
-    {
-        auto result = graph.build_operation_graph(_handle);
-        if(result.code == ErrorCode::OK)
-        {
-            std::vector<int64_t> engineIds;
-            result = graph.get_ranked_engine_ids(engineIds);
-            if(result.code == ErrorCode::OK
-               && std::find(engineIds.begin(), engineIds.end(), engineId()) == engineIds.end())
-            {
-                return "the plugin did not offer the engine";
-            }
-        }
-        if(result.code == ErrorCode::OK)
-        {
-            result = graph.create_execution_plan_ext(engineId(), knobs);
-        }
-        if(result.code == ErrorCode::OK)
-        {
-            result = graph.check_support();
-        }
-        if(result.code == ErrorCode::OK)
-        {
-            result = graph.build_plans();
-        }
-        int64_t workspaceSize = -1;
-        if(result.code == ErrorCode::OK)
-        {
-            result = graph.get_workspace_size(workspaceSize);
-        }
-        if(result.code != ErrorCode::OK)
-        {
-            return result.err_msg.empty() ? std::string("plan build failed") : result.err_msg;
-        }
-        _workspaceSize = workspaceSize;
-        return {};
-    }
 };
 
 TEST_P(IntegrationGpuGfx942ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuReference)
@@ -257,7 +218,7 @@ TEST_P(IntegrationGpuGfx942ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
     const auto dtype = GetParam().dtype;
     const auto& catalog = conv_dgrad_aot_test::readShippedCatalog(GFX942_TARGET.descriptorPrefix);
     ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
-    const std::string token = dtype == DataType::HALF ? "fp16" : "bf16";
+    const auto token = conv_dgrad_aot_test::dtypeToken(dtype);
     std::vector<const conv_dgrad_aot_test::CatalogKernel*> natives;
     for(const auto& kernel : catalog.kernels)
     {

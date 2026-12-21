@@ -670,58 +670,6 @@ protected:
             = conv_dgrad_aot_test::readShippedCatalog(GFX950_TARGET.descriptorPrefix);
         return s_catalog;
     }
-
-    /// Builds @p graph's plan for this engine with @p knobs; the error text of the first
-    /// failing stage, empty on success (then _workspaceSize is the plan's).
-    std::string tryBuild(Graph& graph, const std::vector<KnobSetting>& knobs)
-    {
-        auto result = graph.build_operation_graph(_handle);
-        if(result.code != ErrorCode::OK)
-        {
-            return "build_operation_graph: " + result.err_msg;
-        }
-        std::vector<int64_t> engineIds;
-        result = graph.get_ranked_engine_ids(engineIds);
-        if(result.code != ErrorCode::OK)
-        {
-            return "get_ranked_engine_ids: " + result.err_msg;
-        }
-        if(std::find(engineIds.begin(), engineIds.end(), engineId()) == engineIds.end())
-        {
-            return std::string("the plugin did not offer ") + engineName();
-        }
-        // Hard selection: a preferred-engine hint can fall back silently to another
-        // provider.
-        result = graph.create_execution_plan_ext(engineId(), knobs);
-        if(result.code != ErrorCode::OK)
-        {
-            return "create_execution_plan_ext: " + result.err_msg;
-        }
-        result = graph.check_support();
-        if(result.code != ErrorCode::OK)
-        {
-            return "check_support: " + result.err_msg;
-        }
-        result = graph.build_plans();
-        if(result.code != ErrorCode::OK)
-        {
-            return "build_plans: " + result.err_msg;
-        }
-        int64_t selected = 0;
-        result = graph.get_execution_plan_engine_id(selected);
-        if(result.code != ErrorCode::OK || selected != engineId())
-        {
-            return std::string("the plan's engine is not ") + engineName();
-        }
-        int64_t workspaceSize = -1;
-        result = graph.get_workspace_size(workspaceSize);
-        if(result.code != ErrorCode::OK || workspaceSize < 0)
-        {
-            return "get_workspace_size: " + result.err_msg;
-        }
-        _workspaceSize = workspaceSize;
-        return {};
-    }
 };
 
 // A native NCHW kernel that stages its filter in the workspace (a KRSC transpose or a
