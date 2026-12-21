@@ -80,8 +80,10 @@ _IMPLICIT_PER_DTYPE = {"gfx942": 128, "gfx950": 141, "gfx1250": 25}
 #: Per engine, whether it has the MFMA pipelines, whose instances launch
 #: weight-transform helpers of their own shard.
 _MFMA_HELPERS = {"gfx942": True, "gfx950": True, "gfx1250": False}
-#: Per engine, the native NCHW packs (make_conv_nchw_native_kdp.py) committed beside
-#: its bundle, as ``<slug>_nchw_native_<suffix>.kdp.json``, and whether the split-C
+#: Per engine, the native NCHW packs (make_conv_nchw_native_kdp.py) its bundle ships,
+#: as ``<slug>_nchw_native_<suffix>.kdp.json``, counted whether they are committed
+#: beside the bundle or DVC-tracked under its artifacts/ (the tool writes them there;
+#: the gfx950 ones live there, the gfx942 ones are still committed), and whether the split-C
 #: dispatch their split-C pack launches through (``<slug>_nchw_split_c.udd.json``)
 #: ships with them. Stated here, not read from the bundle under test, so a dropped or
 #: stray native pack fails.
@@ -298,11 +300,20 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
     # both live under DVC, each pinned by its own top-level pointer; the bundle's
     # directly-committed files are the small, hand-authored ones beside them.
     folder = shipped_dir(arch)
-    names = sorted(
+    if not any((folder / "artifacts").glob("*.kdp.json")):
+        pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {folder}/artifacts")
+    top_level_names = [
         path.name
         for path in folder.iterdir()
         if path.name not in ("artifacts", "heuristics")
-    )
+    ]
+    # The native NCHW packs count from either place, but each lives in one only.
+    native_names = [
+        path.name
+        for path in (folder / "artifacts").glob(f"{slug(arch)}_nchw_native_*.kdp.json")
+    ]
+    assert not set(top_level_names) & set(native_names)
+    names = sorted(top_level_names + native_names)
     shards = {tool.shard_name(spec) for spec in specs}
     assert shards == {
         f"{dtype}_{p}"
@@ -335,8 +346,8 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
             if arch == "gfx950"
             else []
         )
-        # The native NCHW packs (make_conv_nchw_native_kdp.py) are committed beside them,
-        # with the split-C dispatch their split-C pack launches through.
+        # The native NCHW packs (make_conv_nchw_native_kdp.py), beside them or under
+        # artifacts/, with the split-C dispatch their split-C packs launch through.
         + [
             f"{slug(arch)}_nchw_native_{suffix}.kdp.json"
             for suffix in _NATIVE_NCHW_PACKS[arch][0]
@@ -355,7 +366,16 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
         kdp_document = json.loads(kdp.read_text())
         assert kdp_document["matchers"] == [matcher["id"]]
         assert kdp_document["engine"] == document(arch, "ued")["id"]
-        assert kdp_document["dispatch"] == document(arch, "udd")["id"]
+        # A native split-C pack launches through the split-C dispatch.
+        split_c = kdp.name.startswith(f"{slug(arch)}_nchw_native_") and (
+            "_split_c_" in kdp.name
+        )
+        dispatch = (
+            json.loads((folder / f"{slug(arch)}_nchw_split_c.udd.json").read_text())
+            if split_c
+            else document(arch, "udd")
+        )
+        assert kdp_document["dispatch"] == dispatch["id"]
 
 
 def test_the_bundle_names_its_own_native_symbols(arch):

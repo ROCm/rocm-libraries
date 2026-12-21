@@ -66,8 +66,9 @@ _BUNDLES = {
 }
 #: The architecture of each bundle's engine.
 _BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
-#: Per bundle, the native NCHW packs (make_conv_nchw_native_kdp.py) committed beside
-#: it, as ``<slug>_nchw_native_<suffix>.kdp.json``. Stated here, not read from the
+#: Per bundle, the native NCHW packs (make_conv_nchw_native_kdp.py) it ships, as
+#: ``<slug>_nchw_native_<suffix>.kdp.json``, counted whether they are committed beside
+#: it or DVC-tracked under its artifacts/ (the gfx950 ones). Stated here, not read from the
 #: bundle under test, so a dropped or stray native pack fails.
 _NATIVE_NCHW_PACKS = {
     "product": [
@@ -272,7 +273,8 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         + ["kernel_dtype_matches_graph.umd.json"]
         + dispatches
         + transposes
-        # The native NCHW packs (make_conv_nchw_native_kdp.py) are committed beside them.
+        # The native NCHW packs (make_conv_nchw_native_kdp.py), beside them or under
+        # artifacts/ (``files`` holds both).
         + [
             f"{slug}_nchw_native_{suffix}.kdp.json"
             for suffix in _NATIVE_NCHW_PACKS[name]
