@@ -59,6 +59,7 @@ from .Component import Component, LraTileProperties
 from .Components.SwizzledTdmLayout import SwizzledTdmGeometry
 from .Components.Signature import UserArgumentsInfo
 from .Components.PersistentLoop import PersistentKernelState
+from .Components.WorkGroupMappingAlgos import wgmReciprocalSgprs
 from .Components.StreamK import StreamKKernelState
 from .Components.CustomSchedule import customMainLoopSchedule
 from .Components.ClusterLoad import ClusterLoadTDM
@@ -847,12 +848,21 @@ _PLANNER_KEPT_BARRIERS = ("SDMA handshake sync",
                           "every wave passed its last flag wait")
 
 
+class WGMReciprocalSgprOverflow(RuntimeError):
+  """Out of SGPRs with WGM reciprocals in SGPRs: _getKernelSourceWithWGMFallback keeps one fewer."""
+
+
 ################################################################################
 # Kernel Writer
 ################################################################################
 
 class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCMeta):
   #__metaclass__=abc.ABCMeta
+
+  # WGM reciprocals a persistent kernel keeps in SGPRs (wgmReciprocalSgprs).
+  # _getKernelSourceWithWGMFallback lowers it for a kernel that runs out of SGPRs.
+  wgmReciprocalSgprs = 2
+  _retriesWGMSgprOverflow = False
 
   ##############################################################################
   # Spilled D accumulator guard
@@ -12358,7 +12368,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       for guardSgpr in prefetchPreloadGuard:
         self.sgprPool.checkIn(guardSgpr)
 
-    if self.sgprPool.size() > self.states.regCaps["MaxSgpr"]:
+    if self.sgprPool.size() > self.states.regCaps["MaxSgpr"] and not self._retriesSgprOverflow(kernel):
       print ("warning: Number of first half of defined SGPRS (%d) overflowed max SGPRS (%d)." \
                % (self.sgprPool.size(), self.states.regCaps["MaxSgpr"]))
 
@@ -12893,9 +12903,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # The pools only grow, so an overflow they already show would have reached the same exit
     # in judgeRegisterBudget had generation run to the end.
     self.exitOnPostLoopStoreInNllRegisterOverflow(self.vgprPool.size(), self.sgprPool.size())
+    awaitsAllocation = self._overflowAwaitsAllocation(kernel)
+    # Out of SGPRs (after allocation, if it was waited for): keep fewer WGM reciprocals.
+    if self.states.overflowedResources == 2 and (afterAllocation or not awaitsAllocation) \
+       and self._retriesSgprOverflow(kernel):
+      raise WGMReciprocalSgprOverflow("out of SGPRs with %u WGM reciprocals in SGPRs" % self.wgmReciprocalSgprs)
     # Under force-apply allocation a register budget verdict is raised, like the others, when
     # code generation ends (a verdict allocation already ruled on included).
-    if self._overflowAwaitsAllocation(kernel):
+    if awaitsAllocation:
       return
     if self.debugConfig.forceGenerateKernel:
       return
@@ -14371,6 +14386,39 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     if kernel["ProblemType"]["StochasticRounding"] and not self.states.asmCaps["v_prng_b32"]:
       _reg("uint32", "RNDSeed")
+
+  def _getKernelSourceWithWGMFallback(self, kernel: Solution):
+    """_getKernelSource, again with one WGM reciprocal fewer in SGPRs (2, 1, then 0) while the
+    kernel runs out of SGPRs, each time from the solution as it came in. A kernel that fits
+    is generated once."""
+    state = kernel.getAttributes() if isinstance(kernel, Solution) else kernel
+    saved = dict(state)
+    first = self.wgmReciprocalSgprs
+    self._retriesWGMSgprOverflow = True
+    try:
+      while True:
+        try:
+          fileString = self._getKernelSource(kernel)
+          if self.wgmReciprocalSgprs < first:
+            print2("  %s: WGM reciprocals in SGPRs: %u (out of SGPRs with %u)"
+                   % (self.states.kernelName, self.wgmReciprocalSgprs, self.wgmReciprocalSgprs + 1))
+          return fileString
+        except WGMReciprocalSgprOverflow:
+          for key in [key for key in state if key not in saved]:
+            del state[key]
+          for key, value in saved.items():
+            kernel[key] = value
+          # Set around the loop model walks, which the overflow may have left.
+          self._recordScaffoldReads = False
+          self.wgmReciprocalSgprs -= 1
+    finally:
+      self.wgmReciprocalSgprs = first
+      self._retriesWGMSgprOverflow = False
+
+  def _retriesSgprOverflow(self, kernel) -> bool:
+    """True when _getKernelSourceWithWGMFallback answers an SGPR overflow by keeping fewer WGM
+    reciprocals, so the overflow is neither reported nor final."""
+    return self._retriesWGMSgprOverflow and wgmReciprocalSgprs(self, kernel) > 0
 
   def _getKernelSource(self, kernel: Solution):
     """

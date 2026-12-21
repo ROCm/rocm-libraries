@@ -341,9 +341,15 @@ class KernelWriterAssembly(KernelWriter):
     super(KernelWriterAssembly, self).__init__(assembler, debugConfig)
     self.globalread_gpr_record = GlobalReadGprRecord()
     # TailFolding: GSU split starts of paired-parity TDM sets applied once after the pair (see
-    # initTDMDescriptorWaveSeparated); reset per kernel in getSourceFileString
+    # initTDMDescriptorWaveSeparated); reset per kernel in _getKernelSource
     self._tfSplitDefer = None
     self._tfSplitPending = []
+
+  def _getKernelSource(self, kernel):
+    # Every generation of the kernel, also the next after one that stopped with them set.
+    self._tfSplitDefer = None
+    self._tfSplitPending = []
+    return super()._getKernelSource(kernel)
 
   def verifyLoopModel(self, kernel) -> int:
     """Run the exact initialized LoopModel pipeline without emitting assembly."""
@@ -413,8 +419,6 @@ class KernelWriterAssembly(KernelWriter):
 
   def getSourceFileString(self, kernel) -> Tuple[int, str]:
     assert kernel["KernelLanguage"] == "Assembly"
-    self._tfSplitDefer = None
-    self._tfSplitPending = []
 
     isCustom = isCustomKernelConfig(kernel)
     try:
@@ -454,7 +458,7 @@ class KernelWriterAssembly(KernelWriter):
           if occ is not None:
             kernel["CUOccupancy"] = occ
       else:
-        code = self._getKernelSource(kernel)
+        code = self._getKernelSourceWithWGMFallback(kernel)
       code = applyDebugDisableInstrMask(code, kernel.get("DebugDisableInstrMask", 0))
       errcode = 0
     except RuntimeError as e:
@@ -1525,8 +1529,9 @@ class KernelWriterAssembly(KernelWriter):
   def _reportTmpSgprOverflow(self, num, tag):
     """A temporary allocation past MaxSgpr is an SGPR overflow; say so as the defined-SGPR check does."""
     self.states.overflowedResources = 2
-    print("warning: Number of SGPRS (%d with %d temporary for %s) overflowed max SGPRS (%d)."
-          % (self.sgprPool.size(), num, tag, self.states.regCaps["MaxSgpr"]))
+    if not self._retriesSgprOverflow(self.states.kernel):
+      print("warning: Number of SGPRS (%d with %d temporary for %s) overflowed max SGPRS (%d)."
+            % (self.sgprPool.size(), num, tag, self.states.regCaps["MaxSgpr"]))
 
   def _checkedOutRegs(self):
     """{(pool, index): tag} of every sgpr/vgpr currently checked out."""
@@ -1968,7 +1973,7 @@ class KernelWriterAssembly(KernelWriter):
         for tc in gl2Tensors:
           module.add(self.defineSgpr(f"GL2PrefetchBase{tc}", 2, 2))
 
-    if self.sgprPool.size() > self.states.regCaps["MaxSgpr"]:
+    if self.sgprPool.size() > self.states.regCaps["MaxSgpr"] and not self._retriesSgprOverflow(kernel):
       print ("warning: Number of defined SGPRS (%d) overflowed max SGPRS (%d)." \
                % (self.sgprPool.size(), self.states.regCaps["MaxSgpr"]))
 
