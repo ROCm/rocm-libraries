@@ -395,7 +395,10 @@ inline bool launchFits(const Launch& launch)
 } // namespace detail
 
 /// The plan of @p instance on @p problem, or nullopt where rocKE's plan_for refuses the
-/// binary (and where its launch would leave the i32 ABI or the hardware grid).
+/// binary (and where its launch would leave the i32 ABI or the hardware grid). Also
+/// nullopt where plan_for would run the binary in batch chunks (nchw_batch_chunks, a
+/// batch past the masked-access offset): the engine has no chunked native plan, and its
+/// transposed NHWC plans serve such a graph instead.
 inline std::optional<FwdPlan> fwdPlan(const FwdInstance& instance, const Problem& p)
 {
     using namespace detail;
