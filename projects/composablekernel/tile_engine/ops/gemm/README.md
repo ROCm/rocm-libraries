@@ -1049,7 +1049,8 @@ a finite positive `predicted_tflops`. Each seed runs every arm of
 `baseline`, one arm per technique in the table above, the `confirmation_control`
 and `portfolio_control` controls, `transfer_listed_small_budget` (both history
 and small-budget settings) and `combined`. The `transfer_*` arms need
-`--history history.jsonl` (results of earlier runs on other problems).
+`--history history.jsonl` (results of earlier runs on other problems) and a
+baseline `trials_per_problem` above its `warm_start.top_k` plus 5.
 `listed_tpe` is the control of `listed_tpe_small_budget` and `transfer_listed`,
 and `transfer_listed` that of `transfer_listed_small_budget`. A
 `*_small_budget` arm is left out when its `tpe_n_startup: 8` does not exceed
@@ -1059,7 +1060,8 @@ its warm starts: the baseline's `warm_start.top_k`, plus the default
 The fixed-confirmation control and race share a maximum of
 `max(9, baseline.fresh_calls)` calls per finalist. Portfolio membership has its
 own control, so changing the search family is not mistaken for adding TPE.
-All arms retain the same discovery/build budgets and warm-start count.
+All arms retain the same discovery/build budgets and warm-start count; the
+`transfer_*` arms add the history start points on top.
 
 On the GPU host, run the manifest sequentially, keeping all driver arguments
 identical. For example (adjust the hardware/workload arguments as a group):
