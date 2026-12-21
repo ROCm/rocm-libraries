@@ -146,9 +146,10 @@ struct GemmPipelineAStationaryAsync : public GemmPipelineAStationaryBase<Problem
         else
             load_a_tile(bool_constant<true>{});
         // Piece p is in this lane's LDS once at most (AParts - 1 - p) * PerPart copies are
-        // pending. A tail tile waits for all of A here (the later waits are then no-ops).
+        // pending. A tail tile waits for all of A here (the later waits are then no-ops). The
+        // waits are on ASYNCcnt itself: the copies carry no asyncmark.
         auto wait_part = [&](auto p) {
-            s_wait_asynccnt_pinned<(AParts - 1 - decltype(p)::value) * PerPart>();
+            s_wait_asynccnt_hw<(AParts - 1 - decltype(p)::value) * PerPart>();
             __syncthreads();
         };
         if(rows < kMPerBlock)
@@ -307,7 +308,7 @@ struct GemmPipelineAStationaryAsync : public GemmPipelineAStationaryBase<Problem
             });
             // Lane holds row 16 * tb + lane % 16, columns 16 * nb + 8 * (lane / 16) + [0, 8). The
             // async stores of the previous tile must have read the stage before it is overwritten.
-            s_wait_asynccnt_pinned<0>();
+            amd_async_global_store_from_lds_wait();
 #pragma unroll
             for(int tb = 0; tb < MT; ++tb)
 #pragma unroll
@@ -329,7 +330,7 @@ struct GemmPipelineAStationaryAsync : public GemmPipelineAStationaryBase<Problem
         s_wait_dscnt_pinned<0>();
         static_for<0, Stores, 1>{}([&](auto j) { store_e(j, !full_slab); });
         // The stage must stay allocated until the async stores have read it.
-        s_wait_asynccnt_pinned<0>();
+        amd_async_global_store_from_lds_wait();
 #else
         ignore = kargs;
         ignore = m0_0;
