@@ -7,11 +7,11 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include "engines/kernel_ingestor_engine/packs/ConvDirectProblem.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 
 /// @file ConvDirectLabelGeometry.hpp
@@ -124,65 +124,8 @@ namespace detail
 {
 
 using conv_nchw_native::detail::ceilDiv;
-using conv_nchw_native::detail::parseInt;
 
-/// Reads a label's knobs: every knob must be one the family takes (a new knob refuses
-/// the instance rather than being ignored).
-class KnobReader
-{
-public:
-    explicit KnobReader(const conv_nchw_native::Label& label)
-        : _label(label)
-    {
-    }
-    bool integer(const char* name, int64_t& out)
-    {
-        const auto it = _label.knobs.find(name);
-        if(it == _label.knobs.end())
-        {
-            return true;
-        }
-        _used.insert(name);
-        const auto value = parseInt(it->second);
-        if(!value)
-        {
-            return false;
-        }
-        out = *value;
-        return true;
-    }
-    bool flag(const char* name, bool& out)
-    {
-        const auto it = _label.knobs.find(name);
-        if(it == _label.knobs.end())
-        {
-            return true;
-        }
-        _used.insert(name);
-        if(it->second != "true" && it->second != "false")
-        {
-            return false;
-        }
-        out = it->second == "true";
-        return true;
-    }
-    /// A knob that selects code only (no launch rule reads it).
-    void compileOnly(const char* name)
-    {
-        if(_label.knobs.count(name) != 0)
-        {
-            _used.insert(name);
-        }
-    }
-    bool allUsed() const
-    {
-        return _used.size() == _label.knobs.size();
-    }
-
-private:
-    const conv_nchw_native::Label& _label;
-    std::set<std::string> _used;
-};
+using conv_nchw_native::detail::KnobReader;
 
 } // namespace detail
 
@@ -199,21 +142,26 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     Instance s;
     s.label = *label;
     detail::KnobReader r(s.label);
-    bool ok = true;
     const auto& a = s.label.algorithm;
     if(s.label.direction == "fwd" && a == "direct_fwd_tap1d_mfma")
     {
         s.family = Family::TAP1D;
-        ok = r.integer("bk", s.bk) && r.integer("nwv", s.nwv) && r.integer("seg", s.seg)
-             && r.integer("ck", s.ck) && r.flag("one", s.one);
+        r.integer("bk", s.bk);
+        r.integer("nwv", s.nwv);
+        r.integer("seg", s.seg);
+        r.integer("ck", s.ck);
+        r.flag("one", s.one);
     }
     else if(s.label.direction == "fwd" && a == "direct_fwd_smallc_mfma")
     {
         s.family = Family::SMALLC;
-        ok = r.integer("waves_k", s.wavesK) && r.integer("waves_p", s.wavesP)
-             && r.integer("tiles_k", s.tilesK) && r.integer("tiles_p", s.tilesP)
-             && r.integer("out_h", s.outH) && r.integer("out_w", s.outW)
-             && r.integer("tiles_per_block", s.tilesPerBlock);
+        r.integer("waves_k", s.wavesK);
+        r.integer("waves_p", s.wavesP);
+        r.integer("tiles_k", s.tilesK);
+        r.integer("tiles_p", s.tilesP);
+        r.integer("out_h", s.outH);
+        r.integer("out_w", s.outW);
+        r.integer("tiles_per_block", s.tilesPerBlock);
         r.compileOnly("prefetch");
         r.compileOnly("patch");
         r.compileOnly("nt");
@@ -224,24 +172,27 @@ inline std::optional<Instance> parseInstance(std::string_view text)
         s.family = Family::SMALLK;
         s.outH = 16;
         s.outW = 16;
-        ok = r.integer("waves", s.waves) && r.integer("out_h", s.outH)
-             && r.integer("out_w", s.outW);
+        r.integer("waves", s.waves);
+        r.integer("out_h", s.outH);
+        r.integer("out_w", s.outW);
     }
     else if(s.label.direction == "fwd" && a == "direct_fwd_rowstream_mfma")
     {
         s.family = Family::ROWSTREAM;
-        ok = r.integer("c", s.c) && r.integer("k", s.k) && r.integer("pw", s.pw)
-             && r.integer("hs", s.hs);
+        r.integer("c", s.c);
+        r.integer("k", s.k);
+        r.integer("pw", s.pw);
+        r.integer("hs", s.hs);
     }
     else if(s.label.direction == "fwd" && a == "direct_fwd_pp_mfma")
     {
         s.family = Family::PP_FWD;
-        ok = r.integer("block_k", s.blockK);
+        r.integer("block_k", s.blockK);
     }
     else if(s.label.direction == "dgrad" && a == "direct_dgrad_pp_mfma")
     {
         s.family = Family::PP_DGRAD;
-        ok = r.integer("block_k", s.blockK);
+        r.integer("block_k", s.blockK);
     }
     else if(s.label.direction == "dgrad" && a == "direct_dgrad_smallc_mfma")
     {
@@ -251,8 +202,10 @@ inline std::optional<Instance> parseInstance(std::string_view text)
         s.outH = 4;
         s.outW = 16;
         s.ck = 64;
-        ok = r.integer("waves", s.waves) && r.integer("out_h", s.outH) && r.integer("out_w", s.outW)
-             && r.integer("ck", s.ck);
+        r.integer("waves", s.waves);
+        r.integer("out_h", s.outH);
+        r.integer("out_w", s.outW);
+        r.integer("ck", s.ck);
         if(s.label.caps.cpg < 1 || s.label.caps.kpg != 0)
         {
             return std::nullopt;
@@ -262,9 +215,13 @@ inline std::optional<Instance> parseInstance(std::string_view text)
             || (s.label.direction == "dgrad" && a == "direct_depthwise_dgrad_win"))
     {
         s.family = s.label.direction == "fwd" ? Family::WIN_FWD : Family::WIN_DGRAD;
-        ok = r.integer("block_h", s.blockH) && r.integer("block_w", s.blockW)
-             && r.integer("block_waves", s.blockWaves) && r.integer("ch_per_lane", s.chPerLane)
-             && r.integer("w_fold", s.wFold) && r.flag("mfma", s.mfma) && r.flag("dense", s.dense);
+        r.integer("block_h", s.blockH);
+        r.integer("block_w", s.blockW);
+        r.integer("block_waves", s.blockWaves);
+        r.integer("ch_per_lane", s.chPerLane);
+        r.integer("w_fold", s.wFold);
+        r.flag("mfma", s.mfma);
+        r.flag("dense", s.dense);
         r.compileOnly("dot2");
         r.compileOnly("prefetch_rows");
         r.compileOnly("lds_swz");
@@ -284,9 +241,15 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     {
         s.family = Family::RR;
         bool unfold = false;
-        ok = r.integer("kw16", s.kw16) && r.flag("odd_c", s.oddC) && r.flag("k4w", s.k4w)
-             && r.flag("c_tail", s.cTail) && r.flag("one_c", s.oneC) && r.flag("grp", s.grp)
-             && r.flag("unfold", unfold) && r.flag("chunk", s.chunk) && r.flag("wt8", s.wt8);
+        r.integer("kw16", s.kw16);
+        r.flag("odd_c", s.oddC);
+        r.flag("k4w", s.k4w);
+        r.flag("c_tail", s.cTail);
+        r.flag("one_c", s.oneC);
+        r.flag("grp", s.grp);
+        r.flag("unfold", unfold);
+        r.flag("chunk", s.chunk);
+        r.flag("wt8", s.wt8);
         r.compileOnly("c64");
         r.compileOnly("xcd");
         // unfold runs a 1xS layer as Sx1 over a reshaped problem the engine does not stage.
@@ -299,7 +262,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     {
         return std::nullopt;
     }
-    if(!ok || !r.allUsed())
+    if(!r.complete())
     {
         return std::nullopt;
     }
@@ -313,45 +276,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     return s;
 }
 
-/// rocKE's DirectConvProblem: C and K per group, one stride, a column padding.
-struct DirectProblem
-{
-    int64_t n;
-    int64_t h;
-    int64_t w;
-    int64_t groups;
-    int64_t cpg;
-    int64_t kpg;
-    int64_t kh;
-    int64_t kw;
-    int64_t padH;
-    int64_t padW;
-    int64_t stride;
-    int64_t dilH;
-    int64_t dilW;
-
-    int64_t totalC() const
-    {
-        return groups * cpg;
-    }
-    int64_t totalK() const
-    {
-        return groups * kpg;
-    }
-    int64_t ho() const
-    {
-        return floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, stride) + 1;
-    }
-    int64_t wo() const
-    {
-        return floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, stride) + 1;
-    }
-    static int64_t floorDiv(int64_t a, int64_t b)
-    {
-        const auto q = a / b;
-        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
-    }
-};
+using conv_nchw_native::DirectProblem;
 
 /// One launch: grid, workgroup size along x, and the 14 i32 values after (A*, B*, D*,
 /// A_bytes, B_bytes, D_bytes) of the forward direct-conv ABI
@@ -374,42 +299,8 @@ struct Plan
 namespace detail
 {
 
-/// The forward problem of a graph (hipDNN terms: totals over the groups), or nullopt for
-/// two strides. A one-row problem with a one-row filter and no row padding takes its
-/// column stride (one output row for any row stride).
-inline std::optional<DirectProblem> directProblem(conv_nchw_native::Problem p)
-{
-    if(p.h == 1 && p.kh == 1 && p.padH == 0)
-    {
-        p.strideH = p.strideW;
-    }
-    if(p.strideH != p.strideW || p.groups < 1 || p.c % p.groups != 0 || p.k % p.groups != 0)
-    {
-        return std::nullopt;
-    }
-    return DirectProblem{p.n,
-                         p.h,
-                         p.w,
-                         p.groups,
-                         p.c / p.groups,
-                         p.k / p.groups,
-                         p.kh,
-                         p.kw,
-                         p.padH,
-                         p.padW,
-                         p.strideH,
-                         p.dilH,
-                         p.dilW};
-}
-
-/// identity_supports_problem's baked capabilities: filter, padding, stride, dilation and
-/// the baked channel counts per group.
-inline bool capsServe(const conv_nchw_native::Caps& c, const DirectProblem& p)
-{
-    return c.kh == p.kh && c.kw == p.kw && c.strideH == p.stride && c.strideW == p.stride
-           && c.dilH == p.dilH && c.dilW == p.dilW && c.padH == p.padH && c.padW == p.padW
-           && (c.cpg == 0 || c.cpg == p.cpg) && (c.kpg == 0 || c.kpg == p.kpg);
-}
+using conv_nchw_native::capsServe;
+using conv_nchw_native::directProblem;
 
 /// problem_dims_reason plus the i32 tensor bounds every family checks.
 inline bool dimsServe(const DirectProblem& p)

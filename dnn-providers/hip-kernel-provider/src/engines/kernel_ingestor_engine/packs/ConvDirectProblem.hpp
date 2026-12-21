@@ -1,0 +1,98 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#pragma once
+
+#include <cstdint>
+#include <optional>
+
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
+
+/// @file ConvDirectProblem.hpp
+/// rocKE's DirectConvProblem (C and K per group, one stride, a column padding), the graph
+/// problem it is built from, and identity_supports_problem's baked-capability check: shared
+/// by the flex (ConvFlexGeometry.hpp) and generic label (ConvDirectLabelGeometry.hpp)
+/// launch plans so the two mirrors of the Python cannot drift apart.
+/// Pure C++ (no HIP), so the geometry harnesses compile it alone.
+namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native
+{
+
+/// rocKE's DirectConvProblem: C and K per group, one stride, a column padding.
+struct DirectProblem
+{
+    int64_t n;
+    int64_t h;
+    int64_t w;
+    int64_t groups;
+    int64_t cpg;
+    int64_t kpg;
+    int64_t kh;
+    int64_t kw;
+    int64_t padH;
+    int64_t padW;
+    int64_t stride;
+    int64_t dilH;
+    int64_t dilW;
+
+    int64_t totalC() const
+    {
+        return groups * cpg;
+    }
+    int64_t totalK() const
+    {
+        return groups * kpg;
+    }
+    int64_t ho() const
+    {
+        return floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, stride) + 1;
+    }
+    int64_t wo() const
+    {
+        return floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, stride) + 1;
+    }
+    static int64_t floorDiv(int64_t a, int64_t b)
+    {
+        const auto q = a / b;
+        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
+    }
+};
+
+/// The forward problem of a graph (hipDNN terms: totals over the groups; dgrad: H / W are
+/// dX's), as DirectConvProblem holds it, or nullopt for two strides.
+inline std::optional<DirectProblem> directProblem(Problem p)
+{
+    // One input row, a one-row filter and no row padding: the row stride is moot (one
+    // output row for any stride), so a two-stride 1-D problem takes its column stride.
+    if(p.h == 1 && p.kh == 1 && p.padH == 0)
+    {
+        p.strideH = p.strideW;
+    }
+    if(p.strideH != p.strideW || p.groups < 1 || p.c % p.groups != 0 || p.k % p.groups != 0)
+    {
+        return std::nullopt;
+    }
+    return DirectProblem{p.n,
+                         p.h,
+                         p.w,
+                         p.groups,
+                         p.c / p.groups,
+                         p.k / p.groups,
+                         p.kh,
+                         p.kw,
+                         p.padH,
+                         p.padW,
+                         p.strideH,
+                         p.dilH,
+                         p.dilW};
+}
+
+/// identity_supports_problem's baked capabilities: filter, padding, stride (one for both
+/// axes), dilation and the baked channel counts per group (0: any).
+inline bool capsServe(const Caps& c, const DirectProblem& p)
+{
+    return c.kh == p.kh && c.kw == p.kw && c.strideH == p.stride && c.strideW == p.stride
+           && c.dilH == p.dilH && c.dilW == p.dilW && c.padH == p.padH && c.padW == p.padW
+           && (c.cpg == 0 || c.cpg == p.cpg) && (c.kpg == 0 || c.kpg == p.kpg);
+}
+
+} // namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native
