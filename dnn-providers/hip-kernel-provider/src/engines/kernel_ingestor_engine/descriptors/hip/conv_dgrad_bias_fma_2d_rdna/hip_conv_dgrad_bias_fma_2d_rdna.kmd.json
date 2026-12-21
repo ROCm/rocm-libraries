@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "id": "ea3c62cb-4474-41fb-988b-f66d4006d9d6",
+  "name": "hip_conv_dgrad_bias_fma_2d_rdna variant fields",
+  "fields": [
+    {
+      "name": "kernel_family",
+      "type": "string"
+    },
+    {
+      "name": "dtype",
+      "type": "string"
+    },
+    {
+      "name": "layout",
+      "type": "string"
+    },
+    {
+      "name": "tile_n",
+      "type": "int"
+    }
+  ]
+}
