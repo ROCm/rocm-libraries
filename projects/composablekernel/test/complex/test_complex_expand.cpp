@@ -20,6 +20,7 @@ namespace {
 
 using ck::complex_t;
 using ck::tensor_operation::device::complex_prepare_load_width;
+using ck::tensor_operation::device::complex_prepare_store_width;
 using ck::tensor_operation::device::ComplexPreparePlan;
 using ck::tensor_operation::device::launch_complex_prepare;
 using ck::tensor_operation::device::make_complex_prepare_plan;
@@ -429,6 +430,35 @@ TYPED_TEST(ComplexExpandOperator, LoadWidth)
     }
 }
 
+// The outputs alone decide the width of the stores: any layout of the input is allowed.
+TYPED_TEST(ComplexExpandOperator, StoreWidth)
+{
+    using C          = complex_t<TypeParam>;
+    const int V      = sizeof(TypeParam) == 4 ? 4 : 2;
+    const auto at    = [](std::uintptr_t address) { return reinterpret_cast<const C*>(address); };
+    const auto width = [&](const Modes& len,
+                           const Modes& in,
+                           const Modes& out,
+                           std::uintptr_t y0 = 0x2000,
+                           std::uintptr_t y1 = 0x3000) {
+        ComplexPreparePlan p;
+        EXPECT_TRUE(make_complex_prepare_plan(len, in, out, p));
+        return complex_prepare_store_width(p, at(y0), at(y1));
+    };
+    EXPECT_EQ(width({6, 8}, {8, 1}, {8, 1}), V);  // contiguous
+    EXPECT_EQ(width({6, 8}, {1, 6}, {8, 1}), V);  // B column-major
+    EXPECT_EQ(width({6, 8}, {9, 1}, {8, 1}), V);  // rows of B at odd places
+    EXPECT_EQ(width({6, 8}, {1, 6}, {16, 1}), V); // output padded by a multiple of the width
+    EXPECT_EQ(width({6, 8}, {1, 6}, {9, 1}), 1);  // a row of the output starts between two stores
+    EXPECT_EQ(width({6, 9}, {1, 6}, {12, 1}), 1); // 9 numbers don't fill whole stores
+    EXPECT_EQ(width({6, 8}, {1, 6}, {16, 2}), 1); // every second number of the output
+    if(sizeof(TypeParam) == 4)
+    {
+        EXPECT_EQ(width({6, 8}, {1, 6}, {8, 1}, 0x2008), 1); // each pointer in turn
+        EXPECT_EQ(width({6, 8}, {1, 6}, {8, 1}, 0x2000, 0x3008), 1);
+    }
+}
+
 // Batch gives what one call per number gives, for every special number in every place of a
 // group, next to ordinary numbers and next to other special ones.
 TYPED_TEST(ComplexExpandOperator, BatchMatchesOneByOne)
@@ -495,7 +525,7 @@ TYPED_TEST(ComplexExpandDevice, Contiguous)
 }
 
 // The same B, starting at its second number. For float that is 8 bytes off the alignment of a
-// load, so the kernel takes one number at a time. A complex double is 16 bytes itself, so a
+// load, so the kernel loads one number at a time. A complex double is 16 bytes itself, so a
 // pointer to one is always aligned.
 TYPED_TEST(ComplexExpandDevice, ContiguousNotAligned)
 {
@@ -526,7 +556,8 @@ TYPED_TEST(ComplexExpandDevice, OddSizes)
         {.len = {7, 33}, .in = {33, 1}, .out = {33, 1}, .width_f32 = 1, .width_f64 = 1});
 }
 
-// Column-major B, row-major rows: two modes that don't merge.
+// Column-major B, row-major rows: two modes that don't merge. B is loaded one number at a time, the
+// rows are stored 4 (float) or 2 (double) at a time.
 TYPED_TEST(ComplexExpandDevice, Transpose)
 {
     check_expand<TypeParam>(

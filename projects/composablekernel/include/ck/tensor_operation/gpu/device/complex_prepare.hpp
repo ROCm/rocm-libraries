@@ -17,8 +17,8 @@
 //
 //   mode    one index of the tensor, with a length and a stride; strides count complex numbers
 //   line    one pass along the innermost mode, with all other indices fixed
-//   load    V numbers that are neighbours in memory, read and written together; V is 1, 2 or 4;
-//           one work item of a thread
+//   item    V numbers that follow each other in a line, taken by one thread; V is 1, 2 or 4
+//   wide    one load or store of all V numbers of an item, when they are neighbours in memory
 
 #include <algorithm>
 #include <cstdint>
@@ -323,11 +323,37 @@ struct alignas(16) ComplexPack
     C e[V];
 };
 
-// How many complex numbers per load the kernel can take for this plan and these pointers: the
-// full width when the innermost mode is contiguous in the input and in the outputs, the full
-// width divides its length and every other stride, and the pointers are aligned to 16 bytes.
-// Every load then starts at a multiple of the width and is aligned. Otherwise 1, which gives
-// the same numbers and is only slower.
+// Whether a pack of V numbers may start at p.
+template <typename R>
+bool complex_prepare_is_aligned(const complex_t<R>* p)
+{
+    constexpr std::size_t kAlign = alignof(ComplexPack<complex_t<R>, kComplexPrepareWidth<R>>);
+    return reinterpret_cast<std::uintptr_t>(p) % kAlign == 0;
+}
+
+// How many complex numbers the kernel can store at once for this plan and these outputs: the full
+// width when the outputs are contiguous along the innermost mode, the full width divides its length
+// and every other output stride, and both pointers are aligned to 16 bytes. Every store then starts
+// at a multiple of the width and is aligned. Otherwise 1, which gives the same numbers and is only
+// slower. Nothing is asked of the input: B is often transposed, its rows are always written packed.
+template <typename R>
+int complex_prepare_store_width(const ComplexPreparePlan& plan,
+                                const complex_t<R>* p_y0,
+                                const complex_t<R>* p_y1)
+{
+    constexpr int V = kComplexPrepareWidth<R>;
+    const int last  = plan.nd - 1;
+    bool wide       = plan.out[last] == 1 && plan.len[last] % V == 0 &&
+                complex_prepare_is_aligned(p_y0) && complex_prepare_is_aligned(p_y1);
+    for(int d = 0; d < last; ++d)
+    {
+        wide = wide && plan.out[d] % V == 0;
+    }
+    return wide ? V : 1;
+}
+
+// How many complex numbers the kernel can load at once: the full width when it can store the full
+// width and the same holds for the input. Otherwise 1.
 template <typename R>
 int complex_prepare_load_width(const ComplexPreparePlan& plan,
                                const complex_t<R>* p_x,
@@ -336,30 +362,27 @@ int complex_prepare_load_width(const ComplexPreparePlan& plan,
 {
     constexpr int V = kComplexPrepareWidth<R>;
     const int last  = plan.nd - 1;
-    bool wide       = plan.in[last] == 1 && plan.out[last] == 1 && plan.len[last] % V == 0;
+    bool wide       = complex_prepare_store_width(plan, p_y0, p_y1) == V && plan.in[last] == 1 &&
+                complex_prepare_is_aligned(p_x);
     for(int d = 0; d < last; ++d)
     {
-        wide = wide && plan.in[d] % V == 0 && plan.out[d] % V == 0;
-    }
-    for(const complex_t<R>* p : {p_x, p_y0, p_y1})
-    {
-        wide = wide &&
-               reinterpret_cast<std::uintptr_t>(p) % alignof(ComplexPack<complex_t<R>, V>) == 0;
+        wide = wide && plan.in[d] % V == 0;
     }
     return wide ? V : 1;
 }
 
 // y0, y1 = op(x) for every complex number of the plan's tensor. op is called as
 // op(y0, y1, x), like the operators of DeviceElementwise with one input and two outputs.
-// V is 1, or what complex_prepare_load_width allows; V divides the innermost length.
+// V is what complex_prepare_store_width allows; it divides the innermost length. WideLoad says that
+// complex_prepare_load_width allows V as well.
 //
 // DeviceElementwiseImpl can do the same step. This kernel is used because it is faster for this
 // one case; it only takes complex_t, one input, and outputs that share one layout.
 //
-// Neighbouring threads must read neighbouring numbers: the threads of a wave load together, and
-// a cache line they share is then fetched once for all of them. So a work item is one load, and
-// not several loads that follow each other, although that would save divisions. For a line of 24
-// numbers with V = 4:
+// Neighbouring threads must take neighbouring numbers: the threads of a wave load and store
+// together, and a cache line they share then moves once for all of them. So an item is one store,
+// and not several stores that follow each other, although that would save divisions. For a line of
+// 24 numbers with V = 4:
 //
 //   line      | 0  1  2  3 | 4  5  6  7 | 8  9 10 11 | 12 .. 15 | 16 .. 19 | 20 .. 23 |
 //   thread    | t          | t + 1      | t + 2      | t + 3    | t + 4    | t + 5    |
@@ -368,8 +391,8 @@ int complex_prepare_load_width(const ComplexPreparePlan& plan,
 // any size. For each item the kernel finds
 //   (1) its line and its first number in that line,
 //   (2) where the line starts, from its index in every other mode, by division,
-//   (3) and then does the load.
-template <typename R, typename Op, int V>
+//   (3) and then loads, computes and stores its numbers.
+template <typename R, typename Op, int V, bool WideLoad>
 __global__ void
 #if CK_USE_LAUNCH_BOUNDS
 __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
@@ -411,7 +434,7 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
             y_offset += line * plan.out[0];
         }
 
-        // (3) The load.
+        // (3) The load, compute, store.
         const C* x = p_x + x_offset;
         C* y0      = p_y0 + y_offset;
         C* y1      = p_y1 + y_offset;
@@ -424,12 +447,23 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
         {
             // Copies, not casts of the pointers: reading complex numbers through a pointer
             // to another type is undefined behaviour. The compiler makes the same 16-byte
-            // loads and stores of them, because complex_prepare_load_width has checked
-            // that the pointers are aligned.
+            // loads and stores of them, because the two width functions have checked that
+            // the pointers are aligned.
             constexpr std::size_t kAlign = alignof(ComplexPack<C, V>);
             ComplexPack<C, V> v, r0, r1;
-            __builtin_memcpy(&v, __builtin_assume_aligned(x, kAlign), sizeof(v));
-            // An operator may take the V numbers of a load together.
+            if constexpr(WideLoad)
+            {
+                __builtin_memcpy(&v, __builtin_assume_aligned(x, kAlign), sizeof(v));
+            }
+            else
+            {
+#pragma unroll
+                for(int k = 0; k < V; ++k)
+                {
+                    v.e[k] = x[k * plan.in[last]];
+                }
+            }
+            // An operator may take the V numbers of an item together.
             if constexpr(requires { op.template Batch<V>(r0.e, r1.e, v.e); })
             {
                 op.template Batch<V>(r0.e, r1.e, v.e);
@@ -486,8 +520,9 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     static_assert(kMaxGrid * kBlock <= (index_t{1} << 20),
                   "kComplexPrepareMaxTotal leaves room for one step of 2^20 threads");
 
-    // The widest load the layout and the pointers allow: V or 1.
-    const index_t width = complex_prepare_load_width(plan, p_x, p_y0, p_y1);
+    // The widest store and load the layout and the pointers allow: V or 1 each.
+    const index_t width  = complex_prepare_store_width(plan, p_y0, p_y1);
+    const bool wide_load = complex_prepare_load_width(plan, p_x, p_y0, p_y1) == V;
 
     // One thread for each work item, in up to kMaxGrid blocks; with more items than that,
     // every thread takes several.
@@ -496,8 +531,9 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     const dim3 block(static_cast<unsigned>(kBlock));
 
     launch_and_time_kernel(stream_config,
-                           width == V ? kernel_complex_prepare<R, Op, V>
-                                      : kernel_complex_prepare<R, Op, 1>,
+                           wide_load    ? kernel_complex_prepare<R, Op, V, true>
+                           : width == V ? kernel_complex_prepare<R, Op, V, false>
+                                        : kernel_complex_prepare<R, Op, 1, false>,
                            grid,
                            block,
                            0,
