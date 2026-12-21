@@ -226,12 +226,16 @@ HazardKinds hazardKinds(const HazardClasses& coverage) {
     return result;
 }
 
-void eraseHazardKind(HazardClasses& coverage, GirHazardKind kind) {
-    for (auto it = coverage.begin(); it != coverage.end();)
-        if ((*it)->kind == kind)
-            it = coverage.erase(it);
-        else
-            ++it;
+/// A RAW whose producer is a tensor load: the one a tensorcnt wait retires. A RAW from an LDS
+/// store is retired by a dscnt wait instead, and one marker can own both kinds.
+bool isTensorRaw(const GirFrameHazard& hazard) {
+    return hazard.kind == GirHazardKind::RAW &&
+           waitcnt::classifyMemOp(*hazard.producer) == waitcnt::CK_Tensor;
+}
+
+/// A RAW whose producer is an LDS store, which a dscnt wait retires.
+bool isLdsRaw(const GirFrameHazard& hazard) {
+    return hazard.kind == GirHazardKind::RAW && !isTensorRaw(hazard);
 }
 
 std::string fenceStamp(const HazardKinds& kinds) {
@@ -1226,34 +1230,64 @@ class GirFencePlacementPass final : public StinkyInstPass {
         const size_t markerBound = position.size();
         Markers waitRetiredMarkers;
         waitcnt::WaitInsertionPlan finalVirtualWaits;
-        // Kinds, the all-RAW-are-tensor test, and the cross-agent RAW necessity check are shared
-        // between Phase 3b shrink and its post-convergence check so the two cannot disagree.
+        // Kinds, what RAWs a marker owns, and the cross-agent RAW necessity check are shared
+        // between the Phase 3b shrink and its post-convergence check so the two cannot disagree.
         const auto ownedKinds = [&](const StinkyInstruction* fence) {
             auto covered = markerCoverage.find(fence);
             return covered == markerCoverage.end() ? HazardKinds{} : hazardKinds(covered->second);
         };
-        const auto allRawAreTensor = [&](const StinkyInstruction* fence) {
+        const auto owns = [&](const StinkyInstruction* fence, const auto& which) {
             auto covered = markerCoverage.find(fence);
-            if (covered == markerCoverage.end()) return true;
-            for (const GirFrameHazard* hazard : covered->second)
-                if (hazard->kind == GirHazardKind::RAW &&
-                    waitcnt::classifyMemOp(*hazard->producer) != waitcnt::CK_Tensor)
-                    return false;
-            return true;
+            return covered != markerCoverage.end() &&
+                   std::any_of(covered->second.begin(), covered->second.end(),
+                               [&](const GirFrameHazard* hazard) { return which(*hazard); });
         };
-        const auto hasEssentialCrossAgentRawBarrier = [&](const StinkyInstruction* fence) {
-            auto covered = markerCoverage.find(fence);
-            if (covered == markerCoverage.end()) return false;
+        // Drops the hazards from the marker's coverage and from the per-frame discharge.
+        const auto disown = [&](const StinkyInstruction* fence, const auto& which) {
+            const auto eraseFrom = [&](HazardClasses& owned) {
+                for (auto it = owned.begin(); it != owned.end();)
+                    it = which(**it) ? owned.erase(it) : std::next(it);
+            };
+            if (auto covered = markerCoverage.find(fence); covered != markerCoverage.end())
+                eraseFrom(covered->second);
+            auto owned = finalOwnership.find(fence);
+            if (owned == finalOwnership.end()) return;
+            for (auto it = owned->second.begin(); it != owned->second.end();) {
+                eraseFrom(it->second);
+                it = it->second.empty() ? owned->second.erase(it) : std::next(it);
+            }
+            if (owned->second.empty()) finalOwnership.erase(owned);
+        };
+        const auto planWithout = [&](const StinkyInstruction* fence) -> const auto& {
             Markers without = markers;
             without.erase(fence);
-            const GirPlanFenceCoverage& withoutPlan = coverageCache.update(without);
+            return coverageCache.update(without);
+        };
+        // A cross-agent tensor RAW of this marker that no other barrier covers on every path.
+        const auto hasEssentialTensorRawBarrier = [&](const StinkyInstruction* fence) {
+            auto covered = markerCoverage.find(fence);
+            if (covered == markerCoverage.end()) return false;
+            const GirPlanFenceCoverage& others = planWithout(fence);
             for (size_t h = 0; h < hazards.hazards.size(); ++h) {
                 const GirFrameHazard& hazard = hazards.hazards[h];
-                if (!hazard.crossAgent || hazard.kind != GirHazardKind::RAW) continue;
+                if (!hazard.crossAgent || !isTensorRaw(hazard)) continue;
                 if (!coversHazard(covered->second, hazard)) continue;
-                if (withoutPlan.byHazard[h].hasUnfencedPath) return true;
+                if (others.byHazard[h].hasUnfencedPath) return true;
             }
             return false;
+        };
+        // An LDS RAW with no dscnt wait here was retired at an earlier fence: a later read of
+        // storage whose store a nearer read already waited for. Drop it only when the other
+        // fences cover every path of the hazard; otherwise it stays and the final check aborts.
+        const auto dropFencedLdsRaw = [&](const StinkyInstruction* fence) {
+            const GirPlanFenceCoverage& others = planWithout(fence);
+            HazardClasses fenced;
+            for (size_t h = 0; h < hazards.hazards.size(); ++h) {
+                const GirHazardFenceCover& cover = others.byHazard[h];
+                if (isLdsRaw(hazards.hazards[h]) && cover.hasHazardPath && !cover.hasUnfencedPath)
+                    fenced.insert(&hazards.hazards[h]);
+            }
+            disown(fence, [&](const GirFrameHazard& hazard) { return fenced.count(&hazard) != 0; });
         };
         for (size_t round = 0; round <= markerBound; ++round) {
             waitcnt::WaitInsertionPlan virtualWaits =
@@ -1268,14 +1302,18 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     wait != virtualWaits.anchorWaits.end() &&
                     wait->second.tensorCount != waitcnt::WaitCountSpec::kUnused;
 
-                bool dropsUnwaitedRaw = !hasTensorWait &&
-                                        ownedKinds(candidate).contains(GirHazardKind::RAW) &&
-                                        allRawAreTensor(candidate);
-                // Only retire a RAW barrier when another barrier still covers every cross-agent
-                // RAW hazard it owns: a bare tensor wait relaxes tensorcnt without synchronizing
+                const bool hasDsWait = wait != virtualWaits.anchorWaits.end() &&
+                                       wait->second.dsCount != waitcnt::WaitCountSpec::kUnused;
+                if (!hasDsWait && owns(candidate, isLdsRaw)) dropFencedLdsRaw(candidate);
+
+                // A marker that still owns LDS RAWs keeps them, with their dscnt wait, and so stays
+                // a fence when its tensor RAWs go.
+                //
+                // Only drop a tensor RAW when another barrier still covers every cross-agent one
+                // this marker owns: a bare tensor wait relaxes tensorcnt without synchronizing
                 // waves across the workgroup.
-                if (dropsUnwaitedRaw && hasEssentialCrossAgentRawBarrier(candidate))
-                    dropsUnwaitedRaw = false;
+                const bool dropsUnwaitedRaw = !hasTensorWait && owns(candidate, isTensorRaw) &&
+                                              !hasEssentialTensorRawBarrier(candidate);
                 if (dropsUnwaitedRaw) {
                     auto covered = markerCoverage.find(candidate);
                     if (covered != markerCoverage.end()) {
@@ -1296,31 +1334,20 @@ class GirFencePlacementPass final : public StinkyInstPass {
                         }
                         if (heir != nullptr) {
                             for (const GirFrameHazard* hazard : covered->second)
-                                if (hazard->kind == GirHazardKind::RAW)
-                                    markerCoverage[heir].insert(hazard);
+                                if (isTensorRaw(*hazard)) markerCoverage[heir].insert(hazard);
                             if (auto moved = finalOwnership.find(candidate);
                                 moved != finalOwnership.end())
                                 for (const auto& [frame, owned] : moved->second)
                                     for (const GirFrameHazard* hazard : owned)
-                                        if (hazard->kind == GirHazardKind::RAW)
+                                        if (isTensorRaw(*hazard))
                                             finalOwnership[heir][frame].insert(hazard);
                         }
-                        eraseHazardKind(covered->second, GirHazardKind::RAW);
-                        if (auto owned = finalOwnership.find(candidate);
-                            owned != finalOwnership.end()) {
-                            for (auto it = owned->second.begin(); it != owned->second.end();) {
-                                eraseHazardKind(it->second, GirHazardKind::RAW);
-                                if (it->second.empty())
-                                    it = owned->second.erase(it);
-                                else
-                                    ++it;
-                            }
-                            if (owned->second.empty()) finalOwnership.erase(owned);
-                        }
+                        disown(candidate, isTensorRaw);
                     }
                 }
-                const bool retiresUnwaitedRaw =
-                    dropsUnwaitedRaw && !waitRetiredMarkers.count(candidate);
+                const bool retiresUnwaitedRaw = dropsUnwaitedRaw &&
+                                                !waitRetiredMarkers.count(candidate) &&
+                                                !owns(candidate, isLdsRaw);
                 if (!retiresUnwaitedRaw && !ownedKinds(candidate).empty()) continue;
 
                 markers.erase(candidate);
@@ -1336,17 +1363,7 @@ class GirFencePlacementPass final : public StinkyInstPass {
                     if (!markers.count(retired)) continue;
                     auto covered = markerCoverage.find(retired);
                     if (covered == markerCoverage.end()) continue;
-                    eraseHazardKind(covered->second, GirHazardKind::RAW);
-                    if (auto owned = finalOwnership.find(retired); owned != finalOwnership.end()) {
-                        for (auto it = owned->second.begin(); it != owned->second.end();) {
-                            eraseHazardKind(it->second, GirHazardKind::RAW);
-                            if (it->second.empty())
-                                it = owned->second.erase(it);
-                            else
-                                ++it;
-                        }
-                        if (owned->second.empty()) finalOwnership.erase(owned);
-                    }
+                    disown(retired, isTensorRaw);
                     if (covered->second.empty()) {
                         markerCoverage.erase(covered);
                         finalOwnership.erase(retired);
@@ -1364,13 +1381,15 @@ class GirFencePlacementPass final : public StinkyInstPass {
             STINKY_UNREACHABLE("GirFencePlacementPass wait-aware shrink failed to converge");
 
         for (const auto& [marker, coverage] : markerCoverage) {
-            const HazardKinds kinds = hazardKinds(coverage);
-            if (!kinds.contains(GirHazardKind::RAW) || !allRawAreTensor(marker)) continue;
             auto wait = finalVirtualWaits.anchorWaits.find(const_cast<StinkyInstruction*>(marker));
-            if ((wait == finalVirtualWaits.anchorWaits.end() ||
-                 wait->second.tensorCount == waitcnt::WaitCountSpec::kUnused) &&
-                !hasEssentialCrossAgentRawBarrier(marker))
+            const bool hasWait = wait != finalVirtualWaits.anchorWaits.end();
+            if (owns(marker, isTensorRaw) &&
+                (!hasWait || wait->second.tensorCount == waitcnt::WaitCountSpec::kUnused) &&
+                !hasEssentialTensorRawBarrier(marker))
                 STINKY_UNREACHABLE("GirFencePlacementPass stamped RAW without a tensorcnt");
+            if (owns(marker, isLdsRaw) &&
+                (!hasWait || wait->second.dsCount == waitcnt::WaitCountSpec::kUnused))
+                STINKY_UNREACHABLE("GirFencePlacementPass stamped LDS RAW without a dscnt");
         }
 
         // A pure WAR marker is movable toward its tensor consumer. If the next WAR-owning marker
