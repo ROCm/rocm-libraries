@@ -96,18 +96,37 @@ int64_t jitkcSpecificity(const hipdnn_plugin_sdk::ingestor::MatchContext& contex
                          const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 
 /// Whether the UKD is a shipped object for this device (a `kpack` entry whose artifact was
-/// compiled for this target), not a JIT entry.
+/// compiled for the device's processor, or for a generic target with it as a member), not a JIT
+/// entry.
 bool isJitkcShippedFor(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                        const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+
+/// The target the UKD's instance is compiled for on this device, as declared, never retargeted:
+/// a shipped object's artifact target (the processor or a generic target); otherwise the
+/// device's processor when the UKD's `arch` (its own, else its pack's) names it or is empty,
+/// else the generic target in it that admits the device. JIT and fused compiles, compile keys
+/// and argument checks all use it.
+/// @throws HipdnnPluginException INVALID_VALUE when the UKD is not a jitkc kernel.
+std::string jitkcInstanceTarget(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                                const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+
+/// Whether the UKD's instance targets the device's processor (jitkcInstanceTarget), not a
+/// generic target.
+bool isJitkcProcessorSpecificFor(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                                 const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 
 /// The score a jitKC engine's ranker returns: higher ranks first, ordered by
 ///   1. @p specificity (more specific first; never overridden by the keys below);
 ///   2. @p tieBreak, the engine's own native score, within one specificity;
-///   3. @p shipped before JIT, within tie-break scores equal to a relative 3e-8.
+///   3. @p processorSpecific (an instance for the device's processor) before a generic-target
+///      one, then @p shipped before JIT, within tie-break scores equal to a relative 3e-8.
 /// The tie-break is folded monotonically into [1/8, 7/8) and added to the integer specificity,
 /// so a finite tie-break never reaches the next specificity; NaN ranks lowest within its
 /// specificity.
-double jitkcInstanceRankScore(int64_t specificity, double tieBreak, bool shipped);
+double jitkcInstanceRankScore(int64_t specificity,
+                              double tieBreak,
+                              bool processorSpecific,
+                              bool shipped);
 
 /// A loaded jitkc kernel: the code and the artifact that describes how to launch it.
 struct JitkcLoadedKernel
@@ -120,13 +139,13 @@ struct JitkcLoadedKernel
 
 /// Loads the UKD's kernel for the plan's device, with @p fusionJson (may be null).
 ///
-/// A `kpack` UKD with a non-empty `jitkc_artifact` whose `target` is this device's runs
-/// prebuilt when @p fusionJson is null: its code object is read once from the archive and
+/// A `kpack` UKD with a non-empty `jitkc_artifact` whose `target` is this device's processor,
+/// or a generic target with it as a member, runs prebuilt when @p fusionJson is null: its code object is read once from the archive and
 /// checked against the UKD's sha256, the module and the artifact are both built from those
 /// bytes, and the artifact's symbol, target and argument layout must agree with the UKD.
 /// The artifact is memoized per (UKD id, target). No compile worker starts.
 ///
-/// Every other case JIT-compiles the knob vector: the artifact's `knobs` when the UKD
+/// Every other case JIT-compiles the knob vector for jitkcInstanceTarget(): the artifact's `knobs` when the UKD
 /// carries one, else the `jitkc` source's own `knobs` when it names them (each a boolean,
 /// integer or string knob the descriptor declares), else its metadata without the `jitkc_*`
 /// fields. Compiles always run in jitkc's supervised compile worker, so a compiler crash,

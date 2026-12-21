@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
+#include <hipdnn_plugin_sdk/GpuGenericTargets.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
@@ -542,11 +543,48 @@ JitkcEntry resolveEntry(const KernelDefinition& kernel)
     return entry;
 }
 
-/// Runs prebuilt on @p target: a `kpack` object compiled for exactly this target.
-bool isPrebuiltEligible(const JitkcEntry& entry, const std::string& target)
+/// Runs prebuilt on the device processor @p processor: a `kpack` object compiled for it, or for
+/// a generic target with it as a member (the plugin SDK's generic-targets table). A generic
+/// object runs on every member as it is; it is never recompiled for the member.
+bool isPrebuiltEligible(const JitkcEntry& entry, const std::string& processor)
 {
     return entry.source->kind == KernelSourceKind::KPACK && entry.artifact != nullptr
-           && entry.artifact->target == target;
+           && (entry.artifact->target == processor
+               || hipdnn_plugin_sdk::genericTargetContains(entry.artifact->target, processor));
+}
+
+/// The target the entry's instance was declared for, on @p context's device: every compile,
+/// compile key and argument check of the entry uses it, so an instance is compiled for exactly
+/// the target it declares.
+/// - A prebuilt-eligible entry: its artifact's target (the processor, or the generic target
+///   its object was compiled for).
+/// - Otherwise the entry's `arch` (its own, else its pack's): the device's processor when an
+///   entry names it (or the list is empty), else the generic target that admits the device
+///   (hipdnn_plugin_sdk::entryTier GENERIC).
+std::string instanceTarget(const JitkcEntry& entry,
+                           const KernelDefinition& kernel,
+                           const MatchContext& context)
+{
+    const std::string processor = deviceJitkcTarget(context);
+    if(isPrebuiltEligible(entry, processor))
+    {
+        return entry.artifact->target;
+    }
+    const std::string& deviceArch = context.deviceProperties.gcnArchName;
+    const std::string* generic = nullptr;
+    for(const auto& declared : kernel.arch)
+    {
+        const auto tier = hipdnn_plugin_sdk::entryTier(declared, deviceArch);
+        if(tier == hipdnn_plugin_sdk::ArchTier::EXPLICIT)
+        {
+            return processor;
+        }
+        if(tier == hipdnn_plugin_sdk::ArchTier::GENERIC && generic == nullptr)
+        {
+            generic = &declared;
+        }
+    }
+    return generic != nullptr ? *generic : processor;
 }
 
 std::string compileKey(const JitkcEntry& entry, const std::string& target, const char* fusionJson)
@@ -848,7 +886,8 @@ JitkcLoadedKernel loadPrebuilt(const MatchContext& context,
                          + source.symbol + "'");
         }
         // The artifact's target needs no check here: only an entry whose artifact targets
-        // this device is prebuilt-eligible, and eligibility is what routed it here.
+        // this device's processor, or a generic target with it as a member, is
+        // prebuilt-eligible, and eligibility is what routed it here.
 
         // `signature` was read from the object by the packer, so this ties the launch
         // metadata to the bytes it launches.
@@ -963,9 +1002,10 @@ std::string checkJitkcMatch(const MatchContext& context,
                             bool requiresJit)
 {
     const JitkcEntry entry = resolveEntry(kernel);
-    const std::string target = deviceJitkcTarget(context);
-    const bool needsJit = requiresJit || !isPrebuiltEligible(entry, target);
-    if(!requiresJit && !isPrebuiltEligible(entry, target))
+    const bool prebuilt = isPrebuiltEligible(entry, deviceJitkcTarget(context));
+    const std::string target = instanceTarget(entry, kernel, context);
+    const bool needsJit = requiresJit || !prebuilt;
+    if(!requiresJit && !prebuilt)
     {
         // A knob vector whose unfused JIT compile failed in this process is skipped: the
         // engine declines it instead of failing (and recompiling) at every plan build. A
@@ -1056,7 +1096,7 @@ std::vector<std::string> integerParams(const jitkcKernel_t& descriptor)
 int64_t jitkcSpecificity(const MatchContext& context, const KernelDefinition& kernel)
 {
     const JitkcEntry entry = resolveEntry(kernel);
-    const std::string target = deviceJitkcTarget(context);
+    const std::string target = instanceTarget(entry, kernel, context);
     const std::string key = entry.descriptorPath + "|" + entry.knobKey + "|" + target;
     auto& j = jit();
     {
@@ -1098,13 +1138,29 @@ bool isJitkcShippedFor(const MatchContext& context, const KernelDefinition& kern
     return isPrebuiltEligible(resolveEntry(kernel), deviceJitkcTarget(context));
 }
 
-double jitkcInstanceRankScore(int64_t specificity, double tieBreak, bool shipped)
+std::string jitkcInstanceTarget(const MatchContext& context, const KernelDefinition& kernel)
+{
+    return instanceTarget(resolveEntry(kernel), kernel, context);
+}
+
+bool isJitkcProcessorSpecificFor(const MatchContext& context, const KernelDefinition& kernel)
+{
+    return jitkcInstanceTarget(context, kernel) == deviceJitkcTarget(context);
+}
+
+double jitkcInstanceRankScore(int64_t specificity,
+                              double tieBreak,
+                              bool processorSpecific,
+                              bool shipped)
 {
     // log1p of a finite magnitude stays below 710, so the folded tie-break stays inside
-    // [1/8, 7/8) and the shipped bonus (2^-36, far above the ulp at a specificity of
-    // JITKC_SPECIFICITY_LATTICE) never carries it to the next specificity.
+    // [1/8, 7/8), and the two bonuses (2^-35 and 2^-36, far above the ulp at a specificity of
+    // JITKC_SPECIFICITY_LATTICE; together below 2^-34) never carry it to the next specificity.
+    // The processor bonus exceeds the shipped one, so a processor-specific entry ranks before
+    // a generic-target one of the same tie-break whether or not either is shipped.
     constexpr double SPAN = 2048.0;
     constexpr double SHIPPED_BONUS = 1.0 / 68719476736.0; // 2^-36
+    constexpr double PROCESSOR_BONUS = 2.0 * SHIPPED_BONUS;
     double folded = 0.125;
     if(std::isfinite(tieBreak))
     {
@@ -1112,9 +1168,10 @@ double jitkcInstanceRankScore(int64_t specificity, double tieBreak, bool shipped
     }
     else if(tieBreak > 0.0)
     {
-        folded = 0.875 - 2.0 * SHIPPED_BONUS;
+        folded = 0.875 - 4.0 * SHIPPED_BONUS;
     }
-    return static_cast<double>(specificity) + folded + (shipped ? SHIPPED_BONUS : 0.0);
+    return static_cast<double>(specificity) + folded + (processorSpecific ? PROCESSOR_BONUS : 0.0)
+           + (shipped ? SHIPPED_BONUS : 0.0);
 }
 
 JitkcLoadedKernel loadJitkcKernel(const MatchContext& context,
@@ -1122,8 +1179,9 @@ JitkcLoadedKernel loadJitkcKernel(const MatchContext& context,
                                   const char* fusionJson)
 {
     const JitkcEntry entry = resolveEntry(kernel);
-    const std::string target = deviceJitkcTarget(context);
-    if(fusionJson == nullptr && isPrebuiltEligible(entry, target))
+    // A fused plan of a prebuilt generic entry compiles for the generic target too.
+    const std::string target = instanceTarget(entry, kernel, context);
+    if(fusionJson == nullptr && isPrebuiltEligible(entry, deviceJitkcTarget(context)))
     {
         return loadPrebuilt(context, kernel, entry, target);
     }

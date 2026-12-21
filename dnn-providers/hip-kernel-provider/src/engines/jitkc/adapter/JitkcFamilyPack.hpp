@@ -46,8 +46,9 @@
  *
  * Instance ranking (interim, jitKC engines only; docs/jitkc-engines.md, "Instance ranking"): the
  * pack registers each engine's score symbol itself, as jitkcInstanceScore<engine>: specific
- * entries before generic ones (jitkcSpecificity), then the engine's own tieBreak, then shipped
- * before JIT (jitkcInstanceRankScore). Only engines folded into a jitKC family pack get it; no
+ * entries before generic ones (jitkcSpecificity), then the engine's own tieBreak, then an
+ * instance for the device's processor before a generic-target one, then shipped before JIT
+ * (jitkcInstanceRankScore). Only engines folded into a jitKC family pack get it; no
  * other engine's ranking changes. A trained UHD model for the engine replaces it.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
@@ -87,8 +88,10 @@ double jitkcInstanceScore(const hipdnn_plugin_sdk::ingestor::MatchContext& conte
 {
     static const hipdnn_plugin_sdk::ingestor::ScoreFn s_tieBreak = Describe().tieBreak;
     const double tieBreak = s_tieBreak != nullptr ? s_tieBreak(context, bound, kernel) : 0.0;
-    return jitkcInstanceRankScore(
-        jitkcSpecificity(context, kernel), tieBreak, isJitkcShippedFor(context, kernel));
+    return jitkcInstanceRankScore(jitkcSpecificity(context, kernel),
+                                  tieBreak,
+                                  isJitkcProcessorSpecificFor(context, kernel),
+                                  isJitkcShippedFor(context, kernel));
 }
 
 template <JitkcEngineDescriber Describe>
@@ -145,7 +148,7 @@ void resetJitkcFamilyModuleCaches()
 } // namespace detail
 
 /// The pack of the engines @p Engines, labelled @p label (pass HKP_JITKC_PACK_LABEL): their
-/// dispatch symbols and order rules concatenated in the listed order, a registerSymbols that
+/// dispatch symbols concatenated in the listed order, a registerSymbols that
 /// registers every engine in that order (see the file comment for failure semantics), and a
 /// resetModuleCache that runs every engine's reset, null when no engine has one.
 template <JitkcEngineDescriber... Engines>

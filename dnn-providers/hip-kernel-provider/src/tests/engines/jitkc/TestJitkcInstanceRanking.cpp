@@ -37,8 +37,9 @@
  * @file TestJitkcInstanceRanking.cpp
  * @brief jitKC engines' interim instance ranking (docs/jitkc-engines.md, "Instance ranking"):
  *        the jitKC family pack registers it under a jitKC engine's score symbol, and it ranks a
- *        specific entry before a generic one, then by the engine's tie-break, then a shipped object
- *        before a JIT entry. A non-jitKC engine's catalog order is unchanged by it.
+ *        specific entry before a generic one, then by the engine's tie-break, then an instance for
+ *        the device's processor before a generic-target one, then a shipped object before a JIT
+ *        entry. A non-jitKC engine's catalog order is unchanged by it.
  *
  * The catalog is a test descriptor written beside a copy of jitKC's `vadd` test kernel (from the
  * test-kernel directory the jitKC package exports): knob `width` adds `n % width == 0`, knob
@@ -315,17 +316,56 @@ TEST(TestJitkcInstanceRanking, SpecificityDominatesTheTieBreakAndTheShippedBonus
     for(const int64_t s : {int64_t{0}, int64_t{1}, int64_t{896}, JITKC_SPECIFICITY_LATTICE - 1})
     {
         SCOPED_TRACE(s);
-        const double floor = jitkcInstanceRankScore(s + 1, -huge, false);
+        const double floor = jitkcInstanceRankScore(s + 1, -huge, false, false);
         for(const double tie : {-huge, -1.0, 0.0, 0.5, 8000.0, huge, inf, -inf, nan})
         {
-            EXPECT_LT(jitkcInstanceRankScore(s, tie, true), floor) << tie;
-            EXPECT_LT(jitkcInstanceRankScore(s, tie, false), jitkcInstanceRankScore(s, tie, true));
+            EXPECT_LT(jitkcInstanceRankScore(s, tie, true, true), floor) << tie;
+            EXPECT_LT(jitkcInstanceRankScore(s, tie, false, false),
+                      jitkcInstanceRankScore(s, tie, false, true));
+            // An instance for the device's processor ranks before a generic-target one, shipped
+            // or not.
+            EXPECT_LT(jitkcInstanceRankScore(s, tie, false, true),
+                      jitkcInstanceRankScore(s, tie, true, false));
         }
-        EXPECT_LT(jitkcInstanceRankScore(s, 7999.9, true),
-                  jitkcInstanceRankScore(s, 8000.0, false));
-        EXPECT_LT(jitkcInstanceRankScore(s, -0.5, true), jitkcInstanceRankScore(s, 0.0, false));
-        EXPECT_LT(jitkcInstanceRankScore(s, nan, true), jitkcInstanceRankScore(s, -huge, false));
+        EXPECT_LT(jitkcInstanceRankScore(s, 7999.9, true, true),
+                  jitkcInstanceRankScore(s, 8000.0, false, false));
+        EXPECT_LT(jitkcInstanceRankScore(s, -0.5, true, true),
+                  jitkcInstanceRankScore(s, 0.0, false, false));
+        EXPECT_LT(jitkcInstanceRankScore(s, nan, true, true),
+                  jitkcInstanceRankScore(s, -huge, false, false));
     }
+}
+
+// One knob vector on a gfx1101 device, as a processor-specific instance and as a gfx11-generic
+// one, each shipped and as a JIT entry. Every one serves the problem with one specificity and one
+// tie-break score; the processor's instances rank first, shipped before JIT, then the generic
+// target's. The generic entries have the smaller ids, which would win the ranker's last
+// tie-break.
+TEST(TestJitkcInstanceRanking, AProcessorSpecificEntryRanksBeforeAGenericTargetOne)
+{
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcranking");
+    const auto directory = scratch.path() / "tree" / "ranked";
+    SKIP_WITHOUT_TEST_KERNELS(writeRankedDescriptor(directory));
+    const RegisteredTestEngine registered;
+    const Context context("gfx1101");
+    auto genericJit = jitEntry(directory, 0x01, 2, 0, "generic_jit");
+    genericJit.arch = {"gfx11-generic"};
+    auto processorJit = jitEntry(directory, 0x04, 2, 0, "processor_jit");
+    processorJit.arch = {"gfx1101"};
+    const std::vector<KernelDefinition> entries{
+        genericJit,
+        shippedEntry(directory, 0x02, "gfx11-generic", 2, 0, "generic_shipped"),
+        shippedEntry(directory, 0x03, "gfx1101", 2, 0, "processor_shipped"),
+        processorJit};
+
+    EXPECT_EQ(jitkcInstanceTarget(context.get(), entries[0]), "gfx11-generic");
+    EXPECT_EQ(jitkcInstanceTarget(context.get(), entries[1]), "gfx11-generic");
+    EXPECT_EQ(jitkcInstanceTarget(context.get(), entries[2]), "gfx1101");
+    EXPECT_EQ(jitkcInstanceTarget(context.get(), entries[3]), "gfx1101");
+    EXPECT_TRUE(isJitkcShippedFor(context.get(), entries[1]));
+    EXPECT_EQ(rankedFor(context, entries, 64),
+              (std::vector<std::string>{
+                  "processor_shipped", "processor_jit", "generic_shipped", "generic_jit"}));
 }
 
 // The ranking is registered only under jitKC engines' score symbols: a non-jitKC engine's native
