@@ -24,6 +24,7 @@ namespace hipblaslt_bench
         InterleavedSharedQueues,
         Records,
         Captured,
+        AbandonedCapture,
         Unknown,
     };
 
@@ -43,6 +44,8 @@ namespace hipblaslt_bench
             return DeferredScenario::Records;
         if(std::strcmp(name, "captured") == 0)
             return DeferredScenario::Captured;
+        if(std::strcmp(name, "abandoned-capture") == 0)
+            return DeferredScenario::AbandonedCapture;
         return DeferredScenario::Unknown;
     }
 
@@ -555,6 +558,43 @@ namespace hipblaslt_bench
             }
             return agreeOk(ok);
         }
+
+        // The capture that holds the deferred matmul is invalidated; the wait is captured into a
+        // graph that is destroyed unlaunched, and the next deferred matmul on the channel lands.
+        bool runAbandonedCapture()
+        {
+            std::vector<hipblasLtBfloat16> gold, landed;
+            hipGraph_t                     lost = nullptr, discarded = nullptr;
+
+            bool ok
+                = hipStreamBeginCapture(res.stream, hipStreamCaptureModeGlobal) == hipSuccess
+                  && expect(
+                      "captured deferred matmul",
+                      launch(0, 0, res.dB, res.dD, HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
+                      HIPBLAS_STATUS_SUCCESS);
+            ok = hipStreamSynchronize(res.stream) != hipSuccess && ok;
+            ok = hipStreamEndCapture(res.stream, &lost) == hipErrorStreamCaptureInvalidated && ok;
+            static_cast<void>(hipGetLastError());
+            ok = hipStreamBeginCapture(res.stream, hipStreamCaptureModeGlobal) == hipSuccess && ok;
+            ok = expect("captured wait", wait(0), HIPBLAS_STATUS_SUCCESS) && ok;
+            ok = hipStreamEndCapture(res.stream, &discarded) == hipSuccess && ok;
+            for(hipGraph_t graph : {lost, discarded})
+                if(graph != nullptr)
+                    static_cast<void>(hipGraphDestroy(graph));
+            if(!agreeOk(ok))
+                return false;
+
+            ok = expect(
+                "deferred matmul after the abandoned capture",
+                launch(0, 1, res.dB, res.dD, HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED),
+                HIPBLAS_STATUS_SUCCESS);
+            if(!launchedOnEveryRank(ok))
+                return false;
+            ok = expect("wait", wait(0), HIPBLAS_STATUS_SUCCESS) && ok;
+            ok = sync() && ok;
+            ok = check_recv(env, arg, res, 1, gold, landed) && ok;
+            return agreeOk(ok);
+        }
     };
 
     inline int run_deferred_rank(const LauncherEnv&                      env,
@@ -587,6 +627,9 @@ namespace hipblaslt_bench
             break;
         case DeferredScenario::Captured:
             ok = rank.runCaptured();
+            break;
+        case DeferredScenario::AbandonedCapture:
+            ok = rank.runAbandonedCapture();
             break;
         default:
             return kRankChildFailed;

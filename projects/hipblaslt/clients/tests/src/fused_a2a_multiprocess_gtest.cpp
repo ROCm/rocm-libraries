@@ -541,6 +541,12 @@ TEST_P(FusedA2ADeferredCapture_multi_gpu, ReplaysTheCapturedLaunchAndWait)
     expect_ranks_pass(GetParam(), {{"A2A_DEFERRED_SCENARIO", "captured"}}, kDeferredLaunches);
 }
 
+TEST_P(FusedA2ADeferredCapture_multi_gpu, AnAbandonedCaptureFreesTheChannel)
+{
+    expect_ranks_pass(
+        GetParam(), {{"A2A_DEFERRED_SCENARIO", "abandoned-capture"}}, kDeferredLaunches);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     World,
     FusedA2ADeferred_multi_gpu,
