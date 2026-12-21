@@ -9,7 +9,7 @@ import itertools
 import os
 import re
 from contextlib import contextmanager
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -106,6 +106,9 @@ def _writer(hasSAtomic=True, pap=False, useBias=DataDirection.NONE):
         ),
     )
     w.states.skArrivalFixupLabel = Label("SK_ArrivalFixup_test", "")
+    # StreamK.shiftSrd delegates to the writer's.
+    w.shiftSrdByIdx = MethodType(KernelWriterAssembly.shiftSrdByIdx, w)
+    w._shiftSrdImpl = MethodType(KernelWriterAssembly._shiftSrdImpl, w)
     return w
 
 
