@@ -118,42 +118,32 @@ private:
     hipStream_t _stream = nullptr;
 };
 
-/// Truly removes @p varName from both the OS and C-runtime environment blocks for the scope's
-/// lifetime, restoring any prior value on exit. Never sets an empty value (GTest aborts when
-/// GTEST_TOTAL_SHARDS is set to "").
+/// Removes @p varName from the process environment for the scope's lifetime and restores its
+/// previous state (including absence vs. an empty value) on exit. Never sets an empty value
+/// (GTest parses GTEST_TOTAL_SHARDS="" as 0 and aborts).
+///
+/// Only the OS environment (getEnv/setEnv/unsetEnv) is touched: on Windows, std::system() spawns
+/// children with lpEnvironment=nullptr so they inherit the Win32 PEB and build a fresh CRT
+/// environment from it, while leaving the parent's CRT _environ undisturbed.
 class ScopedEnvUnsetter
 {
 public:
     explicit ScopedEnvUnsetter(std::string varName)
         : _varName(std::move(varName))
+        , _originalValue(getEnv(_varName.c_str(), ABSENT))
     {
-        if(const char* raw = std::getenv(_varName.c_str()); raw != nullptr)
-        {
-            _hadOriginalValue = true;
-            _originalValue = raw;
-        }
-#ifdef _WIN32
-        else if(const std::string winVal = getEnv(_varName.c_str()); !winVal.empty())
-        {
-            _hadOriginalValue = true;
-            _originalValue = winVal;
-        }
-#endif
-        unsetVar(_varName);
+        unsetEnv(_varName.c_str());
     }
 
     ~ScopedEnvUnsetter()
     {
-        if(_hadOriginalValue)
+        if(_originalValue == ABSENT)
         {
-            setEnv(_varName.c_str(), _originalValue.c_str());
-#ifdef _WIN32
-            (void)_putenv_s(_varName.c_str(), _originalValue.c_str());
-#endif
+            unsetEnv(_varName.c_str());
         }
         else
         {
-            unsetVar(_varName);
+            setEnv(_varName.c_str(), _originalValue.c_str());
         }
     }
 
@@ -163,17 +153,10 @@ public:
     ScopedEnvUnsetter& operator=(ScopedEnvUnsetter&&) = delete;
 
 private:
-    static void unsetVar(const std::string& name)
-    {
-#ifdef _WIN32
-        (void)_putenv_s(name.c_str(), "");
-#endif
-        unsetEnv(name.c_str());
-    }
+    static constexpr const char* ABSENT = "\x01unset";
 
     std::string _varName;
     std::string _originalValue;
-    bool _hadOriginalValue = false;
 };
 
 struct BuiltRmsnormPlan
