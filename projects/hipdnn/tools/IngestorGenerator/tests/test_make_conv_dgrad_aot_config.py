@@ -276,6 +276,35 @@ def test_the_shipped_bundle_is_its_catalog_with_instance_derived_ids(
         )
 
 
+_GFX950_DGRAD_EXTRA_FILES = [
+    "ConvNchwTail.cpp",
+    "ConvNchwTailContract.hpp",
+    "gfx950_conv_dgrad_aot_nchw_tail.kdp.json",
+    "gfx950_conv_dgrad_aot_label_rr.udd.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_rtc.udd.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_split_c.udd.json",
+] + [
+    f"gfx950_conv_dgrad_aot_{name}.kdp.json"
+    for name in (
+        "fx_bf16",
+        "fx_fp16",
+        "ig_bf16",
+        "ig_fp16",
+        "label_bf16",
+        "label_fp16",
+        "label_rr_bf16",
+        "label_rr_fp16",
+        "nchw_flex_bf16",
+        "nchw_flex_dvb_fp16",
+        "nchw_flex_fp16",
+        "nchw_flex_rtc_bf16",
+        "nchw_flex_rtc_fp16",
+        "nchw_flex_split_c_bf16",
+        "nchw_flex_split_c_fp16",
+    )
+]
+
+
 def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs):
     # The generated KDPs (one per shard) and a promoted model packet's heuristics/
     # both live under DVC, each pinned by its own top-level pointer; the bundle's
@@ -318,6 +347,11 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
             if arch in ("gfx950", "gfx942")
             else []
         )
+        # gfx950 also ships the fused NCHW tail (a split-C fold into an NCHW dX) and
+        # the hand-made packs of the direct label, flex and implicit-GEMM families
+        # (make_conv_direct_label_kdp.py, make_conv_flex_kdp.py) with the dispatches of
+        # their multi-launch kernels.
+        + (_GFX950_DGRAD_EXTRA_FILES if arch == "gfx950" else [])
     )
     matcher = json.loads((folder / "kernel_dtype_matches_graph.umd.json").read_text())
     top_level = [path for path in folder.iterdir() if path.is_file()]

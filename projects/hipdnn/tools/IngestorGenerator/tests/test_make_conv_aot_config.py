@@ -71,6 +71,33 @@ _BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
 #: the KDPs. Stated here, not read from the bundle under test, so a regenerated bundle
 #: that drops its ranker fails.
 _SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
+# The gfx950 forward bundle's hand-made packs beside its catalog shards: the direct
+# label, flex and implicit-GEMM families (make_conv_direct_label_kdp.py,
+# make_conv_flex_kdp.py) and the dispatch of the two-launch label kernels.
+_GFX950_FWD_EXTRA_PACKS = [
+    f"gfx950_conv_fwd_aot_{name}.kdp.json"
+    for name in (
+        "fx_bf16",
+        "fx_fp16",
+        "fx_split_bf16",
+        "ig_bf16",
+        "ig_fp16",
+        "ig_sk_bf16",
+        "ig_sk_fp16",
+        "label_bf16",
+        "label_fp16",
+        "label_rr_bf16",
+        "label_rr_fp16",
+        "nchw_flex_bf16",
+        "nchw_flex_fm_fp16",
+        "nchw_flex_fp16",
+        "nchw_flex_split_c_bf16",
+        "nchw_flex_split_c_fp16",
+        "nhwc_flex_bf16",
+        "nhwc_flex_fp16",
+        "nhwc_flex_split_c_bf16",
+    )
+] + ["gfx950_conv_fwd_aot_label_rr.udd.json"]
 #: Per bundle, the fingerprint (tools/catalog_fingerprint.py over every shard) of the
 #: catalog its shipped ranker was trained on, or None when none is recorded: the seed
 #: ships no ranker, and gfx950's predates this table. No forward AOT config is committed,
@@ -253,6 +280,8 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
             "ConvNchwTailContract.hpp",
             f"{slug}_nchw_tail.kdp.json",
         ]
+    if folder == _SHIPPED_DIR:
+        transposes += _GFX950_FWD_EXTRA_PACKS
     assert names == sorted(
         [f"{slug}.{kind}.json" for kind in ("kmd", "udd", "ued", "uhd")]
         + [f"{slug}_{shard}.kdp.json" for shard in shards]
