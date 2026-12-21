@@ -9,12 +9,19 @@ label. Host-only (no build)."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from builders.common import convolution_nchw_native as cn
 from kernels.conv import direct_aot_jobs as daj
+
+#: The C++ side of the native-NCHW packs (hip-kernel-provider's ingestor engine).
+_PACKS = (
+    Path(__file__).resolve().parents[3] / "src/engines/kernel_ingestor_engine/packs"
+)
 
 
 def _first_label(variant: str) -> str:
@@ -155,3 +162,27 @@ def test_a_split_c_instance_packages_its_reduction(variant):
     reduce = cn.split_reduce_identity(spec)
     assert reduce.algorithm == "direct_split_reduce"
     assert reduce.dtype_a == spec.identity().dtype_a
+
+
+def test_the_cpp_decoders_serve_the_packaged_archs():
+    """conv_nchw_native::ARCHES (ConvNchwNativeGeometry.hpp) lists the archs of
+    ARCHES in the same order: an arch packaged here but missing there ships packs
+    its decoders refuse."""
+    geometry = _PACKS / "ConvNchwNativeGeometry.hpp"
+    if not geometry.is_file():
+        pytest.skip(
+            "hip-kernel-provider's ingestor engine sources are not beside rocKE"
+        )
+    targets = dict(
+        re.findall(
+            r'inline constexpr Target (\w+)\{"(\w+)"',
+            (_PACKS / "ConvAotGeometryCommon.hpp").read_text(),
+        )
+    )
+    match = re.search(
+        r"std::array<std::string_view, \d+> ARCHES\{([^}]*)\}", geometry.read_text()
+    )
+    assert match, "no ARCHES array in ConvNchwNativeGeometry.hpp"
+    names = re.findall(r"conv_aot::(\w+)\.arch", match.group(1))
+    assert names, match.group(1)
+    assert tuple(targets[name] for name in names) == cn.ARCHES

@@ -40,8 +40,9 @@ constexpr int64_t KERNEL_FAMILY = 2;
 constexpr int64_t ELEMENT_BYTES = 2; // fp16 and bf16
 constexpr int64_t WAVE_SIZE = 64;
 /// The archs whose conv AOT engines serve native-NCHW instances (ARCHES in
-/// convolution_nchw_native.py).
-constexpr std::array<std::string_view, 2> ARCHES{"gfx950", "gfx942"};
+/// convolution_nchw_native.py, in the same order; test_convolution_nchw_native_packaging.py
+/// pins the two lists together).
+constexpr std::array<std::string_view, 2> ARCHES{conv_aot::GFX950.arch, conv_aot::GFX942.arch};
 
 /// Whether the conv AOT engine of @p arch serves native-NCHW instances; the label's own
 /// arch must still be @p arch.
