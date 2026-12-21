@@ -168,6 +168,8 @@ struct CShuffleEpilogue
     static constexpr index_t MRepeat             = kMPerBlock / (MPerXdl * MWave);
     static constexpr index_t NRepeat             = kNPerBlock / (NPerXdl * NWave);
 
+    // SupportsSplitK is false for the row broadcast: the store can accumulate, but each split
+    // would apply D and CDElementwise to a partial K sum.
     static constexpr bool kRowBroadcast          = std::is_same_v<Policy_, CShuffleRowBroadcast>;
     static constexpr index_t kDsRowBroadcastMask = kRowBroadcast ? 1 : 0;
     static constexpr bool SupportsSplitK         = !kRowBroadcast;
