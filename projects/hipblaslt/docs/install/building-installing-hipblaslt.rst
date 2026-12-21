@@ -21,7 +21,7 @@ Prerequisites
 
 To install hipBLASLt, your system must include these components:
 
-* A ROCm-enabled platform. For more information, see :ref:`ROCm Core SDK components <rocm:release-components>`.
+* A ROCm-enabled platform. For more information, see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 * A compatible version of :doc:`hipBLAS <hipblas:index>`.
 
 Building hipBLASLt using invoke
