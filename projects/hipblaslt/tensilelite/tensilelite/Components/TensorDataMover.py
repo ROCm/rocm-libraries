@@ -834,6 +834,8 @@ class TensorDataMoverStore:
 
     def issueStore(self, group0: int | str, group1: int | str,
                    tensor: Optional[TENSORModifiers] = None) -> Module:
+        assert self._tagStore is not None, \
+            "name the staged tile's tokens with recorderOf(writer).tdmStore() before issuing"
         mod = Module("tensor store")
         tensorStore = TensorStoreFromLds(sgpr(group0, self.GROUP0_NUM_SGPR), sgpr(group1, self.GROUP1_NUM_SGPR),
                                          None, None, comment=self._syncComment(), tensor=tensor)
@@ -843,6 +845,8 @@ class TensorDataMoverStore:
 
     def issueLoad(self, group0: int | str, group1: int | str,
                   tensor: Optional[TENSORModifiers] = None) -> Module:
+        assert self._tagLoad is not None, \
+            "name the staged tile's tokens with recorderOf(writer).tdmStore() before issuing"
         mod = Module("tensor load")
         tensorLoad = TensorLoadToLds(sgpr(group0, self.GROUP0_NUM_SGPR), sgpr(group1, self.GROUP1_NUM_SGPR),
                                      None, None, comment=self._syncComment(), tensor=tensor)
