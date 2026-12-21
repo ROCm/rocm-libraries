@@ -41,6 +41,7 @@ SOFTWARE.
 #include "rpp_copy_ops.hpp"
 #include "rpp_hip_load_store.hpp"
 #include "rpp_hip_pixel_io.hpp"
+#include "rpp_hip_schedule.hpp"
 
 namespace rpp {
 
@@ -273,15 +274,14 @@ __global__ void copy_hip_kernel(Srcs<S, N> src, HipPlaneSteps ss, D* dst, HipPla
     }
 }
 
-template <typename S, typename D, int C, bool SrcPkd, bool DstPkd, int N, typename MakeMap,
-          typename MakeValue>
+template <typename Schedule, typename S, typename D, int C, bool SrcPkd, bool DstPkd, int N,
+          typename MakeMap, typename MakeValue>
 RppStatus copy_hip_launch(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
                           Handle& handle, const MakeMap& makeMap, const MakeValue& makeValue) {
-    static_assert(LOCAL_THREADS_X * LOCAL_THREADS_Y <= 32 * BlockFills<D>::kWaves,
+    static_assert(Schedule::kBlockX * Schedule::kBlockY <= 32 * BlockFills<D>::kWaves,
                   "a block has more waves than BlockFills counts");
-    const dim3 block(LOCAL_THREADS_X, LOCAL_THREADS_Y, 1);
-    const dim3 grid((dstDesc->w + 8 * LOCAL_THREADS_X - 1) / (8 * LOCAL_THREADS_X),
-                    (dstDesc->h + LOCAL_THREADS_Y - 1) / LOCAL_THREADS_Y, dstDesc->n);
+    const dim3 block = Schedule::block();
+    const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, 8);
     copy_hip_kernel<S, D, C, SrcPkd, DstPkd><<<grid, block, 0, handle.GetStream()>>>(
         src, hip_plane_steps(srcDesc), dst, hip_plane_steps(dstDesc), makeMap, makeValue);
     HIP_CHECK_LAUNCH_RETURN();
@@ -290,25 +290,28 @@ RppStatus copy_hip_launch(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescP
 
 // Writes the window of makeMap(b) for every image b of the batch at its dst origin, each channel
 // passed through makeValue(b). Where spans of a row overlap, the later one wins.
-template <typename S, typename D, int N, typename MakeMap, typename MakeValue>
+// Several operators share a map and value type. Pass the schedule explicitly when tuning
+// one of them so the others retain their own launch geometry.
+template <typename Schedule = HipBlockShape<>, typename S, typename D, int N, typename MakeMap,
+          typename MakeValue>
 RppStatus copy_hip(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc, Handle& handle,
                    const MakeMap& makeMap, const MakeValue& makeValue) {
     if (srcDesc->c == 1)
-        return copy_hip_launch<S, D, 1, false, false>(src, srcDesc, dst, dstDesc, handle, makeMap,
-                                                      makeValue);
+        return copy_hip_launch<Schedule, S, D, 1, false, false>(src, srcDesc, dst, dstDesc, handle,
+                                                                makeMap, makeValue);
     const bool srcPkd = srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd = dstDesc->layout == RpptLayout::NHWC;
     if (srcPkd && dstPkd)
-        return copy_hip_launch<S, D, 3, true, true>(src, srcDesc, dst, dstDesc, handle, makeMap,
-                                                    makeValue);
+        return copy_hip_launch<Schedule, S, D, 3, true, true>(src, srcDesc, dst, dstDesc, handle,
+                                                              makeMap, makeValue);
     if (srcPkd)
-        return copy_hip_launch<S, D, 3, true, false>(src, srcDesc, dst, dstDesc, handle, makeMap,
-                                                     makeValue);
+        return copy_hip_launch<Schedule, S, D, 3, true, false>(src, srcDesc, dst, dstDesc, handle,
+                                                               makeMap, makeValue);
     if (dstPkd)
-        return copy_hip_launch<S, D, 3, false, true>(src, srcDesc, dst, dstDesc, handle, makeMap,
-                                                     makeValue);
-    return copy_hip_launch<S, D, 3, false, false>(src, srcDesc, dst, dstDesc, handle, makeMap,
-                                                  makeValue);
+        return copy_hip_launch<Schedule, S, D, 3, false, true>(src, srcDesc, dst, dstDesc, handle,
+                                                               makeMap, makeValue);
+    return copy_hip_launch<Schedule, S, D, 3, false, false>(src, srcDesc, dst, dstDesc, handle,
+                                                            makeMap, makeValue);
 }
 
 }  // namespace rpp
