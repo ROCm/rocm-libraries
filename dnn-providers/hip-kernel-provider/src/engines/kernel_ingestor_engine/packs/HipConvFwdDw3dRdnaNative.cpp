@@ -43,7 +43,7 @@
  *        matching, scoring, dispatch, and the function that registers them.
  *
  * The engine serves a graph of exactly one depthwise 3-D conv-forward node (groups == C >= 2,
- * K a multiple of C) on the gfx11 and gfx12 RDNA targets, packed NCDHW or NDHWC, FLOAT / HALF /
+ * K a multiple of C) on the supported RDNA targets, packed NCDHW or NDHWC, FLOAT / HALF /
  * BFLOAT16, any padding. Its kernel (kernels/ConvFwdDepthwise3d.cpp) is specialized at compile
  * time on the filter, the H / W stride and dilation and the output tile; the bundle carries
  * those variants for the common filters and strides (SPECIALIZED_FILTERS, H / W stride 1 or 2,

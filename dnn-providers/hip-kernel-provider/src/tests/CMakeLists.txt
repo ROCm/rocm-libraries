@@ -980,7 +980,11 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # Census for the HIP-source RDNA depthwise 3-D conv forward pack,
     # hipkernel:hip_conv_fwd_dw3d_rdna, at every RDNA arch this configuration packs it for.
     set(_hkp_hip_conv_fwd_dw3d_rdna_arches "")
-    foreach(_arch IN ITEMS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153
+    foreach(_arch IN ITEMS gfx1010 gfx1011 gfx1012 gfx1013
+                           gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036
+                           gfx1100 gfx1101 gfx1102 gfx1103
+                           gfx1150 gfx1151 gfx1152 gfx1153 gfx1154
+                           gfx1170 gfx1171 gfx1172
                            gfx1200 gfx1201)
         hkp_product_ships_engine_for_arch(_hkp_ships "hipkernel:hip_conv_fwd_dw3d_rdna" ${_arch})
         if(_hkp_ships)
