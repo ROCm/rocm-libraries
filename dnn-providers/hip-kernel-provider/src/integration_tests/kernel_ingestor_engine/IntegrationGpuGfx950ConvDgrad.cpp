@@ -283,7 +283,10 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
 
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
 {
-    everyNativeInstanceServingAGraphMatchesCpuReference(GetParam(), Gfx950Traits::nativeGraphs());
+    // The native dgrad kernels of a dtype these graphs run (129 of 236 when last raised).
+    constexpr size_t MINIMUM_KERNELS_RUN = 129;
+    everyNativeInstanceServingAGraphMatchesCpuReference(
+        GetParam(), Gfx950Traits::nativeGraphs(), MINIMUM_KERNELS_RUN);
 }
 
 // The native launch's own workspace refusals (missing, misaligned, over dY), on a native
