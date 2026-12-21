@@ -430,7 +430,12 @@ protected:
                    {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
                    nchw))
             {
-                EXPECT_GT(_workspaceSize, 0);
+                // A native NCHW instance (gfx942 catalog) reads the operands as they
+                // are and needs no workspace.
+                if(!nativeNchwMayServe())
+                {
+                    EXPECT_GT(_workspaceSize, 0);
+                }
             }
             ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
         }
@@ -445,6 +450,10 @@ protected:
         const auto& variant = GetParam();
         const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+        if(nativeNchwMayServe() && _workspaceSize == 0)
+        {
+            GTEST_SKIP() << "a native NCHW instance serves this plan: no operand copies";
+        }
         ASSERT_GT(_workspaceSize, 0);
         auto [serialized, serializationError] = graph->to_binary();
         ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
@@ -475,6 +484,12 @@ protected:
         const auto served = graph->execute(_handle, buffers, workspace);
         EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
         ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+    }
+
+    /// The gfx942 catalog carries native NCHW instances, which the unbenchmarked plan may pick.
+    bool nativeNchwMayServe() const
+    {
+        return _arch.rfind("gfx942", 0) == 0;
     }
 
     std::filesystem::path winnerShardPath() const
