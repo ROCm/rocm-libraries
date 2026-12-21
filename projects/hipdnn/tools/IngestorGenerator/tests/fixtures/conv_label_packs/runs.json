@@ -1,0 +1,242 @@
+{
+ "runs": [
+  {
+   "tool": "make_conv_flex_kdp.py",
+   "bundle": "gfx950_conv_fwd_aot",
+   "labels": [
+    "fwd_nchw_flex.txt"
+   ],
+   "args": [
+    "--direction",
+    "fwd",
+    "--suffix",
+    "_nchw_flex",
+    "--udd",
+    "split_c={bundle}/gfx950_conv_fwd_aot_split_c.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_fwd_aot_nchw_flex_fp16.kdp.json",
+    "gfx950_conv_fwd_aot_nchw_flex_bf16.kdp.json",
+    "gfx950_conv_fwd_aot_nchw_flex_split_c_fp16.kdp.json",
+    "gfx950_conv_fwd_aot_nchw_flex_split_c_bf16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_flex_kdp.py",
+   "bundle": "gfx950_conv_fwd_aot",
+   "labels": [
+    "fwd_nchw_flex_fm.txt"
+   ],
+   "args": [
+    "--direction",
+    "fwd",
+    "--suffix",
+    "_nchw_flex_fm",
+    "--udd",
+    "split_c={bundle}/gfx950_conv_fwd_aot_split_c.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_fwd_aot_nchw_flex_fm_fp16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_flex_kdp.py",
+   "bundle": "gfx950_conv_fwd_aot",
+   "labels": [
+    "fwd_nhwc_flex.txt"
+   ],
+   "args": [
+    "--direction",
+    "fwd",
+    "--suffix",
+    "_nhwc_flex",
+    "--udd",
+    "split_c={bundle}/gfx950_conv_fwd_aot_split_c.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_fwd_aot_nhwc_flex_fp16.kdp.json",
+    "gfx950_conv_fwd_aot_nhwc_flex_bf16.kdp.json",
+    "gfx950_conv_fwd_aot_nhwc_flex_split_c_bf16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_flex_kdp.py",
+   "bundle": "gfx950_conv_dgrad_aot",
+   "labels": [
+    "dgrad_nchw_flex.txt"
+   ],
+   "args": [
+    "--direction",
+    "dgrad",
+    "--suffix",
+    "_nchw_flex",
+    "--udd",
+    "rtc={bundle}/gfx950_conv_dgrad_aot_nchw_flex_rtc.udd.json",
+    "--udd",
+    "split_c={bundle}/gfx950_conv_dgrad_aot_nchw_flex_split_c.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_dgrad_aot_nchw_flex_fp16.kdp.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_bf16.kdp.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_rtc_fp16.kdp.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_rtc_bf16.kdp.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_split_c_fp16.kdp.json",
+    "gfx950_conv_dgrad_aot_nchw_flex_split_c_bf16.kdp.json"
+   ],
+   "prep_flip_labels": [
+    "dgrad_nchw_flex_prep_flip.txt"
+   ]
+  },
+  {
+   "tool": "make_conv_flex_kdp.py",
+   "bundle": "gfx950_conv_dgrad_aot",
+   "labels": [
+    "dgrad_nchw_flex_dvb.txt"
+   ],
+   "args": [
+    "--direction",
+    "dgrad",
+    "--suffix",
+    "_nchw_flex_dvb",
+    "--udd",
+    "rtc={bundle}/gfx950_conv_dgrad_aot_nchw_flex_rtc.udd.json",
+    "--udd",
+    "split_c={bundle}/gfx950_conv_dgrad_aot_nchw_flex_split_c.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_dgrad_aot_nchw_flex_dvb_fp16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_direct_label_kdp.py",
+   "bundle": "gfx950_conv_fwd_aot",
+   "labels": [
+    "fwd_label.txt"
+   ],
+   "args": [
+    "--direction",
+    "fwd",
+    "--rr-udd",
+    "{bundle}/gfx950_conv_fwd_aot_label_rr.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_fwd_aot_label_fp16.kdp.json",
+    "gfx950_conv_fwd_aot_label_bf16.kdp.json",
+    "gfx950_conv_fwd_aot_label_rr_fp16.kdp.json",
+    "gfx950_conv_fwd_aot_label_rr_bf16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_direct_label_kdp.py",
+   "bundle": "gfx950_conv_dgrad_aot",
+   "labels": [
+    "dgrad_label.txt"
+   ],
+   "args": [
+    "--direction",
+    "dgrad",
+    "--rr-udd",
+    "{bundle}/gfx950_conv_dgrad_aot_label_rr.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_dgrad_aot_label_fp16.kdp.json",
+    "gfx950_conv_dgrad_aot_label_bf16.kdp.json",
+    "gfx950_conv_dgrad_aot_label_rr_fp16.kdp.json",
+    "gfx950_conv_dgrad_aot_label_rr_bf16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_implicit_label_kdp.py",
+   "bundle": "gfx950_conv_fwd_aot",
+   "labels": [
+    "fwd_ig_fp16.txt"
+   ],
+   "args": [
+    "--direction",
+    "fwd",
+    "--split-udd",
+    "{bundle}/gfx950_conv_fwd_aot_split_c.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_fwd_aot_ig_fp16.kdp.json",
+    "gfx950_conv_fwd_aot_ig_sk_fp16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_implicit_label_kdp.py",
+   "bundle": "gfx950_conv_fwd_aot",
+   "labels": [
+    "fwd_ig_bf16.txt"
+   ],
+   "args": [
+    "--direction",
+    "fwd",
+    "--split-udd",
+    "{bundle}/gfx950_conv_fwd_aot_split_c.udd.json"
+   ],
+   "packs": [
+    "gfx950_conv_fwd_aot_ig_bf16.kdp.json",
+    "gfx950_conv_fwd_aot_ig_sk_bf16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_implicit_label_kdp.py",
+   "bundle": "gfx950_conv_dgrad_aot",
+   "labels": [
+    "dgrad_ig_fp16.txt"
+   ],
+   "args": [
+    "--direction",
+    "dgrad"
+   ],
+   "packs": [
+    "gfx950_conv_dgrad_aot_ig_fp16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_implicit_label_kdp.py",
+   "bundle": "gfx950_conv_dgrad_aot",
+   "labels": [
+    "dgrad_ig_bf16.txt"
+   ],
+   "args": [
+    "--direction",
+    "dgrad"
+   ],
+   "packs": [
+    "gfx950_conv_dgrad_aot_ig_bf16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_direct_kdp.py",
+   "bundle": "gfx950_conv_fwd_aot",
+   "labels": [
+    "fwd_fx.txt"
+   ],
+   "args": [
+    "--direction",
+    "fwd"
+   ],
+   "packs": [
+    "gfx950_conv_fwd_aot_fx_fp16.kdp.json",
+    "gfx950_conv_fwd_aot_fx_bf16.kdp.json",
+    "gfx950_conv_fwd_aot_fx_split_bf16.kdp.json"
+   ]
+  },
+  {
+   "tool": "make_conv_direct_kdp.py",
+   "bundle": "gfx950_conv_dgrad_aot",
+   "labels": [
+    "dgrad_fx.txt"
+   ],
+   "args": [
+    "--direction",
+    "dgrad"
+   ],
+   "packs": [
+    "gfx950_conv_dgrad_aot_fx_fp16.kdp.json",
+    "gfx950_conv_dgrad_aot_fx_bf16.kdp.json"
+   ]
+  }
+ ]
+}

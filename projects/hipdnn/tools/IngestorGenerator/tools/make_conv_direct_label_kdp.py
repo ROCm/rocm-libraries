@@ -7,10 +7,14 @@ rocKE NHWC direct kernels the engines' specs do not describe (tap1d, small-C / s
 row-stream, pp; ``builders/common/convolution_direct_label.py``) are added next to the
 engine's catalog without touching any existing descriptor (helpers in
 ``conv_label_kdp_common.py``): ``<bundle>_label_<dtype>.kdp.json``, single-launch
-instances dispatched by the engine's main UDD. Each kernel's ``instance_id`` is its rocKE label, ``layout`` NHWC and
-``kernel_family`` 3; the other KMD fields hold the label's capabilities (ranking
-features) and placeholder values the engine's ranker knows. Instances whose enrolled knob
-tuples collide carry a 1..n ordinal in ``--ordinal-field``.
+instances dispatched by the engine's main UDD, and ``<bundle>_label_rr_<dtype>.kdp.json``,
+the two-launch rr instances (``wfmt``, ``conv``) dispatched by ``--rr-udd``. Each kernel's
+``instance_id`` is its rocKE label, ``layout`` NHWC and ``kernel_family`` 3; the other KMD
+fields hold the label's capabilities (ranking features) and placeholder values the
+engine's ranker knows. Instances whose enrolled knob tuples collide carry an ordinal in
+``--ordinal-field``. The packs go to the bundle's ``artifacts/`` (a pack the bundle
+already ships is rewritten where it is), and a rerun keeps the ordinals and the order of
+the instances those packs hold (``conv_label_kdp_common.Kept``; ``--renumber`` opts out).
 
     python tools/make_conv_direct_label_kdp.py --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot \\
         --direction fwd --labels fwd_labels.txt --mirror
@@ -50,7 +54,18 @@ def main(argv=None) -> int:
     parser.add_argument("--labels", action="append", required=True)
     parser.add_argument("--mirror", action="store_true")
     parser.add_argument("--ordinal-field", default="block_q")
-    parser.add_argument("--out-dir", type=Path, default=None)
+    parser.add_argument(
+        "--renumber",
+        action="store_true",
+        help="number every instance afresh instead of keeping the ordinals and order "
+        "of the packs this run rewrites",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="write the packs here (default: where the bundle ships them, else its artifacts/)",
+    )
     parser.add_argument("--report", type=Path, default=None)
     parser.add_argument(
         "--rr-udd",
@@ -64,6 +79,7 @@ def main(argv=None) -> int:
     from builders.common import convolution_direct_label as lab
     from kernels.conv.kernel_identity import KernelIdentity
 
+    _native.check_dvc_outputs(args.bundle)
     bundle = _native.load_bundle(args.bundle)
     kmd, ued = bundle["kmd"], bundle["ued"]
     kmd_names = {f["name"] for f in kmd["fields"]}
@@ -114,21 +130,35 @@ def main(argv=None) -> int:
                 "rr": identity.algorithm == lab.RR_ALGORITHM,
             }
         )
+
+    def file_name(rr, dtype):
+        return f"{bundle['name']}_label{'_rr' if rr else ''}_{dtype}.kdp.json"
+
+    kept_packs = _native.Kept(
+        [
+            _native.pack_path(args.bundle, file_name(rr, dtype), args.out_dir)
+            for rr in (False, True)
+            for dtype in ("fp16", "bf16")
+        ],
+        args.ordinal_field,
+        renumber=args.renumber,
+    )
+    entry_key = lambda e: e["label"]  # noqa: E731
     tuples = collections.defaultdict(list)
     for e in entries:
-        tuples[tuple(e["metadata"][k] for k in ued["knobs"])].append(e)
-    for group in tuples.values():
-        if len(group) > 1:
-            for ordinal, e in enumerate(group, start=1):
-                e["metadata"][args.ordinal_field] = ordinal
+        # The engine's candidates share the graph's dtype: a tuple collides within one.
+        tuples[
+            (e["metadata"]["dtype"],)
+            + tuple(e["metadata"][k] for k in ued["knobs"] if k != args.ordinal_field)
+        ].append(e)
+    kept_packs.number(tuples.values(), lambda e: e["metadata"], entry_key)
     final = collections.Counter(
-        tuple(e["metadata"][k] for k in ued["knobs"]) for e in entries
+        (e["metadata"]["dtype"],) + tuple(e["metadata"][k] for k in ued["knobs"])
+        for e in entries
     )
     if any(n > 1 for n in final.values()):
         raise SystemExit("knob tuples still collide after the ordinal")
 
-    # The bundle's KDPs are DVC content, in its artifacts/ (descriptors/README.md).
-    out_dir = args.out_dir or args.bundle / "artifacts"
     written = {}
     if any(e["rr"] for e in entries) and args.rr_udd is None:
         parser.error("rr labels need --rr-udd")
@@ -141,11 +171,12 @@ def main(argv=None) -> int:
     for dtype, rr in (("fp16", False), ("bf16", False), ("fp16", True), ("bf16", True)):
         mine = [e for e in entries if e["metadata"]["dtype"] == dtype and e["rr"] == rr]
         suffix = f"_label{'_rr' if rr else ''}_{dtype}"
-        path = out_dir / f"{bundle['name']}{suffix}.kdp.json"
+        path = _native.pack_path(args.bundle, file_name(rr, dtype), args.out_dir)
         if not mine:
             if path.exists():
                 path.unlink()
             continue
+        mine = kept_packs.sorted(path.name, mine, entry_key)
         name = f"hipkernel:{bundle['name']}{suffix}"
         kernels = []
         for e in mine:
@@ -203,9 +234,7 @@ def main(argv=None) -> int:
             "kernelDescriptors": kernels,
             "arch": ["gfx950"],
         }
-        with open(path, "w", newline="\n") as stream:
-            json.dump(kdp, stream, indent=2)
-            stream.write("\n")
+        _native.write_json(path, kdp)
         written[str(path)] = len(kernels)
     report = {
         "requested": len(wanted),

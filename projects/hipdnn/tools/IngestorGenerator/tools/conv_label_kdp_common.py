@@ -2,19 +2,31 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Shared pieces of the label-carried conv KDP tools (``make_conv_flex_kdp.py``,
-``make_conv_direct_label_kdp.py``).
+``make_conv_direct_label_kdp.py``, ``make_conv_implicit_label_kdp.py``,
+``make_conv_direct_kdp.py``).
 
 A label-carried instance names its rocKE kernel by the ``KernelIdentity`` label in
 ``instance_id``; its descriptor's other metadata fields are matcher-only (KMD defaults,
 the identity's caps and the spec's resolved tiles as ranking features). The tools add
 such instances next to a gfx950 conv AOT engine's catalog without touching any existing
 descriptor; this module holds what they share: the bundle reader, the KMD completion,
-the specialization contract and the ranking fields.
+the specialization contract and the ranking fields, and how a rerun keeps the packs it
+rewrites stable:
+
+* A pack is DVC content (``descriptors/README.md``): a new pack goes to the bundle's
+  ``artifacts/``; a pack the bundle already ships is rewritten where it is (its
+  ``artifacts/`` or, until it moves there, the bundle directory), so a rerun never
+  leaves two copies of one pack (:func:`pack_path`).
+* Every instance of a pack the run rewrites keeps its ordinal and its place in that
+  pack; an instance the pack does not hold yet comes after them, and where it needs an
+  ordinal it takes one past every ordinal its knob tuple already uses
+  (:class:`Kept`). ``--renumber`` numbers every instance afresh.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 #: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
@@ -32,10 +44,6 @@ SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
 #: specs), bound to the KMD fields of the same name; every other KMD field is
 #: matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
-
-
-def _int(value) -> int:
-    return int(value) if not isinstance(value, bool) else int(value)
 
 
 def ranking_fields(identity, spec) -> dict:
@@ -67,7 +75,7 @@ def ranking_fields(identity, spec) -> dict:
         for name in spec_names:
             value = getattr(spec, name, None)
             if isinstance(value, (int, bool)):
-                fields[kmd_name] = _int(value)
+                fields[kmd_name] = int(value)
                 break
     return fields
 
@@ -137,3 +145,104 @@ def contract(engine_id: str, kmd: dict) -> dict:
             ],
         }
     }
+
+
+#: The bundle's DVC output the tools write their packs into.
+ARTIFACTS = "artifacts"
+
+
+def check_dvc_outputs(bundle: Path) -> None:
+    """Refuse a bundle whose DVC outputs (artifacts/, heuristics/) are not pulled.
+
+    Without a ``dvc pull`` the directories are missing or partial: the checks against
+    the bundle's catalog and its ranker vocabulary would see nothing, and a following
+    ``dvc add artifacts`` would drop the committed catalogs."""
+    for meta in sorted(Path(bundle).glob("*.dvc")):
+        text = meta.read_text()
+        path = re.search(r"^\s*path:\s*(\S+)\s*$", text, re.M)
+        nfiles = re.search(r"^\s*nfiles:\s*(\d+)\s*$", text, re.M)
+        if path is None or nfiles is None:
+            continue  # a single-file output
+        out = Path(bundle) / path.group(1)
+        found = sum(1 for f in out.rglob("*") if f.is_file()) if out.is_dir() else -1
+        if found < int(nfiles.group(1)):
+            raise SystemExit(
+                f"{out} is not pulled ({meta.name} records {nfiles.group(1)} files, "
+                f"found {max(found, 0)}): run `dvc pull -r ingestor` first"
+            )
+
+
+def pack_path(bundle: Path, file_name: str, out_dir: Path | None = None) -> Path:
+    """Where a run writes the pack ``file_name``: ``out_dir`` when given, else where the
+    bundle already ships it (``artifacts/`` first, then the bundle directory), else
+    ``artifacts/``."""
+    if out_dir is not None:
+        return Path(out_dir) / file_name
+    for folder in (Path(bundle) / ARTIFACTS, Path(bundle)):
+        if (folder / file_name).exists():
+            return folder / file_name
+    return Path(bundle) / ARTIFACTS / file_name
+
+
+def write_json(path: Path, document) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="\n") as stream:
+        json.dump(document, stream, indent=2)
+        stream.write("\n")
+
+
+class Kept:
+    """What a rerun keeps of the packs it rewrites: each instance's ordinal and its
+    place in its pack, keyed by ``key(descriptor)`` (``metadata.instance_id`` by
+    default). Empty with ``renumber``, or when no such pack exists yet."""
+
+    def __init__(self, paths, ordinal_field: str, renumber: bool = False, key=None):
+        self.ordinal_field = ordinal_field
+        self.key = key or (lambda desc: desc["metadata"].get("instance_id"))
+        self.ordinals = {}
+        self.order = {}
+        if renumber:
+            return
+        for path in paths:
+            path = Path(path)
+            if not path.exists():
+                continue
+            descs = json.loads(path.read_text()).get("kernelDescriptors", [])
+            self.order[path.name] = {self.key(d): i for i, d in enumerate(descs)}
+            for d in descs:
+                value = d["metadata"].get(ordinal_field)
+                if value is not None:
+                    self.ordinals.setdefault(self.key(d), value)
+
+    def number(self, groups, metadata, key, fresh_ordinal=None):
+        """Set the ordinal of every entry of each group of entries that share a knob
+        tuple (the ordinal field aside): a kept entry takes its old ordinal; a fresh
+        entry alone in its tuple keeps the KMD default; any other fresh entry takes the
+        next ordinal past every one its tuple uses. ``metadata(entry)`` is the dict
+        holding the field, ``key(entry)`` the entry's key."""
+        for group in groups:
+            used = set()
+            for entry in group:
+                ordinal = self.ordinals.get(key(entry))
+                if ordinal is not None:
+                    metadata(entry)[self.ordinal_field] = ordinal
+                    used.add(ordinal)
+            fresh = [e for e in group if key(e) not in self.ordinals]
+            if len(group) == 1 and fresh:
+                continue
+            for entry in fresh:
+                ordinal = max(used | {0}) + 1
+                metadata(entry)[self.ordinal_field] = ordinal
+                used.add(ordinal)
+
+    def sorted(self, file_name: str, entries, key):
+        """``entries`` of the pack ``file_name``: the kept ones in their old order, then
+        the others in the run's own order."""
+        order = self.order.get(file_name, {})
+        return [
+            e
+            for _, e in sorted(
+                enumerate(entries),
+                key=lambda ie: (order.get(key(ie[1]), len(order)), ie[0]),
+            )
+        ]
