@@ -239,8 +239,13 @@ extern "C" {
  *     changes their size; rocke_direct_nchw_wgrad_spec_t gained w_tail,
  *     c_tail, c_mask and grouped in its old tail padding (size unchanged, but
  *     an old caller leaves those bytes unset).
- * 35, 36: taken by the sibling native NCHW and direct forward / dgrad family
- *     changes (rocke_direct_nchw_*_spec_t, rocke_fwd_flex_mfma_spec_t).
+ * 35: rocke_direct_nchw_fwd_spec_t gained w_flip and w_kcyx,
+ *     rocke_direct_nchw_dgrad_spec_t gained w_kcyx, and
+ *     rocke_direct_nchw_dw_fwd_spec_t / rocke_direct_nchw_dw_dgrad_spec_t
+ *     gained dot2 and mfma, at their ends, in their old tail padding: sizes
+ *     unchanged, but an old caller leaves those bytes unset.
+ * 36: taken by the sibling direct forward / dgrad family change
+ *     (rocke_fwd_flex_mfma_spec_t).
  * 37: rocke_direct_wgrad_tiled_spec_t gained seg_tail, kpad, cw, nhw_cap,
  *     nhw_floor, acc2, lds_acc, sflush, ndy, ndyw, q2t, sf_rot and sf_per at
  *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t

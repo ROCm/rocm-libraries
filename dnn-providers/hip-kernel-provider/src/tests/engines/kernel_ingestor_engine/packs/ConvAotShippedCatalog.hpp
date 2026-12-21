@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -36,12 +37,24 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot_shipped_catalog
 
 using StateManager = hipdnn_plugin_sdk::ingestor::KernelIngestorStateManager<Handle>;
 
+/// One shipped kernel as its pack routes it: the dispatch symbol of the UDD its pack names,
+/// its metadata and the launches it packages in `sources` (none for a single launch).
+struct ShippedKernel
+{
+    std::string name;
+    std::string dispatchSymbol;
+    hipdnn_plugin_sdk::ingestor::MetadataValues metadata;
+    std::set<std::string> launches;
+};
+
 struct ShippedCatalog
 {
     std::unique_ptr<StateManager> manager; ///< null when the bundle is not staged
     std::vector<std::string> knobs;
     /// The dispatch symbol of every UDD the bundle's packs name.
     std::vector<std::string> dispatchSymbols;
+    /// Every kernel of the bundle's packs.
+    std::vector<ShippedKernel> kernels;
 };
 
 /// The @p arch shard of the production tree this build packed, when it holds the bundle
@@ -94,6 +107,26 @@ inline const ShippedCatalog& shippedCatalog(const std::string& arch,
         for(const auto& dispatch : set->dispatches)
         {
             loaded.dispatchSymbols.push_back(dispatch.dispatchSymbol);
+        }
+        for(const auto& pack : set->packs)
+        {
+            const auto dispatch = std::find_if(
+                set->dispatches.begin(), set->dispatches.end(), [&](const auto& candidate) {
+                    return candidate.id == pack.dispatchId;
+                });
+            for(const auto& kernel : pack.kernels)
+            {
+                ShippedKernel shipped{kernel.name,
+                                      dispatch == set->dispatches.end() ? std::string()
+                                                                        : dispatch->dispatchSymbol,
+                                      kernel.metadata,
+                                      {}};
+                for(const auto& launch : kernel.sources)
+                {
+                    shipped.launches.insert(launch.first);
+                }
+                loaded.kernels.push_back(std::move(shipped));
+            }
         }
         const auto graphMatch = set->engine.graphMatchNativeSymbol;
         loaded.manager

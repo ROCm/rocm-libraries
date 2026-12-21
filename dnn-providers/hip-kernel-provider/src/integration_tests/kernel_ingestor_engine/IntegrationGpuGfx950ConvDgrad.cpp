@@ -105,6 +105,32 @@ struct Gfx950Traits : MfmaDgradVariants
         };
         return s_graphs;
     }
+
+    // The graphs of the native NCHW suite (every operand NCHW): the dgrad through the
+    // forward kernel (dense, a width tail, grouped, K % 8 != 0 under c_mask dense and
+    // grouped, split-C), the strided and pointwise dgrad, depthwise, dilation, a 1-D row
+    // filter, and a 1-D row at stride (1, 8), which the engine folds to rocKE's single
+    // stride 8 (foldRowStride) for the s8x8 patch kernels. The counts are unused: the
+    // engine decides which native kernels serve.
+    static const std::vector<DgradGraph>& nativeGraphs()
+    {
+        static const std::vector<DgradGraph> s_graphs{
+            {"NativeFprop3x3", {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
+            {"NativeFprop3x3WidthTail", {2, 64, 64, 15, 30, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
+            {"NativeFprop3x3K12", {2, 64, 12, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
+            {"NativeFprop3x3G4", {2, 128, 128, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 4}, {}, {}},
+            {"NativeFprop3x3G2K24", {2, 64, 24, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 2}, {}, {}},
+            {"NativeFprop3x3C512", {1, 512, 512, 7, 7, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {}, {}},
+            {"NativeStrided3x3", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 1}, {}, {}},
+            {"NativePointwiseStride2", {2, 64, 128, 14, 14, 1, 1, 2, 2, 0, 0, 1, 1, 1}, {}, {}},
+            {"NativeDepthwise3x3", {2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 64}, {}, {}},
+            {"NativeDepthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}, {}, {}},
+            {"NativeDilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}, {}, {}},
+            {"NativeRow1x7", {2, 64, 64, 1, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}, {}, {}},
+            {"NativeRow1x16RowStride1ColStride8", {2, 64, 64, 1, 256, 1, 16, 1, 8, 0, 4, 1, 1, 1}, {}, {}},
+        };
+        return s_graphs;
+    }
     // clang-format on
 };
 
@@ -253,6 +279,20 @@ class IntegrationGpuGfx950ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx95
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference)
 {
     everyInstanceMatchesCpuReference(GetParam());
+}
+
+TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    everyNativeInstanceServingAGraphMatchesCpuReference(GetParam(), Gfx950Traits::nativeGraphs());
+}
+
+// The native launch's own workspace refusals (missing, misaligned, over dY), on a native
+// kernel that stages its filter.
+TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog,
+       AStagedNativeNchwKernelRefusesAMissingMisalignedOrOverlappingWorkspace)
+{
+    aStagedNativeKernelRefusesAMissingMisalignedOrOverlappingWorkspace(
+        GetParam(), {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1});
 }
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,

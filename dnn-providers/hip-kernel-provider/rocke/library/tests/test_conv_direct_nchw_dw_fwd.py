@@ -230,10 +230,17 @@ def test_model_matches_reference(shape, knobs):
     _check(_problem(**shape), knobs)
 
 
-@pytest.mark.parametrize("name", sorted(daj._DW_GEOMS))
+#: Geometries cached only for the Toeplitz MFMA path (one wave per 16-row
+#: band: their scalar-path thread count would exceed a workgroup).
+_MFMA_ONLY_GEOMS = {
+    n for rows in daj._NCHW_DW_MFMA.values() for names in rows.values() for n in names
+}
+
+
+@pytest.mark.parametrize("name", sorted(set(daj._DW_GEOMS) - _MFMA_ONLY_GEOMS))
 def test_model_grid_geometries(name):
-    """Every cached geometry on a shape that leaves a partial tile in both
-    axes and a partial plane group."""
+    """Every cached geometry of the scalar path on a shape that leaves a
+    partial tile in both axes and a partial plane group."""
     th, tw, rows, vec, planes = daj._DW_GEOMS[name]
     knobs = dict(tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes)
     if th == 1:
@@ -326,7 +333,8 @@ def test_grid_probe_and_count():
                 job.spec_kwargs
             )
         n += len(jobs)
-    assert n == 26
+    # 26 scalar-path geometries + the packed (dot2) and Toeplitz MFMA ones.
+    assert n == 43
 
 
 def test_ir_is_shape_invariant():
@@ -395,6 +403,8 @@ def test_read_conflict_model_picks_a_free_stride():
     planes per 16-lane phase)."""
     for c in daj.DIRECT_NCHW_CAPABILITIES[DIRECT_NCHW_DW_FWD][1]:
         for knobs in daj._knob_grid(DIRECT_NCHW_DW_FWD, _ARCH, "fp16", c):
+            if knobs.get("dot2") or knobs.get("mfma"):
+                continue  # their own LDS layouts (d2_row_stride / mf_row_stride)
             probe = daj.probe_problem(c, "fp16", DIRECT_NCHW_DW_FWD, knobs)
             spec = make_direct_spec(DIRECT_NCHW_DW_FWD, probe, knobs, 64)
             assert spec.row_stride % 4 == 0 and spec.row_stride >= spec.win_w
@@ -461,6 +471,139 @@ def test_gpu_matches_reference(shape, dtype):
     p = _problem(dtype=dtype, **shape)
     X, W, y, mag = _gpu_inputs(p, dtype)
     for knobs in daj._nchw_dw_knobs(None):
+        spec = make_direct_spec(DIRECT_NCHW_DW_FWD, p, knobs, 64)
+        art = compile_kernel(dw.build_direct_conv_nchw_dw_fwd(spec, _ARCH), arch=_ARCH)
+        out = nref.launch_direct(
+            art,
+            p,
+            spec.threads_per_block,
+            spec.grid(),
+            X,
+            W,
+            nref.nan_fill(y.shape, dtype),
+        )
+        dnum.assert_sum_of_products_close(
+            nref.from_device(out, dtype),
+            y,
+            mag,
+            dtype,
+            p.KH * p.KW,
+            context=spec.kernel_name(),
+        )
+
+
+# The opt-in paths of the "same"-padded rows: packed 16-bit pairs (dot2) and
+# the Toeplitz MFMA (stride 1), every AOT geometry of the row.
+_GPU_OPT_IN_SHAPES = [
+    dict(N=2, H=56, W=56, groups=64),
+    dict(N=1, H=28, W=28, groups=96),
+    dict(N=2, H=112, W=112, groups=32, stride=2),
+    dict(N=1, H=56, W=56, groups=48, KH=7, KW=7, PAD=3),
+    dict(N=2, H=24, W=24, groups=40, KH=7, KW=7, PAD=3),
+    dict(N=1, H=15, W=15, groups=64, KH=5, KW=5, PAD=2, stride=2),
+    # Wo % 4 != 0: the vec-2 (Wo % 4 == 2) and scalar (odd Wo) store tails of
+    # both paths, which the shapes above (Wo % 4 == 0) never reach.
+    dict(N=1, H=27, W=27, groups=64, KH=7, KW=7, PAD=3),
+    dict(N=1, H=30, W=30, groups=32),
+    dict(N=2, H=27, W=27, groups=32, stride=2),
+    dict(N=1, H=29, W=29, groups=40, stride=2),
+]
+
+
+def _opt_in_knobs(p: DirectConvProblem):
+    caps = daj.DirectCaps(KH=p.KH, PAD=p.PAD, stride=p.stride, cpg=1, kpg=1)
+    return [k for k in daj._nchw_dw_knobs(caps) if k.get("dot2") or k.get("mfma")]
+
+
+def test_opt_in_paths_validate_and_name():
+    """Every dot2 / mfma geometry of the rows validates on its row's shapes
+    and names its path; mfma refuses stride 2, both together are refused."""
+    seen = set()
+    for shape in _GPU_OPT_IN_SHAPES:
+        p = _problem(**shape)
+        for knobs in _opt_in_knobs(p):
+            spec = make_direct_spec(DIRECT_NCHW_DW_FWD, p, knobs, 64)
+            ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(spec, _ARCH)
+            assert ok, (spec.kernel_name(), why)
+            assert spec.kernel_name().endswith("_d2" if knobs.get("dot2") else "_mf")
+            seen.add("dot2" if knobs.get("dot2") else "mfma")
+    assert seen == {"dot2", "mfma"}
+    p = _problem(N=1, H=56, W=56, groups=8, stride=2)
+    base = dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4)
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(
+        make_direct_spec(DIRECT_NCHW_DW_FWD, p, dict(base, mfma=True), 64), _ARCH
+    )
+    assert not ok and "stride 1" in why
+    p1 = _problem(N=1, H=56, W=56, groups=8)
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(
+        make_direct_spec(DIRECT_NCHW_DW_FWD, p1, dict(base, mfma=True, dot2=True), 64),
+        _ARCH,
+    )
+    assert not ok and "exclusive" in why
+
+
+def test_opt_in_paths_refuse_unsupported_targets():
+    """mfma needs gfx950's wave64 16x16x32 atom and bf16 dot2 gfx950's
+    v_dot2c_f32_bf16; fp16 dot2 is left to the launch limits. rows is checked
+    before the mfma tiling divides by it."""
+    base = dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4)
+
+    def check(knobs, arch, dtype="fp16", wave=64):
+        q = _problem(N=1, H=56, W=56, groups=8, dtype=dtype)
+        spec = make_direct_spec(DIRECT_NCHW_DW_FWD, q, knobs, 64)
+        return dw.is_valid_direct_nchw_dw_fwd_spec(replace(spec, wave_size=wave), arch)
+
+    assert check(dict(base, mfma=True), _ARCH)[0]
+    ok, why = check(dict(base, mfma=True), "gfx942")
+    assert not ok and "mfma" in why
+    ok, why = check(dict(base, mfma=True), _ARCH, wave=32)
+    assert not ok and "wave64" in why
+    d2 = dict(base, vec=8, dot2=True)
+    assert check(d2, _ARCH, "bf16")[0]
+    ok, why = check(d2, "gfx942", "bf16")
+    assert not ok and "bf16 dot2" in why
+    ok, why = check(dict(base, rows=0, mfma=True), _ARCH)
+    assert not ok and "rows" in why
+
+
+@pytest.mark.parametrize(
+    "shape, knobs, reason",
+    [
+        ({}, dict(vec=8), "mfma: vec must be 4"),
+        ({}, dict(tile_w=40), "mfma: tile_w a multiple of 16"),
+        ({}, dict(tile_h=16, rows=2), "mfma: tile_w a multiple of 16"),
+        (dict(KH=1, KW=11, PAD=0, pad_w=1), {}, "mfma: a filter row must fit"),
+        (dict(KH=17, KW=1, PAD=8, pad_w=0), {}, "mfma: filter too large"),
+    ],
+)
+def test_mfma_tiling_refusals(shape, knobs, reason):
+    """Each Toeplitz MFMA rule refuses on its own: the base spec is valid and
+    one knob or filter extent trips exactly the rule named."""
+    base = dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4, mfma=True)
+    p = _problem(N=1, H=56, W=56, groups=8)
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(
+        dw.DirectNchwDwFwdSpec(problem=p, **base), _ARCH
+    )
+    assert ok, why
+    spec = dw.DirectNchwDwFwdSpec(problem=replace(p, **shape), **dict(base, **knobs))
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(spec, _ARCH)
+    assert not ok and why.startswith(reason), why
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize("shape", _GPU_OPT_IN_SHAPES)
+def test_gpu_opt_in_paths_match_reference(shape, dtype):
+    why = _gpu_skip_reason()
+    if why:
+        pytest.skip(why)
+    from rocke import compile_kernel
+
+    p = _problem(dtype=dtype, **shape)
+    X, W, y, mag = _gpu_inputs(p, dtype)
+    knobs_list = _opt_in_knobs(p)
+    assert knobs_list
+    for knobs in knobs_list:
         spec = make_direct_spec(DIRECT_NCHW_DW_FWD, p, knobs, 64)
         art = compile_kernel(dw.build_direct_conv_nchw_dw_fwd(spec, _ARCH), arch=_ARCH)
         out = nref.launch_direct(

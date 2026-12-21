@@ -284,6 +284,8 @@ def test_dgrad_model_grid_geometries(variant, caps_i):
     partial tile in both axes and a partial plane group."""
     caps = daj.DIRECT_NCHW_CAPABILITIES[variant][1][caps_i]
     for knobs in daj._knob_grid(variant, _ARCH, "fp16", caps):
+        if knobs.get("dot2") or knobs.get("mfma"):
+            continue  # the opt-in paths: GPU-checked (test_gpu_dgrad_*)
         th, tw, planes = knobs["tile_h"], knobs["tile_w"], knobs["planes"]
         p = _problem(
             KH=caps.KH,
@@ -395,7 +397,7 @@ def test_grid_probe_and_count():
                 (7, 7, 3, 3, 1),
                 (7, 7, 0, 0, 1),
             },
-            22,
+            31,  # 22 scalar-path + 9 packed (dot2) / Toeplitz MFMA geometries
         ),
         DIRECT_NCHW_DW_WGRAD: (
             "wgrad",
@@ -579,6 +581,10 @@ _GPU_SHAPES = [
     dict(N=3, H=28, W=28, groups=40, stride=2),
     dict(N=1, H=7, W=7, groups=200, KH=7, KW=7, PAD=3),
     dict(N=3, H=33, W=45, groups=40, KH=5, KW=5, PAD=2, stride=2),
+    # The packed (dot2) and Toeplitz MFMA dgrad geometries of the "same" 3x3 /
+    # 7x7 stride-1 rows (_NCHW_DW_DOT2 / _NCHW_DW_MFMA) at their plane sizes.
+    dict(N=2, H=56, W=56, groups=32),
+    dict(N=1, H=56, W=56, groups=24, KH=7, KW=7, PAD=3),
 ]
 
 

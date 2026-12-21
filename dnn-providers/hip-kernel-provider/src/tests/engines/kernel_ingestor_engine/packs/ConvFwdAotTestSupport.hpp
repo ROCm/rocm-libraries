@@ -581,6 +581,29 @@ inline KernelDefinition directSampleKernel()
     return kernel;
 }
 
+/// The tile-shaped NCHW transpose kernel of vector width @p width as
+/// gfx950_conv_fwd_aot_nchw_transpose
+/// .kdp.json gives it (omitted fields completed from the KMD defaults), its code in
+/// @p archive.
+inline KernelDefinition aotNchwTransposeKernel(int64_t width, const std::string& archive)
+{
+    auto kernel = aotKernel({width, 0, 0}, 0, "fp16", 0, 0);
+    for(const auto* field :
+        {"tile_k", "warp_m", "warp_n", "warp_tile_m", "warp_tile_n", "warp_tile_k"})
+    {
+        kernel.metadata[field] = int64_t{0};
+    }
+    kernel.name = "gfx950_conv_fwd_aot_nchw_transpose_v" + std::to_string(width);
+    kernel.kernelId[15] = static_cast<uint8_t>(width);
+    kernel.source.library = archive;
+    kernel.metadata["pipeline"] = std::string("tile");
+    kernel.metadata["epilogue"] = std::string("direct");
+    kernel.metadata["layout"] = std::string("NCHW");
+    kernel.metadata["instance_id"] = "nchw_transpose_v" + std::to_string(width);
+    kernel.metadata["direct_variant"] = std::string("nchw_transpose");
+    return kernel;
+}
+
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_fwd_aot_test
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR
