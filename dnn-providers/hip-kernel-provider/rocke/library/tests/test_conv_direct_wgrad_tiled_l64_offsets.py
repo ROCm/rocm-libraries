@@ -38,7 +38,9 @@ _U32 = 0xFFFFFFFF
 # (name, problem fields, spec knobs)
 _GEOMETRIES = [
     ("n3", dict(N=3, H=6, W=20), {}),
-    ("n5_col_tail", dict(N=5, H=5, W=37, PAD=1), {}),
+    # Two images keep the rebasing past the first image; the column tail is the
+    # width, so more images only repeat the same per-image arithmetic.
+    ("n2_col_tail", dict(N=2, H=5, W=37, PAD=1), {}),
     ("n2_k1", dict(N=2, H=7, W=12, KH=1, KW=1, PAD=0), {}),
     ("n3_unfold2_image_tail", dict(N=3, H=4, W=8), {"unfold_n": 2}),
 ]
@@ -46,7 +48,7 @@ _GEOMETRIES = [
 # Rough single-worker CI seconds of the geometries whose walk is long (every
 # thread of every block), so the CI shards and their workers place them
 # (rocke.tests.ctest_shard); the others take a few seconds.
-_SHARD_COSTS = {"n3": 5, "n5_col_tail": 16}
+_SHARD_COSTS = {"n3": 5, "n2_col_tail": 7}
 
 
 def _geometry_param(geometry):
