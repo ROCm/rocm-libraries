@@ -174,74 +174,11 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, ACapturedPlanReplaysTheTransposes
     aCapturedPlanRestoresItsTablesOnEveryReplay({true, true, true});
 }
 
-// A filter covering its whole unpadded NCHW dX (H = Y, W = X) is planned as a 1x1 conv on
-// C * H * W channels over the same bytes (conv_aot::fullWindowView), which changes the
-// problem the kernels compute. On NCHW dY, W and dX, at stride 1 and 2 (the view sets the
-// stride to 1), on C * H * W = 147 (only width-1 stores) and on C * H * W = 50176: dX
-// checked against the reference, and the plan checked to be the view's, with the
-// candidate count and workspace (no NHWC copies) of the explicit 1x1 graph. The winner
-// itself can differ: the engine's trained ranker reads the graph's own extents.
+// A full-window NCHW conv runs as its 1x1 view
+// (ConvDgradAotHarness::aFullWindowNchwConvRunsAsAOneByOneConv).
 TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, AFullWindowNchwConvRunsAsAOneByOneConv)
 {
-    // The "from <n> candidate(s)" count of the last selection log.
-    const auto candidates = [](const LogRecorderBase& recorder) {
-        std::string count;
-        for(const auto& log : recorder.getRecordedLogs())
-        {
-            const auto at = log.message.find(detail::SELECTED_KERNEL_LOG);
-            const auto from = log.message.find(" from ", at == std::string::npos ? 0 : at);
-            if(at != std::string::npos && from != std::string::npos)
-            {
-                count = log.message.substr(from + 6, log.message.find(' ', from + 6) - from - 6);
-            }
-        }
-        return count;
-    };
-    struct Case
-    {
-        const char* name;
-        DgradProblem problem;
-    };
-    const std::vector<Case> cases{
-        {"7x7", {2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
-        {"5x5 stride 2", {2, 16, 32, 5, 5, 5, 5, 2, 2, 0, 0, 1, 1, 1}},
-        {"C3 7x7", {2, 3, 16, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
-        {"C256 14x14", {2, 256, 32, 14, 14, 14, 14, 1, 1, 0, 0, 1, 1, 1}},
-    };
-    const NchwOperands all{true, true, true};
-    unsigned int seed = 251;
-    for(const auto& variant : dtypeVariants())
-    {
-        for(const auto& testCase : cases)
-        {
-            SCOPED_TRACE(variant.name + " " + testCase.name);
-            const auto& p = testCase.problem;
-            DgradProblem view = p;
-            view.c = p.c * p.hi * p.wi;
-            view.hi = view.wi = view.y = view.x = 1;
-            view.strideH = view.strideW = 1;
-            const ScopedPluginLogCapture capture(this);
-            auto& recorder = capture.recorder();
-
-            const auto pointwise = buildGraph(variant.dtype, view);
-            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*pointwise, {benchmarkingKnob(false)}));
-            const auto pointwiseCandidates = candidates(recorder);
-            ASSERT_FALSE(pointwiseCandidates.empty()) << recorder.getRecordedLogsAsString();
-            int64_t pointwiseWorkspace = -1;
-            ASSERT_EQ(pointwise->get_workspace_size(pointwiseWorkspace).code, ErrorCode::OK);
-
-            recorder.clearLogs();
-            auto reference = makeReference(variant, p, seed++, all);
-            const auto graph = buildGraph(variant.dtype, p, 16, all);
-            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
-            EXPECT_EQ(candidates(recorder), pointwiseCandidates)
-                << recorder.getRecordedLogsAsString();
-            int64_t workspaceSize = -1;
-            ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
-            EXPECT_EQ(workspaceSize, pointwiseWorkspace);
-            ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
-        }
-    }
+    aFullWindowNchwConvRunsAsAOneByOneConv();
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----
