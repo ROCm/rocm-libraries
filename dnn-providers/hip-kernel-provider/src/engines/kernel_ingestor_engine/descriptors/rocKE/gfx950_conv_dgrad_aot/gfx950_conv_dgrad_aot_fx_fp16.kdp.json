@@ -290,8 +290,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_c23a6aeae2e1fe95f33438e9b4ed7554437c0083",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -339,8 +339,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 29
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -390,8 +389,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 29
+        "w_fold": 2
       },
       "priority": 0
     },
@@ -401,8 +399,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_2f7dfbbf0fb488899e2f3b248b296e0e51d985e8",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -450,8 +448,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 4,
-          "block_q": 22
+          "w_fold": 4
         }
       },
       "metadata": {
@@ -501,8 +498,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 4,
-        "block_q": 22
+        "w_fold": 4
       },
       "priority": 0
     },
@@ -512,8 +508,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_7c277c6a6b7d8bb127d00980ff8d68d2e009c4bf",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -561,8 +557,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 27
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -612,8 +607,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 27
+        "w_fold": 2
       },
       "priority": 0
     },
@@ -623,8 +617,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_1765734c164adf41fc3c3842c5c8ee45c1a94cb0",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -672,8 +666,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 4,
-          "block_q": 30
+          "w_fold": 4
         }
       },
       "metadata": {
@@ -723,8 +716,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 4,
-        "block_q": 30
+        "w_fold": 4
       },
       "priority": 0
     },
@@ -734,8 +726,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_05cd281cd197ce8f2cb45974d90e7ffe03cad736",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -783,8 +775,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 4,
-          "block_q": 6
+          "w_fold": 4
         }
       },
       "metadata": {
@@ -834,8 +825,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 4,
-        "block_q": 6
+        "w_fold": 4
       },
       "priority": 0
     },
@@ -845,8 +835,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_be07a0b9b17ac5a58205e67a278ccd3d15da0ad7",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -894,8 +884,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 4,
-          "block_q": 28
+          "w_fold": 4
         }
       },
       "metadata": {
@@ -945,8 +934,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 4,
-        "block_q": 28
+        "w_fold": 4
       },
       "priority": 0
     },
@@ -956,8 +944,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_bbecc4d47826fa3351eeb3197bb1f55b95527f2e",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1005,8 +993,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 21
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -1056,8 +1043,108 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 21
+        "w_fold": 1
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "9912a073-cef9-5f77-b2b8-e01ee371d250",
+      "name": "gfx950_conv_dgrad_aot_fx_fp16_a8e811173e10fd24e96264ea53aa3a7b257176e4",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
+        "spec": {
+          "dtype": "fp16",
+          "tile_m": 0,
+          "tile_n": 0,
+          "tile_k": 0,
+          "warp_m": 0,
+          "warp_n": 0,
+          "warp_tile_m": 0,
+          "warp_tile_n": 0,
+          "warp_tile_k": 0,
+          "wave_size": 64,
+          "pipeline": "direct",
+          "epilogue": "direct",
+          "vector_size_a": 0,
+          "vector_size_b": 0,
+          "vector_size_c": 0,
+          "lds_k_outer": 0,
+          "max_sub_gemms": 0,
+          "grouped": 0,
+          "dy_halo": 0,
+          "dy_halo_setprio": 0,
+          "dy_halo_kouter_pad": 0,
+          "halo_max_wo": 0,
+          "patch": 0,
+          "tap_outer_k": 0,
+          "uniform_k_decode": 0,
+          "instance_id": "a8e811173e10fd24e96264ea53aa3a7b257176e4",
+          "layout": "NHWC",
+          "kernel_family": 1,
+          "direct_variant": "grouped_dgrad_4c",
+          "filter_h": 3,
+          "filter_w": 3,
+          "stride_h": 1,
+          "stride_w": 1,
+          "pad_h": 1,
+          "pad_w": 1,
+          "dilation_h": 1,
+          "dilation_w": 1,
+          "cpg": 4,
+          "kpg": 4,
+          "block_q": 16,
+          "block_groups": 16,
+          "dgrad_weights_lds": 1,
+          "stage_rows": 1
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 64,
+        "pipeline": "direct",
+        "epilogue": "direct",
+        "vector_size_a": 0,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "a8e811173e10fd24e96264ea53aa3a7b257176e4",
+        "layout": "NHWC",
+        "kernel_family": 1,
+        "direct_variant": "grouped_dgrad_4c",
+        "filter_h": 3,
+        "filter_w": 3,
+        "stride_h": 1,
+        "stride_w": 1,
+        "pad_h": 1,
+        "pad_w": 1,
+        "dilation_h": 1,
+        "dilation_w": 1,
+        "cpg": 4,
+        "kpg": 4,
+        "block_q": 16,
+        "block_groups": 16,
+        "dgrad_weights_lds": 1,
+        "stage_rows": 1
       },
       "priority": 0
     },
@@ -1067,8 +1154,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_0e2b7eb1a5da935e40f73a323f748fe75273a020",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1116,8 +1203,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 4
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -1167,8 +1253,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 4
+        "w_fold": 2
       },
       "priority": 0
     },
@@ -1178,8 +1263,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_75b1b91d805cfd91da589c67ce4576a6ed190c7e",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1227,8 +1312,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 11
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -1278,8 +1362,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 11
+        "w_fold": 2
       },
       "priority": 0
     },
@@ -1289,8 +1372,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_6eacd5e3d4e9850d574279ef1241aa3218af22fd",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1338,8 +1421,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 4,
-          "block_q": 25
+          "w_fold": 4
         }
       },
       "metadata": {
@@ -1389,8 +1471,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 4,
-        "block_q": 25
+        "w_fold": 4
       },
       "priority": 0
     },
@@ -1400,8 +1481,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_43729c35122d972942e01496f0b1cde199712d42",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1449,8 +1530,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 3
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -1500,8 +1580,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 3
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -1511,8 +1590,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_2d392e986edd479439e50477729eb5fe24d9922a",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1560,8 +1639,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 14
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -1611,8 +1689,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 14
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -1622,8 +1699,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_3684677006f6757e054dd7e0a0ccef0ba84733bc",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1671,8 +1748,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 23
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -1722,8 +1798,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 23
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -1733,8 +1808,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_ab7b640b52cea5043e4a94bbb89dddb5a035f9c2",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1782,8 +1857,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 4,
-          "block_q": 16
+          "w_fold": 4
         }
       },
       "metadata": {
@@ -1833,8 +1907,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 4,
-        "block_q": 16
+        "w_fold": 4
       },
       "priority": 0
     },
@@ -1844,8 +1917,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_14adcacdec4acd395217afae9c878d01173d12f8",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -1893,8 +1966,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 20
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -1944,8 +2016,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 20
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -1955,8 +2026,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_86d1de5649c66fc1fc61a1bbf4af174da24394c6",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2004,8 +2075,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 19
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -2055,8 +2125,124 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 19
+        "w_fold": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "03340293-f2ae-54e8-9e15-edb86d1d08b8",
+      "name": "gfx950_conv_dgrad_aot_fx_fp16_8c60c77e91b939e84c49df7a1944e11ee6ded9ad",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
+        "spec": {
+          "dtype": "fp16",
+          "tile_m": 0,
+          "tile_n": 0,
+          "tile_k": 0,
+          "warp_m": 0,
+          "warp_n": 0,
+          "warp_tile_m": 0,
+          "warp_tile_n": 0,
+          "warp_tile_k": 0,
+          "wave_size": 64,
+          "pipeline": "direct",
+          "epilogue": "direct",
+          "vector_size_a": 0,
+          "vector_size_b": 0,
+          "vector_size_c": 0,
+          "lds_k_outer": 0,
+          "max_sub_gemms": 0,
+          "grouped": 0,
+          "dy_halo": 0,
+          "dy_halo_setprio": 0,
+          "dy_halo_kouter_pad": 0,
+          "halo_max_wo": 0,
+          "patch": 0,
+          "tap_outer_k": 0,
+          "uniform_k_decode": 0,
+          "instance_id": "8c60c77e91b939e84c49df7a1944e11ee6ded9ad",
+          "layout": "NHWC",
+          "kernel_family": 1,
+          "direct_variant": "grouped_dgrad_fused",
+          "filter_h": 3,
+          "filter_w": 3,
+          "stride_h": 1,
+          "stride_w": 1,
+          "pad_h": 1,
+          "pad_w": 1,
+          "dilation_h": 1,
+          "dilation_w": 1,
+          "cpg": 24,
+          "kpg": 24,
+          "block_h": 8,
+          "block_q": 32,
+          "block_groups": 1,
+          "fold_k32": 0,
+          "prefetch_rows": 0,
+          "dgrad_weights_lds": 1,
+          "lds_only_sync": 0,
+          "lds_pad": 0,
+          "row_exit": 0,
+          "stage_out": 0,
+          "waves_per_eu": 0,
+          "xcd_tiles": 0
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 64,
+        "pipeline": "direct",
+        "epilogue": "direct",
+        "vector_size_a": 0,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "8c60c77e91b939e84c49df7a1944e11ee6ded9ad",
+        "layout": "NHWC",
+        "kernel_family": 1,
+        "direct_variant": "grouped_dgrad_fused",
+        "filter_h": 3,
+        "filter_w": 3,
+        "stride_h": 1,
+        "stride_w": 1,
+        "pad_h": 1,
+        "pad_w": 1,
+        "dilation_h": 1,
+        "dilation_w": 1,
+        "cpg": 24,
+        "kpg": 24,
+        "block_h": 8,
+        "block_q": 32,
+        "block_groups": 1,
+        "fold_k32": 0,
+        "prefetch_rows": 0,
+        "dgrad_weights_lds": 1,
+        "lds_only_sync": 0,
+        "lds_pad": 0,
+        "row_exit": 0,
+        "stage_out": 0,
+        "waves_per_eu": 0,
+        "xcd_tiles": 0
       },
       "priority": 0
     },
@@ -2066,8 +2252,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_f76f2136f421fa75f54fc30a7004b2f7026a51e1",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2115,8 +2301,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 24
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -2166,8 +2351,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 24
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -2177,8 +2361,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_a68e4e8e35534ea829e40f0dee0a5d9ec4faaab2",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2226,8 +2410,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 13
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -2277,8 +2460,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 13
+        "w_fold": 2
       },
       "priority": 0
     },
@@ -2288,8 +2470,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_23b8600e7e74be4b8f0230272a725ee52eae6471",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2337,8 +2519,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 9
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -2388,8 +2569,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 9
+        "w_fold": 2
       },
       "priority": 0
     },
@@ -2399,8 +2579,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_0d4f9c794cecf374fd948ccaa0dd3304faebe905",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2448,8 +2628,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 7
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -2499,8 +2678,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 7
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -2510,8 +2688,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_73f636ddd70c60b5e5dec9d696f78a367cf093c7",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2559,8 +2737,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 18
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -2610,8 +2787,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 18
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -2621,8 +2797,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_51583dbeb0e07b7c31133116cdfce77170e78517",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2670,8 +2846,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 8
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -2721,8 +2896,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 8
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -2732,8 +2906,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_8afdb9da21837e4b7d0eb9579c43ec6ab434c1c8",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2781,8 +2955,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 3,
-          "w_fold": 1,
-          "block_q": 5
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -2832,8 +3005,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 3,
-        "w_fold": 1,
-        "block_q": 5
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -2843,8 +3015,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_c1a28fba33c31a749dd905cadaa616c172129aab",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -2892,8 +3064,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 3,
-          "w_fold": 2,
-          "block_q": 12
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -2943,8 +3114,116 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 3,
-        "w_fold": 2,
-        "block_q": 12
+        "w_fold": 2
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "608c0ed8-641b-5f19-b45c-7f3053059a71",
+      "name": "gfx950_conv_dgrad_aot_fx_fp16_fae89e1f1c9eb4f361421447c30d156f4552f8b1",
+      "kernel_source": {
+        "kind": "rocke",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
+        "spec": {
+          "dtype": "fp16",
+          "tile_m": 0,
+          "tile_n": 0,
+          "tile_k": 0,
+          "warp_m": 0,
+          "warp_n": 0,
+          "warp_tile_m": 0,
+          "warp_tile_n": 0,
+          "warp_tile_k": 0,
+          "wave_size": 64,
+          "pipeline": "direct",
+          "epilogue": "direct",
+          "vector_size_a": 0,
+          "vector_size_b": 0,
+          "vector_size_c": 0,
+          "lds_k_outer": 0,
+          "max_sub_gemms": 0,
+          "grouped": 0,
+          "dy_halo": 0,
+          "dy_halo_setprio": 0,
+          "dy_halo_kouter_pad": 0,
+          "halo_max_wo": 0,
+          "patch": 0,
+          "tap_outer_k": 0,
+          "uniform_k_decode": 0,
+          "instance_id": "fae89e1f1c9eb4f361421447c30d156f4552f8b1",
+          "layout": "NHWC",
+          "kernel_family": 1,
+          "direct_variant": "depthwise_dgrad_win",
+          "filter_h": 7,
+          "filter_w": 7,
+          "stride_h": 1,
+          "stride_w": 1,
+          "pad_h": 3,
+          "pad_w": 3,
+          "dilation_h": 1,
+          "dilation_w": 1,
+          "cpg": 1,
+          "kpg": 1,
+          "block_w": 0,
+          "block_waves": 4,
+          "block_h": 7,
+          "ch_per_lane": 0,
+          "dot2": 0,
+          "mfma": 1,
+          "prefetch_rows": 2,
+          "w_fold": 4
+        }
+      },
+      "metadata": {
+        "dtype": "fp16",
+        "tile_m": 0,
+        "tile_n": 0,
+        "tile_k": 0,
+        "warp_m": 0,
+        "warp_n": 0,
+        "warp_tile_m": 0,
+        "warp_tile_n": 0,
+        "warp_tile_k": 0,
+        "wave_size": 64,
+        "pipeline": "direct",
+        "epilogue": "direct",
+        "vector_size_a": 0,
+        "vector_size_b": 0,
+        "vector_size_c": 0,
+        "lds_k_outer": 0,
+        "max_sub_gemms": 0,
+        "grouped": 0,
+        "dy_halo": 0,
+        "dy_halo_setprio": 0,
+        "dy_halo_kouter_pad": 0,
+        "halo_max_wo": 0,
+        "patch": 0,
+        "tap_outer_k": 0,
+        "uniform_k_decode": 0,
+        "instance_id": "fae89e1f1c9eb4f361421447c30d156f4552f8b1",
+        "layout": "NHWC",
+        "kernel_family": 1,
+        "direct_variant": "depthwise_dgrad_win",
+        "filter_h": 7,
+        "filter_w": 7,
+        "stride_h": 1,
+        "stride_w": 1,
+        "pad_h": 3,
+        "pad_w": 3,
+        "dilation_h": 1,
+        "dilation_w": 1,
+        "cpg": 1,
+        "kpg": 1,
+        "block_w": 0,
+        "block_waves": 4,
+        "block_h": 7,
+        "ch_per_lane": 0,
+        "dot2": 0,
+        "mfma": 1,
+        "prefetch_rows": 2,
+        "w_fold": 4
       },
       "priority": 0
     },
@@ -2954,8 +3233,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_45f4699fd36c4732984a45649609f21fb852d32c",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -3003,8 +3282,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 10
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -3054,8 +3332,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 10
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -3065,8 +3342,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_46d79b9af995c17fc5f72cd837fe792fa619ef41",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -3114,8 +3391,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 1,
-          "block_q": 26
+          "w_fold": 1
         }
       },
       "metadata": {
@@ -3165,8 +3441,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 1,
-        "block_q": 26
+        "w_fold": 1
       },
       "priority": 0
     },
@@ -3176,8 +3451,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_04759a7a213c87211686e5f97750834736ae0c2a",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -3225,8 +3500,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 2,
-          "w_fold": 2,
-          "block_q": 15
+          "w_fold": 2
         }
       },
       "metadata": {
@@ -3276,8 +3550,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 2,
-        "w_fold": 2,
-        "block_q": 15
+        "w_fold": 2
       },
       "priority": 0
     },
@@ -3287,8 +3560,8 @@
       "name": "gfx950_conv_dgrad_aot_fx_fp16_8f3033ca170f3806d2b632ff329f13bdb815b332",
       "kernel_source": {
         "kind": "rocke",
-        "source": "builders/common/convolution_direct_label.py",
-        "builder": "build_gfx950_conv_dgrad_aot_fx",
+        "source": "builders/common/convolution_backward_data.py",
+        "builder": "build_gfx950_conv_dgrad_aot",
         "spec": {
           "dtype": "fp16",
           "tile_m": 0,
@@ -3336,8 +3609,7 @@
           "dot2": 0,
           "mfma": 1,
           "prefetch_rows": 3,
-          "w_fold": 4,
-          "block_q": 17
+          "w_fold": 4
         }
       },
       "metadata": {
@@ -3387,8 +3659,7 @@
         "dot2": 0,
         "mfma": 1,
         "prefetch_rows": 3,
-        "w_fold": 4,
-        "block_q": 17
+        "w_fold": 4
       },
       "priority": 0
     }
