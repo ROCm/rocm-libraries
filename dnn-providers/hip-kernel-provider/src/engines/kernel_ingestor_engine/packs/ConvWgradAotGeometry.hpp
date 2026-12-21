@@ -1944,7 +1944,16 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
     }
     const auto perImage = std::max(g->ho * g->wo * p.k * 2, p.hi * p.wi * p.c * 2);
     const auto slices = ceilDiv(p.n, I32_MAX / perImage);
-    return ceilDiv(p.n, slices);
+    const auto images = ceilDiv(p.n, slices);
+    // The slice size must pass deriveGeometry's own limits, which perImage restates:
+    // TestGfx950ConvWgradGeometry's EverySliceSizeDerives pins the two in step.
+    auto slice = p;
+    slice.n = images;
+    if(!deriveGeometry(slice))
+    {
+        return std::nullopt;
+    }
+    return images;
 }
 
 /// An instance's plan on a batch that passes the i32 kernel ABI (batchSliceImages): its
@@ -1952,7 +1961,8 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
 /// per slice over windows of dY and X and the helper steps once at the end. Served only
 /// where the slices add into one accumulator: a plan whose compute steps add into a zeroed
 /// workspace that its helper then casts or folds into dW. Every slice must lay out the same
-/// workspace and helper steps.
+/// workspace and helper steps, and no helper step may bind dY or X (helpers launch once,
+/// unwindowed, and a whole dY or X past the i32 ABI cannot be bound).
 inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& instance)
 {
     const auto images = batchSliceImages(p);
@@ -1986,6 +1996,15 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
         if(!accumulatingWs)
         {
             return std::nullopt;
+        }
+        for(size_t i = compute; i < plan->steps.size(); ++i)
+        {
+            const auto& buffers = plan->steps[i].buffers;
+            if(std::find(buffers.begin(), buffers.end(), Buffer::DY) != buffers.end()
+               || std::find(buffers.begin(), buffers.end(), Buffer::X) != buffers.end())
+            {
+                return std::nullopt;
+            }
         }
         const auto g = deriveGeometry(sub);
         if(!g)
