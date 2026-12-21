@@ -165,6 +165,14 @@ TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, RefusesNchwOperandsWithoutAnAlign
     refusesNchwOperandsWithoutAnAlignedWorkspace();
 }
 
+// A full-window NCHW conv runs as its 1x1 view on gfx942 too, including the view's large
+// channel counts (C * H * W up to 50176)
+// (ConvDgradAotHarness::aFullWindowNchwConvRunsAsAOneByOneConv).
+TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, AFullWindowNchwConvRunsAsAOneByOneConv)
+{
+    aFullWindowNchwConvRunsAsAOneByOneConv();
+}
+
 TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, BuildingAPlanKeepsAnotherThreadsCaptureValid)
 {
     buildingAPlanKeepsAnotherThreadsCaptureValid();

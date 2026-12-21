@@ -269,9 +269,9 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         if folder in (_SHIPPED_DIR, _GFX942_DIR)
         else []
     )
-    # The gfx950 bundle also ships the merged NCHW prep launch, its 16-byte transpose
-    # tiles and the fused NCHW tail (test_conv_nchw_prep_copies.py).
-    if folder == _SHIPPED_DIR:
+    # The gfx950 and gfx942 bundles also ship the merged NCHW prep launch, its 16-byte
+    # transpose tiles and the fused NCHW tail (test_conv_nchw_prep_copies.py).
+    if folder in (_SHIPPED_DIR, _GFX942_DIR):
         transposes += [
             "ConvNchwPrep.cpp",
             "ConvNchwPrepContract.hpp",
