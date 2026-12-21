@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
 """Python side of implicit_label_harness.cpp: the label-carried split-K and patch forward
 launches against rocKE's own launch code, over (problem, label) pairs.
 
-  emit --kdp <ig fwd KDP> [--kdp ...] --problems <tsv: n c k hi wi y x sH sW pH pW dH dW groups>
-       [--perturb] --cases cases.txt --records py.txt --rocke <rocke dir>
+  emit --kdp <ig fwd KDP> [--kdp ...] [--problems <tsv: n c k hi wi y x sH sW pH pW dH dW
+       groups>] [--perturb] [--synth] [--every N] --cases cases.txt --records py.txt
+       [--rocke <rocke dir>]
+  implicit_label_harness < cases.txt > cpp.txt    (implicit_label_harness.cpp, built alone)
   compare py.txt cpp.txt
+
+--synth adds synthetic problems (synthetic_problems: batches, channel counts on and off
+the vector widths, groups, filters, strides, paddings, dilations and extents).
 
 rocKE reference: identity_supports_problem on the launched problem (the width-folded one for
 a patch label, as _launch_problem folds it; split-K and every other label as the engine
@@ -13,7 +20,58 @@ ws_bytes), the Stage 2 workspace and grid (fwd_split_k_workspace_nbytes,
 fwd_split_k_reduce_grid at vec 4). The engine also bounds the grid (65535) and the
 24-bit reduction, as rocKE's launch does.
 """
-import argparse, json, sys, dataclasses
+import argparse
+import json
+import sys
+from pathlib import Path
+
+#: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
+DEFAULT_ROCKE_ROOT = (
+    Path(__file__).resolve().parents[5]
+    / "dnn-providers"
+    / "hip-kernel-provider"
+    / "rocke"
+)
+
+
+def synthetic_problems():
+    """(n c k hi wi y x sH sW pH pW dH dW groups) around the forward ig labels' rules:
+    the vector widths (C, K % 8 and % 4), groups, the patch fold (1xX filters, stride
+    1), split-K's reduction (M * K), and the grid bounds."""
+    out = []
+    filters = (
+        (1, 1, 1, 1, 0, 0, 1, 1),
+        (3, 3, 1, 1, 1, 1, 1, 1),
+        (3, 3, 2, 2, 1, 1, 1, 1),
+        (1, 3, 1, 1, 0, 1, 1, 1),
+        (1, 7, 1, 1, 0, 3, 1, 1),
+        (3, 3, 1, 1, 2, 2, 2, 2),
+        (7, 7, 2, 2, 3, 3, 1, 1),
+    )
+    for n in (1, 3, 32):
+        for hi, wi in ((7, 7), (14, 15), (56, 56), (1, 1604)):
+            for y, x, sh, sw, ph, pw, dh, dw in filters:
+                for g in (1, 2):
+                    for cpg, kpg in ((8, 16), (12, 24), (64, 64), (68, 96), (256, 128)):
+                        out.append(
+                            [
+                                n,
+                                g * cpg,
+                                g * kpg,
+                                hi,
+                                wi,
+                                y,
+                                x,
+                                sh,
+                                sw,
+                                ph,
+                                pw,
+                                dh,
+                                dw,
+                                g,
+                            ]
+                        )
+    return out
 
 
 def load_rocke(rk):
@@ -58,7 +116,9 @@ def emit(a):
             if ident.split_k <= 1 and not ident.patch:
                 continue  # launches exactly as its base (his code, his golden tests)
             kernels.append((m, ident, int(m.get("split_c", 1))))
-    probs = problems(a.problems, a.perturb)
+    probs = problems(a.problems, a.perturb) if a.problems else []
+    if a.synth:
+        probs += synthetic_problems()
     cases = open(a.cases, "w")
     recs = open(a.records, "w")
     n = 0
@@ -83,6 +143,8 @@ def emit(a):
             groups=g,
         )
         for ki, (m, ident, degree) in enumerate(kernels):
+            if (pi * len(kernels) + ki) % a.every:
+                continue
             tag = f"p{pi}k{ki}"
             cases.write(
                 " ".join(
@@ -124,6 +186,9 @@ def emit(a):
             )
             n += 1
     print("cases", n, "kernels", len(kernels), "problems", len(probs))
+    cases.close()
+    recs.close()
+    return 0
 
 
 def record(
@@ -183,18 +248,34 @@ def compare(a):
     return 1 if bad else 0
 
 
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("emit")
     e.add_argument("--kdp", action="append", required=True)
-    e.add_argument("--problems", required=True)
+    e.add_argument("--problems", default=None)
     e.add_argument("--perturb", action="store_true")
+    e.add_argument("--synth", action="store_true")
+    e.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        help="keep every N-th (problem, label) pair (a quicker sample)",
+    )
     e.add_argument("--cases", required=True)
     e.add_argument("--records", required=True)
-    e.add_argument("--rocke", required=True)
+    e.add_argument("--rocke", type=Path, default=DEFAULT_ROCKE_ROOT)
     c = sub.add_parser("compare")
     c.add_argument("py")
     c.add_argument("cpp")
-    a = ap.parse_args()
-    sys.exit(emit(a) if a.cmd == "emit" else compare(a))
+    a = ap.parse_args(argv)
+    if a.cmd == "emit" and not (a.problems or a.synth):
+        ap.error("emit needs --problems or --synth")
+    return emit(a) if a.cmd == "emit" else compare(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
