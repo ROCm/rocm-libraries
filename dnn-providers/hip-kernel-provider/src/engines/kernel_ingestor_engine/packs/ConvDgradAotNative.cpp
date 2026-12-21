@@ -543,7 +543,7 @@ std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kern
     const bool prebuilt = kernel.sources.empty()
                               ? kernel.source.kind == KernelSourceKind::KPACK
                               : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
-    if((target.arch != dgrad::GFX950.arch && target.arch != dgrad::GFX942.arch) || !prebuilt
+    if(!native::servesArch(target.arch) || !prebuilt
        || metadata.intField("wave_size") != std::optional<int64_t>(native::WAVE_SIZE)
        || label == nullptr || dtype == nullptr)
     {

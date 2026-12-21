@@ -39,6 +39,23 @@ constexpr int64_t OOB_BASE = 0x7F000000;
 constexpr int64_t KERNEL_FAMILY = 2;
 constexpr int64_t ELEMENT_BYTES = 2; // fp16 and bf16
 constexpr int64_t WAVE_SIZE = 64;
+/// The archs whose conv AOT engines serve native-NCHW instances (ARCHES in
+/// convolution_nchw_native.py).
+constexpr std::array<std::string_view, 2> ARCHES{"gfx950", "gfx942"};
+
+/// Whether the conv AOT engine of @p arch serves native-NCHW instances; the label's own
+/// arch must still be @p arch.
+constexpr bool servesArch(std::string_view arch)
+{
+    for(const auto served : ARCHES)
+    {
+        if(served == arch)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 constexpr int64_t ALIGN = 8; // 16-bit elements in 16 bytes
 /// direct_split_reduce (DirectSplitReduceSpec.threads, _REDUCE_VEC).
 constexpr int64_t SPLIT_REDUCE_THREADS = 256;

@@ -886,7 +886,7 @@ std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel, std::str
 {
     const auto* label = stringMetadata(kernel, "instance_id");
     const auto* dtype = stringMetadata(kernel, "dtype");
-    if((arch != GFX950_ENGINE.arch && arch != GFX942_ENGINE.arch) || !isPrebuilt(kernel)
+    if(!native::servesArch(arch) || !isPrebuilt(kernel)
        || !metadataEquals(kernel, "wave_size", native::WAVE_SIZE) || label == nullptr
        || dtype == nullptr)
     {
