@@ -1334,7 +1334,8 @@ protected:
                 // 16-bit elements whatever the dtype; their fp16 tag only fills the KMD
                 // field, so they are not among the dtype's helpers. The native NCHW
                 // kernels are plans of their own (NCHW operands), not helpers of the
-                // NHWC instances this test runs.
+                // NHWC instances this test runs; everyNativeInstanceServingAGraph-
+                // MatchesCpuReference runs them.
                 if(kernel.name.find("_nchw_native_") != std::string::npos)
                 {
                     continue;
@@ -1398,6 +1399,94 @@ protected:
                                      << (missing.empty() ? "" : missing.front());
         std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
                   << selectable.size() << " instances ran, " << executions
+                  << " pinned executions checked against the CPU reference\n";
+    }
+
+    /// The native-NCHW kernels (layout NCHW, kernel_family 2, direct_variant "none"), which
+    /// everyInstanceMatchesCpuReference leaves out: they serve graphs whose operands are
+    /// all NCHW. Each one of the dtype whose baked geometry @p graphs admit is pinned on
+    /// that graph (every operand NCHW), and each plan the engine builds must select it and
+    /// match the CPU reference with dX poisoned and guarded. Every graph must be served by
+    /// at least one native kernel. The engine judges the channel and spatial rules, so a
+    /// kernel it declines for a graph is not a failure.
+    void everyNativeInstanceServingAGraphMatchesCpuReference(const DgradVariant& variant,
+                                                             const std::vector<DgradGraph>& graphs)
+    {
+        const auto& catalog = shippedCatalog();
+        ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
+        std::vector<const CatalogKernel*> natives;
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(kernel.dtype == dtypeToken(variant.dtype) && kernel.family == HELPER_FAMILY
+               && kernel.variant == "none"
+               && kernel.name.find("_nchw_native_") != std::string::npos)
+            {
+                natives.push_back(&kernel);
+            }
+        }
+        ASSERT_FALSE(natives.empty()) << "no native NCHW kernel in the shipped dgrad bundle";
+
+        const NchwOperands all{true, true, true};
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
+        std::set<std::string> covered;
+        size_t executions = 0;
+        unsigned int seed = 401;
+        for(const auto& graphCase : graphs)
+        {
+            SCOPED_TRACE(graphCase.name);
+            auto reference = makeReference(variant, graphCase.problem, seed++, all);
+            size_t served = 0;
+            for(const auto* kernel : natives)
+            {
+                if(!kernel->capabilityAdmits(graphCase.problem))
+                {
+                    continue;
+                }
+                recorder.clearLogs();
+                const auto graph = buildGraph(variant.dtype, graphCase.problem, 16, all);
+                auto knobs = kernel->knobs;
+                knobs.push_back(benchmarkingKnob(false));
+                const auto error = tryBuild(*graph, knobs);
+                if(!error.empty())
+                {
+                    EXPECT_TRUE(knobsUnsatisfiable(error, recorder))
+                        << kernel->name << ": " << error << "\n"
+                        << recorder.getRecordedLogsAsString();
+                    continue;
+                }
+                if(selectedKernel(recorder) != kernel->id)
+                {
+                    ADD_FAILURE() << kernel->name << " pinned, but '" << selectedKernel(recorder)
+                                  << "' selected: " << recorder.getRecordedLogsAsString();
+                    continue;
+                }
+                const auto partsBefore = ::testing::UnitTest::GetInstance()
+                                             ->current_test_info()
+                                             ->result()
+                                             ->total_part_count();
+                executeAndVerify(*graph, variant.dtype, reference);
+                const auto* result
+                    = ::testing::UnitTest::GetInstance()->current_test_info()->result();
+                for(int part = partsBefore; part < result->total_part_count(); ++part)
+                {
+                    if(result->GetTestPartResult(part).failed())
+                    {
+                        ADD_FAILURE()
+                            << "wrong dX from " << kernel->name << " (" << kernel->id << ")";
+                        break;
+                    }
+                }
+                ++served;
+                ++executions;
+                covered.insert(kernel->id);
+            }
+            EXPECT_GT(served, 0U) << "no native NCHW kernel served " << graphCase.name;
+            std::cout << "[ dgrad    ] " << variant.name << " " << graphCase.name << ": " << served
+                      << " native NCHW kernel(s) served\n";
+        }
+        std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
+                  << natives.size() << " native NCHW kernels ran, " << executions
                   << " pinned executions checked against the CPU reference\n";
     }
 
