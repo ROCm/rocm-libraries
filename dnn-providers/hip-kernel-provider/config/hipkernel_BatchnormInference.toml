@@ -8,5 +8,16 @@
 [meta]
 version = 1
 
-# No skips or overrides: the harness's standard tolerances apply. The retired
-# HIP_MLOPS_ENGINE's config, which ran the same kernels, had none for this operation either.
+# Fp16 outputs of magnitude 2 or more (value regimes large and tinyvar,
+# docs/test-plans/batchnorm-inference.md). The engine and the reference can round to
+# adjacent fp16 values, and one fp16 step (2^-10 of |y|) exceeds the default 5e-4 bound
+# once |y| >= 2. Observed on gfx90a: s1_3d_i8x8x8_n2c16_fp16_cl_large, one step at 2 of
+# 16384 elements (ref -5708, impl -5704). rtol 1e-3 allows one step at any magnitude.
+# Default-fill fp16 cases stay below 2 and use the default.
+[[tolerance_overrides]]
+filters = [
+    "*_BatchnormInference_Default.*_fp16_*_large",
+    "*_BatchnormInference_Default.*_fp16_*_tinyvar",
+]
+atol = 5e-4
+rtol = 1e-3

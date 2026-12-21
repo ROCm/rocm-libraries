@@ -354,6 +354,11 @@ top-level constraint applies verbatim here.
   event-timed loop.
 - Pin GPU clocks if you suspect throttling:
   `sudo rocm-smi --setperflevel high && sudo rocm-smi --setsclk 7`.
+- To compare two code versions, time every arm in ONE process on the same
+  buffers, in a balanced mirrored order, and load the baseline's code object a
+  second time as an A/A' noise control; one process per arm showed offsets as
+  large as the effect being measured (worked example:
+  `library/builders/gfx950/attention/prefill/dense_attention_launch_time_strides_case_study.md`).
 
 ### 2.4 Metadata To Record
 
@@ -1272,6 +1277,15 @@ layout match, independent of the atom's compute throughput.
   arbitrary addresses (lane-contiguous for gfx9 `buffer_load … lds`; gfx1250's
   `global_load_async_to_lds` takes a per-lane LDS address; see Sections 6.3 and 6.4a).
 - If arbitrary swizzle is needed, verify the intrinsic supports it.
+- The LDS destination of a gfx9 `buffer_load ... lds` copy is wave-uniform. Keep
+  the wave's first group offset in one SGPR computed once and add a
+  compile-time group constant per copy: deriving it per row in a VGPR costs a
+  VGPR and a `v_readfirstlane` per issue in the loop. On the gfx950 dense
+  attention grid bodies this paid for the extra address arithmetic of
+  launch-time strides; on gfx942 it did not help every body (on the selection
+  shapes it timed slower on the non-causal bf16 D128 grid, which keeps the
+  per-row form; on held-out shapes that choice shows no measured effect), so
+  time it per body and re-check the schedule (Section 8.5).
 
 ### 8.3 Waits And Barriers
 
@@ -1356,7 +1370,16 @@ top of the main-loop body**, and when you use it **suppress the manual
   exists.
 - Group enough MFMA between waits.
 - Watch scalar ALU address arithmetic (`probe_isa_inspect.py`'s
-  `salu` sub-bucket grows if the address math is not hoisted).
+  `salu` sub-bucket grows if the address math is not hoisted). Hoist what does
+  not depend on the work item, keep the per-lane part in the VGPR offset, and
+  re-check the schedule after any address change: in the gfx942 D128 attention
+  KV loop at LLVM 22, address-code changes moved every softmax exp ahead of the
+  PV MFMAs in some kernels and let them overlap in others that had been
+  serialized. Emitting the PV MFMAs in issue order, each once the P pack it
+  reads exists and in the PV loop order, gave part of the lost overlap back and
+  added overlap where there had been none; each MFMA follows its own pack only
+  with the k-major PV order, since the default order emits most of them after
+  the last pack. The schedule LLVM picks differs between compiler versions.
 
 ### 8.6 Diagnosing the bound: barrier-bound vs schedule-bound
 
@@ -2105,7 +2128,7 @@ read the validator before combining flags. Cohort impact is from §17.4.
 | `use_k_single_buffer` | One `K_lds` slot instead of two, keeping `T=2*block_size` | In the tree but **not the production lever** — it addressed an llvm20 occupancy wall that does not exist on llvm22 (the d128 body is already 213 VGPR / 2 WG/CU) |
 | `use_sched_barrier` | Compile-time `llvm.amdgcn.sched.barrier` fence between the QK MFMA cluster and the post-QK prefetch issue (keeps QK MFMAs packed) | An early llvm20 measurement gave +35–36 % at `num_warps==1` only; **backend-specific and superseded** by `use_softmax_mfma_interleave` on llvm22 — off on every live cohort, kept for the mechanism |
 | `use_agpr_alloc_zero` | Force VGPR-form MFMA | Bit-accurate but **not** the d128 lever on llvm22 (leaves the inter-MFMA gap unchanged); redundant on R4 (already 0 AGPR moves) |
-| `use_additive_bias` | **Feature flag, not a perf lever** — adds an fp32 `[B,H,Sq,Sk]` bias (stride 0 broadcasts B/H) to the scores; also on `UnifiedAttention3DTiledSpec`. gfx950 only, default OFF, driven by `UnifiedAttentionProblem.use_additive_bias` | Do not sweep. Rejected with the transposed softmax VALU opts, `use_grouped_kv2_softmax` and `use_register_pv`; see the [builders/common Knob reference](../../../library/builders/common/README.md#knob-reference) |
+| `use_additive_bias` | **Feature flag, not a perf lever** — adds an fp32 `[B,H,Sq,Sk]` bias (stride 0 broadcasts B/H) to the scores; also on `UnifiedAttention3DTiledSpec`. gfx950 only on the unified path (RDNA serves the bias through its WMMA kernels), default OFF, driven by `UnifiedAttentionProblem.use_additive_bias` | Do not sweep. Rejected with the transposed softmax VALU opts, `use_grouped_kv2_softmax` and `use_register_pv`; see the [builders/common Knob reference](../../../library/builders/common/README.md#knob-reference) |
 
 **Selector-driven (auto-on) attention routing levers.** The single-batch d128
 levers above are *selected automatically* by
@@ -2495,6 +2518,9 @@ sweep CSVs.
 - Scalar loads.
 - Excessive barriers.
 - Excessive waits.
+- Serialized LDS operand reads: an `s_waitcnt lgkmcnt(0)` after every `ds_read`
+  feeding an MFMA, often after an unrelated loop-carry change (empirical case
+  study 9).
 - Register spills (`probe_occupancy.py`: `spill > 0`).
 - Low occupancy (`probe_occupancy.py`: `waves_per_cu < 4`).
 - Bank conflicts (`analyze_lds_conflicts.py`).
@@ -2620,6 +2646,9 @@ An optimization is done when:
   good enough.
 - If compiler flags produce wrong answers, remove them even if
   another codebase uses them safely.
+- If paged copies each read their own page id, read one id per page,
+  carry the next tiles' ids in the loop and share one buffer resource per
+  page (empirical case study 9).
 - If attention PV reads V from LDS with narrow loads, a store-side
   transpose that allows wide LDS reads may pay for its extra
   registers (`use_cfvst` on gfx942 bf16 D128).
@@ -2628,6 +2657,17 @@ An optimization is done when:
   only and prefetch next-tile V into registers (`lds_num_buffers=2`,
   `v_reg_prefetch=True`). Each is independent; see the
   [gfx942 bf16 D128 case study](../../../library/builders/gfx942/attention/prefill/gfx942_dense_cfvst_kdb_vprefetch_case_study.md).
+- If softmax VALU work and QK/PV MFMAs run in separate sequential phases
+  even with K/V latency hidden, pipeline one tile deep: issue QK of
+  the next tile under the current tile's softmax, and follow each MFMA
+  with one chunk of independent VALU/LDS work so no two MFMAs issue back
+  to back (`qk_lookahead` on gfx942 bf16 D128). A deeper pipeline needs
+  more LDS slots; with two K and two V^T slots it keeps one barrier per
+  tile. It runs on a persistent decode that gives each XCD its own block
+  of Q heads (so each kv head's work stays on one XCD when the GQA ratio
+  divides the heads per XCD) and hands out the longest causal query blocks
+  first (`xcd_local`); see the
+  [gfx942 QK lookahead case study](../../../library/builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md).
 - If the HIP-debug backend disagrees with LLVM-direct on a kernel,
   one of the two is missing an op lowering — file the issue,
   don't ignore it.

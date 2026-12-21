@@ -779,7 +779,9 @@ def test_shard_functions_come_from_the_ctest_shard_plugin():
 def test_the_runner_maps_a_test_to_the_same_shard():
     def item(nodeid, pid=None):
         cs = types.SimpleNamespace(id=pid) if pid else None
-        return types.SimpleNamespace(nodeid=nodeid, callspec=cs)
+        return types.SimpleNamespace(
+            nodeid=nodeid, callspec=cs, get_closest_marker=lambda name: None
+        )
 
     sdpa = "tests/sdpa/test_sdpa_fwd.py"
     conv = "tests/conv/test_conv_fwd.py"

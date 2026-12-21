@@ -22,6 +22,7 @@ concurrency:
 jobs:
   pre-commit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       # For PRs, diff against the base branch. For pushes, diff against the
       # commit that existed before the push (github.event.before).
@@ -49,9 +50,9 @@ jobs:
           CURRENT_BRANCH: ${{ github.ref_name }}
         run: |
           python .github/scripts/pre_commit_helper.py \
-          --from-ref $FROM_REF \
-          --default-ref $DEFAULT_REF \
-          --pushed-branch-name $CURRENT_BRANCH \
+          --from-ref "$FROM_REF" \
+          --default-ref "$DEFAULT_REF" \
+          --pushed-branch-name "$CURRENT_BRANCH" \
           --changed-files-file "$RUNNER_TEMP/pre-commit-changed-files.txt"
 
       - name: Detect project changes
@@ -76,6 +77,36 @@ jobs:
             fi
           done
 
+      - name: Detect mirror tooling changes
+        id: mirror-changes
+        env:
+          CHANGED_FILES_FILE: ${{ steps.prep.outputs.changed_files_file }}
+        run: |
+          mirror_pattern='^\.github/(requirements\.txt|repos-config\.json|scripts/(config_loader|github_cli_client|pr_detect_changed_subtrees|pr_merge_sync_(patches|push_range)|repo_config_model)\.py|scripts/tests/test_pr_(detect_changed_subtrees|merge_sync_(patches|push_range))\.py|workflows/(pre-commit|pr-merge-sync-patches(-manual)?)\.yml)$'
+          if grep -qE "$mirror_pattern" "$CHANGED_FILES_FILE"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            grep_status=$?
+            if [ "$grep_status" -ne 1 ]; then
+              exit "$grep_status"
+            fi
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install mirror tooling test dependencies
+        if: steps.mirror-changes.outputs.changed == 'true'
+        run: python -m pip install -r .github/requirements.txt
+
+      - name: Run mirror tooling tests
+        if: steps.mirror-changes.outputs.changed == 'true'
+        run: |
+          git sparse-checkout add .github/scripts
+          python -m pytest \
+            .github/scripts/tests/test_pr_detect_changed_subtrees.py \
+            .github/scripts/tests/test_pr_merge_sync_patches.py \
+            .github/scripts/tests/test_pr_merge_sync_push_range.py \
+            -q
+
       # To install optional deps for a project:
       # 1. Add project name to PROJECTS_WITH_OPTIONAL_DEPS above
       # 2. Like the example below, add an install step conditional on:
@@ -91,6 +122,8 @@ jobs:
           rm Linux.flatc.binary.g++-13.zip
 
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
+        env:
+          PRE_COMMIT_DIFF_REF: ${{ steps.prep.outputs.diff_ref }}
         with:
           # Only check changed files in the PR/push.
-          extra_args: --from-ref ${{ steps.prep.outputs.diff_ref }} --to-ref HEAD
+          extra_args: --from-ref "$PRE_COMMIT_DIFF_REF" --to-ref HEAD

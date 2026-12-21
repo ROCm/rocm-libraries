@@ -115,17 +115,31 @@ def test_full_wave_width_does_not_need_contiguous_a(derive, mode):
     assert sol["_WaveTileContiguousA"] is False
 
 
-@pytest.mark.parametrize("iterate", [-1, 0, 2])
-@pytest.mark.parametrize("source_swap", [False, True])
-def test_aligned_auto_fallback_is_the_complete_off_solution(derive, iterate, source_swap):
-    params = dict(TDMIterateMode=iterate, SourceSwap=source_swap, VectorWidthA=-1)
-    if iterate == 2:
-        params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
+def _check_aligned_auto_paired_a(derive, **params):
+    from tensilelite.SolutionStructs.segment_interleave import evaluate
+
     off, out = derive(0, **params)
     assert off["Valid"], out
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
-    assert auto._state == off._state
+    assert auto["DepthU"] == off["DepthU"]
+    forced, out = derive(1, **dict(params, DepthU=auto["DepthU"]))
+    assert forced["Valid"], out
+    assert evaluate(forced._state)["aligned"]
+    assert forced["_WaveTileContiguousA"]
+    assert forced["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert forced["LdsNumBytes"] < off["LdsNumBytes"]
+    assert auto._state == forced._state
+    return auto
+
+
+@pytest.mark.parametrize("iterate", [-1, 0, 2])
+@pytest.mark.parametrize("source_swap", [False, True])
+def test_aligned_auto_keeps_paired_a_within_budget(derive, iterate, source_swap):
+    params = dict(TDMIterateMode=iterate, SourceSwap=source_swap, VectorWidthA=-1)
+    if iterate == 2:
+        params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
+    _check_aligned_auto_paired_a(derive, **params)
 
 
 @pytest.mark.parametrize("iterate", [1, 3])
@@ -133,17 +147,10 @@ def test_explicit_a_iterate_is_not_overridden_by_internal_layout(derive, iterate
     params = dict(TDMIterateMode=iterate, LdsBlockSizePerPadA=2048, LdsPadA=16)
     if iterate == 3:
         params.update(LdsBlockSizePerPadB=2048, LdsPadB=16)
-    forced, out = derive(1, **params)
-    assert forced["Valid"], out
-    assert forced["_WaveTileContiguousA"]
-    assert forced["TDMIterateMode"] == iterate
-    assert forced["_TDMIterateModeA"]
-    assert forced["LdsBlockSizePerPadA"] == 2048
-    off, out = derive(0, **params)
-    assert off["Valid"], out
-    auto, out = derive(-1, **params)
-    assert auto["Valid"], out
-    assert auto._state == off._state
+    auto = _check_aligned_auto_paired_a(derive, **params)
+    assert auto["TDMIterateMode"] == iterate
+    assert auto["_TDMIterateModeA"]
+    assert auto["LdsBlockSizePerPadA"] == 2048
 
 
 @pytest.mark.parametrize("block,expected", [(256, 0), (1024, 0), (2048, 1)])
@@ -201,20 +208,28 @@ def test_persistent_pairing_failures_are_rejected_or_fully_fallback(derive, pap,
     assert off["Valid"], out
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
-    assert auto._state == off._state
     forced, out = derive(1, **params)
     if pap or shadow_init:
         assert not forced["Valid"]
         assert "requires paired LDS buffers" in out
+        assert auto._state == off._state
     else:
         assert forced["Valid"], out
+        assert forced["_WaveTileContiguousA"]
         assert forced["LDSSegInterleaveOffsets"]["pairedBuffers"]
+        assert forced["LdsNumBytes"] <= off["LdsNumBytes"]
+        assert auto._state == forced._state
 
 
-def test_auto_cannot_discard_explicit_b_rotation(derive):
-    sol, out = derive(-1, LDSSegmentBRotate=1)
-    assert not sol["Valid"]
-    assert "LDSSegmentBRotate" in out
+def test_auto_preserves_explicit_b_rotation_with_paired_a(derive):
+    auto, out = derive(-1, LDSSegmentBRotate=1)
+    assert auto["Valid"], out
+    forced, out = derive(1, LDSSegmentBRotate=1)
+    assert forced["Valid"], out
+    assert auto["_WaveTileContiguousA"]
+    assert auto["LDSSegInterleaveOffsets"]["pairedBuffers"]
+    assert auto["LDSSegmentBRotate"] == 1
+    assert auto._state == forced._state
 
 
 def test_auto_width_reduction_precedes_contiguous_selection(derive):
@@ -233,13 +248,8 @@ def test_auto_width_reduction_precedes_contiguous_selection(derive):
     assert on["LDSSegInterleaveOffsets"]["pairedBuffers"]
 
 
-def test_auto_depthu_fallback_matches_direct_off(derive):
-    params = dict(DepthU=-1, VectorWidthA=-1, VectorWidthB=-1)
-    off, out = derive(0, **params)
-    auto, auto_out = derive(-1, **params)
-    assert off["Valid"], out
-    assert auto["Valid"], auto_out
-    assert auto._state == off._state
+def test_auto_depthu_matches_paired_a_at_selected_depth(derive):
+    _check_aligned_auto_paired_a(derive, DepthU=-1, VectorWidthA=-1, VectorWidthB=-1)
 
 
 @pytest.mark.parametrize("mode", [0, -1, 1])
@@ -268,12 +278,7 @@ def test_depthu_retry_preserves_explicit_global_read_width(derive, operand, mode
 @pytest.mark.parametrize("operand", ["A", "B"])
 @pytest.mark.parametrize("width", [1, 16])
 def test_depthu_retry_accepts_legal_global_read_width(derive, operand, width):
-    params = dict(DepthU=-1, **{f"GlobalReadVectorWidth{operand}": width})
-    off, out = derive(0, **params)
-    assert off["Valid"], out
-    auto, out = derive(-1, **params)
-    assert auto["Valid"], out
-    assert auto._state == off._state
+    _check_aligned_auto_paired_a(derive, DepthU=-1, **{f"GlobalReadVectorWidth{operand}": width})
 
 
 @pytest.mark.parametrize("mode", [0, -1, 1])
@@ -359,3 +364,39 @@ def test_auto_budget_checks_buffer_growth_hidden_by_occupancy_floor(derive):
     auto, out = derive(-1, **params)
     assert auto["Valid"], out
     assert auto._state == off._state
+
+
+# MIWaveTile[0] == 2*VectorWidthA is `segment_interleave._port_split`'s shape, and it needs a
+# split on A to be the two ports.  The same row also satisfies contiguous A, so the two layouts
+# compete for the same tensor and only the split term separates them.
+_PORT_SPLIT = dict(mi=[16, 16, 128, 1, 1, 8, 8, 2, 2], VectorWidthA=4, VectorWidthB=4,
+                   UseLoopModel=True, ScheduleIterAlg=4)
+
+
+@pytest.mark.parametrize("tc", ["A", "B"])
+def test_a_split_is_not_contiguous_a_whichever_operand_carries_it(derive, tc):
+    """Contiguous A is off for a split on EITHER operand, per-operand spelling included.
+
+    Kernel-wide even though the layout is A's: contiguous A requires paired LDS buffers, and
+    pairing is skipped for a split on either side.  The scalar `TDMSplit` spells only an equal
+    0/1 pair, so a guard reading it would miss `TDMSplitA=1`.
+    """
+    sol, out = derive(1, **dict(_PORT_SPLIT, **{"TDMSplit%s" % tc: 1}))
+    assert not sol["_WaveTileContiguousA"], out
+
+
+def test_contiguous_a_does_not_shadow_the_interleaves_own_a_split_layout(derive):
+    """`portSplitA` -- VWA == WaveTileA/2 with TDMSplitA -- stays reachable.
+
+    It is one of the three A layouts `segment_interleave` accepts at MIWaveGroup [2,2]; selecting
+    contiguous A for the same row would route it to the paired-buffer path a split skips.
+    """
+    base, out = derive(1, **_PORT_SPLIT)
+    assert base["Valid"], out
+    assert base["_WaveTileContiguousA"], "the no-split row is still contiguous A"
+
+    split, out = derive(1, **dict(_PORT_SPLIT, TDMSplitA=1))
+    assert split["Valid"], out
+    assert split["LDSSegInterleaveOffsets"].get("portSplitA"), \
+        "TDMSplitA at VWA == WaveTileA/2 is the interleave's port split"
+    assert split["LDSSegmentInterleave"] == 1, "the interleave is kept, not dropped"
