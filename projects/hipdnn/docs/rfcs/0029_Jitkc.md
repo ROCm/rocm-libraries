@@ -597,6 +597,7 @@ Later phases, each with its own gate, are in the plan under "Longer term".
 | 3m | Numerical-note tolerance classes | Conv lanes |
 | 3n | CPU convolution-mode references and pointwise reference fixes | Conv lanes |
 | 3o | Comprehensive ConvolutionBwd and Wrw sweep cases | Coverage |
+| 3p | The adapter's JIT target keeps the device's `sramecc±` and `xnack±` features. `deviceJitkcTarget` strips them (`stripArchFeatures`: `gfx942:sramecc+:xnack-` compiles as `gfx942`), so JIT code is built for xnack "any" | Performance (conv, rmsnorm): xnack-any code breaks load clauses with `s_nop`s that a device running xnack off never needs (jitKC KB `gpu/cdna-common.md` §Target ID) |
 
 Also after the landing: the JIT staleness fix (D72), and for the first UHD-trained jitKC engine, a UHD pipeline that
 builds jitKC ON, collects with `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`, and accounts for one compile per JIT candidate
