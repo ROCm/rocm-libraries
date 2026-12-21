@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "72e2fd8d-26d7-40d8-8546-9f49a2f4cc81",
+  "name": "hip_conv_dgrad_bias_fma_3d_rdna dispatch",
+  "dispatch_symbol": "hipkernel.hip_conv_dgrad_bias_fma_3d_rdna.dispatch"
+}
