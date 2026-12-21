@@ -30,13 +30,30 @@ divergence.
 
 ## What the pack serves
 
-- Dense NHWC storage, fp16 or bf16 only. NCHW staging through the shared transposes
-  (as the fwd and dgrad engines do) is NOT YET IMPLEMENTED for wgrad; an NCHW graph is
-  served by another engine.
+- fp16 or bf16 only, each of dY, X and dW packed NHWC or packed NCHW (dW as KCYX). An NCHW
+  operand runs through an NHWC copy in the caller's workspace, after the plan's own regions
+  (the bundle's `ConvNchwTranspose.cpp` kernels, as in the fwd and dgrad engines): dY and X
+  are transposed in before the first step, dW out after the last.
 - Implicit-GEMM instances: single-stage (split-K through the packed 16-bit atomic, which
   `atomic_16bit_split_k` pins off) and two-stage (an fp32 workspace and a reduce helper).
-  `async_dma` is not modelled by the native plan.
+  `async_dma` is not modelled by the native plan. A single-stage split-K instance rounds
+  its 16-bit dW once per split, so it serves only all-NHWC graphs that run unsliced; NCHW
+  graphs and batch slices take the instances that round once. On a long reduction the
+  resolver runs it at its degree cap (`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K`, 64), where its dW
+  misses `torch.testing.assert_close`'s default 16-bit tolerance on any layout while a plan
+  that rounds once meets it (measured by the device case
+  `PackedAtomicSplitKErrorStaysWithinTheDegreeCap`). All-NHWC graphs keep it as the
+  staging base serves them; `atomic_16bit_split_k=0` drops it on every layout.
 - Direct families, with their fold and reduce helpers.
+- Batch slices: on an all-NHWC graph whose dY or X passes the i32 kernel ABI while one
+  image fits, an instance whose compute steps add into one zeroed workspace runs its
+  compute steps once per balanced batch slice (over windows of dY and X) and its helper
+  steps once. A plan that stores dW (a `one_split` tiled instance, a fold) is not sliced.
+- A filter covering its whole unpadded NCHW X is planned as a 1x1 conv on C * H * W
+  channels over the same bytes (dense convs only).
+- bf16 3x3 stride-1 problems (NHWC or NCHW) drop the kernel ids
+  `ConvWgradNumericsRefusalIds.inc` lists for their shape, even the last candidate (the
+  problem then goes to another engine); the list ships empty.
 
 The launch plan (zeroing, steps, workspace regions) is `gfx950_conv_wgrad_aot_plan`; the
 host geometry and the golden vectors that pin the native plan to it are described in the
@@ -63,7 +80,6 @@ trained on, and one it has not seen fails the census's scoring test
 
 ## Known follow-ups
 
-- NCHW staging for wgrad (above).
 - `direct_wgrad_dw_cols` stays out of the KDPs until a ranker trained on a shape it
   serves codes it.
 - Plain `direct_wgrad` has no cast-through-workspace plan yet.

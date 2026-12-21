@@ -1225,6 +1225,46 @@ protected:
         }
     }
 
+    /// An implicit-GEMM plan that zero-fills dX and writes a one-chunk record table: on an
+    /// engine whose bundle ships ConvNchwPrep, both run as one launch when the table fits
+    /// its argument block (prep::TABLE_WORDS, 960 words: 32 sub-GEMM records of 30 words),
+    /// and as the separate zero fill and table upload when it does not (33 records, 990
+    /// words, still one upload chunk). Padded, so not a patch problem, each graph has one
+    /// sub-GEMM per stride phase that holds a filter tap (y x x of them), and a stride past
+    /// the filter's height leaves dX rows no phase writes, which the plan zero-fills
+    /// (dxFullyWritten). dX starts NaN and the workspace 0xFF, so a skipped fill or a table
+    /// the kernels read unwritten fails the reference.
+    void aZeroFillAndOneChunkTableRunMergedOrSeparately()
+    {
+        struct TableCase
+        {
+            const char* name;
+            DgradProblem problem;
+        };
+        const std::array<TableCase, 2> cases{{
+            {"32 records, merged", {2, 32, 32, 21, 24, 4, 8, 5, 8, 1, 1, 1, 1, 1}},
+            {"33 records, separate", {2, 32, 32, 21, 44, 3, 11, 4, 11, 1, 1, 1, 1, 1}},
+        }};
+        unsigned int seed = 71;
+        for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+        {
+            for(const auto& testCase : cases)
+            {
+                SCOPED_TRACE(std::string(testCase.name)
+                             + (dtype == DataType::HALF ? " fp16" : " bf16"));
+                const DgradVariant variant{testCase.name, dtype, std::nullopt};
+                auto reference = makeReference(variant, testCase.problem, seed++);
+                const auto graph = buildGraph(dtype, testCase.problem, 16);
+                ASSERT_NO_FATAL_FAILURE(
+                    buildAndCompile(*graph,
+                                    {benchmarkingKnob(false),
+                                     KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                     KnobSetting("patch", int64_t{0})}));
+                ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, dtype, reference));
+            }
+        }
+    }
+
     /// A graph holding dY, W or dX packed NCHW (W as KCYX) is served through NHWC copies
     /// in the workspace: the plan transposes its NCHW inputs in, runs the NHWC kernels,
     /// and transposes an NCHW dX out. The problems make the run-time choice of vector
@@ -1270,6 +1310,77 @@ protected:
                 ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
                 // Every case holds an NCHW operand with several channels and spatial elements, so a copy.
                 EXPECT_GT(workspaceSize, 0);
+                ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+            }
+        }
+    }
+
+    /// A filter covering its whole unpadded NCHW dX (H = Y, W = X) is planned as a 1x1 conv on
+    /// C * H * W channels over the same bytes (conv_aot::fullWindowView), which changes the
+    /// problem the kernels compute. On NCHW dY, W and dX, at stride 1 and 2 (the view sets the
+    /// stride to 1), on C * H * W = 147 (only width-1 stores) and on C * H * W = 50176: dX
+    /// checked against the reference, and the plan checked to be the view's, with the
+    /// candidate count and workspace (no NHWC copies) of the explicit 1x1 graph. The winner
+    /// itself can differ: the engine's trained ranker reads the graph's own extents.
+    void aFullWindowNchwConvRunsAsAOneByOneConv()
+    {
+        // The "from <n> candidate(s)" count of the last selection log.
+        const auto candidates = [](const LogRecorderBase& recorder) {
+            std::string count;
+            for(const auto& log : recorder.getRecordedLogs())
+            {
+                const auto at = log.message.find(detail::SELECTED_KERNEL_LOG);
+                const auto from = log.message.find(" from ", at == std::string::npos ? 0 : at);
+                if(at != std::string::npos && from != std::string::npos)
+                {
+                    count
+                        = log.message.substr(from + 6, log.message.find(' ', from + 6) - from - 6);
+                }
+            }
+            return count;
+        };
+        struct Case
+        {
+            const char* name;
+            DgradProblem problem;
+        };
+        const std::vector<Case> cases{
+            {"7x7", {2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+            {"5x5 stride 2", {2, 16, 32, 5, 5, 5, 5, 2, 2, 0, 0, 1, 1, 1}},
+            {"C3 7x7", {2, 3, 16, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+            {"C256 14x14", {2, 256, 32, 14, 14, 14, 14, 1, 1, 0, 0, 1, 1, 1}},
+        };
+        const NchwOperands all{true, true, true};
+        unsigned int seed = 251;
+        for(const auto& variant : dtypeVariants())
+        {
+            for(const auto& testCase : cases)
+            {
+                SCOPED_TRACE(variant.name + " " + testCase.name);
+                const auto& p = testCase.problem;
+                DgradProblem view = p;
+                view.c = p.c * p.hi * p.wi;
+                view.hi = view.wi = view.y = view.x = 1;
+                view.strideH = view.strideW = 1;
+                const ScopedPluginLogCapture capture(this);
+                auto& recorder = capture.recorder();
+
+                const auto pointwise = buildGraph(variant.dtype, view);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*pointwise, {benchmarkingKnob(false)}));
+                const auto pointwiseCandidates = candidates(recorder);
+                ASSERT_FALSE(pointwiseCandidates.empty()) << recorder.getRecordedLogsAsString();
+                int64_t pointwiseWorkspace = -1;
+                ASSERT_EQ(pointwise->get_workspace_size(pointwiseWorkspace).code, ErrorCode::OK);
+
+                recorder.clearLogs();
+                auto reference = makeReference(variant, p, seed++, all);
+                const auto graph = buildGraph(variant.dtype, p, 16, all);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+                EXPECT_EQ(candidates(recorder), pointwiseCandidates)
+                    << recorder.getRecordedLogsAsString();
+                int64_t workspaceSize = -1;
+                ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+                EXPECT_EQ(workspaceSize, pointwiseWorkspace);
                 ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
             }
         }

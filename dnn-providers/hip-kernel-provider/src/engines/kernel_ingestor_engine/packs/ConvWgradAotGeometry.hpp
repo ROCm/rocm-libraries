@@ -468,6 +468,9 @@ struct Step
     std::array<Buffer, 4> buffers{Buffer::NONE, Buffer::NONE, Buffer::NONE, Buffer::NONE};
     /// The by-value i32 arguments after the operands and their byte sizes, in ABI order.
     std::vector<int32_t> values;
+    /// A batch-slice launch's windows of dY and X (byte offset and bytes of each:
+    /// dY offset, dY bytes, X offset, X bytes); std::nullopt binds them whole.
+    std::optional<std::array<int64_t, 4>> window = std::nullopt;
 };
 
 struct Workspace
@@ -1919,6 +1922,151 @@ inline std::optional<std::string_view> launchBuffersError(const std::array<uintp
         return "requires a workspace that overlaps no gradient, input, or weight-gradient tensor";
     }
     return std::nullopt;
+}
+
+// ---- batch slices ----------------------------------------------------------------------
+
+/// The images per batch slice of a problem whose dY or X passes the i32 kernel ABI as a
+/// whole (deriveGeometry refuses it) while one image fits: the slices are balanced, each
+/// within the ABI. std::nullopt when the whole problem fits or one image does not.
+inline std::optional<int64_t> batchSliceImages(const Problem& p)
+{
+    if(p.n < 2 || deriveGeometry(p))
+    {
+        return std::nullopt;
+    }
+    auto one = p;
+    one.n = 1;
+    const auto g = deriveGeometry(one);
+    if(!g)
+    {
+        return std::nullopt;
+    }
+    // One image's dY and X bytes, as deriveGeometry measures them (tensorBytes).
+    const auto bytes = tensorBytes(one, *g);
+    const auto perImage = std::max(bytes[0], bytes[1]);
+    const auto slices = ceilDiv(p.n, I32_MAX / perImage);
+    const auto images = ceilDiv(p.n, slices);
+    // The slice size must pass deriveGeometry's own limits. TestGfx950ConvWgradGeometry's
+    // EverySliceSizeDerives checks that every problem whose one image fits is sliced.
+    auto slice = p;
+    slice.n = images;
+    if(!deriveGeometry(slice))
+    {
+        return std::nullopt;
+    }
+    return images;
+}
+
+/// An instance's plan on a batch that passes the i32 kernel ABI (batchSliceImages): its
+/// plan on each slice of images, as a problem of its own, with the compute steps run once
+/// per slice over windows of dY and X and the helper steps once at the end. Served only
+/// where the slices add into one accumulator: a plan whose compute steps add into a zeroed
+/// workspace that its helper then casts or folds into dW. Every slice must lay out the same
+/// workspace and helper steps, and no helper step may bind dY or X (helpers launch once,
+/// unwindowed, and a whole dY or X past the i32 ABI cannot be bound).
+inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& instance)
+{
+    const auto images = batchSliceImages(p);
+    // A one_split tiled instance stores (not adds) its fp32 dW: a later slice would
+    // overwrite the earlier ones. A single-stage split-K instance rounds its 16-bit dW once
+    // per split and per slice (usesPacked16BitAtomic): sliced batches are the long
+    // reductions where that drifts, so it is not sliced. (A second guard: such a plan
+    // zeroes dW and adds into no workspace, so accumulatingWs below refuses it as well.)
+    if(!images || (instance.direct && instance.direct->oneSplit)
+       || (instance.implicit && usesPacked16BitAtomic(*instance.implicit)))
+    {
+        return std::nullopt;
+    }
+    std::optional<Plan> out;
+    size_t helpers = 0;
+    for(int64_t n0 = 0; n0 < p.n; n0 += *images)
+    {
+        auto sub = p;
+        sub.n = std::min(*images, p.n - n0);
+        auto plan = instancePlan(sub, instance);
+        if(!plan || plan->steps.empty())
+        {
+            return std::nullopt;
+        }
+        size_t compute = 0;
+        while(compute < plan->steps.size() && plan->steps[compute].kernel == PlanKernel::SELF)
+        {
+            ++compute;
+        }
+        const bool accumulatingWs
+            = plan->zeroWs && !plan->zeroDw && compute >= 1 && compute < plan->steps.size();
+        if(!accumulatingWs)
+        {
+            return std::nullopt;
+        }
+        for(size_t i = compute; i < plan->steps.size(); ++i)
+        {
+            const auto& buffers = plan->steps[i].buffers;
+            if(std::find(buffers.begin(), buffers.end(), Buffer::DY) != buffers.end()
+               || std::find(buffers.begin(), buffers.end(), Buffer::X) != buffers.end())
+            {
+                return std::nullopt;
+            }
+        }
+        const auto g = deriveGeometry(sub);
+        if(!g)
+        {
+            return std::nullopt;
+        }
+        const auto dyImage = g->ho * g->wo * p.k * 2;
+        const auto xImage = p.hi * p.wi * p.c * 2;
+        for(size_t i = 0; i < compute; ++i)
+        {
+            auto& step = plan->steps[i];
+            if(step.buffers[0] != Buffer::DY || step.buffers[1] != Buffer::X)
+            {
+                return std::nullopt;
+            }
+            step.window = std::array<int64_t, 4>{
+                n0 * dyImage, sub.n * dyImage, n0 * xImage, sub.n * xImage};
+        }
+        if(!out)
+        {
+            out = Plan{p, *g, {}, plan->workspaces, plan->zeroDw, plan->zeroWs, plan->splitK};
+            out->steps = plan->steps;
+            helpers = plan->steps.size() - compute;
+            continue;
+        }
+        // The same workspace and helper steps as the first slice's: the slices share one
+        // accumulator and the helpers run once over it. The last slice can hold fewer images,
+        // so an instance whose workspace or helper arguments depend on N is refused here
+        // whole rather than sliced (today's implicit and tiled-cast plans depend on N in
+        // their compute steps only).
+        if(plan->steps.size() - compute != helpers
+           || plan->workspaces.size() != out->workspaces.size())
+        {
+            return std::nullopt;
+        }
+        for(size_t i = 0; i < plan->workspaces.size(); ++i)
+        {
+            const auto& a = plan->workspaces[i];
+            const auto& b = out->workspaces[i];
+            if(a.name != b.name || a.offset != b.offset || a.bytes != b.bytes)
+            {
+                return std::nullopt;
+            }
+        }
+        const auto tail = out->steps.end() - static_cast<std::ptrdiff_t>(helpers);
+        for(size_t i = 0; i < helpers; ++i)
+        {
+            const auto& a = plan->steps[compute + i];
+            const auto& b = *(tail + static_cast<std::ptrdiff_t>(i));
+            if(a.kernel != b.kernel || a.abi != b.abi || a.grid != b.grid || a.block != b.block
+               || a.buffers != b.buffers || a.values != b.values)
+            {
+                return std::nullopt;
+            }
+        }
+        const auto computeEnd = plan->steps.begin() + static_cast<std::ptrdiff_t>(compute);
+        out->steps.insert(tail, plan->steps.begin(), computeEnd);
+    }
+    return out;
 }
 
 // ---- the deterministic fallback order -----------------------------------------------

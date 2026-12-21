@@ -130,6 +130,127 @@ TEST(TestGfx950ConvWgradGeometry, PlansMatchTheAdapterOverTheCatalog)
     }
 }
 
+// A batch whose dY or X passes the i32 kernel ABI while one image fits runs as balanced
+// batch slices: each slice's compute steps over its windows of dY and X, adding into one
+// accumulator, and the helper steps once at the end.
+TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
+{
+    // 768 x 768 x 64 channels: 72 MiB per image, 28 images within the ABI.
+    const wgrad::Problem whole{32, 768, 768, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    EXPECT_FALSE(wgrad::deriveGeometry(whole));
+    ASSERT_EQ(wgrad::batchSliceImages(whole), 16);
+    // A batch that fits, or one image that does not, takes no slices.
+    auto fits = whole;
+    fits.n = 16;
+    EXPECT_EQ(wgrad::batchSliceImages(fits), std::nullopt);
+    auto one = whole;
+    one.n = 1;
+    EXPECT_EQ(wgrad::batchSliceImages(one), std::nullopt);
+    const int64_t image = int64_t{768} * 768 * 64 * 2;
+    size_t sliced = 0;
+    size_t packedAtomic = 0;
+    for(const auto& entry : catalog::catalog("fp16"))
+    {
+        if(entry.isHelper())
+        {
+            continue;
+        }
+        const auto slicePlan = wgrad::instancePlan(fits, *entry.instance);
+        const auto plan = wgrad::batchSplitPlan(whole, *entry.instance);
+        // A single-stage split-K instance (packed 16-bit atomics into dW) is never sliced.
+        if(entry.instance->implicit && wgrad::usesPacked16BitAtomic(*entry.instance->implicit))
+        {
+            EXPECT_FALSE(plan) << entry.text("instance_id");
+            ++packedAtomic;
+            continue;
+        }
+        if(!plan)
+        {
+            continue;
+        }
+        ASSERT_TRUE(slicePlan) << entry.text("instance_id");
+        ++sliced;
+        EXPECT_EQ(plan->launched.n, 32);
+        EXPECT_EQ(plan->workspaces.size(), slicePlan->workspaces.size());
+        // The slice's compute steps twice, then its helper steps once.
+        size_t compute = 0;
+        while(compute < slicePlan->steps.size()
+              && slicePlan->steps[compute].kernel == wgrad::PlanKernel::SELF)
+        {
+            ++compute;
+        }
+        ASSERT_EQ(plan->steps.size(), slicePlan->steps.size() + compute);
+        for(size_t i = 0; i < 2 * compute; ++i)
+        {
+            const auto& window = plan->steps[i].window;
+            ASSERT_TRUE(window) << i;
+            const int64_t first = i < compute ? 0 : 16;
+            EXPECT_EQ((*window)[0], first * image) << i;
+            EXPECT_EQ((*window)[1], 16 * image) << i;
+            EXPECT_EQ((*window)[2], first * image) << i;
+            EXPECT_EQ((*window)[3], 16 * image) << i;
+        }
+        for(size_t i = 2 * compute; i < plan->steps.size(); ++i)
+        {
+            EXPECT_FALSE(plan->steps[i].window) << i;
+            // A helper launches once, unwindowed: it binds neither dY nor X.
+            for(const auto buffer : plan->steps[i].buffers)
+            {
+                EXPECT_NE(buffer, wgrad::Buffer::DY) << i;
+                EXPECT_NE(buffer, wgrad::Buffer::X) << i;
+            }
+        }
+        // Only plans that add into one zeroed workspace are sliced.
+        EXPECT_TRUE(plan->zeroWs && !plan->zeroDw);
+    }
+    EXPECT_GT(sliced, 0U) << "no catalog instance runs as batch slices";
+    EXPECT_GT(packedAtomic, 0U) << "no single-stage split-K instance in the catalog";
+}
+
+// batchSliceImages sizes its slices from one image's tensorBytes: every problem past the
+// i32 ABI whose one image fits is sliced, and every slice size it returns derives. A slicer
+// whose per-image size drifts from deriveGeometry's refuses some of them and fails here.
+TEST(TestGfx950ConvWgradGeometry, EverySliceSizeDerives)
+{
+    size_t sliced = 0;
+    for(const int64_t n : {2, 3, 7, 32, 257})
+    {
+        for(const int64_t hw : {64, 255, 768, 1024})
+        {
+            for(const int64_t c : {1, 3, 64, 100, 512})
+            {
+                for(const int64_t k : {1, 64, 1000})
+                {
+                    for(const int64_t stride : {1, 2})
+                    {
+                        const wgrad::Problem p{n, hw, hw, c, k, 3, 3, stride, stride, 1, 1};
+                        auto one = p;
+                        one.n = 1;
+                        // Past the ABI as a whole while one image fits: sliced, always.
+                        const bool sliceable
+                            = !wgrad::deriveGeometry(p) && wgrad::deriveGeometry(one);
+                        const auto images = wgrad::batchSliceImages(p);
+                        EXPECT_EQ(images.has_value(), sliceable)
+                            << n << " " << hw << " " << c << " " << k << " " << stride;
+                        if(!images)
+                        {
+                            continue;
+                        }
+                        ++sliced;
+                        ASSERT_GE(*images, 1);
+                        ASSERT_LT(*images, n);
+                        auto slice = p;
+                        slice.n = *images;
+                        EXPECT_TRUE(wgrad::deriveGeometry(slice))
+                            << n << " " << hw << " " << c << " " << k << " " << stride;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(sliced, 0U);
+}
+
 TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)
 {
     ASSERT_GT(vectors::fullPlans().size(), 4U);
@@ -1203,6 +1324,47 @@ TEST(TestGfx950ConvWgradGeometry, LaunchBuffersAreCheckedBeforeAnyLaunch)
     }
     EXPECT_TRUE(wgrad::launchBuffersError(
         good, bytes, true, std::numeric_limits<uintptr_t>::max() - 31, 2048));
+}
+
+// The degree the split-K resolver runs every shipped single-stage split-K instance (packed
+// 16-bit atomics into dW) at on the shapes of
+// IntegrationGpuGfx950ConvWgrad.PackedAtomicSplitKErrorStaysWithinTheDegreeCap (its
+// longReductionProblem and stride2LongReductionProblem): at or near the cap, so the error
+// that test measures is the one the cap bounds.
+TEST(TestGfx950ConvWgradGeometry, PackedAtomicDegreeOfTheErrorCases)
+{
+    const std::array<wgrad::Problem, 2> shapes{{
+        {32, 28, 28, 16, 16, 3, 3, 1, 1, 1, 1},
+        {64, 56, 56, 16, 16, 3, 3, 2, 2, 1, 1},
+    }};
+    for(const char* dtype : {"fp16", "bf16"})
+    {
+        for(const auto& p : shapes)
+        {
+            size_t served = 0;
+            size_t atCap = 0;
+            for(const auto& entry : catalog::catalog(dtype))
+            {
+                if(entry.isHelper() || !entry.instance->implicit
+                   || !wgrad::usesPacked16BitAtomic(*entry.instance->implicit))
+                {
+                    continue;
+                }
+                const auto plan = wgrad::instancePlan(p, *entry.instance);
+                if(!plan)
+                {
+                    continue;
+                }
+                ++served;
+                EXPECT_GE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K * 3 / 4)
+                    << dtype << " " << describe(p) << " " << entry.text("instance_id");
+                EXPECT_LE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K);
+                atCap += plan->splitK == wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K ? 1 : 0;
+            }
+            EXPECT_GT(served, 0U) << dtype << " " << describe(p);
+            EXPECT_GT(atCap * 2, served) << dtype << " " << describe(p);
+        }
+    }
 }
 
 } // namespace

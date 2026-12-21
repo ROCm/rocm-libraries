@@ -477,6 +477,158 @@ protected:
         ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
+    /// A split-C instance on an NCHW Y: the fold of its fp32 partial sums, the cast and Y's
+    /// transpose run as one ConvNchwTail launch, which must give the bytes the separate fold
+    /// and transpose give. Each split_c the catalog ships for a 3x3 stride-1 non-grouped conv,
+    /// in both dtypes: Y checked against the reference, then against the same instance on an
+    /// NHWC Y (the plain fold, no tail), element for element and bit for bit.
+    void splitCFoldIntoATransposedOutputMatchesTheSeparateFold()
+    {
+        // 512 channels in 32-channel chunks leave every split whole chunks; Y's 25088 elements
+        // and up to 8 x 25088 partial sums are within the tail's limits (planTail).
+        ConvProblem problem;
+        problem.n = 1;
+        problem.c = 512;
+        problem.k = 512;
+        problem.hi = 7;
+        problem.wi = 7;
+        const int64_t pixels = problem.hi * problem.wi;
+        unsigned int seed = 91;
+        for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+        {
+            for(const int64_t splitC : {int64_t{2}, int64_t{4}, int64_t{8}})
+            {
+                SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16" : "bf16") + " split_c "
+                             + std::to_string(splitC));
+                const std::vector<KnobSetting> knobs{disableBenchmarkingKnob(),
+                                                     KnobSetting("split_c", splitC)};
+                const ScopedPluginLogCapture capture(this);
+                auto& recorder = capture.recorder();
+
+                const auto nhwc = buildGraph(dtype, problem);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*nhwc, knobs));
+                const auto nhwcKernel = selectedKernel(recorder);
+                const auto nhwcBytes = executedOutput(*nhwc, seed);
+
+                recorder.clearLogs();
+                const auto nchw = buildGraph(dtype, problem, {false, false, true});
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*nchw, knobs));
+                ASSERT_EQ(selectedKernel(recorder), nhwcKernel)
+                    << recorder.getRecordedLogsAsString();
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*nchw, dtype, seed));
+                const auto nchwBytes = executedOutput(*nchw, seed);
+
+                ASSERT_EQ(nchwBytes.size(), nhwcBytes.size());
+                size_t mismatched = 0;
+                for(int64_t k = 0; k < problem.k; ++k)
+                {
+                    for(int64_t pixel = 0; pixel < pixels; ++pixel)
+                    {
+                        // Y[0, k, pixel] in NCHW is Y[0, pixel, k] in NHWC; 2-byte elements.
+                        const auto at = static_cast<size_t>(2 * (k * pixels + pixel));
+                        const auto from = static_cast<size_t>(2 * (pixel * problem.k + k));
+                        mismatched += nchwBytes[at] != nhwcBytes[from]
+                                              || nchwBytes[at + 1] != nhwcBytes[from + 1]
+                                          ? 1
+                                          : 0;
+                    }
+                }
+                EXPECT_EQ(mismatched, 0U)
+                    << "elements of the fused tail differ from the separate fold";
+                ++seed;
+            }
+        }
+    }
+
+    /// A filter covering its whole unpadded NCHW X (H = Y, W = X) is planned as a 1x1 conv on
+    /// C * H * W channels over the same bytes (conv_aot::fullWindowView), which changes the
+    /// problem the kernels compute. On NCHW X, W and Y, dense and grouped, at stride 1 and 2
+    /// (the view sets the stride to 1), on C * H * W = 147 (only width-1 loads) and on
+    /// C * H * W = 50176: Y checked against the reference, and the plan checked to be the view's,
+    /// with the kernel and workspace (no NHWC copies) of the explicit 1x1 graph.
+    void aFullWindowConvRunsAsAOneByOneConv()
+    {
+        struct Case
+        {
+            const char* name;
+            ConvProblem problem;
+        };
+        const std::vector<Case> cases{
+            {"dense 7x7", {2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+            {"dense 5x5 stride 2", {2, 16, 32, 5, 5, 5, 5, 2, 2, 0, 0, 1, 1, 1}},
+            {"grouped G4 3x3", {2, 32, 64, 3, 3, 3, 3, 1, 1, 0, 0, 1, 1, 4}},
+            {"C3 7x7", {2, 3, 16, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+            {"C256 14x14", {2, 256, 32, 14, 14, 14, 14, 1, 1, 0, 0, 1, 1, 1}},
+        };
+        unsigned int seed = 131;
+        for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+        {
+            for(const auto& testCase : cases)
+            {
+                SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16 " : "bf16 ")
+                             + testCase.name);
+                const auto& p = testCase.problem;
+                ConvProblem view = p;
+                view.c = p.c * p.hi * p.wi;
+                view.k = p.k;
+                view.hi = view.wi = view.y = view.x = 1;
+                view.strideH = view.strideW = 1;
+                const ScopedPluginLogCapture capture(this);
+                auto& recorder = capture.recorder();
+
+                const auto pointwise = buildGraph(dtype, view);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*pointwise, {disableBenchmarkingKnob()}));
+                const auto pointwiseKernel = selectedKernel(recorder);
+                const auto pointwiseWorkspace = _workspaceSize;
+
+                recorder.clearLogs();
+                const auto graph = buildGraph(dtype, p, {true, true, true});
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+                EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
+                    << recorder.getRecordedLogsAsString();
+                EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
+            }
+        }
+    }
+
+    /// Y of @p graph after one execute on X and W drawn from @p seed, as host bytes in the
+    /// graph's own layout, run on the plan's workspace size.
+    std::vector<unsigned char> executedOutput(Graph& graph, unsigned int seed)
+    {
+        auto [serialized, serializationError] = graph.to_binary();
+        EXPECT_TRUE(serializationError.is_good()) << serializationError.get_message();
+        const auto wrapper
+            = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+                serialized.data(), serialized.size());
+        GraphTensorBundle gpu(wrapper.getTensorMap());
+        for(const auto uid : {int64_t{1}, int64_t{2}})
+        {
+            gpu.randomizeTensor(uid, -1.0F, 1.0F, seed + static_cast<unsigned int>(uid));
+        }
+        gpu.getTensor(3).fillWithSentinelValue();
+        auto buffers = gpu.toDeviceVariantPack();
+        void* workspace = nullptr;
+        if(_workspaceSize > 0)
+        {
+            EXPECT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize)), hipSuccess);
+            // Poisoned: a fold that read a slab before every split wrote it would show.
+            EXPECT_EQ(hipMemset(workspace, 0x7B, static_cast<size_t>(_workspaceSize)), hipSuccess);
+        }
+        const auto result = graph.execute(_handle, buffers, workspace);
+        EXPECT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+        if(workspace != nullptr)
+        {
+            EXPECT_EQ(hipFree(workspace), hipSuccess);
+        }
+        EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        const auto& y = gpu.getTensor(3);
+        std::vector<unsigned char> bytes(y.elementSpace() * y.elementSize());
+        EXPECT_EQ(hipMemcpy(bytes.data(), buffers.at(3), bytes.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+        return bytes;
+    }
+
     std::filesystem::path winnerShardPath() const
     {
         return integration::winnerShardPath(engineName(), _arch);

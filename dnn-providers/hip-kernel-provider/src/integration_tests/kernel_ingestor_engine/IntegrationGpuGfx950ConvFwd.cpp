@@ -3,6 +3,8 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -395,6 +397,20 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsMatchCpuReference)
 TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOverlappingWorkspace)
 {
     nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
+}
+
+// The fused NCHW tail of a split-C fold gives the separate fold's bytes
+// (IntegrationGpuConvFwdAotBase::splitCFoldIntoATransposedOutputMatchesTheSeparateFold).
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
+{
+    splitCFoldIntoATransposedOutputMatchesTheSeparateFold();
+}
+
+// A full-window NCHW conv runs as its 1x1 view
+// (IntegrationGpuConvFwdAotBase::aFullWindowConvRunsAsAOneByOneConv).
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    aFullWindowConvRunsAsAOneByOneConv();
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT

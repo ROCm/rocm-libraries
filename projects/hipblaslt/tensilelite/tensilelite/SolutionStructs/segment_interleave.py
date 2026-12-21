@@ -14,15 +14,15 @@ Without TDMSplit: component order
 --------------------------------
 The ordinary order in one buffer is [A0][A1][B0][B1]. Interleaving uses:
 
-  MIWaveGroup  Required vector width  Component order
-  [2,2]        VWA == WaveTileA*       [A0][B0][A1][B1], if B reads fit each component
-                                      [A0][B whole][A1], if B reads cross components
+  MIWaveGroup  Required vector width   Component order
+  [2,2]        WaveTileA % VWA == 0    [A0][B0][A1][B1], if B reads fit each component
+                                       [A0][B whole][A1], if B reads cross components
   [4,1]        VWA == WaveTileA        [A0][B whole][A1]
   [1,4]        VWB == WaveTileB        [B0][A whole][B1]
 
-* _WaveTileContiguousA assigns one M half per wave, with consecutive A rows
-  across lanes. Solution derives it for gfx1250 non-TDMSplit [2,2] interleave when
-  final VWA < WaveTileA; it is not a tuning input.
+For [2,2], mode 1 and auto can select _WaveTileContiguousA (one M half per wave)
+when VWA < WaveTileA. Mode 2 uses _WaveTileContiguousB (one N half per wave)
+and requires VWB < WaveTileB and one or an even number of A vector groups.
 
 For [2,2], B stays whole when splitting it would make a read cross a component
 boundary; an odd WaveTileB can cause this. For [4,1]/[1,4], only the operand
@@ -34,7 +34,7 @@ The component sizes and LDS base determine which of two layouts applies:
 
   Needs a gap to reach another segment ("aligned"):
     Insert a gap before component 1 to reach a 64 KiB boundary. Buffers are
-    paired with _WaveTileContiguousA; otherwise ping/pong remain separate.
+    paired with WTCA or WTCB. Otherwise ping/pong remain separate.
 
   Packed order already reaches another segment ("tight"):
     Place each group's ping/pong copies together:
@@ -55,8 +55,7 @@ StreamK and Persistent DataParallel use paired placement when supported and keep
 separate ping/pong blocks otherwise, including when prefetching across persistent
 tiles. Persistent MX kernels with shadow init keep separate blocks to avoid extra
 SGPRs (see persistent_keeps_unpaired()).
-For WTCA, unpaired fallback is rejected in forced mode; auto instead selects
-an ordinary solution with interleave and WTCA off.
+WTCA and WTCB require paired buffers. Auto falls back to mode 0 if WTCA cannot pair.
 
 Without MXSA M splitting, buffer placement for both MX scales is:
   With supported pairing:
@@ -319,6 +318,8 @@ def _b_readable(state):
     # single ds_load straddles the component boundary. WaveTileB=7 -> 112 % 32 != 0 -> False.
     if b_rotate_mid_group(state):
         return True
+    if state.get("_WaveTileContiguousB"):
+        return True  # Each wave stays inside one N-half, including odd WaveTileB.
     numComp = num_components(state)
     if wave_tile_span(state, "B") >= state["MacroTile1"] // numComp:
         return True
@@ -331,7 +332,7 @@ def _vidx_cols(state, tc):
     return wave_tile_span(state, tc) * _wactive(state, tc)
 
 def _vidx_groups_fit_components(state, tc):
-    # One wave along tc's dim reads every column: each vIdx group must sit inside one component.
+    # Each vIdx group must sit inside one component.
     compCols = (state["MacroTile0"] if tc == "A" else state["MacroTile1"]) // num_components(state)
     vIdxCols = _vidx_cols(state, tc)
     return vIdxCols > 0 and compCols % vIdxCols == 0
@@ -343,9 +344,9 @@ def read_immediate_component_reach(state, tc):
     MIWaveGroupShape). 0 when the component jump rides the address register instead.
     """
     o = state.get("LDSSegInterleaveOffsets") or {}
-    if state.get("LDSSegmentInterleave") != 1 or not o.get("footprintPacked"):
+    if state.get("LDSSegmentInterleave") not in (1, 2) or not o.get("footprintPacked"):
         return 0
-    if o.get("aBaseline" if tc == "A" else "bBaseline") or (tc == "A" and state.get("_WaveTileContiguousA")):
+    if o.get("aBaseline" if tc == "A" else "bBaseline") or state.get("_WaveTileContiguous" + tc):
         return 0
     if o.get("portSplit" + tc) or (o.get("componentSplit") and o.get("activeTC") == tc):
         return 0
@@ -525,14 +526,9 @@ def _evaluate_brotate_1x4(state):
 
 def evaluate(state):
     pt = state["ProblemType"]
-    # Tri-state knob: -1 = auto (default), 0 = force baseline, 1 = force on where applicable.
-    # Auto takes only the no-trade-off tight branch; the LDS-growing aligned branch needs 1.
     mode = state.get("LDSSegmentInterleave", -1)
     if mode == 0:                                              return _no("parameter off")
-    # Swizzled operands interleave: the TDM write already places component c at ldsBase + c*writeStrideBytes,
-    # and the swizzle read stashes segWaveByteOff (lraTileAssignmentSwizzledTDM) for either operand. Swizzle-A
-    # is always the coarse case (A must span its component, see below); swizzle-B is validated for the tight
-    # MIWaveGroup=[2,2] symmetric case, gated below.
+    # Swizzled reads select the component by wave (segWaveByteOff) or by vIdx.
     _swzB = bool(pt.get("SwizzleTensorB"))
     if tuple(state.get("ISA", ()))[:2] != (12, 5):             return _no("not gfx1250")
     if not (state.get("enableTDMA") and state.get("enableTDMB") and state["NumWaves"] > 1):
@@ -588,16 +584,18 @@ def evaluate(state):
     if [wgM, wgN] != [2, 2] and not bRotate41:
         return _no("MIWaveGroup unsupported")
 
-    # [2,2]: A uses adjacent rows, coarse tiles, or TDMSplit port-split tiles.
+    # WTCB keeps A interleaved, so each A vIdx group must fit in one M half.
     _portSplit = _port_split_a(state)
-    if not (_coarse(state, "A") or _portSplit or state.get("_WaveTileContiguousA")):               return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
+    if not (_coarse(state, "A") or _portSplit or state.get("_WaveTileContiguousA")
+            or (state.get("_WaveTileContiguousB") and _vidx_groups_fit_components(state, "A"))):
+        return _no("A: VWA must be WaveTileA, or WaveTileA/2 with TDMSplit")
     # Swizzle-B: either B spans its whole LDS component (the read's wtid0*strideWaveN term is a pure
     # REPLACE by wtid0*writeStrideBytes), or the vIdx groups split evenly over the components (the read
     # adds the component jump per vIdx, like the normal reader). portSplit needs TDMSplit; defer.
     if _swzB:
         if _portSplit:                                        return _no("swizzle-B LSI: portSplit (TDMSplit) path unsupported")
         _compColsB = state["MacroTile1"] // num_components(state)
-        if wave_tile_span(state, "B") < _compColsB:   # B's whole tile (a stacked 32-row one included)
+        if not state.get("_WaveTileContiguousB") and wave_tile_span(state, "B") < _compColsB:
             _compNO = _compColsB // state["MatrixInstN"]
             if _compNO % (state["VectorWidthB"] * state["MIWaveGroup"][1]) != 0:
                 return _no("swizzle-B LSI: a vIdx group straddles an LDS component (MIWaveTile[1]/VectorWidthB must be even)")
@@ -606,12 +604,12 @@ def evaluate(state):
     if _swzB and bWhole:                                      return _no("swizzle-B LSI: B-not-readable (bcontig) path unsupported")
     offsets, end, aligned = _component_offsets(state, bWhole, _portSplit)
     if aligned:
-        # Auto retains its existing rule: segment gaps require an explicit request.
         if (state.get("PrefetchGlobalRead") != 2
                 and (state.get("TDMSplit") or state.get("PrefetchGlobalRead") != 1)):
             reason = "bcontig: aligned layout needs" if bWhole else "aligned: needs"
             return _no(reason + " PGR=2 with TDMSplit, otherwise PGR=1 or 2")
-        if mode == -1:
+        # WTCA pairing can absorb the gap. Auto checks the final LDS usage.
+        if mode == -1 and not state.get("_WaveTileContiguousA"):
             return _no("auto: skip aligned (LDS growth)")
     if bWhole:
         reason = "bcontig-aligned" if aligned else "bcontig"
@@ -619,6 +617,50 @@ def evaluate(state):
         reason = "aligned" if aligned else "tight"
     return {"applicable": True, "aligned": aligned, "offsets": offsets,
             "blockSpan": end if aligned else 0, "reason": reason}
+
+
+def contiguous_mi_supported(state):
+    """Matrix instruction shapes supported by contiguous A and B waves."""
+    rectangular = (16, 32) if state["SourceSwap"] else (32, 16)
+    return ((state["MatrixInstM"], state["MatrixInstN"]) in ((16, 16), rectangular)
+            and state["MatrixInstBM"] == state["MatrixInstBN"] == 1)
+
+
+def b_contiguous_reason(state):
+    """Support boundary of N-first waves with contiguous B and split A/B LDS."""
+    pt = state["ProblemType"]
+    if tuple(state["ISA"]) != (12, 5, 0):
+        return "B-priority requires gfx1250"
+    if not state["EnableMatrixInstruction"]:
+        return "B-priority requires matrix instructions"
+    if (list(state["MIWaveGroup"]) != [2, 2] or state["NumWaves"] != 4
+            or state["WavefrontSize"] != 32 or state.get("LocalSplitU", 1) != 1):
+        return "B-priority requires MIWaveGroup [2,2], four wave32 waves and LocalSplitU=1"
+    if TDMSplit.any_split(state):
+        return "B-priority does not support TDMSplit"
+    wta, vwa = state["MIWaveTile"][0], state["VectorWidthA"]
+    if wta != vwa and wta % (2 * vwa) != 0:
+        return ("B-priority requires one or an even number of A vector groups "
+                f"(MIWaveTile[0]={wta}, VectorWidthA={vwa})")
+    if state["MIWaveTile"][1] <= state["VectorWidthB"]:
+        return "B-priority requires VectorWidthB < MIWaveTile[1]"
+    if not contiguous_mi_supported(state):
+        return "B-priority requires 16x16 or SourceSwap-compatible rectangular WMMA with BM=BN=1"
+    if state["TDMInst"] != 3:
+        return "B-priority requires TDMInst=3"
+    for tc in ("A", "B"):
+        if pt.get("MXBlock" + tc) and (state.get("MXScaleFormat") != "InMemorySwizzle"
+                                     or state.get("DirectToVgprMXS" + tc)):
+            return "B-priority requires MX scales loaded through TDM"
+    if pt.get("MXBlockB") and pt.get("MXBlockFreeB", 1) != 1:
+        return "B-priority requires 1D B scales"
+    if isPersistent(state) and (state.get("PrefetchAcrossPersistent") or persistent_keeps_unpaired(state)):
+        return "B-priority persistent execution requires paired LDS buffers"
+    for key in ("TDMFuse", "LDSSegmentBRotate", "LDSTrInst",
+                "UseSubtileImpl"):
+        if state.get(key, 0) > 0:
+            return "B-priority does not support %s" % key
+    return None
 
 
 def b_rotate_reason(state):
@@ -722,7 +764,7 @@ def b_rotate_reason(state):
 
 def paired_buffer_reason(state):
     """Limit general pairing to the existing two-buffer TDM emit path."""
-    if state.get("LDSSegmentInterleave") != 1:
+    if state.get("LDSSegmentInterleave") not in (1, 2):
         return "segment interleave is not active"
     if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
         return "needs two LDS buffers"
@@ -845,14 +887,15 @@ def paired_buffer_offsets(state, isolate_operands=False):
     offsets["pairedBuffers"] = True
     offsets["pairedUsedBytes"] = end
     offsets["pairedOperandIsolation"] = isolate_operands
-    # Narrow [2,2] B reads reach both components through DS immediates. Reserve
-    # only reachable 64 KiB windows, rather than allocating registers for gaps.
+    # WTCB selects the component in the base address. Only interleaved B
+    # needs DS offset windows for both components.
     if state.get("LDSSegmentBRotate"):
         # B rotation uses two logical halves, not the ordinary physical windows.
         offsets.pop("readAddressWindowsB", None)
     elif not shared and state["MIWaveGroup"] == [2, 2] and not _coarse(state, "B"):
         windows = set(range((fOther - 1)//SEG + 1))
-        windows.update(range(stride//SEG, (stride + fOther - 1)//SEG + 1))
+        if not state.get("_WaveTileContiguousB"):
+            windows.update(range(stride//SEG, (stride + fOther - 1)//SEG + 1))
         offsets["readAddressWindowsB"] = sorted(windows)
     return offsets if offsets["pairedUsedBytes"] <= state["MaxLDS"] else None
 

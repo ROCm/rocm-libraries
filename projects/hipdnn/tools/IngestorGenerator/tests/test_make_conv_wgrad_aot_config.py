@@ -59,8 +59,15 @@ def _rocke():
             os.environ["ROCKE_LLVM_FLAVOR"] = flavor
 
 
+def _is_helper_pack(path) -> bool:
+    """A pack of the bundle's own HIP helpers (the NCHW transposes): written by hand
+    beside the generated rocKE packs, not by this tool."""
+    kernels = json.loads(path.read_text())["kernelDescriptors"]
+    return all(kernel["kernel_source"]["kind"] == "hip" for kernel in kernels)
+
+
 def _kdps() -> list:
-    paths = sorted(_BUNDLE.glob("*.kdp.json"))
+    paths = [p for p in sorted(_BUNDLE.glob("*.kdp.json")) if not _is_helper_pack(p)]
     assert paths, _BUNDLE
     return paths
 

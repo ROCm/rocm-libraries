@@ -247,6 +247,35 @@ TEST(TestGfx942ConvDgradGraphMatcher, EachEngineMatchesItsOwnArchitectureOnly)
     EXPECT_TRUE(matchesGraph(GFX942_CONV_DGRAD_AOT, variant.context()));
 }
 
+// The full-window view (a filter covering its whole unpadded NCHW dX planned as a 1x1 conv
+// on C * H * W channels) reads the same bytes as the conv given, so it runs only the gfx942
+// 1x1 kernels the engine already serves on NHWC operands, and saves the transposes: gfx942
+// takes it as gfx950 does (TestGfx950ConvDgradMatchers.cpp pins the grouped case).
+TEST(TestGfx942ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    DgradShape shape;
+    shape.c = 16;
+    shape.k = 64;
+    shape.h = shape.w = shape.y = shape.x = 5;
+    shape.pH = shape.pW = 0;
+    auto spec = graphSpec(shape);
+    for(auto& tensor : spec.tensors)
+    {
+        const auto& dims = tensor.dims;
+        tensor.strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
+    }
+    const GraphFixture fixture(buildGraph(spec), deviceProperties());
+    const auto bound = matchesGraph(GFX942_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    const auto values = std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)));
+    ASSERT_EQ(values.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(values.begin() + 3, values.begin() + 17)),
+              (std::vector<int64_t>{2, 16 * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    // Every operand reads as NHWC: no transposes.
+    EXPECT_EQ((std::vector<int64_t>(values.begin() + 18, values.end())),
+              (std::vector<int64_t>{0, 0, 0}));
+}
+
 TEST(TestGfx942ConvDgradGraphMatcher, RefusesWhatTheSharedGraphContractRefuses)
 {
     // A sample of the contract TestGfx950ConvDgradMatchers.cpp pins case by case: the

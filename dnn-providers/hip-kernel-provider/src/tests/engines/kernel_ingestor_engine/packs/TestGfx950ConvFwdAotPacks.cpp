@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx950"
-constexpr std::array<const char*, 17> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 19> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_fwd_aot_bf16_compv3_plain",
     "hipkernel:gfx950_conv_fwd_aot_bf16_compv3_unroll",
     "hipkernel:gfx950_conv_fwd_aot_bf16_compv4_plain",
@@ -88,9 +88,11 @@ constexpr std::array<const char*, 17> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_fwd_aot_fp16_direct_split",
     "hipkernel:gfx950_conv_fwd_aot_fp16_mem_plain",
     "hipkernel:gfx950_conv_fwd_aot_fp16_mem_unroll",
+    "hipkernel:gfx950_conv_fwd_aot_nchw_prep",
+    "hipkernel:gfx950_conv_fwd_aot_nchw_tail",
     "hipkernel:gfx950_conv_fwd_aot_nchw_transpose",
 };
-constexpr std::array<const char*, 478> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 482> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_bf16_005b3ee28a8ebf9fb5b142e3235adbeecc088b86",
     "gfx950_conv_fwd_aot_bf16_0269ba8b90961533d2fe08f6f42b9e8030e6fdfb",
     "gfx950_conv_fwd_aot_bf16_041bbc5439b2be172a1169dff3980fad8e1268b0",
@@ -393,6 +395,8 @@ constexpr std::array<const char*, 478> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_merged_fp16_9743904ff8965d0695494aaae31d6ebbbde3bf0c",
     "gfx950_conv_fwd_aot_merged_fp16_a2a0ea0fda6761889f11182626fdb6e191686a1c",
     "gfx950_conv_fwd_aot_merged_fp16_e55104b7e2ed8d293197fe9e2765a2d8cb362502",
+    "gfx950_conv_fwd_aot_nchw_prep",
+    "gfx950_conv_fwd_aot_nchw_tail",
     "gfx950_conv_fwd_aot_nchw_transpose_narrow_cols_v1",
     "gfx950_conv_fwd_aot_nchw_transpose_narrow_cols_v2",
     "gfx950_conv_fwd_aot_nchw_transpose_narrow_cols_v4",
@@ -401,6 +405,8 @@ constexpr std::array<const char*, 478> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_fwd_aot_nchw_transpose_narrow_rows_v2",
     "gfx950_conv_fwd_aot_nchw_transpose_narrow_rows_v4",
     "gfx950_conv_fwd_aot_nchw_transpose_narrow_rows_v8",
+    "gfx950_conv_fwd_aot_nchw_transpose_u8",
+    "gfx950_conv_fwd_aot_nchw_transpose_u8_tall",
     "gfx950_conv_fwd_aot_nchw_transpose_v1",
     "gfx950_conv_fwd_aot_nchw_transpose_v2",
     "gfx950_conv_fwd_aot_nchw_transpose_v4",
