@@ -301,17 +301,15 @@ BucketKey(const std::string& device_name, conv::Direction direction, miopenDataT
            "|" + DataTypeName(data_type);
 }
 
-// ConvHipConv on gfx1250, every direction: the model retrained on hipconv v0.5 configs was trained
-// on gfx950 data only and has no gfx1250 buckets, and no model has been checked on gfx1250
-// hardware.
+// ConvHipConv on every architecture and direction: it runs hipconv's top-ranked config.
 //
-// Gated here, rather than by dropping the gfx1250 buckets from lgbm_pcfg.bin, so enabling them is
+// Gated here, rather than by dropping the ConvHipConv model from lgbm_pcfg.bin, so enabling it is
 // a one-line change.
 bool HeldOutOfPicker(const std::string& solver_name,
-                     const std::string& gfx_id,
+                     const std::string& /*gfx_id*/,
                      conv::Direction /*direction*/)
 {
-    return solver_name == "ConvHipConv" && gfx_id.starts_with("gfx1250");
+    return solver_name == "ConvHipConv";
 }
 
 // ConvHipConv on gfx950, backward weights: the pick is used only when its score exceeds the
