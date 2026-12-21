@@ -411,13 +411,17 @@ check.
 
 `build_contract(prog)` in `Lowering/gir/frame_contract.py` projects the
 contract from the CFG, `EdgeAttr`, `TripDomains`, and the shared accesses. It
+returns a `ProgramFrame`: the `FrameContract` for StinkyTofu, and the actions,
+accesses and per-trip advances that the emitter and the `.gir` text read. It
 has no GIR CFG topology in its output.
 
 - It does not make a guard from a block role or a label.
 - It refuses a branch arm on a later edge when no trip of that arm can take
   the edge and still reach an exit (`TripDomains.live`).
-- `install_frame_contract(prog, stModule)` installs the contract as a struct.
-  Production uses only this call.
+- `install_frame_contract(prog, stModule)` installs the contract as a struct
+  through `install_contract`. That helper and the `FrameContract` type live in
+  `Lowering/gir/st_contract.py`, and a recorded legacy kernel's contract uses
+  both. Production uses only this call.
 
 The record layout, the `.stir` text, and the StinkyTofu use of the contract are
 in

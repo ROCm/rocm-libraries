@@ -751,18 +751,19 @@ def test_three_copy_frame_contract_has_backedge_incoming_and_guard_requirements(
 
     plans = plan_program(prog)
     anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
-    contract = build_contract(prog)
-    backedge = [edge for edge in contract.edges
+    frame = build_contract(prog)
+    contract = frame.contract
+    backedge = [edge for edge in contract.incomings
                 if edge.relative
                 and edge.src == anchors["steady2"] and edge.dst == anchors["steady"]]
     assert backedge
     assert all((contract.generations[edge.gen].ring,
                 contract.generations[edge.gen].entry,
-                contract.generations[edge.gen].advance) == (2, 0, 1)
+                frame.advances[edge.gen]) == (2, 0, 1)
                for edge in backedge)
     # Every unrolled-copy transition advances the buffer frame by one.
     for source, destination in (("steady", "steady1"), ("steady1", "steady2")):
-        incoming = [edge for edge in contract.edges
+        incoming = [edge for edge in contract.incomings
                     if edge.relative and edge.src == anchors[source]
                     and edge.dst == anchors[destination]]
         assert incoming
@@ -773,7 +774,7 @@ def test_three_copy_frame_contract_has_backedge_incoming_and_guard_requirements(
     # -- they are back where they started every two copies -- so the finite frame graph would
     # alias the two, and a fence that has to tell them apart has no state to name.
     chain = [gen for gen, fact in contract.generations.items()
-             if (fact.ring, fact.entry, fact.advance) == (4, 0, 0)]
+             if (fact.ring, fact.entry, frame.advances.get(gen, 0)) == (4, 0, 0)]
     assert len(chain) == 1
     assert chain[0] not in {gen.id for gen in prog.gens.values()}
     required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
@@ -782,13 +783,50 @@ def test_three_copy_frame_contract_has_backedge_incoming_and_guard_requirements(
             (("steady1", "steady2"), 3, (2,)),
             (("steady2", "steady"), 1, (3,))):
         assert any(edge.value == value and not edge.relative
-                   for edge in contract.edges
+                   for edge in contract.incomings
                    if edge.gen == chain[0] and edge.src == anchors[source]
                    and edge.dst == anchors[destination])
         assert required[(anchors[destination], anchors[source], chain[0])] == allowed
     assert {
         gen.id for gen in prog.gens.values()
     } <= set(contract.generations)
+
+
+class _Contract:
+    """The calls `install_frame_contract` makes on a GirFrameContract."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda **fields: self.calls.append((name, fields))
+
+
+def test_install_frame_contract_hands_stinkytofu_generations_incomings_and_requirements(
+        monkeypatch):
+    import types
+    import rocisa
+    from tensilelite.Lowering.gir import frame_contract
+    from tensilelite.Lowering.gir.frame_contract import ProgramFrame
+    from tensilelite.Lowering.gir.st_contract import FrameContract, Generation, Incoming, Requires
+
+    built = ProgramFrame(FrameContract(
+        generations={2: Generation(2, ring=4), 0: Generation(0, ring=2, entry=1)},
+        incomings=[Incoming(dst=5, src=3, gen=0, value=1, relative=True),
+                   Incoming(dst=3, src=5, gen=2, value=3, relative=False)],
+        requires=[Requires(dst=3, src=5, gen=2, values=(0, 1))]), advances={0: 1})
+    monkeypatch.setattr(frame_contract, "build_contract", lambda prog: built)
+    monkeypatch.setattr(rocisa, "GirFrameContract", _Contract)
+    installed = []
+    assert frame_contract.install_frame_contract(
+        None, types.SimpleNamespace(setGirFrameContract=installed.append)) is built
+    [contract] = installed
+    assert contract.calls == [
+        ("addGeneration", {"id": 0, "ring": 2, "entry": 1}),
+        ("addGeneration", {"id": 2, "ring": 4, "entry": 0}),
+        ("addIncoming", {"dst": 5, "src": 3, "gen": 0, "value": 1, "relative": True}),
+        ("addIncoming", {"dst": 3, "src": 5, "gen": 2, "value": 3, "relative": False}),
+        ("addRequires", {"dst": 3, "src": 5, "gen": 2, "values": [0, 1]})]
 
 
 def _ring3_chain_kernel(valloc_a, valloc_b):
@@ -877,7 +915,8 @@ def test_unrolled_body_gets_a_control_state_its_buffers_cannot_carry(
 
     plans = plan_program(prog)
     anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
-    contract = build_contract(prog)
+    frame = build_contract(prog)
+    contract = frame.contract
     extra = {gen_id: fact for gen_id, fact in contract.generations.items()
              if gen_id not in {gen.id for gen in prog.gens.values()}}
     # The branch has two arms, so its guard rings over them plus `undecided`.
@@ -886,12 +925,12 @@ def test_unrolled_body_gets_a_control_state_its_buffers_cannot_carry(
     assert len(extra) == 1 + bool(chain)
 
     edges = {(edge.src, edge.dst, edge.gen): (edge.value, edge.relative)
-             for edge in contract.edges}
+             for edge in contract.incomings}
     required = {(need.src, need.dst, need.gen): tuple(need.values)
                 for need in contract.requires}
     if chain:
         chain_gen = next(gen_id for gen_id in extra if gen_id != guards[0])
-        assert (extra[chain_gen].ring, extra[chain_gen].entry, extra[chain_gen].advance) \
+        assert (extra[chain_gen].ring, extra[chain_gen].entry, frame.advances.get(chain_gen, 0)) \
             == (len(chain) + 1, 0, 0)
         # Entering is state 0 and wrapping is state 1; the copies take the rest, in order.
         walk = [("prologue_join", chain[0], 0, (0,))]
@@ -941,7 +980,8 @@ def wide_mi_facts(mx_block, valloc_a, rotate):
     prog = build_gir(theta)
     depths = BufferDepths(theta)
     plans = plan_program(prog)
-    contract = build_contract(prog)
+    frame = build_contract(prog)
+    contract = frame.contract
     anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
     block_of = {action: label for label, action in anchors.items()}
     return {
@@ -960,18 +1000,18 @@ def wide_mi_facts(mx_block, valloc_a, rotate):
         "blocks": list(prog.blocks),
         "kinds": {label: dict(collections.Counter(action.kind for action in actions))
                   for label, actions in plans.items()},
-        "generations": {gen.id: [gen.ring, gen.entry, gen.advance]
+        "generations": {gen.id: [gen.ring, gen.entry, frame.advances.get(gen.id, 0)]
                         for gen in contract.generations.values()},
         "plan": {label: [len(actions),
                          _digest([[action.kind, _canon(action.at)] for action in actions])]
                  for label, actions in plans.items()},
-        "accesses": [len(contract.accesses),
+        "accesses": [len(frame.accesses),
                      _digest(sorted(
                          [access.action, access.is_write, access.operand, access.ring,
                           access.gen, access.gdelta, access.absolute, access.cross_agent]
-                         for access in contract.accesses))],
+                         for access in frame.accesses))],
         "edges": sorted([block_of.get(edge.src, edge.src), block_of.get(edge.dst, edge.dst),
-                         edge.gen, edge.value, edge.relative] for edge in contract.edges),
+                         edge.gen, edge.value, edge.relative] for edge in contract.incomings),
         "requires": sorted([block_of.get(need.src, need.src), block_of.get(need.dst, need.dst),
                             need.gen, list(need.values)] for need in contract.requires),
     }
@@ -1262,11 +1302,11 @@ def test_deep_b_ring_keeps_full_plr_and_a_complete_three_copy_frame(vg, va, plr)
 
     emitted = plan_program(prog)
     anchors = {label: emitted[label][0].action_id for label in chain}
-    contract = build_contract(prog)
-    backedge = [edge for edge in contract.edges
+    contract = build_contract(prog).contract
+    backedge = [edge for edge in contract.incomings
                 if edge.relative
                 and edge.src == anchors["steady2"] and edge.dst == anchors["steady"]]
-    incoming = [edge for edge in contract.edges
+    incoming = [edge for edge in contract.incomings
                 if not edge.relative and edge.dst == anchors["steady"]
                 and edge.gen in {item.gen for item in backedge}]
     # By gen, not by count: the loop head has one entry arm per guard case, so a pinned
@@ -1274,7 +1314,7 @@ def test_deep_b_ring_keeps_full_plr_and_a_complete_three_copy_frame(vg, va, plr)
     assert backedge and {edge.gen for edge in incoming} == {edge.gen for edge in backedge}
     contract_edges = {
         (edge.src, edge.dst)
-        for edge in contract.edges
+        for edge in contract.incomings
         if edge.relative
     }
     assert {(anchors["steady"], anchors["steady1"]),
@@ -1619,11 +1659,11 @@ def test_tdmsplit_consuming_vg_still_builds_the_three_copy_ring(wio, half_plr):
     plans = plan_program(prog)
     anchors = {label: actions[0].action_id
                for label, actions in plans.items() if actions}
-    contract = build_contract(prog)
+    contract = build_contract(prog).contract
     assert any(edge.relative
                and edge.src == anchors["steady2"]
                and edge.dst == anchors["steady"]
-               for edge in contract.edges)
+               for edge in contract.incomings)
     assert contract.requires
 
 
@@ -1901,21 +1941,21 @@ def test_frame_contract_drops_dead_buffer_edges_into_compute_only_drain():
     program = build_gir(adapter.params_to_theta(_kernel_to_params(k)))
     plans = plan_program(program)
     drain = plans["drain0"][0].action_id
-    contract = build_contract(program)
+    frame = build_contract(program)
     buffer_gens = {gen.id for gen in program.gens.values()}
 
     assert not any(
         access.gen in buffer_gens
-        for access in contract.accesses
-        if contract.actions[access.action].anchor == drain
+        for access in frame.accesses
+        if frame.actions[access.action].anchor == drain
     )
     assert not any(
         edge.dst == drain and edge.gen in buffer_gens
-        for edge in contract.edges
+        for edge in frame.contract.incomings
     )
     assert any(
         edge.dst == drain and edge.gen not in buffer_gens
-        for edge in contract.edges
+        for edge in frame.contract.incomings
     )
 
 
@@ -1932,9 +1972,9 @@ def test_emit_plan_uses_the_frame_contract_basis_for_drain_generations():
         for action in actions
         if "gen" in action.at
     }
-    contract = build_contract(program)
+    frame = build_contract(program)
     checked = 0
-    for access in contract.accesses:
+    for access in frame.accesses:
         action = drain_actions.get(access.action)
         if action is None or access.gen < 0:
             continue
@@ -2024,9 +2064,10 @@ def test_frame_contract_keeps_three_folded_main_loop_exit_frames():
         anchors["drain0"]: 3,
     }
 
-    contract = build_contract(prog)
+    frame = build_contract(prog)
+    contract = frame.contract
     assignments = {}
-    for edge in contract.edges:
+    for edge in contract.incomings:
         if edge.relative or edge.src != source or edge.dst not in destinations:
             continue
         assignments.setdefault(edge.gen, {})[edge.dst] = edge.value
@@ -2035,7 +2076,7 @@ def test_frame_contract_keeps_three_folded_main_loop_exit_frames():
     assert len(guards) == 1, assignments
     guard_gen = guards[0][0]
     generation = contract.generations[guard_gen]
-    assert (generation.ring, generation.entry, generation.advance) == (4, 0, 0)
+    assert (generation.ring, generation.entry, frame.advances.get(guard_gen, 0)) == (4, 0, 0)
 
     required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
     assert required[(anchors["drain1"], anchors["prologue_join"], guard_gen)] == (0, 1)
@@ -2062,14 +2103,14 @@ def test_split_prefetch_guard_anchors_empty_prologue_join():
     anchors = {label: actions[0].action_id for label, actions in plans.items() if actions}
     assert "prologue_join" in anchors
 
-    contract = build_contract(prog)
+    contract = build_contract(prog).contract
     keys = [(need.dst, need.src, need.gen) for need in contract.requires]
     assert len(keys) == len(set(keys)), "forwarding across prologue_join produced duplicate requires"
 
     peel_guard = next(
-        edge.gen for edge in contract.edges
-        if not edge.relative and edge.src == anchors["prologue"]
-        and edge.dst == anchors["prefetch_peel"]
+        incoming.gen for incoming in contract.incomings
+        if not incoming.relative and incoming.src == anchors["prologue"]
+        and incoming.dst == anchors["prefetch_peel"]
     )
     required = {(need.dst, need.src, need.gen): need.values for need in contract.requires}
     assert required[(anchors["prologue_join"], anchors["prefetch_peel"], peel_guard)] == (2,)
@@ -2697,7 +2738,7 @@ def test_program_injection_runs_loopir_and_gir_through_production_pipeline():
         verify=True,
     )
     assert not check_plan(gir)
-    assert build_contract(gir).generations
+    assert build_contract(gir).contract.generations
     assert finalizeLoopModelProgram(
         gir,
         passes=(),

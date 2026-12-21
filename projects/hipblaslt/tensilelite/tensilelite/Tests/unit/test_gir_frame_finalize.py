@@ -14,6 +14,8 @@ from rocisa.instruction import (DSBPermuteB32, DSLoadB64, SBranch, SCBranchSCC0,
                                 VMovB32)
 
 from tensilelite.Components.GirFrame import Finalize, FrameDiff, LegacyDump, Recorder
+from tensilelite.Lowering.gir.st_contract import (CfgEdge, FrameContract, Generation, Incoming,
+                                                  install_contract)
 
 pytestmark = pytest.mark.unit
 
@@ -176,9 +178,9 @@ def test_a_region_without_a_swap_runs_every_generation_under_the_entry_frame():
     rec = _Recording()
     body = _module("body", _module("loopBody", rec.fill(0), rec.read(0)))
     frame = Finalize.nameActions(_writer(rec.records), body)
-    assert [(g.operand, g.stream, g.entry) for g in sorted(frame.generations.values())] == [
+    assert [(*frame.streams[g.id], g.entry) for g in sorted(frame.contract.generations.values())] == [
         ("A", Recorder.READ_STREAM, 0), ("A", Recorder.TENSOR_STREAM, 0)]
-    assert frame.incomings == []
+    assert frame.contract.incomings == []
 
 
 def test_a_kernel_without_a_generation_still_frames_each_reachable_block():
@@ -186,7 +188,7 @@ def test_a_kernel_without_a_generation_still_frames_each_reachable_block():
     frontend."""
     rec, body, _ = _rotatingKernel()
     frame = Finalize.nameActions(_writer(rec.records), body)
-    frame.generations = {}
+    frame.contract.generations = {}
     assert LegacyDump.reachableFrames(frame) == {block.index: {()} for block in frame.blocks}
 
 
@@ -201,11 +203,12 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
         (3, 3, [{"gen": readGen, "gdelta": 0, "absolute": -1}]),
         (6, 3, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
         (7, 7, [{"gen": readGen, "gdelta": 0, "absolute": -1}])]
-    assert frame.generations == {("A", read): Finalize.Generation(readGen, "A", read, 2, 0),
-                                 ("A", tensor): Finalize.Generation(tensorGen, "A", tensor, 2, 1)}
-    assert frame.edges == [(0, 3, False), (3, 3, True), (3, 7, False)]
-    assert frame.incomings == [(3, 0, readGen, 0), (3, 0, tensorGen, 1), (3, 3, readGen, 1),
-                               (3, 3, tensorGen, 1), (7, 3, readGen, 1), (7, 3, tensorGen, 1)]
+    assert frame.streams == {readGen: ("A", read), tensorGen: ("A", tensor)}
+    assert frame.contract.generations == {readGen: (readGen, 2, 0), tensorGen: (tensorGen, 2, 1)}
+    assert frame.contract.cfgEdges == [(0, 3, False), (3, 3, True), (3, 7, False)]
+    assert frame.contract.incomings == [
+        (3, 0, readGen, 0, True), (3, 0, tensorGen, 1, True), (3, 3, readGen, 1, True),
+        (3, 3, tensorGen, 1, True), (7, 3, readGen, 1, True), (7, 3, tensorGen, 1, True)]
 
 
 def test_the_frontend_dump_states_the_frames_the_swaps_reach_and_the_tokens():
@@ -309,9 +312,9 @@ def test_a_loop_the_swaps_do_not_run_in_needs_no_generation():
     rec = _Recording()
     frame = Finalize.nameActions(_writer(rec.records), _withStoreLoop(
         rec, rec.read(0), rec.swap(Recorder.READ_STREAM)))
-    assert frame.edges == [(0, 1, False), (1, 1, True), (1, 3, False), (3, 3, True)]
-    assert frame.incomings == [(1, 0, 0, 0), (1, 0, 1, 0), (1, 1, 0, 1), (1, 1, 1, 0),
-                               (3, 1, 0, 1)]
+    assert frame.contract.cfgEdges == [(0, 1, False), (1, 1, True), (1, 3, False), (3, 3, True)]
+    assert frame.contract.incomings == [(1, 0, 0, 0, True), (1, 0, 1, 0, True), (1, 1, 0, 1, True),
+                                        (1, 1, 1, 0, True), (3, 1, 0, 1, True)]
 
 
 def test_a_generation_its_accesses_do_not_tie_to_the_rotating_loop_is_refused():
@@ -342,8 +345,9 @@ def test_an_empty_block_control_reaches_gets_an_anchor_of_its_own():
     assert (data["kind"], data["accesses"]) == (GirActionKind.Anchor.value, [])
     entry, arm, short, join, loop = [block.anchor for block in frame.blocks if block.anchor is not None]
     assert short == data["anchor_action"]
-    assert frame.edges == sorted([(entry, arm, False), (entry, short, False), (arm, join, False),
-                                  (short, join, False), (join, loop, False)])
+    assert frame.contract.cfgEdges == sorted([
+        (entry, arm, False), (entry, short, False), (arm, join, False), (short, join, False),
+        (join, loop, False)])
 
 
 def test_an_action_control_never_reaches_is_refused():
@@ -429,7 +433,8 @@ def test_a_marked_rebuild_writes_a_followed_lds_address_and_moves_no_stream(monk
     plain, plainFill = named(lambda rec: [])
     rebuilt, rebuiltFill = named(lambda rec: [rec.rebuild(True)])
     assert rebuiltFill == plainFill
-    assert (rebuilt.generations, rebuilt.swaps) == (plain.generations, plain.swaps)
+    assert (rebuilt.contract, rebuilt.streams, rebuilt.swaps) \
+        == (plain.contract, plain.streams, plain.swaps)
     assert sorted(record.kind for record, _ in rebuilt.actions.values()).count(Recorder.REBUILD) == 1
     with pytest.raises(Recorder.GirFrameCheckError, match="1 instruction"):
         named(lambda rec: [_tdmAddressWrite()])
@@ -520,7 +525,7 @@ def test_an_action_outside_the_analysed_span_is_refused():
 
 
 class _Contract:
-    """The calls `LegacyFrame.install` makes on a GirFrameContract."""
+    """The calls `install_contract` makes on a GirFrameContract."""
 
     def __init__(self):
         self.calls = []
@@ -531,12 +536,11 @@ class _Contract:
 
 def test_a_recorded_frame_hands_stinkytofu_one_contract_of_its_records(monkeypatch):
     monkeypatch.setattr(rocisa, "GirFrameContract", _Contract)
-    generations = {("B", Recorder.READ_STREAM): Finalize.Generation(1, "B", "read", 2, 1),
-                   ("A", Recorder.TENSOR_STREAM): Finalize.Generation(0, "A", "tensor", 2)}
-    frame = Finalize.LegacyFrame("kernel", [], {}, generations=generations,
-                                 incomings=[(3, 1, 0, 1)], edges=[(1, 3, False), (3, 3, True)])
     contracts = []
-    frame.install(types.SimpleNamespace(setGirFrameContract=contracts.append))
+    install_contract(types.SimpleNamespace(setGirFrameContract=contracts.append), FrameContract(
+        generations={1: Generation(1, 2, 1), 0: Generation(0, 2)},
+        incomings=[Incoming(3, 1, 0, 1, True)],
+        cfgEdges=[CfgEdge(1, 3, False), CfgEdge(3, 3, True)]))
     [contract] = contracts
     assert contract.calls == [
         ("addGeneration", {"id": 0, "ring": 2, "entry": 0}),

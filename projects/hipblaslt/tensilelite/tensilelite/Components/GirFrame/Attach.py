@@ -11,6 +11,7 @@ differential next to the backend half StinkyTofu writes, and `FrameDiff` compare
 import os
 
 from ...Common.GlobalParameters import globalParameters
+from ...Lowering.gir.st_contract import install_contract
 from . import Mode as GirFrameMode
 from .Recorder import recordsKernel
 
@@ -48,6 +49,6 @@ def attachGirFrame(writer, kernel, stModule, stinkyOptions, dumpPaths, legacyFra
         if stinkyOptions["GirFrameMode"] != GirFrameMode.OFF:
             attachFrameContract(writer, stModule, kernel)
     elif legacyFrame is not None:
-        legacyFrame.install(stModule)
+        install_contract(stModule, legacyFrame.contract)
         if dumpPaths:
             writeLegacyFrameDump(kernel, legacyFrame, dumpPaths[0])

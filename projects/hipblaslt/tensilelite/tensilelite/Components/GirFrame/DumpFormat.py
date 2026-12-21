@@ -20,17 +20,16 @@ def join(values) -> str:
     return ",".join(values) if values else "-"
 
 
-def contractText(generations, incomings, edges) -> str:
-    """A recorded frame's contract as the `gir-frame-contract` text `parseGirFrameContract` reads:
-    `generations` with an `id`, a `ring` and an `entry` each, `incomings` as `(destination,
-    source, generation, value)`, every one relative, and `edges` as `(source, destination,
-    back)`."""
+def contractText(contract) -> str:
+    """A `FrameContract` as the `gir-frame-contract` text `parseGirFrameContract` reads."""
     lines = [CONTRACT_MARKER]
-    for generation in sorted(generations, key=lambda g: g.id):
+    for generation in sorted(contract.generations.values()):
         lines.append("gen %d ring=%d entry=%d" % (generation.id, generation.ring, generation.entry))
-    for destination, source, gen, value in incomings:
-        lines.append("incoming dst=%d src=%d gen=%d value=%d relative=1"
-                     % (destination, source, gen, value))
-    for source, destination, crossed in edges:
-        lines.append("edge src=%d dst=%d back=%d" % (source, destination, int(crossed)))
+    for incoming in contract.incomings:
+        lines.append("incoming dst=%d src=%d gen=%d value=%d relative=%d" % incoming)
+    for need in contract.requires:
+        lines.append("requires dst=%d src=%d gen=%d values=%s"
+                     % (need.dst, need.src, need.gen, join(need.values)))
+    for edge in contract.cfgEdges:
+        lines.append("edge src=%d dst=%d back=%d" % edge)
     return "\n".join(lines) + "\n"

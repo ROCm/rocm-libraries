@@ -19,29 +19,19 @@ so an access names its token as a delta from the swaps on that path, its block's
 anchor transition carries a relative incoming of the swaps in the block it leaves, and is declared
 as an edge.
 
-`LegacyFrame.install` hands the contract to StinkyTofu. The only other contract a kernel written
+`Attach` hands the contract to StinkyTofu. The only other contract a kernel written
 without the loop model gets is the one `GirContract.py` builds for a 3-LDS TDM kernel the recorder
 does not record, and a kernel gets one of the two at most.
 """
 
 from dataclasses import dataclass, field
-from typing import NamedTuple
 
+from ...Lowering.gir.st_contract import CfgEdge, FrameContract, Generation, Incoming
 from .Recorder import (ACCESS, ANCHOR, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM,
                        WRITE_STREAM, ActionRecord, GirFrameCheckError, addressStreams)
 
 #: Generation ids follow the operands, then these streams.
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
-
-
-class Generation(NamedTuple):
-    """One stream of one operand's LDS address, rotating through `ring` buffers; `entry` is its
-    phase where control enters the loop."""
-    id: int
-    operand: str
-    stream: str
-    ring: int
-    entry: int = 0
 
 
 @dataclass(eq=False)
@@ -62,7 +52,8 @@ class Block:
 
 @dataclass
 class LegacyFrame:
-    """The blocks, actions and frame contract of a recorded kernel's analysed span."""
+    """The blocks and actions of a recorded kernel's analysed span, and the contract StinkyTofu gets
+    for it."""
     kernelName: str
     blocks: list
     #: action id -> (its ActionRecord, its block).
@@ -73,26 +64,13 @@ class LegacyFrame:
     #: refuses any, so only a kernel emitted with K1 off has one: the GIR frame differential's
     #: fault injection turns it off to check that FrameDiff finds a missing stamp on its own.
     untagged: list = field(default_factory=list)
-    #: (operand, stream) -> Generation.
-    generations: dict = field(default_factory=dict)
+    #: Its generations are the streams below, `entry` being a stream's phase where control enters
+    #: the rotating loop, and its incomings are all relative.
+    contract: FrameContract = field(default_factory=FrameContract)
+    #: generation id -> the (operand, stream) of the LDS address whose buffer it says.
+    streams: dict = field(default_factory=dict)
     #: block index -> {(operand, stream): the swaps the recorder marked in the block}.
     swaps: dict = field(default_factory=dict)
-    #: (destination anchor, source anchor, generation id, phase advance); all relative.
-    incomings: list = field(default_factory=list)
-    #: (source anchor, destination anchor, crosses a back edge): every anchor transition.
-    edges: list = field(default_factory=list)
-
-    def install(self, stModule):
-        """Hand the contract to StinkyTofu."""
-        from rocisa import GirFrameContract
-        contract = GirFrameContract()
-        for generation in sorted(self.generations.values()):
-            contract.addGeneration(id=generation.id, ring=generation.ring, entry=generation.entry)
-        for destination, source, gen, value in self.incomings:
-            contract.addIncoming(dst=destination, src=source, gen=gen, value=value, relative=True)
-        for source, destination, back in self.edges:
-            contract.addEdge(src=source, dst=destination, back=back)
-        stModule.setGirFrameContract(contract)
 
 
 def _walk(item, names=()):
@@ -268,7 +246,7 @@ def anchorTransitions(blocks, back):
                 continue
             seen.add((here.index, crossed))
             if here.anchor is not None:
-                out.add((block.anchor, here.anchor, crossed))
+                out.add(CfgEdge(block.anchor, here.anchor, crossed))
                 continue
             work.extend((successor, crossed or (here.index, successor.index) in back)
                         for successor in here.successors)
@@ -327,20 +305,20 @@ def rotatingLoop(blocks, loopOf, swaps, kernelName=""):
     return loop
 
 
-def checkLoopMapping(generations, incomings, accessed, blockOf, loopOf, loop, kernelName=""):
+def checkLoopMapping(contract, streams, accessed, blockOf, loopOf, loop, kernelName=""):
     """Refuse a contract StinkyTofu would map a generation of to another loop than `loop`.
 
     StinkyTofu takes the one loop a generation's incomings land in, else the loop most of its
-    accesses lie in. `accessed` names the blocks of each generation's accesses."""
-    for generation in generations.values():
-        landing = {loopOf.get(blockOf[destination].index)
-                   for destination, _, gen, _ in incomings if gen == generation.id} - {None}
-        voters = {loopOf.get(index) for index in accessed.get(generation.id, ())} - {None}
+    accesses lie in. `accessed` names the blocks of each generation's accesses, `streams` the LDS
+    address it follows."""
+    for gen in contract.generations:
+        landing = {loopOf.get(blockOf[incoming.dst].index)
+                   for incoming in contract.incomings if incoming.gen == gen} - {None}
+        voters = {loopOf.get(index) for index in accessed.get(gen, ())} - {None}
         if landing != {loop} and voters != {loop}:
             raise GirFrameCheckError("%s: generation %s.%s lands in %d loops and its accesses do "
                                      "not tie it to the loop its swaps rotate in"
-                                     % (kernelName, generation.operand, generation.stream,
-                                        len(landing)))
+                                     % (kernelName, *streams[gen], len(landing)))
 
 
 def referencePredecessors(blocks, back):
@@ -389,8 +367,7 @@ def _swapsByBlock(actions):
 
 
 def _generationsOf(actions, stamped, ring):
-    """`{(operand, stream): Generation}` for every stream a swap moves or a rotating access
-    names."""
+    """`{(operand, stream): Generation}` for every stream a swap moves or a rotating access names."""
     keys = {key for counts in _swapsByBlock(actions).values() for key in counts}
     for block, pairs in stamped.items():
         for (action, _), (_, data) in zip(block.actions, pairs):
@@ -399,7 +376,7 @@ def _generationsOf(actions, stamped, ring):
                 keys.update((OPERANDS[access["operand"]], record.stream)
                             for access in data["accesses"])
     ordered = sorted(keys, key=lambda key: (OPERANDS.index(key[0]), STREAMS.index(key[1])))
-    return {key: Generation(index, key[0], key[1], ring) for index, key in enumerate(ordered)}
+    return {key: Generation(index, ring) for index, key in enumerate(ordered)}
 
 
 def textFrames(blocks, references, swaps, generations, ring):
@@ -665,28 +642,31 @@ def nameActions(writer, body):
                 accessed.setdefault(access["gen"], set()).add(block.index)
             inst.setGirActionData(action, block.anchor, _kindOf(data["kind"]), accesses)
 
-    frame.edges = sorted(anchorTransitions(blocks, back))
+    contract = frame.contract
+    contract.cfgEdges = sorted(anchorTransitions(blocks, back))
     if not generations:
         return frame
+    frame.streams = {generation.id: key for key, generation in generations.items()}
     if not swaps:
         # No marked swap, as in a PGR0 kernel, whose region is its loop body alone: every block
         # runs under the entry frame, so no loop has to hold a generation with an incoming.
-        frame.generations = generations
+        contract.generations = {generation.id: generation for generation in generations.values()}
         return frame
     loopOf = innermostLoops(blocks, loops(blocks, back))
     loop = rotatingLoop(blocks, loopOf, swaps, kernelName)
-    frame.generations = {key: generation._replace(entry=frames[loop[0]][generation.id])
-                         for key, generation in generations.items()}
+    contract.generations = {
+        generation.id: generation._replace(entry=frames[loop[0]][generation.id])
+        for generation in generations.values()}
     # A transition that moves no phase needs no incoming, except into the rotating loop: there it
     # overrides the restart at the header, and it is what maps the generation to that loop.
     blockOf = {block.anchor: block for block in blocks if block.anchor is not None}
     incomings = set()
-    for source, destination, _ in frame.edges:
+    for source, destination, _ in contract.cfgEdges:
         into = loopOf.get(blockOf[destination].index)
-        for key, generation in frame.generations.items():
+        for key, generation in generations.items():
             value = swaps.get(blockOf[source].index, {}).get(key, 0) % ring
             if value or into == loop:
-                incomings.add((destination, source, generation.id, value))
-    frame.incomings = sorted(incomings)
-    checkLoopMapping(frame.generations, frame.incomings, accessed, blockOf, loopOf, loop, kernelName)
+                incomings.add(Incoming(destination, source, generation.id, value, True))
+    contract.incomings = sorted(incomings)
+    checkLoopMapping(contract, frame.streams, accessed, blockOf, loopOf, loop, kernelName)
     return frame

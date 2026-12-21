@@ -116,12 +116,12 @@ class GirToRocisa:
         self._coveredReads = frozenset((prog.meta.get("read_coverage", {}) or {}).keys())
         # Instruction anchors and accesses are carried by the frame contract;
         # only generation and phi-edge data remains in the module metadata.
-        contract = build_contract(prog)
+        frame = build_contract(prog)
         # The act plan is program-wide and loop-order invariant, like the contract above.
         self._plans = plan_program(prog)
-        self._actionAnchors = {a.id: a.anchor for a in contract.actions.values()}
+        self._actionAnchors = {a.id: a.anchor for a in frame.actions.values()}
         self._actionAccesses = {}
-        for access in contract.accesses:
+        for access in frame.accesses:
             self._actionAccesses.setdefault(access.action, []).append(access)
         band = AnalysisManager().get(RegBandAnalysis(), prog)
         self._leaf = LeafEmitters(

@@ -19,18 +19,10 @@ from .nodes import (
     RelativePhase,
     successor_labels,
 )
+from .st_contract import FrameContract, Generation, Incoming, Requires, install_contract
 
 
 # --- the facts ---------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Generation:
-    """A rotating buffer: how deep it is, where it enters, how far each trip advances it."""
-    id: int
-    ring: int
-    entry: int = 0
-    advance: int = 0
 
 
 @dataclass(frozen=True)
@@ -54,41 +46,16 @@ class SharedAccess:
     cross_agent: bool = False
 
 
-@dataclass(frozen=True)
-class Edge:
-    """A generation's phase arriving at `dst` from `src`.
-
-    `relative` distinguishes the two ways GIR states it: a `transfer` forwards the predecessor's
-    phase shifted by `delta`, an `incoming` pins it to an absolute `value`.
-    """
-    dst: int
-    src: int
-    gen: int
-    value: int
-    relative: bool
-
-
-@dataclass(frozen=True)
-class Requires:
-    """An edge is takeable only when `gen` carries one of `values`.
-
-    The mirror of `Edge`: `incoming` ASSIGNS a phase on an edge, `requires` CONSTRAINS one. A
-    guard generation records which arm of a correlated branch ran, so a consuming edge can refuse
-    the arms that cannot reach it.  Absence of a record constrains nothing.
-    """
-    dst:    int
-    src:    int
-    gen:    int
-    values: tuple
-
-
 @dataclass
-class Contract:
-    generations: dict = field(default_factory=dict)
+class ProgramFrame:
+    """The frame of a GIR program: the contract StinkyTofu gets, and what the emitter and the `.gir`
+    text read beside it."""
+    contract: FrameContract = field(default_factory=FrameContract)
+    #: action id -> Action. An action and its accesses travel on its instructions.
     actions: dict = field(default_factory=dict)
     accesses: list = field(default_factory=list)
-    edges: list = field(default_factory=list)
-    requires: list = field(default_factory=list)
+    #: id of a rotating buffer's generation -> how far each trip moves it on. A guard has none.
+    advances: dict = field(default_factory=dict)
 
 
 # --- deriving the facts from a program ---------------------------------------
@@ -103,8 +70,9 @@ def _shared_refs(action):
             or tuple((ref, False) for ref in source.srcs if ref.tile.space == "shared"))
 
 
-def _generations(prog) -> dict:
-    """Every rotating buffer the program names, with its ring, entry phase and per-trip advance."""
+def _generations(prog):
+    """`({id: Generation}, {id: advance})` of every rotating buffer the program names: its ring and
+    entry phase, and how far each trip moves it on."""
     entries = {gen.id: 0 for gen in prog.gens.values()}
     advances = {gen.id: 0 for gen in prog.gens.values()}
     for edge, attrs in prog.edge_attrs.items():
@@ -117,15 +85,11 @@ def _generations(prog) -> dict:
                 advances[gen.id] = (
                     int(transfer.delta) % max(1, gen.ring)
                 )
-    return {
-        gen.id: Generation(
-            gen.id,
-            max(1, int(gen.ring)),
-            entries.get(gen.id, 0),
-            advances.get(gen.id, 0),
-        )
+    generations = {
+        gen.id: Generation(gen.id, max(1, int(gen.ring)), entries.get(gen.id, 0))
         for gen in prog.gens.values()
     }
+    return generations, advances
 
 
 def _anchor_actions(prog, plans, label, first, seen=()):
@@ -268,7 +232,7 @@ def _live_generations(prog, plans, accesses):
     return live
 
 
-def _edges_of(prog, plans, live):
+def _incomings_of(prog, plans, live):
     """Project live canonical per-Gen edge transfers onto physical anchors."""
     out = set()
     for (source_label, destination_label), attrs in prog.edge_attrs.items():
@@ -305,7 +269,7 @@ def _edges_of(prog, plans, live):
                 continue
             for source in sources:
                 for destination in destinations:
-                    out.add(Edge(
+                    out.add(Incoming(
                         int(destination),
                         int(source),
                         int(gen.id),
@@ -384,7 +348,8 @@ def _guards_of(prog, plans, domains, first_free_gen):
         for index, (target, _domain) in enumerate(arms, start=1):
             for source in _anchor_actions(prog, plans, label, False):
                 for destination in _anchor_actions(prog, plans, target, True):
-                    incomings.append(Edge(int(destination), int(source), gen_id, index, False))
+                    incomings.append(
+                        Incoming(int(destination), int(source), gen_id, index, False))
                     # The source is undecided before its first branch. If this edge is revisited
                     # after an arm value has propagated around the CFG, only that same arm may
                     # take it. This is a general guard rule; scaffold labels play no role here.
@@ -401,7 +366,7 @@ def _guards_of(prog, plans, domains, first_free_gen):
             for source in _anchor_actions(prog, plans, src, False):
                 for destination in _anchor_actions(prog, plans, dst, True):
                     requires.append(Requires(int(destination), int(source), gen_id, allowed))
-    guard_gens = {gen_id: Generation(gen_id, len(arms) + 1, GUARD_UNDECIDED, 0)
+    guard_gens = {gen_id: Generation(gen_id, len(arms) + 1, GUARD_UNDECIDED)
                   for gen_id, arms in generations.values()}
     return guard_gens, incomings, requires
 
@@ -457,7 +422,8 @@ def _steady_copy_guard(prog, plans, gen_id):
         for source in _anchor_actions(prog, plans, source_label, False):
             for destination in _anchor_actions(prog, plans, destination_label, True):
                 incomings.append(
-                    Edge(int(destination), int(source), gen_id, int(destination_value), False))
+                    Incoming(int(destination), int(source), gen_id, int(destination_value),
+                             False))
                 requires.append(
                     Requires(int(destination), int(source), gen_id,
                              tuple(int(value) for value in source_values)))
@@ -469,11 +435,11 @@ def _steady_copy_guard(prog, plans, gen_id):
     for index, source in enumerate(chain[:-1]):
         edge(source, chain[index + 1], (0, 1) if index == 0 else (index + 1,), index + 2)
     edge(chain[-1], first, (len(chain),), 1)
-    return {gen_id: Generation(gen_id, len(chain) + 1, 0, 0)}, incomings, requires
+    return {gen_id: Generation(gen_id, len(chain) + 1)}, incomings, requires
 
 
-def build_contract(prog) -> Contract:
-    """The frame facts of `prog`, with no GIR CFG topology in them."""
+def build_contract(prog) -> ProgramFrame:
+    """The frame of `prog` and its contract, with no GIR CFG topology in them."""
     analyses = AnalysisManager()
     storage = analyses.get(LdsBufferIds(), prog)
     if storage.unresolved:
@@ -488,12 +454,14 @@ def build_contract(prog) -> Contract:
     distributed = prog.meta.get("agent_distributed", {}) or {}
     by_region = _gens_by_region(prog)
     storage_ids = {}
-    contract = Contract(generations=_generations(prog))
+    generations, advances = _generations(prog)
+    frame = ProgramFrame(FrameContract(generations=generations), advances=advances)
+    contract = frame.contract
     for label, block_actions in plans.items():
         for action in block_actions:
-            contract.actions[action.action_id] = Action(
+            frame.actions[action.action_id] = Action(
                 action.action_id, action.kind, anchors[action.action_id])
-            contract.accesses.extend(
+            frame.accesses.extend(
                 _accesses_of(
                     action,
                     storage,
@@ -502,20 +470,20 @@ def build_contract(prog) -> Contract:
                     storage_ids,
                     frame_contract_basis(prog, prog.blocks[label]),
                 ))
-    live = _live_generations(prog, plans, contract.accesses)
-    contract.edges = _edges_of(prog, plans, live)
+    live = _live_generations(prog, plans, frame.accesses)
+    contract.incomings = _incomings_of(prog, plans, live)
     domains = analyses.get(TripDomains(), prog)
     first_free = max(contract.generations, default=-1) + 1
     guard_gens, guard_incomings, guard_requires = _guards_of(prog, plans, domains, first_free)
     contract.generations.update(guard_gens)
-    contract.edges = list(contract.edges) + guard_incomings
+    contract.incomings += guard_incomings
     contract.requires = guard_requires
     chain_gens, chain_incomings, chain_requires = _steady_copy_guard(
         prog, plans, max(contract.generations, default=-1) + 1)
     contract.generations.update(chain_gens)
-    contract.edges = list(contract.edges) + chain_incomings
-    contract.requires = list(contract.requires) + chain_requires
-    return contract
+    contract.incomings += chain_incomings
+    contract.requires += chain_requires
+    return frame
 
 
 def install_frame_contract(prog, st_module):
@@ -525,16 +493,6 @@ def install_frame_contract(prog, st_module):
     constraints.  Actions and the storage they touch ride on the instructions, and nothing is
     encoded, so there is no text format for a writer and a reader to disagree about.
     """
-    from rocisa import GirFrameContract
-
-    contract = build_contract(prog)
-    out = GirFrameContract()
-    for generation in sorted(contract.generations.values(), key=lambda g: g.id):
-        out.addGeneration(id=generation.id, ring=generation.ring, entry=generation.entry)
-    for edge in contract.edges:
-        out.addIncoming(dst=edge.dst, src=edge.src, gen=edge.gen, value=edge.value,
-                        relative=edge.relative)
-    for need in contract.requires:
-        out.addRequires(dst=need.dst, src=need.src, gen=need.gen, values=list(need.values))
-    st_module.setGirFrameContract(out)
-    return contract
+    frame = build_contract(prog)
+    install_contract(st_module, frame.contract)
+    return frame
