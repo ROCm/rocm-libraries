@@ -11,6 +11,8 @@
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesCommon.hpp>
+#include <hipdnn_test_sdk/utilities/DynamicTolerancesConv.hpp>
+#include <type_traits>
 
 using namespace hipdnn_test_sdk::utilities;
 using hipdnn_data_sdk::types::bfloat16;
@@ -292,6 +294,48 @@ TEST(TestValidateToleranceRange, AtExactMaxNoThrow)
 {
     const auto halfMax = static_cast<double>(std::numeric_limits<half>::max());
     EXPECT_NO_THROW((validateToleranceRange<half>(halfMax)));
+}
+
+TEST(TestValidateToleranceRange, NanAndInfinitiesThrowOverflow)
+{
+    for(const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                            std::numeric_limits<double>::infinity(),
+                            -std::numeric_limits<double>::infinity()})
+    {
+        EXPECT_THROW((validateToleranceRange<float>(bad)), std::overflow_error) << bad;
+        EXPECT_THROW((validateToleranceRange<half>(bad)), std::overflow_error) << bad;
+        EXPECT_THROW((validateToleranceRange<bfloat16>(bad)), std::overflow_error) << bad;
+    }
+}
+
+// =================================================================================================
+// TestDynamicTolerancesCommon
+// =================================================================================================
+
+TEST(TestDynamicTolerancesCommon, PromotedTypesAndCompatibilityAliasesMatch)
+{
+    static_assert(std::is_same_v<AbsRelTolerance, conv::AbsRelTolerance>);
+    static_assert(std::is_same_v<RoundingPoint, conv::RoundingPoint>);
+    static_assert(std::is_same_v<OpToleranceCoefficients, conv::OpToleranceCoefficients>);
+    static_assert(std::is_same_v<OpToleranceCoefficients, conv::ConvToleranceCoefficients>);
+
+    EXPECT_DOUBLE_EQ(DEFAULT_FLOAT_SUMMATION_ORDER, 4.0);
+    EXPECT_DOUBLE_EQ(conv::DEFAULT_FLOAT_SUMMATION_ORDER, 4.0);
+
+    const AbsRelTolerance tol;
+    EXPECT_DOUBLE_EQ(tol.atol, 0.0);
+    EXPECT_DOUBLE_EQ(tol.rtol, 0.0);
+
+    const RoundingPoint point;
+    EXPECT_DOUBLE_EQ(point.epsilon, 0.0);
+    EXPECT_DOUBLE_EQ(point.magnitude, 0.0);
+    EXPECT_DOUBLE_EQ(point.slope, 1.0);
+
+    const OpToleranceCoefficients coeffs;
+    EXPECT_FALSE(coeffs.summationOrder.has_value());
+    EXPECT_FALSE(coeffs.lambda.has_value());
+    EXPECT_FALSE(coeffs.lambdaPerQuarticRootK.has_value());
+    EXPECT_FALSE(coeffs.lambdaMax.has_value());
 }
 
 // =================================================================================================

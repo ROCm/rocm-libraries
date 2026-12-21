@@ -541,6 +541,12 @@ TEST(TestGpuValidationRaggedRejection, RmsValidatorThrowsOnRaggedTensors)
     expectRaggedRejected<float>(*validator);
 }
 
+TEST(TestGpuValidationRaggedRejection, MaxAbsThrowsOnRaggedTensors)
+{
+    auto ragged = makeRaggedTensor<float>();
+    EXPECT_THROW(computeGpuMaxAbs(hipdnn_frontend::DataType::FLOAT, ragged), std::invalid_argument);
+}
+
 // ============================================================================
 // Constructor validation tests
 // ============================================================================
@@ -1036,6 +1042,76 @@ TEST(TestGpuFpValidationStrided, HighDimensionStridedPasses)
 
     const GpuFpReferenceValidation<float> validator(0.0f, 0.0f);
     ASSERT_TRUE(validator.allClose(ref, impl));
+}
+
+TYPED_TEST(TestGpuFpValidation, MaxAbsComputesPackedLargeStridedAndDetectsNonFinite)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto dt = hipdnn_frontend::getDataTypeEnumFromType<TypeParam>();
+    ASSERT_TRUE(hasGpuMaxAbs(dt));
+
+    // Empty tensor returns 0.0 without launching a reduction.
+    {
+        Tensor<TypeParam> empty(std::vector<int64_t>{}, std::vector<int64_t>{});
+        EXPECT_EQ(empty.elementCount(), 0U);
+        EXPECT_DOUBLE_EQ(computeGpuMaxAbs(dt, empty), 0.0);
+    }
+
+    // Large packed tensor (> 1024 * 256 = 262,144 elements) exercises grid-stride loop.
+    {
+        Tensor<TypeParam> large({1, 1, 512, 1024}); // 524,288 elements
+        auto* raw = static_cast<TypeParam*>(large.rawHostData());
+        for(size_t i = 0; i < large.elementCount(); ++i)
+        {
+            raw[i] = static_cast<TypeParam>(0.5f);
+        }
+        raw[400001] = static_cast<TypeParam>(-9.5f);
+        large.markHostModified();
+        EXPECT_NEAR(computeGpuMaxAbs(dt, large), 9.5, 1e-3);
+
+        raw[123456] = std::numeric_limits<TypeParam>::quiet_NaN();
+        large.markHostModified();
+        EXPECT_TRUE(std::isnan(computeGpuMaxAbs(dt, large)));
+
+        raw[123456] = std::numeric_limits<TypeParam>::infinity();
+        large.markHostModified();
+        EXPECT_TRUE(std::isnan(computeGpuMaxAbs(dt, large)));
+
+        raw[123456] = -std::numeric_limits<TypeParam>::infinity();
+        large.markHostModified();
+        EXPECT_TRUE(std::isnan(computeGpuMaxAbs(dt, large)));
+    }
+
+    // Unsupported non-FP types report hasGpuMaxAbs == false and throw from computeGpuMaxAbs.
+    {
+        Tensor<int32_t> ints({2, 2});
+        EXPECT_FALSE(hasGpuMaxAbs(hipdnn_frontend::DataType::INT32));
+        EXPECT_FALSE(hasGpuMaxAbs(hipdnn_frontend::DataType::INT8));
+        EXPECT_FALSE(hasGpuMaxAbs(hipdnn_frontend::DataType::FP8_E4M3));
+        EXPECT_THROW(computeGpuMaxAbs(hipdnn_frontend::DataType::INT32, ints), std::runtime_error);
+    }
+
+    // Strided tensor: padding holds huge value and must not affect max|x|.
+    {
+        const std::vector<int64_t> dims = {2, 2, 3, 2};
+        const std::vector<int64_t> strides = {48, 24, 8, 2};
+        Tensor<TypeParam> strided(dims, strides);
+        auto* raw = static_cast<TypeParam*>(strided.rawHostData());
+        for(size_t i = 0; i < strided.memory().count(); ++i)
+        {
+            raw[i] = static_cast<TypeParam>(1000.0f);
+        }
+        std::vector<int64_t> indices(4, 0);
+        for(size_t i = 0; i < strided.elementCount(); ++i)
+        {
+            strided(indices) = static_cast<TypeParam>(1.0f);
+            incrementIndices(indices, dims);
+        }
+        strided.setHostValue(static_cast<TypeParam>(-6.25f), 1, 1, 2, 0);
+        strided.markHostModified();
+        EXPECT_NEAR(computeGpuMaxAbs(dt, strided), 6.25, 1e-3);
+    }
 }
 
 } // namespace

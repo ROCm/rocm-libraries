@@ -40,10 +40,23 @@ private:
     float _relativeTolerance;
 };
 
+// Computes max|x| of a dense floating-point tensor on the device.
+// Returns 0.0 for an empty tensor and quiet_NaN() if any element is NaN or Inf.
+// Throws std::invalid_argument for ragged tensors.
+template <class T>
+double gpuMaxAbs(hipdnn_data_sdk::utilities::ITensor& tensor);
+
 // Suppress implicit instantiation — definitions are in GpuFpReferenceValidation.cpp
 extern template class GpuFpReferenceValidation<float>;
 extern template class GpuFpReferenceValidation<hipdnn_data_sdk::types::half>;
 extern template class GpuFpReferenceValidation<hipdnn_data_sdk::types::bfloat16>;
 extern template class GpuFpReferenceValidation<double>;
+
+extern template double gpuMaxAbs<float>(hipdnn_data_sdk::utilities::ITensor&);
+extern template double
+    gpuMaxAbs<hipdnn_data_sdk::types::half>(hipdnn_data_sdk::utilities::ITensor&);
+extern template double
+    gpuMaxAbs<hipdnn_data_sdk::types::bfloat16>(hipdnn_data_sdk::utilities::ITensor&);
+extern template double gpuMaxAbs<double>(hipdnn_data_sdk::utilities::ITensor&);
 
 } // namespace hipdnn_gpu_ref
