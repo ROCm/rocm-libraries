@@ -28,6 +28,7 @@
 #include <vector>
 
 MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_DEBUG_CONV_HIPCONV)
+MIOPEN_DECLARE_ENV_VAR_BOOL(MIOPEN_ENABLE_HIPCONV_FAST)
 
 namespace miopen {
 namespace solver {
@@ -157,6 +158,9 @@ static hipconv::ConvParams ToHipconvParams(const HipConvPlugin& plugin,
     // tensor back, so by the time hipconv sees the buffers they are NHWC. Asking for
     // TensorOrder::NCHW would instead match no kernel at all.
     par.order = hipconv::TensorOrder::NHWC;
+
+    // Fast convolution (Cook-Toom) has a looser error bound than direct convolution.
+    par.fast_conv_enabled = env::enabled(MIOPEN_ENABLE_HIPCONV_FAST);
 
     // Fold to 2D once here, so every call site sees the same params.
     //
