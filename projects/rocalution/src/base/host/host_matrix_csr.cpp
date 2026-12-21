@@ -535,6 +535,12 @@ namespace rocalution
         // Empty matrix
         if(mat.GetNnz() == 0)
         {
+            // Empty conversions bypass the format helpers, but still need the final CSR offset.
+            if(mat.GetM() == std::numeric_limits<int>::max())
+            {
+                return false;
+            }
+
             this->AllocateCSR(mat.GetNnz(), mat.GetM(), mat.GetN());
 
             return true;

@@ -892,9 +892,16 @@ namespace rocalution
         assert(nrow > 0);
         assert(ncol > 0);
 
+        // The CSR row offsets include a sentinel and their count must fit the local index type.
+        if(nrow == std::numeric_limits<IndexType>::max())
+        {
+            return false;
+        }
+
         omp_set_num_threads(omp_threads);
 
-        allocate_host(nrow + 1, &dst->row_offset);
+        const int64_t offset_count = static_cast<int64_t>(nrow) + 1;
+        allocate_host(offset_count, &dst->row_offset);
         allocate_host(nnz, &dst->col);
         allocate_host(nnz, &dst->val);
 
@@ -905,7 +912,7 @@ namespace rocalution
         }
 
         // Initialize row offset with zeros
-        set_to_zero_host(nrow + 1, dst->row_offset);
+        set_to_zero_host(offset_count, dst->row_offset);
 
         // Compute nnz entries per row of CSR
         for(int64_t i = 0; i < nnz; ++i)
