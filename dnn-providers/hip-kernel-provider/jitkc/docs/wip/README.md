@@ -25,7 +25,7 @@ direction before the design settles.
 | [Status](status.md) | See what works today, and what is not yet validated |
 | [Open decisions](open-decisions.md) | Find each open decision, with its options and the current recommendation |
 | [Requirements](requirements.md) | Review what jitKC must and should do as it grows: platform, targets, safety, interface, fusion, coverage and authoring |
-| [Testing strategy](testing-strategy.md) | Review how the compiler, standard library, kernels and integrations are tested, the smoke, wide and full tiers, and the testing work still needed |
+| [Testing notes](testing-strategy.md) | Review the testing plans not yet decided: what the compiler, standard library, kernels and integrations must prove, references by kernel family, keeping CI green, and the work still needed. The decided strategy is [testing strategy](../testing-strategy.md) |
 | [Standard library design](std-library-design.md) | Understand the purpose, structure and rules of the standard library (`std/`), and its plan |
 | [Fusion design](fusion-design.md) | Understand today's fusion model, its limits, and the proposed direction for fused kernels |
 | [Consumers and the descriptor](consumers-and-descriptor.md) | Understand the entry points, what the C API covers, how hipDNN and later consumers build on it, and the options for the next descriptor format |

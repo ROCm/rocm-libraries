@@ -87,22 +87,22 @@ behind it are in the [design](../design.md).
 
 jitKC ships no production kernel. Its own test kernels (`tests/kernels/`, `tests/std/selftest/`) stand in for
 them in every test; `tests/kernel_tree` is the kernel tree example, built through the package interface alone.
-The production kernels arrive in separate pull requests, with their engines in the hip kernel provider
-(convolution, normalization).
+The hip kernel provider ships one engine built with jitKC, `jitkc:rmsnorm`; further engines arrive in separate pull
+requests (convolution, the rest of normalization).
 
 ## hipDNN integration
 
-- hipDNN's plugin SDK has a `jitkc` kernel-source kind, with an optional knob vector.
-- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitKC, `jitkc-worker` beside the plugin and the
-  generic adapter (`JitkcKernelCode`): matching, the JIT, AOT and prebuilt paths, and
-  `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`. No engine ships with it.
-- **AOT with JIT fallback.** `HkpJitkcAot.cmake` compiles each registered engine's catalog for the selected
-  architectures and the descriptor packer packs it. Unfused graphs run the shipped object after checking its
-  symbol, target and argument layout; fused graphs and knob vectors outside the catalog compile at plan build.
-  `jitkc_aot_verify_<engine>` checks the objects against their manifest.
-- The adapter is tested with the test kernel `rownorm`: host cases read its descriptor from jitKC's source tree;
-  device cases run its AOT objects from the `jitkc_fixtures` test descriptor root
-  (`-DHIPKERNELPROVIDER_JITKC_TESTS=ON`), which no engine list loads.
+- hipDNN's plugin SDK (1.3.0) has a `jitkc` kernel-source kind; the knob vector is the UKD's metadata.
+- `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON` (off by default) builds jitKC, `jitkc-worker` beside the plugin, the
+  generic adapter (`JitkcKernelCode`: matching, the JIT, AOT and prebuilt paths, generic targets,
+  `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`) and the `jitkc:rmsnorm` engine.
+- **AOT with JIT fallback.** `cmake/HkpJitkc.cmake` compiles each registered engine's catalog for the selected
+  architectures (an RDNA architecture for its generic target), and the staging step packs the prebuilt objects
+  and places the JIT entries beside them. Unfused graphs run the shipped object after checking its symbol, target
+  and argument layout; fused graphs and the JIT entries compile at plan build. `jitkc_aot_verify_<engine>` checks
+  the objects against their manifest.
+- The adapter is tested with the test kernel `rownorm`: host cases read its descriptor from the test-kernel
+  directory the package exports. `jitkc:rmsnorm`'s device suite runs on its staged objects and JIT entries.
 - Each engine has its own C++ pack in the provider for graph matching and binding.
 - See [hipDNN integration](../hipdnn-integration.md).
 
@@ -117,12 +117,17 @@ The production kernels arrive in separate pull requests, with their engines in t
   Windows jobs and runs its `nogpu` tests and any AOT verify checks, with slow tests nightly. Every TheRock build
   has jitKC off: pull requests, pushes, the nightly, and a default dispatch of TheRock Multi-Arch CI, on Linux and
   Windows. A dispatch of TheRock Multi-Arch CI with the `enable_jitkc` input set turns it on for that run, and the
-  run's hipkernelprovider GPU test jobs then run the jitKC integration lanes.
+  run's hipkernelprovider test jobs then run the jitKC suites of `hip_kernel_provider_tests`, including
+  `jitkc:rmsnorm`'s device suite from the standard tier.
+- **Prerequisite tests.** A missing prerequisite (Python and numpy, the LLVM tools, the HIP runtime, `jitkc-worker`,
+  a GPU) is one failing CTest fixture setup; the tests that need it report as not run
+  ([testing strategy](../testing-strategy.md#prerequisites)).
 - **Known gap:** no CI job runs jitKC's `gpu`-labelled tests (the C API and standard-library tests,
   `jitkc_run_gpu`, the kernel tree example and the rest). The superbuild runners have no GPU, and TheRock does not install jitKC's
   tests. They run on a local GPU (`JITKC_TEST_TARGET`) only.
 - **Not yet validated at the branch tip:** a scheduled GPU run of the test kernels on each supported family and
-  the adapter's device cases (MVP gates in the [plan](plan.md)), and anything on native Windows.
+  the adapter's and `jitkc:rmsnorm`'s device cases (MVP gates in the [plan](plan.md)), and anything on native
+  Windows.
 
 ## Targets
 

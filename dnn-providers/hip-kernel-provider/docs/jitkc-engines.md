@@ -25,8 +25,9 @@ two entry points, each inside an `if(HIPKERNELPROVIDER_ENABLE_JITKC)` block:
 
 - `hkp_jitkc_configure()`, before `add_subdirectory(src)`, adds the jitKC package, includes every
   `hkp_engine.cmake` below `src/engines/jitkc/` in sorted path order, compiles and stages each engine's catalog,
-  adds the kernel-tree tests, and registers the engines' lanes through the provider's lane-registrar hook (the
-  global property `HKP_LANE_REGISTRARS`, which `src/CMakeLists.txt` calls).
+  adds the kernel-tree tests, and adds `hkp_jitkc_register_lanes()` to the provider's lane-registrar hook (the
+  global property `HKP_LANE_REGISTRARS`, which `src/CMakeLists.txt` calls before the census is finalized). Without
+  the external integration tests no lane is registered, and configure says so.
 - `hkp_jitkc_attach()`, after `add_subdirectory(src)`, builds the adapter and every pack's host code into the
   plugin, links `jitkc::client`, stages `jitkc-worker` beside the plugin and installs it there
   (`jitkc_host_worker`), and adds the jitKC tests to the unit binary.

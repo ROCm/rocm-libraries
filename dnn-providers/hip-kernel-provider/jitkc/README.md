@@ -31,8 +31,8 @@ It produces a code object and launch metadata: the symbol, the kernel-argument l
 launch-grid formulas, resource usage, and a content key. The same inputs always produce the same bytes.
 
 jitKC is a core library: it provides the tools to create kernels and ships no production kernel and no engine.
-Production kernels live with the library that ships them and land on their own (in this repository, the hip kernel
-provider's convolution and normalization engines arrive in separate pull requests). jitKC has three parts, kept
+Production kernels live with the library that ships them (in this repository, the hip kernel provider's
+`jitkc:rmsnorm` engine, with convolution and further normalization engines in later pull requests). jitKC has three parts, kept
 separate so that each can change without the others:
 
 | Part | Directory | Role |

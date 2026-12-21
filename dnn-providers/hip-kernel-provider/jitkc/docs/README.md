@@ -10,6 +10,8 @@ parts fit together.
 | [Kernel development best practices](kernel-best-practices.md) | Learn what a well-designed kernel looks like: knobs, catalogs, correctness, performance, structure, targets and delivery |
 | [Kernel optimization and expertise](optimization-process.md) | Learn how kernels are optimized (correctness first, ceilings including the power-capped one, bottleneck classification, levers, avoiding local maxima), how decisions are journaled and traced to sources, and how expertise in a kernel family is built in stages |
 | [Building and testing](building.md) | Build jitKC on Linux or Windows, run its tests, and fix common build problems |
+| [Testing strategy](testing-strategy.md) | See the test rules, prerequisite tests, allowed skips, tiers and budgets, where each tier runs, and each layer's oracle |
+| [Decision registry](decisions.md) | Find each decision with its rationale, date, status and what enforces it, and the open questions |
 | [Code organization](code-organization.md) | Find your way around the source tree, directory by directory, and see how the libraries are layered |
 | [C API](c-api.md) | Compile kernels on demand from your own library and launch them on your HIP stream; includes a complete example program |
 | [Command line](cli.md) | Compile, check and enumerate kernels with `jitkc`, write hipDNN descriptor files, and build prebuilt catalogs in CMake |

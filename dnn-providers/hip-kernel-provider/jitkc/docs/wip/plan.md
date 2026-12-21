@@ -20,12 +20,13 @@ is in [status](status.md); open questions are in [open decisions](open-decisions
 ## MVP: what this branch needs before it lands
 
 jitKC lands as a core library: the compiler, the standard library, the knowledge base, their tools and tests, and the
-hip kernel provider's generic jitKC adapter. **No engine ships in this pull request.** The production kernels arrive
-in separate pull requests, each with its engines in the provider: the convolutions, then the normalizations. jitKC
-lands with `HIPKERNELPROVIDER_ENABLE_JITKC` off.
+hip kernel provider's generic jitKC adapter. **One engine ships with it, `jitkc:rmsnorm`** (decision D62): prebuilt
+objects for its default tuning vectors, JIT entries for the rest, fused graphs compiled at plan build. Further
+engines arrive in separate pull requests: the convolutions and the rest of the normalizations. jitKC lands with
+`HIPKERNELPROVIDER_ENABLE_JITKC` off.
 
-The MVP gates involve no engine runs. They are test coverage and successful test runs. Everything that only matters
-for turning the flag on by default is under [Before default on](#before-default-on).
+The MVP gates are test coverage and successful test runs, including `jitkc:rmsnorm`'s device suite and lanes
+(D63). Everything that only matters for turning the flag on by default is under [Before default on](#before-default-on).
 
 | Item | State |
 |---|---|
@@ -39,12 +40,12 @@ for turning the flag on by default is under [Before default on](#before-default-
 
 1. **Every layer has its assigned tests, each with an oracle.** The compiler, the standard library, the tools,
    the kernel-tree contract (`tests/kernel_tree`) and the provider's adapter each have the suites the
-   [testing strategy](testing-strategy.md#structure) assigns them, and every test names its oracle
+   [testing strategy](../testing-strategy.md#oracles-by-layer) assigns them, and every test names its oracle
    ([`kb/policy/testing.md`](../../kb/policy/testing.md)).
    - **Gate:** every compiler path a removed or future kernel depends on is exercised by a test kernel; every std
      module has a self-test.
 2. **The test-signal rules hold.** No snapshot gates, nothing passes by doing nothing, registered means run, no
-   skip counted as a pass ([keeping CI green](testing-strategy.md#keeping-ci-green)).
+   skip counted as a pass ([testing strategy](../testing-strategy.md#rules)).
    - **Gate:** a review of the registered tests finds none that can pass without checking anything.
 3. **Superbuild CI.** The hipDNN superbuild CI builds jitKC in its Linux and Windows jobs and runs its `nogpu`
    tests, with slow tests nightly. Every TheRock build has jitKC off; a dispatch of TheRock Multi-Arch CI with
@@ -53,15 +54,15 @@ for turning the flag on by default is under [Before default on](#before-default-
 4. **GPU runs of the test kernels.** jitKC's `gpu`-labelled tests (C API, standard-library self-tests,
    `jitkc-tools run` on the test kernels, the kernel tree example) on each supported family.
    - **Gate:** a scheduled run on each supported family is green.
-5. **Nothing changes with jitKC off.** The provider's build, packed content and packages match `develop`, and the
-   existing engines behave as before.
-   - **Gate:** with the flag off, the build, the packed content and the packages match `develop`; TheRock's
-     multi-arch dry run is green.
-6. **The generic adapter, end to end, with a test-only kernel.** The provider's adapter (matching, the JIT, AOT and
-   prebuilt paths, worker discovery, `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`) runs jitKC's test kernel `rownorm`,
-   which no engine ships: host cases from jitKC's source tree, device cases on its AOT objects packed into the
-   `jitkc_fixtures` test root.
-   - **Gate:** the adapter's host and device cases pass on each supported family.
+5. **Nothing changes with jitKC off.** Outside the gate only the plugin SDK `jitkc` kind and the provider's
+   lane-registrar hook change (D66), and the existing engines behave as before.
+   - **Gate:** with the flag off, the provider quick tests pass at the tip; `hkp_jitkc_isolation` passes;
+     TheRock's multi-arch dry run is green. The full flag-off comparison with `develop` follows the landing.
+6. **The generic adapter and `jitkc:rmsnorm`, end to end.** The provider's adapter (matching, the JIT, AOT and
+   prebuilt paths, generic targets, worker discovery, `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`): host cases on jitKC's
+   test kernel `rownorm`, from the test-kernel directory the package exports; `jitkc:rmsnorm`'s device suite on its
+   staged objects (an L1 graph, an L2 graph and a fused graph); its RMSNorm and RMSNormPointwise lanes.
+   - **Gate:** the adapter's host and device cases and the lanes pass on each supported family.
 7. **The kernel language.** Done: kernel code is jkl, run by jitKC's own interpreter (`src/jkl`), with no
    third-party language runtime ([jkl.md](../../kb/language/jkl.md)).
 8. **Device `while_`, `break_` and `continue_`.** Loops with a data-dependent end and early exits (persistent and

@@ -8,8 +8,10 @@
 --   if v.at_least(1, 2) then ... end
 --
 -- Semantics: one semver for the whole library (std/VERSION; this file must say the same, which
--- tests/std/check_std.py checks). A minor adds functions or options and changes a default only when
--- every migrated kernel stays byte-identical; a change of emitted bits is a major.
+-- tests/std/check_std.py checks), versioned by its API and semantic contract (docs/design.md §13): a
+-- major removes or changes an API or its documented semantics or numerics; a minor adds API or fixes
+-- behaviour to match the contract; a patch changes no API. A changed code object alone is not a version
+-- event: content keys hash the std version and every imported module.
 -- Each module also carries M.VERSION, an integer API level bumped with that module's API.
 -- Targets: all (no device code).
 -- Do not use for: feature tests of one module (read that module's M.VERSION instead).

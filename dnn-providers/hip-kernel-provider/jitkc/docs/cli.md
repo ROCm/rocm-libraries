@@ -268,11 +268,13 @@ build/jitkc hipdnn tests/kernels/rownorm/rownorm.jitkcd.json -o out/rownorm-jit 
 
 - Each UKD has `"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json"}` and its knob vector as
   metadata. hipDNN compiles it when a plan is built.
-- `--emit-knobs` (off by default) also writes each JIT UKD's full knob vector into its kernel source:
+- `--emit-knobs` (off by default) also writes each JIT UKD's full knob vector into its kernel source. hipDNN's
+  plugin SDK (1.3.0) has no `knobs` key on a `jitkc` source and refuses this output; it is for hosts that read
+  the key:
   `"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json", "knobs": {"block": 64, "dtype": "f16",
-  "vec": 1}}`. The provider then compiles that vector, not the metadata, so the metadata may hold only the KMD
-  fields: knobs that `metadata_knobs` leaves out are still compiled at their shipped values, not their defaults.
-  It applies to the JIT UKDs of `--aot` too; prebuilt (`hsaco`) UKDs never carry `knobs`. Without the flag the
+  "vec": 1}}`. Such a host compiles that vector, not the metadata, so the metadata may hold only the KMD fields:
+  knobs that `metadata_knobs` leaves out are still compiled at their shipped values, not their defaults. It
+  applies to the JIT UKDs of `--aot` too; prebuilt (`hsaco`) UKDs never carry `knobs`. Without the flag the
   output is unchanged.
 - `--arch` lists the targets; a vector ships when it is valid on at least one of them. An unknown target is an
   error. The KDP's `arch` lists the targets with a shipped vector, a generic target by its own name

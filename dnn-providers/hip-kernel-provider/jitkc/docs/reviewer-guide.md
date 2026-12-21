@@ -20,9 +20,9 @@ Ahead-of-time (AOT) compilation is the same compile, run at build time instead o
 jitKC's first and only consumer is hipDNN, through the hip kernel provider. The provider builds jitKC only when
 configured with `-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`, which is off by default.
 
-jitKC is a core library: it provides the tools to create kernels, and this pull request ships no production kernel
-and no engine. The production kernels arrive in separate pull requests, each with its engines in the provider
-(convolution, normalization).
+jitKC is a core library: it provides the tools to create kernels and ships no production kernel. The landing pull
+request also adds one engine to the provider, `jitkc:rmsnorm`, built with jitKC. Further engines arrive in separate
+pull requests, each with its kernels in the provider (convolution, the rest of normalization).
 
 ## The parts
 
@@ -46,14 +46,15 @@ hipDNN's plugin SDK has a kernel source kind `"jitkc"` for kernel descriptors (U
 (`projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk/ingestor/Descriptors.hpp`). A UKD of that kind has
 `"kernel_source": {"kind": "jitkc", "descriptor": "<name>.jitkcd.json"}`, and its metadata is the knob vector.
 
-On the provider side (paths under `dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/`):
+The SDK gives the source no `knobs` key. On the provider side (paths under
+`dnn-providers/hip-kernel-provider/src/engines/jitkc/`):
 
-- `JitkcKernelCode.{hpp,cpp}` is the adapter. It checks a UKD against a problem without compiling, compiles it
+- `adapter/JitkcKernelCode.{hpp,cpp}` is the adapter. It checks a UKD against a problem without compiling, compiles it
   at plan build through the C API, and launches it.
 - An engine's pack matches graphs, binds tensors to kernel parameters and translates fused pointwise operations into
-  a jitKC fusion request. One engine ships, `jitkc:rmsnorm` (`src/engines/jitkc/norm/`).
+  a jitKC fusion request. One engine ships, `jitkc:rmsnorm` (`norm/`).
 - The adapter is tested with jitKC's test kernel `rownorm`, which no engine ships
-  (`src/tests/engines/jitkc/TestJitkcPrebuilt.cpp`): host cases read its descriptor from the test-kernel directory
+  (the provider's `src/tests/engines/jitkc/TestJitkcPrebuilt.cpp`): host cases read its descriptor from the test-kernel directory
   the jitKC package exports; device cases run on the objects of the provider's `jitkc:rmsnorm` engine in the product root.
 
 The [hipDNN integration](hipdnn-integration.md) page covers the details.
@@ -78,7 +79,7 @@ The [hipDNN integration](hipdnn-integration.md) page covers the details.
 ## Building and testing
 
 [Building and testing](building.md) has the prerequisites, the Linux and Windows steps, and fixes for common
-problems. In short:
+problems; the [testing strategy](testing-strategy.md) has the test rules, prerequisites, tiers and oracles. In short:
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DROCM_PATH=/path/to/rocm-sdk
@@ -108,6 +109,9 @@ file `JITKC_GPU_LOCK` names (default `/tmp/jitkc-gpu.lock`; the environment vari
 - **Bundle files and the descriptor loader.** A prebuilt catalog ships its jitKC descriptor and
   `jitkc_modules/digests.json` beside the hipDNN descriptors; hipDNN's loader logs one warning for each per catalog
   load, because neither is a hipDNN descriptor type.
+- **Stale JIT entries.** A `jitkc` UKD enters hipDNN's selector revision as `{"sha256": ""}`, so a kernel change
+  relies on the author's `hipdnn.revision` bump and a compiler change is not caught
+  ([D72](decisions.md#open)).
 - **`metadata_knobs` with artifact fields.** `jitkc hipdnn --aot --artifact-fields` rejects a descriptor with
   `hipdnn.metadata_knobs`. No engine needs the combination yet.
 - **Recorded codegen statistics.** Each kernel's recorded statistics (`<kernel>.golden.json`) come from one

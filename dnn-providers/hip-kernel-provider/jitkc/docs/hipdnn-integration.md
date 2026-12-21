@@ -26,23 +26,13 @@ names a jitKC descriptor, relative to the descriptor pack (KDP) that lists the U
  "metadata": {"block": 64, "dtype": "f16", "vec": 1}}
 ```
 
-By default the UKD's metadata **is** the knob vector. A `jitkc` source may also carry the vector itself, in
-`knobs` (`jitkc hipdnn --emit-knobs` writes it; it is off by default):
+The UKD's metadata **is** the knob vector. hipDNN's plugin SDK (1.3.0) gives a `jitkc` source no `knobs` key and
+refuses one as unknown, so `jitkc hipdnn --emit-knobs` output, which writes `kernel_source.knobs`, does not load in
+hipDNN. The provider compiles:
 
-```json
-"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json",
-                  "knobs": {"block": 64, "dtype": "f16", "vec": 1}}
-```
-
-The metadata is then free to hold only the KMD fields, such as another producer's variant fields that a native
-matcher reads. hipDNN's descriptor loader accepts `knobs` only on a `jitkc` source. The provider compiles the first
-of these that the UKD has:
-
-1. the full knob vector in `jitkc_artifact` (a prebuilt UKD, below);
-2. the source's `knobs`, when not empty. Every name must be a knob the descriptor declares, with a boolean, integer
-   or string value; anything else declines the UKD;
-3. the UKD's metadata without the `jitkc_*` fields. Fields the descriptor does not declare as knobs (graph-matching
-   facts a KMD may add) are skipped.
+1. the full knob vector in `jitkc_artifact`, for a prebuilt UKD (below);
+2. otherwise the UKD's metadata without the `jitkc_*` fields. Fields the descriptor does not declare as knobs
+   (graph-matching facts a KMD may add) are skipped.
 
 The compile cache key uses the same vector. A `jitkc` source is a kernel's single `kernel_source`: the descriptor
 loader refuses a multi-launch UKD (`sources`) with a `jitkc` launch, because the provider compiles and launches one
@@ -75,7 +65,8 @@ that ships no prebuilt object still gets its descriptor files from the build, ne
    and the descriptor's applicability for the graph's problem and the device, through the C API, without
    compiling.
 2. **Prepare.** It compiles the knob vector, plus a fusion request if the engine fused pointwise operations, for
-   the device's processor. The compile runs in `jitkc-worker`, a supervised process beside the provider library,
+   the instance's target: the target the entry declares, which is the device's processor or a generic target
+   (such as `gfx11-generic`) that contains it. An instance is never retargeted. The compile runs in `jitkc-worker`, a supervised process beside the provider library,
    so a compiler crash or hang cannot take down the application. Compiled artifacts are kept in memory by
    descriptor, knobs, target and fusion request.
 3. **Launch.** It packs the kernel arguments from the artifact's layout, evaluates the grid and workgroup size,
@@ -138,18 +129,17 @@ With jitKC enabled, the provider carries the parts every jitKC engine uses and n
 that matches, loads and launches `jitkc` and prebuilt UKDs (`JitkcKernelCode`), the discovery of `jitkc-worker`
 beside the plugin, the JIT, AOT and prebuilt paths described on this page, and `HIPKERNELPROVIDER_JITKC_REQUIRE_JIT`.
 They are tested with jitKC's test kernel `rownorm` (`tests/kernels/rownorm`), which no engine ships: host cases read
-its descriptor from jitKC's source tree; device cases run on the objects of the provider's `jitkc:rmsnorm` engine,
-staged into the product root.
+its descriptor from the test-kernel directory the package exports (`JITKC_TEST_KERNELS_DIR`); device cases run on
+the objects of the provider's `jitkc:rmsnorm` engine, staged into the product root.
 
 ## Adding an engine
 
 An engine is its kernels, its descriptors and its native adapter, in the provider, in a directory of its own
 (`src/engines/jitkc/<family>/.../<engine>/`). One file there, `hkp_engine.cmake`, registers it: `hkp_jitkc_engine()`
 declares its descriptor, its build-time catalog and its integration lane, and `hkp_jitkc_pack()` builds its native
-adapter into the plugin, with the order rules its engines state. Registration is gated only by
-`HIPKERNELPROVIDER_ENABLE_JITKC`, and adding an engine edits no shared file. The signatures, the directory
-convention, the compile definitions its tests get, order rules, support claims and test-only engines are in the provider's
-[jitKC engines](../../docs/jitkc-engines.md) page. Each engine declines graphs outside its kernel's scope (for
+adapter into the plugin. Registration is gated only by `HIPKERNELPROVIDER_ENABLE_JITKC`, and adding an engine edits
+no shared file. The signatures, the directory convention, instance ranking, the compile definitions its tests get,
+order rules and support claims are in the provider's [jitKC engines](../../docs/jitkc-engines.md) page. Each engine declines graphs outside its kernel's scope (for
 example, a data type or layout it does not serve) and logs the reason.
 
 ## How applicability works
@@ -161,7 +151,8 @@ descriptor's `hipdnn.symbols` names:
   checks every field of the graph, and binds graph tensors to the kernel's parameters;
 - **kernel match:** for each UKD, evaluates the jitKC descriptor's constraints, facts and applicability with
   the problem's values, through the C API;
-- **score:** orders the candidates for hipDNN's heuristic;
+- **score:** orders the candidates until a trained heuristic model exists. The provider registers an interim
+  ranking under this symbol (specific entries before generic ones); the engine's own score is its tie-break;
 - **dispatch:** compiles (JIT) or loads (AOT) and launches;
 - for fused graphs, the pack translates hipDNN's pointwise modes into a jitKC fusion request.
 
@@ -187,7 +178,8 @@ When it is on:
 - `jitkc-worker` is built into, and installed into, the same directory as the provider plugin, where the client
   finds it; `JITKC_WORKER_PATH` overrides the location. On Linux the installed worker finds the SDK's `libLLVM`
   and comgr through its `RUNPATH`, relative to the plugin directory (`$ORIGIN`-based only: no path of the build
-  machine). On Windows the worker
+  machine). Installed outside the SDK prefix, set `LD_LIBRARY_PATH`; the supervisor forwards it to the worker,
+  except under secure execution. On Windows the worker
   delay-loads comgr and `LLVM-C.dll` and loads them by absolute path from its own directory, the SDK directories
   relative to the plugin, the host's loaded HIP SDK, or the SDK's `bin` and `lib\llvm\bin` directories
   (`JITKC_ROCM_PATH`, `ROCM_PATH` or `HIP_PATH`, absolute only), in that order, never through `PATH` (see
