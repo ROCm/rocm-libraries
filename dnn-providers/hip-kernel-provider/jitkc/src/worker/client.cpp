@@ -197,7 +197,7 @@ std::string firstLine(const std::string& s)
 }
 
 // A decimal setting, at most `max`; `fallback` when unset, malformed or (secure) in secure execution.
-uint64_t envU64(const char* name, uint64_t fallback, uint64_t max, bool secure)
+uint64_t envU64(jitkc::SecureEnvName name, uint64_t fallback, uint64_t max, bool secure)
 {
     const std::optional<std::string> v = jitkc::getSecureEnv(name, secure);
     if(!v || v->empty())

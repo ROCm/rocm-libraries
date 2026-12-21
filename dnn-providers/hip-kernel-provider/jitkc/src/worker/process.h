@@ -74,8 +74,9 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err);
 // Everything else, LD_PRELOAD included, stays in the host: the worker finds its libraries through its
 // RUNPATH (Linux) or its computed DLL directories (Windows). Then adjustWorkerEnvironment() applies the
 // code generator's own settings. Sorted by name. In secure execution (core/secure_env.h)
-// JITKC_WORKER_ENV_PASS is ignored, and LD_LIBRARY_PATH, JITKC_LLVM_ARGS,
-// JITKC_EXPERIMENT_NO_INTRINSIC_TABLE and JITKC_WORKER_CORE do not pass.
+// JITKC_WORKER_ENV_PASS is ignored, and LD_LIBRARY_PATH and every name in SECURE_ENV_NAMES (the
+// variables getSecureEnv reads) do not pass: the worker is not itself in secure execution and would
+// apply them.
 std::vector<std::string> workerEnvironment();
 // workerEnvironment() from explicit host NAME=value entries; `secure` as isSecureExecution() (tests).
 std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& host, bool secure);

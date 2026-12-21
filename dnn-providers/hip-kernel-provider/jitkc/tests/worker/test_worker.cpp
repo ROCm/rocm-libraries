@@ -1815,6 +1815,24 @@ void testSecureEnv()
         CHECK(has(env, "JITKC_PHASE_TIMES"), "secure execution keeps the other JITKC_* variables");
         CHECK(has(env, "HOME"), "secure execution keeps the essentials");
     }
+    // Every variable getSecureEnv reads (SECURE_ENV_NAMES; a reader cannot take a name outside it) reaches
+    // the worker outside secure execution and stays in the host in it: the worker, not itself in secure
+    // execution, would apply what the host ignores (JITKC_KERNARG_PRELOAD would compile an object the
+    // host's content key does not describe).
+    for(const std::string_view n : jitkc::SECURE_ENV_NAMES)
+    {
+        const std::string name(n);
+        const std::vector<std::string> one
+            = {"HOME=/var/empty", name + "=1", "JITKC_PHASE_TIMES=1"};
+        CHECK(has(proc::buildWorkerEnvironment(one, false), name),
+              "%s must reach the worker outside secure execution",
+              name.c_str());
+        const auto env = proc::buildWorkerEnvironment(one, true);
+        CHECK(!has(env, name), "secure execution must keep %s from the worker", name.c_str());
+        CHECK(has(env, "JITKC_PHASE_TIMES") && has(env, "HOME"),
+              "secure execution keeps the other variables beside %s",
+              name.c_str());
+    }
 #if !defined(_WIN32)
     // LD_LIBRARY_PATH (how an install outside the SDK prefix finds the ROCm libraries) passes outside
     // secure execution only.
@@ -2209,13 +2227,15 @@ int testDllDirs()
     // 7b. jitkc::getEnv rejects nullptr and empty variable names on every platform.
     CHECK(!jitkc::getEnv(nullptr).has_value(), "jitkc::getEnv(nullptr) must return nullopt");
     CHECK(!jitkc::getEnv("").has_value(), "jitkc::getEnv(\"\") must return nullopt");
-    // 7c. getSecureEnv: unset in secure execution (the test process is not), the plain value otherwise.
+    // 7c. getSecureEnv (names from SECURE_ENV_NAMES only): unset in secure execution (the test process is
+    //     not), the plain value otherwise.
     CHECK(!jitkc::isSecureExecution(), "the test process must not run in secure execution");
-    CHECK(jitkc::getEnv("PATH").has_value(), "PATH must be set");
-    CHECK(jitkc::getSecureEnv("PATH") == jitkc::getEnv("PATH"),
+    tp::setEnv("JITKC_WORKER_POOL", "3");
+    CHECK(jitkc::getSecureEnv("JITKC_WORKER_POOL") == std::optional<std::string>("3"),
           "getSecureEnv must return the variable outside secure execution");
-    CHECK(!jitkc::getSecureEnv("PATH", true).has_value(),
+    CHECK(!jitkc::getSecureEnv("JITKC_WORKER_POOL", true).has_value(),
           "getSecureEnv must ignore the environment in secure execution");
+    tp::unsetEnv("JITKC_WORKER_POOL");
     // 7d. HIP runtime names come from the one list of majors: one name per major, newest first, then the
     //     unversioned name.
     {

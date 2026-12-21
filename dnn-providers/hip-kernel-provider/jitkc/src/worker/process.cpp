@@ -103,10 +103,6 @@ bool sameEnvName(const std::string& a, const std::string& b)
     return ENV_CASE_INSENSITIVE ? upper(a) == upper(b) : a == b;
 }
 
-// JITKC_* switches that relax a check: in secure execution they stay in the host (buildWorkerEnvironment).
-constexpr auto SECURE_HOST_ONLY = std::to_array<const char*>(
-    {"JITKC_LLVM_ARGS", "JITKC_EXPERIMENT_NO_INTRINSIC_TABLE", "JITKC_WORKER_CORE"});
-
 // The variables a worker keeps from the host's environment (workerEnvironment).
 bool keepForWorker(const std::string& name, const std::vector<std::string>& extra)
 {
@@ -206,12 +202,11 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
         { // Windows' "=C:=C:\..." per-drive entries go too
             continue;
         }
-        // In secure execution the switches that relax a check stay in the host too (the worker, not itself
-        // in secure execution, would apply them): JITKC_LLVM_ARGS sets code generator options outside
-        // jitkc.llvm_option's allow-list, JITKC_EXPERIMENT_NO_INTRINSIC_TABLE drops the intrinsic-table
-        // check, JITKC_WORKER_CORE lifts the worker's core-dump limit.
-        if(secure && std::ranges::any_of(SECURE_HOST_ONLY, [&](const char* n) {
-               return sameEnvName(e.substr(0, eq), n);
+        // In secure execution every variable getSecureEnv reads (SECURE_ENV_NAMES) stays in the host too:
+        // the worker, not itself in secure execution, would apply what the host ignores (a code-changing
+        // switch such as JITKC_KERNARG_PRELOAD, a relaxed check or limit).
+        if(secure && std::ranges::any_of(SECURE_ENV_NAMES, [&](std::string_view n) {
+               return sameEnvName(e.substr(0, eq), std::string(n));
            }))
         {
             continue;

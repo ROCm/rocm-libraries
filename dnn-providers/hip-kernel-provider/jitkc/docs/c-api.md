@@ -114,11 +114,14 @@ missing from every directory, the worker exits at once and writes the directorie
   cache. Everything else, including `PATH` on Linux, `LD_PRELOAD` and every
   `AMD_COMGR_*` variable you set, stays in your process. To pass more variables to the worker (for example
   `LD_DEBUG` while debugging), list their names in `JITKC_WORKER_ENV_PASS`, separated by commas.
-- In secure execution (a set-user-ID or set-group-ID process, or one that gained capabilities) the library reads
-  none of `JITKC_WORKER_PATH`, `JITKC_WORKER_POOL`, `JITKC_WORKER_DEADLINE_MS`, `JITKC_WORKER_MEMORY_MB` and
-  `JITKC_INPUT_LIMITS`, ignores `JITKC_WORKER_ENV_PASS`, and keeps `LD_LIBRARY_PATH`, `JITKC_LLVM_ARGS`,
-  `JITKC_EXPERIMENT_NO_INTRINSIC_TABLE` (drops the intrinsic-table check) and `JITKC_WORKER_CORE` (lifts the
-  worker's core-dump limit) from the worker, which ignores the last two in secure execution too.
+- In secure execution (a set-user-ID or set-group-ID process, or one that gained capabilities) the library
+  ignores `JITKC_WORKER_ENV_PASS` and reads none of its secure-read variables: the program and library choices
+  (`JITKC_WORKER_PATH`, `JITKC_HIP_RUNTIME`), the code switches (`JITKC_LLVM_ARGS`, `JITKC_KERNARG_PRELOAD`,
+  `JITKC_DEBUG_LINES`), the check-relaxing switches (`JITKC_EXPERIMENT_NO_INTRINSIC_TABLE` drops the
+  intrinsic-table check, `JITKC_WORKER_CORE` lifts the worker's core-dump limit) and the limit settings
+  (`JITKC_WORKER_POOL`, `JITKC_WORKER_DEADLINE_MS`, `JITKC_WORKER_MEMORY_MB`, `JITKC_INPUT_LIMITS`,
+  `JITKC_KNOB_WALK_BUDGET`, `JITKC_MEMORY_CAP_MB`). None of them, and not `LD_LIBRARY_PATH`, reaches the
+  worker: it is not itself in secure execution and would apply them.
 - `JITKC_LLVM_ARGS` (a debugging aid: LLVM command-line options for every compile) is part of the worker's
   toolchain identity, so it changes every content key while it is set.
 
