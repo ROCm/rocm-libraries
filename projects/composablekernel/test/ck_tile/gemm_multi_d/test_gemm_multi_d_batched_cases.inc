@@ -23,6 +23,13 @@ TYPED_TEST(TestCkTileGemmMultiD, Batched_SharedBiasD0_512x256x128_b2)
     EXPECT_TRUE(this->RunBatched(512, 256, 128, 2, D0Batch::SharedBias));
 }
 
+// 64 unused elements follow each D0, so D0's batch stride is neither the packed one nor E's.
+TYPED_TEST(TestCkTileGemmMultiD, Batched_PaddedD0BatchStride_256x256x128_b3)
+{
+    constexpr D0Batch d0_batch = TestFixture::kD0RowBroadcast ? D0Batch::Bias : D0Batch::Full;
+    EXPECT_TRUE(this->RunBatched(256, 256, 128, 3, d0_batch, 1, 64));
+}
+
 // M, N and K off the block tiles (the TDM pipelines clip A/B/E; the CompV3 test kernel has no
 // padding).
 TYPED_TEST(TestCkTileGemmMultiD, BatchedUnaligned_BiasD0_177x48x160_b5)
@@ -45,6 +52,12 @@ TYPED_TEST(TestCkTileGemmMultiD, BatchedUnaligned_FullD0_253x381x256_b2)
 TYPED_TEST(TestCkTileGemmMultiD, Batched_SplitKNotSupported)
 {
     EXPECT_THROW(this->RunBatched(256, 256, 256, 2, D0Batch::Bias, 2), std::runtime_error);
+}
+
+// A negative D batch stride is rejected: a bias D0 (batch stride N = 256) with a pad of -512.
+TYPED_TEST(TestCkTileGemmMultiD, Batched_NegativeD0BatchStrideNotSupported)
+{
+    EXPECT_THROW(this->RunBatched(256, 256, 128, 2, D0Batch::Bias, 1, -512), std::runtime_error);
 }
 
 // A row-broadcast D0 is read as one N-vector, so a D0 with a row stride is rejected.

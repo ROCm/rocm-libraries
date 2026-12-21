@@ -750,15 +750,18 @@ class TestCkTileGemmMultiD : public ::testing::Test
         return v;
     }
 
-    // Stores the tensors back to back in one device buffer; the batch stride is the element space
-    // of one tensor.
+    // Stores the tensors in one device buffer, each followed by pad unused (zero) elements; the
+    // batch stride is the element space of one tensor plus pad.
     template <typename T>
     static std::unique_ptr<ck_tile::DeviceMem>
-    upload_batches(const std::vector<ck_tile::HostTensor<T>>& tensors)
+    upload_batches(const std::vector<ck_tile::HostTensor<T>>& tensors, std::size_t pad = 0)
     {
         std::vector<T> staging;
         for(const auto& t : tensors)
+        {
             staging.insert(staging.end(), t.mData.begin(), t.mData.end());
+            staging.resize(staging.size() + pad);
+        }
         auto buf = std::make_unique<ck_tile::DeviceMem>(staging.size() * sizeof(T));
         buf->ToDevice(staging.data());
         return buf;
@@ -766,14 +769,16 @@ class TestCkTileGemmMultiD : public ::testing::Test
 
     // batch_count GEMMs through BatchedGemmKernel, each with its own A, B, D1 and E stored back to
     // back, and D0 per batch or shared (d0_batch). Each batch is checked against its own
-    // reference, so a wrong batch offset of any tensor fails. Throws if the kernel rejects the
-    // arguments.
+    // reference, so a wrong batch offset of any tensor fails. A per-batch D0 is followed by
+    // d0_batch_pad unused elements, so its batch stride is not E's; a negative pad only lowers
+    // the batch stride passed to the kernel. Throws if the kernel rejects the arguments.
     bool RunBatched(const int M,
                     const int N,
                     const int K,
                     const int batch_count,
                     const D0Batch d0_batch,
-                    const int k_batch = 1)
+                    const int k_batch                   = 1,
+                    const ck_tile::index_t d0_batch_pad = 0)
     {
         const bool d0_vector       = d0_batch != D0Batch::Full;
         const std::size_t StrideA  = default_stride(M, K, 0, ALayout{});
@@ -807,13 +812,13 @@ class TestCkTileGemmMultiD : public ::testing::Test
             return static_cast<ck_tile::index_t>(tensors[0].get_element_space_size());
         };
         const ck_tile::index_t BatchStrideD0 =
-            d0_batch == D0Batch::SharedBias ? 0 : batch_stride(d0);
+            d0_batch == D0Batch::SharedBias ? 0 : batch_stride(d0) + d0_batch_pad;
         const ck_tile::index_t BatchStrideE = static_cast<ck_tile::index_t>(
             host_tensor_descriptor(M, N, StrideE, ELayout{}).get_element_space_size());
 
         auto a_buf  = upload_batches(a);
         auto b_buf  = upload_batches(b);
-        auto d0_buf = upload_batches(d0);
+        auto d0_buf = upload_batches(d0, std::max<ck_tile::index_t>(d0_batch_pad, 0));
         auto d1_buf = upload_batches(d1);
         ck_tile::DeviceMem e_buf(static_cast<std::size_t>(BatchStrideE) * batch_count *
                                  sizeof(EDataType));
