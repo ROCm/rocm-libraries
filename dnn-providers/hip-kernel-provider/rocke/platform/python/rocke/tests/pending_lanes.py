@@ -1760,6 +1760,11 @@ _LLVM_24_PREBUILT_FOR_E382F07_COMMIT = "5f9fa83246b2"
 # it spills the recorded bytes in every kernel a pull request's CI runs the
 # resource gates on, so it is named wherever the builds above are.
 _LLVM_24_PREBUILT_FOR_B030947_COMMIT = "af8175ff0cc9"
+# The prebuilt one since the update to fc68693a1079 (12-19). It spills more than
+# the builds above in five kernels (three gfx942 dense dQ kernels, two d32 band
+# mirror main kernels), so their LLVM 24 budgets hold its counts and the builds
+# above keep their lower ones in records that name them.
+_LLVM_24_PREBUILT_FOR_FC68693_COMMIT = "a8cc917579af"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
@@ -1994,20 +1999,22 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         _DENSE_BWD_IR,
         _LLVM_24,
         "gfx942 bf16 d128 dense backward split dQ kernels of the golden dense "
-        f"instances: {_COMPILER_24_CI_SINCE_ED701CE} hold them at 256 arch VGPRs "
-        "and spill this many bytes",
-        ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 84),
+        f"instances: {_COMPILER_24_CI_SINCE_ED701CE} and the build of "
+        f"{_LLVM_24_PREBUILT_FOR_FC68693_COMMIT} hold them at 256 arch VGPRs and "
+        "spill this many bytes (the latter more in the causal, batch-2 and "
+        "static-convert ones)",
+        ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 132),
         (
             "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_30433b78db",
             144,
         ),
         (
             "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_b2_bedd9a13a1",
-            84,
+            132,
         ),
         (
             "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_ce08fa13f1",
-            52,
+            132,
         ),
         (
             "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_e1452a710f",
@@ -2016,6 +2023,24 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
         (
             "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_win63x0tl_1db0306f3a",
             36,
+        ),
+    ),
+    # The three the build of _LLVM_24_PREBUILT_FOR_FC68693_COMMIT spills more
+    # in keep the lower counts of CI's builds before it.
+    *_measured(
+        _DENSE_BWD_IR,
+        _LLVM_24_CI_SINCE_ED701CE,
+        "gfx942 bf16 d128 dense backward split dQ kernels of the causal, batch-2 "
+        f"and static-convert golden instances: {_COMPILER_24_CI_SINCE_ED701CE} "
+        "hold them at 256 arch VGPRs and spill this many bytes",
+        ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 84),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_b2_bedd9a13a1",
+            84,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_ce08fa13f1",
+            52,
         ),
     ),
     *_measured(
@@ -2045,11 +2070,24 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     *_measured_sgpr_spills(
         _BWD_MIRROR,
         _LLVM_24,
-        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32): "
-        f"{_COMPILER_24_CI_SINCE_ED701CE} and the ROCm 10.1 and 10.2 releases' "
-        "LLVM 24 builds spill this many SGPRs, with no scratch",
-        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
+        "fp16 band mirror-pairing main kernels of the default configuration (d32; "
+        "gfx942, and gfx950 at edge tiles): "
+        f"{_COMPILER_24_CI_SINCE_ED701CE}, the build of "
+        f"{_LLVM_24_PREBUILT_FOR_FC68693_COMMIT} and the ROCm 10.1 and 10.2 "
+        "releases' LLVM 24 builds spill this many SGPRs, with no scratch (the "
+        f"build of {_LLVM_24_PREBUILT_FOR_FC68693_COMMIT} the most; the gfx950 one "
+        "spills on it alone)",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 2),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_8b161ea010", 2),
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        _LLVM_24_CI_SINCE_ED701CE,
+        "gfx942 fp16 band mirror-pairing main kernel of the default configuration "
+        f"(d32): {_COMPILER_24_CI_SINCE_ED701CE} spill this many SGPRs, with no "
+        "scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
     ),
     # Its d64 one-tile twin at edge tiles spills a different count on each
     # LLVM 24 build measured, so it holds one record per build.
