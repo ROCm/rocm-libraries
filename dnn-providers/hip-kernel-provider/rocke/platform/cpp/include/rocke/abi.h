@@ -251,9 +251,11 @@ extern "C" {
  *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t
  *     gained ws_store at its end (after prefetch_global_regs), which changes
  *     their sizes.
- * 38: rocke_direct_nchw_wgrad_spec_t gained two_stage at its end (after
- *     grouped), in its old tail padding: size unchanged, but an old caller
- *     leaves that byte unset. */
+ * 38: rocke_direct_nchw_wgrad_spec_t gained two_stage, pp, pp_pong and
+ *     pp_depth at its end (after grouped), which changes its size; new
+ *     entry points rocke_build_nchw_stem_phase_split / _gather and
+ *     rocke_build_nchw_subsample / _scatter (and their _new / _kernel_name /
+ *     _spec_default forms). */
 #define ROCKE_ABI_VERSION 38
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.

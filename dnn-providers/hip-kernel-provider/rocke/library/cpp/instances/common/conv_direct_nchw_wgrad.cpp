@@ -30,6 +30,7 @@
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
 #include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
+#include "rocke/instance_conv_direct_nchw_wgrad_pp_internal.hpp" /* rocke_dnwpp:: (pp mode) */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
 using rocke_dnchw::halo_vec;
@@ -152,6 +153,20 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
                    size_t reason_cap)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
+    if(s->pp)
+    {
+        /* validate(): the pp mode checks its own geometry only (pp_validate). */
+        if(!rocke_dnwpp::validate(s, reason, reason_cap))
+        {
+            return false;
+        }
+        Derived d{};
+        d.threads = rocke_dnchw::geom_mul(rocke_dnchw::geom_mul(s->waves_m, s->waves_c, s->waves_t),
+                                          kWave);
+        d.lds_bytes = rocke_dnwpp::lds_bytes(s);
+        *derived = d;
+        return true;
+    }
     if(!rocke_dnchw::check_nchw_problem(p, reason, reason_cap, s->grouped))
     {
         return false;
@@ -444,6 +459,9 @@ extern "C" rocke_direct_nchw_wgrad_spec_t rocke_direct_nchw_wgrad_spec_default(v
     s.c_mask = false;
     s.grouped = false;
     s.two_stage = false;
+    s.pp = false;
+    s.pp_depth = 2;
+    s.pp_pong = true;
     return s;
 }
 
@@ -456,7 +474,7 @@ extern "C" rocke_status_t rocke_direct_nchw_wgrad_kernel_name(
     }
     const rocke_direct_conv_problem_t* p = &s->problem;
     /* The problem extents are kernargs: only the baked geometry is named. */
-    char f[64], dil[32], t[64], sz[32], w[32], g[32], pad[32], yg[32], wpe[32], wp[32];
+    char f[64], dil[32], t[64], sz[32], w[32], g[32], pad[32], yg[32], wpe[32], wp[32], pp[32];
     snprintf(f, sizeof f, "f%dx%ds%dp%d", p->KH, p->KW, p->stride, p->PAD);
     dil[0] = '\0';
     if(p->dil_h != 1 || p->dil_w != 1)
@@ -483,6 +501,11 @@ extern "C" rocke_status_t rocke_direct_nchw_wgrad_kernel_name(
     {
         snprintf(wp, sizeof wp, "wp%d", s->lds_wpad);
     }
+    pp[0] = '\0';
+    if(s->pp)
+    {
+        snprintf(pp, sizeof pp, "pp%d%s", s->pp_depth, s->pp_pong ? "h" : "");
+    }
     const char* parts[] = {
         f,
         dil,
@@ -506,6 +529,7 @@ extern "C" rocke_status_t rocke_direct_nchw_wgrad_kernel_name(
         s->c_tail ? "ct" : "",
         s->c_mask ? "cm" : "",
         s->grouped ? "gr" : "",
+        pp,
         problem_is_bf16(p) ? "bf16" : "",
     };
     return rocke_kernel_name_join(
@@ -2064,6 +2088,10 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_wgrad(
     if(!validate_host(spec, &d, dummy, sizeof dummy))
     {
         return NULL;
+    }
+    if(spec->pp)
+    {
+        return rocke_dnwpp::build(b, spec);
     }
     return build_kernel(b, spec, d);
 }

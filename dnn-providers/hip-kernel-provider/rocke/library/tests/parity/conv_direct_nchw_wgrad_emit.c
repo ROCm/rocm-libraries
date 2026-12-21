@@ -704,6 +704,63 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->atomic = false;
         spec->two_stage = true;
         break;
+    case 85: /* fp16 3x3 s1 p1, pp (row-pipelined), run-time row blocking, ping-pong depth 2. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        break;
+    case 86: /* bf16 3x3 s1 p1, pp depth 3, no ping-pong, fixed 12-row segments. */
+        spec->problem = make_problem(3, 3, 1, 1, "bf16");
+        spec->pp = true;
+        spec->pp_depth = 3;
+        spec->pp_pong = false;
+        spec->tile_h = 12;
+        break;
+    case 87: /* fp16 3x3 s1 p1 W64, pp with the 64-column strip (dY rows ring in LDS). */
+        spec->problem = make_problem_full(2, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->pp = true;
+        spec->tile_w = 64;
+        spec->tile_h = 0;
+        break;
+    case 88: /* fp16 3x3 s1 p1, pp + two_stage, 32x64 tile on 1x2 waves. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_m = 32;
+        spec->waves_m = 1;
+        spec->tile_h = 0;
+        spec->two_stage = true;
+        break;
+    case 89: /* bf16 3x3 s1 p1 W64, pp + two_stage, 64-column strip, no ping-pong, 30-row segments (15-row unroll). */
+        spec->problem = make_problem_full(2, 32, 64, 1, 64, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->pp = true;
+        spec->tile_w = 64;
+        spec->pp_pong = false;
+        spec->tile_h = 30;
+        spec->two_stage = true;
+        break;
+    case 90: /* rejected by both engines: pp at stride 2. */
+        spec->problem = make_problem(3, 3, 2, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        break;
+    case 91: /* rejected by both engines: pp tile_h 4 (not a multiple of the 12-row unroll). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        break;
+    case 92: /* rejected by both engines: pp with atomic=False. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->atomic = false;
+        break;
+    case 93: /* rejected by both engines: pp tile_c 48 on one c wave (3 atoms). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_c = 48;
+        spec->waves_c = 1;
+        spec->pp_pong = false;
+        break;
     default:
         return -1;
     }

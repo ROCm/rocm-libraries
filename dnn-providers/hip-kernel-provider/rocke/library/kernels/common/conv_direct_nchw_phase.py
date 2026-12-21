@@ -1,34 +1,22 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Phase-split native-NCHW plans for stride-2 rows (gfx950).
+"""Phase-split native-NCHW plans for 1x1 stride-2 rows (gfx950).
 
-Two stride-2 shapes lose MFMA or bandwidth in the direct native-NCHW
-families; both become stride-1 problems of the existing emitters over a
-rearranged input:
+A 1x1 stride-2 (no padding) row only reads, or for the dgrad only writes, the
+phase ``(0, 0)`` grid of the image; both directions become 1x1 stride-1
+problems of the existing ``direct_nchw_fwd`` binaries over a rearranged image:
 
-* **Stem forward** (``C`` <= 4, odd ``R x R`` filter, stride 2; the 7x7 /
-  pad 3 stems): with the 2 x 2 input phases ``X_ab[n, c, i, j] = X[n, c,
-  2i + a, 2j + b]`` the stride-2 forward is the ``T x T`` stride-1 forward
-  over ``4 * C`` phase channels (:mod:`kernels.common.conv_direct_nchw_stem_wgrad`
-  derives the geometry: 7x7 / pad 3 -> 4x4 / pad 2, 16 instead of 49 taps
-  per channel chunk and 12 of 16 reduction lanes used instead of 3 of 8).
-  The plan is the stem-wgrad phase split (``z8 = 0``: nothing zeroed) and the
-  existing ``direct_nchw_fwd`` binary of the phase filter on
-  :class:`~kernels.common.conv_direct_nchw_stem_wgrad.StemPhaseProblem`
-  (output extent pinned to the original ``Ho x Wo``; the extents are
-  kernargs, :func:`pin_out_extent` rewrites them). The weights take a
-  plan-time repack (:func:`stem_fwd_phase_weights`, like the family's KRSC
-  repack): ``W'[k][4c + 2a + b][ty][tx] = W[k][c][2ty + a + P - 2pad][2tx +
-  b + P - 2pad]`` (zero outside the filter).
-* **Pointwise stride 2** (1x1, no padding): only phase ``(0, 0)`` is read.
-  :func:`build_subsample` writes ``Xs[n][c][i][j] = X[n][c][2i][2j]`` (any
-  ``H x W``) and the 1x1 stride-1 problem :func:`pw_s2_problem` over ``Ho x
-  Wo`` runs on the existing forward / wgrad binaries: the forward stages
-  whole unit-stride rows instead of every other column, the wgrad reads both
-  operands along unit-stride rows.
+* **Forward**: :func:`build_subsample` writes ``Xs[n][c][i][j] =
+  X[n][c][2i][2j]`` (any ``H x W``) and the 1x1 stride-1 problem
+  :func:`pw_s2_problem` (``flat``: one ``1 x Ho*Wo`` row) runs on it, staging
+  whole unit-stride rows instead of every other column.
+* **Dgrad**: the 1x1 stride-1 dgrad over the flat ``dY`` image
+  (:func:`pw_s2_dgrad_problem`, ``dXs = W^T dY`` through the forward binary,
+  the weights transposed at plan time), then :func:`build_scatter` writes the
+  whole ``dX``: ``dXs`` at even ``(h, w)``, zero elsewhere.
 
-Default-off: new cells and one new helper kernel only; no existing knob,
+Default-off: new cells and two new helper kernels only; no existing knob,
 label or binary changes.
 """
 
@@ -45,91 +33,28 @@ from rocke.helpers.magic_division import (
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
-from kernels.common.conv_direct_nchw_stem_wgrad import (
-    stem_phase_geometry,
-    stem_phase_problem,
-    stem_reason,
-)
 
 _BLOCK = 256
 _SS_E = 8  # subsample: elements per thread (block-strided: every load / store of a wave is one contiguous run)
 _DTYPES = ("fp16", "bf16")
 
 __all__ = [
+    "ScatterSpec",
     "SubsampleSpec",
+    "build_scatter",
     "build_subsample",
-    "pin_out_extent",
+    "pw_s2_dgrad_cells",
+    "pw_s2_dgrad_problem",
+    "pw_s2_dgrad_reason",
     "pw_s2_problem",
     "pw_s2_reason",
     "pw_s2_fwd_cells",
     "pw_s2_wgrad_cells",
-    "stem_fwd_cells",
-    "stem_fwd_phase_problem",
-    "stem_fwd_phase_weights",
-    "stem_fwd_reason",
+    "scatter_signature",
+    "scatter_values",
     "subsample_signature",
     "subsample_values",
 ]
-
-
-# ---------------------------------------------------------------------------
-# Stem forward
-# ---------------------------------------------------------------------------
-
-
-def stem_fwd_reason(p: DirectConvProblem) -> Optional[str]:
-    """Why ``p`` is not a polyphase stem forward row, or ``None``."""
-    return stem_reason(p)
-
-
-def stem_fwd_phase_problem(p: DirectConvProblem):
-    """The ``T x T`` stride-1 forward problem over the phase image."""
-    return stem_phase_problem(p)
-
-
-def stem_fwd_phase_weights(W, R: int, P: int):
-    """Numpy ``[K][C][R][R]`` -> the phase filter ``[K][4C][T][T]`` (plan
-    time, untimed like the family's KRSC repack)."""
-    import numpy as np
-
-    T, pad = stem_phase_geometry(R, P)
-    K, C = W.shape[0], W.shape[1]
-    out = np.zeros((K, 4 * C, T, T), dtype=W.dtype)
-    for y in range(R):
-        uy = y + 2 * pad - P
-        for x in range(R):
-            ux = x + 2 * pad - P
-            for c in range(C):
-                out[:, 4 * c + 2 * (uy % 2) + (ux % 2), uy // 2, ux // 2] = W[
-                    :, c, y, x
-                ]
-    return out
-
-
-def pin_out_extent(vals: dict, natural: dict) -> dict:
-    """Launch values of a phase problem with its output extent pinned:
-    ``vals`` = the phase problem's (natural ``Ho``), ``natural`` = those of a
-    problem with the same input / filter whose geometry gives the pinned
-    ``Ho x Wo``; the output-extent keys are taken from ``natural``."""
-    out = dict(vals)
-    for k, v in natural.items():
-        if k in ("p_Ho", "p_Wo") or (
-            k.startswith("p_magic_") and ("Ho" in k or "Wo" in k)
-        ):
-            out[k] = v
-    return out
-
-
-_FWD_CM8 = dict(atom="32x32x8", ck=8, stage_group=4, lds_pad=0, c_mask=True)
-_FWD_CM16 = dict(atom="32x32x16", ck=16, stage_group=4, lds_pad=0, c_mask=True)
-
-
-def stem_fwd_cells() -> List[dict]:
-    """Knob dicts of the ``direct_nchw_fwd`` binaries of the 7x7 / pad 3
-    stem's phase filter (4x4 / pad 2 / stride 1 over 12 channels, c_mask):
-    the cells that won a corpus stem row out of a 9-cell atom / ck / tile
-    sweep: one 16-deep chunk on 32x32x16)."""
-    return [dict(_FWD_CM16, lds_pad=8)]
 
 
 # ---------------------------------------------------------------------------

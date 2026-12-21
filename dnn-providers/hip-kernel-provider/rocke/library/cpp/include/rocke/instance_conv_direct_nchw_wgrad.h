@@ -75,6 +75,10 @@ extern "C" {
  *      c_tail: bool = False
  *      c_mask: bool = False
  *      grouped: bool = False
+ *      pp: bool = False
+ *      pp_depth: int = 2
+ *      pp_pong: bool = True
+ *      two_stage: bool = False
  * ===================================================================== */
 typedef struct rocke_direct_nchw_wgrad_spec
 {
@@ -119,6 +123,15 @@ typedef struct rocke_direct_nchw_wgrad_spec
      * 16-bit dW. Needs atomic; the "lds" slab holds f32 values. Kernel
      * name flag "ts". */
     bool two_stage; /* default false */
+    /* Row-pipelined mode (dense "same" 3x3 stride 1 only; the C++ twin of
+     * kernels/common/conv_direct_nchw_wgrad_pp.py): the LDS-DMA row ring of
+     * the NHWC tiled wgrad with NCHW operands. tile_w is the strip (32 or 64),
+     * tile_h the input rows per segment (0: picked at run time), pp_depth the
+     * rows in flight, pp_pong the two-half ping-pong. Kernel name flag
+     * f"pp{pp_depth}" (+ "h" with pp_pong). */
+    bool pp; /* default false */
+    bool pp_pong; /* default true */
+    int pp_depth; /* default 2 */
 } rocke_direct_nchw_wgrad_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */
@@ -131,7 +144,8 @@ rocke_direct_nchw_wgrad_spec_t rocke_direct_nchw_wgrad_spec_default(void);
  * "oks" (if mfma_order == "ks"), "" / "nopf" (prefetch), "" / "noxcd"
  * (xcd_remap), "" / "edir" (epilogue), "k2r" (if kmap == "2row"),
  * f"wp{lds_wpad}" (if set), "db" (if lds_buffers == 2), "" / "st" (atomic),
- * "wt" (if w_tail), "ct" (if c_tail), "cm" (if c_mask), "gr" (if grouped),
+ * "ts" (if two_stage), "wt" (if w_tail), "ct" (if c_tail), "cm" (if
+ * c_mask), "gr" (if grouped), f"pp{pp_depth}" + "h" if pp_pong (if pp),
  * "bf16" (if bf16)). */
 rocke_status_t rocke_direct_nchw_wgrad_kernel_name(const rocke_direct_nchw_wgrad_spec_t* spec,
                                                    char* out,

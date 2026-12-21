@@ -26,6 +26,7 @@
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_nchw_patch.h"
 #include "rocke/instance_conv_direct_nchw_wgrad.h"
+#include "rocke/instance_conv_nchw_stem_wgrad.h"
 
 #define ERR_CAP 1024
 
@@ -36,7 +37,7 @@
 #if INTPTR_MAX == INT64_MAX
 static_assert(sizeof(rocke_direct_nchw_dgrad_spec_t) == 128 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_dgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
-static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 168 && ROCKE_ABI_VERSION >= 22,
+static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 176 && ROCKE_ABI_VERSION >= 38,
               "rocke_direct_nchw_wgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_dw_fwd_spec_t) == 104
                   && sizeof(rocke_direct_nchw_dw_dgrad_spec_t) == 104
@@ -595,9 +596,98 @@ static void test_validators(void)
     }
 }
 
+static void check_name(const char* what, rocke_status_t st, const char* got, const char* want)
+{
+    if(st != ROCKE_OK || strcmp(got, want) != 0)
+    {
+        fprintf(stderr, "FAIL %s: name '%s' (status %d), want '%s'\n", what, got, (int)st, want);
+        ++g_failures;
+    }
+}
+
+/* The row-pipelined (pp) wgrad mode and the polyphase stem helpers: names and
+ * refusals as Python's kernel_name / is_valid_direct_nchw_wgrad_spec give
+ * them. */
+static void test_pp_and_stem(void)
+{
+    char why[ERR_CAP];
+    char name[512];
+    rocke_direct_nchw_wgrad_spec_t pp = rocke_direct_nchw_wgrad_spec_default();
+    set_problem(&pp.problem, 2, 32, 32, 1, 64, 64, 3, 3, 1, 1);
+    pp.pp = true;
+    pp.tile_h = 0;
+    check_reason(
+        "pp", rocke_direct_nchw_wgrad_is_valid_spec(&pp, "gfx950", why, sizeof why), why, NULL);
+    check_name("pp",
+               rocke_direct_nchw_wgrad_kernel_name(&pp, name, sizeof name),
+               name,
+               "conv_direct_nchw_wgrad_f3x3s1p1_t64x64_s0x32_w2x2x1_g4_p8_pp2h");
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.pp_pong = false;
+        s.pp_depth = 3;
+        check_name("pp3",
+                   rocke_direct_nchw_wgrad_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_direct_nchw_wgrad_f3x3s1p1_t64x64_s0x32_w2x2x1_g4_p8_pp3");
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.problem.cpg = 63;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp: C must be even (packed 16-bit dW atomics)");
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.tile_h = 4;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp: tile_h must be 0 or a multiple of 12");
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.waves_t = 3;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp: waves_t and y_groups must be 1");
+    }
+    {
+        rocke_nchw_stem_phase_split_spec_t s = rocke_nchw_stem_phase_split_spec_default();
+        check_name("phase_split",
+                   rocke_nchw_stem_phase_split_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_phase_split");
+        s.dtype = "bf16";
+        s.factor = 4;
+        check_name("phase_split",
+                   rocke_nchw_stem_phase_split_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_phase_split_f4_bf16");
+    }
+    {
+        rocke_nchw_stem_gather_spec_t s = rocke_nchw_stem_gather_spec_default();
+        check_name("gather",
+                   rocke_nchw_stem_gather_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_wgrad_gather_r7p3");
+        s.R = 3;
+        s.P = 1;
+        s.dtype = "bf16";
+        check_name("gather",
+                   rocke_nchw_stem_gather_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_stem_wgrad_gather_r3p1_bf16");
+    }
+}
+
 int main(void)
 {
     test_validators();
+    test_pp_and_stem();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d failure(s)\n", g_failures);
