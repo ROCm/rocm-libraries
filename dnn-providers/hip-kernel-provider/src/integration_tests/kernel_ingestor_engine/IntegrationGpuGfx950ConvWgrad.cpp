@@ -762,8 +762,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsMatchCpuReference)
     // with a different mix: a single-stage implicit GEMM on all three NCHW, a two-stage
     // reduce (its f32 scratch first) on dW alone, a folded depthwise direct pipeline on X
     // alone (its [16, 1, 3, 3] dW is the same bytes either way), a dw16 tiled kernel on dY
-    // and dW, a wide-dW tiled cast on dW alone, and a single-stage split-K instance (packed
-    // 16-bit atomics into a zeroed dW copy) on a long reduction, all three NCHW. The two plans that end in the reduce
+    // and dW, and a wide-dW tiled cast on dW alone. The two plans that end in the reduce
     // helper on a KCYX dW (the two-stage reduce and the tiled cast) run its fold, cast and
     // dW's transpose as one ConvNchwTail launch.
     struct Case
@@ -773,7 +772,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsMatchCpuReference)
         std::vector<KnobSetting> knobs;
         NchwOperands nchw;
     };
-    const std::array<Case, 6> cases{{
+    const std::array<Case, 5> cases{{
         {"implicit GEMM, all NCHW",
          WgradProblem{},
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
@@ -801,13 +800,6 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsMatchCpuReference)
           KnobSetting(DW16_KNOB, int64_t{0}),
           KnobSetting(ONE_SPLIT_KNOB, int64_t{0})},
          {false, false, true}},
-        {"packed 16-bit atomic split-K, all NCHW",
-         longReductionProblem(),
-         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-          KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
-          KnobSetting(SPLIT_K_KNOB, int64_t{2}),
-          KnobSetting(ATOMIC_16BIT_KNOB, int64_t{1})},
-         {true, true, true}},
     }};
     unsigned int seed = 20;
     for(const auto& testCase : cases)

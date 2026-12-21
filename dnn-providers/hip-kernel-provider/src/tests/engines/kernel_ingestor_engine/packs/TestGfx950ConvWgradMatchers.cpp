@@ -320,8 +320,8 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace
     // A process-wide registry files transposes by archive: this test's own.
     const std::string archive = "test_gfx950_conv_wgrad_nchw.kpack";
     const wgrad::Problem problem{2, 14, 14, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
-    // A single-stage implicit GEMM without workspace of its own on the default graph that
-    // writes dW once (no packed 16-bit atomics, which zero dW first).
+    // A single-stage implicit GEMM without workspace of its own on the default graph, and
+    // without the packed 16-bit atomics the NCHW route refuses.
     const auto& entry = catalog::firstEntry("fp16", [&](const catalog::Entry& candidate) {
         if(!candidate.instance || candidate.isHelper() || candidate.integer("kernel_family") != 0
            || candidate.integer("two_stage") != 0
@@ -396,9 +396,9 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace
 }
 
 /// A single-stage split-K instance (packed 16-bit atomics, one rounding per split) serves
-/// an NCHW graph exactly where it serves the all-NHWC one: the NCHW operands run through
-/// exact NHWC copies, so the layout changes neither the plan nor its rounding.
-TEST(TestGfx950ConvWgradDispatch, NchwOperandsServeThePacked16BitAtomicInstancesAsNhwcDoes)
+/// an all-NHWC graph but not one with an NCHW operand: the NCHW route takes only instances
+/// that round dW once.
+TEST(TestGfx950ConvWgradDispatch, NchwOperandsRefuseThePacked16BitAtomicInstances)
 {
     const std::string archive = "test_gfx950_conv_wgrad_nchw_atomic.kpack";
     const wgrad::Problem problem{2, 14, 14, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
@@ -434,13 +434,7 @@ TEST(TestGfx950ConvWgradDispatch, NchwOperandsServeThePacked16BitAtomicInstances
     const GraphFixture fixture(buildGraph(nchwSpec), gfx950Properties());
     const auto bound = matchesGraph(GFX950_CONV_WGRAD_AOT, fixture.context());
     ASSERT_TRUE(bound);
-    EXPECT_TRUE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), kernel, *bound));
-    // The NHWC plan (it zeroes dW and launches once), plus the three NHWC copies.
-    const auto& handler = dispatchHandler(GFX950_CONV_WGRAD_AOT);
-    EXPECT_EQ(handler.workspaceBytes(nhwcFixture.context(), *nhwcBound, kernel), 0U);
-    // dY (2x32x14x14, 25088 bytes) at 0, X (25088 bytes) at 25088, dW (32x32x3x3, 18432
-    // bytes) at 50176.
-    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, kernel), 50176U + 18432U);
+    EXPECT_FALSE(matchesKernel(GFX950_CONV_WGRAD_AOT, fixture.context(), kernel, *bound));
 }
 
 /// An all-NHWC graph whose dY and X pass the i32 kernel ABI while one image fits: an
