@@ -267,8 +267,8 @@ if(NOT WIN32 AND CMAKE_LIBRARY_OUTPUT_DIRECTORY
     COMMENT "Staging jitkc-worker into ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}")
 endif()
 
-# How the worker finds its libraries, deterministically (never the host's search path; the worker's
-# environment carries no LD_LIBRARY_PATH, see src/worker/process.h):
+# How the worker finds its libraries, deterministically (never PATH; on Linux the host's LD_LIBRARY_PATH reaches
+# the worker outside secure execution only, for an install outside the SDK prefix, see src/worker/process.h):
 # - Linux: RUNPATH. The installed jitkc-worker and jitkc carry $ORIGIN-relative directories only, for an install
 #   into the SDK's own prefix (worker in <prefix>/lib, libLLVM in <prefix>/lib/llvm/lib, comgr in <prefix>/lib):
 #   no path of the build machine. jitkc_set_install_rpath(<target> <install dir>) does it for any other install
@@ -321,7 +321,7 @@ endfunction()
 # Explicit build-tree RUNPATH on POSIX: superprojects such as TheRock inject -L<stage/lib> into
 # CMAKE_EXE_LINKER_FLAGS before project(), which makes CMake treat those directories as implicit link dirs and
 # omit them from automatic BUILD_RPATH. Naming the SDK library directories explicitly ensures build-time runs
-# (AOT catalogs, tests) resolve libLLVM.so and comgr without LD_LIBRARY_PATH (which the worker strips).
+# (AOT catalogs, tests) resolve libLLVM.so and comgr without LD_LIBRARY_PATH.
 function(jitkc_set_build_rpath target)
   if(WIN32 OR APPLE)
     return()
