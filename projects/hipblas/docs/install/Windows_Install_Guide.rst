@@ -23,7 +23,7 @@ Prerequisites for Microsoft Windows
 
 *  Here are the prerequisites required to use the rocBLAS backend with AMD components:
 
-   * A ROCm-enabled platform. For more information, see :ref:`ROCm Core SDK components <rocm:release-components>`.
+   * A ROCm-enabled platform. For more information, see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
    * A compatible version of `hipblas-common <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipblas-common>`_.
    * A compatible version of :doc:`rocBLAS <rocblas:index>`.
    * For full functionality, a compatible version of :doc:`rocSOLVER <rocsolver:index>` and its dependencies.
