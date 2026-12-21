@@ -39,7 +39,7 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& r
         // NOLINTNEXTLINE(modernize-avoid-c-arrays)
         static const Entry s_entries[] = {
 #include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusalIds.inc"
-            {.shape = nullptr, .id = nullptr}, // end (keeps an empty table well-formed)
+            {nullptr, nullptr}, // end (keeps an empty table well-formed)
         };
         std::unordered_map<std::string, std::unordered_set<std::string>> t;
         for(const auto& e : s_entries)

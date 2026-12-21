@@ -42,7 +42,7 @@ inline bool clearRefused(
         {
             continue;
         }
-        if(ids.contains(hipdnn_plugin_sdk::ingestor::toString(candidates[i]->kernelId)))
+        if(ids.count(hipdnn_plugin_sdk::ingestor::toString(candidates[i]->kernelId)) != 0)
         {
             keep[i] = false;
         }
