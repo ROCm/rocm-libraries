@@ -91,6 +91,7 @@ All under [`projects/hipdnn/tools/ai/skills/`](projects/hipdnn/tools/ai/skills/)
 | --- | --- | --- |
 | `miopen-review` | [`projects/miopen/skills/miopen-review/`](projects/miopen/skills/miopen-review/SKILL.md) | A lightweight single-pass review of a MIOpen PR or local commits: parallel reviewer lanes primed with MIOpen's contracts, a devil's-advocate pass, optional reproduction on a GPU host you supply, and draft comments posted only after approval. |
 | `miopen-deep-review` | [`projects/miopen/skills/miopen-deep-review/`](projects/miopen/skills/miopen-deep-review/SKILL.md) | Running a multi-agent deep review of a MIOpen PR, branch or commit range, with every finding verified and a ledger carried across rounds. |
+|`miopen-deep-review-comments`|[`projects/miopen/skills/miopen-deep-review-comments/`](projects/miopen/skills/miopen-deep-review-comments/SKILL.md)|Curating PR comments from deep-review rounds or standalone findings and posting only after exact approval.|
 
 ### StinkyTofu
 
@@ -114,6 +115,7 @@ All under [`projects/hipdnn/tools/ai/skills/`](projects/hipdnn/tools/ai/skills/)
 | Skill | Path | Use it when |
 | --- | --- | --- |
 | `worktree-venv` | [`skills/worktree-venv/`](skills/worktree-venv/SKILL.md) | Giving each git worktree its own Python venv for a rocm-libraries package. |
+| `split-to-stack` | [`skills/split-to-stack/`](skills/split-to-stack/SKILL.md) | Splitting an oversized branch, a range of stacked branches, or a whole stack into a linear stack of single-purpose, reviewable branches (plan first; local only unless publishing is requested). |
 
 ## Component entry points
 

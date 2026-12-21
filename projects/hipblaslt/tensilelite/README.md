@@ -2,6 +2,20 @@
 
 ## Building and Running Tests
 
+Benchmark-only configurations omit results CSVs unless LibraryLogic or the Ductile
+backend consumes them. To keep CSVs for manual inspection or external scripts, add
+this setting to the benchmark YAML:
+
+```yaml
+GlobalParameters:
+  ForceResultsFile: true
+```
+
+`ForceResultsFile` defaults to `false`. Required CSVs are always written for
+LibraryLogic and Ductile. The opt-in also applies to `--use-cache` reruns and
+tile-selection results. With `ForceRedoBenchmarkProblems: false`, a retained CSV
+allows completed benchmarks to be skipped on a rerun.
+
 While full test suites can be run with a single `tox` command, developers may wish to
 build the hipBLASLt tensilelite client executable (`tensilelite-client`) and run individual tests separately.
 This is useful for debugging specific problems or isolating issues in a specific test.
@@ -42,6 +56,25 @@ tox -e coverage-unit
 
 Runs only Python unit tests.
 
+### Updating Python dependencies
+
+By default, `uv lock` keeps existing pins and locks any new or upgraded package
+to its newest compatible version. This applies to direct and transitive
+dependencies alike. To make sure our tests cover compatibility with the minimum
+versions declared in `pyproject.toml`, prefer locking direct dependencies to
+their declared minimum when adding or upgrading them.
+
+After updating `pyproject.toml`, run from this directory:
+
+```bash
+uv lock --upgrade-package '<package>==<minimum>'
+python scripts/generate_requirements.py
+python scripts/generate_requirements.py --check
+```
+
+Review the version changes in `uv.lock` and the generated requirements. See uv's
+[lock update rules](https://docs.astral.sh/uv/concepts/projects/sync/#upgrading-locked-package-versions).
+
 ### Pre-commit hook (affected tests)
 
 An opt-in git pre-commit hook runs the unit + characterization tests affected by
@@ -58,6 +91,12 @@ cd rocm-libraries/projects/hipblaslt/tensilelite
 uv sync                          # provisions deps, rocisa, and the pre-commit app
 uv run invoke precommit-install  # writes the git hook (once per clone)
 ```
+
+`VERSION` and `tensilelite.GENERATOR_VERSION` identify the generator format and
+must remain equal. A build from a checkout is a development build versioned
+`5.0.0+g<commit>` (`.dirty` when the checkout has uncommitted changes). Only
+TheRock's build stamps a ROCm identity: `+rocm<identity>` for releases, release
+candidates and nightlies, `+devrocm<identity>` for its development builds.
 
 `git commit` from inside the container then runs the affected tests. Bypass once
 with `git commit --no-verify`. On a snapshot mismatch the hook prints a
@@ -162,8 +201,8 @@ TENSILE_NUM_PYTEST_WORKERS=1 tox -e py3 -- tensilelite/Tests -m common
 ```
 
 `invoke build-client` follows the existing `tensilelite` CMake preset by default.
-In this repo, `/opt/rocm` compiler settings come from the preset,
-`CMAKE_EXPORT_COMPILE_COMMANDS` is enabled by default, and the client build includes rocisa.
+In this repo, `/opt/rocm` compiler settings come from the preset and
+`CMAKE_EXPORT_COMPILE_COMMANDS` is enabled by default.
 
 Use these flags when you want to override or make that behavior explicit:
 

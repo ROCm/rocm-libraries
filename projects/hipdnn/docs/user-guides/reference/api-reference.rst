@@ -16,6 +16,7 @@ Topics
   - :ref:`frontend-graph`
   - :ref:`frontend-utilities`
   - :ref:`frontend-types`
+  - :ref:`frontend-tensor-attributes`
   - :ref:`frontend-handle`
   - :ref:`frontend-logging`
   - :ref:`frontend-error`

@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 import types
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
@@ -13,6 +14,23 @@ import yaml
 
 from geko.library import Library
 from geko.library import operations
+from tests.uid_codec import install_codec, remove_codec
+
+
+@pytest.fixture(autouse=True)
+def _solution_id_gen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide the SolutionUID codec without installing tensilelite.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+    install_codec(monkeypatch)
 
 
 def _make_min_library() -> Library:
@@ -97,6 +115,112 @@ def test_merge_solutions_happy_path(tmp_path: Path) -> None:
     merged = operations.merge_solutions(tmp_path, epilogues=False)
     assert len(merged) == 1
     assert merged[0].name == "x.yaml"
+
+
+def test_merge_solutions_rejects_library_type_mismatch(tmp_path: Path) -> None:
+    for build, lib_type in (("b1", "Equality"), ("b2", "GridBased")):
+        ldir = tmp_path / build / "3_LibraryLogic"
+        ldir.mkdir(parents=True)
+        path = _write_library_yaml(ldir, "x.yaml")
+        data = yaml.safe_load(path.read_text())
+        data[11] = lib_type
+        yaml.safe_dump(data, path.open("w"), sort_keys=False)
+
+    with pytest.raises(ValueError, match="Library type mismatch"):
+        operations.merge_solutions(tmp_path, epilogues=False)
+
+
+def _write_uid_builds(tmp_path: Path, stagger_us: tuple[int, int]) -> list[Path]:
+    """Write one library per build whose single solution has UID ``0u5``.
+
+    Each build covers a different size, so ``trim`` keeps both sizes.
+
+    Args:
+        tmp_path: Directory that receives ``b1/lib`` and ``b2/lib``.
+        stagger_us: ``StaggerU`` of the solution in each build. Equal values
+            make the two solutions the same solution.
+
+    Returns:
+        Paths of the written library files.
+
+    Raises:
+        OSError: If a file cannot be written.
+    """
+    paths = []
+    for m, build, stagger_u in zip((16, 32), ("b1", "b2"), stagger_us):
+        ldir = tmp_path / build / "lib"
+        ldir.mkdir(parents=True)
+        path = _write_library_yaml(ldir, "x.yaml")
+        data = yaml.safe_load(path.read_text())
+        data[5][0].update({"SolutionUID": "0u5", "StaggerU": stagger_u})
+        data[7][0][0][0] = m
+        yaml.safe_dump(data, path.open("w"), sort_keys=False)
+        paths.append(path)
+    return paths
+
+
+def test_merge_solutions_makes_shared_uids_unique_without_editing_inputs(tmp_path: Path) -> None:
+    """Two different solutions sharing a UID leave the merge with distinct UIDs.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the first UID changes, the second is kept, or an
+            input file changes.
+    """
+    paths = _write_uid_builds(tmp_path, (0, 1))
+    before = [path.read_text() for path in paths]
+
+    merged = operations.merge_solutions(tmp_path, epilogues=False, pattern="*/lib/*.yaml")
+
+    assert [s["SolutionUID"] for s in merged[0].solutions] == ["0u5", "0u1"]
+    assert [path.read_text() for path in paths] == before
+
+
+def test_merge_solutions_keeps_the_uid_of_a_solution_in_two_files(tmp_path: Path) -> None:
+    """The same solution in two files is merged first, so its UID is kept.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the solution is not merged or its UID changes.
+    """
+    _write_uid_builds(tmp_path, (0, 0))
+
+    merged = operations.merge_solutions(tmp_path, epilogues=False, pattern="*/lib/*.yaml")
+
+    assert [s["SolutionUID"] for s in merged[0].solutions] == ["0u5"]
+    assert len(merged[0].sizes) == 2
+
+
+def test_merge_solutions_rejects_a_missing_codec(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A merge without the SolutionUID codec fails instead of keeping duplicates.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the import error is not raised.
+    """
+    _write_uid_builds(tmp_path, (0, 1))
+    remove_codec(monkeypatch)
+
+    with pytest.raises(ImportError, match="needs the tensilelite package"):
+        operations.merge_solutions(tmp_path, epilogues=False, pattern="*/lib/*.yaml")
 
 
 def test_merge_rejects_missing_hipblaslt_path(tmp_path: Path) -> None:
@@ -208,6 +332,90 @@ def test_from_dataframe_happy_path(tmp_path: Path) -> None:
     assert libs[0].name == "a.yaml"
     assert len(libs[0].solutions) == 1
     assert len(libs[0].sizes) == 1
+
+
+def test_from_full_dataframe_replaces_a_copied_reference_uid(tmp_path: Path) -> None:
+    """A reference solution copied into full_libs must not keep its source UID.
+
+    Args:
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the copied Origami UID is still stored.
+    """
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    tuned = [
+        None,
+        None,
+        "gfx950",
+        None,
+        {
+            "TransposeA": 0,
+            "TransposeB": 0,
+            "DataType": 0,
+            "DestDataType": 0,
+            "ComputeDataType": 0,
+        },
+        [{"SolutionIndex": 0, "StaggerU": 0}],
+        [2, 3, 0, 1],
+        [[[16, 16, 1, 16], [0, 100.0]]],
+        None,
+        None,
+        "DeviceEfficiency",
+        "Equality",
+    ]
+    yaml.safe_dump(tuned, (lib_dir / "a.yaml").open("w"), sort_keys=False)
+
+    origami = tmp_path / "origami.yaml"
+    origami_data = [
+        None,
+        None,
+        "gfx950",
+        None,
+        {"TransposeA": 0, "TransposeB": 0, "DataType": 0, "DestDataType": 0, "ComputeDataType": 0},
+        [{"SolutionIndex": 0, "SolutionUID": "0u5", "StaggerU": 0}],
+        [2, 3, 0, 1],
+        [[[16, 16, 1, 16], [0, 100.0]]],
+        None,
+        None,
+        "DeviceEfficiency",
+        "Origami",
+    ]
+    yaml.safe_dump(origami_data, origami.open("w"), sort_keys=False)
+    match_table = _write_match_table(tmp_path, {0: [str(origami), 0]})
+
+    df = pd.DataFrame(
+        [
+            {
+                "lib": "a.yaml",
+                "M": 16,
+                "N": 16,
+                "K": 16,
+                "batch_count": 1,
+                "transA": "N",
+                "transB": "N",
+                "a_type": "f16_r",
+                "b_type": "f16_r",
+                "c_type": "f16_r",
+                "d_type": "f16_r",
+                "compute_type": "f32_r",
+                "scaleA": 1,
+                "scaleB": 1,
+                "winner": "reference",
+                "solutionIdx_reference": 0,
+            }
+        ]
+    )
+
+    libs = operations.from_full_dataframe(df, lib_dir, match_table)
+
+    uid = libs[0].solutions[0]["SolutionUID"]
+    assert uid != "0u5"
+    assert uid.startswith("0u")
 
 
 def test_from_dataframe_reuses_solution_for_multiple_sizes(tmp_path: Path) -> None:
@@ -486,6 +694,32 @@ def test_prune_library_requires_sizes(tmp_path: Path) -> None:
     lib.data[7] = None
     with pytest.raises(ValueError, match="size-solution mappings"):
         operations.prune_library(hip, base_lib=lib)
+
+
+def test_prune_library_rejects_a_missing_codec_before_benchmarks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing tensilelite package fails before clustering and benchmarks.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest temporary-directory fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If the import error is not raised or clustering ran.
+    """
+    hip = tmp_path / "hip"
+    hip.mkdir()
+    remove_codec(monkeypatch)
+    cluster = MagicMock()
+    monkeypatch.setattr(operations._bank, "cluster_solutions", cluster)
+
+    with pytest.raises(ImportError, match="needs the tensilelite package"):
+        operations.prune_library(hip, base_lib=_make_min_library(), workdir=tmp_path / "w")
+    cluster.assert_not_called()
 
 
 def test_prune_library_raises_on_cluster_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

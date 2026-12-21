@@ -35,6 +35,15 @@
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 
 namespace stinkytofu {
+namespace {
+// A split replacement belongs to the same region as the original: keep its NoDsSpreadData,
+// otherwise one unmarked replacement re-enables DsSpread for the whole region.
+void inheritNoDsSpread(const StinkyInstruction* from, StinkyInstruction* to) {
+    if (from->getModifier<NoDsSpreadData>() && !to->getModifier<NoDsSpreadData>())
+        to->addModifier<NoDsSpreadData>(NoDsSpreadData{});
+}
+}  // namespace
+
 Legalized legalizeVNop(StinkyInstruction* inst, AsmIRBuilder& irBuilder, GfxArchID archId) {
     assert(inst->getUnifiedOpcode() == GFX::v_nop && "Invalid v_nop instruction");
     // Check if this is a v_nop with count > 1
@@ -59,6 +68,7 @@ Legalized legalizeVNop(StinkyInstruction* inst, AsmIRBuilder& irBuilder, GfxArch
         if (comment) {
             newInst->addModifier<CommentData>(*comment);
         }
+        inheritNoDsSpread(inst, newInst);
 
         if (!firstInst) firstInst = newInst;
         lastInst = newInst;
@@ -273,6 +283,7 @@ Legalized legalizeBarrier(StinkyInstruction* inst, AsmIRBuilder& irBuilder, GfxA
         StinkyInstruction* barrier = irBuilder.create(desc, inst);
         barrier->addSrcReg(StinkyRegister(barrierId));
         if (memTokenMod) barrier->addModifier<MemTokenData>(MemTokenData{memTokenMod->tokens});
+        inheritNoDsSpread(inst, barrier);
         return barrier;
     };
 
@@ -290,6 +301,9 @@ Legalized legalizeBarrier(StinkyInstruction* inst, AsmIRBuilder& irBuilder, GfxA
     }
 
     if (!comment.empty()) lastInst->addModifier<CommentData>(CommentData{comment});
+    // A partial completion contract belongs before the first barrier operation.
+    if (const auto* tensorWait = inst->getModifier<SWaitTensorCntData>())
+        firstInst->addModifier<SWaitTensorCntData>(*tensorWait);
 
     // Remove the original s_barrier instruction
     inst->erase();
@@ -399,6 +413,9 @@ Legalized legalizeDSLoadB192(StinkyInstruction* inst, AsmIRBuilder& irBuilder, G
         load2->addModifier<MemTokenData>(MemTokenData{memTokenMod->tokens});
     }
 
+    inheritNoDsSpread(inst, load1);
+    inheritNoDsSpread(inst, load2);
+
     // Remove the original ds_load_b192 instruction
     inst->erase();
 
@@ -488,6 +505,9 @@ Legalized legalizeDSStoreB192(StinkyInstruction* inst, AsmIRBuilder& irBuilder, 
         store2->addModifier<MemTokenData>(MemTokenData{memTokenMod->tokens});
     }
 
+    inheritNoDsSpread(inst, store1);
+    inheritNoDsSpread(inst, store2);
+
     // Remove the original ds_store_b192 instruction
     inst->erase();
 
@@ -576,6 +596,9 @@ Legalized legalizeDSStoreB256(StinkyInstruction* inst, AsmIRBuilder& irBuilder, 
     if (memTokenMod) {
         store2->addModifier<MemTokenData>(MemTokenData{memTokenMod->tokens});
     }
+
+    inheritNoDsSpread(inst, store1);
+    inheritNoDsSpread(inst, store2);
 
     // Remove the original ds_store_b256 instruction
     inst->erase();

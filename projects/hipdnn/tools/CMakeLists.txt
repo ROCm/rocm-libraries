@@ -33,13 +33,20 @@ add_executable(hipdnn_list_engines ListEngines.cpp)
 # header-only INTERFACE target, and hipdnn_backend links it privately, so the tool names it here.
 target_link_libraries(hipdnn_list_engines PRIVATE hipdnn_backend hipdnn_data_sdk)
 target_compile_definitions(hipdnn_list_engines PRIVATE HIPDNN_BACKEND_COMPILATION)
-# CMAKE_INSTALL_RPATH_USE_LINK_PATH adds only link directories outside the build tree, so it
-# never adds the directory of the in-tree hipdnn_backend; without this the installed tool
-# needs LD_LIBRARY_PATH to start. Same layout as hipdnn_sample_dynamic_backend_loading
-# (samples/CMakeLists.txt): bin/ -> lib/.
+# Prefer adjacent build/install tree libraries ahead of ROCm toolchain paths so installed or
+# wheel-bundled hipDNN libraries cannot shadow freshly built dependencies, and so the installed
+# tool resolves bin/ -> lib/ without LD_LIBRARY_PATH.
+set(_hipdnn_tool_build_with_install_rpath FALSE)
+if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(_hipdnn_tool_build_with_install_rpath TRUE)
+endif()
 set_target_properties(
-    hipdnn_list_engines PROPERTIES INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+    hipdnn_list_engines
+    PROPERTIES
+        INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+        BUILD_WITH_INSTALL_RPATH ${_hipdnn_tool_build_with_install_rpath}
 )
+
 install(TARGETS hipdnn_list_engines RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # uhd_gen's Python tests pin the features_hash contract against the C++ FeatureExtractor, and
@@ -684,10 +691,13 @@ endif()
             )
 
             # test_verify_variant_sets_multi_launch_rocke.py packs with the real compiler and
-            # fails without one. Name the hipcc find_package(hip) resolved, as the packaging
-            # suite's own ctest entries do: the ROCm bin directory is not on every lane's PATH.
-            if(HIP_HIPCC_EXECUTABLE)
-                list(APPEND _hipdnn_ingestor_pytest_env "HKP_HIPCC=${HIP_HIPCC_EXECUTABLE}")
+            # fails without one.  Use CMAKE_HIP_COMPILER (TheRock) or CMAKE_CXX_COMPILER
+            # (standalone CXX-only builds) directly: HKP_HIP_COMPILER is scoped to the
+            # packaging directory and not visible here.
+            if(CMAKE_HIP_COMPILER)
+                list(APPEND _hipdnn_ingestor_pytest_env "HKP_HIP_COMPILER=${CMAKE_HIP_COMPILER}")
+            elseif(CMAKE_CXX_COMPILER)
+                list(APPEND _hipdnn_ingestor_pytest_env "HKP_HIP_COMPILER=${CMAKE_CXX_COMPILER}")
             endif()
 
             # Include directories for test_native_stub.py, one per line. TARGET_PROPERTY does not

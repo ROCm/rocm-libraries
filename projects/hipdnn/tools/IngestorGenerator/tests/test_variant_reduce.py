@@ -26,11 +26,16 @@ DISPATCH_ID = "451e1a7b-429c-5d37-85b3-afc5bbdbbdb0"
 DEVICE = {
     "gcn_arch_name": "gfx950",
     "warp_size": 64,
-    "multi_processor_count": 256,
+    "multi_processor_count": 32,
     "total_global_mem": 309220868096,
     "memory_bus_width": 8192,
     "memory_clock_rate": 1900000,
     "shared_mem_per_block": 163840,
+    "clock_rate": 2200000,
+    "l2_cache_size": 4194304,
+    "regs_per_block": 32768,
+    "xcd_count": 8,
+    "physical_multi_processor_count": 256,
 }
 
 # (dtype, tile, unroll, default); tile is a `divides` knob, unroll is not.
@@ -131,7 +136,7 @@ def build(
             entries = [
                 {"kernel_id": f"id-{kname(*k)}", **ids, "time_ms": t} for k, t in ranked
             ]
-            line = {"v": 2, "graph": {"content_base64": graph_content(graph, graph_id)}}
+            line = {"v": 4, "graph": {"content_base64": graph_content(graph, graph_id)}}
             line["device"] = DEVICE
             line["entries"] = entries
             if edit:
@@ -794,13 +799,13 @@ def _slotted_sweep(
     tmp_path,
     generator,
     graphs=(SLOT_GRAPHS,),
-    v2=False,
+    whole_graph=False,
     checked=None,
     passed=True,
     extra_lines=(),
     **selection,
 ):
-    """A slotted selection, its rendered KDPs and a `v:3` sweep of ``graphs`` rounds;
+    """A slotted selection, its rendered KDPs and a `v:5` sweep of ``graphs`` rounds;
     returns argv. ``graphs`` maps a graph to ``{slot: [(kernel, ms), ...]}``.
     ``checked`` (same shape) adds a correctness phase that ``passed`` or failed;
     ``extra_lines`` are raw lines appended to each timing shard."""
@@ -849,17 +854,17 @@ def _slotted_sweep(
                     }
                     for k, t in ranked
                 ]
-                if v2:
-                    lines.append(json.dumps({"v": 2, **base, "entries": entries}))
+                if whole_graph:
+                    lines.append(json.dumps({"v": 4, **base, "entries": entries}))
                 else:
                     lines.append(
-                        json.dumps({"v": 3, **base, "slot": slot, "entries": entries})
+                        json.dumps({"v": 5, **base, "slot": slot, "entries": entries})
                     )
             lines.append(
-                json.dumps({"v": 3, **base, "program": program, "time_ms": 3.0})
+                json.dumps({"v": 5, **base, "program": program, "time_ms": 3.0})
             )
         if kind == "timing":
-            lines += [json.dumps({"v": 3, **base, **extra}) for extra in extra_lines]
+            lines += [json.dumps({"v": 5, **base, **extra}) for extra in extra_lines]
         (shard / "winners.jsonl").write_text("\n".join(lines) + "\n")
     _summary(tmp_path).write_text(json.dumps({"expected_phases": written}))
     argv = ["--selection", str(selection)]
@@ -1094,15 +1099,15 @@ def test_a_slotted_selection_needs_one_kdp_per_pack(tmp_path, generator, capsys)
 
 
 def test_a_slotted_sweep_of_whole_graph_records_is_refused(tmp_path, generator, capsys):
-    argv = _slotted_sweep(tmp_path, generator, v2=True)
+    argv = _slotted_sweep(tmp_path, generator, whole_graph=True)
     assert variant_reduce.main(argv) == 2
-    assert "whole-graph v2 record in the sweep of a slotted engine" in (
+    assert "whole-graph v4 record in the sweep of a slotted engine" in (
         capsys.readouterr().err
     )
 
 
 def test_an_unslotted_sweep_of_slot_records_is_refused(tmp_path, capsys):
-    edit = lambda d: d.update(v=3, slot="s")  # noqa: E731
+    edit = lambda d: d.update(v=5, slot="s")  # noqa: E731
     assert variant_reduce.main(build(tmp_path, edit)) == 2
     assert "slot record ('s') in the sweep of an unslotted engine" in (
         capsys.readouterr().err
@@ -1141,38 +1146,38 @@ def _shard(tmp_path, *docs):
 @pytest.mark.parametrize(
     "doc, message",
     [
-        ({"v": 2, "slot": "s"}, r"\['slot'\] not in WinnerCacheFile.hpp"),
-        ({"v": 3}, r"missing \['slot'\]"),
-        ({"v": 3, "slot": ""}, "'slot' must be a non-empty string"),
+        ({"v": 4, "slot": "s"}, r"\['slot'\] not in WinnerCacheFile.hpp"),
+        ({"v": 5}, r"missing \['slot'\]"),
+        ({"v": 5, "slot": ""}, "'slot' must be a non-empty string"),
         (
-            {"v": 3, "slot": "s", "program": []},
+            {"v": 5, "slot": "s", "program": []},
             r"\['slot'\] not in WinnerCacheFile.hpp",
         ),
-        ({"v": 3, "program": [], "time_ms": 1.0}, "'program' must be a non-empty list"),
+        ({"v": 5, "program": [], "time_ms": 1.0}, "'program' must be a non-empty list"),
         (
-            {"v": 3, "program": [{"slot": "s"}], "time_ms": 1.0},
+            {"v": 5, "program": [{"slot": "s"}], "time_ms": 1.0},
             r"missing \['kernel_id'\]",
         ),
         (
-            {"v": 3, "program": [{"slot": "s", "kernel_id": "k"}], "time_ms": -1},
+            {"v": 5, "program": [{"slot": "s", "kernel_id": "k"}], "time_ms": -1},
             "bad time_ms",
         ),
-        ({"v": 4, "slot": "s"}, r"line format v=4, expected one of \[2, 3\]"),
+        ({"v": 6, "slot": "s"}, r"line format v=6, expected one of \[4, 5\]"),
         (
-            {"v": 2, "program": [{"slot": "s", "kernel_id": "k"}], "time_ms": 1.0},
+            {"v": 4, "program": [{"slot": "s", "kernel_id": "k"}], "time_ms": 1.0},
             r"\['program', 'time_ms'\] not in WinnerCacheFile.hpp",
         ),
         (
-            {"v": 3, "program": [{"slot": "", "kernel_id": "k"}], "time_ms": 1.0},
+            {"v": 5, "program": [{"slot": "", "kernel_id": "k"}], "time_ms": 1.0},
             "slot and kernel_id must be non-empty strings",
         ),
         (
-            {"v": 3, "program": [{"slot": "s", "kernel_id": ""}], "time_ms": 1.0},
+            {"v": 5, "program": [{"slot": "s", "kernel_id": ""}], "time_ms": 1.0},
             "slot and kernel_id must be non-empty strings",
         ),
         (
             {
-                "v": 3,
+                "v": 5,
                 "slot": "s",
                 "entries": [
                     {
@@ -1187,15 +1192,15 @@ def _shard(tmp_path, *docs):
         ),
     ],
     ids=[
-        "v2-with-a-slot",
-        "v3-without-a-slot",
+        "v4-with-a-slot",
+        "v5-without-a-slot",
         "empty-slot",
         "slot-and-program",
         "empty-program",
         "pick-without-kernel",
         "negative-program-time",
         "unknown-version",
-        "v2-with-a-program",
+        "v4-with-a-program",
         "pick-with-an-empty-slot",
         "pick-with-an-empty-kernel",
         "negative-entry-time",
@@ -1208,12 +1213,12 @@ def test_a_malformed_slotted_line_is_refused(tmp_path, doc, message):
 
 def test_a_program_line_is_read_and_ranks_nothing(tmp_path):
     program = {
-        "v": 3,
+        "v": 5,
         "program": [{"slot": "s0", "kernel_id": "k"}],
         "time_ms": 2.0,
         "entries": [],
     }
-    path = _shard(tmp_path, {"v": 3, "slot": "s0"}, program)
+    path = _shard(tmp_path, {"v": 5, "slot": "s0"}, program)
     (slot_line, program_line) = variant_reduce.read_lines(path)
     assert slot_line.slot == "s0" and slot_line.picks is None
     assert program_line.picks == (("s0", "k"),) and program_line.time_ms == 2.0
@@ -1221,8 +1226,8 @@ def test_a_program_line_is_read_and_ranks_nothing(tmp_path):
     assert json.loads(key)[2] == "s0"
 
 
-def test_a_v2_and_a_slot_record_of_one_graph_are_two_rankings(tmp_path):
-    path = _shard(tmp_path, {"v": 2}, {"v": 3, "slot": "a"}, {"v": 3, "slot": "b"})
+def test_a_v4_and_a_slot_record_of_one_graph_are_two_rankings(tmp_path):
+    path = _shard(tmp_path, {"v": 4}, {"v": 5, "slot": "a"}, {"v": 5, "slot": "b"})
     keys = [json.loads(k) for k in variant_reduce.read_shard(path)]
     assert [k[2:] for k in keys] == [[], ["a"], ["b"]]
 
@@ -1276,7 +1281,7 @@ def test_a_failing_slotted_correctness_phase_exits_3(tmp_path, generator, capsys
 def test_a_program_line_in_an_unslotted_sweep_is_refused(tmp_path, capsys):
     def program(line):
         del line["entries"]
-        line.update(v=3, program=[{"slot": "s", "kernel_id": "k"}], time_ms=1.0)
+        line.update(v=5, program=[{"slot": "s", "kernel_id": "k"}], time_ms=1.0)
 
     assert variant_reduce.main(build(tmp_path, program)) == 2
     assert "a program line in the sweep of an unslotted engine" in (

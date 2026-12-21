@@ -9,8 +9,9 @@ The coordinator owns the bookkeeping around that ask/tell loop:
 
 - ``BudgetLedger``: per-problem trial attempts, a run-level cap on new builds
   and a deadline that stops admission (running work is drained);
-- ``ArtifactRegistry``: one build per kernel per run, shared by every problem;
-  a failed build is never retried and charges one physical build;
+- ``ArtifactRegistry``: one build per kernel per run, shared by every problem
+  and by every candidate that runs it (``Candidate.build_key``); a failed
+  build is never retried and charges one physical build;
 - ``SearchCoordinator``: synchronous rounds (ask, admit, build the union of
   misses, measure, reconcile, tell), then confirmation of the finalists with
   fresh verified calls; only confirmed winners are exported;
@@ -51,7 +52,8 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence
+from typing import (Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence,
+                    Tuple, Union)
 
 import host_cache  # this directory's: imports no numpy
 
@@ -84,8 +86,13 @@ TELLABLE = {
 }
 SEED_POLICIES = ("shared", "per_problem")
 MEASUREMENT_POLICIES = ("full",)
-PRIOR_STRATEGIES = ("tpe", "gp", "portfolio")  # the strategies that read a prior
+MODEL_STRATEGIES = ("tpe", "gp", "coupled_tpe")
+PRIOR_STRATEGIES = (*MODEL_STRATEGIES, "portfolio")  # the strategies that read a prior
 NO_WARM_STRATEGIES = ("random", "exhaustive")  # the strategies that ignore warm starts
+# The settings of strategy tpe alone: (setting, strategy option, default).
+TPE_OPTIONS = (("tpe_candidate_pool", "candidate_pool", "sampled"),
+               ("tpe_n_startup", "n_startup", None),
+               ("tpe_gamma_schedule", "gamma_schedule", "linear"))
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 130
 OUTPUT_FILES = ("run.json", "trials.jsonl", "winners.json", "summary.json")
 _DISPATCHER_PY = Path(__file__).resolve().parents[3] / "dispatcher" / "python"
@@ -122,12 +129,22 @@ class ContractError(AdapterError):
 class Candidate:
     """One eligible kernel. ``record`` holds only the scalar config fields the
     search space is built from (no names, dtype or arch strings);
-    ``canonical_key`` equals ``kernel_name`` within one run (one build context)."""
+    ``canonical_key`` equals ``kernel_name`` within one run (one build context).
+    ``build_key`` names the build the candidate runs ("": its own). Candidates
+    that differ only in a launch-time setting (a Stream-K workgroup budget)
+    share one: it is built, charged and failed once for all of them, and
+    trying another of them costs a measurement only."""
 
     canonical_key: str
     kernel_name: str
     record: dict
     original_config: object
+    build_key: str = ""
+
+    @property
+    def artifact_key(self) -> str:
+        """The key of the candidate's build: ``build_key`` or its own key."""
+        return self.build_key or self.canonical_key
 
 
 @dataclass(frozen=True)
@@ -162,7 +179,8 @@ class OperationAdapter(Protocol):
         """problem_key -> eligible candidates, in a stable order."""
 
     def build_missing(self, cands: Sequence[Candidate]) -> Dict[str, BuildResult]:
-        """canonical_key -> BuildResult, one per candidate."""
+        """artifact_key -> BuildResult, one per candidate (``cands`` hold one
+        candidate per artifact key)."""
 
     def measure_pairs(self, requests: Sequence[PairRequest]) -> List[PairOutcome]:
         """Exactly one outcome per request; ``host_memory`` (its diag says
@@ -226,6 +244,23 @@ def _positive(v):
     return v >= 1
 
 
+def _get_cover(data, where):
+    """``warm_start.cover``: a candidate field name, or a list of distinct
+    ones (kept as a tuple)."""
+    v = data.get("cover")
+
+    def is_name(f):
+        return bool(f) and f == f.strip()
+
+    if not isinstance(v, list):
+        return _get(data, where, "cover", str, None, is_name,
+                    "a candidate field name or a list of them")
+    if v and all(isinstance(f, str) and is_name(f) for f in v) and len(set(v)) == len(v):
+        return tuple(v)
+    raise SettingsError(f"{where}.cover={v!r}: expected a candidate field name or "
+                        "a list of distinct ones")
+
+
 def _strict_json(text, where):
     def no_constant(c):
         raise SettingsError(f"{where}: {c} is not valid JSON")
@@ -253,13 +288,30 @@ class WarmStartSettings:
     ranked_csv: Optional[str] = None
     top_k: int = 5
     use_prior: bool = False
-    cover: Optional[str] = None
+    history_file: Optional[str] = None  # see ``read_history``
+    history_top_k: int = 5
+    # A candidate field, or a tuple of them covered in turn (see _cover).
+    cover: Optional[Union[str, Tuple[str, ...]]] = None
+
+
+# The WarmStartSettings fields that name input files (hashed in run.json).
+WARM_FILES = ("pairs_file", "ranked_csv", "history_file")
 
 
 @dataclass(frozen=True)
 class ConfirmSettings:
     finalists: int = 2
     fresh_calls: int = 3
+    mode: str = "fixed"
+    min_calls: int = 3
+    alpha: float = 0.05
+    margin: float = 0.01
+
+
+@dataclass(frozen=True)
+class BuildAwareSettings:
+    rank_fraction: float = 0.1
+    explore_probability: float = 0.2
 
 
 @dataclass(frozen=True)
@@ -300,6 +352,11 @@ class SearchSettings:
     confirm: ConfirmSettings = field(default_factory=ConfirmSettings)
     measurement_policy: str = "full"
     host_cache: HostCacheSettings = field(default_factory=HostCacheSettings)
+    portfolio_members: Optional[tuple] = None
+    build_aware: Optional[BuildAwareSettings] = None
+    tpe_candidate_pool: str = "sampled"
+    tpe_n_startup: Optional[int] = None  # None: the strategy's own (10)
+    tpe_gamma_schedule: str = "linear"
 
     @classmethod
     def from_json(cls, source) -> "SearchSettings":
@@ -323,6 +380,17 @@ class SearchSettings:
         names = tuple(_ck_search().STRATEGY_NAMES)
         strategy = _get(data, w, "strategy", str, ok=lambda v: v in names,
                         want=f"one of {names}")
+        tpe_pool = _get(data, w, "tpe_candidate_pool", str, "sampled",
+                        lambda v: v in ("sampled", "listed"), "sampled or listed")
+        tpe_startup = _get(data, w, "tpe_n_startup", int, None, _positive, ">= 1")
+        tpe_schedule = _get(data, w, "tpe_gamma_schedule", str, "linear",
+                            lambda v: v in ("linear", "sqrt"), "linear or sqrt")
+        for name, _, _ in TPE_OPTIONS:
+            if name in data and strategy != "tpe":
+                raise SettingsError(f"{w}.{name} requires strategy=tpe")
+        if tpe_schedule != "linear" and tpe_pool != "listed":
+            raise SettingsError(
+                f"{w}.tpe_gamma_schedule={tpe_schedule!r} requires tpe_candidate_pool=listed")
         trials = _get(data, w, "trials_per_problem", int, ok=_positive, want=">= 1")
         warm = None
         if "warm_start" in data:
@@ -333,24 +401,22 @@ class SearchSettings:
                 ranked_csv=_get_file(wd, ww, "ranked_csv", base),
                 top_k=_get(wd, ww, "top_k", int, 5, _positive, ">= 1"),
                 use_prior=_get(wd, ww, "use_prior", bool, False),
-                cover=_get(
-                    wd,
-                    ww,
-                    "cover",
-                    str,
-                    None,
-                    lambda v: bool(v) and v == v.strip(),
-                    "a candidate field name",
-                ),
+                history_file=_get_file(wd, ww, "history_file", base),
+                history_top_k=_get(wd, ww, "history_top_k", int, 5, _positive, ">= 1"),
+                cover=_get_cover(wd, ww),
             )
-            if (warm.pairs_file, warm.ranked_csv, warm.cover) == (None, None, None):
-                raise SettingsError(f"{ww}: expected pairs_file, ranked_csv and/or cover")
+            if (warm.pairs_file, warm.ranked_csv, warm.history_file, warm.cover) == (
+                    None, None, None, None):
+                raise SettingsError(
+                    f"{ww}: expected history_file, pairs_file, ranked_csv and/or cover")
+            if "history_top_k" in wd and warm.history_file is None:
+                raise SettingsError(f"{ww}.history_top_k requires history_file")
             if warm.use_prior != (warm.ranked_csv is not None):
                 raise SettingsError(
                     f"{ww}: ranked_csv is read only as a prior: give both "
                     "ranked_csv and use_prior=true, or neither"
                 )
-            for what in ("pairs_file", "cover"):
+            for what in ("pairs_file", "history_file", "cover"):
                 if getattr(warm, what) is not None and strategy in NO_WARM_STRATEGIES:
                     raise SettingsError(f"{ww}.{what}: strategy {strategy!r} ignores it")
             if warm.use_prior and strategy not in PRIOR_STRATEGIES:
@@ -358,8 +424,60 @@ class SearchSettings:
                     f"{ww}.use_prior: only {PRIOR_STRATEGIES} read a prior, "
                     f"strategy is {strategy!r}"
                 )
+            # The most warm starts a problem can get: pairs, then history picks.
+            starts = ((warm.top_k if warm.pairs_file is not None else 0)
+                      + (warm.history_top_k if warm.history_file is not None else 0))
+            if tpe_startup is not None and tpe_startup <= starts:
+                # A startup of warm starts alone kept the model near them.
+                raise SettingsError(
+                    f"{w}.tpe_n_startup={tpe_startup}: expected > {starts} (warm_start."
+                    "top_k with a pairs_file plus history_top_k with a history_file), "
+                    "or the warm starts alone can fill the startup")
+            if warm.history_file is not None and starts >= trials:
+                raise SettingsError(
+                    f"{ww}: {starts} warm starts (history_top_k, plus top_k with a "
+                    f"pairs_file): expected < trials_per_problem ({trials}), or the "
+                    "strategy would never run")
         cd, cw = data.get("confirm", {}), w + ".confirm"
         _check_keys(cd, [f for f in ConfirmSettings.__dataclass_fields__], cw)
+        confirm = ConfirmSettings(
+            finalists=_get(cd, cw, "finalists", int, 2, _positive, ">= 1"),
+            fresh_calls=_get(cd, cw, "fresh_calls", int, 3, _positive, ">= 1"),
+            mode=_get(cd, cw, "mode", str, "fixed",
+                      lambda v: v in ("fixed", "race"), "fixed or race"),
+            min_calls=_get(cd, cw, "min_calls", int, 3, lambda v: v >= 3, ">= 3"),
+            alpha=_get(cd, cw, "alpha", float, 0.05, lambda v: 0 < v < 1, "in (0, 1)"),
+            margin=_get(cd, cw, "margin", float, 0.01, lambda v: v >= 0, ">= 0"),
+        )
+        if confirm.mode == "fixed" and any(k in cd for k in ("min_calls", "alpha", "margin")):
+            raise SettingsError(f"{cw}: min_calls, alpha and margin require mode=race")
+        if confirm.mode == "race" and confirm.fresh_calls < confirm.min_calls:
+            raise SettingsError(f"{cw}: fresh_calls must be >= min_calls in race mode")
+        members = None
+        if "portfolio_members" in data:
+            raw = _get(data, w, "portfolio_members", list)
+            if (strategy != "portfolio" or not raw
+                    or any(not isinstance(m, str) or m not in names[:-1] for m in raw)
+                    or len(set(raw)) != len(raw)):
+                raise SettingsError(
+                    f"{w}.portfolio_members: requires strategy=portfolio and distinct "
+                    f"members from {names[:-1]}")
+            members = tuple(raw)
+        build_aware = None
+        if "build_aware" in data:
+            bd, bw = data["build_aware"], w + ".build_aware"
+            _check_keys(bd, BuildAwareSettings.__dataclass_fields__, bw)
+            supported = (strategy in MODEL_STRATEGIES or strategy == "portfolio"
+                         and any(m in MODEL_STRATEGIES for m in
+                                 (members or _ck_search().DEFAULT_PORTFOLIO)))
+            if not supported:
+                raise SettingsError(f"{bw}: requires TPE, GP or coupled_tpe, alone or in a portfolio")
+            build_aware = BuildAwareSettings(
+                rank_fraction=_get(bd, bw, "rank_fraction", float, 0.1,
+                                   lambda v: 0 < v <= 1, "in (0, 1]"),
+                explore_probability=_get(bd, bw, "explore_probability", float, 0.2,
+                                         lambda v: 0 <= v <= 1, "in [0, 1]"),
+            )
         hd, hw = data.get("host_cache", {}), w + ".host_cache"
         _check_keys(hd, [f for f in HostCacheSettings.__dataclass_fields__], hw)
         return cls(
@@ -377,10 +495,12 @@ class SearchSettings:
             max_stall_rounds=_get(data, w, "max_stall_rounds", int, 8, _positive, ">= 1"),
             build_timeout_s=_get(data, w, "build_timeout_s", int, None, _positive, ">= 1"),
             warm_start=warm,
-            confirm=ConfirmSettings(
-                finalists=_get(cd, cw, "finalists", int, 2, _positive, ">= 1"),
-                fresh_calls=_get(cd, cw, "fresh_calls", int, 3, _positive, ">= 1"),
-            ),
+            confirm=confirm,
+            portfolio_members=members,
+            build_aware=build_aware,
+            tpe_candidate_pool=tpe_pool,
+            tpe_n_startup=tpe_startup,
+            tpe_gamma_schedule=tpe_schedule,
             measurement_policy=_get(
                 data, w, "measurement_policy", str, "full",
                 lambda v: v in MEASUREMENT_POLICIES, f"one of {MEASUREMENT_POLICIES}",
@@ -398,6 +518,19 @@ class SearchSettings:
         """The settings as accepted by ``from_json`` (paths resolved)."""
         d = {f: getattr(self, f) for f in self.__dataclass_fields__}
         d["confirm"] = vars(self.confirm).copy()
+        if self.confirm.mode == "fixed":
+            d["confirm"] = {k: d["confirm"][k] for k in ("finalists", "fresh_calls")}
+        if self.portfolio_members is None:
+            del d["portfolio_members"]
+        else:
+            d["portfolio_members"] = list(self.portfolio_members)
+        if self.build_aware is None:
+            del d["build_aware"]
+        else:
+            d["build_aware"] = vars(self.build_aware).copy()
+        for name, _, default in TPE_OPTIONS:
+            if d[name] == default:
+                del d[name]
         d["host_cache"] = {k: v for k, v in vars(self.host_cache).items()
                            if v is not None}
         for name in ("deadline_s", "build_timeout_s"):
@@ -407,8 +540,11 @@ class SearchSettings:
             del d["warm_start"]
         else:
             d["warm_start"] = {
-                k: v for k, v in vars(self.warm_start).items() if v is not None
+                k: list(v) if isinstance(v, tuple) else v
+                for k, v in vars(self.warm_start).items() if v is not None
             }
+            if self.warm_start.history_file is None:
+                del d["warm_start"]["history_top_k"]
         return d
 
     def problem_seed(self, index: int) -> int:
@@ -471,8 +607,9 @@ class BudgetLedger:
 
 
 class ArtifactRegistry:
-    """canonical_key -> BuildResult of this run. Entries are never replaced: a
-    built kernel serves every problem, a failed build is not retried."""
+    """artifact_key -> BuildResult of this run. Entries are never replaced: a
+    built kernel serves every problem and every candidate that shares its
+    build, a failed build is not retried."""
 
     def __init__(self):
         self._results: Dict[str, BuildResult] = {}
@@ -481,11 +618,12 @@ class ArtifactRegistry:
         return self._results.get(key)
 
     def missing(self, cands: Sequence[Candidate]) -> List[Candidate]:
-        """The candidates without a result, deduplicated, in first-seen order."""
+        """The candidates without a result, one per artifact key, in
+        first-seen order."""
         out: Dict[str, Candidate] = {}
         for c in cands:
-            if c.canonical_key not in self._results:
-                out.setdefault(c.canonical_key, c)
+            if c.artifact_key not in self._results:
+                out.setdefault(c.artifact_key, c)
         return list(out.values())
 
     def publish(self, results: Mapping[str, BuildResult]) -> None:
@@ -648,6 +786,78 @@ def _load_warm(path, loader, what: str, loader_name: str):
         raise SettingsError(f"warm_start.{what}: {e}") from None
 
 
+def read_history(path) -> Dict[str, Dict[str, float]]:
+    """``{problem: {kernel name: lowest verified discovery latency, ms}}`` of
+    a ``warm_start.history_file``: JSON lines, of which only the ``result``
+    events with status ``ok`` are read (``problem``, ``kernel``,
+    ``latency_ms``). The ``trials.jsonl`` files of earlier runs, concatenated,
+    are such a file. A line that cannot be read rejects the file by number."""
+    out: Dict[str, Dict[str, float]] = {}
+    with open(path, encoding="utf-8-sig") as f:
+        for number, line in enumerate(f, 1):
+            try:
+                e = json.loads(line) if line.strip() else None
+                if (isinstance(e, dict) and e.get("event") == "result"
+                        and e.get("status") == "ok" and valid_latency(e.get("latency_ms"))
+                        and isinstance(e.get("problem"), str)
+                        and isinstance(e.get("kernel"), str)):
+                    row, name = out.setdefault(e["problem"], {}), e["kernel"]
+                    row[name] = min(e["latency_ms"], row.get(name, math.inf))
+            except (ValueError, OverflowError) as error:  # not JSON, a number too large
+                raise ValueError(
+                    f"{path} line {number}: {getattr(error, 'msg', error)}") from None
+    if not out:
+        raise ValueError(f"no verified result event in {path}")
+    return out
+
+
+def history_start_points(history: Mapping, eligible, k: int, chosen=()) -> List[str]:
+    """At most ``k`` of the ``eligible`` kernel names to try first, from what
+    other problems measured (``history``: ``{problem: {kernel name: latency
+    ms}}``). A layered greedy portfolio: each pick is the kernel that lowers
+    most the mean, over the history's problems, of the lowest log latency
+    ratio to the problem's best among ``chosen`` (the warm starts) and the
+    picks. A kernel earns credit only where it was measured (elsewhere it
+    counts as the problem's worst) and only measured kernels are picked. Once
+    no kernel improves the cover, a new layer starts without the kernels
+    taken so far, which yields the runner-ups. Ties: lower mean ratio, then
+    name."""
+    names = set(eligible)
+    logs = [{n: math.log(v) for n, v in lat.items() if n in names and valid_latency(v)}
+            for lat in history.values()]
+    spans = [(z, min(z.values()), max(z.values())) for z in logs if z]
+    worst = [hi - lo for _, lo, hi in spans]
+    loss = {n: [z.get(n, hi) - lo for z, lo, hi in spans]
+            for n in sorted(set().union(*logs))}
+    mean = {n: sum(z) / len(z) for n, z in loss.items()}
+
+    def lower(cover, n):
+        return [min(c, z) for c, z in zip(cover, loss[n])]
+
+    cover, fresh = worst, True
+    for n in chosen:
+        if n in loss:
+            cover, fresh = lower(cover, n), False
+    left = [n for n in loss if n not in chosen]
+    picks: List[str] = []
+    while left and len(picks) < k:
+        gain = {n: sum(c - z for c, z in zip(cover, lower(cover, n))) / len(cover)
+                for n in left}
+        best = max(gain.values())
+        if best > 1e-12:
+            pick = min((n for n in left if gain[n] >= best - 1e-12),
+                       key=lambda n: (mean[n], n))
+            cover, fresh = lower(cover, pick), False
+        elif fresh:  # nothing improves an empty cover: the rest tie, by name
+            pick = left[0]
+        else:
+            cover, fresh = worst, True
+            continue
+        picks.append(pick)
+        left.remove(pick)
+    return picks
+
+
 class _Problem:
     """Per-problem search state."""
 
@@ -662,8 +872,11 @@ class _Problem:
         self.strategy_name = ""
         self.seed = 0
         self.warm: List[str] = []
-        self.cover: Dict[str, str] = {}  # warm_start.cover value -> its kernel
+        self.history_start: List[str] = []
+        # warm_start.cover value -> its kernel ({field: {value: kernel}} for a list)
+        self.cover: Dict[str, Any] = {}
         self.prior_entries = 0
+        self.build_preference = None
         self.requeue: list = []  # trials to re-admit (unattempted once)
         self.retried: set = set()  # uids already re-queued once
         self.deferred: list = []  # same-round duplicates of an in-flight key
@@ -680,9 +893,14 @@ class _Problem:
 StrategyFactory = Callable[[str, Any, int, Sequence[Mapping], Any], Any]
 
 
-def _default_factory(name, space, seed, warm_records, prior):
+def _cover_fields(cover) -> Tuple[str, ...]:
+    """The fields ``warm_start.cover`` names, in order."""
+    return (cover,) if isinstance(cover, str) else tuple(cover)
+
+
+def _default_factory(name, space, seed, warm_records, prior, *, options=None):
     return _ck_search().make_strategy(
-        name, space, seed, warm_records=warm_records, prior=prior
+        name, space, seed, warm_records=warm_records, prior=prior, options=options
     )
 
 
@@ -694,9 +912,10 @@ class SearchCoordinator:
     ``pair_loader(path) -> {problem: [names] | "*"}`` reads
     ``warm_start.pairs_file`` (the GEMM driver passes its ``load_pair_list``),
     ``prior_loader(path) -> {problem: {kernel name: predicted latency ms}}``
-    reads ``warm_start.ranked_csv``. ``log``, if given, gets one progress line
-    per round and per build (the driver passes print). Invalid options raise
-    ``SettingsError`` here, before any work.
+    reads ``warm_start.ranked_csv``; ``warm_start.history_file`` is in the
+    coordinator's own format (``read_history``). ``log``, if given, gets one
+    progress line per round and per build (the driver passes print). Invalid
+    options raise ``SettingsError`` here, before any work.
 
     Rounds: each active problem in turn (the first one rotates) re-admits its
     re-queued trials, then asks its strategy for at most ``batch_per_problem``
@@ -742,7 +961,13 @@ class SearchCoordinator:
         self.settings = settings
         self.clock = clock
         self.log = log
-        self.strategy_factory = strategy_factory or _default_factory
+        if strategy_factory is not None and settings.portfolio_members is not None:
+            raise SettingsError("portfolio_members requires the default strategy factory")
+        if strategy_factory is not None and settings.tpe_candidate_pool != "sampled":
+            raise SettingsError("tpe_candidate_pool requires the default strategy factory")
+        if strategy_factory is not None and settings.tpe_n_startup is not None:
+            raise SettingsError("tpe_n_startup requires the default strategy factory")
+        self.strategy_factory = strategy_factory
         self.writer = RunWriter(out_dir)
         self.writer.check_fresh()
         warm = settings.warm_start
@@ -754,6 +979,9 @@ class SearchCoordinator:
         if warm is not None and warm.use_prior:
             self.ranked = _load_warm(warm.ranked_csv, prior_loader, "ranked_csv",
                                      "prior_loader")
+        self.history: Mapping = {}
+        if warm is not None and warm.history_file is not None:
+            self.history = _load_warm(warm.history_file, read_history, "history_file", "")
         self.ledger = None
         self.registry = ArtifactRegistry()
         self.problems: List[_Problem] = []
@@ -769,6 +997,8 @@ class SearchCoordinator:
         self._ck = None
         self._run_json = None
         self.noise = None  # the timing noise model shared by every strategy
+        self.confirmation = {}
+        self.phase_s = dict.fromkeys(("ask", "build_missing", "measure_pairs", "confirm"), 0.0)
 
     # ------------------------------------------------------------ public
 
@@ -835,12 +1065,16 @@ class SearchCoordinator:
     # ------------------------------------------------------------- setup
 
     def _call(self, what: str, fn, *args):
+        start = self.clock()
         try:
             return fn(*args)
         except AdapterError:
             raise
         except Exception as e:  # noqa: BLE001 - an adapter failure ends the run
             raise AdapterError(f"{what} failed: {type(e).__name__}: {e}") from e
+        finally:
+            if what in self.phase_s:
+                self.phase_s[what] += self.clock() - start
 
     def _setup(self) -> None:
         s = self.settings
@@ -849,14 +1083,22 @@ class SearchCoordinator:
         if not isinstance(eligible, Mapping):
             raise ContractError(f"enumerate_eligible returned {type(eligible).__name__}")
         names: Dict[str, str] = {}
+        artifacts: Dict[str, str] = {}
         for i, (pkey, cands) in enumerate(eligible.items()):
             cands = list(cands)
             for c in cands:
                 if not isinstance(c, Candidate):
                     raise ContractError(f"{pkey}: candidate {c!r} is not a Candidate")
+                if not isinstance(c.build_key, str):
+                    raise ContractError(
+                        f"{pkey}: candidate {c.canonical_key!r} build_key "
+                        f"{c.build_key!r} is not a str")
                 if names.setdefault(c.canonical_key, c.kernel_name) != c.kernel_name:
                     raise ContractError(
                         f"candidate key {c.canonical_key!r} names two kernels")
+                if artifacts.setdefault(c.canonical_key, c.artifact_key) != c.artifact_key:
+                    raise ContractError(
+                        f"candidate key {c.canonical_key!r} maps to two builds")
             p = _Problem(str(pkey), i, cands)
             if len(p.by_key) != len(p.cands):
                 raise ContractError(f"{pkey}: a candidate key repeats")
@@ -872,7 +1114,8 @@ class SearchCoordinator:
                 raise ContractError(f"{p.key}: candidate records: {e}") from None
             p.members = p.space.members
             if s.warm_start is not None and s.warm_start.cover is not None:
-                self._check_cover(p, s.warm_start.cover)  # exhaustive ones too
+                for name in _cover_fields(s.warm_start.cover):  # exhaustive ones too
+                    self._check_cover(p, name)
             p.seed = s.problem_seed(i)
             p.strategy_name = s.strategy
             warm, prior = (), None
@@ -881,17 +1124,42 @@ class SearchCoordinator:
             else:
                 warm = self._warm_records(p)
                 prior = self._prior(p)
-            p.strategy = self.strategy_factory(p.strategy_name, p.space, p.seed, warm, prior)
+            if self.strategy_factory is not None:
+                p.strategy = self.strategy_factory(
+                    p.strategy_name, p.space, p.seed, warm, prior)
+            else:
+                options = ({"members": s.portfolio_members}
+                           if p.strategy_name == "portfolio" and s.portfolio_members
+                           else None)
+                if p.strategy_name == "tpe":  # its non-default options only
+                    options = {option: getattr(s, name) for name, option, default
+                               in TPE_OPTIONS if getattr(s, name) != default} or None
+                p.strategy = _default_factory(
+                    p.strategy_name, p.space, p.seed, warm, prior, options=options)
+            if s.build_aware is not None and p.strategy_name != "exhaustive":
+                p.build_preference = self._ck.BuildPreference(**vars(s.build_aware))
+                if not self._ck.attach_build_preference(p.strategy, p.build_preference):
+                    raise SettingsError(f"{p.key}: strategy does not support build_aware")
             # As upstream's run loop does: a gain counts only beyond timing noise.
             attach = getattr(p.strategy, "attach_noise", None)
             if attach is not None:
                 attach(self.noise)
+        if self.history and self.log is not None:
+            self.log(f"  [search] history: {sum(bool(p.history_start) for p in self.problems)}"
+                     f" of {len(self.problems)} problems got start points "
+                     f"({len(self.history)} history problems)")
         self._run_json = {
             "schema_version": SCHEMA_VERSION,
             "sampling_policy": "adaptive",
             "exhaustive": False,
             "settings": s.to_json(),
             "context": context,
+            "warm_start_sha256": {
+                path: sha256_file(path)
+                for path in (() if s.warm_start is None else
+                             (getattr(s.warm_start, k) for k in WARM_FILES))
+                if path is not None
+            },
             "ck_search": {
                 "origin_sha": getattr(self._ck, "ORIGIN_SHA", ""),
                 "strategies": list(getattr(self._ck, "STRATEGY_NAMES", ())),
@@ -905,6 +1173,7 @@ class SearchCoordinator:
                     "strategy": p.strategy_name or None,
                     "seed": p.seed,
                     "warm_start": p.warm,
+                    "history_start": p.history_start,
                     "warm_cover": p.cover,
                     "prior_entries": p.prior_entries,
                     "note": p.finished or (
@@ -921,14 +1190,17 @@ class SearchCoordinator:
                 "are searched exhaustively (no warm start, no prior)",
                 f"measurement_policy {s.measurement_policy}: every discovery and "
                 "confirmation call is a full verified measurement",
-                "new builds are capped per run; a failed build is charged once",
+                "new builds are capped per run; a failed build is charged once; "
+                "candidates that share a build (build_key) are built and charged once",
             ],
         }
         self.writer.write_json("run.json", self._run_json)
 
     def _warm_records(self, p: _Problem):
-        """The first ``top_k`` listed names that are eligible, in listed order,
-        then the ``cover`` picks (``_cover``), which ``top_k`` does not limit."""
+        """The history start points (``history_start_points`` over the other
+        problems of ``warm_start.history_file``), then the first ``top_k``
+        listed names that are eligible, in listed order, then the ``cover``
+        picks (``_cover``), which ``top_k`` does not limit."""
         warm = self.settings.warm_start
         names = self.warm_pairs.get(p.key, ())
         if names == "*":
@@ -937,17 +1209,26 @@ class SearchCoordinator:
         picks = [by_name[n] for n in dict.fromkeys(names) if n in by_name]
         if picks:
             picks = picks[: warm.top_k]
+        covered = None
         if warm is not None and warm.cover is not None:
-            picks += self._cover(p, warm.cover, picks)
-            if len(picks) >= self.settings.trials_per_problem:
-                raise SettingsError(
-                    f"warm_start.cover: {p.key} has {len(picks)} warm picks "
-                    f"({len(p.cover)} from cover {warm.cover!r}) for "
-                    f"trials_per_problem {self.settings.trials_per_problem}: the "
-                    "strategy would never run; raise trials_per_problem, or "
-                    "cover a field with fewer values")
+            covered = self._cover(p, warm.cover, picks)
+            picks += covered
         p.warm = [c.kernel_name for c in picks]
-        return tuple(dict(c.record) for c in picks)
+        if self.history:
+            p.history_start = history_start_points(
+                {q: lat for q, lat in self.history.items() if q != p.key}, by_name,
+                warm.history_top_k, p.warm)
+        n = len(p.history_start) + len(picks)
+        if covered is not None and n >= self.settings.trials_per_problem:
+            shown = warm.cover if isinstance(warm.cover, str) else list(warm.cover)
+            hist = f", {len(p.history_start)} from history_file" if p.history_start else ""
+            raise SettingsError(
+                f"warm_start.cover: {p.key} has {n} warm picks "
+                f"({len(covered)} from cover {shown!r}{hist}) for "
+                f"trials_per_problem {self.settings.trials_per_problem}: the "
+                "strategy would never run; raise trials_per_problem, or "
+                "cover fewer fields or a field with fewer values")
+        return tuple(dict(by_name[n].record) for n in p.history_start + p.warm)
 
     @staticmethod
     def _check_cover(p: _Problem, name: str) -> None:
@@ -966,27 +1247,35 @@ class SearchCoordinator:
                     f"warm_start.cover: field {name!r} of {p.key} has the value "
                     f"{v!r}, which cannot be covered (not a single value)") from None
 
-    def _cover(self, p: _Problem, name: str, picks) -> List[Candidate]:
-        """One candidate per value of the record field ``name`` that no pick
-        has, values in candidate order; each value's candidate is drawn with
-        its own seeded RNG, so unrelated groups cannot change shared picks."""
-        groups: Dict[Any, List[Candidate]] = {}
-        values: Dict[Any, Any] = {}
-        for c in p.cands:
-            if name in c.record:
-                v = c.record[name]
-                k = (type(v), v)
-                values.setdefault(k, v)
-                groups.setdefault(k, []).append(c)
-        drawn = {
-            k: random.Random(repr(("cover", p.seed, name, values[k]))).choice(cands)
-            for k, cands in groups.items()
-        }
-        have = {
-            (type(c.record[name]), c.record[name]) for c in picks if name in c.record
-        }
-        out = [c for k, c in drawn.items() if k not in have]
-        p.cover = {str(c.record[name]): c.kernel_name for c in out}
+    def _cover(self, p: _Problem, cover, picks) -> List[Candidate]:
+        """For each field of ``cover`` in turn, one candidate per value of that
+        record field that no pick so far has (the earlier fields' included),
+        values in candidate order; each field/value group has its own seeded
+        RNG, so unrelated groups cannot change shared representatives."""
+        out: List[Candidate] = []
+        by_field: Dict[str, Dict[str, str]] = {}
+        for name in _cover_fields(cover):
+            groups: Dict[Any, List[Candidate]] = {}
+            values: Dict[Any, Any] = {}
+            for c in p.cands:
+                if name in c.record:
+                    v = c.record[name]
+                    k = (type(v), v)
+                    values.setdefault(k, v)
+                    groups.setdefault(k, []).append(c)
+            drawn = {
+                k: random.Random(repr(("cover", p.seed, name, values[k]))).choice(cands)
+                for k, cands in groups.items()
+            }
+            have = {
+                (type(c.record[name]), c.record[name])
+                for c in [*picks, *out]
+                if name in c.record
+            }
+            new = [c for k, c in drawn.items() if k not in have]
+            by_field[name] = {str(c.record[name]): c.kernel_name for c in new}
+            out += new
+        p.cover = by_field[cover] if isinstance(cover, str) else by_field
         return out
 
     def _prior(self, p: _Problem):
@@ -1016,7 +1305,7 @@ class SearchCoordinator:
 
     def _needs_build(self, c: Candidate, planned) -> bool:
         """Admitting ``c`` costs a new build: no result yet, none planned."""
-        return c.canonical_key not in planned and self.registry.get(c.canonical_key) is None
+        return c.artifact_key not in planned and self.registry.get(c.artifact_key) is None
 
     def _build_free_rows(self, p: _Problem, planned=(), inflight=()) -> List[int]:
         """``p``'s candidates (rows) without a result, nor in flight this round,
@@ -1024,8 +1313,8 @@ class SearchCoordinator:
         build. A failed build is not work: proposing it is answered from its
         result."""
         def ready(c):
-            res = self.registry.get(c.canonical_key)
-            return c.canonical_key in planned or (res is not None and res.path is not None)
+            res = self.registry.get(c.artifact_key)
+            return c.artifact_key in planned or (res is not None and res.path is not None)
 
         return [i for k, i in p.members.items()
                 if k not in p.seen and (p.key, k) not in inflight and ready(p.cands[i])]
@@ -1096,7 +1385,7 @@ class SearchCoordinator:
     def _one_round(self, active: List[_Problem]) -> bool:
         """Ask, admit, build, measure, tell. True when a trial got a result."""
         admitted = []  # (problem, trial, space key, candidate)
-        planned = set()  # canonical keys this round needs built
+        planned = set()  # artifact keys this round needs built
         inflight = set()  # (problem, space key) admitted this round
         told: Dict[str, list] = {p.key: [] for p in active}
         batch = self.settings.batch_per_problem
@@ -1126,7 +1415,7 @@ class SearchCoordinator:
                        "refused by the space")
                 return
             c = p.cand(key)
-            res = self.registry.get(c.canonical_key)
+            res = self.registry.get(c.artifact_key)
             if key in p.seen:
                 self.counts["cached"] += 1
                 told[p.key].append(p.seen[key].replace_trial(t, cached=True))
@@ -1147,8 +1436,8 @@ class SearchCoordinator:
                 self.counts["admitted"] += 1
                 inflight.add((p.key, key))
                 admitted.append((p, t, key, c))
-                if self.registry.get(c.canonical_key) is None:
-                    planned.add(c.canonical_key)
+                if self.registry.get(c.artifact_key) is None:
+                    planned.add(c.artifact_key)
                 self._event("trial", kernel=c.kernel_name, admission=kind, **ev)
 
         start = (self._round - 1) % len(active)
@@ -1168,7 +1457,14 @@ class SearchCoordinator:
                 n = min(n, capacity + self._build_free(p, planned))
             if n <= 0:
                 continue
-            trials = list(p.strategy.ask(n))
+            if p.build_preference is not None:
+                rows = set(self._build_free_rows(p, planned, inflight))
+                p.build_preference.keys = {k for k, i in p.members.items() if i in rows}
+            ask_start = self.clock()
+            try:
+                trials = list(p.strategy.ask(n))
+            finally:
+                self.phase_s["ask"] += self.clock() - ask_start
             if len(trials) > n:
                 raise RuntimeError(f"{p.key}: strategy asked {len(trials)} > {n} trials")
             self.counts["proposed"] += len(trials)
@@ -1192,7 +1488,7 @@ class SearchCoordinator:
             self._build(missing, admitted)
         requests, waiting = [], {}
         for p, t, key, c in admitted:
-            res = self.registry.get(c.canonical_key)
+            res = self.registry.get(c.artifact_key)
             if res.path is None:
                 progress |= self._settle(p, t, key, c, told, "compile_error", None,
                                          res.reason or "build failed", None)
@@ -1238,7 +1534,7 @@ class SearchCoordinator:
         self._progress(f"building {len(missing)} kernel(s) "
                        f"({self.ledger.builds}/{self.ledger.new_builds_per_run} builds)")
         results = self._call("build_missing", self.adapter.build_missing, missing)
-        want = {c.canonical_key for c in missing}
+        want = {c.artifact_key for c in missing}
         if not isinstance(results, Mapping) or set(results) != want or not all(
             isinstance(r, BuildResult) for r in results.values()
         ):
@@ -1247,15 +1543,16 @@ class SearchCoordinator:
                 f"{sorted(want)}, got {results!r}"
             )
         self.ledger.charge_builds(len(missing))
-        self.registry.publish({c.canonical_key: results[c.canonical_key] for c in missing})
+        self.registry.publish({c.artifact_key: results[c.artifact_key] for c in missing})
         for c in missing:
-            r = results[c.canonical_key]
+            r = results[c.artifact_key]
             self.counts["built" if r.path is not None else "build_failed"] += 1
             self._event(
-                "build", kernel=c.kernel_name, candidate_key=c.canonical_key,
-                ok=r.path is not None, path=r.path, reason=r.reason, digest=r.digest,
+                "build", kernel=c.build_key or c.kernel_name,
+                candidate_key=c.artifact_key, ok=r.path is not None, path=r.path,
+                reason=r.reason, digest=r.digest,
                 waiting=sorted({p.key for p, _, _, a in admitted
-                                if a.canonical_key == c.canonical_key}),
+                                if a.artifact_key == c.artifact_key}),
             )
 
     def _exchange(self, what: str, fn, requests: List[PairRequest]) -> dict:
@@ -1361,6 +1658,11 @@ class SearchCoordinator:
                 "discovery_best": None if best is None else {
                     "kernel": p.by_key[best[0]].kernel_name, "latency_ms": best[1][0]},
             }
+            if p.build_preference is not None:
+                problems[p.key]["build_preferred"] = p.build_preference.selections
+            allocation = getattr(p.strategy, "allocation", None)
+            if allocation is not None:
+                problems[p.key]["portfolio_allocation"] = allocation()
         out.write_json("summary.json", {
             "status": status,
             "exit_code": exit_code,
@@ -1373,7 +1675,55 @@ class SearchCoordinator:
             "artifacts": self.registry.to_json(),
             "problems": problems,
             "wall_s": wall,
+            "phase_s": self.phase_s,
+            "confirmation": self.confirmation,
         }, final=True)
+
+    def _confirmation_finalists(self):
+        cf = self.settings.confirm
+        finalists = {
+            p: sorted(p.best, key=lambda k: (p.best[k][0], k))[:cf.finalists]
+            for p in self.problems
+        }
+        calls = {(p.key, k): [] for p, keys in finalists.items() for k in keys}
+        if self.log is not None and calls:
+            limit = "up to " if cf.mode == "race" else ""
+            self.log(f"  [search] confirming {len(calls)} finalist(s) of "
+                     f"{sum(bool(keys) for keys in finalists.values())} problem(s), "
+                     f"{limit}{cf.fresh_calls} fresh call(s) each")
+        return finalists, calls
+
+    def _confirmation_round(self, ordered, j, calls):
+        reqs = [
+            PairRequest(p.key, k, p.by_key[k].kernel_name, p.best[k][1], self._call_id("c"))
+            for p, k in ordered
+        ]
+        self.counts["confirm_calls"] += len(reqs)
+        self.ledger.confirm_calls += len(reqs)
+        got = self._exchange("confirm", self.adapter.confirm, reqs)
+        checked = []
+        for (p, _), r in zip(ordered, reqs):
+            outcome = got[r.call_id]
+            status, lat, diag = _checked(outcome)
+            calls[(p.key, r.candidate_key)].append((status, lat))
+            self._event("confirm", problem=p.key, kernel=r.kernel_name,
+                        trial_uid=r.trial_uid, call_id=r.call_id, call=j,
+                        status=status, latency_ms=lat, diag=diag, device=outcome.device)
+            checked.append((p, r, outcome.device, status, lat))
+        return checked
+
+    def _unconfirmed(self, p, keys, calls, stop):
+        if keys:
+            why = "no finalist passed confirmation (" + "; ".join(
+                p.by_key[k].kernel_name + ": "
+                + ",".join(st for st, _ in calls[(p.key, k)]) for k in keys
+            ) + ")"
+        elif not p.cands:
+            why = p.finished
+        else:
+            why = f"no verified discovery measurement (search: {p.finished or stop})"
+        self.unresolved[p.key] = why
+        self._event("final", problem=p.key, unresolved=why)
 
     def _confirm(self, stop: str) -> Dict[str, dict]:
         """Re-measure each problem's finalists with ``fresh_calls`` fresh verified
@@ -1383,59 +1733,127 @@ class SearchCoordinator:
         call. The winner is the lowest median among the finalists whose calls all
         passed: there is no fallback to unconfirmed discovery results."""
         cf = self.settings.confirm
-        fins = {
-            p: sorted(p.best.items(), key=lambda kv: (kv[1][0], kv[0]))[: cf.finalists]
-            for p in self.problems
-        }
-        calls = {(p.key, ck): [] for p, best in fins.items() for ck, _ in best}
-        if self.log is not None and calls:
-            self.log(f"  [search] confirming {len(calls)} finalist(s) of "
-                     f"{sum(1 for b in fins.values() if b)} problem(s), "
-                     f"{cf.fresh_calls} fresh call(s) each")
+        if cf.mode == "race":
+            return self._confirm_race(stop)
+        fins, calls = self._confirmation_finalists()
         for j in range(cf.fresh_calls):
-            reqs = [
-                PairRequest(p.key, ck, p.by_key[ck].kernel_name, uid, self._call_id("c"))
-                for p, best in fins.items() for ck, (_lat, uid) in best
+            ordered = [
+                (p, ck) for p, keys in fins.items() for ck in keys
                 if all(st == "ok" for st, _ in calls[(p.key, ck)])
             ]
-            if not reqs:
+            if not ordered:
                 break
-            self.counts["confirm_calls"] += len(reqs)
-            self.ledger.confirm_calls += len(reqs)
-            got = self._exchange("confirm", self.adapter.confirm, reqs)
-            for r in reqs:
-                status, lat, diag = _checked(got[r.call_id])
-                calls[(r.problem_key, r.candidate_key)].append((status, lat))
-                self._event("confirm", problem=r.problem_key, kernel=r.kernel_name,
-                            trial_uid=r.trial_uid, call_id=r.call_id, call=j,
-                            status=status, latency_ms=lat, diag=diag,
-                            device=got[r.call_id].device)
+            self._confirmation_round(ordered, j, calls)
         winners = {}
-        for p, best in fins.items():
+        for p, keys in fins.items():
             passed = []
-            for ck, (lat, _uid) in best:
+            for ck in keys:
                 res = calls[(p.key, ck)]
                 if len(res) == cf.fresh_calls and all(st == "ok" for st, _ in res):
                     vals = [v for _, v in res]
                     name = p.by_key[ck].kernel_name
-                    passed.append((statistics.median(vals), name, vals, lat))
+                    passed.append((statistics.median(vals), name, vals, p.best[ck][0]))
             if passed:
                 med, name, vals, lat = min(passed)
                 winners[p.key] = {"kernel": name, "median_ms": med, "calls_ms": vals,
                                   "discovery_ms": lat}
                 self._event("final", problem=p.key, kernel=name, median_ms=med)
                 continue
-            if best:
-                why = "no finalist passed confirmation (" + "; ".join(
-                    p.by_key[ck].kernel_name + ": "
-                    + ",".join(st for st, _ in calls[(p.key, ck)]) for ck, _ in best
-                ) + ")"
-            elif not p.cands:
-                why = p.finished
+            self._unconfirmed(p, keys, calls, stop)
+        return winners
+
+    def _confirm_race(self, stop: str) -> Dict[str, dict]:
+        """Bounded, interleaved calls with a fixed hypothesis/looks budget.
+
+        Holm includes every original ordered pair at each look; unavailable
+        pairs get p=1. This avoids shrinking the error budget's denominator
+        after data-dependent eliminations. Statistical guarantees still rely
+        on the paired log-t test's noise assumptions.
+        """
+        cf = self.settings.confirm
+        race = self._ck.Race(alpha=cf.alpha, margin=cf.margin, min_samples=cf.min_calls)
+        max_looks = cf.fresh_calls - cf.min_calls + 1
+        finalists, outcomes = self._confirmation_finalists()
+        live = {p: list(keys) for p, keys in finalists.items()}
+        samples = {p: {k: [] for k in keys} for p, keys in finalists.items()}
+        hypotheses = {p: [(a, b) for a in keys for b in keys if a != b]
+                      for p, keys in finalists.items()}
+        noise = {p: self._ck.NoiseModel() for p in finalists}
+        devices, stopped = {}, set()
+        for p, keys in finalists.items():
+            self.confirmation[p.key] = {
+                "mode": "race", "max_looks": max_looks, "looks": 0,
+                "eliminated": [], "failed": {}, "device": None,
+            }
+        for j in range(cf.fresh_calls):
+            ordered = []
+            for p, keys in live.items():
+                if p in stopped:
+                    continue
+                # Rotate order to avoid giving the discovery leader first slot
+                # in every timing block.
+                order = keys[j % len(keys):] + keys[:j % len(keys)] if keys else []
+                ordered.extend((p, k) for k in order)
+            if not ordered:
+                break
+            for p, r, device, status, lat in self._confirmation_round(ordered, j, outcomes):
+                if status != "ok":
+                    live[p].remove(r.candidate_key)
+                    self.confirmation[p.key]["failed"][r.kernel_name] = status
+                    continue
+                if not device or devices.setdefault(p, device) != device:
+                    raise ContractError(
+                        f"race confirmation for {p.key}: requires one known device "
+                        "across all finalists and calls")
+                self.confirmation[p.key]["device"] = device
+                values = samples[p][r.candidate_key]
+                values.append((j, lat))
+                if len(values) % 2 == 0:
+                    noise[p].update_call(values[-2][1], values[-1][1])
+            if j + 1 < cf.min_calls:
+                continue
+            for p, keys in live.items():
+                if p in stopped:
+                    continue
+                meta = self.confirmation[p.key]
+                meta["looks"] += 1
+                calls = {k: samples[p][k] for k in keys}
+                raw = race.pvalues(calls)
+                adjusted = self._ck.holm([raw.get(pair, 1.0) for pair in hypotheses[p]])
+                leader = race.leader(calls)
+                eliminated = sorted({a for (a, _), value in zip(hypotheses[p], adjusted)
+                                     if value < cf.alpha / max_looks and a != leader})
+                live[p] = [k for k in keys if k not in eliminated]
+                names = [p.by_key[k].kernel_name for k in eliminated]
+                meta["eliminated"].extend(names)
+                self._event("race", problem=p.key, look=meta["looks"],
+                            max_looks=max_looks, eliminated=names,
+                            survivors=[p.by_key[k].kernel_name for k in live[p]],
+                            alpha_per_look=cf.alpha / max_looks,
+                            call_sigma=noise[p].call_sigma)
+                if len(live[p]) <= 1:
+                    stopped.add(p)
+        winners = {}
+        for p, keys in live.items():
+            meta = self.confirmation[p.key]
+            meta["noise_model"] = noise[p].to_json()
+            meta["call_sigma"] = noise[p].call_sigma
+            meta["survivors"] = [p.by_key[k].kernel_name for k in keys]
+            passed = [k for k in keys if len(samples[p][k]) >= cf.min_calls]
+            if passed:
+                ck = min(passed, key=lambda k: (
+                    statistics.median(v for _, v in samples[p][k]), p.by_key[k].kernel_name))
+                values = [v for _, v in samples[p][ck]]
+                name = p.by_key[ck].kernel_name
+                winners[p.key] = {
+                    "kernel": name, "median_ms": statistics.median(values),
+                    "calls_ms": values, "discovery_ms": p.best[ck][0],
+                    "selection": "single_survivor" if len(passed) == 1 else "budget_exhausted",
+                    "tied_kernels": [p.by_key[k].kernel_name for k in passed] if len(passed) > 1 else [],
+                }
+                self._event("final", problem=p.key, **winners[p.key])
             else:
-                why = f"no verified discovery measurement (search: {p.finished or stop})"
-            self.unresolved[p.key] = why
-            self._event("final", problem=p.key, unresolved=why)
+                self._unconfirmed(p, finalists[p], outcomes, stop)
         return winners
 
     # ------------------------------------------------------------ finish
@@ -1530,14 +1948,16 @@ class ArtifactStore:
 
 
 def measure_built(store: ArtifactStore, requests: Sequence[PairRequest],
-                  run: Callable[[List[PairRequest]], List[PairOutcome]]
+                  run: Callable[[List[PairRequest]], List[PairOutcome]],
+                  artifact: Callable[[PairRequest], str] = lambda r: r.candidate_key,
                   ) -> List[PairOutcome]:
     """One outcome per request, in order: a request without a usable artifact
+    (``store`` key ``artifact(request)``: the candidate's ``artifact_key``)
     gets its outcome here, ``run`` measures the others (one outcome each, in
     order)."""
     out, rest, bad = {}, [], {}
     for r in requests:
-        key = r.candidate_key
+        key = artifact(r)
         if key not in bad:
             bad[key] = store.unusable(key)
         if bad[key]:
@@ -1952,7 +2372,8 @@ def check_search_options(args, conflicts=(), required=()) -> SearchSettings:
     """The validated ``--search-config`` of a driver run. The op passes its
     driver's options: ``conflicts`` the (option, args attribute[, hint])
     entries a search run does not take, ``required`` the (option, args
-    attribute, value) triples it needs; no other driver option is read. Raises
+    attribute, value or tuple of values) triples it needs; no other driver
+    option is read. Raises
     SettingsError for a missing or conflicting option, another required
     value, invalid settings or an output dir holding an earlier run."""
     if not (args.search_config and args.search_output_dir):
@@ -1963,8 +2384,10 @@ def check_search_options(args, conflicts=(), required=()) -> SearchSettings:
             raise SettingsError(f"--search-config does not take {opt}"
                                 + "".join(f" ({h})" for h in hint))
     for opt, attr, value in required:
-        if getattr(args, attr) != value:
-            raise SettingsError(f"--search-config supports {opt} {value} only, "
+        values = value if isinstance(value, tuple) else (value,)
+        if getattr(args, attr) not in values:
+            wanted = " or ".join(map(str, values))
+            raise SettingsError(f"--search-config supports {opt} {wanted} only, "
                                 f"got {getattr(args, attr)}")
     settings = SearchSettings.from_json(args.search_config)
     RunWriter(args.search_output_dir).check_fresh()

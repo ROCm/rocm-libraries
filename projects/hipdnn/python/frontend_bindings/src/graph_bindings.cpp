@@ -62,11 +62,11 @@ std::vector<AutotuneResult> autotunePy(graph::Graph& g,
                                        const AutotuneConfig& config,
                                        const AutotuneStorageConfig& storageConfig)
 {
-    auto handlePtr = handle.attr("get")();
+    const auto handlePtr = handle.attr("get")();
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
 
-    auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
+    const auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
     void* workspacePtr = hipdnn_python::workspacePointer(workspace);
 
     // Benchmarking touches no Python object: config/settings are native types, and
@@ -112,11 +112,11 @@ std::pair<std::vector<AutotuneResult>, AutotuneCacheWriteOutcome>
                               const AutotuneConfig& config,
                               const AutotuneStorageConfig& storageConfig)
 {
-    auto handlePtr = handle.attr("get")();
+    const auto handlePtr = handle.attr("get")();
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
 
-    auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
+    const auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
     void* workspacePtr = hipdnn_python::workspacePointer(workspace);
 
     // Same rationale as autotunePy: benchmarking touches no Python object, so the GIL
@@ -151,11 +151,11 @@ Error executePlanAtIndexPy(const graph::Graph& g,
                            const nb::object& workspace,
                            int64_t planIndex)
 {
-    auto handlePtr = handle.attr("get")();
+    const auto handlePtr = handle.attr("get")();
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
 
-    auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
+    const auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
     void* workspacePtr = hipdnn_python::workspacePointer(workspace);
 
     return g.execute_plan_at_index(rawHandle, cppVariantPack, workspacePtr, planIndex);
@@ -245,10 +245,19 @@ void graphBindings(nb::module_& m)
         .def("validate", &graph::Graph::validate)
         .def("checkNoDuplicateTensorIds", &graph::Graph::checkNoDuplicateTensorIds)
         .def("topologicallySortGraph", &graph::Graph::topologicallySortGraph)
+        .def("checkTensorUidsSet", &graph::Graph::checkTensorUidsSet)
+        .def("getTensorsByUid",
+             &graph::Graph::getTensorsByUid,
+             "Return a dict mapping tensor UID to TensorAttributes for every tensor in "
+             "the graph.")
+        .def("getTensorsByName",
+             &graph::Graph::getTensorsByName,
+             "Return a dict mapping tensor name to TensorAttributes for every named "
+             "tensor in the graph. Unnamed tensors are omitted.")
         .def(
             "build_operation_graph",
             [](graph::Graph& g, const nb::object& handle) {
-                auto handlePtr = handle.attr("get")();
+                const auto handlePtr = handle.attr("get")();
                 // NOLINTNEXTLINE(performance-no-int-to-ptr)
                 auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
                 return g.build_operation_graph(rawHandle);
@@ -302,7 +311,7 @@ void graphBindings(nb::module_& m)
             "get_behavior_notes_for_engine",
             [](graph::Graph& g, int64_t engineId) {
                 std::vector<BehaviorNote> notes;
-                auto err = g.get_behavior_notes_for_engine(engineId, notes);
+                const auto err = g.get_behavior_notes_for_engine(engineId, notes);
                 if(err.is_bad())
                 {
                     throw std::runtime_error("Failed to get behavior notes for engine: "
@@ -310,7 +319,7 @@ void graphBindings(nb::module_& m)
                 }
                 std::vector<BehaviorNote> knownNotes;
                 knownNotes.reserve(notes.size());
-                for(auto note : notes)
+                for(const auto note : notes)
                 {
                     if(isKnownBehaviorNote(note))
                     {
@@ -325,7 +334,7 @@ void graphBindings(nb::module_& m)
             "get_numerical_notes_for_engine",
             [](graph::Graph& g, int64_t engineId) {
                 std::vector<NumericalNote> notes;
-                auto err = g.get_numerical_notes_for_engine(engineId, notes);
+                const auto err = g.get_numerical_notes_for_engine(engineId, notes);
                 if(err.is_bad())
                 {
                     throw std::runtime_error("Failed to get numerical notes for engine: "
@@ -333,7 +342,7 @@ void graphBindings(nb::module_& m)
                 }
                 std::vector<NumericalNote> knownNotes;
                 knownNotes.reserve(notes.size());
-                for(auto note : notes)
+                for(const auto note : notes)
                 {
                     if(isKnownNumericalNote(note))
                     {
@@ -373,6 +382,26 @@ void graphBindings(nb::module_& m)
              "again. It succeeds whenever a plan is active afterwards, even if a new filter "
              "removes that plan.")
         .def(
+            "build",
+            [](graph::Graph& g,
+               const nb::object& handle,
+               const std::vector<HeuristicMode>& modes,
+               BuildPlanPolicy policy) {
+                const auto handlePtr = handle.attr("get")();
+                // NOLINTNEXTLINE(performance-no-int-to-ptr)
+                auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
+                return g.build(rawHandle, modes, policy);
+            },
+            nb::arg("handle"),
+            nb::arg("modes") = std::vector<HeuristicMode>{HeuristicMode::FALLBACK},
+            nb::arg("policy") = BuildPlanPolicy::HEURISTICS_CHOICE,
+            "One-shot graph build: validates, builds the operation graph, creates "
+            "execution plans from the given heuristic modes, runs check_support(), "
+            "and finalizes with the given policy. Equivalent to calling validate(), "
+            "build_operation_graph(), create_execution_plans(), check_support(), and "
+            "build_plans() in sequence. Returns an Error after add_engine_*() specs "
+            "have been added, since those require the plan-spec autotune path instead.")
+        .def(
             "get_workspace_size",
             [](const graph::Graph& g) {
                 int64_t workspaceSize = 0;
@@ -391,7 +420,7 @@ void graphBindings(nb::module_& m)
                const nb::object& handle,
                const nb::dict& variantPack,
                const nb::object& workspace) {
-                auto handlePtr = handle.attr("get")();
+                const auto handlePtr = handle.attr("get")();
                 // NOLINTNEXTLINE(performance-no-int-to-ptr)
                 auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
 
@@ -415,11 +444,11 @@ void graphBindings(nb::module_& m)
                const nb::object& handle,
                const nb::dict& variantPack,
                const nb::object& workspace) {
-                auto handlePtr = handle.attr("get")();
+                const auto handlePtr = handle.attr("get")();
                 // NOLINTNEXTLINE(performance-no-int-to-ptr)
                 auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
 
-                auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
+                const auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
                 void* workspacePtr = hipdnn_python::workspacePointer(workspace);
 
                 ExecutionTiming timing;
@@ -946,6 +975,58 @@ void graphBindings(nb::module_& m)
             nb::arg("dO"),
             nb::arg("stats"),
             nb::arg("attributes"))
+        .def("set_override_shape_enabled",
+             &graph::Graph::set_override_shape_enabled,
+             nb::arg("enabled"),
+             nb::rv_policy::reference_internal,
+             "Enable or disable runtime tensor shape and stride overrides during "
+             "execution. Must be set before build(). When enabled, the execute overload "
+             "accepting override UIDs, shapes, and strides becomes usable.")
+        .def("is_override_shape_enabled",
+             &graph::Graph::is_override_shape_enabled,
+             "Query whether runtime shape override mode is enabled.")
+        .def(
+            "execute",
+            [](const graph::Graph& g,
+               const nb::object& handle,
+               const nb::dict& variantPack,
+               const nb::object& workspace,
+               const std::vector<int64_t>& overrideUids,
+               const std::vector<std::vector<int64_t>>& overrideShapes,
+               const std::vector<std::vector<int64_t>>& overrideStrides) {
+                const auto handlePtr = handle.attr("get")();
+                // NOLINTNEXTLINE(performance-no-int-to-ptr)
+                auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
+
+                auto cppVariantPack = hipdnn_python::toVariantPack(variantPack);
+                void* workspacePtr = workspace.is_none()
+                                         ? nullptr
+                                         : hipdnn_python::toDataPointer(workspace, "workspace");
+
+                Error err;
+                {
+                    const nb::gil_scoped_release release;
+                    err = g.execute(rawHandle,
+                                    cppVariantPack,
+                                    workspacePtr,
+                                    overrideUids,
+                                    overrideShapes,
+                                    overrideStrides);
+                }
+                return err;
+            },
+            nb::arg("handle"),
+            nb::arg("variant_pack"),
+            nb::arg("workspace"),
+            nb::arg("override_uids"),
+            nb::arg("override_shapes"),
+            nb::arg("override_strides"),
+            "Execute the graph with runtime tensor shape and stride overrides. "
+            "Requires set_override_shape_enabled(True) before build(). "
+            "override_uids, override_shapes, and override_strides must have the same "
+            "length; each entry overrides the shape and stride of the tensor with the "
+            "corresponding UID. variant_pack and workspace accept the same keys and "
+            "values as execute().")
 #endif
         .def(
             "resample",
@@ -1032,7 +1113,7 @@ void graphBindings(nb::module_& m)
         .def(
             "from_json",
             [](graph::Graph& g, const nb::object& handle, const std::string& jsonStr) {
-                auto handlePtr = handle.attr("get")();
+                const auto handlePtr = handle.attr("get")();
                 // NOLINTNEXTLINE(performance-no-int-to-ptr)
                 auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
                 return g.deserialize(rawHandle, jsonStr);
@@ -1062,7 +1143,7 @@ void graphBindings(nb::module_& m)
         .def(
             "from_binary",
             [](graph::Graph& g, const nb::object& handle, const nb::bytes& data) {
-                auto handlePtr = handle.attr("get")();
+                const auto handlePtr = handle.attr("get")();
                 // NOLINTNEXTLINE(performance-no-int-to-ptr)
                 auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
                 return g.deserialize(rawHandle, hipdnn_python::bytesToVector(data));
@@ -1079,7 +1160,36 @@ void graphBindings(nb::module_& m)
             nb::arg("data"),
             "Deserialize graph structure from binary without a handle.\n"
             "Only restores the graph topology and attributes (nodes, tensors, parameters).\n"
-            "Call build_operation_graph(handle) after to finalize for execution.");
+            "Call build_operation_graph(handle) after to finalize for execution.")
+        .def(
+            "to_compiled_plan_binary",
+            [](const graph::Graph& g) {
+                auto [data, err] = g.to_compiled_plan_binary();
+                if(err.is_bad())
+                {
+                    throw std::runtime_error("Failed to serialize compiled plan: "
+                                             + err.get_message());
+                }
+                return nb::bytes(reinterpret_cast<const char*>(data.data()), data.size());
+            },
+            "Serialize the compiled execution plan to binary bytes. The graph must "
+            "have been built and a plan must be active. The result can be passed to "
+            "from_compiled_plan_binary() to restore the plan without recompilation.")
+        .def(
+            "from_compiled_plan_binary",
+            [](graph::Graph& g, const nb::object& handle, const nb::bytes& data) {
+                const auto handlePtr = handle.attr("get")();
+                // NOLINTNEXTLINE(performance-no-int-to-ptr)
+                auto rawHandle = reinterpret_cast<hipdnnHandle_t>(nb::cast<uintptr_t>(handlePtr));
+                const auto* ptr = reinterpret_cast<const uint8_t*>(data.c_str());
+                const std::vector<uint8_t> vec(ptr, ptr + data.size());
+                return g.from_compiled_plan_binary(rawHandle, vec);
+            },
+            nb::arg("handle"),
+            nb::arg("data"),
+            "Deserialize and restore a compiled execution plan from binary bytes "
+            "previously obtained from to_compiled_plan_binary(). The graph is ready "
+            "for execute() after this call without recompilation.");
 
     // cuDNN spellings and call shapes. Each is registered after every existing
     // overload of its name, and either repeats that overload with only the

@@ -468,9 +468,12 @@ set_tests_properties(dispatcher_test_gemm_driver_pairs PROPERTIES
 )
 
 # Adaptive kernel search (--search-config): the vendored ck_search core, the
-# op-agnostic coordinator, the GEMM adapter and the driver options. CPU only:
-# builds, workers and strategies are faked or run in-process.
-foreach(_search_test ck_search_core adaptive_search_coordinator gemm_search_adapter gemm_search_cli)
+# op-agnostic coordinator, the GEMM adapter, the driver options, and the opt-in
+# tuning techniques (listed and coupled TPE, race, build preference) with their
+# comparison harness. CPU only: builds, workers and strategies are faked or run
+# in-process.
+foreach(_search_test ck_search_core adaptive_search_coordinator gemm_search_adapter gemm_search_cli
+        search_techniques listed_tpe coupled_tpe)
     add_test(
         NAME dispatcher_test_${_search_test}
         COMMAND ${Python3_EXECUTABLE} -m pytest -q ${CMAKE_CURRENT_SOURCE_DIR}/test_${_search_test}.py
@@ -483,9 +486,9 @@ foreach(_search_test ck_search_core adaptive_search_coordinator gemm_search_adap
     )
 endforeach()
 
-# MX bridge host tests, CMake configuration tests and comp_tdm_scheduled. Report missing host build
-# tools as a skipped CMake test rather than an all-skipped pass.
-foreach(_mx_test bridge cmake tdm_scheduled)
+# MX bridge host tests, CMake configuration tests, comp_tdm_scheduled and comp_tdm_ring. Report
+# missing host build tools as a skipped CMake test rather than an all-skipped pass.
+foreach(_mx_test bridge cmake tdm_scheduled tdm_ring)
     add_test(
         NAME dispatcher_test_mx_gemm_${_mx_test}
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_unittest_77.py test_mx_gemm_${_mx_test}.py
