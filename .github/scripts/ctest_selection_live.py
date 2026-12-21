@@ -199,12 +199,6 @@ def main() -> int:
     parser.add_argument("--baseline-runner", type=Path, required=True)
     args = parser.parse_args()
     args.evidence_dir.mkdir(parents=True, exist_ok=True)
-    actual_sha = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], text=True
-    ).strip()
-    require(
-        actual_sha == THEROCK_SHA, f"Expected TheRock {THEROCK_SHA}, got {actual_sha}"
-    )
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTEST_")}
     for key in ("TEST_SHARD_MODE", "CTEST_LABELS"):
         env.pop(key, None)
@@ -219,7 +213,7 @@ def main() -> int:
     threads = env.get("KUBE_CPU_REQUEST", "1").split(".")[0]
     env.update(OPENBLAS_NUM_THREADS=threads, OMP_NUM_THREADS=threads)
     manifest = {
-        "therock_sha": actual_sha,
+        "therock_sha": None,
         "artifact_repository": "ROCm/rocm-libraries",
         "artifact_run_id": env.get("ARTIFACT_RUN_ID"),
         "artifact_libraries_sha": env.get("ARTIFACT_LIBRARIES_SHA"),
@@ -230,6 +224,17 @@ def main() -> int:
     }
     manifest_path = args.evidence_dir / "result.json"
     try:
+        # The job container and checkout can have different owners. Trust only
+        # this checkout for this command, preserving the exact pinned-SHA check.
+        actual_sha = subprocess.check_output(
+            ["git", "-c", f"safe.directory={Path.cwd()}", "rev-parse", "HEAD"],
+            text=True,
+        ).strip()
+        manifest["therock_sha"] = actual_sha
+        require(
+            actual_sha == THEROCK_SHA,
+            f"Expected TheRock {THEROCK_SHA}, got {actual_sha}",
+        )
         if args.scenario == "defaults":
             compare_defaults(env, args.evidence_dir, args.baseline_runner.resolve())
         else:
