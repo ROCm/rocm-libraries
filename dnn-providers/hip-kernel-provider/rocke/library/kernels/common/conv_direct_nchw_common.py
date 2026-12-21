@@ -23,7 +23,9 @@ from dataclasses import replace
 from typing import Optional, Tuple
 
 from rocke.core.ir import IRBuilder, Value
+from rocke.helpers.grid import NUM_XCDS_GFX942, NUM_XCDS_GFX950
 from rocke.helpers.spec import ceil_div
+from rocke.helpers.split_k import num_cus
 
 from kernels.common.conv_direct_grouped import _buf_load_vN, _io_type
 from kernels.common.conv_direct_nongrouped import _ATOMS as ATOMS
@@ -66,8 +68,12 @@ NCHW_ARCH_ATOMS = {
     "gfx942": {"32x32x16": "32x32x8", "16x16x32": "16x16x16"},
 }
 #: (XCDs, CUs) a persistent native-NCHW grid is sized for, per arch
-#: (``num_xcds`` / ``num_cus`` of DirectNchwFwdSpec; MI355X / MI300X).
-ARCH_XCD_CUS = {"gfx950": (8, 256), "gfx942": (8, 304)}
+#: (``num_xcds`` / ``num_cus`` of DirectNchwFwdSpec), from rocKE's XCD and CU
+#: tables (``rocke.helpers.grid``, ``rocke.helpers.split_k.num_cus``).
+ARCH_XCD_CUS = {
+    "gfx950": (NUM_XCDS_GFX950, num_cus("gfx950")),
+    "gfx942": (NUM_XCDS_GFX942, num_cus("gfx942")),
+}
 #: The families whose knobs carry an MFMA ``atom`` (default 32x32x16).
 _ATOM_FAMILIES = ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_dgrad_fprop")
 
