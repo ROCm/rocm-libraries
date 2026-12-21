@@ -318,6 +318,10 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
             if arch == "gfx950"
             else []
         )
+        # The native NCHW packs (make_conv_nchw_native_kdp.py) are committed beside them,
+        # with the split-C dispatch their split-C pack launches through.
+        + [path.name for path in folder.glob("*_nchw_native*.kdp.json")]
+        + [path.name for path in folder.glob("*_nchw_split_c.udd.json")]
     )
     matcher = json.loads((folder / "kernel_dtype_matches_graph.umd.json").read_text())
     top_level = [path for path in folder.iterdir() if path.is_file()]

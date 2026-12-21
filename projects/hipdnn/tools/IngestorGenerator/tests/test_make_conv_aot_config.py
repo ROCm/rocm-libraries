@@ -259,6 +259,8 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         + ["kernel_dtype_matches_graph.umd.json"]
         + dispatches
         + transposes
+        # The native NCHW packs (make_conv_nchw_native_kdp.py) are committed beside them.
+        + [path.name for path in folder.glob("*_nchw_native*.kdp.json")]
     )
     # Beside the descriptors: the DVC-tracked KDPs, and the trained ranker of an engine
     # that ships one (heuristics.dvc).
