@@ -9,12 +9,12 @@
 
 #include <gtest/gtest.h>
 
-#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
 
 /**
  * @file TestConvNchwNativeGeometry.cpp
  * @brief The native-NCHW forward plans of hipkernel:Gfx950ConvFwdAot
- *        (ConvNchwNativeGeometry.hpp): label parsing, launch geometry, kernargs, the
+ *        (ConvNchwNativeFwdGeometry.hpp): label parsing, launch geometry, kernargs, the
  *        split-C fold and the filter staging, pinned to records of rocKE's plan_for
  *        (tools/nchw_native_harness.py proves the header over the whole corpus).
  *        Host-only.

@@ -10,7 +10,7 @@
 #include <string>
 #include <string_view>
 
-#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
 
 /// @file ConvNchwNativeDgradGeometry.hpp
 /// The native-NCHW dgrad instances of hipkernel:Gfx950ConvDgradAot: rocKE's direct_nchw_*
@@ -25,7 +25,7 @@
 /// The problem is the forward one (Problem: H, W are dX's extents). Every family restates
 /// the rules rocKE's plan_for (benchmarks/common/direct_kernel_sweep.py) applies on it --
 /// identity_supports_problem, direct_spec_for_problem (the spec's validate() on the
-/// problem) and the launch -- as ConvNchwNativeGeometry.hpp does for the forward. Rules
+/// problem) and the launch -- as ConvNchwNativeFwdGeometry.hpp does for the forward. Rules
 /// that read only the spec and the baked capabilities hold for every packaged binary.
 /// tools/nchw_native_harness proves this header equal to the Python over the corpus.
 ///
@@ -401,9 +401,12 @@ inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const P
     if(instance.family == DgradFamily::FPROP)
     {
         // The forward of dY over the transposed problem: the fprop binary's caps are the
-        // dgrad's (transposed here).
+        // dgrad's (transposed here). w_flip (DirectNchwFwdSpec.validate()): stride 1, no
+        // dilation, the flipped padding within the filter. The baked caps hold the stride
+        // and dilation too; this does not rely on them.
         const auto transposed = dgradTransposed(p);
-        if(transposed.padH < 0 || transposed.padW < 0)
+        if(p.strideH != 1 || p.strideW != 1 || p.dilH != 1 || p.dilW != 1 || transposed.padH < 0
+           || transposed.padW < 0)
         {
             return std::nullopt;
         }

@@ -143,6 +143,21 @@ TEST(TestConvNchwNativeDgradGeometry, FpropRunsTheForwardOverTheTransposedProble
     EXPECT_FALSE(native::dgradPlan(parsed(SPLIT_C), problem3x3(2, 64, 64, 256, 2, 1)));
 }
 
+TEST(TestConvNchwNativeDgradGeometry, FpropRefusesStrideAndDilationWhateverItsCaps)
+{
+    // w_flip runs stride 1 without dilation: a label whose caps claim otherwise (no
+    // packaged one does) is refused on the problem, not trusted.
+    const auto withCaps = [](const std::string& caps) {
+        auto label = GROUPED_FPROP;
+        label.replace(label.find("s1x1-d1x1"), 9, caps);
+        return parsed(label);
+    };
+    EXPECT_FALSE(native::dgradPlan(withCaps("s2x2-d1x1"), problem3x3(128, 2048, 2048, 16, 2, 32)));
+    EXPECT_FALSE(native::dgradPlan(
+        withCaps("s1x1-d2x2"), native::Problem{128, 2048, 2048, 8, 8, 3, 3, 1, 1, 2, 2, 2, 2, 32}));
+    EXPECT_TRUE(native::dgradPlan(withCaps("s1x1-d1x1"), problem3x3(128, 2048, 2048, 8, 1, 32)));
+}
+
 TEST(TestConvNchwNativeDgradGeometry, DepthwiseReadsTheFilterAsIs)
 {
     const auto dwProblem = problem3x3(128, 256, 256, 28, 2, 256);

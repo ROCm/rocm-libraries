@@ -540,7 +540,8 @@ bool isNativeNchwKernel(const KernelDefinition& kernel)
 
 /// The native-NCHW instance @p kernel describes on @p target: gfx950, prebuilt code for
 /// every launch, wave size 64, and an instance_id that is a native dgrad instance this
-/// pack launches (ConvNchwNativeDgradGeometry.hpp), in the kernel's dtype.
+/// pack launches (ConvNchwNativeDgradGeometry.hpp), built for @p target, in the kernel's
+/// dtype.
 std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kernel,
                                                     const dgrad::Target& target)
 {
@@ -559,7 +560,7 @@ std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kern
         return std::nullopt;
     }
     auto instance = native::parseDgradInstance(*label);
-    if(!instance || instance->label.dtype != *dtype)
+    if(!instance || instance->label.dtype != *dtype || instance->label.arch != target.arch)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping native NCHW kernel " << *label);
         return std::nullopt;
@@ -725,6 +726,17 @@ std::set<std::string> nativeLaunchNames(const native::DgradPlan& plan)
     return {};
 }
 
+/// The launches @p kernel packages in `sources` (none for a single-launch kernel).
+std::set<std::string> packagedLaunchNames(const KernelDefinition& kernel)
+{
+    std::set<std::string> names;
+    for(const auto& launch : kernel.sources)
+    {
+        names.insert(launch.first);
+    }
+    return names;
+}
+
 /// The plan of native-NCHW @p kernel on @p matched: dY, W and dX all packed NCHW (KCYX),
 /// the kernel's dtype, rocKE's plan (native::dgradPlan) and a transpose in the engine for
 /// the filter staging.
@@ -761,7 +773,10 @@ std::optional<NativeStagedPlan> nativeKernelPlan(const MatchedProblem& matched,
                                   p.dilationW,
                                   p.groups};
     auto plan = native::dgradPlan(*prepared.native, problem);
-    if(!plan)
+    // The plan's launches must be the ones the kernel packages: a split-C plan runs its
+    // conv and reduce `sources`, a single-launch plan its kernel_source. Declined here, at
+    // match, so no handler reaches prepare with a kernel it cannot launch.
+    if(!plan || nativeLaunchNames(*plan) != packagedLaunchNames(kernel))
     {
         return std::nullopt;
     }
@@ -1359,7 +1374,10 @@ public:
     {
         const auto matched = matchProblem(E, context);
         const auto staged = matched ? nativeKernelPlan<E>(*matched, kernel) : std::nullopt;
-        return staged ? static_cast<size_t>(staged->staging.workspaceBytes) : 0;
+        // Refused together with prepare: this handler launches only plans of its launches.
+        return staged && nativeLaunchNames(staged->plan) == _launchNames
+                   ? static_cast<size_t>(staged->staging.workspaceBytes)
+                   : 0;
     }
 
     std::unique_ptr<PreparedDispatch> prepare(const MatchContext& context,
@@ -1407,9 +1425,12 @@ public:
         const auto matched = matchProblem(E, context);
         if(matched && isNativeKernel<E>(kernel))
         {
-            // A single-launch native-NCHW kernel: its filter staging.
+            // A single-launch native-NCHW kernel: its filter staging (a split-C one runs
+            // through its own pack's handler only; prepare refuses it here).
             const auto staged = nativeKernelPlan<E>(*matched, kernel);
-            return staged ? static_cast<size_t>(staged->staging.workspaceBytes) : 0;
+            return staged && nativeLaunchNames(staged->plan).empty()
+                       ? static_cast<size_t>(staged->staging.workspaceBytes)
+                       : 0;
         }
         const auto plan = matched ? aotKernelPlan<E>(*matched, kernel) : std::nullopt;
         return plan ? static_cast<size_t>(plan->staging.workspaceBytes) : 0;
