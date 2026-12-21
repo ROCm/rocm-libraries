@@ -132,7 +132,7 @@ void releaseClientCaches()
         r->pools.clear();
     }
 }
-const ReleaseAtUnload gReleaseClientCaches(&releaseClientCaches);
+const ReleaseAtUnload RELEASE_CLIENT_CACHES(&releaseClientCaches);
 size_t artBytes(const Artifact& a)
 {
     return a.codeObject.size() + a.metadataJson.size() + 256;

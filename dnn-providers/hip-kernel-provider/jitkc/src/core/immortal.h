@@ -15,6 +15,7 @@
 // Together: an unload/load cycle leaves nothing behind (tests/worker/test_unload.cpp).
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <new>
@@ -33,7 +34,8 @@ public:
     T& get()
     {
         std::call_once(_once, [this] {
-            _object.store(::new(static_cast<void*>(_storage)) T(), std::memory_order_release);
+            _object.store(::new(static_cast<void*>(_storage.data())) T(),
+                          std::memory_order_release);
         });
         return *_object.load(std::memory_order_acquire);
     }
@@ -44,7 +46,7 @@ public:
     }
 
 private:
-    alignas(T) unsigned char _storage[sizeof(T)]{};
+    alignas(T) std::array<unsigned char, sizeof(T)> _storage{};
     std::once_flag _once;
     std::atomic<T*> _object{nullptr};
 };

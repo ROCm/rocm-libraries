@@ -238,7 +238,7 @@ void releaseExprCache()
         c->map = {}; // assigning frees the buckets too; clear() keeps them
     }
 }
-const ReleaseAtUnload gReleaseExprCache(&releaseExprCache);
+const ReleaseAtUnload RELEASE_EXPR_CACHE(&releaseExprCache);
 
 } // namespace
 
@@ -759,7 +759,7 @@ static std::string parseOp(const json& j, Descriptor& d)
 
 static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
 {
-    if(auto err = jsonNestingError(text, "the document"); !err.empty())
+    if(const auto err = jsonNestingError(text, "the document"); !err.empty())
     {
         return "descriptor: " + err;
     }
@@ -834,10 +834,9 @@ static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
         if(const auto rev = hd->find("revision"); rev != hd->end())
         {
             const auto digits = [](const std::string& s) {
-                return !s.empty() && s.size() <= 9
-                       && std::all_of(s.begin(), s.end(), [](unsigned char c) {
-                              return std::isdigit(c) != 0;
-                          });
+                return !s.empty() && s.size() <= 9 && std::ranges::all_of(s, [](unsigned char c) {
+                    return std::isdigit(c) != 0;
+                });
             };
             const std::string r = rev->is_string() ? rev->get<std::string>() : std::string();
             const auto dot = r.find('.');
@@ -1157,7 +1156,7 @@ static std::string parseDescriptorJson(const std::string& text, Descriptor& d)
             // The rule "kernel" follows: a root stays inside the descriptor's directory, so a descriptor
             // cannot make the compiler read files elsewhere. Roots outside it come from the host (context
             // module paths, jitkc --module-path).
-            const std::string& s = p.get_ref<const std::string&>();
+            const auto& s = p.get_ref<const std::string&>();
             if(!isContainedRelativePath(s))
             {
                 return "descriptor: module_paths entry '" + s

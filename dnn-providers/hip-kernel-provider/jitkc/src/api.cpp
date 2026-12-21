@@ -68,15 +68,15 @@ struct JitkcKernel
     };
     const char* keep(Text which, std::string text) const
     {
-        const std::lock_guard<std::mutex> lock(textsMutex);
-        std::string& slot = texts[{which, std::this_thread::get_id()}];
+        const std::lock_guard<std::mutex> lock(_textsMutex);
+        std::string& slot = _texts[{which, std::this_thread::get_id()}];
         slot = std::move(text);
         return slot.c_str();
     }
 
 private:
-    mutable std::mutex textsMutex;
-    mutable std::map<std::pair<Text, std::thread::id>, std::string> texts;
+    mutable std::mutex _textsMutex;
+    mutable std::map<std::pair<Text, std::thread::id>, std::string> _texts;
 };
 struct JitkcKnobs
 {
@@ -654,9 +654,9 @@ jitkcStatus_t loadKernel(const std::string& descJson,
 // packet's 32-bit grid size in work items; hipModuleLaunchKernel refuses a larger product). An
 // extent that names a value absent from the environment is skipped.
 template <class Evaluable>
-std::string dispatchFitError(const jitkc::desc::Launch& launch,
-                             const jitkc::desc::Expr::Env& env,
-                             const Evaluable& evaluable)
+static std::string dispatchFitError(const jitkc::desc::Launch& launch,
+                                    const jitkc::desc::Expr::Env& env,
+                                    const Evaluable& evaluable)
 {
     constexpr int64_t MAX_ITEMS = 0xffffffffll;
     constexpr int64_t MAX_WORKGROUP_THREADS = 1024;
@@ -1299,7 +1299,7 @@ jitkcStatus_t jitkcKnobsSetJson(jitkcKnobs_t* kn, const char* text, jitkcDiag_t*
                         jitkc::inputLimitDiagnostic("knobs", "the knob JSON", n, limits.knobs));
         }
     }
-    if(auto err = jitkc::jsonNestingError(text, "knobs JSON"); !err.empty())
+    if(const auto err = jitkc::jsonNestingError(text, "knobs JSON"); !err.empty())
     {
         return fail(diag, JITKC_STATUS_PARSE_ERROR, err);
     }
@@ -2010,7 +2010,7 @@ jitkcStatus_t jitkcKernelBindJson(const jitkcKernel_t* k,
     }
     try
     {
-        if(auto err = jitkc::jsonNestingError(problemJson, "problem"); !err.empty())
+        if(const auto err = jitkc::jsonNestingError(problemJson, "problem"); !err.empty())
         {
             return fail(diag, JITKC_STATUS_INVALID_ARGUMENT, err);
         }
@@ -2509,7 +2509,7 @@ void releaseModuleCache()
         c->functions.clear();
     }
 }
-const jitkc::ReleaseAtUnload gReleaseModuleCache(&releaseModuleCache);
+const jitkc::ReleaseAtUnload RELEASE_MODULE_CACHE(&releaseModuleCache);
 
 std::string moduleKey(const jitkc::Artifact& a, int device)
 {

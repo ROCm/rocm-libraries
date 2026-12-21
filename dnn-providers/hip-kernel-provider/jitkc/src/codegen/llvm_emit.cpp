@@ -856,8 +856,7 @@ private:
         const auto lds = [](const Value* x) {
             return x != nullptr && x->type.isPointer() && x->type.space == Space::LDS;
         };
-        if(o.kind == OpKind::CALL || std::any_of(o.operands.begin(), o.operands.end(), lds)
-           || lds(o.result))
+        if(o.kind == OpKind::CALL || std::ranges::any_of(o.operands, lds) || lds(o.result))
         {
             return true;
         }
@@ -951,7 +950,7 @@ private:
         std::vector<LLVMValueRef> args;
         for(const auto& [val, dw] : fetchableKernargs())
         {
-            if(used.count(val->id) != 0)
+            if(used.contains(val->id))
             {
                 args.push_back(_vals[val->id]);
             }

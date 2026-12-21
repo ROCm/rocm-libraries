@@ -68,7 +68,8 @@ bool cycle(const char* libPath, const char* descriptor, const char* worker)
               && knobsCreate(k, &kn) == JITKC_STATUS_SUCCESS;
     if(ok)
     {
-        const jitkcCompileOptions_t opts{sizeof(opts), 0, nullptr, 0};
+        const jitkcCompileOptions_t opts{
+            .structSize = sizeof(opts), .emit = 0, .fusionJson = nullptr, .flags = 0};
         ok = compile(ctx, k, kn, "gfx1151", &opts, &a, &d) == JITKC_STATUS_SUCCESS;
     }
     if(!ok)

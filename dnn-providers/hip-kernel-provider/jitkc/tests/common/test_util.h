@@ -60,8 +60,9 @@ constexpr int SKIP_EXIT = 77;
 // large-index case at least once, on fewer configs and small shapes. Real hardware (unset, or "all") runs everything.
 inline bool emuCases()
 {
-    static const bool emu = jitkc::getEnv("JITKC_TEST_CASES") == std::optional<std::string>("emu");
-    return emu;
+    static const bool s_emu
+        = jitkc::getEnv("JITKC_TEST_CASES") == std::optional<std::string>("emu");
+    return s_emu;
 }
 
 // Keeps one config per class under emuCases(): keep(cls) is always true on real hardware; on the emulator only
@@ -71,10 +72,10 @@ class EmuSample
 public:
     bool keep(const std::string& cls)
     {
-        ++seen_;
-        if(!emuCases() || classes_.insert(cls).second)
+        ++_seen;
+        if(!emuCases() || _classes.insert(cls).second)
         {
-            ++kept_;
+            ++_kept;
             return true;
         }
         return false;
@@ -86,15 +87,15 @@ public:
             std::printf(
                 "emulator cases (JITKC_TEST_CASES=emu): %s: %zu of %zu configs, one per class\n",
                 what,
-                kept_,
-                seen_);
+                _kept,
+                _seen);
         }
     }
 
 private:
-    std::set<std::string> classes_;
-    size_t seen_ = 0;
-    size_t kept_ = 0;
+    std::set<std::string> _classes;
+    size_t _seen = 0;
+    size_t _kept = 0;
 };
 
 // For a test that compiles kernels: checks that `ctx` can JIT-compile (jitkcContextJitAvailable) and,
@@ -177,13 +178,13 @@ inline void requireWmmaLayout(const std::string& target, std::initializer_list<c
 // the jitkc conv rocjitsu lane); reusing blocks keeps a test's device memory at its peak working set instead.
 inline std::multimap<size_t, void*>& emuFreeBlocks()
 {
-    static std::multimap<size_t, void*> blocks;
-    return blocks;
+    static std::multimap<size_t, void*> s_blocks;
+    return s_blocks;
 }
 inline std::map<void*, size_t>& emuBlockSizes()
 {
-    static std::map<void*, size_t> sizes;
-    return sizes;
+    static std::map<void*, size_t> s_sizes;
+    return s_sizes;
 }
 inline hipError_t devAlloc(void** p, size_t bytes)
 {

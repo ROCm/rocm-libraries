@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -417,9 +418,7 @@ int moduleTest(jitkcContext_t* ctx, const std::string& desc, const std::string& 
     return ((badSlots != 0) || (used == 0)) ? 1 : 0;
 }
 
-} // namespace
-
-int main(int argc, char** argv)
+int runTest(int argc, char** argv)
 {
     const std::string root = argc > 1 ? argv[1] : "tests/std";
     const std::string target = argc > 2 ? argv[2] : "gfx1151";
@@ -468,4 +467,23 @@ int main(int argc, char** argv)
                 passed,
                 failures);
     return static_cast<int>(!ok);
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return runTest(argc, argv);
+    }
+    catch(const std::exception& e)
+    {
+        std::fprintf(stderr, "jitkc_test_std: %s\n", e.what());
+    }
+    catch(...)
+    {
+        std::fprintf(stderr, "jitkc_test_std: unknown exception\n");
+    }
+    return 1;
 }

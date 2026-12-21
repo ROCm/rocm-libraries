@@ -48,7 +48,7 @@ std::string parseRequest(const std::string& text, const std::vector<HookDecl>& h
 
 static std::string parseHooksJson(const std::string& descriptorJson, std::vector<HookDecl>& out)
 {
-    if(auto err = jsonNestingError(descriptorJson, "the document"); !err.empty())
+    if(const auto err = jsonNestingError(descriptorJson, "the document"); !err.empty())
     {
         return "descriptor: " + err;
     }
@@ -152,7 +152,7 @@ std::string parseValue(const json& v,
 static std::string
     parseRequestJson(const std::string& text, const std::vector<HookDecl>& hooks, Request& out)
 {
-    if(auto err = jsonNestingError(text, "the request"); !err.empty())
+    if(const auto err = jsonNestingError(text, "the request"); !err.empty())
     {
         return "fusion request: " + err;
     }

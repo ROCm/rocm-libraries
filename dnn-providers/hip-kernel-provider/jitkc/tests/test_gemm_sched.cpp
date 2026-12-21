@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <vector>
 
@@ -164,32 +165,92 @@ struct Variant
 };
 // AGPR accumulators (acc agpr: the same MFMAs in the same order) and other tiles (each output element sums its K
 // products in the same order whatever the tile) give the reference's bits too.
-const std::array<Variant, 25> VARIANTS
-    = {{{"pad", "none", "", "", "", ""},
-        {"pad", "hotloop", "", "", "", ""},
-        {"pad", "auto", "", "", "", ""},
-        {"auto", "none", "", "", "", ""},
-        {"auto", "hotloop", "", "", "", ""},
-        {"auto", "auto", "", "", "", ""},
-        {"pad", "none", "overlap", "", "", ""},
-        {"pad", "none", "fused", "", "", ""},
-        {"auto", "none", "fused", "", "", ""},
-        {"pad", "none", "kloop", "b", "", ""},
-        {"pad", "none", "fused", "a", "", ""},
-        {"pad", "none", "kloop", "ab", "gather", ""},
-        {"auto", "none", "overlap", "ab", "", ""},
-        {"pad", "none", "kloop", "", "", R"(,"acc":"agpr")"},
-        {"pad", "none", "fused", "b", "", R"(,"acc":"agpr")"},
-        {"pad", "none", "kloop", "", "", R"(,"acc":"agpr","bm":256,"wn":1)"},
-        {"pad", "none", "kloop", "", "", R"(,"acc":"auto","bm":256,"wn":1,"stages":1)"},
-        {"pad", "none", "kloop", "b", "regs", R"(,"depth":1)"},
-        {"pad", "none", "overlap", "b", "regs", ""},
-        {"pad", "none", "kloop", "b", "regs", R"(,"bn":256,"wn":1,"acc":"agpr","depth":1)"},
-        {"pad", "none", "kloop", "a", "regs", R"(,"bm":256,"wm":1,"acc":"agpr","depth":1)"},
-        {"pad", "none", "", "", "", R"(,"bm":128,"bn":128,"depth":1)"},
-        {"auto", "none", "", "", "", R"(,"bm":128,"bn":128)"},
-        {"pad", "none", "", "", "", R"(,"rep":"xchg")"},
-        {"pad", "none", "", "", "", R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg")"}}};
+const std::array<Variant, 25> VARIANTS = {
+    {{.lds = "pad", .sched = "none", .loop = "", .major = "", .kread = "", .extra = ""},
+     {.lds = "pad", .sched = "hotloop", .loop = "", .major = "", .kread = "", .extra = ""},
+     {.lds = "pad", .sched = "auto", .loop = "", .major = "", .kread = "", .extra = ""},
+     {.lds = "auto", .sched = "none", .loop = "", .major = "", .kread = "", .extra = ""},
+     {.lds = "auto", .sched = "hotloop", .loop = "", .major = "", .kread = "", .extra = ""},
+     {.lds = "auto", .sched = "auto", .loop = "", .major = "", .kread = "", .extra = ""},
+     {.lds = "pad", .sched = "none", .loop = "overlap", .major = "", .kread = "", .extra = ""},
+     {.lds = "pad", .sched = "none", .loop = "fused", .major = "", .kread = "", .extra = ""},
+     {.lds = "auto", .sched = "none", .loop = "fused", .major = "", .kread = "", .extra = ""},
+     {.lds = "pad", .sched = "none", .loop = "kloop", .major = "b", .kread = "", .extra = ""},
+     {.lds = "pad", .sched = "none", .loop = "fused", .major = "a", .kread = "", .extra = ""},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "kloop",
+      .major = "ab",
+      .kread = "gather",
+      .extra = ""},
+     {.lds = "auto", .sched = "none", .loop = "overlap", .major = "ab", .kread = "", .extra = ""},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "kloop",
+      .major = "",
+      .kread = "",
+      .extra = R"(,"acc":"agpr")"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "fused",
+      .major = "b",
+      .kread = "",
+      .extra = R"(,"acc":"agpr")"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "kloop",
+      .major = "",
+      .kread = "",
+      .extra = R"(,"acc":"agpr","bm":256,"wn":1)"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "kloop",
+      .major = "",
+      .kread = "",
+      .extra = R"(,"acc":"auto","bm":256,"wn":1,"stages":1)"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "kloop",
+      .major = "b",
+      .kread = "regs",
+      .extra = R"(,"depth":1)"},
+     {.lds = "pad", .sched = "none", .loop = "overlap", .major = "b", .kread = "regs", .extra = ""},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "kloop",
+      .major = "b",
+      .kread = "regs",
+      .extra = R"(,"bn":256,"wn":1,"acc":"agpr","depth":1)"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "kloop",
+      .major = "a",
+      .kread = "regs",
+      .extra = R"(,"bm":256,"wm":1,"acc":"agpr","depth":1)"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "",
+      .major = "",
+      .kread = "",
+      .extra = R"(,"bm":128,"bn":128,"depth":1)"},
+     {.lds = "auto",
+      .sched = "none",
+      .loop = "",
+      .major = "",
+      .kread = "",
+      .extra = R"(,"bm":128,"bn":128)"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "",
+      .major = "",
+      .kread = "",
+      .extra = R"(,"rep":"xchg")"},
+     {.lds = "pad",
+      .sched = "none",
+      .loop = "",
+      .major = "",
+      .kread = "",
+      .extra = R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg")"}}};
 
 // Non-power-of-two and AGPR tiles on their own problem (M a multiple of the tile), against the CPU: {M, knobs}.
 struct Odd
@@ -201,10 +262,14 @@ struct Odd
 // gemm_sched_wmma rep xchg_k: the upper half-wave's fragments in their own K order (a different summation order, so
 // only the CPU check)
 const std::array<Odd, 4> ODD
-    = {{{true, 576, R"(,"bm":288,"bn":128,"wm":1,"wn":4,"stages":1,"acc":"agpr")"},
-        {true, 512, R"(,"bm":256,"bn":128,"wm":2,"wn":1,"stages":1,"acc":"auto")"},
-        {false, 256, R"(,"rep":"xchg_k")"},
-        {false, 256, R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg_k")"}}};
+    = {{{.mfma = true,
+         .m = 576,
+         .knobs = R"(,"bm":288,"bn":128,"wm":1,"wn":4,"stages":1,"acc":"agpr")"},
+        {.mfma = true,
+         .m = 512,
+         .knobs = R"(,"bm":256,"bn":128,"wm":2,"wn":1,"stages":1,"acc":"auto")"},
+        {.mfma = false, .m = 256, .knobs = R"(,"rep":"xchg_k")"},
+        {.mfma = false, .m = 256, .knobs = R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg_k")"}}};
 
 const std::array<const char*, 2> SHAPES = {"auto", "32x32x8"};
 
@@ -235,7 +300,7 @@ constexpr int K = 512;
 
 // One run: fills A and B (exact: small integers), checks C against the CPU, returns C's bytes in `out`.
 int run(Loaded& l,
-        int M,
+        int m,
         const std::string& dt,
         const std::string& major,
         bool exact,
@@ -243,9 +308,9 @@ int run(Loaded& l,
         const std::string& label,
         std::vector<uint8_t>& out)
 {
-    Buf a(dt, static_cast<size_t>(M) * K);
+    Buf a(dt, static_cast<size_t>(m) * K);
     Buf b(dt, static_cast<size_t>(N) * K);
-    Buf c(dt, static_cast<size_t>(M) * N);
+    Buf c(dt, static_cast<size_t>(m) * N);
     uint64_t s = 7;
     const auto value = [&](size_t i, int mul, int add, int mod) {
         if(exact)
@@ -259,7 +324,7 @@ int run(Loaded& l,
     // K x M / K x N
     const bool akm = major.find('a') != std::string::npos;
     const bool bkm = major.find('b') != std::string::npos;
-    const auto aAt = [&](size_t r, size_t kk) { return akm ? kk * M + r : r * K + kk; };
+    const auto aAt = [&](size_t r, size_t kk) { return akm ? kk * m + r : r * K + kk; };
     const auto bAt = [&](size_t r, size_t kk) { return bkm ? kk * N + r : r * K + kk; };
     for(size_t i = 0; i < a.n; ++i)
     {
@@ -277,7 +342,7 @@ int run(Loaded& l,
     jitkcArgsSetPtr(args, "a", a.dev);
     jitkcArgsSetPtr(args, "b", b.dev);
     jitkcArgsSetPtr(args, "c", c.dev);
-    jitkcArgsSetInt(args, "M", M);
+    jitkcArgsSetInt(args, "M", m);
     jitkcArgsSetInt(args, "N", N);
     jitkcArgsSetInt(args, "K", K);
     launch(l, args);
@@ -286,7 +351,7 @@ int run(Loaded& l,
     const double eps = dt == "f16" ? 0x1.0p-11 : 0x1.0p-8; // half an ulp of the output, relative
     Buf want(dt, c.n);
     int bad = 0;
-    for(int i = 0; i < M; ++i)
+    for(int i = 0; i < m; ++i)
     {
         for(int j = 0; j < N; ++j)
         {
@@ -326,9 +391,7 @@ int run(Loaded& l,
     return static_cast<int>(bad != 0);
 }
 
-} // namespace
-
-int main(int argc, char** argv)
+int runTest(int argc, char** argv)
 {
     const std::string dir = argc > 1 ? argv[1] : "tests/kernels/gemm_sched";
     const std::string target = argc > 2 ? argv[2] : "gfx942";
@@ -507,4 +570,23 @@ int main(int argc, char** argv)
                 declined,
                 failures);
     return failures != 0 ? 1 : 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        return runTest(argc, argv);
+    }
+    catch(const std::exception& e)
+    {
+        std::fprintf(stderr, "jitkc_test_gemm_sched: %s\n", e.what());
+    }
+    catch(...)
+    {
+        std::fprintf(stderr, "jitkc_test_gemm_sched: unknown exception\n");
+    }
+    return 1;
 }

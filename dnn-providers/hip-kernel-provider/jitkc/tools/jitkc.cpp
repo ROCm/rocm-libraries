@@ -678,7 +678,7 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
         try
         {
             const std::string text = readText(p.string());
-            if(auto err = jitkc::jsonNestingError(text, "the document"); !err.empty())
+            if(const auto err = jitkc::jsonNestingError(text, "the document"); !err.empty())
             {
                 bad.push_back(p.string() + ": " + err);
                 return false;
@@ -832,9 +832,10 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                 if(!artText.empty())
                 {
                     // (c)
-                    if(auto err = jitkc::jsonNestingError(artText, "jitkc_artifact"); !err.empty())
+                    if(const auto err = jitkc::jsonNestingError(artText, "jitkc_artifact");
+                       !err.empty())
                     {
-                        bad.push_back(where + ": " + err);
+                        bad.push_back(std::string(where).append(": ").append(err));
                         continue;
                     }
                     const json art = json::parse(artText);
@@ -1124,7 +1125,7 @@ int parseHipdnnAuxiliaries(const json& hd,
             return fail("hipdnn.auxiliaries: no descriptor " + entry.dump());
         }
         const std::string auxText = readText(path.string());
-        if(auto err = jitkc::jsonNestingError(auxText, "the document"); !err.empty())
+        if(const auto err = jitkc::jsonNestingError(auxText, "the document"); !err.empty())
         {
             return fail("hipdnn.auxiliaries: " + path.string() + ": " + err);
         }
@@ -1137,8 +1138,12 @@ int parseHipdnnAuxiliaries(const json& hd,
         if(const std::string err = jitkc::portableComponentError(auxName);
            !auxName.empty() && !err.empty())
         {
-            return fail("hipdnn.auxiliaries: " + entry.dump() + " is named '" + auxName
-                        + "', which cannot name an output folder: " + err);
+            return fail(std::string("hipdnn.auxiliaries: ")
+                            .append(entry.dump())
+                            .append(" is named '")
+                            .append(auxName)
+                            .append("', which cannot name an output folder: ")
+                            .append(err));
         }
         if(auxName.empty() || auxName.find_first_of("/\\.") != std::string::npos)
         {

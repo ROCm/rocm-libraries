@@ -130,7 +130,7 @@ std::string artifactFromMetadata(const std::string& text, Artifact& a)
 
 static std::string artifactFromMetadataJson(const std::string& text, Artifact& a)
 {
-    if(auto err = jsonNestingError(text, "the document"); !err.empty())
+    if(const auto err = jsonNestingError(text, "the document"); !err.empty())
     {
         return "artifact metadata: " + err;
     }

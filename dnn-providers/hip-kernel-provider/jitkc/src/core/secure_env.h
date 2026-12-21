@@ -82,7 +82,7 @@ public:
         }
     }
 
-    const char* c_str() const
+    const char* text() const
     {
         return _name;
     }
@@ -99,7 +99,7 @@ inline std::optional<std::string> getSecureEnv(SecureEnvName name,
     {
         return std::nullopt;
     }
-    return getEnv(name.c_str());
+    return getEnv(name.text());
 }
 
 // A limit the environment may relax (a memory cap, a walk budget): unset or empty, or in secure execution, gives
@@ -118,7 +118,7 @@ inline uint64_t boundedLimitFromEnv(SecureEnvName name,
     }
     if(v->find_first_not_of("0123456789") != std::string::npos)
     {
-        err = std::string(name.c_str()) + ": '" + *v + "' is not a number";
+        err = std::string(name.text()) + ": '" + *v + "' is not a number";
         return def;
     }
     errno = 0;

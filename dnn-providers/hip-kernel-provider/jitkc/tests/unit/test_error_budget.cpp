@@ -14,12 +14,12 @@
 namespace
 {
 
-int g_failures = 0;
+int gFailures = 0;
 
 void check(bool ok, const char* what)
 {
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
-    g_failures += static_cast<int>(!ok);
+    gFailures += static_cast<int>(!ok);
 }
 
 /// The reduction of conv_ref.h's convMaxErr and the rmsnorm/conv fusion tests, over host values.
@@ -64,6 +64,6 @@ int main()
     const double nanErr = std::fabs(poison - 1.0);
     check(!(nanErr <= tol), "a per-element NaN error is over the tolerance");
 
-    std::printf("%s (%d failures)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
-    return g_failures == 0 ? 0 : 1;
+    std::printf("%s (%d failures)\n", gFailures == 0 ? "PASS" : "FAIL", gFailures);
+    return gFailures == 0 ? 0 : 1;
 }

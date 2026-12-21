@@ -22,6 +22,7 @@ inline constexpr std::array<int, 3> RUNTIME_MAJORS = {8, 7, 6};
 inline std::vector<std::string> runtimeLibraryNames()
 {
     std::vector<std::string> names;
+    names.reserve(RUNTIME_MAJORS.size() + 1);
     for(const int major : RUNTIME_MAJORS)
     {
 #if defined(_WIN32)

@@ -1133,7 +1133,7 @@ void checkArtifactDigest(const Res& r)
               && diag.find("fnv1a64") != std::string::npos,
           "a code object with one flipped bit must be refused: %s",
           diag.c_str());
-    std::vector<uint8_t> shorter(r.co.begin(), r.co.end() - 1);
+    const std::vector<uint8_t> shorter(r.co.begin(), r.co.end() - 1);
     CHECK(load(shorter, r.md, diag) == JITKC_STATUS_INVALID_ARGUMENT,
           "a truncated code object must be refused: %s",
           diag.c_str());
@@ -1206,6 +1206,7 @@ void checkKernelStringsThreadSafe(jitkcContext_t* ctx)
     CHECK(!wantBind[1].empty() && !wantModules.empty(), "bind or modules failed");
     std::atomic<int> bad{0};
     std::vector<std::thread> threads;
+    threads.reserve(8);
     for(int t = 0; t < 8; ++t)
     {
         threads.emplace_back([&, t] {
@@ -2753,21 +2754,21 @@ int run(int argc, char** argv)
     }
     const bool all = cmd == "all";
     // A mode name that matches no test runs nothing; it must not report "0 failure(s)".
-    static const std::array<const char*, 15> MODES = {"api_checks",
-                                                      "faults",
-                                                      "gating",
-                                                      "unavailable",
-                                                      "fds",
-                                                      "junk",
-                                                      "env",
-                                                      "secure_env",
-                                                      "cache",
-                                                      "shared",
-                                                      "dll_dirs",
-                                                      "hostdeath",
-                                                      "equivalence",
-                                                      "concurrency",
-                                                      "overhead"};
+    static constexpr std::array<const char*, 15> MODES = {"api_checks",
+                                                          "faults",
+                                                          "gating",
+                                                          "unavailable",
+                                                          "fds",
+                                                          "junk",
+                                                          "env",
+                                                          "secure_env",
+                                                          "cache",
+                                                          "shared",
+                                                          "dll_dirs",
+                                                          "hostdeath",
+                                                          "equivalence",
+                                                          "concurrency",
+                                                          "overhead"};
     if(!all && std::ranges::find(MODES, cmd) == MODES.end())
     {
         std::fprintf(stderr, "FAIL: unknown mode '%s'; modes: all", cmd.c_str());

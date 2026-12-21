@@ -69,26 +69,27 @@ bool mappingFailsUnderCap()
 
 int main()
 {
-    constexpr bool expect = JITKC_EXPECT_SANITIZED != 0;
-    CHECK(jitkc::SANITIZER_BUILD == expect,
+    constexpr bool EXPECT_SANITIZED = JITKC_EXPECT_SANITIZED != 0;
+    CHECK(jitkc::SANITIZER_BUILD == EXPECT_SANITIZED,
           "SANITIZER_BUILD is %d in a build that expects %d",
           int(jitkc::SANITIZER_BUILD),
-          int(expect));
+          int(EXPECT_SANITIZED));
     // The decision itself, both ways.
     CHECK(jitkc::effectiveMemoryCap(FOUR_GIB, false) == FOUR_GIB, "an unsanitized build caps");
     CHECK(jitkc::effectiveMemoryCap(FOUR_GIB, true) == 0, "a sanitized build sets no cap");
     CHECK(jitkc::effectiveMemoryCap(0, false) == 0, "no cap requested, none applied");
     // This build's default.
-    CHECK(jitkc::effectiveMemoryCap(FOUR_GIB) == (expect ? 0 : FOUR_GIB),
+    CHECK(jitkc::effectiveMemoryCap(FOUR_GIB) == (EXPECT_SANITIZED ? 0 : FOUR_GIB),
           "this build's cap is %llu",
           static_cast<unsigned long long>(jitkc::effectiveMemoryCap(FOUR_GIB)));
 #if defined(__linux__)
-    if(expect)
+    if(EXPECT_SANITIZED)
     {
         // The reason for the exemption: under the sanitizer's shadow, the default cap leaves no address space.
         CHECK(mappingFailsUnderCap(), "a 64 MiB mapping succeeded under a 4 GiB RLIMIT_AS");
     }
 #endif
-    std::printf("sanitizer_cap (%s): %d failure(s)\n", expect ? "sanitized" : "plain", gFailures);
+    std::printf(
+        "sanitizer_cap (%s): %d failure(s)\n", EXPECT_SANITIZED ? "sanitized" : "plain", gFailures);
     return gFailures == 0 ? 0 : 1;
 }
