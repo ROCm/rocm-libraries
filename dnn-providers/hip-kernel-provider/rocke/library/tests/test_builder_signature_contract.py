@@ -317,6 +317,8 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_direct_nchw_dw_fwd.DirectNchwDwFwdSpec": ("problem",),
     "kernels.common.conv_direct_nchw_dw_bwd.DirectNchwDwDgradSpec": ("problem",),
     "kernels.common.conv_direct_nchw_dw_bwd.DirectNchwDwWgradSpec": ("problem",),
+    "kernels.common.conv_direct_nchw_phase.SubsampleSpec": (),
+    "kernels.common.conv_direct_nchw_phase.ScatterSpec": (),
     "kernels.common.conv_direct_nchw_patch.DirectNchwPatchFwdSpec": ("problem",),
     "kernels.common.conv_direct_nchw_patch.DirectNchwPatchDgradSpec": ("problem",),
     "kernels.common.conv_direct_nchw_patch.DirectNchwPatchWgradSpec": ("problem",),
