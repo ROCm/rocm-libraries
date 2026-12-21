@@ -474,15 +474,18 @@ not candidates.
 
 The pass calls `buildGirFrameWaitPlan` against the still-virtual marker set. A
 tensor RAW that produces no tensor wait publishes no new completion, so its RAW
-ownership is removed. If that leaves a marker with no owned hazard kind, the
-marker is retired and the cut, positional coverage, auxiliary shrink and wait
-plan are closed again. A WAR/WAW path that merely happened to cross the retired
+ownership is removed. One marker can own tensor RAWs and LDS RAWs at once (a
+`ds_load` reading both a tensor-written tile and a cross-wave `ds_store`), so
+only the tensor RAWs are removed and the LDS RAWs stay with their dscnt wait.
+If that leaves a marker with no LDS RAW and no owned hazard kind, the marker is
+retired and the cut, positional coverage, auxiliary shrink and wait plan are
+closed again. A WAR/WAW path that merely happened to cross the retired
 RAW marker therefore receives its own marker and counter wait. A retired marker
 may not be selected again; doing so means fence placement and wait ownership
 have no common fixpoint.
 
-The final plan rejects a RAW-stamped marker without a tensor wait. It also
-checks that two pure WAR barriers with no intervening tensor issue were not left
+The final plan rejects a marker owning a tensor RAW without a tensor wait, and
+one owning an LDS RAW without a dscnt wait. It also checks that two pure WAR barriers with no intervening tensor issue were not left
 mergeable.
 
 ### Phase 3c — the discharge
