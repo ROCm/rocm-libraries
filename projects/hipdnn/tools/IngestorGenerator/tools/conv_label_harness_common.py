@@ -133,6 +133,14 @@ def synthetic_problems(identity):
                                 shapes.append((g * cpg, g * kpg, g))
                 for c, k, g in shapes:
                     out.append((n, c, k, h, w, kh, kw, s, s, ph, pw, dh, dw, g, dt))
+    # Outputs at the runtime-divisor bound (the flex kernels' Ho * Wo < 2^24 and
+    # Wo < 2^24): Ho x Wo of 4096 x 4095 / 4096 and 1 x (2^24 - 1) / 2^24.
+    c = identity.cpg or 8
+    k = identity.kpg or 8
+    for ho, wo in ((4096, 4095), (4096, 4096), (1, (1 << 24) - 1), (1, 1 << 24)):
+        h = max(1, (ho - 1) * s + dh * (kh - 1) + 1 - 2 * ph)
+        w = max(1, (wo - 1) * s + dw * (kw - 1) + 1 - 2 * pw)
+        out.append((1, c, k, h, w, kh, kw, s, s, ph, pw, dh, dw, 1, dt))
     return out
 
 

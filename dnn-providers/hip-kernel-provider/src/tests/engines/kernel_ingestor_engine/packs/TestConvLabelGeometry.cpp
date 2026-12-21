@@ -110,4 +110,20 @@ TEST(TestConvLabelGeometry, AForwardPlanRefusesAFlexKernelThatStoresItsOutputCha
     EXPECT_FALSE(flex::fwdPlan(*onchw, problem).has_value());
 }
 
+TEST(TestConvLabelGeometry, AForwardFlexPlanKeepsHoTimesWoBelowTheRuntimeDivisorBound)
+{
+    // Ho * Wo is a runtime divisor of the kernel, exact below 2^24 only; every tensor here
+    // is far inside the i32 limits, so only that rule refuses the 4096 x 4096 output.
+    const auto flat = flex::parseInstance(
+        "fwd-direct_fwd_flex_mfma-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=256-flat=true-split_c=1-"
+        "wave64-gfx950-llvm24");
+    ASSERT_TRUE(flat.has_value());
+    EXPECT_TRUE(
+        flex::fwdPlan(*flat, native::Problem{1, 8, 8, 4096, 4095, 3, 3, 1, 1, 1, 1, 1, 1, 1})
+            .has_value());
+    EXPECT_FALSE(
+        flex::fwdPlan(*flat, native::Problem{1, 8, 8, 4096, 4096, 3, 3, 1, 1, 1, 1, 1, 1, 1})
+            .has_value());
+}
+
 #endif

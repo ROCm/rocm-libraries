@@ -55,6 +55,8 @@ constexpr int64_t PERSIST = 256;
 /// _CK: channels per reduction chunk.
 constexpr int64_t CHUNK = 64;
 constexpr int64_t I32_MAX = 2147483647;
+/// Python DIV_MAX: the kernel's runtime divisors (Ho * Wo, Wo) are exact below 2^24 only.
+constexpr int64_t DIV_MAX = int64_t{1} << 24;
 /// ZF_BITS: the zf epilogue's dX pixel index bits.
 constexpr int64_t ZF_BITS = 26;
 /// ZL_PX: phase pixels of a zl light zero unit.
@@ -298,7 +300,7 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
                 }
             }
         }
-        if(p.ho() < 1 || p.wo() < 1)
+        if(p.ho() < 1 || p.wo() < 1 || p.wo() >= DIV_MAX)
         {
             return false;
         }
@@ -380,6 +382,11 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
         return false;
     }
     if(p.kh * p.kw > 32 || p.ho() < 1 || p.wo() < 1)
+    {
+        return false;
+    }
+    // Ho * Wo and Wo are runtime divisors (_Div): exact below 2^24 only.
+    if(p.ho() * p.wo() >= DIV_MAX)
     {
         return false;
     }
