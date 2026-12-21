@@ -68,8 +68,8 @@ namespace cuda {
  */
 class _LIBHIPTHREADS_TYPE_VIS _LIBHIPTHREADS_THREAD_SAFETY_ANNOTATION(capability("spin_mutex")) spin_mutex {
     // HIP requires that (gridDim * blockDim) < 2^32
-    enum : uint64_t { INVALID_OWNER = -1ULL };
-    uint64_t owner = INVALID_OWNER; // stores the owner's blockId
+    enum : uint32_t { INVALID_OWNER = -1U };
+    uint32_t owner = INVALID_OWNER; // stores the owner's blockId
 
   public:
     /// Constructs an unlocked spin_mutex.
@@ -91,10 +91,10 @@ class _LIBHIPTHREADS_TYPE_VIS _LIBHIPTHREADS_THREAD_SAFETY_ANNOTATION(capability
      * re‑enter (non‑recursive) or more than one fiber is active while acquiring..
      */
     __device__ void lock() _LIBHIPTHREADS_THREAD_SAFETY_ANNOTATION(acquire_capability()) {
-        const uint64_t myBlockId = blockIdx.x + gridDim.x*blockIdx.y + gridDim.x*gridDim.y*blockIdx.z;
+        const uint32_t myBlockId = blockIdx.x + gridDim.x*blockIdx.y + gridDim.x*gridDim.y*blockIdx.z;
         // The read operation here by atomicCAS counts as an atomic acquire operation, which the 'release fence'
         // operation in unlock() synchronizes-with.
-        for (uint64_t ownerBlockId = atomicCAS(&owner, INVALID_OWNER, myBlockId); ownerBlockId != INVALID_OWNER;
+        for (uint32_t ownerBlockId = atomicCAS(&owner, INVALID_OWNER, myBlockId); ownerBlockId != INVALID_OWNER;
              ownerBlockId = atomicCAS(&owner, INVALID_OWNER, myBlockId)) {
             // Since execution only continues past the loop once ALL threads in a wave have exited the loop,
             // we need to prevent an entire wave from spinning waiting for one of it's own threads to release the lock.
@@ -120,7 +120,7 @@ class _LIBHIPTHREADS_TYPE_VIS _LIBHIPTHREADS_THREAD_SAFETY_ANNOTATION(capability
      * this block (mirrors std::mutex semantics).
      */
     __device__ bool try_lock() _NOEXCEPT _LIBHIPTHREADS_THREAD_SAFETY_ANNOTATION(try_acquire_capability(true)) {
-        const uint64_t myBlockId = blockIdx.x + gridDim.x*blockIdx.y + gridDim.x*gridDim.y*blockIdx.z;
+        const uint32_t myBlockId = blockIdx.x + gridDim.x*blockIdx.y + gridDim.x*gridDim.y*blockIdx.z;
         // The read operation here by atomicCAS counts as an atomic acquire operation, which the 'release fence'
         // operation in unlock() synchronizes-with.
         return atomicCAS(&owner, INVALID_OWNER, myBlockId) == INVALID_OWNER;
@@ -143,7 +143,7 @@ class _LIBHIPTHREADS_TYPE_VIS _LIBHIPTHREADS_THREAD_SAFETY_ANNOTATION(capability
         __threadfence();
         // This counts as the atomic store operation 'X' described in "Fence-atomic synchronization" at
         // https://en.cppreference.com/w/cpp/atomic/atomic_thread_fence.
-        uint64_t oldOwner = atomicExch(&owner, INVALID_OWNER);
+        uint32_t oldOwner = atomicExch(&owner, INVALID_OWNER);
         __HIPTHREADS_ASSERT(oldOwner == blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * blockIdx.z,
                             "unlock of a hip::spin_mutex by a block that does not own it (corrupts the "
                             "owner state of whichever block did own it).");
