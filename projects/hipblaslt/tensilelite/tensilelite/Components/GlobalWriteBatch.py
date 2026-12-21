@@ -26,7 +26,7 @@ from rocisa.container import SMEMModifiers, VOP3PModifiers, MUBUFModifiers, GLOB
   DPPModifiers, SDWAModifiers, replaceHolder, EXEC, VCC, vgpr, sgpr, ContinuousRegister, mgpr, MemTokenData
 from rocisa.enum import CvtType, HighBitSel, RoundType, SaturateCastType, SelectBit, CacheScope
 from rocisa.instruction import BufferAtomicAddF32, BufferAtomicCmpswapB32, \
-  BufferAtomicPkAddBF16, GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
+  GlobalAtomicIncU32Saddr, GlobalLoadB32, GlobalStoreB32, SLoadB64, SLoadB128, \
   BufferAtomicCmpswapB64, BufferStoreB16, BufferStoreB32, BufferStoreB64, BufferStoreB128, \
   DSBPermuteB32, FlatAtomicCmpswapB32, \
   SAddCU32, SAddU32, SAddU64, SAndB32, \
@@ -108,6 +108,10 @@ def plsinStorePermlane16Active(kernel, weaveGroups) -> bool:
 
 def _isSerialFenceTile(kernel) -> bool:
     return kernel.get("MacroTile0") == 320 and kernel.get("MacroTile1") == 256
+
+
+def _isGfx950(kernel) -> bool:
+    return tuple(kernel.get("ISA", ())) == (9, 5, 0)
 
 
 def serialStoreFenceWaitStates(kernel, weaveGroups) -> int:
@@ -1491,7 +1495,8 @@ class GlobalWriteBatchWriter:
           if self.kernel["GroupLoadStore"]:
             loadInputCode.add(self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows))
           else:
-            module.add(self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows))
+            module.add(self._maskSubtileCLoad(
+              self._readCSlot(addrCalc, vc0, data, addrCVgpr, elementIdx, _emitOverrideRows), element))
           self.loadedDataBeta[dataBeta] = ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16)
           self.loadsBetaIssued += ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.gwvw / 16)
       self.betaLoadIssued.append(len(self.loadedDataBeta) * ceil(self.kernel["ProblemType"]["DestDataType"].numBytes() * self.ss.cfg.gwvw / 16))
@@ -2723,6 +2728,9 @@ class GlobalWriteBatchWriter:
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
             packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx], inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
+        elif self.kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
+          packModule = self.packdata(self.gwvw, destIdx, self.ss.elementSumIdx[elementIdx],
+                                     inputPrefix="ValuC+", prefixOffset=self.parentWriter.states.c.startVgprValu)
         elif self.kernel["ProblemType"]["DestDataType"].isBFloat16():
           # For UseSubtileImpl non-edge: paired dwordx4 path handles packing in _emit16bitSubtilePairedStore.
           if not is16bitSubtile:
@@ -3309,6 +3317,40 @@ class GlobalWriteBatchWriter:
             and bool(self.kernel.get("UseSubtileImpl"))
             and not self.beta
             and not self.loadE)
+
+  def _maskSubtileCLoad(self, loadCode, element):
+    """Run a NonEdge subtile C load under the exec mask of its block.
+
+    The per-block SrdC gating only skips blocks that are entirely out of range, and the C
+    descriptor is unbounded, so a lane of a partial block would read past the end of C. The D
+    store masks the same lanes. A fully out-of-range block may get a full or a partial mask
+    here (an M-OOB block wraps to a full mask; an N-OOB block gets the partial-N mask, e.g.
+    SubtileNGuard=5 at blockIdxN=1 enables columns 0-4). This is safe because the SrdC
+    gating above already zeroes its num_records, and the load stays in the same module,
+    right after that gating.
+
+    The over-read is only validated by a hardware guard-page test on gfx950, so other
+    architectures keep the unmasked load. The caller does not use this for GroupLoadStore,
+    whose loads are emitted apart from the per-block SrdC gating that this mask relies on.
+    """
+    states = self.parentWriter.states
+    if (self.edge or not _isGfx950(self.kernel) or not self.kernel.get("UseSubtileImpl")
+        or not states.storeAlign8
+        or self.kernel["_GlobalAccumulation"] in ("MultipleBufferSingleKernel", "MultipleBuffer")
+        or states.subtileM32ValidBlocksSgpr is None or states.subtileN16ValidBlocksSgpr is None
+        or self._fusedFullTileNoGuards()):
+      return loadCode
+    module = Module("maskedCLoad")
+    tmpSgpr = self._epilogScratchSgpr(2*self.laneSGPRC)
+    # wave32: 2 LGs x 8 rows/LG -> shift=1; wave64: 4 LGs x 4 rows/LG -> shift=2.
+    rowScaleShift = 1 if self.wavelen == 32 else 2
+    self._emitAlign8ExecMask(module, tmpSgpr, tmpSgpr + self.laneSGPRC, blockIdxM=element[1],
+                             blockIdxN=element[0], mGuardOffset=1, rowScaleShift=rowScaleShift)
+    module.add(self.getEdgeMovInstType()(EXEC(), sgpr(tmpSgpr, self.laneSGPRC), "mask C load lanes"))
+    self._epilogScratchFree(tmpSgpr)
+    module.add(loadCode)
+    module.add(self.getEdgeMovInstType()(EXEC(), -1, "restore exec"))
+    return module
 
   def _fusedFullTileNoGuards(self):
     """True inside the branch-free FULL-TILE fused NLL store: every per-store bounds
@@ -4544,13 +4586,16 @@ class GlobalWriteBatchWriter:
     # blocks entirely -> the mask value is dead for them. The only caller that elided
     # those branches was the fused store, which now emits no mask at all (full-tile
     # only, see _fusedFullTileNoGuards), so no clamp is needed.
+    # The subtile C load caller (_maskSubtileCLoad) does not keep those branches; it
+    # relies on the SrdC gating (num_records 0) for fully-OOB blocks instead.
     module.add(mMaskDone)
 
     # --- N mask: per-column bit-mask for a partial N block ---
     # partialN = SubtileNGuard % 16: the number of valid columns this wave owns within
     # this 16-col MMA tile. A fully-OOB N block aliases onto "full" here (partialN==0),
-    # which is safe because every caller keeps the per-store OOB skip branches and so
-    # never reaches the store for such a block -- see the M-mask note above.
+    # which is safe because every caller but _maskSubtileCLoad keeps the per-store OOB skip
+    # branches and so never reaches the store for such a block -- see the M-mask note above.
+    # _maskSubtileCLoad relies on the SrdC gating instead of those branches.
     nCmpVal = (blockIdxN + 1) * 16
     nMaskDone = Label(self.parentWriter.labels.getNameInc("align8_n_done"), "")
     module.add(_scmpGtU32(self.parentWriter, sgpr("SubtileNGuard"), nCmpVal,
@@ -6199,6 +6244,8 @@ class GlobalWriteBatchWriter:
       if self.parentWriter.do["GlobalWrite"]:
         if self.kernel["BufferStore"]:
           # No glc/temporal hint: we never read back the pre-add value.
+          # This instruction is required only by the packed-bf16 atomic path.
+          from rocisa.instruction import BufferAtomicPkAddBF16
           module.add(BufferAtomicPkAddBF16(vgpr("ValuC+%u"%newSumIdx), \
                        vgpr(addrCalc.addrDVgpr,1), \
                        sgpr("SrdD", 4), \
@@ -6693,6 +6740,33 @@ class GlobalWriteBatchWriter:
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV)), src0=vgpr(dataV+1), src1=sgpr("Beta+1").getMinus(), comment="finalSum Cr += old Ci * -Bi"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+1), src1=sgpr("Beta"), comment="finalSum Ci += old Ci * Br"))
         module.add(VMacF32(dst=vgpr("ValuC+%u"%(newSumIdxV+1)), src0=vgpr(dataV+0), src1=sgpr("Beta+1"), comment="finalSum Ci += old Cr * Bi"))
+
+      elif kernel["ProblemType"]["DestDataType"].isLowPrecisionComplex():
+        # Extract imag before converting the packed C dword in place to real.
+        # Use one dedicated scratch VGPR sequentially for every vector element.
+        packedC = ss.elementData[elementIdx] + vi
+        imagC = self.tmpVgpr + self.tmpVgprSize - 1
+        if kernel["ProblemType"]["DestDataType"].isComplexHalf():
+          module.add(ECvtF16toF32(dst=vgpr(imagC), src=vgpr(packedC),
+                                  sel=HighBitSel.HIGH, comment="unpack C.imag"))
+          module.add(ECvtF16toF32(dst=vgpr(packedC), src=vgpr(packedC),
+                                  sel=HighBitSel.LOW, comment="unpack C.real"))
+        else:
+          module.add(VAndB32(dst=vgpr(imagC), src0=vgpr(packedC), src1=0xffff0000,
+                             comment="unpack bf16 C.imag"))
+          module.add(VLShiftLeftB32(dst=vgpr(packedC), shiftHex=16, src=vgpr(packedC),
+                                    comment="unpack bf16 C.real"))
+        newSumIdxV = sumIdxV * 2 - self.parentWriter.states.c.startVgprValu
+        realDst = vgpr("ValuC+%u" % newSumIdxV)
+        imagDst = vgpr("ValuC+%u" % (newSumIdxV + 1))
+        module.add(VMacF32(dst=realDst, src0=vgpr(packedC), src1=sgpr("Beta"),
+                           comment="Cr += old Cr * beta.real"))
+        module.add(VMacF32(dst=realDst, src0=vgpr(imagC), src1=sgpr("Beta+1").getMinus(),
+                           comment="Cr -= old Ci * beta.imag"))
+        module.add(VMacF32(dst=imagDst, src0=vgpr(imagC), src1=sgpr("Beta"),
+                           comment="Ci += old Ci * beta.real"))
+        module.add(VMacF32(dst=imagDst, src0=vgpr(packedC), src1=sgpr("Beta+1"),
+                           comment="Ci += old Cr * beta.imag"))
 
       # double precision complex
       elif kernel["ProblemType"]["DestDataType"].isDoubleComplex():

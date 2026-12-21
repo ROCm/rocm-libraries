@@ -21,6 +21,7 @@
  * ************************************************************************ */
 
 #include "rocblas_matrix.hpp"
+#include "rocblas_test.hpp"
 #include "rocblas_vector.hpp"
 
 #include <cstring>
@@ -278,5 +279,5 @@ namespace
             });
     }
 
-    INSTANTIATE_TEST_SUITE_P(quick, rocblas_init_fills, testing::Values(0));
+    INSTANTIATE_STANDALONE_TEST_SUITE(rocblas_init_fills);
 }
