@@ -3087,10 +3087,6 @@ _DGRAD_FPROP_GEOMS = (
     (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "ps1+pe"),
     (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 2, 64, 5, 8, ""),
     (1, 0, "16x16x32", 8, 64, 64, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, ""),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh+ps1+pe"),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+ps2+pe"),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh+ps1+pe"),
-    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh+ps2+pe"),
     (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
     (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, ""),
     (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 0, 0, 1, 64, 3, 4, "wh"),
@@ -3161,20 +3157,13 @@ def _nchw_dgrad_fprop_knobs(caps: Optional["DirectCaps"]) -> Iterator[dict]:
         from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
 
         # The persistent-epilogue 8x64x128 chiplet-swizzled forms spill (scratch
-        # 12-68 B at their waves_per_eu): not part of this grid.
-        for knobs in itertools.chain(
+        # 12-68 B at their waves_per_eu): no row of this grid has one.
+        yield from itertools.chain(
             nchw_fwd_knobs(1, rows=_DGRAD_FPROP_GEOMS + _DGRAD_FPROP_S12_P1),
             nchw_fwd_knobs(1, rows=_DGRAD_FPROP_TAIL_PERSIST_GEOMS),
             _NCHW_SMALL_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
             _NCHW_GROUPED_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
-        ):
-            if not (
-                knobs.get("persist_ep")
-                and knobs.get("chiplet_swizzle")
-                and (knobs.get("tile_i"), knobs.get("tile_j"), knobs.get("tile_k"))
-                == (8, 64, 128)
-            ):
-                yield knobs
+        )
         yield from _RG_DGRAD_FPROP[key]
         return
     yield from _NCHW_DGRAD_FPROP_KNOBS.get(key, ())

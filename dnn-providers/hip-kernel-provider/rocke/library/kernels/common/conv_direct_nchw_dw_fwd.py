@@ -364,10 +364,11 @@ class DirectNchwDwFwdSpec:
             raise ValueError("mfma: a filter row must fit one 32-column chunk run")
         if p.KH > 16 or p.KW > 16:
             raise ValueError("mfma: filter too large")
-        if self.dgrad and (
-            p.PAD - self.win_y0 != p.KH - 1 or p.PAD_W - self.win_x0 != p.KW - 1
-        ):
-            raise ValueError("mfma: dgrad window must start at the flipped filter")
+        # At stride 1 (the only stride MFMA takes) the dgrad window always starts at
+        # the flipped filter: an invariant, not a refusal.
+        assert not self.dgrad or (
+            p.PAD - self.win_y0 == p.KH - 1 and p.PAD_W - self.win_x0 == p.KW - 1
+        ), "mfma: dgrad window must start at the flipped filter"
 
     def validate(self) -> None:
         p = self.problem

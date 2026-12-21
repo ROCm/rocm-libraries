@@ -568,8 +568,9 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // into the 16-bit dW with packed atomics, rounding dW once per split. On a long reduction
     // the split-K resolver runs it at the degree cap (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), and dW
     // then misses torch.testing.assert_close's default 16-bit tolerance that a plan rounding
-    // the fp32 sum once meets (IntegrationGpuGfx950ConvWgrad.
-    // PackedAtomicSplitKErrorStaysWithinTheDegreeCap measures both on gfx950). The error is
+    // the fp32 sum once meets (TestGfx950ConvWgradGeometry.PackedAtomicDegreeOfTheErrorCases
+    // pins the degree; IntegrationGpuGfx950ConvWgrad.TwoStageSplitKRoundsDwOnceOnLongReductions
+    // measures the two-stage side, the only one the gfx950 catalog ships). The error is
     // that of the arithmetic, not of the layout: an NCHW operand runs through an exact NHWC
     // copy. The paths this engine serves beyond plain NHWC graphs (NCHW operands through
     // their NHWC copies here, batch slices in wgrad::batchSplitPlan) take only the

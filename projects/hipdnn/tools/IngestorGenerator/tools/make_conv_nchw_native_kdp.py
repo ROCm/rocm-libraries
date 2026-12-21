@@ -153,6 +153,55 @@ def _int(value) -> int:
     return int(value)
 
 
+#: The KMD fields ranking_fields() sets from an instance's caps and tiles; with FIXED,
+#: the fields an --ordinal-field must not overwrite.
+RANKED_FIELDS = (
+    "filter_h",
+    "filter_w",
+    "stride_h",
+    "stride_w",
+    "pad_h",
+    "pad_w",
+    "dilation_h",
+    "dilation_w",
+    "cpg",
+    "kpg",
+    "grouped",
+    "tile_h",
+    "tile_w",
+    "tile_k_out",
+    "ck",
+    "waves_m",
+    "waves_n",
+    "split_c",
+    "waves_per_eu",
+)
+#: A --tag: lower-case letters and digits only (it is part of a file name, and
+#: "split_c" would name the untagged split-C catalog).
+TAG_PATTERN = re.compile(r"[a-z0-9]+")
+
+
+def check_dvc_outputs(bundle: Path) -> None:
+    """Refuse a bundle whose DVC outputs (artifacts/, heuristics/) are not pulled.
+
+    Without a ``dvc pull`` the directories are missing or partial: the collision,
+    ordinal and ranker-vocabulary checks would see nothing, and a following
+    ``dvc add artifacts`` would drop the committed catalogs."""
+    for meta in sorted(bundle.glob("*.dvc")):
+        text = meta.read_text()
+        path = re.search(r"^\s*path:\s*(\S+)\s*$", text, re.M)
+        nfiles = re.search(r"^\s*nfiles:\s*(\d+)\s*$", text, re.M)
+        if path is None or nfiles is None:
+            continue  # a single-file output
+        out = bundle / path.group(1)
+        found = sum(1 for f in out.rglob("*") if f.is_file()) if out.is_dir() else -1
+        if found < int(nfiles.group(1)):
+            raise SystemExit(
+                f"{out} is not pulled ({meta.name} records {nfiles.group(1)} files, "
+                f"found {max(found, 0)}): run `dvc pull -r ingestor` first"
+            )
+
+
 def ranking_fields(identity, spec) -> dict:
     """KMD values of the identity's caps and of the spec's resolved tiles (by meaning)."""
     fields = {
@@ -296,7 +345,14 @@ def main(argv=None) -> int:
         action="append",
         default=[],
         type=Path,
-        help="a KDP whose instances keep their --ordinal-field value (repeatable)",
+        help="a KDP whose instances keep their --ordinal-field value (repeatable); "
+        "the tool's own catalogs it rewrites always count as one, unless --renumber",
+    )
+    parser.add_argument(
+        "--renumber",
+        action="store_true",
+        help="number every instance afresh instead of keeping the ordinals of the "
+        "catalogs this run rewrites",
     )
     parser.add_argument(
         "--splits",
@@ -338,6 +394,9 @@ def main(argv=None) -> int:
     from builders.common import convolution_nchw_native as native
     from kernels.conv.kernel_identity import KernelIdentity
 
+    if args.tag and not TAG_PATTERN.fullmatch(args.tag):
+        parser.error(f"--tag {args.tag!r} must be lower-case letters and digits")
+    check_dvc_outputs(args.bundle)
     bundle = load_bundle(args.bundle)
     # The catalogs are DVC content (descriptors/README.md), beside the bundle's NHWC KDPs.
     kdp_dir = args.bundle / "artifacts"
@@ -351,6 +410,10 @@ def main(argv=None) -> int:
     ):
         parser.error(
             f"--ordinal-field {args.ordinal_field} is not an int knob of the UED"
+        )
+    if args.ordinal_field in RANKED_FIELDS or args.ordinal_field in FIXED:
+        parser.error(
+            f"--ordinal-field {args.ordinal_field} is set from the instance itself"
         )
     umd = [u for u in bundle["umds"] if u.get("scope") == "kernel"]
     if len(umd) != 1:
@@ -494,9 +557,10 @@ def main(argv=None) -> int:
         tuples[(metadata["dtype"],) + tuple(metadata[k] for k in ued["knobs"])].append(
             entry
         )
-    # Ordinals: an instance of an --ordinals-from KDP keeps its own; every other
-    # instance of a colliding knob tuple takes the next ordinal past every one in use
-    # (the --ordinals-from KDPs and the bundle's other native catalogs).
+    # Ordinals: an instance of an --ordinals-from KDP, or of one of the catalogs this
+    # run rewrites (unless --renumber), keeps its own; every other instance of a
+    # colliding knob tuple takes the next ordinal past every one in use (those KDPs and
+    # every other KDP of the bundle).
     kept_ordinals, used = {}, collections.defaultdict(set)
     own = {
         f"{bundle['name']}_nchw_native{tag}_{dt}.kdp.json"
@@ -506,23 +570,40 @@ def main(argv=None) -> int:
             (f"_{args.tag}_split_c" if args.tag else "_split_c"),
         )
     }
-    # Every other KDP of the bundle (the NHWC catalogs, the transposes, the other native
-    # catalogs) is dispatched in the same engine: its knob tuples are taken too.
-    others = [p for p in sorted(kdp_dir.glob("*.kdp.json")) if p.name not in own]
+    own_existing = (
+        []
+        if args.renumber
+        else [kdp_dir / n for n in sorted(own) if (kdp_dir / n).exists()]
+    )
+    keep_from = list(args.ordinals_from) + own_existing
+    # Every other KDP of the bundle is dispatched in the same engine: its knob tuples
+    # and instance ids are taken too. That is every KDP of artifacts/ (the NHWC
+    # catalogs, the other native catalogs) and of the bundle directory (the NCHW
+    # transpose / prep / tail packs).
+    others = [
+        p
+        for p in sorted(kdp_dir.glob("*.kdp.json"))
+        + sorted(args.bundle.glob("*.kdp.json"))
+        if p.name not in own
+    ]
     other_tuples = collections.defaultdict(list)
-    for path in list(args.ordinals_from) + others:
+    other_ids = collections.defaultdict(list)
+    for path in keep_from + others:
         for desc in json.loads(Path(path).read_text())["kernelDescriptors"]:
             md = complete(desc["metadata"], kmd)
             if path in others:
                 other_tuples[
                     (md.get("dtype"),) + tuple(md.get(k) for k in ued["knobs"])
                 ].append(Path(path).name)
+                other_ids[md.get("instance_id")].append(Path(path).name)
             key = (md.get("dtype"),) + tuple(
                 md.get(k) for k in ued["knobs"] if k != args.ordinal_field
             )
             used[key].add(md.get(args.ordinal_field, 0))
-            if path in args.ordinals_from:
-                kept_ordinals[md["instance_id"]] = md.get(args.ordinal_field, 0)
+            if path in keep_from:
+                kept_ordinals.setdefault(
+                    md["instance_id"], md.get(args.ordinal_field, 0)
+                )
     for group in tuples.values():
         key = (group[0]["metadata"]["dtype"],) + tuple(
             group[0]["metadata"][k] for k in ued["knobs"] if k != args.ordinal_field
@@ -545,10 +626,32 @@ def main(argv=None) -> int:
         (e["metadata"]["dtype"],) + tuple(e["metadata"][k] for k in ued["knobs"])
         for e in every
     )
-    if any(n > 1 for n in final.values()):
-        raise SystemExit("knob tuples still collide after the ordinal")
+    collided = sorted(
+        e["key"]
+        for e in every
+        if final[
+            (e["metadata"]["dtype"],) + tuple(e["metadata"][k] for k in ued["knobs"])
+        ]
+        > 1
+    )
+    if collided:
+        raise SystemExit(
+            "knob tuples still collide after the ordinal: " + ", ".join(collided)
+        )
+    duplicates = sorted(
+        f"{e['metadata']['instance_id']}: "
+        + ", ".join(sorted(set(other_ids[e["metadata"]["instance_id"]])))
+        for e in every
+        if e["metadata"]["instance_id"] in other_ids
+    )
+    if duplicates:
+        raise SystemExit(
+            "instances already in other KDPs of the bundle: " + "; ".join(duplicates)
+        )
     clashes = sorted(
-        f"{key}: {', '.join(other_tuples[key])}" for key in final if key in other_tuples
+        f"{key}: {', '.join(sorted(set(other_tuples[key])))}"
+        for key in final
+        if key in other_tuples
     )
     if clashes:
         raise SystemExit(
@@ -561,6 +664,10 @@ def main(argv=None) -> int:
         if args.split_c_udd is None:
             parser.error("split-C instances need --split-c-udd")
         split_udd = json.loads(args.split_c_udd.read_text())
+    # Read before any catalog is rewritten.
+    single_udd = (
+        json.loads(args.single_udd.read_text()) if args.single_udd else bundle["udd"]
+    )
 
     def source(builder, spec_dict):
         return {
@@ -629,11 +736,6 @@ def main(argv=None) -> int:
         of = lambda entries: [
             e for e in entries if e["metadata"]["dtype"] == dtype
         ]  # noqa: E731
-        single_udd = (
-            json.loads(args.single_udd.read_text())
-            if args.single_udd
-            else bundle["udd"]
-        )
         write(f"_nchw_native{tag}_{dtype}", of(single), single_udd["id"])
         write(
             f"_nchw_native{tag}_split_c_{dtype}",
@@ -665,7 +767,8 @@ def main(argv=None) -> int:
         "recipes": {name: len(entries) for name, entries in sorted(recipes.items())},
         "families": {"/".join(k): v for k, v in sorted(families.items())},
         "dropped": dropped,
-        "ordinals": sum(1 for g in tuples.values() if len(g) > 1),
+        # Entries told apart from another instance by a non-default ordinal.
+        "ordinals": sum(1 for e in every if e["metadata"].get(args.ordinal_field)),
     }
     text = json.dumps(report, indent=2)
     if args.report:

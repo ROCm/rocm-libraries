@@ -1448,9 +1448,12 @@ protected:
     /// that graph (every operand NCHW), and each plan the engine builds must select it and
     /// match the CPU reference with dX poisoned and guarded. Every graph must be served by
     /// at least one native kernel. The engine judges the channel and spatial rules, so a
-    /// kernel it declines for a graph is not a failure.
+    /// kernel it declines for a graph is not a failure; at least @p minimumKernelsRun
+    /// distinct native kernels must run, so a new engine refusal that drops shipped
+    /// kernels does fail.
     void everyNativeInstanceServingAGraphMatchesCpuReference(const DgradVariant& variant,
-                                                             const std::vector<DgradGraph>& graphs)
+                                                             const std::vector<DgradGraph>& graphs,
+                                                             size_t minimumKernelsRun)
     {
         const auto& catalog = shippedCatalog();
         ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
@@ -1536,6 +1539,8 @@ protected:
         std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
                   << natives.size() << " native NCHW kernels ran, " << executions
                   << " pinned executions checked against the CPU reference\n";
+        EXPECT_GE(covered.size(), minimumKernelsRun)
+            << "fewer native NCHW kernels ran than the graphs covered before";
     }
 
     /// A native NCHW kernel that stages its filter in the workspace, pinned on @p problem

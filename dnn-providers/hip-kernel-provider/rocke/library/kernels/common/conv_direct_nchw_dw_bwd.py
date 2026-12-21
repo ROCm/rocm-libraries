@@ -209,6 +209,10 @@ class DirectNchwDwWgradSpec(DirectNchwDwFwdSpec):
         return kernel_name_join(super().kernel_name(), f"tb{self.target_blocks}")
 
     def validate(self) -> None:
+        if self.dot2 or self.mfma:
+            # The wgrad builder maps threads the scalar way; the C++ wgrad spec
+            # has no dot2 / mfma fields and always builds the scalar kernel.
+            raise ValueError("the depthwise wgrad has no dot2 / mfma path")
         super().validate()
         if self.target_blocks < 1:
             raise ValueError("target_blocks must be >= 1")
