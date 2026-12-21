@@ -20,8 +20,9 @@ namespace ck_tile {
 /// - A finished tile is converted to E in a per-wave LDS stage and drained during the next tile's
 ///   K loop by nontemporal global_store_async_from_lds_b128, StoresPerK per K step.
 /// Flat weight: flat row R holds GEMM columns 16 R .. 16 R + 15; its 32-wide K step s is the 1 KiB
-/// chunk at element (R * K / 32 + s) * 512 (the ck_tile::shuffle_b layout of a 16x16x32 GEMM on
-/// gfx12); FlatWeightOffset gives the position of each weight element.
+/// chunk at element (R * K / 32 + s) * 512 (the default, not lane-interleaved, ck_tile::shuffle_b
+/// layout of a 16x16x32 bf16 GEMM on gfx12); FlatWeightOffset gives the position of each weight
+/// element.
 /// Compiles to nothing on other targets, whose devices IsSupportedArgument rejects.
 template <typename Problem_>
 struct GemmPipelineAStationaryAsync : public GemmPipelineAStationaryBase<Problem_>
