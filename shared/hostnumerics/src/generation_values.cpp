@@ -21,14 +21,8 @@
 #include "detail/small_float_dispatch.hpp"
 
 namespace roc::hostnumerics::detail {
-ScalarType generationComponentType(ScalarType type) {
-    if (type == ScalarType::ComplexFloat32) return ScalarType::Float32;
-    if (type == ScalarType::ComplexFloat64) return ScalarType::Float64;
-    return type;
-}
-
 double typeMaximum(ScalarType requestedType) {
-    const ScalarType type = generationComponentType(requestedType);
+    const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Boolean:
             return 1.0;
@@ -76,6 +70,8 @@ double typeMaximum(ScalarType requestedType) {
             throw std::runtime_error(
                 "Type-derived generation does not represent 64-bit integer extrema through "
                 "double.");
+        case ScalarType::ComplexFloat16:
+        case ScalarType::ComplexBFloat16:
         case ScalarType::ComplexFloat32:
         case ScalarType::ComplexFloat64:
         case ScalarType::Count:
@@ -85,7 +81,7 @@ double typeMaximum(ScalarType requestedType) {
 }
 
 double typeLowest(ScalarType requestedType) {
-    const ScalarType type = generationComponentType(requestedType);
+    const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Boolean:
         case ScalarType::UInt4:
@@ -121,6 +117,8 @@ double typeLowest(ScalarType requestedType) {
         case ScalarType::Int64:
             throw std::runtime_error(
                 "Type-derived generation does not represent Int64 minimum through double.");
+        case ScalarType::ComplexFloat16:
+        case ScalarType::ComplexBFloat16:
         case ScalarType::ComplexFloat32:
         case ScalarType::ComplexFloat64:
         case ScalarType::Count:
@@ -130,7 +128,7 @@ double typeLowest(ScalarType requestedType) {
 }
 
 double typeDenormalMinimum(ScalarType requestedType) {
-    const ScalarType type = generationComponentType(requestedType);
+    const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Float16:
             return decodeSmallFloat<ScalarType::Float16>(0x0001U);
@@ -156,7 +154,7 @@ double typeDenormalMinimum(ScalarType requestedType) {
 }
 
 double typeDenormalMaximum(ScalarType requestedType) {
-    const ScalarType type = generationComponentType(requestedType);
+    const ScalarType type = scalarComponentType(requestedType);
     switch (type) {
         case ScalarType::Float16:
             return decodeSmallFloat<ScalarType::Float16>(0x03ffU);
@@ -184,14 +182,14 @@ double typeDenormalMaximum(ScalarType requestedType) {
 }
 
 double typeNaN(ScalarType type) {
-    type = generationComponentType(type);
+    type = scalarComponentType(type);
     if (!scalarTypeInfo(type).supportsNaN)
         throw std::runtime_error("Requested scalar type has no NaN encoding.");
     return std::numeric_limits<double>::quiet_NaN();
 }
 
 double typeInfinity(ScalarType type, bool negative) {
-    type = generationComponentType(type);
+    type = scalarComponentType(type);
     if (!scalarTypeInfo(type).supportsInfinity)
         throw std::runtime_error("Requested scalar type has no infinity encoding.");
     return negative ? -std::numeric_limits<double>::infinity()
@@ -222,8 +220,7 @@ double decodeEncodedExponentKnown(uint64_t raw) {
 
 PreparedEncodedExponent prepareEncodedExponent(
     const RandomEncodedExponentGenerationParameters& parameters, ScalarType destinationType) {
-    const ScalarType type =
-        generationComponentType(parameters.sourceType.value_or(destinationType));
+    const ScalarType type = scalarComponentType(parameters.sourceType.value_or(destinationType));
     const auto& info = scalarTypeInfo(type);
     if (info.exponentBits == 0)
         throw std::runtime_error(

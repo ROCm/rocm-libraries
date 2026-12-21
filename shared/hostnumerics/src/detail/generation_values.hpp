@@ -32,7 +32,6 @@ struct PreparedEncodedExponent {
 };
 PreparedEncodedExponent prepareEncodedExponent(
     const RandomEncodedExponentGenerationParameters& parameters, ScalarType destinationType);
-ScalarType generationComponentType(ScalarType type);
 std::span<const uint8_t> finiteEncodedValues(ScalarType type);
 double typeMaximum(ScalarType requestedType);
 double typeLowest(ScalarType requestedType);

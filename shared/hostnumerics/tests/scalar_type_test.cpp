@@ -53,6 +53,32 @@ void testScalarTypeInfoContract() {
                 complex.supportsInfinity,
             "Complex scalar metadata contract mismatch.");
 
+    // A complex type has its component's metadata, except the name, category and the two
+    // components' storage. Every other type is its own component type.
+    for (size_t index = 0; index < scalarTypeCount; ++index) {
+        const ScalarType type = static_cast<ScalarType>(index);
+        const ScalarType componentType = scalarComponentType(type);
+        const auto& info = scalarTypeInfo(type);
+        if (info.category != ScalarCategory::Complex) {
+            require(componentType == type, "A real scalar type is not its own component type.");
+            continue;
+        }
+        const auto& component = scalarTypeInfo(componentType);
+        require(component.category == ScalarCategory::FloatingPoint &&
+                    info.storageBits == 2 * component.storageBits &&
+                    info.exponentBits == component.exponentBits &&
+                    info.mantissaBits == component.mantissaBits &&
+                    info.exponentBias == component.exponentBias &&
+                    info.isSigned == component.isSigned &&
+                    info.supportsNaN == component.supportsNaN &&
+                    info.supportsInfinity == component.supportsInfinity,
+                "Complex scalar metadata differs from its component's.");
+    }
+    require(scalarComponentType(ScalarType::ComplexFloat16) == ScalarType::Float16 &&
+                scalarComponentType(ScalarType::ComplexBFloat16) == ScalarType::BFloat16 &&
+                scalarTypeInfo(ScalarType::ComplexBFloat16).name == "cbf16",
+            "Complex FP16 and BF16 component types mismatch.");
+
     const auto& finiteFloat = scalarTypeInfo(ScalarType::Float4E2M1);
     require(finiteFloat.category == ScalarCategory::FloatingPoint && finiteFloat.storageBits == 4 &&
                 finiteFloat.exponentBits == 2 && finiteFloat.mantissaBits == 1 &&

@@ -48,8 +48,9 @@ tensors without separate axis or replication descriptors.
 
 `ScalarType` includes ordinary integer, floating-point, and complex types as
 well as the packed FP4, FP6, Int4, and UInt4 encodings and the scale formats used by
-MX. Strides are measured in logical elements even when several encoded values
-share one byte.
+MX. A complex element stores an FP16, BF16, FP32 or FP64 real component, then an
+imaginary component of the same type. Strides are measured in logical elements
+even when several encoded values share one byte.
 
 Rank-zero tensors represent runtime-typed numerical values without a parallel
 scalar container. Operations also accept ordinary native C++ numbers where that
@@ -149,10 +150,12 @@ destinations ignore the encoded-storage choices.
 BF16 or narrower destination rounding. `Float32` preserves the intermediate
 FP32 conversion. `FloatingOverflow::SaturateFinite` maps infinity to the largest
 finite destination value; `FormatDefault` retains each format's existing policy.
-Native FP32/FP64 and complex storage use native conversion independently of
-these encoding options. `E8M0Underflow::FlushBelowFloat32Normal` maps values
-below `2^-126` to raw zero, which decodes as `2^-127` in E8M0. `Nearest` uses
-arithmetic midpoint rounding with an even biased exponent.
+Native FP32/FP64, ComplexFloat32 and ComplexFloat64 storage use native conversion
+independently of these encoding options; each component of ComplexFloat16 and
+ComplexBFloat16 uses them as FP16 and BF16 do.
+`E8M0Underflow::FlushBelowFloat32Normal` maps values below `2^-126` to raw zero,
+which decodes as `2^-127` in E8M0. `Nearest` uses arithmetic midpoint rounding
+with an even biased exponent.
 
 Recipes cover constants, uniform and normal distributions, indices,
 trigonometric patterns, type limits, encoded exponents, and raw storage.
