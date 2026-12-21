@@ -2183,6 +2183,13 @@ namespace rocalution
                                          << _matrix_format_names[matrix_format]
                                          << " failed, falling back to CSR format");
                     delete new_mat;
+
+                    // Keep the original storage when the dense result is too large.
+                    if(matrix_format == DENSE && this->GetFormat() == CSR)
+                    {
+                        return;
+                    }
+
                     new_mat
                         = _rocalution_init_base_host_matrix<ValueType>(this->local_backend_, CSR);
                     assert(new_mat != NULL);
