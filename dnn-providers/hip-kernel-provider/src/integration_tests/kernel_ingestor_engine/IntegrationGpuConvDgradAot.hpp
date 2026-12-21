@@ -699,7 +699,10 @@ protected:
     /// The engine's candidates for @p problem in @p dtype under @p scope: the instances of
     /// the catalog shards, which the tables count (less what the cold-refusal table drops),
     /// plus those of the label-carried packs (CatalogKernel::pack). With @p tableShare,
-    /// checks the shards' share against it.
+    /// checks the shards' share against it. Every enumerated id must be a shipped kernel of
+    /// the graph's dtype carrying every @p scope knob value in its own metadata, and under a
+    /// scope the pack share must be exactly the unscoped pack candidates whose metadata
+    /// carries it: an engine whose knob filter drops or over-matches pack kernels fails.
     size_t enumeratedCandidates(DataType dtype,
                                 const DgradProblem& problem,
                                 const std::vector<KnobSetting>& scope = {},
@@ -713,12 +716,36 @@ protected:
             return 0;
         }
         const auto& catalog = shippedCatalog();
+        const auto carriesScope = [&](const CatalogKernel& kernel) {
+            return std::all_of(scope.begin(), scope.end(), [&](const KnobSetting& setting) {
+                return std::find(kernel.knobs.begin(), kernel.knobs.end(), setting)
+                       != kernel.knobs.end();
+            });
+        };
         size_t packs = 0;
         size_t shards = 0;
         for(const auto& id : enumeratedKernelIds(*graph, engineId(), scope))
         {
             const auto* kernel = catalog.find(canonicalUuid(id));
-            ++(kernel != nullptr && !kernel->pack ? shards : packs);
+            if(kernel == nullptr)
+            {
+                ADD_FAILURE() << "enumerated kernel " << canonicalUuid(id)
+                              << " is in no shipped catalog shard or pack";
+                continue;
+            }
+            EXPECT_EQ(kernel->dtype, dtypeToken(dtype)) << kernel->name;
+            EXPECT_TRUE(carriesScope(*kernel)) << kernel->name << " enumerated outside its knobs";
+            ++(kernel->pack ? packs : shards);
+        }
+        if(!scope.empty())
+        {
+            size_t expected = 0;
+            for(const auto& id : enumeratedKernelIds(*graph, engineId()))
+            {
+                const auto* kernel = catalog.find(canonicalUuid(id));
+                expected += kernel != nullptr && kernel->pack && carriesScope(*kernel) ? 1 : 0;
+            }
+            EXPECT_EQ(packs, expected) << "pack candidates under the scoped knobs";
         }
         if(tableShare)
         {
