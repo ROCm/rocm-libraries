@@ -314,6 +314,22 @@
           ]
         }
       }
+    ],
+    "hipkernel:hip_conv_fwd_grouped_rdna": [
+      {
+        "cases": [
+          "h10_2d_i16x16_n2c12k12g3_f3x3_fp16_cl",
+          "s24_1d_i16_n2c16k32g4_f3_fp32_cf",
+          "s24_2d_i16x16_n2c16k32g4_f3x3_bf16_cl",
+          "s24_3d_i16x16x16_n2c16k32g4_f3x3x3_bf16_cl",
+          "s58_2d_i15x15_n2c16k16g2_f5x5_fp16_cl"
+        ],
+        "support": {
+          "gfx1151": [
+            "linux"
+          ]
+        }
+      }
     ]
   },
   "version": 1
