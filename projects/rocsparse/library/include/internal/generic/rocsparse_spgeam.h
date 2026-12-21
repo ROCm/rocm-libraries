@@ -112,11 +112,13 @@ rocsparse_status rocsparse_spgeam_buffer_size(rocsparse_handle            handle
 *  that will exist in the sparse matrix \f$C\f$. To do so, call \ref rocsparse_spgeam_buffer_size with the stage set
 *  to \ref rocsparse_spgeam_stage_analysis. This will fill the \p buffer_size parameter, allowing allocation of this buffer.
 *  After the buffer has been allocated, call \p rocsparse_spgeam with the same stage \ref rocsparse_spgeam_stage_analysis.
-*  The total non-zeros and the row offset array for \f$C\f$ have now been calculated and are stored internally in the
-*  \ref rocsparse_spgeam_descr. Now, retrieve the non-zero count using \ref rocsparse_spgeam_get_output and then
-*  allocate the \f$C\f$ matrix. To complete the computation, repeat the process (this time passing the stage
-*  \ref rocsparse_spgeam_stage_compute) by calling \ref rocsparse_spgeam_buffer_size to determine the required buffer size, then
-*  allocate the buffer, and finally call \p rocsparse_spgeam. The user-allocated buffers can be freed after each call to
+*  Both \ref rocsparse_spgeam_stage_analysis and \ref rocsparse_spgeam_stage_symbolic_analysis make the non-zero
+*  count of \f$C\f$ available through \ref rocsparse_spgeam_get_output. If \p mat_C is null, the SpGEAM descriptor
+*  stores the row offsets internally. Otherwise, analysis writes the row offsets and non-zero count to \p mat_C,
+*  and \ref rocsparse_spmat_get_size returns the same count.
+*  Use this count to allocate the remaining storage for \f$C\f$. For \ref rocsparse_spgeam_stage_compute,
+*  call \ref rocsparse_spgeam_buffer_size again, allocate the buffer, and call \p rocsparse_spgeam.
+*  The user-allocated buffers can be freed after each call to
 *  \p rocsparse_spgeam. After the computation is complete and the SpGEAM descriptor is no longer needed, call
 *  \ref rocsparse_destroy_spgeam_descr. See the full code example below.
 *

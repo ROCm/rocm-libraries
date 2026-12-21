@@ -410,6 +410,12 @@ namespace rocsparse
                 // Adjust index base of nnz_C
                 *nnz_C -= descr_C->base;
             }
+
+            // SpGEAM also exposes this count through get_output when C was supplied.
+            if(called_from_spgeam && descr != nullptr)
+            {
+                descr->nnz_C = *nnz_C;
+            }
         }
         else
         {

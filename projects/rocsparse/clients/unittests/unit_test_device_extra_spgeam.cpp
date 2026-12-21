@@ -188,23 +188,18 @@ namespace
             st  = rocsparse_spgeam(handle, descr, sA.p, sB.p, C, stage, bs, tmp.ptr, nullptr);
             if(st == rocsparse_status_success && is_analysis_stage(stage))
             {
-                // Without C the number of non-zeros is an output of the
-                // descriptor, with C it is written into the matrix itself.
-                int64_t nnz = -1;
-                if(C == nullptr)
+                nnz_C = -1;
+                EXPECT_EQ(
+                    rocsparse_spgeam_get_output(
+                        handle, descr, rocsparse_spgeam_output_nnz, &nnz_C, sizeof(nnz_C), nullptr),
+                    rocsparse_status_success);
+                if(C != nullptr)
                 {
-                    EXPECT_EQ(
-                        rocsparse_spgeam_get_output(
-                            handle, descr, rocsparse_spgeam_output_nnz, &nnz, sizeof(nnz), nullptr),
-                        rocsparse_status_success);
-                }
-                else
-                {
-                    int64_t rows = 0, cols = 0;
+                    int64_t rows = 0, cols = 0, nnz = -1;
                     EXPECT_EQ(rocsparse_spmat_get_size(C, &rows, &cols, &nnz),
                               rocsparse_status_success);
+                    EXPECT_EQ(nnz_C, nnz);
                 }
-                nnz_C = nnz;
             }
             return st;
         }
