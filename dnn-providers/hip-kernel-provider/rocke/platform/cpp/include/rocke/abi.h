@@ -238,8 +238,15 @@ extern "C" {
  *     w_tail, c_tail, c_mask, grouped and row_bands at their end, which
  *     changes their size; rocke_direct_nchw_wgrad_spec_t gained w_tail,
  *     c_tail, c_mask and grouped in its old tail padding (size unchanged, but
- *     an old caller leaves those bytes unset). */
-#define ROCKE_ABI_VERSION 34
+ *     an old caller leaves those bytes unset).
+ * 35, 36: taken by the sibling native NCHW and direct forward / dgrad family
+ *     changes (rocke_direct_nchw_*_spec_t, rocke_fwd_flex_mfma_spec_t).
+ * 37: rocke_direct_wgrad_tiled_spec_t gained seg_tail, kpad, cw, nhw_cap,
+ *     nhw_floor, acc2, lds_acc, sflush, ndy, ndyw, q2t, sf_rot and sf_per at
+ *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t
+ *     gained ws_store at its end (after prefetch_global_regs), which changes
+ *     their sizes. */
+#define ROCKE_ABI_VERSION 37
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
