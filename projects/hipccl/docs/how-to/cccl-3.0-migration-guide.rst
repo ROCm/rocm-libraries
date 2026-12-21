@@ -13,8 +13,6 @@ In ROCm 10.3.0, hipCCL 3.1.0 replaces the standalone rocPRIM, hipCUB, and rocThr
 * **Packaging and include paths.** The three libraries install as one package, with headers under ``install_prefix/include/hipccl``. hipCUB and rocThrust now depend on libhipcxx.
 * **APIs.** hipCUB and rocThrust move from the CCCL 2.x APIs to the CCCL 3.x APIs, and compatibility with CCCL 2.x is dropped. Code that uses APIs removed in CCCL 3.0 needs changes to build.
 
-A project that links the CMake targets usually only needs the API changes. A project that sets include paths by hand needs both.
-
 Migrate a project
 =================
 
@@ -40,8 +38,9 @@ Migrate a project
 
    For rocPRIM, see :ref:`cccl-legacy-apis-rocprim`.
 
-5. Plan to remove your uses of the legacy APIs.
-   A few hipCUB and rocPRIM APIs from before CCCL 3.0 remain available by default, but they're deprecated.
+5. Check the legacy APIs that are still available.
+   A few hipCUB and rocPRIM APIs from before CCCL 3.0 remain available by default for backward compatibility.
+   They're deprecated and might be removed in a future release.
    See :ref:`cccl-legacy-apis`.
 
 If you can't move to the CCCL 3.x APIs yet
@@ -51,7 +50,7 @@ The legacy API option covers only a few hipCUB and rocPRIM APIs.
 rocThrust has no equivalent option.
 
 If your code depends on CCCL 2.x APIs that hipCCL 3.x no longer provides, you can build the ``hipccl2`` layout from source.
-It provides rocPRIM, hipCUB, and rocThrust 4.7.0 with the CCCL 2.8 APIs, and doesn't use libhipcxx.
+It provides rocPRIM, hipCUB, and rocThrust 4.7.0 from before the CCCL 3.x alignment, and doesn't use libhipcxx.
 ``hipccl2`` is a frozen, temporary snapshot and will be removed in a future release.
 Use it only to give yourself time to migrate.
 See :ref:`hipccl-layout`.

@@ -75,8 +75,7 @@ All hipCCL headers install under ``install_prefix/include/hipccl/component_name`
 For example, rocPRIM headers install under ``/opt/rocm/include/hipccl/rocprim``, and Thrust headers install under ``/opt/rocm/include/hipccl/thrust``.
 A component doesn't install a ``install_prefix/include/component_name`` path of its own.
 That avoids a collision between hipCCL's bundled copy and a separately installed copy of rocPRIM, hipCUB, or rocThrust that uses the same install prefix.
-The compatibility symlinks described next reinstall the old paths, so remove any standalone rocPRIM, hipCUB, or rocThrust install first.
-See :ref:`install-upgrading`.
+If you're upgrading from the standalone packages, see :ref:`install-upgrading`.
 
 ``HIPCCL_INSTALL_LEGACY_HEADER_SYMLINKS`` also installs a compatibility symlink at the old flat location for each built component.
 The default is ``ON``.
