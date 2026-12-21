@@ -598,6 +598,68 @@ TEST(host_matrix_coo, write_and_read_matrix_market_files)
     });
 }
 
+TEST(host_matrix_coo, matrix_market_rejects_invalid_coordinates_before_replacing_the_matrix)
+{
+    const std::string file = temp_file("mtx");
+    const Csr<double> ref  = banded_with_gaps<double>(12);
+    auto              A = make_matrix(Backend::Host, Format{rocalution::COO, 1}, *ref.host_csr());
+    ASSERT_NE(A, nullptr);
+
+    for(const char* data : {"real general\n2 3 2\n1 1 1\n0 2 1\n",
+                            "real general\n2 3 1\n3 1 1\n",
+                            "real general\n2 3 1\n1 4 1\n",
+                            "integer general\n2 3 1\n1 0 1\n",
+                            "integer general\n2 3 1\n-1 2 1\n",
+                            "complex general\n2 3 1\n1 4 1 0\n",
+                            "pattern general\n2 3 1\n1 -1\n",
+                            "pattern general\n2 3 1\n1 4294967297\n",
+                            "pattern general\n2 3 1\n1 1.5\n",
+                            "pattern general\n2 3 1\n1",
+                            "real symmetric\n2 3 1\n1 3 1\n",
+                            "real symmetric\n2 3 1\n1 1 1\n",
+                            "complex hermitian\n3 2 0\n",
+                            "complex hermitian\n3 2 1\n3 1 1 0\n"})
+    {
+        SCOPED_TRACE(data);
+        std::ofstream out(file);
+        out << "%%MatrixMarket matrix coordinate " << data;
+        out.close();
+        ASSERT_TRUE(out);
+
+        const bool read = A->ReadFileMTX(file);
+        std::remove(file.c_str());
+        ASSERT_FALSE(read);
+        expect_csr_eq(*host_csr_of(*A), ref, false);
+    }
+}
+
+TEST(host_matrix_coo, matrix_market_accepts_both_ends_of_rectangular_dimensions)
+{
+    const std::string file = temp_file("mtx");
+    for(const char* data : {"real general\n2 3 2\n1 1 1.0\n2 3 1.0\n",
+                            "integer general\n2 3 2\n1 1 1\n2 3 1\n",
+                            "complex general\n2 3 2\n1 1 1 0\n2 3 1 0\n",
+                            "pattern general\n2 3 2\n  +1\t1\r\n02 3"})
+    {
+        SCOPED_TRACE(data);
+        std::ofstream out(file);
+        out << "%%MatrixMarket matrix coordinate " << data;
+        out.close();
+        ASSERT_TRUE(out);
+
+        rocalution::HostMatrixCOO<double> A(descriptor());
+        const bool                        read = A.ReadFileMTX(file);
+        std::remove(file.c_str());
+        ASSERT_TRUE(read);
+        Csr<double> ref(2, 3);
+        ref.add(0, 1);
+        ref.end_row();
+        ref.add(2, 1);
+        ref.end_row();
+        expect_csr_eq(*host_csr_of(A), ref, false);
+    }
+}
+
 TEST(host_matrix_coo, writing_a_matrix_market_file_into_a_missing_directory_fails)
 {
     const Csr<double> ref = banded_with_gaps<double>(12);
