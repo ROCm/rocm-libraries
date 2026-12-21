@@ -738,7 +738,7 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
     using hipdnn_plugin_sdk::ingestor::SavedKernelCode;
     using hipdnn_plugin_sdk::ingestor::SavedLaunchInputs;
 
-    std::vector<std::string_view> packDispatchSymbols{
+    const std::vector<std::string_view> packDispatchSymbols{
         "hipkernel.pointwise.dispatch",
         "hipkernel.standalone_pointwise.dispatch.v1",
         "hipkernel.gfx1250_sdpa_split_kv.dispatch",
@@ -791,20 +791,23 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
         "hipkernel.gfx1151_wmma_attention_decode.dispatch",
         "hipkernel.attention_general_bwd.main_dispatch",
     };
-    // Standalone pointwise retains the v1 handler for saved plans.
-    size_t listedPacks = packDispatchSymbols.size();
 #ifdef HIPDNN_ENGINE_JITKC
-    // The jitkc packs (JitkcEnginePacks.hpp) state their own dispatch symbols, one per engine.
+    // The jitkc packs (JitkcEnginePacks.hpp) state their own dispatch symbols, one entry per pack.
+    std::vector<std::string_view> jitkcDispatchSymbols;
     for(const auto& jitkc : jitkcEnginePacks())
     {
         EXPECT_FALSE(jitkc.dispatchSymbols.empty()) << jitkc.pack.label;
-        packDispatchSymbols.insert(
-            packDispatchSymbols.end(), jitkc.dispatchSymbols.begin(), jitkc.dispatchSymbols.end());
-        ++listedPacks;
+        jitkcDispatchSymbols.insert(
+            jitkcDispatchSymbols.end(), jitkc.dispatchSymbols.begin(), jitkc.dispatchSymbols.end());
     }
-#endif
-    EXPECT_EQ(listedPacks, ingestorPacks().size() + 1)
+    // Standalone pointwise retains the v1 handler for saved plans.
+    EXPECT_EQ(packDispatchSymbols.size() + jitkcEnginePacks().size(), ingestorPacks().size() + 1)
         << "add the dispatch symbol of each new pack to this list";
+#else
+    // Standalone pointwise retains the v1 handler for saved plans.
+    EXPECT_EQ(packDispatchSymbols.size(), ingestorPacks().size() + 1)
+        << "add the dispatch symbol of each new pack to this list";
+#endif
     const std::vector<std::string_view> additionalDispatchSymbols{
 #ifdef HIPDNN_ENGINE_FLYDSL
         "hipkernel.flydsl_sdpa_bwd_split.dkdv.dispatch",
@@ -852,6 +855,14 @@ TEST(TestKernelIngestorEngine, EveryHandlerReportsSupportsSavingExactlyWhenItSav
             handlers.emplace(handler, std::string(symbol));
         }
     }
+#ifdef HIPDNN_ENGINE_JITKC
+    for(const auto symbol : jitkcDispatchSymbols)
+    {
+        const auto* handler = DispatchRegistry<Handle>::tryResolve(std::string(symbol));
+        ASSERT_NE(handler, nullptr) << symbol;
+        handlers.emplace(handler, std::string(symbol));
+    }
+#endif
 
     size_t saving = 0;
     size_t notSaving = 0;
