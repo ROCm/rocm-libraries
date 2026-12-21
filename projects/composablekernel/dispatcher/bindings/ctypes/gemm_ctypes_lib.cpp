@@ -19,6 +19,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <new>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -36,6 +37,8 @@
 #include "ck_tile/host/host_tensor.hpp"
 #include "ck_tile/host/reference/reference_permute.hpp"
 #include "ck_tile/host/tensor_shuffle_utils.hpp"
+
+#include "gemm_leading_dim.hpp"
 
 // Kernel header included via -include compiler flag
 // Defines: ADataType, BDataType, CDataType, AccDataType, SelectedKernel, KERNEL_NAME
@@ -455,9 +458,31 @@ int dispatcher_is_supported(int64_t M, int64_t N, int64_t K)
  *   (B pointer, K, N)); under that opt-in the caller MUST keep B alive and its
  *   bytes immutable for a fixed (B, K, N), or a reused address silently computes
  *   on stale weights. Non-preshuffle kernels are unaffected.
+ *
+ * LEADING DIMENSIONS:
+ *   stride_A/stride_B/stride_C are the operands' leading dimensions in elements:
+ *   the distance between consecutive rows of a RowMajor operand or columns of a
+ *   ColumnMajor one. <= 0 selects the packed one (RowMajor A/B/C -> K/N/N,
+ *   ColumnMajor -> M/K/M). A larger value describes padded rows or a view sliced
+ *   out of a wider buffer; each host buffer then spans
+ *   (outer - 1) * stride + inner elements. Only the M x N elements of C are
+ *   written: the gaps between its rows keep the caller's data.
+ *
+ * Returns 0 on success, -1 on a HIP error or bad arguments (including a leading
+ * dimension shorter than the operand's row/column or above INT32_MAX), -2 when no
+ * kernel serves the problem, -3 when the kernel does not support the arguments: it
+ * rejects them at launch, or it is weight-preshuffled and B is not packed.
  */
-int dispatcher_run_gemm(
-    const void* A, const void* B, void* C, int64_t M, int64_t N, int64_t K, float* time_ms)
+int dispatcher_run_gemm_strided(const void* A,
+                                const void* B,
+                                void* C,
+                                int64_t M,
+                                int64_t N,
+                                int64_t K,
+                                int64_t stride_A,
+                                int64_t stride_B,
+                                int64_t stride_C,
+                                float* time_ms)
 {
     if(!g_initialized || !A || !B || !C)
     {
@@ -473,9 +498,43 @@ int dispatcher_run_gemm(
         return -1;
     }
 
-    // First check if any kernel supports this problem
+    // Resolve each operand's leading dimension and buffer size from the kernel's
+    // own layouts (A is M x K, B is K x N, C is M x N).
+    using RowMajor = ck_tile::tensor_layout::gemm::RowMajor;
+    GemmOperandSpan a_span;
+    GemmOperandSpan b_span;
+    GemmOperandSpan c_span;
+    if(!resolve_gemm_operand(
+           M, K, std::is_same_v<ALayout, RowMajor>, stride_A, sizeof(ADataType), a_span) ||
+       !resolve_gemm_operand(
+           K, N, std::is_same_v<BLayout, RowMajor>, stride_B, sizeof(BDataType), b_span) ||
+       !resolve_gemm_operand(
+           M, N, std::is_same_v<CLayout, RowMajor>, stride_C, sizeof(CDataType), c_span))
+    {
+        return -1;
+    }
+
+    // A weight-preshuffled kernel reads B from the repacked buffer built below, which
+    // it addresses without stride_B, so it can only take a packed B.
+    if constexpr(SelectedKernel::Preshuffle)
+    {
+        if(!b_span.packed())
+        {
+            if(time_ms)
+            {
+                *time_ms = -1.0f;
+            }
+            return -3; // Arguments not supported by this kernel
+        }
+    }
+
+    // First check if any kernel supports this problem. A packed operand keeps
+    // Problem's default (0) so the backend derives its stride exactly as before.
     Problem problem(M, N, K);
-    auto kernel = g_dispatcher->select_kernel(problem);
+    problem.stride_a = a_span.packed() ? 0 : a_span.stride;
+    problem.stride_b = b_span.packed() ? 0 : b_span.stride;
+    problem.stride_c = c_span.packed() ? 0 : c_span.stride;
+    auto kernel      = g_dispatcher->select_kernel(problem);
     if(!kernel)
     {
         if(time_ms)
@@ -504,26 +563,25 @@ int dispatcher_run_gemm(
             (void)hipFree(C_dev);
     };
 
-    if(hipMalloc(&A_dev, static_cast<size_t>(M) * K * sizeof(ADataType)) != hipSuccess)
+    if(hipMalloc(&A_dev, a_span.bytes) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
     }
-    if(hipMalloc(&B_dev, static_cast<size_t>(K) * N * sizeof(BDataType)) != hipSuccess)
+    if(hipMalloc(&B_dev, b_span.bytes) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
     }
-    if(hipMalloc(&C_dev, static_cast<size_t>(M) * N * sizeof(CDataType)) != hipSuccess)
+    if(hipMalloc(&C_dev, c_span.bytes) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
     }
 
-    // Copy input data to GPU
-    if(hipMemcpy(
-           A_dev, A_host, static_cast<size_t>(M) * K * sizeof(ADataType), hipMemcpyHostToDevice) !=
-       hipSuccess)
+    // Copy input data to GPU. A strided operand is uploaded as one block, gaps
+    // included, so the device buffer has the caller's exact layout.
+    if(hipMemcpy(A_dev, A_host, a_span.bytes, hipMemcpyHostToDevice) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
@@ -544,12 +602,10 @@ int dispatcher_run_gemm(
         // by default (safe); reused across calls only when
         // CK_DISPATCHER_PRESHUFFLE_CACHE is set (perf sweep, immutable B). Either
         // way the shuffle runs here, before the timed g_dispatcher->run() below,
-        // so it never affects the kernel measurement.
+        // so it never affects the kernel measurement. B is packed here (checked
+        // above), so the shuffle reads K * N contiguous elements.
         const BDataType* b_shuffled = get_shuffled_b<SelectedKernel>(B_host, K, N);
-        if(hipMemcpy(B_dev,
-                     b_shuffled,
-                     static_cast<size_t>(K) * N * sizeof(BDataType),
-                     hipMemcpyHostToDevice) != hipSuccess)
+        if(hipMemcpy(B_dev, b_shuffled, b_span.bytes, hipMemcpyHostToDevice) != hipSuccess)
         {
             cleanup_gpu_mem();
             return -1;
@@ -557,16 +613,13 @@ int dispatcher_run_gemm(
     }
     else
     {
-        if(hipMemcpy(B_dev,
-                     B_host,
-                     static_cast<size_t>(K) * N * sizeof(BDataType),
-                     hipMemcpyHostToDevice) != hipSuccess)
+        if(hipMemcpy(B_dev, B_host, b_span.bytes, hipMemcpyHostToDevice) != hipSuccess)
         {
             cleanup_gpu_mem();
             return -1;
         }
     }
-    if(hipMemset(C_dev, 0, static_cast<size_t>(M) * N * sizeof(CDataType)) != hipSuccess)
+    if(hipMemset(C_dev, 0, c_span.bytes) != hipSuccess)
     {
         cleanup_gpu_mem();
         return -1;
@@ -592,13 +645,27 @@ int dispatcher_run_gemm(
         return -1;
     }
 
-    // Copy result back to host
-    if(hipMemcpy(
-           C_host, C_dev, static_cast<size_t>(M) * N * sizeof(CDataType), hipMemcpyDeviceToHost) !=
-       hipSuccess)
+    // Copy result back to host. A packed C is read straight into the caller's
+    // buffer; a strided C goes through a staging copy so that only its M x N
+    // elements are written and the caller's gaps are left alone.
+    if(c_span.packed())
     {
-        cleanup_gpu_mem();
-        return -1;
+        if(hipMemcpy(C_host, C_dev, c_span.bytes, hipMemcpyDeviceToHost) != hipSuccess)
+        {
+            cleanup_gpu_mem();
+            return -1;
+        }
+    }
+    else
+    {
+        std::unique_ptr<unsigned char[]> c_stage(new(std::nothrow) unsigned char[c_span.bytes]);
+        if(!c_stage ||
+           hipMemcpy(c_stage.get(), C_dev, c_span.bytes, hipMemcpyDeviceToHost) != hipSuccess)
+        {
+            cleanup_gpu_mem();
+            return -1;
+        }
+        copy_gemm_operand(C_host, c_stage.get(), c_span, sizeof(CDataType));
     }
 
     if(time_ms)
@@ -608,6 +675,17 @@ int dispatcher_run_gemm(
 
     cleanup_gpu_mem();
     return 0;
+}
+
+/**
+ * Run GEMM on GPU via dispatcher with packed operands.
+ *
+ * Same as dispatcher_run_gemm_strided with every leading dimension left packed.
+ */
+int dispatcher_run_gemm(
+    const void* A, const void* B, void* C, int64_t M, int64_t N, int64_t K, float* time_ms)
+{
+    return dispatcher_run_gemm_strided(A, B, C, M, N, K, 0, 0, 0, time_ms);
 }
 
 /**

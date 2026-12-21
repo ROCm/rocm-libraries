@@ -978,6 +978,7 @@ set(TEST_SOURCES
     test_dispatcher.cpp
     test_tile_backend.cpp
     test_generated_backend.cpp
+    test_gemm_leading_dim.cpp
     test_fmha_problem.cpp
     test_fmha_dispatcher.cpp
     test_fmha_registry.cpp
@@ -1020,6 +1021,12 @@ endforeach()
 if(hip_FOUND)
     target_link_libraries(test_generated_backend PRIVATE hip::device hip::host)
 endif()
+
+# Tests gemm_leading_dim.hpp, the host-only header the single-problem GEMM ctypes
+# libraries share; it lives next to them rather than under include/.
+target_include_directories(test_gemm_leading_dim PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../bindings/ctypes
+)
 
 # Standalone integration tests (with their own main())
 set(STANDALONE_TESTS
