@@ -371,6 +371,11 @@ def test_validation_refusals():
         dwb.DirectNchwDwWgradSpec(problem=_problem(), target_blocks=0), _ARCH
     )
     assert not ok and "target_blocks" in msg
+    for opt in ("dot2", "mfma"):
+        ok, msg = dw.is_valid_direct_nchw_dw_fwd_spec(
+            dwb.DirectNchwDwWgradSpec(problem=_problem(), **{opt: True}), _ARCH
+        )
+        assert not ok and "no dot2 / mfma path" in msg, (opt, msg)
 
 
 def test_layout_per_axis_padding_and_fold():
