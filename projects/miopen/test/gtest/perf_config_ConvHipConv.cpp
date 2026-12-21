@@ -5,6 +5,11 @@
 
 #include "get_handle.hpp"
 
+#include <optional>
+#include <string>
+
+MIOPEN_LIB_ENV_VAR(MIOPEN_ENABLE_HIPCONV_FAST)
+
 #if defined(MIOPEN_USE_HIPCONV) && MIOPEN_USE_HIPCONV
 
 #if MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK
@@ -206,6 +211,54 @@ TEST_P(GPU_PerfConfig_ConvHipConv_FP16, PickerDefaultMargin)
     EXPECT_EQ(std::find(picked.begin(), picked.end(), record), picked.end());
 }
 #endif // MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK
+
+// Cook-Toom configs require MIOPEN_ENABLE_HIPCONV_FAST.
+//
+// Without the variable, ConvHipConv offers none and rejects a perf-db record that names one. With
+// it set, cook_toom_f43 is the default config on this layer.
+TEST_P(GPU_PerfConfig_ConvHipConv_FP16, FastConvNeedsTheVariable)
+{
+    if(!IsHipConvSupportedByDevice(Gpu::gfx125X))
+        GTEST_SKIP();
+
+    constexpr auto type   = miopenHalf;
+    constexpr auto layout = miopenTensorNHWC;
+    // clang-format off
+    const auto test_case = TestCase{{type, layout, {1, 512, 8, 32}}, {type, layout, {192, 512, 7, 7}}, type, {{3, 3}, {1, 1}, {1, 1}}};
+    // clang-format on
+    const auto problem = test_case.GetProblemDescription(miopen::conv::Direction::Forward);
+
+    auto&& handle = get_handle();
+    auto ctx      = miopen::ExecutionContext{&handle};
+    problem.SetupFloats(ctx);
+    const auto solver = miopen::solver::conv::ConvHipConv{};
+
+    const auto is_fast = [](const std::string& record) {
+        return record.find(":cook_toom_f43") != std::string::npos;
+    };
+
+    std::string fast_record;
+    {
+        const ScopedEnvironment<bool> fast(MIOPEN_ENABLE_HIPCONV_FAST, true);
+        fast_record = solver.GetDefaultPerformanceConfig(ctx, problem).ToString();
+        ASSERT_TRUE(is_fast(fast_record)) << fast_record;
+    }
+
+    const ScopedEnvironment<bool> unset(MIOPEN_ENABLE_HIPCONV_FAST);
+    // Without the variable ConvHipConv need not apply: Cook-Toom can be the only kernel.
+    for(int index = 0; solver.IsApplicable(ctx, problem); ++index)
+    {
+        Config config;
+        config.index = index;
+        if(!solver.IsValidPerformanceConfig(ctx, problem, config))
+            break;
+        EXPECT_FALSE(is_fast(config.ToString())) << config.ToString();
+    }
+
+    Config stored;
+    ASSERT_TRUE(stored.Deserialize(fast_record));
+    EXPECT_FALSE(solver.IsValidPerformanceConfig(ctx, problem, stored)) << fast_record;
+}
 
 INSTANTIATE_TEST_SUITE_P(Standard, GPU_PerfConfig_ConvHipConv_FP16, ::testing::Values(0));
 
