@@ -284,7 +284,7 @@ __device__ void narrowRowsTask(const uint16_t* __restrict__ src,
     }
 }
 
-/// One transpose task's workgroup: the variant's shape and width (shape * 16 + width).
+/// One transpose task's workgroup: the variant's shape and width (prep::taskVariant).
 __device__ void transposeTask(const prep::Task& task, int32_t local, uint16_t* lds)
 {
     const auto* src = static_cast<const uint16_t*>(task.src);
@@ -297,43 +297,43 @@ __device__ void transposeTask(const prep::Task& task, int32_t local, uint16_t* l
     const int32_t zs = task.zcount;
     switch(task.variant)
     {
-    case 0 * 16 + 1:
+    case prep::taskVariant(Shape::TILE, 1):
         tileTask<1>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 0 * 16 + 2:
+    case prep::taskVariant(Shape::TILE, 2):
         tileTask<2>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 0 * 16 + 4:
+    case prep::taskVariant(Shape::TILE, 4):
         tileTask<4>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 0 * 16 + 8:
+    case prep::taskVariant(Shape::TILE, 8):
         tileTask<8>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 1 * 16 + 1:
+    case prep::taskVariant(Shape::NARROW_COLS, 1):
         narrowColsTask<1>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 1 * 16 + 2:
+    case prep::taskVariant(Shape::NARROW_COLS, 2):
         narrowColsTask<2>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 1 * 16 + 4:
+    case prep::taskVariant(Shape::NARROW_COLS, 4):
         narrowColsTask<4>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 1 * 16 + 8:
+    case prep::taskVariant(Shape::NARROW_COLS, 8):
         narrowColsTask<8>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 2 * 16 + 1:
+    case prep::taskVariant(Shape::NARROW_ROWS, 1):
         narrowRowsTask<1>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 2 * 16 + 2:
+    case prep::taskVariant(Shape::NARROW_ROWS, 2):
         narrowRowsTask<2>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 2 * 16 + 4:
+    case prep::taskVariant(Shape::NARROW_ROWS, 4):
         narrowRowsTask<4>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case 2 * 16 + 8:
+    case prep::taskVariant(Shape::NARROW_ROWS, 8):
         narrowRowsTask<8>(src, dst, b, r, c, x, z, zs, lds);
         break;
-    case prep::SHAPE_TILE_U * 16 + 8:
+    case prep::taskVariant(prep::SHAPE_TILE_U, 8):
         tileUTask<TILE>(src, dst, b, r, c, x, z, zs, lds);
         break;
     default:
@@ -422,13 +422,14 @@ extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS) ConvNchwPrep(p
         break;
     case prep::Kind::ZERO:
     {
+        static_assert(sizeof(uint4) == prep::ZERO_UNIT_BYTES, "ConvNchwPrep zero unit");
         auto* dst = static_cast<uint4*>(task.dst);
         const int64_t units = task.rows;
-        if((reinterpret_cast<uintptr_t>(task.dst) & 15) != 0)
+        if((reinterpret_cast<uintptr_t>(task.dst) & (prep::ZERO_UNIT_BYTES - 1)) != 0)
         {
             auto* bytes = static_cast<uint8_t*>(task.dst);
             for(int64_t i = static_cast<int64_t>(local) * prep::BLOCK_THREADS + tid;
-                i < units * 16 + task.cols;
+                i < units * prep::ZERO_UNIT_BYTES + task.cols;
                 i += static_cast<int64_t>(blocks) * prep::BLOCK_THREADS)
             {
                 bytes[i] = 0;
@@ -442,7 +443,7 @@ extern "C" __global__ void __launch_bounds__(prep::BLOCK_THREADS) ConvNchwPrep(p
         }
         if(local == 0 && tid < task.cols)
         {
-            static_cast<uint8_t*>(task.dst)[units * 16 + tid] = 0;
+            static_cast<uint8_t*>(task.dst)[units * prep::ZERO_UNIT_BYTES + tid] = 0;
         }
         break;
     }
