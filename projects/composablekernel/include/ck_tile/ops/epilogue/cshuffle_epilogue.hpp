@@ -7,6 +7,7 @@
 #include "ck_tile/host/concat.hpp"
 #include "ck_tile/ops/common/tensor_layout.hpp"
 #include "ck_tile/ops/elementwise/unary_element_wise_operation.hpp"
+#include "ck_tile/ops/epilogue/row_broadcast.hpp"
 #include "ck_tile/ops/gemm/warp/warp_gemm_dispatcher.hpp"
 
 #include <algorithm>
@@ -76,6 +77,12 @@ struct CShuffleEpilogueProblem
     static constexpr bool UseEightWaveLayout     = UseEightWaveLayout_;
     static_assert(NumDTensor == DsLayout::size(),
                   "The size of DsDataType and DsLayout should be the same");
+};
+
+/// Fuse a single row-major D with stride zero (an N-vector) in accumulator precision
+/// before the shuffle. GemmKernelMultiD checks the stride via kDsRowBroadcastMask.
+struct CShuffleRowBroadcast
+{
 };
 
 template <typename Problem_, typename Policy_ = void>
@@ -160,6 +167,15 @@ struct CShuffleEpilogue
     static constexpr index_t NumDTensor          = Problem::NumDTensor;
     static constexpr index_t MRepeat             = kMPerBlock / (MPerXdl * MWave);
     static constexpr index_t NRepeat             = kNPerBlock / (NPerXdl * NWave);
+
+    static constexpr bool kRowBroadcast          = std::is_same_v<Policy_, CShuffleRowBroadcast>;
+    static constexpr index_t kDsRowBroadcastMask = kRowBroadcast ? 1 : 0;
+    static constexpr bool SupportsSplitK         = !kRowBroadcast;
+    static constexpr index_t NumPostShuffleD     = kRowBroadcast ? 0 : NumDTensor;
+    static_assert(!kRowBroadcast ||
+                      (NumDTensor == 1 &&
+                       std::is_same_v<DsLayout, tuple<tensor_layout::gemm::RowMajor>>),
+                  "CShuffleRowBroadcast requires one row-major D");
 
     CDElementwise elfunc_;
 
@@ -732,7 +748,7 @@ struct CShuffleEpilogue
             move_tile_window(out_dram_window, {step.at(number<0>{}), step.at(number<1>{})});
 
             // move windows for each of the D matrices (inputs for element-wise)
-            static_for<0, NumDTensor, 1>{}([&](auto idx) {
+            static_for<0, NumPostShuffleD, 1>{}([&](auto idx) {
                 move_tile_window(d_dram_windows[idx], {step.at(number<0>{}), step.at(number<1>{})});
             });
         }
@@ -805,7 +821,7 @@ struct CShuffleEpilogue
             [&](auto idx) {
                 return make_tile_window(ds_dram_windows[idx], dram_tile_distribution);
             },
-            number<NumDTensor>{});
+            number<NumPostShuffleD>{});
 
         constexpr bool has_scales =
             !std::is_same_v<ScaleM, EmptyScale> && !std::is_same_v<ScaleN, EmptyScale>;
@@ -845,19 +861,45 @@ struct CShuffleEpilogue
         // If you add/remove barriers here, update GetBarrierCount() and RunBarrierStub().
         s_wait_tensorcnt_barrier();
 
+        const auto& acc = [&]() -> decltype(auto) {
+            if constexpr(kRowBroadcast)
+            {
+                static_assert(!has_scales, "CShuffleRowBroadcast does not support scaling");
+                const auto d = detail::load_row_broadcast_d<kNPerBlock>(
+                    ds_dram_windows[number<0>{}], o_acc_tile.get_tile_distribution());
+                auto fused =
+                    make_static_distributed_tensor<AccDataType>(o_acc_tile.get_tile_distribution());
+                constexpr auto spans = OAccTile::get_distributed_spans();
+                sweep_tile_span(spans[number<1>{}], [&](auto n) {
+                    const auto bias = type_convert<AccDataType>(d[make_tuple(n)]);
+                    sweep_tile_span(spans[number<0>{}], [&](auto m) {
+                        constexpr auto mn = make_tuple(m, n);
+                        elfunc_(fused(mn), o_acc_tile[mn], bias);
+                    });
+                });
+                return fused;
+            }
+            else
+                return o_acc_tile;
+        }();
+
         static_for<0, num_access, 1>{}([&](auto iAccess) {
             block_sync_lds();
-            slice_acc_tile<iAccess>(o_acc_tile, lds_tile);
+            slice_acc_tile<iAccess>(acc, lds_tile);
 
             const auto scaled_lds_tile =
                 scale_tile<iAccess>(lds_tile, scale_m_window, scale_n_window);
 
-            store_tile(in_lds_window, cast_tile<CShuffleDataType>(scaled_lds_tile));
+            if constexpr(kRowBroadcast)
+                store_tile(in_lds_window, cast_tile_pk<CShuffleDataType>(scaled_lds_tile));
+            else
+                store_tile(in_lds_window, cast_tile<CShuffleDataType>(scaled_lds_tile));
             block_sync_lds();
 
             auto c_out_tensor = load_tile(make_tile_window(out_lds_window, dram_tile_distribution));
 
-            apply_d_tensors(d_dram_windows, c_out_tensor);
+            if constexpr(!kRowBroadcast)
+                apply_d_tensors(d_dram_windows, c_out_tensor);
             store_to_dram(out_dram_window, cast_tile<ODataType>(c_out_tensor));
             move_windows<iAccess>(out_dram_window, d_dram_windows);
         });
