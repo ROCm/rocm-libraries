@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: MIT
 """Write the native-NCHW packs of a gfx950 or gfx942 conv AOT engine.
 
-The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
-transposing their operands around NHWC kernels. This tool adds rocKE's
+The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` and
+``hipkernel:Gfx942Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by transposing their
+operands around NHWC kernels. This tool adds rocKE's
 native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
 directory (beside ``<bundle>_nchw_transpose.kdp.json``), without touching any
 existing descriptor: the engine's KMD, UED, UDDs and every existing KDP stay
@@ -137,6 +138,16 @@ def read_labels(paths) -> list:
     return labels
 
 
+def target_arch(bundle: Path, requested=None) -> str:
+    """The arch the labels and KDPs of ``bundle`` are for: the ``<arch>_`` prefix
+    of its name. ``requested`` (``--arch``) must name the same arch: a pack built
+    for another arch would be served by this engine."""
+    arch = Path(bundle).resolve().name.split("_", 1)[0]
+    if requested is not None and requested != arch:
+        raise ValueError(f"--arch {requested} does not match the bundle's {arch}")
+    return arch
+
+
 def load_bundle(bundle: Path) -> dict:
     name = bundle.name
     read = lambda suffix: json.loads(
@@ -233,11 +244,14 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--arch",
         default=None,
-        help="target arch of the labels and the KDPs (default: the bundle name's "
-        "<arch>_ prefix, e.g. gfx942 for gfx942_conv_fwd_aot)",
+        help="target arch of the labels and the KDPs; must equal the bundle name's "
+        "<arch>_ prefix (the default), e.g. gfx942 for gfx942_conv_fwd_aot",
     )
     args = parser.parse_args(argv)
-    arch = args.arch or args.bundle.resolve().name.split("_", 1)[0]
+    try:
+        arch = target_arch(args.bundle, args.arch)
+    except ValueError as error:
+        parser.error(str(error))
 
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_nchw_native as native
