@@ -406,7 +406,7 @@ latency at 16 / 32 / 64 trials:
   seeds, the listed-pool table above 20, hence their different listed-TPE
   values.
 - In the last row with five warm pairs the ten warm starts filled the startup,
-  so `tpe_n_startup` 8 did not change it; the settings now reject that
+  so `tpe_n_startup` 8 did not change it; the settings reject that
   combination, and the sqrt schedule with the default `tpe_n_startup` runs the
   same startup trials.
 - The six shapes form about three landscapes, and five of them had a related
@@ -788,9 +788,9 @@ epilogues, persistent or not, `atomic`, `linear` and `tree` reductions.
 - Candidates per problem with the six budgets below: 1680 (480 kernels:
   `comp_tdm` 240, `comp_tdm_v2` 80, `comp_tdm_v3` 160; half persistent) when N
   is a multiple of 256, 1176 when it is a multiple of 128 only, 672 (`tdm`
-  epilogue only) otherwise. fp16 and bf16 in every layout, fp8 and bf8 in
-  `rcr`; fp8 and bf8 in the other layouts have no `comp_tdm_v3` kernel (1120,
-  784, 448).
+  epilogue only) otherwise. That holds for fp16 and bf16 in every layout and
+  for fp8 and bf8 in `rcr`; fp8 and bf8 in the other layouts have no
+  `comp_tdm_v3` kernel (1120, 784, 448).
 
 ```bash
 RUN="gemm_streamk/configs/gfx1250_tdm_config.json --variant gemm_streamk \
