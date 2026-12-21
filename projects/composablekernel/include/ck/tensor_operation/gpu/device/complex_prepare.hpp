@@ -30,6 +30,7 @@
 #include "ck/stream_config.hpp"
 #include "ck/host_utility/kernel_launch.hpp"
 #include "ck/utility/dtype_complex.hpp"
+#include "ck/utility/magic_division.hpp"
 
 namespace ck {
 namespace tensor_operation {
@@ -312,6 +313,19 @@ inline bool complex_prepare_plan_is_runnable(const ComplexPreparePlan& plan)
     return plan.total == 0 || plan.total == count;
 }
 
+// The divisors of the kernel's index code, prepared once on the host. The lengths are only known at
+// run time, and such a division takes tens of instructions on the device; MDiv2 makes it a
+// multiplication and a shift. It is exact for numbers below 2^31, and an item is always below
+// kComplexPrepareMaxTotal.
+struct ComplexPrepareDivisors
+{
+    MDiv2 by[ComplexPreparePlan::kMaxDims]; // the length of each mode; innermost: items in a line
+
+    __host__ __device__ index_t divide(index_t n, int d) const
+    {
+        return static_cast<index_t>(by[d].div(static_cast<std::uint32_t>(n)));
+    }
+};
 // The complex numbers the kernel loads and stores at once: 32 bytes, as two 16-byte loads.
 template <typename R>
 inline constexpr int kComplexPrepareWidth = sizeof(R) == 4 ? 4 : 2;
@@ -401,6 +415,7 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
                            complex_t<R>* p_y0,
                            complex_t<R>* p_y1,
                            const ComplexPreparePlan plan,
+                           const ComplexPrepareDivisors divisors,
                            const Op op)
 {
     using C                      = complex_t<R>;
@@ -413,7 +428,7 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
     {
         // (1) The line of this item, counted over all other modes, and the item's first
         //     number in it.
-        index_t line        = item / items_per_line;
+        index_t line        = divisors.divide(item, last);
         const index_t first = (item - line * items_per_line) * V;
         index_t x_offset    = first * plan.in[last];
         index_t y_offset    = first * plan.out[last];
@@ -422,7 +437,7 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
         //     takes what is left, without a division.
         for(int d = last - 1; d > 0; --d)
         {
-            const index_t rest  = line / plan.len[d];
+            const index_t rest  = divisors.divide(line, d);
             const index_t index = line - rest * plan.len[d];
             x_offset += index * plan.in[d];
             y_offset += index * plan.out[d];
@@ -527,6 +542,12 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     // One thread for each work item, in up to kMaxGrid blocks; with more items than that,
     // every thread takes several.
     const index_t num_items = plan.total / width;
+    ComplexPrepareDivisors divisors;
+    for(int d = 0; d < plan.nd; ++d)
+    {
+        const index_t length = d == plan.nd - 1 ? plan.len[d] / width : plan.len[d];
+        divisors.by[d]       = MDiv2(static_cast<std::uint32_t>(length));
+    }
     const dim3 grid(static_cast<unsigned>(std::min(kMaxGrid, (num_items + kBlock - 1) / kBlock)));
     const dim3 block(static_cast<unsigned>(kBlock));
 
@@ -541,6 +562,7 @@ void launch_complex_prepare(const StreamConfig& stream_config,
                            p_y0,
                            p_y1,
                            plan,
+                           divisors,
                            op);
 }
 
