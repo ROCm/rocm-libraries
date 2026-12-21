@@ -29,7 +29,10 @@
 //
 // Compile-time parameters (one set per variant): IO_DTYPE, FILTER_H/W,
 // PAD_H/W, STRIDE_H/W, DILATION_H/W, OUT_PER_LANE, ROW_CHUNK, WORKGROUP_SIZE,
-// LANE_ON_DILATION_GRID, PAIR_COLUMNS.
+// LANE_ON_DILATION_GRID, PAIR_COLUMNS, HAS_BIAS.
+//
+// HAS_BIAS adds bias[c] (one value per channel, IO_DTYPE) to every output before
+// it is stored; the kernel then takes the bias pointer after `output`.
 
 #ifndef IO_DTYPE
 #define IO_DTYPE __half
@@ -72,6 +75,9 @@
 #endif
 #ifndef PAIR_COLUMNS
 #define PAIR_COLUMNS 0
+#endif
+#ifndef HAS_BIAS
+#define HAS_BIAS 0
 #endif
 
 #include <hip/hip_bf16.h>
@@ -175,6 +181,37 @@ __device__ inline float to_float(float v)
     return v;
 }
 
+// The taps a lane keeps in registers for its whole tile, fp32 by default. The 1-D variant (one
+// filter row, 31 taps) needs every register up to the 144-VGPR occupancy step, and the bias
+// epilogue would push it over; its fp16 bias builds keep the taps as halves, widened inside the
+// FMA (v_fma_mix), which stays under the step. Elsewhere the halves cost more instructions than
+// the occupancy they gain.
+template <typename T>
+struct TapType
+{
+    using type = float;
+};
+#if HAS_BIAS && FILTER_H == 1
+template <>
+struct TapType<__half>
+{
+    using type = __half;
+};
+#endif
+using tap_t = TapType<IO_DTYPE>::type;
+
+__device__ inline tap_t to_tap(IO_DTYPE v)
+{
+    if constexpr(sizeof(tap_t) == sizeof(IO_DTYPE))
+    {
+        return v;
+    }
+    else
+    {
+        return to_float(v);
+    }
+}
+
 __device__ inline void from_float(float v, __half& d)
 {
     d = __float2half(v);
@@ -194,6 +231,9 @@ extern "C" __global__ void __launch_bounds__(WORKGROUP_SIZE)
     ConvFwdDepthwise2d(const IO_DTYPE* __restrict__ input, // [N, C, iH, iW]
                        const IO_DTYPE* __restrict__ weights, // [C, 1, FILTER_H, FILTER_W]
                        IO_DTYPE* __restrict__ output, // [N, C, oH, oW]
+#if HAS_BIAS
+                       const IO_DTYPE* __restrict__ bias, // [C]
+#endif
                        int N,
                        int C,
                        int iH,
@@ -228,14 +268,17 @@ extern "C" __global__ void __launch_bounds__(WORKGROUP_SIZE)
         const int oh0 = rt / kRowStep * kRowChunk * kRowStep + rt % kRowStep;
         const int iwb = ow0 * kStrideW - kPadW;
 
-        float taps[kFilterH][kFilterW];
+        tap_t taps[kFilterH][kFilterW];
         const IO_DTYPE* wptr = weights + static_cast<size_t>(c) * kWeightSize;
+#if HAS_BIAS
+        const float bv = to_float(bias[c]);
+#endif
 #pragma unroll
         for(int fh = 0; fh < kFilterH; ++fh)
         {
 #pragma unroll
             for(int fw = 0; fw < kFilterW; ++fw)
-                taps[fh][fw] = to_float(wptr[fh * kFilterW + fw]);
+                taps[fh][fw] = to_tap(wptr[fh * kFilterW + fw]);
         }
 
         const size_t image_in = static_cast<size_t>(nc) * iH * iW;
@@ -299,7 +342,7 @@ extern "C" __global__ void __launch_bounds__(WORKGROUP_SIZE)
                 {
 #pragma unroll
                     for(int fw = 0; fw < kFilterW; ++fw)
-                        acc[o] = fmaf(taps[fh][fw], win[slot][ColSlot(o, fw)], acc[o]);
+                        acc[o] = fmaf(to_float(taps[fh][fw]), win[slot][ColSlot(o, fw)], acc[o]);
                 }
             }
 
@@ -308,7 +351,12 @@ extern "C" __global__ void __launch_bounds__(WORKGROUP_SIZE)
             for(int o = 0; o < kOutPerLane; ++o)
             {
                 if(ow0 + o * kColStep < oW)
+                {
+#if HAS_BIAS
+                    acc[o] += bv;
+#endif
                     from_float(acc[o], out[o * kColStep]);
+                }
             }
 
             // Fetch the rows the lane's next output row gains: filter row fh of
@@ -354,14 +402,17 @@ extern "C" __global__ void __launch_bounds__(WORKGROUP_SIZE)
         const int oh0 = rt * kRowChunk;
         const int iwb = ow0 * kStrideW - kPadW;
 
-        float taps[kFilterH][kFilterW];
+        tap_t taps[kFilterH][kFilterW];
         const IO_DTYPE* wptr = weights + static_cast<size_t>(c) * kWeightSize;
+#if HAS_BIAS
+        const float bv = to_float(bias[c]);
+#endif
 #pragma unroll
         for(int fh = 0; fh < kFilterH; ++fh)
         {
 #pragma unroll
             for(int fw = 0; fw < kFilterW; ++fw)
-                taps[fh][fw] = to_float(wptr[fh * kFilterW + fw]);
+                taps[fh][fw] = to_tap(wptr[fh * kFilterW + fw]);
         }
 
         const size_t image_in = static_cast<size_t>(nc) * iH * iW;
@@ -429,8 +480,9 @@ extern "C" __global__ void __launch_bounds__(WORKGROUP_SIZE)
                 {
 #pragma unroll
                     for(int fw = 0; fw < kFilterW; ++fw)
-                        acc[o]
-                            = fmaf(taps[fh][fw], win[slot][o * kStrideW + fw * kDilationW], acc[o]);
+                        acc[o] = fmaf(to_float(taps[fh][fw]),
+                                      win[slot][o * kStrideW + fw * kDilationW],
+                                      acc[o]);
                 }
             }
 
@@ -439,7 +491,12 @@ extern "C" __global__ void __launch_bounds__(WORKGROUP_SIZE)
             for(int o = 0; o < kOutPerLane; ++o)
             {
                 if(ow0 + o < oW)
+                {
+#if HAS_BIAS
+                    acc[o] += bv;
+#endif
                     from_float(acc[o], out[o]);
+                }
             }
 
             // Fetch the rows the next output row gains. Row fh of that row is
