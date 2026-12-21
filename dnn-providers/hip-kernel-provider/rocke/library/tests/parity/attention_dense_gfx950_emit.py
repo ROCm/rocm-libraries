@@ -197,6 +197,12 @@ _CONFIGS = (
         scalar_dma_offset=True,
         **_PERSIST,
     ),  # 110: persistent ragged baked-shape scalar DMA rebase
+    # 111: the hipDNN catalog's shipping bias tile, and the only config that
+    # reaches HOIST_BIAS_LOADS (bias + runtime shape + D128 + 128/64 + iglp
+    # off). Every other bias row above either keeps the default 256 block_m or
+    # drops to D64, so without this row the cross-engine gate cannot see the
+    # grouped bias loads at all.
+    dict(block_m=128, block_n=64, **_BIAS),
 )
 
 

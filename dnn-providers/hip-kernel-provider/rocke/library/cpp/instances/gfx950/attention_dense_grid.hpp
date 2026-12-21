@@ -11,6 +11,9 @@ namespace rocke_dense_gfx950::grid
 {
 // Only N_SUB, D_TILES and KK_STEPS entries respectively are live.
 using Scores = std::array<std::array<V, 16>, max_block_n / 32>;
+// The four x4 bias loads of each N sub-tile, as issued by Grid::load_bias_x4:
+// [nsub][i0 / 4]. Only N_SUB rows are live, like Scores.
+using BiasVecs = std::array<std::array<V, 4>, max_block_n / 32>;
 using Acc = std::array<V, max_head_size / 32>;
 using Packs = std::array<V, max_block_n / 16>;
 
@@ -33,6 +36,11 @@ struct Grid
     LdsDmaDwords DMA_DWORDS;
     bool runtime_shape, causal, RAGGED, varlen, KV_FP8, WINDOW_EMPTY, EMPTY_ROWS;
     bool RAG_KBOUND, use_sinks, PV_FENCE, LAZY_RESCALE, USE_BIAS, STRIDED;
+    // BIAS_X4: the bias reads come as 16-byte loads rather than per-key scalars.
+    // HOIST_BIAS_LOADS: those loads are additionally issued as one group ahead of
+    // the QK step instead of where their arithmetic is. Mirrors the two flags of
+    // the same names in kernels/gfx950/attention_dense.py.
+    bool BIAS_X4, HOIST_BIAS_LOADS;
     double LAZY_THRESHOLD;
     Type dtype, kv_dtype;
 
@@ -80,7 +88,12 @@ struct Grid
     Scores do_qk(V kbuf);
     void do_mask(Scores&, V tile_idx, bool lower = false, bool upper = true);
     void do_kbound_mask(Scores&, V tile_idx);
-    void add_bias(Scores&, V tile_idx);
+    V bias_x4_tile_ptr(V tile_key0);
+    BiasVecs load_bias_x4(V tile_idx);
+    // ``vecs``, when given, are the bias loads the caller already issued for this
+    // tile with load_bias_x4 (the loop body, ahead of QK). Without them add_bias
+    // issues its own, as the prologue's tile 0 does.
+    void add_bias(Scores&, V tile_idx, const BiasVecs* vecs = nullptr);
     V p_exp(V s, V neg_m);
     std::tuple<V, V, V> softmax_max(const Scores&, V m);
     Packs relayout_p(const Scores&);
