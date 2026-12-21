@@ -1969,7 +1969,8 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
     // A one_split tiled instance stores (not adds) its fp32 dW: a later slice would
     // overwrite the earlier ones. A single-stage split-K instance rounds its 16-bit dW once
     // per split and per slice (usesPacked16BitAtomic): sliced batches are the long
-    // reductions where that drifts, so it is not sliced.
+    // reductions where that drifts, so it is not sliced. (A second guard: such a plan
+    // zeroes dW and adds into no workspace, so accumulatingWs below refuses it as well.)
     if(!images || (instance.direct && instance.direct->oneSplit)
        || (instance.implicit && usesPacked16BitAtomic(*instance.implicit)))
     {

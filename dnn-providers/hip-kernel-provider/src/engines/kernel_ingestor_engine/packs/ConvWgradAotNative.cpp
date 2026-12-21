@@ -1053,7 +1053,10 @@ const ConvWgradDispatchHandler& dispatchHandler()
 /// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
 /// 3x3 stride-1 dilation-1 ungrouped problems of any layout (an NCHW graph runs the same
 /// instances on its NHWC copies); every other serving instance is a candidate and the
-/// ranker chooses.
+/// ranker chooses. Scope and key read the matched problem, so a full-window graph (matchProblem's
+/// view) is keyed as the 1x1 problem it runs, and an entry of its 3x3 extents does not
+/// apply to it: the view runs other arithmetic (a 1x1 conv over C*H*W channels, reducing
+/// over N alone) than the 3x3 problems the table's entries were measured on.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
