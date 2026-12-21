@@ -258,7 +258,7 @@ develop's behaviour with the flag OFF:
 | HKP `IngestorPacks.hpp`, `IngestorPacks.cpp` | `ENGINE_ORDER_RULES` built through a variadic helper, with the same three rules OFF; jitKC packs and order rows under `#ifdef HIPDNN_ENGINE_JITKC` |
 | HKP tests | `TestKernelIngestorEngine` census and `TestContainer` schema pin, extended under `#ifdef HIPDNN_ENGINE_JITKC` |
 | Integration-test bundles | `jitkc:rmsnorm` support claims in two RMSNorm `support.json` sidecars; read only for that engine's lanes **[inference]** |
-| CI | the superbuild builds jitKC ON with its own test step; TheRock has an opt-in `enable_jitkc` dispatch input (D23); the pre-commit isolation hook |
+| CI | the superbuild builds jitKC ON with its own test step; TheRock's workflow is unchanged, and a jitKC-on TheRock run dispatches a throwaway test branch (D23); the pre-commit isolation hook |
 | Docs and metadata | this RFC, HKP docs, `environment-variables.rst`, `TESTING.md`, CODEOWNERS, AGENTS.md |
 
 These tables describe the branch; the check is `hkp_jitkc_isolation`, which fails when a mention of jitKC outside
@@ -503,7 +503,7 @@ the superbuild CI (`nogpu`, Linux and Windows; `slow` nightly) and by hand on GP
 | dev-optional | none | torch references, the emulator, mutation checks |
 
 - TheRock never builds jitKC's own tests; they run in the superbuild. Not yet built: tier labels on them.
-- A TheRock dispatch with the `enable_jitkc` input runs the jitKC suites of the installed
+- A TheRock dispatch of a jitKC-on test branch (D23) runs the jitKC suites of the installed
   `hip_kernel_provider_tests` in its tiers (D36).
 
 **Oracles by layer**
@@ -540,10 +540,10 @@ so the IDs below have gaps.
 | D8 | The worker is supervised, not a security sandbox | It contains crashes; it does not confine privileges |
 | D17 | The jkl semantics record defines jkl; every change is explained in its commit | jkl departs from Lua where Lua is nondeterministic (`pairs` order, string hashing), so Lua cannot be the reference |
 | D21 | No ties to FlyDSL | Keeps the landing independent |
-| D23 | The flag is OFF in every TheRock build and ON only in the superbuild CI | Strictly opt-in until accepted |
+| D23 | The flag is OFF in every TheRock build and ON only in the superbuild CI; a jitKC-on TheRock run dispatches a throwaway test branch that sets it through `extra_cmake_options` | Strictly opt-in until accepted; TheRock's shared workflow stays unchanged |
 | D24 | Generic engine registration, with no per-op flags | A new engine edits no shared file |
 | D32 | Test budgets are shared across HKP: comprehensive 60 min, full at release only | HKP is tested as one component |
-| D36 | GPU tests run on internal GPUs and opt-in TheRock dispatches until the flag is enabled, then in TheRock CI under HKP's tiers | The superbuild CI has no GPU; dispatches prove the CI path first |
+| D36 | GPU tests run on internal GPUs and TheRock dispatches of a jitKC-on test branch until the flag is enabled, then in TheRock CI under HKP's tiers | The superbuild CI has no GPU; dispatches prove the CI path first |
 | D43 | The core lives in HKP while it incubates, is separable, and is consumed through its CMake package; where it lives long term is decided later | Any other home now adds effort and wider product oversight during incubation; separability keeps the later move cheap |
 | D48 | Knob selection is hipDNN's (UHD, autotuning); jitKC compiles the chosen vector (§3.4) | Selection depends on the consumer's models and measurements |
 | D49 | A compile failure at plan build is accepted as a failure: the UKD declines and the failure is remembered for the process (§3.1); a transient-failure retry is future work | A bad candidate must not fail the plan or be recompiled per match |
@@ -566,7 +566,7 @@ and J1. Gate:
 - the test-signal rules hold, so nothing passes on a failure;
 - the superbuild CI jitKC steps are green on PR and nightly;
 - GPU runs of the test kernels and of `jitkc:rmsnorm`'s device suite and lanes are green on gfx942, gfx950 and
-  gfx1151 (internal runs, then opt-in TheRock dispatches; D36);
+  gfx1151 (internal runs, then TheRock dispatches of a jitKC-on test branch; D36);
 - with the flag OFF, the provider quick tests pass at the tip (N8);
 - licence and doc review, a deep review with no open blocking or important finding, and one landing PR.
 
@@ -591,7 +591,7 @@ Later phases, each with its own gate, are in the plan under "Longer term".
 | 3g | Packer kind registry with an opt-in `--enable-kind jitkc` | Optional: the packer knows the `jitkc` kind with a flag-OFF command line identical to develop's |
 | 3h | Plugin SDK extras: provider-declared adaptable kinds; a `knobs` field when L3 (run-time knob choice) needs one | A flag-OFF HKP drops `jitkc` UKDs at load |
 | 3i | Flag-OFF equivalence job (configure, build and package diff against `develop`) | N8 checked by CI; the isolation lint is in the landing |
-| 3j | (in the landing: the TheRock `enable_jitkc` input and `hkp_jitkc_register_lanes()`) | - |
+| 3j | (in the landing: `hkp_jitkc_register_lanes()`) | - |
 | 3k | Per-launch grid and a split of module load from kernel lookup (HKP `compilation/`) | Conv engines |
 | 3l | Plugin SDK concurrent prepare for benchmarking | Conv autotune compile time |
 | 3m | Numerical-note tolerance classes | Conv lanes |

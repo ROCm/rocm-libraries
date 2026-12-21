@@ -48,8 +48,8 @@ The MVP gates are test coverage and successful test runs, including `jitkc:rmsno
    skip counted as a pass ([testing strategy](../testing-strategy.md#rules)).
    - **Gate:** a review of the registered tests finds none that can pass without checking anything.
 3. **Superbuild CI.** The hipDNN superbuild CI builds jitKC in its Linux and Windows jobs and runs its `nogpu`
-   tests, with slow tests nightly. Every TheRock build has jitKC off; a dispatch of TheRock Multi-Arch CI with
-   `enable_jitkc` set builds it on for one run.
+   tests, with slow tests nightly. jitKC is OFF in every TheRock build; a jitKC-on TheRock run dispatches a
+   throwaway test branch (D23).
    - **Gate:** the jitKC steps are green on the landing PR and on the nightly.
 4. **GPU runs of the test kernels.** jitKC's `gpu`-labelled tests (C API, standard-library self-tests,
    `jitkc-tools run` on the test kernels, the kernel tree example) on each supported family.
@@ -98,7 +98,7 @@ The MVP gates are test coverage and successful test runs, including `jitkc:rmsno
 
 These follow the MVP. Each matters once jitKC is built on.
 
-1. **TheRock multi-arch build with jitKC on**, through a dispatch with `enable_jitkc` set.
+1. **TheRock multi-arch build with jitKC on**, through a dispatch of a throwaway test branch (D23).
    - **Gate:** the multi-arch build passes and each architecture's AOT catalog builds.
 2. **Packages with jitKC on.** The Linux and Windows wheels, and the tar.gz, deb and rpm packages.
    - **Gate:** each installs and runs a jitKC engine from the installed tree.

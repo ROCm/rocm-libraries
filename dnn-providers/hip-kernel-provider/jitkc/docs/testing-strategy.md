@@ -111,7 +111,7 @@ check (hook `hip-kernel-provider-jitkc-isolation`, CTest `hkp_jitkc_isolation`).
 | Superbuild PR (Linux gfx942 and Windows gfx1151 builds; no GPU) | `-L '^jitkc$' -L '^nogpu$' -LE '^slow$'`, in its own step | the `nogpu` `hkp_jitkc_*` tests in the jitKC step; the provider's category suites and the lanes in the `full` call; `hkp_jitkc_device_tests` (`gpu`) not selected |
 | Superbuild nightly | as PR, `slow` included | as PR |
 | TheRock (every PR, push and nightly) | not built: jitKC is OFF | not built |
-| TheRock dispatch with `enable_jitkc` | not built | `hip_kernel_provider_tests` with jitKC's host cases and `jitkc:rmsnorm`'s device suites (`Standard/` prefix, standard tier) |
+| TheRock dispatch of a jitKC-on test branch (D23) | not built | `hip_kernel_provider_tests` with jitKC's host cases and `jitkc:rmsnorm`'s device suites (`Standard/` prefix, standard tier) |
 
 - GPU tests of jitKC itself run on internal GPUs (gfx942, gfx950, gfx1151), one GPU per run, until a CI GPU lane
   exists (D36).

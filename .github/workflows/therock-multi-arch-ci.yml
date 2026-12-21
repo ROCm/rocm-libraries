@@ -80,10 +80,6 @@ on:
         type: boolean
         default: false
         description: "Build native Windows MSI packages and run install tests"
-      enable_jitkc:
-        type: boolean
-        default: false
-        description: "Build hip-kernel-provider with jitkc and its engines (THEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC=ON), so the hipkernelprovider GPU test jobs run the jitkc integration lanes"
 permissions:
   contents: read
   actions: read
@@ -250,13 +246,6 @@ jobs:
       repository: ROCm/TheRock
       ref: fc68693a10796fb8709664bff12932b028955c48 # 2026-12-19
       # Pass external repo info for stage-impact analysis.
-      #
-      # hip-kernel-provider builds with jitkc OFF (TheRock's default) on every
-      # pull_request, push and default workflow_dispatch run. The enable_jitkc
-      # dispatch input is the opt-in: it adds
-      # -DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC=ON to every build stage's
-      # configure, so the hipkernelprovider GPU test jobs run the jitkc
-      # integration lanes.
       external_repo: >-
         {
           "repository": "${{ github.repository }}",
@@ -266,7 +255,7 @@ jobs:
           "pr_number": ${{ github.event.pull_request.number || 'null' }},
           "event_name": "${{ github.event_name }}",
           "skip_ci_config": ".github/skip-ci-config.toml",
-          "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }}${{ inputs.enable_jitkc && ', "extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC=ON"' || '' }}
+          "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }}
         }
 
   linux_build_and_test:

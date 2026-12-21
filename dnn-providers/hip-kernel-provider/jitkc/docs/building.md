@@ -229,8 +229,8 @@ The hip kernel provider builds jitKC when configured with `-DHIPKERNELPROVIDER_E
 The provider ships `jitkc-worker` beside its plugin. See [hipDNN integration](hipdnn-integration.md).
 
 In CI, the hipDNN superbuild's Linux and Windows jobs build the provider with jitKC on and run jitKC's `nogpu`
-tests. Every TheRock build has it off; a dispatch of TheRock Multi-Arch CI with the `enable_jitkc` input set
-turns it on for that run.
+tests. jitKC is OFF in every TheRock build. A jitKC-on TheRock run uses a throwaway test branch whose only extra commit adds `"extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC=ON"` to the `external_repo` config in `therock-multi-arch-ci.yml`, then dispatches that branch. The recipe
+lives outside the repository.
 
 ## Build id
 

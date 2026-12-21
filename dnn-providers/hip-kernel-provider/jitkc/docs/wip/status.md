@@ -115,9 +115,11 @@ requests (convolution, the rest of normalization).
   which proves each run is emulated and never reaches a real GPU; tests can select a smaller case set there.
 - **CI flag.** The hipDNN superbuild CI builds jitKC (`-DHIPKERNELPROVIDER_ENABLE_JITKC=ON`) in its Linux and
   Windows jobs and runs its `nogpu` tests and any AOT verify checks, with slow tests nightly. Every TheRock build
-  has jitKC off: pull requests, pushes, the nightly, and a default dispatch of TheRock Multi-Arch CI, on Linux and
-  Windows. A dispatch of TheRock Multi-Arch CI with the `enable_jitkc` input set turns it on for that run, and the
-  run's hipkernelprovider test jobs then run the jitKC suites of `hip_kernel_provider_tests`, including
+  has jitKC off: pull requests, pushes, the nightly, and dispatches of TheRock Multi-Arch CI, on Linux and Windows.
+  A jitKC-on TheRock run uses a throwaway test branch whose only extra commit adds
+  `"extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC=ON"` to the `external_repo` config in
+  `therock-multi-arch-ci.yml`, then dispatches that branch; the recipe lives outside the repository. That run's
+  hipkernelprovider test jobs run the jitKC suites of `hip_kernel_provider_tests`, including
   `jitkc:rmsnorm`'s device suite from the standard tier.
 - **Prerequisite tests.** A missing prerequisite (Python and numpy, the LLVM tools, the HIP runtime, `jitkc-worker`,
   a GPU) is one failing CTest fixture setup; the tests that need it report as not run
