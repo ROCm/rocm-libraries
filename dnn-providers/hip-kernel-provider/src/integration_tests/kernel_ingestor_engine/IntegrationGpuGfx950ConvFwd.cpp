@@ -631,14 +631,15 @@ const std::vector<NativeFwdGraph>& nativeFwdGraphs()
 /// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
 /// in baked geometry share every knob, so pinning one on a graph it cannot serve would
 /// select its sibling.
-/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 576 terms
-/// (C/G * KH * KW), growing with its square root beyond. Outputs that cancel to near zero
+/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 144 terms
+/// (C/G * KH * KW), growing with its square root beyond (0.002 at 576 terms). Outputs that cancel to near zero
 /// over a long reduction keep the fp32 summation-order difference between the device
 /// (MFMA) and the reference, which every native kernel shows alike (about 0.002 at 4608
 /// terms), so a fixed 0.001 fails on the data rather than on the kernel.
 float absoluteTolerance(const ConvProblem& p)
 {
-    const auto terms = static_cast<float>(p.c / p.groups * p.y * p.x);
+    const int64_t channelsPerGroup = p.c / p.groups;
+    const auto terms = static_cast<float>(channelsPerGroup * p.y * p.x);
     return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
 }
 
@@ -869,6 +870,12 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
     }
     // The split-C pass into the workspace and its reduce ran at least once.
     EXPECT_GT(splitCExecutions, 0U) << "no split-C native kernel ran";
+    // A declined kernel is skipped, so a new engine refusal would only show as fewer
+    // kernels run: the native forward kernels of a dtype these graphs ran when last raised
+    // (281 of 436).
+    constexpr size_t MINIMUM_KERNELS_RUN = 281;
+    EXPECT_GE(covered.size(), MINIMUM_KERNELS_RUN)
+        << "fewer native NCHW kernels ran than the graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of "
               << natives.size() << " native NCHW kernels ran, " << executions
               << " pinned executions (" << splitCExecutions

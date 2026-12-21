@@ -6,8 +6,10 @@ The engines ``hipkernel:Gfx9{50,42}Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
 transposing every NCHW operand into an NHWC copy around their NHWC kernels.
 This module packages rocKE's native-NCHW direct kernels (the
 ``direct_nchw_*`` families of ``kernels/conv/direct_variants.py``) next to
-those plans: X, dY and Y stay NCHW, only the filter is re-staged per call (the
-engines' own NCHW transposes; see ``ConvNchwNativeGeometry.hpp``).
+those plans: X, dY and Y stay NCHW. The filter is re-staged per call (the
+engines' own NCHW transposes; see ``ConvNchwNativeGeometry.hpp``) unless the
+instance reads it as is (``w_kcyx``, or a layout that needs no transpose and no
+channel padding).
 
 One instance is one rocKE direct ``KernelIdentity``. Its descriptor carries the
 identity's label as ``instance_id``; the label is the whole build recipe, so

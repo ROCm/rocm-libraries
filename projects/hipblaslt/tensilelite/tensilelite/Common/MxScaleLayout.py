@@ -24,7 +24,7 @@ MXS_LDS_ALIGN_2D = 64
 
 def mxSegmentSplit(kernel: Mapping, tc: str) -> bool:
     """MXSA's two TDM pieces contain M halves in separate LDS segments."""
-    return (tc == "MXSA" and kernel.get("LDSSegmentInterleave") == 1
+    return (tc == "MXSA" and kernel.get("LDSSegmentInterleave") in (1, 2)
             and bool((kernel.get("LDSSegInterleaveOffsets") or {}).get("mxsSplitA")))
 
 

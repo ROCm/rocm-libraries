@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -382,14 +381,11 @@ inline Launch patchLaunch(const FwdInstance& s, const Problem& p, int64_t ho, in
     return launch;
 }
 
-/// The hardware launch limits: a grid of at most 2^32 - 1 work-items per axis and
-/// i32 kernargs.
+/// The hardware launch limits (conv_aot::gridFits): a block of [1, 1024] threads, grid x
+/// at most a 32-bit dispatch in work-items, y and z at most HIP_GRID_YZ_MAX.
 inline bool launchFits(const Launch& launch)
 {
-    constexpr int64_t MAX_ITEMS = std::numeric_limits<uint32_t>::max();
-    return launch.block >= 1 && launch.block <= 1024 && launch.grid[0] >= 1 && launch.grid[1] >= 1
-           && launch.grid[2] >= 1 && launch.grid[0] * launch.block <= MAX_ITEMS
-           && launch.grid[1] <= 65535 && launch.grid[2] <= 65535;
+    return conv_aot::gridFits(launch.grid, launch.block, conv_aot::MAX_DISPATCH_ITEMS);
 }
 
 } // namespace detail

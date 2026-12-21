@@ -15,7 +15,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -553,7 +552,14 @@ std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kern
     auto instance = native::parseDgradInstance(*label);
     if(!instance || instance->label.dtype != *dtype || instance->label.arch != target.arch)
     {
-        HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping native NCHW kernel " << *label);
+        HIPDNN_PLUGIN_LOG_WARN(
+            "ConvDgradAot: skipping native NCHW kernel "
+            << *label << ": "
+            << (!instance
+                    ? std::string("its label does not parse (an unknown knob or a malformed field)")
+                    : "its label names dtype " + instance->label.dtype + " / arch "
+                          + instance->label.arch + ", the kernel " + *dtype + " / "
+                          + std::string(target.arch)));
         return std::nullopt;
     }
     return instance;
@@ -1216,7 +1222,7 @@ void launchNativeDirect(compilation::IRunnableKernel& kernel,
     std::array<void*, 6 + std::tuple_size_v<native::DirectKernargs>> params{};
     for(size_t i = 0; i < 3; ++i)
     {
-        params[i] = &pointers[i];
+        params[i] = static_cast<void*>(&pointers[i]);
         params[3 + i] = &sizes[i];
     }
     for(size_t i = 0; i < args.size(); ++i)
@@ -1729,13 +1735,21 @@ private:
     const compilation::KpackKernelLoader& _loader;
 };
 
+/// The engine's one kernel loader on its module cache: the engine's own handler and the
+/// native-NCHW split-C pack's handler (Engine::nativeSplitCDispatchSymbol) share it.
+template <const Engine& E>
+const compilation::KpackKernelLoader& engineLoader()
+{
+    static const compilation::KpackKernelLoader s_loader(E.moduleCache());
+    return s_loader;
+}
+
 template <const Engine& E>
 const ConvDgradDispatchHandler<E>& dispatchHandler()
 {
     // The registries retain non-owning pointers; both dependencies live for the process,
     // including across provider handle destruction and recreation.
-    static const compilation::KpackKernelLoader s_loader(E.moduleCache());
-    static const ConvDgradDispatchHandler<E> s_handler(s_loader);
+    static const ConvDgradDispatchHandler<E> s_handler(engineLoader<E>());
     return s_handler;
 }
 
@@ -1765,20 +1779,11 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     return keep;
 }
 
-/// The native-NCHW split-C pack's handler (Engine::nativeSplitCDispatchSymbol), on the same
-/// module cache as dispatchHandler.
-template <const Engine& E>
-const compilation::KpackKernelLoader& nativeLoader()
-{
-    static const compilation::KpackKernelLoader s_loader(E.moduleCache());
-    return s_loader;
-}
-
 template <const Engine& E>
 const NativeDgradDispatchHandler<E>& nativeSplitCDispatchHandler()
 {
     static const NativeDgradDispatchHandler<E> s_handler(
-        nativeLoader<E>(), {NATIVE_CONV_LAUNCH, NATIVE_REDUCE_LAUNCH});
+        engineLoader<E>(), {NATIVE_CONV_LAUNCH, NATIVE_REDUCE_LAUNCH});
     return s_handler;
 }
 

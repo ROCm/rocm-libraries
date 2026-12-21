@@ -3,11 +3,9 @@
 
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdint>
-#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -86,9 +84,8 @@ inline std::optional<int64_t> parseInt(std::string_view text)
     {
         return std::nullopt;
     }
-    const auto* end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
-    if(result.ec != std::errc() || result.ptr != end)
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if(result.ec != std::errc() || result.ptr != text.data() + text.size())
     {
         return std::nullopt;
     }
@@ -119,10 +116,7 @@ inline bool parsePair(std::string_view token, char prefix, int64_t& a, int64_t& 
     return true;
 }
 
-inline int64_t ceilDiv(int64_t a, int64_t b)
-{
-    return (a + b - 1) / b;
-}
+using conv_aot::ceilDiv;
 
 } // namespace detail
 

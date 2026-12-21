@@ -114,3 +114,44 @@ def test_split_reduce_refusals(fwd, dgrad):
         "only a native forward kernel has a split-C reduction",
     )
     assert reason(fwd.replace("-gfx950-", "-gfx942-"))[0] is False
+
+
+def _first_split_label(variant: str) -> str:
+    """The first split-C label rocKE's direct grid enrolls for ``variant`` (fp16)."""
+    direction, rows = daj.DIRECT_NCHW_CAPABILITIES[variant]
+    for row in rows:
+        _, cell = daj._caps_jobs("gfx950", 64, variant, direction, row, "fp16")
+        for _, job in cell:
+            label = job.identity.label()
+            if "-split_c=" in label:
+                return label
+    raise LookupError(f"no split-C {variant} label in the grid")
+
+
+@pytest.mark.parametrize(
+    "variant",
+    sorted(v for algorithms in cn.NATIVE_ALGORITHMS.values() for v in algorithms),
+)
+def test_every_packaged_algorithm_has_a_packageable_grid_label(variant):
+    label = _first_label(variant)
+    for instance_id in (label, cn.mirror_label(label)):
+        assert cn.nchw_native_label_reason(instance_id) is None, instance_id
+        spec = cn.Gfx950ConvNchwNativeAotSpec(
+            instance_id=instance_id,
+            dtype=cn.KernelIdentity.from_label(instance_id).dtype_a,
+        )
+        assert cn.supports_gfx950_conv_nchw_native_aot(spec) == (True, "ok")
+
+
+@pytest.mark.parametrize("variant", ["direct_nchw_fwd", "direct_nchw_dgrad_fprop"])
+def test_a_split_c_instance_packages_its_reduction(variant):
+    label = _first_split_label(variant)
+    spec = cn.Gfx950ConvNchwNativeAotSpec(
+        instance_id=label, dtype=cn.KernelIdentity.from_label(label).dtype_a
+    )
+    assert spec.split_c > 1
+    assert cn.supports_gfx950_conv_nchw_native_aot(spec) == (True, "ok")
+    assert cn.supports_gfx950_conv_nchw_native_aot_split_reduce(spec) == (True, "ok")
+    reduce = cn.split_reduce_identity(spec)
+    assert reduce.algorithm == "direct_split_reduce"
+    assert reduce.dtype_a == spec.identity().dtype_a

@@ -10,6 +10,7 @@ C++ half against the engine's geometry headers with the host compiler (no HIP ne
 and asserts that the engines' C++ restatement matches rocKE on every (problem, label)
 pair: accept or decline, grid, block, kernargs, byte counts, workspace, staging."""
 
+import json
 import os
 import re
 import shutil
@@ -43,6 +44,40 @@ _SPLIT_UDD = {
     "dgrad": "gfx950_conv_dgrad_aot_nchw_split_c.udd.json",
 }
 _MIN_PAIRS = 1000
+
+
+def _tensor(uid, dims, dtype="half"):
+    strides = [dims[1] * dims[2] * dims[3], dims[2] * dims[3], dims[3], 1]
+    return {"uid": uid, "dims": dims, "strides": strides, "data_type": dtype}
+
+
+def _graph(direction, out_w=16):
+    """A one-node all-NCHW fp16 graph: 1 x 64 x 16 x 16, 64 filters 3x3 s1 p1; the
+    output (Y, or dY) is ``out_w`` wide (16 matches the convolution)."""
+    params = {
+        "pre_padding": [1, 1],
+        "post_padding": [1, 1],
+        "stride": [1, 1],
+        "dilation": [1, 1],
+    }
+    image, out, w = [1, 64, 16, 16], [1, 64, 16, out_w], [64, 64, 3, 3]
+    if direction == "fwd":
+        node = {
+            "type": "ConvolutionFwdAttributes",
+            "inputs": {"x_tensor_uid": 1, "w_tensor_uid": 2},
+            "outputs": {"y_tensor_uid": 3},
+            "parameters": params,
+        }
+        tensors = [_tensor(1, image), _tensor(2, w), _tensor(3, out)]
+    else:
+        node = {
+            "type": "ConvolutionBwdAttributes",
+            "inputs": {"dy_tensor_uid": 1, "w_tensor_uid": 2},
+            "outputs": {"dx_tensor_uid": 3},
+            "parameters": params,
+        }
+        tensors = [_tensor(1, out), _tensor(2, w), _tensor(3, image)]
+    return {"nodes": [node], "tensors": tensors}
 
 
 def _host_compiler():
@@ -105,11 +140,18 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
     capsys.readouterr()
     kdps = sorted((bundle / "artifacts").glob("*.kdp.json"))
     assert len(kdps) == 4
-    no_graphs = work / direction / "no_graphs"  # the harness takes a graph directory
-    no_graphs.mkdir()
+    # One small graph under the same file name in two directories (both keep their
+    # records), plus one whose output dims do not match the convolution (dropped).
+    graph_dirs = [work / direction / "graphs_a", work / direction / "graphs_b"]
+    for graph_dir in graph_dirs:
+        graph_dir.mkdir()
+        (graph_dir / "g.json").write_text(json.dumps(_graph(direction)))
+    (graph_dirs[0] / "bad.json").write_text(json.dumps(_graph(direction, out_w=15)))
     cases, python_records = work / f"{direction}.cases", work / f"{direction}.py.tsv"
     emit = [sys.executable, _HARNESS, "emit", "--rocke-root", _ROCKE]
-    emit += ["--direction", direction, "--graphs", no_graphs, "--synth"]
+    emit += ["--direction", direction, "--synth"]
+    for graph_dir in graph_dirs:
+        emit += ["--graphs", graph_dir]
     for kdp in kdps:
         emit += ["--kdp", kdp]
     emit += ["--cases", cases, "--records", python_records]
@@ -120,6 +162,10 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
         for n in re.search(r"pairs (\d+) accepted (\d+)", emitted.stdout).groups()
     )
     assert pairs >= _MIN_PAIRS and accepted > 0  # a vacuous input would prove nothing
+    records = python_records.read_text()
+    for graph_dir in graph_dirs:
+        assert str(graph_dir / "g.json") in records
+    assert "bad.json" not in records
 
     binary = work / f"harness_{direction}"
     build = _run(
@@ -135,3 +181,18 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
     assert compared.returncode == 0, compared.stdout
     assert f"pairs {pairs} " in compared.stdout
     assert f"python-accepted {accepted} mismatches 0" in compared.stdout
+
+
+@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+def test_a_malformed_case_line_is_an_error(direction, compiler, work):
+    binary = work / f"harness_malformed_{direction}"
+    build = _run(
+        *compiler, "-std=c++17", "-O0", f"-I{_SRC}", _CPP[direction], "-o", binary
+    )
+    assert build.returncode == 0, build.stderr
+    ran = subprocess.run(
+        [str(binary)], input="g.json\t1 2 3\tlabel\n", capture_output=True, text=True
+    )
+    assert ran.returncode == 1
+    assert "malformed case line" in ran.stderr
+    assert ran.stdout == ""
