@@ -147,6 +147,14 @@ ScalarCode<Tag> encodeScalarCode(Source value, const ScalarConversionOptions& op
     using Code = ScalarCode<Tag>;
     if constexpr (type == ScalarType::Boolean) {
         return Code{convertNativeScalar<bool>(value, options)};
+    } else if constexpr (isComplexSmallFloat(type)) {
+        using Component = ScalarTag<scalarComponentType(type)>;
+        if constexpr (isComplexScalar<Source>)
+            return {encodeScalarCode<Component>(value.real(), options),
+                    encodeScalarCode<Component>(value.imag(), options)};
+        else
+            return {encodeScalarCode<Component>(value, options),
+                    encodeScalarCode<Component>(Source{0}, options)};
     } else if constexpr (type == ScalarType::Int4 || type == ScalarType::UInt4) {
         if constexpr (isComplexScalar<Source>) {
             assert(value.imag() == 0);
@@ -207,6 +215,11 @@ Target decodeScalarCode(ScalarCode<Tag> code, const ScalarConversionOptions& opt
         return convertNativeScalar<Target>(static_cast<int8_t>((code ^ 8) - 8), options);
     else if constexpr (isSmallFloat(type))
         return convertNativeScalar<Target>(decodeSmallFloat<type>(code), options);
+    else if constexpr (isComplexSmallFloat(type))
+        return convertNativeScalar<Target>(
+            std::complex<float>{decodeSmallFloat<scalarComponentType(type)>(code.real),
+                                decodeSmallFloat<scalarComponentType(type)>(code.imag)},
+            options);
     else if constexpr (type == ScalarType::E8M0)
         return convertNativeScalar<Target>(decodeE8M0(code), options);
     else if constexpr (type == ScalarType::E8M0Zero)
@@ -284,19 +297,28 @@ void writeScalarCode(std::span<std::byte> storage, uint64_t bitOffset, ScalarCod
 //     Decoding returns infinity and NaN respectively. SaturateFinite instead
 //     encodes infinity as 0x7b, the largest finite value (57344).
 //
+// Complex FP16:
+//   ComplexFloat16: write 1.00048828125 - 2.0i to element 0.
+//     The real code becomes 0x3c00 (1.0): the real part is the tie 1 + 2^-11, which
+//     rounds to the even neighbor. The imaginary code, stored after it, becomes 0xc000.
+//
 // Storage holds a sequence of elements encoded as one ScalarType. Element i
 // occupies storage bits [i * storageBits, (i + 1) * storageBits), where bit b
 // is bit b % 8 of byte b / 8, counting from the least significant bit. A
 // packed element (Int4, UInt4, FP4 or FP6) can span two bytes; wider elements are
-// whole bytes in the host's byte order.
+// whole bytes in the host's byte order. A complex element holds its real
+// component and then its imaginary component, each in the host's byte order.
 // Concurrent writes to packed elements sharing a byte require synchronization.
 //
 // Integer destinations, including Int4 and UInt4, use the options'
 // integer rounding and overflow. A Boolean destination tests for nonzero,
 // float and double destinations use a static_cast, and complex values convert
 // by component; a real value gains a zero imaginary part. Encoding FP16, BF16,
-// narrower floating types and E8M0 scales uses the floating options. Every
-// floating type decodes exactly to double, and every one except Float64 to float.
+// narrower floating types and E8M0 scales, and each component of ComplexFloat16
+// and ComplexBFloat16, uses the floating options. Every floating type decodes
+// exactly to double, and every one except Float64 to float. Every complex type
+// decodes exactly to std::complex<double>, and every one except ComplexFloat64
+// to std::complex<float>.
 //
 // Decoding an encoded value returns the value after the selected conversions,
 // not necessarily the original input: FP4 maps 5.0 to 4.0 with the default

@@ -61,6 +61,10 @@ enum class ScalarType : uint16_t {
     BFloat16,
     Float32,
     Float64,
+    // Complex types store the real component, then the imaginary component, each encoded as
+    // the component type: Float16, BFloat16, Float32 or Float64 (see scalarComponentType).
+    ComplexFloat16,
+    ComplexBFloat16,
     ComplexFloat32,
     ComplexFloat64,
     Count,
@@ -132,8 +136,15 @@ constexpr ScalarTypeInfo getComplex(std::string_view name, ScalarTypeInfo compon
     component.storageBits *= 2;
     return component;
 }
+
+constexpr ScalarTypeInfo float16Info = getFloatingPoint("f16", 16, 5, 10, 15);
+constexpr ScalarTypeInfo bfloat16Info = getFloatingPoint("bf16", 16, 8, 7, 127);
+constexpr ScalarTypeInfo float32Info = getFloatingPoint("f32", 32, 8, 23, 127);
+constexpr ScalarTypeInfo float64Info = getFloatingPoint("f64", 64, 11, 52, 1023);
 }  // namespace detail
 
+// Complex names follow NumPy where it has the type (c64 and c128); the others prefix the
+// component name with c.
 inline constexpr std::array<ScalarTypeInfo, scalarTypeCount> scalarTypeInfos{{
     {"bool", ScalarCategory::Boolean, 8, 0, 0, 0, false, false, false},
     detail::getSignedInteger("i4", 4),
@@ -161,12 +172,14 @@ inline constexpr std::array<ScalarTypeInfo, scalarTypeCount> scalarTypeInfos{{
     detail::getFloatingPoint("e8m0", 8, 8, 0, 127, {.isSigned = false, .supportsInfinity = false}),
     detail::getFloatingPoint("e8m0_zero", 8, 8, 0, 127,
                              {.isSigned = false, .supportsInfinity = false}),
-    detail::getFloatingPoint("f16", 16, 5, 10, 15),
-    detail::getFloatingPoint("bf16", 16, 8, 7, 127),
-    detail::getFloatingPoint("f32", 32, 8, 23, 127),
-    detail::getFloatingPoint("f64", 64, 11, 52, 1023),
-    detail::getComplex("c64", detail::getFloatingPoint("f32", 32, 8, 23, 127)),
-    detail::getComplex("c128", detail::getFloatingPoint("f64", 64, 11, 52, 1023)),
+    detail::float16Info,
+    detail::bfloat16Info,
+    detail::float32Info,
+    detail::float64Info,
+    detail::getComplex("cf16", detail::float16Info),
+    detail::getComplex("cbf16", detail::bfloat16Info),
+    detail::getComplex("c64", detail::float32Info),
+    detail::getComplex("c128", detail::float64Info),
 }};
 
 // The caller must supply a concrete scalar type, including in release builds.
@@ -177,6 +190,23 @@ inline constexpr const ScalarTypeInfo& scalarTypeInfo(ScalarType type) {
 
 inline constexpr std::string_view scalarTypeName(ScalarType type) {
     return scalarTypeInfo(type).name;
+}
+
+// The type of each real component: Float16, BFloat16, Float32 or Float64 for the complex type
+// with that component, and the type itself for every type that is not complex.
+inline constexpr ScalarType scalarComponentType(ScalarType type) {
+    switch (type) {
+        case ScalarType::ComplexFloat16:
+            return ScalarType::Float16;
+        case ScalarType::ComplexBFloat16:
+            return ScalarType::BFloat16;
+        case ScalarType::ComplexFloat32:
+            return ScalarType::Float32;
+        case ScalarType::ComplexFloat64:
+            return ScalarType::Float64;
+        default:
+            return type;
+    }
 }
 
 namespace detail {
@@ -252,8 +282,19 @@ inline constexpr ScalarType nativeScalarType =
     detail::NativeScalarType<std::remove_cvref_t<T>>::value;
 
 namespace detail {
+// One encoded ComplexFloat16 or ComplexBFloat16 element: the real component's 16-bit code,
+// then the imaginary component's.
+struct ComplexCode16 {
+    uint16_t real;
+    uint16_t imag;
+
+    friend constexpr bool operator==(const ComplexCode16&, const ComplexCode16&) = default;
+};
+static_assert(sizeof(ComplexCode16) == 4 && alignof(ComplexCode16) == 2);
+
 // The C++ type that holds one encoded value of Type. Signed integers, float,
-// double and complex values use their native type. Every other whole-byte
+// double, ComplexFloat32 and ComplexFloat64 values use their native type, and
+// ComplexFloat16 and ComplexBFloat16 use ComplexCode16. Every other whole-byte
 // encoding, including bool, half, bfloat16 and the 8-bit floating-point and
 // scale formats, uses an unsigned integer of the same width. If the storage
 // width is not divisible by 8 bits, ScalarTag::Storage is void: elements must
@@ -275,6 +316,9 @@ constexpr auto scalarStorageIdentity() {
         return std::type_identity<float>{};
     } else if constexpr (Type == ScalarType::Float64) {
         return std::type_identity<double>{};
+    } else if constexpr (Type == ScalarType::ComplexFloat16 ||
+                         Type == ScalarType::ComplexBFloat16) {
+        return std::type_identity<ComplexCode16>{};
     } else if constexpr (Type == ScalarType::ComplexFloat32) {
         return std::type_identity<std::complex<float>>{};
     } else if constexpr (Type == ScalarType::ComplexFloat64) {
@@ -365,6 +409,10 @@ decltype(auto) visitScalarType(ScalarType type, Visitor&& visitor, Args&&... arg
             return dispatch.template operator()<ScalarType::Float32>();
         case ScalarType::Float64:
             return dispatch.template operator()<ScalarType::Float64>();
+        case ScalarType::ComplexFloat16:
+            return dispatch.template operator()<ScalarType::ComplexFloat16>();
+        case ScalarType::ComplexBFloat16:
+            return dispatch.template operator()<ScalarType::ComplexBFloat16>();
         case ScalarType::ComplexFloat32:
             return dispatch.template operator()<ScalarType::ComplexFloat32>();
         case ScalarType::ComplexFloat64:

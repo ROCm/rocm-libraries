@@ -40,8 +40,9 @@ TEST(ScalarUlp, EncodedDistanceAtZeroAndSubnormal) {
 
 TEST(ScalarUlp, SmallFloatEncodings) {
     using namespace roc::hostnumerics;
-    for (const ScalarType type :
-         {ScalarType::Float16, ScalarType::BFloat16, ScalarType::Float4E2M1}) {
+    // Complex FP16 and BF16 distances use the encoding of their components.
+    for (const ScalarType type : {ScalarType::Float16, ScalarType::BFloat16, ScalarType::Float4E2M1,
+                                  ScalarType::ComplexFloat16, ScalarType::ComplexBFloat16}) {
         const double midpoint = 1.0 + std::ldexp(0.5, -ulpMantissaBits(type));
         EXPECT_EQ(encodedUlpDistance(midpoint, std::nextafter(midpoint, 2.0), type), 1.0)
             << scalarTypeName(type);

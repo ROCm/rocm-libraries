@@ -120,6 +120,13 @@ TEST(ScalarStorage, HeaderExamples) {
     encodeScalar(ScalarType::Float8E5M2, storage, 0, infinity, saturate);
     EXPECT_EQ(byteAt(storage, 0), 0x7b);
     EXPECT_EQ(decodeScalar<double>(ScalarType::Float8E5M2, storage, 0, options), 57344.0);
+
+    std::array<std::byte, 4> complex{};
+    encodeScalar(ScalarType::ComplexFloat16, complex, 0, std::complex<double>{1.00048828125, -2.0},
+                 options);
+    std::array<uint16_t, 2> codes;
+    std::memcpy(codes.data(), complex.data(), sizeof(codes));
+    EXPECT_EQ(codes, (std::array<uint16_t, 2>{0x3c00, 0xc000}));
 }
 
 TEST(ScalarStorageDeathTest, AssertsValidTypeAndStorageBounds) {
@@ -282,9 +289,65 @@ TEST(ScalarStorageDeathTest, AssertsRealConversionOfComplexValues) {
         "");
     EXPECT_DEATH(encodeScalar(ScalarType::Int4, storage, 0, std::complex<float>{1, 1}, options),
                  "");
+    std::array<std::byte, 4> complex{};
+    encodeScalar(ScalarType::ComplexFloat16, complex, 0, std::complex<float>{1, 1}, options);
+    EXPECT_DEATH((void)decodeScalar<float>(ScalarType::ComplexFloat16, complex, 0, options), "");
 #else
     GTEST_SKIP() << "Input requirements are checked only when assertions are enabled.";
 #endif
+}
+
+// Each component of ComplexFloat16 and ComplexBFloat16 is encoded as Float16 or BFloat16 is,
+// with the same floating options.
+TEST(ScalarStorage, ComplexLowPrecisionComponents) {
+    using enum ScalarType;
+    using Codes = std::array<uint16_t, 2>;
+    const ScalarConversionOptions defaults{NearestEven, Saturate};
+    ScalarConversionOptions direct = defaults;
+    direct.floatingSourcePrecision = FloatingSourcePrecision::Direct;
+    ScalarConversionOptions saturate = defaults;
+    saturate.floatingOverflow = FloatingOverflow::SaturateFinite;
+    ScalarConversionOptions truncate = defaults;
+    truncate.bfloat16Rounding = FloatingRounding::TowardZero;
+    const double infinity = std::numeric_limits<double>::infinity();
+
+    std::array<std::byte, 8> storage{};
+    // Writes element 1 and returns its real and imaginary codes.
+    const auto encode = [&](ScalarType type, auto value, const ScalarConversionOptions& options) {
+        encodeScalar(type, storage, 1, value, options);
+        Codes codes;
+        std::memcpy(codes.data(), storage.data() + 4, sizeof(codes));
+        return codes;
+    };
+    const double aboveTie = 1.0 + 0x1p-11 + 0x1p-30;
+    EXPECT_EQ(encode(ComplexFloat16, std::complex<double>{aboveTie, -aboveTie}, defaults),
+              (Codes{0x3c00, 0xbc00}));
+    EXPECT_EQ(encode(ComplexFloat16, std::complex<double>{aboveTie, -aboveTie}, direct),
+              (Codes{0x3c01, 0xbc01}));
+    EXPECT_EQ(encode(ComplexFloat16, std::complex<double>{65520.0, -infinity}, defaults),
+              (Codes{0x7c00, 0xfc00}));
+    EXPECT_EQ(encode(ComplexFloat16, std::complex<double>{65520.0, -infinity}, saturate),
+              (Codes{0x7bff, 0xfbff}));
+    EXPECT_EQ(encode(ComplexBFloat16, std::complex<float>{1.005859375f, -1.005859375f}, defaults),
+              (Codes{0x3f81, 0xbf81}));
+    EXPECT_EQ(encode(ComplexBFloat16, std::complex<float>{1.005859375f, -1.005859375f}, truncate),
+              (Codes{0x3f80, 0xbf80}));
+    EXPECT_EQ(encode(ComplexBFloat16,
+                     std::complex<float>{std::numeric_limits<float>::quiet_NaN(), 2.0f}, truncate),
+              (Codes{0xffc1, 0x4000}));
+    // A real value gains a zero imaginary part.
+    EXPECT_EQ(encode(ComplexFloat16, int32_t{-3}, defaults), (Codes{0xc200, 0x0000}));
+    // Writing element 1 leaves element 0 unchanged.
+    EXPECT_EQ(byteAt(storage, 0) | byteAt(storage, 1) | byteAt(storage, 2) | byteAt(storage, 3), 0);
+
+    // Decoding is exact, including the smallest subnormal and the largest finite BF16 values.
+    const std::complex<double> extremes{0x1p-133, -0x1.fep127};
+    encodeScalar(ComplexBFloat16, storage, 0, extremes, defaults);
+    EXPECT_EQ(decodeScalar<std::complex<double>>(ComplexBFloat16, storage, 0, defaults), extremes);
+    EXPECT_EQ(decodeScalar<std::complex<float>>(ComplexBFloat16, storage, 0, defaults),
+              std::complex<float>(extremes));
+    // A zero imaginary part decodes to a real destination.
+    EXPECT_EQ(decodeScalar<int32_t>(ComplexFloat16, storage, 1, defaults), -3);
 }
 
 TEST(ScalarStorage, FloatingEncodingOptions) {

@@ -53,6 +53,9 @@ _ML_TYPES = {
 _DECODED_DTYPES = {scalar_type: name for name, scalar_type in _NATIVE_TYPES.items()}
 _DECODED_DTYPES[ScalarType.Int4] = "int8"
 _DECODED_DTYPES[ScalarType.UInt4] = "uint8"
+# NumPy has no complex type with 16-bit components; complex64 holds every value exactly.
+_DECODED_DTYPES[ScalarType.ComplexFloat16] = "complex64"
+_DECODED_DTYPES[ScalarType.ComplexBFloat16] = "complex64"
 
 
 def default_decoded_dtype(scalar_type: ScalarType) -> np.dtype:
@@ -170,7 +173,8 @@ def decode_to_numpy(tensor: Tensor, dtype: DTypeLike | None = None) -> np.ndarra
     """Copy logical values into an independent ndarray in C order.
 
     dtype selects the decoded output container. By default native types retain
-    their dtype, Int4 uses int8, UInt4 uses uint8 and custom floating formats use float32.
+    their dtype, Int4 uses int8, UInt4 uses uint8, custom floating formats use float32,
+    and ComplexFloat16 and ComplexBFloat16 use complex64.
     tensor.storage exposes the original encoded backing bytes.
     """
     import numpy as np
