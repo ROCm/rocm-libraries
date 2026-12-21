@@ -1913,6 +1913,60 @@ namespace
                   HIPBLAS_STATUS_SUCCESS);
     }
 
+    void runInt8LargeBatchStride(int64_t strideBC)
+    {
+        constexpr int64_t n        = 16;
+        constexpr int64_t elems    = n * n;
+        constexpr int64_t strideA  = elems;
+        const size_t      spanBC   = static_cast<size_t>(strideBC) + elems;
+        const size_t      required = 2 * spanBC + (size_t(1) << 28);
+
+        size_t freeBytes  = 0;
+        size_t totalBytes = 0;
+        ASSERT_EQ(hipMemGetInfo(&freeBytes, &totalBytes), hipSuccess);
+        if(freeBytes < required)
+        {
+            GTEST_SKIP() << "needs " << required << " free device bytes, have " << freeBytes;
+        }
+
+        DeviceBuffer dA, dB, dC;
+        ASSERT_EQ(hipMalloc(&dA.ptr, 2 * strideA), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dB.ptr, spanBC), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dC.ptr, spanBC), hipSuccess);
+
+        auto* pB = static_cast<int8_t*>(dB.ptr);
+        auto* pC = static_cast<int8_t*>(dC.ptr);
+        ASSERT_EQ(hipMemset(dA.ptr, 1, strideA), hipSuccess);
+        ASSERT_EQ(hipMemset(static_cast<int8_t*>(dA.ptr) + strideA, 2, strideA), hipSuccess);
+        ASSERT_EQ(hipMemset(pB, 3, elems), hipSuccess);
+        ASSERT_EQ(hipMemset(pB + strideBC, 4, elems), hipSuccess);
+        ASSERT_EQ(hipMemset(pC, 0x7F, elems), hipSuccess);
+        ASSERT_EQ(hipMemset(pC + strideBC, 0x7F, elems), hipSuccess);
+
+        LargeStrideLayouts l;
+        ASSERT_EQ(hipblasLtMatrixTransformDescCreate(&l.desc, HIP_R_32F), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.a, HIP_R_8I, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.b, HIP_R_8I, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.c, HIP_R_8I, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        setLayoutBatch(l.a, 2, strideA);
+        setLayoutBatch(l.b, 2, strideBC);
+        setLayoutBatch(l.c, 2, strideBC);
+        ASSERT_EQ(hipblasLtCreate(&l.handle), HIPBLAS_STATUS_SUCCESS);
+
+        float      alpha  = 1;
+        float      beta   = 1;
+        const auto status = hipblasLtMatrixTransform(
+            l.handle, l.desc, &alpha, dA.ptr, l.a, &beta, dB.ptr, l.b, dC.ptr, l.c, nullptr);
+        ASSERT_EQ(status, HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        std::vector<int8_t> c0(elems), c1(elems);
+        ASSERT_EQ(hipMemcpy(c0.data(), pC, elems, hipMemcpyDeviceToHost), hipSuccess);
+        ASSERT_EQ(hipMemcpy(c1.data(), pC + strideBC, elems, hipMemcpyDeviceToHost), hipSuccess);
+        EXPECT_TRUE(std::all_of(c0.begin(), c0.end(), [](int8_t v) { return v == 4; }));
+        EXPECT_TRUE(std::all_of(c1.begin(), c1.end(), [](int8_t v) { return v == 6; }));
+    }
+
     void runBatchMismatch(bool    nullAPointer,
                           int32_t batchA,
                           int32_t batchB,
@@ -1997,6 +2051,16 @@ namespace
         ASSERT_EQ(hipMemcpy(hC.data(), dC.ptr, bytes, hipMemcpyDeviceToHost), hipSuccess);
         EXPECT_TRUE(std::all_of(hC.begin(), hC.end(), [](unsigned char v) { return v == 0x7F; }));
     }
+}
+
+TEST(MatrixTransformTest, LargeBatchStride_Int8_Exactly4G)
+{
+    runInt8LargeBatchStride(int64_t(1) << 32);
+}
+
+TEST(MatrixTransformTest, LargeBatchStride_Int8_Over4G)
+{
+    runInt8LargeBatchStride((int64_t(1) << 32) + 256);
 }
 
 TEST(MatrixTransformTest, BatchMismatch_NullAWithOneBatchAdesc)

@@ -156,9 +156,9 @@ namespace
                                      uint32_t           ldB,
                                      uint32_t           ldC,
                                      uint32_t           batchSize,
-                                     uint32_t           batchStrideA,
-                                     uint32_t           batchStrideB,
-                                     uint32_t           batchStrideC,
+                                     int64_t            batchStrideA,
+                                     int64_t            batchStrideB,
+                                     int64_t            batchStrideC,
                                      bool               transA,
                                      bool               transB,
                                      hipStream_t        stream,
@@ -258,9 +258,9 @@ namespace
         uint32_t           ldB,                                                                 \
         uint32_t           ldC,                                                                 \
         uint32_t           batchSize,                                                           \
-        uint32_t           batchStrideA,                                                        \
-        uint32_t           batchStrideB,                                                        \
-        uint32_t           batchStrideC,                                                        \
+        int64_t            batchStrideA,                                                        \
+        int64_t            batchStrideB,                                                        \
+        int64_t            batchStrideC,                                                        \
         bool               opA,                                                                 \
         bool               opB,                                                                 \
         hipStream_t        stream,                                                              \
@@ -310,9 +310,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStrideA,                                                    \
-            uint32_t           batchStrideB,                                                    \
-            uint32_t           batchStrideC,                                                    \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -363,9 +363,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStrideA,                                                    \
-            uint32_t           batchStrideB,                                                    \
-            uint32_t           batchStrideC,                                                    \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -416,9 +416,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStrideA,                                                    \
-            uint32_t           batchStrideB,                                                    \
-            uint32_t           batchStrideC,                                                    \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -469,9 +469,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStrideA,                                                    \
-            uint32_t           batchStrideB,                                                    \
-            uint32_t           batchStrideC,                                                    \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -522,9 +522,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStrideA,                                                    \
-            uint32_t           batchStrideB,                                                    \
-            uint32_t           batchStrideC,                                                    \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -575,9 +575,9 @@ namespace
             uint32_t           ldB,                                                             \
             uint32_t           ldC,                                                             \
             uint32_t           batchSize,                                                       \
-            uint32_t           batchStrideA,                                                    \
-            uint32_t           batchStrideB,                                                    \
-            uint32_t           batchStrideC,                                                    \
+            int64_t            batchStrideA,                                                    \
+            int64_t            batchStrideB,                                                    \
+            int64_t            batchStrideC,                                                    \
             bool               opA,                                                             \
             bool               opB,                                                             \
             hipStream_t        stream,                                                          \
@@ -629,9 +629,9 @@ namespace
                uint32_t           ldB,                                                          \
                uint32_t           ldC,                                                          \
                uint32_t           batchSize,                                                    \
-               uint32_t           batchStrideA,                                                 \
-               uint32_t           batchStrideB,                                                 \
-               uint32_t           batchStrideC,                                                 \
+               int64_t            batchStrideA,                                                 \
+               int64_t            batchStrideB,                                                 \
+               int64_t            batchStrideC,                                                 \
                bool               opA,                                                          \
                bool               opB,                                                          \
                hipStream_t        stream,                                                       \
@@ -684,9 +684,9 @@ namespace
                                                              uint32_t,
                                                              uint32_t,
                                                              uint32_t,
-                                                             uint32_t,
-                                                             uint32_t,
-                                                             uint32_t,
+                                                             int64_t,
+                                                             int64_t,
+                                                             int64_t,
                                                              bool,
                                                              bool,
                                                              hipStream_t,
