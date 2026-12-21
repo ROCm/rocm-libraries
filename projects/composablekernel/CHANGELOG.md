@@ -6,6 +6,7 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 
 ### Added
 
+* Added the `tile_example_gemm_bias_relu_gfx1250` CK Tile example. It uses wave32 WMMA and a two-slot TDM pipeline to fuse BF16 GEMM, column bias and ReLU with one final rounding.
 * Added the `CShuffleRowBroadcast` policy for CK Tile multi-D GEMM. The `tile_example_gemm_bias_relu` example applies a per-column bias and ReLU to FP32 accumulators before rounding once to BF16. On gfx950, `--prepack-w` optionally packs reusable weights once.
 * Added batched GEMM to CK Tile GEMM Stream-K: `StreamKHostArgs` takes a batch count and A, B and C batch strides, and the data-parallel and Stream-K work, persistent or not, is shared over the output tiles of all batches with every reduction strategy.
 * Added the gfx1250 comp_tdm_v3 pipeline to CK Tile batched GEMM, in the CK Tile dispatcher and the Tile Engine.
