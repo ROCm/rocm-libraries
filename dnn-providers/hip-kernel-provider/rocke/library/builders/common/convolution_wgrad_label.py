@@ -102,10 +102,14 @@ def label_identities(label: str):
     if full.arch != _ARCH or full.algorithm not in LABEL_ALGORITHMS:
         raise ValueError(f"not a gfx950 label-carried wgrad identity: {label}")
     knobs = json.loads(full.knobs) if full.knobs else {}
-    if full.algorithm != _cbf.DIRECT_VARIANT_WGRAD_TILED and set(knobs) & set(LABEL_CARRIED):
+    if full.algorithm != _cbf.DIRECT_VARIANT_WGRAD_TILED and set(knobs) & set(
+        LABEL_CARRIED
+    ):
         raise ValueError(f"{full.algorithm} takes no {sorted(LABEL_CARRIED)}")
     base_knobs = {k: v for k, v in knobs.items() if k not in LABEL_CARRIED}
-    base = dataclasses.replace(full, knobs=json.dumps(base_knobs, sort_keys=True) if base_knobs else "")
+    base = dataclasses.replace(
+        full, knobs=json.dumps(base_knobs, sort_keys=True) if base_knobs else ""
+    )
     if base.label().split("-wave")[0] != _strip(label).split("-wave")[0]:
         # The knobs JSON spelling must round-trip (kernel_label encodes sorted keys).
         base = _identity(_strip(label))
@@ -133,9 +137,11 @@ def base_spec(label: str, dtype: str | None = None) -> _cbf.Gfx950ConvWgradAotSp
     _full, base = label_identities(label)
     fields = _cbf.aot_wgrad_direct_instance_fields(base)
     spec = _cbf.Gfx950ConvWgradAotSpec(
-        dtype=dtype or base.dtype_a, instance_id="0" * 40, wave_size=base.wave_size, **{
-            k: v for k, v in fields.items()
-        }, **_cbf._DIRECT_PLACEHOLDERS
+        dtype=dtype or base.dtype_a,
+        instance_id="0" * 40,
+        wave_size=base.wave_size,
+        **{k: v for k, v in fields.items()},
+        **_cbf._DIRECT_PLACEHOLDERS,
     )
     return dataclasses.replace(spec, instance_id=spec.to_identity().stable_hash())
 
@@ -148,13 +154,17 @@ def label_spec(label: str, ordinal: int) -> _cbf.Gfx950ConvWgradAotSpec:
 def slab_fold_label(dtype: str, slices: int, flavor: str) -> str:
     from kernels.conv.direct_aot_jobs import wgrad_slab_fold_identity
 
-    return wgrad_slab_fold_identity(_ARCH, 64, dtype, slices, dtype, llvm_flavor=flavor).label()
+    return wgrad_slab_fold_identity(
+        _ARCH, 64, dtype, slices, dtype, llvm_flavor=flavor
+    ).label()
 
 
 def kernel_symbol(spec: _cbf.Gfx950ConvWgradAotSpec) -> str:
     """A kernel symbol unique per pack entry."""
     key = f"{spec.instance_id}|{spec.dtype}|{spec.direct_variant}|{spec.taps}|{spec.reduce_ws_replicas}"
-    return "hkp_conv_wgrad_aot_gfx950_c2b_" + hashlib.sha1(key.encode()).hexdigest()[:24]
+    return (
+        "hkp_conv_wgrad_aot_gfx950_c2b_" + hashlib.sha1(key.encode()).hexdigest()[:24]
+    )
 
 
 def _is_label(spec) -> bool:
@@ -213,7 +223,9 @@ def supports_gfx950_conv_wgrad_aot_c2b(
         return False, "only helpers keep a hash instance_id"
     if spec.threads < 1:
         return False, "a copied helper needs an ordinal >= 1 in threads"
-    return _cbf.supports_gfx950_conv_wgrad_aot(dataclasses.replace(spec, threads=0), arch=arch)
+    return _cbf.supports_gfx950_conv_wgrad_aot(
+        dataclasses.replace(spec, threads=0), arch=arch
+    )
 
 
 def build_gfx950_conv_wgrad_aot_c2b(
@@ -225,10 +237,17 @@ def build_gfx950_conv_wgrad_aot_c2b(
     if not ok:
         raise ValueError(f"invalid label-carried wgrad instance: {why}")
     if _is_label(spec):
-        from kernels.conv.direct_aot_jobs import direct_job_for_identity, direct_kernel_for_job
+        from kernels.conv.direct_aot_jobs import (
+            direct_job_for_identity,
+            direct_kernel_for_job,
+        )
 
         full = _identity(spec.instance_id)
-        kernel, _meta = direct_kernel_for_job(direct_job_for_identity(full), arch, full.dtype_a)
+        kernel, _meta = direct_kernel_for_job(
+            direct_job_for_identity(full), arch, full.dtype_a
+        )
     else:
-        kernel = _cbf.build_gfx950_conv_wgrad_aot(dataclasses.replace(spec, threads=0), arch=arch)
+        kernel = _cbf.build_gfx950_conv_wgrad_aot(
+            dataclasses.replace(spec, threads=0), arch=arch
+        )
     return dataclasses.replace(kernel, name=kernel_symbol(spec))

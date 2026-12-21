@@ -1609,7 +1609,8 @@ static void test_wgrad_tiled_later_knob_geometry()
                        {17, 33, 4096, 64, 11}};
     for(const Cw& w : cws)
     {
-        int got = rocke_direct_wgrad_tiled_cell_walk_splits(w.tiles, w.seg_iters, w.dw_elems, w.slots);
+        int got
+            = rocke_direct_wgrad_tiled_cell_walk_splits(w.tiles, w.seg_iters, w.dw_elems, w.slots);
         CHECK(got == w.want,
               "cell_walk_splits(%d, %d, %ld, %d) = %d (want %d)",
               w.tiles,
