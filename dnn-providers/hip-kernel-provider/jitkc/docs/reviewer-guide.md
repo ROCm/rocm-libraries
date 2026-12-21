@@ -110,8 +110,6 @@ file `JITKC_GPU_LOCK` names (default `/tmp/jitkc-gpu.lock`; the environment vari
   load, because neither is a hipDNN descriptor type.
 - **`metadata_knobs` with artifact fields.** `jitkc hipdnn --aot --artifact-fields` rejects a descriptor with
   `hipdnn.metadata_knobs`. No engine needs the combination yet.
-- **Generic targets with artifact fields.** An artifact names one processor, so `--artifact-fields` rejects
-  `-generic` targets; list the processors instead.
 - **Recorded codegen statistics.** Each kernel's recorded statistics (`<kernel>.golden.json`) come from one
   toolchain, a TheRock nightly with LLVM 24. jitKC also builds against LLVM 23, whose code differs; there
   `tools/golden.py` reports the toolchain mismatch with any difference.

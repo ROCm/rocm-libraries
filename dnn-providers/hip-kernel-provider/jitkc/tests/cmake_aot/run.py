@@ -17,7 +17,9 @@
 - --emit-knobs: every JIT UKD carries its full knob vector in kernel_source.knobs and no AOT UKD does, the
   output is otherwise the default's, and --verify-only fails on a JIT UKD whose knobs are not the full vector
   or disagree with its metadata;
-- the CLI rejections: a generic target with artifact fields, hipdnn.metadata_knobs with artifact fields, a
+- a generic target with artifact fields: its objects and artifacts name the generic target, its hsaco UKDs list
+  the members, the JIT KDP names the generic target, and the output verifies;
+- the CLI rejections: hipdnn.metadata_knobs with artifact fields, a
   jitkc_* knob, --aot-select defaults on a catalog descriptor whose catalog is not all defaults, two catalog
   variants that differ only in a knob left out of hipdnn.metadata_knobs (AOT and JIT), --manifest inside -o,
   a bad --aot-select, AOT flags without --aot.
@@ -299,7 +301,8 @@ def check_vadd(build, W):
                 fail("vadd %s %s: manifest sha256 mismatch" % (arch, u["name"]))
             aot.add(u["name"])
     jit = load(os.path.join(vd, "vadd.kdp.json"))
-    if set(jit["arch"]) != set(GFX11_GENERIC) or len(jit["arch"]) != len(GFX11_GENERIC):
+    # The targets themselves, the generic one by its name: a host compiles each entry for the target it names.
+    if jit["arch"] != ["gfx1151", "gfx11-generic"]:
         fail("vadd: JIT KDP arch %s" % jit["arch"])
     if jit["name"] != "jitkc:vadd" or "provenance" not in jit:
         fail("vadd: JIT KDP name/provenance %s" % jit["name"])
@@ -345,11 +348,8 @@ def check_vadd_jit(build, W):
     if any(f["name"].startswith("jitkc_") for f in kmd["fields"]):
         fail("vaddjit: KMD has jitkc_* fields")
     kdp = load(os.path.join(vd, "vadd.kdp.json"))
-    if kdp.get("arch") != []:
-        fail(
-            "vaddjit: JIT KDP arch %r, expected [] (arch-free; the packer needs the key)"
-            % kdp.get("arch")
-        )
+    if kdp.get("arch") != ["gfx1151", "gfx942"]:
+        fail("vaddjit: JIT KDP arch %r, expected the --arch targets" % kdp.get("arch"))
     ukds = kdp["kernelDescriptors"]
     if len(ukds) != 12:
         fail("vaddjit: %d JIT UKDs, expected 12 (3 dtypes x 4 blocks)" % len(ukds))
@@ -687,6 +687,55 @@ def check_catalog_filter(jitkc, K, W):
     )
 
 
+def check_generic_artifact_fields(jitkc, K, W):
+    """A generic target with artifact fields: each object is compiled for the generic target and its artifact names
+    it, so a host runs it on every member without recompiling; its hsaco UKDs list the members; the JIT KDP names
+    the generic target; --verify and --verify-only pass."""
+    desc = os.path.join(K, "vadd", "vadd.jitkcd.json")
+    root = os.path.join(W, "generic")
+    shutil.rmtree(root, ignore_errors=True)
+    out = os.path.join(root, "vadd")
+    layout = [
+        "--arch",
+        "gfx1151,gfx11-generic",
+        "--aot",
+        "--aot-select",
+        "defaults",
+        "--manifest",
+        os.path.join(root, "vadd.manifest.json"),
+    ]
+    rc, j = jitkc_json(jitkc, "hipdnn", desc, "-o", out, *layout, "--verify")
+    if rc != 0 or j.get("ok") is not True:
+        fail("generic artifact fields: %s" % json.dumps(j)[:600])
+    kdp = load(os.path.join(out, "vadd.gfx11-generic.kdp.json"))
+    if kdp["arch"] != GFX11_GENERIC or len(kdp["kernelDescriptors"]) != 3:
+        fail(
+            "generic artifact fields: KDP arch %s, %d UKDs"
+            % (kdp["arch"], len(kdp["kernelDescriptors"]))
+        )
+    for u in kdp["kernelDescriptors"]:
+        art = json.loads(u["metadata"]["jitkc_artifact"])
+        if art.get("target") != "gfx11-generic" or u["arch"] != GFX11_GENERIC:
+            fail(
+                "generic artifact fields %s: target %s, arch %s"
+                % (u["name"], art.get("target"), u["arch"])
+            )
+        if u["metadata"].get("jitkc_descriptor") != "vadd.jitkcd.json":
+            fail(
+                "generic artifact fields %s: jitkc_descriptor %s"
+                % (u["name"], u["metadata"])
+            )
+    jit = load(os.path.join(out, "vadd.kdp.json"))
+    if jit["arch"] != ["gfx1151", "gfx11-generic"]:
+        fail("generic artifact fields: JIT KDP arch %s" % jit["arch"])
+    rc, j = jitkc_json(jitkc, "hipdnn", desc, "-o", out, *layout, "--verify-only")
+    if rc != 0 or j.get("verified") is not True:
+        fail("generic artifact fields: --verify-only %s" % json.dumps(j)[:600])
+    print(
+        "generic artifact fields: 3 gfx11-generic objects, artifacts name the target, verified"
+    )
+
+
 def check_rejections(jitkc, K, W):
     """The hipdnn rule errors: each rejected before anything is compiled or written."""
     R = os.path.join(W, "reject")
@@ -741,12 +790,6 @@ def check_rejections(jitkc, K, W):
         "vadd", "duplicate_tuple", catalog_without_block, vadd_catalog
     )
     cases = [
-        (
-            "generic target with artifact fields",
-            rownorm,
-            ["--aot", "--arch", "gfx11-generic"],
-            "generic target",
-        ),
         (
             "metadata_knobs with artifact fields",
             variant(
@@ -1037,7 +1080,15 @@ def main():
         else tempfile.mkdtemp(prefix="jitkc-cmake-aot-")
     )
     os.makedirs(W, exist_ok=True)
-    for d in ("kernel_copies", "build", "build2", "verify", "reject", "jit_options"):
+    for d in (
+        "kernel_copies",
+        "build",
+        "build2",
+        "verify",
+        "reject",
+        "jit_options",
+        "generic",
+    ):
         shutil.rmtree(os.path.join(W, d), ignore_errors=True)
     K = os.path.join(W, "kernel_copies")
     for k in ("rownorm", "vadd"):
@@ -1209,6 +1260,9 @@ def main():
 
     print("== hipdnn.catalog filter")
     check_catalog_filter(jitkc, K, W)
+
+    print("== generic target with artifact fields")
+    check_generic_artifact_fields(jitkc, K, W)
 
     print("== CLI rejections")
     check_rejections(jitkc, K, W)

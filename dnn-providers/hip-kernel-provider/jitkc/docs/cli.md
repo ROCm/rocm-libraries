@@ -275,9 +275,10 @@ build/jitkc hipdnn tests/kernels/rownorm/rownorm.jitkcd.json -o out/rownorm-jit 
   It applies to the JIT UKDs of `--aot` too; prebuilt (`hsaco`) UKDs never carry `knobs`. Without the flag the
   output is unchanged.
 - `--arch` lists the targets; a vector ships when it is valid on at least one of them. An unknown target is an
-  error. The KDP itself is arch-free: it carries `"arch": []` (the empty list hipDNN's loader and the hip kernel
-  provider's packer read as every arch), and a UKD that a device cannot take is declined at matching by the
-  descriptor's constraints.
+  error. The KDP's `arch` lists the targets with a shipped vector, a generic target by its own name
+  (`["gfx942", "gfx11-generic"]`): a host compiles each entry for the target that admits its device, so a
+  generic entry is compiled for the generic target and runs on every member. A UKD that a device cannot take is
+  declined at matching by the descriptor's constraints.
 - The output directory is self-contained: it holds copies of the descriptor and kernel file and, under
   `jitkc_modules/`, every module the kernel imports, so it compiles without the source tree.
 
@@ -320,7 +321,8 @@ compiling on demand:
   ```
 
   This is the form the hip kernel provider's descriptor packer packs into per-architecture kernel packs. A
-  generic target's UKDs list every processor it runs on.
+  generic target's objects are compiled for the generic target; its KDP and UKDs list every processor they run
+  on, so a packer places the object in each member's pack.
 - **With `--artifact-fields`**, two string fields in the KMD after the knob fields, both with default `""`:
   - `jitkc_artifact`: the artifact's launch metadata (`jitkcArtifactMetadataJson`) without the module paths,
     compact, with sorted keys. It holds the full knob vector the object was compiled from (`knobs`), so the UKD
@@ -328,11 +330,12 @@ compiling on demand:
   - `jitkc_descriptor`: the bundled descriptor, relative to the KDP.
 
   The UED's knob list never includes them, and every KDP's specialization contract lists them as matcher-only
-  fields. A `-generic` target is then an error, because an artifact names one processor. A descriptor knob whose
+  fields. For a generic target the artifact names the generic target, which the host compares with its device's
+  membership, so it runs the object on any member without recompiling. A descriptor knob whose
   name starts with `jitkc_` is always an error.
 - **One JIT KDP**, `<kernel>.kdp.json`, only when some shipped variants are not compiled (`--aot-select
   defaults`). Its UKDs are `jitkc` UKDs without `arch`; the KDP's `arch` lists the targets where at least one of
-  them is valid.
+  them is valid, a generic target by its own name, as without `--aot`.
 - **The bundle** (the descriptor, the kernel file and `jitkc_modules/`), when the KMD has the artifact fields or a
   JIT KDP is written.
 - **The manifest**, last. With `--aot` it also maps each code object to its SHA-256:

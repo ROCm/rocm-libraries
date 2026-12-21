@@ -176,8 +176,8 @@ def main():
     kdp_path = os.path.join(tmp, "h1", "rownorm.kdp.json")
     kdp = json.load(open(kdp_path)) if os.path.isfile(kdp_path) else {}
     check(
-        "hipdnn: JIT KDP arch [] (arch-free)",
-        kdp.get("arch") == [],
+        "hipdnn: JIT KDP arch names the target",
+        kdp.get("arch") == ["gfx1151"],
         json.dumps({k: v for k, v in kdp.items() if k != "kernelDescriptors"})[:300],
     )
     j, _ = jitkc(
