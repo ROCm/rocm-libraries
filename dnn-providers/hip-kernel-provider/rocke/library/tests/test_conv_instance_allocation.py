@@ -501,24 +501,29 @@ def test_the_dump_judged_is_the_one_with_the_scalar_spills():
     assert allocation.check_dump(two, "second").status == allocation.OK
 
 
-def test_the_planted_faults_are_what_the_check_reports():
-    good = _dump(
+def _reloaded(reads: list[str], store: str | None = None) -> str:
+    """A tuple stored whole in one block and reloaded in the next, where
+    ``reads`` are read."""
+    return _dump(
         (
             "0",
             "%bb.1(0x80000000)",
-            [*_LOAD_TUPLE, _save("%2:sgpr_256"), "48B\t  S_BRANCH %bb.1"],
+            [*_LOAD_TUPLE, store or _save("%2:sgpr_256"), "48B\t  S_BRANCH %bb.1"],
         ),
         (
             "1",
             "",
             [
                 _restore(1016, "%3:sgpr_256"),
-                _read(1032, "%3.sub4:sgpr_256"),
-                _read(1048, "%3.sub6:sgpr_256"),
+                *[_read(1032 + 16 * n, r) for n, r in enumerate(reads)],
                 *_END,
             ],
         ),
     )
+
+
+def test_the_planted_faults_are_what_the_check_reports():
+    good = _reloaded(["%3.sub4:sgpr_256", "%3.sub6:sgpr_256"])
     assert allocation.check_dump(good, "k").status == allocation.OK
     removed = allocation.check_dump(
         allocation.plant_removed_stores(good, "%stack.0"), "k"
@@ -531,14 +536,140 @@ def test_the_planted_faults_are_what_the_check_reports():
     assert allocation.plant_removed_stores(good, "%stack.9") == good
 
 
+def test_faults_are_planted_into_the_slot_read_in_the_most_lanes():
+    """The narrowed store keeps a lane nothing reads where there is one, so
+    every read lane is lost; a register printed with its type is rewritten
+    as any other."""
+    typed = _save("%2:sgpr_256(p4)")
+    text = _reloaded(["%3.sub4:sgpr_256", "%3.sub6:sgpr_256"], typed)
+    verdict = allocation.check_dump(text, "k")
+    assert allocation.probe_slot(verdict) == "%stack.0"
+    probe = allocation.plant_faults(text, verdict, "k")
+    assert (probe["slot"], probe["lanes"], probe["read"], probe["keep"]) == (
+        "%stack.0",
+        8,
+        [4, 6],
+        0,
+    )
+    assert [(p["kind"], p["expected"], p["reported"]) for p in probe["plants"]] == [
+        ("removed", {"%stack.0": [4, 6]}, True),
+        ("narrowed", {"%stack.0": [4, 6]}, True),
+    ]
+    # Every lane read: the kept one is the first, and the others are lost.
+    every = [f"%3.sub{n}:sgpr_256" for n in range(8)]
+    text = _reloaded(every)
+    probe = allocation.plant_faults(text, allocation.check_dump(text, "k"), "k")
+    assert probe["keep"] == 0
+    assert probe["plants"][1]["expected"] == {"%stack.0": [1, 2, 3, 4, 5, 6, 7]}
+    assert all(p["reported"] for p in probe["plants"])
+
+
+def test_a_kernel_the_compiler_already_miscompiles_keeps_its_lost_lanes_when_planted():
+    text = _sibling_split([2, 4, 5, 6])
+    verdict = allocation.check_dump(text, "k")
+    probe = allocation.plant_faults(text, verdict, "k")
+    assert probe["slot"] == "%stack.0" and probe["read"] == [2, 4, 5, 6, 7]
+    removed, narrowed = probe["plants"]
+    assert removed["expected"] == {"%stack.0": [2, 4, 5, 6, 7]} and removed["reported"]
+    assert probe["keep"] == 0 and narrowed["reported"]
+    assert narrowed["expected"] == {"%stack.0": [2, 4, 5, 6, 7]}
+
+
+def test_what_is_no_slot_to_plant_into():
+    """One lane, a slot nothing reads back, and a slot stored from a
+    physical register (the planter rewrites virtual registers only)."""
+    unread = _reloaded([])
+    assert allocation.probe_slot(allocation.check_dump(unread, "k")) is None
+    assert allocation.plant_faults(unread, allocation.check_dump(unread, "k")) is None
+    one_lane = _dump(
+        (
+            "0",
+            "",
+            [
+                "16B\t  %5:sreg_32 = S_MOV_B32 7",
+                (
+                    "  SI_SPILL_S32_SAVE %5:sreg_32, %stack.1, implicit $exec, implicit "
+                    "$sgpr32 :: (store (s32) into %stack.1, addrspace 5)"
+                ),
+                (
+                    "32B\t  %6:sreg_32 = SI_SPILL_S32_RESTORE %stack.1, implicit $exec, "
+                    "implicit $sgpr32 :: (load (s32) from %stack.1, addrspace 5)"
+                ),
+                _read(48, "%6:sreg_32"),
+                *_END,
+            ],
+        )
+    )
+    verdict = allocation.check_dump(one_lane, "k")
+    assert verdict.status == allocation.OK and dict(verdict.slot_lanes) == {
+        "%stack.1": 1
+    }
+    assert allocation.probe_slot(verdict) is None
+    physical = _dump(
+        (
+            "0",
+            "",
+            [
+                (
+                    "32B\t  SI_SPILL_S64_SAVE $sgpr2_sgpr3, %stack.4, implicit $exec, "
+                    "implicit $sgpr32 :: (store (s64) into %stack.4, addrspace 5)"
+                ),
+                (
+                    "64B\t  %5:sreg_64 = SI_SPILL_S64_RESTORE %stack.4, implicit $exec, "
+                    "implicit $sgpr32 :: (load (s64) from %stack.4, align 4, addrspace 5)"
+                ),
+                _read(80, "%5.sub1:sreg_64"),
+                *_END,
+            ],
+        )
+    )
+    verdict = allocation.check_dump(physical, "k")
+    assert dict(verdict.stores) == {"%stack.4": (0, 1)}
+    assert allocation.probe_slot(verdict) is None
+
+
+def test_only_scalar_spills_may_name_a_scalar_spill_slot():
+    """The dump lists its frame objects; the ones of stack id 1 are scalar
+    spill slots. An instruction on one of them that is not a scalar spill the
+    parser reads (a renamed one, say) makes the dump one it does not
+    understand, not a clean one; a listed slot nothing names is no concern."""
+    frame = "Frame Objects:\n  fi#0: id=1 size=32, align=4, at location [SP]\n"
+    good = _reloaded(["%3.sub4:sgpr_256"]).replace(
+        "Function Live Ins", frame + "Function Live Ins"
+    )
+    verdict = allocation.check_dump(good, "k")
+    assert verdict.status == allocation.OK
+    assert dict(verdict.slot_lanes) == {"%stack.0": 8}
+    renamed = good.replace("SI_SPILL_S256_SAVE", "SI_STORE_SCALARS").replace(
+        "SI_SPILL_S256_RESTORE", "SI_LOAD_SCALARS"
+    )
+    verdict = allocation.check_dump(renamed, "k")
+    assert verdict.status == allocation.NOT_CHECKABLE
+    assert (
+        "does not know on the scalar spill slot %stack.0: SI_STORE_SCALARS"
+        in verdict.why
+    )
+    # Without the listing the same text cannot be told from a clean kernel.
+    assert (
+        allocation.check_dump(renamed.replace(frame, ""), "k").status == allocation.OK
+    )
+    given_up = good.replace("fi#0: id=1 size=32", "fi#5: id=1 size=32")
+    assert allocation.check_dump(given_up, "k").status == allocation.OK
+
+
+# ---------------------------------------------------------------------------
+# Which compilers the check is trusted on
+# ---------------------------------------------------------------------------
+
+
 def test_a_compiler_is_validated_by_its_exact_build_only(tmp_path):
     doc = {
         "schema": allocation.VALIDATED_SCHEMA,
-        "compilers": {"llvm24-22f991168c27": {"fixture": "miscompiled"}},
+        "compilers": {"llvm24-22f991168c27": {"outcome": "validated"}},
     }
     same = {"llvm_major": 24, "llvm_commit": "22f991168c27" + "0" * 28}
     other = {"llvm_major": 24, "llvm_commit": "ab" * 20}
-    assert allocation.validated_for(same, doc) == {"fixture": "miscompiled"}
+    assert allocation.validated_for(same, doc) == {"outcome": "validated"}
     assert allocation.validated_for(other, doc) is None
     assert allocation.validated_for(None, doc) is None
     message = allocation.not_validated_message(other)
@@ -550,33 +681,253 @@ def test_a_compiler_is_validated_by_its_exact_build_only(tmp_path):
     assert allocation.load_validated(tmp_path / "none.json")["compilers"] == {}
 
 
-def test_the_validated_file_names_compiler_builds():
+def test_the_validated_file_names_compiler_builds_and_fixtures():
     doc = allocation.load_validated()
     for key, entry in doc["compilers"].items():
         assert key.startswith("llvm") and len(key.split("-")[1]) == 12, key
-        assert entry["fixture"] in (allocation.OK, allocation.MISCOMPILED)
-        assert bool(entry.get("fixture_lost")) == (
-            entry["fixture"] == allocation.MISCOMPILED
-        )
+        assert entry["outcome"] in (allocation.VALIDATED, allocation.NOTHING_TO_CHECK)
+        assert (entry["probes"] > 0) == (entry["outcome"] == allocation.VALIDATED)
+        assert len(entry["probe_instances"]) <= allocation.RECORDED_PROBES
         assert entry["evidence"].strip()
+        for fixture, lost in entry.get("miscompiles", {}).items():
+            assert (allocation.FIXTURE_DIR / fixture).is_file(), fixture
+            assert lost and all(lanes for lanes in lost.values())
+
+
+def _kernel(
+    name: str, *, tuple_slots: int = 0, plants=None, status="ok", **more
+) -> dict:
+    kernel = {
+        "status": status,
+        "kernel_name": name,
+        "scalar_slots": tuple_slots,
+        "tuple_slots": tuple_slots,
+        **more,
+    }
+    if plants is not None:
+        kernel["probe"] = {
+            "slot": "%stack.0",
+            "plants": [
+                {
+                    "kind": kind,
+                    "expected": {"%stack.0": [1]},
+                    "found": found,
+                    "reported": ok,
+                }
+                for kind, found, ok in plants
+            ],
+        }
+    return kernel
+
+
+_BOTH_REPORTED = [
+    ("removed", {"%stack.0": [1]}, True),
+    ("narrowed", {"%stack.0": [1]}, True),
+]
+
+
+def _validate_on(monkeypatch, records: dict, **kwargs) -> allocation.Validation:
+    """:func:`allocation.validate` over fabricated instance records."""
+    monkeypatch.setattr(
+        collect,
+        "compiler_identity",
+        lambda: {"llvm_major": 99, "llvm_commit": "c" * 40},
+    )
+    monkeypatch.setattr(allocation, "run", lambda ids, **_: records)
+    monkeypatch.setattr(collect, "all_instances", list)
+    return allocation.validate(None, ids=None, **kwargs)
+
+
+def _instance(*kernels: dict) -> dict:
+    statuses = {k["status"] for k in kernels}
+    worst = next(
+        s for s in ("miscompiled", "not_checkable", "ok") if s in statuses or s == "ok"
+    )
+    return {"status": worst, "kernels": list(kernels)}
+
+
+def test_validation_passes_when_every_planted_fault_is_reported(monkeypatch):
+    records = {
+        "a": _instance(_kernel("ka", tuple_slots=2, plants=_BOTH_REPORTED)),
+        "b": _instance(_kernel("kb"), _kernel("kb2", tuple_slots=1)),
+        "c": _instance(_kernel("kc", tuple_slots=1, plants=_BOTH_REPORTED)),
+    }
+    result = _validate_on(monkeypatch, records)
+    assert result.outcome == allocation.VALIDATED and result.passed
+    assert (result.kernels, result.tuple_kernels) == (4, 3)
+    assert result.probes == [("a", "ka"), ("c", "kc")]
+    assert "4 faults planted into the dumps of 2 kernels: 4 reported" in "\n".join(
+        result.lines
+    )
+
+
+def test_a_compiler_that_spills_no_scalar_tuple_has_nothing_to_check(monkeypatch):
+    records = {"a": _instance(_kernel("ka")), "b": _instance(_kernel("kb"))}
+    result = _validate_on(monkeypatch, records)
+    assert result.outcome == allocation.NOTHING_TO_CHECK and result.passed
+    assert result.probes == []
+    assert (
+        "nothing to check on this compiler: no scalar tuple is spilled"
+        in result.lines[-1]
+    )
+
+
+@pytest.mark.parametrize(
+    "bad, expected",
+    [
+        (
+            _kernel(
+                "kx",
+                tuple_slots=1,
+                plants=[*_BOTH_REPORTED[:1], ("narrowed", {}, False)],
+            ),
+            "1 x a planted fault not reported; first: x (kx): %stack.0 narrowed",
+        ),
+        (
+            _kernel(
+                "kx", status="not_checkable", stage="dump", why="a spill it cannot read"
+            ),
+            "1 x a dump the check does not account for; first: x (kx): a spill",
+        ),
+        (
+            {
+                **_kernel("kx", tuple_slots=1),
+                "probe": {
+                    "slot": "%stack.0",
+                    "plants": [],
+                    "unplantable": "0 of the 1 stores",
+                },
+            },
+            "1 x a planted fault not reported; first: x (kx): 0 of the 1 stores",
+        ),
+    ],
+)
+def test_validation_fails_on_an_unreported_fault_or_an_unread_dump(
+    monkeypatch, bad, expected
+):
+    records = {
+        "a": _instance(_kernel("ka", tuple_slots=1, plants=_BOTH_REPORTED)),
+        "x": _instance(bad),
+    }
+    result = _validate_on(monkeypatch, records)
+    assert result.outcome == allocation.FAILED and not result.passed
+    assert any(expected in line for line in result.lines), result.lines
+
+
+def test_a_kernel_that_does_not_compile_or_is_miscompiled_does_not_fail_the_validation(
+    monkeypatch,
+):
+    """Neither says the check misreads a dump: one is the compiler's limit,
+    the other is the check's finding."""
+    lost = [{"slot": "%stack.7", "lanes": [2], "reads": 1, "first_read": "x"}]
+    records = {
+        "a": _instance(_kernel("ka", tuple_slots=1, plants=_BOTH_REPORTED)),
+        "old": _instance(
+            _kernel("ko", status="not_checkable", stage="compile", why="x")
+        ),
+        "wrong": _instance(
+            _kernel("kw", status="miscompiled", tuple_slots=1, lost=lost)
+        ),
+    }
+    result = _validate_on(monkeypatch, records)
+    assert result.outcome == allocation.VALIDATED
+    assert result.miscompiled_instances == ["wrong"]
+    text = "\n".join(result.lines)
+    assert "1 do not compile here" in text and "FINDING: 1 catalog instance" in text
+
+
+def test_a_fixture_recorded_as_miscompiled_must_be_reported_with_its_lanes(monkeypatch):
+    records = {"a": _instance(_kernel("ka", tuple_slots=1, plants=_BOTH_REPORTED))}
+    monkeypatch.setattr(
+        allocation,
+        "check_fixture",
+        lambda name: (allocation.MISCOMPILED, {"%stack.2": [0, 1]}, "why"),
+    )
+    monkeypatch.setattr(
+        collect,
+        "compiler_identity",
+        lambda: {"llvm_major": 99, "llvm_commit": "c" * 40},
+    )
+    monkeypatch.setattr(allocation, "run", lambda ids, **_: records)
+    monkeypatch.setattr(collect, "all_instances", list)
+    same = allocation.validate({"miscompiles": {"f.ll": {"%stack.2": [0, 1]}}})
+    assert same.outcome == allocation.VALIDATED
+    assert same.miscompiles == {"f.ll": {"%stack.2": [0, 1]}}
+    moved = allocation.validate({"miscompiles": {"f.ll": {"%stack.2": [3]}}})
+    assert moved.outcome == allocation.FAILED
+    new = allocation.validate(None, miscompiled=["somewhere/g.ll"])
+    assert new.miscompiles == {"g.ll": {"%stack.2": [0, 1]}}
+    monkeypatch.setattr(
+        allocation, "check_fixture", lambda name: (allocation.OK, {}, "")
+    )
+    clean = allocation.validate({"miscompiles": {"f.ll": {"%stack.2": [0, 1]}}})
+    assert clean.outcome == allocation.FAILED
+    assert "the fixture f.ll should be miscompiled" in "\n".join(clean.lines)
 
 
 def test_only_a_validation_that_passed_is_recorded(tmp_path):
     path = tmp_path / "v.json"
-    failed = allocation.Validation("llvm99-000000000000", False, ["FAIL"])
+    failed = allocation.Validation("llvm99-000000000000", allocation.FAILED, ["FAIL"])
     with pytest.raises(ValueError):
         allocation.record_validation(failed, "x", path)
     assert not path.exists()
+    probes = [(f"i{n:02d}", f"k{n}") for n in range(30)]
     passed = allocation.Validation(
-        "llvm99-000000000000", True, [], allocation.MISCOMPILED, {"%stack.7": [2, 4, 5]}
+        "llvm99-000000000000",
+        allocation.VALIDATED,
+        [],
+        kernels=40,
+        tuple_kernels=31,
+        probes=probes,
+        miscompiles={"f.ll": {"%stack.7": [2, 4, 5]}},
     )
     allocation.record_validation(passed, "measured", path)
     entry = allocation.load_validated(path)["compilers"]["llvm99-000000000000"]
+    kept = entry.pop("probe_instances")
     assert entry == {
-        "fixture": "miscompiled",
-        "fixture_lost": {"%stack.7": [2, 4, 5]},
+        "outcome": "validated",
+        "kernels": 40,
+        "tuple_kernels": 31,
+        "probes": 30,
+        "miscompiles": {"f.ll": {"%stack.7": [2, 4, 5]}},
         "evidence": "measured",
     }
+    # Spread over the catalog, in order, not its first family.
+    assert len(kept) == allocation.RECORDED_PROBES and kept == sorted(kept)
+    assert kept[0] == "i00" and kept[-1] > "i25"
+    nothing = allocation.Validation(
+        "llvm98-000000000000", allocation.NOTHING_TO_CHECK, []
+    )
+    allocation.record_validation(nothing, "no tuple spilled", path)
+    doc = allocation.load_validated(path)["compilers"]
+    assert doc["llvm98-000000000000"]["probe_instances"] == []
+    assert list(doc) == ["llvm98-000000000000", "llvm99-000000000000"]
+
+
+def test_a_recorded_build_is_validated_again_on_its_probe_instances(monkeypatch):
+    calls = []
+
+    def fake(recorded, *, ids=None, workers=None, **_):
+        calls.append(ids)
+        outcome = (
+            allocation.VALIDATED if ids is None or "live" in ids else "nothing_to_check"
+        )
+        return allocation.Validation("k", outcome, [])
+
+    monkeypatch.setattr(allocation, "validate", fake)
+    monkeypatch.setattr(allocation, "_catalog_ids", lambda: frozenset({"live", "dull"}))
+    recorded = {"outcome": "validated", "probe_instances": ["gone", "live"]}
+    assert allocation.revalidate(recorded).outcome == allocation.VALIDATED
+    assert calls == [["live"]]
+    # The kept instances no longer spill a tuple: every instance is tried.
+    calls.clear()
+    recorded = {"outcome": "validated", "probe_instances": ["dull", "gone"]}
+    assert allocation.revalidate(recorded).outcome == allocation.VALIDATED
+    assert calls == [["dull"], None]
+    calls.clear()
+    nothing = {"outcome": "nothing_to_check", "probe_instances": []}
+    allocation.revalidate(nothing)
+    assert calls == [[]]
 
 
 @pytest.mark.parametrize(
@@ -619,6 +970,33 @@ def test_the_command_lists_what_is_not_ok():
     assert lines[-1].endswith(
         "2 instances, 3 kernels: 1 ok, 1 miscompiled, 0 not checkable"
     )
+    assert len(lines) == 2
+    report["tuple_kernels"] = {"gfx1250": 0, "gfx950": 66}
+    spilled = cli._alloc_lines(report)[1]
+    assert spilled.endswith(
+        "kernels that spill a scalar tuple: gfx1250 none (nothing to check there), "
+        "gfx950 66"
+    )
+
+
+def test_the_report_counts_the_kernels_that_spill_a_scalar_tuple_per_arch(monkeypatch):
+    monkeypatch.setattr(
+        collect,
+        "compiler_identity",
+        lambda: {"llvm_major": 99, "llvm_commit": "c" * 40},
+    )
+    refs = [
+        collect.InstanceRef(i, i, arch, "fwd", "a", "fp16", "llvm24")
+        for i, arch in (("x", "gfx950"), ("y", "gfx950"), ("z", "gfx1250"))
+    ]
+    records = {
+        "x": _instance(_kernel("kx", tuple_slots=2), _kernel("kx2")),
+        "y": _instance(_kernel("ky", tuple_slots=1)),
+        "z": _instance(_kernel("kz")),
+    }
+    report = allocation.make_report(refs, records)
+    assert report["tuple_kernels"] == {"gfx1250": 0, "gfx950": 2}
+    assert report["counts"]["kernels"] == 4 and report["validated"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -656,9 +1034,10 @@ def test_the_dump_compile_builds_the_code_object_the_product_compile_builds():
 
 
 def test_a_recorded_compiler_reproduces_its_validation(validated_compiler):
-    """Under a compiler the check is recorded as validated on, the fixture
-    gives the recorded verdict and both planted faults are reported: a change
+    """Under a compiler the check is recorded as validated on: the faults
+    planted into the dumps of its probe instances are reported, and each
+    fixture it is recorded to miscompile is reported with its lanes. A change
     to the parser that breaks either fails here."""
     require_comgr_target("gfx950")
-    result = allocation.validate(allocation.validated_for(validated_compiler))
+    result = allocation.revalidate(allocation.validated_for(validated_compiler))
     assert result.passed, "\n".join(result.lines)
