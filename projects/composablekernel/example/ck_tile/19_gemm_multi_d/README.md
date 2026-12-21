@@ -236,7 +236,7 @@ both rounding-tie directions. It also checks that unsupported packed shapes are 
 | Exactly one D, row-major, with row stride 0; row-major `Y` | `static_assert`; the stride in `IsSupportedArgument` |
 | No epilogue scales (`scale_m`, `scale_n`) | `static_assert` when both are passed |
 | `X`, `W` and `Y` are each smaller than 2 GiB (fewer than 2^30 BF16 elements) | `IsSupportedArgument` |
-| MFMA example and test: gfx942 and gfx950 only | CMake builds [separate gfx1250 targets](README_gfx1250.md) |
+| MFMA example and test: gfx942 and gfx950 only | CMake filters their targets to gfx942/gfx950; gfx1250 has [separate targets](README_gfx1250.md) |
 
 `gemm_bias_relu::run` throws `std::invalid_argument` for any rejected argument set.
 

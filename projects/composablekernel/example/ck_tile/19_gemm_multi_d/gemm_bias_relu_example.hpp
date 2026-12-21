@@ -49,26 +49,24 @@ int run_example(int argc, char* argv[])
     }
     if(!Policy::IsSupportedDevice())
     {
-        std::cerr << "This example was not built for the current device: " << get_device_name()
+        std::cerr << "This executable does not support the current device: " << get_device_name()
                   << '\n';
         return 1;
     }
 
-    // Validate the selected layout before allocating any host or device tensors.
+    // Validate the selected layout before allocating any host or device tensors. Only a policy
+    // with SupportsPrepack instantiates the packed kernel.
     const bool prepack = pack == "1";
-    if(prepack)
+    bool supported     = false;
+    if(!prepack)
+        supported = is_supported<Raw>(make_args<Raw>(m, n, k));
+    else if constexpr(Policy::SupportsPrepack)
+        supported = is_supported<PackedKernel>(make_args<PackedKernel>(m, n, k));
+    if(!supported)
     {
-        if(!Policy::SupportsPrepack ||
-           !is_supported<PackedKernel>(make_args<PackedKernel>(m, n, k)))
-        {
-            std::cerr << "--prepack-w requires gfx950, full M/N/K tiles (64/128/64) and buffers "
-                         "below 2 GiB\n";
-            return 1;
-        }
-    }
-    else if(!is_supported<Raw>(make_args<Raw>(m, n, k)))
-    {
-        std::cerr << "Unsupported raw W shape: each buffer must be below 2 GiB\n";
+        std::cerr << (prepack ? "--prepack-w requires gfx950, full M/N/K tiles (64/128/64) and "
+                                "buffers below 2 GiB\n"
+                              : "Unsupported raw W shape: each buffer must be below 2 GiB\n");
         return 1;
     }
 
@@ -81,23 +79,24 @@ int run_example(int argc, char* argv[])
 
     DeviceMem dx(x), dw(w.get_element_space_size_in_bytes()), db(bias),
         dy(y.get_element_space_size_in_bytes());
-    if(prepack)
-    {
-        const auto start  = std::chrono::steady_clock::now();
-        const auto packed = shuffle_b_v0<WeightLayout>(w);
-        const std::chrono::duration<double, std::milli> elapsed =
-            std::chrono::steady_clock::now() - start;
-        std::cout << "One-time host W prepack: " << elapsed.count() << " ms (excluded from GEMM)\n";
-        dw.ToDevice(packed.data());
-    }
-    else
-        dw.ToDevice(w.data());
-
+    // Upload W in the selected layout and pick the matching kernel.
     const auto launch = [&] {
         if constexpr(Policy::SupportsPrepack)
-            return prepack ? run<PackedKernel> : run<Raw>;
-        else
-            return run<Raw>;
+        {
+            if(prepack)
+            {
+                const auto start  = std::chrono::steady_clock::now();
+                const auto packed = shuffle_b_v0<WeightLayout>(w);
+                const std::chrono::duration<double, std::milli> elapsed =
+                    std::chrono::steady_clock::now() - start;
+                std::cout << "One-time host W prepack: " << elapsed.count()
+                          << " ms (excluded from GEMM)\n";
+                dw.ToDevice(packed.data());
+                return run<PackedKernel>;
+            }
+        }
+        dw.ToDevice(w.data());
+        return run<Raw>;
     }();
     const auto ms = launch(dx.GetDeviceBuffer(),
                            dw.GetDeviceBuffer(),

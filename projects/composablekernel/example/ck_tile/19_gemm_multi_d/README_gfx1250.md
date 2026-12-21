@@ -122,9 +122,10 @@ builder, FP32 `AddRelu`, launch helper and host reference. The optional
 - Use raw W, one bias vector with row stride zero, and `k_batch = 1`. The gfx1250 driver rejects
   `--prepack-w` before allocating buffers.
 - The [device tests](../../../test/ck_tile/gemm_multi_d/test_gemm_bias_relu_bf16_gfx1250_wmma.cpp)
-  check short K, full and partial tiles, rounding ties, cancellation, ReLU, the guard region
-  after Y, and rejected arguments. The example uses small integer inputs and quarter-step
-  biases for exact comparisons at the demonstrated sizes.
+  check short K, full and partial tiles, a grid spanning one full 9-row partitioner group,
+  rounding ties, cancellation, ReLU, the guard region after Y, and rejected arguments. The
+  example uses small integer inputs and quarter-step biases for exact comparisons at the
+  demonstrated sizes.
 
 ## Check the launch with rocprofv3
 

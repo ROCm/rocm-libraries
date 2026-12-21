@@ -71,6 +71,8 @@ class GemmBiasReluGfx1250 : public ::testing::Test
 TEST_F(GemmBiasReluGfx1250, ShortK) { Check(1, 8, 8); }
 TEST_F(GemmBiasReluGfx1250, FullTiles) { Check(128, 256, 256); }
 TEST_F(GemmBiasReluGfx1250, PartialTilesAndSlotReuse) { Check(131, 264, 136); }
+// 10 x 2 tiles: one full 9-row group of the spatially local partitioner plus its remainder.
+TEST_F(GemmBiasReluGfx1250, PartitionerRowGroups) { Check(1160, 136, 64); }
 
 TEST_F(GemmBiasReluGfx1250, RejectInvalidArguments)
 {
