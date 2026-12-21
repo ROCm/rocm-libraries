@@ -248,9 +248,10 @@ TEST(TestGfx942ConvDgradGraphMatcher, EachEngineMatchesItsOwnArchitectureOnly)
 }
 
 // The full-window view (a filter covering its whole unpadded NCHW dX planned as a 1x1 conv
-// on C * H * W channels) is a gfx950 engine setting: gfx942, whose kernels have not been
-// checked on it, plans the conv as given (TestGfx950ConvDgradMatchers.cpp pins the view).
-TEST(TestGfx942ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsGiven)
+// on C * H * W channels) reads the same bytes as the conv given, so it runs only the gfx942
+// 1x1 kernels the engine already serves on NHWC operands, and saves the transposes: gfx942
+// takes it as gfx950 does (TestGfx950ConvDgradMatchers.cpp pins the grouped case).
+TEST(TestGfx942ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
 {
     DgradShape shape;
     shape.c = 16;
@@ -269,10 +270,10 @@ TEST(TestGfx942ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsGiven)
     const auto values = std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)));
     ASSERT_EQ(values.size(), 21U);
     EXPECT_EQ((std::vector<int64_t>(values.begin() + 3, values.begin() + 17)),
-              (std::vector<int64_t>{2, 16, 64, 5, 5, 5, 5, 1, 1, 0, 0, 1, 1, 1}));
-    // W and dX stay NCHW; dY (a 1x1 image) reads as NHWC either way.
+              (std::vector<int64_t>{2, 16 * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    // Every operand reads as NHWC: no transposes.
     EXPECT_EQ((std::vector<int64_t>(values.begin() + 18, values.end())),
-              (std::vector<int64_t>{0, 1, 1}));
+              (std::vector<int64_t>{0, 0, 0}));
 }
 
 TEST(TestGfx942ConvDgradGraphMatcher, RefusesWhatTheSharedGraphContractRefuses)

@@ -454,12 +454,10 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, const wgrad::Plan& p
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
     // dW at its native 16-bit width, the graph tensor's own size.
-    const auto bytes = wgrad::tensorBytes(p, g, 2);
-    return conv_nchw::stage(
-        plan.workspaceBytes(),
-        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, bytes[0]},
-         conv_nchw::Operand{matched.layouts[1], true, p.n, p.c, p.hi * p.wi, bytes[1]},
-         conv_nchw::Operand{matched.layouts[2], false, p.k, g.cpg, p.y * p.x, bytes[2]}});
+    return conv_nchw::stageWgrad(plan.workspaceBytes(),
+                                 matched.layouts,
+                                 {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
+                                 wgrad::tensorBytes(p, g, 2));
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -796,17 +794,16 @@ public:
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
         // The input transposes and the zero fill (dW, or the workspace a two-stage or fp32
         // instance adds into) as one launch.
-        int64_t zeroBytes = plan->zeroDw ? bytes[2] : 0;
-        if(plan->zeroWs && !steps.empty())
+        std::optional<int64_t> wsBytes;
+        for(const auto& entry : plan->workspaces)
         {
-            for(const auto& entry : plan->workspaces)
+            if(entry.name == wgrad::Buffer::WS)
             {
-                if(entry.name == wgrad::Buffer::WS)
-                {
-                    zeroBytes = entry.bytes;
-                }
+                wsBytes = entry.bytes;
             }
         }
+        const auto zeroBytes = conv_nchw::wgradZeroBytes(
+            plan->zeroDw, bytes[2], plan->zeroWs && !steps.empty(), wsBytes);
         auto prep = conv_nchw::preparePrep(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
         // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
@@ -817,25 +814,16 @@ public:
            && steps.back().step.values.size() == 5 && reduceWsReplicas > 0)
         {
             const auto& values = steps.back().step.values;
-            const int64_t wgM = values[0];
-            const int64_t wgN = values[1];
-            const int64_t groups = values[4];
-            const auto* dwStaged = staged->staging.find(2);
-            if(dwStaged != nullptr && !dwStaged->input && wgM > 0 && groups > 0
-               && dwStaged->transpose.batch == wgM * groups
-               && dwStaged->transpose.rows * dwStaged->transpose.cols == wgN)
+            if(const auto source
+               = conv_nchw::wgradFoldTailSource(staged->staging,
+                                                reduceWsReplicas,
+                                                values[0],
+                                                values[1],
+                                                values[4],
+                                                prepared.instance->dtype == "bf16"))
             {
-                tail = conv_nchw::prepareTail(_loader,
-                                              context,
-                                              ENGINE_NAME,
-                                              archiveOf(kernel),
-                                              staged->staging,
-                                              {reduceWsReplicas,
-                                               wgM * wgN,
-                                               wgM,
-                                               reduceWsReplicas * wgM * wgN,
-                                               wgN,
-                                               prepared.instance->dtype == "bf16"});
+                tail = conv_nchw::prepareTail(
+                    _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, *source);
             }
         }
         auto wgradPrepared = std::make_unique<PreparedConvWgrad>(matched->binding,

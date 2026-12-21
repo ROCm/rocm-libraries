@@ -221,6 +221,22 @@ TEST_P(IntegrationGpuGfx942ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOve
     nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
 }
 
+// The fused NCHW tail of a split-C fold gives the separate fold's bytes: the gfx942 bundle
+// ships the tail, and its catalog split_c 2, 4 and 8 instances for a 3x3 stride-1 conv
+// (IntegrationGpuConvFwdAotBase::splitCFoldIntoATransposedOutputMatchesTheSeparateFold).
+TEST_F(IntegrationGpuGfx942ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
+{
+    splitCFoldIntoATransposedOutputMatchesTheSeparateFold();
+}
+
+// A full-window NCHW conv runs as its 1x1 view on gfx942 too, including the view's large
+// channel counts (C * H * W up to 50176)
+// (IntegrationGpuConvFwdAotBase::aFullWindowConvRunsAsAOneByOneConv).
+TEST_F(IntegrationGpuGfx942ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    aFullWindowConvRunsAsAOneByOneConv();
+}
+
 INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
                          IntegrationGpuGfx942ConvFwdAotNchw,
                          ::testing::ValuesIn(gfx942Variants()),
