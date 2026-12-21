@@ -239,6 +239,9 @@ extern "C" {
  *     changes their size; rocke_direct_nchw_wgrad_spec_t gained w_tail,
  *     c_tail, c_mask and grouped in its old tail padding (size unchanged, but
  *     an old caller leaves those bytes unset).
+ * 35: reserved by the native NCHW forward / dgrad specs change (open in
+ *     parallel; it adds its own entry here). Whichever of the two lands
+ *     second re-bumps.
  * 36: rocke_fwd_flex_mfma_spec_t gained onchw, rb, cold_pf, spx, hcw and pf,
  *     rocke_fwd_rr_mfma_spec_t gained wt8, rocke_fwd_rr_wfmt_spec_t gained t8
  *     and rocke_fwd_smallc_mfma_spec_t gained patch, nt and quad, all at their

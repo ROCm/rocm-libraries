@@ -1,6 +1,9 @@
 // Kernel ids refused by conv_cold_refusal (ConvColdRefusal.hpp), one quoted id per line
 // followed by a comma. Written from measurements: a kernel is listed when its median cold/warm
-// time ratio exceeds 1.25 on at least two swept NHWC 3x3 stride-1 forward/dgrad rows.
+// time ratio exceeds 1.25 on at least two swept NHWC 3x3 stride-1 forward/dgrad rows. Every
+// id is a bf16 kernel (an fp16 twin is listed only once measured), of the checked-in packs
+// (ig, label, nchw_flex, nhwc_flex) or of the engines' catalog shards the build generates
+// (gfx950_conv_{fwd,dgrad}_aot_bf16_*.kdp.json).
 "11fbb03d-01f0-59a5-b0f7-d93d530330fc",
 "14390bf5-7555-55ef-b6e6-df7d72c62170",
 "16038978-6599-52b2-8223-fe6ca96f70c2",
