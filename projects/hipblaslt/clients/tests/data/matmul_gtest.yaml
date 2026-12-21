@@ -41,6 +41,17 @@ Definitions:
     - { transA: N, transB: C }
     - { transA: C, transB: C }
 
+  - &complex_lowp_transA_transB_range
+    - { transA: N, transB: N }
+    - { transA: N, transB: T }
+    - { transA: N, transB: C }
+    - { transA: T, transB: N }
+    - { transA: T, transB: T }
+    - { transA: T, transB: C }
+    - { transA: C, transB: N }
+    - { transA: C, transB: T }
+    - { transA: C, transB: C }
+
   - &complex_transA_transB_range_small
     - { transA: T, transB: C }
     - { transA: C, transB: N }
@@ -539,10 +550,10 @@ Tests:
 
 # The kernels compute D = bf16(alpha * A^T B + beta * C) for any alpha and beta, with C and D in
 # distinct buffers. Only ExactLogic shapes use the skinny kernels; the rest run the generic kernels,
-# and a generic MXFP8 kernel with beta != 0 and N % 16 != 0 over-reads C (AIHPBLAS-5511). The four
-# shapes that run a generic kernel (29584x4x8192, 4x16385x2304, 10240x3x9216 and 16384x2x5120) are
-# quarantined in known_bugs.yaml until that fix lands. The other shapes are ExactLogic shard keys or
-# their mirrors and run skinny kernels: the VALU kernel (solution 2) for 51200x1x5120, and MFMA kernels
+# and a generic MXFP8 kernel with beta != 0 and N % 16 != 0 loads C past column N unless the load
+# is masked (AIHPBLAS-5511). Four shapes run a generic kernel (29584x4x8192, 4x16385x2304,
+# 10240x3x9216 and 16384x2x5120) and exercise that masked C load. The other shapes are ExactLogic
+# shard keys or their mirrors and run skinny kernels: the VALU kernel (solution 2) for 51200x1x5120, and MFMA kernels
 # for the rest, covering beta != 0 for solutions 0 (28672x4x4096), 1 (32768x2x14336) and 4 (3x16384x25600).
 - name: matmul_skinny_mxfp8_tn_alpha_beta
   category: pre_checkin
@@ -581,9 +592,8 @@ Tests:
   norm_check: 1
   gpu_arch: '950'
 
-# Negative alpha and a beta of 2, over the same shape classes. The same C over-read applies to the
-# shapes that run generic kernels, which are quarantined in known_bugs.yaml: all but 5120x2x8192, a
-# shard key that runs a skinny kernel.
+# Negative alpha and a beta of 2, over the same shape classes. All shapes but 5120x2x8192, a shard
+# key that runs a skinny kernel, run generic kernels and exercise the masked C load.
 - name: matmul_skinny_mxfp8_tn_alpha_beta_negative
   category: pre_checkin
   function:
@@ -1042,6 +1052,71 @@ Tests:
   gpu_arch: '9(42|50)|1250'
 
 
+# Complex fp16/bf16 (gfx1251): 4 type tuples, all 9 N/T/C pairs, complex alpha/beta;
+# then strided batch with a long K; both also with padded leading dimensions.
+- name: matmul_complex_lowp
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 17, N: 19, K: 33 }
+    - { M: 33, N: 21, K: 47, lda: 64, ldb: 64, ldc: 40, ldd: 48 }
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  gpu_arch: '1251'
+
+- name: matmul_batch_complex_lowp
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 64, N: 48, K: 1027 }
+    - { M: 33, N: 21, K: 47, lda: 64, ldb: 64, ldc: 40, ldd: 48 }
+  transA_transB: *complex_transA_transB_range_small
+  alpha_beta: *complex_alpha_beta_range_small
+  batch_count: 2
+  gpu_arch: '1251'
+
+# Complex fp16/bf16 f32-accumulation probe (fp16_accumulator_probe): the running sum exceeds fp16
+# range (CH) or bf16 precision (CBF), then cancels to an exact 0. NN only; even K >= 1024 (the bf16
+# loss must survive K chunks of up to 128).
+- name: matmul_complex_lowp_fp16_accumulator_probe
+  category: quick
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size:
+    - { M: 16, N: 16, K: 1024 }
+    - { M: 128, N: 128, K: 1024 }
+    - { M: 64, N: 48, K: 2048 }
+  transA: N
+  transB: N
+  alpha: 1.0
+  beta: 0.0
+  initialization: fp16_accumulator_probe
+  unit_check: 1
+  gpu_arch: '1251'
+
+# Complex fp16/bf16 at the same sizes as matmul_medium_complex / matmul_batch_medium_complex
+# (strided batch only).
+- name: matmul_medium_complex_lowp
+  category: pre_checkin
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size: *medium_matrix_size_range
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  gpu_arch: '1251'
+
+- name: matmul_batch_medium_complex_lowp
+  category: pre_checkin
+  function:
+    - matmul: *complex_lowp_precisions
+  matrix_size: *medium_matrix_size_range
+  transA_transB: *complex_lowp_transA_transB_range
+  alpha_beta: *complex_alpha_beta_range
+  batch_count: 10
+  gpu_arch: '1251'
+
 - name: matmul_medium_HMM
   category: HMM
   function:
@@ -1426,7 +1501,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_bf8_dst_bf16
   category: pre_checkin
@@ -1443,7 +1518,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_dst_bf16
   category: pre_checkin
@@ -1460,7 +1535,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: [f32_r, bf16_r]
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_f8_bf8_dst_f16
   category: pre_checkin
@@ -1477,7 +1552,7 @@ Tests:
   #bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: '(950|1250)'
+  gpu_arch: '(950|125[01])'
 
 - name: matmul_bf16_fp32dst
   category: quick
@@ -1490,7 +1565,7 @@ Tests:
     - { M:  512, N:  512, K:  512 }
     - { M:  960, N: 1024, K: 1024 }
     - { M: 1024, N: 1024, K: 1024 }
-  gpu_arch: '(90a|942|1250)'
+  gpu_arch: '90a|942|125[01]'
 
 - name: matmul_bf16_fp32dst_edge
   category: quick
@@ -1503,7 +1578,7 @@ Tests:
     - { M:  1, N:  1, K:  1 }
     - { M:  127, N:  127, K:  127 }
     - { M:  128, N:  128, K:  128 }
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_small2
   category: pre_checkin
@@ -2144,7 +2219,7 @@ Tests:
   bias_type: bf16_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_fp16_gfx117x_gfx12
   category: pre_checkin
@@ -2161,7 +2236,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_f8_bf8_dst_bf16_gfx117x_gfx12
   category: pre_checkin
@@ -2178,7 +2253,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: bf16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 #scale ab vector//no solution
 #  scaleA: [2]
@@ -2201,7 +2276,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_real_1b_dst_f8_SCDNotInt_gfx117x_gfx12
   category: pre_checkin
@@ -2220,7 +2295,7 @@ Tests:
   bias_vector: [0, 1]
   bias_type: f16_r
   unit_check: 1
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_one_real_precisions_1b_gfx117x_gfx12
   category: quick
@@ -2230,7 +2305,7 @@ Tests:
   transA_transB: *transA_transB_range
   alpha: [ 0.0, 1.0 ]
   beta: [ 0.0, 2.0 ]
-  gpu_arch: ['^117[01]', '^12(0[01]|50)']
+  gpu_arch: ['^117[01]', '^12[05][01]']
 
 - name: matmul_one_integer_precisions_i8_gfx117x_gfx12
   category: quick
@@ -2483,6 +2558,21 @@ Tests:
   beta: [ 0.0, 2.0 ]
   unit_check: 1
   algo_method: [0, 2]
+  gpu_arch_exclude: '11\d{2}|120\d{1}'
+
+- name: matmul_groupedgemm_uid
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precisions_fp_16_32_dst
+  M: [127, 129]
+  N: [127]
+  K: [127, 129]
+  transA_transB: *transA_transB_range
+  grouped_gemm: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+  algo_method: [3]
   gpu_arch_exclude: '11\d{2}|120\d{1}'
 
 - name: matmul_groupedgemm_f8_fnuz
@@ -2897,7 +2987,7 @@ Tests:
   bias_type: f32_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_drelu_bf16
   category: pre_checkin
@@ -2914,7 +3004,7 @@ Tests:
   activation_type: relu
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_dgelu_bf16
   category: pre_checkin
@@ -2931,7 +3021,7 @@ Tests:
   activation_type: gelu
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_drelu_bias_fp16
   category: pre_checkin
@@ -2969,7 +3059,7 @@ Tests:
   bias_type: f32_r
   unit_check: 0
   norm_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bgradb_f8_bf8_fnuz_dst_fp32
   category: pre_checkin
@@ -3022,7 +3112,7 @@ Tests:
   bias_type: f32_r
   bias_source: a
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bias_gelu_aux_fp32
   category: pre_checkin
@@ -3191,7 +3281,7 @@ Tests:
   bias_type: [bf16_r, f32_r]
   bias_source: b
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_bgradb_f16
   category: pre_checkin
@@ -3244,6 +3334,54 @@ Tests:
   beta: [ 0.0, 2.0 ]
   unit_check: 1
 
+# algo_method 3 selects by SolutionUID. solution_uid is left at its default 0, so every
+# solution that has a UID is tried, as algo_method 2 does with solution indices.
+- name: matmul_extapi_algo_method_uid_gemm
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  M: [127, 129]
+  N: [127, 129]
+  K: [127, 129]
+  transA_transB: *transA_transB_range
+  use_ext: [0, 1]
+  algo_method: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+
+# The same search when the extension API sets the problem by sizes.
+- name: matmul_extapi_algo_method_uid_gemm
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  M: [127]
+  N: [129]
+  K: [127]
+  transA_transB: *transA_transB_range
+  use_ext: [1]
+  use_ext_setproblem: [1]
+  algo_method: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+
+- name: matmul_extapi_algo_method_uid_groupedgemm
+  category: pre_checkin
+  function:
+    matmul: *hpa_half_precision
+  M: [127, 129]
+  N: [129, 127]
+  K: [127, 129]
+  transA_transB: *transA_transB_range
+  grouped_gemm: [2]
+  use_ext_setproblem: [1]
+  algo_method: [3]
+  alpha: 1
+  beta: [ 0.0, 2.0 ]
+  unit_check: 1
+  gpu_arch_exclude: '11\d\d|12[^5]\d'
+
 - name: matmul_extapi_gemm
   category: pre_checkin
   function:
@@ -3272,7 +3410,7 @@ Tests:
   alpha: 1
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '(9(42|50)|1250)'
+  gpu_arch: '942|950|125[01]'
 
 - name: matmul_gemm_f32_fast_bf16
   category: pre_checkin
@@ -3300,7 +3438,7 @@ Tests:
   alpha: [1.0, 2.0]
   beta: [ 0.0, 2.0 ]
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 # maf1_0 (MAF1.0): A = sin(idx), B and C = cos(idx), idx = i + j*rows + b*rows*cols of the stored
 # matrix, rounded once from double. The trig sums are not exact, so validate with norm_check.
@@ -4054,7 +4192,7 @@ Tests:
   alpha: 1
   beta: 2.0
   unit_check: 1
-  gpu_arch: '1250'
+  gpu_arch: '125[01]'
 
 - name: matmul_extapi_algo_method_tuning_wgm
   category: pre_checkin
@@ -5580,6 +5718,45 @@ Tests:
   unit_check: 0
   fast_check: 1
 
+# Placement [ c ] puts C at the end of its allocation, so a C load past column N faults. The
+# generic MXFP8 subtile kernels load C for the whole 16-column block of the last wave in the beta
+# epilogue and must mask the lanes past N. N = 5 is well below the 32-column macro tile of the
+# kernel the heuristic picks (MT256x32x256), so most of the tile's C columns lie past N; the
+# solution is not pinned. The beta = 0 case is a control that never loads C.
+- name: matmul_fast_check_placement_mxfp8_c_beta
+  category: pre_checkin
+  function:
+    matmul:
+      - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r }
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 51200, N: 5, K: 5120 }
+  alpha: 1.0
+  beta: 1.0
+  placement: [ c ]
+  initialization: integer_exact
+  unit_check: 0
+  fast_check: 1
+  gpu_arch: '950'
+
+- name: matmul_fast_check_placement_mxfp8_c_beta0
+  category: pre_checkin
+  function:
+    matmul:
+      - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r }
+  transA: T
+  transB: N
+  matrix_size:
+    - { M: 51200, N: 5, K: 5120 }
+  alpha: 1.0
+  beta: 0.0
+  placement: [ c ]
+  initialization: integer_exact
+  unit_check: 0
+  fast_check: 1
+  gpu_arch: '950'
+
 ###############################################################################
 # fast_check every solution, every iteration (AIHPBLAS-5015).
 #
@@ -6843,6 +7020,30 @@ Tests:
   unit_check: 0
   fast_check: 1
   gpu_arch: '(950|1250)'
+
+# Skinny preswizzled MX GEMMs (scaleA/scaleB 1001) with beta != 0 and N that is not a multiple of
+# 16, each buffer placed so that a read or write past its end faults. The subtile epilogue loads C
+# for the whole 16-column block of the last wave, so it must mask the lanes past N: without the
+# mask it would read up to 15 columns beyond the end of C, which only faults when C ends the
+# mapping. K is large enough for each scale buffer to span the 4 KiB the placement needs.
+- name: matmul_fast_check_mx_fp8_preswizzled_placement
+  category: pre_checkin
+  function:
+    matmul:
+    - { a_type: f8_r, b_type: f8_r, c_type: bf16_r, d_type: bf16_r, compute_type: c_f32_r, scaleA: 1001, scaleB: 1001, scale_type: f32_r}
+  matrix_size:
+    - { M: 3001, N: 3, K: 12288 }
+    - { M: 3008, N: 17, K: 8192 }
+  transA: T
+  transB: N
+  alpha: 2.0
+  beta: -2.0
+  placement: [ scale_a, scale_b, a, b, c, d ]
+  requested_solution_num: 16
+  initialization: integer_exact
+  unit_check: 0
+  fast_check: 1
+  gpu_arch: '950'
 
 # Large K, where the scale tensors span many blocks.
 - name: matmul_fast_check_mx_fp8_large_k
