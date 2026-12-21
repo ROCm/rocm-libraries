@@ -119,10 +119,7 @@ inline bool parsePair(std::string_view token, char prefix, int64_t& a, int64_t& 
     return true;
 }
 
-inline int64_t ceilDiv(int64_t a, int64_t b)
-{
-    return (a + b - 1) / b;
-}
+using conv_aot::ceilDiv;
 
 } // namespace detail
 
@@ -294,7 +291,9 @@ public:
     {
     }
 
-    void integer(const char* name, int64_t& field)
+    /// Values below @p minimum are refused: tiles, waves and channel steps divide the
+    /// problem's extents, so a 0 would fault in the matcher.
+    void integer(const char* name, int64_t& field, int64_t minimum = 1)
     {
         const auto it = _label.knobs.find(name);
         if(it == _label.knobs.end())
@@ -303,7 +302,7 @@ public:
         }
         ++_used;
         const auto value = parseInt(it->second);
-        if(!value)
+        if(!value || *value < minimum)
         {
             _ok = false;
             return;

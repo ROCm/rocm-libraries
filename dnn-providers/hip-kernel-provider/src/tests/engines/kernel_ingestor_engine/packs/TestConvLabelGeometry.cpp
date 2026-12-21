@@ -77,6 +77,30 @@ TEST(TestConvLabelGeometry, NtAndQuadAreRefusedWithoutPatch)
     EXPECT_TRUE(label::parseInstance(replaced(PATCH_LABEL, "nt=true-", "")).has_value());
 }
 
+TEST(TestConvLabelGeometry, AZeroTileOrWaveKnobIsRefused)
+{
+    // Tiles, waves and channel steps divide the problem's extents: a 0 would fault in the
+    // matcher, so the knob reader refuses it.
+    for(const auto& [from, to] : {std::pair<std::string, std::string>{"tiles_k=4", "tiles_k=0"},
+                                  {"tiles_p=4", "tiles_p=0"},
+                                  {"waves_k=2", "waves_k=0"},
+                                  {"waves_p=1", "waves_p=0"},
+                                  {"out_h=2", "out_h=0"},
+                                  {"out_w=32", "out_w=0"}})
+    {
+        EXPECT_FALSE(label::parseInstance(replaced(PATCH_LABEL, from, to)).has_value()) << to;
+    }
+}
+
+TEST(TestConvLabelGeometry, AFlexLabelKeepsTheKnobsWhoseDefaultIsZero)
+{
+    // zl, rb, cold_pf and pf default to 0, so an explicit 0 is the default, not a fault.
+    EXPECT_TRUE(flex::parseInstance("fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-"
+                                    "bk=128-cold_pf=0-pf=0-rb=0-split_c=1-zl=0-wave64-gfx950-"
+                                    "llvm24")
+                    .has_value());
+}
+
 TEST(TestConvLabelGeometry, AFlexLabelOutsideTheClosedKnobSetsIsRefused)
 {
     const std::string base = "fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-"

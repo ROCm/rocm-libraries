@@ -144,18 +144,18 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.flag("wt", instance.wt);
     read.flag("h1", instance.h1);
     read.flag("zf", instance.zf);
-    read.integer("zl", instance.zl);
+    read.integer("zl", instance.zl, 0);
     read.flag("k_tail", instance.kTail);
     read.flag("flat", instance.flat);
     read.flag("xt8", instance.xt8);
     read.flag("grp", instance.grp);
     read.flag("sw", instance.sw);
     read.flag("onchw", instance.onchw);
-    read.integer("rb", instance.rb);
-    read.integer("cold_pf", instance.coldPf);
+    read.integer("rb", instance.rb, 0);
+    read.integer("cold_pf", instance.coldPf, 0);
     read.flag("spx", instance.spx);
     read.flag("hcw", instance.hcw);
-    read.integer("pf", instance.pf);
+    read.integer("pf", instance.pf, 0);
     if(!read.complete())
     {
         return std::nullopt;
