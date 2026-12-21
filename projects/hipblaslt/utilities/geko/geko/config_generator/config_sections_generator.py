@@ -340,7 +340,7 @@ class ConfigSectionGenerator:
     ) -> Dict[str, Any]:
         """Build the ductile YAML section with rank-exponential MI sampling costs.
 
-        Distinct non-CMS MIs are ranked per size by ``MIDesign.physical_score``
+        Distinct non-CMS MIs are ranked per size by ``MIDesign.geometry_cost``
         and mapped to ``rank / (DUCTILE_RANK_SCALE * DUCTILE_COST_SCALE)`` so
         Ductile draws rank ``r`` with probability proportional to
         ``exp(-r / DUCTILE_RANK_SCALE)`` over the full pool. Group costs are
@@ -394,13 +394,13 @@ class ConfigSectionGenerator:
                 unique_rep[key] = i
         rep_items = list(unique_rep.items())
 
-        def _physical_score(idx: int, size: Sequence[int]) -> float:
+        def _geometry_cost(idx: int, size: Sequence[int]) -> float:
             metadata = mi_groups[idx]["MatrixInstruction"].metadata
             mt0, mt1 = metadata["MT"]
             lsu = metadata.get("LSU", 1)
             gsu = metadata.get("GSU", 1) if per_mi_gsu else None
             wave = metadata["wave"]
-            return MIDesign.physical_score(
+            return MIDesign.geometry_cost(
                 size[0], size[1], size[2], size[3], mt0, mt1,
                 cus=cus, waves=wave[0] * wave[1], lsu=lsu, gsu=gsu,
                 a_bytes=a_bytes, b_bytes=b_bytes,
@@ -408,7 +408,7 @@ class ConfigSectionGenerator:
 
         cost_matrix = []
         for size in sizes:
-            ordered = sorted(rep_items, key=lambda item: _physical_score(item[1], size))
+            ordered = sorted(rep_items, key=lambda item: _geometry_cost(item[1], size))
             rank_by_key = {key: rank for rank, (key, _) in enumerate(ordered)}
             size_cost = np.array(
                 [rank_by_key[key] * rank_unit if key is not None else np.nan for key in variant_keys],
