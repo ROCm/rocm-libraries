@@ -390,8 +390,9 @@ int complex_prepare_load_width(const ComplexPreparePlan& plan,
 // V is what complex_prepare_store_width allows; it divides the innermost length. WideLoad says that
 // complex_prepare_load_width allows V as well.
 //
-// DeviceElementwiseImpl can do the same step. This kernel is used because it is faster for this
-// one case; it only takes complex_t, one input, and outputs that share one layout.
+// DeviceElementwiseImpl can do the same step. This kernel is used because it pads nothing, so
+// short modes cost no idle threads, and because it takes up to 12 modes. It only takes complex_t,
+// one input, and outputs that share one layout.
 //
 // Neighbouring threads must take neighbouring numbers: the threads of a wave load and store
 // together, and a cache line they share then moves once for all of them. So an item is one store,
