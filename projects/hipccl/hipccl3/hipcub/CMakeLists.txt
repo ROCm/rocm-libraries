@@ -50,10 +50,12 @@ endif()
 set(VERSION_STRING "5.2.0")
 # Set the CCCL-compatible version.
 set(HIPCUB_CCCL_VERSION_MAJOR 3)
-set(HIPCUB_CCCL_VERSION_MINOR 1)
-set(HIPCUB_CCCL_VERSION_PATCH 4)
+set(HIPCUB_CCCL_VERSION_MINOR 2)
+set(HIPCUB_CCCL_VERSION_PATCH 1)
 # Set the minimum required rocPRIM version
-set(MIN_ROCPRIM_PACKAGE_VERSION "5.0.0" CACHE STRING "Minimum version of rocPRIM to search for when ROCPRIM_FETCH_METHOD is set to PACKAGE.")
+set(MIN_ROCPRIM_PACKAGE_VERSION "5.2.0" CACHE STRING "Minimum version of rocPRIM to search for when ROCPRIM_FETCH_METHOD is set to PACKAGE.")
+# Set the minimum required libhipcxx version
+set(MIN_LIBHIPCXX_PACKAGE_VERSION "3.4.0" CACHE STRING "Minimum version of libhipcxx to search for when LIBHIPCXX_FETCH_METHOD is set to PACKAGE.")
 # Set download branch for dependency rocPRIM
 set(ROCM_DEP_RELEASE_BRANCH "release/therock-10.0" CACHE STRING "Download branch for ROCm dependencies")
 # --------------------------------------
@@ -256,7 +258,13 @@ if(BUILD_OFFLOAD_COMPRESS)
   # Detect capability and add flag.
   hip_check_compiler_flag("--offload-compress" HIP_COMPILER_SUPPORTS_OFFLOAD_COMPRESS)
   if(HIP_COMPILER_SUPPORTS_OFFLOAD_COMPRESS)
-    add_compile_options($<$<COMPILE_LANGUAGE:HIP>:--offload-compress>)
+    # Device code is compiled as HIP with USE_HIPCXX and as CXX (with -x hip)
+    # without it, so pass the flag to the language that compiles device code.
+    if(USE_HIPCXX)
+      add_compile_options($<$<COMPILE_LANGUAGE:HIP>:--offload-compress>)
+    else()
+      add_compile_options($<$<COMPILE_LANGUAGE:CXX>:--offload-compress>)
+    endif()
   else()
     message(WARNING "BUILD_OFFLOAD_COMPRESS=ON but flag not supported by compiler. Ignoring option.")
   endif()

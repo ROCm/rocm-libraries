@@ -24,7 +24,8 @@ Environment: THEROCK_BIN_DIR (its parent is the ROCm install; else ROCM_PATH,
 else this install tree),
 AMDGPU_TARGETS / AMDGPU_FAMILIES, optional ROCJITSU_REPORT_DIR,
 ROCJITSU_SUITE_TIMEOUT (seconds), PYTEST_TEST_TIMEOUT, PYTEST_NUM_WORKERS,
-SHARD_INDEX / TOTAL_SHARDS.
+SHARD_INDEX / TOTAL_SHARDS, ROCJITSU_ENGINE_THREADS (rocjitsu engine threads per
+emulator process, default 1).
 """
 
 import contextlib
@@ -56,10 +57,17 @@ MAX_WORKERS = 16
 THREADS_PER_WORKER = 6
 # 16 workers peaked at 151 GB on a 96-core host, about 9.4 GB each.
 MEMORY_PER_WORKER = 10 * 2**30
-# Leaves time inside a 150-minute job step to reap, summarize and exit.
-DEFAULT_SUITE_TIMEOUT = 140 * 60
-# Per test: rocjitsu-standard leaves out configs over 2 h (rocjitsu_slow, pytest.ini).
-DEFAULT_TEST_TIMEOUT = 2 * 60 * 60
+# rocjitsu-standard leaves out configs recorded at over 45 min (the rocjitsu_full
+# marker), the same 45-minute per-test limit the ffm-quick category in
+# test_categories.yaml uses.
+SLOW_CONFIG_THRESHOLD = 45 * 60
+# The per-test limit sits 5 min above that threshold, so an unmarked config
+# close to it does not time out: sk_mxf6b8gemm_tdm_pap took about 42 min in
+# one full-set run.
+DEFAULT_TEST_TIMEOUT = 50 * 60
+# A ~35-min shard plus one test hung to its timeout, inside TheRock's 100-min
+# step with time left to reap and exit.
+DEFAULT_SUITE_TIMEOUT = 90 * 60
 # After the suite timeout's SIGINT, time for pytest to stop its xdist workers
 # before the clients are killed. ROCJITSU_SUITE_GRACE overrides it, so tests of
 # the stop path do not wait the full 30 s.
@@ -147,13 +155,28 @@ def requested_workers(env):
     return int(value)
 
 
-def write_config(source, destination, budget):
-    """Copy the device config with this host's thread budget; return its CU count."""
+def engine_threads(env: dict[str, str]) -> int:
+    """Engine threads per emulator process, from `ROCJITSU_ENGINE_THREADS`.
+
+    rocjitsu's engine threads (`num_threads` in its config) each run whole XCDs of a
+    dispatch, so more of them can speed up large kernels; gfx1250 has 8 XCDs. The
+    default stays 1, the only setting validated on the full gfx1250 set: a Stream-K
+    flag-store bug that only showed with 2 engines has since been fixed in the
+    kernel, but the full set has not been rerun with more engines. Each xdist worker
+    runs its own emulator with that many engines.
+    """
+    value = env.get("ROCJITSU_ENGINE_THREADS") or "1"
+    if not value.isdigit() or int(value) < 1:
+        raise SystemExit(f"ROCJITSU_ENGINE_THREADS must be a positive integer, not {value!r}")
+    return int(value)
+
+
+def write_config(source: Path, destination: Path, budget: int, engines: int) -> int:
+    """Copy the device config with this host's thread budget and engine threads;
+    return its CU count."""
     config = json.loads(Path(source).read_text())
     config["cpu_thread_budget"] = budget
-    # One engine thread per emulator: the only setting validated on the full
-    # gfx1250 set.
-    config["num_threads"] = 1
+    config["num_threads"] = engines
     Path(destination).write_text(json.dumps(config, indent=2))
     device = config["vm"]["gpu"]["device"]
     return device["simd_count"] // device["simd_per_cu"]
@@ -188,7 +211,8 @@ def emulation_setup(env, cores, report_dir, memory=None):
         print(f"rocjitsu: memory holds {workers} of the {requested} requested workers", flush=True)
     report_dir.mkdir(parents=True, exist_ok=True)
     run_config = report_dir / "rocjitsu-config.json"
-    compute_units = write_config(config, run_config, budget)
+    engines = engine_threads(env)
+    compute_units = write_config(config, run_config, budget, engines)
     test_timeout = int(env.get("PYTEST_TEST_TIMEOUT") or DEFAULT_TEST_TIMEOUT)
 
     env = dict(env)
@@ -218,7 +242,7 @@ def emulation_setup(env, cores, report_dir, memory=None):
     print(
         f"rocjitsu: target={target} config={TARGETS[target]} cores={cores} "
         f"memory_gib={memory // 2**30 if memory else None} "
-        f"workers={env['PYTEST_NUM_WORKERS']} threads_per_worker={budget} "
+        f"workers={env['PYTEST_NUM_WORKERS']} threads_per_worker={budget} engines={engines} "
         f"cu={compute_units} shard={env.get('SHARD_INDEX', 1)}/{env.get('TOTAL_SHARDS', 1)}",
         flush=True,
     )
