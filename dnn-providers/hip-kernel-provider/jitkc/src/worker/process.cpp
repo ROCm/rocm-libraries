@@ -208,6 +208,16 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
         {
             continue;
         }
+#if !defined(_WIN32)
+        // The library search path passes outside secure execution: an install outside the SDK prefix finds
+        // the ROCm libraries through it (RUNPATH holds $ORIGIN-relative paths only). In secure execution
+        // it stays in the host, as the dynamic loader ignores it there too.
+        if(!secure && e.substr(0, eq) == "LD_LIBRARY_PATH")
+        {
+            setEnvironmentEntry(env, e.substr(0, eq), e.c_str() + eq + 1);
+            continue;
+        }
+#endif
         if(keepForWorker(e.substr(0, eq), extra))
         {
             setEnvironmentEntry(env, e.substr(0, eq), e.c_str() + eq + 1);

@@ -52,8 +52,10 @@ ctest --test-dir build -L '^gpu$'           # GPU tests on your GPU
 - **Environment for the GPU tests.** The HIP runtime must be found by the tests and by `jitkc-tools run`: keep
   `ROCM_PATH` set when running `ctest`. Under WSL, also set `HSA_ENABLE_DXG_DETECTION=1`.
 - **Installed binaries.** `cmake --install build --prefix <dir>` installs `jitkc`, `jitkc-worker`, the library,
-  its header, the standard library and the CMake package (below). The installed binaries carry a run path to the
-  SDK, so they run without `LD_LIBRARY_PATH`.
+  its header, the standard library and the CMake package (below). On Linux the installed binaries' run path
+  (`RUNPATH`) holds `$ORIGIN`-relative directories only, so installed into the SDK's own prefix they run without
+  `LD_LIBRARY_PATH`. Installed outside the SDK prefix: set `LD_LIBRARY_PATH`; it is forwarded to the worker
+  except under secure execution.
 
 ## Kernel trees
 

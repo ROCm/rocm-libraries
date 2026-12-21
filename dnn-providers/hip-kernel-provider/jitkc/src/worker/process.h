@@ -69,11 +69,12 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err);
 // Windows also SystemRoot, USERPROFILE and the like), ROCM_PATH and HIP_PATH, every JITKC_* variable
 // except JITKC_HOST_ROCM_PATH (which is stripped even if listed in JITKC_WORKER_ENV_PASS and populated
 // internally on Windows from the host's loaded HIP runtime), and the names listed in
-// JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer options). Everything
-// else, LD_LIBRARY_PATH and LD_PRELOAD included, stays in the host: the worker finds its libraries
-// through its RUNPATH (Linux) or its computed DLL directories (Windows). Then adjustWorkerEnvironment()
-// applies the code generator's own settings. Sorted by name. In secure execution (core/secure_env.h)
-// JITKC_WORKER_ENV_PASS is ignored and JITKC_LLVM_ARGS does not pass.
+// JITKC_WORKER_ENV_PASS (comma-separated, for debugging: LD_DEBUG, sanitizer options). On POSIX,
+// LD_LIBRARY_PATH passes too: an install outside the SDK prefix finds the ROCm libraries through it.
+// Everything else, LD_PRELOAD included, stays in the host: the worker finds its libraries through its
+// RUNPATH (Linux) or its computed DLL directories (Windows). Then adjustWorkerEnvironment() applies the
+// code generator's own settings. Sorted by name. In secure execution (core/secure_env.h)
+// JITKC_WORKER_ENV_PASS is ignored, and LD_LIBRARY_PATH and JITKC_LLVM_ARGS do not pass.
 std::vector<std::string> workerEnvironment();
 // workerEnvironment() from explicit host NAME=value entries; `secure` as isSecureExecution() (tests).
 std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& host, bool secure);

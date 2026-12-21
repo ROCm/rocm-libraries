@@ -1611,8 +1611,8 @@ std::map<std::string, std::string> workerEnv(jitkcContext_t* ctx)
     return env;
 }
 
-// The worker gets a controlled environment: essentials and JITKC_* pass, the rest (LD_LIBRARY_PATH,
-// LD_PRELOAD, anything else) does not, unless JITKC_WORKER_ENV_PASS names it.
+// The worker gets a controlled environment: essentials, JITKC_* and LD_LIBRARY_PATH pass, the rest
+// (LD_PRELOAD, anything else) does not, unless JITKC_WORKER_ENV_PASS names it.
 int testEnv()
 {
     std::printf("== env\n");
@@ -1647,7 +1647,9 @@ int testEnv()
         // No PATH on POSIX: the worker starts no programs, and comgr's link would search it on every link.
         CHECK(!env.contains("PATH"), "PATH reached the worker");
         CHECK(env["AMD_COMGR_CACHE"] == "0", "AMD_COMGR_CACHE is not 0 in the worker");
-        CHECK(!env.contains("LD_LIBRARY_PATH"), "LD_LIBRARY_PATH reached the worker");
+        // An install outside the SDK prefix finds the ROCm libraries through LD_LIBRARY_PATH only.
+        CHECK(env["LD_LIBRARY_PATH"] == "/nonexistent/jitkc-test-lib",
+              "LD_LIBRARY_PATH did not reach the worker");
         CHECK(!env.contains("AMD_COMGR_SAVE_TEMPS"), "AMD_COMGR_* reached the worker");
         CHECK(!env.contains("JITKC_HOST_ROCM_PATH"),
               "JITKC_HOST_ROCM_PATH reached the worker (pass %d)",
@@ -1660,9 +1662,9 @@ int testEnv()
             const bool essential
                 = n == "PATH" || n == "HOME" || n == "TMPDIR" || n == "TMP" || n == "TEMP"
                   || n == "LANG" || n == "LANGUAGE" || n == "TZ" || n == "USER" || n == "LOGNAME"
-                  || n == "ROCM_PATH" || n == "HIP_PATH" || n.starts_with("LC_")
-                  || n.starts_with("JITKC_") || (pass == 1 && n == "SOME_HOST_SETTING")
-                  || n == "AMD_COMGR_CACHE";
+                  || n == "ROCM_PATH" || n == "HIP_PATH" || n == "LD_LIBRARY_PATH"
+                  || n.starts_with("LC_") || n.starts_with("JITKC_")
+                  || (pass == 1 && n == "SOME_HOST_SETTING") || n == "AMD_COMGR_CACHE";
             CHECK(essential, "unexpected variable in the worker environment: %s", n.c_str());
         }
         jitkcContextDestroy(ctx);
@@ -1812,6 +1814,18 @@ void testSecureEnv()
         CHECK(has(env, "JITKC_PHASE_TIMES"), "secure execution keeps the other JITKC_* variables");
         CHECK(has(env, "HOME"), "secure execution keeps the essentials");
     }
+#if !defined(_WIN32)
+    // LD_LIBRARY_PATH (how an install outside the SDK prefix finds the ROCm libraries) passes outside
+    // secure execution only.
+    {
+        const std::vector<std::string> lib = {"HOME=/var/empty", "LD_LIBRARY_PATH=/opt/sdk/lib"};
+        const auto env = proc::buildWorkerEnvironment(lib, false);
+        CHECK(std::ranges::find(env, std::string("LD_LIBRARY_PATH=/opt/sdk/lib")) != env.end(),
+              "LD_LIBRARY_PATH must reach the worker outside secure execution");
+        CHECK(!has(proc::buildWorkerEnvironment(lib, true), "LD_LIBRARY_PATH"),
+              "secure execution must keep LD_LIBRARY_PATH from the worker");
+    }
+#endif
 
     // JITKC_LLVM_ARGS: words outside secure execution, nothing in it.
     tp::setEnv("JITKC_LLVM_ARGS", " -a=1  -b ");

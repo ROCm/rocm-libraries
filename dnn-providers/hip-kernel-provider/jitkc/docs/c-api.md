@@ -93,10 +93,11 @@ The library uses the first of these that exists (**finding the worker**):
 | | Linux | Windows |
 |---|---|---|
 | Worker | `jitkc-worker`, in `<prefix>/lib` beside `libjitkc.so` | `jitkc-worker.exe`, in `<prefix>\bin` beside `jitkc.dll` and `jitkc.exe` |
-| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: `$ORIGIN`-relative directories for an install into the SDK's own prefix (an installed tree names no directory of the build machine; the build tree's binaries name the SDK they link) | `LLVM-C.dll` and comgr (`amd_comgr<version>.dll`), delay-loaded and loaded by absolute path at start: from the executable's own directory, executable-relative SDK directories for relocated installs, the SDK root of an already-loaded `amdhip64*.dll` in the host process (split Python wheel installs, via `JITKC_HOST_ROCM_PATH`), `<sdk>\bin` and `<sdk>\lib\llvm\bin` for an absolute `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH` (a relative one is ignored), then the build-time SDK DLL directories |
+| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: `$ORIGIN`-relative directories for an install into the SDK's own prefix (an installed tree names no directory of the build machine; the build tree's binaries name the SDK they link). Installed outside the SDK prefix: set `LD_LIBRARY_PATH`; it is forwarded to the worker except under secure execution | `LLVM-C.dll` and comgr (`amd_comgr<version>.dll`), delay-loaded and loaded by absolute path at start: from the executable's own directory, executable-relative SDK directories for relocated installs, the SDK root of an already-loaded `amdhip64*.dll` in the host process (split Python wheel installs, via `JITKC_HOST_ROCM_PATH`), `<sdk>\bin` and `<sdk>\lib\llvm\bin` for an absolute `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH` (a relative one is ignored), then the build-time SDK DLL directories |
 
-The worker never searches `PATH` or `LD_LIBRARY_PATH` for these libraries, so an older copy elsewhere on the
-system (for example an `amd_comgr.dll` in `System32`) is never loaded in their place. On Windows, if a DLL is
+On Windows the worker never searches `PATH` for these libraries, so an older copy elsewhere on the system (for
+example an `amd_comgr.dll` in `System32`) is never loaded in their place. On Linux a forwarded `LD_LIBRARY_PATH`
+comes before the `RUNPATH`, so point it at the same SDK as `ROCM_PATH`. On Windows, if a DLL is
 missing from every directory, the worker exits at once and writes the directories it searched to standard error.
 
 ### The worker's process
@@ -107,15 +108,16 @@ missing from every directory, the worker exits at once and writes the directorie
   reaches the channel.
 - The worker gets a reduced environment: `HOME`, the temporary-directory and locale variables, `ROCM_PATH`
   and `HIP_PATH` (on Windows also `PATH`, `SystemRoot`, `USERPROFILE` and the other variables a Windows process
-  needs), and every `JITKC_*` variable except `JITKC_HOST_ROCM_PATH` (which is stripped from the host
+  needs; on Linux also `LD_LIBRARY_PATH`, outside secure execution), and every `JITKC_*` variable except `JITKC_HOST_ROCM_PATH` (which is stripped from the host
   environment—even if listed in `JITKC_WORKER_ENV_PASS`—and populated internally on Windows from the host's
   already-loaded HIP runtime), plus `AMD_COMGR_CACHE=0`: comgr, which links each code object, runs without its
-  cache. Everything else, including `PATH` on Linux, `LD_LIBRARY_PATH`, `LD_PRELOAD` and every
+  cache. Everything else, including `PATH` on Linux, `LD_PRELOAD` and every
   `AMD_COMGR_*` variable you set, stays in your process. To pass more variables to the worker (for example
   `LD_DEBUG` while debugging), list their names in `JITKC_WORKER_ENV_PASS`, separated by commas.
 - In secure execution (a set-user-ID or set-group-ID process, or one that gained capabilities) the library reads
   none of `JITKC_WORKER_PATH`, `JITKC_WORKER_POOL`, `JITKC_WORKER_DEADLINE_MS`, `JITKC_WORKER_MEMORY_MB` and
-  `JITKC_INPUT_LIMITS`, ignores `JITKC_WORKER_ENV_PASS`, and keeps `JITKC_LLVM_ARGS` from the worker.
+  `JITKC_INPUT_LIMITS`, ignores `JITKC_WORKER_ENV_PASS`, and keeps `LD_LIBRARY_PATH` and `JITKC_LLVM_ARGS` from
+  the worker.
 - `JITKC_LLVM_ARGS` (a debugging aid: LLVM command-line options for every compile) is part of the worker's
   toolchain identity, so it changes every content key while it is set.
 
