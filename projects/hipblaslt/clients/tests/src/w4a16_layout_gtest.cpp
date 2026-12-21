@@ -4,6 +4,7 @@
 /// W4A16: int4 encoding validation, the 8-row zero-point packing of the test
 /// data, kernel selection by scale mode, B scale and lda, and the K the kernels serve.
 
+#include "hipblaslt/hostnumerics/Types.hpp"
 #include "w4a16_datagen.hpp"
 
 #include <gtest/gtest.h>
@@ -14,10 +15,39 @@
 #include <vector>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <random>
+#include <span>
 #include <utility>
+
+namespace
+{
+    namespace hn = hipblaslt::hostnumerics;
+
+    hn::Tensor dequantizeWeights(std::span<const std::byte> packed,
+                                 std::span<const std::byte> scalesAndZeros,
+                                 hipDataType                dtype,
+                                 int32_t                    encoding,
+                                 size_t                     m,
+                                 size_t                     k,
+                                 size_t                     lda,
+                                 size_t                     groupSize,
+                                 bool                       zeroPoint)
+    {
+        const size_t groups  = (k + groupSize - 1) / groupSize;
+        const auto   weights = hn::Tensor::copyEncodedBackingStorage(
+            w4a16::weightType(encoding),
+            hn::Layout({k, m}, {1, static_cast<ptrdiff_t>(lda)}, 0),
+            packed);
+        const auto scales = hn::Tensor::copyEncodedBackingStorage(
+            hn::scalarType(dtype),
+            hn::Layout::contiguousFirstDimensionFastest({groups, m}),
+            scalesAndZeros);
+        return w4a16::dequantize(weights, scales, groupSize, zeroPoint);
+    }
+}
 
 TEST(w4a16_encoding, cpp_api_accepts_only_supported_encodings)
 {
@@ -38,45 +68,78 @@ TEST(w4a16_encoding, cpp_api_accepts_only_supported_encodings)
 
 TEST(w4a16_layout, eight_row_words_match_dequantized_reference)
 {
-    // The layout does not depend on the scale type.
-    constexpr auto    dtype = HIP_R_16BF;
-    constexpr int64_t k     = 384;
-    for(int64_t m : {7, 8, 9})
-        for(int groupSize : {32, 128})
-            for(auto encoding : {HIPBLASLT_INT4_ENCODING_SIGNED_EXT,
-                                 HIPBLASLT_INT4_ENCODING_UNSIGNED_BIAS8_EXT})
+    const auto check = [](size_t      m,
+                          size_t      k,
+                          size_t      lda,
+                          int         groupSize,
+                          hipDataType dtype,
+                          int32_t     encoding,
+                          bool        zeroPoint) {
+        SCOPED_TRACE(::testing::Message()
+                     << "m=" << m << " k=" << k << " lda=" << lda << " group=" << groupSize
+                     << " dtype=" << dtype << " encoding=" << encoding
+                     << " zeroPoint=" << zeroPoint);
+        const size_t          groups     = (k + groupSize - 1) / groupSize;
+        const size_t          scaleBytes = m * groups * 2;
+        const size_t          offset     = (scaleBytes + 255) & ~size_t(255);
+        const size_t          bytes = zeroPoint ? offset + ((m + 7) / 8) * groups * 4 : scaleBytes;
+        std::vector<uint8_t>  packed((m * lda + 1) / 2, 0);
+        std::vector<uint32_t> allocation((bytes + 3) / 4 + 1, 0);
+        allocation.back() = 0xdeadbeef;
+        generateW4A16Input(
+            packed.data(), allocation.data(), dtype, m, k, lda, groupSize, zeroPoint);
+        EXPECT_EQ(allocation.back(), 0xdeadbeef);
+
+        const auto combined  = std::as_bytes(std::span(allocation)).first(bytes);
+        const auto reference = dequantizeWeights(std::as_bytes(std::span(packed)),
+                                                 combined,
+                                                 dtype,
+                                                 encoding,
+                                                 m,
+                                                 k,
+                                                 lda,
+                                                 groupSize,
+                                                 zeroPoint);
+        ASSERT_EQ(reference.type(), hn::scalarType(dtype));
+        ASSERT_EQ(reference.layout(), hn::Layout::contiguousFirstDimensionFastest({k, m}));
+
+        const bool signedWeights = encoding == HIPBLASLT_INT4_ENCODING_SIGNED_EXT;
+        const auto decode
+            = [signedWeights](int raw) { return signedWeights ? (raw ^ 8) - 8 : raw; };
+        for(size_t row = 0; row < m; ++row)
+            for(size_t col = 0; col < k; ++col)
             {
-                const int64_t groups = k / groupSize;
-                const size_t offset = (m * groups * 2 + 255) & ~size_t(255);
-                const size_t bytes = offset + ((m + 7) / 8) * groups * 4;
-                std::vector<uint8_t> packed(m * k / 2, 0);
-                std::vector<uint32_t> allocation((bytes + 4) / 4, 0);
-                allocation.back() = 0xdeadbeef;
-                const auto reference = generateW4A16Input(packed.data(), allocation.data(),
-                    dtype, m, k, k, groupSize, true, encoding);
-                const auto* scales = reinterpret_cast<const uint8_t*>(allocation.data());
-                for(int64_t row = 0; row < m; ++row)
-                    for(int64_t col = 0; col < k; ++col)
-                    {
-                        uint32_t word;
-                        std::memcpy(&word, scales + offset
-                            + 4 * ((row / 8) * groups + col / groupSize), 4);
-                        int z = (word >> (4 * (row % 8))) & 15;
-                        const size_t element = row * k + col;
-                        int q = (packed[element / 2] >> (4 * (element % 2))) & 15;
-                        if(encoding == HIPBLASLT_INT4_ENCODING_SIGNED_EXT)
-                        {
-                            q = (q ^ 8) - 8;
-                            z = (z ^ 8) - 8;
-                        }
-                        const float scale = w4a16::loadAs(scales,
-                            row * groups + col / groupSize, dtype);
-                        ASSERT_EQ(reference[element], float(hip_bfloat16((q - z) * scale)))
-                            << "m=" << m << " row=" << row << " col=" << col
-                            << " group=" << groupSize << " encoding=" << encoding;
-                    }
-                EXPECT_EQ(allocation.back(), 0xdeadbeef);
+                const size_t group   = col / groupSize;
+                const size_t element = row * lda + col;
+                const int    q       = decode((packed[element / 2] >> (4 * (element % 2))) & 15);
+                int          z       = signedWeights ? 0 : 8;
+                if(zeroPoint)
+                {
+                    uint32_t word;
+                    std::memcpy(&word,
+                                combined.data() + offset + 4 * ((row / 8) * groups + group),
+                                sizeof(word));
+                    z = decode((word >> (4 * (row % 8))) & 15);
+                }
+                const float scale = w4a16::loadAs(combined.data(), row * groups + group, dtype);
+                const float value = (q - z) * scale;
+                const float expected
+                    = dtype == HIP_R_16F ? float(hipblasLtHalf(value)) : float(hip_bfloat16(value));
+                ASSERT_EQ(reference.loadAs<float>({col, row}, hn::castConversion), expected)
+                    << "row=" << row << " col=" << col;
             }
+    };
+
+    // The padded layout starts alternate rows on the high nibble and leaves one value
+    // in the last scale group. The nine-row case crosses the eight-row zero-point word.
+    for(size_t m : {7, 8, 9})
+        for(auto [k, lda] : {std::pair{384, 384}, std::pair{513, 521}})
+            for(int groupSize : {32, 64, 128})
+                for(auto dtype : {HIP_R_16F, HIP_R_16BF})
+                    for(auto encoding : {HIPBLASLT_INT4_ENCODING_SIGNED_EXT,
+                                         HIPBLASLT_INT4_ENCODING_UNSIGNED_BIAS8_EXT})
+                        for(bool zeroPoint : {false, true})
+                            check(m, k, lda, groupSize, dtype, encoding, zeroPoint);
 }
 
 namespace
@@ -317,10 +380,12 @@ namespace
         const size_t  workspaceBytes = 32 * 1024 * 1024;
 
         // The weights and the scales are those of one problem; a batch reuses them.
-        std::vector<uint8_t> hostA(static_cast<size_t>(depth) * rows / 2 * batch + 64, 0);
-        std::vector<uint8_t> hostScale(w4a16::scaleBytes(rows, groups, zp) + 64, 0);
-        const auto reference = generateW4A16Input(
-            hostA.data(), hostScale.data(), dtype, rows, depth, depth, groupSize, zp, encoding);
+        const size_t         weightBytes = (static_cast<size_t>(depth) * rows + 1) / 2;
+        const size_t         scaleBytes  = w4a16::scaleBytes(rows, groups, zp);
+        std::vector<uint8_t> hostA(weightBytes * batch + 64, 0);
+        std::vector<uint8_t> hostScale(scaleBytes + 64, 0);
+        generateW4A16Input(
+            hostA.data(), hostScale.data(), dtype, rows, depth, depth, groupSize, zp);
         std::vector<uint8_t> hostB(static_cast<size_t>(2) * depth * cols * batch);
         std::vector<uint8_t> hostD(static_cast<size_t>(2) * rows * cols * batch, 0);
         std::vector<float>   b(static_cast<size_t>(depth) * cols);
@@ -396,6 +461,21 @@ namespace
                && hipDeviceSynchronize() == hipSuccess
                && hipMemcpy(hostD.data(), devD, hostD.size(), hipMemcpyDeviceToHost) == hipSuccess)
             {
+                const auto weights
+                    = dequantizeWeights(std::as_bytes(std::span(hostA)).first(weightBytes),
+                                        std::as_bytes(std::span(hostScale)).first(scaleBytes),
+                                        dtype,
+                                        encoding,
+                                        rows,
+                                        depth,
+                                        depth,
+                                        groupSize,
+                                        zp);
+                const auto         storage = weights.rawEncodedBackingStorage();
+                std::vector<float> reference(weights.elementCount());
+                for(size_t i = 0; i < reference.size(); ++i)
+                    reference[i] = roc::hostnumerics::decodeScalar<float>(
+                        weights.type(), storage, i, hn::castConversion);
                 double difference = 0, norm = 0;
                 for(int64_t col = 0; col < cols; ++col)
                     for(int64_t row = 0; row < rows; ++row)

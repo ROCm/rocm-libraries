@@ -1,26 +1,13 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <gtest/gtest.h>
-
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <span>
-#include <type_traits>
-#include <utility>
-
-#include <roc/hostnumerics/tensor.hpp>
-
+#include "_tensor_core_test_support.hpp"
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace {
-using roc::hostnumerics::test::require;
-using roc::hostnumerics::test::requireError;
-
-TEST(TensorCore, TensorBasicsAndBroadcasting) {
+namespace tensor_core_test {
+void testTensorBasicsAndBroadcasting() {
     using namespace roc::hostnumerics;
     const Shape shape{2, 3};
     static_assert(std::is_same_v<decltype(std::declval<const Tensor&>().rawEncodedBackingStorage()),
@@ -110,4 +97,4 @@ TEST(TensorCore, TensorBasicsAndBroadcasting) {
     requireError([&] { (void)Tensor::allocateUninitialized(ScalarType::Int4, Shape{2}); },
                  "Uninitialized Tensor allocation accepted a packed scalar type.");
 }
-}  // namespace
+}  // namespace tensor_core_test

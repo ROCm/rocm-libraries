@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -22,6 +24,13 @@ inline bool canBroadcastTo(std::span<const size_t> source,
     for (size_t axis = 0; axis < source.size(); ++axis)
         if (source[axis] != 1 && source[axis] != destination[leading + axis]) return false;
     return true;
+}
+
+// Throwing form of Layout::getElementBounds.
+inline std::optional<ElementOffsetBounds> elementBounds(const Layout& layout) {
+    const auto result = layout.getElementBounds();
+    if (!result) throw std::runtime_error(result.error().message());
+    return *result;
 }
 
 inline uint64_t strideMagnitude(ptrdiff_t stride) noexcept {

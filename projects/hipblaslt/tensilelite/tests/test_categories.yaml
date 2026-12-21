@@ -12,14 +12,7 @@
 #   There is currently no natural fast/slow subdivision of the suite, so every
 #   defined tier below selects the whole suite via the "*" wildcard.
 #
-#   No case is quarantined. The two gfx950 cases that AIHPBLAS-3506 tracked run
-#   again: RangeLibrary_test.cpp since its gfx950 fixtures were regenerated in
-#   rocm-libraries#18064, and the MXDataGen_test.cpp case since the MX data
-#   generation rewrite in rocm-libraries#15688. (AIHPBLAS-4417's
-#   AlmostEqual_test.cpp tolerance regression was fixed upstream in
-#   rocm-libraries#11066.) If a case has to be quarantined again, use a native
-#   GTEST_SKIP() call in the test source rather than an `exclude:` pattern
-#   here, so that it reports as skipped, not failed, in every tier.
+#   Use GTEST_SKIP() for hardware-dependent skips so every tier reports them.
 #
 # CI tier placement (decision recorded in the enablement plan):
 #   Land in the "standard" (pre-checkin) tier first, not "quick" (every PR).

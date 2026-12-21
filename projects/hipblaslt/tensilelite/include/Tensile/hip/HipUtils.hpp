@@ -152,63 +152,24 @@ namespace TensileLite
             });
         }
 
+        namespace detail
+        {
+            TENSILELITEHOST_EXPORT void copyTensor(void*                   dst,
+                                                   const void*             src,
+                                                   TensorDescriptor const& desc,
+                                                   size_t                  elementBits,
+                                                   hipMemcpyKind           direction,
+                                                   hipStream_t             stream);
+        }
+
         inline void CopyTensorVoid(void*                   dst,
                                    void const*             src,
                                    TensorDescriptor const& desc,
                                    hipMemcpyKind           direction,
                                    hipStream_t             stream = 0)
         {
-            if(desc.dimensions() == 0 || desc.totalLogicalElements() == 0)
-                return;
-
-            auto const&         sizes   = desc.sizes();
-            auto const&         strides = desc.strides();
-            std::vector<size_t> coord(desc.dimensions(), 0);
-
-            size_t contiguousDimensions = 0;
-            size_t expectedStride       = 1;
-
-            // Optimize the number of copy operations by coalescing all the
-            // dimensions that are contiguous in memory. A zero-stride dimension
-            // (a bias shared by all batches) repeats the same elements, so it is
-            // not coalesced, the first one included: that would copy the wrong
-            // number of elements.
-            for(size_t i = 0; i < desc.dimensions(); i++)
-            {
-                if(strides[i] > expectedStride || strides[i] == 0)
-                    break;
-
-                contiguousDimensions = i + 1;
-
-                if(i < desc.dimensions() - 1)
-                    expectedStride = strides[i] * sizes[i];
-            }
-
-            auto copyCount = CoordCount(sizes.begin() + contiguousDimensions, sizes.end());
-
-            // With no dimension to coalesce, each coordinate copies one element.
-            size_t copyElements = 1;
-            if(contiguousDimensions > 0)
-                copyElements
-                    = *std::max_element(strides.begin(), strides.begin() + contiguousDimensions)
-                      * sizes.at(contiguousDimensions - 1);
-            size_t copyBytes = multiplyElementSize(copyElements, desc.elementBytes());
-
-            for(size_t idx = 0; idx < copyCount; idx++)
-            {
-                CoordNumbered(idx,
-                              coord.begin() + contiguousDimensions,
-                              coord.end(),
-                              sizes.begin() + contiguousDimensions,
-                              sizes.end());
-
-                auto     beginOffset = desc.index(coord);
-                size_t   bytesOffset = multiplyElementSize(beginOffset, desc.elementBytes());
-                uint8_t* dstBytes    = (uint8_t*)dst + bytesOffset;
-                uint8_t* srcBytes    = (uint8_t*)src + bytesOffset;
-
-                HIP_CHECK_EXC(hipMemcpyAsync(dstBytes, srcBytes, copyBytes, direction, stream));
-            }
+            detail::copyTensor(
+                dst, src, desc, static_cast<size_t>(desc.elementBytes() * 8), direction, stream);
         }
 
         template <typename T>
@@ -218,55 +179,7 @@ namespace TensileLite
                         hipMemcpyKind           direction,
                         hipStream_t             stream = 0)
         {
-            if(desc.dimensions() == 0 || desc.totalLogicalElements() == 0)
-                return;
-
-            auto const&         sizes   = desc.sizes();
-            auto const&         strides = desc.strides();
-            std::vector<size_t> coord(desc.dimensions(), 0);
-
-            size_t contiguousDimensions = 0;
-            size_t expectedStride       = 1;
-
-            // Optimize the number of copy operations by coalescing all the
-            // dimensions that are contiguous in memory. A zero-stride dimension
-            // (a bias shared by all batches) repeats the same elements, so it is
-            // not coalesced, the first one included: that would copy the wrong
-            // number of elements.
-            for(size_t i = 0; i < desc.dimensions(); i++)
-            {
-                if(strides[i] > expectedStride || strides[i] == 0)
-                    break;
-
-                contiguousDimensions = i + 1;
-
-                if(i < desc.dimensions() - 1)
-                    expectedStride = strides[i] * sizes[i];
-            }
-
-            auto copyCount = CoordCount(sizes.begin() + contiguousDimensions, sizes.end());
-
-            // With no dimension to coalesce, each coordinate copies one element.
-            size_t copyElements = 1;
-            if(contiguousDimensions > 0)
-                copyElements
-                    = *std::max_element(strides.begin(), strides.begin() + contiguousDimensions)
-                      * sizes.at(contiguousDimensions - 1);
-            size_t copyBytes = copyElements * sizeof(T);
-
-            for(size_t idx = 0; idx < copyCount; idx++)
-            {
-                CoordNumbered(idx,
-                              coord.begin() + contiguousDimensions,
-                              coord.end(),
-                              sizes.begin() + contiguousDimensions,
-                              sizes.end());
-
-                auto beginOffset = desc.index(coord);
-
-                HIP_CHECK_EXC(hipMemcpyAsync(
-                    dst + beginOffset, src + beginOffset, copyBytes, direction, stream));
-            }
+            detail::copyTensor(dst, src, desc, sizeof(T) * 8, direction, stream);
         }
 
         template <typename T>

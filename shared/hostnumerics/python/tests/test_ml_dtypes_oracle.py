@@ -57,7 +57,7 @@ class MlDtypesOracleTests(unittest.TestCase):
                 observed = hv.decode_to_numpy(tensor, np.float32)
                 assert_float_values_equal(observed, expected)
 
-    def test_four_bit_integer_codes_in_a_reversed_gapped_view(self):
+    def test_int4_codes_in_a_reversed_gapped_view(self):
         codes = np.array([8, 1, 13, 2, 7], dtype=np.uint8)
         for dtype, decoded_dtype in (
             (ml_dtypes.int4, np.int8),

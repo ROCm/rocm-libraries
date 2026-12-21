@@ -13,6 +13,7 @@ GlobalParameters:
   DataInitTypeA: 3
   DataInitTypeB: 3
   DataInitTypeC: 0
+  DataInitTypeD: 2
   DataInitTypeMXSA: 3
   DataInitTypeMXSB: 3
   DataInitTypeAlpha: 1
@@ -57,6 +58,8 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [32, 128, 1, 256]
+          - Exact: [32, 128, 1, 0]   # Empty product must overwrite D with zero.
+          - Exact: [64, 128, 2, 512]
 
   -
     - # MT256x256: the tile the shipped swizzled-A logic selects on every size

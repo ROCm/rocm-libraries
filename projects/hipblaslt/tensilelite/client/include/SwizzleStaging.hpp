@@ -1,11 +1,13 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-// Host-side staging of a swizzled operand (SwizzleTensorA/B). Plain host code on top of
-// TensorDataManipulation: it does not depend on mxDataGenerator.
+// Host-side staging of a swizzled operand (SwizzleTensorA/B).
 #pragma once
 
-#include "TensorDataManipulation.hpp"
+#include <array>
+#include <cstddef>
+#include <roc/hostnumerics/reshape_permutation.hpp>
+#include <vector>
 
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/TensorDescriptor.hpp>
@@ -113,6 +115,8 @@ namespace TensileLite
                                                                 size_t                  packK,
                                                                 bool                    padTo64Bytes)
             {
+                if(desc.totalAllocatedElements() == 0)
+                    return 0;
                 // TODO: currently [0][1] = k, (m or n) is based on TN, need to make this generic in the future
                 const auto k         = desc.sizes()[0];
                 const auto m_n       = desc.sizes()[1];
@@ -125,9 +129,11 @@ namespace TensileLite
                 // Batches sit at the problem's batch stride (see copySwizzledToGPUBuffer). The same
                 // allocation also holds the unswizzled source, which follows the descriptor's own
                 // strides (e.g. a leading dimension > K), so never go below that either.
-                const size_t swizzled
-                    = b <= 1 ? perBatch
-                             : std::max<size_t>(perBatch * b, desc.strides()[2] * (b - 1) + perBatch);
+                size_t lastBatch = b <= 1 ? 0 : desc.strides()[2] * (b - 1);
+                // FP4 kernels start at a whole byte. Keep the pristine allocation in whole containers.
+                if(desc.elementBytes() < 1)
+                    lastBatch -= lastBatch % 2;
+                size_t const swizzled = std::max(perBatch * b, lastBatch + perBatch);
                 return std::max<size_t>(swizzled, desc.totalAllocatedElements());
             }
 
@@ -153,7 +159,7 @@ namespace TensileLite
                 size_t                        batchStride    = 0;
                 size_t                        perBatchNative = 0;
                 size_t                        totalNative    = 0; // elements of the staged buffer
-                ::Tensor::Manipulation::Shape paddedShape;
+                std::array<size_t, 2>         paddedShape;
             };
 
             inline SwizzleStageGeometry swizzleStageGeometry(const TensorDescriptor& desc,
@@ -171,9 +177,9 @@ namespace TensileLite
                 // "element" for the reshape dimensions.
                 g.isSubByte     = (desc.elementBytes() < 1.0f);
                 g.effectiveElem = g.isSubByte ? 1.0f : desc.elementBytes();
-                g.effUnrolled   = g.isSubByte
-                                      ? multiplyElementSize(g.unrolledSize, desc.elementBytes())
-                                      : g.unrolledSize;
+                // FP4 rows are permuted as whole bytes; an odd K leaves the last high nibble zero.
+                g.effUnrolled
+                    = g.isSubByte ? CeilDivide(g.unrolledSize, size_t(2)) : g.unrolledSize;
                 g.effMiK  = g.isSubByte ? size_t(MiK * PackK * desc.elementBytes()) : MiK;
                 g.effMiKv = g.isSubByte ? size_t(MiKv * PackK * desc.elementBytes()) : MiKv;
                 g.effPackK = g.isSubByte ? size_t(1) : PackK;
@@ -195,6 +201,8 @@ namespace TensileLite
                 g.perBatchNative         = g.isSubByte
                                                ? size_t(perBatchEff / desc.elementBytes())
                                                : perBatchEff;
+                if(desc.totalAllocatedElements() == 0)
+                    return g;
                 if(g.numBatch > 1 && g.batchStride < g.perBatchNative)
                 {
                     std::stringstream ss;
@@ -212,44 +220,83 @@ namespace TensileLite
                 return g;
             }
 
-            // Stages `src` (the descriptor's tensor, host memory) into the swizzled layout.
-            inline ::Tensor::Manipulation::Tensor
-                stageSwizzledTensor(const TensorDescriptor&   desc,
-                                    const void*               src,
-                                    const SwizzleStageGeometry& g)
+            // Preserve FP4 codes while realigning a row whose first or last nibble shares a source byte.
+            inline void copyPackedFp4Row(std::byte*       row,
+                                         const std::byte* src,
+                                         size_t           firstElement,
+                                         size_t           elements)
             {
-                using Tensor = ::Tensor::Manipulation::Tensor;
-                const size_t totalEff = g.isSubByte
-                                            ? multiplyElementSize(g.totalNative, desc.elementBytes())
-                                            : g.totalNative;
-                Tensor staged({totalEff}, g.effectiveElem);
-                memset(staged.as<void>(), 0, staged.getNumBytes());
-                const size_t rowBytes = multiplyElementSize(g.unrolledSize, desc.elementBytes());
+                src += firstElement / 2;
+                size_t const pairs = elements / 2;
+                if(firstElement % 2)
+                {
+                    for(size_t i = 0; i < pairs; ++i)
+                        row[i] = (src[i] >> 4) | (src[i + 1] << 4);
+                    if(elements % 2)
+                        row[pairs] = src[pairs] >> 4;
+                }
+                else
+                {
+                    std::memcpy(row, src, pairs);
+                    if(elements % 2)
+                        row[pairs] = src[pairs] & std::byte{0x0f};
+                }
+            }
+
+            // Stages `src` (the descriptor's tensor, host memory) into the swizzled layout.
+            inline std::vector<std::byte> stageSwizzledTensor(const TensorDescriptor&     desc,
+                                                              const void*                 src,
+                                                              const SwizzleStageGeometry& g)
+            {
+                if(g.totalNative == 0)
+                    return {};
+                const auto bytes = static_cast<size_t>(g.effectiveElem);
+                const roc::hostnumerics::ReshapePermutation transform{
+                    {g.tiledSize, g.effUnrolled, bytes},
+                    {g.paddedShape[0], g.paddedShape[1], bytes},
+                    {g.paddedShape[0] / g.miM_N,
+                     g.miM_N,
+                     g.paddedShape[1] / (g.effMiK * g.effPackK),
+                     g.effMiK / g.effMiKv,
+                     g.effMiKv * g.effPackK,
+                     bytes},
+                    roc::hostnumerics::Permutation{0, 2, 3, 1, 4, 5}};
+                std::vector<std::byte> staged(
+                    multiplyElementSize(g.totalNative, desc.elementBytes()));
+                const size_t           rowBytes = g.effUnrolled * bytes;
+                std::vector<std::byte> compact;
+                bool const             stridedRows = g.srcLd != g.unrolledSize;
+                bool const             packedRows
+                    = g.isSubByte && (g.unrolledSize % 2 || (g.numBatch > 1 && g.batchStride % 2));
+                if(stridedRows || packedRows)
+                    compact.resize(transform.naturalElementCount());
                 for(size_t b = 0; b < g.numBatch; ++b)
                 {
-                    auto        tmpTensor = Tensor({g.tiledSize, g.effUnrolled}, g.effectiveElem);
-                    const char* bsrc      = static_cast<const char*>(src)
-                                       + multiplyElementSize(b * g.batchStride, desc.elementBytes());
-                    if(g.srcLd == g.unrolledSize)
-                        memcpy(tmpTensor.as<void>(), bsrc, tmpTensor.getNumBytes());
-                    else
-                        for(size_t r = 0; r < g.tiledSize; ++r)
-                            memcpy(tmpTensor.as<char>() + r * rowBytes,
-                                   bsrc + multiplyElementSize(r * g.srcLd, desc.elementBytes()),
-                                   rowBytes);
-                    uint64_t padVal{};
-                    auto     paddedTensor = ::Tensor::Manipulation::pad(
-                        tmpTensor, g.paddedShape, &padVal, g.effectiveElem);
-                    paddedTensor.reshape({g.paddedShape[0] / g.miM_N,
-                                          g.miM_N,
-                                          g.paddedShape[1] / (g.effMiK * g.effPackK),
-                                          g.effMiK / g.effMiKv,
-                                          g.effMiKv * g.effPackK});
-                    Tensor permuted = permute(paddedTensor, {0, 2, 3, 1, 4});
-                    memcpy(staged.as<char>()
-                               + multiplyElementSize(b * g.batchStride, desc.elementBytes()),
-                           permuted.as<void>(),
-                           permuted.getNumBytes());
+                    auto const firstElement = b * g.batchStride;
+                    // The strided kernel scales the full batch element offset to bytes, rounding down.
+                    auto const  offset = multiplyElementSize(firstElement, desc.elementBytes());
+                    auto const* input  = static_cast<const std::byte*>(src) + offset;
+                    if(packedRows && (g.unrolledSize % 2 || firstElement % 2))
+                    {
+                        for(size_t row = 0; row < g.tiledSize; ++row)
+                            copyPackedFp4Row(compact.data() + row * rowBytes,
+                                             static_cast<const std::byte*>(src),
+                                             firstElement + row * g.srcLd,
+                                             g.unrolledSize);
+                        input = compact.data();
+                    }
+                    else if(stridedRows)
+                    {
+                        const auto stride = multiplyElementSize(g.srcLd, desc.elementBytes());
+                        for(size_t row = 0; row < g.tiledSize; ++row)
+                            std::memcpy(
+                                compact.data() + row * rowBytes, input + row * stride, rowBytes);
+                        input = compact.data();
+                    }
+                    roc::hostnumerics::copyWithReshapePermutation<std::byte>(
+                        {input, transform.naturalElementCount()},
+                        std::span(staged).subspan(offset, transform.physicalElementCount()),
+                        transform);
                 }
                 return staged;
             }

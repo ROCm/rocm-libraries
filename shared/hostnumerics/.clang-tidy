@@ -5,6 +5,7 @@
 Checks: >-
   -*,
   clang-analyzer-*,
+  -clang-analyzer-osx.*,
   bugprone-assert-side-effect,
   bugprone-dangling-handle,
   bugprone-implicit-widening-of-multiplication-result,
