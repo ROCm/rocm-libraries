@@ -53,9 +53,14 @@ add_compile_options(-fbracket-depth=1024)
 
 # Match CK's toolchain options; the shared FMHA targets supply per-direction
 # BF16 conversion and per-instance gfx1250 scheduling flags.
-foreach(flag IN ITEMS "-fno-offload-uniform-block" "-mllvm --lsr-drop-solution=1"
-    "-mllvm -enable-post-misched=0" "-mllvm -amdgpu-early-inline-all=true"
-    "-mllvm -amdgpu-function-calls=false")
+option(CK_USE_AMDGPU_EARLY_INLINE_ALL "Pass -amdgpu-early-inline-all=true and -amdgpu-function-calls=false to the compiler" ON)
+set(ck_toolchain_flags "-fno-offload-uniform-block" "-mllvm --lsr-drop-solution=1"
+    "-mllvm -enable-post-misched=0")
+if(CK_USE_AMDGPU_EARLY_INLINE_ALL)
+  list(APPEND ck_toolchain_flags "-mllvm -amdgpu-early-inline-all=true"
+      "-mllvm -amdgpu-function-calls=false")
+endif()
+foreach(flag IN LISTS ck_toolchain_flags)
   string(MAKE_C_IDENTIFIER "${flag}" flag_id)
   check_cxx_compiler_flag("${flag}" "HAS_${flag_id}")
   if(HAS_${flag_id})

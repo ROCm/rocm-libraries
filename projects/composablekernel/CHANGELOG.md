@@ -16,6 +16,7 @@ Documentation for Composable Kernel available at [https://rocm.docs.amd.com/proj
 * Added FP6 to the CK Tile dispatcher MX GEMM bridge and the Tile Engine MX GEMM benchmark (`mx_gemm_full_benchmark.py`) for the `comp_tdm_scheduled`, `comp_tdm`, and `comp_tdm_v2` pipelines, with FP6 sweep configs for `comp_tdm_scheduled` on compute-bound, memory-bound, and small problems. The bridge and benchmark also gained K tails on `comp_tdm` and `comp_tdm_v2` for every MX type, K padding up to each kernel's own K rule (`--pad-k`), a C type option (`--c-dtype`: fp16, bf16, or fp8 on `comp_tdm_scheduled`; fp16 or bf16 for FP6 on `comp_tdm` and `comp_tdm_v2`), and one sweep key per `comp_tdm_scheduled` shape trait (`edge_m`, `edge_n`, `wide_a`, `wide_b`, `wide_d`).
 * Added the gfx1250 CK Tile FP6 microscaling (MX) GEMM pipeline `comp_tdm_ring` (`MxGemmPipelineAgBgCrCompTDMRing`) for large compute-bound problems: FP6 A and B kept in rings of LDS line slots, a 128 or 256 by 128 or 256 by 256 tile, clusters of up to 16 workgroups, and K a multiple of 2048, or of 16 with a K tail.
 * Added `comp_tdm_ring` to the CK Tile dispatcher MX GEMM bridge and the Tile Engine MX GEMM benchmark, with an FP6 sweep config of 132 kernels.
+* Added the `CK_USE_AMDGPU_EARLY_INLINE_ALL` CMake option (default `ON`). The FMHA Python extension build (`example/ck_tile/01_fmha/python/cmake`) has the same option. Setting it to `OFF` stops CK from passing `-mllvm -amdgpu-early-inline-all=true` and `-mllvm -amdgpu-function-calls=false` to the compiler.
 
 ### Changed
 
