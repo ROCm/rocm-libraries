@@ -90,6 +90,11 @@ void resetHipConvFwdFmaIgemmRdnaModuleCache();
 void registerHipConvDgradFma1dRdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetHipConvDgradFma1dRdnaModuleCache();
 
+/// @see packs/HipConvDgradBiasFma1dRdnaNative.cpp
+void registerHipConvDgradBiasFma1dRdnaSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetHipConvDgradBiasFma1dRdnaModuleCache();
+
 /// The engine name gfx950_attention_dense.ued.json declares. The pack table, the pack's
 /// own log lines and the descriptor census (which looks the loaded set up by this name)
 /// all read it here, so a rename that misses the descriptor fails the census.

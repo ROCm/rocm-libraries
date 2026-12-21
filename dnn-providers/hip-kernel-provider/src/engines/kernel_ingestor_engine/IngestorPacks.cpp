@@ -39,6 +39,9 @@ const std::vector<IngestorPack>& ingestorPacks()
         {"hipkernel:hip_conv_dgrad_fma_1d_rdna",
          &registerHipConvDgradFma1dRdnaSymbols,
          &resetHipConvDgradFma1dRdnaModuleCache},
+        {"hipkernel:hip_conv_dgrad_bias_fma_1d_rdna",
+         &registerHipConvDgradBiasFma1dRdnaSymbols,
+         &resetHipConvDgradBiasFma1dRdnaModuleCache},
 #ifdef HIPDNN_ENGINE_FLYDSL
         // Compiled only when FlyDSL staged a shard; see the gate in this directory's
         // CMakeLists.txt.
