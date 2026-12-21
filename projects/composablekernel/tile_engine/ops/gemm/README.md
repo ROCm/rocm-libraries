@@ -843,7 +843,7 @@ common worker for existing callers.
 
 #### Experimental tuning comparison (opt-in)
 
-The following controls leave the PR14938 defaults unchanged. Evaluate each
+The following controls leave the default adaptive-search settings unchanged. Evaluate each
 experimental policy on the target workload and device before enabling it.
 
 Default-mode output is not byte-identical: `summary.json` also records `phase_s`
@@ -970,9 +970,10 @@ python compare_search.py prepare --baseline search.json \
 
 This only writes configs and a manifest; it **does not start GPU jobs**.
 The baseline must be TPE with warm pairs, no prior, fixed confirmation and no
-experimental controls. Each seed has ten arms, deterministically shuffled:
-`baseline`, `listed_tpe`, `broad_prior`, `diverse_warm`, `confirmation_control`, `race`,
-`build_aware`, `portfolio_control`, `portfolio_tpe`, and `combined`.
+experimental controls. Each seed runs every arm of `compare_search.ARMS`,
+deterministically shuffled: `baseline`, one arm per technique in the table
+above, the `confirmation_control` and `portfolio_control` controls, and
+`combined`.
 The fixed-confirmation control and race share a maximum of
 `max(9, baseline.fresh_calls)` calls per finalist. Portfolio membership has its
 own control, so changing the search family is not mistaken for adding TPE.
@@ -1007,8 +1008,8 @@ stop the matrix; do not silently continue them.
 
 Do not pass either shortlist as the driver's `--pairs`: that would restrict
 the domain rather than supply warm starts. Reuse the generated baseline
-config on the original PR14938 checkout for a separate historical control if
-needed; the unchanged defaults on this branch are the instrumented control.
+config on a checkout at an earlier commit for a separate historical control if
+needed; the unchanged defaults of this checkout are the instrumented control.
 
 ```bash
 python compare_search.py summarize comparison/manifest.json > comparison/results.csv
