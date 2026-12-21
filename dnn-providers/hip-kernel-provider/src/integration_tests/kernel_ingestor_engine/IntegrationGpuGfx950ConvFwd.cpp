@@ -4,13 +4,16 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -736,6 +739,199 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
               << natives.size() << " native NCHW kernels ran, " << executions
               << " pinned executions (" << splitCExecutions
               << " split-C) checked against the CPU reference\n";
+}
+
+namespace
+{
+
+// The rungs packGraphOf climbs for a kernel the engine declines: channels (each side,
+// ungrouped) and the input's extent. 64 serves most; split-C needs 64 channels per slab,
+// the rr kernels an even (128, 256) or odd (192) count of 64-channel chunks, and the rr
+// chunk kernels at least 256 channels over 16384 output pixels, at a width its 8-column
+// slots pad less than a 32-column tile.
+constexpr std::array<std::pair<int64_t, int64_t>, 5> PACK_GRAPH_RUNGS{
+    {{64, 16}, {256, 16}, {128, 16}, {192, 16}, {256, 100}}};
+
+/// The graph a pack-carried kernel's baked capability names at @p rung of PACK_GRAPH_RUNGS:
+/// its filter, stride, padding and dilation (a runtime 0 filter is 3x3 p1, a runtime stride
+/// or dilation 1), the rung's channels each side (grouped 4 ways at baked per-group
+/// channels, depthwise at 1/1), on a batch of 2 at the rung's extent.
+ConvProblem packGraphOf(const conv_dgrad_aot_test::CatalogKernel& kernel, size_t rung)
+{
+    const auto [channels, extent] = PACK_GRAPH_RUNGS.at(rung);
+    const auto or1 = [](int64_t baked) { return baked > 0 ? baked : int64_t{1}; };
+    ConvProblem problem;
+    problem.n = 2;
+    problem.hi = extent;
+    problem.wi = extent;
+    problem.y = kernel.filterH > 0 ? kernel.filterH : 3;
+    problem.x = kernel.filterW > 0 ? kernel.filterW : 3;
+    problem.padH = kernel.filterH > 0 ? kernel.padH : 1;
+    problem.padW = kernel.filterW > 0 ? kernel.padW : 1;
+    problem.strideH = or1(kernel.strideH);
+    problem.strideW = or1(kernel.strideW);
+    problem.dilationH = or1(kernel.dilationH);
+    problem.dilationW = or1(kernel.dilationW);
+    problem.c = channels;
+    problem.k = channels;
+    problem.groups = 1;
+    if(kernel.cpg > 0 || kernel.kpg > 0)
+    {
+        const auto cpg = kernel.cpg > 0 ? kernel.cpg : 16;
+        const auto kpg = kernel.kpg > 0 ? kernel.kpg : 16;
+        problem.groups = cpg == 1 && kpg == 1 ? 64 : 4;
+        problem.c = cpg * problem.groups;
+        problem.k = kpg * problem.groups;
+    }
+    return problem;
+}
+
+std::vector<int64_t> problemKey(const ConvProblem& p)
+{
+    return {p.n,
+            p.c,
+            p.k,
+            p.hi,
+            p.wi,
+            p.y,
+            p.x,
+            p.strideH,
+            p.strideW,
+            p.padH,
+            p.padW,
+            p.dilationH,
+            p.dilationW,
+            p.groups};
+}
+
+} // namespace
+
+// Every pack-carried (non-helper) kernel of the dtype, which the catalog and native suites
+// leave out, pinned on the graph its baked capability names (packGraphOf), with every
+// operand in its own layout and, where the engine declines that, in the other; a kernel
+// declined on both climbs to the next rung. Each plan the engine builds must select the
+// kernel (or a sibling with every knob equal) and match the CPU reference with Y poisoned.
+// The engine judges the channel and spatial rules, so a declined kernel is not a failure;
+// but every pack and every launch shape (the named launches of the multi-launch kernels:
+// the split-C reduce, the rr weight format) must run at least once, and at least as many
+// distinct kernels as last raised, so a new engine refusal that drops shipped kernels
+// fails.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReference)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const auto dtype = conv_dgrad_aot_test::dtypeToken(variant.dtype);
+    std::vector<const conv_dgrad_aot_test::CatalogKernel*> pending;
+    std::set<std::string> packs;
+    std::set<std::string> shapes;
+    for(const auto& kernel : catalog.kernels)
+    {
+        // The NCHW prep, tail and transpose packs (direct_variant nchw_transpose) are the
+        // helpers other plans launch, not plans of their own.
+        if(kernel.pack && kernel.dtype == dtype
+           && kernel.family != conv_dgrad_aot_test::HELPER_FAMILY
+           && kernel.variant != "nchw_transpose")
+        {
+            pending.push_back(&kernel);
+            packs.insert(kernel.packName);
+            shapes.insert(kernel.launches);
+        }
+    }
+    ASSERT_FALSE(packs.empty()) << "no pack-carried kernel in the shipped forward bundle";
+    const auto candidates = pending.size();
+
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::set<std::string> covered;
+    std::map<std::string, size_t> perPack;
+    std::set<std::string> ranShapes;
+    size_t executions = 0;
+    unsigned int seed = 801;
+    for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
+    {
+        std::set<const conv_dgrad_aot_test::CatalogKernel*> served;
+        for(const auto* kernel : pending)
+        {
+            const auto problem = packGraphOf(*kernel, rung);
+            // A graph this rung does not change declined the kernel already.
+            if(rung > 0 && problemKey(problem) == problemKey(packGraphOf(*kernel, rung - 1)))
+            {
+                continue;
+            }
+            SCOPED_TRACE(kernel->name + " rung " + std::to_string(rung));
+            const bool own = kernel->layout == "NCHW";
+            for(const bool nchw : {own, !own})
+            {
+                recorder.clearLogs();
+                const auto graph = buildGraph(variant.dtype, problem, {nchw, nchw, nchw});
+                auto knobs = kernel->knobs;
+                knobs.push_back(disableBenchmarkingKnob());
+                const auto error = tryBuild(*graph, knobs);
+                if(!error.empty())
+                {
+                    EXPECT_TRUE(conv_dgrad_aot_test::knobsUnsatisfiable(error, recorder))
+                        << error << "\n"
+                        << recorder.getRecordedLogsAsString();
+                    continue;
+                }
+                served.insert(kernel);
+                // Kernels that differ only in what no knob names share every knob; the
+                // engine may serve the pin with a sibling.
+                const auto* selected = catalog.find(conv_dgrad_aot_test::selectedKernel(recorder));
+                const auto sameKnobs = [&] {
+                    return std::equal(selected->knobs.begin(),
+                                      selected->knobs.end(),
+                                      kernel->knobs.begin(),
+                                      kernel->knobs.end(),
+                                      [](const auto& lhs, const auto& rhs) {
+                                          return lhs.knobId() == rhs.knobId()
+                                                 && lhs.value() == rhs.value();
+                                      });
+                };
+                if(selected == nullptr || !sameKnobs())
+                {
+                    ADD_FAILURE() << "pinned, but '"
+                                  << conv_dgrad_aot_test::selectedKernel(recorder)
+                                  << "' selected: " << recorder.getRecordedLogsAsString();
+                    break;
+                }
+                SCOPED_TRACE(selected->name + (nchw ? " on NCHW operands" : " on NHWC operands"));
+                // executeAndVerifyStorage fills Y with a sentinel before the launch.
+                executeAndVerifyStorage(*graph, variant.dtype, seed++, absoluteTolerance(problem));
+                ++executions;
+                if(covered.insert(selected->id).second)
+                {
+                    ++perPack[selected->packName];
+                }
+                ranShapes.insert(selected->launches);
+                break;
+            }
+        }
+        pending.erase(std::remove_if(pending.begin(),
+                                     pending.end(),
+                                     [&](const auto* kernel) { return served.count(kernel) > 0; }),
+                      pending.end());
+    }
+    for(const auto& pack : packs)
+    {
+        EXPECT_GT(perPack[pack], 0U) << "no kernel of the " << pack << " pack ran";
+        std::cout << "[ conv fwd ] " << variant.name << " pack " << pack << ": " << perPack[pack]
+                  << " kernel(s) ran\n";
+    }
+    for(const auto& shape : shapes)
+    {
+        EXPECT_EQ(ranShapes.count(shape), 1U)
+            << "no kernel launching '" << (shape.empty() ? "one kernel" : shape) << "' ran";
+    }
+    // The pack kernels of a dtype their own graphs ran when last raised: 286 of 356 fp16,
+    // 275 of 378 bf16 (the rest are declined on every rung).
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 286 : 275;
+    EXPECT_GE(covered.size(), minimumKernelsRun)
+        << "fewer pack kernels ran than their graphs covered before";
+    std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates
+              << " pack kernels ran, " << executions
+              << " pinned executions checked against the CPU reference\n";
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
