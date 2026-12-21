@@ -633,6 +633,9 @@ class TestProblemDStrides(unittest.TestCase):
         )  # fmt: skip
         self.assertFalse(gu.d_tensor_fits(cfg, None))  # packed default != bcast1
         self.assertTrue(gu.d_tensor_fits(cfg_mask0, None))
+        # Default packed Ds need a kernel with D tensors.
+        no_d = gu.GemmKernelConfig(variant="multi_d", num_d_tensors=0)
+        self.assertFalse(gu.d_tensor_fits(no_d, None))
         self.assertTrue(gu.d_tensor_fits(cfg, [(0, 0), (64, 0)]))
         self.assertFalse(gu.d_tensor_fits(cfg, [(64, 0), (0, 0)]))  # D0 not a bias
         self.assertFalse(gu.d_tensor_fits(cfg, [(0, 0)]))  # D count

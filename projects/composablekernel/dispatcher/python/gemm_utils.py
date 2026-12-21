@@ -1979,10 +1979,11 @@ def d_tensor_fits(
     (problem_d_strides): as many D tensors, the problems' element-wise op (Add)
     and row stride 0 for every D of the row-broadcast mask. A problem without
     ``d_tensors`` (None) receives packed MxN Ds (row stride N), so it fits only
-    kernels with ``d_row_broadcast_mask == 0``."""
+    kernels with D tensors and ``d_row_broadcast_mask == 0``; a plain problem
+    ([]) fits only kernels without D tensors."""
     mask = config.d_row_broadcast_mask
     if d_strides is None:
-        return mask == 0
+        return mask == 0 and config.num_d_tensors > 0
     return (
         config.num_d_tensors == len(d_strides)
         and (not d_strides or config.elementwise_op == "MultiDAdd")
