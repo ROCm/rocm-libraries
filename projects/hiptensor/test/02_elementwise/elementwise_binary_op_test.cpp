@@ -492,7 +492,7 @@ namespace hiptensor
                                                                         nullptr /* stream */));
 
             CHECK_HIP_ERROR(hipEventRecord(stopEvent));
-            CHECK_HIP_ERROR(hipEventSynchronize(stopEvent))
+            CHECK_HIP_ERROR(hipEventSynchronize(stopEvent));
 
             auto timeMs = 0.0f;
             CHECK_HIP_ERROR(hipEventElapsedTime(&timeMs, startEvent, stopEvent));

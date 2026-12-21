@@ -35,7 +35,8 @@
 
 #include <hip/hip_runtime.h>
 #include <hiptensor/hiptensor.h>
-#include <hiptensor/internal/hiptensor_utility.hpp>
+
+#include "hiptensor_check_error.h"
 
 #include <gtest/gtest.h>
 
