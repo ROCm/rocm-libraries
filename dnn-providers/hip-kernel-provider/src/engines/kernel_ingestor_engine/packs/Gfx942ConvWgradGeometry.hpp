@@ -1957,9 +1957,20 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
     {
         return std::nullopt;
     }
+    // One image's dY and X bytes, as deriveGeometry measures them (Geometry::tensorBytes).
     const auto perImage = std::max(g->tensorBytes[0], g->tensorBytes[1]);
     const auto slices = ceilDiv(p.n, I32_MAX / perImage);
-    return ceilDiv(p.n, slices);
+    const auto images = ceilDiv(p.n, slices);
+    // The slice size must pass deriveGeometry's own limits, as on gfx950.
+    // TestGfx942ConvWgradGeometry's EverySliceSizeDerives checks that every problem whose
+    // one image fits is sliced.
+    auto slice = p;
+    slice.n = images;
+    if(!deriveGeometry(slice))
+    {
+        return std::nullopt;
+    }
+    return images;
 }
 
 /// An instance's plan on a batch that passes the i32 kernel ABI (batchSliceImages): its

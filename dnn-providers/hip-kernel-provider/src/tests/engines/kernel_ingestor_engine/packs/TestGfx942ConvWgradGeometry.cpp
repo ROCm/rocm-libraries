@@ -983,6 +983,51 @@ TEST(TestGfx942ConvWgradGeometry, TheTwoStageNumericsFloorHoldsEachSliceToTheMea
     EXPECT_EQ(wgrad::resolveTwoStageSplitK(pastBudget, *gPast, instance), std::nullopt);
 }
 
+// batchSliceImages sizes its slices from one image's Geometry::tensorBytes: every problem
+// past the i32 ABI whose one image fits is sliced, and every slice size it returns derives.
+// A slicer whose per-image size drifts from deriveGeometry's refuses some of them and fails
+// here (the gfx950 geometry's EverySliceSizeDerives checks the same).
+TEST(TestGfx942ConvWgradGeometry, EverySliceSizeDerives)
+{
+    size_t sliced = 0;
+    for(const int64_t n : {2, 3, 7, 32, 257})
+    {
+        for(const int64_t hw : {64, 255, 768, 1024})
+        {
+            for(const int64_t c : {1, 3, 64, 100, 512})
+            {
+                for(const int64_t k : {1, 64, 1000})
+                {
+                    for(const int64_t stride : {1, 2})
+                    {
+                        const Problem p{n, c, k, hw, hw, 3, 3, stride, stride, 1, 1, 1, 1, 1, FP16};
+                        auto one = p;
+                        one.n = 1;
+                        // Past the ABI as a whole while one image fits: sliced, always.
+                        const bool sliceable
+                            = !wgrad::deriveGeometry(p) && wgrad::deriveGeometry(one);
+                        const auto images = wgrad::batchSliceImages(p);
+                        EXPECT_EQ(images.has_value(), sliceable)
+                            << n << " " << hw << " " << c << " " << k << " " << stride;
+                        if(!images)
+                        {
+                            continue;
+                        }
+                        ++sliced;
+                        ASSERT_GE(*images, 1);
+                        ASSERT_LT(*images, n);
+                        auto slice = p;
+                        slice.n = *images;
+                        EXPECT_TRUE(wgrad::deriveGeometry(slice))
+                            << n << " " << hw << " " << c << " " << k << " " << stride;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(sliced, 0U);
+}
+
 // A batch whose dY or X passes the i32 kernel ABI while one image fits runs as balanced
 // batch slices: each slice's compute steps over its windows of dY and X, adding into one
 // accumulator, and the helper steps once at the end.
