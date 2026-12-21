@@ -50,6 +50,20 @@ BEGIN_ROCPRIM_NAMESPACE
 namespace detail
 {
 
+// Whether ptr is aligned for the vector type that transform_kernel_impl uses for T with
+// items_per_thread items per thread. Mirrors dynamic_size_type, which is a compile-time type.
+template<class T>
+inline bool transform_vector_aligned(T* ptr, const unsigned int items_per_thread)
+{
+    const size_t bytes       = sizeof(T) * items_per_thread;
+    const size_t vector_size = bytes <= 1   ? 1
+                               : bytes <= 2 ? 2
+                               : bytes <= 4 ? 4
+                               : bytes <= 8 ? 8
+                                            : sizeof(::rocprim::uint128_t);
+    return reinterpret_cast<uintptr_t>(ptr) % vector_size == 0;
+}
+
 template<bool IsPointer,
          class Config,
          class Selector,
@@ -77,6 +91,24 @@ inline hipError_t transform_impl(InputIterator     input,
     const unsigned int block_size       = params.kernel_config.block_size;
     const unsigned int items_per_thread = params.kernel_config.items_per_thread;
     const auto         items_per_block  = block_size * items_per_thread;
+
+    if constexpr(IsPointer)
+    {
+        // The pointer path reinterprets each thread's items as one wide integer. Pointers that are
+        // only aligned to their element type (e.g. an offset into a larger array) would make those
+        // accesses misaligned, so use the non-vectorized path for them.
+        if(!transform_vector_aligned(input, items_per_thread)
+           || !transform_vector_aligned(output, items_per_thread))
+        {
+            return transform_impl<false, Config, Selector>(input,
+                                                           output,
+                                                           size,
+                                                           predicate,
+                                                           transform_op,
+                                                           stream,
+                                                           debug_synchronous);
+        }
+    }
 
     // Start point for time measurements
     std::chrono::steady_clock::time_point start;

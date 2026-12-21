@@ -517,6 +517,98 @@ TYPED_TEST(RocprimDeviceTransformTests, TransformPredicate)
     }
 }
 
+// Pointers that are aligned to their element type but not to the vector type used by the
+// pointer path, e.g. an offset into a larger allocation, must still give correct results.
+TYPED_TEST(RocprimDeviceTransformTests, TransformMisalignedPointers)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using T      = typename TestFixture::input_type;
+    using U      = typename TestFixture::output_type;
+    using Config = size_limit_config_t<TestFixture::size_limit>;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(auto size : test_utils::get_sizes(seed_value))
+        {
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            std::vector<T> input
+                = test_utils::get_random_data_wrapped<T>(size + 1, 1, 100, seed_value);
+            const std::vector<U> initial_output(size + 1, U{});
+
+            common::device_ptr<T> d_input(input);
+            common::device_ptr<U> d_output(initial_output);
+
+            for(size_t input_offset : {0, 1})
+            {
+                for(size_t output_offset : {0, 1})
+                {
+                    SCOPED_TRACE(testing::Message() << "with input_offset = " << input_offset
+                                                    << ", output_offset = " << output_offset);
+
+                    // Unpredicated transform
+                    std::vector<U> expected(initial_output);
+                    std::transform(input.begin() + input_offset,
+                                   input.begin() + input_offset + size,
+                                   expected.begin() + output_offset,
+                                   transform<U>());
+
+                    d_output.store(initial_output);
+                    HIP_CHECK(rocprim::transform<Config>(d_input.get() + input_offset,
+                                                         d_output.get() + output_offset,
+                                                         size,
+                                                         transform<U>(),
+                                                         hipStream_t(0),
+                                                         TestFixture::debug_synchronous));
+                    HIP_CHECK(hipGetLastError());
+                    HIP_CHECK(hipDeviceSynchronize());
+
+                    ASSERT_NO_FATAL_FAILURE(test_utils::assert_near(d_output.load(),
+                                                                    expected,
+                                                                    test_utils::precision<U>));
+
+                    // Predicated transform
+                    if constexpr(std::is_same_v<T, U>)
+                    {
+                        const auto predicate = predicate_t<T>{};
+                        std::vector<U> expected_predicated(initial_output);
+                        for(size_t i = 0; i < size; ++i)
+                        {
+                            const T value = input[input_offset + i];
+                            if(predicate(value))
+                            {
+                                expected_predicated[output_offset + i] = transform<U>()(value);
+                            }
+                        }
+
+                        d_output.store(initial_output);
+                        HIP_CHECK(rocprim::transform<Config>(d_input.get() + input_offset,
+                                                             d_output.get() + output_offset,
+                                                             size,
+                                                             predicate,
+                                                             transform<U>(),
+                                                             hipStream_t(0),
+                                                             TestFixture::debug_synchronous));
+                        HIP_CHECK(hipGetLastError());
+                        HIP_CHECK(hipDeviceSynchronize());
+
+                        ASSERT_NO_FATAL_FAILURE(test_utils::assert_near(d_output.load(),
+                                                                        expected_predicated,
+                                                                        test_utils::precision<U>));
+                    }
+                }
+            }
+        }
+    }
+}
+
 template<class T1, class T2, class T3>
 struct ternary_predicate
 {
