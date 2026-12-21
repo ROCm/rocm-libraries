@@ -506,14 +506,17 @@ def main(argv=None) -> int:
             (f"_{args.tag}_split_c" if args.tag else "_split_c"),
         )
     }
-    others = [
-        p
-        for p in kdp_dir.glob(f"{bundle['name']}_nchw_native*.kdp.json")
-        if p.name not in own
-    ]
+    # Every other KDP of the bundle (the NHWC catalogs, the transposes, the other native
+    # catalogs) is dispatched in the same engine: its knob tuples are taken too.
+    others = [p for p in sorted(kdp_dir.glob("*.kdp.json")) if p.name not in own]
+    other_tuples = collections.defaultdict(list)
     for path in list(args.ordinals_from) + others:
         for desc in json.loads(Path(path).read_text())["kernelDescriptors"]:
-            md = desc["metadata"]
+            md = complete(desc["metadata"], kmd)
+            if path in others:
+                other_tuples[
+                    (md.get("dtype"),) + tuple(md.get(k) for k in ued["knobs"])
+                ].append(Path(path).name)
             key = (md.get("dtype"),) + tuple(
                 md.get(k) for k in ued["knobs"] if k != args.ordinal_field
             )
@@ -544,6 +547,13 @@ def main(argv=None) -> int:
     )
     if any(n > 1 for n in final.values()):
         raise SystemExit("knob tuples still collide after the ordinal")
+    clashes = sorted(
+        f"{key}: {', '.join(other_tuples[key])}" for key in final if key in other_tuples
+    )
+    if clashes:
+        raise SystemExit(
+            "knob tuples collide with other KDPs of the bundle: " + "; ".join(clashes)
+        )
 
     engine_id = ued["id"]
     split_udd = None

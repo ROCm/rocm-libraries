@@ -27,7 +27,10 @@ from pathlib import Path
 
 import conv_aot_common as _common
 
-SOURCE = ("builders/common/convolution_wgrad_label.py", "build_gfx950_conv_wgrad_aot_c2b")
+SOURCE = (
+    "builders/common/convolution_wgrad_label.py",
+    "build_gfx950_conv_wgrad_aot_c2b",
+)
 
 
 def read_labels(paths):
@@ -51,7 +54,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bundle", required=True)
     ap.add_argument("--labels", action="append", required=True)
-    ap.add_argument("--rocke", required=True, help="rocke dir (library + platform/python)")
+    ap.add_argument(
+        "--rocke", required=True, help="rocke dir (library + platform/python)"
+    )
     ap.add_argument("--mirror", action="store_true")
     ap.add_argument("--out-dir", help="default: the bundle dir")
     ap.add_argument("--report")
@@ -63,7 +68,9 @@ def main():
     bundle = Path(a.bundle)
     his = {}
     for dt in ("fp16", "bf16"):
-        his[dt] = json.loads((bundle / f"{bundle.name}_{dt}_direct.kdp.json").read_text())
+        his[dt] = json.loads(
+            (bundle / f"{bundle.name}_{dt}_direct.kdp.json").read_text()
+        )
     shipped = set()
     for f in bundle.glob("*.kdp.json"):
         if "_c2b_" in f.name:
@@ -99,9 +106,17 @@ def main():
         if not specs:
             continue
         helpers = []
-        taps = sorted({cbf.gfx950_conv_wgrad_aot_fold_fields(s)["taps"] for s in specs if s.is_folded})
+        taps = sorted(
+            {
+                cbf.gfx950_conv_wgrad_aot_fold_fields(s)["taps"]
+                for s in specs
+                if s.is_folded
+            }
+        )
         casts = any(
-            s.direct_variant == cbf.DIRECT_VARIANT_WGRAD_TILED and not s.dw16 and not lab.carried(s.instance_id)
+            s.direct_variant == cbf.DIRECT_VARIANT_WGRAD_TILED
+            and not s.dw16
+            and not lab.carried(s.instance_id)
             for s in specs
         )
         slabs = any(lab.carried(s.instance_id).get("slab") for s in specs)
@@ -109,12 +124,28 @@ def main():
             m = k["metadata"]
             if m["kernel_family"] != cbf.KERNEL_FAMILY_WGRAD_HELPER:
                 continue
-            if (m["direct_variant"] == cbf.HELPER_VARIANT_FOLD and m.get("taps") in taps) or (
-                casts and m["direct_variant"] == cbf.HELPER_VARIANT_WGRAD_REDUCE and m.get("reduce_ws_replicas") == 1
+            if (
+                m["direct_variant"] == cbf.HELPER_VARIANT_FOLD and m.get("taps") in taps
+            ) or (
+                casts
+                and m["direct_variant"] == cbf.HELPER_VARIANT_WGRAD_REDUCE
+                and m.get("reduce_ws_replicas") == 1
             ):
-                fields = {f.name for f in dataclasses.fields(cbf.Gfx950ConvWgradAotSpec)}
-                helpers.append(cbf.Gfx950ConvWgradAotSpec(**{n: v for n, v in k["kernel_source"]["spec"].items() if n in fields}))
-        missing = set(taps) - {h.taps for h in helpers if h.direct_variant == cbf.HELPER_VARIANT_FOLD}
+                fields = {
+                    f.name for f in dataclasses.fields(cbf.Gfx950ConvWgradAotSpec)
+                }
+                helpers.append(
+                    cbf.Gfx950ConvWgradAotSpec(
+                        **{
+                            n: v
+                            for n, v in k["kernel_source"]["spec"].items()
+                            if n in fields
+                        }
+                    )
+                )
+        missing = set(taps) - {
+            h.taps for h in helpers if h.direct_variant == cbf.HELPER_VARIANT_FOLD
+        }
         if missing:
             sys.exit(f"{dt}: no fold helper for taps {sorted(missing)} in the bundle")
         if slabs:
@@ -123,7 +154,9 @@ def main():
                 fl = lab.slab_fold_label(dt, sl, flavor)
                 h = dataclasses.replace(
                     cbf.Gfx950ConvWgradAotSpec(
-                        dtype=dt, wave_size=64, instance_id=fl,
+                        dtype=dt,
+                        wave_size=64,
+                        instance_id=fl,
                         **cbf._DIRECT_PLACEHOLDERS,
                     ),
                     kernel_family=cbf.KERNEL_FAMILY_WGRAD_HELPER,
@@ -139,14 +172,22 @@ def main():
             ok, why = lab.supports_gfx950_conv_wgrad_aot_c2b(s)
             if not ok:
                 sys.exit(f"helper/instance refused: {s.instance_id}: {why}")
-            sd = {k: (int(v) if isinstance(v, bool) else v) for k, v in dataclasses.asdict(s).items()}
+            sd = {
+                k: (int(v) if isinstance(v, bool) else v)
+                for k, v in dataclasses.asdict(s).items()
+            }
             key = f"c2b:{dt}:{s.instance_id}:{s.taps}:{s.reduce_ws_replicas}"
             kernels.append(
                 {
                     "version": "1.0",
                     "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, key)),
                     "name": f"gfx950_conv_wgrad_aot_{dt}_c2b_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, key).hex[:20]}",
-                    "kernel_source": {"kind": "rocke", "source": SOURCE[0], "builder": SOURCE[1], "spec": sd},
+                    "kernel_source": {
+                        "kind": "rocke",
+                        "source": SOURCE[0],
+                        "builder": SOURCE[1],
+                        "spec": sd,
+                    },
                     "metadata": dict(sd),
                     "priority": 0,
                 }
@@ -158,7 +199,11 @@ def main():
         out["kernelDescriptors"] = kernels
         path = Path(a.out_dir or bundle) / f"{bundle.name}_c2b_{dt}.kdp.json"
         path.write_text(json.dumps(out, indent=2) + "\n")
-        written[dt] = {"kdp": str(path), "instances": len(specs), "helpers": len(helpers)}
+        written[dt] = {
+            "kdp": str(path),
+            "instances": len(specs),
+            "helpers": len(helpers),
+        }
     rep = {"written": written, "dropped": dropped}
     if a.report:
         Path(a.report).write_text(json.dumps(rep, indent=1))

@@ -816,8 +816,11 @@ double
     const auto plan = aotKernelPlan<E>(*matched, kernel);
     if(!plan)
     {
-        // Native NCHW: unranked here, like the fwd engine's (its trained ranker orders the
-        // catalog); above a refusal.
+        // Native NCHW: unranked here, like the fwd engine's (the trained ranker orders the
+        // catalog); above a refusal but below every implicit-GEMM and direct plan (scores
+        // >= 0), so without the ranker an all-NCHW graph that a transposed plan also
+        // serves runs the transposed plan. The natives all tie here, so ranking them first
+        // would pick an arbitrary one.
         return nativeKernelPlan<E>(*matched, kernel) ? -0.25 : -1.0;
     }
     AotPrepared scratch;

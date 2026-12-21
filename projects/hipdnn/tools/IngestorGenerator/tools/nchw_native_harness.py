@@ -19,8 +19,10 @@ filter staging.
 
 rocKE's records come from ``plan_for`` (``benchmarks/common/direct_kernel_sweep.py``)
 after ``identity_supports_problem``, as rocKE's cache runs a binary. The filter
-staging is the engines' rule (the kernel reads the KCYX filter repacked into
-``[K][KH][KW][C]``, C zero-padded to ``spec.weight_c_align``), restated here.
+staging (bytes, whether the repack moves or pads anything) is what rocKE's own
+``repack_weights_krsc`` / ``repack_weights_cyxk`` produce on a filter of the problem's
+shape (``rocke_repack``); only its layout in the workspace (alignment, offsets) is the
+engines' rule, restated here.
 Synthetic problems around each graph (``--perturb``) add declines the corpus
 alone would not reach (widths, channel counts, batch sizes off the corpus).
 """
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import glob
 import json
 import os
@@ -107,6 +110,34 @@ def graph_problem(graph: dict, direction: str):
     )
 
 
+@functools.lru_cache(maxsize=None)
+def rocke_repack(kind, k, cpg, kh, kw, align, groups=1):
+    """What rocKE's own plan-time repack does to a ``[k][cpg][kh][kw]`` filter: ``(bytes,
+    transposes, pads)``. ``kind`` "krsc" runs ``repack_weights_krsc`` (``align`` pads C),
+    "cyxk" ``repack_weights_cyxk`` (``align`` pads each group's K). ``bytes`` and ``pads``
+    (the minor dim grows) are the repack's own result on the problem's filter;
+    ``transposes`` is whether it moves elements of an arange filter. A forward filter
+    with cpg == 1 moves none (its KRSC order is its KCYX order) but the engines stage it
+    through the transpose anyway, so the forward is probed with at least two channels.
+    """
+    import numpy as np
+
+    def repack(k, cpg):
+        w = np.arange(k * cpg * kh * kw, dtype=np.int32).reshape(k, cpg, kh, kw)
+        if kind == "krsc":
+            from kernels.common.conv_direct_nchw_fwd import repack_weights_krsc
+
+            return w, repack_weights_krsc(w, align), cpg
+        from kernels.common.conv_direct_nchw_dgrad import repack_weights_cyxk
+
+        return w, repack_weights_cyxk(w, align, groups), k // groups
+
+    _, out, minor = repack(k, cpg)
+    w, probe, probe_minor = repack(k, max(cpg, 2)) if kind == "krsc" else repack(k, cpg)
+    moved = not np.array_equal(probe[..., :probe_minor].ravel(), w.ravel())
+    return 2 * out.size, moved, out.shape[-1] != minor  # 16-bit elements
+
+
 def perturbations(problem):
     """Problems near ``problem``: other widths (W % 8, odd), channel counts and batches."""
     n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
@@ -170,6 +201,14 @@ def synthetic_problems(identity):
                                 shapes.append((g * cpg, g * kpg, g))
                 for c, k, g in shapes:
                     out.append((n, c, k, h, w, kh, kw, s, s, ph, pw, dh, dw, g, dt))
+                    if h == 1 and kh == 1 and ph == 0:
+                        # A 1-D row also arrives with a row stride other than the column
+                        # stride (the hipDNN graph of an audio layer): the dgrad folds it
+                        # (foldRowStride), the forward declines it.
+                        for sh in {1, s + 1} - {s}:
+                            out.append(
+                                (n, c, k, h, w, kh, kw, sh, s, ph, pw, dh, dw, g, dt)
+                            )
     return out
 
 
@@ -234,8 +273,15 @@ def python_record(identity, label, problem, rocke, base=None) -> str:
     if steps is None:
         return "D"
     align = getattr(spec, "weight_c_align", 1)
-    cpg_pad = -(-p.cpg // align) * align
-    w_bytes = 2 * p.total_k * kh * kw * cpg_pad
+    krsc = type(spec).__name__ == "DirectNchwFwdSpec" and not getattr(
+        spec, "w_kcyx", False
+    )
+    # The KRSC kernel reads rocKE's repack of the filter; the others read the KCYX one.
+    w_bytes, transpose, pad = (
+        rocke_repack("krsc", p.total_k, p.cpg, kh, kw, align)
+        if krsc
+        else (2 * p.total_k * kh * kw * p.cpg, False, False)
+    )
     x_bytes = 2 * n * c * h * w
     y_bytes = 2 * n * k * p.Ho * p.Wo
     if max(x_bytes, w_bytes, y_bytes) > OOB_BASE:
@@ -259,14 +305,10 @@ def python_record(identity, label, problem, rocke, base=None) -> str:
 
     fields = ["A"] + step_fields(steps[0])
     fields += step_fields(steps[1]) if len(steps) == 2 else ["-", "-", "-", "-"]
-    krsc = type(spec).__name__ == "DirectNchwFwdSpec" and not getattr(
-        spec, "w_kcyx", False
-    )
     fields += [str(ws_bytes), "KRSC" if krsc else "KCYX", str(align), str(w_bytes)]
-    # The engines' filter staging (ConvNchwNativeFwdGeometry.hpp weightStaging).
+    # The engines' filter staging (ConvNchwNativeFwdGeometry.hpp weightStaging): the
+    # repack rocKE ran above, laid out in the workspace.
     taps = kh * kw
-    transpose = krsc and taps > 1
-    pad = krsc and p.cpg % align != 0
     staged = transpose or pad
     if staged:
         align_up = (
@@ -336,8 +378,8 @@ def dgrad_synth_shape(label, identity):
 def dgrad_record(identity, label, problem, rocke) -> str:
     """rocKE's plan of a native dgrad catalog entry on the forward problem ``problem`` as
     one record ("D" for a decline): plan_for of the dgrad families (the stride-1 dgrad
-    through the forward over the transposed problem included). The filter staging is the engine's (the dgrad's CYXK repack, K padded to the spec's
-    alignment), restated here."""
+    through the forward over the transposed problem included). The filter staging is rocKE's own repack (``rocke_repack``: the dgrad's CYXK layout,
+    K padded to the spec's alignment) laid out as the engine's workspace does."""
     DirectConvProblem, identity_supports_problem, plan_for, direct_spec_for_problem = (
         rocke
     )
@@ -412,10 +454,12 @@ def dgrad_record(identity, label, problem, rocke) -> str:
         else "CYXK"
     )
     kpg, cpg = k // g, c // g
-    if layout == "CYXK":
-        w_bytes = 2 * g * cpg * taps * (-(-kpg // align) * align)
-    else:
-        w_bytes = 2 * k * cpg * taps
+    # The CYXK kernels read rocKE's repack of the filter; the others the KCYX one.
+    w_bytes, transpose, pad = (
+        rocke_repack("cyxk", k, cpg, kh, kw, align, g)
+        if layout == "CYXK"
+        else (2 * k * cpg * taps, False, False)
+    )
     ws_bytes = ws.get("ws_split", 0)
     sizes = {
         "dy": dy_bytes,
@@ -444,8 +488,6 @@ def dgrad_record(identity, label, problem, rocke) -> str:
     fields += [str(ws_bytes), layout, str(align), str(w_bytes)]
     base = ws_bytes
     cols = cpg * taps
-    transpose = layout == "CYXK" and kpg > 1 and cols > 1
-    pad = layout == "CYXK" and kpg % align != 0
     if transpose or pad:
         align_up = (
             lambda v: -(-v // STAGING_ALIGNMENT) * STAGING_ALIGNMENT
