@@ -1,8 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Native-NCHW direct conv instances for the gfx950 conv AOT engines.
+"""Native-NCHW direct conv instances for the gfx950 and gfx942 conv AOT engines.
 
-The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
+The engines ``hipkernel:Gfx9{50,42}Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
 transposing every NCHW operand into an NHWC copy around their NHWC kernels.
 This module packages rocKE's native-NCHW direct kernels (the
 ``direct_nchw_*`` families of ``kernels/conv/direct_variants.py``) next to
@@ -98,7 +98,7 @@ def split_recipe(instance_id: str) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class Gfx950ConvNchwNativeAotSpec:
-    """One native-NCHW instance of a gfx950 conv AOT engine.
+    """One native-NCHW instance of a gfx950 or gfx942 conv AOT engine.
 
     ``instance_id`` is the rocKE ``KernelIdentity.label()`` of the kernel;
     ``dtype``, ``wave_size``, ``layout`` and ``kernel_family`` restate what the

@@ -69,7 +69,7 @@
 /// NCHW transposes of ConvNchwTranspose.hpp: an operand the graph holds packed NCHW (W as
 /// KCYX) runs through an NHWC copy in the workspace.
 ///
-/// For NCHW graphs the gfx950 engine also offers rocKE's native-NCHW dgrad kernels
+/// For NCHW graphs the gfx950 and gfx942 engines also offer rocKE's native-NCHW dgrad kernels
 /// (ConvNchwNativeDgradGeometry.hpp; layout NCHW, kernel_family 2, direct_variant "none",
 /// the rocKE label as instance_id): they read dY and write dX as the graph holds them and
 /// stage only the filter per call.

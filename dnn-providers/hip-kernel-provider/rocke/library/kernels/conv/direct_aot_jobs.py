@@ -3458,8 +3458,9 @@ _NCHW_PATCH_VARIANTS = (
     DIRECT_NCHW_PATCH_DGRAD,
     DIRECT_NCHW_PATCH_WGRAD,
 )
-#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches (forward and
-#: dgrad; the wgrad kernels hard-code gfx950's atoms).
+#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches: forward and
+#: dgrad. The wgrad families stay gfx950 only (direct_nchw_wgrad hard-codes
+#: gfx950's 16x16x32 atom; the others are not ported).
 _NCHW_ARCH_PORTED = (
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,

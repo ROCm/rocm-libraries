@@ -3447,7 +3447,7 @@ def test_native_nchw_grouped_selection(variant, stride):
 
 
 @pytest.mark.parametrize("arch", ["gfx1250", "gfx1201"])
-def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
+def test_native_nchw_variants_cache_nothing_off_gfx950_gfx942(arch):
     # The native-NCHW families are gfx950 / gfx942 kernels; some of their
     # binaries would validate elsewhere (the depthwise VALU and patch kernels),
     # but the cache builds none of them for another arch.
