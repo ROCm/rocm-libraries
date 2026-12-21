@@ -435,6 +435,9 @@ namespace TensileLite
 
                 bool needSwizzle = problem.swizzleTensorA() || problem.swizzleTensorB();
                 bool needMXSwizzle = (problem.mxBlockA() != 0) || (problem.mxBlockB() != 0);
+                bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
+                                              && !m_problemDependentData && !needSwizzle
+                                              && !needMXSwizzle;
 
                 if(m_keepPristineCopyOnGPU && !m_problemDependentData)
                 {
@@ -446,35 +449,6 @@ namespace TensileLite
                     // use cpu pristine
                     kind = hipMemcpyHostToDevice;
                 }
-
-                // Determine whether the cached GPU buffers are still valid for
-                // this (problem, solution) pair, so the slow path can be skipped.
-                //
-                // Two mutually exclusive cases:
-                //  - swizzled (tensor-swizzle or MX scales): reusable within the
-                //    same problem after the first slow-path pass, provided the MX
-                //    scale layout is not solution-dependent (gfx950 excluded) and
-                //    the solution's mxScaleFormat has not changed.
-                //  - non-swizzled: reusable whenever the data is problem-independent.
-                //
-                // m_gpuSwizzledReadyForProblem (reset in preProblem()) ensures the
-                // first eval of each new problem always takes the slow path, since
-                // m_gpuInit is a client-lifetime flag that never resets per problem.
-                bool const swizzled = needSwizzle || needMXSwizzle;
-                bool mxInputsReusable = !needMXSwizzle
-                    || m_mxScaleLayout == MXScaleLayout::GFX1250;
-                int currentMxScaleFormat
-                    = (m_currentSolution && needMXSwizzle)
-                          ? m_currentSolution->problemType.mxScaleFormat : -1;
-                bool formatUnchanged
-                    = !needMXSwizzle || (currentMxScaleFormat == m_gpuMxScaleFormat);
-
-                bool inputsUnchanged = swizzled
-                    ? (mxInputsReusable && m_gpuSwizzledReadyForProblem && formatUnchanged)
-                    : !m_problemDependentData;
-
-                bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
-                                              && inputsUnchanged;
 
                 if(m_gpuInit && fastPathEligible)
                 {
@@ -558,9 +532,7 @@ namespace TensileLite
                                 }
                             }
                     }
-                    m_gpuInit                    = true;
-                    m_gpuSwizzledReadyForProblem = true;
-                    m_gpuMxScaleFormat           = currentMxScaleFormat;
+                    m_gpuInit = true;
                 }
                 {
                     ScopedTimer timer(gpuInputCategory("gpu_input_reset_batched_inputs",
@@ -657,6 +629,12 @@ namespace TensileLite
                     initArray<std::complex<double>>(initMode, static_cast<std::complex<double>*>(array), descriptor, tensorIndex);
                     break;
                 case rocisa::DataType::Int4:
+                case rocisa::DataType::ComplexHalf:
+                    initArray<ComplexHalf>(initMode, static_cast<ComplexHalf*>(array), descriptor);
+                    break;
+                case rocisa::DataType::ComplexBFloat16:
+                    initArray<ComplexBFloat16>(initMode, static_cast<ComplexBFloat16*>(array), descriptor);
+                    break;
                 case rocisa::DataType::Int8x4:
                 case rocisa::DataType::Count:
                 case rocisa::DataType::Float8BFloat8:
@@ -1256,9 +1234,7 @@ namespace TensileLite
                     = dynamic_cast<ContractionProblemGemm const*>(current);
                 m_currentSolution          = nullptr;
                 m_mxPreswizzleMiK          = -1;
-                m_cpuInputsReadyForProblem   = false;
-                m_gpuSwizzledReadyForProblem = false;
-                m_gpuMxScaleFormat           = -1;
+                m_cpuInputsReadyForProblem = false;
             }
             virtual void postProblem() override {}
             virtual void preSolution(ContractionSolution* const solution) override
@@ -1309,27 +1285,19 @@ namespace TensileLite
                                    *m_currentGemmProblem,
                                    hipMemcpyDeviceToDevice);
                     }
-                    // Sync CPU current buffers so the reference matches GPU data.
-                    ScopedTimer cpuSyncTimer(regenerated ? "pre_solution_mx_cpu_sync_after_regen"
-                                                         : "pre_solution_mx_cpu_sync_no_regen");
-                    for(int ti : {ContractionProblemGemm::TENSOR::A,
-                                  ContractionProblemGemm::TENSOR::B,
-                                  ContractionProblemGemm::TENSOR::MXSA,
-                                  ContractionProblemGemm::TENSOR::MXSB})
+                    // Re-copy with the bounds-check layout the CPU reference pointers expect. Only
+                    // when the inputs were rewritten: the reference is then recomputed (input
+                    // epoch), whereas copyInputs would also overwrite the reference result in D.
+                    if(regenerated && !m_cpuPtrs.empty())
                     {
-                        auto& desc = m_currentGemmProblem->tensors()[ti];
-                        auto  it   = m_vdata[ti].pristine.find(desc.dataType());
-                        if(it == m_vdata[ti].pristine.end())
-                            continue;
-                        auto& p = it->second;
-                        if(p.cpuInput.valid && p.cpuInput.current)
-                        {
-                            size_t bytes = multiplyElementSize(
-                                p.maxElements, desc.elementBytes());
-                            std::memcpy(p.cpuInput.current.get(),
-                                        p.cpuInput.valid.get(),
-                                        bytes);
-                        }
+                        ScopedTimer cpuSyncTimer("pre_solution_mx_cpu_sync_after_regen");
+                        std::vector<void**> bPtr;
+                        copyInputs(m_cpuPtrs,
+                                   bPtr,
+                                   m_maxElements,
+                                   m_groupedOffsets,
+                                   *m_currentGemmProblem,
+                                   hipMemcpyHostToHost);
                     }
                 }
             }
@@ -1659,16 +1627,6 @@ namespace TensileLite
             ContractionProblemGemm const* m_currentGemmProblem = nullptr;
             int                           m_mxPreswizzleMiK          = -1;
             bool                          m_cpuInputsReadyForProblem = false;
-            // Per-problem (not client-lifetime) latch for the needSwizzle/needMXSwizzle
-            // fast-path reuse below: m_gpuInit never resets across problems, so without
-            // this a later, different problem would wrongly reuse an earlier problem's
-            // stale swizzled GPU buffers on its very first prepareGPUInputs() call.
-            bool                          m_gpuSwizzledReadyForProblem = false;
-            // The mxScaleFormat that the slow path last populated into
-            // gpuInput.current. If the next solution requests a different
-            // format, the fast path must be skipped so copySwizzledToGPUBuffer
-            // can upload the correct layout.
-            int                           m_gpuMxScaleFormat           = -1;
 
             // True when this device swizzles MX scales (gfx950 or gfx1250 layout).
             bool mxScalesSwizzledByArch() const
@@ -4730,6 +4688,95 @@ namespace TensileLite
         inline E5M3 DataInitialization::convertDoubleTo<E5M3>(double value)
         {
             return static_cast<E5M3>(static_cast<float>(value));
+        }
+
+        // Construct each component using its own low-precision initializer so
+        // Max and denorm modes keep the fp16/bf16 range and representation.
+        template <typename T, InitMode Mode>
+        inline T DataInitialization::getValue()
+        {
+            static_assert(std::is_same_v<T, ComplexHalf>
+                              || std::is_same_v<T, ComplexBFloat16>,
+                          "No initializer for this tensor type.");
+            using Component = typename T::ComponentType;
+            if constexpr(Mode == InitMode::UniformLowPrecision)
+            {
+                throw std::runtime_error("UniformLowPrecision is not defined for complex tensor types.");
+            }
+            else if constexpr(Mode == InitMode::Zero || Mode == InitMode::One
+                              || Mode == InitMode::Two || Mode == InitMode::NegOne)
+            {
+                return T(static_cast<float>(getValue<Component, Mode>()), 0.0f);
+            }
+            else
+            {
+                return T(static_cast<float>(getValue<Component, Mode>()),
+                         static_cast<float>(getValue<Component, Mode>()));
+            }
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::ConvertTo<ComplexHalf>(size_t i)
+        {
+            return ComplexHalf(static_cast<float>(i), static_cast<float>(i));
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::ConvertTo<ComplexBFloat16>(size_t i)
+        {
+            return ComplexBFloat16(static_cast<float>(i), static_cast<float>(i));
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::getTrigValue<ComplexHalf>(int idx, bool useCos, bool useAbs)
+        {
+            return ComplexHalf(getTrigValue<std::complex<float>>(idx, useCos, useAbs));
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::getTrigValue<ComplexBFloat16>(int idx, bool useCos, bool useAbs)
+        {
+            return ComplexBFloat16(getTrigValue<std::complex<float>>(idx, useCos, useAbs));
+        }
+
+        template <>
+        inline ComplexHalf DataInitialization::convertDoubleTo<ComplexHalf>(double value)
+        {
+            return ComplexHalf(static_cast<float>(value), 0.0f);
+        }
+
+        template <>
+        inline ComplexBFloat16 DataInitialization::convertDoubleTo<ComplexBFloat16>(double value)
+        {
+            return ComplexBFloat16(static_cast<float>(value), 0.0f);
+        }
+
+        template <>
+        inline bool DataInitialization::isBadInput<ComplexHalf>(ComplexHalf value)
+        {
+            return std::isnan(static_cast<float>(value.real))
+                && std::isnan(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadInput<ComplexBFloat16>(ComplexBFloat16 value)
+        {
+            return std::isnan(static_cast<float>(value.real))
+                && std::isnan(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadOutput<ComplexHalf>(ComplexHalf value)
+        {
+            return std::isinf(static_cast<float>(value.real))
+                && std::isinf(static_cast<float>(value.imag));
+        }
+
+        template <>
+        inline bool DataInitialization::isBadOutput<ComplexBFloat16>(ComplexBFloat16 value)
+        {
+            return std::isinf(static_cast<float>(value.real))
+                && std::isinf(static_cast<float>(value.imag));
         }
     } // namespace Client
 } // namespace TensileLite
