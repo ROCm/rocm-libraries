@@ -98,13 +98,17 @@ def _default_block_m(req: AttentionRequest) -> int:
     persistent round. Window requests keep the shared tile (narrow windows have
     their own geometry below), and so do bottom-right (chunked) requests, whose
     KV split below is sized for it, and paged requests whose pages do not fit the
-    128-row tile.
+    128-row tile. A window at least as wide as both lengths masks no key, so the
+    tile is chosen as for the request without it. D64 sinks requests take the
+    128-row tile at any work count (:func:`_d64_sinks_cohort`).
     """
     from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES
 
     bm = int(DENSE_TILE_GEOMETRIES["default"]["block_m"])
-    if int(req.sliding_window) or "causal_bottom_right" in req.features():
+    if _masking_window(req) or "causal_bottom_right" in req.features():
         return bm
+    if _d64_sinks_cohort(req):
+        return bm // 2
     causal = _parse_attention_mask_type(req.mask_type) != AttentionMaskType.NO_MASK
     if bool(req.use_sinks) and not causal and int(req.hdim_q) == 128:
         return bm
@@ -113,6 +117,60 @@ def _default_block_m(req: AttentionRequest) -> int:
     if work < num_cus and dense_paged_tile_fits(req, bm // 2, _DENSE_BLOCK_N):
         return bm // 2
     return bm
+
+
+def _masking_window(req: AttentionRequest) -> bool:
+    """Whether ``req`` has a sliding window that masks a key: one narrower than
+    the longer of the two lengths."""
+    window = int(req.sliding_window)
+    return 0 < window < max(int(req.seqlen_q), int(req.seqlen_k))
+
+
+# Lengths of the D64 sinks cohort (see _d64_sinks_cohort).
+_D64_SINKS_MIN_SEQLEN = 512
+_D64_SINKS_MAX_SEQLEN = 4096
+
+
+def _d64_sinks_cohort(req: AttentionRequest) -> bool:
+    """D64 attention-sink requests that take the 128-row tile at every work count.
+
+    Measured on the 304-CU part (bf16 and fp16, causal and full, Sq = Sk from
+    512 to 4096, batch 1 and 4, 64 query heads): the 128-row tile was ahead of
+    the 256-row one on every shape but two, which were level within noise. Scoped
+    to what was measured: equal lengths in that range, head_size 64 for Q and V,
+    no fp8 or LSE output, no masking window (narrow windows have their own
+    geometry), not a bottom-right (chunked) band, and K/V that fit the tile. A
+    bias request outside the bias geometry takes its bias-off twin's
+    configuration (:func:`tuned_base_spec`), so the bias does not exclude it.
+    """
+    sq, sk = int(req.seqlen_q), int(req.seqlen_k)
+    return (
+        int(req.hdim_q) == int(req.hdim_v) == 64
+        and bool(req.use_sinks)
+        and sq == sk
+        and _D64_SINKS_MIN_SEQLEN <= sq <= _D64_SINKS_MAX_SEQLEN
+        and not (req.use_fp8 or req.emit_lse)
+        and not _masking_window(req)
+        and "causal_bottom_right" not in req.features()
+        and dense_paged_tile_fits(req, 128, _DENSE_BLOCK_N)
+    )
+
+
+# The bf16 D64 sinks requests below this many 128-row work items per CU run at 2
+# waves per EU instead of the kernel's per-config 4. Measured with the cohort
+# above: ahead on every shape with fewer than two items per CU, level or behind
+# from there on.
+_D64_SINKS_BF16_WPE2_ITEMS_PER_CU = 2
+
+
+def _d64_sinks_waves_per_eu(req: AttentionRequest, block_m: int) -> int | None:
+    """``waves_per_eu`` override for :func:`_d64_sinks_cohort` requests, or None
+    for the kernel's per-config policy."""
+    if not _d64_sinks_cohort(req) or req.dtype.lower() != "bf16":
+        return None
+    num_cus = int(req.num_cus) or _GFX942_NUM_PERSISTENT
+    work = -(-int(req.seqlen_q) // block_m) * int(req.nhead_q) * int(req.batch)
+    return 2 if work < _D64_SINKS_BF16_WPE2_ITEMS_PER_CU * num_cus else None
 
 
 # Sliding-window geometry. A causal band of width W visits about block_m + W keys
@@ -232,11 +290,12 @@ def tuned_base_spec(req: AttentionRequest):
     each item's KV range across CTAs, where the kernel admits the split (never with a
     bias: the segment store returns before the bias epilogue).
     ``waves_per_eu`` comes from the kernel's own per-config policy
-    (``_tuned_waves_per_eu``) except in that bias geometry. Either way the factory
-    sets the spec's field once, and the ``kernel_name`` tag and the emitted
-    attribute both read it, so a name can never promise another occupancy than the
-    binary has. Every gfx942-private codegen knob stays at the concrete spec's
-    default; the knob space varies them.
+    (``_tuned_waves_per_eu``) except in that bias geometry and for bf16 D64 sinks
+    requests that under-fill the GPU (:func:`_d64_sinks_waves_per_eu`). Either way
+    the factory sets the spec's field once, and the ``kernel_name`` tag and the
+    emitted attribute both read it, so a name can never promise another occupancy
+    than the binary has. Every gfx942-private codegen knob stays at the concrete
+    spec's default; the knob space varies them.
     """
     from dataclasses import replace
 
@@ -253,11 +312,13 @@ def tuned_base_spec(req: AttentionRequest):
     # The persistent grid measured ahead at D128 for every batch and mask; at
     # D64 the non-persistent grid did. Paged K/V runs on the default grid.
     paged = bool(dense_paged_fields(req))
+    block_m = _default_block_m(req)
     spec = _make_spec(
         req,
-        _default_block_m(req),
+        block_m,
         _DENSE_BLOCK_N,
         persistent=head_size == 128 and not paged,
+        waves_per_eu=_d64_sinks_waves_per_eu(req, block_m),
     )
     # Not with a bias: the segment store returns before the bias epilogue.
     if spec.causal_bottom_right and not spec.use_additive_bias:
