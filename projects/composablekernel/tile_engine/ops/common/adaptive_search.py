@@ -294,6 +294,10 @@ class WarmStartSettings:
     cover: Optional[Union[str, Tuple[str, ...]]] = None
 
 
+# The WarmStartSettings fields that name input files (hashed in run.json).
+WARM_FILES = ("pairs_file", "ranked_csv", "history_file")
+
+
 @dataclass(frozen=True)
 class ConfirmSettings:
     finalists: int = 2
@@ -1153,8 +1157,7 @@ class SearchCoordinator:
             "warm_start_sha256": {
                 path: sha256_file(path)
                 for path in (() if s.warm_start is None else
-                             (s.warm_start.pairs_file, s.warm_start.ranked_csv,
-                              s.warm_start.history_file))
+                             (getattr(s.warm_start, k) for k in WARM_FILES))
                 if path is not None
             },
             "ck_search": {

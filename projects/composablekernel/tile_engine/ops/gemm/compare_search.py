@@ -20,8 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 from adaptive_search import (  # noqa: E402
-    EXIT_FAIL, SearchSettings, SettingsError, WarmStartSettings, read_history, sha256_file,
-    valid_latency,
+    EXIT_FAIL, WARM_FILES, SearchSettings, SettingsError, WarmStartSettings, read_history,
+    sha256_file, valid_latency,
 )
 from gemm_search import read_ranked_csv  # noqa: E402
 
@@ -132,8 +132,7 @@ def prepare(baseline, ranked_csv, diverse_pairs, output, seeds, history=None):
                 "settings": validated,
                 "warm_start_sha256": {
                     validated["warm_start"][key]: sha256_file(validated["warm_start"][key])
-                    for key in ("pairs_file", "ranked_csv", "history_file")
-                    if key in validated["warm_start"]
+                    for key in WARM_FILES if key in validated["warm_start"]
                 },
             })
         random.Random(seed).shuffle(cases)
@@ -176,7 +175,7 @@ def _read_run(case):
     ):
         raise ValueError(f"{directory}: the prior does not cover every eligible candidate")
     if case["settings"]["warm_start"].get("history_file") and not any(
-            p["history_start"] for p in meta["problems"].values()):
+            p.get("history_start") for p in meta["problems"].values()):
         raise ValueError(f"{directory}: the history gave no problem a start point")
     for winner in summary["winners"].values():
         if not valid_latency(winner["median_ms"]):
@@ -263,7 +262,7 @@ def summarize(manifest, stream):
                        wall_s=summary["wall_s"],
                        exhaustive_problems=sum(p["strategy"] == "exhaustive"
                                                for p in meta["problems"].values()),
-                       history_problems=sum(bool(p["history_start"])
+                       history_problems=sum(bool(p.get("history_start"))
                                             for p in meta["problems"].values()),
                        ck_commit=meta["context"].get("sources", {}).get("ck_commit", ""))
             for label, key in (("ask", "ask"), ("build", "build_missing"),
