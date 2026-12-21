@@ -1,0 +1,466 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Tests for tools/make_conv_nchw_native_kdp.py.
+
+The tool writes the native-NCHW KDP catalogs of a gfx950 conv AOT bundle. The
+catalogs themselves are DVC outputs (not in git), so every test regenerates them
+from the small label lists under ``fixtures/nchw_native`` into a temporary copy of
+the bundle's committed descriptors (KMD, UED, UDDs, UMD), as the tool does for the
+real bundles."""
+
+import json
+import shutil
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+
+_TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(_TOOLS))
+
+import conv_aot_common  # noqa: E402
+import launch_surface  # noqa: E402
+import make_conv_nchw_native_kdp as tool  # noqa: E402
+
+_REPO = launch_surface.find_repo_root(_TOOLS)
+_ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
+_DESCRIPTORS = (
+    _REPO
+    / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
+    / "descriptors/rocKE"
+)
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "nchw_native"
+_FWD = "gfx950_conv_fwd_aot"
+_DGRAD = "gfx950_conv_dgrad_aot"
+_SPLIT_UDD = {
+    _FWD: f"{_FWD}_split_c.udd.json",
+    _DGRAD: f"{_DGRAD}_nchw_split_c.udd.json",
+}
+_DIRECTION = {_FWD: "fwd", _DGRAD: "dgrad"}
+
+#: Two fwd labels that differ only in ``load_spread`` (not a KMD field), so they share
+#: every UED knob; ``_PLAIN_B`` is a third one.
+_PLAIN_A = (
+    "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=16-"
+    "load_spread=4-stage_group=4-tile_i=4-tile_j=16-tile_k=32-waves_m=1-waves_n=4-"
+    "waves_per_eu=0-whole_halo=true-wave64-gfx950-llvm20"
+)
+_PLAIN_B = _PLAIN_A.replace("load_spread=4", "load_spread=8")
+_SPLIT = (
+    "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=16-"
+    "split_c=2-stage_group=8-tile_i=8-tile_j=16-tile_k=32-waves_m=2-waves_n=2-"
+    "waves_per_eu=2-whole_halo=true-wave64-gfx950-llvm20"
+)
+_DGRAD_FPROP_SPLIT = (
+    "dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-"
+    "commit_skew=5-lds_pad=16-split_c=8-stage_group=4-tile_i=8-tile_j=16-tile_k=32-"
+    "waves_m=1-waves_n=4-waves_per_eu=2-whole_halo=true-wave64-gfx950-llvm20"
+)
+_DGRAD_STAGE_1 = (
+    "dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-lds_pad=0-stage_group=1-"
+    "wave64-gfx950-llvm20"
+)
+_DGRAD_STAGE_2 = _DGRAD_STAGE_1.replace("stage_group=1", "stage_group=2")
+
+
+def mirror(label):
+    return label.replace("-fp16-", "-bf16-")
+
+
+@pytest.fixture
+def make_bundle(tmp_path):
+    """Copy of an engine's committed descriptors (no catalogs) in a fresh directory."""
+
+    def _make(name=_FWD, root=None):
+        bundle = (root or tmp_path) / name
+        bundle.mkdir(parents=True)
+        for path in (_DESCRIPTORS / name).glob("*.json"):
+            shutil.copy(path, bundle / path.name)
+        return bundle
+
+    return _make
+
+
+@pytest.fixture
+def bundle(make_bundle):
+    return make_bundle()
+
+
+def write_labels(tmp_path, labels, name="labels.txt"):
+    path = tmp_path / name
+    path.write_text("\n".join(labels) + "\n")
+    return path
+
+
+def run(bundle, labels, *extra, direction=None, split=True):
+    """Run the tool on ``labels`` (a label file, or a list of labels written to one); its exit status."""
+    direction = direction or _DIRECTION[bundle.name]
+    argv = [
+        "--rocke-root",
+        str(_ROCKE),
+        "--bundle",
+        str(bundle),
+        "--direction",
+        direction,
+    ]
+    if isinstance(labels, (list, tuple)):
+        labels = write_labels(bundle.parent, labels)
+    argv += ["--labels", str(labels)]
+    if split:
+        argv += ["--split-c-udd", str(bundle / _SPLIT_UDD[bundle.name])]
+    return tool.main(argv + list(extra))
+
+
+def catalogs(bundle):
+    return {p.name: p.read_bytes() for p in sorted((bundle / "artifacts").iterdir())}
+
+
+def kdp(bundle, suffix):
+    path = bundle / "artifacts" / f"{bundle.name}{suffix}.kdp.json"
+    return json.loads(path.read_text())
+
+
+def instances(bundle, suffix):
+    return {
+        d["metadata"]["instance_id"]: d
+        for d in kdp(bundle, suffix)["kernelDescriptors"]
+    }
+
+
+def all_instance_ids(bundle, dtype):
+    out = {}
+    for tag in ("", "_split_c"):
+        path = bundle / "artifacts" / f"{bundle.name}_nchw_native{tag}_{dtype}.kdp.json"
+        if path.exists():
+            out.update(instances(bundle, f"_nchw_native{tag}_{dtype}"))
+    return out
+
+
+def label_file_labels(path):
+    return tool.read_labels([path])
+
+
+def test_fixture_label_lists_are_packageable(capsys, make_bundle, tmp_path):
+    """Each committed label list packages as a whole: nothing dropped, no mirror needed
+    for the fp16 half, and every native family the lists claim to cover is present."""
+    families = {}
+    for name in (_FWD, _DGRAD):
+        bundle = make_bundle(name, tmp_path / name)
+        labels = label_file_labels(_FIXTURES / f"{_DIRECTION[name]}_labels.txt")
+        assert run(bundle, _FIXTURES / f"{_DIRECTION[name]}_labels.txt") == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["dropped"] == {}
+        assert data["requested"] == len(labels)
+        families[name] = {key.split("/")[0] for key in data["families"]}
+        assert data["split_c"] == 1
+    assert families[_FWD] == {
+        "direct_nchw_fwd",
+        "direct_nchw_dw_fwd",
+        "direct_nchw_patch_fwd",
+    }
+    assert families[_DGRAD] == {
+        "direct_nchw_dgrad",
+        "direct_nchw_dgrad_fprop",
+        "direct_nchw_dw_dgrad",
+        "direct_nchw_patch_dgrad",
+    }
+    assert "w_kcyx=true" in (_FIXTURES / "fwd_labels.txt").read_text()
+    assert "w_kcyx=true" in (_FIXTURES / "dgrad_labels.txt").read_text()
+
+
+@pytest.mark.parametrize("name", [_FWD, _DGRAD])
+def test_catalog_layout_and_entries(make_bundle, tmp_path, name, capsys):
+    bundle = make_bundle(name, tmp_path / "x")
+    labels = label_file_labels(_FIXTURES / f"{_DIRECTION[name]}_labels.txt")
+    run(bundle, _FIXTURES / f"{_DIRECTION[name]}_labels.txt", "--mirror")
+    capsys.readouterr()
+    assert sorted(catalogs(bundle)) == sorted(
+        f"{name}_nchw_native{tag}_{dt}.kdp.json"
+        for tag in ("", "_split_c")
+        for dt in ("fp16", "bf16")
+    )
+    ued = json.loads((bundle / f"{name}.ued.json").read_text())
+    udd = json.loads((bundle / f"{name}.udd.json").read_text())
+    split_udd = json.loads((bundle / _SPLIT_UDD[name]).read_text())
+    umd = json.loads((bundle / "kernel_dtype_matches_graph.umd.json").read_text())
+    expected_ids = set(labels) | {mirror(label) for label in labels}
+    seen = set()
+    tuples = set()
+    for dtype in ("fp16", "bf16"):
+        for tag, dispatch in (("", udd["id"]), ("_split_c", split_udd["id"])):
+            catalog = kdp(bundle, f"_nchw_native{tag}_{dtype}")
+            assert catalog["dispatch"] == dispatch
+            assert catalog["engine"] == ued["id"]
+            assert catalog["matchers"] == [umd["id"]]
+            assert catalog["arch"] == ["gfx950"]
+            for desc in catalog["kernelDescriptors"]:
+                md = desc["metadata"]
+                label = md["instance_id"]
+                assert label not in seen
+                seen.add(label)
+                assert md["dtype"] == dtype and f"-{dtype}-" in label
+                assert md["layout"] == "NCHW" and md["kernel_family"] == 2
+                assert desc["id"] == str(
+                    uuid.uuid5(conv_aot_common.INSTANCE_UUID_NAMESPACE, label)
+                )
+                assert desc["priority"] == 0
+                if tag:
+                    assert desc["version"] == "1.1"
+                    assert sorted(desc["sources"]) == ["conv", "reduce"]
+                    assert (
+                        desc["sources"]["reduce"]["builder"]
+                        == tool.SPLIT_REDUCE_BUILDER
+                    )
+                else:
+                    assert desc["version"] == "1.0"
+                    assert desc["kernel_source"]["builder"] == tool.NATIVE_BUILDER
+                assert desc["metadata"]["instance_id"] == label
+                tuples.add((dtype,) + tuple(md[k] for k in ued["knobs"]))
+    assert seen == expected_ids
+    # Split-C catalogs hold exactly the labels with split_c > 1.
+    split_labels = {
+        i
+        for dt in ("fp16", "bf16")
+        for i in instances(bundle, f"_nchw_native_split_c_{dt}")
+    }
+    assert (
+        split_labels == {label for label in expected_ids if "split_c=" in label}
+        and len(split_labels) == 2
+    )
+    assert len(tuples) == len(expected_ids)  # no two share every knob in a dtype
+
+
+@pytest.mark.parametrize("name", [_FWD, _DGRAD])
+def test_regeneration_round_trip(make_bundle, tmp_path, name, capsys):
+    """Regenerating from a catalog's own labels (with and without --ordinals-from)
+    gives the same catalogs byte for byte, and so does a second run of the same
+    input."""
+    first = make_bundle(name, tmp_path / "first")
+    source = _FIXTURES / f"{_DIRECTION[name]}_labels.txt"
+    run(first, source, "--mirror")
+    expected = catalogs(first)
+    assert (
+        run(make_bundle(name, tmp_path / "again"), source, "--mirror") == 0
+    )  # deterministic
+    capsys.readouterr()
+    again = tmp_path / "again" / name
+    assert catalogs(again) == expected
+    own = []
+    for kdp_name in expected:
+        catalog = json.loads(expected[kdp_name])
+        own += [d["metadata"]["instance_id"] for d in catalog["kernelDescriptors"]]
+    labels = write_labels(tmp_path, own)
+    for ordinals in (False, True):
+        out = make_bundle(name, tmp_path / f"out{ordinals}")
+        extra = [
+            arg
+            for kdp_name in expected
+            if ordinals
+            for arg in ("--ordinals-from", str(first / "artifacts" / kdp_name))
+        ]
+        run(out, labels, *extra)
+        assert catalogs(out) == expected, f"ordinals_from={ordinals}"
+    capsys.readouterr()
+
+
+def test_mirror_adds_the_other_dtype_twin_exactly(bundle, capsys):
+    labels = [_PLAIN_A, mirror(_PLAIN_B), _SPLIT]
+    assert run(bundle, labels, "--mirror") == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["requested"] == 3 and data["candidates"] == 6 and data["kept"] == 6
+    fp16, bf16 = all_instance_ids(bundle, "fp16"), all_instance_ids(bundle, "bf16")
+    assert set(fp16) == {_PLAIN_A, _PLAIN_B, _SPLIT}
+    assert set(bf16) == {mirror(label) for label in (_PLAIN_A, _PLAIN_B, _SPLIT)}
+    # Without --mirror only what was asked for is written.
+    plain = bundle.parent / "plain" / bundle.name
+    plain.parent.mkdir()
+    shutil.copytree(bundle, plain, ignore=shutil.ignore_patterns("artifacts"))
+    run(plain, [_PLAIN_A, mirror(_PLAIN_B)])
+    assert set(all_instance_ids(plain, "fp16")) == {_PLAIN_A}
+    assert set(all_instance_ids(plain, "bf16")) == {mirror(_PLAIN_B)}
+
+
+def test_mirror_skips_malformed_labels(bundle, capsys):
+    labels = [_PLAIN_A, "not-a-label", "fwd-direct_nchw_fwd-garbage"]
+    assert run(bundle, labels, "--mirror", split=False) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert set(data["dropped"]) == {"not-a-label", "fwd-direct_nchw_fwd-garbage"}
+    assert data["kept"] == 2  # the good label and its twin
+    assert set(all_instance_ids(bundle, "fp16")) == {_PLAIN_A}
+    assert set(all_instance_ids(bundle, "bf16")) == {mirror(_PLAIN_A)}
+
+
+def test_mirror_drops_an_invalid_twin_with_its_reason(bundle, capsys):
+    bad = _PLAIN_A.replace("tile_i=4", "tile_i=5")
+    run(bundle, [_PLAIN_A, bad], "--mirror", split=False)
+    data = json.loads(capsys.readouterr().out)
+    assert set(data["dropped"]) == {bad, mirror(bad)}
+    assert all(why for why in data["dropped"].values())
+
+
+def test_a_label_of_the_other_direction_is_dropped(bundle, capsys):
+    run(bundle, [_PLAIN_A, _DGRAD_STAGE_1], split=False)
+    data = json.loads(capsys.readouterr().out)
+    assert "is not direct_fwd" in data["dropped"][_DGRAD_STAGE_1]
+    assert set(all_instance_ids(bundle, "fp16")) == {_PLAIN_A}
+
+
+def test_ordinals_from_keeps_ordinals_and_new_ones_do_not_collide(
+    make_bundle, tmp_path, capsys
+):
+    only_b = make_bundle(_FWD, tmp_path / "one")
+    run(only_b, [_PLAIN_B], split=False)
+    # Alone in the engine: the KMD default stays.
+    assert instances(only_b, "_nchw_native_fp16")[_PLAIN_B]["metadata"]["block_q"] == 0
+    kept = tmp_path / "kept.kdp.json"
+    shutil.copy(only_b / "artifacts" / f"{_FWD}_nchw_native_fp16.kdp.json", kept)
+
+    both = make_bundle(_FWD, tmp_path / "two")
+    run(both, [_PLAIN_A, _PLAIN_B], "--ordinals-from", str(kept), split=False)
+    ords = {
+        i: d["metadata"]["block_q"]
+        for i, d in instances(both, "_nchw_native_fp16").items()
+    }
+    assert ords[_PLAIN_B] == 0  # kept
+    assert ords[_PLAIN_A] == 1  # past every ordinal in use
+
+    # Without --ordinals-from the order of the labels decides.
+    fresh = make_bundle(_FWD, tmp_path / "three")
+    run(fresh, [_PLAIN_A, _PLAIN_B], split=False)
+    ords = {
+        i: d["metadata"]["block_q"]
+        for i, d in instances(fresh, "_nchw_native_fp16").items()
+    }
+    assert ords == {_PLAIN_A: 1, _PLAIN_B: 2}
+    capsys.readouterr()
+
+
+def test_new_ordinals_skip_those_of_the_bundles_other_catalogs(bundle, capsys):
+    run(bundle, [_PLAIN_A, _PLAIN_B], split=False)  # ordinals 1 and 2
+    third = _PLAIN_A.replace("load_spread=4", "load_spread=2")
+    run(bundle, [third], "--tag", "extra", split=False)
+    ords = {
+        i: d["metadata"]["block_q"]
+        for i, d in instances(bundle, "_nchw_native_extra_fp16").items()
+    }
+    assert ords == {third: 3}
+    # The untagged catalog stays in place beside the tagged one.
+    assert set(instances(bundle, "_nchw_native_fp16")) == {_PLAIN_A, _PLAIN_B}
+    # ... and the untagged one is not touched by a rerun of the tagged one.
+    before = catalogs(bundle)
+    run(bundle, [third], "--tag", "extra", split=False)
+    assert catalogs(bundle) == before
+    capsys.readouterr()
+
+
+def test_knob_collisions_are_separated_per_dtype(make_bundle, tmp_path, capsys):
+    bundle = make_bundle(_DGRAD, tmp_path / "d")
+    other = tmp_path / "other"
+    run(bundle, [_DGRAD_STAGE_1, _DGRAD_STAGE_2], "--mirror", split=False)
+    ued = json.loads((bundle / f"{_DGRAD}.ued.json").read_text())
+    for dtype in ("fp16", "bf16"):
+        entries = all_instance_ids(bundle, dtype)
+        assert len(entries) == 2
+        keys = {tuple(d["metadata"][k] for k in ued["knobs"]) for d in entries.values()}
+        assert len(keys) == 2
+        assert {d["metadata"]["block_q"] for d in entries.values()} == {1, 2}
+    # Instances that share no knob keep the KMD default.
+    alone = make_bundle(_DGRAD, other)
+    run(alone, [_DGRAD_STAGE_1], split=False)
+    assert all_instance_ids(alone, "fp16")[_DGRAD_STAGE_1]["metadata"]["block_q"] == 0
+    capsys.readouterr()
+
+
+def test_split_c_dgrad_through_the_forward_goes_to_the_split_catalog(
+    make_bundle, tmp_path, capsys
+):
+    bundle = make_bundle(_DGRAD, tmp_path / "d")
+    run(bundle, [_DGRAD_FPROP_SPLIT, _DGRAD_STAGE_1])
+    split = instances(bundle, "_nchw_native_split_c_fp16")
+    assert set(split) == {_DGRAD_FPROP_SPLIT}
+    assert sorted(split[_DGRAD_FPROP_SPLIT]["sources"]) == ["conv", "reduce"]
+    assert set(instances(bundle, "_nchw_native_fp16")) == {_DGRAD_STAGE_1}
+    capsys.readouterr()
+
+
+def test_split_c_instances_need_a_split_c_udd(bundle):
+    with pytest.raises(SystemExit) as info:
+        run(bundle, [_SPLIT], split=False)
+    assert info.value.code == 2
+
+
+def test_all_rejected_input_exits_nonzero_and_leaves_the_catalogs(
+    bundle, tmp_path, capsys
+):
+    run(bundle, [_PLAIN_A, _SPLIT], "--mirror")
+    capsys.readouterr()
+    before = catalogs(bundle)
+    assert before
+    garbage = write_labels(
+        tmp_path,
+        ["not-a-label", _DGRAD_STAGE_1, _PLAIN_A.replace("tile_i=4", "tile_i=5")],
+    )
+    for extra in ([], ["--mirror"]):
+        with pytest.raises(SystemExit) as info:
+            run(bundle, garbage, *extra)
+        assert info.value.code != 0
+        err = capsys.readouterr().err
+        assert "no requested label is a packageable native instance" in err
+        assert "dropped not-a-label" in err
+        assert (
+            f"dropped {_DGRAD_STAGE_1}: direction direct_dgrad is not direct_fwd" in err
+        )
+        assert "tile_i=5" in err
+        assert catalogs(bundle) == before
+
+
+@pytest.fixture
+def recipe(monkeypatch):
+    """A one-launch multi-launch recipe ``rcp`` for the forward main kernel."""
+    conv_aot_common.bind_rocke(_ROCKE)
+    from builders.common import convolution_nchw_native as native
+
+    monkeypatch.setitem(native.RECIPES, "rcp", "direct_nchw_fwd")
+    monkeypatch.setitem(tool.RECIPE_LAUNCHES, "rcp", [("conv", "")])
+    return "rcp"
+
+
+def test_a_missing_recipe_udd_fails_before_any_catalog_is_rewritten(
+    bundle, tmp_path, recipe, capsys
+):
+    run(bundle, [_PLAIN_A], "--mirror", split=False)
+    capsys.readouterr()
+    before = catalogs(bundle)
+    labels = [_PLAIN_B, f"{recipe}:{_PLAIN_A}"]
+    with pytest.raises(SystemExit) as info:
+        run(bundle, labels, split=False)
+    assert info.value.code == 2
+    assert "--recipe-udd rcp=<udd>" in capsys.readouterr().err
+    assert catalogs(bundle) == before
+    # With the UDD the recipe pack is written next to the plain one.
+    udd = tmp_path / "rcp.udd.json"
+    udd.write_text(json.dumps({"id": "rcp-dispatch"}))
+    run(bundle, labels, "--recipe-udd", f"rcp={udd}", split=False)
+    pack = kdp(bundle, "_nchw_native_rcp_fp16")
+    assert pack["dispatch"] == "rcp-dispatch"
+    assert [d["metadata"]["instance_id"] for d in pack["kernelDescriptors"]] == [
+        f"rcp:{_PLAIN_A}"
+    ]
+    assert set(instances(bundle, "_nchw_native_fp16")) == {_PLAIN_B}
+    capsys.readouterr()
+
+
+def test_a_bad_ordinal_field_is_refused_before_any_rewrite(bundle, capsys):
+    run(bundle, [_PLAIN_A], split=False)
+    capsys.readouterr()
+    before = catalogs(bundle)
+    for field in ("instance_id", "no_such_field"):
+        with pytest.raises(SystemExit) as info:
+            run(bundle, [_PLAIN_B], "--ordinal-field", field, split=False)
+        assert info.value.code == 2
+        assert catalogs(bundle) == before
+    capsys.readouterr()

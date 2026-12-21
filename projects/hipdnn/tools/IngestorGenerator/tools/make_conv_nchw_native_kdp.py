@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""Write the native-NCHW packs of a gfx950 conv AOT engine.
+
+The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
+transposing their operands around NHWC kernels. This tool adds rocKE's
+native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
+directory (beside ``<bundle>_nchw_transpose.kdp.json``), without touching any
+existing descriptor: the engine's KMD, UED, UDDs and every existing KDP stay
+byte-identical.
+
+Input: rocKE ``KernelIdentity`` labels (one per line, ``#`` comments), for
+example the winners of a profile. Each label is taken as is and with its other
+16-bit dtype (``--mirror``); a label the rocKE adapter cannot package
+(``nchw_native_label_reason`` in
+``rocke/library/builders/common/convolution_nchw_native.py``) is dropped and
+listed. Output, in ``--bundle``'s ``artifacts/`` (the bundle's DVC output: run
+``dvc add artifacts`` afterwards, see descriptors/README.md):
+
+* ``<bundle>_nchw_native[_<tag>]_<dtype>.kdp.json``: single-launch instances,
+  dispatched by the engine's main UDD;
+* ``<bundle>_nchw_native[_<tag>]_split_c_<dtype>.kdp.json``: split-C forward
+  instances (also the stride-1 dgrad through the forward kernel), whose
+  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``.
+
+``--tag`` names a catalog of its own (for example the KCYX-filter twins), so a
+second run leaves the other catalogs of the bundle in place.
+
+Each kernel's ``instance_id`` is the label; its id is uuid5 of the label (the
+namespace of ``make_conv_aot_config.py``). ``layout`` is ``NCHW`` and
+``kernel_family`` 2 (native NCHW). Every other KMD field is matcher-only: its
+KMD default, the identity's caps and the spec's resolved tiles where the KMD has
+a field of that meaning (ranking features only; the engine reads the label).
+String fields keep values the engine's trained ranker knows, so it can still
+rank a catalog holding these kernels. When two instances would share every UED
+knob (``enumerateCandidates`` refuses that), ``--ordinal-field`` tells them
+apart: an instance listed in an ``--ordinals-from`` KDP keeps its ordinal there,
+and the others take ordinals past every ordinal those KDPs and the bundle's
+other native catalogs use.
+
+    python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
+        --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot --direction fwd \\
+        --labels fwd_native_labels.txt --labels extra.txt --mirror
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import hashlib
+import json
+import re
+import sys
+import uuid
+from pathlib import Path
+
+import conv_aot_common as _common
+
+#: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
+DEFAULT_ROCKE_ROOT = (
+    Path(__file__).resolve().parents[5]
+    / "dnn-providers"
+    / "hip-kernel-provider"
+    / "rocke"
+)
+NATIVE_SOURCE = "builders/common/convolution_nchw_native.py"
+NATIVE_BUILDER = "build_gfx950_conv_nchw_native_aot"
+SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
+#: Multi-launch recipes (``<recipe>:<label>`` instance ids): their launches in order,
+#: each the builder of that launch ("" = the label's own kernel). None is packaged yet.
+RECIPE_LAUNCHES: dict = {}
+#: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
+#: fields of the same name; every other KMD field is matcher-only.
+SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
+KERNEL_FAMILY_NATIVE_NCHW = 2
+DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad"}
+
+
+#: Fixed metadata of every native instance, where the KMD has the field: placeholder
+#: values the engine's other families also use (and its ranker knows).
+FIXED = {
+    "layout": "NCHW",
+    "kernel_family": KERNEL_FAMILY_NATIVE_NCHW,
+    "direct_variant": "none",
+    "pipeline": "direct",
+    "epilogue": "direct",
+    "atom": "none",
+    "wave_size": 64,
+}
+
+
+def _int(value) -> int:
+    return int(value)
+
+
+def ranking_fields(identity, spec) -> dict:
+    """KMD values of the identity's caps and of the spec's resolved tiles (by meaning)."""
+    fields = {
+        "filter_h": identity.filter_h,
+        "filter_w": identity.filter_w,
+        "stride_h": identity.stride_h,
+        "stride_w": identity.stride_w,
+        "pad_h": identity.pad_h,
+        "pad_w": identity.pad_w,
+        "dilation_h": identity.dilation_h,
+        "dilation_w": identity.dilation_w,
+        "cpg": identity.cpg,
+        "kpg": identity.kpg,
+    }
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    fields["grouped"] = int(bool(knobs.get("grouped") or knobs.get("grp")))
+    for kmd_name, spec_names in (
+        ("tile_h", ("tile_i", "tile_h")),
+        ("tile_w", ("tile_j", "tile_w")),
+        ("tile_k_out", ("tile_k",)),
+        ("ck", ("ck",)),
+        ("waves_m", ("waves_m",)),
+        ("waves_n", ("waves_n",)),
+        ("split_c", ("split_c",)),
+        ("waves_per_eu", ("waves_per_eu",)),
+    ):
+        for name in spec_names:
+            value = getattr(spec, name, None)
+            if isinstance(value, (int, bool)):
+                fields[kmd_name] = _int(value)
+                break
+    return fields
+
+
+def read_labels(paths) -> list:
+    labels = []
+    for path in paths:
+        for line in Path(path).read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                labels.append(line.split()[0])
+    return labels
+
+
+def load_bundle(bundle: Path) -> dict:
+    name = bundle.name
+    read = lambda suffix: json.loads(
+        (bundle / f"{name}{suffix}").read_text()
+    )  # noqa: E731
+    out = {
+        "name": name,
+        "kmd": read(".kmd.json"),
+        "ued": read(".ued.json"),
+        "udd": read(".udd.json"),
+    }
+    umds = sorted(bundle.glob("*.umd.json"))
+    out["umds"] = [json.loads(p.read_text()) for p in umds]
+    vocab = {}
+    for model in sorted(bundle.glob("heuristics/**/heuristic.uhd.json")):
+        for key, codes in (
+            json.loads(model.read_text()).get("categorical_encoding", {}).items()
+        ):
+            vocab.setdefault(key.removeprefix("$kernel."), []).append(set(codes))
+    out["vocab"] = vocab
+    return out
+
+
+def complete(metadata: dict, kmd: dict) -> dict:
+    """``metadata`` over every KMD field, in KMD order; a missing field takes its default."""
+    out = {}
+    for field in kmd["fields"]:
+        name = field["name"]
+        if name in metadata:
+            out[name] = metadata[name]
+        elif "default_value" in field:
+            out[name] = field["default_value"]
+        else:
+            out[name] = "" if field["type"] == "string" else 0
+    return out
+
+
+def contract(engine_id: str, kmd: dict) -> dict:
+    names = [f["name"] for f in kmd["fields"]]
+    bound = [n for n in names if n in SPEC_FIELDS]
+    return {
+        "specialization_contract": {
+            "schema_version": 1,
+            "consumers": [
+                {
+                    "engine_id": engine_id,
+                    "kmd_id": kmd["id"],
+                    "metadata_fields": bound,
+                    "matcher_only_fields": [n for n in names if n not in SPEC_FIELDS],
+                    "bindings": {n: {"field": n} for n in bound},
+                    "vocabulary": {},
+                }
+            ],
+        }
+    }
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--rocke-root", type=Path, default=DEFAULT_ROCKE_ROOT)
+    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--direction", choices=sorted(DIRECTIONS), required=True)
+    parser.add_argument("--labels", action="append", required=True)
+    parser.add_argument("--mirror", action="store_true")
+    parser.add_argument("--split-c-udd", type=Path, default=None)
+    parser.add_argument(
+        "--recipe-udd",
+        action="append",
+        default=[],
+        metavar="RECIPE=UDD",
+        help="dispatch of a multi-launch recipe's pack, as RECIPE=<path to the UDD>",
+    )
+    parser.add_argument("--ordinal-field", default="block_q")
+    parser.add_argument(
+        "--tag",
+        default="",
+        help="catalog tag: write <bundle>_nchw_native_<tag>[_split_c]_<dtype>.kdp.json "
+        "and leave the bundle's other native catalogs in place",
+    )
+    parser.add_argument(
+        "--ordinals-from",
+        action="append",
+        default=[],
+        type=Path,
+        help="a KDP whose instances keep their --ordinal-field value (repeatable)",
+    )
+    parser.add_argument(
+        "--single-udd",
+        type=Path,
+        default=None,
+        help="dispatch of the single-launch native pack (default: the engine's main UDD)",
+    )
+    parser.add_argument("--report", type=Path, default=None)
+    args = parser.parse_args(argv)
+
+    _common.bind_rocke(args.rocke_root)
+    from builders.common import convolution_nchw_native as native
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    bundle = load_bundle(args.bundle)
+    # The catalogs are DVC content (descriptors/README.md), beside the bundle's NHWC KDPs.
+    kdp_dir = args.bundle / "artifacts"
+    kdp_dir.mkdir(exist_ok=True)
+    kmd, ued = bundle["kmd"], bundle["ued"]
+    kmd_names = {f["name"] for f in kmd["fields"]}
+    kmd_types = {f["name"]: f["type"] for f in kmd["fields"]}
+    if (
+        args.ordinal_field not in ued["knobs"]
+        or kmd_types.get(args.ordinal_field) != "int"
+    ):
+        parser.error(
+            f"--ordinal-field {args.ordinal_field} is not an int knob of the UED"
+        )
+    umd = [u for u in bundle["umds"] if u.get("scope") == "kernel"]
+    if len(umd) != 1:
+        parser.error("the bundle must hold exactly one kernel-scope UMD")
+
+    requested = read_labels(args.labels)
+    wanted = list(dict.fromkeys(requested))
+    if args.mirror:
+        mirrors = []
+        for label in wanted:
+            try:
+                mirrors.append(native.mirror_label(label))
+            except (KeyError, ValueError, TypeError):
+                pass  # not a label: dropped below with its reason
+        wanted = list(dict.fromkeys(wanted + mirrors))
+    dropped, kept = {}, []
+    for instance_id in wanted:
+        recipe, label = native.split_recipe(instance_id)
+        why = native.nchw_native_label_reason(instance_id)
+        identity = KernelIdentity.from_label(label) if why is None else None
+        if why is None and identity.direction != DIRECTIONS[args.direction]:
+            why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
+        if why is None and recipe and recipe not in RECIPE_LAUNCHES:
+            why = f"recipe {recipe} has no launch list here"
+        if why is None:
+            kept.append((instance_id, recipe, identity))
+        else:
+            dropped[instance_id] = why
+    kept.sort(key=lambda entry: entry[0])
+    if not kept:
+        for instance_id, why in dropped.items():
+            print(f"dropped {instance_id}: {why}", file=sys.stderr)
+        parser.error("no requested label is a packageable native instance")
+    recipe_udds = {}
+    for item in args.recipe_udd:
+        name, _, path = item.partition("=")
+        recipe_udds[name] = json.loads(Path(path).read_text())
+    # Checked before any catalog is rewritten.
+    for recipe in sorted({recipe for _, recipe, _ in kept if recipe}):
+        if recipe not in recipe_udds:
+            parser.error(f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>")
+
+    single, split = [], []
+    recipes = collections.defaultdict(list)
+    tuples = collections.defaultdict(list)
+
+    def splits_of(instance_id, recipe, identity):
+        """The launch-time split degrees of an instance ([None]: no launch-time
+        split; none of the forward / dgrad families has one)."""
+        return [None]
+
+    expanded = [
+        (instance_id, recipe, identity, split_degree)
+        for instance_id, recipe, identity in kept
+        for split_degree in splits_of(instance_id, recipe, identity)
+    ]
+    for instance_id, recipe, identity, split_degree in expanded:
+        label = identity.label()
+        spec = native.probe_spec(instance_id)
+        metadata = {**ranking_fields(identity, spec), **FIXED}
+        metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
+        metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
+        for name, allowed in bundle["vocab"].items():
+            value = metadata.get(name)
+            if isinstance(value, str) and any(value not in codes for codes in allowed):
+                raise SystemExit(
+                    f"{label}: {name}={value!r} is unknown to the engine's ranker"
+                )
+        is_split = getattr(spec, "split_c", 1) > 1 and identity.algorithm in (
+            "direct_nchw_fwd",
+            "direct_nchw_dgrad_fprop",
+        )
+        entry = {
+            "identity": identity,
+            "metadata": metadata,
+            "split": is_split,
+            "recipe": recipe,
+            "key": (
+                instance_id
+                if split_degree is None
+                else f"{instance_id}@split={split_degree}"
+            ),
+        }
+        if recipe:
+            if is_split:
+                raise SystemExit(f"{instance_id}: a recipe instance cannot be split-C")
+            recipes[recipe].append(entry)
+        else:
+            (split if is_split else single).append(entry)
+        tuples[(metadata["dtype"],) + tuple(metadata[k] for k in ued["knobs"])].append(
+            entry
+        )
+    # Ordinals: an instance of an --ordinals-from KDP keeps its own; every other
+    # instance of a colliding knob tuple takes the next ordinal past every one in use
+    # (the --ordinals-from KDPs and the bundle's other native catalogs).
+    kept_ordinals, used = {}, collections.defaultdict(set)
+    own = {
+        f"{bundle['name']}_nchw_native{tag}_{dt}.kdp.json"
+        for dt in ("fp16", "bf16")
+        for tag in (
+            (f"_{args.tag}" if args.tag else ""),
+            (f"_{args.tag}_split_c" if args.tag else "_split_c"),
+        )
+    }
+    others = [
+        p
+        for p in kdp_dir.glob(f"{bundle['name']}_nchw_native*.kdp.json")
+        if p.name not in own
+    ]
+    for path in list(args.ordinals_from) + others:
+        for desc in json.loads(Path(path).read_text())["kernelDescriptors"]:
+            md = desc["metadata"]
+            key = (md.get("dtype"),) + tuple(
+                md.get(k) for k in ued["knobs"] if k != args.ordinal_field
+            )
+            used[key].add(md.get(args.ordinal_field, 0))
+            if path in args.ordinals_from:
+                kept_ordinals[md["instance_id"]] = md.get(args.ordinal_field, 0)
+    for group in tuples.values():
+        key = (group[0]["metadata"]["dtype"],) + tuple(
+            group[0]["metadata"][k] for k in ued["knobs"] if k != args.ordinal_field
+        )
+        for entry in group:
+            ordinal = kept_ordinals.get(entry["metadata"]["instance_id"])
+            if ordinal is not None:
+                entry["metadata"][args.ordinal_field] = ordinal
+                used[key].add(ordinal)
+        fresh = [e for e in group if e["metadata"]["instance_id"] not in kept_ordinals]
+        if len(fresh) == 1 and len(group) == 1 and not used[key]:
+            continue  # alone in the engine: the KMD default stays
+        for entry in fresh:
+            ordinal = max(used[key] | {0}) + 1
+            entry["metadata"][args.ordinal_field] = ordinal
+            used[key].add(ordinal)
+    every = single + split + [e for group in recipes.values() for e in group]
+    # The engine's candidates share the graph's dtype: a tuple collides within one dtype.
+    final = collections.Counter(
+        (e["metadata"]["dtype"],) + tuple(e["metadata"][k] for k in ued["knobs"])
+        for e in every
+    )
+    if any(n > 1 for n in final.values()):
+        raise SystemExit("knob tuples still collide after the ordinal")
+
+    engine_id = ued["id"]
+    split_udd = None
+    if split:
+        if args.split_c_udd is None:
+            parser.error("split-C instances need --split-c-udd")
+        split_udd = json.loads(args.split_c_udd.read_text())
+
+    def source(builder, spec_dict):
+        return {
+            "kind": "rocke",
+            "source": NATIVE_SOURCE,
+            "builder": builder,
+            "spec": spec_dict,
+        }
+
+    def descriptor(entry):
+        md = entry["metadata"]
+        label = entry["key"]  # the instance_id, and the split of a split instance
+        spec_dict = {name: md[name] for name in SPEC_FIELDS}
+        digest = hashlib.sha1(label.encode()).hexdigest()[:20]
+        multi = entry["split"] or entry["recipe"]
+        body = {
+            "version": "1.1" if multi else "1.0",
+            "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label)),
+            "name": f"{bundle['name']}_nchw_native_{md['dtype']}_{digest}",
+        }
+        if entry["recipe"]:
+            body["sources"] = {
+                launch: source(builder or NATIVE_BUILDER, spec_dict)
+                for launch, builder in RECIPE_LAUNCHES[entry["recipe"]]
+            }
+        elif entry["split"]:
+            body["sources"] = {
+                "conv": source(NATIVE_BUILDER, spec_dict),
+                "reduce": source(SPLIT_REDUCE_BUILDER, spec_dict),
+            }
+        else:
+            body["kernel_source"] = source(NATIVE_BUILDER, spec_dict)
+        body["metadata"] = md
+        body["priority"] = 0
+        return body
+
+    def write(suffix, entries, dispatch_id):
+        path = kdp_dir / f"{bundle['name']}{suffix}.kdp.json"
+        if not entries:
+            if path.exists():
+                path.unlink()
+            return None
+        name = f"hipkernel:{bundle['name']}{suffix}"
+        kdp = {
+            "version": "1.0",
+            "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, name)),
+            "name": name,
+            "matchers": [umd[0]["id"]],
+            "engine": engine_id,
+            "dispatch": dispatch_id,
+            "provenance": contract(engine_id, kmd),
+            "kernelDescriptors": [descriptor(e) for e in entries],
+            "arch": ["gfx950"],
+        }
+        with open(path, "w", newline="\n") as stream:
+            json.dump(kdp, stream, indent=2)
+            stream.write("\n")
+        return path
+
+    tag = f"_{args.tag}" if args.tag else ""
+    for path in own:
+        if (kdp_dir / path).exists():
+            (kdp_dir / path).unlink()
+    # One pack per dtype and launch count keeps each file well below 1 MB.
+    for dtype in ("fp16", "bf16"):
+        of = lambda entries: [
+            e for e in entries if e["metadata"]["dtype"] == dtype
+        ]  # noqa: E731
+        single_udd = (
+            json.loads(args.single_udd.read_text())
+            if args.single_udd
+            else bundle["udd"]
+        )
+        write(f"_nchw_native{tag}_{dtype}", of(single), single_udd["id"])
+        write(
+            f"_nchw_native{tag}_split_c_{dtype}",
+            of(split),
+            split_udd["id"] if split_udd else None,
+        )
+        for recipe, entries in sorted(recipes.items()):
+            write(
+                f"_nchw_native{tag}_{recipe}_{dtype}",
+                of(entries),
+                recipe_udds[recipe]["id"],
+            )
+
+    families = collections.Counter(
+        (
+            e["identity"].algorithm,
+            e["identity"].dtype_a,
+            e["recipe"] or ("split_c" if e["split"] else "single"),
+        )
+        for e in every
+    )
+    report = {
+        "requested": len(dict.fromkeys(requested)),
+        "candidates": len(wanted),
+        "kept": len(kept),
+        "entries": len(every),
+        "single": len(single),
+        "split_c": len(split),
+        "recipes": {name: len(entries) for name, entries in sorted(recipes.items())},
+        "families": {"/".join(k): v for k, v in sorted(families.items())},
+        "dropped": dropped,
+        "ordinals": sum(1 for g in tuples.values() if len(g) > 1),
+    }
+    text = json.dumps(report, indent=2)
+    if args.report:
+        args.report.write_text(text + "\n")
+    print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

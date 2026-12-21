@@ -1,0 +1,11 @@
+# Native-NCHW forward labels of the tool and harness tests: one or more of every family
+# the engine packages (kcyx filter, split-C, depthwise, patch), small enough for a
+# sub-minute geometry harness run. The two direct_nchw_fwd labels that differ only in
+# load_spread share every KMD knob (the ordinal separates them).
+fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=16-load_spread=4-stage_group=4-tile_i=4-tile_j=16-tile_k=32-waves_m=1-waves_n=4-waves_per_eu=0-whole_halo=true-wave64-gfx950-llvm20
+fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=16-load_spread=8-stage_group=4-tile_i=4-tile_j=16-tile_k=32-waves_m=1-waves_n=4-waves_per_eu=0-whole_halo=true-wave64-gfx950-llvm20
+fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=16-load_spread=4-stage_group=4-tile_i=4-tile_j=16-tile_k=32-w_kcyx=true-waves_m=1-waves_n=4-waves_per_eu=0-whole_halo=true-wave64-gfx950-llvm20
+fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=16-split_c=2-stage_group=8-tile_i=8-tile_j=16-tile_k=32-waves_m=2-waves_n=2-waves_per_eu=2-whole_halo=true-wave64-gfx950-llvm20
+fwd-direct_nchw_dw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=1-rows=2-tile_h=32-tile_w=64-vec=4-wave64-gfx950-llvm20
+fwd-direct_nchw_patch_fwd-fp16-2d-f4x4-p0x0-s4x4-d1x1-c0k0-ku=2-tm=2-tn=2-waves_m=2-waves_n=2-wave64-gfx950-llvm20
+fwd-direct_nchw_fwd-fp16-2d-f5x5-p2x2-s1x1-d1x1-c0k0-lds_pad=0-pin_prefetch=false-waves_per_eu=0-wave64-gfx950-llvm20

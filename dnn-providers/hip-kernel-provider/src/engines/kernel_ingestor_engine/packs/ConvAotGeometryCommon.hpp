@@ -55,6 +55,17 @@ inline int64_t ceilDiv(int64_t a, int64_t b)
     return a == 0 ? 0 : 1 + (a - 1) / b;
 }
 
+/// Where each per-call workspace copy of the conv AOT engines starts, past the regions
+/// before it: the NHWC copies of NCHW operands (ConvNchwTranspose.hpp) and the native
+/// NCHW kernels' filter staging (ConvNchwNativeFwdGeometry.hpp,
+/// ConvNchwNativeDgradGeometry.hpp).
+constexpr int64_t STAGING_ALIGNMENT = 256;
+
+inline int64_t alignStaging(int64_t bytes)
+{
+    return ceilDiv(bytes, STAGING_ALIGNMENT) * STAGING_ALIGNMENT;
+}
+
 /// One (multiplier, shift) pair of rocKE's calculate_magic_numbers in
 /// rocke/platform/python/rocke/helpers/transforms.py, a port of CK Tile's
 /// magic_division32_bit_range. The kernel reads the multiplier with an unsigned mul-hi,

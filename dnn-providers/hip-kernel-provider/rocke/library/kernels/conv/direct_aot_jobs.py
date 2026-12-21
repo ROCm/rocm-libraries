@@ -46,6 +46,7 @@ from kernels.conv.direct_variants import (
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
     DIRECT_NCHW_FWD,
     DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
     DIRECT_NCHW_WGRAD,
     DIRECT_NCHW_DW_FWD,
     DIRECT_NCHW_DW_DGRAD,
@@ -2674,13 +2675,91 @@ _FWD_TAIL_GEOMS = (
     (2, 0, "16x16x32", 8, 16, 64, 32, 1, 4, 4, 0, 8, 1, 64, 5, 4, "cs"),
     (2, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 8, 0, 8, 1, 0, 0, 0, "cs"),
 )
+# Searched w_tail geometries of the 3x3 stride-1 rows (rows of
+# conv_direct_nchw_fwd._AOT_GEOMS, decoded by nchw_fwd_knobs; "wt" = w_tail,
+# "ct" = c_tail). The tail widths (35, 65, 73, 147, 149 ...) leave the 32 / 64
+# column tiles part empty, so each table adds the column tiles (16 / 48 / 80 /
+# 160 wide) and the waves / tile settings that win the corpus' tail shapes:
+# _FWD_TAIL_S12_P1 / _DGRAD_FPROP_S12_P1 for the "same" 3x3 (forward and its
+# dgrad-via-forward transpose), the _P0 tables for the "valid" 3x3 (whose
+# dgrad transpose has padding 2), _FWD_CTAIL_S12_P0 for the valid 3x3 with C % 32
+# != 0. The ps<N> rows are persistent (persist N; "pe" persist_ep), w_tail ones
+# included.
+_FWD_TAIL_S12_P1 = (
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 0, 4, 64, 2, 8, "wt"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 0, "wh+wt"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 4, 16, 32, 64, 1, 4, 4, 2, 8, 1, 64, 1, 4, "wt"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 1, 64, 2, 4, "wt"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 4, 64, 2, 8, "wt"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 4, "wh+wt"),
+    (1, 0, "16x16x32", 4, 80, 64, 32, 1, 4, 8, 2, 0, 1, 64, 2, 4, "wh+wt"),
+    (1, 0, "16x16x32", 4, 80, 64, 32, 2, 2, 2, 0, 0, 1, 64, 7, 8, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, "wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 1, 0, 0, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 4, 0, 5, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, "wt"),
+    (1, 0, "16x16x32", 8, 16, 64, 32, 1, 4, 2, 2, 24, 1, 64, 2, 4, "wt"),
+    (1, 0, "16x16x32", 8, 16, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 64, 32, 2, 4, 2, 2, 16, 1, 0, 0, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 8, 4, 2, 16, 1, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 0, 16, 1, 64, 5, 8, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 0, 5, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, "wt"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 0, "wt"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 8, "wt"),
+    (1, 0, "16x16x32", 8, 48, 64, 32, 2, 2, 4, 0, 0, 1, 64, 3, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 80, 64, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+wt"),
+    (1, 0, "16x16x32", 16, 16, 32, 64, 1, 4, 4, 0, 8, 1, 64, 1, 8, "wh+wt"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 0, 1, 64, 3, 4, "wh+wt"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 0, 16, 1, 64, 5, 8, "wh+wt"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 2, 16, 1, 64, 5, 4, "wh+wt"),
+)
+_FWD_TAIL_S12_P0 = (
+    (1, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 80, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 80, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 8, "wh+wt"),
+)
+_FWD_CTAIL_S12_P0 = (
+    (1, 0, "16x16x32", 4, 48, 32, 32, 1, 4, 8, 2, 16, 1, 64, 2, 4, "wh+ct+wt"),
+    (1, 0, "16x16x32", 8, 80, 64, 32, 1, 8, 4, 0, 0, 1, 64, 3, 8, "wh+ct+wt"),
+)
+_DGRAD_FPROP_S12_P1 = (
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 4, 16, 32, 64, 1, 4, 4, 2, 8, 1, 64, 1, 4, "wt"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 0, 1, 64, 2, 4, "wt"),
+    (1, 0, "16x16x32", 4, 48, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 4, 48, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh+wt"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh+wt"),
+    (1, 0, "16x16x32", 4, 80, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 4, 80, 64, 32, 2, 2, 2, 0, 0, 1, 64, 7, 8, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 64, 0, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 4, 0, 5, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, "wt"),
+    (1, 0, "16x16x32", 8, 16, 64, 32, 1, 4, 4, 2, 8, 1, 0, 0, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 16, 64, 32, 2, 2, 4, 2, 0, 1, 64, 3, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 8, 4, 2, 16, 1, 64, 5, 4, "wh+wt"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, "wt"),
+    (1, 0, "16x16x32", 8, 48, 64, 32, 2, 2, 4, 0, 0, 1, 64, 3, 0, "wh+wt"),
+    (1, 0, "16x16x32", 8, 80, 64, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+wt"),
+    (1, 0, "16x16x32", 8, 160, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 4, "wh+wt"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 0, 1, 64, 3, 4, "wh+wt"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 0, 16, 1, 64, 5, 8, "wh+wt"),
+)
+_DGRAD_FPROP_S12_P0 = (
+    (1, 0, "16x16x32", 4, 80, 32, 32, 1, 4, 4, 2, 0, 1, 64, 2, 4, "wt"),
+    (1, 0, "16x16x32", 8, 160, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 8, "wh+wt"),
+    (1, 0, "16x16x32", 16, 80, 32, 32, 1, 8, 4, 2, 0, 1, 64, 3, 8, "wh+wt"),
+)
 _WG_TAPS3 = dict(
     tile_m=32, tile_c=32, waves_m=1, waves_c=1, waves_t=3, tile_h=8, tile_w=16
 )
 _WG_2ROW = dict(kmap="2row", tile_h=2, tile_w=16, lds_pad=8, lds_wpad=2)
 _NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
     DIRECT_NCHW_FWD: {
-        (3, 3, 1, 1, 1): _FWD_TAIL_GEOMS,
+        (3, 3, 1, 1, 1): _FWD_TAIL_GEOMS + _FWD_TAIL_S12_P1,
         (3, 3, 1, 1, 2): _FWD_TAIL_GEOMS,
         (1, 1, 0, 0, 2): _FWD_LEVER_TAIL_S2,
         (2, 2, 0, 0, 2): (
@@ -2690,7 +2769,7 @@ _NCHW_TAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         (3, 3, 0, 0, 2): _FWD_LEVER_TAIL_S2,
         (1, 7, 0, 3, 1): _FWD_LEVER_TAIL,
         (7, 1, 3, 0, 1): _FWD_LEVER_TAIL,
-        (3, 3, 0, 0, 1): _FWD_LEVER_TAIL,
+        (3, 3, 0, 0, 1): _FWD_LEVER_TAIL + _FWD_TAIL_S12_P0,
         (5, 5, 0, 0, 1): _FWD_LEVER_TAIL,
     },
     # (lds_pad, stage_group)
@@ -2751,7 +2830,8 @@ _NCHW_CTAIL_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         (3, 3, 1, 1, 1): _FWD_CTAIL_GEOMS_S1,
         (3, 3, 1, 1, 2): _FWD_CTAIL_GEOMS_S2,
         (1, 7, 0, 3, 1): _FWD_LEVER_TAIL,
-        (3, 3, 0, 0, 1): tuple(dict(k, w_tail=True) for k in _FWD_LEVER_TAIL),
+        (3, 3, 0, 0, 1): tuple(dict(k, w_tail=True) for k in _FWD_LEVER_TAIL)
+        + _FWD_CTAIL_S12_P0,
         (5, 5, 2, 2, 1): tuple(dict(k, w_tail=True) for k in _FWD_LEVER_TAIL),
     },
     DIRECT_NCHW_DGRAD: {
@@ -2889,10 +2969,33 @@ def _with_w_tail(*knobs: dict) -> Tuple[dict, ...]:
     return tuple(k for kn in knobs for k in (kn, dict(kn, w_tail=True)))
 
 
+# Small-grid grouped rows (batch 1, 4x4 .. 16x16 maps, 512 channels per group:
+# 32 workgroups on 256 CUs): the channel loop split over 4 / 8 workgroups
+# per output tile (fp32 slab workspace + direct_split_reduce, as the dense
+# split_c; degrees 4 and 8, 16- and 32-wide k tiles). Only C % 32 == 0 forms.
+_FWD_GR_SPLITC = tuple(
+    dict(g, split_c=sc) for g in (_FWD_GR16, _FWD_GR32) for sc in (4, 8)
+)
+
+# Channel counts off the chunk (the 56-channel groups, c_tail): one 64-wide k
+# tile per group, so every staged X window feeds 4x the
+# MFMAs of the 16-wide tile and is fetched once per group instead of once per
+# k tile (the 16-wide cell spends about half of a workgroup's life waiting for
+# its first chunk). Stride 1, W % 8 == 0 forms only.
+_FWD_GR_WIDE_CT = tuple(
+    dict(_FWD_GR16, c_tail=True, **kw)
+    for kw in (
+        dict(tile_k=64),
+        dict(tile_k=64, waves_m=2, waves_n=2),
+    )
+)
+
 _NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
     DIRECT_NCHW_FWD: {
         (3, 3, 1, 1, 1): _with_w_tail(dict(_FWD_GR16, c_tail=True), _FWD_GR32)
-        + (dict(_FWD_CM_K32, grouped=True),),
+        + (dict(_FWD_CM_K32, grouped=True),)
+        + _with_w_tail(*_FWD_GR_SPLITC)
+        + _FWD_GR_WIDE_CT,
         (3, 3, 1, 1, 2): _with_w_tail(dict(_FWD_GR16_S2, c_tail=True), _FWD_GR32_S2),
     },
     DIRECT_NCHW_DGRAD: {
@@ -2906,6 +3009,170 @@ _NCHW_GROUPED_KNOBS: Dict[str, Dict[Tuple[int, ...], tuple]] = {
         (3, 3, 1, 1, 2): _with_w_tail(dict(_WG_GR16, c_tail=True), _WG_GR16, _WG_GR32),
     },
 }
+
+
+# The stride-1 native-NCHW dgrad through the forward kernel
+# (DIRECT_NCHW_DGRAD_FPROP; dense and grouped, dilation 1): per dgrad caps row
+# (KH, KW, PAD, PAD_W) forward knobs of the transposed row (padding KH-1-PAD,
+# KW-1-PAD_W), no tuning of their own. The "same" 3x3: the forward geometries
+# that win the corpus' forward rows of the same math (C <-> K swapped), or of
+# the nearest forward shape with the same W / C tails
+# (_DGRAD_FPROP_GEOMS, in the forward table's format), plus the forward
+# row's small-channel and grouped knobs. The 1 x R / R x 1 rows: the forward
+# lever grid at lds_pad 8, with its w_tail forms where the corpus' widths
+# need them; the "full"-padded transposes (the "valid" 3x3 / 5x5 and the 5x5
+# "same" rows, all on W % 8 != 0 maps): the w_tail forms only.
+_DGRAD_FPROP_GEOMS = (
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 0, 0, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 32, 2, 2, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 16, 32, 64, 1, 4, 4, 2, 8, 1, 64, 1, 4, ""),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 32, 32, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 4, "wh+ct"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 8, 0, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 32, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 4, 64, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh+ps2"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 2, 16, 8, 0, 5, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, "wt"),
+    (1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 0, 0, 0, "wh"),
+    (1, 0, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, "ps2"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 1, 8, 4, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 0, 5, 0, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 32, 32, 2, 2, 8, 2, 16, 4, 64, 5, 8, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 4, "wh+ps2+pe"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh+ps2+pe"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 0, 0, 1, 64, 2, 8, "wh+wt"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 4, "wh+ps2"),
+    (1, 0, "16x16x32", 8, 32, 128, 32, 2, 4, 4, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, "ps2+pe"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 0, "ps2"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 8, "ps2+pe"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 4, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 32, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh"),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 0, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "ps1"),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "ps1+pe"),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 1, 4, 4, 2, 16, 2, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 64, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh+ps1+pe"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 8, "wh+ps2+pe"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh+ps1+pe"),
+    (1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 2, 0, 1, 64, 2, 8, "wh+ps2+pe"),
+    (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 0, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 0, 1, 64, 3, 4, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 1, 4, 4, 2, 0, 1, 64, 3, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 64, 32, 2, 2, 4, 2, 16, 4, 64, 5, 8, ""),
+    (1, 0, "16x16x32", 16, 16, 128, 32, 2, 2, 4, 0, 16, 1, 64, 5, 8, "wh+ps2"),
+    (1, 0, "16x16x32", 16, 16, 128, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 16, 128, 32, 2, 2, 4, 2, 16, 1, 64, 5, 8, "wh+ps2+pe"),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 8, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 32, 32, 1, 8, 8, 2, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 0, 16, 1, 64, 5, 4, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 0, 16, 1, 64, 5, 4, "wh+ps1"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 0, 16, 1, 64, 5, 8, "wh+ps1"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 1, 8, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 2, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 0, 16, 1, 64, 5, 4, "wh+ps1"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 0, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 2, 16, 1, 64, 5, 8, "wh"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 2, 16, 1, 64, 5, 8, "wh+ps1"),
+    (1, 0, "16x16x32", 16, 32, 64, 32, 2, 4, 8, 2, 16, 1, 64, 5, 8, "wh+ps2"),
+    (1, 0, "32x32x16", 4, 32, 32, 32, 1, 4, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 4, 64, 32, 32, 1, 4, 8, 0, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 4, 64, 32, 32, 1, 4, 8, 2, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 8, 32, 32, 32, 1, 8, 4, 2, 0, 1, 64, 1, 8, "wh"),
+    (1, 0, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh+ps1"),
+    (1, 0, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh+ps1+pe"),
+    (1, 0, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 8, "wh+ps2+pe"),
+)
+_FWD_LEVER_8 = tuple(
+    dict(lds_pad=8, waves_per_eu=wpe, pin_prefetch=pin)
+    for wpe, pin in itertools.product((0, 2), (False, True))
+)
+_FWD_LEVER_WT = tuple(dict(k, w_tail=True) for k in _FWD_LEVER_TAIL)
+_NCHW_DGRAD_FPROP_KNOBS: Dict[Tuple[int, ...], tuple] = {
+    (3, 3, 1, 1): (),  # _DGRAD_FPROP_GEOMS + the forward row's own (below)
+    (1, 7, 0, 3): _FWD_LEVER_8 + _FWD_LEVER_WT,
+    (7, 1, 3, 0): _FWD_LEVER_8 + _FWD_LEVER_WT,
+    (1, 3, 0, 1): _FWD_LEVER_8,
+    (1, 11, 0, 5): _FWD_LEVER_8,
+    (3, 1, 1, 0): _FWD_LEVER_8,
+    (3, 3, 0, 0): _FWD_LEVER_WT,
+    (5, 5, 0, 0): _FWD_LEVER_WT,
+    (5, 5, 2, 2): _FWD_LEVER_WT,
+}
+_NCHW_DGRAD_FPROP_CAPS: Tuple["DirectCaps", ...] = tuple(
+    DirectCaps(
+        KH=kh,
+        PAD=p,
+        stride=1,
+        cpg=0,
+        kpg=0,
+        kw=kw if kw != kh else 0,
+        pad_w=pw if pw != p else -1,
+    )
+    for kh, kw, p, pw in _NCHW_DGRAD_FPROP_KNOBS
+)
+
+
+def _nchw_dgrad_fprop_knobs(caps: Optional["DirectCaps"]) -> Iterator[dict]:
+    """The knobs of a DIRECT_NCHW_DGRAD_FPROP caps row (_NCHW_DGRAD_FPROP_KNOBS);
+    no row: the "same" 3x3's."""
+    key = (3, 3, 1, 1) if caps is None else (caps.KH, caps.KW, caps.PAD, caps.PAD_W)
+    if key == (3, 3, 1, 1):
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        # The persistent-epilogue 8x64x128 chiplet-swizzled forms spill (scratch
+        # 12-68 B at their waves_per_eu): not part of this grid.
+        for knobs in itertools.chain(
+            nchw_fwd_knobs(1, rows=_DGRAD_FPROP_GEOMS + _DGRAD_FPROP_S12_P1),
+            nchw_fwd_knobs(1, rows=_DGRAD_FPROP_TAIL_PERSIST_GEOMS),
+            _NCHW_SMALL_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
+            _NCHW_GROUPED_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
+        ):
+            if not (
+                knobs.get("persist_ep")
+                and knobs.get("chiplet_swizzle")
+                and (knobs.get("tile_i"), knobs.get("tile_j"), knobs.get("tile_k"))
+                == (8, 64, 128)
+            ):
+                yield knobs
+        yield from _RG_DGRAD_FPROP[key]
+        return
+    yield from _NCHW_DGRAD_FPROP_KNOBS.get(key, ())
+    if key == (3, 3, 0, 0):
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        yield from nchw_fwd_knobs(1, rows=_DGRAD_FPROP_S12_P0)
+        yield from _RG_DGRAD_FPROP[key]
 
 
 # Dilated filters of the native-NCHW families (dilation as tap-offset scaling,
@@ -3089,6 +3356,57 @@ _NCHW_DW_BWD_CAPS: Dict[str, Tuple[Tuple["DirectCaps", Tuple[str, ...]], ...]] =
 }
 
 
+# The packed (dot2) binaries, per "same"-padded row whose shapes lose to the
+# reference: exact-cover tiles for the 56 / 112-wide planes (8 x 56 or
+# 16 x 56, 4 x 8 outputs per thread) and the 28-wide ones (28 x 32), an
+# 8-plane 8 x 8 tile for the 7 x 7 outputs, and the main geometries the
+# smaller planes take.
+_DW_GEOMS.update(
+    {
+        "h28": (28, 32, 4, 4, 8),
+        "w56v8": (8, 56, 4, 8, 32),
+        "w56v8h16": (16, 56, 4, 8, 16),
+        "t8p8": (8, 8, 2, 4, 8),
+        "w56v8r2": (8, 56, 2, 8, 16),
+        "w64v8r2": (16, 64, 2, 8, 8),
+    }
+)
+_NCHW_DW_DOT2: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
+    DIRECT_NCHW_DW_FWD: {
+        (3, 1): ("big", "mid", "small", "w56v8", "w56v8h16"),
+        (3, 2): ("big", "w56v8r2", "w64v8r2"),
+        (5, 2): ("mid", "t8p8"),
+        (7, 1): ("small", "h28", "w56v8"),
+    },
+    DIRECT_NCHW_DW_DGRAD: {
+        (3, 1): ("w56v8",),
+        (7, 1): ("small", "h28", "w56v8"),
+    },
+}
+
+# The Toeplitz MFMA binaries (stride 1, 7 x 7 "same"): 16 x 16 sub-tiles,
+# ``rows`` waves per plane; tiles 32 / 64 rows x 64 columns for the 56 / 112-
+# wide maps, 32 x 32 for the 24-wide ones; on the fwd / dgrad 3x3 and 7x7 s1
+# rows they win.
+_DW_GEOMS.update(
+    {
+        "mf32": (32, 64, 1, 4, 4),
+        "mf64r2": (64, 64, 2, 4, 2),
+        "mf32x32": (32, 32, 1, 4, 4),
+    }
+)
+_NCHW_DW_MFMA: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
+    DIRECT_NCHW_DW_FWD: {
+        (3, 1): ("mf64r2", "mf32x32"),
+        (7, 1): ("mf32", "mf64r2"),
+    },
+    DIRECT_NCHW_DW_DGRAD: {
+        (3, 1): ("mf32", "mf64r2", "mf32x32"),
+        (7, 1): ("mf32", "mf64r2"),
+    },
+}
+
+
 def _nchw_dw_knobs(
     caps: Optional["DirectCaps"], variant: str = DIRECT_NCHW_DW_FWD
 ) -> Iterator[dict]:
@@ -3102,6 +3420,28 @@ def _nchw_dw_knobs(
         if variant == DIRECT_NCHW_DW_WGRAD:
             knobs["target_blocks"] = _DW_WGRAD_TARGET_BLOCKS
         yield knobs
+    # The packed (dot2) binaries of the row (_NCHW_DW_DOT2).
+    d2 = _NCHW_DW_DOT2.get(variant, {})
+    if caps is not None and (caps.KH, caps.stride) in d2:
+        if caps == DirectCaps(
+            KH=caps.KH, PAD=_same_pad(caps.KH), stride=caps.stride, cpg=1, kpg=1
+        ):
+            for name in d2[(caps.KH, caps.stride)]:
+                th, tw, rows, vec, planes = _DW_GEOMS[name]
+                yield dict(
+                    tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes, dot2=True
+                )
+    # The Toeplitz MFMA binaries of the row (_NCHW_DW_MFMA).
+    mf = _NCHW_DW_MFMA.get(variant, {})
+    if caps is not None and (caps.KH, caps.stride) in mf:
+        if caps == DirectCaps(
+            KH=caps.KH, PAD=_same_pad(caps.KH), stride=caps.stride, cpg=1, kpg=1
+        ):
+            for name in mf[(caps.KH, caps.stride)]:
+                th, tw, rows, vec, planes = _DW_GEOMS[name]
+                yield dict(
+                    tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes, mfma=True
+                )
 
 
 # Native-NCHW patch family (conv_direct_nchw_patch): the filters that tile the
@@ -3170,6 +3510,283 @@ def _nchw_patch_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[di
         yield knobs
 
 
+# Persistent forms of the "same" 3x3 W-tail geometries (w_tail + persist):
+# the persistent workgroups walk (tile, channel chunk) with the tile's tail
+# column mask carried per tile, so a tile's prologue overlaps the previous
+# tile's last chunk. Only the forms that win the corpus' W % 8 != 0 3x3 rows
+# (35 / 65 / 130 / 147 wide, large N) over the non-persistent geometries.
+_FWD_TAIL_PERSIST_GEOMS = (
+    (1, 0, "16x16x32", 4, 80, 64, 32, 1, 4, 8, 2, 0, 1, 64, 2, 4, "wt+wh+ps2+pe"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 8, 0, 0, 1, 64, 2, 8, "wt+wh+ps2+pe"),
+    (1, 0, "16x16x32", 4, 48, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 0, 1, 64, 3, 4, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 8, "wt+ps2+pe"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 8, "wt+ps2"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 0, "wt+ps2"),
+)
+_DGRAD_FPROP_TAIL_PERSIST_GEOMS = (
+    (1, 0, "16x16x32", 8, 160, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 4, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 4, 48, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 4, 80, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, "wt+ps2"),
+)
+
+
+def _decode_geom_rows(stride: int, rows: tuple) -> tuple:
+    """A forward tail table's rows as knob dicts: geometry rows (tuples in the
+    _AOT_GEOMS format) are decoded, knob dicts are kept."""
+    from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+    out: list = []
+    for row in rows:
+        out.extend(
+            nchw_fwd_knobs(stride, rows=(row,)) if isinstance(row, tuple) else (row,)
+        )
+    return tuple(out)
+
+
+# RG: aligned (W % 8 == 0) 3x3 s1 rows (small channel counts, 40-wide c512) and the 65 / 149-wide
+# stragglers that the geometry tables above lack: persistent forms of the 32x32x8 narrow-chunk atom
+# (C 24: ck 8, no c_tail), persist 4 on a reduced grid (num_cus 128), pinned prefetch / lds_wpad on
+# the p0 rows. Whole knob dicts, per caps row.
+_RG_FWD_P1 = (
+    dict(
+        atom="16x16x32",
+        chiplet_chunk=16,
+        ck=32,
+        commit_skew=2,
+        lds_pad=0,
+        load_spread=16,
+        num_cus=128,
+        persist=4,
+        stage_group=8,
+        tile_i=3,
+        tile_j=80,
+        tile_k=64,
+        w_tail=True,
+        waves_m=4,
+        waves_n=1,
+        waves_per_eu=1,
+        whole_halo=True,
+    ),
+    dict(
+        atom="32x32x8",
+        chiplet_chunk=32,
+        chiplet_swizzle=True,
+        ck=8,
+        commit_skew=7,
+        lds_pad=0,
+        load_spread=8,
+        persist=2,
+        persist_ep=1,
+        stage_group=4,
+        tile_i=8,
+        tile_j=128,
+        tile_k=32,
+        waves_m=1,
+        waves_n=4,
+        waves_per_eu=1,
+        whole_halo=True,
+    ),
+    dict(
+        atom="16x16x32",
+        chiplet_swizzle=True,
+        ck=64,
+        commit_skew=5,
+        lds_pad=16,
+        load_spread=8,
+        stage_group=4,
+        tile_i=12,
+        tile_j=16,
+        tile_k=32,
+        w_tail=True,
+        waves_m=2,
+        waves_n=2,
+        waves_per_eu=0,
+        whole_halo=True,
+    ),
+    dict(
+        atom="32x32x8",
+        chiplet_chunk=32,
+        chiplet_swizzle=True,
+        ck=8,
+        commit_skew=7,
+        lds_pad=8,
+        load_spread=16,
+        persist=1,
+        stage_group=4,
+        tile_i=16,
+        tile_j=96,
+        tile_k=32,
+        waves_m=1,
+        waves_n=8,
+        waves_per_eu=3,
+        whole_halo=True,
+    ),
+    dict(
+        atom="16x16x32",
+        chiplet_chunk=16,
+        chiplet_swizzle=True,
+        ck=64,
+        commit_skew=3,
+        lds_pad=8,
+        load_spread=16,
+        pin_prefetch=True,
+        stage_group=4,
+        swizzle_wgm=16,
+        tile_i=6,
+        tile_j=48,
+        tile_k=32,
+        waves_m=2,
+        waves_n=2,
+        waves_per_eu=1,
+        whole_halo=True,
+    ),
+    dict(
+        atom="16x16x32",
+        chiplet_chunk=32,
+        chiplet_swizzle=True,
+        ck=32,
+        commit_skew=2,
+        lds_pad=0,
+        num_cus=128,
+        stage_group=8,
+        tile_i=3,
+        tile_j=80,
+        tile_k=64,
+        w_tail=True,
+        waves_m=4,
+        waves_n=1,
+        waves_per_eu=1,
+        whole_halo=True,
+    ),
+)
+_RG_FWD_P0 = (
+    dict(
+        atom="32x32x16",
+        chiplet_chunk=16,
+        chiplet_swizzle=True,
+        ck=16,
+        commit_skew=7,
+        lds_pad=0,
+        lds_wpad=1,
+        load_spread=16,
+        persist=4,
+        pin_prefetch=True,
+        stage_group=8,
+        tile_i=4,
+        tile_j=160,
+        tile_k=32,
+        w_tail=True,
+        waves_m=1,
+        waves_n=4,
+        waves_per_eu=3,
+        whole_halo=True,
+    ),
+    dict(
+        atom="32x32x16",
+        chiplet_chunk=128,
+        chiplet_swizzle=True,
+        ck=16,
+        commit_skew=5,
+        lds_pad=0,
+        load_spread=16,
+        num_cus=256,
+        persist=3,
+        stage_group=8,
+        swizzle_wgm=8,
+        tile_i=4,
+        tile_j=160,
+        tile_k=32,
+        w_tail=True,
+        waves_m=1,
+        waves_n=4,
+        waves_per_eu=3,
+        whole_halo=True,
+    ),
+)
+_RG_DGRAD_FPROP_P1 = (
+    dict(
+        atom="32x32x8",
+        chiplet_chunk=32,
+        chiplet_swizzle=True,
+        ck=8,
+        commit_skew=7,
+        lds_pad=0,
+        load_spread=8,
+        persist=2,
+        persist_ep=1,
+        stage_group=4,
+        tile_i=12,
+        tile_j=96,
+        tile_k=32,
+        waves_m=1,
+        waves_n=4,
+        waves_per_eu=1,
+        whole_halo=True,
+    ),
+    dict(
+        atom="16x16x32",
+        ck=32,
+        commit_skew=2,
+        lds_pad=0,
+        load_spread=16,
+        num_cus=128,
+        persist=4,
+        stage_group=8,
+        tile_i=3,
+        tile_j=80,
+        tile_k=64,
+        w_tail=True,
+        waves_m=4,
+        waves_n=1,
+        waves_per_eu=1,
+        whole_halo=True,
+    ),
+)
+_RG_DGRAD_FPROP_P0 = (
+    dict(
+        atom="32x32x16",
+        chiplet_chunk=32,
+        chiplet_swizzle=True,
+        ck=16,
+        commit_skew=3,
+        lds_pad=8,
+        lds_wpad=1,
+        load_spread=4,
+        persist=4,
+        pin_prefetch=True,
+        stage_group=8,
+        tile_i=4,
+        tile_j=160,
+        tile_k=32,
+        w_tail=True,
+        waves_m=1,
+        waves_n=4,
+        waves_per_eu=1,
+        whole_halo=True,
+    ),
+)
+_RG_DGRAD = {
+    (3, 3, 1, 1, 1): (
+        dict(
+            atom="32x32x8",
+            c_mask=True,
+            ck=8,
+            lds_pad=0,
+            stage_group=4,
+            tile_c=64,
+            tile_i=3,
+            tile_j=64,
+            waves_m=2,
+            waves_n=1,
+        ),
+    ),
+}
+_RG_FWD = {(3, 3, 1, 1, 1): _RG_FWD_P1, (3, 3, 0, 0, 1): _RG_FWD_P0}
+_RG_DGRAD_FPROP = {(3, 3, 1, 1): _RG_DGRAD_FPROP_P1, (3, 3, 0, 0): _RG_DGRAD_FPROP_P0}
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
     """The ``w_tail``, the ``c_tail``, the small-channel then the grouped
     knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
@@ -3180,21 +3797,25 @@ def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dic
     rows = _NCHW_TAIL_KNOBS[variant].get(key, ())
     if variant == DIRECT_NCHW_DGRAD:
         rows = tuple(dict(lds_pad=lp, stage_group=sg) for lp, sg in rows)
-    if rows is _FWD_TAIL_GEOMS:
+    if variant == DIRECT_NCHW_FWD:
+        rows = _decode_geom_rows(caps.stride, rows)
+    if variant == DIRECT_NCHW_FWD and key == (3, 3, 1, 1, 1):
         from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
 
-        rows = tuple(nchw_fwd_knobs(caps.stride, rows=rows))
+        rows = tuple(rows) + tuple(nchw_fwd_knobs(1, rows=_FWD_TAIL_PERSIST_GEOMS))
     for knobs in rows:
         yield dict(knobs, w_tail=True)
     rows = _NCHW_CTAIL_KNOBS[variant].get(key, ())
-    if rows is _FWD_CTAIL_GEOMS_S1 or rows is _FWD_CTAIL_GEOMS_S2:
-        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
-
-        rows = tuple(nchw_fwd_knobs(caps.stride, rows=rows))
+    if variant == DIRECT_NCHW_FWD:
+        rows = _decode_geom_rows(caps.stride, rows)
     for knobs in rows:
         yield dict(knobs, c_tail=True)
     yield from _NCHW_SMALL_KNOBS[variant].get(key, ())
     yield from _NCHW_GROUPED_KNOBS[variant].get(key, ())
+    if variant == DIRECT_NCHW_FWD:
+        yield from _RG_FWD.get(key, ())
+    if variant == DIRECT_NCHW_DGRAD:
+        yield from _RG_DGRAD.get(key, ())
 
 
 # variant -> (direction, capability list). Forward rows only list "same"
@@ -3910,6 +4531,10 @@ DIRECT_NCHW_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         # Dilated 3x3 / 1 x 3 (halo <= 8): their own knobs only.
         + _nchw_dilated_caps(DIRECT_NCHW_DGRAD),
     ),
+    # The stride-1 native-NCHW dgrad through the forward kernel (dense and
+    # grouped): only the rows the corpus' stride-1 dgrad layers take, each with
+    # its own forward knobs (_NCHW_DGRAD_FPROP_KNOBS).
+    DIRECT_NCHW_DGRAD_FPROP: ("dgrad", _NCHW_DGRAD_FPROP_CAPS),
     # Native-NCHW wgrad (groups == 1, C/K runtime): X NCHW + dY NKHW straight
     # in, dW KCYX straight out, no host transpose. Dilation 1, stride 1 or 2
     # (DirectNchwWgradSpec.validate); "same" 3x3 / 5x5 plus the strided
@@ -6913,6 +7538,8 @@ def _knob_grid_base(
         yield dict(small_ck, lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False)
         # W % 8 != 0 binaries (w_tail) of this row.
         yield from _nchw_tail_knobs(variant, caps)
+    elif variant == DIRECT_NCHW_DGRAD_FPROP:
+        yield from _nchw_dgrad_fprop_knobs(caps)
     elif variant in (DIRECT_NCHW_DW_FWD, DIRECT_NCHW_DW_DGRAD, DIRECT_NCHW_DW_WGRAD):
         yield from _nchw_dw_knobs(caps, variant)
     elif variant in _NCHW_PATCH_VARIANTS:
@@ -7594,6 +8221,8 @@ def _nchw_probe_width(
     rules = {
         DIRECT_NCHW_FWD: lambda w, wo: w % 8 == 0,
         DIRECT_NCHW_DGRAD: lambda w, wo: wo % 8 == 0,
+        # The forward of the transposed problem reads dY (Wo wide).
+        DIRECT_NCHW_DGRAD_FPROP: lambda w, wo: wo % 8 == 0,
         DIRECT_NCHW_WGRAD: lambda w, wo: w % 8 == 0 and wo % 8 == 0,
     }
     rule = rules.get(variant)
@@ -7906,6 +8535,9 @@ def probe_problem(
             # channels, 56 (c_tail: off every chunk / tile) or 4 (c_mask).
             groups = 4
             channels = 56 if knobs.get("c_tail") else 4 if knobs.get("c_mask") else 64
+            if knobs.get("split_c", 1) > 1:
+                # A whole chunk per split (grouped split_c: ck x split_c).
+                channels = max(channels, knobs.get("ck", 32) * knobs["split_c"])
         return DirectConvProblem(
             N=1,
             H=64,
@@ -8070,6 +8702,7 @@ def _caps_jobs(
         # C, K % 32 != 0 probe.
         DIRECT_NCHW_FWD,
         DIRECT_NCHW_DGRAD,
+        DIRECT_NCHW_DGRAD_FPROP,
         DIRECT_NCHW_WGRAD,
         _FWD_RR_MFMA,
         _FWD_TAP1D_MFMA,
@@ -8172,7 +8805,13 @@ def _caps_jobs(
             )
         if (
             variant
-            in ("direct_nongrouped", _FWD_FLEX_MFMA, _DGRAD_FLEX_MFMA, DIRECT_NCHW_FWD)
+            in (
+                "direct_nongrouped",
+                _FWD_FLEX_MFMA,
+                _DGRAD_FLEX_MFMA,
+                DIRECT_NCHW_FWD,
+                DIRECT_NCHW_DGRAD_FPROP,
+            )
             and knobs.get("split_c", 1) > 1
         ):
             cell.append(_split_reduce_job(arch, wave_size, knobs["split_c"], dtype))

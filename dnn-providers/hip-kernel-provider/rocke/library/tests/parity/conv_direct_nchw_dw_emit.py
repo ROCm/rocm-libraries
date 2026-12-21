@@ -149,6 +149,97 @@ _CONFIGS = [
     ("dgrad", (3, 3, 2, 1, "fp16", -1), dict()),
     # 24: wgrad target_blocks 0.
     ("wgrad", (3, 3, 1, 1, "fp16", -1), dict(target_blocks=0)),
+    # ---- the opt-in packed (dot2) and Toeplitz MFMA paths ----
+    # 25: fp16 3x3 s1 p1, dot2 (big geometry).
+    (
+        "fwd",
+        (3, 3, 1, 1, "fp16", -1),
+        dict(tile_h=32, tile_w=64, rows=2, vec=4, planes=1, dot2=True),
+    ),
+    # 26: bf16 3x3 s1 p1, dot2, 8 x 56 tiles of 32 planes (vec 8).
+    (
+        "fwd",
+        (3, 3, 1, 1, "bf16", -1),
+        dict(tile_h=8, tile_w=56, rows=4, vec=8, planes=32, dot2=True),
+    ),
+    # 27: fp16 3x3 s2 p1, dot2, 8 x 56 tiles (vec 8).
+    (
+        "fwd",
+        (3, 3, 2, 1, "fp16", -1),
+        dict(tile_h=8, tile_w=56, rows=2, vec=8, planes=16, dot2=True),
+    ),
+    # 28: bf16 5x5 s2 p2, dot2, 8 x 8 tiles of 8 planes (vertical lone-tap pairs).
+    (
+        "fwd",
+        (5, 5, 2, 2, "bf16", -1),
+        dict(tile_h=8, tile_w=8, rows=2, vec=4, planes=8, dot2=True),
+    ),
+    # 29: fp16 7x7 s1 p3, dot2, 28 x 32 tiles (vertical lone-tap pairs).
+    (
+        "fwd",
+        (7, 7, 1, 3, "fp16", -1),
+        dict(tile_h=28, tile_w=32, rows=4, vec=4, planes=8, dot2=True),
+    ),
+    # 30: bf16 7x7 s1 p3, dot2 (small geometry).
+    (
+        "fwd",
+        (7, 7, 1, 3, "bf16", -1),
+        dict(tile_h=16, tile_w=16, rows=2, vec=4, planes=8, dot2=True),
+    ),
+    # 31: fp16 3x3 s1 p1, Toeplitz MFMA, 32 x 32 tiles.
+    (
+        "fwd",
+        (3, 3, 1, 1, "fp16", -1),
+        dict(tile_h=32, tile_w=32, rows=1, vec=4, planes=4, mfma=True),
+    ),
+    # 32: bf16 3x3 s1 p1, Toeplitz MFMA, 64 x 64 tiles, 2 waves per plane.
+    (
+        "fwd",
+        (3, 3, 1, 1, "bf16", -1),
+        dict(tile_h=64, tile_w=64, rows=2, vec=4, planes=2, mfma=True),
+    ),
+    # 33: fp16 7x7 s1 p3, Toeplitz MFMA, 32 x 64 tiles.
+    (
+        "fwd",
+        (7, 7, 1, 3, "fp16", -1),
+        dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4, mfma=True),
+    ),
+    # 34: fp16 3x3 s1 p1, dot2, 8 x 56 tiles (vec 8).
+    (
+        "dgrad",
+        (3, 3, 1, 1, "fp16", -1),
+        dict(tile_h=8, tile_w=56, rows=4, vec=8, planes=32, dot2=True),
+    ),
+    # 35: bf16 7x7 s1 p3, dot2, 28 x 32 tiles.
+    (
+        "dgrad",
+        (7, 7, 1, 3, "bf16", -1),
+        dict(tile_h=28, tile_w=32, rows=4, vec=4, planes=8, dot2=True),
+    ),
+    # 36: fp16 3x3 s1 p1, Toeplitz MFMA, 32 x 64 tiles.
+    (
+        "dgrad",
+        (3, 3, 1, 1, "fp16", -1),
+        dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4, mfma=True),
+    ),
+    # 37: bf16 7x7 s1 p3, Toeplitz MFMA, 64 x 64 tiles, 2 waves per plane.
+    (
+        "dgrad",
+        (7, 7, 1, 3, "bf16", -1),
+        dict(tile_h=64, tile_w=64, rows=2, vec=4, planes=2, mfma=True),
+    ),
+    # 38: rejected by both engines: Toeplitz MFMA at stride 2.
+    (
+        "fwd",
+        (3, 3, 2, 1, "fp16", -1),
+        dict(tile_h=32, tile_w=32, rows=1, vec=4, planes=4, mfma=True),
+    ),
+    # 39: rejected by both engines: dot2 and mfma together.
+    (
+        "fwd",
+        (3, 3, 1, 1, "fp16", -1),
+        dict(tile_h=32, tile_w=32, rows=1, vec=4, planes=4, dot2=True, mfma=True),
+    ),
 ]
 
 
