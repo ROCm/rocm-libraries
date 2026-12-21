@@ -21,7 +21,7 @@ Migrate a project
    See :ref:`install-upgrading`.
 
 2. Make sure libhipcxx 3.4 or later is installed.
-   ``find_package(hipcub)``, ``find_package(rocthrust)``, and ``find_package(hipccl)`` need it, and so do the hipCUB and rocThrust headers.
+   ``find_package(hipcub)`` and ``find_package(rocthrust)`` need it, and so do the hipCUB and rocThrust headers.
    If you build hipCCL from source, see :ref:`hipccl-libhipcxx`.
 
 3. Update include paths.
