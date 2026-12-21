@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <stdexcept>
 
 #include <roc/hostnumerics/axis_reduction.hpp>
 
