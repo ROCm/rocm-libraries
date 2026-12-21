@@ -83,6 +83,8 @@ _V = 4  # fp32 elements of one 16-byte LDS read
 _MAX_TAPS = 128  # taps held in registers per thread
 _MAX_ACC = 64  # accumulators per thread
 _D2_VW = 8  # halves per staging vector of the dot2 path (16 bytes)
+# Arches whose backend selects llvm.amdgcn.fdot2 for bf16 (v_dot2c_f32_bf16).
+_DOT2_BF16_ARCHES = ("gfx950",)
 
 
 def _pow2_ceil(x: int) -> int:
@@ -350,6 +352,8 @@ class DirectNchwDwFwdSpec:
 
     def _validate_mfma(self) -> None:
         p = self.problem
+        if self.wave_size != 64:
+            raise ValueError("mfma: the 16x16x32 lane mapping assumes wave64")
         if self.S != 1:
             raise ValueError("mfma: stride 1 only")
         if self.vec != 4:
@@ -382,12 +386,12 @@ class DirectNchwDwFwdSpec:
             raise ValueError("negative padding")
         if p.Ho < 1 or p.Wo < 1:
             raise ValueError("empty output")
+        if self.rows not in (1, 2, 4):
+            raise ValueError("rows must be 1, 2 or 4")
         if self.mfma:
             self._validate_mfma()
         elif self.vec not in (4, 8):
             raise ValueError("vec must be 4 or 8 (whole 16-byte LDS reads)")
-        if self.rows not in (1, 2, 4):
-            raise ValueError("rows must be 1, 2 or 4")
         if self.mfma and self.dot2:
             raise ValueError("mfma and dot2 are exclusive")
         if self.tile_h < 1 or self.tile_h % self.rows:
@@ -428,12 +432,16 @@ def is_valid_direct_nchw_dw_fwd_spec(spec: DirectNchwDwFwdSpec, arch: str = "gfx
     try:
         target = ArchTarget.from_gfx(arch)
         spec.validate()
+        if spec.mfma:
+            # The Toeplitz path's 16x16x32 atom, from the arch's MMA catalog.
+            why = mma_reason(target, arch, "16x16x32", 16, 32, spec.problem.dtype)
+            if why:
+                return False, why
+        if spec.dot2 and spec.problem.dtype == "bf16" and arch not in _DOT2_BF16_ARCHES:
+            return False, f"dot2: no bf16 dot2 on {arch}"
         why = launch_arch_reason(
             target, spec.wave_size, spec.threads_per_block, spec.lds_bytes
         )
-        if why is None and spec.mfma:
-            # The Toeplitz path issues v_mfma_f32_16x16x32 (gfx950's atom).
-            why = mma_reason(target, arch, "16x16x32", 16, 32, spec.problem.dtype)
         if why:
             return False, why
     except (ValueError, KeyError) as e:
@@ -878,6 +886,11 @@ def _build_dot2_body(
       with a zero tap). Tap pairs are packed once per thread.
     * Epilogue: the ``vec`` outputs of a row go out as one vector store when
       the output width is a multiple of ``vec`` (else pairs, else scalars).
+
+    Non-finite semantics: a lone tap's zero partner still multiplies the
+    staged column next to it (``col + 1``, one past the receptive field), so
+    an Inf / NaN in X just outside an output's receptive field makes that
+    output NaN (``0 * Inf``).
     """
     p = spec.problem
     dtype = p.dtype

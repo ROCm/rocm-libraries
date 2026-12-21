@@ -8,6 +8,7 @@
 // packs/ConvNchwNativeDgradGeometry.hpp. Build (no HIP needed):
 //   g++ -std=c++17 -O2 -I<hip-kernel-provider>/src nchw_native_dgrad_harness.cpp
 #include <array>
+#include <cstdint>
 #include <iostream>
 #include <optional>
 #include <sstream>

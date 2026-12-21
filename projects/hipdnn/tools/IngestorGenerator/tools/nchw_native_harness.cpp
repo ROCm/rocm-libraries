@@ -4,15 +4,16 @@
 // C++ half of the native-NCHW geometry harness (nchw_native_harness.py): reads the
 // cases on stdin ("<graph>\t<N C K H W KH KW sH sW pH pW dH dW G dtype>\t<label>") and
 // writes one record per case in the Python half's format, computed by
-// packs/ConvNchwNativeGeometry.hpp. Build (no HIP needed):
+// packs/ConvNchwNativeFwdGeometry.hpp. Build (no HIP needed):
 //   g++ -std=c++17 -O2 -I<hip-kernel-provider>/src nchw_native_harness.cpp
 #include <array>
+#include <cstdint>
 #include <iostream>
 #include <optional>
 #include <sstream>
 #include <string>
 
-#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
 
 namespace native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native;
 

@@ -422,11 +422,21 @@ bool validate(const Spec& s, char* reason, size_t cap)
         rocke_spec_set_reason(reason, cap, "empty output");
         return false;
     }
+    if(s.rows != 1 && s.rows != 2 && s.rows != 4)
+    {
+        rocke_spec_set_reason(reason, cap, "rows must be 1, 2 or 4");
+        return false;
+    }
     if(s.mfma)
     {
         /* _validate_mfma */
         Geo gm = geo(s);
         int pad_w = rocke_direct_conv_problem_pad_w(p);
+        if(s.wave_size != 64)
+        {
+            rocke_spec_set_reason(reason, cap, "mfma: the 16x16x32 lane mapping assumes wave64");
+            return false;
+        }
         if(p->stride != 1)
         {
             rocke_spec_set_reason(reason, cap, "mfma: stride 1 only");
@@ -466,11 +476,6 @@ bool validate(const Spec& s, char* reason, size_t cap)
     else if(s.vec != 4 && s.vec != 8)
     {
         rocke_spec_set_reason(reason, cap, "vec must be 4 or 8 (whole 16-byte LDS reads)");
-        return false;
-    }
-    if(s.rows != 1 && s.rows != 2 && s.rows != 4)
-    {
-        rocke_spec_set_reason(reason, cap, "rows must be 1, 2 or 4");
         return false;
     }
     if(s.mfma && s.dot2)
@@ -598,6 +603,18 @@ bool is_valid(const Spec& s, const char* arch, char* reason, size_t cap)
     }
     if(!validate(s, reason, cap))
     {
+        return false;
+    }
+    /* mma_reason (the Toeplitz path's 16x16x32 atom) / _DOT2_BF16_ARCHES */
+    if(s.mfma
+       && !rocke_dnchw::mma_check(
+           target, arch, "16x16x32", 16, 32, problem_is_bf16(&s.problem), reason, cap))
+    {
+        return false;
+    }
+    if(s.dot2 && problem_is_bf16(&s.problem) && strcmp(arch, "gfx950") != 0)
+    {
+        rocke_spec_set_reasonf(reason, cap, "dot2: no bf16 dot2 on %s", arch);
         return false;
     }
     Geo g = geo(s);

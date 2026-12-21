@@ -9,12 +9,12 @@
 
 #include <gtest/gtest.h>
 
-#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
 
 /**
  * @file TestConvNchwNativeGeometry.cpp
  * @brief The native-NCHW forward plans of hipkernel:Gfx950ConvFwdAot
- *        (ConvNchwNativeGeometry.hpp): label parsing, launch geometry, kernargs, the
+ *        (ConvNchwNativeFwdGeometry.hpp): label parsing, launch geometry, kernargs, the
  *        split-C fold and the filter staging, pinned to records of rocKE's plan_for
  *        (tools/nchw_native_harness.py proves the header over the whole corpus).
  *        Host-only.
@@ -39,6 +39,10 @@ const std::string PERSIST
 const std::string KCYX_C_MASK = "fwd-direct_nchw_fwd-fp16-2d-f7x7-p3x3-s2x2-d1x1-c0k0-atom=32x32x8-"
                                 "c_mask=true-ck=8-lds_pad=0-stage_group=4-tile_i=4-w_kcyx=true-"
                                 "wave64-gfx950-llvm24";
+const std::string SMALLK
+    = "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k3-atom=16x16x32-chiplet_chunk=16-"
+      "chiplet_swizzle=true-ck=32-lds_pad=0-smallk=true-stage_group=4-tile_i=4-tile_j=64-"
+      "tile_k=16-waves_m=1-waves_n=8-waves_per_eu=0-wave64-gfx950-llvm24";
 const std::string DEPTHWISE
     = "fwd-direct_nchw_dw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-dot2=true-planes=16-rows=4-"
       "tile_h=16-tile_w=56-vec=8-wave64-gfx950-llvm24";
@@ -75,6 +79,9 @@ TEST(TestConvNchwNativeGeometry, RefusesLabelsItDoesNotLaunch)
                                           + "-bogus=1-wave64-gfx950-llvm24"));
     EXPECT_FALSE(native::parseFwdInstance(
         "fwd-direct_nchw_wino23-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-ft=true-wave64-gfx950-llvm24"));
+    // A 0 tile or channel step: the plan divides by it.
+    EXPECT_FALSE(native::parseFwdInstance(C_MASK.substr(0, C_MASK.find("-ck=8")) + "-ck=0"
+                                          + C_MASK.substr(C_MASK.find("-col_split"))));
     EXPECT_FALSE(native::parseFwdInstance("fwd-implicit_gemm-fp16-2d-t256x128x64-w2x2-a32x32x8-"
                                           "v8x8x8-compv3-default-wave64-gfx950-llvm22"));
 }
@@ -158,6 +165,11 @@ TEST(TestConvNchwNativeGeometry, DeclinesWhatRockeDeclines)
     EXPECT_FALSE(native::fwdPlan(cMask, problem3x3(8, 3, 64, 512, 1, 1)));
     // Tensors past the masked-access offset.
     EXPECT_FALSE(native::fwdPlan(cMask, problem3x3(1024, 3, 64, 512, 2, 1)));
+    // Small-K too: X (N * 64 MiB) plus one ck slab of rows (64 MiB) past the offset
+    // refuses although every tensor alone fits below it.
+    const auto smallk = parsed(SMALLK);
+    EXPECT_TRUE(native::fwdPlan(smallk, problem3x3(30, 32, 3, 1024, 1, 1)));
+    EXPECT_FALSE(native::fwdPlan(smallk, problem3x3(31, 32, 3, 1024, 1, 1)));
     // Split-C needs C / ck divisible by the split.
     EXPECT_FALSE(native::fwdPlan(parsed(SPLIT_C), problem3x3(8, 96, 128, 256, 2, 1)));
     // A grid with no output (Python's floor division: Ho = 0).

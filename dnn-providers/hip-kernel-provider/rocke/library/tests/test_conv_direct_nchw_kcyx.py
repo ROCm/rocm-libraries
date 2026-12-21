@@ -145,16 +145,24 @@ class TestKcyxHost(unittest.TestCase):
         self._refused(_fprop(p, w_kcyx=True, persist=1), "no persist")
         # K' * KH * KW of the transposed problem (= the dgrad's C * 9) % 8.
         self._refused(
-            _fprop(
-                _p(1, 16, 32, 4, 64),
-                w_kcyx=True,
-                c_mask=True,
-                atom="32x32x8",
-                ck=8,
-                lds_pad=0,
-                stage_group=4,
-            ),
-            "w_kcyx",
+            _fprop(_p(1, 16, 32, 12, 64), w_kcyx=True),
+            "w_kcyx with w_flip: K * KH * KW % 8",
+        )
+        self._ok(_fprop(_p(1, 16, 32, 16, 64), w_kcyx=True))
+        # c_mask pads C in registers only on the forward: no w_flip with it.
+        cm = dict(c_mask=True, atom="32x32x8", ck=8, lds_pad=0, stage_group=4)
+        self._ok(_fprop(_p(1, 16, 32, 8, 12), **cm))
+        self._refused(
+            _fprop(_p(1, 16, 32, 8, 12), w_kcyx=True, **cm),
+            "w_kcyx with c_mask: no w_flip",
+        )
+        # The small-K kernel reads the KRSC copy only.
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        smallk = next(iter(nchw_fwd_knobs(1, 4)))
+        self._ok(_fwd(_p(1, 16, 32, 64, 4), **smallk))
+        self._refused(
+            _fwd(_p(1, 16, 32, 64, 4), w_kcyx=True, **smallk), "w_kcyx: no smallk"
         )
         self._refused(
             _fwd(_p(1, 16, 32, 64, 64, groups=4), persist=1), "grouped: persist"
@@ -301,7 +309,13 @@ class TestKcyxGpu(unittest.TestCase):
         ref = nchw_dgrad_reference(
             pd, storage.decode(dY, pd.dtype), storage.decode(W, pd.dtype)
         )
-        w = W if spec.w_kcyx else repack_weights_cyxk(W, 1, groups=pd.groups)
+        # The transposed problem's C' is the dgrad's K: c_mask pads it to
+        # weight_c_align in the CYXK copy.
+        w = (
+            W
+            if spec.w_kcyx
+            else repack_weights_cyxk(W, spec.weight_c_align, groups=pd.groups)
+        )
         out, f32 = _launch(
             spec,
             build_direct_conv_nchw_fwd,
@@ -424,6 +438,21 @@ class TestKcyxGpu(unittest.TestCase):
         # The transposed problem's C' is the dgrad's K: K % ck != 0.
         for wk in (False, True):
             self._run_fprop(_p(1, 16, 32, 64, 48), c_tail=True, w_kcyx=wk)
+
+    def test_dgrad_through_the_forward_c_mask(self):
+        # c_mask on the transposed problem: its C' is the dgrad's K, K % 8 != 0
+        # (the CYXK copy zero-pads K to weight_c_align; no w_kcyx with it).
+        cm = dict(atom="32x32x8", ck=8, lds_pad=0, stage_group=4, c_mask=True)
+        cases = [
+            (_p(1, 16, 32, 8, 12), {}),
+            (_p(2, 12, 32, 64, 3), {}),
+            (_p(1, 14, 32, 16, 5, dtype="bf16"), {}),
+            (_p(1, 15, 30, 32, 20, P=0), dict(w_tail=True)),
+        ]
+        for p, kw in cases:
+            with self.subTest(p=p, **kw):
+                self.assertEqual(_fprop(p, **dict(cm, **kw)).weight_c_align, 8)
+                self._run_fprop(p, **dict(cm, **kw))
 
     def test_dgrad_kcyx(self):
         cases = [

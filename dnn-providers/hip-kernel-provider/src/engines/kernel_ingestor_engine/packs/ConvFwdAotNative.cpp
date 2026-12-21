@@ -41,7 +41,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
-#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx1250ConvFwdGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdGeometry.hpp"
@@ -217,7 +217,7 @@ struct ConvLaunch
     /// partial sums; its workspaceBytes is the launch's whole workspace.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     conv_nchw::Staging staging = {};
-    /// A native-NCHW instance's plan (ConvNchwNativeGeometry.hpp) and its filter
+    /// A native-NCHW instance's plan (ConvNchwNativeFwdGeometry.hpp) and its filter
     /// staging; geometry/kernargs/reduce above restate the plan's conv and reduce launches.
     std::optional<native::FwdPlan> nativePlan = std::nullopt;
     native::WeightStaging nativeStaging = {};
@@ -806,9 +806,9 @@ bool isPrebuilt(const KernelDefinition& kernel)
 /// so neither family's checks run on the other's placeholders. Both value sets are closed
 /// and a missing field (the loader completes them from the KMD defaults) is malformed
 /// metadata.
-std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel);
+std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel, std::string_view arch);
 
-std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
+std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::string_view arch)
 {
     // direct_variant "none" marks a native instance: the engine's NCHW transposes are also
     // layout NCHW, kernel_family 2 and name a variant of their own.
@@ -816,7 +816,7 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
        && metadataEquals(kernel, "kernel_family", int64_t{native::KERNEL_FAMILY})
        && metadataEquals(kernel, "direct_variant", std::string("none")))
     {
-        return nativeInstance(kernel);
+        return nativeInstance(kernel, arch);
     }
     // A label-carried implicit-GEMM instance (a rocKE label-carried catalog entry): its fields
     // are the engine's spec of a base identity whose other fields select code only, its
@@ -833,7 +833,7 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
         auto base = kernel;
         base.metadata["block_q"] = int64_t{0};
         base.metadata["instance_id"] = std::string("label-carried");
-        return gfx950Instance(base);
+        return gfx950Instance(base, arch);
     }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
@@ -880,20 +880,22 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
     return aotImplicitGemmInstance(kernel, *groupMerge);
 }
 
-/// The native-NCHW instance @p kernel describes (make_conv_nchw_native_kdp.py): prebuilt
-/// code, wave size 64, and an instance_id that is the rocKE label of a native forward
-/// family this pack launches, in the kernel's dtype.
-std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel)
+/// The native-NCHW instance @p kernel describes on the engine of @p arch
+/// (make_conv_nchw_native_kdp.py): gfx950, prebuilt code, wave size 64, and an instance_id
+/// that is the rocKE label of a native forward family this pack launches, built for that
+/// arch, in the kernel's dtype.
+std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel, std::string_view arch)
 {
     const auto* label = stringMetadata(kernel, "instance_id");
     const auto* dtype = stringMetadata(kernel, "dtype");
-    if(!isPrebuilt(kernel) || !metadataEquals(kernel, "wave_size", native::WAVE_SIZE)
-       || label == nullptr || dtype == nullptr)
+    if(arch != "gfx950" || !isPrebuilt(kernel)
+       || !metadataEquals(kernel, "wave_size", native::WAVE_SIZE) || label == nullptr
+       || dtype == nullptr)
     {
         return std::nullopt;
     }
     auto instance = native::parseFwdInstance(*label);
-    if(!instance || instance->label.dtype != *dtype)
+    if(!instance || instance->label.dtype != *dtype || instance->label.arch != arch)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping native NCHW kernel " << *label);
         return std::nullopt;
@@ -956,7 +958,7 @@ std::optional<AotKernel> aotInstance(const KernelDefinition& kernel)
     }
     else
     {
-        return gfx950Instance(kernel);
+        return gfx950Instance(kernel, E.arch);
     }
 }
 
@@ -1990,13 +1992,7 @@ private:
 
     static void requireHip(hipError_t status, const char* what)
     {
-        if(status != hipSuccess)
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-                                                           errorPrefix<E>() + " native NCHW " + what
-                                                               + " failed: "
-                                                               + hipGetErrorString(status));
-        }
+        conv_aot::checkHip(status, errorPrefix<E>() + " native NCHW", what);
     }
 
     /// A native-NCHW kernel on the graph's NCHW tensors (@p tensors: X, W, Y), all on
@@ -2026,6 +2022,20 @@ private:
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                 errorPrefix<E>() + " native NCHW requires a workspace aligned to 16 bytes");
+        }
+        // The filter staging and the split-C partial sums write the workspace before the
+        // conv reads X and W, so a workspace over any graph tensor is refused.
+        if(!conv_aot::workspaceOverlapsNoTensor({reinterpret_cast<uintptr_t>(tensors[0]),
+                                                 reinterpret_cast<uintptr_t>(tensors[1]),
+                                                 reinterpret_cast<uintptr_t>(tensors[2])},
+                                                plan.graphBytes,
+                                                reinterpret_cast<uintptr_t>(workspace),
+                                                staging.workspaceBytes))
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                errorPrefix<E>()
+                    + " requires a workspace that overlaps no input, filter, or output tensor");
         }
         auto* bytes = static_cast<char*>(workspace);
         void* filter = staging.staged ? bytes + staging.kernelOffset : tensors[1];

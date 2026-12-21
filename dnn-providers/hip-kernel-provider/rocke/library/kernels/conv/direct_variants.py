@@ -176,7 +176,8 @@ DIRECT_NCHW_DGRAD = "direct_nchw_dgrad"
 # native-NCHW forward kernel: the forward conv of dY over the transposed
 # problem (dgrad_4c_transposed_problem: C <-> K, pad KH-1-PAD per axis) with
 # the filter rotated in the W loads (DirectNchwFwdSpec.w_flip), W in the
-# dgrad's CYXK repack (repack_weights_cyxk). Forward kernargs over the
+# dgrad's CYXK repack (repack_weights_cyxk), or with w_kcyx the graph's KCYX
+# filter as it is. Forward kernargs over the
 # transposed problem (direct_dgrad_kernarg_direction). AOT-buildable, not
 # dispatch-wired.
 DIRECT_NCHW_DGRAD_FPROP = "direct_nchw_dgrad_fprop"

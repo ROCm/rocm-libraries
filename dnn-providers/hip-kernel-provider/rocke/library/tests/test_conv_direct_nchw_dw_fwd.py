@@ -501,6 +501,12 @@ _GPU_OPT_IN_SHAPES = [
     dict(N=1, H=56, W=56, groups=48, KH=7, KW=7, PAD=3),
     dict(N=2, H=24, W=24, groups=40, KH=7, KW=7, PAD=3),
     dict(N=1, H=15, W=15, groups=64, KH=5, KW=5, PAD=2, stride=2),
+    # Wo % 4 != 0: the vec-2 (Wo % 4 == 2) and scalar (odd Wo) store tails of
+    # both paths, which the shapes above (Wo % 4 == 0) never reach.
+    dict(N=1, H=27, W=27, groups=64, KH=7, KW=7, PAD=3),
+    dict(N=1, H=30, W=30, groups=32),
+    dict(N=2, H=27, W=27, groups=32, stride=2),
+    dict(N=1, H=29, W=29, groups=40, stride=2),
 ]
 
 
@@ -551,6 +557,54 @@ def test_toeplitz_path_is_refused_without_the_16x16x32_atom():
             assert not ok and "16x16x32" in why, (spec.kernel_name(), why)
             checked += 1
     assert checked
+
+
+def test_opt_in_paths_refuse_unsupported_targets():
+    """mfma needs gfx950's wave64 16x16x32 atom and bf16 dot2 gfx950's
+    v_dot2c_f32_bf16; fp16 dot2 is left to the launch limits. rows is checked
+    before the mfma tiling divides by it."""
+    base = dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4)
+
+    def check(knobs, arch, dtype="fp16", wave=64):
+        q = _problem(N=1, H=56, W=56, groups=8, dtype=dtype)
+        spec = make_direct_spec(DIRECT_NCHW_DW_FWD, q, knobs, 64)
+        return dw.is_valid_direct_nchw_dw_fwd_spec(replace(spec, wave_size=wave), arch)
+
+    assert check(dict(base, mfma=True), _ARCH)[0]
+    ok, why = check(dict(base, mfma=True), "gfx942")
+    assert not ok and "mfma" in why
+    ok, why = check(dict(base, mfma=True), _ARCH, wave=32)
+    assert not ok and "wave64" in why
+    d2 = dict(base, vec=8, dot2=True)
+    assert check(d2, _ARCH, "bf16")[0]
+    ok, why = check(d2, "gfx942", "bf16")
+    assert not ok and "bf16 dot2" in why
+    ok, why = check(dict(base, rows=0, mfma=True), _ARCH)
+    assert not ok and "rows" in why
+
+
+@pytest.mark.parametrize(
+    "shape, knobs, reason",
+    [
+        ({}, dict(vec=8), "mfma: vec must be 4"),
+        ({}, dict(tile_w=40), "mfma: tile_w a multiple of 16"),
+        ({}, dict(tile_h=16, rows=2), "mfma: tile_w a multiple of 16"),
+        (dict(KH=1, KW=11, PAD=0, pad_w=1), {}, "mfma: a filter row must fit"),
+        (dict(KH=17, KW=1, PAD=8, pad_w=0), {}, "mfma: filter too large"),
+    ],
+)
+def test_mfma_tiling_refusals(shape, knobs, reason):
+    """Each Toeplitz MFMA rule refuses on its own: the base spec is valid and
+    one knob or filter extent trips exactly the rule named."""
+    base = dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4, mfma=True)
+    p = _problem(N=1, H=56, W=56, groups=8)
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(
+        dw.DirectNchwDwFwdSpec(problem=p, **base), _ARCH
+    )
+    assert ok, why
+    spec = dw.DirectNchwDwFwdSpec(problem=replace(p, **shape), **dict(base, **knobs))
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(spec, _ARCH)
+    assert not ok and why.startswith(reason), why
 
 
 @pytest.mark.gpu

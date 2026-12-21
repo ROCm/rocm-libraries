@@ -16,7 +16,8 @@ example the winners of a profile. Each label is taken as is and with its other
 16-bit dtype (``--mirror``); a label the rocKE adapter cannot package
 (``nchw_native_label_reason`` in
 ``rocke/library/builders/common/convolution_nchw_native.py``) is dropped and
-listed. Output, in ``--bundle``:
+listed. Output, in ``--bundle``'s ``artifacts/`` (the bundle's DVC output: run
+``dvc add artifacts`` afterwards, see descriptors/README.md):
 
 * ``<bundle>_nchw_native[_<tag>]_<dtype>.kdp.json``: single-launch instances,
   dispatched by the engine's main UDD;
@@ -91,7 +92,7 @@ FIXED = {
 
 
 def _int(value) -> int:
-    return int(value) if not isinstance(value, bool) else int(value)
+    return int(value)
 
 
 def ranking_fields(identity, spec) -> dict:
@@ -258,6 +259,9 @@ def main(argv=None) -> int:
     from kernels.conv.kernel_identity import KernelIdentity
 
     bundle = load_bundle(args.bundle)
+    # The catalogs are DVC content (descriptors/README.md), beside the bundle's NHWC KDPs.
+    kdp_dir = args.bundle / "artifacts"
+    kdp_dir.mkdir(exist_ok=True)
     kmd, ued = bundle["kmd"], bundle["ued"]
     kmd_names = {f["name"] for f in kmd["fields"]}
     kmd_types = {f["name"]: f["type"] for f in kmd["fields"]}
@@ -275,7 +279,12 @@ def main(argv=None) -> int:
     requested = read_labels(args.labels)
     wanted = list(dict.fromkeys(requested))
     if args.mirror:
-        mirrors = [native.mirror_label(label) for label in wanted]
+        mirrors = []
+        for label in wanted:
+            try:
+                mirrors.append(native.mirror_label(label))
+            except (KeyError, ValueError, TypeError):
+                pass  # not a label: dropped below with its reason
         wanted = list(dict.fromkeys(wanted + mirrors))
     dropped, kept = {}, []
     for instance_id in wanted:
@@ -291,10 +300,18 @@ def main(argv=None) -> int:
         else:
             dropped[instance_id] = why
     kept.sort(key=lambda entry: entry[0])
+    if not kept:
+        for instance_id, why in dropped.items():
+            print(f"dropped {instance_id}: {why}", file=sys.stderr)
+        parser.error("no requested label is a packageable native instance")
     recipe_udds = {}
     for item in args.recipe_udd:
         name, _, path = item.partition("=")
         recipe_udds[name] = json.loads(Path(path).read_text())
+    # Checked before any catalog is rewritten.
+    for recipe in sorted({recipe for _, recipe, _ in kept if recipe}):
+        if recipe not in recipe_udds:
+            parser.error(f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>")
 
     single, split = [], []
     recipes = collections.defaultdict(list)
@@ -360,7 +377,7 @@ def main(argv=None) -> int:
     }
     others = [
         p
-        for p in args.bundle.glob(f"{bundle['name']}_nchw_native*.kdp.json")
+        for p in kdp_dir.glob(f"{bundle['name']}_nchw_native*.kdp.json")
         if p.name not in own
     ]
     for path in list(args.ordinals_from) + others:
@@ -440,7 +457,7 @@ def main(argv=None) -> int:
         return body
 
     def write(suffix, entries, dispatch_id):
-        path = args.bundle / f"{bundle['name']}{suffix}.kdp.json"
+        path = kdp_dir / f"{bundle['name']}{suffix}.kdp.json"
         if not entries:
             if path.exists():
                 path.unlink()
@@ -464,8 +481,8 @@ def main(argv=None) -> int:
 
     tag = f"_{args.tag}" if args.tag else ""
     for path in own:
-        if (args.bundle / path).exists():
-            (args.bundle / path).unlink()
+        if (kdp_dir / path).exists():
+            (kdp_dir / path).unlink()
     # One pack per dtype and launch count keeps each file well below 1 MB.
     for dtype in ("fp16", "bf16"):
         of = lambda entries: [
@@ -483,10 +500,6 @@ def main(argv=None) -> int:
             split_udd["id"] if split_udd else None,
         )
         for recipe, entries in sorted(recipes.items()):
-            if recipe not in recipe_udds:
-                parser.error(
-                    f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>"
-                )
             write(
                 f"_nchw_native{tag}_{recipe}_{dtype}",
                 of(entries),

@@ -90,7 +90,7 @@ constexpr std::array<const char*, 17> ARCH0_PACK_NAMES = {
     "hipkernel:gfx950_conv_dgrad_aot_nchw_transpose",
     "hipkernel:gfx950_conv_dgrad_aot_table_upload",
 };
-constexpr std::array<const char*, 899> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 902> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_4c_bf16_7b952bd3f3c05d32946bda92d956e5699f8b7688",
     "gfx950_conv_dgrad_aot_4c_bf16_a124d947a78624688ea5e5fc7ebc47eb3d7bb2c6",
     "gfx950_conv_dgrad_aot_4c_fp16_810d1d343b0290955907328c656a24681ae126f3",
@@ -516,6 +516,7 @@ constexpr std::array<const char*, 899> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_nchw_native_bf16_136f9915b371ea44950f",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_1596d3114ce9b83f3cdc",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_16ff81c78d5239eeed8f",
+    "gfx950_conv_dgrad_aot_nchw_native_bf16_175988f72fb15d45ba64",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_17996b65033081b844ee",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_188f20eda7b3a231004f",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_198aff45ce9176a7ecdc",
@@ -564,6 +565,7 @@ constexpr std::array<const char*, 899> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_nchw_native_bf16_3fc73423b05e4bc5e178",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_40251f9b43a051ed44ec",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_42dc1a3cfd20c021fc30",
+    "gfx950_conv_dgrad_aot_nchw_native_bf16_4420c513fcfac0332883",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_459fd0774835bf65c1d7",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_47b336d828004ca0934f",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_49a5ae0e921fa1ef629f",
@@ -661,6 +663,7 @@ constexpr std::array<const char*, 899> ARCH0_KERNEL_NAMES = {
     "gfx950_conv_dgrad_aot_nchw_native_bf16_b783c68bc09017e0ce26",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_b7ad79170f7babf4d8ed",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_bae0224f76661dcce8ac",
+    "gfx950_conv_dgrad_aot_nchw_native_bf16_bb5cf91f12cef3e3abed",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_bcabebfabd9ae83c332b",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_bde68d9b5f324c1232af",
     "gfx950_conv_dgrad_aot_nchw_native_bf16_be012cefafee82c38a52",

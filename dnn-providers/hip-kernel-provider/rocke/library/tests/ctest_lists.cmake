@@ -119,6 +119,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_direct_fwd_rr_tap1d.py"
     "test_conv_direct_nchw_validation.py"
     "test_conv_direct_nchw_dgrad_fprop.py"
+    "test_convolution_nchw_native_packaging.py"
     "test_direct_fwd_flex_knobs.py"
     "test_conv_fwd_split_k.py"
     "test_conv_fwd_patch_offsets.py"
