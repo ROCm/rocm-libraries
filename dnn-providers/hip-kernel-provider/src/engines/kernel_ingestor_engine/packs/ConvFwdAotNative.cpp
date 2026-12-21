@@ -1382,8 +1382,11 @@ double
     }
     if(std::holds_alternative<native::FwdInstance>(*instance))
     {
-        // Native NCHW: unranked here, like the grouped and non-grouped direct kernels,
-        // but above them, since it saves the X and Y transposes.
+        // Native NCHW: unranked here (the trained ranker orders the catalog). It sits just
+        // above the non-depthwise direct kernels (-0.5), which it would otherwise tie, but
+        // below every implicit-GEMM and pure-depthwise direct plan: without the ranker
+        // an all-NCHW graph that a transposed plan also serves runs the transposed plan.
+        // The natives all tie here, so ranking them first would pick an arbitrary one.
         return -0.25;
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*instance))
