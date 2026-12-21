@@ -432,7 +432,7 @@ protected:
             {
                 // A native NCHW instance (gfx942 catalog) reads the operands as they
                 // are and needs no workspace.
-                if(!nativeNchwMayServe())
+                if(!nativeNchwMayServe(variant.dtype))
                 {
                     EXPECT_GT(_workspaceSize, 0);
                 }
@@ -450,7 +450,7 @@ protected:
         const auto& variant = GetParam();
         const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-        if(nativeNchwMayServe() && _workspaceSize == 0)
+        if(nativeNchwMayServe(variant.dtype) && _workspaceSize == 0)
         {
             GTEST_SKIP() << "a native NCHW instance serves this plan: no operand copies";
         }
@@ -486,10 +486,11 @@ protected:
         ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
-    /// The gfx942 catalog carries native NCHW instances, which the unbenchmarked plan may pick.
-    bool nativeNchwMayServe() const
+    /// The gfx942 catalog carries native NCHW instances in fp16 only, which the unbenchmarked
+    /// plan of an fp16 graph may pick (IntegrationGpuGfx942ConvFwd.cpp runs each of them).
+    bool nativeNchwMayServe(DataType dtype) const
     {
-        return _arch.rfind("gfx942", 0) == 0;
+        return _arch.rfind("gfx942", 0) == 0 && dtype == DataType::HALF;
     }
 
     std::filesystem::path winnerShardPath() const
