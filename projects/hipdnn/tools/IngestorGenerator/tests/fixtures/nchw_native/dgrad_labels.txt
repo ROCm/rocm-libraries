@@ -1,0 +1,11 @@
+# Native-NCHW dgrad labels of the tool and harness tests: the dgrad kernel (also with the
+# KCYX filter and the stage_group pair whose KMD knobs collide), the stride-1 dgrad through
+# the forward kernel (single and split-C), depthwise and patch.
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-lds_pad=0-stage_group=1-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-lds_pad=0-stage_group=2-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-lds_pad=0-stage_group=1-w_kcyx=true-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-lds_pad=0-stage_group=1-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-lds_pad=16-load_spread=4-stage_group=4-tile_i=4-tile_j=16-tile_k=32-waves_m=1-waves_n=4-waves_per_eu=0-whole_halo=true-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-commit_skew=5-lds_pad=16-split_c=8-stage_group=4-tile_i=8-tile_j=16-tile_k=32-waves_m=1-waves_n=4-waves_per_eu=2-whole_halo=true-wave64-gfx950-llvm20
+dgrad-direct_nchw_dw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=1-rows=2-tile_h=32-tile_w=64-vec=4-wave64-gfx950-llvm20
+dgrad-direct_nchw_patch_dgrad-fp16-2d-f4x4-p0x0-s4x4-d1x1-c0k0-ku=4-tm=2-tn=2-waves_m=2-waves_n=2-wave64-gfx950-llvm20
