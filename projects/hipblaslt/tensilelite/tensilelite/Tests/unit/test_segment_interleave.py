@@ -1744,6 +1744,8 @@ def test_abrotate_mx_scales_gate():
             s = _with_mx(_abrot14_state(VectorWidthA=vwa), **mx)
             assert a_rotate_reason(s) is None and b_rotate_reason(s) is None, (vwa, mx)
     _arot_rejects(_with_mx(_abrot14_state(VectorWidthA=2), MXBlockA=32, MXBlockFreeA=32), "2D MXSA")
+    assert a_rotate_reason(_with_mx(_abrot14_state(), MXBlockA=128, MXBlockFreeA=128)) is None
+    _arot_rejects(_with_mx(_abrot14_state(MacroTile0=256), MXBlockA=128, MXBlockFreeA=128), "one scale row per tile")
     _arot_rejects(_with_mx(_abrot14_state(VectorWidthA=2, LdsPadMXSA=4), MXBlockA=32), "padded MXSA")
     assert a_rotate_reason(_with_mx(_abrot14_state(LdsPadMXSA=4), MXBlockA=32)) is None
     _arot_rejects(_with_mx(_abrot14_state(DirectToVgprMXSA=True), MXBlockA=32), "DirectToVgprMXSA")

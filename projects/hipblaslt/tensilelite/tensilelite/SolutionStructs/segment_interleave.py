@@ -793,6 +793,9 @@ def a_rotate_reason(state):
             return "MX: MXSA rotation needs MatrixInstM == WavefrontSize/2 or WavefrontSize"
         if (nA != 2 or fullWave) and (pt.get("MXBlockFreeA") or 1) > 1:
             return "MX: 2D MXSA scales need MIWaveTile[0]/VectorWidthA == 2 with MatrixInstM == WavefrontSize/2"
+        mxFreeA = pt.get("MXBlockFreeA") or 1
+        if mxFreeA > 1 and mxFreeA % state["MacroTile0"] != 0:
+            return "MX: 2D MXSA rotation needs MacroTile0 to divide MXBlockFreeA (one scale row per tile)"
         if (nA != 2 or fullWave) and (state.get("LdsPadMXSA") or 0) > 0:
             return "MX: padded MXSA needs MIWaveTile[0]/VectorWidthA == 2 with MatrixInstM == WavefrontSize/2"
     if pt.get("SwizzleTensorA"):                              return "SwizzleTensorA not supported"
