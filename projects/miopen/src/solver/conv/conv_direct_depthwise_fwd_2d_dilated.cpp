@@ -83,10 +83,11 @@ bool ConvDirectDepthwiseFwd2DDilated::IsApplicable(
     if(!ctx.use_hip_kernels)
         return false;
 
-    // Same targets as ConvDirectDepthwiseFwd2D: RDNA3, RDNA3.5 and RDNA4.
+    // Match RDNA families explicitly to exclude gfx125X.
     const std::string dev_name = ctx.GetStream().GetDeviceName();
-    if(!StartsWith(dev_name, "gfx110") && !StartsWith(dev_name, "gfx115") &&
-       !StartsWith(dev_name, "gfx120"))
+    if(!StartsWith(dev_name, "gfx101") && !StartsWith(dev_name, "gfx103") &&
+       !StartsWith(dev_name, "gfx110") && !StartsWith(dev_name, "gfx115") &&
+       !StartsWith(dev_name, "gfx117") && !StartsWith(dev_name, "gfx120"))
         return false;
 
     if(!problem.Is2d())

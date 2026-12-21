@@ -41,8 +41,8 @@ auto GetConvTestCases(miopenDataType_t datatype)
 const auto& GetTestParams()
 {
     static const auto params = [] {
-        auto p = miopen::unit_tests::UnitTestConvSolverParams(Gpu::gfx110X | Gpu::gfx115X |
-                                                              Gpu::gfx120X);
+        auto p = miopen::unit_tests::UnitTestConvSolverParams(
+            Gpu::gfx103X | Gpu::gfx110X | Gpu::gfx115X | Gpu::gfx117X | Gpu::gfx120X);
         return p;
     }();
     return params;
@@ -79,7 +79,7 @@ using GPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDilated_FP32  = GPU_UnitTest
 using CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDilatedDevApplicabilityFwd_NONE =
     CPU_UnitTestConvSolverDevApplicabilityFwd_NONE;
 using CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDilatedBounds_NONE =
-    testing::TestWithParam<int>;
+    testing::TestWithParam<DevDescription>;
 
 TEST_P(GPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDilated_FP16, ConvDirectDepthwiseFwd2DDilated)
 {
@@ -102,13 +102,12 @@ TEST_P(CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDilatedDevApplicabilityFwd_
     this->RunTest(miopen::solver::conv::ConvDirectDepthwiseFwd2DDilated{});
 }
 
-// Both sides of each bound, on a mocked gfx1151 so the result does not depend on
-// the host GPU.
+// Exercise gfx1010 directly because the shared test device list has no gfx101X entry.
 TEST_P(CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDilatedBounds_NONE,
        ConvDirectDepthwiseFwd2DDilated)
 {
-    auto gfx1151   = MockHandle{DevDescription{"gfx1151", 20, 32}, true};
-    auto ctx       = miopen::ExecutionContext{&gfx1151};
+    auto handle    = MockHandle{GetParam(), true};
+    auto ctx       = miopen::ExecutionContext{&handle};
     const auto f32 = miopenFloat;
     const auto f16 = miopenHalf;
 
@@ -161,4 +160,5 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(Quick,
                          CPU_UnitTestConvSolverConvDirectDepthwiseFwd2DDilatedBounds_NONE,
-                         testing::Values(0));
+                         testing::Values(DevDescription{"gfx1010", 20, 32},
+                                         DevDescription{"gfx1151", 20, 32}));

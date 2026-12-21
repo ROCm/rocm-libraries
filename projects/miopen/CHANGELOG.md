@@ -149,8 +149,8 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   gfx950 `direct_wgrad` kernel when built with clang 23. See
   [`src/hipconv/CHANGELOG.md`](src/hipconv/CHANGELOG.md) for the full list.
 * [Conv] Added `ConvDirectDepthwiseFwd2DDilated`, a forward 2D depthwise convolution solver for
-  dilated filters on RDNA3, RDNA3.5 and RDNA4 (`gfx110X`, `gfx115X`, `gfx120X`). It runs the
-  `ConvDirectDepthwiseFwd2D` kernel with each lane walking outputs a dilation step apart, so the
+  dilated filters on RDNA (`gfx101X`, `gfx103X`, `gfx110X`, `gfx115X`, `gfx117X`, `gfx120X`). It runs
+  the `ConvDirectDepthwiseFwd2D` kernel with each lane walking outputs a dilation step apart, so the
   outputs share their input rows and columns, and takes any dilation up to a 7x7 filter, including
   the 3x3 separable ASPP convolutions of DeepLabV3+ (dilation 6, 12, 18) that ran on the naive
   solver. Both solvers stay applicable and Find picks between them.
