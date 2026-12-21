@@ -1,0 +1,40 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFencePlacementPass --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# Two buffers, one copy ahead (PrefetchGlobalRead 1): each trip refills the buffer the trip before
+# read, reads the rest of the tile the trip before loaded, then the first part of the tile it just
+# loaded. Both reads are RAWs on the loop's one copy action, but on different copies: the first on
+# the previous trip's, the second on this trip's. Published at the first read, the second read's
+# wait would drain this trip's copy before reads that need only the previous one, so it keeps its
+# own deadline. The previous trip's fence, or the prologue's on entry, already published the copy
+# the first read needs.
+#
+# CHECK-LABEL: @gir_fence_same_trip_raw_keeps_its_deadline
+# CHECK: ^loop:
+# CHECK: "st.tensor_load_to_lds"
+# CHECK-NOT: "st.s_wait_tensorcnt"
+# CHECK: "st.ds_load_b128"(v11,
+# CHECK: "st.s_wait_tensorcnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_load_b128"(v12,
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=2 entry=0
+incoming  dst=10 src=10 gen=0 value=1 relative=1
+}
+
+st.func @gir_fence_same_trip_raw_keeps_its_deadline() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  v[0:3] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1, anchor = 0, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  "st.s_branch"("loop")
+  Successors: ^loop
+^loop:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 10, anchor = 10, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  v[4:7] = "st.ds_load_b128"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 11, anchor = 10, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  v[8:11] = "st.ds_load_b128"(v12) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 12, anchor = 10, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_gdelta = 1, access0_cross = 1 } }
+  "st.s_cbranch_scc1"("loop", SCC0)
+  Successors: ^loop, ^exit
+^exit:
+}
