@@ -54,10 +54,16 @@ namespace rocalution
         assert(nrow > 0);
         assert(ncol > 0);
 
+        const int64_t size = host_dense_size(nrow, ncol);
+        if(size <= 0)
+        {
+            return false;
+        }
+
         omp_set_num_threads(omp_threads);
 
-        allocate_host(nrow * ncol, &dst->val);
-        set_to_zero_host(nrow * ncol, dst->val);
+        allocate_host(size, &dst->val);
+        set_to_zero_host(size, dst->val);
 
 #ifdef _OPENMP
 #pragma omp parallel for

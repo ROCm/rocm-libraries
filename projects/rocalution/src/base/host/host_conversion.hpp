@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2023 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -25,6 +25,8 @@
 #define ROCALUTION_HOST_CONVERSION_HPP_
 
 #include "../matrix_formats.hpp"
+
+#include <limits>
 
 namespace rocalution
 {
@@ -61,6 +63,14 @@ namespace rocalution
                     const MatrixCSR<ValueType, IndexType, PointerType>& src,
                     MatrixDIA<ValueType, IndexType>*                    dst,
                     int64_t*                                            nnz_dia);
+
+    // DENSE_IND uses int offsets on the host. Return -1 for unsupported
+    // dimensions so that a valid zero-sized matrix remains distinguishable.
+    inline int64_t host_dense_size(int nrow, int ncol)
+    {
+        const int64_t size = static_cast<int64_t>(nrow) * ncol;
+        return nrow < 0 || ncol < 0 || size > std::numeric_limits<int>::max() ? -1 : size;
+    }
 
     template <typename ValueType, typename IndexType, typename PointerType>
     bool csr_to_dense(int                                                 omp_threads,
