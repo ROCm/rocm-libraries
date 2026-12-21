@@ -450,7 +450,7 @@ std::vector<unsigned char> executedOutput(Graph& graph,
 // and transpose give. Each split_c the catalog ships for a 3x3 stride-1 non-grouped conv,
 // in both dtypes: Y checked against the reference, then against the same instance on an
 // NHWC Y (the plain fold, no tail), element for element and bit for bit.
-TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoAnNchwOutputMatchesTheSeparateFold)
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
 {
     // 512 channels in 32-channel chunks leave every split whole chunks; Y's 25088 elements
     // and up to 8 x 25088 partial sums are within the tail's limits (planTail).

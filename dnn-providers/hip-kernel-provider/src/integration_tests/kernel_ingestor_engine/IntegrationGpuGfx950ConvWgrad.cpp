@@ -799,8 +799,11 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsRefuseAMissingOrMisalignedWork
     ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
 }
 
-TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsAsSlicesIntoOneAccumulator)
+TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsTwoStageImplicitGemmAsSlices)
 {
+    // Covers the two-stage implicit-GEMM family only (the knobs below); the other families
+    // wgrad::batchSplitPlan slices (direct with zeroWs, tiled fp32) are checked on the
+    // host (TestGfx950ConvWgradGeometry) but have no device case yet.
     // An all-NHWC batch whose dY and X each pass 2 GiB: the engine runs the compute steps
     // once per batch slice over windows of dY and X, adding into one zeroed workspace, and
     // the reduce helper once (wgrad::batchSplitPlan). Too large for the CPU reference, so
