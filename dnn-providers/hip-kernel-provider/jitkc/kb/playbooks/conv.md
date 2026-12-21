@@ -5,7 +5,8 @@ CDNA-only lessons are marked [CDNA]. jitKC ships no convolution kernel: the conv
 family's decision journal live with the library that ships them.
 
 Sources: rocKE `platform/dsl_docs/optimization/optimization_runbook.md` and its empirical case studies, including the gfx1151
-fused-convolution case study (rocKE `library/builders/gfx1151/deep_conv_fusion/CASE-STUDY-optimizations.md`). External papers are cited in full; a citation marked
+fused-convolution case study (rocKE `library/builders/gfx1151/deep_conv_fusion/CASE-STUDY-optimizations.md`). rocKE paths are relative to
+`dnn-providers/hip-kernel-provider/rocke/` in the public ROCm/rocm-libraries repository. External papers are cited in full; a citation marked
 "(not checked against the publication)" was written from memory and still needs a check.
 
 ## Ground rules for jitKC conv kernels

@@ -6,7 +6,8 @@ description: Predict LDS bank conflicts for an access pattern on any jitkc targe
 # LDS bank conflicts in jitkc
 
 Derived from rocKE's `lds-bank-conflict-expert` skill (platform/dsl_docs/optimization/utilities/skills/) and its
-models (platform/python/rocke/analysis/lds/). `B` = jitkc root.
+models (platform/python/rocke/analysis/lds/), both under `dnn-providers/hip-kernel-provider/rocke/` in the public
+ROCm/rocm-libraries repository. `B` = jitkc root.
 
 ## The model: one source
 

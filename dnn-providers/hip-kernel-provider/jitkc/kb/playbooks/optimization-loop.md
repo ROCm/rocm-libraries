@@ -2,7 +2,8 @@
 
 The doctrine is adapted from Loom's agent-driven kernel development workflow. The loop skeleton, bottleneck
 classification and failure modes come from the rocKE optimization runbook
-(`platform/dsl_docs/optimization/optimization_runbook.md` in rocKE). The method holds for any GPU kernel
+(`platform/dsl_docs/optimization/optimization_runbook.md` in rocKE; rocKE paths are relative to
+`dnn-providers/hip-kernel-provider/rocke/` in the public ROCm/rocm-libraries repository). The method holds for any GPU kernel
 compiler; the commands for jitKC are in the boxes headed "How to do it with jitkc". The skill
 `skills/jitkc-optimize-kernel` is the step-by-step procedure; this page explains why.
 The human-level description of the same process, including how expertise in a family is built over time, is

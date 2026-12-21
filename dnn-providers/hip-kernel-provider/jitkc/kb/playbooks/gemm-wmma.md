@@ -2,7 +2,8 @@
 
 Read `kb/gpu/gfx1151.md` (WMMA lane maps, LDS banks, occupancy) and `optimization-loop.md` first.
 Sources: rocKE `platform/dsl_docs/optimization/optimization_runbook.md` and the gfx1151 fused-convolution case study
-(rocKE `library/builders/gfx1151/deep_conv_fusion/CASE-STUDY-optimizations.md`).
+(rocKE `library/builders/gfx1151/deep_conv_fusion/CASE-STUDY-optimizations.md`). rocKE paths are relative to
+`dnn-providers/hip-kernel-provider/rocke/` in the public ROCm/rocm-libraries repository.
 Citation: `LP` = Loom KB `device/rdna3/prefill.md`. Lessons measured on CDNA only are marked [CDNA].
 
 ## Where jitKC stood (2026-11-17, gfx1151)

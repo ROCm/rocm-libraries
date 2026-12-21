@@ -8,7 +8,8 @@ Every lever states its mechanism, when it helps, when it hurts, and its evidence
 architecture and shape set it came from; "(one arch)" or "(one shape set)" marks evidence that has not been
 repeated elsewhere. "(older LLVM)" marks numbers measured on a compiler older than the current one: re-measure
 before relying on them. Sources: rocKE's attention kernels and their documents for gfx942, gfx950 and gfx1151
-(`library/builders/gfx*/attention/` and `library/builders/common/attention_3d_decode/` in rocKE), named in words.
+(`library/builders/gfx*/attention/` and `library/builders/common/attention_3d_decode/` in rocKE), named in words. rocKE paths are relative to
+`dnn-providers/hip-kernel-provider/rocke/` in the public ROCm/rocm-libraries repository.
 
 ## 1. Shared method and levers
 

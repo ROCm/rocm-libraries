@@ -1,6 +1,7 @@
 # Testing strategy: what proves what
 
-The oracle taxonomy is derived from rocKE `TESTING.md` §2, applied to jitKC's artifacts. Tolerances are in
+The oracle taxonomy is derived from rocKE `TESTING.md` §2 (`dnn-providers/hip-kernel-provider/rocke/` in the public
+ROCm/rocm-libraries repository), applied to jitKC's artifacts. Tolerances are in
 `kb/policy/tolerances.md`.
 
 ## Oracles, strongest first

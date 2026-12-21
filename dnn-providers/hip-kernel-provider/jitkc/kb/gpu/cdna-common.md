@@ -5,7 +5,8 @@ clocks) are in `gpu/gfx942.md` and `gpu/gfx950.md`; counters and power in `gpu/c
 the per-target pages. Sources: AMD CDNA3/CDNA4 ISA references and rocKE's optimization runbook
 (`platform/dsl_docs/optimization/optimization_runbook.md`), kernel-trace skill
 (`platform/dsl_docs/optimization/utilities/skills/kernel-trace-analysis.md`) and attention documents (`library/builders/gfx942/attention/`,
-`library/builders/gfx950/attention/`).
+`library/builders/gfx950/attention/`). rocKE paths are relative to `dnn-providers/hip-kernel-provider/rocke/` in the
+public ROCm/rocm-libraries repository.
 
 ## Target ID
 
