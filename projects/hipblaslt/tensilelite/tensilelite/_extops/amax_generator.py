@@ -43,7 +43,7 @@ from ..Common.DataType import DataType
 from ..Common.GlobalParameters import restoreDefaultGlobalParameters, assignGlobalParameters
 from ..Common.Types import IsaVersion
 from ..SgprHazards import withSgprHazardWaits
-from ..Toolchain.Validators import ToolchainDefaults, validateToolchain
+from ..Toolchain.Validators import ToolchainDefaults, deviceEnumeratorCandidates, validateToolchain
 
 def kernel_header(name: str, gfx_arch: str, vgpr: int, sgpr: int, lds: int, xnack: bool = False):
     vgpr = ((vgpr+7)//8)*8
@@ -62,8 +62,8 @@ def kernel_header(name: str, gfx_arch: str, vgpr: int, sgpr: int, lds: int, xnac
     header += f'.p2align 6\n'
     header += f'.amdhsa_kernel {name}\n'
     header += f'  .amdhsa_user_sgpr_kernarg_segment_ptr 1\n'
-    # Targets with no accvgprs reject .amdhsa_accum_offset, so each must be listed.
-    if gfx_arch not in ("gfx900", "gfx908", "gfx1030", "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1170", "gfx1171", "gfx1200", "gfx1201", "gfx1250", "gfx1250-strict"):
+    # Targets with a unified VGPR/AccVGPR file require .amdhsa_accum_offset; all others reject it.
+    if _global_ti.getArchCaps()["ArchAccUnifiedRegs"]:
         header += f'  .amdhsa_accum_offset {vgpr} // accvgpr offset\n'
     header += f'  .amdhsa_next_free_vgpr {vgpr} // vgprs\n'
     header += f'  .amdhsa_next_free_sgpr {sgpr} // sgprs\n'
@@ -254,7 +254,6 @@ class AMaxKernelGenerator:
         else:
             raise NotImplementedError
         return insts[num_elements]
-
 
 
     def defineSgpr(self, name, numSgprs, align=1):
@@ -900,7 +899,7 @@ if __name__ == '__main__':
 
     if any([not i for i in (arch, toolchain_path, isa)]):
         restoreDefaultGlobalParameters()
-        enumerator = validateToolchain(ToolchainDefaults.DEVICE_ENUMERATOR)
+        enumerator = deviceEnumeratorCandidates()
         # `arch` is the compile target for this kernel, so it has to be the name
         # the device reported: gfx1250 and gfx1250-strict share an ISA, and
         # deriving the name back from it would build for gfx1250 on either --

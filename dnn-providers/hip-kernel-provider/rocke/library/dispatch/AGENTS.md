@@ -204,8 +204,9 @@ spec. The gfx942 dense knobs include the K and V row pads, the D64 K group
 pad, conflict-free V store (`use_cfvst`) and its swizzle, K LDS buffering
 (`lds_num_buffers`), V register prefetch (`v_reg_prefetch`), the persistent
 and non-persistent block orders, exp2, `iglp` / `iglp_mode`, the PV fence
-mask, `pv_priority`, `pv_loop_order`, the bf16 O store width, and
-`causal_diag_split`. LDS-saving and prerequisite axes lead as enablers so
+mask, `pv_priority`, `pv_loop_order`, the bf16 O store width,
+`causal_diag_split`, and `qk_lookahead`. LDS-saving and
+prerequisite axes lead as enablers so
 an otherwise invalid configuration can become valid before later knobs
 are considered. Only `lazy_rescale` is untunable on gfx942, because the
 kernel body does not read it.
@@ -249,14 +250,40 @@ default or make the opt-in dense candidate an automatic dispatch winner.
 Bare `tuning_id` replay searches production points only; replay a
 full-space-only combination with its recorded knob dictionary.
 
-**Tuning-id migration for `gfx942_dense`.** Adding the defaulted
-`v_reg_prefetch` field changes the defaults fingerprint in `config_key`, so
-every `gfx942_dense` `tuning_id` recorded before it is rekeyed: replaying one
-raises `PinRefused` instead of rebuilding a different kernel. No such id is
-stored in this tree. A downstream tuning store must drop its old
-`gfx942_dense` ids and re-sweep. `TUNING_ID_VERSION` is not bumped: the
-defaults fingerprint already separates the old and new ids, and
-`lds_num_buffers` was untunable on gfx942 before, so no stored id names it.
+`qk_lookahead=True` and `persist_decode="xcd_local"` are opt-in gfx942 levers
+with no candidate of their own and unchanged `gfx942_dense` defaults. The kernel
+gate list and `xcd_local` decode semantics are owned by
+[`builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md`](../builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating)
+(and the hardware XCD dispatch model by
+[`attention_thread_block_mapping_case_study.md`](../../platform/dsl_docs/architecture/attention_thread_block_mapping_case_study.md)).
+Dispatch-specific rules:
+
+- **One-way pairing:** the kernel accepts `qk_lookahead` on any persistent
+  decode, while dispatch (`_gfx942_dense_pairing` in `dense_rules.py`, applied
+  in `DenseSpace.validate`) offers `qk_lookahead` only with
+  `persist_decode="xcd_local"` (the measured configuration); `xcd_local` is
+  legal on its own.
+- **Reachability:** setting `qk_lookahead` does not turn its prerequisites on,
+  so the one-knob-at-a-time production sweep does not reach it; reach it via the
+  seven-knob pin on `gfx942_dense` (see
+  [`gfx942_dense_qk_lookahead_case_study.md#how-to-reach-it`](../builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#how-to-reach-it))
+  or the full tuning space. `use_exp2_fast` and `pv_loop_order` remain free
+  under it.
+- **Golden / parity coverage:** `xcd_local` is in `PERSIST_DECODES` and the C++
+  spec port (excluded by gfx950); its IR (with and without `qk_lookahead`) is
+  pinned in the gfx942 dense golden and `tests/test_attention_ir_cpp_parity.py`.
+
+**Tuning-id migration for `gfx942_dense`.** Adding the defaulted field
+`v_reg_prefetch` changes the defaults fingerprint in `config_key`, so every
+`gfx942_dense` `tuning_id` recorded before it is rekeyed: replaying one raises
+`PinRefused` instead of rebuilding a different kernel. No such id is stored in
+this tree. A downstream tuning store must drop its old `gfx942_dense` ids and
+re-sweep. `TUNING_ID_VERSION` is not bumped: the defaults fingerprint already
+separates the old and new ids, and no stored id can name a knob that was
+untunable (`lds_num_buffers`) when it was recorded. `qk_lookahead` does not
+rekey anything: it is in `DEFAULT_OFF_DENSE_OPTIONS`, so it stays out of the
+spec hash and the defaults fingerprint while it is off, and ids recorded before
+the field existed still replay.
 
 **gfx942 and gfx950 2D `use_exp2_fast`.** The default-off flag is left out of the
 defaults fingerprint and the explicit cache key while False

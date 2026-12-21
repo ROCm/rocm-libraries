@@ -66,7 +66,7 @@ All remaining shapes.  Key knob decisions:
 | `use_k_single_buffer` | `_enable_k_single_buffer`: d128 small-tile cohort + env opt-in (gfx950 spec only) |
 | `use_fp8_mfma_qk` | `_enable_fp8_mfma_qk`: decode fp8 path only |
 | `use_i64_kv_addr` | cache size > 2 GiB (see gfx950 README "Paged-cache size" section) |
-| `use_additive_bias` | `problem.use_additive_bias` (gfx950 spec only; passed directly by `_spec_gfx950_generic`) |
+| `use_additive_bias` | `problem.use_additive_bias` (gfx950 spec only; passed directly by `_spec_gfx950_generic`; RDNA serves the bias through its WMMA kernels instead) |
 
 ### Tiled-3D dispatch cases
 
@@ -279,7 +279,10 @@ predicated on the same row/causal mask as the score: masked lanes (padding rows,
 tail columns) load element 0 instead of an out-of-range index, and the value is
 discarded.  Gfx950 spec only (field-presence guard);
 `supports_native_unified_attention_tiled` / `_3d_tiled` reject it on other
-arches.  Default OFF: the bias pointer and its three strides are appended to the
+arches.  gfx11 / gfx12 do not need it: the RDNA WMMA prefill and decode kernels
+take the same bias (spec field `bias`, fp32 or Q dtype; see the
+[RDNA additive bias](../../../platform/dsl_docs/instances/attention.md#rdna-additive-bias)
+section).  Default OFF: the bias pointer and its three strides are appended to the
 end of the kernel ABI only when ON (kernel name gains an `addb` token), so the
 non-bias IR is unchanged.  On 2D the bias is emitted only on the 16x16 path and
 the plain transposed 32x32 path: `__post_init__` rejects it together with
