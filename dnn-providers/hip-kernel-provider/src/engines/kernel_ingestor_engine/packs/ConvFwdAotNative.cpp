@@ -984,7 +984,10 @@ std::optional<AotKernel> flexInstance(const KernelDefinition& kernel)
         return std::nullopt;
     }
     auto instance = flex::parseInstance(*label);
-    if(!instance || instance->ds || instance->wt || instance->label.dtype != *dtype)
+    // ds, wt and onchw are dgrad forms (the dgrad engine launches them); onchw would store
+    // Y NCHW into the engine's NHWC output.
+    if(!instance || instance->ds || instance->wt || instance->onchw
+       || instance->label.dtype != *dtype)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping flex kernel " << *label);
         return std::nullopt;

@@ -466,11 +466,12 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
 
 } // namespace detail
 
-/// The forward plan of a forward-direction instance (no ds, no wt) on @p problem.
+/// The forward plan of a forward-direction instance (no ds, wt or onchw) on @p problem.
 inline std::optional<Plan> fwdPlan(const Instance& s, const conv_nchw_native::Problem& problem)
 {
     const auto p = directProblem(problem);
-    if(s.ds || s.wt || !p)
+    // ds, wt and onchw kernels are dgrad forms (dgradPlan): onchw stores its output NCHW.
+    if(s.ds || s.wt || s.onchw || !p)
     {
         return std::nullopt;
     }
