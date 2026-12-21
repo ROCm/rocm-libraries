@@ -2,9 +2,9 @@
 """Turn a generated GEMM kernel into a cluster-AID-remap dump kernel.
 
 The kernel runs unmodified from its entry through the WorkGroup mapping
-(ClusterAIDRemap, or its skip). At "label_WGM:", where every cluster kernel
-lands with its final WorkGroup0/1, every wave writes one 32-byte record to a
-debug buffer and exits:
+(ClusterAIDRemap, or its skip). Right before "label_TDMInitA:", where every
+cluster kernel lands with its final WorkGroup0/1 (and ClusterAIDRemap ends),
+every wave writes one 32-byte record to a debug buffer and exits:
 
   dword 0..3  WorkGroup0, WorkGroup1, WorkGroup2, WaveIdx   (kernel SGPRs, after remap)
   dword 4     s_sendmsg_rtn_b32 135 (MSG_RTN_GET_SE_AID_ID, [31:16] = XCC)
@@ -25,6 +25,20 @@ def fail(msg):
     sys.exit("instrument_aid: " + msg)
 
 
+def dump_point(lines, fail):
+    """Index of label_TDMInitA:, the first line after the WorkGroup mapping, and
+    whether ClusterAIDRemap (which ends right before it) is in the kernel."""
+    tdm = [i for i, ln in enumerate(lines) if ln.strip() == "label_TDMInitA:"]
+    if len(tdm) != 1:
+        fail("expected one label_TDMInitA:, found %d" % len(tdm))
+    remapEnd = [i for i, ln in enumerate(lines) if ln.strip() == "label_ClusterAIDRemapEnd:"]
+    if len(remapEnd) > 1:
+        fail("more than one ClusterAIDRemap")
+    if remapEnd and remapEnd[0] != tdm[0] - 1:
+        fail("label_ClusterAIDRemapEnd: is not right before label_TDMInitA:")
+    return tdm[0], bool(remapEnd)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("src")
@@ -41,19 +55,7 @@ def main():
         if need not in sets:
             fail("sgpr%s missing" % need)
 
-    wgm = [i for i, ln in enumerate(lines) if ln.strip() == "label_WGM:"]
-    if len(wgm) != 1:
-        fail("expected one label_WGM:, found %d" % len(wgm))
-    at = wgm[0] + 1
-    remapEnd = [i for i, ln in enumerate(lines[:at]) if ln.strip() == "label_ClusterAIDRemapEnd:"]
-    if len(remapEnd) > 1:
-        fail("more than one ClusterAIDRemap")
-    if remapEnd:
-        # Between the remap end and label_WGM the cluster path only branches; the
-        # code in between is the non-cluster WGM it skips.
-        branch = lines[remapEnd[0] + 1].split("//")[0].strip()
-        if branch != "s_branch label_WGM":
-            fail("ClusterAIDRemap does not branch straight to label_WGM: %s" % branch)
+    at, remapEnd = dump_point(lines, fail)
 
     shifts = [ln for ln in lines[:at] if "s[sgprKernArgAddress]" in ln and "Shift common args" in ln]
     if len(shifts) != 1 or "0x10" not in shifts[0]:

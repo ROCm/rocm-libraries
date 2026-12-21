@@ -11,14 +11,16 @@ branch runtime records are checked:
   hw       ttmp6 reports the launched cluster shape
   waves    all waves of a workgroup end with the same WorkGroup0/1
   ref      WorkGroup0/1 after the remap equal the reference model below (GSU 1)
-  perm     per problem the remapped workgroups are a permutation of the grid
+  perm     per problem the surviving workgroups end on every real tile exactly
+           once (padded workgroups exit at their remapped position)
   s==r     static and runtime agree on every (problem, WGM, workgroup, wave)
            whose cluster ran on the same XCC in both launches
 
-The reference model follows ClusterAIDRemap instruction by instruction. The
-remap is applied only when ClusterAIDMapping is on, Cs and Ck are powers of 2,
-GSU == 1, the tile grid is whole clusters and Nc % 8 == 0; otherwise the
-workgroup keeps its hardware coordinates.
+The reference model follows ClusterAIDRemap instruction by instruction, with
+the partition's XCC / AID counts the host passes (RCD_NUM_XCC, RCD_NUM_AID;
+default 8 and 2). The remap is applied only when ClusterAIDMapping is on, Cs
+and Ck are powers of 2 and GSU == 1; otherwise the workgroup keeps its hardware
+coordinates.
 """
 import csv
 import json
@@ -45,33 +47,40 @@ def hw_coords(r):
     return (t9 * cs + (t6 & 0xF), (t7 & 0xFFFF) * ck + ((t6 >> 4) & 0xF)), (cs, ck)
 
 
-def ref_remap(r, mt0, mt1, cs, ck):
-    """WorkGroup0/1 after ClusterAIDRemap, or None when not modeled (GSU != 1)."""
+NUM_XCC = int(os.environ.get("RCD_NUM_XCC", 8))
+NUM_AID = int(os.environ.get("RCD_NUM_AID", 2))
+
+
+def xcc_of(r):
+    return (r["aidmsg"] >> 16) & 0xF
+
+
+def ref_remap(r, mt0, mt1, cs, ck, X=NUM_XCC, naid=NUM_AID):
+    """WorkGroup0/1 after ClusterAIDRemap, or None when not modeled (GSU != 1).
+    The result may lie outside the tile grid: that work-group exits in the remap."""
     (wg0, wg1), _ = hw_coords(r)
     if r["GSU"] != 1:
         return None
     pow2 = lambda v: v & (v - 1) == 0
+    if not (pow2(cs) and pow2(ck)):
+        return wg0, wg1
     nwg0, nwg1 = ceil_div(r["M"], mt0), ceil_div(r["N"], mt1)
-    if not (pow2(cs) and pow2(ck)) or nwg0 % cs or nwg1 % ck:
-        return wg0, wg1
-    Cx, Cy = nwg0 // cs, nwg1 // ck
+    Cx, Cy = ceil_div(nwg0, cs), ceil_div(nwg1, ck)
     Nc = Cx * Cy
-    if Nc % 8:
-        return wg0, wg1
-    half = Nc // 2
     cx, cy = wg0 // cs, wg1 // ck
     px, py = wg0 % cs, wg1 % ck
     c = cx + Cx * cy
-    xcc = (r["aidmsg"] >> 16) & 7
-    aid = xcc >> 2
-    l = aid * half + (c // 8) * 4 + (xcc & 3)
-
-    if Cy & 1:
-        splitM = True
-    elif Cx & 1:
-        splitM = False
+    if naid == 2:
+        P = (X + 1) // 2
+        xcc = xcc_of(r)
+        s = (xcc - c) % X
+        f = lambda n: (n // X) * P + min(n % X, P)
+        A, B = f(s + c) - f(s), f(s + Nc) - f(s)
+        l = B + c - A if xcc >= P else A
     else:
-        splitM = nwg0 * mt0 > nwg1 * mt1
+        l, B = c, Nc
+
+    splitM = not (nwg0 * mt0 <= nwg1 * mt1)
     wgm = r["WGM"]
     H = abs(wgm)
     if H <= 1:
@@ -80,16 +89,18 @@ def ref_remap(r, mt0, mt1, cs, ck):
         else:
             ncy, ncx = l // Cx, l % Cx
     else:
-        if splitM:
-            F, S, sS = Cy, Cx // 2, 1
+        F, S, sS = (Cy, Cx, 1) if splitM else (Cx, Cy, 0)
+        q0 = B // F
+        D, Eq = q0 * F, q0 + (1 if B % F else 0)
+        E = Eq * F
+        if l < D:
+            W, off, j = q0, 0, l
+        elif l >= E:
+            W, off, j = S - Eq, Eq, l - E
         else:
-            F, S, sS = Cx, Cy // 2, 0
-        if l >= half:
-            j, off = l - half, S
-        else:
-            j, off = l, 0
+            W, off, j = 1, q0, l - D
         t = (0 if wgm > 0 else 1) ^ sS
-        Lp, Lq = (S, F) if t == 0 else (F, S)
+        Lp, Lq = (W, F) if t == 0 else (F, W)
         R = H * Lq
         b, rr = j // R, j % R
         bH = b * H
@@ -141,7 +152,8 @@ def check(rows, mt0, mt1, cs, ck, waves, problems):
                 firstRef = firstRef or (p, orig, r["wave"], hex(r["aidmsg"]), out, want)
         if gsu == 1:
             remapped += sum(1 for o, n in perWG.items() if o != n)
-            if sorted(perWG.values()) != sorted(perWG):
+            tiles = [(x, y) for x in range(tx) for y in range(ty)]
+            if sorted(perWG.values()) != tiles:
                 permBad += 1
     if refBad:
         errs.append("ref: %d records differ, first %s" % (refBad, firstRef))
@@ -182,8 +194,8 @@ def main():
                 refs.append(refBad)
                 perms.append(permBad)
                 rem.append(remapped)
-            sm = {key(r): ((r["aidmsg"] >> 16) & 7, r["wg0"], r["wg1"]) for r in st}
-            rm = {key(r): ((r["aidmsg"] >> 16) & 7, r["wg0"], r["wg1"]) for r in rt}
+            sm = {key(r): (xcc_of(r), r["wg0"], r["wg1"]) for r in st}
+            rm = {key(r): (xcc_of(r), r["wg0"], r["wg1"]) for r in rt}
             same = [k for k in sm.keys() & rm.keys() if sm[k][0] == rm[k][0]]
             diff = [k for k in same if sm[k] != rm[k]]
             if sm.keys() != rm.keys():

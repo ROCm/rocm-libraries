@@ -16,7 +16,7 @@ import json
 import os
 import sys
 
-from aid_compare import check, hw_coords, key, load, ref_remap
+from aid_compare import check, hw_coords, key, load, ref_remap, xcc_of
 
 METHODS = ("devbuf", "rtbuf", "devgdb", "rtgdb")
 NO_XCC = 0xffffffff
@@ -54,7 +54,7 @@ def main():
                 if r["aidmsg"] == NO_XCC and not skipped:
                     errs.append("%s: no XCC read on a remapped workgroup %s" % (m, key(r)))
                     break
-            data[m] = {key(r): (None if r["aidmsg"] == NO_XCC else (r["aidmsg"] >> 16) & 7,
+            data[m] = {key(r): (None if r["aidmsg"] == NO_XCC else xcc_of(r),
                                 r["wg0"], r["wg1"]) for r in rows}
         compared = []
         if len(data) == len(METHODS):

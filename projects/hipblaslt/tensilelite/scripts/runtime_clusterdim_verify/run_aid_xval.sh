@@ -30,8 +30,8 @@ mkdir -p "$D/co" "$D/csv" "$D/log"
 cp "$SRC/meta.json" "$D/"
 read_summary "$D/meta.json"
 
-# a few problems per shape: each split choice, short and long WGM bands, and the
-# skip paths (Nc = 15, padded tile grid, GSU 2)
+# a few problems per shape: each split choice, short and long WGM bands, Nc = 15,
+# a padded cluster column and the GSU 2 skip path
 problems_xval_aid() {  # mt0 mt1 k cs ck
     local mt0=$1 mt1=$2 k=$3 cs=$4 ck=$5
     echo "$((2*cs*mt0 - 3)),$((4*ck*mt1)),$k,1,1 $((4*cs*mt0 - 3)),$((2*ck*mt1)),$k,1,3" \

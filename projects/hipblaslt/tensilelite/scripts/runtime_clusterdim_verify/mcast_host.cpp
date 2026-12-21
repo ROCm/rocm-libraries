@@ -18,7 +18,8 @@
 // RCD_AID=1 is for instrument_aid.py kernels: a problem may add a 5th field
 // WGM (default 1), the record columns are named for that layout, and padded
 // workgroups exit before the dump, so the expected count is
-// ceil(M/mt0) * ceil(N/mt1) * GSU * waves.
+// ceil(M/mt0) * ceil(N/mt1) * GSU * waves. internalArgs1 then also carries the
+// partition's AID and XCC counts (RCD_NUM_AID, RCD_NUM_XCC; default 2 and 8).
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
@@ -68,6 +69,15 @@ int main(int argc, char** argv)
 
     int  bad = 0;
     bool aid = getenv("RCD_AID") != nullptr;
+    // As ContractionSolution passes them to cluster kernels: AIDs in [31:22], XCCs in [21:16]
+    // (gfx1250 SPX: 8 XCCs on 2 AIDs).
+    uint32_t partBits = 0;
+    if(aid)
+    {
+        const char* x = getenv("RCD_NUM_XCC");
+        const char* n = getenv("RCD_NUM_AID");
+        partBits      = (uint32_t(n ? atoi(n) : 2) << 22) | (uint32_t(x ? atoi(x) : 8) << 16);
+    }
     if(aid)
         printf("M,N,K,GSU,WGM,gridX,gridY,wg0,wg1,wg2,wave,aidmsg,ttmp7,ttmp9,ttmp6\n");
     else
@@ -95,7 +105,7 @@ int main(int argc, char** argv)
         auto put32 = [&](uint32_t off, uint32_t v) { memcpy(args.data() + off, &v, 4); };
         put32(0, 1u);              // Gemm info: 1 gemm, ArgType 0
         put32(4, gsu);             // kernel info0: GSU (StaggerU 0)
-        put32(8, uint32_t(wgm) & 0xffffu); // kernel info1: WGM in [15:0], WGMXCC 0
+        put32(8, (uint32_t(wgm) & 0xffffu) | partBits); // kernel info1: WGM in [15:0]
         put32(12, gridX * gridY);  // numWG
         put32(16, M);              // SizesFree0
         put32(20, N);              // SizesFree1

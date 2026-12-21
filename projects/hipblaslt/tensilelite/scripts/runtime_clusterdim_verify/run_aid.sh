@@ -30,12 +30,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Cluster grids Cx x Cy with Nc % 8 == 0 cover every split choice (Cy odd, Cx odd, both
-# even with M <= N and M > N) and bands longer and shorter than the half; 3x5 clusters
-# (Nc = 15), a padded tile grid and GSU 2 take the skip paths.
+# Cluster grids Cx x Cy cover both split choices (M <= N and M > N), bands longer and
+# shorter than an AID's part, and Nc % 8 != 0 (the AID boundary B inside a line); the
+# tile grid is padded inside the last cluster column. A padded cluster column
+# ((2*cs+1) tiles) is remapped too; GSU 2 takes the skip path.
 problems_aid() {  # mt0 mt1 k cs ck
     local mt0=$1 mt1=$2 k=$3 cs=$4 ck=$5 out=()
-    for g in 2x4 4x2 1x8 8x1 4x4 3x8 8x3 2x12 6x4; do
+    for g in 2x4 4x2 1x8 8x1 4x4 3x8 8x3 2x12 6x4 3x5 5x3 7x2 3x3 1x5; do
         local gx=${g%x*} gy=${g#*x}
         for wgm in 1 2 3 -2 -3 5; do
             out+=("$((gx*cs*mt0 - 3)),$((gy*ck*mt1)),$k,1,$wgm")
