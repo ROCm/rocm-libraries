@@ -40,7 +40,7 @@
  *        (descriptors/hip/conv_bias_act_dw3d_rdna/): matching, scoring, dispatch, and the
  *        function that registers them.
  *
- * The engine serves, on the gfx11 and gfx12 RDNA targets, a depthwise 3-D conv-forward node
+ * The engine serves, on the supported RDNA targets, a depthwise 3-D conv-forward node
  * whose virtual output feeds a pointwise ADD with a per-output-channel bias, whose virtual output
  * feeds a forward activation; or, without the bias, a depthwise 3-D conv-forward node whose
  * virtual output feeds the activation directly. It runs the depthwise 3D kernels of
@@ -288,13 +288,14 @@ public:
         dw3d::addCompileOptions(
             options, launch.problem, launch.geometry, /*hasBias=*/true, /*hasActivation=*/true);
 
-        auto code = buildIngestorKernelCode(
-            _kernelCompiler,
-            _kpackLoader,
-            context,
-            kernel,
-            options,
-            dw3d::kernelSignature(launch.geometry.generic, /*hasBias=*/true, /*hasActivation=*/true));
+        auto code = buildIngestorKernelCode(_kernelCompiler,
+                                            _kpackLoader,
+                                            context,
+                                            kernel,
+                                            options,
+                                            dw3d::kernelSignature(launch.geometry.generic,
+                                                                  /*hasBias=*/true,
+                                                                  /*hasActivation=*/true));
         return makePrepared(std::move(code), launch);
     }
 
@@ -308,7 +309,8 @@ public:
         auto restored = restoreIngestorLaunch<LaunchInputs>(
             inputs,
             std::move(code),
-            dw3d::kernelSignature(launch.geometry.generic, /*hasBias=*/true, /*hasActivation=*/true),
+            dw3d::kernelSignature(
+                launch.geometry.generic, /*hasBias=*/true, /*hasActivation=*/true),
             &readLaunchInputs,
             deviceOrdinal);
         return makePrepared(std::move(restored.code), restored.launch);

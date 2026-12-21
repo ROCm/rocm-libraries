@@ -804,7 +804,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # conv -> bias -> activation sweeps (ConvolutionFwdPointwise/Default and /Variant2), one entry
     # per RDNA arch the product pack ships it for, in the shape of the
     # hipkernel:hip_conv_fwd_fma_igemm_rdna entry above.
-    foreach(_arch IN ITEMS gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153
+    foreach(_arch IN ITEMS gfx1010 gfx1011 gfx1012 gfx1013
+                           gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036
+                           gfx1100 gfx1101 gfx1102 gfx1103
+                           gfx1150 gfx1151 gfx1152 gfx1153 gfx1154
+                           gfx1170 gfx1171 gfx1172
                            gfx1200 gfx1201)
         set(_hkp_hip_conv_fwd_bias_act_dw3d_rdna FALSE)
         if(HIPDNN_ENABLE_KERNEL_INGESTOR)
