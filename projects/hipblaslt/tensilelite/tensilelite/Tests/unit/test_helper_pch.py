@@ -702,7 +702,14 @@ def test_real_compiler_keeps_the_pch_across_a_header_touch_and_rekeys_on_an_edit
     pch = HKP.HelperKernelPch()
     pchPath = pch.get(compiler, ["gfx950"])
     assert pchPath is not None
-    assert f"-idirafter {hip / 'include'}" in HKP._headerSearchPaths(compiler.pchArgs(["gfx950"]))
+    # The driver names the HIP include directory with -idirafter, or with -internal-isystem
+    # since llvm/llvm-project#238058 moved it ahead of the system headers.
+    hipInclude = hip / "include"
+    searchPaths = HKP._headerSearchPaths(compiler.pchArgs(["gfx950"]))
+    assert any(
+        p in (f"-idirafter {hipInclude}", f"-internal-isystem {hipInclude}")
+        for p in searchPaths
+    )
 
     args = (str(tmp_path), ["gfx950"], str(tmp_path / "Kernels.cpp"), str(tmp_path / "k.o"))
     compiler(*args, pch_path=str(pchPath))
