@@ -450,6 +450,8 @@ namespace
         std::vector<void*> bPtrs;
         fillAlphas(alphas, kThreads, kIterations);
         allocateDistinctB(r, kThreads * kIterations, nB, bPtrs);
+        if(HasFailure())
+            return;
         std::vector<std::vector<float>> refs;
         serialReferences(r, chosen, alphas, bPtrs, refs);
         if(HasFailure())
@@ -536,6 +538,8 @@ namespace
         std::vector<void*> bPtrs;
         fillAlphas(alphas, kThreads, kGraphReps);
         allocateDistinctB(r, kThreads * kGraphReps, nB, bPtrs);
+        if(HasFailure())
+            return;
         std::vector<std::vector<float>> refs;
         serialReferences(r, chosen, alphas, bPtrs, refs);
         if(HasFailure())
@@ -653,6 +657,8 @@ namespace
         std::vector<void*> bPtrs;
         fillAlphas(alphas, kThreads, kExtIters);
         allocateDistinctB(r, kThreads * kExtIters, nB, bPtrs);
+        if(HasFailure())
+            return;
         std::vector<std::vector<float>> refs;
         serialReferences(r, chosen, alphas, bPtrs, refs);
         if(HasFailure())
