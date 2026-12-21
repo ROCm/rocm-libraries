@@ -589,7 +589,9 @@ def _by_class(jobs, direction):
     classes: dict[tuple, list] = {}
     for job in jobs:
         i = job.identity
-        if i.direction == direction and _class_of(i):
+        # The NCHW-output twins (aot_jobs._with_out_nchw_twins) are counted by
+        # their own cell table, not as knob-class variants.
+        if i.direction == direction and not i.out_nchw and _class_of(i):
             classes.setdefault(_class_of(i), []).append(job)
     return classes
 
