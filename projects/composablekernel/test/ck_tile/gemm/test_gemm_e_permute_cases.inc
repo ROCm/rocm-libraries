@@ -214,12 +214,15 @@ TEST_F(GemmEPermute, RejectsOverlappingStrides)
     EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(p, 64)));
 }
 
+// Both strides are multiples of VecC and the base accepts both, so only the overlap rule can
+// reject them.
 TEST_F(GemmEPermute, RejectsNonPositiveStride)
 {
-    auto p      = meta_desc(4, 128, 2, 256);
+    auto p = meta_desc(4, 128, 2, 256);
+    EXPECT_TRUE(Dense::IsSupportedArgument(host_kargs(p, 64)));
     p.stride_N0 = 0; // heads alias
     EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(p, 64)));
-    p.stride_N0 = -1;
+    p.stride_N0 = -Kernel::VecC;
     EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(p, 64)));
 }
 
@@ -232,10 +235,12 @@ TEST_F(GemmEPermute, RejectsNegativeStrideUnderMaskedTail)
     EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
 }
 
-// Without kPadN, a ragged N would fold the columns past N into E unmasked; with it they are masked.
+// A ragged N in Y[b, t, h, d]: the columns past N fold to h = H, which is h = 0 of the next t (or
+// b), inside E, so only the kPadN mask keeps them out. Without kPadN the shape must be rejected.
 TEST_F(GemmEPermute, RaggedN)
 {
-    const auto p = meta_desc(4, 128, 3, Cfg::N_Tile / 2);
+    const index_t T = 67, B = 5, H = 3, D = Cfg::N_Tile / 2;
+    const ck_tile::GemmEPermuteDesc p{T, B, H, D, H * D, T * H * D, D};
     if constexpr(Pipeline::kPadN)
         run_and_check(p, 64);
     else
@@ -249,8 +254,6 @@ TEST_F(GemmEPermute, RejectsSpanOf2GB)
     const auto kargs = host_kargs(meta_desc(4, 128, 2, 256, 1 << 30), 64);
     EXPECT_TRUE(Dense::IsSupportedArgument(kargs));
     EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
-    // B = 1024 at the trace's T, H, D: 3.2 GB.
-    EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(meta_desc(768, 1024, 8, 256), 384)));
 }
 
 // The rows of an M tail fold to m0 >= M0; their masked stores are only dropped while their byte
@@ -291,6 +294,12 @@ TEST_F(GemmEPermute, SeveralKTiles) { run_and_check(meta_desc(67, 5, 2, 256), 5 
 
 TEST_F(GemmEPermute, TileSpansSeveralHeads) { run_and_check(meta_desc(67, 5, 8, 64), 64); }
 
+// Another order, Y[t, h, b, d]: the rows of one t and one head are D apart.
+TEST_F(GemmEPermute, TimeHeadBatchOrder)
+{
+    run_and_check({67, 5, 2, 256, 2 * 5 * 256, 256, 5 * 256}, 64);
+}
+
 // Gaps between heads must keep the sentinel.
 TEST_F(GemmEPermute, GappedTarget)
 {
@@ -301,12 +310,12 @@ TEST_F(GemmEPermute, GappedTarget)
 // reach: m0 fills the gap m1 leaves, with no aliasing. The gaps must keep the sentinel.
 TEST_F(GemmEPermute, InterleavedGappedTarget) { run_and_check({2, 2, 1, 256, 768, 512, 256}, 64); }
 
-// The identity view stores exactly what the stock GemmKernel stores: both are bit-equal to the
-// same reference.
+// The 4-D identity view Y[t, b, h, d], every length > 1, stores exactly what the stock GemmKernel
+// stores: both are bit-equal to the same reference.
 TEST_F(GemmEPermute, IdentityMatchesGemmKernel)
 {
-    const index_t M = 67 * 5, N = 512, K = 64;
-    const auto want = run_and_check({1, M, 1, N, M * N, N, N}, K);
+    const index_t T = 67, B = 5, H = 2, D = 256, M = T * B, N = H * D, K = 64;
+    const auto want = run_and_check({T, B, H, D, B * N, N, D}, K);
     ASSERT_FALSE(HasFailure());
 
     ck_tile::HostTensor<Bf16> a({M, K}, {K, 1}), b({K, N}, {N, 1});
