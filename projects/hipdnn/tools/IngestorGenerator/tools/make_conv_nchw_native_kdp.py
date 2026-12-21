@@ -22,7 +22,11 @@ listed. Output, in ``--bundle``'s ``artifacts/`` (the bundle's DVC output: run
   dispatched by the engine's main UDD;
 * ``<bundle>_nchw_native[_<tag>]_split_c_<dtype>.kdp.json``: split-C forward
   instances (also the stride-1 dgrad through the forward kernel), whose
-  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``.
+  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``;
+* ``<bundle>_nchw_native[_<tag>]_<recipe>_<dtype>.kdp.json`` (with ``--tag
+  <recipe>``: ``<bundle>_nchw_native_<recipe>_<dtype>.kdp.json``): the
+  multi-launch ``<recipe>:<label>`` instances (:data:`RECIPE_LAUNCHES`), whose
+  ``sources`` are the recipe's launches, dispatched by ``--recipe-udd``.
 
 ``--tag`` names a catalog of its own (for example the KCYX-filter twins), so a
 second run leaves the other catalogs of the bundle in place.
@@ -68,13 +72,26 @@ NATIVE_SOURCE = "builders/common/convolution_nchw_native.py"
 NATIVE_BUILDER = "build_gfx950_conv_nchw_native_aot"
 SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
 #: Multi-launch recipes (``<recipe>:<label>`` instance ids): their launches in order,
-#: each the builder of that launch ("" = the label's own kernel). None is packaged yet.
-RECIPE_LAUNCHES: dict = {}
+#: each the builder of that launch ("" = the label's own kernel).
+RECIPE_LAUNCHES = {
+    # 1x1 stride-2 forward: Xs = X[:, :, ::2, ::2], then the flat 1x1 stride-1 kernel.
+    "pw": (("subsample", "build_gfx950_conv_nchw_native_aot_subsample2"), ("conv", "")),
+    # 1x1 stride-2 dgrad: the flat 1x1 stride-1 forward kernel, then the scatter into dX.
+    "dpw": (("conv", ""), ("scatter", "build_gfx950_conv_nchw_native_aot_scatter2")),
+}
 #: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
 #: fields of the same name; every other KMD field is matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
 KERNEL_FAMILY_NATIVE_NCHW = 2
 DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad"}
+
+
+def foreign_direction_ok(direction: str, recipe: str, identity) -> bool:
+    """Whether an engine of ``direction`` packages ``identity`` of another cache
+    direction: the dgrad engine runs a forward kernel in its ``dpw:`` recipe."""
+    return (
+        direction == "dgrad" and identity.direction == "direct_fwd" and recipe == "dpw"
+    )
 
 
 #: Fixed metadata of every native instance, where the KMD has the field: placeholder
@@ -270,7 +287,11 @@ def main(argv=None) -> int:
         recipe, label = native.split_recipe(instance_id)
         why = native.nchw_native_label_reason(instance_id)
         identity = KernelIdentity.from_label(label) if why is None else None
-        if why is None and identity.direction != DIRECTIONS[args.direction]:
+        if (
+            why is None
+            and identity.direction != DIRECTIONS[args.direction]
+            and not foreign_direction_ok(args.direction, recipe, identity)
+        ):
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
         if why is None and recipe and recipe not in RECIPE_LAUNCHES:
             why = f"recipe {recipe} has no launch list here"
@@ -459,6 +480,16 @@ def main(argv=None) -> int:
         return path
 
     tag = f"_{args.tag}" if args.tag else ""
+    if args.tag and args.tag in recipes and single:
+        parser.error(
+            f"--tag {args.tag} names the {args.tag}: pack; give its labels alone"
+        )
+
+    def recipe_suffix(recipe, dtype):
+        if args.tag == recipe:
+            return f"_nchw_native_{recipe}_{dtype}"
+        return f"_nchw_native{tag}_{recipe}_{dtype}"
+
     for path in own:
         if (kdp_dir / path).exists():
             (kdp_dir / path).unlink()
@@ -480,7 +511,7 @@ def main(argv=None) -> int:
         )
         for recipe, entries in sorted(recipes.items()):
             write(
-                f"_nchw_native{tag}_{recipe}_{dtype}",
+                recipe_suffix(recipe, dtype),
                 of(entries),
                 recipe_udds[recipe]["id"],
             )
