@@ -362,6 +362,31 @@ INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
                                  ));
 TEST_P(Deterministic, DataTypeConfig) { fmha_bwd_test(GetParam()); }
 
+class BatchNoBiasNoDropout : public TestWithParam<FmhaBwdTestParam>
+{
+};
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaBwd,
+                         BatchNoBiasNoDropout,
+                         Combine(Values(mode_enum::batch),
+                                 HDimValues,
+                                 Values(std::tuple{true, true}, std::tuple{false, false}), // perm
+                                 Values("n"),                     // bias_str
+                                 Values(false),                   // use_dbias
+                                 Values(0.0f),                    // p_drop
+                                 Values(std::tuple{0, 0, false}), // seed/offset/prefs
+                                 Values(std::tuple{2, 4, -1, 256, 256, "0"},
+                                        std::tuple{1, 4, 2, 259, -1, "0"},
+                                        std::tuple{2, 2, -1, 516, 253, "0"},
+                                        std::tuple{1, 2, -1, 900, 258, "2"},
+                                        std::tuple{2, 1, -1, 987, 219, "t:128,30"},
+                                        std::tuple{2, 3, 1, 244, 499, "b:4,35"},
+                                        std::tuple{1, 8, -1, 2048, 2048, "0"},
+                                        std::tuple{1, 8, -1, 2048, 2048, "1"}),
+                                 Values(false) // deterministic
+                                 ));
+TEST_P(BatchNoBiasNoDropout, DataTypeConfig) { fmha_bwd_test(GetParam()); }
+
 // ============================================================================
 // Q/KV Padding Tests - High Priority
 // ============================================================================

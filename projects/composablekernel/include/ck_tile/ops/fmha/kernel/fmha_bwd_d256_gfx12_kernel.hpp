@@ -308,7 +308,7 @@ struct FmhaBwdD256Gfx12
         {
 #if defined(__gfx120__)
             __shared__ __attribute__((aligned(16))) float s_part[kNumWave][2][kQM0][kQN0];
-            __shared__ uint16_t s_ds[kQM0][kQN0 + 8];
+            __shared__ __attribute__((aligned(16))) uint16_t s_ds[kQM0][kQN0 + 8];
 
             const index_t tid     = get_thread_id();
             const index_t w       = tid / 32;
