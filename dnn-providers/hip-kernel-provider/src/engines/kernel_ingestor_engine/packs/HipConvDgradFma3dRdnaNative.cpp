@@ -42,7 +42,7 @@
  *        (descriptors/hip/conv_dgrad_fma_3d_rdna/): matching, scoring, dispatch, and the
  *        function that registers them.
  *
- * The engine serves a graph of exactly one 3-D conv_dgrad node on the gfx11 and gfx12 RDNA
+ * The engine serves a graph of exactly one 3-D conv_dgrad node on the supported RDNA
  * targets: rank 5, packed channels-first or channels-last, FLOAT / HALF / BFLOAT16, any stride,
  * dilation and padding, groups == 1 or at least two dx channels per group. That is the backward
  * data of a 3-D convolution and the forward of a ConvTranspose3d. The problem is read in the
