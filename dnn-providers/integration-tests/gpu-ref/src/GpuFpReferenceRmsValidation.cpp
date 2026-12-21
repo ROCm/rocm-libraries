@@ -4,10 +4,10 @@
 #include <hipdnn-gpu-ref/GpuFpReferenceRmsValidation.hpp>
 
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/logging/Logger.hpp>
-#include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -63,13 +63,9 @@ bool GpuFpReferenceRmsValidation<T>::allClose(
         return true;
     }
 
-    hipdnn_data_sdk::utilities::MigratableMemory<detail::RmsAccumulators> accumulators(1);
-    *accumulators.hostData() = detail::RmsAccumulators{};
-
     detail::RmsValidatorArgs args{};
     args.reference = reference.rawDeviceData();
     args.implementation = implementation.rawDeviceData();
-    args.accumulators = static_cast<detail::RmsAccumulators*>(accumulators.deviceData());
     args.totalElements = totalElements;
     detail::setStridedLayout(args, reference, implementation);
 
@@ -77,10 +73,12 @@ bool GpuFpReferenceRmsValidation<T>::allClose(
     auto& kernel = detail::GpuRefKernelCompiler::instance().getOrCompile(
         "GpuRefValidator.cpp", defines, "validateRms");
 
-    detail::launchValidatorKernel(kernel.function(), totalElements, args);
-
-    accumulators.markDeviceModified();
-    const auto& totals = *accumulators.hostData();
+    const auto totals
+        = detail::launchKernelWithZeroedResult(kernel.function(),
+                                               totalElements,
+                                               args,
+                                               &detail::RmsValidatorArgs::accumulators,
+                                               detail::VALIDATOR_BLOCK_SIZE);
 
     if(totals.nanOrInf != 0)
     {

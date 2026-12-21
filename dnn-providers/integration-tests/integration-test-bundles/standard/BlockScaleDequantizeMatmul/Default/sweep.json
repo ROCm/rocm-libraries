@@ -3768,6 +3768,3872 @@
         "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE4M3E2M1ToFp16.Correctness_5",
         "seed": 1
       }
+    },
+    {
+      "id": "32_256_fp16",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulE2M1ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp16.Correctness_6",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_ad13b2",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulE2M1ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp16.Correctness_7",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_2ab740",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulE2M1ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp16.Correctness_8",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_2ecc18",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              1,
+              32
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              1,
+              32
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              1,
+              32
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulE2M1ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE2M1ToFp16.Correctness_9",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_45c62d",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness/6",
+        "operation": "Smoke/IntegrationGpuMxMatmulE4M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness_6"
+      }
+    },
+    {
+      "id": "32_256_fp16_2e06e0",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness/7",
+        "operation": "Smoke/IntegrationGpuMxMatmulE4M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness_7"
+      }
+    },
+    {
+      "id": "32_256_fp16_82e322",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness/8",
+        "operation": "Smoke/IntegrationGpuMxMatmulE4M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness_8"
+      }
+    },
+    {
+      "id": "32_256_fp16_902ca9",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              1,
+              32
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              1,
+              32
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              1,
+              32
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness/9",
+        "operation": "Smoke/IntegrationGpuMxMatmulE4M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulE4M3ToFp16.Correctness_9"
+      }
+    },
+    {
+      "id": "32_256_fp16_e95af7",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulMixedE4M3E2M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE4M3E2M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_22a37c",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulMixedE4M3E2M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE4M3E2M3ToFp16.Correctness_1",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_c28660",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulMixedE4M3E3M2ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE4M3E3M2ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_81c608",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulMixedE5M2E2M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE5M2E2M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_256_fp16_cdcfff",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              64
+            ],
+            "strides": [
+              64,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              256
+            ],
+            "strides": [
+              256,
+              1
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              256,
+              64
+            ],
+            "strides": [
+              1,
+              256
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              8
+            ],
+            "strides": [
+              8,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              8,
+              64
+            ],
+            "strides": [
+              1,
+              8
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Smoke/IntegrationGpuMxMatmulMixedE5M2E3M2ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Smoke/IntegrationGpuMxMatmulMixedE5M2E3M2ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_bfp16_98145f",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE2M1ToBf16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE2M1ToBf16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_e20cf3",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE2M1ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE2M1ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp32_368377",
+      "values": {
+        "io_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE2M1ToFp32",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE2M1ToFp32.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_bfp16_59bf03",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE2M3ToBf16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE2M3ToBf16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_70c419",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE2M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE2M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp32_55cc46",
+      "values": {
+        "io_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE2M3ToFp32",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE2M3ToFp32.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_bfp16_caf218",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE3M2ToBf16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE3M2ToBf16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_dac8b4",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE3M2ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE3M2ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp32_a76c7a",
+      "values": {
+        "io_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulE3M2ToFp32",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE3M2ToFp32.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_bfp16_af2c9b",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Standard/IntegrationGpuMxMatmulE4M3ToBf16.Correctness/0",
+        "operation": "Standard/IntegrationGpuMxMatmulE4M3ToBf16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE4M3ToBf16.Correctness_0"
+      }
+    },
+    {
+      "id": "32_128_fp16_23c838",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Standard/IntegrationGpuMxMatmulE4M3ToFp16.Correctness/0",
+        "operation": "Standard/IntegrationGpuMxMatmulE4M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE4M3ToFp16.Correctness_0"
+      }
+    },
+    {
+      "id": "32_128_fp32_0af0ba",
+      "values": {
+        "io_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Standard/IntegrationGpuMxMatmulE4M3ToFp32.Correctness/0",
+        "operation": "Standard/IntegrationGpuMxMatmulE4M3ToFp32",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE4M3ToFp32.Correctness_0"
+      }
+    },
+    {
+      "id": "32_128_bfp16_f1d6a8",
+      "values": {
+        "io_data_type": "bfloat16",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "bfloat16"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Standard/IntegrationGpuMxMatmulE5M2ToBf16.Correctness/0",
+        "operation": "Standard/IntegrationGpuMxMatmulE5M2ToBf16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE5M2ToBf16.Correctness_0"
+      }
+    },
+    {
+      "id": "32_128_fp16_7fb35b",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Standard/IntegrationGpuMxMatmulE5M2ToFp16.Correctness/0",
+        "operation": "Standard/IntegrationGpuMxMatmulE5M2ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE5M2ToFp16.Correctness_0"
+      }
+    },
+    {
+      "id": "32_128_fp32_ecfd8b",
+      "values": {
+        "io_data_type": "float",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "Captured from C++ graph test Standard/IntegrationGpuMxMatmulE5M2ToFp32.Correctness/0",
+        "operation": "Standard/IntegrationGpuMxMatmulE5M2ToFp32",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulE5M2ToFp32.Correctness_0"
+      }
+    },
+    {
+      "id": "32_128_fp16_64cfbf",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE2M1E2M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE2M1E2M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_d4b30e",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE2M1E4M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE2M1E4M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_cdcddf",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE2M3E2M1ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE2M3E2M1ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_aab733",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE2M3E3M2ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE2M3E3M2ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_4b18ad",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE2M3E4M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE2M3E4M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_f8907c",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp4_e2m1"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE4M3E2M1ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE4M3E2M1ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_a4fb7f",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE4M3E2M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE4M3E2M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_71205c",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e4m3"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE4M3E3M2ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE4M3E3M2ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_258909",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e2m3"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE5M2E2M3ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE5M2E2M3ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
+    },
+    {
+      "id": "32_128_fp16_cc8807",
+      "values": {
+        "io_data_type": "half",
+        "tensors": [
+          {
+            "uid": 0,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 1,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "float"
+          },
+          {
+            "uid": 2,
+            "dims": [
+              32,
+              32
+            ],
+            "strides": [
+              32,
+              1
+            ],
+            "data_type": "half"
+          },
+          {
+            "uid": 3,
+            "dims": [
+              32,
+              128
+            ],
+            "strides": [
+              128,
+              1
+            ],
+            "data_type": "fp8_e5m2"
+          },
+          {
+            "uid": 4,
+            "dims": [
+              128,
+              32
+            ],
+            "strides": [
+              1,
+              128
+            ],
+            "data_type": "fp6_e3m2"
+          },
+          {
+            "uid": 5,
+            "dims": [
+              32,
+              4
+            ],
+            "strides": [
+              4,
+              1
+            ],
+            "data_type": "fp8_e8m0"
+          },
+          {
+            "uid": 6,
+            "dims": [
+              4,
+              32
+            ],
+            "strides": [
+              1,
+              4
+            ],
+            "data_type": "fp8_e8m0"
+          }
+        ]
+      },
+      "metadata": {
+        "format_version": 1,
+        "generator": "capture-bundles",
+        "generator_version": "1.0.0",
+        "notes": "GPU BlockScaleDequantize reference reads packed FP4/FP6 inputs with element strides; remove once GPU block-scale dequantize handles packed sub-byte inputs.",
+        "operation": "Standard/IntegrationGpuMxMatmulMixedE5M2E3M2ToFp16",
+        "seed": 1,
+        "reference_source": "c++ integration suite: Standard/IntegrationGpuMxMatmulMixedE5M2E3M2ToFp16.Correctness_0",
+        "no_gpu_reference": true
+      }
     }
   ]
 }

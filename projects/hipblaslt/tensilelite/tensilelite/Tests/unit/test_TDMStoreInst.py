@@ -768,6 +768,24 @@ def test_optnll_store_goes_through_the_tdm_block(gp_gfx1250, gfx1250_iim, assemb
   assert bool(optNLL["buffer"]) == (not tdm), optNLL
 
 
+def test_optnll_reuses_global_read_sgprs(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """Both store paths can reuse GlobalReadIncsB for ActivationType before allocating SrdScaleAlphaVec."""
+  sol, asm = _emit_asm(
+    gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 4, 4, 2, 2], DepthU=128,
+    VectorWidthA=2, VectorWidthB=4, LDSSegmentInterleave=1, ClusterDim=[4, 4],
+    TDMStoreInst=True, OptNoLoadLoop=1,
+    ProblemType={"UseBias": 1, "UseScaleAlphaVec": 1, "Activation": True,
+                 "ActivationType": "hipblaslt_all", "SupportUserArgs": True})
+  assert sol.get("Valid") and asm, capsys.readouterr().out
+  opt, ordinary = asm.split("label_OptNLL_End:", 1)
+  assert "label_Summation_End_OptNLL:" in opt
+  # Restoring the SGPR pool after OptNLL must also restore the pending releases for the ordinary path.
+  for path in (opt, ordinary):
+    assert "tensor_store_from_lds" in path
+    release = path.find(".set sgprGlobalReadIncsB, UNDEF")
+    assert 0 <= release < path.find(".set sgprActivationType,")
+
+
 def test_turning_it_on_collapses_only_the_direct_store(gp_gfx1250, gfx1250_iim, assembler, capsys):
   """In a kernel without MultipleBufferSingleKernel, TDMStoreInst replaces the store-width cascade of each beta of the
   direct store with one TDM block: the NonEdge, EdgeN and EdgeM blocks, their labels and the edge checks that branch
@@ -1256,10 +1274,12 @@ def test_mt1_not_a_multiple_of_the_waves(gp_gfx1250, gfx1250_iim, assembler, cap
   min(SizeJ, (wg1+1)*MT1), against which each wave tests its skip, and the staged tile is reserved for the columns of
   the waves that transfer: MacroTile1 rounded up to a multiple of a wave's columns. With MacroTile1 a multiple of the
   waves there is no column bound. MacroTile1 80, where one wave's columns straddle the end of the tile, runs in the
-  tdm_store yamls."""
+  tdm_store yamls. The 32 waves are 1024 threads, which get 128 VGPRs each on gfx1250 (two 1024-VGPR SIMDs per CU, two
+  CUs per WGP): the store batch of the default NumElementsPerBatchStore grows the register pool past that and codegen
+  rejects the workgroup (Occupancy limit), so the batch is capped at 16 elements."""
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 1, 3, 8, 1], TDMStoreInst=tdm,
-                       WorkGroup=[16, 16, 4], DepthU=128)
+                       WorkGroup=[16, 16, 4], DepthU=128, NumElementsPerBatchStore=16)
   assert sol.get("Valid"), capsys.readouterr().out
   waves = sol["NumThreads"] // sol["WavefrontSize"]
   assert sol["MacroTile1"] % waves

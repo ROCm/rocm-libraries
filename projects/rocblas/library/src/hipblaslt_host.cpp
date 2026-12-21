@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -190,17 +190,14 @@ namespace
                            std::complex<double>,
                            std::conditional_t<std::is_same_v<T, int8_t>, int32_t, T>>>;
 
-    /***********************************************************************
-     * Variable template to set scale type to F32 if the data type of BF16 *
-     **********************************************************************/
+    /********************************************************************
+     * hipBLASLt scale type for alpha and beta. gemm_ex stores those    *
+     * scalars in the compute type, and hipBLASLt loads that declared   *
+     * type. The ext API follows the compute type when the scale type   *
+     * is unset; Now expect compute type to match the scalar type       *
+     ********************************************************************/
     template <typename T>
     constexpr auto hipblaslt_scaletype = hipblaslt_datatype<T>;
-
-    template <>
-    constexpr auto hipblaslt_scaletype<rocblas_bfloat16> = HIP_R_32F;
-
-    template <>
-    constexpr auto hipblaslt_scaletype<int8_t> = HIP_R_32I;
 
     rocblas_status convertHipblasStatusToRocblasStatus(hipblasStatus_t status)
     {
@@ -756,7 +753,7 @@ namespace
         set_layout_offset(matD, params.layoutOffsetD);
 
         THROW_IF_HIPBLASLT_ERROR(
-            hipblasLtMatmulDescCreate(&matmulDesc, params.computeType, hipblaslt_scaletype<Ti>));
+            hipblasLtMatmulDescCreate(&matmulDesc, params.computeType, hipblaslt_scaletype<Tc>));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
             matmulDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &params.transA, sizeof(int32_t)));
         THROW_IF_HIPBLASLT_ERROR(hipblasLtMatmulDescSetAttribute(
@@ -864,7 +861,7 @@ struct rocblas_hipblaslt_plan_cache
                           static_cast<size_t>(hipblaslt_datatype<Ti>),
                           static_cast<size_t>(hipblaslt_datatype<To>),
                           static_cast<size_t>(params.computeType),
-                          static_cast<size_t>(hipblaslt_scaletype<Ti>),
+                          static_cast<size_t>(hipblaslt_scaletype<Tc>),
                           params.max_workspace_size};
     }
 
