@@ -5,7 +5,7 @@ Adds two labels that emit nothing:
   rcd_aid_xcc   right after ClusterAIDRemap waits for s_sendmsg_rtn_b32 135, where
                 its destination SGPR holds the raw MSG_RTN_GET_SE_AID_ID value
                 (only in kernels with the remap)
-  rcd_aid_done  right after label_WGM:, where instrument_aid.py dumps
+  rcd_aid_done  right before label_TDMInitA:, where instrument_aid.py dumps
 and checks the .text section is byte-identical with and without them.
 
 Writes <out>.co and <out>.json with
@@ -17,6 +17,7 @@ import json
 import re
 import sys
 
+from instrument_aid import dump_point
 from prep_gdb import LLVM, build, run
 
 NAMES = ("WorkGroup0", "WorkGroup1", "WorkGroup2", "WaveIdx")
@@ -30,14 +31,12 @@ def main():
     text = open(args.src).read()
     lines = text.split("\n")
 
-    wgm = [i for i, ln in enumerate(lines) if ln.strip() == "label_WGM:"]
-    if len(wgm) != 1:
-        sys.exit("prep_gdb_aid: expected one label_WGM:, found %d" % len(wgm))
-    msg = [i for i, ln in enumerate(lines[:wgm[0]]) if ln.strip().startswith("s_sendmsg_rtn_b32")
+    at, _remap = dump_point(lines, lambda m: sys.exit("prep_gdb_aid: " + m))
+    msg = [i for i, ln in enumerate(lines[:at]) if ln.strip().startswith("s_sendmsg_rtn_b32")
            and "MSG_RTN_GET_SE_AID_ID" in ln]
     if len(msg) > 1:
-        sys.exit("prep_gdb_aid: more than one SE_AID_ID read before label_WGM")
-    insert = {wgm[0] + 1: "rcd_aid_done:"}
+        sys.exit("prep_gdb_aid: more than one SE_AID_ID read before the dump point")
+    insert = {at: "rcd_aid_done:"}
     xccSgpr = None
     if msg:
         m = re.match(r"\s*s_sendmsg_rtn_b32 s(\d+), 135\b", lines[msg[0]])
