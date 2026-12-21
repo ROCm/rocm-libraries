@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 
+from kernels.common.conv_direct_nchw_common import NCHW_ARCH_ATOMS
 from kernels.conv.direct_aot_jobs import (
     DirectCaps,
     _caps_of,
@@ -52,8 +53,10 @@ from rocke.core.ir import KernelDef
 
 _ARCH = "gfx950"
 #: Archs whose conv AOT engines package native-NCHW instances. A label is built
-#: for the arch it names (its MFMA atoms and LDS budget are that arch's).
-ARCHES = ("gfx950", "gfx942")
+#: for the arch it names (its MFMA atoms and LDS budget are that arch's): gfx950
+#: and every arch the native-NCHW grids are mapped to (NCHW_ARCH_ATOMS), so an arch
+#: is packaged exactly when its grid is cached.
+ARCHES = ("gfx950", *NCHW_ARCH_ATOMS)
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 

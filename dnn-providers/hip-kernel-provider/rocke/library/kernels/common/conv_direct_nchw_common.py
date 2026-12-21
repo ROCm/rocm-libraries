@@ -80,29 +80,42 @@ ARCH_XCD_CUS = {
     "gfx950": (NUM_XCDS_GFX950, num_cus("gfx950")),
     "gfx942": (NUM_XCDS_GFX942, num_cus("gfx942")),
 }
-#: The families whose knobs carry an MFMA ``atom`` (default 32x32x16).
+#: The families whose knobs carry an MFMA ``atom``.
 _ATOM_FAMILIES = ("direct_nchw_fwd", "direct_nchw_dgrad", "direct_nchw_dgrad_fprop")
+
+
+def _spec_defaults(variant: str) -> dict:
+    """Field defaults of the native-NCHW spec a ``variant`` row builds: the dgrad
+    spec for the dgrad families, the forward spec otherwise (it alone has the
+    persistent-grid fields). Imported here: both spec modules import this one."""
+    from dataclasses import fields
+
+    if variant.startswith("direct_nchw_dgrad"):
+        from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec as spec
+    else:
+        from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec as spec
+    return {f.name: f.default for f in fields(spec)}
 
 
 def nchw_arch_knobs(variant: str, knobs: dict, arch: str) -> dict:
     """``knobs`` of a gfx950 native-NCHW grid row, for ``arch``: its atom
-    (explicit, the spec default 32x32x16 when absent) mapped by
+    (explicit, the spec's default when absent) mapped by
     :data:`NCHW_ARCH_ATOMS`, and a persistent grid sized for the arch's CUs
     (:data:`ARCH_XCD_CUS`). gfx950 rows come back unchanged."""
     if arch == "gfx950":
         return dict(knobs)
     out = dict(knobs)
     if variant in _ATOM_FAMILIES:
-        atom = out.get("atom", "32x32x16")
+        atom = out.get("atom", _spec_defaults(variant)["atom"])
         out["atom"] = NCHW_ARCH_ATOMS[arch].get(atom, atom)
     # A persistent grid of one workgroup per gfx950 CU (the spec default)
     # becomes one per CU of the arch; a row naming another size keeps it.
-    if out.get("persist") and out.get("num_cus", ARCH_XCD_CUS["gfx950"][1]) == (
-        ARCH_XCD_CUS["gfx950"][1]
-    ):
-        xcds, cus = ARCH_XCD_CUS[arch]
-        if out.get("num_xcds", 8) == xcds:
-            out["num_cus"] = cus
+    if out.get("persist"):
+        defaults = _spec_defaults("direct_nchw_fwd")
+        if out.get("num_cus", defaults["num_cus"]) == ARCH_XCD_CUS["gfx950"][1]:
+            xcds, cus = ARCH_XCD_CUS[arch]
+            if out.get("num_xcds", defaults["num_xcds"]) == xcds:
+                out["num_cus"] = cus
     return out
 
 
