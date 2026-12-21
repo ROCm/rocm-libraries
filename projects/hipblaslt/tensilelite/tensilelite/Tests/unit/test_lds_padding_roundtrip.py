@@ -90,6 +90,13 @@ def test_a_and_b_share_one_list():
     assert gfx1250Parameters["LdsBlockSizePerPadA"] is gfx1250Parameters["LdsBlockSizePerPadB"]
 
 
+def test_gfx1251_gets_the_solver_values():
+    # gfx1251 runs the same HasWMMA_V3 LDS-pad solver, so its yaml may name the same values.
+    gfx1251Parameters = validParametersForArch("gfx1251")
+    for name in ("LdsPadA", "LdsPadB", "LdsBlockSizePerPadA", "LdsBlockSizePerPadB"):
+        assert gfx1251Parameters[name] == gfx1250Parameters[name]
+
+
 def test_other_architectures_keep_their_list():
     # The widening is gfx1250's. A yaml for anything else names what it always
     # could, so nothing new reaches a path no one checks.

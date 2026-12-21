@@ -4,7 +4,7 @@
 
 """Run AOTriton's SDPA suite against hipDNN and record one CSV row per case.
 
-    run_aotriton.py [--suite default|forward] [--release N] [--shard I/N] [--fake always-decline]
+    run_aotriton.py [--suite default|forward|adversarial] [--release N] [--shard I/N] [--fake always-decline]
                     [--layout-mode MODE] [--fwd-no-stats] [--packed-gpu] [--kernel-ids]
                     [--all-engines [--pairs]] [--exhaustive]
                     [--out DIR | --arch ARCH --run NAME]
@@ -18,7 +18,7 @@ flushed per row; ``reconcile.py`` adds ``not-run`` rows for whatever never finis
 
 ``--suite default`` is ``test_backward.py`` plus ``test_varlen.py``; ``--suite forward`` is
 ``test_forward.py``, named explicitly because the vendored conftest excludes it from directory
-collection. ``--packed-gpu`` adds a second pass over the ``gpu``-marked cases of
+collection; ``--suite adversarial`` is ``adversarial/``. ``--packed-gpu`` adds a second pass over the ``gpu``-marked cases of
 ``sdpa_conformance/tests``. The default ``--out`` is
 ``./sdpa_conformance_results/<arch>/<run>/shard-<I>of<N>/`` under the working directory.
 ``--nodeids-file`` limits the first pass to the listed node ids (the pinned passes keep their own
@@ -42,7 +42,7 @@ Pass 1 records, per case, the applicable engines in heuristic rank order (``fwd_
 cases it must run) and ``pass.json`` (kind, direction, pins):
 
 * ``fwd/<engine>/`` and ``bwd/<engine>/``: one pytest run per applicable engine that did not
-  serve a case, pinning ``HIPDNN_FWD_ENGINE`` (``test_forward.py`` cases) or ``HIPDNN_BWD_ENGINE``
+  serve a case, pinning ``HIPDNN_FWD_ENGINE`` (``test_forward.py`` and ``test_fwd_*.py`` cases) or ``HIPDNN_BWD_ENGINE``
   (every other case, forward left to the heuristic);
 * ``pair/<fwd>__<bwd>/`` (only with ``--pairs``): backward cases with both pins, every
   stats-capable forward that did not serve the case against every applicable backward;
@@ -148,11 +148,16 @@ UNCHECKED_OPTIONS = ("schema", "hipdnn_prefix")
 # A shard written before the runner recorded its options (no run-options.json) ran --all-engines
 # without --pairs or --exhaustive; read so that such a shard still resumes and reaches completion.py.
 LEGACY_RUN_OPTIONS = {"all_engines": True, "pairs": False, "exhaustive": False}
+SUITE_TARGETS = {
+    "default": layout.FLASH_TESTS,
+    "forward": layout.FLASH_TESTS / contract.FORWARD_TESTS,
+    "adversarial": layout.ADVERSARIAL_TESTS,
+}
 
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--suite", choices=("default", "forward"), default="default")
+    parser.add_argument("--suite", choices=tuple(SUITE_TARGETS), default="default")
     parser.add_argument(
         "--release", type=int, choices=(0, 1, 2, 3), help="exports FOR_RELEASE"
     )
@@ -259,11 +264,7 @@ def resolve_out(args, detected_arch):
 
 
 def passes(args):
-    target = (
-        layout.FLASH_TESTS
-        if args.suite == "default"
-        else layout.FLASH_TESTS / contract.FORWARD_TESTS
-    )
+    target = SUITE_TARGETS[args.suite]
     result = [("suite", [str(target)])]
     if args.packed_gpu:
         result.append(("packed-gpu", ["-m", "gpu", str(layout.PACKED_TESTS)]))
@@ -282,7 +283,7 @@ def _engines(text):
 def engine_work(rows):
     """Pass-2 work from pass-1 rows: ``{(direction, engine): [nodeid, ...]}``.
 
-    A ``test_forward.py`` case is a forward case and reads ``fwd_engines`` / ``fwd``; any other
+    A ``test_forward.py`` or ``test_fwd_*.py`` case is a forward case and reads ``fwd_engines`` / ``fwd``; any other
     case is a backward case and reads ``bwd_engines`` / ``bwd``. Per case, every listed engine
     except the one(s) that served it (a ``crash`` row names the engine in flight in the same
     state column). A ``crash`` in the other direction schedules nothing: the case's forward
@@ -331,7 +332,7 @@ def _counts(text):
 
 def candidate_work(rows):
     """``{(direction, engine): ({nodeid: count}, {nodeid: message})}`` from pass-1 rows: a
-    ``test_forward.py`` case reads ``fwd_candidate``, any other case ``bwd_candidate``.
+    ``test_forward.py`` or ``test_fwd_*.py`` case reads ``fwd_candidate``, any other case ``bwd_candidate``.
     """
     work = {}
     for row in rows:
