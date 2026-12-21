@@ -1,26 +1,69 @@
 .. meta::
-  :description: Migrating from CCCL 2.x to CCCL 3.0 with hipCCL
-  :keywords: hipCCL, hipCUB, rocThrust, rocPRIM, CCCL, migration, CCCL 3.0, legacy API
+  :description: Migrate a project from standalone rocPRIM, hipCUB, and rocThrust and the CCCL 2.x APIs to hipCCL 3.x
+  :keywords: hipCCL, hipCUB, rocThrust, rocPRIM, CCCL, migration, CCCL 3.0, libhipcxx, legacy API
 
 .. _cccl-3.0-migration-guide:
 
-*******************************************
-CCCL 2.x to 3.0 migration guide
-*******************************************
+*********************
+Migrate to hipCCL 3.x
+*********************
 
-In hipCCL 3.x, hipCUB and rocThrust follow CCCL 3.x. Compatibility with CCCL 2.x has been dropped, so code that uses the CCCL 2.x APIs of hipCUB or rocThrust might need changes to build with this release. A small set of deprecated hipCUB and rocPRIM APIs from before CCCL 3.0 remains available by default. See :ref:`cccl-legacy-apis`.
+In ROCm 10.3.0, hipCCL 3.1.0 replaces the standalone rocPRIM, hipCUB, and rocThrust packages. It bundles all three. The move brings two kinds of change:
 
-The changes are described on the migration page of each library. Each page lists the removed macros, the removed functions and classes, and the deprecations with planned removal, with a replacement for each where one exists:
+* **Packaging and include paths.** The three libraries install as one package, with headers under ``install_prefix/include/hipccl``. hipCUB and rocThrust now depend on libhipcxx.
+* **APIs.** hipCUB and rocThrust move from the CCCL 2.x APIs to the CCCL 3.x APIs, and compatibility with CCCL 2.x is dropped. Code that uses APIs removed in CCCL 3.0 needs changes to build.
 
-* :doc:`hipCUB CCCL 3.0.3 updates <hipcub:about/hipCUB-cccl-updates>`
-* :doc:`rocThrust migration to CCCL 3.0.3 <rocthrust:about/rocThrust-cccl-update>`
+A project that links the CMake targets usually only needs the API changes. A project that sets include paths by hand needs both.
+
+Migrate a project
+=================
+
+1. Replace the standalone packages with hipCCL.
+   Remove the ``rocprim``, ``hipcub``, and ``rocthrust`` development packages, then install ``amdrocm-hipccl-dev`` (Debian-based) or ``amdrocm-hipccl-devel`` (RPM-based).
+   See :ref:`install-upgrading`.
+
+2. Make sure libhipcxx 3.4 or later is installed.
+   ``find_package(hipcub)``, ``find_package(rocthrust)``, and ``find_package(hipccl)`` need it, and so do the hipCUB and rocThrust headers.
+   If you build hipCCL from source, see :ref:`hipccl-libhipcxx`.
+
+3. Update include paths.
+   If you link the CMake targets, such as ``hip::hipcub`` or ``roc::rocthrust``, the include paths are set for you.
+   If you set include paths by hand, add ``-Iinstall_prefix/include/hipccl``.
+   hipCUB and rocThrust need it even while the compatibility symlinks are installed.
+   See :ref:`use-hipccl-include-paths`.
+
+4. Build your project and fix the API errors.
+   Each library's CCCL migration page lists the removed macros, functions, and classes, and the deprecations with planned removal, with a replacement for each where one exists:
+
+   * :doc:`hipCUB CCCL updates <hipcub:about/hipCUB-cccl-updates>`
+   * :doc:`rocThrust CCCL updates <rocthrust:about/rocThrust-cccl-update>`
+
+   For rocPRIM, see :ref:`cccl-legacy-apis-rocprim`.
+
+5. Plan to remove your uses of the legacy APIs.
+   A few hipCUB and rocPRIM APIs from before CCCL 3.0 remain available by default, but they're deprecated.
+   See :ref:`cccl-legacy-apis`.
+
+If you can't move to the CCCL 3.x APIs yet
+------------------------------------------
+
+The legacy API option covers only a few hipCUB and rocPRIM APIs.
+rocThrust has no equivalent option.
+
+If your code depends on CCCL 2.x APIs that hipCCL 3.x no longer provides, you can build the ``hipccl2`` layout from source.
+It provides rocPRIM, hipCUB, and rocThrust 4.7.0 with the CCCL 2.8 APIs, and doesn't use libhipcxx.
+``hipccl2`` is a frozen, temporary snapshot and will be removed in a future release.
+Use it only to give yourself time to migrate.
+See :ref:`hipccl-layout`.
 
 .. _cccl-legacy-apis:
 
 Legacy APIs that are still available
 ====================================
 
-By default, hipCCL is configured with ``HIPCCL_USE_LEGACY_API`` set to ``ON``. With this setting, the hipCUB and rocPRIM APIs listed here remain available for backward compatibility. They are deprecated and might be removed in a future release. The hipCUB migration page lists ``hipcub::Equality`` and ``hipcub::Sum`` as removed. hipCCL keeps them as deprecated APIs while this option is ``ON``. The option doesn't affect rocThrust.
+By default, hipCCL is configured with ``HIPCCL_USE_LEGACY_API`` set to ``ON``. With this setting, the hipCUB and rocPRIM APIs listed here remain available for backward compatibility. They are deprecated and might be removed in a future release. The option doesn't affect rocThrust.
+
+``hipcub::Sum`` and ``hipcub::Equality`` were removed in CCCL 3.0, so the hipCUB migration page lists them as removed. hipCCL keeps them as deprecated APIs while this option is ``ON``.
 
 To remove these APIs, configure hipCCL with ``-DHIPCCL_USE_LEGACY_API=OFF``. The setting is recorded in the installed ``hipcub_version.hpp`` and ``rocprim_version.hpp`` headers as ``HIPCUB_USE_LEGACY_API`` and ``ROCPRIM_USE_LEGACY_API``. For more information, see :doc:`Build from source <../install/build>`.
 
@@ -43,6 +86,8 @@ These operators are available when ``HIPCCL_USE_LEGACY_API`` is ``ON``. Each one
      - ``hip::std::plus``
    * - ``hipcub::Equality``
      - ``hip::std::equal_to``
+
+.. _cccl-legacy-apis-rocprim:
 
 rocPRIM
 -------

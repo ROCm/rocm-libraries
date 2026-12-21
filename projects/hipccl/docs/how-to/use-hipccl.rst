@@ -53,6 +53,8 @@ A hipCCL built from source installs to ``/opt/rocm`` by default.
 A packaged ROCm install might use a different prefix.
 If ROCm isn't on your ``CMAKE_PREFIX_PATH``, add it, or point ``hipccl_DIR`` at ``install_prefix/lib/cmake/hipccl``.
 
+.. _use-hipccl-include-paths:
+
 Include paths
 =============
 
@@ -80,6 +82,8 @@ Migrate from standalone packages
 2. Keep your existing ``find_package(rocprim)``, ``find_package(hipcub)``, and ``find_package(rocthrust)`` calls, or replace them with a single ``find_package(hipccl)``.
 3. Remove any hard-coded ``-Iinstall_prefix/include`` that relied on the old flat header locations.
    Use the CMake targets, or ``-Iinstall_prefix/include/hipccl``.
+4. Update code that uses the CCCL 2.x APIs of hipCUB or rocThrust.
+   See :doc:`Migrate to hipCCL 3.x <cccl-3.0-migration-guide>`.
 
 .. note::
 

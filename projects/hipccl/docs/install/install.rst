@@ -128,6 +128,10 @@ The standalone packages aren't removed automatically. To avoid duplicate headers
 
 hipCCL ships each component's CMake package configuration, so ``find_package(rocprim)``, ``find_package(hipcub)``, and ``find_package(rocthrust)`` continue to resolve.
 
+hipCUB and rocThrust in hipCCL 3.x use the CCCL 3.x APIs and require libhipcxx.
+Code written against the standalone packages might need changes.
+See :doc:`Migrate to hipCCL 3.x <../how-to/cccl-3.0-migration-guide>`.
+
 .. _install-nightly:
 
 Install a nightly build

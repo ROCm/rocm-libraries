@@ -13,7 +13,7 @@ The directory contains two build layouts, ``hipccl3`` and ``hipccl2``, and a rou
 
 * ``hipccl3``: The default layout, and the layout under active development. Its copies of rocPRIM, hipCUB, and rocThrust stay in sync with each project's upstream development.
 
-* ``hipccl2``: A frozen compatibility snapshot of rocPRIM, hipCUB, and rocThrust from before the CCCL 3.x alignment. It provides a stable fallback during migration. It's not kept in sync with upstream the way ``hipccl3`` is.
+* ``hipccl2``: A frozen compatibility snapshot of rocPRIM, hipCUB, and rocThrust from before the CCCL 3.x alignment. It provides a stable fallback while you migrate to ``hipccl3``. It's not kept in sync with upstream the way ``hipccl3`` is. For the migration steps, see :ref:`cccl-3.0-migration-guide`.
 
 Which layout to use
 ===================
@@ -47,7 +47,8 @@ The layouts differ as follows.
      - Available
      - Not applicable
 
-Both layouts expose the same CMake options: ``HIPCCL_BUILD_ROCPRIM``, ``HIPCCL_BUILD_HIPCUB``, ``HIPCCL_BUILD_ROCTHRUST``, and ``HIPCCL_BUILD_ALL``.
+Both layouts expose ``HIPCCL_BUILD_ROCPRIM``, ``HIPCCL_BUILD_HIPCUB``, ``HIPCCL_BUILD_ROCTHRUST``, and ``HIPCCL_BUILD_ALL``.
+``HIPCCL_BUILD_LIBHIPCXX`` and ``HIPCCL_USE_LEGACY_API`` exist only in ``hipccl3``.
 Both use the same ``hipccl`` CPack package and the same ``find_package(hipccl)`` entry point.
 
 The layout selector
@@ -74,6 +75,8 @@ All hipCCL headers install under ``install_prefix/include/hipccl/component_name`
 For example, rocPRIM headers install under ``/opt/rocm/include/hipccl/rocprim``, and Thrust headers install under ``/opt/rocm/include/hipccl/thrust``.
 A component doesn't install a ``install_prefix/include/component_name`` path of its own.
 That avoids a collision between hipCCL's bundled copy and a separately installed copy of rocPRIM, hipCUB, or rocThrust that uses the same install prefix.
+The compatibility symlinks described next reinstall the old paths, so remove any standalone rocPRIM, hipCUB, or rocThrust install first.
+See :ref:`install-upgrading`.
 
 ``HIPCCL_INSTALL_LEGACY_HEADER_SYMLINKS`` also installs a compatibility symlink at the old flat location for each built component.
 The default is ``ON``.
