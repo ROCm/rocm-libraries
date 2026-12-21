@@ -768,7 +768,8 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                            hipconv_ws.get(),
                            handle.GetStream());
                        status != hipSuccess)
-                        MIOPEN_THROW_HIP_STATUS(status, "ConvHipConv: wgrad launch failed.");
+                        MIOPEN_THROW_HIP_STATUS(
+                            status, "ConvHipConv: wgrad launch failed: " + plugin->LastError());
                 }
 
                 // hipconv wrote dw as NHWC; hand MIOpen back the NCHW it asked for.
@@ -819,7 +820,8 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                            hipconv_ws.get(),
                            handle.GetStream());
                        status != hipSuccess)
-                        MIOPEN_THROW_HIP_STATUS(status, "ConvHipConv: direct launch failed.");
+                        MIOPEN_THROW_HIP_STATUS(
+                            status, "ConvHipConv: direct launch failed: " + plugin->LastError());
                 }
 
                 if(trans[2].has_value())
