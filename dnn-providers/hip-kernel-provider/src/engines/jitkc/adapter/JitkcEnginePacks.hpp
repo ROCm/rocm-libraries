@@ -22,10 +22,9 @@
  *
  * CMake generates JitkcEnginePacks.inc in the build tree, one
  * `HKP_JITKC_ENGINE_PACK(<Pack>, "<label>")` line per pack in label order; jitkcEnginePacks()
- * reads it. The label is derived from the pack name (jitkc:<pack lower-cased>, or test:<name>
- * for a test-only pack Test<Name>) and reaches the pack's sources as HKP_JITKC_PACK_LABEL; a
- * family pack builds itself with jitkcFamilyPack() (JitkcFamilyPack.hpp). Nothing is checked
- * in, so adding an engine edits no shared file. jitkc ships no engine: a build with no
+ * reads it. The label is derived from the pack name (jitkc:<pack lower-cased>) and reaches the
+ * pack's sources as HKP_JITKC_PACK_LABEL; a family pack builds itself with jitkcFamilyPack()
+ * (JitkcFamilyPack.hpp). Nothing is checked in, so adding an engine edits no shared file. jitkc ships no engine: a build with no
  * hkp_engine.cmake has no pack here.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
