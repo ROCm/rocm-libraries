@@ -49,7 +49,8 @@ TEST_P(GPU_DefaultAllocator_FP32, HostFallbackKeepsPendingHipError)
     const auto pending = hipPeekAtLastError();
     ASSERT_NE(pending, hipSuccess);
 
-    ptr = miopen::allocate_with_host_fallback(size, RefusedDeviceMalloc);
+    auto fail_without_hip_call = [](void**, std::size_t) { return hipErrorOutOfMemory; };
+    ptr                        = miopen::allocate_with_host_fallback(size, fail_without_hip_call);
 
     EXPECT_NE(ptr, nullptr);
     EXPECT_EQ(hipGetLastError(), pending);
