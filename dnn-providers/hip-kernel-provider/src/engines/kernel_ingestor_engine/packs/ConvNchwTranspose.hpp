@@ -899,6 +899,33 @@ inline std::optional<TailSource> wgradFoldTailSource(
     return TailSource{replicas, wgM * wgN, wgM, replicas * wgM * wgN, wgN, bf16};
 }
 
+/// The fp32 partial sums of a split-C fold into a staged NHWC output, as ConvNchwTail reads
+/// them: @p splitBytes of whole [slabs][output elements] fp32 slabs. Served only when
+/// @p staging holds the output (operand 2) as an output copy and the bytes are a whole,
+/// nonzero number of its slabs; nullopt otherwise (the plan keeps its fold and the output's
+/// transpose). The dgrad engine's split-C flex kernels fold through it.
+inline std::optional<TailSource>
+    splitFoldTailSource(const Staging& staging, int64_t splitBytes, bool bf16)
+{
+    const auto* output = staging.find(2);
+    if(output == nullptr || output->input)
+    {
+        return std::nullopt;
+    }
+    const auto& t = output->transpose;
+    const int64_t elems = t.batch * t.rows * t.cols;
+    if(elems < 1 || splitBytes < elems * 4 || splitBytes % (elems * 4) != 0)
+    {
+        return std::nullopt;
+    }
+    return TailSource{splitBytes / (elems * 4),
+                      elems,
+                      std::numeric_limits<int32_t>::max(),
+                      0,
+                      t.rows * t.cols,
+                      bf16};
+}
+
 /// A ConvNchwTail launch's arguments but the pointers, its grid and the operand it writes.
 struct TailPlan
 {

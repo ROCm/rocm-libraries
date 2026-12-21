@@ -2068,7 +2068,6 @@ public:
            && steps.back().step.buffers[2] == dgrad::Buffer::DX && !steps.back().step.views[0]
            && !steps.back().step.views[2])
         {
-            const auto* dxStaged = staged->staging.find(2);
             const dgrad::Workspace* split = nullptr;
             for(const auto& entry : plan->workspaces)
             {
@@ -2077,24 +2076,14 @@ public:
                     split = &entry;
                 }
             }
-            if(dxStaged != nullptr && !dxStaged->input && split != nullptr)
+            const auto source = split == nullptr
+                                    ? std::nullopt
+                                    : conv_nchw::splitFoldTailSource(
+                                          staged->staging, split->bytes, prepared.dtype == "bf16");
+            if(source)
             {
-                const auto& t = dxStaged->transpose;
-                const int64_t elems = t.batch * t.rows * t.cols;
-                if(elems > 0 && split->bytes % (elems * 4) == 0 && split->bytes / (elems * 4) >= 1)
-                {
-                    tail = conv_nchw::prepareTail(_loader,
-                                                  context,
-                                                  E.name,
-                                                  archiveOf(kernel),
-                                                  staged->staging,
-                                                  {split->bytes / (elems * 4),
-                                                   elems,
-                                                   std::numeric_limits<int32_t>::max(),
-                                                   0,
-                                                   t.rows * t.cols,
-                                                   prepared.dtype == "bf16"});
-                }
+                tail = conv_nchw::prepareTail(
+                    _loader, context, E.name, archiveOf(kernel), staged->staging, *source);
             }
         }
         // A flipped filter copy has no launch of its own: the merged prep makes it.
