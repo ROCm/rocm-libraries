@@ -19,6 +19,8 @@ on:
       - "projects/hipblaslt/tensilelite/include/Tensile/SolutionLibrary.hpp"
       - "projects/hipblaslt/tensilelite/include/Tensile/ContractionSolution.hpp"
       - "projects/hipblaslt/tensilelite/src/ContractionSolution.cpp"
+      - "projects/hipblaslt/tensilelite/include/Tensile/KernelArguments/**"
+      - "projects/hipblaslt/tensilelite/src/KernelArguments/**"
       - "projects/hipblaslt/tensilelite/include/Tensile/hip/HipSolutionAdapter.hpp"
       - "projects/hipblaslt/tensilelite/src/hip/HipSolutionAdapter.cpp"
       - "projects/hipblaslt/tensilelite/include/Tensile/AMDGPU.hpp"

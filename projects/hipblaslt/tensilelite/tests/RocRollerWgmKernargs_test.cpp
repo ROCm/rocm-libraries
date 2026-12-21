@@ -12,9 +12,10 @@
 #include <utility>
 
 #include <gtest/gtest.h>
-#include <Tensile/RocRollerWgmKernargs.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerWgmKernargs.hpp>
 
 using namespace TensileLite;
+using namespace TensileLite::RocRoller;
 
 namespace
 {

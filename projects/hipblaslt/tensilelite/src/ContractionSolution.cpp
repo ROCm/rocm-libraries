@@ -26,10 +26,8 @@
 
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerSolution.hpp>
 #include <Tensile/MagicDivision.hpp>
-#include <Tensile/RocRollerStreamKGrid.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
-#include <Tensile/RocRollerWgmKernargs.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
 
 #include <Tensile/hip/HipUtils.hpp>
@@ -659,7 +657,7 @@ namespace TensileLite
         {
             if(!launch.clusterSchedule.enabled || launch.argsVersion != 2
                || (launch.reduction == origami::reduction_t::parallel
-                   && (handwrittenCustomKernel() || problemType.sparse
+                   && (isHandwrittenCustomKernel() || problemType.sparse
                        || problemType.useGradient || sizeMapping.useSubtileImpl)))
                 throw std::runtime_error("Invalid resolved StreamK cluster schedule");
             // In-kernel fixup and whole-block fallbacks require a flag buffer.
@@ -932,7 +930,7 @@ namespace TensileLite
         if(sizeMapping.isPersistentDataParallel())
         {
             const uint32_t itersPerTile = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
-            if(internalArgsSupport.persistentLoopArgsVersion == 1)
+            if(m_persistentLoopArgsVersion == 1)
             {
                 args.template append<uint32_t>("ItersPerTile", itersPerTile);
                 args.template append<uint32_t>("PersistentGrid", launch.grid);
@@ -1103,7 +1101,7 @@ namespace TensileLite
 
                 // Hand-written custom kernels still use totalIters; Tensile-generated
                 // kernels follow the legacy non-custom layout.
-                if(!customKernel.name.empty() && !customKernel.generated)
+                if(isHandwrittenCustomKernel())
                 {
                     args.template append<uint32_t>("totalIters", staticStreamkArgs.totalIters);
                 }
@@ -1895,7 +1893,6 @@ namespace TensileLite
         return result;
     }
 
-    template <bool T_Debug>
     void ContractionSolution::calculateInternalArgs(uint32_t&                           internalArg0,
                                                     uint32_t&                           internalArg1,
                                                     Hardware const*                     hardware,
@@ -1908,7 +1905,8 @@ namespace TensileLite
                                                     size_t                              autoStaggerU,
                                                     size_t                              autoStaggerUStrideShift,
                                                     uint32_t                            autoGsuVal,
-                                                    AdaptiveGemmNTAB                    ntab) const
+                                                    AdaptiveGemmNTAB                    ntab,
+                                                    bool                                debug) const
     {
         uint32_t       gsu                 = param.gsu() > 0 ? param.gsu() : autoGsuVal;
         bool           gsuc                = false; // initialized false
@@ -2091,7 +2089,7 @@ namespace TensileLite
             su           = su | sum;
             internalArg0 = internalArg0 | (su << kInternalArg0StaggerUShift);
         }
-        else if(T_Debug && Debug::Instance().disableStaggerU())
+        else if(debug && Debug::Instance().disableStaggerU())
             std::cout << "solution doesn't support configurable staggerU" << std::endl;
     }
 
@@ -2153,7 +2151,7 @@ namespace TensileLite
 
         uint32_t internalArg0;
         uint32_t internalArg1;
-        calculateInternalArgs<T_Debug>(internalArg0, internalArg1, hardware, param, autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK, autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift, autoGsuVal, ntab);
+        calculateInternalArgs(internalArg0, internalArg1, hardware, param, autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK, autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift, autoGsuVal, ntab, T_Debug);
 
         args.template append<uint32_t>("internalArgs", internalArg0);
 
@@ -2193,21 +2191,21 @@ namespace TensileLite
         if(problem.transposeC01())
             std::swap(tiles.x, tiles.y);
 
-        tiles.x = CeilDivide(tiles.x, customKernel.macrotile.x);
-        tiles.y = CeilDivide(tiles.y, customKernel.macrotile.y);
+        tiles.x = CeilDivide(tiles.x, m_customKernel.macrotile.x);
+        tiles.y = CeilDivide(tiles.y, m_customKernel.macrotile.y);
     }
 
     size_t ContractionSolution::customTilesK(ContractionSolution::Problem const& problem) const
     {
         // std::invalid_argument, so WorkspaceCheck drops the solution instead of
         // failing the whole query.
-        if(customKernel.macrotile.z == 0)
+        if(m_customKernel.macrotile.z == 0)
             throw std::invalid_argument(concatenate(
-                "Custom kernel ", customKernel.name, " splits K but has no macrotile depth"));
+                "Custom kernel ", m_customKernel.name, " splits K but has no macrotile depth"));
         size_t k = 1;
         for(size_t i = 0; i < problem.boundIndices().size(); i++)
             k *= problem.boundSize(i);
-        return CeilDivide<size_t>(k, customKernel.macrotile.z);
+        return CeilDivide<size_t>(k, m_customKernel.macrotile.z);
     }
 
     void ContractionSolution::calculateGrid(dim3&                               workGroupSize,
@@ -2505,7 +2503,7 @@ namespace TensileLite
         // Batch offset support for General Batched GEMM (SupportUserArgs kernels).
         // Appended at the tail, after the dstD/Synchronizer block, to match the
         // kernel signature order (see Signature.py).
-        if(!problemType.groupedGemm && (customKernel.name.empty() || customKernel.generated))
+        if(!problemType.groupedGemm && !isHandwrittenCustomKernel())
         {
             rv.args.append<int64_t>("batchOffsetD", inputs.batchOffsetD);
             rv.args.append<int64_t>("batchOffsetC", inputs.batchOffsetC);
@@ -2641,7 +2639,7 @@ namespace TensileLite
 
         if(mode != cache.value().family)
             throw std::runtime_error(concatenate("Custom kernel ",
-                                                 customKernel.name,
+                                                 m_customKernel.name,
                                                  " mixes StreamK argument families: ",
                                                  toString(cache.value().family),
                                                  " and ",
@@ -2680,24 +2678,70 @@ namespace TensileLite
         return routing;
     }
 
-    template <bool T_Debug>
-    KernelInvocation ContractionSolution::generateCustomCall(Problem const&                  problem,
-                                                             ContractionInputs const&        inputs,
-                                                             Hardware const&                 hardware,
-                                                             PersistentLaunchSettings const& launch,
-                                                             GSUSettings const&              gsuSettings) const
+    dim3 ContractionSolution::getGridSize(CustomKernelLaunchAttributes const& attributes,
+                                          Problem const&                      problem) const
     {
-        validatePersistentLoopArgsVersion();
-        if(usesStreamKSpatialCluster())
-            throw std::runtime_error("StreamK scheduling ABI 2 requires generated argument packing");
-        KernelInvocation rv;
-        rv.isSingleCall = true;
-        rv.args = KernelArguments(T_Debug);
-        rv.args.reserve(1024, 128);
-        rv.kernelName = kernelName;
+        auto extent = [&](CustomGridSize mode) { return getGridExtent(mode, attributes, problem); };
+        auto const& modes = m_customKernel.grid;
+        // Different axes can share an expensive grid mode. Resolve it once per launch.
+        auto const x = extent(modes.x);
+        auto const y = modes.y == modes.x ? x : extent(modes.y);
+        auto const z = modes.z == modes.x ? x : modes.z == modes.y ? y : extent(modes.z);
+        return {x, y, z};
+    }
+
+    size_t ContractionSolution::getGridExtent(CustomGridSize                      mode,
+                                              CustomKernelLaunchAttributes const& attributes,
+                                              Problem const& problem) const
+    {
+        // A split-K factor of 0 is one slice.
+        size_t const gsu = attributes.gsu > 0 ? attributes.gsu : 1;
+
+        switch(mode)
+        {
+        case CustomGridSize::One: return 1;
+        case CustomGridSize::TilesX: return attributes.tiles.x;
+        case CustomGridSize::TilesY: return attributes.tiles.y;
+        case CustomGridSize::Batch: return attributes.tiles.z;
+        case CustomGridSize::TilesXY: return attributes.tiles.x * attributes.tiles.y;
+        case CustomGridSize::TilesXYBatch:
+            return attributes.tiles.x * attributes.tiles.y * attributes.tiles.z;
+        case CustomGridSize::ComputeUnits: return static_cast<size_t>(attributes.computeUnits);
+        case CustomGridSize::TilesXYBatchGSU:
+            return attributes.tiles.x * attributes.tiles.y * attributes.tiles.z * gsu;
+        case CustomGridSize::TilesYGSU: return attributes.tiles.y * gsu;
+        case CustomGridSize::TilesK: return customTilesK(problem);
+        // generateCustomCall is only used for handwritten/external custom kernels;
+        // Tensile-generated kernels are routed to generateSingleCall in solve(). For a
+        // batched handwritten Stream-K custom kernel, the grid is per-batch and must be
+        // expanded by the batch tile count.
+        case CustomGridSize::PersistentWithBatch:
+        case CustomGridSize::StreamKWithBatch: return attributes.launch.grid * attributes.tiles.z;
+        case CustomGridSize::PersistentNoBatch:
+        case CustomGridSize::PersistentGrid:
+        case CustomGridSize::StreamKNoBatch: return attributes.launch.grid;
+        default:
+            throw std::runtime_error(
+                concatenate("Invalid CustomGridSize value: ", static_cast<int>(mode)));
+        }
+    }
+
+    CustomKernelLaunchAttributes
+        ContractionSolution::prepareCustomLaunchAttributes(Problem const&                  problem,
+                                                           Hardware const&                 hardware,
+                                                           PersistentLaunchSettings const& launch,
+                                                           GSUSettings const&              gsuSettings) const
+    {
+        if(m_customKernel.threads.x == 0 || m_customKernel.macrotile.x == 0)
+            throw std::runtime_error(
+                concatenate("Solution ", kernelName, " has uninitialized customKernel metadata"));
+
+        CustomKernelLaunchAttributes attributes;
+        attributes.launch     = launch;
 
         AMDGPU const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware);
-        assert(pAMDGPU);
+        if(pAMDGPU == nullptr)
+            throw std::runtime_error("Custom kernel launch needs AMDGPU hardware");
 
         // A persistent kernel strides by its ComputeUnits kernarg, so it and the
         // ComputeUnits grid must be the same value. Cap it like Tensile's persistent
@@ -2708,104 +2752,24 @@ namespace TensileLite
         if(pAMDGPU->persistentMaxCUs > 0)
             computeUnits = std::min(computeUnits, pAMDGPU->persistentMaxCUs);
         computeUnits = std::max(1, computeUnits);
+        attributes.computeUnits = computeUnits;
 
-        if(customKernel.threads.x == 0 || customKernel.macrotile.x == 0)
-            throw std::runtime_error(
-                concatenate("Solution ", kernelName, " has uninitialized customKernel metadata"));
+        calculateTiles(attributes.tiles, problem);
 
-        // Resolved once, and only for a kernel that reads it: the launch geometry
-        // and the numWGs kernarg are the same value by construction, and so is
-        // the workspace sized from it. The grid itself lives in StreamK.cpp.
-        std::optional<uint32_t> rrSKGridValue;
+        const auto [autoGsu, gsu] = gsuSettings.split;
+        attributes.autoGsu = autoGsu;
+        attributes.gsu = gsu;
+        // Use the same resolved accumulation as the output-conversion launch in solve().
+        attributes.accumulation = gsuSettings.globalAccumulation;
+        attributes.routing = workspaceRouting(attributes.accumulation, gsu, launch);
 
-        auto rrSKGrid = [&]() -> uint32_t {
-            if(!rrSKGridValue)
-                rrSKGridValue = rocRollerStreamKCheckedGrid(problem, hardware);
-            return *rrSKGridValue;
-        };
-        if(usesRocRollerStreamK())
-            rrSKGrid();
+        attributes.workGroupSize = m_customKernel.threads;
+        return attributes;
+    }
 
-        dim3 tiles;
-        calculateTiles(tiles, problem);
-
-        uint32_t autoGsuVal = calculateAutoGSU(problem, &hardware);
-        uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsuVal;
-        const auto resolvedAccumulation = gsuSettings.globalAccumulation;
-
-        rv.workGroupSize.x = customKernel.threads.x;
-        rv.workGroupSize.y = customKernel.threads.y;
-        rv.workGroupSize.z = customKernel.threads.z;
-
-        if constexpr(T_Debug)
-        {
-            std::cout << "Wavefront size: " << pAMDGPU->wavefrontSize << std::endl;
-            std::cout << "Threads: " << customKernel.threads.x << ", " << customKernel.threads.y << ", " << customKernel.threads.z << std::endl;
-            std::cout << "Work group size: " << rv.workGroupSize.x << ", " << rv.workGroupSize.y << ", " << rv.workGroupSize.z << std::endl;
-            std::cout << "Macrotile: " << customKernel.macrotile.x << ", " << customKernel.macrotile.y << ", " << customKernel.macrotile.z << std::endl;
-            std::cout << "Tiles: " << tiles.x << ", " << tiles.y << ", " << tiles.z << std::endl;
-        }
-
-        auto assignGridSize = [&](size_t& dim, CustomGridSize size) {
-            switch(size)
-            {
-                case CustomGridSize::One:
-                    dim = 1;
-                    break;
-                case CustomGridSize::TilesX:
-                    dim = tiles.x;
-                    break;
-                case CustomGridSize::TilesY:
-                    dim = tiles.y;
-                    break;
-                case CustomGridSize::Batch:
-                    dim = tiles.z;
-                    break;
-                case CustomGridSize::TilesXY:
-                    dim = tiles.x * tiles.y;
-                    break;
-                case CustomGridSize::TilesXYBatch:
-                    dim = tiles.x * tiles.y * tiles.z;
-                    break;
-                case CustomGridSize::TilesXYBatchGSU:
-                    dim = tiles.x * tiles.y * tiles.z * (gsu > 0 ? gsu : 1);
-                    break;
-                case CustomGridSize::TilesYGSU:
-                    dim = tiles.y * (gsu > 0 ? gsu : 1);
-                    break;
-                case CustomGridSize::PersistentWithBatch:
-                case CustomGridSize::StreamKWithBatch:
-                    // generateCustomCall is only used for handwritten/external
-                    // custom kernels; Tensile-generated kernels are routed to
-                    // generateSingleCall in solve().  For a batched handwritten
-                    // Stream-K custom kernel, launch.grid is per-batch and must be
-                    // expanded by the batch tile count.
-                    dim = launch.grid * tiles.z;
-                    break;
-                case CustomGridSize::PersistentNoBatch:
-                case CustomGridSize::PersistentGrid:
-                case CustomGridSize::StreamKNoBatch:
-                    dim = launch.grid;
-                    break;
-                case CustomGridSize::ComputeUnits:
-                    dim = static_cast<size_t>(computeUnits);
-                    break;
-                case CustomGridSize::RocRollerStreamKGrid:
-                    dim = static_cast<size_t>(rrSKGrid());
-                    break;
-                case CustomGridSize::TilesK:
-                    dim = customTilesK(problem);
-                    break;
-                default:
-                    throw std::runtime_error(concatenate("Invalid CustomGridSize value: ", static_cast<int>(size)));
-                    break;
-            }
-        };
-
-        assignGridSize(rv.numWorkGroups.x, customKernel.grid.x);
-        assignGridSize(rv.numWorkGroups.y, customKernel.grid.y);
-        assignGridSize(rv.numWorkGroups.z, customKernel.grid.z);
-
+    void ContractionSolution::finalizeCustomLaunchGeometry(
+        CustomKernelLaunchAttributes& attributes) const
+    {
         // A split-K kernel reduces into D only once every GSU slice of a tile has
         // arrived, so a grid sized from tile counts alone would return success with
         // D unwritten. GSU and persistent grids account for the split themselves.
@@ -2823,175 +2787,115 @@ namespace TensileLite
                 return false;
             }
         };
-        if(gsu > 1 && tileCountOnly(customKernel.grid.x) && tileCountOnly(customKernel.grid.y)
-           && tileCountOnly(customKernel.grid.z))
+        if(attributes.gsu > 1 && tileCountOnly(m_customKernel.grid.x)
+           && tileCountOnly(m_customKernel.grid.y) && tileCountOnly(m_customKernel.grid.z))
             throw std::runtime_error(concatenate("Solution ",
                                                  kernelName,
                                                  " runs with GSU ",
-                                                 gsu,
+                                                 attributes.gsu,
                                                  " but its custom-kernel grid [",
-                                                 customKernel.grid.x,
+                                                 m_customKernel.grid.x,
                                                  ", ",
-                                                 customKernel.grid.y,
+                                                 m_customKernel.grid.y,
                                                  ", ",
-                                                 customKernel.grid.z,
+                                                 m_customKernel.grid.z,
                                                  "] launches one GSU slice per tile"));
 
         bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
-        if(internalArgsSupport.persistentLoopArgsVersion == 1 && enableCluster)
+        if(m_persistentLoopArgsVersion == 1 && enableCluster)
         {
             // DataParallel version-1 cluster kernels fold hardware clusters into
             // cluster ranks. Match the generated-kernel launch.
-            const size_t clusters = launch.grid
+            const size_t clusters = attributes.launch.grid
                 / checkedMultiply(sizeMapping.clusterDim.x, sizeMapping.clusterDim.y);
-            rv.numWorkGroups = spatialClusterLaunch(clusters, sizeMapping.clusterDim);
+            attributes.numWorkGroups = spatialClusterLaunch(clusters, sizeMapping.clusterDim);
         }
-        bool hasNumWorkGroupsArg = std::any_of(
-            customKernel.args.begin(), customKernel.args.end(),
-            [](auto const& a) { return a.semantic == CustomArgSemantic::NumWorkGroups; });
-        if(!enableCluster && hasNumWorkGroupsArg && internalArgsSupport.version >= 1)
+        auto& groups = attributes.numWorkGroups;
+        if(!enableCluster && m_hasNumWorkGroupsArg && internalArgsSupport.version >= 1)
         {
-            rv.numWorkGroups.x *= (rv.numWorkGroups.y * rv.numWorkGroups.z);
-            rv.numWorkGroups.y = 1;
-            rv.numWorkGroups.z = 1;
+            groups.x *= groups.y * groups.z;
+            groups.y = 1;
+            groups.z = 1;
         }
 
-        if constexpr(T_Debug)
+        attributes.clusterDim = sizeMapping.clusterDim;
+
+        attributes.numWorkItems = {attributes.workGroupSize.x * groups.x,
+                                   attributes.workGroupSize.y * groups.y,
+                                   attributes.workGroupSize.z * groups.z};
+    }
+
+    KernelInvocation
+        ContractionSolution::buildCustomInvocation(CustomCallRequest const& request) const
+    {
+        auto attributes = prepareCustomLaunchAttributes(
+            request.problem, request.hardware, request.launch, request.gsuSettings);
+        attributes.numWorkGroups = getGridSize(attributes, request.problem);
+        finalizeCustomLaunchGeometry(attributes);
+        LaunchState state(*this, request, attributes);
+        return packCustomCall(request, attributes, state);
+    }
+
+    KernelInvocation ContractionSolution::generateCustomCall(Problem const&                  problem,
+                                                             ContractionInputs const&        inputs,
+                                                             Hardware const&                 hardware,
+                                                             PersistentLaunchSettings const& launch,
+                                                             GSUSettings const&              gsuSettings,
+                                                             bool                            debug) const
+    {
+        validatePersistentLoopArgsVersion();
+        if(usesStreamKSpatialCluster())
+            throw std::runtime_error("StreamK scheduling ABI 2 requires generated argument packing");
+
+        return buildCustomInvocation({problem, inputs, hardware, launch, gsuSettings, debug});
+    }
+
+    KernelInvocation
+        ContractionSolution::packCustomCall(CustomCallRequest const&            request,
+                                            CustomKernelLaunchAttributes const& attributes,
+                                            LaunchState&                        state) const
+    {
+        auto const& problem  = request.problem;
+        auto const& inputs   = request.inputs;
+        auto const& hardware = request.hardware;
+        auto const& launch   = request.launch;
+
+        KernelInvocation rv;
+        rv.isSingleCall = true;
+        rv.args = KernelArguments(request.debug);
+        rv.args.reserve(1024, 128);
+        rv.kernelName = kernelName;
+        rv.workGroupSize = attributes.workGroupSize;
+        rv.numWorkGroups = attributes.numWorkGroups;
+        rv.numWorkItems = attributes.numWorkItems;
+        rv.clusterDim = attributes.clusterDim;
+        rv.sharedMemBytes = 0;
+
+        auto const& tiles = attributes.tiles;
+        auto const computeUnits = attributes.computeUnits;
+        auto const gsu = attributes.gsu;
+        auto const resolvedAccumulation = attributes.accumulation;
+        if(request.debug)
         {
+            if(auto const* pAMDGPU = dynamic_cast<AMDGPU const*>(&hardware))
+                std::cout << "Wavefront size: " << pAMDGPU->wavefrontSize << std::endl;
+            std::cout << "Threads: " << m_customKernel.threads.x << ", " << m_customKernel.threads.y << ", " << m_customKernel.threads.z << std::endl;
+            std::cout << "Work group size: " << rv.workGroupSize.x << ", " << rv.workGroupSize.y << ", " << rv.workGroupSize.z << std::endl;
+            std::cout << "Macrotile: " << m_customKernel.macrotile.x << ", " << m_customKernel.macrotile.y << ", " << m_customKernel.macrotile.z << std::endl;
+            std::cout << "Tiles: " << tiles.x << ", " << tiles.y << ", " << tiles.z << std::endl;
             std::cout << "Num work groups: " << rv.numWorkGroups.x << ", " << rv.numWorkGroups.y << ", " << rv.numWorkGroups.z << std::endl;
         }
 
-        rv.clusterDim = sizeMapping.clusterDim;
-
-        rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
-        rv.numWorkItems.y = rv.workGroupSize.y * rv.numWorkGroups.y;
-        rv.numWorkItems.z = rv.workGroupSize.z * rv.numWorkGroups.z;
-
-        rv.sharedMemBytes = 0;
-
-        auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
-            = calculateAutoWGM(problem, &hardware, launch.grid);
-        auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift] = calculateAutoStaggerU(problem, &hardware, launch.grid, autoWGM);
-        AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, &hardware);
-        uint32_t internalArg0 = 0;
-        uint32_t internalArg1 = 0;
-        calculateInternalArgs<T_Debug>(internalArg0, internalArg1, &hardware, problem.getParams(), autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK, autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift, autoGsuVal, ntab);
-
-        uint32_t debugPattern = 0xDB000001;
-
-        // For multi-buffer GSU and Stream-K parallel reduction, the kernel
-        // writes to the GSU/SK workspace and expects strides derived from
-        // d.sizes() (matching the legacy `strideW_D`/`strideW_C` layout used
-        // in singleCallArgs on develop).  Outside those modes the regular
-        // tensor strides apply.
-        const WorkspaceRouting routing = workspaceRouting(resolvedAccumulation, gsu, launch);
-        const bool         useWSStride = routing.useWsStride;
-        size_t startStrideCD = problemType.useInitialStridesCD ? 0 : 1;
-        const bool usesDataParallelArgsV1 = internalArgsSupport.persistentLoopArgsVersion == 1;
-        const size_t descriptorStrideAB = usesDataParallelArgsV1 && problemType.useInitialStridesAB ? 0 : 1;
-        const size_t descriptorStrideCD = usesDataParallelArgsV1 ? startStrideCD : 1;
-        bool         sparseA = problemType.sparse == 1;
-        bool         sparseB = problemType.sparse == 2;
-        auto const&  descriptorA = sparseA ? problem.compressed() : problem.a();
-        auto const&  descriptorB = sparseB ? problem.compressed() : problem.b();
-
-        // StrideScaleA0/B0 is the row stride of the scale buffer the caller
-        // actually passes. mxsa()/mxsb() describe gfx950's padded layout, so a
-        // caller whose buffer is packed takes the stride from the unpadded
-        // shape. With K=96 and a block of 32, a packed row holds 3 scales and
-        // the stride is 3, while the padded descriptor says 8.
-        //
-        // customKernelMXScaleAIsPacked()/BIsPacked() name that caller, one
-        // operand at a time. hipBLASLt sets it for every MX format except the
-        // pre-swizzled Block_32_UE8M0_32_8_EXT, whose buffer is the padded
-        // gfx950 layout. The TensileLite benchmark client leaves it false when
-        // it allocated the padded buffer. In both cases the descriptor stride
-        // is already the one the kernel must use.
-        // StrideScaleA1/B1, the batch stride, follows the same rule. No shipped
-        // rocRoller kernel reads it, and those kernels run a single batch.
-        auto scaleStrideFor = [&](TensorDescriptor const& scaleDesc,
-                                  TensorDescriptor const& dataDesc,
-                                  bool                    packed,
-                                  size_t                  boundIdx,
-                                  size_t                  mxBlock,
-                                  size_t                  idx) -> size_t {
-            if(!packed)
-                return scaleDesc.strides()[idx];
-            std::vector<size_t> sizes = dataDesc.sizes();
-            if(mxBlock && boundIdx < sizes.size())
-                sizes[boundIdx] = CeilDivide(sizes[boundIdx], mxBlock);
-            size_t stride = 1;
-            for(size_t i = 0; i < idx && i < sizes.size(); i++)
-                stride *= sizes[i];
-            return stride;
-        };
-        void const*  aAddress = sparseA ? inputs.compressed : inputs.a;
-        void const*  bAddress = sparseB ? inputs.compressed : inputs.b;
-
-        const bool pointerArrayBatch
-            = problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY;
-
-        auto wsStrideForIdx = [&](size_t idx) -> size_t {
-            // Mirrors the develop accumulator: stride[startStrideCD] = sizes[0],
-            // and each subsequent stride multiplies in the next size.
-            size_t s = startStrideCD ? problem.d().sizes()[0] : 1;
-            for(size_t i = startStrideCD; i < idx; ++i)
-                s *= problem.d().sizes()[i];
-            return s;
-        };
-
-        if constexpr(T_Debug)
+        if(request.debug)
         {
             std::cout << "Custom call arguments:" << std::endl;
         }
 
         std::optional<StreamK::ArgumentCache> streamK;
 
-        // rocRoller workgroup-mapping kernels read M, N, the macrotile, and
-        // WGM. hipBLASLt supplies DEFAULT_WGM (2). Computed only if a custom
-        // kernel argument asks for one of those semantics.
-        std::optional<RocRollerWgmKernargs> wgmKernargs;
-        auto wgmKernarg = [&]() -> RocRollerWgmKernargs const& {
-            if(!wgmKernargs)
-            {
-                if(problem.problemSizes().size() < 2)
-                    throw std::runtime_error(
-                        "rocRoller WGM kernargs need M and N problem sizes");
-                wgmKernargs = evaluateRocRollerWgmKernargs(
-                    static_cast<int64_t>(problem.problemSizes()[0]),
-                    static_cast<int64_t>(problem.problemSizes()[1]),
-                    customKernel.macrotile.x,
-                    customKernel.macrotile.y,
-                    RocRollerDefaultWgm);
-            }
-            return *wgmKernargs;
-        };
-
-        // rocRoller Stream-K kernels read M, N, K, the macrotile and the grid.
-        // Same memoisation: computed only if a custom kernel argument asks for
-        // one of these semantics.
-        std::optional<RocRollerStreamKKernargs> skKernargs;
-        auto skKernarg = [&]() -> RocRollerStreamKKernargs const& {
-            if(!skKernargs)
-            {
-                if(problem.problemSizes().size() < 3)
-                    throw std::runtime_error(
-                        "rocRoller Stream-K kernargs need M, N and K problem sizes");
-                skKernargs = evaluateRocRollerStreamKKernargs(
-                    static_cast<int64_t>(problem.problemSizes()[0]),
-                    static_cast<int64_t>(problem.problemSizes()[1]),
-                    static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
-                    customKernel.macrotile.x,
-                    customKernel.macrotile.y,
-                    customKernel.macrotile.z,
-                    rrSKGrid());
-            }
-            return *skKernargs;
-        };
-
-        for(auto arg : customKernel.args)
+        for(auto arg : m_customKernel.args)
         {
-            if constexpr(T_Debug)
+            if(request.debug)
             {
                 std::cout << "Type: " << toString(arg.type) << " Semantic: " << toString(arg.semantic) << std::endl;
             }
@@ -3049,131 +2953,133 @@ namespace TensileLite
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideA0:
-                    rv.args.appendCustomType("StrideA0", descriptorA.strides()[descriptorStrideAB], arg.type);
+                    rv.args.appendCustomType("StrideA0", state.descriptorA->strides()[state.descriptorStrideAB], arg.type);
                     break;
                 case CustomArgSemantic::StrideA1:
-                    rv.args.appendCustomType("StrideA1", descriptorA.strides()[descriptorStrideAB + 1], arg.type);
+                    rv.args.appendCustomType("StrideA1", state.descriptorA->strides()[state.descriptorStrideAB + 1], arg.type);
                     break;
                 case CustomArgSemantic::StrideA2:
-                    rv.args.appendCustomType("StrideA2", descriptorA.strides()[descriptorStrideAB + 2], arg.type);
+                    rv.args.appendCustomType("StrideA2", state.descriptorA->strides()[state.descriptorStrideAB + 2], arg.type);
                     break;
                 case CustomArgSemantic::StrideB0:
-                    rv.args.appendCustomType("StrideB0", descriptorB.strides()[descriptorStrideAB], arg.type);
+                    rv.args.appendCustomType("StrideB0", state.descriptorB->strides()[state.descriptorStrideAB], arg.type);
                     break;
                 case CustomArgSemantic::StrideB1:
-                    rv.args.appendCustomType("StrideB1", descriptorB.strides()[descriptorStrideAB + 1], arg.type);
+                    rv.args.appendCustomType("StrideB1", state.descriptorB->strides()[state.descriptorStrideAB + 1], arg.type);
                     break;
                 case CustomArgSemantic::StrideB2:
-                    rv.args.appendCustomType("StrideB2", descriptorB.strides()[descriptorStrideAB + 2], arg.type);
+                    rv.args.appendCustomType("StrideB2", state.descriptorB->strides()[state.descriptorStrideAB + 2], arg.type);
                     break;
                 case CustomArgSemantic::StrideC0:
                     rv.args.appendCustomType("StrideC0",
-                        useWSStride ? wsStrideForIdx(1) : problem.c().strides()[descriptorStrideCD],
+                        state.routing.useWsStride ? state.wsStride(1) : problem.c().strides()[state.descriptorStrideCD],
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideC1:
                     rv.args.appendCustomType("StrideC1",
-                        useWSStride ? wsStrideForIdx(2) : problem.c().strides()[descriptorStrideCD + 1],
+                        state.routing.useWsStride ? state.wsStride(2) : problem.c().strides()[state.descriptorStrideCD + 1],
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideC2:
                     rv.args.appendCustomType("StrideC2",
-                        useWSStride ? wsStrideForIdx(3) : problem.c().strides()[descriptorStrideCD + 2],
+                        state.routing.useWsStride ? state.wsStride(3) : problem.c().strides()[state.descriptorStrideCD + 2],
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideD0:
                     rv.args.appendCustomType("StrideD0",
-                        useWSStride ? wsStrideForIdx(1) : problem.d().strides()[descriptorStrideCD],
+                        state.routing.useWsStride ? state.wsStride(1) : problem.d().strides()[state.descriptorStrideCD],
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideD1:
                     rv.args.appendCustomType("StrideD1",
-                        useWSStride ? wsStrideForIdx(2) : problem.d().strides()[descriptorStrideCD + 1],
+                        state.routing.useWsStride ? state.wsStride(2) : problem.d().strides()[state.descriptorStrideCD + 1],
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideD2:
                     rv.args.appendCustomType("StrideD2",
-                        useWSStride ? wsStrideForIdx(3) : problem.d().strides()[descriptorStrideCD + 2],
+                        state.routing.useWsStride ? state.wsStride(3) : problem.d().strides()[state.descriptorStrideCD + 2],
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideE0:
-                    rv.args.appendCustomType("StrideE0", problem.tensor(ContractionProblemGemm::TENSOR::E).strides()[descriptorStrideCD], arg.type);
+                    rv.args.appendCustomType("StrideE0", problem.tensor(ContractionProblemGemm::TENSOR::E).strides()[state.descriptorStrideCD], arg.type);
                     break;
                 case CustomArgSemantic::StrideE1:
-                    rv.args.appendCustomType("StrideE1", problem.tensor(ContractionProblemGemm::TENSOR::E).strides()[descriptorStrideCD + 1], arg.type);
+                    rv.args.appendCustomType("StrideE1", problem.tensor(ContractionProblemGemm::TENSOR::E).strides()[state.descriptorStrideCD + 1], arg.type);
                     break;
                 case CustomArgSemantic::StrideE2:
-                    rv.args.appendCustomType("StrideE2", problem.tensor(ContractionProblemGemm::TENSOR::E).strides().at(descriptorStrideCD + 2), arg.type);
+                    rv.args.appendCustomType("StrideE2", problem.tensor(ContractionProblemGemm::TENSOR::E).strides().at(state.descriptorStrideCD + 2), arg.type);
                     break;
                 case CustomArgSemantic::StrideScaleA0:
                 {
-                    size_t scaleStride = scaleStrideFor(problem.mxsa(),
-                                                        problem.a(),
-                                                        problem.customKernelMXScaleAIsPacked(),
-                                                        problem.boundIndices()[0].a,
-                                                        problem.mxBlockA(),
-                                                        descriptorStrideAB);
+                    size_t scaleStride
+                        = LaunchState::scaleStride(problem.mxsa(),
+                                                   problem.a(),
+                                                   problem.customKernelMXScaleAIsPacked(),
+                                                   problem.boundIndices()[0].a,
+                                                   problem.mxBlockA(),
+                                                   state.descriptorStrideAB);
                     rv.args.appendCustomType("StrideScaleA0", scaleStride, arg.type);
                     break;
                 }
                 case CustomArgSemantic::StrideScaleA1:
                 {
                     size_t batchStride = problem.customKernelMXScaleAIsPacked()
-                        ? scaleStrideFor(problem.mxsa(),
-                                         problem.a(),
-                                         true,
-                                         problem.boundIndices()[0].a,
-                                         problem.mxBlockA(),
-                                         descriptorStrideAB + 1)
-                        : (usesDataParallelArgsV1
-                               ? problem.mxsa().strides()[descriptorStrideAB + 1]
+                        ? LaunchState::scaleStride(problem.mxsa(),
+                                                   problem.a(),
+                                                   true,
+                                                   problem.boundIndices()[0].a,
+                                                   problem.mxBlockA(),
+                                                   state.descriptorStrideAB + 1)
+                        : (state.usesDataParallelArgsV1
+                               ? problem.mxsa().strides()[state.descriptorStrideAB + 1]
                                : preSwizzledScaleBatchStride(problem.mxsa(), "StrideScaleA1"));
                     rv.args.appendCustomType("StrideScaleA1", batchStride, arg.type);
                     break;
                 }
                 case CustomArgSemantic::StrideScaleB0:
                 {
-                    size_t scaleStride = scaleStrideFor(problem.mxsb(),
-                                                        problem.b(),
-                                                        problem.customKernelMXScaleBIsPacked(),
-                                                        problem.boundIndices()[0].b,
-                                                        problem.mxBlockB(),
-                                                        descriptorStrideAB);
+                    size_t scaleStride
+                        = LaunchState::scaleStride(problem.mxsb(),
+                                                   problem.b(),
+                                                   problem.customKernelMXScaleBIsPacked(),
+                                                   problem.boundIndices()[0].b,
+                                                   problem.mxBlockB(),
+                                                   state.descriptorStrideAB);
                     rv.args.appendCustomType("StrideScaleB0", scaleStride, arg.type);
                     break;
                 }
                 case CustomArgSemantic::StrideScaleB1:
                 {
                     size_t batchStride = problem.customKernelMXScaleBIsPacked()
-                        ? scaleStrideFor(problem.mxsb(),
-                                         problem.b(),
-                                         true,
-                                         problem.boundIndices()[0].b,
-                                         problem.mxBlockB(),
-                                         descriptorStrideAB + 1)
-                        : (usesDataParallelArgsV1
-                               ? problem.mxsb().strides()[descriptorStrideAB + 1]
+                        ? LaunchState::scaleStride(problem.mxsb(),
+                                                   problem.b(),
+                                                   true,
+                                                   problem.boundIndices()[0].b,
+                                                   problem.mxBlockB(),
+                                                   state.descriptorStrideAB + 1)
+                        : (state.usesDataParallelArgsV1
+                               ? problem.mxsb().strides()[state.descriptorStrideAB + 1]
                                : preSwizzledScaleBatchStride(problem.mxsb(), "StrideScaleB1"));
                     rv.args.appendCustomType("StrideScaleB1", batchStride, arg.type);
                     break;
                 }
                 case CustomArgSemantic::StrideScaleA2:
-                    rv.args.appendCustomType("StrideScaleA2", problem.mxsa().strides().at(descriptorStrideAB + 2), arg.type);
+                    rv.args.appendCustomType("StrideScaleA2", problem.mxsa().strides().at(state.descriptorStrideAB + 2), arg.type);
                     break;
                 case CustomArgSemantic::StrideScaleB2:
-                    rv.args.appendCustomType("StrideScaleB2", problem.mxsb().strides().at(descriptorStrideAB + 2), arg.type);
+                    rv.args.appendCustomType("StrideScaleB2", problem.mxsb().strides().at(state.descriptorStrideAB + 2), arg.type);
                     break;
                 // Computed in integers: a float product rounds to 24 bits and corrupts large strides.
                 case CustomArgSemantic::StrideA0Bytes:
                     rv.args.appendCustomType("StrideA0Bytes",
-                        checkedByteStride(multiplyElementSize(descriptorA.strides()[1], descriptorA.elementBytes()),
+                        checkedByteStride(multiplyElementSize(state.descriptorA->strides()[1], state.descriptorA->elementBytes()),
                                           arg.type,
                                           "StrideA0Bytes"),
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideB0Bytes:
                     rv.args.appendCustomType("StrideB0Bytes",
-                        checkedByteStride(multiplyElementSize(descriptorB.strides()[1], descriptorB.elementBytes()),
+                        checkedByteStride(multiplyElementSize(state.descriptorB->strides()[1], state.descriptorB->elementBytes()),
                                           arg.type,
                                           "StrideB0Bytes"),
                         arg.type);
@@ -3193,13 +3099,13 @@ namespace TensileLite
                         arg.type);
                     break;
                 case CustomArgSemantic::StrideMetadata0:
-                    rv.args.appendCustomType("StrideMetadata0", problem.metadata().strides()[descriptorStrideAB], arg.type);
+                    rv.args.appendCustomType("StrideMetadata0", problem.metadata().strides()[state.descriptorStrideAB], arg.type);
                     break;
                 case CustomArgSemantic::StrideMetadata1:
-                    rv.args.appendCustomType("StrideMetadata1", problem.metadata().strides()[descriptorStrideAB + 1], arg.type);
+                    rv.args.appendCustomType("StrideMetadata1", problem.metadata().strides()[state.descriptorStrideAB + 1], arg.type);
                     break;
                 case CustomArgSemantic::StrideMetadata2:
-                    rv.args.appendCustomType("StrideMetadata2", problem.metadata().strides().at(descriptorStrideAB + 2), arg.type);
+                    rv.args.appendCustomType("StrideMetadata2", problem.metadata().strides().at(state.descriptorStrideAB + 2), arg.type);
                     break;
                 case CustomArgSemantic::StrideCK:
                 {
@@ -3218,7 +3124,7 @@ namespace TensileLite
                     rv.args.append("alpha", inputs.alpha, problem.alphaType());
                     break;
                 case CustomArgSemantic::Beta:
-                    if(internalArgsSupport.persistentLoopArgsVersion == 1 && !problemType.useBeta)
+                    if(m_persistentLoopArgsVersion == 1 && !problemType.useBeta)
                         rv.args.append("beta", 0.0f, problem.betaType());
                     else
                         rv.args.append("beta", inputs.beta, problem.betaType());
@@ -3258,48 +3164,47 @@ namespace TensileLite
                     rv.args.appendCustomType("ConstantOne", 1, arg.type);
                     break;
                 case CustomArgSemantic::DebugPattern:
-                    rv.args.template append<uint32_t>("DebugPattern", debugPattern);
-                    ++debugPattern;
+                    rv.args.template append<uint32_t>("DebugPattern", state.nextDebugPattern());
                     break;
 
                 // ---- Pointer args ----
                 case CustomArgSemantic::AddressA:
                     rv.args.template append<void const*>(
                         "AddressA",
-                        usesDataParallelArgsV1
-                            ? (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchA)
+                        state.usesDataParallelArgsV1
+                            ? (!problemType.stridedBatched || (state.pointerArrayBatch && inputs.batchA)
                                    ? static_cast<void const*>(inputs.batchA)
-                                   : aAddress)
-                            : aAddress);
+                                   : state.aAddress)
+                            : state.aAddress);
                     break;
                 case CustomArgSemantic::AddressB:
                     rv.args.template append<void const*>(
                         "AddressB",
-                        usesDataParallelArgsV1
-                            ? (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchB)
+                        state.usesDataParallelArgsV1
+                            ? (!problemType.stridedBatched || (state.pointerArrayBatch && inputs.batchB)
                                    ? static_cast<void const*>(inputs.batchB)
-                                   : bAddress)
-                            : bAddress);
+                                   : state.bAddress)
+                            : state.bAddress);
                     break;
                 case CustomArgSemantic::AddressC:
                 {
-                    if(routing.useWsC)
+                    if(state.routing.useWsC)
                         rv.args.template append<void const*>("AddressC", inputs.ws);
                     else
                         rv.args.template append<void const*>(
                             "AddressC",
-                            usesDataParallelArgsV1 && (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchC))
+                            state.usesDataParallelArgsV1 && (!problemType.stridedBatched || (state.pointerArrayBatch && inputs.batchC))
                                 ? static_cast<void const*>(inputs.batchC) : inputs.c);
                     break;
                 }
                 case CustomArgSemantic::AddressD:
                 {
-                    if(routing.useWsD)
+                    if(state.routing.useWsD)
                         rv.args.template append<void const*>("AddressD", inputs.ws);
                     else
                         rv.args.template append<void const*>(
                             "AddressD",
-                            usesDataParallelArgsV1 && (!problemType.stridedBatched || (pointerArrayBatch && inputs.batchD))
+                            state.usesDataParallelArgsV1 && (!problemType.stridedBatched || (state.pointerArrayBatch && inputs.batchD))
                                 ? static_cast<void const*>(inputs.batchD) : inputs.d);
                     break;
                 }
@@ -3359,7 +3264,7 @@ namespace TensileLite
                     else
                         rv.args.template append<void const*>(
                             "AddressBias",
-                            usesDataParallelArgsV1 && !problemType.stridedBatched
+                            state.usesDataParallelArgsV1 && !problemType.stridedBatched
                                 ? static_cast<void const*>(inputs.batchBias) : inputs.bias);
                     break;
                 case CustomArgSemantic::AddressGateResidual:
@@ -3380,7 +3285,7 @@ namespace TensileLite
                 case CustomArgSemantic::StrideGate1:
                 case CustomArgSemantic::StrideGate2:
                 {
-                    auto index = startStrideCD + static_cast<size_t>(arg.semantic)
+                    auto index = state.startStrideCD + static_cast<size_t>(arg.semantic)
                                  - static_cast<size_t>(CustomArgSemantic::StrideGate0);
                     auto const& gate = problem.tensor(ContractionProblemGemm::TENSOR::GATE_RESIDUAL);
                     rv.args.template append<uint32_t>(toString(arg.semantic),
@@ -3431,16 +3336,16 @@ namespace TensileLite
                     rv.args.appendCustomType("GemmCount", 1, arg.type);
                     break;
                 case CustomArgSemantic::InternalArgs:
-                    rv.args.appendCustomType("InternalArgs", internalArg0, arg.type);
+                    rv.args.appendCustomType("InternalArgs", state.internalArg0, arg.type);
                     break;
                 case CustomArgSemantic::InternalArgs1:
-                    rv.args.appendCustomType("InternalArgs1", internalArg1, arg.type);
+                    rv.args.appendCustomType("InternalArgs1", state.internalArg1, arg.type);
                     break;
                 case CustomArgSemantic::TensileInternalArg0:
-                    rv.args.appendCustomType("TensileInternalArg0", internalArg0, arg.type);
+                    rv.args.appendCustomType("TensileInternalArg0", state.internalArg0, arg.type);
                     break;
                 case CustomArgSemantic::TensileInternalArg1:
-                    rv.args.appendCustomType("TensileInternalArg1", internalArg1, arg.type);
+                    rv.args.appendCustomType("TensileInternalArg1", state.internalArg1, arg.type);
                     break;
                 case CustomArgSemantic::NumWorkGroups:
                     rv.args.appendCustomType("NumWorkGroups", getNumWorkGroups(rv), arg.type);
@@ -3651,88 +3556,11 @@ namespace TensileLite
                     break;
                 }
 
-                // rocRoller workgroup mapping. libdivide branchfree magics of
-                // the WGM integer, numTilesN, the tail, and the main block,
-                // plus the two signed quotients. Not Tensile's magicNumberAlg1/2().
-                case CustomArgSemantic::RR_WorkgroupMapping:
-                    rv.args.appendCustomType("RR_WorkgroupMapping", wgmKernarg().workgroupMapping, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicMultipleWgm:
-                    rv.args.appendCustomType("RR_MagicMultipleWgm", wgmKernarg().magicMultipleWgm, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicShiftAndSignWgm:
-                    rv.args.appendCustomType("RR_MagicShiftAndSignWgm", wgmKernarg().magicShiftAndSignWgm, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicMultipleNumTilesN:
-                    rv.args.appendCustomType("RR_MagicMultipleNumTilesN", wgmKernarg().magicMultipleNumTilesN, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicShiftAndSignNumTilesN:
-                    rv.args.appendCustomType("RR_MagicShiftAndSignNumTilesN", wgmKernarg().magicShiftAndSignNumTilesN, arg.type);
-                    break;
-                case CustomArgSemantic::RR_QuotientTilesMByWgm:
-                    rv.args.appendCustomType("RR_QuotientTilesMByWgm", wgmKernarg().quotientTilesMByWgm, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicMultipleWgmTail:
-                    rv.args.appendCustomType("RR_MagicMultipleWgmTail", wgmKernarg().magicMultipleWgmTail, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicShiftAndSignWgmTail:
-                    rv.args.appendCustomType("RR_MagicShiftAndSignWgmTail", wgmKernarg().magicShiftAndSignWgmTail, arg.type);
-                    break;
-                case CustomArgSemantic::RR_QuotientTilesByBlock:
-                    rv.args.appendCustomType("RR_QuotientTilesByBlock", wgmKernarg().quotientTilesByBlock, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicMultipleWgmMainBlock:
-                    rv.args.appendCustomType("RR_MagicMultipleWgmMainBlock", wgmKernarg().magicMultipleWgmMainBlock, arg.type);
-                    break;
-                case CustomArgSemantic::RR_MagicShiftAndSignWgmMainBlock:
-                    rv.args.appendCustomType("RR_MagicShiftAndSignWgmMainBlock", wgmKernarg().magicShiftAndSignWgmMainBlock, arg.type);
-                    break;
-                // ceil(size / tile) as int64. A 32-bit declaration would truncate.
-                case CustomArgSemantic::RR_NumTilesM:
-                    if(arg.type != CustomArgType::int64)
-                        throw std::runtime_error("RR_NumTilesM needs an int64 kernel argument");
-                    rv.args.appendCustomType("RR_NumTilesM", wgmKernarg().numTilesM, arg.type);
-                    break;
-                case CustomArgSemantic::RR_NumTilesN:
-                    if(arg.type != CustomArgType::int64)
-                        throw std::runtime_error("RR_NumTilesN needs an int64 kernel argument");
-                    rv.args.appendCustomType("RR_NumTilesN", wgmKernarg().numTilesN, arg.type);
-                    break;
-
-                // rocRoller Stream-K. The work decomposition is hoisted into
-                // kernargs; see RocRollerStreamKKernargs.hpp.
-                case CustomArgSemantic::RR_SKNumTilesN:
-                    rv.args.appendCustomType("RR_SKNumTilesN", skKernarg().numTilesN, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKNumWGs:
-                    rv.args.appendCustomType("RR_SKNumWGs", skKernarg().numWGs, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKNumSKTiles:
-                    rv.args.appendCustomType("RR_SKNumSKTiles", skKernarg().numSKTiles, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKNumSKTilesPerWG:
-                    rv.args.appendCustomType("RR_SKNumSKTilesPerWG", skKernarg().numSKTilesPerWG, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKNumDPTiles:
-                    rv.args.appendCustomType("RR_SKNumDPTiles", skKernarg().numDPTiles, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKNumDPTilesPerWG:
-                    rv.args.appendCustomType("RR_SKNumDPTilesPerWG", skKernarg().numDPTilesPerWG, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKMagicMultipleIters:
-                    rv.args.appendCustomType("RR_SKMagicMultipleIters", skKernarg().magicMultipleIters, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKMagicShiftsIters:
-                    rv.args.appendCustomType("RR_SKMagicShiftsIters", skKernarg().magicShiftsIters, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
-                    rv.args.appendCustomType("RR_SKMagicMultipleNumTilesN", skKernarg().magicMultipleNumTilesN, arg.type);
-                    break;
-                case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
-                    rv.args.appendCustomType("RR_SKMagicShiftsNumTilesN", skKernarg().magicShiftsNumTilesN, arg.type);
-                    break;
                 default:
-                    throw std::runtime_error(concatenate("Invalid kernel argument type: ", arg));
+                    if(!state.append(rv.args, arg))
+                        throw std::runtime_error(
+                            concatenate("Invalid kernel argument type: ", arg));
+                    break;
             }
 
             if(arg.padding > 0)
@@ -4414,8 +4242,7 @@ namespace TensileLite
         }
         // Adding the batchmode kernel argument for post GSU kernel to determine
         // how to index the batch dimension in Strided Batch versus General Batched.
-        if(problemType.groupedGemm == false
-           && (customKernel.name.empty() || customKernel.generated))
+        if(problemType.groupedGemm == false && !isHandwrittenCustomKernel())
         {
             ContractionProblemGemm::BATCHMODE batchMode = problem.batchMode();
             args.template append<uint32_t>("batchMode", static_cast<uint32_t>(batchMode));
@@ -5114,7 +4941,7 @@ namespace TensileLite
     void ContractionSolution::validatePersistentLoopArgsVersion() const
     {
         sizeMapping.validateExecutionPolicy();
-        const int version = internalArgsSupport.persistentLoopArgsVersion;
+        const int version = m_persistentLoopArgsVersion;
         const int outerVersion = internalArgsSupport.version;
         if(outerVersion < 0 || outerVersion > 3)
             throw std::runtime_error("Unsupported kernel argument protocol version");
@@ -5129,86 +4956,195 @@ namespace TensileLite
 
     void ContractionSolution::validateStreamKClusterDescriptor() const
     {
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
             throw std::runtime_error("External custom kernels do not support StreamK scheduling ABI 2");
     }
 
-    void ContractionSolution::validatePersistentLoopArgs() const
+    static void validateStreamKClusterShape(SizeMapping const& sizeMapping)
+    {
+        const auto& c = sizeMapping.clusterDim;
+        const bool supportedShape = c.z == 1 && c.x > 0 && c.x < 16
+            && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
+            && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
+        if(!sizeMapping.isStreamK() || !sizeMapping.hasStaticAssignment()
+           || sizeMapping.streamKAtomic || sizeMapping.prefetchAcrossPersistent
+           || !supportedShape)
+            throw std::runtime_error("StreamK cluster multicast requires static non-atomic scheduling, a supported spatial cluster, and PAP off");
+    }
+
+    void ContractionSolution::validateKernelArgumentDescriptor() const
     {
         validatePersistentLoopArgsVersion();
-        const int version = internalArgsSupport.persistentLoopArgsVersion;
-        if(usesStreamKSpatialCluster())
-        {
-            const auto& c = sizeMapping.clusterDim;
-            const bool supportedShape = c.z == 1 && c.x > 0 && c.x < 16
-                && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
-                && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
-            if(!sizeMapping.isStreamK() || !sizeMapping.hasStaticAssignment()
-               || sizeMapping.streamKAtomic || sizeMapping.prefetchAcrossPersistent
-               || !supportedShape)
-                throw std::runtime_error("StreamK cluster multicast requires static non-atomic scheduling, a supported spatial cluster, and PAP off");
-            if(problemType.outputAmaxD)
-                throw std::runtime_error("StreamK cluster multicast does not support amax reductions");
-            if(problemType.useGradient && problemType.useBias)
-                throw std::runtime_error("StreamK cluster multicast does not support bias-gradient reductions");
-            validateStreamKClusterDescriptor();
-            return;
-        }
-        if(customKernel.name.empty())
+        if(!usesStreamKSpatialCluster())
             return;
 
-        const std::array<CustomArgSemantic, 2> dataParallelArgSemantics{
-            CustomArgSemantic::ItersPerTile, CustomArgSemantic::PersistentGrid};
-        size_t count = 0, previous = 0;
-        for(size_t i = 0; i < customKernel.args.size(); ++i)
+        validateStreamKClusterShape(sizeMapping);
+        if(problemType.outputAmaxD)
+            throw std::runtime_error("StreamK cluster multicast does not support amax reductions");
+        if(problemType.useGradient && problemType.useBias)
+            throw std::runtime_error("StreamK cluster multicast does not support bias-gradient reductions");
+        validateStreamKClusterDescriptor();
+    }
+
+    // DataParallel version 1 takes exactly these two adjacent arguments, in order.
+    static constexpr std::array<CustomArgSemantic, 2> dataParallelArgSemantics{
+        CustomArgSemantic::ItersPerTile, CustomArgSemantic::PersistentGrid};
+
+    // Checks the descriptor argument at `index` against the persistent loop
+    // argument layout. `dataParallelArgCount` and `previousDataParallelArg` carry
+    // the DataParallel version-1 arguments seen so far from one call to the next.
+    // Version 2 launches are rejected for handwritten kernels by
+    // validateKernelArgumentDescriptor(), and a version out of range by
+    // validatePersistentLoopArgsVersion(), so they are not checked here.
+    static void validatePersistentLoopArg(CustomArgDefinition const& arg,
+                                          size_t                     index,
+                                          int                        persistentLoopArgsVersion,
+                                          size_t&                    dataParallelArgCount,
+                                          size_t&                    previousDataParallelArg)
+    {
+        if(persistentLoopArgsVersion == 0 && arg.semantic == CustomArgSemantic::PersistentGrid)
+            throw std::runtime_error("PersistentGrid requires persistent loop argument layout 1");
+        if(persistentLoopArgsVersion != 1)
+            return;
+
+        switch(arg.semantic)
         {
-            const auto& arg = customKernel.args[i];
-            if(version == 0)
+        case CustomArgSemantic::MagicNumberItersPerTile:
+        case CustomArgSemantic::MagicShiftItersPerTile:
+        case CustomArgSemantic::TotalIters:
+        case CustomArgSemantic::SKItersPerWG:
+        case CustomArgSemantic::SKGrid:
+        case CustomArgSemantic::SKTilesAndSplit:
+        case CustomArgSemantic::TotalItems:
+        case CustomArgSemantic::SKTiles:
+        case CustomArgSemantic::SKSplit:
+        case CustomArgSemantic::SKItersPerWI:
+        case CustomArgSemantic::HybridMagicNumberItersPerTileOrTotalItems:
+        case CustomArgSemantic::HybridMagicShiftItersPerTileOrSKTiles:
+        case CustomArgSemantic::HybridSKItersPerWGOrSKSplit:
+        case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
+        case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
+        case CustomArgSemantic::AddressWorkspace:
+        case CustomArgSemantic::AddressFlags:
+        case CustomArgSemantic::AddressSynchronizer:
+        case CustomArgSemantic::Synchronizer:
+        case CustomArgSemantic::GSUSync:
+            throw std::runtime_error("DataParallel version-1 descriptor contains "
+                                     "legacy scheduling or workspace arguments");
+        case CustomArgSemantic::ItersPerTile:
+        case CustomArgSemantic::PersistentGrid:
+            if(dataParallelArgCount >= dataParallelArgSemantics.size()
+               || arg.semantic != dataParallelArgSemantics[dataParallelArgCount]
+               || arg.type != CustomArgType::uint32 || arg.padding != 0
+               || (dataParallelArgCount != 0 && index != previousDataParallelArg + 1))
+                throw std::runtime_error("Invalid DataParallel version-1 scheduling arguments");
+            previousDataParallelArg = index;
+            ++dataParallelArgCount;
+            break;
+        default:
+            break;
+        }
+    }
+
+    // The class that implements each generator.
+    static std::shared_ptr<ContractionSolution> makeSolution(Generator generator)
+    {
+        switch(generator)
+        {
+        case Generator::Shared:
+            return std::make_shared<ContractionSolution>();
+        case Generator::RocRoller:
+            return std::make_shared<RocRoller::Solution>();
+        case Generator::Tensile:
+        case Generator::Count:
+            break;
+        }
+        throw std::runtime_error(
+            concatenate("No solution class implements generator ", generator));
+    }
+
+    template <typename Semantic>
+    void ContractionSolution::registerGeneratorOwner(std::shared_ptr<ContractionSolution>& solution,
+                                                     std::string const& kernelName,
+                                                     Semantic           semantic)
+    {
+        auto const owner = generatorOf(semantic);
+        if(owner == Generator::Shared)
+            return;
+        // A descriptor may use one generator besides the shared one.
+        if(!solution)
+            solution = makeSolution(owner);
+        else if(solution->getGeneratorType() != owner)
+            throw std::runtime_error(concatenate("Custom kernel ",
+                                                 kernelName,
+                                                 " mixes generators: ",
+                                                 solution->getGeneratorType(),
+                                                 " and ",
+                                                 owner));
+        solution->registerFeature(semantic);
+    }
+
+    // Generated descriptors stay on the generated path, so the scan only checks
+    // their scheduling arguments against the persistent loop argument layout.
+    std::shared_ptr<ContractionSolution>
+        ContractionSolution::scanCustomKernelArgs(CustomKernel const& descriptor,
+                                                  int                 persistentLoopArgsVersion)
+    {
+        // Made by registerGeneratorOwner if the descriptor uses a generator of its own.
+        std::shared_ptr<ContractionSolution> solution;
+        bool hasNumWorkGroupsArg = false;
+        bool hasInternalArgs     = false;
+        bool const handwritten = !descriptor.generated;
+        if(handwritten)
+        {
+            for(auto grid : {descriptor.grid.x, descriptor.grid.y, descriptor.grid.z})
+                registerGeneratorOwner(solution, descriptor.name, grid);
+            registerGeneratorOwner(solution, descriptor.name, descriptor.workspaceType);
+        }
+
+        size_t dataParallelArgCount = 0, previousDataParallelArg = 0;
+        for(size_t ii = 0; ii < descriptor.args.size(); ++ii)
+        {
+            auto const& arg = descriptor.args[ii];
+            validatePersistentLoopArg(
+                arg, ii, persistentLoopArgsVersion, dataParallelArgCount, previousDataParallelArg);
+            if(handwritten)
             {
-                if(arg.semantic == CustomArgSemantic::PersistentGrid)
-                    throw std::runtime_error("PersistentGrid requires persistent loop argument layout 1");
-                continue;
-            }
-            switch(arg.semantic)
-            {
-            case CustomArgSemantic::MagicNumberItersPerTile:
-            case CustomArgSemantic::MagicShiftItersPerTile:
-            case CustomArgSemantic::TotalIters:
-            case CustomArgSemantic::SKItersPerWG:
-            case CustomArgSemantic::SKGrid:
-            case CustomArgSemantic::SKTilesAndSplit:
-            case CustomArgSemantic::TotalItems:
-            case CustomArgSemantic::SKTiles:
-            case CustomArgSemantic::SKSplit:
-            case CustomArgSemantic::SKItersPerWI:
-            case CustomArgSemantic::HybridMagicNumberItersPerTileOrTotalItems:
-            case CustomArgSemantic::HybridMagicShiftItersPerTileOrSKTiles:
-            case CustomArgSemantic::HybridSKItersPerWGOrSKSplit:
-            case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
-            case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
-            case CustomArgSemantic::AddressWorkspace:
-            case CustomArgSemantic::AddressFlags:
-            case CustomArgSemantic::AddressSynchronizer:
-            case CustomArgSemantic::Synchronizer:
-            case CustomArgSemantic::GSUSync:
-                throw std::runtime_error("DataParallel version-1 descriptor contains legacy scheduling or workspace arguments");
-            case CustomArgSemantic::ItersPerTile:
-            case CustomArgSemantic::PersistentGrid:
-                if(count >= dataParallelArgSemantics.size() || arg.semantic != dataParallelArgSemantics[count]
-                   || arg.type != CustomArgType::uint32 || arg.padding != 0
-                   || (count != 0 && i != previous + 1))
-                    throw std::runtime_error("Invalid DataParallel version-1 scheduling arguments");
-                previous = i;
-                ++count;
-                break;
-            default:
-                break;
+                registerGeneratorOwner(solution, descriptor.name, arg.semantic);
+                hasNumWorkGroupsArg |= (arg.semantic == CustomArgSemantic::NumWorkGroups);
+                hasInternalArgs |= (arg.semantic == CustomArgSemantic::InternalArgs
+                               || arg.semantic == CustomArgSemantic::InternalArgs1
+                               || arg.semantic == CustomArgSemantic::TensileInternalArg0
+                               || arg.semantic == CustomArgSemantic::TensileInternalArg1);
             }
         }
-        if(version == 1
-           && (count != dataParallelArgSemantics.size() || customKernel.workspaceType != CustomWorkspaceType::None
-               || customKernel.workspaceSizePerElemC != 0 || customKernel.workspaceSizePerElemBias != 0))
-            throw std::runtime_error("DataParallel version-1 descriptor requires two scheduling arguments and no partial workspace");
+
+        if(persistentLoopArgsVersion == 1
+           && (dataParallelArgCount != dataParallelArgSemantics.size()
+               || descriptor.workspaceType != CustomWorkspaceType::None
+               || descriptor.workspaceSizePerElemC != 0
+               || descriptor.workspaceSizePerElemBias != 0))
+            throw std::runtime_error("DataParallel version-1 descriptor requires two "
+                                     "scheduling arguments and no partial workspace");
+
+        if(!solution)
+            solution = makeSolution(Generator::Shared);
+        solution->m_hasNumWorkGroupsArg = hasNumWorkGroupsArg;
+        solution->m_hasInternalArgs     = hasInternalArgs;
+        return solution;
+    }
+
+    std::shared_ptr<ContractionSolution>
+        ContractionSolution::Create(CustomKernel&& descriptor, int persistentLoopArgsVersion)
+    {
+        std::shared_ptr<ContractionSolution> solution;
+        if(!descriptor.name.empty())
+            solution = scanCustomKernelArgs(descriptor, persistentLoopArgsVersion);
+        else
+            solution = makeSolution(Generator::Shared);
+        solution->m_persistentLoopArgsVersion = persistentLoopArgsVersion;
+        solution->m_customKernel = std::move(descriptor);
+        return solution;
     }
 
     PersistentLaunchSettings ContractionSolution::resolvePersistentSettings(
@@ -5221,7 +5157,7 @@ namespace TensileLite
         launch.tileProcessingStrategy = sizeMapping.tileProcessingStrategy;
         launch.workAssignment = sizeMapping.workAssignment;
         launch.effectiveWorkAssignment = sizeMapping.workAssignment;
-        launch.argsVersion = internalArgsSupport.persistentLoopArgsVersion;
+        launch.argsVersion = m_persistentLoopArgsVersion;
         if(!sizeMapping.isPersistent())
             return launch;
         // Retain the legacy DP tile count used by prediction and diagnostics;
@@ -5342,7 +5278,7 @@ namespace TensileLite
         }
 
         PersistentLaunchSettings launch;
-        bool customStreamK = customKernel.workspaceType == CustomWorkspaceType::StreamK || customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
+        bool customStreamK = m_customKernel.workspaceType == CustomWorkspaceType::StreamK || m_customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
         sizeMapping.validateExecutionPolicy();
         if(sizeMapping.isPersistentDataParallel())
         {
@@ -5355,7 +5291,7 @@ namespace TensileLite
         else if(sizeMapping.isStreamK() || customStreamK)
         {
             size_t tiles         =  0;
-            if (customKernel.name.empty() || customKernel.generated)
+            if (!isHandwrittenCustomKernel())
                 tiles = problem.getNumTiles(sizeMapping, 1);
             else
             {
@@ -5461,7 +5397,8 @@ namespace TensileLite
             }
         }
 
-        const GSUSettings gsuSettings{problem.getAccumulation(hardware, sizeMapping, gsu)};
+        const GSUSettings gsuSettings{problem.getAccumulation(hardware, sizeMapping, gsu),
+                                      GSUSettings::Split{.autoGsu = autoGsuVal, .gsu = gsu}};
 
         // Evaluated immediately before dispatch: this is the first point at which
         // every value the kernel will see is final. The StreamK block above can
@@ -5477,12 +5414,9 @@ namespace TensileLite
         // fully validated through generateCustomCall — go through the proven
         // generateSingleCall path restored from develop, so their launch
         // arguments stay byte-identical to develop.
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
         {
-            if(debug)
-                rv.push_back(generateCustomCall<true>(problem, inputs, hardware, launch, gsuSettings));
-            else
-                rv.push_back(generateCustomCall<false>(problem, inputs, hardware, launch, gsuSettings));
+            rv.push_back(generateCustomCall(problem, inputs, hardware, launch, gsuSettings, debug));
         }
         else
         {
@@ -5916,11 +5850,11 @@ namespace TensileLite
         // selected for non-grouped GSU>1 multi-buffer runs.  Treat those as
         // SplitK for workspace sizing only; keep grouped GEMM on its existing
         // path to avoid changing grouped solution selection/host-arg sizing.
-        bool useLegacyWorkspaceLogic = customKernel.name.empty() || customKernel.generated;
+        bool useLegacyWorkspaceLogic = !isHandwrittenCustomKernel();
         bool inferSplitKWorkspaceForCustom = !useLegacyWorkspaceLogic
                                              && !problem.groupedGemm()
-                                             && customKernel.workspaceType == CustomWorkspaceType::None
-                                             && customKernel.workspaceSizePerElemC == 0
+                                             && m_customKernel.workspaceType == CustomWorkspaceType::None
+                                             && m_customKernel.workspaceSizePerElemC == 0
                                              && sizeMapping.globalAccumulation != 0
                                              && !sizeMapping.isStreamK();
         CustomWorkspaceType workspaceType = CustomWorkspaceType::None;
@@ -5934,7 +5868,7 @@ namespace TensileLite
         else if(inferSplitKWorkspaceForCustom)
             workspaceType = CustomWorkspaceType::SplitK;
         else
-            workspaceType = customKernel.workspaceType;
+            workspaceType = m_customKernel.workspaceType;
 
         if(workspaceType == CustomWorkspaceType::StreamK || workspaceType == CustomWorkspaceType::StreamKWithReduction)
         {
@@ -6015,22 +5949,12 @@ namespace TensileLite
                 }
             }
         }
-        else if(workspaceType == CustomWorkspaceType::RocRollerStreamK)
-        {
-            // One partial tile per workgroup, reserved unconditionally: unlike
-            // Tensile's Stream-K, rocRoller emits partials whenever tiles >=
-            // grid, so there is no `tiles % grid` exemption to test. The grid
-            // comes from the same helper the launch uses.
-            size += sizeMapping.macroTile.x * sizeMapping.macroTile.y
-                    * sizeMapping.workspaceSizePerElemC
-                    * rocRollerStreamKGrid(problem, hardware);
-        }
         else if(workspaceType == CustomWorkspaceType::TilesKPartials)
         {
             dim3 tiles;
             calculateTiles(tiles, problem);
-            size += size_t(customKernel.macrotile.x) * customKernel.macrotile.y
-                    * customKernel.workspaceSizePerElemC * tiles.x * tiles.y * tiles.z
+            size += size_t(m_customKernel.macrotile.x) * m_customKernel.macrotile.y
+                    * m_customKernel.workspaceSizePerElemC * tiles.x * tiles.y * tiles.z
                     * customTilesK(problem);
         }
         else if(workspaceType == CustomWorkspaceType::SplitK)
@@ -6040,7 +5964,19 @@ namespace TensileLite
                                                        : calculateAutoGSU(problem, &hardware);
             size += requiredWorkspaceSizeGsu(problem, hardware, gsu);
         }
+        else
+            size += customWorkspaceSize(workspaceType, problem, hardware);
         return size;
+    }
+
+    size_t ContractionSolution::customWorkspaceSize(CustomWorkspaceType workspace,
+                                                    Problem const&,
+                                                    Hardware const&) const
+    {
+        // A kernel that declares no workspace needs none.
+        if(workspace == CustomWorkspaceType::None)
+            return 0;
+        throw std::runtime_error(concatenate("Unsupported custom workspace type: ", workspace));
     }
 
     size_t ContractionSolution::requiredWorkspaceSizeGsu(Problem const&  problem,
@@ -6062,28 +5998,27 @@ namespace TensileLite
         size_t tileSize      = 0;
         size_t workspaceSizePerElemBias = 0;
         bool inferWorkspaceSizeForCustom = !problem.groupedGemm()
-                                           && !customKernel.name.empty()
-                                           && !customKernel.generated
-                                           && customKernel.workspaceType == CustomWorkspaceType::None
-                                           && customKernel.workspaceSizePerElemC == 0
+                                           && isHandwrittenCustomKernel()
+                                           && m_customKernel.workspaceType == CustomWorkspaceType::None
+                                           && m_customKernel.workspaceSizePerElemC == 0
                                            && sizeMapping.globalAccumulation != 0
                                            && !sizeMapping.isStreamK();
         if(inferWorkspaceSizeForCustom)
         {
-            tileSize = customKernel.macrotile.x * customKernel.macrotile.y
+            tileSize = m_customKernel.macrotile.x * m_customKernel.macrotile.y
                        * problem.computeTypeElementSize();
             workspaceSizePerElemBias = 0;
         }
         // Generated kernels still rely on sizeMapping for workspace sizing.
-        else if(customKernel.name.empty() || customKernel.generated)
+        else if(!isHandwrittenCustomKernel())
         {
             tileSize = sizeMapping.macroTile.x * sizeMapping.macroTile.y * sizeMapping.workspaceSizePerElemC;
             workspaceSizePerElemBias = sizeMapping.workspaceSizePerElemBias;
         }
         else
         {
-            tileSize = customKernel.macrotile.x * customKernel.macrotile.y * customKernel.workspaceSizePerElemC;
-            workspaceSizePerElemBias = customKernel.workspaceSizePerElemBias;
+            tileSize = m_customKernel.macrotile.x * m_customKernel.macrotile.y * m_customKernel.workspaceSizePerElemC;
+            workspaceSizePerElemBias = m_customKernel.workspaceSizePerElemBias;
         }
         size_t bufSize = gsu > 1 ? tiles * tileSize : 0;
         size += bufSize;
@@ -6190,7 +6125,7 @@ namespace TensileLite
                                                              Hardware const& hardware) const
     {
         if(usesStreamKSpatialCluster()
-           && (handwrittenCustomKernel()
+           && (isHandwrittenCustomKernel()
                || problemType.sparse || problemType.useGradient || sizeMapping.useSubtileImpl
                || problemType.useInitialStridesCD
                || problem.batchMode() != ContractionProblemGemm::BATCHMODE::STRIDED))
@@ -6205,7 +6140,7 @@ namespace TensileLite
         // Handwritten custom kernels only support single-kernel (tree) reduction.
         // Tensile-generated kernels also set customKernel.name, with generated=true,
         // and still go through origami reduction selection.
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
         {
             reductionStrat = origami::reduction_t::tree;
         }
@@ -6434,9 +6369,9 @@ namespace TensileLite
         return false;
     }
 
-    bool ContractionSolution::handwrittenCustomKernel() const
+    bool ContractionSolution::isHandwrittenCustomKernel() const
     {
-        return !customKernel.name.empty() && !customKernel.generated;
+        return !m_customKernel.name.empty() && !m_customKernel.generated;
     }
 
     bool ContractionSolution::streamKUniformOrderDataParallel(Problem const&  problem,
@@ -6453,7 +6388,7 @@ namespace TensileLite
         // a whole-tile loop; atomic fixup is refused under uniform summation order
         // anyway.
         if(!sizeMapping.isStreamK() || sizeMapping.streamKAtomic != 0
-           || usesStreamKSpatialCluster() || handwrittenCustomKernel())
+           || usesStreamKSpatialCluster() || isHandwrittenCustomKernel())
             return false;
         if(sizeMapping.hasStaticAssignment())
             return true;
@@ -6465,41 +6400,10 @@ namespace TensileLite
         return !effectiveDynamic;
     }
 
-    bool ContractionSolution::usesRocRollerStreamK() const
-    {
-        if(!handwrittenCustomKernel())
-            return false;
-        if(customKernel.grid.x == CustomGridSize::RocRollerStreamKGrid
-           || customKernel.grid.y == CustomGridSize::RocRollerStreamKGrid
-           || customKernel.grid.z == CustomGridSize::RocRollerStreamKGrid
-           || customKernel.workspaceType == CustomWorkspaceType::RocRollerStreamK)
-            return true;
-        for(auto const& arg : customKernel.args)
-        {
-            switch(arg.semantic)
-            {
-            case CustomArgSemantic::RR_SKNumTilesN:
-            case CustomArgSemantic::RR_SKNumWGs:
-            case CustomArgSemantic::RR_SKNumSKTiles:
-            case CustomArgSemantic::RR_SKNumSKTilesPerWG:
-            case CustomArgSemantic::RR_SKNumDPTiles:
-            case CustomArgSemantic::RR_SKNumDPTilesPerWG:
-            case CustomArgSemantic::RR_SKMagicMultipleIters:
-            case CustomArgSemantic::RR_SKMagicShiftsIters:
-            case CustomArgSemantic::RR_SKMagicMultipleNumTilesN:
-            case CustomArgSemantic::RR_SKMagicShiftsNumTilesN:
-                return true;
-            default:
-                break;
-            }
-        }
-        return false;
-    }
-
     StreamKSettings ContractionSolution::resolveClusteredStreamKSettings(
         Problem const& problem, Hardware const& hardware) const
     {
-        validatePersistentLoopArgs();
+        validateKernelArgumentDescriptor();
         if(problem.groupedGemm())
             throw std::runtime_error("StreamK cluster multicast does not support grouped GEMM");
         auto const* gpu = dynamic_cast<AMDGPU const*>(&hardware);
@@ -6709,8 +6613,8 @@ namespace TensileLite
             return resolveClusteredStreamKSettings(problem, hardware);
         StreamKSettings sk;
         const bool customStreamK
-            = customKernel.workspaceType == CustomWorkspaceType::StreamK
-              || customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
+            = m_customKernel.workspaceType == CustomWorkspaceType::StreamK
+              || m_customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
         // Handwritten custom kernels advertise Stream-K via workspaceType, not
         // sizeMapping's execution policy. Without this, solve() enters the Stream-K path
         // (customStreamK) then this helper returns grid=0 and hipLaunch fails
@@ -6719,7 +6623,7 @@ namespace TensileLite
             return sk;
 
         size_t tiles = 0;
-        if(handwrittenCustomKernel())
+        if(isHandwrittenCustomKernel())
         {
             dim3 dimTiles;
             calculateTiles(dimTiles, problem);
@@ -6741,7 +6645,7 @@ namespace TensileLite
         sk.effectiveWorkAssignment = sizeMapping.hasDynamicAssignment() || effectiveDynamic
                                         ? StreamK::WorkAssignment::DynamicWorkQueue : StreamK::WorkAssignment::StaticGrid;
         sk.totalTiles = tiles;
-        sk.argsVersion = internalArgsSupport.persistentLoopArgsVersion;
+        sk.argsVersion = m_persistentLoopArgsVersion;
 
         if(StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic))
             sk.dynamicSplit = streamKDynamicDecomposition(problem, hardware, tiles);
@@ -7155,6 +7059,19 @@ namespace TensileLite
         return report;
     }
 
+    std::string ContractionSolution::customUniformSummationOrderObstacle(
+        Problem const&, Hardware const&, char const** obstacleToken) const
+    {
+        if(isHandwrittenCustomKernel() && !m_customKernel.uniformSummationOrder)
+        {
+            if(obstacleToken != nullptr)
+                *obstacleToken = "CustomKernel";
+            return "custom kernel " + m_customKernel.name
+                   + " is not supported under uniform summation order";
+        }
+        return {};
+    }
+
     std::string ContractionSolution::uniformSummationOrderLaunchObstacle(
         Problem const&         problem,
         Hardware const&        hardware,
@@ -7171,42 +7088,9 @@ namespace TensileLite
             return detail;
         };
 
-        // rocRoller Stream-K is not USO compliant when its grid splits output
-        // tiles. A data-parallel rocRoller kernel declares uniformSummationOrder.
-        if(usesRocRollerStreamK())
-        {
-            uint32_t grid = 0;
-            try
-            {
-                grid = rocRollerStreamKGrid(problem, hardware);
-            }
-            catch(RocRollerStreamKBatchError const&)
-            {
-                return refuse("RocRollerStreamKBatch",
-                              "rocRoller Stream-K launches a single batch");
-            }
-            catch(std::runtime_error const&)
-            {
-                return refuse("RocRollerStreamKGrid",
-                              "rocRoller Stream-K grid is not available");
-            }
-            const bool uneven = problem.problemSizes().size() >= 3
-                                && rocRollerStreamKSplitsTilesUnevenly(
-                                    static_cast<int64_t>(problem.problemSizes()[0]),
-                                    static_cast<int64_t>(problem.problemSizes()[1]),
-                                    static_cast<uint32_t>(customKernel.macrotile.x),
-                                    static_cast<uint32_t>(customKernel.macrotile.y),
-                                    grid);
-            if(uneven)
-                return refuse("RocRollerStreamKSplit",
-                              "rocRoller Stream-K splits output tiles unevenly");
-        }
-        else if(handwrittenCustomKernel() && !customKernel.uniformSummationOrder)
-        {
-            return refuse("CustomKernel",
-                          "custom kernel " + customKernel.name
-                              + " is not supported under uniform summation order");
-        }
+        if(auto obstacle = customUniformSummationOrderObstacle(problem, hardware, obstacleToken);
+           !obstacle.empty())
+            return obstacle;
 
         if(sizeMapping.isStreamK())
         {
@@ -7389,13 +7273,13 @@ namespace TensileLite
         //
         // A handwritten custom kernel is one with a non-empty customKernel.name
         // that the generator did not produce (customKernel.generated == false);
-        // see handwrittenCustomKernel(). Those are frozen assembly and may bake
+        // see isHandwrittenCustomKernel(). Those are frozen assembly and may bake
         // a literal stagger into the loop, which no host-side clamp can undo.
         //
         // The CustomKernel clause at the top of this function admits only the
         // handwritten kernels that declare customKernel.uniformSummationOrder;
         // this still refuses one of those whose stagger is compiled in.
-        if(handwrittenCustomKernel() && sizeMapping.staggerU != 0)
+        if(isHandwrittenCustomKernel() && sizeMapping.staggerU != 0)
             return refuse("CompiledInStaggerU",
                           "this kernel has a compiled-in StaggerU="
                               + std::to_string(sizeMapping.staggerU)
@@ -7692,7 +7576,7 @@ namespace TensileLite
                 = self.sizeMapping.isStreamK() && self.sizeMapping.hasStaticAssignment()
                           && self.sizeMapping.clusterDim.y == 1
                           && self.sizeMapping.clusterDim.x > 1
-                          && (self.customKernel.name.empty() || self.customKernel.generated)
+                          && !self.isHandwrittenCustomKernel()
                       ? self.sizeMapping.clusterDim.x : 1;
             auto alignWorkerGrid = [clusterWidth, &self](size_t workers) {
                 if(clusterWidth > 1 && workers < clusterWidth)
@@ -8003,7 +7887,7 @@ namespace TensileLite
         in.kGranularity = skKGranularity();
         // Handwritten kernels size their workspace from their own metadata, which
         // holds no split partials, so they keep every tile whole, overrides included.
-        const bool    handwritten = handwrittenCustomKernel();
+        const bool    handwritten = isHandwrittenCustomKernel();
         AMDGPU const* pAMDGPU     = dynamic_cast<AMDGPU const*>(&hardware);
         if(pAMDGPU != nullptr)
         {
@@ -8086,7 +7970,7 @@ namespace TensileLite
     bool ContractionSolution::streamKDynamicSizesPartials(bool effectiveDynamic) const
     {
         return StreamK::Dynamic::usesQueue(sizeMapping, effectiveDynamic)
-               && !handwrittenCustomKernel();
+               && !isHandwrittenCustomKernel();
     }
 
     origami::reduction_t ContractionSolution::streamKLaunchReduction(
