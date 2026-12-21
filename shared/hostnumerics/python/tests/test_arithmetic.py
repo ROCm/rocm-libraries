@@ -88,6 +88,21 @@ class ArithmeticTests(unittest.TestCase):
                 self.assertEqual((scalar + x).item(), expected)
                 self.assertEqual(hn.add(x, scalar).item(), expected)
 
+    def test_numbers_round_once_to_the_tensor_type(self):
+        # 1 + 2^-11 + 2^-30 is just above the FP16 tie 1 + 2^-11. Rounding it to FP32 first
+        # would drop 2^-30 and leave a tie, which rounds down to 1.
+        above_tie = 1 + 2**-11 + 2**-30
+        self.assertEqual(float(np.float16(above_tie)), 1 + 2**-10)
+        # The same holds for BF16 at 1 + 2^-8 and its neighbor 1 + 2^-7.
+        for scalar_type, value, expected in (
+            (hn.ScalarType.Float16, above_tie, 1 + 2**-10),
+            (hn.ScalarType.BFloat16, 1 + 2**-8 + 2**-30, 1 + 2**-7),
+        ):
+            with self.subTest(scalar_type=scalar_type):
+                zero = hn.Tensor.from_values(scalar_type, [], [0], CONVERSION)
+                self.assertEqual((zero + value).item(), expected)
+                self.assertEqual((value + zero).item(), expected)
+
     def test_numpy_arrays_and_non_numeric_scalars_are_rejected(self):
         x = hn.Tensor.from_values(hn.ScalarType.Int32, [], [1], CONVERSION)
         for scalar in (np.array(2), np.datetime64(0, "ns")):
