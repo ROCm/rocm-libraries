@@ -1316,13 +1316,12 @@ inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance
     }
     // A ws-store binary writes one slab per K-slice: at most WS_STORE_MAX_SPLIT of them, and
     // no more than the R slabs it was built with.
-    const auto splitK
-        = instance.wsStore
-              ? std::min<int64_t>(
-                  {*splitKOpt,
-                   wsStoreMaxSplit(),
-                   instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS})
-              : *splitKOpt;
+    const auto splitK = instance.wsStore
+                            ? std::min<int64_t>({*splitKOpt,
+                                                 wsStoreMaxSplit(),
+                                                 instance.wsReplicas != 0 ? instance.wsReplicas
+                                                                          : DEFAULT_WS_REPLICAS})
+                            : *splitKOpt;
     if(instance.wsStore
        && (splitK < 2
            || splitK > (instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS)))
@@ -1368,9 +1367,8 @@ inline int64_t cellWalkSplits(int64_t tiles, int64_t segIters, int64_t dwElems, 
 {
     constexpr int64_t MAX_SPLITS = 16;
     constexpr int64_t SLAB_ELEMS = int64_t{1} << 25;
-    const auto most = std::min({segIters,
-                                MAX_SPLITS,
-                                std::max<int64_t>(1, SLAB_ELEMS / std::max<int64_t>(dwElems, 1))});
+    const auto most = std::min(
+        {segIters, MAX_SPLITS, std::max<int64_t>(1, SLAB_ELEMS / std::max<int64_t>(dwElems, 1))});
     int64_t best = 1;
     auto bestCost = ceilDiv(tiles, slots) * segIters;
     for(int64_t s = 2; s <= MAX_SPLITS; ++s)
@@ -2037,8 +2035,8 @@ inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const Ao
     {
         // The slab fold is keyed by its slices (HELPER_SLAB_FOLD), carried in the taps slot.
         const auto geometry = deriveGeometry(problem);
-        const auto tiled = geometry ? tiledGeometry(problem, *geometry, *instance.direct)
-                                    : std::nullopt;
+        const auto tiled
+            = geometry ? tiledGeometry(problem, *geometry, *instance.direct) : std::nullopt;
         taps = tiled ? slabFoldSlices(tiled->nPartitions) : 0;
     }
     int64_t reduceWsReplicas = 0;
@@ -2063,8 +2061,7 @@ inline std::pair<int64_t, int64_t> helperExtras(const Problem& problem, const Ao
 inline std::optional<Problem> patchView(const Problem& p)
 {
     if(p.groups != 1 || p.x < 2 || p.strideH != p.y || p.strideW != p.x || p.padH != 0
-       || p.padW != 0 || p.dilationH != 1 || p.dilationW != 1 || p.hi % p.y != 0
-       || p.wi % p.x != 0)
+       || p.padW != 0 || p.dilationH != 1 || p.dilationW != 1 || p.hi % p.y != 0 || p.wi % p.x != 0)
     {
         return std::nullopt;
     }
@@ -2182,11 +2179,13 @@ inline std::optional<int64_t> batchSliceImages(const Problem& p)
     {
         return std::nullopt;
     }
-    const auto perImage = std::max(g->ho * g->wo * p.k * 2, p.hi * p.wi * p.c * 2);
+    // One image's dY and X bytes, as deriveGeometry measures them (tensorBytes).
+    const auto bytes = tensorBytes(one, *g);
+    const auto perImage = std::max(bytes[0], bytes[1]);
     const auto slices = ceilDiv(p.n, I32_MAX / perImage);
     const auto images = ceilDiv(p.n, slices);
-    // The slice size must pass deriveGeometry's own limits, which perImage restates:
-    // TestGfx950ConvWgradGeometry's EverySliceSizeDerives pins the two in step.
+    // The slice size must pass deriveGeometry's own limits. TestGfx950ConvWgradGeometry's
+    // EverySliceSizeDerives checks that every problem whose one image fits is sliced.
     auto slice = p;
     slice.n = images;
     if(!deriveGeometry(slice))
@@ -2209,7 +2208,8 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
     // A one_split tiled instance stores (not adds) its fp32 dW: a later slice would
     // overwrite the earlier ones. A single-stage split-K instance rounds its 16-bit dW once
     // per split and per slice (usesPacked16BitAtomic): sliced batches are the long
-    // reductions where that drifts, so it is not sliced.
+    // reductions where that drifts, so it is not sliced. (A second guard: such a plan
+    // zeroes dW and adds into no workspace, so accumulatingWs below refuses it as well.)
     if(!images || (instance.direct && instance.direct->oneSplit)
        || (instance.implicit && usesPacked16BitAtomic(*instance.implicit)))
     {
@@ -2790,9 +2790,9 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         if(!tileM || *tileM <= 0 || !tileN || *tileN <= 0 || !tileK || *tileK <= 0 || !warpM
            || *warpM <= 0 || !warpN || *warpN <= 0 || !groupMerge || *groupMerge < 1 || !wsReplicas
            || *wsReplicas < 0 || !splitK || *splitK == 0 || *splitK < -1 || !twoStage
-           || (*twoStage != 0 && *twoStage != 1 && *twoStage != 2) || !vectorSizeA || *vectorSizeA < 0 || !vectorSizeB
-           || *vectorSizeB < 0 || !vectorSizeC || *vectorSizeC < 0 || !grouped
-           || (*grouped != 0 && *grouped != 1))
+           || (*twoStage != 0 && *twoStage != 1 && *twoStage != 2) || !vectorSizeA
+           || *vectorSizeA < 0 || !vectorSizeB || *vectorSizeB < 0 || !vectorSizeC
+           || *vectorSizeC < 0 || !grouped || (*grouped != 0 && *grouped != 1))
         {
             return std::nullopt;
         }
@@ -3158,8 +3158,8 @@ inline std::optional<AotInstance>
     }
     for(const auto knob : {"l64", "sk", "sk_rev", "out_nchw", "nchw_dw"})
     {
-        if(labelFlag(instanceId, knob) || instanceId.find(std::string("-") + knob + "=")
-                                              != std::string_view::npos)
+        if(labelFlag(instanceId, knob)
+           || instanceId.find(std::string("-") + knob + "=") != std::string_view::npos)
         {
             return std::nullopt; // a launch this engine does not plan
         }

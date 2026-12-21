@@ -497,10 +497,10 @@ extern "C" rocke_status_t rocke_direct_wgrad_tiled_kernel_name(
     {
         kNameFlags = 25
     };
-    const char* flag_names[kNameFlags] = {"bf16", u_buf, un_buf, qg_buf,   "pp",    "ppt",   "rt",
-                                          "stl",  "os",  "d16",  "pk",     "gp",    "sl",    "l64",
-                                          "pps",  "kp",  "cw",   "a2",     "la",    "sf",    "ndy",
-                                          ndyw_buf, "q2t", sfr_buf, sfp_buf};
+    const char* flag_names[kNameFlags]
+        = {"bf16", u_buf, un_buf, qg_buf,   "pp",  "ppt",   "rt",   "stl", "os",
+           "d16",  "pk",  "gp",   "sl",     "l64", "pps",   "kp",   "cw",  "a2",
+           "la",   "sf",  "ndy",  ndyw_buf, "q2t", sfr_buf, sfp_buf};
     int flag_on[kNameFlags] = {problem_is_bf16(p) ? 1 : 0,
                                s->row_unroll ? 1 : 0,
                                s->unfold_n > 1 ? 1 : 0,
@@ -751,13 +751,11 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     }
     if(s->ndy && (s->gpack || s->l64 || s->kpad || s->unfold_n > 4))
     {
-        ROCKE_SPEC_FAIL(
-            reason, reason_cap, "ndy: not with gpack / l64 / kpad, unfold_n at most 4");
+        ROCKE_SPEC_FAIL(reason, reason_cap, "ndy: not with gpack / l64 / kpad, unfold_n at most 4");
     }
     if(s->ndyw < 0 || (s->ndyw && (!s->ndy || s->rows_per_seg)))
     {
-        ROCKE_SPEC_FAIL(
-            reason, reason_cap, "ndyw: needs ndy and the auto launch (rows_per_seg 0)");
+        ROCKE_SPEC_FAIL(reason, reason_cap, "ndyw: needs ndy and the auto launch (rows_per_seg 0)");
     }
     {
         long long dy = (long long)problem_ho(p) * problem_wo(p) * p->groups * p->kpg;
@@ -1441,8 +1439,8 @@ std::vector<V> segment(Ctx& c, std::vector<V> accs, V n0, V q, V h0, V h_end, V 
                   {
                       types.push_back(v->type);
                   }
-                  rocke_if_else_t ife = rocke_b_scf_if_else_results(
-                      e.b, now, types.data(), (int)types.size());
+                  rocke_if_else_t ife
+                      = rocke_b_scf_if_else_results(e.b, now, types.data(), (int)types.size());
                   if(ife.op == NULL || ife.then_region == NULL || ife.else_region == NULL)
                   {
                       return std::vector<V>();
@@ -2210,58 +2208,57 @@ rocke_kernel_def_t*
             /* rot_tree(accs, g_sel, lo, hi): groups [lo, hi), a binary dispatch
              * on g whose every leaf flushes one group. -> {quad: new value}. */
             rot_tree = [=, &c, &rot_tree](const std::vector<V>& accs_r, V g_sel, int lo, int hi) {
-                    const Em& e = c.e;
-                    std::vector<std::pair<int, V>> out;
-                    if(hi - lo == 1)
+                const Em& e = c.e;
+                std::vector<std::pair<int, V>> out;
+                if(hi - lo == 1)
+                {
+                    for(int i = lo * c.SFR; i < (lo + 1) * c.SFR; ++i)
                     {
-                        for(int i = lo * c.SFR; i < (lo + 1) * c.SFR; ++i)
-                        {
-                            flush_quad(i, accs_r[i]);
-                        }
-                        for(int i = lo * c.SFR; i < (lo + 1) * c.SFR; ++i)
-                        {
-                            out.push_back({i, e.select(f_big, zero_acc, accs_r[i])});
-                        }
-                        return out;
+                        flush_quad(i, accs_r[i]);
                     }
-                    int mid = (lo + hi) / 2;
-                    int q0 = lo * c.SFR, q1 = hi * c.SFR;
-                    std::vector<const rocke_type_t*> types(q1 - q0, acc_t);
-                    V cond = e.lti(g_sel, mid);
-                    rocke_if_else_t ife
-                        = rocke_b_scf_if_else_results(e.b, cond, types.data(), (int)types.size());
-                    if(ife.op == NULL || ife.then_region == NULL || ife.else_region == NULL)
+                    for(int i = lo * c.SFR; i < (lo + 1) * c.SFR; ++i)
                     {
-                        return out;
-                    }
-                    for(int br = 0; br < 2; ++br)
-                    {
-                        rocke_b_region_enter(e.b, br == 0 ? ife.then_region : ife.else_region);
-                        std::vector<std::pair<int, V>> res = br == 0
-                                                                 ? rot_tree(accs_r, g_sel, lo, mid)
-                                                                 : rot_tree(accs_r, g_sel, mid, hi);
-                        std::vector<V> y;
-                        for(int i = q0; i < q1; ++i)
-                        {
-                            V v = accs_r[i];
-                            for(const auto& kv : res)
-                            {
-                                if(kv.first == i)
-                                {
-                                    v = kv.second;
-                                }
-                            }
-                            y.push_back(v);
-                        }
-                        rocke_b_scf_yield(e.b, y.data(), (int)y.size());
-                        rocke_b_region_leave(e.b);
-                    }
-                    for(int i = q0; i < q1; ++i)
-                    {
-                        out.push_back({i, ife.op->results[i - q0]});
+                        out.push_back({i, e.select(f_big, zero_acc, accs_r[i])});
                     }
                     return out;
-                };
+                }
+                int mid = (lo + hi) / 2;
+                int q0 = lo * c.SFR, q1 = hi * c.SFR;
+                std::vector<const rocke_type_t*> types(q1 - q0, acc_t);
+                V cond = e.lti(g_sel, mid);
+                rocke_if_else_t ife
+                    = rocke_b_scf_if_else_results(e.b, cond, types.data(), (int)types.size());
+                if(ife.op == NULL || ife.then_region == NULL || ife.else_region == NULL)
+                {
+                    return out;
+                }
+                for(int br = 0; br < 2; ++br)
+                {
+                    rocke_b_region_enter(e.b, br == 0 ? ife.then_region : ife.else_region);
+                    std::vector<std::pair<int, V>> res = br == 0 ? rot_tree(accs_r, g_sel, lo, mid)
+                                                                 : rot_tree(accs_r, g_sel, mid, hi);
+                    std::vector<V> y;
+                    for(int i = q0; i < q1; ++i)
+                    {
+                        V v = accs_r[i];
+                        for(const auto& kv : res)
+                        {
+                            if(kv.first == i)
+                            {
+                                v = kv.second;
+                            }
+                        }
+                        y.push_back(v);
+                    }
+                    rocke_b_scf_yield(e.b, y.data(), (int)y.size());
+                    rocke_b_region_leave(e.b);
+                }
+                for(int i = q0; i < q1; ++i)
+                {
+                    out.push_back({i, ife.op->results[i - q0]});
+                }
+                return out;
+            };
             c.rot_flush = [&c, &rot_tree](const std::vector<V>& accs_r, V g_sel) {
                 std::vector<std::pair<int, V>> res = rot_tree(accs_r, g_sel, 0, c.G_SFR);
                 std::vector<V> out = accs_r;

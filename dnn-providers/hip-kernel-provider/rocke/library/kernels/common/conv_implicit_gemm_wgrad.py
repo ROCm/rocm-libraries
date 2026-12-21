@@ -922,10 +922,14 @@ class WgradConvSpec:
                 f"ws_replicas must be >= 1 (got {self.ws_replicas}); it is the "
                 f"number of scratch slabs a group's K-slices spread over"
             )
-        if self.ws_store and not (self.two_stage and self.split_k != 1 and self.ws_replicas > 1):
+        if self.ws_store and not (
+            self.two_stage and self.split_k != 1 and self.ws_replicas > 1
+        ):
             raise ValueError("ws_store=True requires the two-stage split-K path")
         if self.ws_store and self.streamk != "off":
-            raise ValueError("ws_store=True is a classic split-K epilogue (streamk='off')")
+            raise ValueError(
+                "ws_store=True is a classic split-K epilogue (streamk='off')"
+            )
         _sk_ok, _sk_why = wgrad_streamk_available(self)
         if not _sk_ok:
             raise ValueError(_sk_why)

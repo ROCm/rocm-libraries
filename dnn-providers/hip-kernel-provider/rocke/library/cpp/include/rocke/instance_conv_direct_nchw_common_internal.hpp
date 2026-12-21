@@ -745,6 +745,9 @@ struct NchwStage
             x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
             V wcb = e.ci(g.ck * g.n_taps * EB);
             w_chunk_bytes = e.mul(wcb, m_total);
+        }
+        if(w_row_step.empty())
+        {
             w_row_step.assign(1, NULL);
             for(int i = 1; i < g.frag; ++i)
             {

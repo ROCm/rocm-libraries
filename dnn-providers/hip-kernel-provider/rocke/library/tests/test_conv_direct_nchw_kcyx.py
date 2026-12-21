@@ -23,6 +23,7 @@ import unittest
 from dataclasses import replace
 
 import numpy as np
+import pytest
 from rocke.numeric import storage
 from rocke.runtime.device_array import DeviceArray
 from rocke.runtime.hip_module import get_device_arch
@@ -266,6 +267,7 @@ def _rel(out, ref, dtype, is_f32):
     return peak_error(out, ref, dtype)
 
 
+@pytest.mark.gpu
 @unittest.skipIf(_GPU_SKIP, _GPU_SKIP)
 class TestKcyxGpu(unittest.TestCase):
     def _check(self, rel, spec, p):

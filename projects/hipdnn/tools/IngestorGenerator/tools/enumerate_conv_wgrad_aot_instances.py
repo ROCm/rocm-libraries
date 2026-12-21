@@ -94,13 +94,23 @@ def twin_single_stage_split_k(identities: list) -> tuple:
             twinned.append(identity)
         else:
             kept.append(identity)
+
     def tile_key(i):
         return tuple(
             i.get(n)
             for n in (
-                "dtype_a", "tile_m", "tile_n", "tile_k", "warp_m", "warp_n",
-                "warp_tile_m", "warp_tile_n", "warp_tile_k", "pipeline",
-                "group_merge", "split_k",
+                "dtype_a",
+                "tile_m",
+                "tile_n",
+                "tile_k",
+                "warp_m",
+                "warp_n",
+                "warp_tile_m",
+                "warp_tile_n",
+                "warp_tile_k",
+                "pipeline",
+                "group_merge",
+                "split_k",
             )
         )
 

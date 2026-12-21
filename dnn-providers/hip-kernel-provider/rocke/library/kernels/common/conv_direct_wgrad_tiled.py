@@ -325,7 +325,9 @@ class DirectWgradTiledSpec:
         ik, ic = self.dma_instrs()
         planes = 0
         if self.ndyw:
-            planes = self.q_groups * self.n_waves * self.ndyw_instrs() * _WAVE * _VEC * 2
+            planes = (
+                self.q_groups * self.n_waves * self.ndyw_instrs() * _WAVE * _VEC * 2
+            )
             ik = 0
         slot = self.q_groups * self.n_waves * (ik + ic) * _WAVE * _VEC * 2
         red = 0
@@ -550,7 +552,10 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
     if spec.nhw_cap and spec.nhw_floor >= spec.nhw_cap:
         return False, "nhw_floor must be below nhw_cap"
     if spec.sflush and (not spec.slab or spec.acc2 or spec.lds_acc):
-        return False, "sflush adds into the block's own slab: needs slab, not acc2 / lds_acc"
+        return (
+            False,
+            "sflush adds into the block's own slab: needs slab, not acc2 / lds_acc",
+        )
     if spec.q2t and (spec.q_groups != 2 or not spec.pingpong or spec.pp_sched):
         return False, "q2t: the q_groups 2 ping-pong, not with pp_sched"
     if spec.q2t and (spec.lds_acc or spec.sflush):
@@ -562,10 +567,16 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
     if spec.sf_rot:
         n_quads = p.KH * p.KW * spec.wave_k16 * spec.wave_c16
         if not spec.slab or spec.sflush or spec.acc2 or spec.lds_acc:
-            return False, "sf_rot adds into the block's own slab: needs slab, not sflush / acc2 / lds_acc"
+            return (
+                False,
+                "sf_rot adds into the block's own slab: needs slab, not sflush / acc2 / lds_acc",
+            )
         sfr_qg2 = spec.q_groups == 2 and spec.pingpong and not spec.q2t
         if not (spec.q_groups == 1 and spec.pingpong_halves or sfr_qg2) or spec.gpack:
-            return False, "sf_rot: ping-pong in halves or q_groups 2 (not q2t), not gpack"
+            return (
+                False,
+                "sf_rot: ping-pong in halves or q_groups 2 (not q2t), not gpack",
+            )
         if n_quads % spec.sf_rot:
             return False, f"sf_rot must divide the {n_quads} accumulator quads"
         n_in = spec.dma_instrs()[1] if spec.ndyw else sum(spec.dma_instrs())
@@ -843,7 +854,9 @@ def build_direct_wgrad_tiled(
         slots = ci(spec.target_blocks)
 
         def rounds(s: int) -> Value:
-            return b.div(b.add(b.mul(n_ch_tiles, ci(s)), ci(spec.target_blocks - 1)), slots)
+            return b.div(
+                b.add(b.mul(n_ch_tiles, ci(s)), ci(spec.target_blocks - 1)), slots
+            )
 
         n_splits = c1
         best_cost = b.mul(rounds(1), seg_splits)
@@ -1251,7 +1264,9 @@ def build_direct_wgrad_tiled(
             # only meet masked (zero) X rows.
             t_off = b.mul(b.smin(t, ci(SR - 1)), ci(_VEC))
             newest = [
-                b.smem_load_vN(dyw_buf, c0, b.add(ndy_idx[mi], t_off), dtype=io_type, n=_VEC)
+                b.smem_load_vN(
+                    dyw_buf, c0, b.add(ndy_idx[mi], t_off), dtype=io_type, n=_VEC
+                )
                 for mi in range(WK16)
             ]
         elif NDY:
@@ -1560,7 +1575,8 @@ def build_direct_wgrad_tiled(
                             for r in range(KH):
                                 for s in range(KW):
                                     soff = b.mul(
-                                        b.add(s_base, b.mul(ci(r * KW + s), f_rs)), ci(4)
+                                        b.add(s_base, b.mul(ci(r * KW + s), f_rs)),
+                                        ci(4),
                                     )
                                     put(soff, acc_index(r, s, mi, ni), slot)
 

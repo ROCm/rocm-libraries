@@ -937,7 +937,7 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->tile_j = 16;
         spec->tile_k = 32;
         break;
-    case 111: /* fp16 3x3 s1 p1 C64 K64 W64: w_kcyx + load_spread 4 + pin_prefetch. */
+    case 111: /* fp16 3x3 s1 p1 C64 K64 W64: w_kcyx + load_spread 4. */
         spec->problem = make_problem_full(1, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
         spec->w_kcyx = true;
         spec->load_spread = 4;
@@ -971,6 +971,40 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->tile_i = 1;
         spec->tile_j = 64;
         spec->waves_n = 1;
+        break;
+    case 116: /* fp16 3x3 s1 p1 g4 C512 K256 W16: w_kcyx + grouped (the runs form's m_row_off). */
+        spec->problem = make_problem_full(1, 16, 16, 4, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->grouped = true;
+        spec->atom = "16x16x32";
+        spec->tile_i = 4;
+        spec->tile_j = 16;
+        spec->tile_k = 32;
+        break;
+    case 117: /* fp16 3x3 s1 p1 C128 K64 W32: w_kcyx + split_c 2 (runs, split reduction). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->split_c = 2;
+        spec->load_spread = 4;
+        break;
+    case 118: /* fp16 3x3 s1 p1 g2 C24 K64 W32: w_kcyx + c_mask + grouped (runs_cm, m_row_off). */
+        spec->problem = make_problem_full(1, 32, 32, 2, 12, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_mask = true;
+        spec->grouped = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->lds_pad = 0;
+        spec->stage_group = 4;
+        spec->tile_k = 32;
+        spec->waves_m = 1;
+        spec->waves_n = 4;
+        break;
+    case 119: /* fp16 3x3 s1 p1 C64 K64 W64: w_kcyx + load_spread 4 + pin_prefetch. */
+        spec->problem = make_problem_full(1, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->load_spread = 4;
+        spec->pin_prefetch = true;
         break;
     default:
         return -1;

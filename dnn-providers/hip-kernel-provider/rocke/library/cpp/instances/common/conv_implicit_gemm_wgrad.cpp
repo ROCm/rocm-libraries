@@ -1036,9 +1036,8 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
     if(s->ws_store && wgrad_streamk_on(s))
     {
         if(reason && reason_cap)
-            snprintf(reason,
-                     reason_cap,
-                     "ws_store=True is a classic split-K epilogue (streamk='off')");
+            snprintf(
+                reason, reason_cap, "ws_store=True is a classic split-K epilogue (streamk='off')");
         return false;
     }
 
