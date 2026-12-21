@@ -81,6 +81,7 @@ def run_selection(
                 "TOTAL_SHARDS",
                 "GTEST_SHARD_INDEX",
                 "GTEST_TOTAL_SHARDS",
+                "GTEST_LISTENER",
             )
         },
         "ctest_command": command,
@@ -209,6 +210,10 @@ def main() -> int:
         TOTAL_SHARDS="1",
         PYTHONUNBUFFERED="1",
     )
+    if args.component == "rocblas":
+        # rocBLAS hides individual case names by default. Enable its existing
+        # verbose listener for both runners so their executed cases can be compared.
+        env["GTEST_LISTENER"] = "PASS_LINE_IN_LOG"
     # Match the normal component workflow's CPU thread limits.
     threads = env.get("KUBE_CPU_REQUEST", "1").split(".")[0]
     env.update(OPENBLAS_NUM_THREADS=threads, OMP_NUM_THREADS=threads)
