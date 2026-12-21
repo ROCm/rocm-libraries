@@ -398,6 +398,9 @@ TEST(HostNumericsDataInitialization, ComplexLowPrecisionModesInitializeEachCompo
     expectAll(complexLowPrecisionValues<ComplexHalf>(InitMode::Zero), {0.0f, 0.0f});
     expectAll(complexLowPrecisionValues<ComplexBFloat16>(InitMode::One), {1.0f, 0.0f});
     expectAll(complexLowPrecisionValues<ComplexHalf>(InitMode::Max), {65504.0f, 65504.0f});
+    // As for BF16, the Float32 maximum rounds to infinity in each component.
+    const float infinity = std::numeric_limits<float>::infinity();
+    expectAll(complexLowPrecisionValues<ComplexBFloat16>(InitMode::Max), {infinity, infinity});
     const float halfDenormMin = std::ldexp(1.0f, -24);
     expectAll(complexLowPrecisionValues<ComplexHalf>(InitMode::DenormMin),
               {halfDenormMin, halfDenormMin});
