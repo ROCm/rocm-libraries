@@ -135,7 +135,15 @@ namespace
             spgeam_set_inputs(handle, d, dt, dt, alpha->get(), beta->get());
         }
 
-        // C with room for nnz entries (the library fills the row pointer).
+        void allocate_C_entries(int64_t nnz, bool with_pattern = false)
+        {
+            cC = with_pattern ? up_idx<J>(want.col, static_cast<int64_t>(bC))
+                              : DevBuf<J>(static_cast<size_t>(nnz));
+            vC = DevBuf<T>(static_cast<size_t>(nnz));
+            ASSERT_TRUE(cC.ptr && vC.ptr);
+        }
+
+        // With nnz == 0, supply only the row offsets and let analysis size C.
         // With `with_pattern` the user supplies the final sparsity pattern
         // instead (numeric-only flow: no symbolic stage fills it).
         void create_C(int64_t nnz, bool with_pattern = false)
@@ -145,15 +153,14 @@ namespace
             {
                 ASSERT_EQ(nnz, want.nnzb());
                 pC = up_idx<I>(want.ptr, static_cast<int64_t>(bC));
-                cC = up_idx<J>(want.col, static_cast<int64_t>(bC));
             }
             else
             {
                 pC = DevBuf<I>(std::vector<I>(static_cast<size_t>(A.m) + 1, I(-7)));
-                cC = DevBuf<J>(static_cast<size_t>(nnz));
             }
-            vC = DevBuf<T>(static_cast<size_t>(nnz));
-            ASSERT_TRUE(pC.ptr && cC.ptr && vC.ptr);
+            ASSERT_NE(pC.ptr, nullptr);
+            if(nnz > 0)
+                ASSERT_NO_FATAL_FAILURE(allocate_C_entries(nnz, with_pattern));
             ASSERT_EQ(rocsparse_create_csr_descr(&sC.p,
                                                  A.m,
                                                  A.n,
@@ -215,7 +222,15 @@ namespace
             {
                 ASSERT_EQ(nnz_C, want.nnzb()) << stage_name(stage);
                 if(sC.p == nullptr)
+                {
                     ASSERT_NO_FATAL_FAILURE(create_C(nnz_C));
+                }
+                else if(cC.ptr == nullptr)
+                {
+                    ASSERT_NO_FATAL_FAILURE(allocate_C_entries(nnz_C));
+                    ASSERT_EQ(rocsparse_csr_set_pointers(sC.p, pC.ptr, cC.ptr, vC.ptr),
+                              rocsparse_status_success);
+                }
             }
         }
 
@@ -246,6 +261,7 @@ namespace
     // kind 1: symbolic / numeric split flow with repeated numeric stages
     // kind 2: C created first, analysis + compute
     // kind 3: C created first, symbolic / numeric split flow
+    // kinds 4 and 5: like 2 and 3, but C starts with only row offsets and nnz = 0
     template <typename T, typename I, typename J>
     void flow(rocsparse_handle handle, bool device, int kind, uint64_t seed, Bases bases = Bases())
     {
@@ -259,7 +275,7 @@ namespace
         ASSERT_NO_FATAL_FAILURE(g.init(handle, device, seed));
         const bool c_first = kind >= 2;
         if(c_first)
-            ASSERT_NO_FATAL_FAILURE(g.create_C(g.want.nnzb()));
+            ASSERT_NO_FATAL_FAILURE(g.create_C(kind >= 4 ? 0 : g.want.nnzb()));
 
         if(kind % 2 == 0)
         {
@@ -288,7 +304,7 @@ namespace
     void flows(rocsparse_handle handle, uint64_t seed, Bases bases = Bases())
     {
         for(int device = 0; device < 2; ++device)
-            for(int kind = 0; kind < 4; ++kind)
+            for(int kind = 0; kind < 6; ++kind)
             {
                 ASSERT_NO_FATAL_FAILURE((flow<T, I, J>(handle, device != 0, kind, seed, bases)));
                 ++seed;

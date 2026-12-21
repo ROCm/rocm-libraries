@@ -541,7 +541,7 @@ namespace rocsparse
             // nnz_C is null when the caller has not supplied C.
             if(nnz_C != nullptr)
             {
-                // spgeam passes &mat_C->nnz, a host field, even in device pointer mode.
+                // SpGEAM always passes host storage for the count.
                 if(handle->pointer_mode == rocsparse_pointer_mode_host || called_from_spgeam)
                 {
                     *nnz_C = 0;

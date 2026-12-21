@@ -116,7 +116,10 @@ rocsparse_status rocsparse_spgeam_buffer_size(rocsparse_handle            handle
 *  count of \f$C\f$ available through \ref rocsparse_spgeam_get_output. If \p mat_C is null, the SpGEAM descriptor
 *  stores the row offsets internally. Otherwise, analysis writes the row offsets and non-zero count to \p mat_C,
 *  and \ref rocsparse_spmat_get_size returns the same count.
-*  Use this count to allocate the remaining storage for \f$C\f$. For \ref rocsparse_spgeam_stage_compute,
+*  If analysis detects overflow in the supplied 32-bit row offsets, it returns \ref rocsparse_status_success
+*  but both queries report \c -1. In that case, repeat analysis with a new SpGEAM descriptor and
+*  \ref rocsparse_indextype_i64 row offsets for \f$A\f$, \f$B\f$, and \f$C\f$.
+*  Use the nonnegative count to allocate the remaining storage for \f$C\f$. For \ref rocsparse_spgeam_stage_compute,
 *  call \ref rocsparse_spgeam_buffer_size again, allocate the buffer, and call \p rocsparse_spgeam.
 *  The user-allocated buffers can be freed after each call to
 *  \p rocsparse_spgeam. After the computation is complete and the SpGEAM descriptor is no longer needed, call
