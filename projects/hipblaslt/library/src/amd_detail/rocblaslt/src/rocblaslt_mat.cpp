@@ -368,8 +368,22 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     if(auto gate = validate_fused_a2a(handle, problem); gate != rocblaslt_status_success)
         return gate;
 
-    if(fused_a2a_lacks_sdma_queues(problem))
+    if(fused_a2a_channel_has_pending_wait(handle, problem))
+    {
+        RocblasltFusionInfo info;
+        rocblaslt_resolve_fused_a2a(problem, info);
+        log_error(__func__,
+                  "a deferred fused all-to-all is still pending on communicator channel ",
+                  info.commChannel,
+                  "; call hipblasLtExperimentalDeviceCommWait first");
         return rocblaslt_status_invalid_value;
+    }
+
+    if(fused_a2a_lacks_sdma_queues(problem))
+    {
+        log_error(__func__, "fused all-to-all requires SDMA queues on the communicator channel");
+        return rocblaslt_status_invalid_value;
+    }
 
     // Ends right after the launch, recording the completion of a probe it ran.
     std::optional<rocblaslt::adaptive_sm::Launch> adaptive;
@@ -1946,7 +1960,10 @@ uint64_t rocblaslt_get_solution_uid_from_algo(rocblaslt_handle             handl
                                               const rocblaslt_matmul_algo& algo)
 {
     // An algo from an older build, or one built by writing only bytes 0-3,
-    // records no UID, so its index is looked up.
+    // records no UID, so its index is looked up. So is a registered local
+    // kernel's, which can give up the UID an earlier algo stored.
+    if(TensileLite::isLocalKernelIndex(rocblaslt::algo::buildIndex(algo)))
+        return getSolutionUidFromAlgoIndex(handle, algo);
     if(const uint64_t stored = rocblaslt::algo::uid(algo))
         return stored;
     return getSolutionUidFromAlgoIndex(handle, algo);
