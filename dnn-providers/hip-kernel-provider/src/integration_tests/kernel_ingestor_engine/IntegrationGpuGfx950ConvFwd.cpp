@@ -436,7 +436,7 @@ std::vector<unsigned char> executedOutput(Graph& graph,
         EXPECT_EQ(hipFree(workspace), hipSuccess);
     }
     EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
-    auto& y = gpu.getTensor(3);
+    const auto& y = gpu.getTensor(3);
     std::vector<unsigned char> bytes(y.elementSpace() * y.elementSize());
     EXPECT_EQ(hipMemcpy(bytes.data(), buffers.at(3), bytes.size(), hipMemcpyDeviceToHost),
               hipSuccess);
@@ -450,7 +450,7 @@ std::vector<unsigned char> executedOutput(Graph& graph,
 // and transpose give. Each split_c the catalog ships for a 3x3 stride-1 non-grouped conv,
 // in both dtypes: Y checked against the reference, then against the same instance on an
 // NHWC Y (the plain fold, no tail), element for element and bit for bit.
-TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoAnNchwOutputMatchesTheSeparateFold)
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
 {
     // 512 channels in 32-channel chunks leave every split whole chunks; Y's 25088 elements
     // and up to 8 x 25088 partial sums are within the tail's limits (planTail).
@@ -502,6 +502,57 @@ TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoAnNchwOutputMatchesTheS
             }
             EXPECT_EQ(mismatched, 0U) << "elements of the fused tail differ from the separate fold";
             ++seed;
+        }
+    }
+}
+
+// A filter covering its whole unpadded NCHW X (H = Y, W = X) is planned as a 1x1 conv on
+// C * H * W channels over the same bytes (conv_aot::fullWindowView), which changes the
+// problem the kernels compute. On NCHW X, W and Y, dense and grouped, at stride 1 and 2
+// (the view sets the stride to 1), on C * H * W = 147 (only width-1 loads) and on
+// C * H * W = 50176: Y checked against the reference, and the plan checked to be the view's,
+// with the kernel and workspace (no NHWC copies) of the explicit 1x1 graph.
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    struct Case
+    {
+        const char* name;
+        ConvProblem problem;
+    };
+    const std::vector<Case> cases{
+        {"dense 7x7", {2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+        {"dense 5x5 stride 2", {2, 16, 32, 5, 5, 5, 5, 2, 2, 0, 0, 1, 1, 1}},
+        {"grouped G4 3x3", {2, 32, 64, 3, 3, 3, 3, 1, 1, 0, 0, 1, 1, 4}},
+        {"C3 7x7", {2, 3, 16, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+        {"C256 14x14", {2, 256, 32, 14, 14, 14, 14, 1, 1, 0, 0, 1, 1, 1}},
+    };
+    unsigned int seed = 131;
+    for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+    {
+        for(const auto& testCase : cases)
+        {
+            SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16 " : "bf16 ") + testCase.name);
+            const auto& p = testCase.problem;
+            ConvProblem view = p;
+            view.c = p.c * p.hi * p.wi;
+            view.k = p.k;
+            view.hi = view.wi = view.y = view.x = 1;
+            view.strideH = view.strideW = 1;
+            const ScopedPluginLogCapture capture(this);
+            auto& recorder = capture.recorder();
+
+            const auto pointwise = buildGraph(dtype, view);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*pointwise, {disableBenchmarkingKnob()}));
+            const auto pointwiseKernel = selectedKernel(recorder);
+            const auto pointwiseWorkspace = _workspaceSize;
+
+            recorder.clearLogs();
+            const auto graph = buildGraph(dtype, p, {true, true, true});
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+            EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
+                << recorder.getRecordedLogsAsString();
+            EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
         }
     }
 }

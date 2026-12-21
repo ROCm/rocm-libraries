@@ -484,23 +484,17 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    // A single-stage split-K instance adds its partial sums into the 16-bit dW with packed
-    // atomics, rounding once per split: on long reductions its dW drifts past a 16-bit
-    // tolerance that a single rounding of the fp32 sum meets. The paths this engine serves
-    // beyond plain NHWC graphs (NCHW operands through their NHWC copies here, batch slices
-    // in wgrad::batchSplitPlan) take only the instances that round once. A full-window
-    // NCHW graph is matched as its 1x1 NHWC view (no copies, a reduction over N alone) and
-    // is served as that NHWC problem.
-    const bool nchw
-        = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
-              return layout == conv_aot::Layout::NCHW;
-          });
-    const bool packedAtomic
-        = prepared.instance->implicit && wgrad::usesPacked16BitAtomic(*prepared.instance->implicit);
-    if(nchw && packedAtomic)
-    {
-        return std::nullopt;
-    }
+    // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
+    // into the 16-bit dW with packed atomics, rounding dW once per split. It is served on
+    // every layout alike: an NCHW operand runs through an exact NHWC copy, so the arithmetic
+    // and the rounding are those of the NHWC graph. Its error depends on the split degree
+    // alone, which the split-K resolver caps (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), not on the
+    // reduction length N*Ho*Wo. Measured on gfx950 against an fp64 sum, fp16 and bf16, NHWC
+    // and NCHW alike: at the capped degree 64 the largest error stays 2-5 ulp of the exact
+    // value from N*Ho*Wo = 25k to 800k; stride-2 shapes at degree ~50 reach ~20 ulp (99th
+    // percentile ~8); a plan that rounds once stays within 0.5 ulp. The
+    // atomic_16bit_split_k=0 pin drops these instances on every layout. Batch slices do not
+    // take them (wgrad::batchSplitPlan).
     auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
     // A batch past the i32 kernel ABI: the instance's plan on its batch slices.
     const auto sliceImages = wgrad::batchSliceImages(matched.problem);
@@ -1031,8 +1025,9 @@ const ConvWgradDispatchHandler& dispatchHandler()
 }
 
 /// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
-/// NHWC 3x3 stride-1 dilation-1 ungrouped problems; every other serving instance is a
-/// candidate and the ranker chooses.
+/// 3x3 stride-1 dilation-1 ungrouped problems of any layout (an NCHW graph runs the same
+/// instances on its NHWC copies); every other serving instance is a candidate and the
+/// ranker chooses.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
@@ -1041,11 +1036,8 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     if(const auto matched = matchedFromBound(context, bound))
     {
         const auto& p = matched->problem;
-        const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
-                          && matched->layouts[1] == conv_aot::Layout::NHWC
-                          && matched->layouts[2] == conv_aot::Layout::NHWC;
         conv_wgrad_numerics_refusal::apply(
-            nhwc && matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
+            matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
                 && p.strideH == 1 && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1
                 && p.groups == 1,
             conv_wgrad_numerics_refusal::shapeKey(p.n, p.c, p.k, p.hi, p.wi),

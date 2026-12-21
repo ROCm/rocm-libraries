@@ -687,8 +687,7 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         {
             return std::nullopt;
         }
-        task->variant
-            = static_cast<int32_t>(static_cast<int64_t>(variant.shape) * 16 + variant.width);
+        task->variant = prep::taskVariant(variant.shape, static_cast<int32_t>(variant.width));
         task->batch = static_cast<int32_t>(t.batch);
         task->rows = static_cast<int32_t>(t.rows);
         task->cols = static_cast<int32_t>(t.cols);
@@ -698,7 +697,7 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
     }
     if(zeroBytes > 0)
     {
-        const int64_t units = zeroBytes / 16;
+        const int64_t units = zeroBytes / prep::ZERO_UNIT_BYTES;
         if(units > I32_MAX)
         {
             return std::nullopt;
@@ -711,7 +710,7 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
             return std::nullopt;
         }
         task->rows = static_cast<int32_t>(units);
-        task->cols = static_cast<int32_t>(zeroBytes % 16);
+        task->cols = static_cast<int32_t>(zeroBytes % prep::ZERO_UNIT_BYTES);
         plan.zeroTask = count - 1;
     }
     if(!table.empty())
