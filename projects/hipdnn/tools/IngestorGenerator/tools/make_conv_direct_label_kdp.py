@@ -127,7 +127,8 @@ def main(argv=None) -> int:
     if any(n > 1 for n in final.values()):
         raise SystemExit("knob tuples still collide after the ordinal")
 
-    out_dir = args.out_dir or args.bundle
+    # The bundle's KDPs are DVC content, in its artifacts/ (descriptors/README.md).
+    out_dir = args.out_dir or args.bundle / "artifacts"
     written = {}
     if any(e["rr"] for e in entries) and args.rr_udd is None:
         parser.error("rr labels need --rr-udd")

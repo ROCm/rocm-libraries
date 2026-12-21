@@ -245,7 +245,8 @@ def main(argv=None) -> int:
         return body
 
     def write(suffix, entries, dispatch_id):
-        path = args.bundle / f"{bundle['name']}{suffix}.kdp.json"
+        # The bundle's KDPs are DVC content, in its artifacts/ (descriptors/README.md).
+        path = args.bundle / "artifacts" / f"{bundle['name']}{suffix}.kdp.json"
         if not entries:
             if path.exists():
                 path.unlink()

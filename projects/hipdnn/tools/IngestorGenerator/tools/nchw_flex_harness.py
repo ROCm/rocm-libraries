@@ -9,7 +9,7 @@ split-C fold and its workspace. The graph readers, perturbations and synthetic
 problems are ``conv_label_harness_common.py``'s:
 
     python nchw_flex_harness.py emit --direction fwd --graphs <dir> --graph-map <tsv> \\
-        --kdp <bundle>/<bundle>_nchw_flex_fp16.kdp.json --cases cases.tsv --records py.tsv
+        --kdp <bundle>/artifacts/<bundle>_nchw_flex_fp16.kdp.json --cases cases.tsv --records py.tsv
     nchw_flex_harness < cases.tsv > cpp.tsv     (nchw_flex_harness.cpp, built alone)
     python direct_label_harness.py compare py.tsv cpp.tsv
 

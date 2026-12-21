@@ -12,6 +12,7 @@ A label whose base instance (fwd/dgrad, full == base) or spec (wgrad) the bundle
 ships is dropped (reported). The KDP header (contract, engine, dispatch) is copied from the
 bundle's own implicit KDP, so the existing KDPs stay byte-identical.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -83,12 +84,13 @@ def main():
         "--rocke", required=True, help="rocke dir (library + platform/python)"
     )
     ap.add_argument(
-        "--out", help="output KDP path (default <bundle>/<bundle>_ig_fp16.kdp.json)"
+        "--out",
+        help="output KDP path (default <bundle>/artifacts/<bundle>_ig_fp16.kdp.json)",
     )
     ap.add_argument("--report", help="json report")
     ap.add_argument(
         "--split-out",
-        help="split-K fwd KDP path (default <bundle>/<bundle>_ig_sk_fp16.kdp.json)",
+        help="split-K fwd KDP path (default <bundle>/artifacts/<bundle>_ig_sk_fp16.kdp.json)",
     )
     ap.add_argument(
         "--split-udd",
@@ -249,7 +251,8 @@ def main():
     out["id"] = str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, kdp_name))
     out["name"] = kdp_name
     out["kernelDescriptors"] = kernels
-    path = Path(a.out or bundle / f"{bundle.name}_ig_{dtype}.kdp.json")
+    # The bundle's KDPs are DVC content, in its artifacts/ (descriptors/README.md).
+    path = Path(a.out or bundle / "artifacts" / f"{bundle.name}_ig_{dtype}.kdp.json")
     path.write_text(json.dumps(out, indent=2) + "\n")
     rep = {"kdp": str(path), "kernels": len(kernels), "dropped": dropped}
     if split_kernels:
@@ -262,7 +265,10 @@ def main():
         sk["name"] = sk_name
         sk["dispatch"] = udd["id"]
         sk["kernelDescriptors"] = split_kernels
-        sk_path = Path(a.split_out or bundle / f"{bundle.name}_ig_sk_{dtype}.kdp.json")
+        sk_path = Path(
+            a.split_out
+            or bundle / "artifacts" / f"{bundle.name}_ig_sk_{dtype}.kdp.json"
+        )
         sk_path.write_text(json.dumps(sk, indent=2) + "\n")
         rep["split_kdp"] = str(sk_path)
         rep["split_kernels"] = len(split_kernels)

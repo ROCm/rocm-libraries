@@ -9,7 +9,7 @@ decline a pair rocKE takes only for an operand past its masked-access bound (rep
 ``conservative``); every other difference is a mismatch.
 
     python direct_label_harness.py emit --direction fwd --graphs <dir> --graph-map <tsv> \\
-        --kdp <bundle>/<bundle>_label_fp16.kdp.json --cases cases.tsv --records py.tsv
+        --kdp <bundle>/artifacts/<bundle>_label_fp16.kdp.json --cases cases.tsv --records py.tsv
     direct_label_harness fwd < cases.tsv > cpp.tsv   (direct_label_harness.cpp, built alone)
     python direct_label_harness.py compare py.tsv cpp.tsv
 

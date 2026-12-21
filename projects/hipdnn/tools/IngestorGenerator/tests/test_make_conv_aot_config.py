@@ -85,8 +85,8 @@ _NATIVE_NCHW_PACKS = {
 #: the KDPs. Stated here, not read from the bundle under test, so a regenerated bundle
 #: that drops its ranker fails.
 _SHIPS_A_RANKER = {"product": True, "seed": False, "gfx942": True}
-# The gfx950 forward bundle's hand-made packs beside its catalog shards: the direct
-# label, flex and implicit-GEMM families (make_conv_direct_label_kdp.py,
+# The gfx950 forward bundle's hand-made packs beside its catalog shards (the KDPs in
+# its DVC artifacts/, the UDD in git): the direct label, flex and implicit-GEMM families (make_conv_direct_label_kdp.py,
 # make_conv_flex_kdp.py) and the dispatch of the two-launch label kernels.
 _GFX950_FWD_EXTRA_PACKS = [
     f"gfx950_conv_fwd_aot_{name}.kdp.json"
@@ -178,9 +178,14 @@ def _kdps(folder: Path) -> list[Path]:
 
 def _catalog_kdps(folder: Path) -> list[Path]:
     """``folder``'s AOT catalog shards: its KDPs less the native NCHW packs
-    (make_conv_nchw_native_kdp.py), which share artifacts/ but are not catalog
+    (make_conv_nchw_native_kdp.py) and the hand-made label, flex and implicit-GEMM
+    packs (_GFX950_FWD_EXTRA_PACKS), which share artifacts/ but are not catalog
     instances."""
-    return [path for path in _kdps(folder) if not is_native_nchw_pack(path)]
+    return [
+        path
+        for path in _kdps(folder)
+        if not is_native_nchw_pack(path) and path.name not in _GFX950_FWD_EXTRA_PACKS
+    ]
 
 
 @pytest.fixture
