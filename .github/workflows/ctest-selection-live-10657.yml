@@ -1,0 +1,136 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+# Temporary, branch-only validation for ROCm/TheRock#10657. No build or PR gate.
+name: CTest selection live validation 10657
+run-name: CTest selection live validation (gfx942, TheRock 6a5351e62)
+
+on:
+  push:
+    branches: [users/bsyrowik/ctest-selection-live-10657]
+    paths:
+      - .github/workflows/ctest-selection-live-10657.yml
+      - .github/scripts/ctest_selection_live.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ctest-selection-live-10657-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: ${{ matrix.scenario }} / ${{ matrix.component }} / gfx942
+    runs-on: linux-gfx942-1gpu-ccs-ossci-rocm
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - scenario: defaults
+            component: rocblas
+            fetch_args: --blas --tests
+          - scenario: defaults
+            component: miopen
+            fetch_args: --blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests
+          - scenario: ctest
+            component: miopen
+            fetch_args: --blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests
+          - scenario: gtest
+            component: miopen
+            fetch_args: --blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests
+    container:
+      image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:a13e8370a2d1d33a910e47669cdf075dbe9554685e78592f22935ec7c7c35e39
+      options: >-
+        --user 0:0 --ulimit memlock=-1:-1 --ulimit nofile=1048576:1048576
+        --security-opt seccomp=unconfined --group-add video
+        --device /dev/kfd --device /dev/dri --group-add 993 --group-add 992
+        --group-add 110 --env-file /etc/podinfo/gha-gpu-isolation-settings
+        -e ROCR_VISIBLE_DEVICES -e KUBE_CPU_REQUEST
+    defaults:
+      run:
+        shell: bash
+    env:
+      THEROCK_BIN_DIR: ${{ github.workspace }}/build/bin
+      AMDGPU_FAMILIES: gfx94X-dcgpu
+      AMDGPU_TARGETS: gfx942
+      ROCM_KPACK_DEBUG: "0"
+      PYTHONUNBUFFERED: "1"
+      ARTIFACT_RUN_ID: "50381622990"
+      ARTIFACT_LIBRARIES_SHA: 12eb9bf6e3139d9491711733bff8e7dbd1ea5eb6
+    steps:
+      - name: Checkout fixed TheRock runner and setup action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ROCm/TheRock
+          ref: 6a5351e629765d84f200b7892393bcc7a226e771
+          persist-credentials: false
+          sparse-checkout: |
+            build_tools
+            .github/actions/setup_test_environment
+
+      - name: Checkout validation harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: validation
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Checkout runner from before PR 10657
+        if: matrix.scenario == 'defaults'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ROCm/TheRock
+          ref: 71f32ab3aa3bac037be0637d80929cb1f1b03e9b
+          path: baseline
+          persist-credentials: false
+          sparse-checkout: build_tools/github_actions/test_executable_scripts
+
+      - name: Clean up GPU processes from an earlier job
+        timeout-minutes: 5
+        run: bash build_tools/github_actions/cleanup_processes.sh
+
+      - name: Install identical artifacts from a successful rocm-libraries run
+        timeout-minutes: 20
+        uses: ./.github/actions/setup_test_environment
+        with:
+          ARTIFACT_RUN_ID: "50381622990"
+          ARTIFACT_GROUP: gfx94X-dcgpu
+          AMDGPU_TARGETS: gfx942
+          VENV_DIR: ${{ github.workspace }}/.venv
+          OUTPUT_ARTIFACTS_DIR: ${{ github.workspace }}/build
+          FETCH_ARTIFACT_ARGS: ${{ matrix.fetch_args }} --run-github-repo ROCm/rocm-libraries
+          RELEASE_TYPE: ci
+
+      - name: Driver and GPU sanity check
+        timeout-minutes: 3
+        run: python build_tools/print_driver_gpu_info.py
+
+      - name: Run and compare selected entries and cases
+        timeout-minutes: 85
+        env:
+          LIVE_SCENARIO: ${{ matrix.scenario }}
+          LIVE_COMPONENT: ${{ matrix.component }}
+        run: |
+          python validation/.github/scripts/ctest_selection_live.py \
+            --scenario "$LIVE_SCENARIO" --component "$LIVE_COMPONENT" \
+            --evidence-dir evidence \
+            --baseline-runner baseline/build_tools/github_actions/test_executable_scripts/test_runner.py
+
+      - name: Upload inventories, case lists, summaries, and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-live-${{ matrix.scenario }}-${{ matrix.component }}-gfx942
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Clean up GPU processes
+        if: always()
+        timeout-minutes: 5
+        run: bash build_tools/github_actions/cleanup_processes.sh
