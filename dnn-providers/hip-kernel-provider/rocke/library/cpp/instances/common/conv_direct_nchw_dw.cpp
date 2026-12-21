@@ -13,6 +13,7 @@
  */
 #include "rocke/instance_conv_direct_nchw_dw.h"
 
+#include <cassert>
 #include <string.h>
 
 #include <algorithm>
@@ -431,7 +432,6 @@ bool validate(const Spec& s, char* reason, size_t cap)
     {
         /* _validate_mfma */
         Geo gm = geo(s);
-        int pad_w = rocke_direct_conv_problem_pad_w(p);
         if(s.wave_size != 64)
         {
             rocke_spec_set_reason(reason, cap, "mfma: the 16x16x32 lane mapping assumes wave64");
@@ -465,13 +465,11 @@ bool validate(const Spec& s, char* reason, size_t cap)
             rocke_spec_set_reason(reason, cap, "mfma: filter too large");
             return false;
         }
-        if(s.kind == Kind::Dgrad
-           && (p->PAD - gm.win_y0 != p->KH - 1 || pad_w - gm.win_x0 != p->KW - 1))
-        {
-            rocke_spec_set_reason(
-                reason, cap, "mfma: dgrad window must start at the flipped filter");
-            return false;
-        }
+        /* At stride 1 (the only stride MFMA takes) the dgrad window always starts at the
+         * flipped filter: an invariant, not a refusal. */
+        assert(s.kind != Kind::Dgrad
+               || (p->PAD - gm.win_y0 == p->KH - 1
+                   && rocke_direct_conv_problem_pad_w(p) - gm.win_x0 == p->KW - 1));
     }
     else if(s.vec != 4 && s.vec != 8)
     {

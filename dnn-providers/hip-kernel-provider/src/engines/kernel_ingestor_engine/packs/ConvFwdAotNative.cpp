@@ -895,7 +895,14 @@ std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel, std::str
     auto instance = native::parseFwdInstance(*label);
     if(!instance || instance->label.dtype != *dtype || instance->label.arch != arch)
     {
-        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping native NCHW kernel " << *label);
+        HIPDNN_PLUGIN_LOG_WARN(
+            "ConvFwdAot: skipping native NCHW kernel "
+            << *label << ": "
+            << (!instance
+                    ? std::string("its label does not parse (an unknown knob or a malformed field)")
+                    : "its label names dtype " + instance->label.dtype + " / arch "
+                          + instance->label.arch + ", the kernel " + *dtype + " / "
+                          + std::string(arch)));
         return std::nullopt;
     }
     return AotKernel(std::move(*instance));
@@ -1190,7 +1197,7 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
              staged.transposeBytes});
     }
     launch.staging.workspaceBytes = staged.workspaceBytes;
-    launch.nativePlan = std::move(plan);
+    launch.nativePlan = plan;
     return launch;
 }
 
@@ -1385,8 +1392,11 @@ double
         // Native NCHW: unranked here (the trained ranker orders the catalog). It sits just
         // above the non-depthwise direct kernels (-0.5), which it would otherwise tie, but
         // below every implicit-GEMM and pure-depthwise direct plan: without the ranker
-        // an all-NCHW graph that a transposed plan also serves runs the transposed plan.
-        // The natives all tie here, so ranking them first would pick an arbitrary one.
+        // an all-NCHW graph that one of those also serves runs it (transposed); only a
+        // graph that the non-depthwise direct kernels alone serve runs the native one.
+        // The dgrad engine has no negative scores, so there the native kernels rank below
+        // every transposed plan. The natives all tie here, so ranking them above every
+        // transposed plan would pick an arbitrary one.
         return -0.25;
     }
     if(const auto* direct = std::get_if<conv::DirectInstance>(&*instance))
@@ -1716,7 +1726,7 @@ public:
     }
     void setNative(native::FwdPlan plan, native::WeightStaging staging)
     {
-        _nativePlan = std::move(plan);
+        _nativePlan = plan;
         _nativeStaging = staging;
     }
 

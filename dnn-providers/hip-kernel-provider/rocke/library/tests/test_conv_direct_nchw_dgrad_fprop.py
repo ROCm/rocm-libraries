@@ -216,6 +216,11 @@ def test_spec_is_the_forward_on_the_transpose():
     # the forward family itself is unchanged: no flip, no "wf"
     f = make_direct_spec(DIRECT_NCHW_FWD, t, dict(lds_pad=8))
     assert not f.w_flip and "_wf" not in f.kernel_name()
+    # ... and refuses a flip; the dgrad through the forward sets its own.
+    with pytest.raises(ValueError, match="a plain forward does not flip"):
+        make_direct_spec(DIRECT_NCHW_FWD, t, dict(w_flip=True))
+    with pytest.raises(ValueError, match="sets w_flip itself"):
+        make_direct_spec(_V, p, dict(w_flip=True))
 
 
 @pytest.mark.parametrize(

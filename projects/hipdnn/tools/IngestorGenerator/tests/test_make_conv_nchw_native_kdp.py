@@ -376,11 +376,16 @@ def test_knob_collisions_are_separated_per_dtype(make_bundle, tmp_path, capsys):
 
 
 def _foreign_copy(bundle, name="foreign_nhwc.kdp.json"):
-    """The untagged native catalog renamed into a KDP of another family (a name outside
-    the native catalogs): the same knob tuples, dispatched by the same engine."""
+    """The untagged native catalog moved into a KDP of another family (a name outside
+    the native catalogs, instance ids of its own): the same knob tuples, dispatched by
+    the same engine."""
     source = bundle / "artifacts" / f"{bundle.name}_nchw_native_fp16.kdp.json"
     foreign = bundle / "artifacts" / name
-    shutil.move(source, foreign)
+    kdp = json.loads(source.read_text())
+    for desc in kdp["kernelDescriptors"]:
+        desc["metadata"]["instance_id"] = "foreign-" + desc["metadata"]["instance_id"]
+    foreign.write_text(json.dumps(kdp))
+    source.unlink()
     return foreign
 
 
@@ -398,6 +403,8 @@ def test_ordinals_avoid_the_knob_tuples_of_every_kdp_of_the_bundle(bundle, capsy
 
 def test_a_knob_tuple_shared_with_another_kdp_is_refused(bundle, capsys):
     run(bundle, [_PLAIN_A], split=False)
+    pin = bundle.parent / "pin.kdp.json"
+    shutil.copy(bundle / "artifacts" / f"{bundle.name}_nchw_native_fp16.kdp.json", pin)
     foreign = _foreign_copy(bundle)
     # --ordinals-from pins the instance to the ordinal the foreign KDP already uses.
     with pytest.raises(SystemExit) as refused:
@@ -407,7 +414,7 @@ def test_a_knob_tuple_shared_with_another_kdp_is_refused(bundle, capsys):
             "--tag",
             "extra",
             "--ordinals-from",
-            str(foreign),
+            str(pin),
             split=False,
         )
     assert "collide with other KDPs" in str(refused.value)
@@ -506,4 +513,112 @@ def test_a_bad_ordinal_field_is_refused_before_any_rewrite(bundle, capsys):
             run(bundle, [_PLAIN_B], "--ordinal-field", field, split=False)
         assert info.value.code == 2
         assert catalogs(bundle) == before
+    capsys.readouterr()
+
+
+def test_a_plain_rerun_keeps_the_ordinals_of_the_rewritten_catalogs(bundle, capsys):
+    run(bundle, [_PLAIN_A, _PLAIN_B], split=False)  # ordinals 1 and 2
+    third = _PLAIN_A.replace("load_spread=4", "load_spread=2")
+    run(bundle, [third], "--tag", "extra", split=False)  # ordinal 3
+    before = catalogs(bundle)
+    # The untagged rerun reads its own catalogs back: the same bytes.
+    run(bundle, [_PLAIN_A, _PLAIN_B], split=False)
+    assert catalogs(bundle) == before
+    # --renumber numbers afresh, past the tagged catalog's ordinal.
+    run(bundle, [_PLAIN_A, _PLAIN_B], "--renumber", split=False)
+    ords = {
+        i: d["metadata"]["block_q"]
+        for i, d in instances(bundle, "_nchw_native_fp16").items()
+    }
+    assert ords == {_PLAIN_A: 4, _PLAIN_B: 5}
+    capsys.readouterr()
+
+
+def test_a_bad_single_udd_fails_before_any_rewrite(bundle, tmp_path, capsys):
+    run(bundle, [_PLAIN_A], split=False)
+    capsys.readouterr()
+    before = catalogs(bundle)
+    with pytest.raises(FileNotFoundError):
+        run(
+            bundle,
+            [_PLAIN_B],
+            "--single-udd",
+            str(tmp_path / "missing.udd.json"),
+            split=False,
+        )
+    assert catalogs(bundle) == before
+    # A good one names the single-launch pack's dispatch.
+    udd = tmp_path / "single.udd.json"
+    udd.write_text(json.dumps({"id": "single-dispatch"}))
+    run(bundle, [_PLAIN_B], "--single-udd", str(udd), split=False)
+    assert kdp(bundle, "_nchw_native_fp16")["dispatch"] == "single-dispatch"
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("tag", ["split_c", "../x", "a/b", "Upper", "a-b"])
+def test_a_tag_outside_lower_case_letters_and_digits_is_refused(bundle, tag, capsys):
+    run(bundle, [_PLAIN_A], split=False)
+    capsys.readouterr()
+    before = catalogs(bundle)
+    with pytest.raises(SystemExit) as info:
+        run(bundle, [_PLAIN_B], "--tag", tag, split=False)
+    assert info.value.code == 2
+    assert "--tag" in capsys.readouterr().err
+    assert catalogs(bundle) == before
+
+
+def test_an_ordinal_field_the_instance_sets_is_refused(bundle, capsys):
+    for field in ("split_c", "tile_h", "layout"):
+        with pytest.raises(SystemExit) as info:
+            run(bundle, [_PLAIN_A], "--ordinal-field", field, split=False)
+        assert info.value.code == 2
+    capsys.readouterr()
+
+
+def test_an_instance_already_in_another_kdp_is_refused(bundle, capsys):
+    run(bundle, [_PLAIN_A], split=False)
+    capsys.readouterr()
+    source = bundle / "artifacts" / f"{bundle.name}_nchw_native_fp16.kdp.json"
+    shutil.copy(source, bundle / "artifacts" / "copy.kdp.json")
+    with pytest.raises(SystemExit) as refused:
+        run(bundle, [_PLAIN_A], "--tag", "extra", split=False)
+    assert "instances already in other KDPs" in str(refused.value)
+    assert "copy.kdp.json" in str(refused.value)
+
+
+@pytest.mark.parametrize("pulled", [None, 1])
+def test_an_unpulled_dvc_output_is_refused(bundle, pulled, capsys):
+    (bundle / "artifacts.dvc").write_text(
+        "outs:\n- md5: 0.dir\n  size: 1\n  nfiles: 2\n  hash: md5\n  path: artifacts\n"
+    )
+    if pulled is not None:
+        (bundle / "artifacts").mkdir()
+        (bundle / "artifacts" / "one.kdp.json").write_text("{}")
+    with pytest.raises(SystemExit) as refused:
+        run(bundle, [_PLAIN_A], split=False)
+    assert "is not pulled" in str(refused.value)
+    assert "records 2 files" in str(refused.value)
+    assert not (
+        bundle / "artifacts" / f"{bundle.name}_nchw_native_fp16.kdp.json"
+    ).exists()
+    capsys.readouterr()
+
+
+def test_a_value_unknown_to_the_ranker_is_refused(bundle, capsys):
+    model = bundle / "heuristics" / "m" / "heuristic.uhd.json"
+    model.parent.mkdir(parents=True)
+    model.write_text(json.dumps({"categorical_encoding": {"$kernel.layout": ["NHWC"]}}))
+    with pytest.raises(SystemExit) as refused:
+        run(bundle, [_PLAIN_A], split=False)
+    assert "layout='NCHW' is unknown to the engine's ranker" in str(refused.value)
+    capsys.readouterr()
+
+
+def test_the_report_counts_the_entries(bundle, tmp_path, capsys):
+    report = tmp_path / "report.json"
+    run(bundle, [_PLAIN_A, _PLAIN_B, _SPLIT], "--report", str(report))
+    data = json.loads(report.read_text())
+    assert data["entries"] == 3
+    assert data["single"] == 2 and data["split_c"] == 1
+    assert data["ordinals"] == 2  # A and B share every knob but the ordinal
     capsys.readouterr()
