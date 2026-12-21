@@ -95,6 +95,18 @@ TEST_P(GPU_PerfConfig_ConvHipConv_FP16, VersionStamp)
 }
 
 #if MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK
+static bool HeldOutOfPickerOnDevice(const miopen::Handle& handle)
+{
+    using miopen::conv::Direction;
+    const auto gfx_id = miopen::ai::lgbm::NormalizeArchName(handle.GetDeviceName());
+    for(const auto dir : {Direction::Forward, Direction::BackwardData, Direction::BackwardWeights})
+    {
+        if(!miopen::ai::lgbm::pcfg::HeldOutOfPicker("ConvHipConv", gfx_id, dir))
+            return false;
+    }
+    return true;
+}
+
 // The perf-config picker's ConvHipConv candidates for this device carry this build's config
 // version. IsValidPerformanceConfig rejects a record of any other version, so a model left on
 // an older version after a hipconv config bump would run the default config on every problem.
@@ -102,6 +114,8 @@ TEST_P(GPU_PerfConfig_ConvHipConv_FP16, PickerCatalogVersion)
 {
     if(!IsHipConvSupportedByDevice())
         GTEST_SKIP();
+    if(HeldOutOfPickerOnDevice(get_handle()))
+        GTEST_SKIP() << "ConvHipConv is held out of the perf-config picker";
 
     const auto& meta  = miopen::ai::lgbm::pcfg::LgbmPcfgMetadata::Get();
     const auto* model = meta.IsReady() ? meta.Find("ConvHipConv") : nullptr;
@@ -152,6 +166,8 @@ TEST_P(GPU_PerfConfig_ConvHipConv_FP16, PickerDefaultMargin)
 {
     if(!IsTestSupportedByDevice(Gpu::gfx950))
         GTEST_SKIP();
+    if(HeldOutOfPickerOnDevice(get_handle()))
+        GTEST_SKIP() << "ConvHipConv is held out of the perf-config picker";
 
     const auto& meta  = miopen::ai::lgbm::pcfg::LgbmPcfgMetadata::Get();
     const auto* model = meta.IsReady() ? meta.Find("ConvHipConv") : nullptr;
