@@ -1353,7 +1353,9 @@ def _implicit_field_error(spec: Gfx950ConvWgradAotSpec) -> str | None:
         # two_stage 2 is the ws-store form (TWO_STAGE_WS_STORE).
         allowed = (0, 1, TWO_STAGE_WS_STORE) if name == "two_stage" else (0, 1)
         if type(value) is not int or value not in allowed:
-            return f"{name} must be one of {allowed}"
+            return f"{name} must be " + (
+                "0, 1 or 2" if name == "two_stage" else "0 or 1"
+            )
     # Typed before any comparison: a str raises out of ``<``, and a bool or a
     # float compares as the int the C++ parser (intField) never reads.
     for name in (
