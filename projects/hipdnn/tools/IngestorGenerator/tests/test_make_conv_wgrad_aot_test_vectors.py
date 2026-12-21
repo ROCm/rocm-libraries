@@ -22,6 +22,7 @@ _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(_TOOLS))
 
 import launch_surface  # noqa: E402
+import make_conv_wgrad_aot_config as _cfg  # noqa: E402
 import make_conv_wgrad_aot_test_vectors as tool  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
@@ -44,6 +45,10 @@ def test_the_vectors_hold_exactly_the_shipped_instances():
     shipped = {
         kernel["kernel_source"]["spec"]["instance_id"]
         for path in _BUNDLE.glob("*.kdp.json")
+        # The ws-store twins and extra / label-carried packs are not catalog packs
+        # (make_conv_wgrad_aot_config.is_supplementary_pack); the vectors cover the
+        # catalog.
+        if not _cfg.is_supplementary_pack(path.name)
         for kernel in json.loads(path.read_text())["kernelDescriptors"]
         # The bundle's own HIP helpers (the NCHW transposes) are no rocKE instances.
         if kernel["kernel_source"]["kind"] != "hip"

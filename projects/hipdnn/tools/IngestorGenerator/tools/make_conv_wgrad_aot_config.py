@@ -46,6 +46,7 @@ import argparse
 import collections
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -505,6 +506,21 @@ def uncoded_categoricals(kernels, uhd: dict, kmd_defaults: dict) -> list:
 
 #: How :func:`build_config` splits a catalog into packs, one KDP each.
 SHARDINGS = ("dtype", "pipeline")
+
+#: Packs the gfx950 bundle ships beside the ones this tool writes from the catalog:
+#: the bf16/fp16 ws-store two-stage twins (``*_implicit_wsst``), the extra direct
+#: (``*_fx_*``) and implicit-GEMM (``*_ig_*``) kernels, and the label-carried direct
+#: kernels of ``make_conv_wgrad_label_kdp.py`` (``*_c2b_*``). They are not in the
+#: instance lists, so the catalog round trip, the catalog count and the test vectors
+#: leave them out; :func:`is_supplementary_pack` names them.
+SUPPLEMENTARY_PACK_PATTERN = re.compile(
+    r"_(?:(?:fp16|bf16)_implicit_wsst|(?:fx|ig|c2b)_(?:fp16|bf16))\.kdp\.json$"
+)
+
+
+def is_supplementary_pack(name: str) -> bool:
+    """Whether a bundle KDP file name is one of :data:`SUPPLEMENTARY_PACK_PATTERN`."""
+    return SUPPLEMENTARY_PACK_PATTERN.search(name) is not None
 
 
 def shard_name(spec, sharding: str = "pipeline") -> str:
