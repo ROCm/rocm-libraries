@@ -58,8 +58,7 @@ transpose tiles (square and tall) that replace a scalar or 2-wide tile on extent
 vector does not divide. Its launch contract (`ConvNchwPrepContract.hpp`) is copied the same
 way and must stay byte-identical across those bundles (`test_conv_nchw_prep_copies.py`);
 a bundle without the pack keeps its separate launches. The gfx950 and gfx942 fwd and wgrad
-bundles
-also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail` (from the bundle's own
+bundles also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail` (from the bundle's own
 `ConvNchwTail.cpp`, contract `ConvNchwTailContract.hpp`, copies byte-identical) folds the
 fp32 partial sums of an NHWC output (a forward split-C fold, a two-stage wgrad reduce), casts
 them and stores them transposed into the graph's NCHW tensor in one launch, replacing the
