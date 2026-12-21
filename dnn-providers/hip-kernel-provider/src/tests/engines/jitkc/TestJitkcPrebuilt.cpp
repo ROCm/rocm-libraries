@@ -622,8 +622,7 @@ std::shared_ptr<jitkcArtifact_t> compileRownorm(const std::filesystem::path& dir
         return nullptr;
     }
     // The artifact keeps the context it was compiled in alive.
-    return std::shared_ptr<jitkcArtifact_t>(
-        artifact, [context](jitkcArtifact_t* a) { jitkcArtifactDestroy(a); });
+    return {artifact, [context](jitkcArtifact_t* a) { jitkcArtifactDestroy(a); }};
 }
 
 // A signature entry of size 0 is no argument layout of a compiled kernel. The SDK accepts any
@@ -635,12 +634,12 @@ TEST(TestJitkcPrebuilt, AZeroSizeSignatureEntryIsNoArgumentLayout)
     const auto artifact = compileRownorm(directory);
     ASSERT_NE(artifact, nullptr);
     // rownorm's arguments: x, gamma, y (pointers), rows, cols (i32), eps (f32).
-    std::vector<KernelArgument> signature{{"global_buffer", 8, 0, "x"},
-                                          {"global_buffer", 8, 0, "gamma"},
-                                          {"global_buffer", 8, 0, "y"},
-                                          {"by_value", 4, 0, "rows"},
-                                          {"by_value", 4, 0, "cols"},
-                                          {"by_value", 4, 0, "eps"}};
+    const std::vector<KernelArgument> signature{{"global_buffer", 8, 0, "x"},
+                                                {"global_buffer", 8, 0, "gamma"},
+                                                {"global_buffer", 8, 0, "y"},
+                                                {"by_value", 4, 0, "rows"},
+                                                {"by_value", 4, 0, "cols"},
+                                                {"by_value", 4, 0, "eps"}};
     EXPECT_TRUE(hasArgumentLayout(*artifact, signature));
     for(const size_t at : {size_t{0}, size_t{4}})
     {

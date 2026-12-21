@@ -565,7 +565,7 @@ std::string instanceTarget(const JitkcEntry& entry,
                            const KernelDefinition& kernel,
                            const MatchContext& context)
 {
-    const std::string processor = deviceJitkcTarget(context);
+    std::string processor = deviceJitkcTarget(context);
     if(isPrebuiltEligible(entry, processor))
     {
         return entry.artifact->target;
@@ -1036,7 +1036,7 @@ std::string checkJitkcMatch(const MatchContext& context,
     }
     if(needsJit)
     {
-        if(const std::string unavailable = jitkcWorkerUnavailableReason(); !unavailable.empty())
+        if(std::string unavailable = jitkcWorkerUnavailableReason(); !unavailable.empty())
         {
             // HIPKERNELPROVIDER_JITKC_REQUIRE_JIT=1 (set on the jitkc integration lanes): a missing
             // or unrunnable worker is a broken install, not a graph this kernel does not serve. The

@@ -47,10 +47,10 @@ constexpr std::string_view FAILING_SYMBOL = "test.family.failing.symbol";
 constexpr std::string_view FAILING_SCORE = "test.family.failing.score";
 constexpr std::string_view UNSCORED_SYMBOL = "test.family.unscored.symbol";
 
-int g_resets = 0;
+int gResets = 0;
 void familyReset()
 {
-    ++g_resets;
+    ++gResets;
 }
 
 double familyScore(const MatchContext& /*context*/,
@@ -158,9 +158,9 @@ TEST(TestJitkcFamilyPack, ASharedResetRunsOnceAndNoResetIsNull)
 {
     const auto pack = jitkcFamilyPack<&failing, &sibling, &unscored>("test:family");
     ASSERT_NE(pack.pack.resetModuleCache, nullptr);
-    g_resets = 0;
+    gResets = 0;
     pack.pack.resetModuleCache();
-    EXPECT_EQ(g_resets, 1);
+    EXPECT_EQ(gResets, 1);
 
     EXPECT_EQ(jitkcFamilyPack<&unscored>("test:family").pack.resetModuleCache, nullptr);
 }

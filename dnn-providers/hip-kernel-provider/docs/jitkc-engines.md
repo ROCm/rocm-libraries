@@ -144,14 +144,19 @@ JitkcEngineDescription jitkcRmsNormEngine()
 }
 }
 
-// JitkcNormPack.cpp
-#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
-#include "engines/jitkc/adapter/JitkcFamilyPack.hpp"
-
+// JitkcNormEngines.hpp: the family's engine descriptions, included by each engine's host file and the pack file
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 JitkcEngineDescription jitkcRmsNormEngine();
+}
 
+// JitkcNormPack.cpp
+#include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
+#include "engines/jitkc/adapter/JitkcFamilyPack.hpp"
+#include "engines/jitkc/norm/JitkcNormEngines.hpp"
+
+namespace hip_kernel_provider::kernel_ingestor_engine
+{
 JitkcEnginePack jitkcEnginePackNorm()
 {
     return jitkcFamilyPack<&jitkcRmsNormEngine>(HKP_JITKC_PACK_LABEL);

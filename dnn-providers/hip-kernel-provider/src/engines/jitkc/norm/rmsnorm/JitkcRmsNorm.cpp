@@ -32,6 +32,7 @@
 #include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
 #include "engines/jitkc/adapter/JitkcFamilyPack.hpp"
 #include "engines/jitkc/adapter/JitkcKernelCode.hpp"
+#include "engines/jitkc/norm/JitkcNormEngines.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 
 /**

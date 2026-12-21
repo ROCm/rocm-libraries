@@ -216,7 +216,7 @@ std::vector<std::string> rankedFor(const Context& context,
                                    int64_t n,
                                    std::string_view scoreSymbol = TEST_SCORE)
 {
-    auto problem = makeJitkcArgs();
+    const auto problem = makeJitkcArgs();
     jitkcArgsSetInt(problem.get(), "n", n);
     Catalog catalog;
     for(const auto& entry : entries)
@@ -310,14 +310,14 @@ TEST(TestJitkcInstanceRanking, AShippedObjectRanksBeforeAnEquallySpecificJitEntr
 // over one more specific; NaN ranks last within its specificity.
 TEST(TestJitkcInstanceRanking, SpecificityDominatesTheTieBreakAndTheShippedBonus)
 {
-    constexpr double huge = std::numeric_limits<double>::max();
-    constexpr double inf = std::numeric_limits<double>::infinity();
+    constexpr double MAX_FINITE = std::numeric_limits<double>::max();
+    constexpr double INF = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
     for(const int64_t s : {int64_t{0}, int64_t{1}, int64_t{896}, JITKC_SPECIFICITY_LATTICE - 1})
     {
         SCOPED_TRACE(s);
-        const double floor = jitkcInstanceRankScore(s + 1, -huge, false, false);
-        for(const double tie : {-huge, -1.0, 0.0, 0.5, 8000.0, huge, inf, -inf, nan})
+        const double floor = jitkcInstanceRankScore(s + 1, -MAX_FINITE, false, false);
+        for(const double tie : {-MAX_FINITE, -1.0, 0.0, 0.5, 8000.0, MAX_FINITE, INF, -INF, nan})
         {
             EXPECT_LT(jitkcInstanceRankScore(s, tie, true, true), floor) << tie;
             EXPECT_LT(jitkcInstanceRankScore(s, tie, false, false),
@@ -332,7 +332,7 @@ TEST(TestJitkcInstanceRanking, SpecificityDominatesTheTieBreakAndTheShippedBonus
         EXPECT_LT(jitkcInstanceRankScore(s, -0.5, true, true),
                   jitkcInstanceRankScore(s, 0.0, false, false));
         EXPECT_LT(jitkcInstanceRankScore(s, nan, true, true),
-                  jitkcInstanceRankScore(s, -huge, false, false));
+                  jitkcInstanceRankScore(s, -MAX_FINITE, false, false));
     }
 }
 

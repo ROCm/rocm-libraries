@@ -5,6 +5,7 @@
 
 #include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
 #include "engines/jitkc/adapter/JitkcFamilyPack.hpp"
+#include "engines/jitkc/norm/JitkcNormEngines.hpp"
 
 /**
  * @file JitkcNormPack.cpp
@@ -15,10 +16,8 @@
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
 
-// Every engine of the family. A new norm engine adds its description here and its source to
-// the family's hkp_jitkc_pack().
-JitkcEngineDescription jitkcRmsNormEngine(); // rmsnorm/JitkcRmsNorm.cpp
-
+// Every engine of the family. A new norm engine declares its description in
+// JitkcNormEngines.hpp, lists it here and adds its source to the family's hkp_jitkc_pack().
 JitkcEnginePack jitkcEnginePackNorm()
 {
     return jitkcFamilyPack<&jitkcRmsNormEngine>(HKP_JITKC_PACK_LABEL);

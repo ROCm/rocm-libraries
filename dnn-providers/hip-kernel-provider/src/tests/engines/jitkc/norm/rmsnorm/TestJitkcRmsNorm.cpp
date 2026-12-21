@@ -55,6 +55,7 @@
 #include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
 #include "engines/jitkc/adapter/JitkcFamilyPack.hpp"
 #include "engines/jitkc/adapter/JitkcKernelCode.hpp"
+#include "engines/jitkc/norm/JitkcNormEngines.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslRmsNormTestGraphs.hpp"
@@ -75,9 +76,6 @@
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
-
-/// jitkc:rmsnorm's description (rmsnorm/JitkcRmsNorm.cpp), which the norm family's pack folds in.
-JitkcEngineDescription jitkcRmsNormEngine();
 
 namespace
 {
@@ -405,7 +403,7 @@ TEST(TestJitkcRmsNorm, ColumnsTheVectorWidthDoesNotDivideAreRefused)
     const auto directory = rmsnormSourceDirectory();
     SKIP_WITHOUT_RMSNORM_SOURCE(directory);
     const Context context("gfx942");
-    auto problem = makeJitkcArgs();
+    const auto problem = makeJitkcArgs();
     jitkcArgsSetInt(problem.get(), "rows", 8);
     jitkcArgsSetInt(problem.get(), "cols", 4098);
     EXPECT_NE(checkJitkcMatch(context.get(), jitDefinition(directory, 0x04), *problem), "");
@@ -878,7 +876,7 @@ public:
                 {
                     expected = std::max(expected, 0.0);
                 }
-                const double actual = static_cast<double>(static_cast<float>(y[index]));
+                const auto actual = static_cast<double>(static_cast<float>(y[index]));
                 const double error
                     = std::isfinite(actual)
                           ? std::abs(actual - expected) / std::max(std::abs(expected), 1e-3)
