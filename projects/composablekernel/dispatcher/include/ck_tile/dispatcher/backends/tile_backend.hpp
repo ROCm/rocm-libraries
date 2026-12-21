@@ -33,6 +33,11 @@ class TileKernelInstance : public KernelInstance
         if(!device_supports_kernel<SelectedKernel>())
             return false;
 
+        // run() launches through MakeKernelArgs(a, b, c, M, N, K, k_batch), which has
+        // no leading-dimension arguments, so only packed operands can be served.
+        if(!has_packed_gemm_strides(key_, problem))
+            return false;
+
         // Tile-divisibility gate, layout-aware to match
         // ck_tile::GemmKernel::IsSupportedArgument (see generated_tile_backend.hpp
         // for the full rationale). A dimension is only constrained when an operand

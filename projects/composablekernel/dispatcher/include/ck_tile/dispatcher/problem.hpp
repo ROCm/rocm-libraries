@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "ck_tile/dispatcher/kernel_key.hpp" // ReductionStrategy
+#include "ck_tile/dispatcher/kernel_key.hpp" // KernelKey, LayoutTag, ReductionStrategy
 
 namespace ck_tile {
 namespace dispatcher {
@@ -64,6 +64,14 @@ struct Problem
     bool streamk                         = false;
     ReductionStrategy reduction_strategy = ReductionStrategy::None;
 
+    // Optional leading dimensions of A, B and C, in elements: the distance between
+    // consecutive rows of a RowMajor operand or columns of a ColMajor one. 0 means
+    // packed (derived from the kernel's layout and M, N, K). A larger value describes
+    // an operand with padded rows or a view sliced out of a wider buffer.
+    std::int64_t stride_a = 0;
+    std::int64_t stride_b = 0;
+    std::int64_t stride_c = 0;
+
     /// Default constructor with sensible defaults
     Problem()
         : M(0),
@@ -93,7 +101,11 @@ struct Problem
     }
 
     /// Check if problem dimensions are valid
-    [[nodiscard]] bool is_valid() const { return M > 0 && N > 0 && K > 0 && k_batch > 0; }
+    [[nodiscard]] bool is_valid() const
+    {
+        return M > 0 && N > 0 && K > 0 && k_batch > 0 && stride_a >= 0 && stride_b >= 0 &&
+               stride_c >= 0;
+    }
 
     /// Get total number of operations (for performance metrics)
     [[nodiscard]] std::int64_t num_ops() const
@@ -216,6 +228,11 @@ struct Problem
      * Validate that tensor pointers have consistent sizes.
      * Call this before kernel execution to catch dimension errors early.
      *
+     * Checks packed operands only (M*K, K*N and M*N elements). An operand with a
+     * leading dimension (stride_a, stride_b, stride_c) spans
+     * (outer - 1) * stride + inner elements, which depends on the kernel's layout,
+     * so this check does not apply to it.
+     *
      * @param a_size Total elements in A tensor
      * @param b_size Total elements in B tensor
      * @param c_size Total elements in C tensor
@@ -249,6 +266,46 @@ struct Problem
 };
 
 // =============================================================================
+// Leading Dimensions
+// =============================================================================
+
+/// Leading dimensions of the A, B and C operands, in elements.
+struct GemmStrides
+{
+    std::int64_t a;
+    std::int64_t b;
+    std::int64_t c;
+};
+
+/// Packed leading dimensions for the kernel's layouts: RowMajor A/B/C -> K/N/N,
+/// ColMajor A/B/C -> M/K/M.
+[[nodiscard]] inline GemmStrides packed_gemm_strides(const KernelKey& key, const Problem& problem)
+{
+    const auto is_row = [](LayoutTag l) { return l == LayoutTag::RowMajor; };
+    return {is_row(key.signature.layout_a) ? problem.K : problem.M,
+            is_row(key.signature.layout_b) ? problem.N : problem.K,
+            is_row(key.signature.layout_c) ? problem.N : problem.M};
+}
+
+/// Leading dimensions to launch with: Problem::stride_* where set, packed otherwise.
+[[nodiscard]] inline GemmStrides resolve_gemm_strides(const KernelKey& key, const Problem& problem)
+{
+    const GemmStrides packed = packed_gemm_strides(key, problem);
+    return {problem.stride_a > 0 ? problem.stride_a : packed.a,
+            problem.stride_b > 0 ? problem.stride_b : packed.b,
+            problem.stride_c > 0 ? problem.stride_c : packed.c};
+}
+
+/// True when every operand is packed, i.e. the problem asks for no custom leading
+/// dimension. Backends that cannot forward strides to their kernel gate on this.
+[[nodiscard]] inline bool has_packed_gemm_strides(const KernelKey& key, const Problem& problem)
+{
+    const GemmStrides packed  = packed_gemm_strides(key, problem);
+    const GemmStrides strides = resolve_gemm_strides(key, problem);
+    return strides.a == packed.a && strides.b == packed.b && strides.c == packed.c;
+}
+
+// =============================================================================
 // Convenience Builders
 // =============================================================================
 
@@ -272,6 +329,15 @@ class ProblemBuilder
         problem_.M = m;
         problem_.N = n;
         problem_.K = k;
+        return *this;
+    }
+
+    /// Set the leading dimensions of A, B and C (0 = packed)
+    ProblemBuilder& strides(std::int64_t stride_a, std::int64_t stride_b, std::int64_t stride_c)
+    {
+        problem_.stride_a = stride_a;
+        problem_.stride_b = stride_b;
+        problem_.stride_c = stride_c;
         return *this;
     }
 
