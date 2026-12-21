@@ -1474,8 +1474,8 @@ def tdm_multi_d_layout_reject_reason(
 def d_tensor_layout_reject_reason(layout: str, d_layout: str = "") -> str:
     """Reason string if D tensor layout mismatches C layout, else "".
 
-    UniversalGemmKernel::IsSupportedArgument rejects any launch whose D layout
-    differs from C layout (universal_gemm_kernel.hpp:1181-1201).
+    UniversalGemmKernel::IsSupportedArgument (universal_gemm_kernel.hpp) rejects
+    any launch whose D layout differs from C layout.
     """
     c_char = layout[2:3].lower()
     d_char = (d_layout[:1] or layout[3:4]).lower()
