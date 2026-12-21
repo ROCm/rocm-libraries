@@ -41,9 +41,10 @@ endforeach()
 set(_py ${JITKC_PYTHON})
 set(_t ${JITKC_TOOLS_DIR})
 block()
-  # NOTES.md paths resolve against the provider's tree and the jitkc package's root (its tools directory's parent:
-  # the source tree here, <datadir>/jitkc in an install, which carries only part of kb/).
-  get_filename_component(_jitkc_base "${JITKC_TOOLS_DIR}/.." ABSOLUTE)
+  # NOTES.md paths resolve against the provider's tree and the parent of the knowledge base the jitkc package
+  # exports (JITKC_KB_DIR: kb/ in the source tree here, <datadir>/jitkc/kb in an install), so `kb/...` citations
+  # resolve either way.
+  get_filename_component(_jitkc_base "${JITKC_KB_DIR}/.." ABSOLUTE)
   add_test(NAME jitkc_norm_tree COMMAND ${_py} ${_t}/check_kernel_tree.py ${_k}
                                         --path-base ${_hkp} --path-base ${_jitkc_base})
   set_tests_properties(jitkc_norm_tree PROPERTIES LABELS "jitkc;nogpu;jitkc_norm" TIMEOUT 300)

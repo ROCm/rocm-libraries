@@ -76,7 +76,7 @@ ninja -C build-tree && ctest --test-dir build-tree
 
 `find_package(jitkc)` provides the imported targets `jitkc::jitkc`, `jitkc::jitkc-worker`,
 `jitkc::jitkc_cli` and `jitkc::test_support`, the variables `JITKC_STD_DIR`, `JITKC_TOOLS_DIR`,
-`JITKC_ROOT` and `JITKC_ROCM_PATH`, and the functions `jitkc_add_aot_catalog`, `jitkc_add_kernel_tests`,
+`JITKC_KB_DIR` (the knowledge base, installed at `<prefix>/share/jitkc/kb`), `JITKC_ROOT` and `JITKC_ROCM_PATH`, and the functions `jitkc_add_aot_catalog`, `jitkc_add_kernel_tests`,
 `jitkc_gpu_test` and `jitkc_linux_only_test` (see `cmake/jitkcConfig.cmake.in` and `cmake/JitkcTesting.cmake`).
 
 ## Windows

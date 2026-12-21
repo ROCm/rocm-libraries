@@ -193,7 +193,8 @@ A family's kernel-tree tests live in `src/tests/engines/jitkc/<family>/kernel_tr
 `cmake/HkpJitkc.cmake` adds every such file (sorted) with `add_subdirectory`, when
 `HIPKERNELPROVIDER_ENABLE_JITKC` and `HIPKERNELPROVIDER_JITKC_TESTS` are on (the option that builds jitKC's own
 tests), into `<build>/jitkc_kernel_trees/<family>`. The tree sees what `find_package(jitkc)` provides: the
-`jitkc::` targets and functions, `JITKC_TOOLS_DIR`, `JITKC_ROOT` and `JITKC_ROCM_PATH`, plus `HKP_JITKC_ENGINES_DIR`.
+`jitkc::` targets and functions, `JITKC_TOOLS_DIR`, `JITKC_KB_DIR` (the knowledge base, which `NOTES.md` paths
+such as `kb/playbooks/rowwise.md` resolve against), `JITKC_ROOT` and `JITKC_ROCM_PATH`, plus `HKP_JITKC_ENGINES_DIR`.
 Start it with `if(NOT TARGET jitkc::jitkc) find_package(jitkc REQUIRED) endif()` so it also configures on its own
 against an installed jitKC.
 

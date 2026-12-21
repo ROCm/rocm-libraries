@@ -418,7 +418,8 @@ install(FILES THIRD_PARTY_LICENSES.md DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/d
 # jitkc::jitkc-worker, jitkc::jitkc_cli and jitkc::test_support, the std / tools locations, and the CMake
 # functions a kernel tree uses (jitkc_add_aot_catalog, jitkc_add_kernel_tests, jitkc_gpu_test, jitkc_linux_only_test). The
 # tools a kernel tree runs (jitkc-tools run, golden.py, check_determinism.py, ...) go to <datadir>/jitkc/tools with the
-# KB tools and policy files they read; the kernel-test helpers (tests/common) to <includedir>/jitkc/testing.
+# knowledge base (kb/) whose tools and policy files they read; the kernel-test helpers (tests/common) to
+# <includedir>/jitkc/testing.
 # A host that adds jitkc with add_subdirectory installs only what it needs.
 option(JITKC_INSTALL_PACKAGE "Install the CMake package, the kernel-test helpers and the developer tools" ${PROJECT_IS_TOP_LEVEL})
 set(_jitkc_pkg ${CMAKE_INSTALL_LIBDIR}/cmake/jitkc)
@@ -439,8 +440,10 @@ if(JITKC_INSTALL_PACKAGE)
   install(DIRECTORY tools/ DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/tools
           FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE)
   install(PROGRAMS tools/jitkc-tools DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/tools)
-  install(DIRECTORY kb/tools kb/policy DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/kb
-          PATTERN "__pycache__" EXCLUDE)
+  # The knowledge base (kb/, JITKC_KB_DIR): the pages a kernel tree's NOTES.md cite and the KB tools and policy files
+  # the tools above read. Everything in kb/ is checked-in source for users; Python's bytecode caches stay behind.
+  install(DIRECTORY kb/ DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc/kb
+          PATTERN "__pycache__" EXCLUDE PATTERN "*.pyc" EXCLUDE)
   # The operation library jitkc-tools run checks kernels against (tools/jitkc_run/ops.py finds it beside tools/).
   install(DIRECTORY ops DESTINATION ${CMAKE_INSTALL_DATADIR}/jitkc FILES_MATCHING PATTERN "*.json")
   # jitkc's own test kernels (JITKC_TEST_KERNELS_DIR).
@@ -467,13 +470,15 @@ add_library(jitkc::test_support ALIAS jitkc_test_support)
 set(JITKC_ROCM_PATH "${ROCM_PATH}")
 set(JITKC_STD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/std")
 set(JITKC_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+set(JITKC_KB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kb")
 set(JITKC_ROOT "${CMAKE_CURRENT_BINARY_DIR}")
 # jitkc's own test kernels (tests/kernels), which a host's adapter tests may compile.
 set(JITKC_TEST_KERNELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests/kernels")
 include(cmake/Jitkc.cmake)
 # A host that adds jitkc with add_subdirectory sees the package variables find_package(jitkc) sets.
 if(NOT PROJECT_IS_TOP_LEVEL)
-  foreach(_jitkc_var JITKC_TARGETS JITKC_ROCM_PATH JITKC_STD_DIR JITKC_TOOLS_DIR JITKC_ROOT JITKC_TEST_KERNELS_DIR)
+  foreach(_jitkc_var JITKC_TARGETS JITKC_ROCM_PATH JITKC_STD_DIR JITKC_TOOLS_DIR JITKC_KB_DIR JITKC_ROOT
+                      JITKC_TEST_KERNELS_DIR)
     set(${_jitkc_var} "${${_jitkc_var}}" PARENT_SCOPE)
   endforeach()
 endif()

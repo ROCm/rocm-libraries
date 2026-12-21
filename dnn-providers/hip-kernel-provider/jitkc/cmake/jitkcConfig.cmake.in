@@ -12,6 +12,7 @@
 # Variables:
 #   JITKC_STD_DIR         the standard library's sources (the compiler uses the copy compiled into it)
 #   JITKC_TOOLS_DIR       the developer tools any kernel tree uses (jitkc-tools run, golden.py, check_determinism.py, ...)
+#   JITKC_KB_DIR          the knowledge base (kb/): the pages a kernel tree's NOTES.md cite, the KB tools and policy
 #   JITKC_ROOT            the directory those tools take as their <build> argument (this install prefix)
 #   JITKC_ROCM_PATH       the ROCm SDK jitkc was built against
 #   JITKC_TARGETS         every target jitkc compiles for (Jitkc.cmake)
@@ -26,6 +27,7 @@ get_filename_component(_jitkc_prefix "${CMAKE_CURRENT_LIST_DIR}/@JITKC_CONFIG_TO
 set(JITKC_ROCM_PATH "@ROCM_PATH@")
 set(JITKC_STD_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/std")
 set(JITKC_TOOLS_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/tools")
+set(JITKC_KB_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/kb")
 set(JITKC_ROOT "${_jitkc_prefix}")
 set(JITKC_TEST_KERNELS_DIR "${_jitkc_prefix}/@CMAKE_INSTALL_DATADIR@/jitkc/test_kernels")
 

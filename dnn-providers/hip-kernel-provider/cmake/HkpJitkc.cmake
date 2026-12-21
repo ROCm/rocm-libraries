@@ -7,8 +7,8 @@
 # Used only with HIPKERNELPROVIDER_ENABLE_JITKC; the provider's CMakeLists.txt calls the two entry points, and no
 # other CMake file of the provider names jitkc (src/tests/scripts/check_jitkc_isolation.py checks it). The provider
 # uses jitkc as a package only: the jitkc:: targets, its CMake functions (jitkc_add_aot_catalog, jitkc_host_worker,
-# jitkc_add_kernel_tests, ...) and the variables it exports (JITKC_TARGETS, JITKC_TOOLS_DIR, JITKC_ROOT,
-# JITKC_ROCM_PATH, JITKC_TEST_KERNELS_DIR). add_subdirectory(jitkc) provides the package in this tree;
+# jitkc_add_kernel_tests, ...) and the variables it exports (JITKC_TARGETS, JITKC_TOOLS_DIR, JITKC_KB_DIR,
+# JITKC_ROOT, JITKC_ROCM_PATH, JITKC_TEST_KERNELS_DIR). add_subdirectory(jitkc) provides the package in this tree;
 # find_package(jitkc) against an install provides the same interface.
 #
 #   hkp_jitkc_configure()   [macro] after the kernel-ingestor block (descriptor-packaging wired), before

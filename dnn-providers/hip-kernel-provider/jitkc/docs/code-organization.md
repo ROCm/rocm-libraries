@@ -81,7 +81,7 @@ LLVM library, and reference no LLVM C++ symbol.
 | `empty.cpp` | The one source of the `libjitkc` target, which is otherwise the whole client archive |
 
 The Python tools below are for any kernel tree. They are installed with the package (`<prefix>/share/jitkc/tools`,
-with the knowledge-base tools and policy files they read) and take a build directory or an install prefix.
+beside the knowledge base, `<prefix>/share/jitkc/kb`, whose tools and policy files they read) and take a build directory or an install prefix.
 
 | Path | What it is |
 |---|---|
@@ -235,6 +235,7 @@ A build produces:
 | the standard library sources | `std/*.lua` (the library already contains std; these are for reading and for `stdDir`) | `share/jitkc/std/` |
 | the CMake package | `jitkcConfig.cmake`, `Jitkc.cmake`, `JitkcTesting.cmake` | `lib/cmake/jitkc/` |
 | kernel-test helpers | `tests/common` headers (`jitkc::test_support`) | `include/jitkc/testing/` |
-| developer tools | the Python tools in `tools/`, with `kb/tools` and `kb/policy` | `share/jitkc/tools/`, `share/jitkc/kb/` |
+| developer tools | the Python tools in `tools/` | `share/jitkc/tools/` |
+| the knowledge base | `kb/` (pages, KB tools, policy files, probes; `JITKC_KB_DIR`) | `share/jitkc/kb/` |
 
 Tests, examples, the kernel tree example and robustness tools are built in the build tree and not installed.
