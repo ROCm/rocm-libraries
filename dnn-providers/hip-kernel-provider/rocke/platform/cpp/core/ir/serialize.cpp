@@ -39,6 +39,16 @@
 
 #define SER_FORMAT_NAME "ckdsl.ir"
 #define SER_FORMAT_VERSION "v1"
+/* v2 adds the `\r` string escape and the quoted kernel name, which v1 readers
+ * cannot decode. A document is v2 only when it uses one; every other is the same
+ * v1 bytes as before. */
+#define SER_FORMAT_VERSION_V2 "v2"
+
+/* Per thread: whether the serialization in progress used a v2 encoding (set by
+ * ser_escape, reset at the start of every serialize). The version a PARSE reads
+ * is never global state: it travels with the document (line_reader_t::v2,
+ * ser_scanner_t::v2). */
+static thread_local bool ser_needs_v2 = false;
 #define SER_INDENT "  "
 
 /* ====================================================================== *
@@ -72,6 +82,11 @@ static void ser_escape(rocke_strbuf_t* out, const char* s)
         {
             rocke_strbuf_append(out, "\\t");
         }
+        else if(ch == '\r')
+        {
+            ser_needs_v2 = true;
+            rocke_strbuf_append(out, "\\r");
+        }
         else
         {
             rocke_strbuf_append_char(out, ch);
@@ -79,9 +94,77 @@ static void ser_escape(rocke_strbuf_t* out, const char* s)
     }
 }
 
+/* Whether code point `cp` is whitespace to Python's str.isspace(), which is the
+ * set the Python parser's strip() removes from a kernel name's ends. */
+static bool ser_is_py_space(uint32_t cp)
+{
+    return (cp >= 0x09 && cp <= 0x0d) || (cp >= 0x1c && cp <= 0x20) || cp == 0x85 || cp == 0xa0
+           || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x2028 || cp == 0x2029
+           || cp == 0x202f || cp == 0x205f || cp == 0x3000;
+}
+
+/* The UTF-8 code point that starts at s[i] (or ends at s[i - 1] when `back`),
+ * 0xffffffff for bytes that are not valid UTF-8. */
+static uint32_t ser_utf8_edge(const char* s, size_t n, bool back)
+{
+    size_t i = 0;
+    if(back)
+    {
+        i = n - 1;
+        while(i > 0 && ((unsigned char)s[i] & 0xc0) == 0x80 && n - i < 4)
+        {
+            --i;
+        }
+    }
+    const unsigned char c = (unsigned char)s[i];
+    size_t len = c < 0x80           ? 1
+                 : (c >> 5) == 0x6  ? 2
+                 : (c >> 4) == 0xe  ? 3
+                 : (c >> 3) == 0x1e ? 4
+                                    : 0;
+    if(len == 0 || i + len > n)
+    {
+        return 0xffffffffu;
+    }
+    if(back && i + len != n)
+    {
+        return 0xffffffffu;
+    }
+    uint32_t cp = len == 1 ? c : c & (0xffu >> (len + 1));
+    for(size_t k = 1; k < len; ++k)
+    {
+        const unsigned char cc = (unsigned char)s[i + k];
+        if((cc & 0xc0) != 0x80)
+        {
+            return 0xffffffffu;
+        }
+        cp = (cp << 6) | (cc & 0x3f);
+    }
+    return cp;
+}
+
+/* The kernel line writes `name` as a quoted string (§1.1) exactly when the
+ * reader would not read the bare name back: a newline or carriage return (lines
+ * end there), a leading quote (it marks the quoted form), whitespace at either
+ * end (the parser strips it). Every other name is written bare, as before. */
+static bool ser_kernel_name_needs_quote(const char* name)
+{
+    const size_t n = strlen(name);
+    if(n == 0)
+    {
+        return false;
+    }
+    if(strchr(name, '\n') != NULL || strchr(name, '\r') != NULL || name[0] == '"')
+    {
+        return true;
+    }
+    return ser_is_py_space(ser_utf8_edge(name, n, false))
+           || ser_is_py_space(ser_utf8_edge(name, n, true));
+}
+
 /* Python _unescape: the closed escape set. Writes into an arena-owned buffer
  * (the result string outlives the call). Returns NULL on OOM. */
-static char* ser_unescape(rocke_arena_t* arena, const char* s, size_t n)
+static char* ser_unescape(rocke_arena_t* arena, const char* s, size_t n, bool v2)
 {
     char* buf = (char*)rocke_arena_alloc(arena, n + 1);
     if(!buf)
@@ -111,6 +194,10 @@ static char* ser_unescape(rocke_arena_t* arena, const char* s, size_t n)
             else if(nxt == 't')
             {
                 buf[o++] = '\t';
+            }
+            else if(nxt == 'r' && v2)
+            {
+                buf[o++] = '\r';
             }
             else
             {
@@ -340,9 +427,27 @@ rocke_status_t rocke_ir_serialize(const rocke_kernel_def_t* k, char** out_text)
         return ROCKE_ERR_OOM;
     }
 
+    /* The header is written as v1 and made v2 below if the body used a v2
+     * encoding (the version digit is its last character before the newline). */
+    const bool prev_needs_v2 = ser_needs_v2;
+    ser_needs_v2 = false;
+    const size_t version_at = strlen(SER_FORMAT_NAME " v");
     rocke_strbuf_append(&sb, SER_FORMAT_NAME " " SER_FORMAT_VERSION "\n");
     rocke_strbuf_append(&sb, "kernel @");
-    rocke_strbuf_append(&sb, k->name ? k->name : "");
+    {
+        const char* kn = k->name ? k->name : "";
+        if(ser_kernel_name_needs_quote(kn))
+        {
+            ser_needs_v2 = true;
+            rocke_strbuf_append(&sb, "\"");
+            ser_escape(&sb, kn);
+            rocke_strbuf_append(&sb, "\"");
+        }
+        else
+        {
+            rocke_strbuf_append(&sb, kn);
+        }
+    }
     rocke_strbuf_append(&sb, " {\n");
 
     if(k->attrs.count > 0)
@@ -377,10 +482,16 @@ rocke_status_t rocke_ir_serialize(const rocke_kernel_def_t* k, char** out_text)
     serialize_region(&sb, k->body, 1);
     rocke_strbuf_append(&sb, "}\n");
 
+    const bool used_v2 = ser_needs_v2;
+    ser_needs_v2 = prev_needs_v2;
     if(sb.oom)
     {
         rocke_strbuf_free(&sb);
         return ROCKE_ERR_OOM;
+    }
+    if(used_v2)
+    {
+        sb.data[version_at] = SER_FORMAT_VERSION_V2[1];
     }
     char* s = rocke_strbuf_detach(&sb);
     rocke_strbuf_free(&sb);
@@ -637,6 +748,7 @@ typedef struct ser_scanner
     size_t i;
     size_t n;
     rocke_ir_builder_t* b;
+    bool v2; /* the document's format version: v2 adds the \r escape */
 } ser_scanner_t;
 
 static void sc_skip_ws(ser_scanner_t* sc)
@@ -851,7 +963,7 @@ static const char* sc_read_quoted(ser_scanner_t* sc)
         return NULL;
     }
     size_t len = sc->i - start;
-    char* res = ser_unescape(&b->arena, sc->text + start, len);
+    char* res = ser_unescape(&b->arena, sc->text + start, len, sc->v2);
     ++sc->i; /* consume closing quote */
     if(!res)
     {
@@ -1100,6 +1212,7 @@ typedef struct line_reader
     char** lines; /* arena array of trimmed line pointers        */
     int count;
     int idx;
+    bool v2; /* the document's format version (set after the header) */
 } line_reader_t;
 
 /* Left/right strip in place: returns a pointer into the same buffer with the
@@ -1153,6 +1266,7 @@ static int lr_init(rocke_ir_builder_t* b, line_reader_t* lr, const char* text)
         }
     }
     lr->idx = 0;
+    lr->v2 = false;
     return 0;
 }
 
@@ -1828,6 +1942,7 @@ static rocke_op_t* parse_op(rocke_ir_builder_t* b, line_reader_t* lr, val_table_
             sc.i = 0;
             sc.n = strlen(tail);
             sc.b = b;
+            sc.v2 = lr->v2;
             if(parse_attr_map(&sc, &attrs) != 0)
             {
                 return NULL;
@@ -1848,6 +1963,7 @@ static rocke_op_t* parse_op(rocke_ir_builder_t* b, line_reader_t* lr, val_table_
                 sc.i = 0;
                 sc.n = strlen(q + 1);
                 sc.b = b;
+                sc.v2 = lr->v2;
                 loc = sc_read_quoted(&sc);
                 if(!loc)
                 {
@@ -2078,7 +2194,8 @@ static rocke_region_t* parse_region(rocke_ir_builder_t* b, line_reader_t* lr, va
 }
 
 /* Parse a param line: "%<name> : <type> [<attr-map>]" */
-static rocke_param_t* parse_param(rocke_ir_builder_t* b, const char* ln, rocke_value_t** out_val)
+static rocke_param_t*
+    parse_param(rocke_ir_builder_t* b, const char* ln, bool v2, rocke_value_t** out_val)
 {
     if(ln[0] != '%')
     {
@@ -2097,6 +2214,7 @@ static rocke_param_t* parse_param(rocke_ir_builder_t* b, const char* ln, rocke_v
         sc.i = 0;
         sc.n = strlen(brace);
         sc.b = b;
+        sc.v2 = v2;
         if(parse_attr_map(&sc, &attrs) != 0)
         {
             return NULL;
@@ -2185,6 +2303,7 @@ static rocke_status_t
     }
 
     line_reader_t lr;
+    bool doc_v2 = false; /* the version this document's header names */
     if(lr_init(b, &lr, text) != 0)
     {
         rocke_i_set_err(b, ROCKE_ERR_OOM, "parse: line reader OOM");
@@ -2217,11 +2336,13 @@ static rocke_status_t
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "bad header format name");
             return b->status;
         }
-        if(strcmp(ver, SER_FORMAT_VERSION) != 0)
+        if(strcmp(ver, SER_FORMAT_VERSION) != 0 && strcmp(ver, SER_FORMAT_VERSION_V2) != 0)
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "unsupported IR format version '%s'", ver);
             return b->status;
         }
+        doc_v2 = strcmp(ver, SER_FORMAT_VERSION_V2) == 0;
+        lr.v2 = doc_v2;
     }
 
     /* kernel line */
@@ -2251,14 +2372,42 @@ static rocke_status_t
         rocke_i_set_err(b, ROCKE_ERR_OOM, "kernel OOM");
         return b->status;
     }
-    char* kname = (char*)rocke_arena_alloc(&b->arena, nn + 1);
+    char* kname = NULL;
+    if(doc_v2 && nn > 0 && ns[0] == '"')
+    {
+        /* The quoted form (v2 only) (§1.1): `@"<escaped>"`, closed by an unescaped quote
+         * that ends the name. */
+        size_t q = 1;
+        while(q < nn && ns[q] != '"')
+        {
+            q += ns[q] == '\\' ? 2 : 1;
+        }
+        if(q >= nn)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "unterminated kernel name");
+            return b->status;
+        }
+        if(q + 1 != nn)
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "bad kernel line");
+            return b->status;
+        }
+        kname = ser_unescape(&b->arena, ns + 1, q - 1, true);
+    }
+    else
+    {
+        kname = (char*)rocke_arena_alloc(&b->arena, nn + 1);
+        if(kname)
+        {
+            memcpy(kname, ns, nn);
+            kname[nn] = '\0';
+        }
+    }
     if(!kname)
     {
         rocke_i_set_err(b, ROCKE_ERR_OOM, "kernel name OOM");
         return b->status;
     }
-    memcpy(kname, ns, nn);
-    kname[nn] = '\0';
     k->name = kname;
     rocke_attr_map_init(&k->attrs);
 
@@ -2279,6 +2428,7 @@ static rocke_status_t
         sc.i = 0;
         sc.n = strlen(nxt + 6);
         sc.b = b;
+        sc.v2 = doc_v2;
         if(parse_attr_map(&sc, &k->attrs) != 0)
         {
             return b->status;
@@ -2305,7 +2455,7 @@ static rocke_status_t
             break;
         }
         rocke_value_t* pv = NULL;
-        rocke_param_t* p = parse_param(b, ln, &pv);
+        rocke_param_t* p = parse_param(b, ln, doc_v2, &pv);
         if(!p)
         {
             return b->status;

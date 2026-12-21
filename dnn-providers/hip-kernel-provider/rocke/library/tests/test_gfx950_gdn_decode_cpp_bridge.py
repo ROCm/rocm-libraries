@@ -481,3 +481,40 @@ def test_active_env_backend_not_python_when_requested(monkeypatch, mode):
     monkeypatch.setenv("ROCKE_BACKEND", mode)
     res = lower_gdn_decode(GdnDecodeSpec(), arch="gfx950")
     assert res.backend == mode
+
+
+# Text whose repr() CPython decides with its Unicode tables: the knob refusals
+# carry ``{value!r}``, so the native text must escape the same code points.
+_NONPRINTABLE_TEXTS = [
+    "late\u00a0",
+    "late\u2028",
+    "\u00ad",
+    "late\u200b",
+    "\ufeff",
+    "\ue000",
+    "\U0010ffff",
+    "\u0378",
+    "e\u0301",
+    "\U0001f600",
+    "'\u00a0\"",
+]
+
+
+@pytest.mark.parametrize("text", _NONPRINTABLE_TEXTS, ids=ascii)
+@pytest.mark.parametrize("field_name", ["row_loads", "state_load_hint", "gate_kind"])
+def test_refusal_repr_is_cpythons_for_nonprintable_text(field_name, text):
+    """``{value!r}`` in a refusal: the native text equals Python's, escapes and all."""
+    spec = dc.replace(GdnDecodeSpec(), **{field_name: text})
+    with pytest.raises(ValueError) as py_exc:
+        build_gdn_decode(spec, arch="gfx950")
+    assert repr(text) in str(py_exc.value)
+
+    sd = gdn_decode_spec_to_dict(spec)
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx950_gdn_decode_lower_llvm(sd, "gfx950")
+    assert str(cpp_exc.value) == str(py_exc.value)
+    assert repr(text) in str(cpp_exc.value)
+
+    with pytest.raises(ValueError) as routed_exc:
+        lower_gdn_decode(spec, arch="gfx950", backend="cpp")
+    assert str(routed_exc.value) == str(py_exc.value)

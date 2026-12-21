@@ -1139,7 +1139,7 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
 {
     using namespace ckc; /* the lowerer's private symbols (state, helpers) */
     rocke_h_lowerer_t lw;
-    int launch_bounds;
+    long long launch_bounds;
     bool include_prologue;
     const char* arch_name;
     rocke_strbuf_t sig;
@@ -1152,9 +1152,18 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
     }
 
     /* ---- resolve options (Python keyword defaults) ---- */
-    launch_bounds = rocke_kernel_max_workgroup_size(kernel);
+    launch_bounds = 256;
     include_prologue = true;
     arch_name = NULL;
+    if(!(opts && opts->launch_bounds_set))
+    {
+        int64_t wg = 256;
+        if(rocke_kernel_max_workgroup_size_checked(kernel, &wg, NULL, 0) != ROCKE_OK)
+        {
+            return ROCKE_ERR_VALUE;
+        }
+        launch_bounds = (long long)wg;
+    }
     if(opts)
     {
         if(opts->launch_bounds_set)
@@ -1241,7 +1250,7 @@ rocke_status_t rocke_lower_kernel_to_hip(rocke_ir_builder_t* b,
         }
         /* head */
         rocke_strbuf_appendf(out,
-                             "extern \"C\" __global__ __launch_bounds__(%d)\n"
+                             "extern \"C\" __global__ __launch_bounds__(%lld)\n"
                              "void %s(%s)\n{",
                              launch_bounds,
                              kernel->name ? kernel->name : "",

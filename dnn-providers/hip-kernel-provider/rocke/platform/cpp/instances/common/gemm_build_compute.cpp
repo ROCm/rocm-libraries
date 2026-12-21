@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "rocke/instance_gemm_internal.h"
+#include "rocke/ir_internal.h"
 
 /* ===================================================================== *
  *  emit_mfma_phase
@@ -306,6 +307,12 @@ void rocke_gemm_emit_kloop_simple(rocke_gemm_build_ctx_t* ctx)
     rocke_for_t for_op;
     int i;
 
+    /* Python: `with for_op as (k0, iter_vars)` unpacks a lone Value when the
+     * loop has no accumulators (a non-positive warp count leaves none). */
+    if(ctx->num_accs <= 0)
+    {
+        rocke_i_set_err(b, ROCKE_ERR_TYPE, "cannot unpack non-iterable Value object");
+    }
     for(i = 0; i < ctx->num_accs; ++i)
     {
         loop_args[i].name = ctx->acc_names[i];

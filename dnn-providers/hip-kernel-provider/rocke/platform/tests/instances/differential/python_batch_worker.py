@@ -75,7 +75,12 @@ def canonical_text(text: str) -> str:
             kernel_lines.clear()
             kernels += 1
 
-    for line in text.splitlines():
+    # Lines end at "\n" alone (the format's rule): str.splitlines() would also
+    # cut at the form feed, U+2028 and the like, which a kernel name may carry.
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    for line in lines:
         if line.startswith(_BANNER_PREFIX):
             end_kernel()
             pieces.append(line + "\n")

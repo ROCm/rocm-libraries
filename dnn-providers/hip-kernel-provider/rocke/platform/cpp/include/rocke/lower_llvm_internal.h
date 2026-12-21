@@ -425,13 +425,16 @@ struct rocke_lower
 
     /* smem pool: one unified addrspace(3) buffer; per-allocation byte offsets.
      * Populated by rocke_ll_compute_smem_layout() after _collect_smem. */
-    ROCKE_VEC(int) smem_offsets; /* parallel to smem_globals: byte offset per alloc */
+    ROCKE_VEC(int64_t) smem_offsets; /* parallel to smem_globals: byte offset per alloc */
     /* LDS alias scopes (kernel attr lds_alias_scopes; Python _lds_aa*). */
     bool lds_aa; /* attr set */
     bool lds_aa_used; /* any access annotated -> render metadata */
-    ROCKE_VEC(int) smem_sizes; /* parallel to smem_globals: pool bytes, -1 if unused */
+    ROCKE_VEC(int64_t)
+    smem_sizes; /* parallel to smem_globals: pool bytes (any sign; 0 if unused) */
+    ROCKE_VEC(uint8_t)
+    smem_live; /* parallel to smem_globals: 1 if the allocation got a pool slot */
     ROCKE_VEC(rocke_ll_lds_prov_t) lds_prov; /* i64 LDS address value -> gname */
-    int smem_pool_size; /* total pool size in bytes (rounded to 16) */
+    int64_t smem_pool_size; /* total pool size in bytes (rounded to 16) */
     const char* smem_pool_name; /* "@smem_pool.<kernel>" */
     /* The GPU-check word's symbol once a tile.gpu_check_failed stores to it
      * (Python _gpu_check_word); NULL until then. */

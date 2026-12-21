@@ -12,10 +12,7 @@
  *   validate_quant_out_dtype(out_dtype, arch)     ->  rocke_validate_quant_out_dtype()
  *   quantize_scalar_f32(b, x, inv_scale=,
  *                       qdtype=, arch=)           ->  rocke_b_quantize_scalar_f32()
- *
- * Python's quantize_prescaled_f32 (the same clamp and conversion for a value
- * the caller has already scaled) has no C port yet; port it when a C++
- * builder needs it.
+ *   quantize_prescaled_f32(b, x, qdtype=, arch=)  ->  rocke_b_quantize_prescaled_f32()
  *
  * rocke_quant_ir_type delegates to rocke_dtype_to_ir_type for nominal types,
  * preserving the existing quant aliases and adding FP4/FP6 recognition.
@@ -96,6 +93,21 @@ rocke_value_t* rocke_b_quantize_scalar_f32(rocke_ir_builder_t* b,
                                            rocke_value_t* inv_scale,
                                            const char* qdtype,
                                            const char* arch);
+
+/* Python quantize_prescaled_f32(b, scaled_f32, qdtype=qdtype, arch=arch): the
+ * clamp and conversion of rocke_b_quantize_scalar_f32 for a value the caller
+ * has already scaled (no multiply). Clamped to rocke_quant_max_abs and
+ * converted to qdtype in `arch`'s encoding; for fp8 / bf8 a NaN skips the
+ * clamp and stays NaN, for i8 a NaN gives -127.
+ *
+ * Sticky-error model: on a non-f32 scaled_f32 it records ROCKE_ERR_VALUE
+ * "quantize_prescaled_f32 expects f32 input, got <type>"; a refused qdtype /
+ * arch records the same text as rocke_b_quantize_scalar_f32. Both return NULL,
+ * as does a builder already in an error state. */
+rocke_value_t* rocke_b_quantize_prescaled_f32(rocke_ir_builder_t* b,
+                                              rocke_value_t* scaled_f32,
+                                              const char* qdtype,
+                                              const char* arch);
 
 #ifdef __cplusplus
 }

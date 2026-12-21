@@ -117,6 +117,25 @@ void register_fused_moe_e2e(py::module_& m);
 /* Defined in rocke_engine_moe_gemm_fused.cpp. */
 void register_moe_gemm_fused(py::module_& m);
 
+/* The batched 2D transpose and the no-LDS in-register transpose twins, each
+ * from its own translation unit (rocke_engine_batched_transpose.cpp,
+ * rocke_engine_transpose_bc.cpp). */
+void register_batched_transpose(py::module_& m);
+void register_transpose_bc(py::module_& m);
+/* The gfx1250 fused QK-norm + RoPE twin, from its own translation unit
+ * (rocke_engine_qwen3_qk_norm_rope.cpp). */
+void register_qwen3_qk_norm_rope(py::module_& m);
+/* The gfx1250 greedy sampler (rocke_engine_qwen3_sampler.cpp). */
+void register_qwen3_sampler(py::module_& m);
+/* The gfx1250 token-embedding gather twin, from its own translation unit
+ * (rocke_engine_qwen3_token_embedding.cpp). */
+void register_qwen3_token_embedding(py::module_& m);
+
+/* The gfx1250 KV-cache twin's two builders (rocke_engine_qwen3_kv_cache.cpp). */
+void register_qwen3_kv_cache(py::module_& m);
+/* The batched N-D contraction twin (rocke_engine_batched_contraction.cpp). */
+void register_batched_contraction(py::module_& m);
+
 namespace
 {
 
@@ -3451,4 +3470,19 @@ PYBIND11_MODULE(rocke_engine, m)
 
     /* ---- fused-MoE end-to-end orchestrator (separate TU) ---- */
     register_fused_moe_e2e(m);
+
+    /* ---- batched 2D transpose and no-LDS transpose (separate TUs) ---- */
+    register_batched_transpose(m);
+    register_transpose_bc(m);
+    /* ---- gfx1250 QK-norm + RoPE (separate TU) ---- */
+    register_qwen3_qk_norm_rope(m);
+    /* ---- gfx1250 greedy sampler (separate TU) ---- */
+    register_qwen3_sampler(m);
+    /* ---- gfx1250 token-embedding gather (separate TU) ---- */
+    register_qwen3_token_embedding(m);
+
+    /* ---- gfx1250 KV-cache dequant and append + RoPE (separate TU) ---- */
+    register_qwen3_kv_cache(m);
+    /* ---- batched N-D contraction twin (separate TU) ---- */
+    register_batched_contraction(m);
 }

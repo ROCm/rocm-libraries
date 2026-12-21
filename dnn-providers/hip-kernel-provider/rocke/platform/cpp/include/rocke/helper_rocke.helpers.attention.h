@@ -15,6 +15,7 @@
  *   - rocke_wave_reduce_stages    (wave_reduce_stages -- pure host-side selector)
  *   - rocke_warp_xor_reduce_sum   (warp_xor_reduce_sum)
  *   - rocke_dequant_fp8x8_to_dtype (dequant_fp8x8_to_dtype)
+ *   - rocke_dequant_bf8x8_to_dtype (dequant_bf8x8_to_dtype)
  *   - rocke_pv32_v_load_paired    (pv32_v_load_paired)
  *   - rocke_attention_next_power_of_2 (next_power_of_2)
  *   - rocke_attention_select_2d_config (select_2d_config, Attention2DConfig)
@@ -147,6 +148,17 @@ rocke_value_t* rocke_decode_fp8e4m3fn_to_f32(rocke_ir_builder_t* b, rocke_value_
  * (sticky error) if ``dtype`` is NULL. */
 rocke_value_t* rocke_dequant_fp8x8_to_dtype(rocke_ir_builder_t* b,
                                             rocke_value_t* fp8_vec,
+                                            rocke_value_t* scale,
+                                            const rocke_type_t* dtype);
+
+/* dequant_bf8x8_to_dtype(b, bf8_vec, scale, dtype) analogue: the bf8e5m2
+ * sibling of rocke_dequant_fp8x8_to_dtype. In-register dequant of a
+ * ``<8 x bf8e5m2>`` to a packed ``<8 x dtype>`` with the same call order, using
+ * ``cvt_pk_f32_bf8x4`` and the same UNFUSED explicit ``fmul`` by ``scale``.
+ * ``dtype`` is the packed-output element type (bf16 or f16). Returns NULL
+ * (sticky error) if ``dtype`` is NULL. */
+rocke_value_t* rocke_dequant_bf8x8_to_dtype(rocke_ir_builder_t* b,
+                                            rocke_value_t* bf8_vec,
                                             rocke_value_t* scale,
                                             const rocke_type_t* dtype);
 
