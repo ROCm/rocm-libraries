@@ -468,7 +468,7 @@ trust region, [Wan et al. (2021)](https://arxiv.org/abs/2102.07188).
 | `batch_per_problem` | `4` | proposals per problem per round |
 | `max_stall_rounds` | `8` | rounds in a row without a new result before the run stops |
 | `deadline_s` | none | no trial is admitted after it; the round in flight (its preparations included) and the confirmation still finish |
-| `build_timeout_s` | `180` (native kernels) | limit per codegen, compile and link step; a timed-out kernel is a `compile_error`. When set, it applies to every kernel. When not set, a round with a fixed-vector-width kernel keeps a full run's limits (300 s per step, 1200 s to compile) |
+| `build_timeout_s` | `180` (native kernels) | limit per codegen, compile and link step, see "Build timeout" below |
 | `warm_start.pairs_file`, `top_k` | none, `5` | a `--pairs` file: the first `top_k` kernels of each problem are tried first |
 | `warm_start.cover` | none | a candidate field such as `"pipeline"`, or a list of fields covered in turn such as `["pipeline", "persistent"]`: one kernel per value is tried first, after the `pairs_file` picks. Needs no `pairs_file`. The picks count as trials and builds, so cover a field with few values. Not for `random` or `exhaustive`. `run.json` lists them (`warm_cover`) |
 | `warm_start.history_file`, `history_top_k` | none, `5` | start points from earlier runs on other problems, see "Small budget and history start points" |
@@ -486,11 +486,23 @@ trust region, [Wan et al. (2021)](https://arxiv.org/abs/2102.07188).
 Unknown keys are an error. Relative warm-start and `host_cache.dir` paths are
 read from the settings file's directory.
 
-`build_timeout_s`: of the 5520 gfx950 fp16 `rcr` native kernels, the median
-compile takes 30 s and every kernel outside warp tile `4x64x16` builds within
-111 s. The 180 s default costs the 2.2% of kernels that need 180-300 s (all
-`4x64x16`). Raise `build_timeout_s` when those kernels matter or the host
-compiles slowly.
+**Build timeout.** A round measures its kernels once all its builds end, so
+one kernel that never builds holds the round for the full limit. Of the 5520
+gfx950 fp16 `rcr` native kernels of `default_config.json`, measured with 64
+compiling at once (an upper bound for a search round), the median compile took
+30 s and every kernel outside warp tile `4x64x16` built within 111 s; that
+class holds every slower build and all 118 kernels (2.1%) that did not build
+in 300 s. The 180 s default (1.6x of 111 s) costs the 2.2% of kernels that
+need 180-300 s (all `4x64x16`): they become `compile_error`.
+
+- The default applies to a round of native kernels only. A round that builds
+  a fixed-vector-width kernel keeps a full run's limits (300 s per step, 1200 s
+  to compile), also for its native kernels; that is the rule in a run with a
+  problem the native widths do not fit, or with `--tune-c-vector-width`.
+- A `build_timeout_s` in the settings applies to every kernel of every round.
+  Raise it when the slow kernels matter or the host compiles slowly.
+- A timed-out step leaves its compiler running until it ends (only `hipcc` is
+  stopped), so many timeouts load the host for a while longer.
 
 #### Budget and stopping
 
@@ -554,6 +566,43 @@ compare. Verification results are the same with or without the cache.
 | Memory guard | before a problem's first call. To compute: `(M+N)*K*(e+4) + 16*M*N + 1 GiB` (`e` = bytes per encoded element: 1 for fp8 and bf8, 2 for fp16 and bf16, else 4). To read an entry: `12*M*N + 1 GiB`. Compared with `MemAvailable` (or the cgroup limit) less 10% of the total. A problem that does not fit is skipped as `host_memory`; the run goes on and ends `partial` |
 | CPUs | inside a CPU allocation smaller than the node, set `OPENBLAS_NUM_THREADS` to about the CPUs per device, or raise `--kernel-timeout` |
 | Locks | a preparation waits while another search run on the host builds or prepares (`ck_search_host.lock`); search runs of one checkout build one at a time (`ck_search_build.lock`). A plain run takes no lock: do not start one in the same checkout as a search |
+
+<details>
+<summary>Host verification memory</summary>
+
+A search makes each problem's inputs in the kernel's memory order (a
+column-major operand is never transposed), as float32 normals of numpy's
+seeded PCG64 generator, and encodes, decodes and compares them a block of
+2^20 elements at a time (`_search_host_data` in `run_one_gemm_kernel.py`). A
+worker that reads a cache entry maps it instead of copying it. A worker that
+computes a problem's host data (its preparation, or a call without an entry)
+holds the encoded A and B, their fp32 values and the fp32 reference at most.
+
+Peak RSS through the real worker (`256x768xK`, K = 16384 to 874159, the same in
+every layout):
+
+| dtype | Peak RSS | Per input element |
+|---|---|---|
+| fp8, bf8 | 5.0 B per input element plus about 0.08 GB | its byte and its fp32 value |
+| fp16, bf16 | 6.0 B per input element plus about 0.02 GB | 2 bytes and its fp32 value |
+
+- Per output element a worker needs at most 16 B more: the fp32 reference, C
+  and its comparison.
+- Besides its host data a measure worker on an MI350X (gfx950) held about
+  0.9 GB (interpreter, one block's temporaries, GPU runtime): the guard's
+  1 GiB.
+- Example: an fp8 256x768x874159 problem (895M input elements) needs about
+  4.6 GB; the guard plans 5.6 GB, plus its 0.9 GB entry when the cache is on a
+  tmpfs.
+- A call that reads an entry adds little memory of its own; its RSS still
+  shows the entry's mapped pages (about 1 B per fp8 input element, 2 B per
+  bf16 one), which are shared, not copies.
+- A search's workers set `oom_score_adj` to 1000, so the out-of-memory killer
+  takes them first. A measure call whose worker is killed that way, or raises
+  `MemoryError`, gets `host_memory`: its problem stops, but its best kernels
+  so far are still confirmed.
+
+</details>
 
 #### Outputs and exit status
 
