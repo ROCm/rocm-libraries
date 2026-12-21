@@ -34,8 +34,12 @@ SOFTWARE.
 #define RPP_HIP_SPATIAL_HPP
 
 #include "rpp_hip_pixel_io.hpp"
+#include "rpp_hip_schedule.hpp"
 
 namespace rpp {
+
+template <typename MakeOp>
+struct HipSpatialSchedule : HipBlockShape<> {};
 
 // Eight ROI-local pixels per thread. Full blocks use planar registers for both layouts.
 // A partial block reads and writes only the pixels inside the ROI.
@@ -105,9 +109,9 @@ __global__ void spatial_hip_kernel(Srcs<T, N> src, HipPlaneSteps s, T* dst, HipP
 template <typename T, int N, typename MakeOp>
 RppStatus spatial_hip(Srcs<T, N> src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
                       RpptROIPtr roi, RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
-    const dim3 block(LOCAL_THREADS_X, LOCAL_THREADS_Y, 1);
-    const dim3 grid((dstDesc->w + 8 * block.x - 1) / (8 * block.x),
-                    (dstDesc->h + block.y - 1) / block.y, dstDesc->n);
+    using Schedule = HipSpatialSchedule<MakeOp>;
+    const dim3 block = Schedule::block();
+    const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, 8);
     const auto s = hip_plane_steps(srcDesc), d = hip_plane_steps(dstDesc);
     const int2 full = make_int2(srcDesc->w, srcDesc->h);
     if (srcDesc->c == 1)

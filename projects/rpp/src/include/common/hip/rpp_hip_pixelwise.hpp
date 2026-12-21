@@ -34,8 +34,12 @@ SOFTWARE.
 #define RPP_HIP_PIXELWISE_HPP
 
 #include "rpp_hip_pixel_io.hpp"
+#include "rpp_hip_schedule.hpp"
 
 namespace rpp {
+
+template <typename MakeOp>
+struct HipPixelwiseSchedule : HipBlockShape<> {};
 
 // One thread handles 8 consecutive RGB pixels of one row (id_x) of one image (id_z). Strides are
 // {n, c, h}; c is unused for a packed side. A null roi means the full src extent.
@@ -79,12 +83,9 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
 template <typename T, typename MakeOp>
 RppStatus pixelwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, RpptROIPtr roi,
                         RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
-    auto blocks = [](Rpp32u threads, Rpp32u perBlock) {
-        return (threads + perBlock - 1) / perBlock;
-    };
-    const dim3 block(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z);
-    const dim3 grid(blocks((dstDesc->w + 7) / 8, LOCAL_THREADS_X),
-                    blocks(dstDesc->h, LOCAL_THREADS_Y), blocks(dstDesc->n, LOCAL_THREADS_Z));
+    using Schedule = HipPixelwiseSchedule<MakeOp>;
+    const dim3 block = Schedule::block();
+    const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, 8);
     const uint3 srcNCH =
         make_uint3(srcDesc->strides.nStride, srcDesc->strides.cStride, srcDesc->strides.hStride);
     const uint3 dstNCH =
