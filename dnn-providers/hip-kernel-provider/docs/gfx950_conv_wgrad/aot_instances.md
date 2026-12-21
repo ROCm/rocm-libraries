@@ -41,9 +41,11 @@ divergence.
   graphs and batch slices take the instances that round once. On a long reduction the
   resolver runs it at its degree cap (`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K`, 64), where its dW
   misses `torch.testing.assert_close`'s default 16-bit tolerance on any layout while a plan
-  that rounds once meets it (measured by the device case
-  `PackedAtomicSplitKErrorStaysWithinTheDegreeCap`). All-NHWC graphs keep it as the
-  staging base serves them; `atomic_16bit_split_k=0` drops it on every layout.
+  that rounds once meets it (the device case `TwoStageSplitKRoundsDwOnceOnLongReductions`
+  measures the two-stage side). All-NHWC graphs keep it as the staging base serves them;
+  `atomic_16bit_split_k=0` drops it on every layout. The gfx950 catalog currently ships no
+  single-stage split-K instance (they run as two-stage instances); the host tests pin
+  their handling on hand-built descriptors.
 - Direct families, with their fold and reduce helpers.
 - Batch slices: on an all-NHWC graph whose dY or X passes the i32 kernel ABI while one
   image fits, an instance whose compute steps add into one zeroed workspace runs its
