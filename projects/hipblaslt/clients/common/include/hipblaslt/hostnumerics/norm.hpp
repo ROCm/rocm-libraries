@@ -55,14 +55,16 @@ inline bool norm_check(double normError, roc::hostnumerics::ScalarType type)
 }
 
 // The norm limit for a GEMM: the widest limit of its output and input types,
-// widened further for reduced-precision compute.
+// widened further for reduced-precision compute. A complex output takes the
+// limit of its components.
 inline std::optional<double> norm_tolerance(roc::hostnumerics::ScalarType outputType,
                                             hipblasComputeType_t          computeType,
                                             roc::hostnumerics::ScalarType inputTypeA,
                                             roc::hostnumerics::ScalarType inputTypeB)
 {
     std::optional<double> tolerance;
-    for(const auto type : {outputType, inputTypeA, inputTypeB})
+    for(const auto type :
+        {roc::hostnumerics::scalarComponentType(outputType), inputTypeA, inputTypeB})
         if(const auto limit = norm_tolerance(type))
             tolerance = std::max(tolerance.value_or(0.0), *limit);
     if(tolerance && computeType == HIPBLAS_COMPUTE_32F_FAST_16BF

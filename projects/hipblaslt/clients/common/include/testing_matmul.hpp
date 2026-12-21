@@ -2188,31 +2188,20 @@ void testing_matmul_with_bias(const Arguments&                                  
             if(hostReference && batches != 0)
             {
                 using namespace hipblaslt::hostnumerics;
-                // For one batch, the reference decodes complex FP16 and BF16 matrices to
-                // ComplexFloat32 copies and encodes D from its copy.
-                const auto decodedElements = [](hipDataType type, size_t elements) {
-                    return getInterleavedComplexComponentType(type) ? elements : size_t(0);
-                };
-                const size_t decodedBytes
-                    = sizeof(std::complex<float>)
-                          * (decodedElements(TiA, m * k) + decodedElements(TiB, k * n)
-                             + decodedElements(TiC, m * n) + decodedElements(To, m * n))
-                      + decodedElements(To, m * n) * realDataTypeSize(To);
-                transientBytes = std::max(
-                    transientBytes,
-                    decodedBytes
-                        + referenceWorkspaceBytes(
-                            m,
-                            n,
-                            k,
-                            scalarValue(prepared.alpha, Talpha),
-                            scalarValue(prepared.beta, Talpha),
-                            {.accumulatorType = referenceAccumulatorType(Talpha),
-                             .outputType      = decodedScalarType(To),
-                             .scaleD          = arg.scaleD,
-                             .epilogue        = prepared.epilogueEnabled,
-                             .reduceD         = arg.gradient && arg.bias_vector
-                                        && arg.bias_source == hipblaslt_bias_source::d}));
+                transientBytes
+                    = std::max(transientBytes,
+                               referenceWorkspaceBytes(
+                                   m,
+                                   n,
+                                   k,
+                                   scalarValue(prepared.alpha, Talpha),
+                                   scalarValue(prepared.beta, Talpha),
+                                   {.accumulatorType = referenceAccumulatorType(Talpha),
+                                    .outputType      = scalarType(To),
+                                    .scaleD          = arg.scaleD,
+                                    .epilogue        = prepared.epilogueEnabled,
+                                    .reduceD         = arg.gradient && arg.bias_vector
+                                               && arg.bias_source == hipblaslt_bias_source::d}));
             }
         }
         const size_t sideScalars
@@ -2837,13 +2826,12 @@ void testing_matmul_with_bias(const Arguments&                                  
                                        : hostInputLayout(matrix);
             // Complex FP16 and BF16 matrices are initialized as real matrices of twice as many
             // rows of components.
-            const auto complexComponentType
-                = hipblaslt::hostnumerics::getInterleavedComplexComponentType(matrix.apiType);
-            auto tensor
-                = complexComponentType
-                      ? buffer.tensor(*complexComponentType,
+            const auto type = hipblaslt::hostnumerics::scalarType(matrix.apiType);
+            auto       tensor
+                = hipblaslt_complex::is_lowp(matrix.apiType)
+                      ? buffer.tensor(roc::hostnumerics::scalarComponentType(type),
                                       hipblaslt::hostnumerics::interleavedComplexRowsLayout(layout))
-                      : buffer.tensor(hipblaslt::hostnumerics::scalarType(matrix.apiType), layout);
+                      : buffer.tensor(type, layout);
             std::ranges::fill(tensor.rawEncodedBackingStorage(), std::byte{0});
             hipblaslt::hostnumerics::initializeMatrix(
                 tensor,
@@ -2855,8 +2843,7 @@ void testing_matmul_with_bias(const Arguments&                                  
                  .integerExact
                  = {.pattern = iePattern, .reductionAxis = transA != HIPBLAS_OP_N ? 0u : 1u},
                  .batchIndex = separateBatchStorage && matrix.batchStride() != 0 ? batch : 0,
-                 .complexAccumulatorProbe
-                 = hipblaslt::hostnumerics::getInterleavedComplexComponentType(TiA).has_value()});
+                 .complexAccumulatorProbe = hipblaslt_complex::is_lowp(TiA)});
             using hipblaslt::hostnumerics::MatrixRole;
             const bool fillRows = (ucRows && role == MatrixRole::A && transA == HIPBLAS_OP_N)
                                   || (ucCols && role == MatrixRole::B && transB != HIPBLAS_OP_N)
@@ -5164,7 +5151,8 @@ void testing_matmul_with_bias(const Arguments&                                  
 
     // Reference GEMM and Freivalds use the same operand transforms. Tensor
     // layouts already express transpose, while MX inputs are already decoded.
-    // Complex FP16 and BF16 operands reach the reference decoded as ComplexFloat32.
+    // The real compute input type of a complex FP16 or BF16 GEMM applies to the device's
+    // component arithmetic; the reference multiplies the operands as stored.
     auto makeMatmulOptions =
         [&](int gemmIdx, roc::hostnumerics::ScalarType typeA, roc::hostnumerics::ScalarType typeB) {
             using namespace roc::hostnumerics;
@@ -5172,12 +5160,11 @@ void testing_matmul_with_bias(const Arguments&                                  
             const auto&      preparedProblem = preparedProblems[gemmIdx];
             const ScalarType computeTypeA
                 = isBlockScaling(arg.scaleA) || isW4A16Scaling(arg.scaleA)
-                          || hipblaslt::hostnumerics::getInterleavedComplexComponentType(TiA)
+                          || hipblaslt_complex::is_lowp(TiA)
                       ? typeA
                       : hipblaslt::hostnumerics::referenceComputeType(dataTypes.computeInputA);
             const ScalarType computeTypeB
-                = isBlockScaling(arg.scaleB)
-                          || hipblaslt::hostnumerics::getInterleavedComplexComponentType(TiB)
+                = isBlockScaling(arg.scaleB) || hipblaslt_complex::is_lowp(TiB)
                       ? typeB
                       : hipblaslt::hostnumerics::referenceComputeType(dataTypes.computeInputB);
             const ScalarType accumulatorType
@@ -5277,24 +5264,14 @@ void testing_matmul_with_bias(const Arguments&                                  
 
             for(int batchIdx = 0; batchIdx < problem.batchCount; batchIdx++)
             {
-                const auto hostBuffer = [&](std::vector<HipHostBuffer>& buffers,
-                                            bool separateStorage) -> HipHostBuffer& {
-                    return buffers.at(separateStorage ? static_cast<size_t>(batchIdx)
-                                                      : static_cast<size_t>(gemmIdx));
-                };
-                // The reference reads and writes decoded copies of complex FP16 and BF16
-                // matrices; D is encoded after it runs.
                 const auto hostBufferTensor = [&](std::vector<HipHostBuffer>&      buffers,
                                                   hipDataType                      type,
                                                   const roc::hostnumerics::Layout& layout,
                                                   bool separateStorage) {
-                    const HipHostBuffer& buffer = hostBuffer(buffers, separateStorage);
-                    if(const auto component
-                       = hipblaslt::hostnumerics::getInterleavedComplexComponentType(type))
-                        return hipblaslt::hostnumerics::decodeInterleavedComplex(buffer.tensor(
-                            *component,
-                            hipblaslt::hostnumerics::interleavedComplexComponentsLayout(layout)));
-                    return buffer.tensor(hipblaslt::hostnumerics::scalarType(type), layout);
+                    const size_t bufferIndex = separateStorage ? static_cast<size_t>(batchIdx)
+                                                               : static_cast<size_t>(gemmIdx);
+                    return buffers.at(bufferIndex)
+                        .tensor(hipblaslt::hostnumerics::scalarType(type), layout);
                 };
                 const auto decodedMxTensor
                     = [](const roc::hostnumerics::Tensor& tensor, hipblasOperation_t operation) {
@@ -5353,14 +5330,6 @@ void testing_matmul_with_bias(const Arguments&                                  
                     scalars,
                     referenceD,
                     epilogue);
-                if(const auto component
-                   = hipblaslt::hostnumerics::getInterleavedComplexComponentType(To))
-                    hipblaslt::hostnumerics::encodeInterleavedComplex(
-                        referenceD,
-                        hostBuffer(hD_gold, pointerArrayMode)
-                            .tensor(*component,
-                                    hipblaslt::hostnumerics::interleavedComplexComponentsLayout(
-                                        dLayout)));
             }
         }
 
@@ -5475,8 +5444,8 @@ void testing_matmul_with_bias(const Arguments&                                  
         // all-close check, and fails the case itself when any other solution does.
         .assertAllClose = arg.norm_check_assert && arg.skip_launch_solution < 0,
         .computeType    = arg.compute_type,
-        .inputTypeA     = hipblaslt::hostnumerics::decodedScalarType(arg.a_type),
-        .inputTypeB     = hipblaslt::hostnumerics::decodedScalarType(arg.b_type),
+        .inputTypeA     = hipblaslt::hostnumerics::scalarType(arg.a_type),
+        .inputTypeB     = hipblaslt::hostnumerics::scalarType(arg.b_type),
     };
 
     auto makeValidationCases = [&](const std::vector<
@@ -5490,16 +5459,6 @@ void testing_matmul_with_bias(const Arguments&                                  
                          const HipHostBuffer& observed,
                          hipDataType          type,
                          const Layout&        layout) {
-            // Complex FP16 and BF16 outputs are checked as real matrices of twice as many rows
-            // of components.
-            if(const auto component
-               = hipblaslt::hostnumerics::getInterleavedComplexComponentType(type))
-            {
-                const auto components
-                    = hipblaslt::hostnumerics::interleavedComplexRowsLayout(layout);
-                return MatmulValidationCase::TensorPair{expected.tensor(*component, components),
-                                                        observed.tensor(*component, components)};
-            }
             const auto scalar = hipblaslt::hostnumerics::scalarType(type);
             return MatmulValidationCase::TensorPair{expected.tensor(scalar, layout),
                                                     observed.tensor(scalar, layout)};

@@ -58,7 +58,7 @@ TEST(HostUnitMatrixInitialization, ComplexAccumulatorProbeFillsInterleavedCompon
         {std::pair{HIP_C_16F, 2048.0}, std::pair{HIP_C_16BF, 1.0078125}})
     {
         SCOPED_TRACE(static_cast<int>(type));
-        const auto component = *client::getInterleavedComplexComponentType(type);
+        const auto component = hn::scalarComponentType(client::scalarType(type));
         const auto rowsB     = client::interleavedComplexRowsLayout(b);
         ASSERT_TRUE(rowsB.shape() == (hn::Shape{8, 3}));
         EXPECT_EQ(rowsB.stride(0), 1);

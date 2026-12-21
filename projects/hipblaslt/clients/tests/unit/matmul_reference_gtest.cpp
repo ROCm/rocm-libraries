@@ -235,26 +235,23 @@ namespace
     }
 
     // The cases of smoke_matmul_complex_lowp.RoundToNearestEvenOnStore, which needs a gfx1251
-    // device, on the host path for complex FP16 and BF16: decode A, B and C, compute in
-    // ComplexFloat32 and encode D. alpha*(1+si*i)*1 + beta*(c+si*c*i) with alpha = sa and
+    // device, on the host path for complex FP16 and BF16, which computes in ComplexFloat32 and
+    // rounds each component of D once. alpha*(1+si*i)*1 + beta*(c+si*c*i) with alpha = sa and
     // beta = sa/2 gives sa*(1+c/2)*(1+si*i), which D rounds to nearest even:
     //   c = ulp:         tie 1+ulp/2   -> 1        (rejects ties away from zero)
     //   c = 3*ulp:       tie 1+3ulp/2  -> 1+2*ulp  (rejects ties toward zero)
     //   c = 2-ulp:       tie 2-ulp/2   -> 2        (rounding carries into the exponent)
     //   c = ulp*(1+ulp): just above a tie -> 1+ulp (rejects truncation)
-    TEST(HostUnitMatmulReference, smoke_InterleavedComplexStoresRoundToNearestEven)
+    TEST(HostUnitMatmulReference, smoke_ComplexLowPrecisionStoresRoundToNearestEven)
     {
-        using Complex           = std::complex<float>;
-        const Layout element    = Layout::contiguousFirstDimensionFastest(Shape{1, 1});
-        const Layout components = interleavedComplexComponentsLayout(element);
+        using Complex = std::complex<float>;
         for(const hipDataType type : {HIP_C_16F, HIP_C_16BF})
         {
-            const ScalarType component = *getInterleavedComplexComponentType(type);
-            const auto       store     = [&](Complex value) {
-                Tensor stored(component, components);
-                encodeInterleavedComplex(
-                    Tensor::copyNativeValues<Complex>(Shape{1, 1}, std::span(&value, 1)), stored);
-                return stored;
+            const ScalarType complexType = scalarType(type);
+            const auto       matrix      = [&](Complex value) {
+                Tensor tensor(complexType, Shape{1, 1});
+                tensor.storeFrom({0, 0}, value, castConversion);
+                return tensor;
             };
             const float                   ulp     = std::ldexp(1.0f, type == HIP_C_16F ? -10 : -7);
             const std::pair<float, float> cases[] = {{ulp, 1.0f},
@@ -265,19 +262,16 @@ namespace
             for(const auto [c, expected] : cases)
                 for(const auto [sa, si] : signs)
                 {
-                    const Tensor d = decodeInterleavedComplex(store({}));
+                    const Tensor d(complexType, Shape{1, 1});
                     referenceMatmulInto(
-                        decodeInterleavedComplex(store({1.0f, si})),
-                        decodeInterleavedComplex(store({1.0f, 0.0f})),
-                        decodeInterleavedComplex(store({c, si * c})),
+                        matrix({1.0f, si}),
+                        matrix({1.0f, 0.0f}),
+                        matrix({c, si * c}),
                         MatmulOptions(referenceAccumulatorType(HIP_C_32F)),
                         {Tensor(Complex{sa, 0.0f}), Tensor(Complex{0.5f * sa, 0.0f})},
                         d);
-                    const Tensor stored(component, components);
-                    encodeInterleavedComplex(d, stored);
-                    EXPECT_EQ(
-                        decodeInterleavedComplex(stored).loadAs<Complex>({0, 0}, castConversion),
-                        Complex(sa * expected, sa * si * expected))
+                    EXPECT_EQ(d.loadAs<Complex>({0, 0}, castConversion),
+                              Complex(sa * expected, sa * si * expected))
                         << "type=" << type << " c=" << c << " sa=" << sa << " si=" << si;
                 }
         }
