@@ -435,7 +435,15 @@ Suppose two kernels measured fast:
 
 `tpe` multiplies `l(pipeline)` by `l(tile_m)`: all four cells score the same,
 so it also proposes the two mixtures that no result supports. A joint density
-is high only near A and B. `coupled_tpe` blends both models:
+is high only near A and B. `coupled_tpe` blends both models, lets a pending
+kernel repel only its neighbors, and spends every second proposal on a local
+move around the best kernel. It takes `warm_start`, `use_prior` and
+`build_aware`, and can be a portfolio member. No GPU measurement is recorded
+for it yet: evaluate it with the `coupled_tpe` arm of `compare_search.py`
+before use.
+
+<details>
+<summary>How <code>coupled_tpe</code> scores and moves</summary>
 
 ```
 score(x) = (1 - a) * [log l(x) - log g(x)] per parameter
@@ -449,7 +457,7 @@ the joint model takes over as results arrive (`a` = 0.5 at 8 results, 0.8 at
 32). The joint density has one component per measured kernel: a Gaussian over
 log-scaled levels for ordered parameters (tile 64, 128, 256 are equally
 spaced) and an Aitchison-Aitken kernel for unordered ones (pipeline,
-scheduler). Both sharpen as results accumulate. What else changes:
+scheduler). Both sharpen as results accumulate.
 
 - **Faster counts more.** A good result weighs 0.25 to 1.25, linear in its
   log-latency gap to the best bad result.
@@ -479,12 +487,11 @@ results. A global turn scores every unmeasured candidate when the problem has
 at most 1536; above that, a pool drawn from the good density that grows from
 96, plus the neighbors of the 3 best and the prior's top 16.
 
-`coupled_tpe` takes `warm_start`, `use_prior` and `build_aware`, and can be a
-portfolio member. Its constants (`gamma` 0.25, `kappa` 8, `tr_budget` 8,
-`combo_tol` 0.02, `max_catalog` 1536) are defaults in
-`ck_search/coupled_tpe.py`; the settings file does not expose them. No GPU
-measurement is recorded for it yet: evaluate it with the `coupled_tpe` arm of
-`compare_search.py` before use.
+The constants (`gamma` 0.25, `kappa` 8, `tr_budget` 8, `combo_tol` 0.02,
+`max_catalog` 1536) are defaults in `ck_search/coupled_tpe.py`; the settings
+file does not expose them.
+
+</details>
 
 Background: TPE, [Bergstra et al. (2011)](https://papers.nips.cc/paper/4443-algorithms-for-hyper-parameter-optimization)
 and [Watanabe (2023, v5 2026), sections 3.3.3 and 4.1.2](https://arxiv.org/html/2304.11127v5);
