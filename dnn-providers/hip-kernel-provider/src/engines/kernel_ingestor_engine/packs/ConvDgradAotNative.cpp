@@ -46,8 +46,8 @@
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
-#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
