@@ -1503,17 +1503,56 @@ TEST(TestIngestorGenericEngine, SelectorRevisionScopesRankersToPackArchitecture)
     updatedOwn.heuristicsByMetric[""]["gfx942"] = makeRanker(0x91, "a", "");
     EXPECT_NE(engineSelectorRevision(updatedOwn), baseRevision);
 
-    auto unavailableOwn = base;
-    unavailableOwn.heuristicsByMetric[""].erase("gfx942");
+    auto erasedOwn = base;
+    erasedOwn.heuristicsByMetric[""].erase("gfx942");
+    auto unavailableOwn = erasedOwn;
     unavailableOwn.unavailableHeuristicArches[""].insert("gfx942");
     EXPECT_NE(engineSelectorRevision(unavailableOwn), baseRevision);
+    EXPECT_NE(engineSelectorRevision(unavailableOwn), engineSelectorRevision(erasedOwn));
+    EXPECT_EQ(engineSelectorDocument(unavailableOwn).at("rankers").at("").at("gfx942"),
+              "unavailable");
+
+    // "default" in heuristicsByMetric must stay in scope even without mirroring into `heuristic`.
+    auto defaultWithoutFallback = base;
+    defaultWithoutFallback.heuristic.reset();
+    defaultWithoutFallback.heuristicsByMetric["tflops"]["default"]
+        = makeRanker(0x97, "c", "tflops");
+    const auto defaultMetricBase = engineSelectorRevision(defaultWithoutFallback);
+    EXPECT_TRUE(engineSelectorDocument(defaultWithoutFallback)
+                    .at("rankers")
+                    .at("tflops")
+                    .contains("default"));
+    auto updatedDefaultMetric = defaultWithoutFallback;
+    updatedDefaultMetric.heuristicsByMetric["tflops"]["default"] = makeRanker(0x97, "d", "tflops");
+    EXPECT_NE(engineSelectorRevision(updatedDefaultMetric), defaultMetricBase);
 
     auto updatedDefault = base;
     updatedDefault.heuristicsByMetric[""]["default"] = makeRanker(0x90, "b", "");
     updatedDefault.heuristic = updatedDefault.heuristicsByMetric[""]["default"];
     EXPECT_NE(engineSelectorRevision(updatedDefault), baseRevision);
 
-    // A generic-target pack includes rankers keyed to its concrete members and ignores others.
+    // Bidirectional PREFIX matching with feature suffixes and rejection of bare prefix stems.
+    auto withFeatureRanker = base;
+    withFeatureRanker.heuristicsByMetric[""]["gfx942:sramecc+:xnack-"] = makeRanker(0x98, "e", "");
+    EXPECT_NE(engineSelectorRevision(withFeatureRanker), baseRevision);
+    EXPECT_TRUE(engineSelectorDocument(withFeatureRanker)
+                    .at("rankers")
+                    .at("")
+                    .contains("gfx942:sramecc+:xnack-"));
+
+    auto featurePack = makeUnslottedGoldenSet(/*withRanker=*/false);
+    featurePack.packs.front().arch = {"gfx942:sramecc+:xnack-"};
+    const auto featurePackBase = engineSelectorRevision(featurePack);
+    auto featurePackWithBaseRanker = featurePack;
+    featurePackWithBaseRanker.heuristicsByMetric[""]["gfx942"] = makeRanker(0x91, "2", "");
+    EXPECT_NE(engineSelectorRevision(featurePackWithBaseRanker), featurePackBase);
+
+    auto withPrefixStem = base;
+    withPrefixStem.heuristicsByMetric[""]["gfx94"] = makeRanker(0x99, "f", "");
+    EXPECT_EQ(engineSelectorRevision(withPrefixStem), baseRevision);
+
+    // A generic-target pack includes rankers keyed to its concrete members (with or without
+    // feature suffixes) and ignores non-members.
     auto genericPack = makeUnslottedGoldenSet(/*withRanker=*/false);
     genericPack.packs.front().arch = {"gfx11-generic"};
     genericPack.heuristicsByMetric[""]["gfx1151"] = makeRanker(0x94, "5", "");
@@ -1524,8 +1563,12 @@ TEST(TestIngestorGenericEngine, SelectorRevisionScopesRankersToPackArchitecture)
     auto genericWithMemberUpdated = genericPack;
     genericWithMemberUpdated.heuristicsByMetric[""]["gfx1151"] = makeRanker(0x94, "7", "");
     EXPECT_NE(engineSelectorRevision(genericWithMemberUpdated), genericBase);
+    auto genericWithFeatureMember = genericPack;
+    genericWithFeatureMember.heuristicsByMetric[""]["gfx1151:xnack-"] = makeRanker(0x9a, "1", "");
+    EXPECT_NE(engineSelectorRevision(genericWithFeatureMember), genericBase);
 
-    // Multi-arch packs include every listed arch and exclude unlisted ones; wildcard packs keep all.
+    // Multi-arch packs (single pack or unioned across multiple packs) include every listed arch
+    // and exclude unlisted ones; mixed scoped+unrestricted, wildcard, and empty packs keep all.
     auto multiArch = base;
     multiArch.packs.front().arch = {"gfx942", "gfx950"};
     const auto multiBase = engineSelectorRevision(multiArch);
@@ -1536,12 +1579,42 @@ TEST(TestIngestorGenericEngine, SelectorRevisionScopesRankersToPackArchitecture)
     multiWithListed.heuristicsByMetric[""]["gfx950"] = makeRanker(0x92, "3", "");
     EXPECT_NE(engineSelectorRevision(multiWithListed), multiBase);
 
+    auto twoPacks = base;
+    auto secondPack = base.packs.front();
+    secondPack.id = testId(0x65);
+    secondPack.arch = {"gfx950"};
+    twoPacks.packs.push_back(secondPack);
+    const auto twoPacksBase = engineSelectorRevision(twoPacks);
+    auto twoPacksWithUnlisted = twoPacks;
+    twoPacksWithUnlisted.heuristicsByMetric[""]["gfx90a"] = makeRanker(0x96, "8", "");
+    EXPECT_EQ(engineSelectorRevision(twoPacksWithUnlisted), twoPacksBase);
+    auto twoPacksWithSecondArch = twoPacks;
+    twoPacksWithSecondArch.heuristicsByMetric[""]["gfx950"] = makeRanker(0x92, "3", "");
+    EXPECT_NE(engineSelectorRevision(twoPacksWithSecondArch), twoPacksBase);
+
+    auto mixedPacks = base;
+    auto unrestrictedSecond = base.packs.front();
+    unrestrictedSecond.id = testId(0x66);
+    unrestrictedSecond.arch.clear();
+    mixedPacks.packs.push_back(unrestrictedSecond);
+    const auto mixedBase = engineSelectorRevision(mixedPacks);
+    auto mixedWithSibling = mixedPacks;
+    mixedWithSibling.heuristicsByMetric[""]["gfx950"] = makeRanker(0x92, "3", "");
+    EXPECT_NE(engineSelectorRevision(mixedWithSibling), mixedBase);
+
     auto wildcard = base;
     wildcard.packs.front().arch.clear();
     const auto wildcardBase = engineSelectorRevision(wildcard);
     auto wildcardWithSibling = wildcard;
     wildcardWithSibling.heuristicsByMetric[""]["gfx950"] = makeRanker(0x92, "3", "");
     EXPECT_NE(engineSelectorRevision(wildcardWithSibling), wildcardBase);
+
+    auto emptyPacks = base;
+    emptyPacks.packs.clear();
+    const auto emptyPacksBase = engineSelectorRevision(emptyPacks);
+    auto emptyPacksWithSibling = emptyPacks;
+    emptyPacksWithSibling.heuristicsByMetric[""]["gfx950"] = makeRanker(0x92, "3", "");
+    EXPECT_NE(engineSelectorRevision(emptyPacksWithSibling), emptyPacksBase);
 }
 
 } // namespace
