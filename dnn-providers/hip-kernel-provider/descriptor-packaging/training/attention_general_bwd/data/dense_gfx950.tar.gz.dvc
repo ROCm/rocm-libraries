@@ -1,0 +1,6 @@
+outs:
+- md5: ca2ae8e419a8f6944ad1e6e5298ec99e
+  size: 13936
+  hash: md5
+  path: dense_gfx950.tar.gz
+  remote: ingestor

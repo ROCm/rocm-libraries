@@ -171,6 +171,16 @@ TEST_F(TestAttentionGeneralBwdPacks, LoadsExactlyThePacksOfTheRequestedArch)
     {
         expectedMain.insert("hipkernel:attention_general_bwd_main_splitdq_gfx950");
     }
+    // The dense kernels ship in packs of their own, one per dQ mode the catalog holds a dense
+    // row of, so the general packs' budget and discriminators are those of the general family.
+    for(const auto* row : _rows)
+    {
+        if(row->family == generated::Family::DENSE)
+        {
+            expectedMain.insert(std::string("hipkernel:attention_general_bwd_dense_")
+                                + (row->dq == generated::DqMode::SPLIT ? "splitdq_" : "") + _arch);
+        }
+    }
     EXPECT_EQ(main, expectedMain);
 }
 
@@ -268,6 +278,8 @@ TEST_F(TestAttentionGeneralBwdPacks, EveryLaunchRecordsTheAbiTheHandlerMarshals)
     const auto main = signatureOf(generated::ABI_MAIN);
     const auto convert = signatureOf(generated::ABI_CONVERT);
     const auto dq = signatureOf(generated::ABI_DQ);
+    const auto denseMain = signatureOf(generated::ABI_DENSE);
+    const auto denseDq = signatureOf(generated::ABI_DENSE_DQ);
     for(const auto* kernel : kernelsOf("prep"))
     {
         EXPECT_NO_THROW(requireSignatureMatch(
@@ -277,10 +289,14 @@ TEST_F(TestAttentionGeneralBwdPacks, EveryLaunchRecordsTheAbiTheHandlerMarshals)
     {
         const bool split
             = kernel->metadata.at("dq_mode") == ingestor::MetadataValue{std::string("split")};
+        // A dense kernel brings its own main launch and, under split dQ, its own dQ launch;
+        // its converts are the general family's.
+        const bool dense
+            = kernel->metadata.at("family") == ingestor::MetadataValue{std::string("dense")};
         for(const auto& [name, source] : kernel->sources)
         {
-            const auto& postMain = name == "dq" && split ? dq : convert;
-            const auto& expected = name == "main" ? main : postMain;
+            const auto& postMain = name == "dq" && split ? (dense ? denseDq : dq) : convert;
+            const auto& expected = name == "main" ? (dense ? denseMain : main) : postMain;
             EXPECT_NO_THROW(
                 requireSignatureMatch(source.signature, expected, source.symbol, kernel->name))
                 << name;

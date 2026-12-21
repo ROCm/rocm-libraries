@@ -1270,6 +1270,26 @@ class AttnBwdSpec:
         """Compile-time fields that differ from their declared default."""
         return non_default_fields(self, skip=("head_size", "name"))
 
+    # Catalog accessors: the hipDNN main-slot KMD fields a packer reads back off the
+    # spec it compiled. The dense family's spec answers the same four off its shared
+    # body (AttentionDenseBwdSpec), which is why they are accessors and not field
+    # reads: one binding has to serve both families' main kernels.
+    def catalog_mask_class(self) -> str:
+        """``"none"`` or ``"band"``: the mask class the kernel was compiled for."""
+        return self.mask_class
+
+    def catalog_head_pack(self) -> bool:
+        """Whether the kernel packs a head group into one CTA."""
+        return bool(self.head_pack)
+
+    def catalog_lb_mirror(self) -> bool:
+        """Whether the kernel runs the mirror pass."""
+        return bool(self.lb_mirror)
+
+    def catalog_lb_interleave(self) -> bool:
+        """Whether the kernel interleaves its load-balanced tiles."""
+        return bool(self.lb_interleave)
+
     def kernel_name(self, stage: str = "main") -> str:
         """Kernel name: base key plus a salt over every non-default knob."""
         _check_in("stage", stage, ("main", "dq"))

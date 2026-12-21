@@ -186,14 +186,34 @@ def _case(cid: str, over: str = "") -> str:
     return f"@{cid};{over}" if over else f"@{cid}"
 
 
-_T0 = "dense/gfx950/tuned0"  # causal BR, d128, split dQ, DMA ring 2, asm_g13
-_T1 = "dense/gfx950/tuned1"  # no mask, d64, split dQ, kt from LDS
-_T2 = "dense/gfx950/tuned2"  # causal TL, ragged, atomic dK / dV, kN0 = 192
-_D942 = "dense/gfx942/default0"  # causal BR, d128, the shipped body
-_D942N = "dense/gfx942/default1"  # no mask, d64
-_D950 = "dense/gfx950/default0"
-_D950N = "dense/gfx950/default1"
-_D942C = "dense/gfx942/default2"  # causal TL, 64 / 8 heads
+def _case_id(arch: str, kind: str, key: tuple) -> str:
+    """The gate's id of the dense case of one tuned-table key. The ids number
+    the keys in table order, so a case is named here by its key: a key landing
+    ahead of it in a table moves the id, not the case."""
+    for cid, family, case_arch, (case_kind, case_key) in _gate()._cases():
+        if (family, case_arch, case_kind, case_key) == ("dense", arch, kind, key):
+            return cid
+    raise SystemExit(f"no dense {kind} case of {key!r} on {arch}")
+
+
+# the three gfx950 keys the knob configs below are written against
+_KEY_BR = (1024, 4096, 32, 8, 128, "bf16", "bshd", "causal_br", (-1, 0, True))
+_KEY_NONE = (2048, 2048, 12, 12, 64, "bf16", "bshd", "none", (-1, -1, False))
+_KEY_TL = (4096, 4096, 64, 8, 128, "bf16", "bshd", "causal_tl", (-1, 0, False))
+# causal BR, d128, split dQ, DMA ring 2, asm_g13
+_T0 = _case_id("gfx950", "tuned", _KEY_BR)
+# no mask, d64, split dQ, kt from LDS
+_T1 = _case_id("gfx950", "tuned", _KEY_NONE)
+# causal TL, ragged, atomic dK / dV, kN0 = 192
+_T2 = _case_id("gfx950", "tuned", _KEY_TL)
+# causal BR, d128, the shipped body
+_D942 = _case_id("gfx942", "default", _KEY_BR)
+# no mask, d64
+_D942N = _case_id("gfx942", "default", _KEY_NONE)
+_D950 = _case_id("gfx950", "default", _KEY_BR)
+_D950N = _case_id("gfx950", "default", _KEY_NONE)
+# causal TL, 64 / 8 heads
+_D942C = _case_id("gfx942", "default", _KEY_TL)
 # small problems from scratch (one per arch), aligned to the default tiles
 _S942 = (
     "gfx942|seqlen_q:256;seqlen_kv:512;num_query_heads:8;num_kv_heads:2;head_size:64"
@@ -405,9 +425,10 @@ def _knobs() -> tuple:
 
 
 # Configs both engines must reject, with the reason each pins: run_diff requires
-# the regex in both engines' stderr. 154 is the unknown-arch config.
+# the regex in both engines' stderr. 234 is the unknown-arch config; the index
+# moves with the number of dense cases, so with every tuned dense key.
 _EXPECTED_REJECTIONS = {
-    154: (
+    234: (
         r"dense attention backward failed - arch='gfx1201', expected one of "
         r"\('gfx942', 'gfx950'\)"
     ),

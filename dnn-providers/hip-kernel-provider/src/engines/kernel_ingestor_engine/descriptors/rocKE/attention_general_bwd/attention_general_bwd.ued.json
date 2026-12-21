@@ -18,10 +18,10 @@
       "sort_kernel_catalog": {
         "default": "64afdd1c-1a2e-45a8-a8d6-692381eadcee",
         "gfx942": [
-          "10c3f054-934d-4c8d-98ca-f8c9111c8009"
+          "26c3ff71-58b9-4d2a-ae3e-de0e6e493156"
         ],
         "gfx950": [
-          "8b6c4f63-6c5a-4206-941a-da5c14a10aff"
+          "a8c5f10c-0917-4aab-a2e3-eb7c1b26e5d9"
         ]
       },
       "knobs": [
@@ -31,7 +31,8 @@
         "lb_mirror_on",
         "lb_interleave_on",
         "worklist_on",
-        "static_scale_id"
+        "static_scale_id",
+        "family_id"
       ]
     }
   ]
