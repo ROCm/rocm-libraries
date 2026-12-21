@@ -219,6 +219,8 @@ class GL2Config:
                               # layout reads it (numIter = SizesSum / DepthU), where
                               # k_iters % gsu picks how many groups get an extra
                               # iteration.
+    k_rem: int = 0            # partial-DepthU tail added to SizesSum; numIter floors
+                              # it away, so it must not move any group's start.
     loop_counter: int = None  # LoopCounterL seen by the skipPGR guard; None =>
                               # PGR+1, the smallest count that still skips.
     user_args: bool = False   # SupportUserArgs: a batched kernel that may run with ArgType == 3
@@ -499,8 +501,8 @@ CONFIGS = [
     # address gains startIter*inc and the per-iteration step widens to the chunk
     # stride. The group index is the grid z axis and every group is verified
     # against its own chunk (never aggregated), so a group landing on the wrong
-    # slice of K fails. DepthU stays a power of 2 and the thread count a whole
-    # number of waves (see the asserts in build_kernel).
+    # slice of K fails. The thread count stays a whole number of waves (see the
+    # asserts in build_kernel).
     #
     # Whether a cluster may be paired with GSU depends on the workgroup mapping,
     # so both arrangements are covered. A cluster owns ClusterDim[1] *consecutive
@@ -543,6 +545,15 @@ CONFIGS = [
     # gets q iterations and the select must never take the (q+1) side.
     GL2Config("gsu3_contiguous_exact", [_A(False, 256), _B(False, 256)], cluster=(1, 1),
               gsu=3, gsuc=True, k_iters=9),
+    # Non-POT DepthU (384) under contiguous chunks: numIter = SizesSum / DepthU is
+    # a real divide, not a shift by log2(DepthU) (which would divide by 256 here
+    # and move every group but 0). k_rem leaves a partial DepthU in SizesSum that
+    # the divide must floor away, as the loop counter does. Mixed layouts so the
+    # non-POT K extent is both the coalesced and the perpendicular dim.
+    GL2Config("gsu3_contiguous_npot_du", [_A(True, 256), _B(False, 256)], depth_u=384,
+              cluster=(1, 1), gsu=3, gsuc=True, k_iters=10, k_rem=200),
+    GL2Config("gsu2_contiguous_npot_du_exact", [_A(False, 256), _B(True, 256)], depth_u=640,
+              cluster=(1, 1), gsu=2, gsuc=True, k_iters=6),
     # MX scales under GSU: the chunk offset is startIter * that tensor's own
     # increment, so MXSA/MXSB must shift by SizeFree*(DepthU/MXBlock) per iteration
     # while A/B shift by their (much larger) stride. A shared shift would fail here.
@@ -867,9 +878,8 @@ def build_kernel(cfg, with_prefetch=False):
         # only correct when every wave is full -- as it always is in production.
         assert cfg.num_threads % WAVESIZE == 0, \
             f"{cfg.name}: GSU needs full waves (num_threads % {WAVESIZE} == 0)"
-        # the contiguous branch derives numIter with a shift, like computeLoadSrd
-        assert cfg.depth_u & (cfg.depth_u - 1) == 0, \
-            f"{cfg.name}: GSU needs a power-of-2 DepthU, got {cfg.depth_u}"
+        assert 0 <= cfg.k_rem < cfg.depth_u, \
+            f"{cfg.name}: k_rem must be a partial DepthU, got {cfg.k_rem}"
 
     subtcs = {t.subtc for t in cfg.tensors}
 
@@ -971,11 +981,11 @@ def build_kernel(cfg, with_prefetch=False):
     # per-iteration increment. ----
     body = Module("body")
     if cfg.gsu_on:
-        with w.allocTmpSgpr(3, tag="gl2_gsu") as tmpSgprRes:
-            gsu_iter_sgpr = tmpSgprRes.idx
+        with w.allocTmpSgpr(3, alignment=2, tag="gl2_gsu") as tmpSgprRes:
+            gsu_iter_sgpr = tmpSgprRes.idx + 2
             body.add(comp.calculateGSUIterOffset(
                 w, kernel, gsu_iter_sgpr,
-                ContinuousRegister(idx=tmpSgprRes.idx + 1, size=2)))
+                ContinuousRegister(idx=tmpSgprRes.idx, size=2)))
             for t, tp in tps:
                 body.add(comp.setIncrement(w, kernel, tp))
                 body.add(comp.calculateStartAddr(w, kernel, tp, gsu_iter_sgpr))
@@ -1034,7 +1044,7 @@ def build_kernel(cfg, with_prefetch=False):
     if cfg.gsu_on:
         # packed GSU kernel argument: group count in the low bits, GSUC in bit 15
         consts += [("GSU", cfg.n_groups | (0x8000 if cfg.gsuc else 0)),
-                   ("SizesSum", cfg.k_iters * cfg.depth_u)]
+                   ("SizesSum", cfg.k_iters * cfg.depth_u + cfg.k_rem)]
     if cfg.user_args:
         consts += [("ArgType", cfg.arg_type)]
         if not cfg.gsu_on:

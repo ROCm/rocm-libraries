@@ -31260,9 +31260,9 @@ class KernelWriterAssembly(KernelWriter):
 
     # The GSU chunk starts at the same unroll iteration for every tensor, so derive
     # it once here and let each tensor scale it by its own per-iteration increment.
-    with self.allocTmpSgpr(3, tag="gl2PrefetchCalcAddr_gsu") as tmpSgprRes:
-      gsuIterSgpr = tmpSgprRes.idx
-      offsetTmp = ContinuousRegister(idx=tmpSgprRes.idx + 1, size=2)
+    with self.allocTmpSgpr(3, alignment=2, tag="gl2PrefetchCalcAddr_gsu") as tmpSgprRes:
+      offsetTmp = ContinuousRegister(idx=tmpSgprRes.idx, size=2)
+      gsuIterSgpr = tmpSgprRes.idx + 2
       mod.add(comp.calculateGSUIterOffset(self, kernel, gsuIterSgpr, offsetTmp))
       for tp in tpList:
         mod.add(comp.setIncrement(self, kernel, tp))

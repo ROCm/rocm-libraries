@@ -9,7 +9,8 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32
 from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
-    scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
+    scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder, \
+    scalarStaticDivideAndRemainder
 from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
@@ -166,6 +167,9 @@ class GL2PrefetchLoad(GL2Prefetch):
         byte increment. That keeps the chunk-layout math in one place instead of
         repeating it per tensor and per TLU/MX/metadata layout.
 
+        tmpSgprRes must be an even-aligned pair: a non-power-of-2 DepthU divide
+        shifts it as one 64-bit register.
+
         Clobbers GSUSumIdx+1, which the GSU component also uses as scratch;
         computeLoadSrd and calculateLoopNumIterGsu both recompute it later.
         """
@@ -189,8 +193,10 @@ class GL2PrefetchLoad(GL2Prefetch):
             mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr(dstSgprIdx), \
                 comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
         else:
-            mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr("SizesSum"), \
-                comment="numIter = SizesSum / DepthU(%u)" % depthU))
+            # DepthU need not be a power of 2 here; match the loop counter's divide
+            mod.addComment("numIter = SizesSum / DepthU(%u)" % depthU)
+            mod.add(scalarStaticDivideAndRemainder(qReg=dstSgprIdx, rReg=-1, dReg="SizesSum", \
+                divisor=depthU, tmpSgprRes=tmpSgprRes, doRemainder=False))
         mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, dstSgprIdx, tmpSgprRes))
         mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr(tmpSgprRes.idx), \
             comment="contiguous chunks: startIter = accumulated iters of lower groups"))
