@@ -8,6 +8,7 @@ the key ``scc``. Reading an unset
 register or SCC, or an opcode that is not modelled here, raises, so nothing passes by
 being skipped. SCC follows the ISA: carry or borrow for add/sub, result != 0 for shifts
 and logic, S0 < S1 for s_min_u32, the compare for s_cmp; multiplies and moves keep it.
+s_branch and s_cbranch_scc0/1 jump to a label of the same text; any other target raises.
 """
 
 import math
@@ -78,6 +79,11 @@ _OPS = {
     "v_rcp_iflag_f32": (1, True, False, None),  # run() applies its rcp argument
 }
 
+# opcode: the SCC value that takes the branch, None for always
+_BRANCHES = {"s_branch": None, "s_cbranch_scc0": 0, "s_cbranch_scc1": 1}
+# no effect on what is modelled: VGPR bank 0 (gfx1250 prints it in front of VALU code), a nop
+_NO_OPS = {"s_set_vgpr_msb 0", "s_nop 0"}
+
 _NAMED = re.compile(r"([sv])\[(?:sgpr|vgpr)(\w+)\]")
 _PAIR = re.compile(r"s\[(\d+):(\d+)\]")
 
@@ -114,11 +120,18 @@ class Program:
 
     def __init__(self, module):
         self.insts = []
+        self.labels = {}
         for line in str(module).splitlines():
             line = line.split("//", 1)[0].strip()
-            if not line or line.endswith(":"):
+            if not line or line in _NO_OPS:
+                continue
+            if line.endswith(":"):
+                self.labels[line[:-1]] = len(self.insts)
                 continue
             op, _, rest = line.partition(" ")
+            if op in _BRANCHES:
+                self.insts.append((op, rest.strip(), None, None, None))
+                continue
             if op not in _OPS:
                 raise NotImplementedError("not modelled: " + line)
             nsrc, writes, reads_scc, fn = _OPS[op]
@@ -127,6 +140,9 @@ class Program:
                 raise ValueError("operands: " + line)
             dst = operands.pop(0)[1] if writes else None
             self.insts.append((op, dst, operands, reads_scc, fn))
+        for op, target, *_ in self.insts:
+            if op in _BRANCHES and target not in self.labels:
+                raise ValueError("branch out of the text: %s %s" % (op, target))
 
     def __len__(self):
         return len(self.insts)
@@ -137,7 +153,15 @@ class Program:
     def run(self, regs, rcp=rcp_rounded):
         """A copy of ``regs`` after the run; ``rcp`` maps an f32 to its v_rcp_iflag_f32 value."""
         regs = dict(regs)
-        for op, dst, operands, reads_scc, fn in self.insts:
+        pc = 0
+        while pc < len(self.insts):
+            op, dst, operands, reads_scc, fn = self.insts[pc]
+            pc += 1
+            if op in _BRANCHES:
+                taken = _BRANCHES[op]
+                if taken is None or int(regs["scc"]) == taken:
+                    pc = self.labels[dst]
+                continue
             srcs = [v if imm else _read(regs, v) for imm, v in operands]
             if reads_scc:
                 srcs.append(int(regs["scc"]))

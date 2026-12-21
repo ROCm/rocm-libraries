@@ -43,7 +43,7 @@ from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorUI
                         sMagicDiv, vectorStaticMultiply, \
                         vectorStaticMultiplyAdd, scalarStaticMultiply64, BranchIfZero, BranchIfNotZero, DSInit, \
                         ArgumentLoader, scalarMultiplyBpe, scalarMultiply64Bpe, vectorMultiplyBpe, vectorMultiply64Bpe
-from rocisa.functions import scalarHigh16, vectorStaticAlignDown
+from rocisa.functions import scalarHigh16, vectorStaticAlignDown, isStinkyTofuTarget
 from rocisa.enum import InstType, SelectBit, CacheScope, HighBitSel, TemporalHint, NonVolatile
 from rocisa.macro import MacroVMagicDiv, PseudoRandomGenerator
 from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
@@ -83,6 +83,7 @@ from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsK
 from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
+from .Components.TileDecode import udiv32
 from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.GlobalWriteBatch import GlobalWriteBatchWriter, emitFusedA2AGate, FusedA2ADirect, \
     emitFusedA2ADirectPrologue
@@ -6743,21 +6744,26 @@ class KernelWriterAssembly(KernelWriter):
                                 comment="scaled tile-offset by Summation size"))
 
       depthU = kernel["DepthU"]
-      gsucLabel    = Label(label=self.labels.getNameInc("GSUC_M"), comment="")
-      gsucLabelEnd = Label(label=self.labels.getNameInc("GSUC_M_End"), comment="")
-      module.add(SAndB32(dst=sgpr(tmpSgprInfo.idx), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
-      gsuOffsetStr = "gsuOffset = DepthU*GSUSumIdx"
-      module.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
-      module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), depthU, sgpr("GSUSumIdx"), comment=gsuOffsetStr))
-      module.add(SBranch(gsucLabelEnd.getLabelName()))
-      module.add(gsucLabel)
-      gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
-      loopCounterName = self.loopCounterName(kernel, self.states.unrollIdx)
-      module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
-                                  comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
-      module.add(self.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
-      module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthU, comment=gsuOffsetStr))
-      module.add(gsucLabelEnd)
+      start = Component.GSU.find(self).splitStartSgpr(self, kernel)
+      if start is not None:
+        module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(start), depthU,
+                                                       comment="gsuOffset = DepthU*GSU split start"))
+      else:
+        gsucLabel    = Label(label=self.labels.getNameInc("GSUC_M"), comment="")
+        gsucLabelEnd = Label(label=self.labels.getNameInc("GSUC_M_End"), comment="")
+        module.add(SAndB32(dst=sgpr(tmpSgprInfo.idx), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
+        gsuOffsetStr = "gsuOffset = DepthU*GSUSumIdx"
+        module.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
+        module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), depthU, sgpr("GSUSumIdx"), comment=gsuOffsetStr))
+        module.add(SBranch(gsucLabelEnd.getLabelName()))
+        module.add(gsucLabel)
+        gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
+        loopCounterName = self.loopCounterName(kernel, self.states.unrollIdx)
+        module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
+                                    comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
+        module.add(self.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
+        module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthU, comment=gsuOffsetStr))
+        module.add(gsucLabelEnd)
       module.add(SAddU32(dst=sgpr(tileStart+0), src0=sgpr(tileStart+0), src1=sgpr(stmp+0), comment="accum GsuOffet term to tilestart"))
       module.add(SAddCU32(dst=sgpr(tileStart+1), src0=sgpr(tileStart+1), src1=sgpr(stmp+1), comment="accum GsuOffet term to tilestart"))
 
@@ -10399,12 +10405,20 @@ class KernelWriterAssembly(KernelWriter):
 
     tmpVgpr = self.vgprPool.checkOut(2, tag="calculateLoopNumIterGsu_tmpVgpr")
     tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
-    module.add(SAndB32(dst=sgpr(remainder), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
-    module.add(scalarUInt32DivideAndRemainder(quotient, dividend, remainder, remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
+    if isStinkyTofuTarget():
+      # exact without EXEC writes; GSU and q in tmp SGPRs, the remainder still in GSUSumIdx+1
+      assert tmpSgprRes.size >= 3, "calculateLoopNumIterGsu needs 3 tmp SGPRs"
+      gsu, qReg, sTmp = (sgpr(tmpSgprRes.idx + i) for i in range(3))
+      module.add(SAndB32(dst=gsu, src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+      module.add(udiv32(qReg, sgpr(remainder), loopCounter, gsu, tmpVgpr, sTmp, comment="numIter / GSU"))
+    else:
+      qReg = loopCounter
+      module.add(SAndB32(dst=sgpr(remainder), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+      module.add(scalarUInt32DivideAndRemainder(quotient, dividend, remainder, remainder, tmpVgprRes, wavewidth=kernel["WavefrontSize"]))
     self.vgprPool.checkIn(tmpVgpr)
 
     # numIterMyWg += gsuSumIdx < numIterPerWgRemainder
-    module.appendModule(scalarEvenSplitCount(dstReg=loopCounter, qReg=loopCounter, rReg=sgpr(remainder),
+    module.appendModule(scalarEvenSplitCount(dstReg=loopCounter, qReg=qReg, rReg=sgpr(remainder),
                                              gReg=sgpr("GSUSumIdx"), tmpReg=sgpr(tmpSgprRes.idx)))
 
     return module
@@ -31031,7 +31045,10 @@ class KernelWriterAssembly(KernelWriter):
     with self.allocTmpSgpr(3, tag="gl2PrefetchCalcAddr_gsu") as tmpSgprRes:
       gsuIterSgpr = tmpSgprRes.idx
       offsetTmp = ContinuousRegister(idx=tmpSgprRes.idx + 1, size=2)
-      mod.add(comp.calculateGSUIterOffset(self, kernel, gsuIterSgpr, offsetTmp))
+      # Behind the first TDM load this runs after the loop count, which has left its
+      # remainder in the GSU split start's SGPR.
+      mod.add(comp.calculateGSUIterOffset(self, kernel, gsuIterSgpr, offsetTmp,
+                                          copySplitStart=not self.deferGL2PrefetchCalcAddr(kernel)))
       for tp in tpList:
         mod.add(comp.setIncrement(self, kernel, tp))
         mod.add(comp.calculateStartAddr(self, kernel, tp, gsuIterSgpr))

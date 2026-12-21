@@ -1,4 +1,4 @@
-from ..Component import GL2Prefetch
+from ..Component import Component, GL2Prefetch
 from ..Common import INDEX_CHARS
 from typing import Mapping, Optional
 from rocisa.code import Module, Label
@@ -158,7 +158,8 @@ class GL2PrefetchLoad(GL2Prefetch):
         return kernel["GlobalSplitU"] > 0 or kernel["GlobalSplitU"] == -1
 
     def calculateGSUIterOffset(self, writer: "KernelWriterAssembly", kernel: Mapping, \
-                               dstSgprIdx: int, tmpSgprRes: ContinuousRegister) -> Module:
+                               dstSgprIdx: int, tmpSgprRes: ContinuousRegister,
+                               copySplitStart: bool = True) -> Module:
         """Unroll iteration at which this workgroup's GSU chunk starts.
 
         One unroll iteration is one DepthU step for every tensor, so the result is
@@ -167,9 +168,16 @@ class GL2PrefetchLoad(GL2Prefetch):
         repeating it per tensor and per TLU/MX/metadata layout.
 
         Clobbers GSUSumIdx+1, which the GSU component also uses as scratch;
-        computeLoadSrd and calculateLoopNumIterGsu both recompute it later.
+        computeLoadSrd and calculateLoopNumIterGsu both recompute it later. Where
+        the GSU component keeps the start (GSU.splitStartSgpr), it is copied, unless
+        copySplitStart is False: the caller runs after the loop count.
         """
         mod = Module("gl2 prefetch GSU start iteration")
+        start = Component.GSU.find(writer).splitStartSgpr(writer, kernel) if copySplitStart else None
+        if start is not None:
+            mod.addComment("gl2 prefetch GSU start iteration")
+            mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr(start), comment="startIter = GSU split start"))
+            return mod
         depthU: int = kernel["DepthU"]
         gsucLabel = Label(writer.labels.getNameInc("GL2PrefetchGSUC"), "")
         gsucLabelEnd = Label(writer.labels.getNameInc("GL2PrefetchGSUC_End"), "")

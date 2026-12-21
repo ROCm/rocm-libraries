@@ -15,12 +15,14 @@ today's magic divide, exact only below its limit, which one test records. No GPU
 
 import functools
 import random
+import re
 import shutil
 import struct
 import types
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
+from typing import Mapping
 
 import pytest
 
@@ -51,6 +53,12 @@ from tensilelite.KernelWriterAssembly import KernelWriterAssembly, _tdmPadDivide
 from tensilelite.Lowering.lds_geometry import seg_component_fold
 from rocisa.code import Label
 from rocisa.instruction import SCBranchSCC1, SCmpEQU32, SCmpGeU32
+from rocisa.instruction import SBranch, SCBranchSCC0, SEndpgm, SLShiftRightB64, SSubBU32
+from tensilelite.Common import INDEX_CHARS
+from tensilelite.Common.DataType import DataType
+from tensilelite.Components.GL2Prefetch import GSUC_BIT, GL2PrefetchLoad
+from tensilelite.Components.TensorDataMover import TensorDataMoverLoad
+from tensilelite.SolutionStructs import isPackedIndex
 
 pytestmark = pytest.mark.unit
 
@@ -1352,25 +1360,28 @@ def _gsu_split_inputs():
 
 def test_gsu_split_sites_on_gfx1250():
     """gfx1250: after the divide, start = q*g + min(g, r) in 3 instructions and count =
-    q + (g < r) in 2, exact for every tested u32 q, r, g; q, r, g are left as they were."""
+    q + (g < r) in 2, exact for every tested u32 q, r, g; q, r, g are left as they were. The
+    loop count divides with udiv32, which leaves q in its second tmp SGPR."""
     _target(NEW)
     inputs = _gsu_split_inputs()
     for site, (now_fn, _, skip) in _GSU_SITES.items():
         for dest, tmp in _GSU_DESTS:
+            if site == "count" and tmp.size < 3:
+                continue  # the loop count takes 3 tmp SGPRs here
             module = now_fn(_GsuWriter(), _gsu_kernel(NEW), dest, tmp)
             tail = Module("after the divide")
             for item in module.items()[skip:]:
                 tail.add(item)
             prog = Program(tail)
             assert len(prog) == (3 if site == "start" else 2), site
-            q_key = "s%s" % dest
+            q_key = "s%d" % (tmp.idx + 1) if site == "count" else "s%s" % dest
             for q, r, g in inputs:
                 out = prog.run({q_key: q, "s[sgprGSUSumIdx+1]": r, "sGSUSumIdx": g})
                 assert (out["s[sgprGSUSumIdx+1]"], out["sGSUSumIdx"]) == (r, g)
                 if site == "start":
                     assert (out["s%d" % tmp.idx], out[q_key]) == ((q * g + min(g, r)) & M32, q)
                 else:
-                    assert out[q_key] == (q + (g < r)) & M32, (site, q, r, g)
+                    assert out["s%s" % dest] == (q + (g < r)) & M32, (site, q, r, g)
 
 
 # A7 sites: the TDM descriptor's LDS address in KernelWriterAssembly.tdmWaveLdsAddr (A, B, MX
@@ -2540,3 +2551,703 @@ def test_a13_srd_shift_folds_a_known_buffer_oob():
     for isa in _OLD_ISAS:  # emitted for gfx125x only
         old = _SrdWriter(isa)
         assert str(old.shiftSrd("D", numRecords=oob)) == str(old.shiftSrd("D")) == ""
+
+
+# A1 at its sites. On StinkyTofu targets GSUOn.graWorkGroup computes this workgroup's
+# GSU split start once (GSUOn.splitStart, into GSUSumIdx+1), the address sites copy it and the
+# loop count divides with udiv32.
+# *_today are the emitters before that change, verbatim (the KernelWriterAssembly ones with
+# their two-space indent; GL2Prefetch and TensorDataMover take math.log2, here
+# tensilelite.Common.log2: the same for the power-of-two DepthU used).
+
+
+def _gra_work_group_today(self, writer, kernel):
+    module = Module("GSU On graWorkGroup")
+
+    gsuLabel    = Label(label=writer.labels.getNameInc("GSU"), comment="")
+    gsuLabelEnd = Label(label=writer.labels.getNameInc("GSU_End"), comment="")
+    with writer.allocTmpSgpr(1, tag="GSU On graWorkGroup_tmpSgprGSU") as tmpSgprGSU:
+        module.add(SAndB32(dst=sgpr(tmpSgprGSU.idx), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
+        module.add(SCmpEQU32(src0=sgpr(tmpSgprGSU.idx), src1=1, comment="GSU == 1 ?"))
+        module.add(SCBranchSCC1(labelName=gsuLabel.getLabelName(), comment="branch if GSU == 1"))
+
+    if (kernel["_GlobalAccumulation"] == "MultipleBufferSingleKernel" or kernel["AdaptiveGemmGSUA"] == 1):
+        extReadEpilogueLabeltmp    = Label(label=writer.labels.getNameInc("LoadExternalEpilogueStruct"), comment="")
+        module.addComment0("Check if custom structure pointer is null")
+        if kernel["ProblemType"]["SupportUserArgs"]:
+            writer.cmpNamedArgTypeEq(module, 2, "ArgType == 2 ?")
+            module.add(SCBranchSCC0(labelName=extReadEpilogueLabeltmp.getLabelName()))
+
+            with writer.allocTmpSgpr(2,2, tag="GSU On graWorkGroup_tmpSgprD") as tmpSgprD:
+                module.add(SMovB64(dst=sgpr(tmpSgprD.idx,2), src=sgpr("AddressD",2), comment="tmp=Output"))
+                module.add(SMovB64(dst=sgpr("AddressD",2), src=sgpr("AddressTD",2), comment="D=Workspace"))
+                module.add(SMovB64(dst=sgpr("AddressTD",2), src=sgpr(tmpSgprD.idx,2), comment="TD=Output"))
+            module.add(extReadEpilogueLabeltmp)
+
+    module.addComment("GSU-not-WGMapRR :nwg1 = (size%s + MT%s - 1) / MT%s;" \
+        % (writer.states.tileChar1, writer.states.tileChar1, writer.states.tileChar1))
+
+    tmpVgpr = writer.vgprPool.checkOut(2, tag="GSUOn_graWorkGroup_tmpVgpr")
+    tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
+    gsuwgmrrLabel    = Label(label=writer.labels.getNameInc("GSUWGMRR"), comment="")
+    gsuwgmrrLabelEnd = Label(label=writer.labels.getNameInc("GSUWGMRR_End"), comment="")
+    with writer.allocTmpSgpr(1, tag="GSU On graWorkGroup_tmpSgprInfo") as tmpSgprInfo:
+        module.add(SAndB32(dst=sgpr(tmpSgprInfo.idx), src0=sgpr("GSU"), src1=hex(0x4000), comment="SCC = (GSUWGMRR == 1) ?"))
+        module.add(SCBranchSCC1(labelName=gsuwgmrrLabel.getLabelName(), comment="branch if GSUWGMRR == 1"))
+        # wg1       = wg1 / GSU
+        # gsuSumIdx = wg1 % GSU
+        module.add(SAndB32(dst=sgpr(tmpSgprInfo.idx), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
+        module.add(scalarUInt32DivideAndRemainder("WorkGroup1", "WorkGroup1", tmpSgprInfo.idx, "GSUSumIdx", tmpVgprRes, kernel["WavefrontSize"]))
+        module.add(SBranch(gsuwgmrrLabelEnd.getLabelName()))
+        module.add(gsuwgmrrLabel)
+        # gsuSumIdx = wg1 / numWg1
+        # wg1       = wg1 % numWg1
+        module.add(scalarUInt32DivideAndRemainder("GSUSumIdx", "WorkGroup1", "NumWorkGroups1", "WorkGroup1", tmpVgprRes, kernel["WavefrontSize"]))
+        module.add(gsuwgmrrLabelEnd)
+    writer.vgprPool.checkIn(tmpVgpr)
+    module.add(SMovB32(dst=sgpr("GSULog2BpeC"), src=log2(int(writer.states.bpr * kernel["ProblemType"]["DestDataType"].numRegisters()))))
+    # bpeCexternal is the fp32 internal size for a staging workspace, but
+    # stays at the BF16 dest size when the atomics target D directly.
+    module.add(SMovB32(dst=sgpr("GSULog2BpeD"), src=log2(writer.states.bpeCexternal if writer.states.useAtomicPkAddBF16 else writer.states.bpeCinternal)))
+
+    module.add(SBranch(gsuLabelEnd.getLabelName()))
+    module.add(gsuLabel)
+    module.add(SMovB64(dst=sgpr("GSUSumIdx", 2), src=0, comment="Set GSUSumIdx to 0"))
+    module.add(SMovB32(dst=sgpr("GSULog2BpeC"), src=log2(writer.states.bpeCexternalGSU1)))
+    module.add(SMovB32(dst=sgpr("GSULog2BpeD"), src=log2(writer.states.bpeCexternalGSU1)))
+    module.add(gsuLabelEnd)
+
+    return module
+
+
+def _compute_load_srd_today(self, writer, kernel, tP, stmp, tileStart):
+    module = Module("GSU On computeLoadSrd")
+
+    tc = tP["tensorChar"]
+    isgfx950 = kernel["ISA"][:2] == (9, 5)
+    # MX scales in a swizzled layout (HostPreSwizzle / InMemorySwizzle)
+    # use the per-tensor _DepthU{tc} sequencing because their effective
+    # K stride differs from A/B; NoSwizzle MX scales share _DepthU with A/B.
+    mxScaleFormat = kernel.get("MXScaleFormat", "NoSwizzle")
+    isMxSwizzledScaleLayout = ("MXS" in tc) and mxScaleFormat in ("InMemorySwizzle", "HostPreSwizzle")
+    depthU = kernel["DepthU"]
+    depthUDiv = kernel["_DepthU%s"%tc] if isMxSwizzledScaleLayout else kernel["_DepthU"]
+    # swizzle
+    if (tP["isSwizzled"] and tc == 'A'):
+        depthUDiv = kernel["DepthU"] * kernel["MatrixInstM"]
+    elif (tP["isSwizzled"] and tc == 'B'):
+        depthUDiv = kernel["DepthU"] * kernel["MatrixInstN"]
+
+    gsuOffsetStr = "gsuOffset = DepthU*bpeGR*GSUSumIdx"
+    divider = 1
+    if kernel["ProblemType"]["Sparse"]:
+        if (kernel["ProblemType"]["Sparse"] == 2 and tP["isB"]) or \
+            (kernel["ProblemType"]["Sparse"] == 1 and tP["isA"]) :
+            divider = 2
+        elif tP["isM"]:
+            divider = 8
+        if divider != 1:
+            depthUDiv = depthU // divider
+            gsuOffsetStr = "gsuOffset = DepthU/%s*bpeGR*GSUSumIdx"%(divider)
+
+    gsucLabel    = Label(label=writer.labels.getNameInc(f"GSUC_{tc}"), comment="")
+    gsucLabelEnd = Label(label=writer.labels.getNameInc(f"GSUC_{tc}_End"), comment="")
+    module.add(SAndB32(dst=sgpr(stmp), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
+    module.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
+    gsuOffsetStr = "gsuOffset = DepthU*GSUSumIdx"
+    module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), depthUDiv, sgpr("GSUSumIdx"), comment=gsuOffsetStr))
+    module.add(SBranch(gsucLabelEnd.getLabelName()))
+    module.add(gsucLabel)
+    gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
+    loopCounterName = writer.loopCounterName(kernel, writer.states.unrollIdx)
+    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+        # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+        module.add(SAddU32(dst=sgpr(loopCounterName), src0=sgpr("SizesSum"), src1=depthU - 1, \
+                           comment="TailFolding: SizesSum + DepthU - 1"))
+        module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr(loopCounterName), shiftHex=log2(depthU), \
+                                    comment="TailFolding: s[%s] = ceil(s[sgprSizesSum] / %s)"%(loopCounterName, depthU)))
+    else:
+        module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
+                                    comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
+    tmpSgprInfo = ContinuousRegister(idx=stmp, size=2)
+    module.add(writer.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
+    module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthUDiv, comment=gsuOffsetStr))
+    module.add(gsucLabelEnd)
+
+    unrollSummation = [ i for i in tP["ia"] if i in kernel["ProblemType"]["IndicesSummation"] ]
+    stride = writer.strideRef(tc, unrollSummation[-1])
+    if tP["tlu"] and not writer.isConstUnitStride(stride):
+        # non-transpose case, unroll is in perp dim and should be scaled by unroll Stride
+        module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp), sgpr(stmp+1), sgpr(stmp+0), \
+            stride, comment="tlu=1, scaled unroll-offset by stride"))
+
+    module.add(SAddU32(dst=sgpr(tileStart+0), src0=sgpr(tileStart+0), src1=sgpr(stmp+0), comment="accum GsuOffset term to tilestart"))
+    module.add(SAddCU32(dst=sgpr(tileStart+1), src0=sgpr(tileStart+1), src1=sgpr(stmp+1), comment="accum GsuOffset term to tilestart"))
+
+    return module
+
+
+def _tdm_gsu_iter_offset_today(self, writer: "KernelWriterAssembly", kernel: Mapping, tc: str, dstSgpr: int | str) -> Module:
+    """Index of the first unroll iteration owned by this GSU group.
+
+    GSUC==0 interleaves the K chunks over the groups, so group g starts at
+    chunk g.  GSUC==1 hands each group one contiguous K block, so group g
+    starts after every iteration claimed by groups 0..g-1.  GlobalReadIncs
+    (Components/GSU.graIncrements) switches its stride on the same bit, so
+    this must agree with it or the group walks the wrong K range.
+
+    Emitted as a branch to keep the GSUC==0 case free of the division.
+    """
+    mod = Module("TDM GSU iter offset")
+    gsucLabel    = Label(writer.labels.getNameInc(f"TDM_GSUC_{tc}"), "")
+    gsucLabelEnd = Label(writer.labels.getNameInc(f"TDM_GSUC_{tc}_End"), "")
+    mod.add(SAndB32(sgpr(dstSgpr), sgpr("GSU"), hex(0x8000), "SCC = (GSUC == 1) ?"))
+    mod.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
+    mod.add(SMovB32(sgpr(dstSgpr), sgpr("GSUSumIdx"), "gsuIterOffset = GSUSumIdx"))
+    mod.add(SBranch(gsucLabelEnd.getLabelName()))
+    mod.add(gsucLabel)
+    with writer.allocTmpSgpr(3, tag="TDM_gsuIterOffset") as tmpSgprRes:
+        numIterSgpr = tmpSgprRes.idx + 2
+        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+            # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+            mod.add(SAddU32(dst=sgpr(numIterSgpr), src0=sgpr("SizesSum"), src1=kernel["DepthU"] - 1, \
+                comment="TailFolding: SizesSum + DepthU - 1"))
+            mod.add(SLShiftRightB32(dst=sgpr(numIterSgpr), src=sgpr(numIterSgpr), \
+                shiftHex=int(log2(kernel["DepthU"])), \
+                comment="TailFolding: numIterL = ceil(SizesSum / DepthU(%u))"%kernel["DepthU"]))
+        else:
+            mod.add(SLShiftRightB32(dst=sgpr(numIterSgpr), src=sgpr("SizesSum"), \
+                shiftHex=int(log2(kernel["DepthU"])), \
+                comment="numIterL = SizesSum / DepthU(%u)"%kernel["DepthU"]))
+        mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, numIterSgpr, \
+            ContinuousRegister(idx=tmpSgprRes.idx, size=2)))
+        mod.add(SMovB32(sgpr(dstSgpr), sgpr(tmpSgprRes.idx), \
+            "gsuIterOffset = accumulatedNumOfLoopCounterL"))
+    mod.add(gsucLabelEnd)
+    return mod
+
+
+def _gl2_gsu_iter_offset_today(self, writer: "KernelWriterAssembly", kernel: Mapping, \
+                           dstSgprIdx: int, tmpSgprRes: ContinuousRegister) -> Module:
+    """Unroll iteration at which this workgroup's GSU chunk starts.
+
+    One unroll iteration is one DepthU step for every tensor, so the result is
+    tensor independent and callers scale it by each tensor's own per-iteration
+    byte increment. That keeps the chunk-layout math in one place instead of
+    repeating it per tensor and per TLU/MX/metadata layout.
+
+    Clobbers GSUSumIdx+1, which the GSU component also uses as scratch;
+    computeLoadSrd and calculateLoopNumIterGsu both recompute it later.
+    """
+    mod = Module("gl2 prefetch GSU start iteration")
+    depthU: int = kernel["DepthU"]
+    gsucLabel = Label(writer.labels.getNameInc("GL2PrefetchGSUC"), "")
+    gsucLabelEnd = Label(writer.labels.getNameInc("GL2PrefetchGSUC_End"), "")
+
+    mod.addComment("gl2 prefetch GSU start iteration")
+    mod.add(SAndB32(dst=sgpr(dstSgprIdx), src0=sgpr("GSU"), src1=hex(GSUC_BIT), \
+        comment="SCC = (GSUC == 1) ?"))
+    mod.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
+    mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr("GSUSumIdx"), \
+        comment="interleaved chunks: startIter = GSUSumIdx"))
+    mod.add(SBranch(gsucLabelEnd.getLabelName()))
+    mod.add(gsucLabel)
+    if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+        # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+        mod.add(SAddU32(dst=sgpr(dstSgprIdx), src0=sgpr("SizesSum"), src1=depthU - 1, \
+            comment="TailFolding: SizesSum + DepthU - 1"))
+        mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr(dstSgprIdx), \
+            comment="TailFolding: numIter = ceil(SizesSum / DepthU(%u))" % depthU))
+    else:
+        mod.add(SLShiftRightB32(dst=sgpr(dstSgprIdx), shiftHex=int(log2(depthU)), src=sgpr("SizesSum"), \
+            comment="numIter = SizesSum / DepthU(%u)" % depthU))
+    mod.add(writer.calculateLoopNumIterOffsetGsu(kernel, dstSgprIdx, tmpSgprRes))
+    mod.add(SMovB32(dst=sgpr(dstSgprIdx), src=sgpr(tmpSgprRes.idx), \
+        comment="contiguous chunks: startIter = accumulated iters of lower groups"))
+    mod.add(gsucLabelEnd)
+    return mod
+
+
+def _compute_metadata_srd_today(self, kernel, tP, tc, indices):
+  module = Module("computeMetaDataSrd")
+
+  wroteTileStart = True
+  with self.allocTmpSgpr(2 + 2 + 2, tag="computeMetaDataSrd_tmpSgprInfo") as tmpSgprInfo:
+    stmp = tmpSgprInfo.idx
+    gsuoffset = stmp
+    tensorSize = stmp
+    tileStart = stmp+2
+    blockOffset = stmp+4
+    actualBatchSize = stmp+5 #for broadcast
+    actualBatchIndex = stmp+5 #for broadcast
+
+    module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(tP["wg"]), kernel[tP["mt"]], comment="WorkGroup[01] * MT"))
+
+    unrollSummation = [ i for i in tP["ia"] if i in kernel["ProblemType"]["IndicesSummation"] ]
+    module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0), self.sizeRef(unrollSummation[-1]), \
+                              comment="scaled tile-offset by Summation size"))
+
+    depthU = kernel["DepthU"]
+    gsucLabel    = Label(label=self.labels.getNameInc("GSUC_M"), comment="")
+    gsucLabelEnd = Label(label=self.labels.getNameInc("GSUC_M_End"), comment="")
+    module.add(SAndB32(dst=sgpr(tmpSgprInfo.idx), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
+    gsuOffsetStr = "gsuOffset = DepthU*GSUSumIdx"
+    module.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
+    module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), depthU, sgpr("GSUSumIdx"), comment=gsuOffsetStr))
+    module.add(SBranch(gsucLabelEnd.getLabelName()))
+    module.add(gsucLabel)
+    gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
+    loopCounterName = self.loopCounterName(kernel, self.states.unrollIdx)
+    module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
+                                comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
+    module.add(self.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
+    module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthU, comment=gsuOffsetStr))
+    module.add(gsucLabelEnd)
+    module.add(SAddU32(dst=sgpr(tileStart+0), src0=sgpr(tileStart+0), src1=sgpr(stmp+0), comment="accum GsuOffet term to tilestart"))
+    module.add(SAddCU32(dst=sgpr(tileStart+1), src0=sgpr(tileStart+1), src1=sgpr(stmp+1), comment="accum GsuOffet term to tilestart"))
+
+    sizeIndex = [ dim for dim in tP["ia"] ]
+    assert(len(sizeIndex) >= 2)
+    module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(blockOffset), sgpr(blockOffset+1), self.sizeRef(sizeIndex[0]), self.sizeRef(sizeIndex[1]), \
+                              comment="calculate metadata tensor size"))
+    for dim in sizeIndex[2:]:
+      module.add(SCmpEQU32(src0=sgpr("Stride%s%s"%(tc,self.states.indexChars[tP['ia'][dim]])), src1=0, comment="broadcast %s?"%tc))
+      module.add(SCSelectB32(dst=sgpr(actualBatchSize), src0=hex(1) , src1=self.sizeRef(sizeIndex[dim]), comment="set batchSize as 1 for boardcast %s"%tc))
+      module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tensorSize), sgpr(tensorSize+1), sgpr(blockOffset), sgpr(actualBatchSize), \
+                              comment="calculate metadata tensor size"))
+      module.add(SCSelectB32(dst=sgpr(actualBatchIndex), src0=0 , src1=sgpr("WorkGroup2"), comment="set batchIndex as 0 for boardcast %s"%tc))
+
+    if self.states.use64bShadowLimit:
+      limitTmp0 = "ShadowLimitMetadata"
+      limitTmp1 = "ShadowLimitMetadata+1"
+    else:
+      limitTmp0 = stmp+0
+      limitTmp1 = stmp+1
+
+    module.add(SSubU32(sgpr(limitTmp0), sgpr(tensorSize), sgpr(tileStart+0), "sub tileStart"))
+    module.add(SSubBU32(sgpr(limitTmp1), sgpr(tensorSize+1), sgpr(tileStart+1), "sub tileStart"))
+
+    if self.states.use64bShadowLimit:
+      module.add(SLShiftRightB64(sgpr(limitTmp0,2), hex(log2(8)), sgpr(limitTmp0,2), "Set limit to use bytes"))
+      module.add(SCmpEQU32(sgpr(limitTmp1), 0, "are we within 2^32?"))
+      module.add(SCSelectB32(sgpr("SrdMetadata+2"), sgpr(limitTmp0), "BufferLimit", "Move shadow to real if we are within 2^32"))
+    else:
+      module.add(SLShiftRightB32(sgpr("SrdMetadata+2"), hex(log2(8)), sgpr(limitTmp0), "Set limit to use bytes"))
+
+    numDim = len(indices)
+    wg=2
+    for i in range(0, numDim):
+      idx = indices[i]
+      if not ( idx == kernel["ProblemType"]["Index0"] \
+          or idx == kernel["ProblemType"]["Index1"] \
+          or idx in kernel["ProblemType"]["IndicesSummation"] \
+          or isPackedIndex(kernel, idx)):
+        assert(wg==2)
+        if not wroteTileStart:
+          module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart+0), sgpr(tileStart+1), sgpr(blockOffset), sgpr("WorkGroup2"), comment="block offset*WG"))
+          wroteTileStart = True
+        else:
+          module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(blockOffset), sgpr(actualBatchIndex), comment="block offset*WG"))
+          module.add(SAddU32(sgpr(tileStart+0), sgpr(tileStart+0), sgpr(stmp+0), "accum wg term to tilestart"))
+          module.add(SAddCU32(sgpr(tileStart+1), sgpr(tileStart+1), sgpr(stmp+1), "accum wg term to tilestart"))
+
+    if wroteTileStart:
+      module.add(SLShiftRightB64(sgpr(tileStart,2), hex(log2(8)), sgpr(tileStart,2), "Set limit to use bytes"))
+      module.add(SAddU32(sgpr("SrdMetadata+0"), sgpr("AddressMetadata+0"), sgpr(tileStart+0), "SRD base = Address+ tileStart0"))
+      module.add(SAddCU32(sgpr("SrdMetadata+1"), sgpr("AddressMetadata+1"), sgpr(tileStart+1), "SRD base = Address+ tileStart1"))
+    else:
+      module.add(SMovB64(sgpr("SrdMetadata+0", 2), sgpr("AddressMetadata+0", 2), "init SRD base address" ))
+
+    module.add(SMovB32(sgpr("SrdMetadata+3"), "Srd127_96", "Set bits 127_96 in SRD"))
+  return module
+
+
+def _gsu_on():
+    from tensilelite.Components.GSU import GSUOn  # not at the top: Components import in a cycle
+    return GSUOn()
+
+
+def _cur_isa():
+    return tuple(rocIsa.getInstance().getKernel().isa)
+
+
+def _site_kernel(isa, tf=False, gsu=2, problemType=None, **extra):
+    """The kernel keys the GSU, TDM, GL2 and decode sites read."""
+    kernel = {"ISA": isa, "WavefrontSize": 64 if isa[0] == 9 else 32, "GlobalSplitU": gsu,
+              "DepthU": 64, "_DepthU": 64, "_DepthUMXSA": 2, "_TailFolding": tf,
+              "ReuseAcrossPersistent": False, "_GlobalAccumulation": "MultipleBuffer",
+              "AdaptiveGemmGSUA": 0, "MatrixInstM": 16, "MatrixInstN": 16, "MacroTile0": 64,
+              "ProblemType": {"UseScaleAlphaVec": 0, "SupportUserArgs": True, "Sparse": 0,
+                              "DestDataType": DataType("h"), "IndicesSummation": [3],
+                              "IndicesFree": [0, 1], "Index0": 0, "Index1": 1}}
+    kernel.update(extra)
+    kernel["ProblemType"].update(problemType or {})
+    return kernel
+
+
+def _site_writer(kernel, use64bShadowLimit=False, constStride=False):
+    """A writer for the current target with what those sites read; tmp SGPRs from s40."""
+    from rocisa.label import LabelManager
+    w = types.SimpleNamespace()
+    w.vgprPool = RegisterPool(0, RegisterType.Vgpr, defaultPreventOverflow=False, printRP=False)
+    w.sgprPool = RegisterPool(0, RegisterType.Sgpr, defaultPreventOverflow=False, printRP=False)
+    w.sgprPool.checkOut(TMP)
+    w.labels = LabelManager()
+    w.db = {"AssertOnSgprOverflow": True}
+    w.sgprs = {"WorkGroup2": 2}
+    w.states = types.SimpleNamespace(
+        kernel=kernel, regCaps={"MaxSgpr": 106}, overflowedResources=0,
+        asmCaps=rocIsa.getInstance().getAsmCaps(), unrollIdx=0, indexChars=INDEX_CHARS,
+        use64bShadowLimit=use64bShadowLimit, bpr=4, bpeCexternal=4, useAtomicPkAddBF16=False,
+        bpeCinternal=4, bpeCexternalGSU1=2, tileChar1="J")
+    for name in ("allocTmpSgpr", "gsuMaskHex", "s_mul_u64_u32", "calculateLoopNumIterOffsetGsu",
+                 "calculateLoopNumIterGsu", "cmpNamedArgTypeEq", "isConstUnitStride"):
+        setattr(w, name, types.MethodType(getattr(KernelWriterAssembly, name), w))
+    w.loopCounterName = lambda kernel, loopIdx: "LoopCounterL"
+    w.strideRef = lambda tc, dim: ("constStride%s%s" % (tc, INDEX_CHARS[dim]) if constStride
+                                   else sgpr("Stride%s%s" % (tc, INDEX_CHARS[dim])))
+    w.sizeRef = lambda idx: sgpr("Size%s" % INDEX_CHARS[idx])
+    return w
+
+
+def _same_text(isa, emit_today, emit_now, cases):
+    """Old targets: the same text and the same direct and flattened items."""
+    _target(isa)
+    for case in cases:
+        today, now = emit_today(case), emit_now(case)
+        assert str(now) == str(today), case
+        assert _item_types(now) == _item_types(today), case
+
+
+def _pass_text(isa, names, emit):
+    """emit() between writes of the named SGPRs (4 apart from s64) and a read of s40, after the
+    kernel pass that places s_delay_alu."""
+    _target(isa)
+    site = Module("site")
+    for i, name in enumerate(names):
+        site.add(RegSet("s", "sgpr" + name, 64 + 4 * i))
+    for name in names:
+        site.add(SMovB32(dst=sgpr(name), src=3))
+    site.add(emit())
+    site.add(SMulI32(dst=sgpr(TMP + 30), src0=sgpr(TMP), src1=sgpr(TMP + 1)))
+    body = Module("body")
+    body.add(site)
+    kb = KernelBody("k")
+    kb.setGprs(totalVgprs=64, totalAgprs=0, totalSgprs=128)
+    kb.addBody(body)
+    opt = rocIsaPassOption()
+    opt.insertDelayAlu = True
+    opt.getCycles = False
+    rocIsaPass(kb, opt)
+    return str(body)
+
+
+def _same_after_pass(isa, names, emit_today, emit_now, cases):
+    has_delay = bool(_target(isa).getAsmCaps().get("s_delay_alu", 0))
+    texts = []
+    for case in cases:
+        texts.append(_pass_text(isa, names, lambda: emit_today(case)))
+        assert _pass_text(isa, names, lambda: emit_now(case)) == texts[-1], case
+    assert any("s_delay_alu" in t for t in texts) == has_delay
+
+
+# GSUOn.graWorkGroup: (_GlobalAccumulation, AdaptiveGemmGSUA, SupportUserArgs, tail folding)
+_GRA_CASES = [(acc, agsua, ua, tf) for acc in ("MultipleBuffer", "MultipleBufferSingleKernel")
+              for agsua in (0, 1) for ua in (False, True) for tf in (False, True)]
+_GRA_NAMES = ("GSU", "ArgType", "AddressD", "AddressTD", "WorkGroup1", "NumWorkGroups1",
+              "GSULog2BpeC", "GSULog2BpeD", "SizesSum", "GSUSumIdx")
+
+
+def _gra_case(case):
+    acc, agsua, ua, tf = case
+    kernel = _site_kernel(_cur_isa(), tf, _GlobalAccumulation=acc,
+                          AdaptiveGemmGSUA=agsua, problemType={"SupportUserArgs": ua})
+    return kernel, _site_writer(kernel)
+
+
+def _gra_today(case):
+    kernel, w = _gra_case(case)
+    return _gra_work_group_today(None, w, kernel)
+
+
+def _gra_now(case):
+    kernel, w = _gra_case(case)
+    return _gsu_on().graWorkGroup(w, kernel)
+
+
+# GSUOn.computeLoadSrd: (tP, Sparse, MXScaleFormat, tail folding, constant unit stride); the
+# expected depthUDiv. stmp s60:61 and tileStart s64:65 as the caller's tmp would be.
+_SRD_TPS = {
+    "A": ({"tensorChar": "A", "isSwizzled": False, "isA": True, "isB": False, "isM": False,
+           "ia": [0, 3], "tlu": True}, 64),
+    "B": ({"tensorChar": "B", "isSwizzled": False, "isA": False, "isB": True, "isM": False,
+           "ia": [1, 3], "tlu": False}, 64),
+    "A swizzled": ({"tensorChar": "A", "isSwizzled": True, "isA": True, "isB": False, "isM": False,
+                    "ia": [0, 3], "tlu": False}, 64 * 16),
+    "B swizzled": ({"tensorChar": "B", "isSwizzled": True, "isA": False, "isB": True, "isM": False,
+                    "ia": [1, 3], "tlu": True}, 64 * 16),
+    "MXSA": ({"tensorChar": "MXSA", "isSwizzled": False, "isA": False, "isB": False, "isM": False,
+              "ia": [0, 3], "tlu": True}, None),
+    "Metadata": ({"tensorChar": "Metadata", "isSwizzled": False, "isA": False, "isB": False,
+                  "isM": True, "ia": [0, 3], "tlu": True}, 64 // 8),
+}
+_SRD_CASES = [c for tf in (False, True) for c in (
+    ("A", 0, "NoSwizzle", tf, False), ("A", 0, "NoSwizzle", tf, True), ("B", 0, "NoSwizzle", tf, False),
+    ("A swizzled", 0, "NoSwizzle", tf, False), ("B swizzled", 0, "NoSwizzle", tf, False),
+    ("MXSA", 0, "HostPreSwizzle", tf, False), ("MXSA", 0, "NoSwizzle", tf, False),
+    ("A", 1, "NoSwizzle", tf, False), ("Metadata", 1, "NoSwizzle", tf, False))]
+_STMP, _TILE = TMP + 20, TMP + 24
+_SRD_NAMES = ("GSU", "SizesSum", "LoopCounterL", "StrideAL", "StrideBL", "StrideMXSAL",
+              "StrideMetadataL", "GSUSumIdx")
+
+
+def _srd_case(case):
+    name, sparse, mxfmt, tf, const = case
+    kernel = _site_kernel(_cur_isa(), tf, MXScaleFormat=mxfmt,
+                          problemType={"Sparse": sparse})
+    return kernel, _site_writer(kernel, constStride=const), dict(_SRD_TPS[name][0])
+
+
+def _srd_today(case):
+    kernel, w, tP = _srd_case(case)
+    return _compute_load_srd_today(None, w, kernel, tP, _STMP, _TILE)
+
+
+def _srd_now(case):
+    kernel, w, tP = _srd_case(case)
+    return _gsu_on().computeLoadSrd(w, kernel, tP, _STMP, _TILE)
+
+
+def _srd_factor(case):
+    name, sparse, mxfmt = case[:3]
+    if name == "A" and sparse:
+        return 32
+    if name == "MXSA":
+        return 2 if mxfmt == "HostPreSwizzle" else 64
+    return _SRD_TPS[name][1]
+
+
+# TensorDataMover.gsuIterOffset (A, B, the shared tail-fold split, an MX scale) and
+# GL2Prefetch.calculateGSUIterOffset: (tensor, tail folding); the result in s62.
+_OFS_CASES = [(tc, tf) for tc in ("A", "B", "TF", "MXSA") for tf in (False, True)]
+_OFS_NAMES = ("GSU", "SizesSum", "GSUSumIdx")
+
+
+def _ofs_case(case):
+    kernel = _site_kernel(_cur_isa(), case[1])
+    return kernel, _site_writer(kernel)
+
+
+def _tdm_today(case):
+    kernel, w = _ofs_case(case)
+    return _tdm_gsu_iter_offset_today(None, w, kernel, case[0], TMP + 22)
+
+
+def _tdm_now(case):
+    kernel, w = _ofs_case(case)
+    return TensorDataMoverLoad().gsuIterOffset(w, kernel, case[0], TMP + 22)
+
+
+def _gl2_today(case):
+    kernel, w = _ofs_case(case)
+    return _gl2_gsu_iter_offset_today(None, w, kernel, TMP + 22, ContinuousRegister(TMP + 23, 2))
+
+
+def _gl2_now(case):
+    kernel, w = _ofs_case(case)
+    return GL2PrefetchLoad().calculateGSUIterOffset(w, kernel, TMP + 22, ContinuousRegister(TMP + 23, 2))
+
+
+# KernelWriterAssembly.computeMetaDataSrd: (64-bit shadow limit, batched)
+_META_CASES = [(limit64, batched) for limit64 in (False, True) for batched in (False, True)]
+_META_NAMES = ("GSU", "SizesSum", "LoopCounterL", "WorkGroup0", "WorkGroup2", "SizeI", "SizeL",
+               "SizeK", "StrideMetadataK", "ShadowLimitMetadata", "SrdMetadata", "AddressMetadata",
+               "GSUSumIdx")
+
+
+def _meta_case(case):
+    limit64, batched = case
+    kernel = _site_kernel(_cur_isa())
+    w = _site_writer(kernel, use64bShadowLimit=limit64)
+    indices = [0, 3, 2] if batched else [0, 3]
+    tP = {"wg": "WorkGroup0", "mt": "MacroTile0", "ia": indices}
+    return kernel, w, tP, indices
+
+
+def _meta_today(case):
+    kernel, w, tP, indices = _meta_case(case)
+    return _compute_metadata_srd_today(w, kernel, tP, "Metadata", indices)
+
+
+def _meta_now(case):
+    kernel, w, tP, indices = _meta_case(case)
+    return KernelWriterAssembly.computeMetaDataSrd(w, kernel, tP, "Metadata", indices)
+
+
+_SITES_TODAY_NOW = {
+    "graWorkGroup": (_gra_today, _gra_now, _GRA_CASES, _GRA_NAMES),
+    "computeLoadSrd": (_srd_today, _srd_now, _SRD_CASES, _SRD_NAMES),
+    "gsuIterOffset": (_tdm_today, _tdm_now, _OFS_CASES, _OFS_NAMES),
+    "calculateGSUIterOffset": (_gl2_today, _gl2_now, _OFS_CASES, _OFS_NAMES),
+    "computeMetaDataSrd": (_meta_today, _meta_now, _META_CASES, _META_NAMES),
+}
+
+
+@pytest.mark.parametrize("site", sorted(_SITES_TODAY_NOW))
+@pytest.mark.parametrize("isa", _OLD_ISAS)
+def test_prologue_sites_text_unchanged_on_old_targets(isa, site):
+    """Targets without StinkyTofu: every GSU split site prints today's text with today's module
+    nesting."""
+    today, now, cases, _ = _SITES_TODAY_NOW[site]
+    _same_text(isa, today, now, cases)
+
+
+@pytest.mark.parametrize("site", sorted(_SITES_TODAY_NOW))
+@pytest.mark.parametrize("isa", _DELAY_ISAS)
+def test_prologue_sites_delay_alu_unchanged(isa, site):
+    today, now, cases, names = _SITES_TODAY_NOW[site]
+    _same_after_pass(isa, names, today, now, cases)
+
+
+def _split_start_cases(gsus, ks):
+    """(K, GSU, g): every g for small GSU, the edges around the remainder otherwise."""
+    for gsu in gsus:
+        for k in ks:
+            gs = range(gsu) if gsu <= 8 else {0, 1, gsu // 2, gsu - 1}
+            for g in gs:
+                yield k, gsu, g
+
+
+@pytest.mark.parametrize("tf,du", [(False, 1), (False, 64), (False, 96), (True, 16), (True, 128),
+                                   (True, 256)])
+def test_a1_split_start_on_gfx1250(tf, du):
+    """GSUOn.splitStart: GSUSumIdx+1 = GSUC ? q*g + min(g, r) : g with q, r = numIter divmod
+    (GSU & mask) and numIter = SizesSum / DU, rounded up with tail folding, exact for every u32 K.
+    GSUWGMRR and the other flag bits are ignored; the inputs are left as they were."""
+    _target(NEW)
+    kernel = _site_kernel(NEW, tf, DepthU=du)
+    w = _site_writer(kernel)
+    prog = Program(_gsu_on().splitStart(w, kernel))
+    mask = int(w.gsuMaskHex(kernel), 16)
+    ks = _EDGES + _RANDOM[:40] + [M32 - i for i in range(du + 2)]
+    for i, (k, gsu, g) in enumerate(_split_start_cases((1, 2, 3, 7, 8, 255, mask), ks)):
+        n = -(-k // du) if tf else k // du
+        q, r = divmod(n, gsu)
+        for gsuc in (0, 1):
+            regs = {"sGSU": gsu | gsuc << 15 | (i & 1) << 14, "sSizesSum": k, "sGSUSumIdx": g}
+            out = prog.run(regs)
+            assert out["s[sgprGSUSumIdx+1]"] == (q * g + min(g, r) if gsuc else g), (k, gsu, g, gsuc)
+            assert all(out[key] == v for key, v in regs.items())
+
+
+def test_a1_split_start_matches_todays_sites():
+    """The shared start equals what each address site computed (its own (K + DU-1) >> log2 DU with
+    tail folding, K >> log2 DU otherwise) for K <= 2^32 - DU; above, today's tail-fold sites wrap
+    to numIter 0 and the shared start keeps the loop count's numIter, so the splits still tile it."""
+    _target(NEW)
+    for du in (16, 128):
+        kernel = _site_kernel(NEW, True, DepthU=du)
+        prog = Program(_gsu_on().splitStart(_site_writer(kernel), kernel))
+        count = Program(_site_writer(kernel).calculateLoopNumIterGsu(kernel, "LoopCounterL",
+                                                                     ContinuousRegister(TMP, 3)))
+        log2du = du.bit_length() - 1
+        for k in _up_to((1 << 32) - du, du) + [M32 - i for i in range(du - 1)]:
+            n = _ceil_shift(k, log2du)
+            for gsu in (1, 3, 7, 4095):
+                q_site, r_site = divmod(_ceil_add(k, log2du), gsu)
+                total = 0
+                for g in sorted({0, 1, gsu - 1} & set(range(gsu))):
+                    regs = {"sGSU": gsu | 0x8000, "sSizesSum": k, "sGSUSumIdx": g}
+                    start = prog.run(regs)["s[sgprGSUSumIdx+1]"]
+                    if k <= (1 << 32) - du:
+                        assert start == q_site * g + min(g, r_site), (k, du, gsu, g)
+                    else:
+                        assert q_site == r_site == 0 and start == (n // gsu) * g + min(g, n % gsu)
+                    iters = count.run({"sLoopCounterL": n, "sGSU": gsu | 0x8000,
+                                       "sGSUSumIdx": g})["sLoopCounterL"]
+                    if g == gsu - 1:
+                        assert start + iters == n, (k, du, gsu)
+                    total = start + iters
+                assert total == n
+
+
+def test_a1_loop_count_on_gfx1250():
+    """calculateLoopNumIterGsu with udiv32: LoopCounterL = q + (g < r) and GSUSumIdx+1 = r (the
+    tail loop's remainder) for every tested u32 numIter, GSU & mask in 1..4095 and g < GSU; no EXEC
+    write."""
+    _target(NEW)
+    kernel = _site_kernel(NEW)
+    w = _site_writer(kernel)
+    module = w.calculateLoopNumIterGsu(kernel, "LoopCounterL", ContinuousRegister(TMP, 3))
+    prog = Program(module)
+    assert "exec" not in str(module) and len(prog) == 22
+    for i, (n, gsu, g) in enumerate(_split_start_cases((1, 2, 3, 7, 255, 4095), _EDGES + _RANDOM[:60])):
+        q, r = divmod(n, gsu)
+        out = prog.run({"sLoopCounterL": n, "sGSU": gsu | (i & 3) << 14, "sGSUSumIdx": g})
+        assert (out["sLoopCounterL"], out["s[sgprGSUSumIdx+1]"], out["sGSUSumIdx"]) == (
+            q + (g < r), r, g), (n, gsu, g)
+
+
+def test_a1_sites_copy_the_split_start_on_gfx1250():
+    """gfx1250: the TDM and GL2 sites copy GSUSumIdx+1 in one s_mov_b32, computeLoadSrd and
+    computeMetaDataSrd multiply it by their DepthU as today's two branches did, and graWorkGroup
+    places splitStart last on its GSU > 1 path."""
+    _target(NEW)
+    for case in _OFS_CASES:
+        for module in (_tdm_now(case), _gl2_now(case)):
+            prog = Program(module)
+            assert prog.opcodes() == ["s_mov_b32"] and "label" not in str(module), case
+            assert prog.run({"s[sgprGSUSumIdx+1]": 77})["s%d" % (TMP + 22)] == 77
+    rng = random.Random(41)
+    for case in _SRD_CASES:
+        prog = Program(_srd_now(case))
+        assert "label" not in str(_srd_now(case))
+        tlu, factor = _SRD_TPS[case[0]][0]["tlu"] and not case[4], _srd_factor(case)
+        for _ in range(200):
+            x, tile, stride = rng.getrandbits(32), rng.getrandbits(64), rng.getrandbits(32)
+            regs = {"s[sgprGSUSumIdx+1]": x, "s%d" % _TILE: tile & M32, "s%d" % (_TILE + 1): tile >> 32}
+            for tc in ("A", "B", "MXSA", "Metadata"):
+                regs["sStride%sL" % tc] = stride
+            out = prog.run(regs)
+            off = x * factor
+            if tlu:
+                off = (off & M32) * stride
+            got = out["s%d" % _TILE] | out["s%d" % (_TILE + 1)] << 32
+            assert got == (tile + off) & ((1 << 64) - 1), case
+    for case in _META_CASES:
+        today = str(_meta_today(case))
+        block = re.search(r"s_and_b32 s\d+, s\[sgprGSU\], 0x8000.*?label_GSUC_M_End:\n", today, re.S)
+        mul = ("s_mul_hi_u32 s41, s[sgprGSUSumIdx+1], 64", "s_mul_i32 s40, s[sgprGSUSumIdx+1], 64")
+        now = str(_meta_now(case))
+        assert [l.split("//")[0].strip() for l in now.splitlines()] == [
+            l.split("//")[0].strip() for l in
+            (today[:block.start()] + "\n".join(mul) + "\n" + today[block.end():]).splitlines()]
+    for case in _GRA_CASES:
+        kernel, w = _gra_case(case)
+        split = str(_gsu_on().splitStart(w, kernel))
+        today = str(_gra_today(case))
+        assert str(_gra_now(case)) == today.replace("s_branch label_GSU_End", split + "s_branch label_GSU_End")
+
+
+@pytest.mark.parametrize("deferred", (False, True))
+def test_a1_gl2_site_after_the_loop_count_on_gfx1250(deferred):
+    """gfx1250: gl2PrefetchCalcAddr copies the split start in setupNewTile. Behind the first TDM
+    load (deferGL2PrefetchCalcAddr) it runs after the loop count, which leaves its remainder in
+    GSUSumIdx+1, so there it emits today's own start sequence."""
+    _target(NEW)
+    for tf in (False, True):
+        kernel = _site_kernel(NEW, tf, problemType={"FusedA2A": ""})
+        w = _site_writer(kernel)
+        w.gl2PrefetchTpList = lambda kernel, tPA, tPB: []
+        w.deferGL2PrefetchCalcAddr = lambda kernel: deferred
+        now = KernelWriterAssembly.gl2PrefetchCalcAddr(w, kernel, None, None)
+        ref = _site_writer(kernel)
+        with ref.allocTmpSgpr(3, tag="gl2PrefetchCalcAddr_gsu") as tmp:
+            args = (ref, kernel, tmp.idx, ContinuousRegister(tmp.idx + 1, 2))
+            if deferred:
+                want = _gl2_gsu_iter_offset_today(None, *args)
+            else:
+                want = GL2PrefetchLoad().calculateGSUIterOffset(*args)
+                assert Program(want).opcodes() == ["s_mov_b32"]
+                assert "s[sgprGSUSumIdx+1]" in str(want)
+        assert [str(i) for i in now.flatitems()] == [str(i) for i in want.flatitems()], (deferred, tf)

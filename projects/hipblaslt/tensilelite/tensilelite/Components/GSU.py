@@ -31,7 +31,8 @@ from rocisa.instruction import SAddCU32, SAddU32, SAndB32, SLoadB32, SStoreB32, 
     SNop, SSleep, VAddF32, VAddI32, VReadfirstlaneB32, SMulHIU32, VAddPKF32, VCndMaskB32, SAtomicDec, \
     SCmpEQU64, BufferStoreB32, BufferLoadB32, VMovB64, FlatAtomicDecU32, VAddCOU32, VAddCCOU32
 from rocisa.functions import scalarStaticMultiply64, scalarUInt32DivideAndRemainder, vectorStaticMultiply, \
-    scalarEvenSplitCount
+    scalarEvenSplitCount, scalarEvenSplitStart, scalarStaticCeilDivideUInt32, scalarStaticDivideUInt32, \
+    isStinkyTofuTarget
 
 from ..Common import ceilDivide, log2, print2, INDEX_CHARS
 from ..Common.MxScaleLayout import mxFreeTile, mulScaleRows
@@ -43,6 +44,7 @@ import abc
 from copy import deepcopy
 from math import ceil
 from ..KernelWriterModules import mapAcctoArchRegs
+from .TileDecode import udiv32
 
 class GSU(Component):
     """
@@ -55,6 +57,12 @@ class GSU(Component):
     @abc.abstractmethod
     def computeLoadSrd(self, writer, kernel, tP, stmp, tileStart):
         pass
+
+    def splitStartSgpr(self, writer, kernel):
+        """The SGPR holding this workgroup's first unroll iteration of its GSU split for the
+        address sites, or None when each site computes it. Valid until the loop count
+        (calculateLoopNumIterGsu) leaves its remainder there."""
+        return None
 
     @abc.abstractmethod
     def graIncrements(self, writer, kernel, loopIdx, tP):
@@ -392,6 +400,8 @@ class GSUOn(GSU):
         # bpeCexternal is the fp32 internal size for a staging workspace, but
         # stays at the BF16 dest size when the atomics target D directly.
         module.add(SMovB32(dst=sgpr("GSULog2BpeD"), src=log2(writer.states.bpeCexternal if writer.states.useAtomicPkAddBF16 else writer.states.bpeCinternal)))
+        if self.splitStartSgpr(writer, kernel):
+            module.add(self.splitStart(writer, kernel))
 
         module.add(SBranch(gsuLabelEnd.getLabelName()))
         module.add(gsuLabel)
@@ -400,6 +410,39 @@ class GSUOn(GSU):
         module.add(SMovB32(dst=sgpr("GSULog2BpeD"), src=log2(writer.states.bpeCexternalGSU1)))
         module.add(gsuLabelEnd)
 
+        return module
+
+    def splitStartSgpr(self, writer, kernel):
+        # On StinkyTofu targets graWorkGroup leaves the split start here (0 when GSU == 1).
+        return "GSUSumIdx+1" if isStinkyTofuTarget() else None
+
+    def splitStart(self, writer, kernel):
+        """GSUSumIdx+1 = GSUC ? q*g + min(g, r) : g, the first unroll iteration of GSU group g,
+        with q, r = numIter divmod GSU and numIter = SizesSum / DepthU (rounded up with tail
+        folding), exact for every 32-bit SizesSum."""
+        module = Module("GSU split start")
+        start = sgpr(self.splitStartSgpr(writer, kernel))
+        g = sgpr("GSUSumIdx")
+        endLabel = Label(label=writer.labels.getNameInc("GSUSplitStart_End"), comment="")
+        module.add(SMovB32(dst=start, src=g, comment="interleaved chunks: start = GSUSumIdx"))
+        with writer.allocTmpSgpr(4, tag="GSUOn_splitStart") as tmp:
+            n, d, q, r = (sgpr(tmp.idx + i) for i in range(4))
+            module.add(SAndB32(dst=n, src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
+            module.add(SCBranchSCC0(labelName=endLabel.getLabelName(), comment="branch if GSUC == 0"))
+            pair = ContinuousRegister(idx=tmp.idx + 2, size=2)
+            if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+                # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+                module.add(scalarStaticCeilDivideUInt32(qReg=n, nReg=sgpr("SizesSum"), divisor=kernel["DepthU"],
+                                                        rReg=d, tmpSgprRes=pair))
+            else:
+                module.add(scalarStaticDivideUInt32(qReg=n, rReg=d, nReg=sgpr("SizesSum"), divisor=kernel["DepthU"],
+                                                    tmpSgprRes=pair, doRemainder=False))
+            module.add(SAndB32(dst=d, src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))
+            tmpVgpr = writer.vgprPool.checkOut(2, tag="GSUOn_splitStart_tmpVgpr")
+            module.add(udiv32(q, r, n, d, tmpVgpr, start, comment="numIter / GSU"))
+            writer.vgprPool.checkIn(tmpVgpr)
+            module.addModuleAsFlatItems(scalarEvenSplitStart(dstReg=start, qReg=q, rReg=r, gReg=g, tmpReg=n))
+        module.add(endLabel)
         return module
 
     def computeLoadSrd(self, writer, kernel, tP, stmp, tileStart):
@@ -432,29 +475,34 @@ class GSUOn(GSU):
                 depthUDiv = depthU // divider
                 gsuOffsetStr = "gsuOffset = DepthU/%s*bpeGR*GSUSumIdx"%(divider)
 
-        gsucLabel    = Label(label=writer.labels.getNameInc(f"GSUC_{tc}"), comment="")
-        gsucLabelEnd = Label(label=writer.labels.getNameInc(f"GSUC_{tc}_End"), comment="")
-        module.add(SAndB32(dst=sgpr(stmp), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
-        module.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
-        gsuOffsetStr = "gsuOffset = DepthU*GSUSumIdx"
-        module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), depthUDiv, sgpr("GSUSumIdx"), comment=gsuOffsetStr))
-        module.add(SBranch(gsucLabelEnd.getLabelName()))
-        module.add(gsucLabel)
-        gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
-        loopCounterName = writer.loopCounterName(kernel, writer.states.unrollIdx)
-        if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
-            # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
-            module.add(SAddU32(dst=sgpr(loopCounterName), src0=sgpr("SizesSum"), src1=depthU - 1, \
-                               comment="TailFolding: SizesSum + DepthU - 1"))
-            module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr(loopCounterName), shiftHex=log2(depthU), \
-                                        comment="TailFolding: s[%s] = ceil(s[sgprSizesSum] / %s)"%(loopCounterName, depthU)))
+        start = self.splitStartSgpr(writer, kernel)
+        if start is not None:
+            module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(start), depthUDiv,
+                                                             comment="gsuOffset = DepthU*GSU split start"))
         else:
-            module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
-                                        comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
-        tmpSgprInfo = ContinuousRegister(idx=stmp, size=2)
-        module.add(writer.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
-        module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthUDiv, comment=gsuOffsetStr))
-        module.add(gsucLabelEnd)
+            gsucLabel    = Label(label=writer.labels.getNameInc(f"GSUC_{tc}"), comment="")
+            gsucLabelEnd = Label(label=writer.labels.getNameInc(f"GSUC_{tc}_End"), comment="")
+            module.add(SAndB32(dst=sgpr(stmp), src0=sgpr("GSU"), src1=hex(0x8000), comment="SCC = (GSUC == 1) ?"))
+            module.add(SCBranchSCC1(labelName=gsucLabel.getLabelName(), comment="branch if GSUC == 1"))
+            gsuOffsetStr = "gsuOffset = DepthU*GSUSumIdx"
+            module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), depthUDiv, sgpr("GSUSumIdx"), comment=gsuOffsetStr))
+            module.add(SBranch(gsucLabelEnd.getLabelName()))
+            module.add(gsucLabel)
+            gsuOffsetStr = "gsuOffset = DepthU*accumulatedNumOfLoopCounterL"
+            loopCounterName = writer.loopCounterName(kernel, writer.states.unrollIdx)
+            if kernel.get("_TailFolding", False) and not kernel["ReuseAcrossPersistent"]:
+                # tail folding: GSU distributes ceil(K / DepthU) k-tiles (the partial one included)
+                module.add(SAddU32(dst=sgpr(loopCounterName), src0=sgpr("SizesSum"), src1=depthU - 1, \
+                                   comment="TailFolding: SizesSum + DepthU - 1"))
+                module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr(loopCounterName), shiftHex=log2(depthU), \
+                                            comment="TailFolding: s[%s] = ceil(s[sgprSizesSum] / %s)"%(loopCounterName, depthU)))
+            else:
+                module.add(SLShiftRightB32(dst=sgpr(loopCounterName), src=sgpr("SizesSum"), shiftHex=log2(depthU), \
+                                            comment="s[%s] = s[sgprSizesSum] / %s"%(loopCounterName, depthU)))
+            tmpSgprInfo = ContinuousRegister(idx=stmp, size=2)
+            module.add(writer.calculateLoopNumIterOffsetGsu(kernel, loopCounterName, tmpSgprInfo))
+            module.addModuleAsFlatItems(writer.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), depthUDiv, comment=gsuOffsetStr))
+            module.add(gsucLabelEnd)
 
         unrollSummation = [ i for i in tP["ia"] if i in kernel["ProblemType"]["IndicesSummation"] ]
         stride = writer.strideRef(tc, unrollSummation[-1])
