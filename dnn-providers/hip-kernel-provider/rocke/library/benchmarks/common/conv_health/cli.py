@@ -12,7 +12,7 @@ Run from ``rocke/library`` with ``PYTHONPATH=../platform/python:.``::
     bless [--report R.json | selection] [--reason TEXT]
     alloc-check [--arch A] [--direction D] [--filter S] [--ids FILE] [-j N] [-o report.json]
     alloc-check --ll KERNEL.ll [--arch A] [--kernel NAME]
-    alloc-check --validate [--record --reason TEXT]
+    alloc-check --validate [selection] [-j N] [--miscompiled FIXTURE.ll] [--record --reason TEXT]
 
 ``diff`` exits 1 when a finding named by ``--fail-on`` exists (default: the
 regressions: build failed, compiler cannot build, new spill, spills grew,
@@ -207,13 +207,23 @@ def _cmd_bless(args) -> int:
 
 def _alloc_lines(report: dict) -> list[str]:
     """What ``alloc-check`` prints for a report: the instances that are not
-    ok, then the counts."""
+    ok, then per arch how many kernels spill a scalar tuple at all (the
+    others have nothing the compiler could lose), then the counts."""
     lines = []
     for inst_id, record in report["instances"].items():
         if record["status"] == alloc_mod.OK:
             continue
         lines.append(f"{record['status']:14s}{inst_id}: {record.get('why', '')}")
     c = report["counts"]
+    spilled = report.get("tuple_kernels") or {}
+    if spilled:
+        lines.append(
+            "conv_health alloc-check: kernels that spill a scalar tuple: "
+            + ", ".join(
+                f"{arch} {n}" if n else f"{arch} none (nothing to check there)"
+                for arch, n in spilled.items()
+            )
+        )
     lines.append(
         f"conv_health alloc-check: {c['instances']} instances, {c['kernels']} kernels: "
         f"{c[alloc_mod.OK]} ok, {c[alloc_mod.MISCOMPILED]} miscompiled, "
@@ -235,10 +245,26 @@ def alloc_exit_code(statuses, validated: bool) -> int:
 
 
 def _cmd_alloc_validate(args, compiler) -> int:
-    recorded = alloc_mod.validated_for(
-        compiler, alloc_mod.load_validated(Path(args.validated))
+    path = Path(args.validated)
+    recorded = alloc_mod.validated_for(compiler, alloc_mod.load_validated(path))
+    narrowed = any((args.arch, args.direction, args.substring, args.ids))
+    ids = None
+    if narrowed:
+        refs = collect_mod.select(
+            collect_mod.all_instances(),
+            arch=args.arch,
+            direction=args.direction,
+            substring=args.substring,
+            ids=collect_mod.read_ids(args.ids) if args.ids else None,
+        )
+        ids = [r.id for r in refs]
+    result = alloc_mod.validate(
+        recorded,
+        ids=ids,
+        miscompiled=[str(f) for f in args.miscompiled],
+        workers=args.jobs,
+        progress=collect_mod._progress,
     )
-    result = alloc_mod.validate(recorded)
     print(f"alloc-check --validate: compiler {result.key}")
     for line in result.lines:
         print("  " + line)
@@ -253,16 +279,20 @@ def _cmd_alloc_validate(args, compiler) -> int:
             if recorded is not None
             else "is not recorded; add --record --reason"
         )
-        print(f"alloc-check --validate: passed; this compiler {state}")
+        print(f"alloc-check --validate: {result.outcome}; this compiler {state}")
         return 0
+    if narrowed:
+        print("alloc-check --validate: a record needs every instance; nothing written")
+        return 2
     if not args.reason:
         print(
             "alloc-check --validate: refusing to record without --reason; nothing written"
         )
         return 2
-    entry = alloc_mod.record_validation(result, args.reason, Path(args.validated))
+    entry = alloc_mod.record_validation(result, args.reason, path)
     print(
-        f"alloc-check --validate: recorded {result.key} in {Path(args.validated).name}: {entry}"
+        f"alloc-check --validate: recorded {result.key} in {path.name}: "
+        f"{entry['outcome']}, {entry['probes']} probe kernels"
     )
     return 0
 
@@ -397,6 +427,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     a.add_argument(
         "--record", action="store_true", help="with --validate: record the compiler"
+    )
+    a.add_argument(
+        "--miscompiled",
+        action="append",
+        default=[],
+        type=Path,
+        help="with --validate: an IR fixture of library/tests this compiler must "
+        "be reported to miscompile (repeat)",
     )
     a.add_argument("--reason", help="with --record: the evidence the record cites")
     a.add_argument(

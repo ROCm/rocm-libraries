@@ -32,10 +32,15 @@ is trusted only for the compiler builds listed in
 the health budgets: ``llvm<major>-<12 hex of the commit>``). For any other
 build :func:`validated_for` returns None: ``conv_health alloc-check`` says so,
 and the per-instance test skips. ``alloc-check --validate`` is how a build
-gets listed: it must flag the committed IR fixture where that build is
-recorded to miscompile it, flag two faults planted into that build's own dump
-of the fixture (a slot's stores removed, a store narrowed to one lane), and
-flag nothing in the unmodified dump otherwise.
+gets listed (:func:`validate`). It does not rest on what one kernel happens to
+do under one compiler: it takes every catalog kernel in which the loaded
+compiler spills a scalar tuple and reads it back, plants two faults into that
+compiler's own dump of each (the slot's stores removed, so a reload reads
+lanes never stored; a store narrowed to one lane, the real defect's shape) and
+requires each reported with exactly the lanes it unstores. A compiler that
+spills no scalar tuple anywhere has nothing to lose and nothing to check,
+which is a valid outcome of its own. Where a build is known to miscompile a
+committed IR fixture, that fixture must be reported too.
 
 **How the dump is made.** The kernel is compiled once more, by the loaded
 COMGR, in a child process, with the print option added to its own options;
@@ -74,14 +79,23 @@ STATUSES = (OK, MISCOMPILED, NOT_CHECKABLE)
 #: each run of its greedy register allocator.
 DUMP_OPTIONS = ("-mllvm", "-print-after=greedy")
 
-VALIDATED_SCHEMA = "rocke.conv_instance_allocation_validated/v1"
+VALIDATED_SCHEMA = "rocke.conv_instance_allocation_validated/v2"
 _TESTS = Path(__file__).resolve().parents[3] / "tests"
 #: The compiler builds the check is validated on, beside the health budgets.
 VALIDATED_PATH = _TESTS / "conv_instance_allocation_validated.json"
-#: The IR of one sampled gfx950 dgrad kernel with scalar tuple spills; the
-#: builds recorded with ``"fixture": "miscompiled"`` lose lanes of one slot.
-FIXTURE_PATH = _TESTS / "conv_allocation_fixture_gfx950_dgrad.ll"
+#: Where the IR fixtures live: sampled gfx950 dgrad kernels, reduced, each
+#: miscompiled by the compiler builds whose record names it.
+FIXTURE_DIR = _TESTS
+#: A fixture every compiler spills scalar registers in (the first one made).
+FIXTURE_PATH = FIXTURE_DIR / "conv_allocation_fixture_gfx950_dgrad.ll"
 FIXTURE_ISA = "amdgcn-amd-amdhsa--gfx950"
+#: Validation outcomes: faults planted and reported; or no scalar tuple is
+#: spilled and read back anywhere, so there is nothing the compiler can lose.
+VALIDATED = "validated"
+NOTHING_TO_CHECK = "nothing_to_check"
+FAILED = "failed"
+#: How many probe instances a record keeps for the quick re-validation.
+RECORDED_PROBES = 12
 VALIDATE_COMMAND = (
     "python -m benchmarks.common.conv_health alloc-check --validate "
     "--record --reason '<why>'"
@@ -101,6 +115,8 @@ _OPCODE = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
 _SPILL = re.compile(r"^SI_SPILL_S(\d+)_(SAVE|RESTORE)$")
 _SPILL_TEXT = re.compile(r"\bSI_SPILL_S\d+_(?:SAVE|RESTORE)\b")
 _STACK = re.compile(r"^%stack\.\d+$")
+# A frame object of the dump's listing: its index, stack id and byte size.
+_FRAME_OBJECT = re.compile(r"^\s+fi#(\d+): id=(\d+) size=(\d+)")
 _PHYSICAL_SCALAR = re.compile(r"^\$sgpr\d+(?:_sgpr\d+)*$")
 _OPERAND_FLAGS = frozenset(
     {
@@ -151,6 +167,9 @@ class Function:
     successors: dict[int, list[int]] = field(default_factory=dict)
     instructions: dict[int, list[Instruction]] = field(default_factory=dict)
     scalar_spills_in_text: int = 0
+    #: ``{slot: lanes}`` of the frame objects the compiler marks as scalar
+    #: spill slots (stack id 1), from the dump's frame listing.
+    frame_scalar_slots: dict[str, int] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
 
 
@@ -290,6 +309,10 @@ def parse_dump(
             current.instructions[block] = []
             continue
         if block is None:
+            frame = _FRAME_OBJECT.match(line)
+            if frame is not None and frame.group(2) == "1":
+                slot = f"%stack.{frame.group(1)}"
+                current.frame_scalar_slots[slot] = max(1, int(frame.group(3)) // 4)
             continue
         stripped = line.strip()
         if not stripped or stripped == "}" or stripped.startswith(("; ", "liveins:")):
@@ -321,14 +344,15 @@ def parse_dump(
 # The check of one function
 # ---------------------------------------------------------------------------
 
-# A lane's state is a tuple: ("def", slot or None, slot lane or None) for a
-# defined lane (and the slot lane it was reloaded from, if it was);
-# ("undef", None, None) for a lane the program leaves undefined (IMPLICIT_DEF),
-# which any bits satisfy; or ("lost", slot, slot lane) for a lane reloaded
-# from a slot that lane was not stored to. An absent lane is undefined for
-# another reason, which this check does not judge.
-_DEFINED = ("def", None, None)
-_UNDEFINED = ("undef", None, None)
+# A lane's state is a tuple: ("def", origins) for a defined lane, origins
+# being the (slot, slot lane) pairs it may have been reloaded from (none for
+# a lane computed in place); ("undef", no origins) for a lane the program
+# leaves undefined (IMPLICIT_DEF), which any bits satisfy; or ("lost", slot,
+# slot lane) for a lane reloaded from a slot that lane was not stored to. An
+# absent lane is undefined for another reason, which this check does not judge.
+_NO_ORIGIN: frozenset = frozenset()
+_DEFINED = ("def", _NO_ORIGIN)
+_UNDEFINED = ("undef", _NO_ORIGIN)
 
 
 @dataclass(frozen=True)
@@ -351,6 +375,11 @@ class FunctionVerdict:
     slots: tuple[str, ...] = ()
     #: Per slot, the slot lanes read after a reload (lost ones included).
     read_lanes: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    #: Per slot, how many 32-bit lanes it holds.
+    slot_lanes: Mapping[str, int] = field(default_factory=dict)
+    #: Per slot, how many stores it has from a virtual register, and from a
+    #: physical one.
+    stores: Mapping[str, tuple[int, int]] = field(default_factory=dict)
     lost: tuple[LostRead, ...] = ()
 
     def lost_lanes(self) -> dict[str, list[int]]:
@@ -371,7 +400,9 @@ def _join_lane(states: Sequence[tuple | None]) -> tuple | None:
     defined = [s for s in states if s[0] == "def"]
     if not defined:
         return _UNDEFINED
-    return defined[0] if all(s == defined[0] for s in defined) else _DEFINED
+    if all(s == defined[0] for s in defined):
+        return defined[0]
+    return ("def", frozenset().union(*(s[1] for s in defined)))
 
 
 def _join(states: Sequence[dict]) -> dict:
@@ -431,15 +462,34 @@ def check_function(fn: Function) -> FunctionVerdict:
                 )
             predecessors[s].append(b)
 
-    # The lanes of each slot, from the registers stored to and reloaded from it.
-    slot_lanes: dict[str, int] = {}
+    # Every instruction that names a slot the frame lists as a scalar spill
+    # slot must be a scalar spill this parser reads: a renamed or new spill
+    # instruction is a dump it does not understand, not a clean one. (A slot
+    # nothing names any more is one the spiller gave up, and says nothing.)
     for block in fn.order:
         for inst in fn.instructions[block]:
-            if _SPILL.match(inst.opcode):
+            slot = _stack_slot(inst)
+            if slot in fn.frame_scalar_slots and not _SPILL.match(inst.opcode):
+                return FunctionVerdict(
+                    fn.name,
+                    NOT_CHECKABLE,
+                    f"the dump has an instruction it does not know on the scalar "
+                    f"spill slot {slot}: {inst.opcode}",
+                )
+    # The lanes of each slot, from the frame listing and the registers stored
+    # to and reloaded from it; and its stores by the kind of register.
+    slot_lanes: dict[str, int] = dict(fn.frame_scalar_slots)
+    stores: dict[str, list[int]] = {}
+    for block in fn.order:
+        for inst in fn.instructions[block]:
+            spill = _SPILL.match(inst.opcode)
+            if spill is not None:
                 slot = _stack_slot(inst)
                 reg = _spilled_register(inst)
                 if slot is not None and reg is not None and reg.lanes is not None:
                     slot_lanes[slot] = max(slot_lanes.get(slot, 0), len(reg.lanes))
+                    if spill.group(2) == "SAVE":
+                        stores.setdefault(slot, [0, 0])[reg.vreg is None] += 1
 
     lost: dict[tuple, LostRead] = {}
     read_lanes: dict[str, set[int]] = {}
@@ -452,18 +502,24 @@ def check_function(fn: Function) -> FunctionVerdict:
         lanes: dict = dict(state["lanes"])
         slots: dict = dict(state["slots"])
 
+        def account(status: tuple | None, inst: Instruction) -> None:
+            """Count a read of a lane in ``status`` against the slot lanes it
+            may come from, and record it when the lane is lost."""
+            if status is None:
+                return
+            if status[0] != "lost":
+                for slot, lane in status[1]:
+                    read_lanes.setdefault(slot, set()).add(lane)
+                return
+            read_lanes.setdefault(status[1], set()).add(status[2])
+            key = (status[1], status[2], block, inst.index, inst.text)
+            lost.setdefault(
+                key, LostRead(status[1], status[2], block, inst.index, inst.text)
+            )
+
         def read(op: Operand, inst: Instruction) -> None:
             for lane in op.lanes or ():
-                status = lanes.get((op.vreg, lane))
-                if status is None or status[1] is None:
-                    continue
-                read_lanes.setdefault(status[1], set()).add(status[2])
-                if status[0] == "lost":
-                    key = (status[1], status[2], block, inst.index, inst.text)
-                    lost.setdefault(
-                        key,
-                        LostRead(status[1], status[2], block, inst.index, inst.text),
-                    )
+                account(lanes.get((op.vreg, lane)), inst)
 
         def define(op: Operand, values: Sequence[tuple | None] | None = None) -> None:
             if "undef" in op.flags:  # the other lanes are not kept
@@ -503,7 +559,7 @@ def check_function(fn: Function) -> FunctionVerdict:
                             else lanes.get((reg.vreg, lane))
                         )
                         if status is not None and status[0] == "def":
-                            stored[lane] = ("def", slot, lane)
+                            stored[lane] = ("def", frozenset({(slot, lane)}))
                         elif status is not None:
                             stored[lane] = status
                     slots[slot] = stored
@@ -515,18 +571,9 @@ def check_function(fn: Function) -> FunctionVerdict:
                     continue
                 # Reloaded into a physical register, whose readers the dump
                 # does not tie to it: the reload itself counts as the read.
-                for status in reloaded:
-                    if status[1] is None or not report:
-                        continue
-                    read_lanes.setdefault(status[1], set()).add(status[2])
-                    if status[0] == "lost":
-                        key = (status[1], status[2], block, inst.index, inst.text)
-                        lost.setdefault(
-                            key,
-                            LostRead(
-                                status[1], status[2], block, inst.index, inst.text
-                            ),
-                        )
+                if report:
+                    for status in reloaded:
+                        account(status, inst)
                 continue
             if report and "SPILL_S" in inst.opcode:
                 problems.append(
@@ -623,6 +670,8 @@ def check_function(fn: Function) -> FunctionVerdict:
         MISCOMPILED if lost else OK,
         slots=tuple(sorted(slots_seen)),
         read_lanes={s: tuple(sorted(v)) for s, v in sorted(read_lanes.items())},
+        slot_lanes={s: slot_lanes[s] for s in sorted(slots_seen)},
+        stores={s: (v[0], v[1]) for s, v in sorted(stores.items())},
         lost=tuple(
             sorted(lost.values(), key=lambda r: (r.slot, r.lane, r.block, r.index))
         ),
@@ -746,14 +795,25 @@ def machine_code_dump(llvm_text: str, isa: str, options: Sequence[str]) -> Dump:
 
 
 def check_ir(
-    llvm_text: str, isa: str, options: Sequence[str], kernel_name: str | None = None
+    llvm_text: str,
+    isa: str,
+    options: Sequence[str],
+    kernel_name: str | None = None,
+    *,
+    plant: bool = False,
 ) -> dict[str, Any]:
     """The record of one kernel given as LLVM IR: its status and what the
-    report keeps of the verdict."""
+    report keeps of the verdict. ``plant=True`` also plants the two faults
+    into the kernel's dump where it has a slot to plant into, and records
+    whether each was reported (the record's ``probe``; see :func:`plant_faults`)."""
     dump = machine_code_dump(llvm_text, isa, options)
     if dump.error:
-        return {"status": NOT_CHECKABLE, "why": dump.error}
-    return _kernel_record(check_dump(dump.text, kernel_name), dump.code_sha256)
+        return {"status": NOT_CHECKABLE, "stage": "compile", "why": dump.error}
+    verdict = check_dump(dump.text, kernel_name)
+    record = _kernel_record(verdict, dump.code_sha256)
+    if plant and verdict.status != NOT_CHECKABLE:
+        record["probe"] = plant_faults(dump.text, verdict, kernel_name)
+    return record
 
 
 def _kernel_record(verdict: FunctionVerdict, code_sha256: str | None) -> dict[str, Any]:
@@ -761,8 +821,12 @@ def _kernel_record(verdict: FunctionVerdict, code_sha256: str | None) -> dict[st
         "status": verdict.status,
         "kernel_name": verdict.name,
         "scalar_slots": len(verdict.slots),
+        # Slots of two or more lanes: the only ones a piece can be lost from.
+        "tuple_slots": sum(1 for n in verdict.slot_lanes.values() if n >= 2),
         "code_object_sha256": code_sha256,
     }
+    if verdict.status == NOT_CHECKABLE:
+        record["stage"] = "dump"
     if verdict.why:
         record["why"] = verdict.why
     if verdict.lost:
@@ -798,16 +862,17 @@ def _plan_kernels(inst_id: str) -> list[tuple[bool, Any]]:
     return [(identity == own, comgr_input) for identity, comgr_input in ordered]
 
 
-def check_instance(inst_id: str) -> dict[str, Any]:
+def check_instance(inst_id: str, *, plant: bool = False) -> dict[str, Any]:
     """The record of one catalog instance: the status of each kernel of its
-    launch plan and the worst of them. Never raises for the instance's own
-    failure."""
+    launch plan and the worst of them (``plant``: see :func:`check_ir`). Never
+    raises for the instance's own failure."""
     record: dict[str, Any] = {"status": OK, "kernels": []}
     try:
         kernels = _plan_kernels(inst_id)
     except Exception as e:  # noqa: BLE001 - recorded, the run goes on
         return {
             "status": NOT_CHECKABLE,
+            "stage": "build",
             "why": f"it does not build: {type(e).__name__}: {collect._one_line(e)}",
             "kernels": [],
         }
@@ -817,6 +882,7 @@ def check_instance(inst_id: str) -> dict[str, Any]:
             comgr_input.isa,
             comgr_input.options,
             comgr_input.kernel_name,
+            plant=plant,
         )
         kernel["kernel_name"] = comgr_input.kernel_name
         kernel["own"] = own
@@ -833,12 +899,17 @@ def check_instance(inst_id: str) -> dict[str, Any]:
     return record
 
 
-def _worker(inst_id: str) -> tuple[str, dict]:
-    return inst_id, check_instance(inst_id)
+def _worker(args: tuple[str, bool]) -> tuple[str, dict]:
+    inst_id, plant = args
+    return inst_id, check_instance(inst_id, plant=plant)
 
 
 def run(
-    ids: Sequence[str], *, workers: int | None = None, progress=None
+    ids: Sequence[str],
+    *,
+    workers: int | None = None,
+    progress=None,
+    plant: bool = False,
 ) -> dict[str, dict]:
     """The records of ``ids``, over ``workers`` processes (each builds its
     instances' IR and waits for the child that compiles each kernel)."""
@@ -846,12 +917,12 @@ def run(
     records: dict[str, dict] = {}
     if workers == 1:
         for inst_id in ids:
-            records[inst_id] = check_instance(inst_id)
+            records[inst_id] = check_instance(inst_id, plant=plant)
             if progress:
                 progress(len(records), len(ids))
         return records
     with collect._pool(workers) as pool:
-        futures = {pool.submit(_worker, inst_id): inst_id for inst_id in ids}
+        futures = {pool.submit(_worker, (inst_id, plant)): inst_id for inst_id in ids}
         for fut in cf.as_completed(futures):
             try:
                 inst_id, record = fut.result()
@@ -859,6 +930,7 @@ def run(
                 inst_id = futures[fut]
                 record = {
                     "status": NOT_CHECKABLE,
+                    "stage": "worker",
                     "why": f"the worker died: {type(e).__name__}: {collect._one_line(e)}",
                     "kernels": [],
                 }
@@ -879,9 +951,15 @@ def make_report(
         instances[ref.id] = {"label": ref.label, "arch": ref.arch, **records[ref.id]}
     counts = {status: 0 for status in STATUSES}
     kernels = 0
+    # Per arch, the kernels that spill a scalar tuple: the others pass because
+    # there is nothing in them the compiler could lose.
+    tuple_kernels = {ref.arch: 0 for ref in refs}
     for record in instances.values():
         counts[record["status"]] += 1
         kernels += len(record["kernels"])
+        tuple_kernels[record["arch"]] += sum(
+            1 for k in record["kernels"] if k.get("tuple_slots")
+        )
     entry = validated_for(compiler)
     return {
         "schema": SCHEMA,
@@ -889,6 +967,7 @@ def make_report(
         "compiler_key": collect.compiler_key(compiler),
         "validated": entry is not None,
         "counts": {"instances": len(instances), "kernels": kernels, **counts},
+        "tuple_kernels": dict(sorted(tuple_kernels.items())),
         "instances": instances,
     }
 
@@ -970,7 +1049,12 @@ def _first_allocator_dump(text: str) -> tuple[int, int] | None:
 
 
 def _spill_lines(text: str, slot: str) -> Iterator[re.Match]:
-    pattern = rf"^.*\bSI_SPILL_S\d+_SAVE (?:killed )?(%\d+)(:[A-Za-z0-9_]+), {re.escape(slot)},.*$"
+    """The stores of a virtual register to ``slot``: the register, its class
+    and the type the printer may add (``%7:sgpr_64(p4)``)."""
+    pattern = (
+        r"^.*\bSI_SPILL_S\d+_SAVE (?:killed )?(%\d+)(:[A-Za-z0-9_]+)(\([^)]*\))?, "
+        rf"{re.escape(slot)},.*$"
+    )
     return re.finditer(pattern, text, re.MULTILINE)
 
 
@@ -998,7 +1082,7 @@ def plant_narrowed_stores(text: str, slot: str, lane: int) -> str:
     for m in reversed(list(_spill_lines(body, slot))):
         reg, register_class = m.group(1), m.group(2)
         line = m.group(0).replace(
-            f"{reg}{register_class}", f"%{fresh}{register_class}", 1
+            f"{reg}{register_class}{m.group(3) or ''}", f"%{fresh}{register_class}", 1
         )
         copy = (
             f"  undef %{fresh}.sub{lane}{register_class} = COPY "
@@ -1009,96 +1093,248 @@ def plant_narrowed_stores(text: str, slot: str, lane: int) -> str:
     return text[: span[0]] + body + text[span[1] :]
 
 
+def probe_slot(verdict: FunctionVerdict) -> str | None:
+    """The slot of a judged kernel to plant faults into, or None: a slot of
+    two or more lanes, stored from virtual registers only (what the planting
+    rewrites), reloaded and read in a lane it does hold; of those, the one
+    read in the most such lanes (the first by name among equals)."""
+    lost = verdict.lost_lanes()
+    best, held_best = None, 0
+    for slot, lanes in sorted(verdict.read_lanes.items()):
+        virtual, physical = verdict.stores.get(slot, (0, 0))
+        held = sum(1 for n in lanes if n not in lost.get(slot, ()))
+        if verdict.slot_lanes.get(slot, 0) < 2 or not virtual or physical:
+            continue
+        if held > held_best:
+            best, held_best = slot, held
+    return best
+
+
+def plant_faults(
+    dump_text: str, verdict: FunctionVerdict, kernel_name: str | None = None
+) -> dict[str, Any] | None:
+    """Plant the two faults into the judged kernel's own dump and say whether
+    the check reports each with exactly the lanes it unstores (the lanes the
+    kernel already loses stay lost). None when the kernel has no slot to plant
+    into (:func:`probe_slot`).
+
+    ``removed``: every store to the slot is deleted, so each lane read after
+    a reload is one no path stored. ``narrowed``: every store keeps one lane
+    (one that is not read where there is one, so that every read lane is
+    lost; else the first read one)."""
+    slot = probe_slot(verdict)
+    if slot is None:
+        return None
+    span = _first_allocator_dump(dump_text)
+    body = dump_text[span[0] : span[1]] if span else ""
+    rewritable = len(list(_spill_lines(body, slot)))
+    if rewritable != verdict.stores[slot][0]:
+        # The planter's own limit, said rather than passed over.
+        return {
+            "slot": slot,
+            "plants": [],
+            "unplantable": f"{rewritable} of the {verdict.stores[slot][0]} stores to "
+            f"{slot} can be rewritten",
+        }
+    lost = verdict.lost_lanes()
+    read = list(verdict.read_lanes[slot])
+    width = verdict.slot_lanes[slot]
+    unread = [n for n in range(width) if n not in read]
+    held = [n for n in read if n not in lost.get(slot, ())]
+    keep = unread[0] if unread else held[0]
+    plants = []
+    for kind, text, gone in (
+        ("removed", plant_removed_stores(dump_text, slot), read),
+        (
+            "narrowed",
+            plant_narrowed_stores(dump_text, slot, keep),
+            [n for n in read if n != keep],
+        ),
+    ):
+        expected = {k: v for k, v in {**lost, slot: sorted(gone)}.items() if v}
+        found = check_dump(text, kernel_name)
+        plants.append(
+            {
+                "kind": kind,
+                "expected": expected,
+                "found": found.lost_lanes(),
+                "reported": found.status == (MISCOMPILED if expected else OK)
+                and found.lost_lanes() == expected,
+            }
+        )
+    return {"slot": slot, "lanes": width, "read": read, "keep": keep, "plants": plants}
+
+
 @dataclass
 class Validation:
     """What :func:`validate` found for the loaded compiler."""
 
     key: str | None
-    passed: bool
+    #: ``validated``, ``nothing_to_check`` or ``failed``.
+    outcome: str
     lines: list[str]
-    #: ``"miscompiled"`` when this compiler loses lanes in the fixture, else
-    #: ``"ok"``; None when the fixture could not be judged.
-    fixture: str | None = None
-    lost: dict[str, list[int]] = field(default_factory=dict)
+    kernels: int = 0
+    #: Kernels with a scalar slot of two or more lanes.
+    tuple_kernels: int = 0
+    #: ``(instance id, kernel name)`` of every kernel faults were planted into.
+    probes: list[tuple[str, str]] = field(default_factory=list)
+    #: ``{fixture file name: {slot: lanes}}`` this compiler loses.
+    miscompiles: dict[str, dict[str, list[int]]] = field(default_factory=dict)
+    #: Catalog instances the unmodified check reports as miscompiled.
+    miscompiled_instances: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return self.outcome in (VALIDATED, NOTHING_TO_CHECK)
 
 
-def validate(recorded: Mapping[str, Any] | None = None) -> Validation:
-    """Validate the check on the loaded compiler with the committed fixture.
-
-    The fixture's dump must parse and account for every spill; where
-    ``recorded`` (this compiler's entry of the validated file) says the build
-    miscompiles the fixture, the same slots and lanes must be reported; and
-    two faults planted into the slot that is read in the most lanes it holds
-    must be reported with exactly the lanes each plant unstores, while the
-    lanes already lost stay as they were."""
-    compiler = collect.compiler_identity()
-    key = collect.compiler_key(compiler)
-    lines: list[str] = []
-    if not FIXTURE_PATH.is_file():
-        return Validation(key, False, [f"the fixture {FIXTURE_PATH.name} is missing"])
-    dump = machine_code_dump(
-        FIXTURE_PATH.read_text(encoding="utf-8"), FIXTURE_ISA, ["-O3"]
-    )
+def check_fixture(name: str) -> tuple[str, dict[str, list[int]], str]:
+    """``(status, lost lanes by slot, why)`` of the IR fixture ``name`` under
+    the loaded compiler."""
+    path = FIXTURE_DIR / Path(name).name
+    if not path.is_file():
+        return NOT_CHECKABLE, {}, f"the fixture {path.name} is missing"
+    dump = machine_code_dump(path.read_text(encoding="utf-8"), FIXTURE_ISA, ["-O3"])
     if dump.error:
-        return Validation(key, False, [f"the fixture is not checkable: {dump.error}"])
-    base = check_dump(dump.text)
-    if base.status == NOT_CHECKABLE:
-        return Validation(key, False, [f"the fixture is not checkable: {base.why}"])
-    lost = base.lost_lanes()
-    lines.append(
-        f"fixture: {base.status}, {len(base.slots)} scalar slots"
-        + (f", lost {lost}" if lost else "")
-    )
-    passed = True
-    if recorded is not None:
-        want_status = recorded.get("fixture")
-        want_lost = {
-            slot: list(lanes)
-            for slot, lanes in recorded.get("fixture_lost", {}).items()
-        }
-        if (base.status, lost) != (want_status, want_lost):
-            passed = False
-            lines.append(
-                f"FAIL: recorded for {key}: fixture {want_status} {want_lost or ''}; "
-                f"found {base.status} {lost or ''}"
+        return NOT_CHECKABLE, {}, dump.error
+    verdict = check_dump(dump.text)
+    return verdict.status, verdict.lost_lanes(), verdict.why
+
+
+def validate(
+    recorded: Mapping[str, Any] | None = None,
+    *,
+    ids: Sequence[str] | None = None,
+    miscompiled: Sequence[str] = (),
+    workers: int | None = None,
+    progress=None,
+) -> Validation:
+    """Validate the check on the loaded compiler.
+
+    Every instance of ``ids`` (default: every catalog instance) is checked
+    with the two faults planted into each kernel that has a slot for them
+    (:func:`plant_faults`). The outcome is
+
+    * ``failed`` when a dump is not fully accounted for, when a planted fault
+      is not reported with exactly its lanes, or when a fixture this build is
+      known to miscompile (``recorded["miscompiles"]`` and ``miscompiled``,
+      fixture file names) is not reported, or not with its recorded lanes;
+    * ``nothing_to_check`` when no kernel spills a scalar tuple and reads it
+      back, so the compiler has nothing to lose;
+    * ``validated`` otherwise.
+
+    A catalog kernel the unmodified check reports is a finding, listed in
+    ``miscompiled_instances``; it does not make the check invalid."""
+    key = collect.compiler_key(collect.compiler_identity())
+    result = Validation(key, FAILED, [])
+    failures: list[str] = []
+    known = dict((recorded or {}).get("miscompiles", {}))
+    for name in miscompiled:
+        known.setdefault(Path(name).name, None)
+    for name, want in sorted(known.items()):
+        status, lost, why = check_fixture(name)
+        if status != MISCOMPILED or (want is not None and lost != dict(want)):
+            failures.append(
+                f"the fixture {name} should be miscompiled"
+                + (f" {dict(want)}" if want else "")
+                + f"; found {status} {lost or why}"
             )
         else:
-            lines.append("the fixture's recorded verdict is reproduced")
-    # The slot to plant into: the one read in the most lanes it does hold.
-    held = {
-        slot: [n for n in lanes if n not in lost.get(slot, ())]
-        for slot, lanes in base.read_lanes.items()
-    }
-    slot = max(held, key=lambda s: (len(held[s]), s), default=None)
-    if slot is None or len(held[slot]) < 2:
-        passed = False
-        lines.append(
-            "FAIL: on this compiler the fixture reloads no scalar slot that is read "
-            "in two lanes it holds, so the narrowed store cannot be planted"
+            result.miscompiles[name] = lost
+            result.lines.append(f"fixture {name}: miscompiled {lost}, as it must be")
+    refs = (
+        collect.all_instances()
+        if ids is None
+        else collect.select(collect.all_instances(), ids=list(ids))
+    )
+    records = run([r.id for r in refs], workers=workers, progress=progress, plant=True)
+    unreported: list[str] = []
+    undumped: list[str] = []
+    uncompiled = 0
+    plants = 0
+    for inst_id in sorted(records):
+        record = records[inst_id]
+        if record["status"] == MISCOMPILED:
+            result.miscompiled_instances.append(inst_id)
+        if not record["kernels"] and record["status"] == NOT_CHECKABLE:
+            uncompiled += 1
+        for kernel in record["kernels"]:
+            result.kernels += 1
+            name = kernel["kernel_name"]
+            if kernel["status"] == NOT_CHECKABLE:
+                if kernel.get("stage") == "dump":
+                    undumped.append(f"{inst_id} ({name}): {kernel.get('why')}")
+                else:
+                    uncompiled += 1
+                continue
+            result.tuple_kernels += kernel["tuple_slots"] > 0
+            probe = kernel.get("probe")
+            if probe is None:
+                continue
+            if probe.get("unplantable"):
+                unreported.append(f"{inst_id} ({name}): {probe['unplantable']}")
+                continue
+            result.probes.append((inst_id, name))
+            for plant in probe["plants"]:
+                plants += 1
+                if not plant["reported"]:
+                    unreported.append(
+                        f"{inst_id} ({name}): {probe['slot']} {plant['kind']}: expected "
+                        f"lost {plant['expected']}, found {plant['found']}"
+                    )
+    result.lines.append(
+        f"{len(records)} instances, {result.kernels} kernels: {result.tuple_kernels} "
+        f"spill a scalar tuple, {len(result.probes)} of them read it back"
+        + (f"; {uncompiled} do not compile here" if uncompiled else "")
+    )
+    for label, items in (
+        ("a dump the check does not account for", undumped),
+        ("a planted fault not reported", unreported),
+    ):
+        if items:
+            failures.append(f"{len(items)} x {label}; first: {items[0]}")
+    if result.probes:
+        result.lines.append(
+            f"{plants} faults planted into the dumps of {len(result.probes)} kernels: "
+            f"{plants - len(unreported)} reported with exactly their lanes"
         )
+    if result.miscompiled_instances:
+        result.lines.append(
+            f"FINDING: {len(result.miscompiled_instances)} catalog instance(s) are "
+            f"miscompiled; first: {result.miscompiled_instances[0]}"
+        )
+    if failures:
+        result.lines.extend(f"FAIL: {f}" for f in failures)
+    elif result.probes:
+        result.outcome = VALIDATED
     else:
-        lanes = base.read_lanes[slot]
-        removed = check_dump(plant_removed_stores(dump.text, slot))
-        want = {**lost, slot: list(lanes)}
-        ok = removed.status == MISCOMPILED and removed.lost_lanes() == want
-        passed &= ok
-        lines.append(
-            f"{'ok' if ok else 'FAIL'}: stores to {slot} removed -> "
-            f"{removed.status} {removed.lost_lanes()} (expected lost {want})"
+        result.outcome = NOTHING_TO_CHECK
+        result.lines.append(
+            "nothing to check on this compiler: no scalar tuple is spilled and read "
+            "back, so no lane of one can be lost"
         )
-        keep = held[slot][0]
-        others = [n for n in lanes if n != keep]
-        narrowed = check_dump(plant_narrowed_stores(dump.text, slot, keep))
-        want = {k: v for k, v in {**lost, slot: others}.items() if v}
-        ok = narrowed.lost_lanes() == want and (
-            narrowed.status == (MISCOMPILED if want else OK)
-        )
-        passed &= ok
-        lines.append(
-            f"{'ok' if ok else 'FAIL'}: stores to {slot} narrowed to lane {keep} -> "
-            f"{narrowed.status} {narrowed.lost_lanes()} (expected lost {want})"
-        )
-    return Validation(key, passed, lines, base.status, lost)
+    return result
+
+
+def revalidate(
+    recorded: Mapping[str, Any], *, workers: int | None = None
+) -> Validation:
+    """Validate again a compiler build the file records, quickly: on the
+    probe instances its record keeps, where they still give a kernel to plant
+    into; on every instance when none of them does (the catalog moved on)."""
+    probes = [i for i in recorded.get("probe_instances", ()) if i in _catalog_ids()]
+    if probes:
+        result = validate(recorded, ids=probes, workers=workers)
+        if result.outcome != NOTHING_TO_CHECK:
+            return result
+    if recorded.get("outcome") == NOTHING_TO_CHECK and not probes:
+        # Nothing was planted then; the fixtures are all there is to repeat.
+        return validate(recorded, ids=[], workers=workers)
+    return validate(recorded, workers=workers)
+
+
+def _catalog_ids() -> frozenset[str]:
+    return frozenset(r.id for r in collect.all_instances())
 
 
 def record_validation(
@@ -1109,14 +1345,31 @@ def record_validation(
     if not result.passed or result.key is None:
         raise ValueError("only a validation that passed is recorded")
     doc = load_validated(path)
-    entry: dict[str, Any] = {"fixture": result.fixture}
-    if result.lost:
-        entry["fixture_lost"] = result.lost
+    entry: dict[str, Any] = {
+        "outcome": result.outcome,
+        "kernels": result.kernels,
+        "tuple_kernels": result.tuple_kernels,
+        "probes": len(result.probes),
+        # Every RECORDED_PROBES-th or so, so the quick re-validation spans the
+        # catalogs instead of one family.
+        "probe_instances": _spread(
+            sorted({inst_id for inst_id, _ in result.probes}), RECORDED_PROBES
+        ),
+    }
+    if result.miscompiles:
+        entry["miscompiles"] = result.miscompiles
     entry["evidence"] = reason
     doc.setdefault("compilers", {})[result.key] = entry
     doc["compilers"] = dict(sorted(doc["compilers"].items()))
     Path(path).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     return entry
+
+
+def _spread(items: Sequence[str], count: int) -> list[str]:
+    """``count`` of ``items``, evenly spaced, in order (all when fewer)."""
+    if len(items) <= count:
+        return list(items)
+    return [items[(n * len(items)) // count] for n in range(count)]
 
 
 def write_report(report: Mapping[str, Any], path: Path | None) -> None:
