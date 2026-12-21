@@ -9,17 +9,28 @@ hw, waves and reference-model checks of aid_compare.py. Every pair of methods
 must then agree on WorkGroup0/1 after the remap for each (problem, WGM,
 workgroup, wave) whose cluster ran on the same XCC in both launches, or that
 skipped the remap in both (the rocgdb methods read the XCC only on the remap
-path).
+path). A (problem, WGM, workgroup, wave) may be missing from one method only when
+its cluster ran on different XCCs in the two launches: with a padded grid the
+XCC decides which hardware workgroups the remap sends to padding, where they exit.
 """
 import itertools
 import json
 import os
 import sys
+from collections import defaultdict
 
 from aid_compare import check, hw_coords, key, load, ref_remap, xcc_of
 
 METHODS = ("devbuf", "rtbuf", "devgdb", "rtgdb")
 NO_XCC = 0xffffffff
+
+
+def cluster_of(k, cs, ck):  # key -> (problem, WGM, hardware cluster, WorkGroup2)
+    return k[:4] + (k[4] // cs, k[5] // ck, k[7])
+
+
+def on_other_xcc(xa, xb):  # XCC sets of one cluster in two launches
+    return len(xa) == len(xb) == 1 and None not in xa | xb and xa != xb
 
 
 def main():
@@ -37,7 +48,7 @@ def main():
         for ln in open(os.path.join(d, "problems_cd%s.txt" % cd)):
             M, N, _K, gsu, wgm = map(int, ln.split(","))
             problems.add((M, N, gsu, wgm))
-        data, counts, errs = {}, {}, []
+        data, xccs, counts, errs = {}, {}, {}, []
         for m in METHODS:
             p = os.path.join(d, "csv", "%s_cd%s.csv" % (m, cd))
             if not os.path.isfile(p):
@@ -56,15 +67,21 @@ def main():
                     break
             data[m] = {key(r): (None if r["aidmsg"] == NO_XCC else xcc_of(r),
                                 r["wg0"], r["wg1"]) for r in rows}
+            xccs[m] = defaultdict(set)
+            for k, v in data[m].items():
+                xccs[m][cluster_of(k, cs, ck)].add(v[0])
         compared = []
         if len(data) == len(METHODS):
             for a, b in itertools.combinations(METHODS, 2):
-                if data[a].keys() != data[b].keys():
-                    errs.append("%s vs %s: different record keys" % (a, b))
-                    continue
+                odd = sorted(k for k in data[a].keys() ^ data[b].keys()
+                             if not on_other_xcc(xccs[a].get(cluster_of(k, cs, ck), set()),
+                                                 xccs[b].get(cluster_of(k, cs, ck), set())))
+                if odd:
+                    errs.append("%s vs %s: %d keys in one launch only, cluster on the same XCC, first %s"
+                                % (a, b, len(odd), odd[0]))
                 n = bad = 0
-                for k, va in data[a].items():
-                    vb = data[b][k]
+                for k in data[a].keys() & data[b].keys():
+                    va, vb = data[a][k], data[b][k]
                     xa, xb = va[0], vb[0]
                     if xa is not None and xb is not None and xa != xb:
                         continue

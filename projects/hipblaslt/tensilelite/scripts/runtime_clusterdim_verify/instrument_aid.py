@@ -13,12 +13,19 @@ every wave writes one 32-byte record to a debug buffer and exits:
 ttmp6/7/9 give the WorkGroup0/1 the hardware launched before the remap. The
 record layout, debug buffer argument and atomic slot are the same as
 instrument.py.
+
+With --masks, dword 4..6 instead hold mask0, mask1, mask2 as instrument.py
+names them: the multicast masks the kernel uses from label_TDMInitA: on, i.e.
+recomputed for the remapped cluster position, or the prologue's where the
+remap is skipped. Dword 2 then holds (WorkGroup2 << 16) | GSUSumIdx: with
+GSU > 1, WorkGroup1 is already the N tile here, so GSUSumIdx tells the split
+apart.
 """
 import argparse
 import re
 import sys
 
-from instrument import ARG_SHIFT, RECORD_BYTES, RECORD_BASE
+from instrument import ARG_SHIFT, RECORD_BYTES, RECORD_BASE, MASKS, METADATA, written_sgprs
 
 
 def fail(msg):
@@ -43,6 +50,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("src")
     ap.add_argument("dst")
+    ap.add_argument("--masks", action="store_true", help="dump the multicast masks instead of XCC and ttmp7/9")
     args = ap.parse_args()
     lines = open(args.src).read().split("\n")
 
@@ -56,6 +64,19 @@ def main():
             fail("sgpr%s missing" % need)
 
     at, remapEnd = dump_point(lines, fail)
+
+    if args.masks:
+        masks = next((g for g in MASKS if g[0] in sets), None)
+        if masks is None:
+            fail("no multicast mask SGPR in %s" % args.src)
+        if "GSUSumIdx" not in sets:
+            fail("sgprGSUSumIdx missing")
+        before = set().union(*(written_sgprs(ln) for ln in lines[:at]))
+        masks = masks + ((METADATA,) if METADATA in before else (None,))
+        for i, ln in enumerate(lines[at:], at):
+            bad = written_sgprs(ln) & {m for m in masks if m}
+            if bad and ".set" not in ln:
+                fail("sgpr%s written after the dump point (line %d): %s" % (bad.pop(), i + 1, ln.strip()))
 
     shifts = [ln for ln in lines[:at] if "s[sgprKernArgAddress]" in ln and "Shift common args" in ln]
     if len(shifts) != 1 or "0x10" not in shifts[0]:
@@ -78,15 +99,30 @@ def main():
         "s_set_vgpr_msb 0",
         "v_mov_b32 v4, s[sgprWorkGroup0]",
         "v_mov_b32 v5, s[sgprWorkGroup1]",
-        "v_mov_b32 v6, s[sgprWorkGroup2]",
-        "v_mov_b32 v7, s[sgprWaveIdx]",
-        "s_sendmsg_rtn_b32 s%d, 135" % ptr,
-        "s_wait_kmcnt 0",
-        "v_mov_b32 v8, s%d" % ptr,
-        "s_mov_b32 s%d, ttmp7" % ptr,
-        "v_mov_b32 v9, s%d" % ptr,
-        "s_mov_b32 s%d, ttmp9" % ptr,
-        "v_mov_b32 v10, s%d" % ptr,
+    ]
+    if args.masks:
+        dump += [
+            "s_lshl_b32 s%d, s[sgprWorkGroup2], 16" % ptr,
+            "s_or_b32 s%d, s%d, s[sgprGSUSumIdx]" % (ptr, ptr),
+            "v_mov_b32 v6, s%d" % ptr,
+        ]
+    else:
+        dump += ["v_mov_b32 v6, s[sgprWorkGroup2]"]
+    dump += ["v_mov_b32 v7, s[sgprWaveIdx]"]
+    if args.masks:
+        dump += ["v_mov_b32 v%d, %s" % (8 + i, "s[sgpr%s]" % n if n else "0xffffffff")
+                 for i, n in enumerate(masks)]
+    else:
+        dump += [
+            "s_sendmsg_rtn_b32 s%d, 135" % ptr,
+            "s_wait_kmcnt 0",
+            "v_mov_b32 v8, s%d" % ptr,
+            "s_mov_b32 s%d, ttmp7" % ptr,
+            "v_mov_b32 v9, s%d" % ptr,
+            "s_mov_b32 s%d, ttmp9" % ptr,
+            "v_mov_b32 v10, s%d" % ptr,
+        ]
+    dump += [
         "s_mov_b32 s%d, ttmp6" % ptr,
         "v_mov_b32 v11, s%d" % ptr,
         "s_mov_b32 exec_lo, 1",
@@ -126,7 +162,9 @@ def main():
     open(args.dst, "w").write(text)
 
     name = re.search(r"^\.amdhsa_kernel (\S+)", text, re.M).group(1)
-    print("kernel=%s kernarg=%d dump_offset=%d remap=%d" % (name, newSize, dumpOffset, bool(remapEnd)))
+    print("kernel=%s kernarg=%d dump_offset=%d remap=%d%s" % (
+        name, newSize, dumpOffset, bool(remapEnd),
+        " masks=%s" % ",".join(n for n in masks if n) if args.masks else ""))
 
 
 if __name__ == "__main__":

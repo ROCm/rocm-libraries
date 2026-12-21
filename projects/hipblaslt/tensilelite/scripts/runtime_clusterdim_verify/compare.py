@@ -5,8 +5,9 @@ For every MT directory under work/ and every ClusterDim shape it reads
   csv/static_cd{X}x{Y}.csv   static kernel ClusterDim [X, Y], launched as X x Y
   csv/runtime_cd{X}x{Y}.csv  runtime kernel ClusterDim [-1, -1], launched as X x Y
 and checks:
-  count    each problem has exactly gridX * gridY * waves records, no duplicate
-           (M, N, GSU, WorkGroup0/1/2, WaveIdx) key
+  count    each problem has exactly gridX * gridY * batch * waves records, no
+           duplicate (M, N, GSU, WorkGroup0/1/2, WaveIdx) key, and WorkGroup2
+           covers 0 .. batch-1 (batch column, 1 when absent)
   hw       ttmp6 nwg_x/nwg_y equal X/Y and ttmp6 wg_x/wg_y equal
            WorkGroup0 % X / WorkGroup1 % Y (the launch really ran as X x Y)
   match    static and runtime records have the same keys and the same
@@ -27,7 +28,7 @@ def bfm(n):
     return (1 << (n & 31)) - 1 & 0xffffffff
 
 
-def ref_masks(row, mt0, mt1, cx, cy, combined):
+def ref_masks(row, mt0, mt1, cx, cy, combined, sparse=0):
     M, N, gsu = row["M"], row["N"], row["GSU"]
     wg0, wg1 = row["wg0"], row["wg1"]
     wgx, wgy = wg0 % cx, wg1 % cy
@@ -43,9 +44,11 @@ def ref_masks(row, mt0, mt1, cx, cy, combined):
     maskA0 = pattern & bfm(validY * cx)
     a = (maskA0 << wgx) & 0xffff
     b = (maskB0 << (wgy * cx)) & 0xffff
+    # the TDM metadata mask follows the sparse operand
+    meta = {1: a, 2: b}.get(sparse)
     if combined:
-        return (b if row["wave"] & 1 else a, 0xffffffff, 0xffffffff)
-    return (a, b, None)
+        return (b if row["wave"] & 1 else a, 0xffffffff, 0xffffffff if meta is None else meta)
+    return (a, b, meta)
 
 
 def load(path):
@@ -69,10 +72,13 @@ def check_count(rows, waves, expectedProblems):
         return "%d of %d problems have no records, e.g. %s" % (
             len(missing), len(expectedProblems), sorted(missing)[0])
     for p, rs in problems.items():
-        want = rs[0]["gridX"] * rs[0]["gridY"] * waves
+        batch = rs[0].get("batch", 1)
+        want = rs[0]["gridX"] * rs[0]["gridY"] * batch * waves
         if len(rs) != want or len({key(r) for r in rs}) != want:
             return "problem %s: %d records (%d unique), expected %d" % (
                 p, len(rs), len({key(r) for r in rs}), want)
+        if {r["wg2"] for r in rs} != set(range(batch)):
+            return "problem %s: WorkGroup2 %s, batch %d" % (p, sorted({r["wg2"] for r in rs}), batch)
     return None
 
 
@@ -100,6 +106,7 @@ def main():
         s = meta["summary"]
         mt0, mt1 = s["MT0"], s["MT1"]
         waves = s["threads"] // s["wavefront"]
+        sparse = s.get("Sparse", 0)
         expectedProblems = set()
         with open(os.path.join(d, "problems.txt")) as f:
             for ln in f:
@@ -134,11 +141,11 @@ def main():
             refBad = 0
             reduced = 0
             for r in rt:
-                ref = ref_masks(r, mt0, mt1, cx, cy, combined)
+                ref = ref_masks(r, mt0, mt1, cx, cy, combined, sparse)
                 got = (r["mask0"], r["mask1"], r["mask2"])
                 if any(x is not None and x != y for x, y in zip(ref, got)):
                     refBad += 1
-                full = ref_masks(dict(r, M=1 << 30, N=1 << 30), mt0, mt1, cx, cy, combined)
+                full = ref_masks(dict(r, M=1 << 30, N=1 << 30), mt0, mt1, cx, cy, combined, sparse)
                 if got[:2] != full[:2]:
                     reduced += 1
             nprob = len({(r["M"], r["N"], r["GSU"]) for r in st})
