@@ -518,7 +518,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
             ring, accs = step(t, ci(t), ring, accs, False, issue)
         iters = [(f"a{i}", v) for i, v in enumerate(accs)]
         RW = 0 if LR else KS * WK16  # register ring width (loop carried)
-        iters += [(f"r{j}_{mi}", ring[j][mi]) for j in range(1, KH) for mi in range(RW)]
+        iters += [(f"r{j}c{mi}", ring[j][mi]) for j in range(1, KH) for mi in range(RW)]
         row_loop = b.scf_for_iter(
             c0, n_rb, c1, iters, iv_name="rb", elide_trailing_barrier=False
         )

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 """Write the native-NCHW packs of a gfx950 conv AOT engine.
 
-The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
+The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad,Wgrad}Aot`` serve NCHW graphs by
 transposing their operands around NHWC kernels. This tool adds rocKE's
 native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
 directory (beside ``<bundle>_nchw_transpose.kdp.json``), without touching any
@@ -126,7 +126,7 @@ STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
 #: fields of the same name; every other KMD field is matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
 KERNEL_FAMILY_NATIVE_NCHW = 2
-DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad"}
+DIRECTIONS = {"fwd": "direct_fwd", "dgrad": "direct_dgrad", "wgrad": "direct_wgrad"}
 
 
 #: Fixed metadata of every native instance, where the KMD has the field: placeholder

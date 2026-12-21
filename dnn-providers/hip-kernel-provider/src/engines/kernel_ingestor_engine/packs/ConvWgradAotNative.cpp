@@ -637,8 +637,8 @@ std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
                || native::nhwcIsAlsoNchw(channels, pixels);
     };
     if(!prepared.native || prepared.native->label.dtype != dtypeName(matched.dtype)
-       || !readsNchw(0, p.k, g.ho * g.wo) || !readsNchw(1, p.c, p.hi * p.wi)
-       || !readsNchw(2, g.cpg, p.y * p.x))
+       || !wgrad::deriveGeometry(p) || !readsNchw(0, p.k, g.ho * g.wo)
+       || !readsNchw(1, p.c, p.hi * p.wi) || !readsNchw(2, g.cpg, p.y * p.x))
     {
         return std::nullopt;
     }
