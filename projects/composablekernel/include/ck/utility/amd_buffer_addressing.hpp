@@ -964,10 +964,11 @@ amd_buffer_atomic_add(const typename vector_type_maker<T, N>::type::type src_thr
     else
     {
 #if CK_EXPERIMENTAL_USE_BUFFER_ATOMIC_ADD_OOB_CHECK_OFFSET_TRICK
-        uint32_t dst_addr_shift = dst_thread_element_valid ? 0 : 0x80000000;
+        const uint32_t dst_addr =
+            dst_thread_element_valid ? dst_thread_addr_offset : oob_byte_offset;
 
         amd_buffer_atomic_add_impl<scalar_t, vector_size>(
-            src_thread_data, dst_wave_buffer_resource, dst_addr_shift + dst_thread_addr_offset, 0);
+            src_thread_data, dst_wave_buffer_resource, dst_addr, 0);
 #else
         if(dst_thread_element_valid)
         {
@@ -1000,10 +1001,10 @@ amd_buffer_atomic_max(const typename vector_type_maker<T, N>::type::type src_thr
     constexpr index_t vector_size = scalar_type<vector_t>::vector_size;
 
 #if CK_EXPERIMENTAL_USE_BUFFER_ATOMIC_MAX_OOB_CHECK_OFFSET_TRICK
-    uint32_t dst_addr_shift = dst_thread_element_valid ? 0 : 0x80000000;
+    const uint32_t dst_addr = dst_thread_element_valid ? dst_thread_addr_offset : oob_byte_offset;
 
     amd_buffer_atomic_max_impl<scalar_t, vector_size>(
-        src_thread_data, dst_wave_buffer_resource, dst_addr_shift + dst_thread_addr_offset, 0);
+        src_thread_data, dst_wave_buffer_resource, dst_addr, 0);
 #else
     if(dst_thread_element_valid)
     {
