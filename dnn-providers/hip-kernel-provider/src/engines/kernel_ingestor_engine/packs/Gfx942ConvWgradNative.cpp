@@ -120,10 +120,10 @@ using conv_aot::distinctUids;
 using conv_aot::findTensor;
 using conv_aot::groupsFromFilter;
 using conv_aot::hasPackedNhwcStrides;
-using conv_aot::packedLayout;
 using conv_aot::isAddressableTensor;
 using conv_aot::isHalfType;
 using conv_aot::isSymmetric2dCrossCorrelation;
+using conv_aot::packedLayout;
 using conv_aot::singleConvNode;
 
 /// The geometry of @p problem: deriveGeometry's or, for a batch whose dY or X passes the
@@ -465,12 +465,10 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, const wgrad::Plan& p
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
-    const auto bytes = matched.tensorBytes();
-    return conv_nchw::stage(
-        plan.workspaceBytes(),
-        {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, bytes[0]},
-         conv_nchw::Operand{matched.layouts[1], true, p.n, p.c, p.hi * p.wi, bytes[1]},
-         conv_nchw::Operand{matched.layouts[2], false, p.k, g.cpg, p.y * p.x, bytes[2]}});
+    return conv_nchw::stageWgrad(plan.workspaceBytes(),
+                                 matched.layouts,
+                                 {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
+                                 matched.tensorBytes());
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -836,14 +834,12 @@ public:
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
         // The input transposes and the zero fill (dW, or the workspace a two-stage or
         // atomic direct instance adds into) as one launch.
-        int64_t zeroBytes = plan.zeroDw ? bytes[2] : 0;
-        if(plan.zeroWs)
-        {
-            if(const auto ws = plan.workspace(wgrad::Buffer::WS))
-            {
-                zeroBytes = ws->bytes;
-            }
-        }
+        const auto ws = plan.workspace(wgrad::Buffer::WS);
+        const auto zeroBytes
+            = conv_nchw::wgradZeroBytes(plan.zeroDw,
+                                        bytes[2],
+                                        plan.zeroWs,
+                                        ws ? std::optional<int64_t>(ws->bytes) : std::nullopt);
         auto prep = conv_nchw::preparePrep(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
         auto tail = prepareFoldTail(*matched, instance, steps, staged->staging, kernel, context);
@@ -865,13 +861,12 @@ public:
     /// one ConvNchwTail launch. The workspace holds [groups][replicas][K / groups][Y*X*C/G]
     /// fp32 partial sums (conv_wgrad_workspace_reduce), the last step's (wg_M, wg_N, ...,
     /// groups) values.
-    std::optional<conv_nchw::PreparedTail>
-        prepareFoldTail(const MatchedProblem& matched,
-                        const wgrad::AotInstance& instance,
-                        const std::vector<PreparedStep>& steps,
-                        const conv_nchw::Staging& staging,
-                        const KernelDefinition& kernel,
-                        const MatchContext& context) const
+    std::optional<conv_nchw::PreparedTail> prepareFoldTail(const MatchedProblem& matched,
+                                                           const wgrad::AotInstance& instance,
+                                                           const std::vector<PreparedStep>& steps,
+                                                           const conv_nchw::Staging& staging,
+                                                           const KernelDefinition& kernel,
+                                                           const MatchContext& context) const
     {
         if(steps.empty() || matched.dwFloat)
         {
@@ -888,24 +883,14 @@ public:
         const int64_t wgM = last.values[0];
         const int64_t wgN = last.values[1];
         const int64_t groups = last.values[4];
-        const auto* dwStaged = staging.find(2);
-        if(dwStaged == nullptr || dwStaged->input || wgM < 1 || groups < 1 || replicas < 1
-           || dwStaged->transpose.batch != wgM * groups
-           || dwStaged->transpose.rows * dwStaged->transpose.cols != wgN)
+        const auto source = conv_nchw::wgradFoldTailSource(
+            staging, replicas, wgM, wgN, groups, instance.dtype == wgrad::ElementType::BF16);
+        if(!source)
         {
             return std::nullopt;
         }
-        return conv_nchw::prepareTail(_loader,
-                                      context,
-                                      ENGINE_NAME,
-                                      archiveOf(kernel),
-                                      staging,
-                                      {replicas,
-                                       wgM * wgN,
-                                       wgM,
-                                       replicas * wgM * wgN,
-                                       wgN,
-                                       instance.dtype == wgrad::ElementType::BF16});
+        return conv_nchw::prepareTail(
+            _loader, context, ENGINE_NAME, archiveOf(kernel), staging, *source);
     }
 
     void launch(const Handle& handle,
@@ -930,13 +915,13 @@ public:
         const auto& bytes = wgradPrepared.bytes();
         const auto& workspaces = wgradPrepared.workspaces();
         const auto& staging = wgradPrepared.staging();
-        if(const auto refusal = wgrad::launchBuffersRefusal(
-               {reinterpret_cast<uintptr_t>(dy),
-                reinterpret_cast<uintptr_t>(x),
-                reinterpret_cast<uintptr_t>(dw)},
-               bytes,
-               reinterpret_cast<uintptr_t>(workspace),
-               !workspaces.empty() || !staging.operands.empty()))
+        if(const auto refusal
+           = wgrad::launchBuffersRefusal({reinterpret_cast<uintptr_t>(dy),
+                                          reinterpret_cast<uintptr_t>(x),
+                                          reinterpret_cast<uintptr_t>(dw)},
+                                         bytes,
+                                         reinterpret_cast<uintptr_t>(workspace),
+                                         !workspaces.empty() || !staging.operands.empty()))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                                                            std::string(*refusal));
