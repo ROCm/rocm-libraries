@@ -332,6 +332,18 @@ inline auto for_each_in_tuple(Tuple&& t, Function&& f)
 template<typename Iterator>
 using value_type_t = typename std::iterator_traits<Iterator>::value_type;
 
+/// Like value_type_t, but falls back to the iterator's dereferenced type when
+/// value_type is void. Useful for deriving element types from output iterators
+/// that model C++ OutputIterator (value_type = void) while still dereferencing
+/// to a concrete type.
+template<typename Iterator,
+         typename ValueType = typename std::iterator_traits<Iterator>::value_type>
+using value_type_or_reference_t
+    = typename std::conditional_t<std::is_void<ValueType>::value,
+                                  std::remove_cv_t<std::remove_reference_t<
+                                      typename std::iterator_traits<Iterator>::reference>>,
+                                  ValueType>;
+
 template<typename EqualityOp, int Ret = 0>
 struct guarded_inequality_wrapper
 {
