@@ -27,6 +27,7 @@ does not record, and a kernel gets one of the two at most.
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from ...Lowering.gir.st_contract import install_contract
 from .Recorder import (ACCESS, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM, WRITE_STREAM,
                        GirFrameCheckError, addressStreams)
 
@@ -84,15 +85,13 @@ class LegacyFrame:
 
     def install(self, stModule):
         """Hand the contract to StinkyTofu."""
-        from rocisa import GirFrameContract
-        contract = GirFrameContract()
-        for generation in sorted(self.generations.values()):
-            contract.addGeneration(id=generation.id, ring=generation.ring, entry=generation.entry)
-        for destination, source, gen, value in self.incomings:
-            contract.addIncoming(dst=destination, src=source, gen=gen, value=value, relative=True)
-        for source, destination, back in self.edges:
-            contract.addEdge(src=source, dst=destination, back=back)
-        stModule.setGirFrameContract(contract)
+        install_contract(
+            stModule,
+            generations=[(generation.id, generation.ring, generation.entry)
+                         for generation in self.generations.values()],
+            incomings=[(destination, source, gen, value, True)
+                       for destination, source, gen, value in self.incomings],
+            edges=self.edges)
 
 
 def _walk(item, names=()):
