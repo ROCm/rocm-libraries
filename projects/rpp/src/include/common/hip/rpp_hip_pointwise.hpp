@@ -34,6 +34,7 @@ SOFTWARE.
 #define RPP_HIP_POINTWISE_HPP
 
 #include "rpp_hip_pixel_io.hpp"
+#include "rpp_hip_schedule.hpp"
 
 namespace rpp {
 
@@ -97,11 +98,11 @@ __global__ void pointwise_pkd3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uint2 ds
 // Independent plane loads can hide lookup latency, at the cost of more live registers.
 // Opt in per params functor to keep the default loop for register-heavy operations.
 template <typename MakeOp>
-struct HipPointwiseSchedule {
+struct HipPointwiseSchedule : HipBlockShape<> {
     static constexpr bool kUnrollPlanes = false;
 };
 
-template <typename S, typename D, int N, typename MakeOp>
+template <bool UnrollPlanes, typename S, typename D, int N, typename MakeOp>
 __global__ void pointwise_pln_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint3 dstNCH, int planes,
                                   const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
@@ -118,14 +119,13 @@ __global__ void pointwise_pln_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint3 ds
     d_float8 v[N];
     for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
     const auto op = makeOp(id_z);
-    constexpr bool unroll = HipPointwiseSchedule<MakeOp>::kUnrollPlanes;
     for (int p = 0;;) {
         apply_op8<S, D, N>(op, &v[0], &v[N - 1]);
         rpp_hip_pack_float8_and_store8(dst + dstIdx, &v[0]);
         ++p;
         // Pointwise images have one or three planes. A fixed upper bound lets the compiler
         // issue the remaining two planes together after the single-plane exit.
-        if constexpr (unroll) {
+        if constexpr (UnrollPlanes) {
             if (planes == 1 || p == 3) break;
         } else if (p == planes) {
             break;
@@ -178,18 +178,14 @@ __global__ void pointwise_pln3_pkd3_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, ui
 
 // Picks and launches the kernel for the layout pair. One-channel images take the planar kernel
 // whatever their layout.
-template <typename S, typename D, int N, typename MakeOp>
+template <typename Schedule, typename S, typename D, int N, typename MakeOp>
 RppStatus pointwise_hip_launch(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
                                RpptROIPtr roi, RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
     const bool srcPkd3 = srcDesc->c == 3 && srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd3 = dstDesc->c == 3 && dstDesc->layout == RpptLayout::NHWC;
     const Rpp32u rowElements = dstDesc->w * (srcPkd3 && dstPkd3 ? 3 : 1);
-    auto blocks = [](Rpp32u threads, Rpp32u perBlock) {
-        return (threads + perBlock - 1) / perBlock;
-    };
-    const dim3 block(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z);
-    const dim3 grid(blocks((rowElements + 7) / 8, LOCAL_THREADS_X),
-                    blocks(dstDesc->h, LOCAL_THREADS_Y), blocks(dstDesc->n, LOCAL_THREADS_Z));
+    const dim3 block = Schedule::block();
+    const dim3 grid = Schedule::grid(rowElements, dstDesc->h, dstDesc->n, 8);
     const uint2 srcNH = make_uint2(srcDesc->strides.nStride, srcDesc->strides.hStride);
     const uint2 dstNH = make_uint2(dstDesc->strides.nStride, dstDesc->strides.hStride);
     const uint3 srcNCH =
@@ -208,7 +204,7 @@ RppStatus pointwise_hip_launch(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, Rppt
         pointwise_pln3_pkd3_hip<S, D, N>
             <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNH, roi, roiType, makeOp);
     else
-        pointwise_pln_hip<S, D, N><<<grid, block, 0, stream>>>(
+        pointwise_pln_hip<Schedule::kUnrollPlanes><<<grid, block, 0, stream>>>(
             src, srcNCH, dst, dstNCH, static_cast<int>(srcDesc->c), roi, roiType, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
@@ -256,15 +252,18 @@ struct ByteLutHipParams {
 template <typename S, typename D, typename MakeOp>
 RppStatus pointwise_hip(S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc, RpptROIPtr roi,
                         RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
+    // A generated lookup changes the functor, but retains the original operator's schedule.
+    using Schedule = HipPointwiseSchedule<MakeOp>;
     if constexpr (std::is_same_v<S, D> && sizeof(S) == 1 && HipByteLut<MakeOp>::value) {
         float* table = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
         fill_byte_lut_hip<S><<<dim3(1, dstDesc->n), 256, 0, handle.GetStream()>>>(table, makeOp);
         HIP_CHECK_LAUNCH_RETURN();
-        return pointwise_hip_launch(Srcs<S, 1>{{src}}, srcDesc, dst, dstDesc, roi, roiType, handle,
-                                    ByteLutHipParams<float, true>{table});
+        return pointwise_hip_launch<Schedule>(Srcs<S, 1>{{src}}, srcDesc, dst, dstDesc, roi,
+                                              roiType, handle,
+                                              ByteLutHipParams<float, true>{table});
     } else {
-        return pointwise_hip_launch(Srcs<S, 1>{{src}}, srcDesc, dst, dstDesc, roi, roiType, handle,
-                                    makeOp);
+        return pointwise_hip_launch<Schedule>(Srcs<S, 1>{{src}}, srcDesc, dst, dstDesc, roi,
+                                              roiType, handle, makeOp);
     }
 }
 
@@ -273,8 +272,8 @@ RppStatus pointwise_hip(S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc
 template <typename S, typename D, typename MakeOp>
 RppStatus pointwise_hip(S* src1, S* src2, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
                         RpptROIPtr roi, RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
-    return pointwise_hip_launch(Srcs<S, 2>{{src1, src2}}, srcDesc, dst, dstDesc, roi, roiType,
-                                handle, makeOp);
+    return pointwise_hip_launch<HipPointwiseSchedule<MakeOp>>(
+        Srcs<S, 2>{{src1, src2}}, srcDesc, dst, dstDesc, roi, roiType, handle, makeOp);
 }
 
 }  // namespace rpp

@@ -28,7 +28,7 @@ SOFTWARE.
 namespace rpp {
 
 template <typename D>
-struct HipPointwiseSchedule<ByteLutHipParams<D, false>> {
+struct HipPointwiseSchedule<ByteLutHipParams<D, false>> : HipBlockShape<> {
     static constexpr bool kUnrollPlanes = true;
 };
 
