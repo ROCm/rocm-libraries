@@ -3,7 +3,8 @@
 
 Input: label files (first token per line, '#' comments) of rocKE tiled / gather /
 grouped-MFMA wgrad identities (builders/common/convolution_wgrad_label.py). Per dtype:
-<bundle>_c2b_<dtype>.kdp.json with
+<bundle>/artifacts/<bundle>_c2b_<dtype>.kdp.json (the bundle's KDPs are DVC content;
+run ``dvc add artifacts`` in the bundle after it) with
 
 * one label-carried instance per label (instance_id = the label, fields = the engine's
   spec of its base identity, threads = a catalog ordinal >= 1);
@@ -58,7 +59,7 @@ def main():
         "--rocke", required=True, help="rocke dir (library + platform/python)"
     )
     ap.add_argument("--mirror", action="store_true")
-    ap.add_argument("--out-dir", help="default: the bundle dir")
+    ap.add_argument("--out-dir", help="default: the bundle's artifacts/ dir")
     ap.add_argument("--report")
     a = ap.parse_args()
     sys.path[:0] = [f"{a.rocke}/library", f"{a.rocke}/platform/python"]
@@ -66,13 +67,15 @@ def main():
     import builders.common.convolution_wgrad_label as lab
 
     bundle = Path(a.bundle)
+    # The bundle's KDPs live in its DVC output artifacts/ (descriptors/README.md).
+    kdps = bundle / "artifacts"
     his = {}
     for dt in ("fp16", "bf16"):
         his[dt] = json.loads(
-            (bundle / f"{bundle.name}_{dt}_direct.kdp.json").read_text()
+            (kdps / f"{bundle.name}_{dt}_direct.kdp.json").read_text()
         )
     shipped = set()
-    for f in bundle.glob("*.kdp.json"):
+    for f in kdps.glob("*.kdp.json"):
         if "_c2b_" in f.name:
             continue
         for k in json.loads(f.read_text()).get("kernelDescriptors", []):
@@ -197,7 +200,7 @@ def main():
         out["id"] = str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, name))
         out["name"] = name
         out["kernelDescriptors"] = kernels
-        path = Path(a.out_dir or bundle) / f"{bundle.name}_c2b_{dt}.kdp.json"
+        path = Path(a.out_dir or kdps) / f"{bundle.name}_c2b_{dt}.kdp.json"
         path.write_text(json.dumps(out, indent=2) + "\n")
         written[dt] = {
             "kdp": str(path),

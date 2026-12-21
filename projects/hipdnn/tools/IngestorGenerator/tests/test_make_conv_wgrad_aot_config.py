@@ -67,12 +67,15 @@ def _is_helper_pack(path) -> bool:
 
 
 def _kdps() -> list:
+    """The bundle's generated rocKE packs: its DVC output artifacts/
+    (descriptors/README.md); skips the test when they are not pulled."""
     paths = [
         p
-        for p in sorted(_BUNDLE.glob("*.kdp.json"))
+        for p in sorted((_BUNDLE / "artifacts").glob("*.kdp.json"))
         if not _is_helper_pack(p) and not tool.is_supplementary_pack(p.name)
     ]
-    assert paths, _BUNDLE
+    if not paths:
+        pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {_BUNDLE}/artifacts")
     return paths
 
 
@@ -248,6 +251,7 @@ def test_every_reduce_helper_is_keyed_by_the_one_shared_rule():
 def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
     """make_conv_wgrad_aot_config -> generate.py -> --stabilize-ids writes the
     committed KDPs byte for byte."""
+    expected = _kdps()
     instances = _instance_lists(tmp_path / "lists")
     config = tmp_path / "wgrad_aot.yaml"
     argv = ["--output", str(config), "--jobs", str(_JOBS), "--instances"]
@@ -270,10 +274,12 @@ def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
     written = sorted(
         (out / "descriptors/rocKE/gfx950_conv_wgrad_aot").glob("*.kdp.json")
     )
-    assert [p.name for p in written] == [p.name for p in _kdps()]
+    assert [p.name for p in written] == [p.name for p in expected]
     for path in written:
         assert tool.stabilize_ids(path) > 0
-        assert path.read_text() == (_BUNDLE / path.name).read_text(), path.name
+        assert (
+            path.read_text() == (_BUNDLE / "artifacts" / path.name).read_text()
+        ), path.name
 
 
 def test_the_16bit_atomic_knob_marks_exactly_the_packed_atomic_instances():
