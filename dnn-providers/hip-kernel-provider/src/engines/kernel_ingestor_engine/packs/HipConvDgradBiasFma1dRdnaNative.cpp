@@ -42,7 +42,7 @@
  *        (descriptors/hip/conv_dgrad_bias_fma_1d_rdna/): matching, scoring, dispatch, and the
  *        function that registers them.
  *
- * The engine serves a two-node graph on the gfx11 and gfx12 RDNA targets: a 1-D conv_dgrad
+ * The engine serves a two-node graph on the supported RDNA targets: a 1-D conv_dgrad
  * node (rank 3, or rank 4 with a unit H axis) whose virtual output feeds a pointwise ADD with a
  * bias of one value per dx channel, the form a biased transposed convolution (ConvTranspose1d)
  * takes in hipDNN. It runs the 1-D backward-data kernels of `hip_conv_dgrad_fma_1d_rdna`

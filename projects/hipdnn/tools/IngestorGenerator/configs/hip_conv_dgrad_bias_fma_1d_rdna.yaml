@@ -1,6 +1,6 @@
 # Source of truth for the shipped hipkernel:hip_conv_dgrad_bias_fma_1d_rdna catalog: the backward
 # data of a 1-D convolution that is not depthwise (the forward of a ConvTranspose1d) followed by a
-# per-dx-channel bias ADD, for the gfx11 (RDNA3/3.5) and gfx12 (RDNA4) targets. Its variants are
+# per-dx-channel bias ADD, for the listed RDNA targets. Its variants are
 # those of hipkernel:hip_conv_dgrad_fma_1d_rdna built with the bias epilogue (CT_HAS_BIAS) of
 # ../conv_dgrad_fma_1d_rdna/kernels/ConvDgradFma1d.cpp, shared with that bundle. No variant needs
 # a workspace.
@@ -43,7 +43,12 @@ workspace_policy: none
 
 packs:
 - name: hip_conv_dgrad_bias_fma_1d_rdna
-  arch: [gfx1100, gfx1101, gfx1102, gfx1103, gfx1150, gfx1151, gfx1152, gfx1153, gfx1200, gfx1201]
+  arch: [gfx1010, gfx1011, gfx1012, gfx1013,
+         gfx1030, gfx1031, gfx1032, gfx1033, gfx1034, gfx1035, gfx1036,
+         gfx1100, gfx1101, gfx1102, gfx1103,
+         gfx1150, gfx1151, gfx1152, gfx1153, gfx1154,
+         gfx1170, gfx1171, gfx1172,
+         gfx1200, gfx1201]
   kernels:
   - name: hip_conv_dgrad_bias_fma_1d_rdna.f32_ncl_k16_s8_cw4
     kernel_source:
