@@ -76,8 +76,32 @@ captured on. Graphs captured from the same handle, or that share a workspace, mu
 same time as each other or as other work on that handle. Order them on one stream, or give each
 graph that you replay concurrently its own handle and workspace.
 
+A captured graph uses resources that the plan owns (loaded kernel code and constant data) and
+resources of the handle that it was captured on. Keep the plans of the graph, that handle, the
+workspace, and every variant-pack buffer alive until the last replay finishes and the
+``hipGraphExec_t`` is destroyed. If you destroy any of them earlier, the replay is undefined.
+
+The workspace has undefined contents when ``execute()`` starts.
+
 The capture works in ``hipStreamCaptureModeGlobal`` (the PyTorch default),
 ``hipStreamCaptureModeThreadLocal``, and ``hipStreamCaptureModeRelaxed``.
+
+Restored execution plans
+------------------------
+
+Deserialized execution plans follow the same capture and lifetime rules as freshly built plans:
+
+- Deserialize the plan (via ``Graph::deserialize(handle, data)``,
+  ``Graph::deserialize_compiled_plan()``, or
+  ``hipdnnBackendCreateAndDeserializeExecutionPlan_ext()``) **before** calling
+  ``hipStreamBeginCapture()``, never inside a capture. Deserialization loads
+  the saved kernel code objects onto the device.
+- Restored plans for ``SUPPORTS_GRAPH_CAPTURE`` engines are capturable on their first
+  ``execute()`` with no warm-up run required.
+- Do not destroy a restored execution plan while another thread is in a
+  ``hipStreamCaptureModeGlobal`` capture. Destroying a restored plan unloads its owned HIP module
+  via ``hipModuleUnload()``, which can free device allocations and invalidate an active Global-mode
+  capture on another thread (see `Plan build on another thread`_).
 
 Check whether an engine supports capture
 ========================================
@@ -118,15 +142,28 @@ These engines report ``SUPPORTS_GRAPH_CAPTURE``. They were verified on gfx950, u
 - Kernel ingestor engines: ``hipkernel:Gfx950AttentionDense``, ``hipkernel:flydsl_rmsnorm``,
   ``hipkernel:flydsl_rmsnorm_bwd``, ``hipkernel:flydsl_sdpa_cdna``,
   ``hipkernel:flydsl_sdpa_cdna_dualwave``, and ``hipkernel:flydsl_sdpa_cdna_decode``.
-- RDNA kernel ingestor engines, verified on gfx1201 and, except ``hipkernel:flydsl_sdpa_aiw``, on
-  gfx1152 on Windows: ``hipkernel:flydsl_sdpa_rdna``, ``hipkernel:flydsl_sdpa_rdna_decode``,
-  ``hipkernel:flydsl_sdpa_aiw``, ``hipkernel:Gfx1151WmmaAttention``, and
-  ``hipkernel:Gfx1151WmmaAttentionDecode``.
-- SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950) and
-  ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950 and gfx1101).
-- ``HIP_MLOPS_ENGINE``.
+- RDNA kernel ingestor engines, verified on gfx1201, gfx1250 (``hipkernel:flydsl_sdpa_rdna_decode``),
+  and, except ``hipkernel:flydsl_sdpa_aiw``, on gfx1152 on Windows: ``hipkernel:flydsl_sdpa_rdna``,
+  ``hipkernel:flydsl_sdpa_rdna_decode``, ``hipkernel:flydsl_sdpa_aiw``,
+  ``hipkernel:Gfx1151WmmaAttention``, and ``hipkernel:Gfx1151WmmaAttentionDecode``.
+- SDPA backward kernel ingestor engines: ``hipkernel:flydsl_sdpa_bwd_merged`` (gfx950),
+  ``hipkernel:flydsl_sdpa_bwd_split`` (gfx950, gfx1101, and gfx1250), and on gfx1250:
+  ``hipkernel:flydsl_sdpa_bwd_direct`` and ``hipkernel:flydsl_sdpa_bwd_decode``.
+  (``hipkernel:flydsl_sdpa_bwd_selective`` is not yet verified by an external graph-capture lane.)
+- gfx1250 SDPA forward kernel ingestor engines: ``hipkernel:flydsl_sdpa_gfx1250`` and
+  ``hipkernel:flydsl_sdpa_gfx1250_prefill``.
+- Pure-HIP gfx1250 SDPA kernel ingestor engines: ``hipkernel:gfx1250_sdpa_split_kv`` and
+  ``hipkernel:gfx1250_sdpa_grouped_bwd``.
+- HIP MLops kernel ingestor engines, each with its own graph-capture lane, verified on gfx90a:
+  ``hipkernel:ResampleFwd``, ``hipkernel:ResampleBwd``, ``hipkernel:LayernormFwd``,
+  ``hipkernel:LayernormBwd``, ``hipkernel:RmsNormFwd``, ``hipkernel:RmsNormBwd``,
+  ``hipkernel:BatchnormInference``, ``hipkernel:BatchnormTraining``, and
+  ``hipkernel:BatchnormBackward``.
 - ``ASM_SDPA_ENGINE``. The forward pass was verified on gfx950 and the backward pass on gfx942.
-- ``HIPBLASLT_ENGINE``.
+- ``HIPBLASLT_ENGINE``. Its first ``execute()`` loads the kernel code object, which allocates
+  device memory. Capturing that first ``execute()`` succeeds, but it is not allocation-free. A fix
+  is pending a hipBLASLt API that loads the code object of the selected GEMM when the plan is
+  built.
 - ``HIP_FLASH2_ENGINE`` (optional, off by default), verified on gfx942.
 
 The ingestor engines declare the note with the ``supports_graph_capture`` tag in the
@@ -168,6 +205,21 @@ tensors are read by the kernel at replay, so updating the tensors changes the ma
 To avoid a frozen value, use a compile-time constant, or capture the graph again after you change
 the value. See :ref:`pass-by-value-tensors`.
 
+Plan build on another thread
+----------------------------
+
+In ``hipStreamCaptureModeGlobal``, a device allocation, free or synchronization on any thread of
+the process can invalidate a capture that is in progress. Handle creation and destruction on
+another thread can therefore invalidate a Global-mode capture whichever engine you use, because
+a hipDNN handle creates and destroys the handle of every loaded provider, and the MIOpen and
+hipBLASLt provider handles allocate and free device memory. Plan build, applicability queries
+and plan destroy can do so for engines that allocate, free or synchronize there. In particular,
+deserialized kernel-ingestor plans (including ``hipkernel:flydsl_sdpa_bwd_split``,
+``hipkernel:flydsl_sdpa_bwd_direct``, ``hipkernel:flydsl_sdpa_bwd_selective``, and
+``hipkernel:flydsl_sdpa_bwd_decode``) unload their code objects with ``hipModuleUnload`` on destroy.
+Create the handles and build or deserialize the plans before any thread starts a capture, and
+destroy them after the capture ends.
+
 After a failed capture
 ----------------------
 
@@ -198,15 +250,39 @@ seen on weight-gradient convolutions. One run before the capture is then not eno
 free can fall inside the capture. Run the plan more than once before the capture, and wait
 briefly or synchronize the stream between the runs. Or use ``MIOPEN_FIND_MODE=FAST``.
 
-The fused convolution, bias, and activation plans (the fusion API) and the batchnorm inference
-plans were captured on the first execution with no extra setup.
+The 2/3-node fused convolution, bias, and activation plans (``miopenCompileFusionPlan``) can
+allocate and synchronize when they are built, not when they execute. The MIOpen fused builder
+constructs and compiles a fusion plan during the applicability query and again during the plan
+build. With the default fusion find mode (``MIOPEN_FIND_MODE_FUSION=FAST``), MIOpen runs its
+fusion Find fallback in that compile only when no fusion solver applies to the problem that the
+engine builds. The fallback allocates and frees a buffer for each tensor of the plan (weights,
+input, output, and bias when present) and synchronizes before each allocation. Problems for which
+a fusion solver applies do not run it. The applicability query repeats the compile on every
+heuristic query.
+
+The cause is the build stage, not the first execute of a fresh plan, so running the plan before
+the capture does not avoid it. Keep applicability queries and plan builds outside any capture, and
+see `Plan build on another thread`_ for the effect on a capture of another thread. By contrast,
+4/5-node conv-residual-bias-ReLU plans (``MiopenConvFwdBiasResAddActivPlan``) call
+``miopenConvolutionBiasActivationForward`` inside ``execute()``, which performs first-execution
+``FusionPlanDescriptor::Compile`` and lazy CK plugin ``dlopen``; capture succeeds on a cold
+CK-applicable ``FAST`` path, but fails under ``MIOPEN_FIND_MODE_FUSION=NORMAL``/``HYBRID`` or on
+a CK fallback that invokes ``Find`` with temporary device allocations and event synchronization
+(run eagerly before capture or keep ``FAST``). The batchnorm inference plans are not affected and
+were captured on the first execution with no extra setup.
 
 Test an engine with the integration tests
 =========================================
 
-The provider integration tests have an opt-in ``--graph-capture`` flag. With it, each verified
-test captures one more execution of the plan into a hipGraph, replays it, and compares the result
-with the reference. The flag needs a GPU. Each engine in the list above that has a provider test
-lane also has a graph-capture lane, which runs a few quick test cases with the flag in the
-standard, comprehensive and full test tiers. For the full description and the other options,
-see ``dnn-providers/integration-tests/docs/running-tests.md`` in the repository.
+The provider integration tests have two opt-in flags. ``--graph-capture`` makes each verified
+test capture one more execution of the plan into a hipGraph, replay it, and compare the result
+with the reference. ``--graph-capture-first-execute`` captures the first execute of a freshly
+built plan in each stream capture mode (Global, ThreadLocal, Relaxed) and fails the test if free
+device memory changes across the captured ``execute()``. Only this flag measures free device
+memory; the query covers the whole device, so another process on the same GPU can change it.
+Each engine in the list above that has a provider test lane also has a graph-capture lane, which
+runs a few quick test cases with ``--graph-capture`` in the standard, comprehensive and full test
+tiers. Each hip-kernel-provider engine that has a graph-capture lane also has a first-execute
+lane. The ``HIPBLASLT_ENGINE`` has none, because its first ``execute()`` loads its code object.
+Each flag needs a GPU. For the full description and the other options, see
+``dnn-providers/integration-tests/docs/running-tests.md`` in the repository.

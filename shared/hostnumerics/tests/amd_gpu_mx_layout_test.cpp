@@ -7,10 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
 #include <span>
 #include <stdexcept>
 #include <vector>
+
+#include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
 
 using namespace roc::hostnumerics::amd_gpu_layout;
 
@@ -60,6 +61,24 @@ TEST(AmdGpuMxLayoutTutorial, PlanAndCopyGfx950Scales) {
         for (size_t kBlock = 0; kBlock < 3; ++kBlock)
             expected[4 * row + 64 * kBlock] = natural[3 * row + kBlock];
     EXPECT_EQ(physical, expected);
+
+    // If K blocks are stored first, adapt the plan instead of transposing the bytes.
+    const std::vector<uint8_t> blocksFirst{1, 11, 2, 12, 3, 13};
+    EXPECT_EQ(copyScales(blocksFirst, plan.withTransposedInput()), expected);
+}
+
+// With complete 128 x 4 tiles, the first eight bytes come from rows spaced
+// 16 apart. The next tile advances by 128 rows, not by four K blocks.
+TEST(AmdGpuMxLayoutTutorial, CopyWhole128x4Tiles) {
+    constexpr size_t rows = 256, blocks = 8;
+    const auto plan = MxScaleStoragePlan::tile128x4({rows, blocks});
+    const auto natural = numberedScales(rows * blocks);
+    const auto physical = integers(copyScales(natural, plan));
+    ASSERT_EQ(physical.size(), natural.size());
+    for (size_t group = 0; group < 8; ++group)
+        EXPECT_EQ(physical[group], natural[16 * group * blocks]);
+    EXPECT_EQ(physical[512], natural[128 * blocks]);
+    EXPECT_EQ(physical[1024], natural[4]);
 }
 
 // ============================================================================
@@ -101,6 +120,41 @@ TEST(MxScaleStoragePlanTest, RejectsZeroTileWidthAndOverflow) {
     // The natural byte counts fit, but padding overflows.
     EXPECT_THROW(MxScaleStoragePlan::tile32x8({maximum, 1}), std::runtime_error);
     EXPECT_THROW(MxScaleStoragePlan::fastDimensionTiles({maximum / 2, 1}, 4), std::runtime_error);
+}
+
+TEST(MxScaleStoragePlanTest, Tile128x4RequiresWholeTilesEvenForEmptyShapes) {
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({127, 4}), std::invalid_argument);
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({128, 5}), std::invalid_argument);
+    EXPECT_THROW(MxScaleStoragePlan::tile128x4({0, 5}), std::invalid_argument);
+    for (const auto shape : {std::array<size_t, 2>{0, 0}, {0, 4}, {128, 0}})
+        EXPECT_TRUE(
+            copyMxScaleStorageToPhysicalLayout(nullptr, 0, MxScaleStoragePlan::tile128x4(shape))
+                .empty());
+}
+
+TEST(MxScaleStoragePlanTest, TransposingInputPreservesPhysicalOrderAndIsReversible) {
+    for (const auto& plan :
+         {MxScaleStoragePlan::natural({3, 3}), MxScaleStoragePlan::tile32x8({50, 13}),
+          MxScaleStoragePlan::tile128x4({256, 8}), MxScaleStoragePlan::tile128x4({0, 4}),
+          MxScaleStoragePlan::fastDimensionTiles({1, 5}, 4),
+          MxScaleStoragePlan::fastDimensionTiles({7, 0}, 8)}) {
+        const auto [rows, blocks] = plan.naturalShape();
+        SCOPED_TRACE(::testing::PrintToString(plan.naturalShape()));
+        const auto transposed = plan.withTransposedInput();
+        EXPECT_EQ(transposed.naturalShape(), (std::array<size_t, 2>{blocks, rows}));
+        const auto scales = numberedScales(plan.naturalByteCount());
+        std::vector<uint8_t> blocksFirst(scales.size());
+        for (size_t row = 0; row < rows; ++row)
+            for (size_t block = 0; block < blocks; ++block)
+                blocksFirst[block * rows + row] = scales[row * blocks + block];
+        EXPECT_EQ(copyScales(blocksFirst, transposed), copyScales(scales, plan));
+
+        const auto restored = transposed.withTransposedInput();
+        EXPECT_EQ(restored.naturalShape(), plan.naturalShape());
+        EXPECT_EQ(restored.transform().paddedShape(), plan.transform().paddedShape());
+        EXPECT_EQ(restored.transform().reshapedShape(), plan.transform().reshapedShape());
+        EXPECT_EQ(restored.transform().order(), plan.transform().order());
+    }
 }
 
 // ============================================================================
@@ -163,6 +217,29 @@ TEST(MxScaleStorageCopyTest, Gfx950MatchesAiterShuffleWithZeroPadding) {
                     << rows << "x" << cols << " row " << row << " col " << col;
             }
     }
+}
+
+TEST(MxScaleStorageCopyTest, Tile128x4MatchesEveryScaleOffset) {
+    // Three row tiles and six K tiles cross the parallel copy threshold.
+    constexpr size_t rows = 384, blocks = 24;
+    const auto plan = MxScaleStoragePlan::tile128x4({rows, blocks});
+    const auto transposed = plan.withTransposedInput();
+    const auto input = numberedScales(rows * blocks);
+    const auto output = integers(copyScales(input, plan));
+    ASSERT_EQ(output.size(), input.size());
+
+    for (size_t row = 0; row < rows; ++row)
+        for (size_t block = 0; block < blocks; ++block) {
+            const size_t tile = (block / 4) * (rows / 128) + row / 128;
+            const size_t withinTile = (block % 4) * 128 + (row % 16) * 8 + (row % 128) / 16;
+            const size_t offset = tile * 512 + withinTile;
+            const size_t index = row * blocks + block;
+            ASSERT_EQ(plan.transform().physicalIndex(index), offset)
+                << "row " << row << " block " << block;
+            ASSERT_EQ(transposed.transform().physicalIndex(block * rows + row), offset)
+                << "row " << row << " block " << block;
+            ASSERT_EQ(output[offset], input[index]) << "row " << row << " block " << block;
+        }
 }
 
 TEST(MxScaleStorageCopyTest, FastDimensionTilesKeepScaleGroupsContiguous) {

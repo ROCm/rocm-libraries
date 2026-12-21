@@ -152,6 +152,10 @@ class GSU(Component):
     def tailLoopNumIter(self, writer, kernel, loopCounter):
         pass
 
+    def tailLoopNumIterVgprs(self, writer, kernel) -> int:
+        """vgprs tailLoopNumIter checks out (and returns) on top of what the kernel holds when it runs."""
+        return 0
+
     @abc.abstractmethod
     def setupNewTile(self, writer, kernel, tensorParametersA, tensorParametersB, tPM):
         pass
@@ -507,9 +511,11 @@ class GSUOn(GSU):
 
                 tcGR = tc if tc == "Metadata" else (tc + "GR")
 
-                # swizzle: resolve MI dimension to numeric value
+                # TDM swizzle uses the host block size; DTV swizzle uses the MI dimension.
                 mi_dim = 1
-                if tc == "A" and kernel["ProblemType"]["SwizzleTensorA"]:
+                if tP.get("isSwizzledTDM"):
+                    mi_dim = SWIZZLE_BLOCK_ROWS  # host blocks stay 16 rows for a 32-row WMMA too
+                elif tc == "A" and kernel["ProblemType"]["SwizzleTensorA"]:
                     mi_dim = kernel["MatrixInstM"]
                 elif tc == "B" and kernel["ProblemType"]["SwizzleTensorB"]:
                     mi_dim = kernel["MatrixInstN"]
@@ -690,6 +696,10 @@ class GSUOn(GSU):
 
         return module
 
+    def tailLoopNumIterVgprs(self, writer, kernel) -> int:
+        # the scratch pair of the lastWg divide (scalarUInt32DivideAndRemainder)
+        return 2
+
     def tailLoopNumIter(self, writer, kernel, loopCounter):
         module = Module("GSU On tailLoopNumIter")
 
@@ -706,8 +716,9 @@ class GSUOn(GSU):
             module.add(SBranch(gsucLabelEnd.getLabelName()))
             module.add(gsucLabel)
             # calculate the lastWg
-            tmpVgpr = writer.vgprPool.checkOut(2, tag="GSUOn_tailLoopNumIter_tmpVgpr")
-            tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=2)
+            numTmpVgpr = self.tailLoopNumIterVgprs(writer, kernel)
+            tmpVgpr = writer.vgprPool.checkOut(numTmpVgpr, tag="GSUOn_tailLoopNumIter_tmpVgpr")
+            tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=numTmpVgpr)
             module.add(SLShiftRightB32(dst=sgpr(tmpSgpr+1), src=sgpr("SizesSum"), shiftHex=log2(kernel["DepthU"]), \
                                             comment="s%s = s[sgprSizesSum] / %s"%(tmpSgpr+1,kernel["DepthU"])))
             module.add(SAndB32(dst=sgpr(tmpSgpr+2), src0=sgpr("GSU"), src1=writer.gsuMaskHex(kernel), comment="Restore GSU"))

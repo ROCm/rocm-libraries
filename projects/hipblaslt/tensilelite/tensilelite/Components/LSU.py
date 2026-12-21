@@ -79,60 +79,61 @@ class LSUOn(LSU):
         self.LSUelemCoord1PerLSUWave = []
 
         # Check valid LSU/VW combination
-        if len(self.LSUelements[0]) >= kernel["LocalSplitU"]:
-            if kernel["LocalSplitU"] == 4:
-                idxGrp = 1
-                for idxGrp in range(1, len(self.LSUelements[0])//4 + 1):
-                    for i in range(idxGrp):
-                        i0 = i
-                        i1 = i + 1 * idxGrp
-                        i2 = i + 2 * idxGrp
-                        i3 = i + 3 * idxGrp
-                        offset0 = self.LSUelemCoord0[i0] + self.LSUelemCoord1[i0] * kernel["MacroTile0"]
-                        offset1 = self.LSUelemCoord0[i1] + self.LSUelemCoord1[i1] * kernel["MacroTile0"]
-                        offset2 = self.LSUelemCoord0[i2] + self.LSUelemCoord1[i2] * kernel["MacroTile0"]
-                        offset3 = self.LSUelemCoord0[i3] + self.LSUelemCoord1[i3] * kernel["MacroTile0"]
-                        if (offset3 - offset2 == offset2 - offset1) and (offset2 - offset1 == offset1 - offset0):
-                            validOffset0 = self.LSUelemCoord0[i1] - self.LSUelemCoord0[i0]
-                            validOffset1 = self.LSUelemCoord1[i1] - self.LSUelemCoord1[i0]
-                        if self.LSUelemCoord0[i2] - self.LSUelemCoord0[i1] == validOffset0 \
-                            and self.LSUelemCoord0[i3] - self.LSUelemCoord0[i2] == validOffset0 \
-                            and self.LSUelemCoord1[i2] - self.LSUelemCoord1[i1] == validOffset1 \
-                            and self.LSUelemCoord1[i3] - self.LSUelemCoord1[i2] == validOffset1:
-                            validOffset  = offset1 - offset0
-                            break
-                    if validOffset != -1:
-                        break
-                for idx in range(0, len(self.LSUelements[0]), 4*idxGrp):
-                    for idx2 in range(idxGrp):
-                        self.LSUelementsArchIdx[0].append(self.LSUfullVws[0]*(idx + idx2))
-                        self.LSUelementsArchIdx[1].append(self.LSUfullVws[0]*(idx + 1*idxGrp + idx2))
-                        self.LSUelementsArchIdx[2].append(self.LSUfullVws[0]*(idx + 2*idxGrp + idx2))
-                        self.LSUelementsArchIdx[3].append(self.LSUfullVws[0]*(idx + 3*idxGrp + idx2))
-                        self.LSUelementsPerLSUWave.append(self.LSUelements[0][idx + idx2])
-                        self.LSUelemCoord0PerLSUWave.append(self.LSUelemCoord0[idx + idx2])
-                        self.LSUelemCoord1PerLSUWave.append(self.LSUelemCoord1[idx + idx2])
-            elif kernel["LocalSplitU"] == 2:
-                i = 0
-                offset0      = self.LSUelemCoord0[i] + self.LSUelemCoord1[i] * kernel["MacroTile0"]
-                offset1      = self.LSUelemCoord0[i + 1] + self.LSUelemCoord1[i + 1] * kernel["MacroTile0"]
-                validOffset  = offset1 - offset0
-                validOffset0 = self.LSUelemCoord0[i + 1] - self.LSUelemCoord0[i]
-                validOffset1 = self.LSUelemCoord1[i + 1] - self.LSUelemCoord1[i]
-                for idx in range(0, len(self.LSUelements[0]), 2):
-                    self.LSUelementsArchIdx[0].append(self.LSUfullVws[0]*idx)
-                    self.LSUelementsArchIdx[1].append(self.LSUfullVws[0]*(idx+1))
-                    self.LSUelementsPerLSUWave.append(self.LSUelements[0][idx])
-                    self.LSUelemCoord0PerLSUWave.append(self.LSUelemCoord0[idx])
-                    self.LSUelemCoord1PerLSUWave.append(self.LSUelemCoord1[idx])
-            else:
-                assert 0, "No valid LSU offset found."
+        lsu = kernel["LocalSplitU"]
+        numElements = len(self.LSUelements[0])
+        groupInfo = None
+        if numElements >= lsu and lsu in (2, 4):
+            # Elements are split in blocks of lsu*idxGrp: LSU wave k takes [k*idxGrp, (k+1)*idxGrp) of each block
+            # and stores at the LSU wave 0 coord + k*(validOffset0, validOffset1). That offset is applied
+            # uniformly to every element, so it must hold for all groups of all blocks.
+            groupInfo = self.findLSUElementGroup(lsu, self.LSUelemCoord0, self.LSUelemCoord1)
 
-        if validOffset == -1:
-            assert 0, "No valid LSU offset found."
+        if groupInfo is None:
+            # No valid split. Leave it empty (writeReadReduction then takes its numAccVgpr <= 0 exit)
+            # and flag the kernel so it is post-rejected, instead of asserting.
+            writer.states.invalidLSUCode = True
+            validOffset0 = 0
+            validOffset1 = 0
+        else:
+            idxGrp, validOffset0, validOffset1 = groupInfo
+            validOffset = validOffset0 + validOffset1 * kernel["MacroTile0"]
+            for idx in range(0, numElements, lsu*idxGrp):
+                for idx2 in range(idxGrp):
+                    for k in range(lsu):
+                        self.LSUelementsArchIdx[k].append(self.LSUfullVws[0]*(idx + k*idxGrp + idx2))
+                    self.LSUelementsPerLSUWave.append(self.LSUelements[0][idx + idx2])
+                    self.LSUelemCoord0PerLSUWave.append(self.LSUelemCoord0[idx + idx2])
+                    self.LSUelemCoord1PerLSUWave.append(self.LSUelemCoord1[idx + idx2])
+
         self.LSUValidOffset0 = validOffset0
         self.LSUValidOffset1 = validOffset1
         return validOffset
+
+    @staticmethod
+    def findLSUElementGroup(lsu, c0, c1):
+        """Find how to split the store elements across `lsu` LSU waves.
+
+        c0/c1 are the coord0/coord1 of each store element. Returns (idxGrp, offset0, offset1), the
+        smallest group size for which every block of lsu*idxGrp elements has LSU wave k's group at
+        wave 0's group + k*(offset0, offset1), with a non-negative, non-zero offset; or None.
+        """
+        numElements = len(c0)
+        for idxGrp in range(1, numElements // lsu + 1):
+            blockSize = lsu * idxGrp
+            if numElements % blockSize != 0:
+                continue
+            off0 = c0[idxGrp] - c0[0]
+            off1 = c1[idxGrp] - c1[0]
+            # globalWriteIndices only adds non-negative offsets
+            if off0 < 0 or off1 < 0 or (off0 == 0 and off1 == 0):
+                continue
+            if all(c0[b + k*idxGrp + i] - c0[b + i] == k * off0 and \
+                   c1[b + k*idxGrp + i] - c1[b + i] == k * off1 \
+                   for b in range(0, numElements, blockSize) \
+                   for i in range(idxGrp) \
+                   for k in range(1, lsu)):
+                return idxGrp, off0, off1
+        return None
 
     ##############################################################################
     # LocalSplitU: Local Write, Read, and Reduction
@@ -174,7 +175,9 @@ class LSUOn(LSU):
         regsPerStep = int((bytesPerVector+3)//4)
         elementStep = bytesPerVector // bytesPerElem
         numTotalAccVgprLdsReduction = len(self.LSUelements[0])*regsPerStep*(self.LSUfullVws[0]//elementStep)
-        assert (numTotalAccVgprLdsReduction%kernel["LocalSplitU"]) == 0, "AccVgprLdsRedcution % LSU != 0"
+        # An empty split is already flagged invalidLSUCode by splitOutputData; the kernel is post-rejected.
+        if self.LSUelementsPerLSUWave:
+            assert (numTotalAccVgprLdsReduction%kernel["LocalSplitU"]) == 0, "AccVgprLdsRedcution % LSU != 0"
         numTotalAccVgprLdsReduction = numTotalAccVgprLdsReduction // kernel["LocalSplitU"]
         self.accVgprLdsReduction    = writer.vgprPool.checkOutAligned(numTotalAccVgprLdsReduction, 4, "LsuReduction")
         module.add(RegSet("v", "vgprLsuReduction", self.accVgprLdsReduction))
@@ -576,6 +579,8 @@ class LSUOn(LSU):
     ##############################################################################
     def globalWrite(self, writer, kernel, tPA, tPB):
         if not writer.do["PostLoop"]: return ""
+        # The kernel is post-rejected; there is nothing valid to write (the split may be empty).
+        if writer.states.invalidLSUCode: return Module("localSplitUGlobalWrite")
 
         elements_0 = [[] for y in range(2)]
         elements_1 = [[] for y in range(2)]

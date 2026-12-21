@@ -7,20 +7,21 @@ collection counts are a manual `sync.py --check` (about 5 minutes), and runs com
 
 | | |
 |---|---|
-| Source | [ROCm/aotriton](https://github.com/ROCm/aotriton) `main`, `0.15b-8` |
-| Pin | `a09a19361408e25ac515d4fd59970cd249a1b4a6` |
+| Source | [ROCm/aotriton](https://github.com/ROCm/aotriton) `main`, `4285e50f1c` (`2026-12-08`) |
+| Pin | `4285e50f1cd4c76a440d2a6a63cd233ee46a9c13` |
 | Licence | MIT, Copyright (C) 2024-2025 Advanced Micro Devices, Inc. (`vendor/LICENSE`) |
 
 ## Contents
 
 | Vendored path | From AOTriton |
 |---|---|
-| `vendor/modules/flash/tests/**` (28 files, including `adiffs/`) | `modules/flash/tests/**`, except `aotriton_flash.py` |
+| `vendor/modules/flash/tests/**` (29 files, including `adiffs/`) | `modules/flash/tests/**`, except `aotriton_flash.py`, `test_lazy_tensor.py`, and `test_pyaotriton_binding.py` |
 | `vendor/python/pytest-gpu-lease/pytest_gpu_lease/` (3 files) | same path; defines the `gpu_id` fixture |
 | `vendor/LICENSE` | `LICENSE` |
 
 `aotriton_flash.py` is **replaced**: `vendor/` must not contain it, so the shim on `PYTHONPATH`
-cannot be shadowed. `shim/pyaotriton/` stubs the remaining `pyaotriton` imports. Vendored files are
+cannot be shadowed. `test_lazy_tensor.py` and `test_pyaotriton_binding.py` are **excluded**
+(AOTriton-internal `pyaotriton` C++ ABI tests). `shim/pyaotriton/` stubs the remaining `pyaotriton` imports. Vendored files are
 never edited; `adiffs/`, `performance_*`, `triton_*`, `pytest2entry.py` and `test_varlen_translation.cc` (C++,
 not a pytest module) are present but unused. The suite's own knobs that change what it measures
 (calibration, backend pins, `AOTRITON_UT_ARCH`, which narrows head dimensions and sequence lengths
@@ -38,10 +39,10 @@ CRLF conversion makes it report `sha256 differs`). The rule lives outside `vendo
 
 | `FOR_RELEASE` | default collection | `test_forward.py` |
 |---|---|---|
-| 0 | 4,658 | 497,264 |
-| 1 | 185,252 | 177,584 |
-| 2 | 415,652 | 177,584 |
-| 3 | 501,500 | 177,584 |
+| 0 | 4,751 | 497,264 |
+| 1 | 185,345 | 177,584 |
+| 2 | 415,745 | 177,584 |
+| 3 | 501,593 | 177,584 |
 
 ## Refresh
 

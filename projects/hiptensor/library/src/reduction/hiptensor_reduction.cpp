@@ -23,6 +23,7 @@
  * THE SOFTWARE.
  *
  *******************************************************************************/
+#include <algorithm>
 #include <set>
 #include <unordered_set>
 #include <vector>
@@ -31,15 +32,21 @@
 
 #include <hiptensor/hiptensor.h>
 
+#include "api_boundary.hpp"
 #include "backends/ck/ck_backend.hpp"
 #include "backends/common/registry.hpp"
 #include "handle.hpp"
 #include "hip_device.hpp"
 #include "logger.hpp"
 
+#include "ck_tensor_limits.hpp"
+#include "elementwise/elementwise_type_support.hpp"
+#include "reduction_copy.hpp"
+#include "reduction_epilogue.hpp"
 #include "reduction_solution.hpp"
 #include "reduction_solution_instances.hpp"
 #include "reduction_solution_registry.hpp"
+#include "reduction_type_support.hpp"
 
 #include "hiptensor_options.hpp"
 #include "plancache_autotune.hpp"
@@ -49,6 +56,22 @@ using namespace ck::tensor_operation::device;
 
 namespace
 {
+    // Whether the scaling factor `scale`, of the compute type `typeCompute`, is zero. A compute
+    // type the reductions don't take reads as nonzero; it is reported as not supported.
+    bool isZeroScale(void const* scale, hiptensorComputeDescriptor_t typeCompute)
+    {
+        switch(typeCompute)
+        {
+        case HIPTENSOR_COMPUTE_DESC_16F:
+        case HIPTENSOR_COMPUTE_DESC_16BF:
+        case HIPTENSOR_COMPUTE_DESC_32F:
+        case HIPTENSOR_COMPUTE_DESC_64F:
+            return hiptensor::readVal<double>(scale, typeCompute) == 0.0;
+        default:
+            return false;
+        }
+    }
+
     hiptensorStatus_t checkReductionInputData(const hiptensorHandle_t           handle,
                                               const void*                       alpha,
                                               const void*                       A,
@@ -74,11 +97,22 @@ namespace
         hiptensorStatus_t checkResult = HIPTENSOR_STATUS_SUCCESS;
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, handle);
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, alpha);
-        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, A);
+        // A is not read when alpha is 0, nor C when beta is 0: either may then be nullptr.
+        if(alpha == nullptr || !isZeroScale(alpha, typeCompute))
+        {
+            CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, A);
+        }
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descA);
-        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, modeA);
+        if(descA != nullptr)
+        {
+            // modeA is nullptr if A has rank 0
+            CheckApiModes(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descA, modeA);
+        }
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, beta);
-        CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, C);
+        if(beta == nullptr || !isZeroScale(beta, typeCompute))
+        {
+            CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, C);
+        }
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descC);
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, D);
         CheckApiParams(checkResult, *logger, HIPTENSOR_STATUS_NOT_INITIALIZED, descD);
@@ -101,24 +135,8 @@ namespace
             return checkResult;
         }
 
-        const hiptensor::Hash            hashGenerator;
-        const std::unordered_set<size_t> supportedTypes = {
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_16F),
-            hashGenerator(
-                HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_R_16F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_16BF),
-            hashGenerator(
-                HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_R_16BF, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_R_32F, HIPTENSOR_COMPUTE_DESC_32F),
-            hashGenerator(
-                HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_R_64F, HIPTENSOR_COMPUTE_DESC_64F),
-        };
-
-        if(supportedTypes.find(hashGenerator(descA->mType, descC->mType, descD->mType, typeCompute))
-           == supportedTypes.end())
+        if(!hiptensor::isSupportedReductionTypeCombination(
+               descA->mType, descC->mType, descD->mType, typeCompute))
         {
             auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
             snprintf(msg,
@@ -156,6 +174,88 @@ namespace
 
         return HIPTENSOR_STATUS_SUCCESS;
     }
+
+    // The strides of `desc`, whose modes are `modes`, along the modes `outModes` of an output
+    // with extents `outLengths`. False when `desc` lacks one of the modes or has another extent
+    // along it.
+    bool stridesAlongModes(hiptensorTensorDescriptor const& desc,
+                           int32_t const*                   modes,
+                           std::vector<int32_t> const&      outModes,
+                           std::vector<std::size_t> const&  outLengths,
+                           std::vector<std::size_t>&        strides)
+    {
+        auto const rank = desc.mLengths.size();
+        strides.clear();
+        for(std::size_t i = 0; i < outModes.size(); i++)
+        {
+            auto const pos = static_cast<std::size_t>(
+                std::distance(modes, std::find(modes, modes + rank, outModes[i])));
+            if(pos == rank || i >= outLengths.size() || desc.mLengths[pos] != outLengths[i])
+            {
+                return false;
+            }
+            strides.push_back(desc.mStrides[pos]);
+        }
+        return true;
+    }
+}
+
+// Checks, when a reduction plan is created (or its workspace estimated), that the CK path can run
+// it. A reduction whose output keeps every mode of A runs on the reduction epilogue kernel, which
+// addresses outputs of at most hiptensor::kReductionEpilogueMaxRank modes.
+hiptensorStatus_t reductionKeepAllModesCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                                 char const*                          apiFuncName)
+{
+    using hiptensor::Logger;
+    auto& logger = Logger::instance();
+    char  msg[256];
+
+    if(desc == nullptr || desc->mDescA == nullptr || desc->mDescC == nullptr
+       || desc->mDescD == nullptr)
+    {
+        auto errorCode = HIPTENSOR_STATUS_NOT_INITIALIZED;
+        snprintf(msg,
+                 sizeof(msg),
+                 "Initialization Error : the reduction or one of its tensors is nullptr (%s)",
+                 hiptensorGetErrorString(errorCode));
+        logger->logError(apiFuncName, msg);
+        return errorCode;
+    }
+
+    auto const rankA = desc->mDescA->mLengths.size();
+    auto const rankD = desc->mDescD->mLengths.size();
+    if(rankA != rankD)
+    {
+        return HIPTENSOR_STATUS_SUCCESS;
+    }
+
+    if(!hiptensor::isSupportedReductionTypeCombination(
+           desc->mDescA->mType, desc->mDescC->mType, desc->mDescD->mType, desc->mDescCompute))
+    {
+        auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
+        snprintf(msg,
+                 sizeof(msg),
+                 "The combination of data types of A, C and D and compute type is not supported "
+                 "(%s)",
+                 hiptensorGetErrorString(errorCode));
+        logger->logError(apiFuncName, msg);
+        return errorCode;
+    }
+
+    if(rankD > hiptensor::kReductionEpilogueMaxRank)
+    {
+        auto errorCode = HIPTENSOR_STATUS_NOT_SUPPORTED;
+        snprintf(msg,
+                 sizeof(msg),
+                 "A reduction whose output keeps all %zu modes of A is supported up to rank %zu "
+                 "(%s)",
+                 rankD,
+                 hiptensor::kReductionEpilogueMaxRank,
+                 hiptensorGetErrorString(errorCode));
+        logger->logError(apiFuncName, msg);
+        return errorCode;
+    }
+    return HIPTENSOR_STATUS_SUCCESS;
 }
 
 hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
@@ -168,6 +268,7 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                   void*                   workspace,
                                   uint64_t                workspaceSize,
                                   hipStream_t             stream)
+try
 {
     hiptensor::backend::LaunchConfig cfg;
     cfg.stream = stream;
@@ -197,6 +298,10 @@ hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                            workspace,
                                            workspaceSize,
                                            cfg);
+}
+catch(...)
+{
+    return hiptensor::statusFromException("hiptensorReduce");
 }
 
 hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            handle,
@@ -277,14 +382,151 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
         return errorCode;
     }
 
-    if(descA->mLengths.size() == descD->mLengths.size())
+    auto const alphaValue = hiptensor::readVal<double>(alpha, typeCompute);
+    auto const betaValue  = hiptensor::readVal<double>(beta, typeCompute);
+    // A is not read when alpha is 0, nor C when beta is 0, so a NaN or Inf in either, or one its
+    // operator produces, does not reach D.
+    auto const readsA = alphaValue != 0.0;
+    auto const readsC = betaValue != 0.0;
+
+    auto const keepsEveryMode = descA->mLengths.size() == descD->mLengths.size();
+    if(keepsEveryMode || !readsA)
     {
-        // Composable Kernels (CK) does not handle reductions where the input and
-        // output tensors maintain the same rank. For those scenarios, employ
-        // elementwise binary operations. hiptensorCreatePlan already set the
-        // plan's operation to HIPTENSOR_OP_ADD, so that executions sharing the
-        // plan only read it.
-        return elementwiseBinary(handle, plan, alpha, A, beta, C, D, cfg);
+        // When the output keeps every mode of A there is nothing to reduce, and when alpha is 0
+        // A is not read; either way opReduce does not apply: D = alpha * opA(A) + beta * opC(C),
+        // element by element, along D's modes.
+        std::vector<int32_t> const modesD(modeD, modeD + descD->mLengths.size());
+        std::vector<std::size_t>   stridesA;
+        std::vector<std::size_t>   stridesC;
+        if((keepsEveryMode && !stridesAlongModes(*descA, modeA, modesD, descD->mLengths, stridesA))
+           || !stridesAlongModes(*descC, modeC, modesD, descD->mLengths, stridesC))
+        {
+            auto errorCode = HIPTENSOR_STATUS_INVALID_VALUE;
+            snprintf(msg,
+                     sizeof(msg),
+                     "Invalid Argument Error : A and C must carry every mode of D with D's "
+                     "extents (%s)",
+                     hiptensorGetErrorString(errorCode));
+            logger->logError("hiptensorReduce", msg);
+            return errorCode;
+        }
+
+        // The elementwise binary kernels compute D = alpha * opA(A) + beta * opC(C) for ranks 2
+        // to 6, faster than the epilogue when the output's modes are not in A's order. They read
+        // both inputs, so the epilogue computes the reductions with a zero scale (it doesn't read
+        // the input the scale multiplies), those of other ranks, and those the elementwise
+        // kernels don't serve: types they don't take, and f64 tensors beyond their limit for
+        // inputs laid out differently from the output (see ck_tensor_limits.hpp).
+        auto const rank = descD->mLengths.size();
+        if(keepsEveryMode && rank >= 2 && rank <= 6 && readsA && readsC
+           && hiptensor::isSupportedElementwiseTypeCombination(
+               {descA->mType, descC->mType, descD->mType}, opDes->mScalarType))
+        {
+            // The operation as the elementwise kernels run it: the inputs are added. The plan's
+            // own descriptor keeps opReduce.
+            hiptensorOperationDescriptor elementwiseOp = *opDes;
+            elementwiseOp.mOpAC                        = HIPTENSOR_OP_ADD;
+
+            auto limitsOp           = elementwiseOp;
+            limitsOp.mOperationType = HIPTENSOR_ELEMENTWISE_BINARY;
+            if(!hiptensor::exceedsCkTensorLimits(limitsOp))
+            {
+                hiptensorPlan elementwisePlan{};
+                elementwisePlan.mRequiredWorkspace = plan->mRequiredWorkspace;
+                elementwisePlan.mOpDesc            = &elementwiseOp;
+                elementwisePlan.mPref              = plan->mPref;
+                return elementwiseBinary(handle, &elementwisePlan, alpha, A, beta, C, D, cfg);
+            }
+        }
+
+        auto const launch = [&]() {
+            return hiptensor::reductionEpilogue(descD->mType,
+                                                descD->mLengths,
+                                                descD->mStrides,
+                                                D,
+                                                stridesA,
+                                                A,
+                                                opA,
+                                                alphaValue,
+                                                stridesC,
+                                                C,
+                                                opC,
+                                                betaValue,
+                                                stream);
+        };
+
+        // With LOG_LEVEL_PERF_TRACE, the launch is timed once: running it again would read a D
+        // that it already wrote when C is D.
+        hiptensorStatus_t errorCode = HIPTENSOR_STATUS_SUCCESS;
+        bool              timed     = false;
+        float             timeMs    = 0.0f;
+        if(logger->getLogMask() & HIPTENSOR_LOG_LEVEL_PERF_TRACE)
+        {
+            hipEvent_t start = nullptr;
+            hipEvent_t stop  = nullptr;
+            timed = hipEventCreate(&start) == hipSuccess && hipEventCreate(&stop) == hipSuccess
+                    && hipEventRecord(start, stream) == hipSuccess;
+            if(!timed)
+            {
+                // The launch reports the last HIP error: not that of the timer.
+                hiptensor::clearHipError();
+            }
+            errorCode = launch();
+            timed     = timed && errorCode == HIPTENSOR_STATUS_SUCCESS
+                    && hipEventRecord(stop, stream) == hipSuccess
+                    && hipEventSynchronize(stop) == hipSuccess
+                    && hipEventElapsedTime(&timeMs, start, stop) == hipSuccess;
+            if(!timed)
+            {
+                // The trace is skipped; the reduction's own status is reported.
+                hiptensor::clearHipError();
+            }
+            if(start != nullptr)
+            {
+                static_cast<void>(hipEventDestroy(start));
+            }
+            if(stop != nullptr)
+            {
+                static_cast<void>(hipEventDestroy(stop));
+            }
+        }
+        else
+        {
+            errorCode = launch();
+        }
+
+        if(errorCode != HIPTENSOR_STATUS_SUCCESS)
+        {
+            snprintf(msg,
+                     sizeof(msg),
+                     "The reduction epilogue failed (%s)",
+                     hiptensorGetErrorString(errorCode));
+            logger->logError("hiptensorReduce", msg);
+            return errorCode;
+        }
+
+        if(timed)
+        {
+            // D = alpha * opA(A) + beta * opC(C): a multiplication per tensor read, and an
+            // addition when both A and C are read, per element.
+            auto const elements = hiptensor::elementsFromLengths(descD->mLengths);
+            auto const reads    = std::size_t(readsA) + std::size_t(readsC);
+            auto const bytes
+                = elements * (reads + 1u) * hiptensor::hiptensorDataTypeSize(descD->mType);
+            auto const flops = (reads + std::size_t(readsA && readsC)) * elements;
+            // A launch too short for the timer reports no rate.
+            auto const perMs = timeMs > 0.0f ? 1.0f / timeMs : 0.0f;
+            snprintf(msg,
+                     sizeof(msg),
+                     "KernelId: %zu KernelName: %s, %0.3f ms, %0.3f TFlops/s, %0.3f GB/s",
+                     std::size_t(0),
+                     "reduction_epilogue",
+                     timeMs,
+                     static_cast<float>(flops) / static_cast<float>(1.E9) * perMs,
+                     static_cast<float>(bytes) / static_cast<float>(1.E6) * perMs);
+            logger->logPerformanceTrace("hiptensorReduce", msg);
+        }
+        return HIPTENSOR_STATUS_SUCCESS;
     }
 
     auto& instances = hiptensor::ReductionSolutionInstances::instance();
@@ -304,12 +546,7 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
     auto ADataType    = descA->mType;
     auto DDataType    = descD->mType;
 
-    auto internalTypeCompute = typeCompute;
-    if(typeCompute == HIPTENSOR_COMPUTE_DESC_16F || typeCompute == HIPTENSOR_COMPUTE_DESC_16BF)
-    {
-        // CK does not support f16 or bf16 as compute type
-        internalTypeCompute = HIPTENSOR_COMPUTE_DESC_32F;
-    }
+    auto internalTypeCompute = hiptensor::reductionKernelComputeType(typeCompute);
 
     auto trial = autotuneMgr->setAutotune<hiptensor::ReductionSolution>(
         hiptensor::AutotuneOps::Autotune_Redution, handle, plan);
@@ -343,17 +580,6 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
 
         for(auto [_, pSolution] : solutionQ.solutions())
             solutions.push_back(pSolution);
-    }
-
-    double alphaValue;
-    if(alpha != nullptr)
-    {
-        alphaValue = hiptensor::readVal<double>(alpha, typeCompute);
-    }
-    double betaValue;
-    if(beta != nullptr)
-    {
-        betaValue = hiptensor::readVal<double>(beta, typeCompute);
     }
 
     // CK requires all the modes of the reduced tensors (C/D) to be sorted according to the
@@ -397,16 +623,18 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
         return sortStatus;
     }
 
-    if(C && C != D)
+    if(readsC && C != D)
     {
         // CK API can only process $D = alpha * reduce(A) + beta * D$
-        // Need to copy C to D if C != D, on the caller's stream so that the kernel reads it
-        auto hipStatus = hipMemcpyAsync(D,
-                                        C,
-                                        hiptensor::elementsFromLengths(descC->mLengths)
-                                            * hiptensor::hiptensorDataTypeSize(descC->mType),
-                                        hipMemcpyDeviceToDevice,
-                                        stream);
+        // Need to copy C to D if C != D, on the caller's stream so that the kernel reads it.
+        // C and D have the same strides; only their elements are copied. With beta 0 the kernels
+        // don't read D, so C is not copied.
+        auto hipStatus = hiptensor::copyTensor(D,
+                                               C,
+                                               descC->mLengths,
+                                               descC->mStrides,
+                                               hiptensor::hiptensorDataTypeSize(descC->mType),
+                                               stream);
         if(hipStatus != hipSuccess)
         {
             hiptensor::clearHipError();
