@@ -240,6 +240,54 @@ _CONFIGS = [
         (3, 3, 1, 1, "fp16", -1),
         dict(tile_h=32, tile_w=32, rows=1, vec=4, planes=4, dot2=True, mfma=True),
     ),
+    # 40: fp16 3x3 s2 p1, dot2, 8 x 16 tiles (vec 8): the stride-2 pymod / pyfloordiv window.
+    (
+        "dgrad",
+        (3, 3, 2, 1, "fp16", -1),
+        dict(tile_h=8, tile_w=16, rows=2, vec=8, planes=8, dot2=True),
+    ),
+    # 41: bf16 5x5 s2 p2, dot2, 8 x 16 tiles (vec 8).
+    (
+        "dgrad",
+        (5, 5, 2, 2, "bf16", -1),
+        dict(tile_h=8, tile_w=16, rows=2, vec=8, planes=8, dot2=True),
+    ),
+    # 42: fp16 3x3 s1 p1 / column pad 0, dot2.
+    (
+        "fwd",
+        (3, 3, 1, 1, "fp16", 0),
+        dict(tile_h=8, tile_w=8, rows=1, vec=4, planes=4, dot2=True),
+    ),
+    # 43: fp16 3x3 s1 p1 / column pad 0, Toeplitz MFMA.
+    (
+        "fwd",
+        (3, 3, 1, 1, "fp16", 0),
+        dict(tile_h=16, tile_w=16, rows=1, vec=4, planes=4, mfma=True),
+    ),
+    # 44: bf16 3x3 s1 p1 / column pad 0, Toeplitz MFMA.
+    (
+        "dgrad",
+        (3, 3, 1, 1, "bf16", 0),
+        dict(tile_h=16, tile_w=16, rows=1, vec=4, planes=4, mfma=True),
+    ),
+    # 45: fp16 3x3 s1 p1 / column pad 2, dot2.
+    (
+        "dgrad",
+        (3, 3, 1, 1, "fp16", 2),
+        dict(tile_h=8, tile_w=8, rows=1, vec=4, planes=4, dot2=True),
+    ),
+    # 46: rejected by both engines: dot2 tile origin advancing by 12 columns.
+    (
+        "fwd",
+        (3, 3, 1, 1, "fp16", -1),
+        dict(tile_h=16, tile_w=12, rows=1, vec=4, planes=4, dot2=True),
+    ),
+    # 47: rejected by both engines: dot2 dgrad at stride 2 with a thread column step of 2.
+    (
+        "dgrad",
+        (3, 3, 2, 1, "fp16", -1),
+        dict(tile_h=8, tile_w=16, rows=1, vec=4, planes=4, dot2=True),
+    ),
 ]
 
 

@@ -1132,7 +1132,6 @@ void build_dot2_body(Em& e,
     };
     const rocke_type_t* WV = rocke_vector_type(b, rocke_i32(), RW / 2);
     Row prev;
-    bool have_prev = false;
     LoneMap pending;
     for(int lrow = 0; lrow < g.thread_rows; ++lrow)
     {
@@ -1260,9 +1259,7 @@ void build_dot2_body(Em& e,
         }
         pending = new_pending;
         prev = cur;
-        have_prev = true;
     }
-    (void)have_prev;
     for(const auto& kv : pending.items)
     {
         int i = kv.first.first, jx = kv.first.second;

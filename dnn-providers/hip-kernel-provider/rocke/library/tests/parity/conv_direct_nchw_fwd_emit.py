@@ -2108,6 +2108,49 @@ _CONFIGS = [
         load_spread=4,
         pin_prefetch=True,
     ),
+    # 120: rejected by both engines: w_kcyx with smallk.
+    dict(
+        P=dict(
+            N=1,
+            H=16,
+            W=16,
+            groups=1,
+            cpg=64,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        w_kcyx=True,
+        smallk=True,
+    ),
+    # 121: rejected by both engines: w_kcyx with w_flip and persist.
+    dict(
+        P=dict(
+            N=1,
+            H=16,
+            W=16,
+            groups=1,
+            cpg=64,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        w_kcyx=True,
+        w_flip=True,
+        persist=1,
+    ),
 ]
 
 

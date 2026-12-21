@@ -512,8 +512,7 @@ inline WeightStaging weightStaging(const FwdPlan& plan, const Problem& p)
         return staging;
     }
     const auto taps = p.kh * p.kw;
-    // A filter of one channel per group is KRSC already (as in the dgrad's rule).
-    staging.transpose = taps > 1 && p.cpg() > 1;
+    staging.transpose = taps > 1;
     staging.pad = p.cpg() % plan.weightCAlign != 0;
     if(!staging.transpose && !staging.pad)
     {
