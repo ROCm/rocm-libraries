@@ -26,6 +26,7 @@ sys.path.insert(0, str(_TOOLS))
 import launch_surface  # noqa: E402
 from catalog_fingerprint import catalog_fingerprint  # noqa: E402
 import make_conv_aot_config as tool  # noqa: E402
+from tests.helpers import is_native_nchw_pack, native_nchw_packs  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
@@ -67,9 +68,9 @@ _BUNDLES = {
 #: The architecture of each bundle's engine.
 _BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
 #: Per bundle, the native NCHW packs (make_conv_nchw_native_kdp.py) it ships, as
-#: ``<slug>_nchw_native_<suffix>.kdp.json``, counted whether they are committed beside
-#: it or DVC-tracked under its artifacts/ (the gfx950 ones). Stated here, not read from the
-#: bundle under test, so a dropped or stray native pack fails.
+#: ``<slug>_nchw_native_<suffix>.kdp.json``, DVC-tracked under its artifacts/ (none is
+#: committed beside it). Stated here, not read from the bundle under test, so a dropped
+#: or stray native pack fails.
 _NATIVE_NCHW_PACKS = {
     "product": [
         f"{kind}{dtype}"
@@ -152,7 +153,7 @@ def _catalog_kdps(folder: Path) -> list[Path]:
     """``folder``'s AOT catalog shards: its KDPs less the native NCHW packs
     (make_conv_nchw_native_kdp.py), which share artifacts/ but are not catalog
     instances."""
-    return [path for path in _kdps(folder) if "_nchw_native" not in path.name]
+    return [path for path in _kdps(folder) if not is_native_nchw_pack(path)]
 
 
 @pytest.fixture
@@ -242,6 +243,11 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         for path in folder.iterdir()
         if path.is_file() and path.suffix != ".dvc" and path.name != ".gitignore"
     ]
+    # The native NCHW packs are DVC content: under artifacts/, never beside it.
+    assert not [path.name for path in files if is_native_nchw_pack(path)]
+    assert {path.name for path in native_nchw_packs(folder)} == {
+        f"{slug}_nchw_native_{suffix}.kdp.json" for suffix in _NATIVE_NCHW_PACKS[name]
+    }
     files += [path for path in kdps if path.parent != folder]
     names = sorted(path.name for path in files)
     shards = {tool.shard_name(spec, sharding) for spec in specs}
@@ -280,8 +286,7 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         + ["kernel_dtype_matches_graph.umd.json"]
         + dispatches
         + transposes
-        # The native NCHW packs (make_conv_nchw_native_kdp.py), beside them or under
-        # artifacts/ (``files`` holds both).
+        # The native NCHW packs (make_conv_nchw_native_kdp.py), under artifacts/.
         + [
             f"{slug}_nchw_native_{suffix}.kdp.json"
             for suffix in _NATIVE_NCHW_PACKS[name]

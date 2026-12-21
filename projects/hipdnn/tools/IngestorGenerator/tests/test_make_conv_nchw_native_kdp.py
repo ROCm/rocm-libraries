@@ -26,6 +26,7 @@ sys.path.insert(0, str(_TOOLS))
 import conv_aot_common  # noqa: E402
 import launch_surface  # noqa: E402
 import make_conv_nchw_native_kdp as tool  # noqa: E402
+from tests.helpers import native_nchw_packs  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
 _ROCKE = _REPO / "dnn-providers" / "hip-kernel-provider" / "rocke"
@@ -599,7 +600,7 @@ def test_the_gfx942_packs_regenerate_from_their_labels(
     """The committed packs are what the tool writes for their own labels: gfx942
     labels, stamped and probed for gfx942."""
     shipped = _DESCRIPTORS / slug
-    packs = sorted((shipped / "artifacts").glob(f"{slug}_nchw_native*.kdp.json"))
+    packs = native_nchw_packs(shipped)
     assert packs
     labels = sorted(
         kernel["metadata"]["instance_id"]
@@ -638,10 +639,11 @@ def test_the_builder_packages_a_label_for_its_own_arch_only():
     """A gfx942 native label packages for gfx942; gfx950 refuses it (its label
     names another arch) and an arch without native instances refuses it."""
     native = _native_builder()
-    pack = (
-        _DESCRIPTORS
-        / "gfx942_conv_fwd_aot/artifacts/gfx942_conv_fwd_aot_nchw_native_fp16.kdp.json"
-    )
+    (pack,) = [
+        path
+        for path in native_nchw_packs(_DESCRIPTORS / "gfx942_conv_fwd_aot")
+        if path.name == "gfx942_conv_fwd_aot_nchw_native_fp16.kdp.json"
+    ]
     label = json.loads(pack.read_text())["kernelDescriptors"][0]["metadata"][
         "instance_id"
     ]

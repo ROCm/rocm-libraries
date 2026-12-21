@@ -33,6 +33,7 @@ sys.path.insert(0, str(_TOOLS))
 import enumerate_conv_dgrad_aot_instances as enumerate_tool  # noqa: E402
 from catalog_fingerprint import kdp_files_fingerprint  # noqa: E402
 import launch_surface  # noqa: E402
+from tests.helpers import is_native_nchw_pack, native_nchw_packs  # noqa: E402
 import conv_aot_common  # noqa: E402
 import make_conv_dgrad_aot_config as tool  # noqa: E402
 
@@ -81,9 +82,8 @@ _IMPLICIT_PER_DTYPE = {"gfx942": 128, "gfx950": 141, "gfx1250": 25}
 #: weight-transform helpers of their own shard.
 _MFMA_HELPERS = {"gfx942": True, "gfx950": True, "gfx1250": False}
 #: Per engine, the native NCHW packs (make_conv_nchw_native_kdp.py) its bundle ships,
-#: as ``<slug>_nchw_native_<suffix>.kdp.json``, counted whether they are committed
-#: beside the bundle or DVC-tracked under its artifacts/ (the tool writes them there;
-#: the gfx950 ones live there, the gfx942 ones are still committed), and whether the split-C
+#: as ``<slug>_nchw_native_<suffix>.kdp.json``, DVC-tracked under its artifacts/ (the
+#: tool writes them there; none is committed beside the bundle), and whether the split-C
 #: dispatch their split-C pack launches through (``<slug>_nchw_split_c.udd.json``)
 #: ships with them. Stated here, not read from the bundle under test, so a dropped or
 #: stray native pack fails.
@@ -165,7 +165,7 @@ def catalog_kdps(arch):
     return sorted(
         kdp
         for kdp in (shipped_dir(arch) / "artifacts").glob("*.kdp.json")
-        if "_nchw_native" not in kdp.name
+        if not is_native_nchw_pack(kdp)
     )
 
 
@@ -317,12 +317,9 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
         for path in folder.iterdir()
         if path.name not in ("artifacts", "heuristics")
     ]
-    # The native NCHW packs count from either place, but each lives in one only.
-    native_names = [
-        path.name
-        for path in (folder / "artifacts").glob(f"{slug(arch)}_nchw_native_*.kdp.json")
-    ]
-    assert not set(top_level_names) & set(native_names)
+    # The native NCHW packs are DVC content: under artifacts/, never beside it.
+    assert not [name for name in top_level_names if is_native_nchw_pack(Path(name))]
+    native_names = [path.name for path in native_nchw_packs(folder)]
     names = sorted(top_level_names + native_names)
     shards = {tool.shard_name(spec) for spec in specs}
     assert shards == {
@@ -356,8 +353,7 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
             if arch == "gfx950"
             else []
         )
-        # The native NCHW packs (make_conv_nchw_native_kdp.py), beside them or under
-        # artifacts/, with the split-C dispatch their split-C packs launch through.
+        # The native NCHW packs (make_conv_nchw_native_kdp.py), under artifacts/, with the split-C dispatch their split-C packs launch through.
         + [
             f"{slug(arch)}_nchw_native_{suffix}.kdp.json"
             for suffix in _NATIVE_NCHW_PACKS[arch][0]
