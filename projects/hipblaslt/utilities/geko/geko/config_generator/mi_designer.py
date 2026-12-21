@@ -146,7 +146,7 @@ class MIDesign:
       return base, base
 
   @staticmethod
-  def physical_score(
+  def geometry_cost(
       m: int,
       n: int,
       batch: int,
@@ -161,30 +161,55 @@ class MIDesign:
       a_bytes: float = 2.0,
       b_bytes: float = 2.0,
   ) -> float:
-      """Lower-is-better geometry score for emitted MI ranking (SK and DP).
+      """Rank MI geometry by grid fill, reuse and split costs, not predicted latency.
 
-      Pass actual emitted ``gsu`` for DP or ``GSU_PER_MI`` StreamK; leave
-      ``gsu=None`` for ordinary StreamK where proxy GSU is not emitted.
+      Lower is better. Pass the emitted GSU for DP or GSU_PER_MI; ordinary
+      StreamK discards proxy GSU and estimates parallelism from K instead.
       """
-      tm, tn = m / float(mt0), n / float(mt1)
-      gm, gn = math.ceil(tm), math.ceil(tn)
-      t = gm * gn * batch / cus
-      pad = 1.0 / ((tm / gm) * (tn / gn))
-      k_eff = max(1.0, float(k))
-      real = gsu is not None
-      s = float(gsu) if real else (min(1.0 / t, max(1.0, k_eff / 1024.0)) if t < 1.0 else 1.0)
-      u = t * s
-      ab = (mt0 * a_bytes + mt1 * b_bytes) / (mt0 * mt1)
-      work = pad / min(1.0, u) * (1.0 + 32.0 * ab)
-      kfrac = min(1.0, 1024.0 / k_eff)
-      serial = (s - 1.0) * min(k_eff, 1024.0) / k_eff
-      pressure = 0.25 * max(0.0, mt0 * mt1 / (16384.0 * waves) - 1.0)
-      local = pad * (lsu - 1) * kfrac
-      if real:
-          tail = 1.0 - u / math.ceil(u) if u > 1.0 else 0.0
-          return work * (s + serial) + pressure + 2.0 * tail + local
-      tail = (math.ceil(t) / t - 1.0) * kfrac if t > 1.0 else 0.0
-      return work * (1.0 + serial) + pressure + 2.0 * tail + local
+      # Heuristic scales, not hardware limits.
+      K_SPLIT_SCALE = 1024.0  # Longer K amortizes split and reduction costs.
+      OUTPUTS_PER_WAVE = 16384.0  # Soft threshold for accumulator pressure.
+      OPERAND_WEIGHT = 32.0
+      PRESSURE_WEIGHT = 0.25
+      TAIL_WEIGHT = 2.0
+
+      tiles_m, tiles_n = m / float(mt0), n / float(mt1)
+      grid_m, grid_n = math.ceil(tiles_m), math.ceil(tiles_n)
+      tiles_per_cu = grid_m * grid_n * batch / cus
+      padding_factor = 1.0 / ((tiles_m / grid_m) * (tiles_n / grid_n))
+      effective_k = max(1.0, float(k))
+      emits_gsu = gsu is not None
+      if emits_gsu:
+          split_factor = float(gsu)
+      elif tiles_per_cu < 1.0:
+          split_factor = min(1.0 / tiles_per_cu, max(1.0, effective_k / K_SPLIT_SCALE))
+      else:
+          split_factor = 1.0
+
+      effective_tiles_per_cu = tiles_per_cu * split_factor
+      operand_bytes_per_output = (mt0 * a_bytes + mt1 * b_bytes) / (mt0 * mt1)
+      base_cost = padding_factor / min(1.0, effective_tiles_per_cu) * (
+          1.0 + OPERAND_WEIGHT * operand_bytes_per_output
+      )
+      short_k_factor = min(1.0, K_SPLIT_SCALE / effective_k)
+      split_overhead = (split_factor - 1.0) * min(effective_k, K_SPLIT_SCALE) / effective_k
+      accumulator_penalty = PRESSURE_WEIGHT * max(0.0, mt0 * mt1 / (OUTPUTS_PER_WAVE * waves) - 1.0)
+      local_reduction_penalty = padding_factor * (lsu - 1) * short_k_factor
+
+      if emits_gsu:
+          tail_penalty = (
+              1.0 - effective_tiles_per_cu / math.ceil(effective_tiles_per_cu)
+              if effective_tiles_per_cu > 1.0 else 0.0
+          )
+      else:
+          tail_penalty = (
+              (math.ceil(tiles_per_cu) / tiles_per_cu - 1.0) * short_k_factor
+              if tiles_per_cu > 1.0 else 0.0
+          )
+      # Only emitted splits replicate the output grid.
+      replicas = split_factor if emits_gsu else 1.0
+      return (base_cost * (replicas + split_overhead) + accumulator_penalty
+              + TAIL_WEIGHT * tail_penalty + local_reduction_penalty)
 
   @staticmethod
   def calculate_mfma_parameters(MI: MFMA, waveFrontSize: int = 64) -> MFMAParameters:
@@ -289,7 +314,7 @@ class MIDesign:
       return valid_mfmas, smallest_M_in_MFMA, smallest_N_in_MFMA
 
   @staticmethod
-  def _fits_narrow_grid(size: Sequence[int], mt0: int, mt1: int, cus: int) -> bool:
+  def _has_good_grid_coverage(size: Sequence[int], mt0: int, mt1: int, cus: int) -> bool:
       """Recognize small tiles with good coverage despite fewer than four waves."""
       m, n, batch, _ = size
       if mt0 * mt1 > 8192:
@@ -318,15 +343,15 @@ class MIDesign:
     max_TilesPerCU = 0.0
     min_TotalTile = sys.float_info.max
     max_totalGranularity = -1.0
-    max_unsplit = 0.0
-    min_regular_tiles = sys.float_info.max
+    max_unsplit_granularity = 0.0
+    min_regular_tile_count = sys.float_info.max
     cus = self.config['CUs']
     mi_filter = self.config['MI_FILTER']
-    narrow = []
-    edge_feasible: List[MFMACandidate] = []
+    supplemental_candidates = []
+    fallback_candidates: List[MFMACandidate] = []
     per_mi_gsu = self._per_mi_gsu
     maxGSU = max(size[3] // MinKGSU, 1)
-    large = size[0] * size[1] > 65536 and min(size[0], size[1]) >= 64
+    large_output = size[0] * size[1] > 65536 and min(size[0], size[1]) >= 64
 
     for mfma in valid_mfmas:
         mfma_params = self.calculate_mfma_parameters(MI=mfma, waveFrontSize=wavefront_size)
@@ -340,11 +365,13 @@ class MIDesign:
         # Keep exceptional low-wave candidates separate: letting them set the
         # global granularity or round thresholds can evict ordinary candidates.
         waves = mfma.waveM * mfma.waveN
-        limited = large or mfma.waveTileM > 1 or mfma.waveTileN > 1
-        extra = (mi_filter > 0 and limited and waves < 4 and
-                 (waves >= 2 or min(mfma_params.MT0, mfma_params.MT1) <= 32) and
-                 self._fits_narrow_grid(size, mfma_params.MT0, mfma_params.MT1, cus))
-        if self.config['MI_FILTER'] > 0 and large and waves != 4 and not extra:
+        limited = large_output or mfma.waveTileM > 1 or mfma.waveTileN > 1
+        allow_low_wave = (
+            mi_filter > 0 and limited and waves < 4
+            and (waves >= 2 or min(mfma_params.MT0, mfma_params.MT1) <= 32)
+            and self._has_good_grid_coverage(size, mfma_params.MT0, mfma_params.MT1, cus)
+        )
+        if mi_filter > 0 and large_output and waves != 4 and not allow_low_wave:
             continue
 
         if self.config["MI_FILTER"] > 0: # no MI filter (if MI_FILTER is 1 or 2)
@@ -368,26 +395,26 @@ class MIDesign:
 
         for LSU in range(1, max_possible_LSU+1):
           if LSU == 3: continue
-          supplemental = extra and LSU == 1
-          if self.config['MI_FILTER'] > 0 and not supplemental:
-              if large and waves != 4:
+          is_supplemental = allow_low_wave and LSU == 1
+          if mi_filter > 0 and not is_supplemental:
+              if large_output and waves != 4:
                   continue
               if waves * LSU < 4 and (mfma.waveTileM > 1 or mfma.waveTileN > 1):
                   continue
 
-          for GSU in range(1, 2 if supplemental else maxGSU + 1):
+          for GSU in range(1, 2 if is_supplemental else maxGSU + 1):
 
             granular_metrics = self.calculate_granularities(
                 mfma_params.MT0, mfma_params.MT1, size[0], size[1], size[2], self.config['CUs'], LSU,  GSU, [mfma.waveM, mfma.waveN])
 
             # Once the output grid has two rounds of work, prefer waves that
             # own distinct outputs to adding waves for a local K reduction.
-            blocked = (
-                self.config['MI_FILTER'] > 0 and not supplemental and waves < 4
+            blocked_by_wave_filter = (
+                mi_filter > 0 and not is_supplemental and waves < 4
                 and granular_metrics.TilesPerCU >= 2.0
                 and not (size[0] < smallest_M_in_MFMA and size[1] < smallest_N_in_MFMA)
             )
-            if blocked and (GSU != 1 or mfma_list or narrow):
+            if blocked_by_wave_filter and (GSU != 1 or mfma_list or supplemental_candidates):
                 break
 
             if self._per_mi_gsu:
@@ -404,13 +431,13 @@ class MIDesign:
                     break
                 
             max_TilesPerCU = max(max_TilesPerCU, granular_metrics.TilesPerCU)
-            if not supplemental and not blocked:
+            if not is_supplemental and not blocked_by_wave_filter:
                 min_TotalTile = min(min_TotalTile, granular_metrics.TotalTiles)
                 if mfma_params.MT0 <= 256 and mfma_params.MT1 <= 256:
-                    min_regular_tiles = min(min_regular_tiles, granular_metrics.TotalTiles)
+                    min_regular_tile_count = min(min_regular_tile_count, granular_metrics.TotalTiles)
                 max_totalGranularity = max(max_totalGranularity, granular_metrics.totalGranularity)
                 if LSU == 1 and (GSU == 1 or not per_mi_gsu):
-                    max_unsplit = max(max_unsplit, granular_metrics.totalGranularity)
+                    max_unsplit_granularity = max(max_unsplit_granularity, granular_metrics.totalGranularity)
 
             candidate = MFMACandidate(
                 totalGranularity=granular_metrics.totalGranularity,
@@ -433,11 +460,11 @@ class MIDesign:
                 WG1=mfma_params.WG1,
                 MIBlockM=mfma_params.MIBlockM
             )
-            if blocked:
-                edge_feasible.append(candidate)
+            if blocked_by_wave_filter:
+                fallback_candidates.append(candidate)
                 break
-            if supplemental:
-                narrow.append(candidate)
+            if is_supplemental:
+                supplemental_candidates.append(candidate)
                 continue
             mfma_list.append(candidate)
 
@@ -451,11 +478,11 @@ class MIDesign:
             ):
                 break
 
-    if not mfma_list and not narrow:
-        narrow = edge_feasible
+    if not mfma_list and not supplemental_candidates:
+        supplemental_candidates = fallback_candidates
 
     logger.info(" # Total MIs for %s after level 1 filtering: %s              ", size, len(mfma_list))
-    if not mfma_list and not narrow:
+    if not mfma_list and not supplemental_candidates:
         logger.warning("No MI exists for %s after level 1. Try MI_FILTER = 1 or 0. Otherwise, inform GEMM team.", size)        
 
 
@@ -463,10 +490,10 @@ class MIDesign:
         min_rounds = math.ceil(min_TotalTile/self.config["CUs"])
         # Don't let one very large tile set an unattainable rounds budget for
         # conventional tiles. Preserve the original compute/memory regime.
-        regular_rounds = min_rounds
-        if min_regular_tiles != sys.float_info.max:
-            regular_rounds = math.ceil(min_regular_tiles / cus)
-        num_CU_rounds_comp_bound = regular_rounds + (1 if regular_rounds > 2 else ROUND1)
+        min_regular_rounds = min_rounds
+        if min_regular_tile_count != sys.float_info.max:
+            min_regular_rounds = math.ceil(min_regular_tile_count / cus)
+        num_CU_rounds_comp_bound = min_regular_rounds + (1 if min_regular_rounds > 2 else ROUND1)
 
         mfma_indices_to_remove = []
 
@@ -483,8 +510,8 @@ class MIDesign:
             # candidates when actual split factors are emitted. Ordinary
             # StreamK uses a hypothetical split only to estimate utilization.
             unsplit = mfma_cand.LSU == 1 and (mfma_cand.GSU == 1 or not per_mi_gsu)
-            best = max_unsplit if unsplit else max_totalGranularity
-            if best == 1.0 and mfma_cand.totalGranularity < totalGranularity_threshold:
+            best_granularity = max_unsplit_granularity if unsplit else max_totalGranularity
+            if best_granularity == 1.0 and mfma_cand.totalGranularity < totalGranularity_threshold:
                 mfma_indices_to_remove.append(j)
                 logger.debug(" gran_128x128, filtered: %s", mfma_cand)
 
@@ -506,7 +533,7 @@ class MIDesign:
 
         mfma_indices_to_remove = set(mfma_indices_to_remove)
         mfma_list = [mfma_list[j] for j in range(len(mfma_list)) if j not in mfma_indices_to_remove]
-        mfma_list.extend(narrow)
+        mfma_list.extend(supplemental_candidates)
 
         logger.info(" # Total MIs for %s after level 2 filtering: %s", size, len(mfma_list))
         if len(mfma_list) == 0:
@@ -523,8 +550,8 @@ class MIDesign:
         #     #     groups_to_remove.append(mfma_entry)
         # for group in groups_to_remove:
         #     mfma_list.remove(group)
-    elif narrow:
-        mfma_list.extend(narrow)
+    elif supplemental_candidates:
+        mfma_list.extend(supplemental_candidates)
 
     return mfma_list, max_TilesPerCU
 
@@ -795,12 +822,11 @@ class MIDesign:
           logger.debug("Removing GSU duplicates for StreamK")
           mfma_list = self._remove_GSU_duplicates(mfma_list)
 
-      # Stable-sort by geometry-only physical score while preserving proxy order
-      # on ties and keeping proxy metadata intact for existing Ductile configs.
+      # Stable sorting preserves proxy order on ties and leaves Ductile metadata intact.
       a_bytes, b_bytes = self.operand_bytes(self._gt.data_type, self._mx_block)
       cus = self.config["CUs"]
       mfma_list.sort(
-          key=lambda c: self.physical_score(
+          key=lambda c: self.geometry_cost(
               size[0], size[1], size[2], size[3], c.MT0, c.MT1,
               cus=cus, waves=c.mfma.waveM * c.mfma.waveN,
               lsu=c.LSU, gsu=c.GSU if per_mi_gsu else None,
