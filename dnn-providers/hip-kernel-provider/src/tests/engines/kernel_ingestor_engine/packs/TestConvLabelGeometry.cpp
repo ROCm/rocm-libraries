@@ -1,0 +1,113 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+
+#include <cstdint>
+#include <string>
+#include <utility>
+
+#include <gtest/gtest.h>
+
+#include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
+
+/**
+ * @file TestConvLabelGeometry.cpp
+ * @brief The descriptor checks of the label-carried conv instances the gfx950 conv AOT
+ *        engines decode (ConvDirectLabelGeometry.hpp, ConvFlexGeometry.hpp): the rules a
+ *        label's knobs alone cannot prove at pack time and the closed knob value sets.
+ *        The launch plans themselves are held equal to rocKE's by the geometry harnesses
+ *        (tools/direct_label_harness, tools/nchw_flex_harness). Host-only.
+ */
+namespace
+{
+
+namespace label = hip_kernel_provider::kernel_ingestor_engine::conv_direct_label;
+namespace flex = hip_kernel_provider::kernel_ingestor_engine::conv_flex;
+namespace native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native;
+
+/// A shipped small-C patch label: a 4x4 stride-4 stem on C = 3, K not baked.
+const std::string PATCH_LABEL
+    = "fwd-direct_fwd_smallc_mfma-bf16-2d-f4x4-p0x0-s4x4-d1x1-c3k0-nt=true-out_h=2-out_w=32-"
+      "patch=true-tiles_k=4-tiles_p=4-waves_k=2-waves_p=1-wave64-gfx950-llvm24";
+
+/// The stem PATCH_LABEL serves, with @p k output channels: 256 x 256 input, 64 x 64 output.
+native::Problem stem(int64_t k)
+{
+    return native::Problem{1, 3, k, 256, 256, 4, 4, 4, 4, 0, 0, 1, 1, 1};
+}
+
+/// @p text with its first occurrence of @p from replaced by @p to.
+std::string replaced(std::string text, const std::string& from, const std::string& to)
+{
+    const auto at = text.find(from);
+    EXPECT_NE(at, std::string::npos) << from;
+    return at == std::string::npos ? text : text.replace(at, from.size(), to);
+}
+
+} // namespace
+
+TEST(TestConvLabelGeometry, ASmallCPatchKernelServesOnlyAKThatIsAMultipleOfEight)
+{
+    const auto instance = label::parseInstance(PATCH_LABEL);
+    ASSERT_TRUE(instance.has_value());
+    EXPECT_TRUE(instance->patch);
+    EXPECT_FALSE(instance->quad);
+    EXPECT_TRUE(label::fwdPlan(*instance, stem(64)).has_value());
+    // K % 4 == 0 (the non-patch rule) but K % 8 != 0: the 8-channel stores would run past K.
+    EXPECT_FALSE(label::fwdPlan(*instance, stem(68)).has_value());
+}
+
+TEST(TestConvLabelGeometry, AQuadPatchKernelServesOnlyAKThatIsAMultipleOfSixteen)
+{
+    const auto instance
+        = label::parseInstance(replaced(PATCH_LABEL, "patch=true-", "patch=true-quad=true-"));
+    ASSERT_TRUE(instance.has_value());
+    EXPECT_TRUE(instance->quad);
+    EXPECT_TRUE(label::fwdPlan(*instance, stem(64)).has_value());
+    EXPECT_FALSE(label::fwdPlan(*instance, stem(72)).has_value());
+}
+
+TEST(TestConvLabelGeometry, NtAndQuadAreRefusedWithoutPatch)
+{
+    EXPECT_FALSE(label::parseInstance(replaced(PATCH_LABEL, "patch=true-", "")).has_value());
+    EXPECT_FALSE(
+        label::parseInstance(replaced(PATCH_LABEL, "patch=true-", "patch=false-")).has_value());
+    EXPECT_TRUE(label::parseInstance(replaced(PATCH_LABEL, "nt=true-", "")).has_value());
+}
+
+TEST(TestConvLabelGeometry, AFlexLabelOutsideTheClosedKnobSetsIsRefused)
+{
+    const std::string base = "fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-"
+                             "split_c=1-wave64-gfx950-llvm24";
+    ASSERT_TRUE(flex::parseInstance(base).has_value());
+    for(const auto& [from, to] : {std::pair<std::string, std::string>{"bk=128", "bk=0"},
+                                  {"bk=128", "bk=96"},
+                                  {"bk=128", "bk=64-bx=128"},
+                                  {"bk=128", "bk=128-bx=0"},
+                                  {"bk=128", "bk=128-cs=3"},
+                                  {"split_c=1", "split_c=0"},
+                                  {"bk=128", "bk=128-pf=7"},
+                                  {"bk=128", "bk=128-rb=4"},
+                                  {"bk=128", "bk=128-cold_pf=3"},
+                                  {"bk=128", "bk=128-zl=-1"}})
+    {
+        EXPECT_FALSE(flex::parseInstance(replaced(base, from, to)).has_value()) << to;
+    }
+}
+
+TEST(TestConvLabelGeometry, AForwardPlanRefusesAFlexKernelThatStoresItsOutputChannelsFirst)
+{
+    const auto problem = native::Problem{1, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const std::string base = "fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-"
+                             "split_c=1-wave64-gfx950-llvm24";
+    const auto plain = flex::parseInstance(base);
+    ASSERT_TRUE(plain.has_value());
+    EXPECT_TRUE(flex::fwdPlan(*plain, problem).has_value());
+    const auto onchw = flex::parseInstance(replaced(base, "bk=128-", "bk=128-onchw=true-"));
+    ASSERT_TRUE(onchw.has_value());
+    EXPECT_FALSE(flex::fwdPlan(*onchw, problem).has_value());
+}
+
+#endif
