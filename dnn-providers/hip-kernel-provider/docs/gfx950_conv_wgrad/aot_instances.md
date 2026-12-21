@@ -46,8 +46,9 @@ divergence.
   steps once. A plan that stores dW (a `one_split` tiled instance, a fold) is not sliced.
 - A filter covering its whole unpadded NCHW X is planned as a 1x1 conv on C * H * W
   channels over the same bytes (dense convs only).
-- bf16 3x3 stride-1 NHWC problems drop the kernel ids `ConvWgradNumericsRefusalIds.inc`
-  lists for their shape (never the last candidate); the list ships empty.
+- bf16 3x3 stride-1 problems (NHWC or NCHW) drop the kernel ids
+  `ConvWgradNumericsRefusalIds.inc` lists for their shape, even the last candidate (the
+  problem then goes to another engine); the list ships empty.
 
 The launch plan (zeroing, steps, workspace regions) is `gfx950_conv_wgrad_aot_plan`; the
 host geometry and the golden vectors that pin the native plan to it are described in the

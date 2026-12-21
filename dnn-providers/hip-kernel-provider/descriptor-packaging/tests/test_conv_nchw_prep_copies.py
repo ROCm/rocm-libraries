@@ -135,3 +135,15 @@ def test_the_bundles_without_the_tail_pack_ship_none_of_its_files():
             continue
         assert not list(folder.glob("ConvNchwTail*")), folder.name
         assert not list(folder.glob("*_nchw_tail.kdp.json")), folder.name
+
+
+#: What makes the compiler append hidden kernel arguments after a kernel's own.
+_IMPLICIT_ARGUMENTS = re.compile(r"\b(blockDim|gridDim|printf|assert|__ockl_\w+)\b")
+
+
+def test_the_prep_kernels_read_no_implicit_argument():
+    # ConvNchwPrep takes its 4032-byte Args by value; a hidden argument block after it
+    # would pass the 4 KiB kernarg segment, so nothing in the file may read one.
+    source = (_ROCKE / _BUNDLES[0] / "ConvNchwPrep.cpp").read_text()
+    code = re.sub(r"//[^\n]*", "", source)
+    assert not _IMPLICIT_ARGUMENTS.findall(code)

@@ -91,7 +91,7 @@ struct Engine
     /// gfx950-only, so the gfx942 engine refuses a win kernel its packs might carry.
     bool windowedDepthwise;
     /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW input as
-    /// a 1x1 conv on C * H * W channels (conv_aot::fullWindowView): on until the engine's
+    /// a 1x1 conv on C * H * W channels (conv_aot::fullWindowView): off until the engine's
     /// own kernels have been checked on that view.
     bool fullWindowView;
     std::string_view graphMatcherSymbol;
@@ -245,6 +245,9 @@ struct ConvLaunch
     std::optional<conv::LaunchGeometry> wfmt = std::nullopt;
     std::array<int32_t, 2> wfmtArgs{};
     int32_t wfmtBytes = 0;
+    /// The split-C fp32 partial slabs of the output at the start of the workspace, one per
+    /// split, that reduce folds; 0 without a split-C fold.
+    int64_t splitSlabs = 0;
 };
 
 using conv_aot::hasSpatialRankTwo;
@@ -855,20 +858,12 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
     {
         return directLabelInstance(kernel);
     }
-    // A label-carried implicit-GEMM instance (a rocKE label-carried catalog entry): its fields
-    // are the engine's spec of a base identity whose other fields select code only, its
-    // instance_id the rocKE label, and block_q a catalog ordinal (>= 1) that keeps its
-    // enrolled knob tuple apart from the base's. It launches exactly as that base, except a
-    // split-K label (two launches, split_c holds its degree) and a patch label (the
-    // width-folded problem).
-    if(const auto* id = stringMetadata(kernel, "instance_id");
-       id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0)
+    // A label-carried implicit-GEMM instance (conv_aot::isLabelCarried) launches exactly as
+    // its base, which must be an implicit-GEMM instance, except a split-K label (two
+    // launches, split_c holds its degree) and a patch label (the width-folded problem).
+    if(conv_aot::isLabelCarried(kernel, conv_aot::FWD_LABEL_PREFIX))
     {
-        const auto ordinal = intMetadata(kernel, "block_q");
-        if(!ordinal || *ordinal < 1)
-        {
-            return std::nullopt;
-        }
+        const auto* id = stringMetadata(kernel, "instance_id");
         // split_c holds a split-K label's launch degree (> 1); 1 otherwise.
         const auto degree = intMetadata(kernel, "split_c");
         const auto tileK = intMetadata(kernel, "tile_k");
@@ -878,12 +873,18 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
         {
             return std::nullopt;
         }
-        auto base = kernel;
-        base.metadata["block_q"] = int64_t{0};
-        base.metadata["split_c"] = int64_t{1};
-        base.metadata["instance_id"] = std::string("label-carried");
-        auto decoded = gfx950Instance(base);
-        if(decoded && id->find("-patch-") != std::string::npos)
+        auto base = conv_aot::labelCarriedBase(kernel);
+        if(!base)
+        {
+            return std::nullopt;
+        }
+        base->metadata["split_c"] = int64_t{1};
+        auto decoded = gfx950Instance(*base);
+        if(!decoded || !std::holds_alternative<conv::AotInstance>(*decoded))
+        {
+            return std::nullopt;
+        }
+        if(id->find("-patch-") != std::string::npos)
         {
             auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
             if(gemm == nullptr || gemm->groupMerge != 1 || gemm->grouped || *degree > 1)
@@ -892,7 +893,7 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
             }
             gemm->patch = true;
         }
-        if(decoded && *degree > 1)
+        if(*degree > 1)
         {
             auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
             if(gemm == nullptr || gemm->groupMerge != 1 || gemm->asyncDma)
@@ -1282,6 +1283,7 @@ std::optional<ConvLaunch> flexLaunch(const MatchedProblem& matched, const flex::
     {
         launch.reduce = geometry(*plan->reduceGrid, flex::SPLIT_REDUCE_THREADS);
         launch.workspaceBytes = plan->workspaceBytes;
+        launch.splitSlabs = instance.splitC;
     }
     return launch;
 }
@@ -1470,6 +1472,7 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
             convLaunch.reduce = conv::splitReduceLaunch(matched.problem, matched.geometry);
             convLaunch.workspaceBytes
                 = conv::splitWorkspaceBytes(matched.problem, matched.geometry, *direct);
+            convLaunch.splitSlabs = direct->splitC;
         }
         return convLaunch;
     }
@@ -1517,6 +1520,7 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     ConvLaunch convLaunch{split->stage1, *kernargs};
     convLaunch.reduce = split->stage2;
     convLaunch.workspaceBytes = (split->wsBytes + 255) / 256 * 256;
+    convLaunch.splitSlabs = split->ksCount;
     convLaunch.splitK = SplitKLaunch{static_cast<int32_t>(split->ks),
                                      static_cast<int32_t>(split->ksCount),
                                      static_cast<int32_t>(split->elems),
@@ -1702,6 +1706,7 @@ double
 /// targets.)
 template <const Engine& E>
 std::vector<bool> widestVectorFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
 {
     std::vector<bool> keep(candidates.size(), true);
@@ -1727,8 +1732,8 @@ std::vector<bool> widestVectorFilter(const MatchContext& context,
         // A label-carried instance (instance_id = its rocKE label) stays a candidate and
         // takes no part in the width selection, so the engine's own candidate set is
         // exactly what it is without the label-carried catalog.
-        const auto* id = stringMetadata(*candidates[i], "instance_id");
-        const bool labelCarried = id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0;
+        const bool labelCarried
+            = conv_aot::isLabelCarried(*candidates[i], conv_aot::FWD_LABEL_PREFIX);
         if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
            gemm != nullptr && gemm->groupMerge == 1 && !labelCarried)
         {
@@ -1748,7 +1753,7 @@ std::vector<bool> widestVectorFilter(const MatchContext& context,
         return keep;
     }
     // Every candidate was admitted by aotKernelMatches, so the graph matches.
-    const auto matched = matchProblem<E>(context);
+    const auto matched = matchedFromBound<E>(context, bound);
     if(!matched)
     {
         return keep;
@@ -1772,13 +1777,13 @@ std::vector<bool> widestVectorFilter(const MatchContext& context,
 /// cold-dominance refusal (conv_cold_refusal) for NHWC 3x3 stride-1 dilation-1 problems.
 template <const Engine& E>
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
-                                     const BoundTokens& /*bound*/,
+                                     const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
 {
-    auto keep = widestVectorFilter<E>(context, candidates);
+    auto keep = widestVectorFilter<E>(context, bound, candidates);
     if constexpr(&E == &GFX950_ENGINE)
     {
-        if(const auto matched = matchProblem<E>(context))
+        if(const auto matched = matchedFromBound<E>(context, bound))
         {
             const auto& p = matched->problem;
             const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
@@ -2319,25 +2324,13 @@ public:
         }
         const auto& t = output->transpose;
         const int64_t elems = t.batch * t.rows * t.cols;
-        int64_t slabs = 0;
-        if(launch.splitK)
+        // Split-K: [ksCount][M][K] fp32 slabs, the workspace rounded up past them.
+        if(launch.splitK && launch.splitK->elems != elems)
         {
-            // Split-K: [ksCount][M][K] fp32 slabs, the workspace rounded up past them.
-            if(launch.splitK->elems != elems)
-            {
-                return std::nullopt;
-            }
-            slabs = launch.splitK->ksCount;
+            return std::nullopt;
         }
-        else
-        {
-            if(elems < 1 || launch.workspaceBytes % (elems * 4) != 0)
-            {
-                return std::nullopt;
-            }
-            slabs = launch.workspaceBytes / (elems * 4);
-        }
-        if(slabs < 1)
+        const int64_t slabs = launch.splitSlabs;
+        if(elems < 1 || slabs < 1 || slabs * elems * 4 > launch.workspaceBytes)
         {
             return std::nullopt;
         }

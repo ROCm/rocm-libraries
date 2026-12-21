@@ -193,12 +193,54 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
         for(size_t i = 2 * compute; i < plan->steps.size(); ++i)
         {
             EXPECT_FALSE(plan->steps[i].window) << i;
+            // A helper launches once, unwindowed: it binds neither dY nor X.
+            for(const auto buffer : plan->steps[i].buffers)
+            {
+                EXPECT_NE(buffer, wgrad::Buffer::DY) << i;
+                EXPECT_NE(buffer, wgrad::Buffer::X) << i;
+            }
         }
         // Only plans that add into one zeroed workspace are sliced.
         EXPECT_TRUE(plan->zeroWs && !plan->zeroDw);
     }
     EXPECT_GT(sliced, 0U) << "no catalog instance runs as batch slices";
     EXPECT_GT(packedAtomic, 0U) << "no single-stage split-K instance in the catalog";
+}
+
+// batchSliceImages restates deriveGeometry's i32 limits per image: every slice size it
+// returns must derive, or the slicer would quietly serve nothing.
+TEST(TestGfx950ConvWgradGeometry, EverySliceSizeDerives)
+{
+    size_t sliced = 0;
+    for(const int64_t n : {2, 3, 7, 32, 257})
+    {
+        for(const int64_t hw : {64, 255, 768, 1024})
+        {
+            for(const int64_t c : {1, 3, 64, 100, 512})
+            {
+                for(const int64_t k : {1, 64, 1000})
+                {
+                    for(const int64_t stride : {1, 2})
+                    {
+                        const wgrad::Problem p{n, hw, hw, c, k, 3, 3, stride, stride, 1, 1};
+                        const auto images = wgrad::batchSliceImages(p);
+                        if(!images)
+                        {
+                            continue;
+                        }
+                        ++sliced;
+                        ASSERT_GE(*images, 1);
+                        ASSERT_LT(*images, n);
+                        auto slice = p;
+                        slice.n = *images;
+                        EXPECT_TRUE(wgrad::deriveGeometry(slice))
+                            << n << " " << hw << " " << c << " " << k << " " << stride;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(sliced, 0U);
 }
 
 TEST(TestGfx950ConvWgradGeometry, FullPlansMatchTheAdapter)

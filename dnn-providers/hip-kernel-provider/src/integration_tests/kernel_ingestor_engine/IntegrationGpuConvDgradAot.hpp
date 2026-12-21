@@ -1288,6 +1288,46 @@ protected:
         }
     }
 
+    /// An implicit-GEMM plan that zero-fills dX and writes a one-chunk record table: on an
+    /// engine whose bundle ships ConvNchwPrep, both run as one launch when the table fits
+    /// its argument block (prep::TABLE_WORDS, 960 words: 32 sub-GEMM records of 30 words),
+    /// and as the separate zero fill and table upload when it does not (33 records, 990
+    /// words, still one upload chunk). Padded, so not a patch problem, each graph has one
+    /// sub-GEMM per stride phase that holds a filter tap (y x x of them), and a stride past
+    /// the filter's height leaves dX rows no phase writes, which the plan zero-fills
+    /// (dxFullyWritten). dX starts NaN and the workspace 0xFF, so a skipped fill or a table
+    /// the kernels read unwritten fails the reference.
+    void aZeroFillAndOneChunkTableRunMergedOrSeparately()
+    {
+        struct TableCase
+        {
+            const char* name;
+            DgradProblem problem;
+        };
+        const std::array<TableCase, 2> cases{{
+            {"32 records, merged", {2, 32, 32, 21, 24, 4, 8, 5, 8, 1, 1, 1, 1, 1}},
+            {"33 records, separate", {2, 32, 32, 21, 44, 3, 11, 4, 11, 1, 1, 1, 1, 1}},
+        }};
+        unsigned int seed = 71;
+        for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+        {
+            for(const auto& testCase : cases)
+            {
+                SCOPED_TRACE(std::string(testCase.name)
+                             + (dtype == DataType::HALF ? " fp16" : " bf16"));
+                const DgradVariant variant{testCase.name, dtype, std::nullopt};
+                auto reference = makeReference(variant, testCase.problem, seed++);
+                const auto graph = buildGraph(dtype, testCase.problem, 16);
+                ASSERT_NO_FATAL_FAILURE(
+                    buildAndCompile(*graph,
+                                    {benchmarkingKnob(false),
+                                     KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                     KnobSetting("patch", int64_t{0})}));
+                ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, dtype, reference));
+            }
+        }
+    }
+
     /// A graph holding dY, W or dX packed NCHW (W as KCYX) is served through NHWC copies
     /// in the workspace: the plan transposes its NCHW inputs in, runs the NHWC kernels,
     /// and transposes an NCHW dX out. The problems make the run-time choice of vector
