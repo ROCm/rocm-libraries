@@ -39,6 +39,21 @@
 
 namespace rocsparse
 {
+    // A legal dispatch can have more than INT32_MAX threads even with 32-bit columns.
+    template <uint32_t BLOCKSIZE, uint32_t WF_SIZE>
+    __device__ __host__ constexpr int64_t csrmvn_row(uint32_t block, uint32_t thread)
+    {
+        return (static_cast<int64_t>(block) * BLOCKSIZE + thread) / WF_SIZE;
+    }
+
+    // A lane can step past the last signed offset on the final iteration.
+    template <typename I>
+    __device__ __host__ constexpr std::make_unsigned_t<I>
+        csrmvn_offset(I offset, rocsparse_index_base base, uint32_t lane = 0)
+    {
+        return static_cast<std::make_unsigned_t<I>>(offset - base) + lane;
+    }
+
     template <uint32_t BLOCKSIZE,
               uint32_t WF_SIZE,
               typename I,
@@ -68,24 +83,20 @@ namespace rocsparse
         static_assert(BLOCKSIZE > 0, "BLOCKSIZE must be positive.");
         static_assert(BLOCKSIZE % WF_SIZE == 0, "BLOCKSIZE must be a multiple of WF_SIZE.");
 
-        const int lid = hipThreadIdx_x & (WF_SIZE - 1);
-
-        // A legal dispatch can have more than INT32_MAX threads even when J is int32_t.
-        const int64_t gid = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE + hipThreadIdx_x;
-        const int64_t nwf = static_cast<int64_t>(hipGridDim_x) * (BLOCKSIZE / WF_SIZE);
+        const uint32_t lid        = hipThreadIdx_x & (WF_SIZE - 1);
+        const auto     first_row  = csrmvn_row<BLOCKSIZE, WF_SIZE>(hipBlockIdx_x, hipThreadIdx_x);
+        const auto     row_stride = csrmvn_row<BLOCKSIZE, WF_SIZE>(hipGridDim_x, 0);
 
         // Loop over rows
-        for(int64_t row = gid / WF_SIZE; row < m; row += nwf)
+        for(auto row = first_row; row < m; row += row_stride)
         {
-            // A lane can step past the last signed offset on the final iteration.
-            using U           = std::make_unsigned_t<I>;
-            const U row_start = row_offset_begin[row] - idx_base;
-            const U row_end   = row_offset_end[row] - idx_base;
+            const auto first_entry = csrmvn_offset(row_offset_begin[row], idx_base, lid);
+            const auto row_end     = csrmvn_offset(row_offset_end[row], idx_base);
 
             T sum = static_cast<T>(0);
 
             // Loop over non-zero elements
-            for(U j = row_start + lid; j < row_end; j += WF_SIZE)
+            for(auto j = first_entry; j < row_end; j += WF_SIZE)
             {
                 sum = rocsparse::fma<T>(alpha * rocsparse::conj_val(csr_val[j], conj),
                                         rocsparse::ldg(x + csr_col_ind[j] - idx_base),

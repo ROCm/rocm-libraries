@@ -32,10 +32,12 @@
 #include "unit_test_device_level2_common.hpp"
 #include "unit_test_grid_clamp.hpp"
 
+#include "csrmv_device.h"
 #include "rocsparse_mat_info.hpp"
 #include "rocsparse_spmat_descr.hpp"
 
 #include <algorithm>
+#include <limits>
 
 using namespace level2;
 
@@ -159,6 +161,28 @@ namespace
     {
         // 3000 rows of 130 entries.
         sweep(make_csr_by_length<float>(3000, 2011, 0, [](int32_t) { return 130; }), true);
+    }
+
+    TEST(L2CsrmvRowsplit, row_and_lane_indices_cross_int32_max)
+    {
+        // Block 2^23 starts at thread 2^31. With two lanes per row the first row
+        // still fits in int32_t, but the next grid-stride iteration does not.
+        constexpr uint32_t block = 1u << 23;
+        auto               row   = rocsparse::csrmvn_row<256, 2>(block, 2);
+        ASSERT_EQ(row, (int64_t{1} << 30) + 1);
+        row += rocsparse::csrmvn_row<256, 2>(block + 1, 0);
+        EXPECT_EQ(row, (int64_t{1} << 31) + 129);
+
+        // Only lane 0 has work in the final one-entry row. Both its next offset
+        // and the initial offset of lane 63 must be beyond the end of the row.
+        constexpr int32_t end     = std::numeric_limits<int32_t>::max();
+        const auto        row_end = rocsparse::csrmvn_offset(end, rocsparse_index_base_zero);
+        auto              j       = rocsparse::csrmvn_offset(end - 1, rocsparse_index_base_zero, 0);
+        ASSERT_LT(j, row_end);
+        j += 64u;
+        EXPECT_EQ(j, int64_t{end} + 63);
+        EXPECT_EQ(rocsparse::csrmvn_offset(end - 1, rocsparse_index_base_zero, 63),
+                  int64_t{end} + 62);
     }
 
     template <typename I, typename J>
