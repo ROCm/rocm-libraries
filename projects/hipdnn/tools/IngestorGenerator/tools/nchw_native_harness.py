@@ -170,6 +170,14 @@ def synthetic_problems(identity):
                                 shapes.append((g * cpg, g * kpg, g))
                 for c, k, g in shapes:
                     out.append((n, c, k, h, w, kh, kw, s, s, ph, pw, dh, dw, g, dt))
+                    if h == 1 and kh == 1 and ph == 0:
+                        # A 1-D row also arrives with a row stride other than the column
+                        # stride (the hipDNN graph of an audio layer): the dgrad folds it
+                        # (foldRowStride), the forward declines it.
+                        for sh in {1, s + 1} - {s}:
+                            out.append(
+                                (n, c, k, h, w, kh, kw, sh, s, ph, pw, dh, dw, g, dt)
+                            )
     return out
 
 

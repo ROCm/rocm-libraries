@@ -9,3 +9,13 @@ dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=
 dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-commit_skew=5-lds_pad=16-split_c=8-stage_group=4-tile_i=8-tile_j=16-tile_k=32-waves_m=1-waves_n=4-waves_per_eu=2-whole_halo=true-wave64-gfx950-llvm20
 dgrad-direct_nchw_dw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=1-rows=2-tile_h=32-tile_w=64-vec=4-wave64-gfx950-llvm20
 dgrad-direct_nchw_patch_dgrad-fp16-2d-f4x4-p0x0-s4x4-d1x1-c0k0-ku=4-tm=2-tn=2-waves_m=2-waves_n=2-wave64-gfx950-llvm20
+# One label per risky host-geometry branch (shipped-grid labels): c_mask, c_tail, w_tail, grouped, persist (through the forward), depthwise MFMA, dilation, pad_w != pad_h and the 1-D rows of the (1, S) row-stride fold.
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=32x32x8-c_mask=true-ck=8-lds_pad=8-stage_group=4-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-c_tail=true-lds_pad=8-stage_group=4-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-lds_pad=8-stage_group=4-w_tail=true-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-grouped=true-lds_pad=8-stage_group=8-tile_c=32-waves_m=2-waves_n=2-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad_fprop-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-chiplet_swizzle=true-ck=32-commit_skew=7-lds_pad=0-persist=2-stage_group=4-tile_i=8-tile_j=64-tile_k=32-waves_m=1-waves_n=4-waves_per_eu=2-wave64-gfx950-llvm20
+dgrad-direct_nchw_dw_dgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-mfma=true-planes=4-rows=1-tile_h=32-tile_w=64-vec=4-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f3x3-p2x2-s1x1-d2x2-c0k0-lds_pad=8-stage_group=4-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f1x3-p0x1-s1x1-d1x1-c0k0-lds_pad=0-stage_group=4-wave64-gfx950-llvm20
+dgrad-direct_nchw_dgrad-fp16-2d-f1x4-p0x1-s2x2-d1x1-c0k0-lds_pad=0-stage_group=4-wave64-gfx950-llvm20
