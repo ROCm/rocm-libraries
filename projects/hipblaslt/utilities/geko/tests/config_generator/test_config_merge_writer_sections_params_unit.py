@@ -234,6 +234,20 @@ def test_config_sections_generator_paths(monkeypatch) -> None:
         gen_bad._build_ductile(e.fork_params, e.sizes, "x", False, False)
 
 
+def test_ductile_rank_exponential_weights_and_cluster_invariance() -> None:
+    import ast, math
+
+    cfg = {**_section_cfg(dtype="B", epilogues=False, backend="ductile", search_space="generic"), "CUs": 256, "StreamK": True}
+    mk = lambda mi, mt, w, cd: {
+        "MatrixInstruction": _fp("MatrixInstruction", [mi], metadata={"MT": mt, "wave": w, "GSU": 1, "LSU": 1}),
+        "ClusterDim": _fp("ClusterDim", [cd]),
+    }
+    groups = [mk([1], (32, 80), (2, 1), cd) for cd in ((1, 1), (2, 1), (2, 2))] + [mk([2], (64, 64), (2, 2), (1, 1))]
+    built = csg.ConfigSectionGenerator(cfg).build_config(_mk_entry((512, 1280, 1, 512), {"Groups": _fp("Groups", [groups])}), backend="ductile", config_name="x", cms_priority=False, soo=True)
+    probs = [math.exp(-csg.DUCTILE_COST_SCALE * c) for c in ast.literal_eval(built["Backend"]["Config"]["weights"][0]["group_0"])]
+    assert sum(probs[:3]) == pytest.approx(1.0, rel=1e-5) and probs[0] == pytest.approx(probs[2])
+    assert probs[3] == pytest.approx(math.exp(-1.0 / csg.DUCTILE_RANK_SCALE), rel=1e-5)
+
 @pytest.mark.parametrize(
     "arch", ["gfx950", "gfx1250-strict", "gfx1250-strict_96cu", "gfx1250-strict_192cu", "gfx942_80cu"]
 )

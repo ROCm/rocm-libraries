@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 # Ductile draws group_0 entry i with probability proportional to
 # exp(-DUCTILE_COST_SCALE * cost_i) (Ductile/ductile/algorithm/ga.py).
 DUCTILE_COST_SCALE = 0.25
+DUCTILE_RANK_SCALE = 64.0
 
 
 def _cluster_variant_cost_offsets(mi_groups: Sequence[Dict[str, Any]]) -> np.ndarray:
@@ -337,15 +338,14 @@ class ConfigSectionGenerator:
         cms_priority: bool,
         soo: bool,
     ) -> Dict[str, Any]:
-        """Build the ductile YAML section. Computes sampling costs from MI groups and problem sizes.
+        """Build the ductile YAML section with rank-exponential MI sampling costs.
 
-        Cost priority (lower is better):
-        1) Lower ceil(TilesPerCU) bucket
-        2) Higher TilesPerCU within the same bucket
-        3) Higher totalGranularity
-        4) Higher GSU
-
-        Group cost is averaged across sizes.
+        Distinct non-CMS MIs are ranked per size by ``MIDesign.geometry_cost``
+        and mapped to ``rank / (DUCTILE_RANK_SCALE * DUCTILE_COST_SCALE)`` so
+        Ductile draws rank ``r`` with probability proportional to
+        ``exp(-r / DUCTILE_RANK_SCALE)`` over the full pool. Group costs are
+        averaged across sizes, and ``_cluster_variant_cost_offsets`` splits
+        mass evenly across ClusterDim variants of the same MI.
         """
 
         val_profile = self.config.get("DUCTILE_VALIDATION_PROFILE", 1)
@@ -373,41 +373,47 @@ class ConfigSectionGenerator:
                 d["n_gen"] = ga_n_gen
             return d
         
-        gsu_values = [float(grp["MatrixInstruction"].metadata.get("GSU", 1)) for grp in mi_groups if not has_priority(grp)]
-        gsu_min = min(gsu_values) if gsu_values else 1.0
-        gsu_max = max(gsu_values) if gsu_values else 1.0
-        gsu_span = max(gsu_max - gsu_min, 1e-12)
+        per_mi_gsu = not self.config.get("StreamK", False) or bool(self.config.get("GSU_PER_MI"))
+        mx_fmt = self._mx_format()
+        mx_block = (mx_fmt[0], mx_fmt[0]) if mx_fmt is not None else None
+        a_bytes, b_bytes = MIDesign.operand_bytes(self._gt.data_type, mx_block)
+        cus = self.config["CUs"]
+        rank_unit = 1.0 / (DUCTILE_RANK_SCALE * DUCTILE_COST_SCALE)
 
-        # eps values adjusted for accurate lexicographical sorting.
-        def _compute_cost(
-            grp: Dict[str, Any], 
-            size: Sequence[int],
-            eps_t: float = 1,
-            eps_g: float = 1e-3,
-            eps_s: float = 1e-11
-        ) -> float:
-            metadata = grp["MatrixInstruction"].metadata
-            MT0, MT1 = metadata["MT"]
-            LSU = metadata.get("LSU", 1)
-            GSU = metadata.get("GSU", 1)
+        # Deduplicate ClusterDim variants when assigning MI ranks so adding
+        # cluster shapes to a top MI does not shift subsequent MIs' ranks;
+        # _cluster_variant_cost_offsets below divides mass across variants.
+        variant_keys: List[Optional[tuple]] = [
+            tuple((name, repr(fp.values)) for name, fp in grp.items() if name != "ClusterDim")
+            if non_cms_mask[i] else None
+            for i, grp in enumerate(mi_groups)
+        ]
+        unique_rep: Dict[tuple, int] = {}
+        for i, key in enumerate(variant_keys):
+            if key is not None and key not in unique_rep:
+                unique_rep[key] = i
+        rep_items = list(unique_rep.items())
+
+        def _geometry_cost(idx: int, size: Sequence[int]) -> float:
+            metadata = mi_groups[idx]["MatrixInstruction"].metadata
+            mt0, mt1 = metadata["MT"]
+            lsu = metadata.get("LSU", 1)
+            gsu = metadata.get("GSU", 1) if per_mi_gsu else None
             wave = metadata["wave"]
+            return MIDesign.geometry_cost(
+                size[0], size[1], size[2], size[3], mt0, mt1,
+                cus=cus, waves=wave[0] * wave[1], lsu=lsu, gsu=gsu,
+                a_bytes=a_bytes, b_bytes=b_bytes,
+            )
 
-            granular_metrics = MIDesign.calculate_granularities(
-                MT0, MT1, size[0], size[1], size[2],
-                self.config['CUs'], LSU, GSU, wave)
-
-            ceil_tpcu = math.ceil(granular_metrics.TilesPerCU)
-            tile_term = ceil_tpcu - granular_metrics.TilesPerCU
-            gran_term = 1.0 - granular_metrics.totalGranularity
-            # GSU term is normalized across groups to prevent scale issues with tile/granularity terms.
-            gsu_term = 1.0 - (GSU - gsu_min) / gsu_span
-
-            return ceil_tpcu + eps_t * tile_term + eps_g * gran_term + eps_s * gsu_term
-        
         cost_matrix = []
         for size in sizes:
-            size_cost = np.array([_compute_cost(grp, size) if not has_priority(grp) else np.nan for grp in mi_groups], dtype=np.float32)
-            size_cost[non_cms_mask] = size_cost[non_cms_mask] / size_cost[non_cms_mask].min()
+            ordered = sorted(rep_items, key=lambda item: _geometry_cost(item[1], size))
+            rank_by_key = {key: rank for rank, (key, _) in enumerate(ordered)}
+            size_cost = np.array(
+                [rank_by_key[key] * rank_unit if key is not None else np.nan for key in variant_keys],
+                dtype=np.float32,
+            )
             cost_matrix.append(size_cost)
         cost_matrix = np.array(cost_matrix, dtype=np.float32)
 
@@ -416,7 +422,6 @@ class ConfigSectionGenerator:
         cost[non_cms_mask] = cost_matrix[:, non_cms_mask].mean(axis=0)
         cost[~non_cms_mask] = cost[non_cms_mask].min()
         cost += _cluster_variant_cost_offsets(mi_groups)
-        
         d = dict(
             soo=soo,
             n_elements_to_validate=n_elements_to_validate,
