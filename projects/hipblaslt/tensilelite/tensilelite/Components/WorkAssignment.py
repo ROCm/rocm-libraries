@@ -313,10 +313,9 @@ class WorkAssignment(Component):
                 writer.states.numSgprPersistent += 2
             if not hybrid and kernel["WorkQueueStealing"]:
                 unaligned.append(partition.sticky_empty)
-        from .WorkGroupMappingAlgos import hoistsWGMReciprocals
-        if hoistsWGMReciprocals(kernel):
-            # Allocated last of these, so the others keep their numbers.
-            unaligned[0:0] = ["WGMReciprocal", "WGMLastBandReciprocal"]
+        from .WorkGroupMappingAlgos import WGM_RECIPROCALS, wgmReciprocalSgprs
+        # Allocated last of these, so the others keep their numbers.
+        unaligned[0:0] = WGM_RECIPROCALS[:wgmReciprocalSgprs(writer, kernel)]
         aligned.extend(processing.persistentWorkspaceRegisters(kernel))
 
     def gridRegister(self, writer, kernel):

@@ -383,45 +383,63 @@ def decodeWGM(kernel, dst, sgprWGM):
     return module
 
 def hoistsWGMReciprocals(kernel):
-    """True when DefaultWGM divides by WGMReciprocal and WGMLastBandReciprocal,
-    which wgmReciprocals sets once before the persistent loop."""
+    """True when DefaultWGM may divide by reciprocals that wgmReciprocals sets once
+    before the persistent loop; wgmReciprocalSgprs says how many."""
     return (isPersistent(kernel) and isStinkyTofuTarget()
             and not clusterEnabled(kernel["ClusterDim"]) and not len(kernel["SpaceFillingAlgo"]))
 
+# The SGPRs wgmReciprocals can set. A kernel that keeps one keeps the first.
+WGM_RECIPROCALS = ("WGMReciprocal", "WGMLastBandReciprocal")
+
+def wgmReciprocalSgprs(writer, kernel):
+    """How many WGM_RECIPROCALS the kernel keeps across the persistent loop.
+
+    2: DefaultWGM divides by both, 26 instructions a tile. 1: only WGMReciprocal, the
+    band height's reciprocal is made per tile (35). 0: today's three udiv32 (65).
+    The writer asks for 2 and lowers it only for a kernel out of SGPRs with more
+    (KernelWriter._getKernelSource).
+    """
+    return getattr(writer, "wgmReciprocalSgprs", 2) if hoistsWGMReciprocals(kernel) else 0
+
 def wgmReciprocals(writer, kernel):
-    """Set WGMReciprocal and WGMLastBandReciprocal for wgmBands.
+    """Set the WGM_RECIPROCALS the kernel keeps for wgmBands.
 
     DefaultWGM's bands are W = abs(WGM) high along NumWorkGroups1 (WGM > 1) or
     NumWorkGroups0 (WGM < 0); the last one is n % W high, or W when that is 0.
     WGM 0 and 1 make no bands and skip this.
     """
+    keepsLast = wgmReciprocalSgprs(writer, kernel) == 2
     module = Module("WGM reciprocals")
     done = Label(writer.labels.getNameInc("WGMReciprocalsDone"), "")
-    with writer.allocTmpSgpr(4, tag="WGMReciprocals") as tmp:
+    with writer.allocTmpSgpr(4 if keepsLast else 2, tag="WGMReciprocals") as tmp:
         w, n, q, last = tmp.idx, tmp.idx + 1, tmp.idx + 2, tmp.idx + 3
         vTmp = writer.vgprPool.checkOut(2, "udiv32")
         module.add(decodeWGM(kernel, w, "WGM"))
         module.add(SCmpLeU32(src0=sgpr(w), src1=1, comment="WGM 0 or 1: no bands"))
         module.add(SCBranchSCC1(labelName=done.getLabelName()))
-        module.add(SCmpLtI32(src0=sgpr(w), src1=0, comment="WGM < 0 ?"))
-        module.add(SCSelectB32(dst=sgpr(n), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1"), comment="n = workgroups across the bands"))
+        if keepsLast:
+            module.add(SCmpLtI32(src0=sgpr(w), src1=0, comment="WGM < 0 ?"))
+            module.add(SCSelectB32(dst=sgpr(n), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1"), comment="n = workgroups across the bands"))
         module.add(SAbsI32(dst=sgpr(w), src=sgpr(w), comment="W = abs(WGM)"))
-        module.add(udiv32Reciprocal("WGMReciprocal", w, vTmp, q, comment="1/W"))
-        # Scratch: WGMLastBandReciprocal, set below.
-        module.add(udiv32WithReciprocal(q, last, n, w, "WGMReciprocal", "WGMLastBandReciprocal", comment="n % W"))
-        module.add(SCmpEQU32(src0=sgpr(last), src1=0, comment="n % W == 0 ?"))
-        module.add(SCMovB32(dst=sgpr(last), src=sgpr(w), comment="last band = W"))
-        module.add(udiv32Reciprocal("WGMLastBandReciprocal", last, vTmp, n, comment="1/last band"))
+        module.add(udiv32Reciprocal("WGMReciprocal", w, vTmp, q if keepsLast else n, comment="1/W"))
+        if keepsLast:
+            # Scratch: WGMLastBandReciprocal, set below.
+            module.add(udiv32WithReciprocal(q, last, n, w, "WGMReciprocal", "WGMLastBandReciprocal", comment="n % W"))
+            module.add(SCmpEQU32(src0=sgpr(last), src1=0, comment="n % W == 0 ?"))
+            module.add(SCMovB32(dst=sgpr(last), src=sgpr(w), comment="last band = W"))
+            module.add(udiv32Reciprocal("WGMLastBandReciprocal", last, vTmp, n, comment="1/last band"))
         writer.vgprPool.checkIn(vTmp)
     module.add(done)
     return module
 
-def wgmBands(first, second, nwgFirst, nwgSecond, w, sTmp):
+def wgmBands(first, second, nwgFirst, nwgSecond, w, sTmp, vTmp=None):
     """DefaultWGM's remap of (first, second), bands of W = w along second, for second < nwgSecond.
 
     The band of second starts at b = second - second % W and is min(W, nwgSecond - b)
     high; wgSerial = (second % W) * nwgFirst + first divided by that height gives first
-    and b + the remainder second. sTmp names four SGPRs; w is clobbered.
+    and b + the remainder second. sTmp names four SGPRs; w is clobbered. With vTmp (two
+    VGPRs) WGMLastBandReciprocal is not kept: the last divide is a udiv32, which makes
+    the height's reciprocal, and sTmp's fourth SGPR is not used.
     """
     s0, s1, s2, s3 = sTmp
     module = Module("wgmBands")
@@ -432,8 +450,11 @@ def wgmBands(first, second, nwgFirst, nwgSecond, w, sTmp):
     module.add(SSubU32(dst=sgpr(s2), src0=sgpr(nwgSecond), src1=sgpr(s0), comment="%s left from band start" % nwgSecond))
     module.add(SCmpLtU32(src0=sgpr(s2), src1=sgpr(w), comment="last band shorter than W ?"))
     module.add(SCSelectB32(dst=sgpr(s2), src0=sgpr(s2), src1=sgpr(w), comment="band height"))
-    module.add(SCSelectB32(dst=sgpr(s3), src0=sgpr("WGMLastBandReciprocal"), src1=sgpr("WGMReciprocal"), comment="1/band height"))
-    module.add(udiv32WithReciprocal(first, second, s1, s2, s3, w, comment="%s = wgSerial / band height" % first))
+    if vTmp is None:
+        module.add(SCSelectB32(dst=sgpr(s3), src0=sgpr("WGMLastBandReciprocal"), src1=sgpr("WGMReciprocal"), comment="1/band height"))
+        module.add(udiv32WithReciprocal(first, second, s1, s2, s3, w, comment="%s = wgSerial / band height" % first))
+    else:
+        module.add(udiv32(first, second, s1, s2, vTmp, w, comment="%s = wgSerial / band height" % first))
     module.add(SAddU32(dst=sgpr(second), src0=sgpr(second), src1=sgpr(s0), comment="%s += band start" % second))
     return module
 
@@ -470,7 +491,7 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
     # (TileDecode.udiv32), which also returns the remainder directly.
     exact = isPersistent(kernel)
     # With StinkyTofu, divide by reciprocals set once before the loop.
-    hoisted = hoistsWGMReciprocals(kernel)
+    kept = wgmReciprocalSgprs(writer, kernel)
     with writer.allocTmpSgprList(nums=[2,1,1], tag="DefaultWGM_tmpSgprInfoList") as tmpSgprInfoList:
         wgmDivisor = tmpSgprInfoList[0].idx
         wgmDivisor2 = tmpSgprInfoList[0].idx + 1
@@ -478,7 +499,7 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
         wgSerial2 = tmpSgprInfoList[2].idx
         wgmDivisorMagicNumber = tmpSgprInfoList[0].idx + 1
         wgmAbs = tmpWGM
-        if not hoisted:
+        if kept < 2:
             tmpVgpr = writer.vgprPool.checkOut(2, "udiv32") if exact else writer.vgprPool.checkOutAligned(4, 2, "div")
             tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
 
@@ -502,9 +523,10 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
                 module.add(SCmpGeI32(src0=sgpr(tmpWGM), src1=0, comment="WGM >= 0 ?"))
                 module.add(SCBranchSCC1(labelName=wgmLabel.getLabelName(), comment="branch if WGM >= 0"))
                 module.add(SAbsI32(dst=sgpr(wgmAbs), src=sgpr(tmpWGM), comment="abs(WGM)"))
-            if hoisted:
+            if kept:
                 module.add(wgmBands(workgroupFirst, workgroupSecond, numWorkgroupsFirst, numWorkgroupsSecond,
-                                    wgmAbs, [wgmDivisor, wgmDivisor2, blockId2, wgSerial2]))
+                                    wgmAbs, [wgmDivisor, wgmDivisor2, blockId2, wgSerial2],
+                                    tmpVgpr if kept == 1 else None))
                 if wgmType:
                     module.add(SBranch(wgmLabel.getLabelName()))
                 continue
@@ -550,7 +572,7 @@ def DefaultWGM(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
     module.add(wgmLabel)
 
     writer.sgprPool.checkIn(tmpWGM)
-    if not hoisted:
+    if kept < 2:
         tmpVgprRes = None
         writer.vgprPool.checkIn(tmpVgpr)
 

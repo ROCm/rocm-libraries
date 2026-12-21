@@ -48,9 +48,10 @@ from rocisa.register import RegisterPool
 from rocisa.instruction import SAbsI32, SCmpGeI32, SCmpGtI32
 from tensilelite.Common import clusterEnabled
 from tensilelite.ExecutionPolicy import isPersistent
-from tensilelite.Components.WorkGroupMappingAlgos import (ClusterAIDRemap, DefaultWGM, clusterRemapEnabled,
-                                                          decodeWGM, hoistsWGMReciprocals,
-                                                          persistentClusterAIDRemap, wgmReciprocals)
+from tensilelite.Components.WorkGroupMappingAlgos import (WGM_RECIPROCALS, ClusterAIDRemap,
+                                                          DefaultWGM, clusterRemapEnabled, decodeWGM,
+                                                          hoistsWGMReciprocals, persistentClusterAIDRemap,
+                                                          wgmReciprocalSgprs, wgmReciprocals)
 from tensilelite.Common import log2
 from tensilelite.Common.MxScaleLayout import mxSegmentSplit
 from tensilelite.Components import TDMSplit as _tdm_split
@@ -3472,9 +3473,11 @@ def _default_wgm_today(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup
 
 
 class _WgmWriter:
-    """What DefaultWGM and wgmReciprocals read of the writer: labels and the register pools."""
-    def __init__(self, start=60):
+    """What DefaultWGM and wgmReciprocals read of the writer: labels, the register pools and
+    the WGM reciprocals kept in SGPRs."""
+    def __init__(self, start=60, kept=2):
         from rocisa.label import LabelManager
+        self.wgmReciprocalSgprs = kept
         self.labels = LabelManager()
         self.vgprPool = RegisterPool(0, RegisterType.Vgpr, defaultPreventOverflow=False)
         self.sgprPool = RegisterPool(0, RegisterType.Sgpr, defaultPreventOverflow=False)
@@ -3524,18 +3527,19 @@ def _wgm_ref(wg0, wg1, nwg0, nwg1, wgm):
 
 
 @_cached
-def _wgm_progs(xcc, wg0="WorkGroup0", wg1="WorkGroup1"):
-    """(today's per-tile mapping, the setup, the per-tile mapping after it), as programs."""
+def _wgm_progs(xcc, wg0="WorkGroup0", wg1="WorkGroup1", kept=2):
+    """(today's per-tile mapping, the setup, the per-tile mapping after it), as programs,
+    with kept WGM reciprocals in SGPRs."""
     _target(NEW)
     kernel = _wgm_kernel(xcc=xcc)
     today = _default_wgm_today(_WgmWriter(), kernel, "WGM", wg0, wg1)
-    w = _WgmWriter()
+    w = _WgmWriter(kept=kept)
     return Program(today), Program(wgmReciprocals(w, kernel)), Program(DefaultWGM(w, kernel, "WGM", wg0, wg1))
 
 
-def _wgm_both(xcc, wgm, high, nwg0, nwg1, tiles, ulp):
+def _wgm_both(xcc, wgm, high, nwg0, nwg1, tiles, ulp, kept=2):
     """Runs today's and the hoisted mapping on every tile; returns their (wg0, wg1) lists."""
-    today, setup, now = _wgm_progs(xcc)
+    today, setup, now = _wgm_progs(xcc, kept=kept)
     rcp = _rcp_of_f32(ulp)
     regs = {"sWGM": _wgm_field(wgm, xcc, high), "sNumWorkGroups0": nwg0, "sNumWorkGroups1": nwg1}
     once = setup.run(regs, rcp=rcp)
@@ -3547,11 +3551,13 @@ def _wgm_both(xcc, wgm, high, nwg0, nwg1, tiles, ulp):
     return out
 
 
+@pytest.mark.parametrize("kept", [2, 1])
 @pytest.mark.parametrize("ulp", [-1, 0, 1])
 @pytest.mark.parametrize("xcc", [1, -1])
-def test_a4_emitted_wgm_matches_today_small_grids(xcc, ulp):
+def test_a4_emitted_wgm_matches_today_small_grids(xcc, ulp, kept):
     """Setup once plus the hoisted per-tile mapping give today's (wg0, wg1) for every tile of
-    small grids, both WGM signs, WGM 0 and 1, short and full last bands (n % W == 0)."""
+    small grids, both WGM signs, WGM 0 and 1, short and full last bands (n % W == 0), with both
+    reciprocals kept and with WGMReciprocal alone."""
     rng = random.Random(42 + ulp + 3 * xcc)
     full = short = 0
     for wgm in list(range(-9, 10)) + [-40, 33]:
@@ -3562,13 +3568,15 @@ def test_a4_emitted_wgm_matches_today_small_grids(xcc, ulp):
                 if abs(wgm) > 1:
                     full += ns % abs(wgm) == 0
                     short += ns % abs(wgm) != 0
-                for (a, b), t in zip(_wgm_both(xcc, wgm, rng.getrandbits(22), nwg0, nwg1, tiles, ulp), tiles):
+                both = _wgm_both(xcc, wgm, rng.getrandbits(22), nwg0, nwg1, tiles, ulp, kept)
+                for (a, b), t in zip(both, tiles):
                     assert a == b == _wgm_ref(t[0], t[1], nwg0, nwg1, wgm), (wgm, nwg0, nwg1, t)
     assert full > 20 and short > 100
 
 
+@pytest.mark.parametrize("kept", [2, 1])
 @pytest.mark.parametrize("ulp", [-1, 0, 1])
-def test_a4_emitted_wgm_matches_today_large(ulp):
+def test_a4_emitted_wgm_matches_today_large(ulp, kept):
     """W across the field (1..32768, 1..512 with WorkGroupMappingXCC == -1), large grids and any
     u32 grid, tiles at the edges of the last band and at random inside the grid."""
     rng = random.Random(50 + ulp)
@@ -3587,13 +3595,15 @@ def test_a4_emitted_wgm_matches_today_large(ulp):
         tiles = {(0, 0), (nwg0 - 1, nwg1 - 1), (rng.randrange(nwg0), rng.randrange(nwg1))}
         tiles |= {((s, rng.randrange(nwg1)) if wgm < 0 else (rng.randrange(nwg0), s)) for s in edge}
         tiles = sorted(tiles)
-        for (a, b), t in zip(_wgm_both(xcc, wgm, rng.getrandbits(22), nwg0, nwg1, tiles, ulp), tiles):
+        both = _wgm_both(xcc, wgm, rng.getrandbits(22), nwg0, nwg1, tiles, ulp, kept)
+        for (a, b), t in zip(both, tiles):
             assert a == b == _wgm_ref(t[0], t[1], nwg0, nwg1, wgm), (xcc, wgm, nwg0, nwg1, t)
 
 
-def test_a4_emitted_wgm_scratch_coordinates():
+@pytest.mark.parametrize("kept", [2, 1])
+def test_a4_emitted_wgm_scratch_coordinates(kept):
     """ReuseAcrossPersistent's peek remaps scratch SGPRs, not WorkGroup0/1."""
-    today, setup, now = _wgm_progs(1, 90, 91)
+    today, setup, now = _wgm_progs(1, 90, 91, kept)
     for wgm in (-3, 4):
         regs = {"sWGM": wgm & 0xFFFF, "sNumWorkGroups0": 7, "sNumWorkGroups1": 10}
         once = setup.run(regs)
@@ -3626,6 +3636,76 @@ def test_a4_emitted_wgm_shape():
         assert "sWGMReciprocal" not in regs and "sWGMLastBandReciprocal" not in regs
         out = Program(per).run(dict(regs, sWorkGroup0=3, sWorkGroup1=4))
         assert (out["sWorkGroup0"], out["sWorkGroup1"]) == (3, 4)
+
+
+def _wgm_branch_lengths(per):
+    """Instructions of DefaultWGM's two band branches (WGM < 0, WGM > 1). Not s_set_vgpr_msb,
+    which gfx1250 prints before the first VALU after a VGPR bank change in print order."""
+    lines = [l.split("//")[0].strip() for l in str(per).splitlines()]
+    lines = [l for l in lines if l and not l.startswith(("/*", "s_set_vgpr_msb"))]
+    neg = lines[lines.index("s_abs_i32 s60, s60") + 1:lines.index("s_branch label_WGM")]
+    pos = lines[lines.index("label_WGMPositive:") + 2:lines.index("label_WGM:")]
+    return lines, neg, pos
+
+
+def test_a4_emitted_wgm_one_reciprocal_shape():
+    """WGMReciprocal alone: once, one reciprocal, skipped for WGM 0 and 1; per tile 35
+    instructions a branch, the band height's reciprocal made with the two VGPRs today's
+    mapping checks out, WGMLastBandReciprocal neither set nor read."""
+    _target(NEW)
+    kernel = _wgm_kernel()
+    w, wt = _WgmWriter(kept=1), _WgmWriter()
+    setup = wgmReciprocals(w, kernel)
+    per = DefaultWGM(w, kernel, "WGM")
+    _default_wgm_today(wt, kernel, "WGM")
+    assert (w.sgprPool.size(), w.vgprPool.size()) == (wt.sgprPool.size(), wt.vgprPool.size())
+    assert w.vgprPool.size() == 2
+    lines, neg, pos = _wgm_branch_lengths(per)
+    assert len(neg) == len(pos) == 35
+    assert [l for l in neg if l.startswith("v_rcp_iflag_f32")] and "exec" not in str(per)
+    assert str(setup).count("v_rcp_iflag_f32") == 1 and str(per).count("v_rcp_iflag_f32") == 2
+    assert "WGMLastBandReciprocal" not in str(setup) + str(per)
+    once = Program(setup)
+    for wgm in (0, 1):
+        regs = once.run({"sWGM": wgm, "sNumWorkGroups0": 5, "sNumWorkGroups1": 6})
+        assert "sWGMReciprocal" not in regs
+        out = Program(per).run(dict(regs, sWorkGroup0=3, sWorkGroup1=4))
+        assert (out["sWorkGroup0"], out["sWorkGroup1"]) == (3, 4)
+    # Two SGPR temporaries once, and WGMReciprocal the only SGPR kept.
+    written = set(once.run({"sWGM": 4, "sNumWorkGroups0": 5, "sNumWorkGroups1": 6})) - {"scc"}
+    assert written == {"sWGM", "sNumWorkGroups0", "sNumWorkGroups1", "sWGMReciprocal", "s60", "s61", "v0", "v1"}
+
+
+@pytest.mark.parametrize("xcc", [1, -1])
+@pytest.mark.parametrize("strategy", ["StreamK", "DataParallel"])
+def test_a4_no_reciprocal_kept_is_today(strategy, xcc):
+    """With none kept a gfx1250 persistent kernel prints today's DefaultWGM (three udiv32, 65
+    instructions a branch) and holds no WGM_RECIPROCALS."""
+    _target(NEW)
+    for wg in (("WorkGroup0", "WorkGroup1"), (54, 55)):
+        today, now = Module("site"), Module("site")
+        case = (strategy, xcc, wg)
+        wt = _wgm_site(_default_wgm_today, case)(today)
+        wn = _wgm_site(DefaultWGM, case, kept=0)(now)
+        assert _text(now) == _text(today), case
+        assert _item_types(now) == _item_types(today), case
+        assert (wn.sgprPool.size(), wn.vgprPool.size()) == (wt.sgprPool.size(), wt.vgprPool.size())
+    assert WGM_RECIPROCALS[:wgmReciprocalSgprs(_WgmWriter(kept=0), _wgm_kernel(strategy, xcc))] == ()
+    _, neg, pos = _wgm_branch_lengths(DefaultWGM(_WgmWriter(kept=0), _wgm_kernel(strategy, xcc), "WGM"))
+    assert len(neg) == len(pos) == 65
+
+
+def test_a4_reciprocals_kept():
+    """The writer's count on hoisting kernels, WGMLastBandReciprocal dropped first; none
+    elsewhere whatever the writer asks for."""
+    _target(NEW)
+    kernel = _wgm_kernel()
+    assert wgmReciprocalSgprs(types.SimpleNamespace(), kernel) == 2
+    for kept, names in ((2, WGM_RECIPROCALS), (1, ("WGMReciprocal",)), (0, ())):
+        assert WGM_RECIPROCALS[:wgmReciprocalSgprs(_WgmWriter(kept=kept), kernel)] == names
+        assert wgmReciprocalSgprs(_WgmWriter(kept=kept), _wgm_kernel("None")) == 0
+    _target(OLD)
+    assert wgmReciprocalSgprs(_WgmWriter(), kernel) == 0
 
 
 def test_a4_bands_need_the_tile_in_the_grid():
@@ -3661,10 +3741,10 @@ _WGM_TEXT_CASES = [(s, x, wg) for s in ("None", "StreamK", "DataParallel") for x
                    for wg in (("WorkGroup0", "WorkGroup1"), (54, 55))]
 
 
-def _wgm_site(fn, case):
+def _wgm_site(fn, case, kept=2):
     strategy, xcc, (wg0, wg1) = case
     def build(module):
-        w = _WgmWriter(40)
+        w = _WgmWriter(40, kept)
         module.add(fn(w, _wgm_kernel(strategy, xcc), "WGM", wg0, wg1))
         return w
     return build
