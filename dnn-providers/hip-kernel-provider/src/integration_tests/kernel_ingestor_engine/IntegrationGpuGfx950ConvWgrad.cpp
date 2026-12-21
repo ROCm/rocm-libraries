@@ -638,7 +638,7 @@ protected:
                                                 : (k * taps + tap) * problem.c + c;
                     const double exact
                         = data.dw[static_cast<size_t>((k * problem.c + c) * taps + tap)];
-                    const double got = static_cast<double>(
+                    const auto got = static_cast<double>(
                         fromBits(dtype(), dwStored[static_cast<size_t>(stored)]));
                     const double err = std::fabs(got - exact);
                     // NaN (an unwritten, poisoned or overflowed element) fails both bounds.
