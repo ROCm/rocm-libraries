@@ -5,20 +5,24 @@
  *
  *******************************************************************************/
 
-// Regression test for the GSU MBSK synchronizer race (ROCM-31842, #13316).
+// Regression for the shared GSU synchronizer (ROCM-36514, ROCM-31842, #13316).
 //
-// A GSU>1 MultipleBufferSingleKernel kernel busy-waits on a flag block and
-// then clears it. The flag block is carved from that launch's workspace when
-// the workspace is large enough, and cleared on the stream that runs the
-// kernel. Two launches that do not share a workspace therefore do not share
-// flags, including two hipGraphs captured on one stream and replayed together,
-// and two extension-API Gemms initialized on the default stream.
+// A GSU>1 MultipleBufferSingleKernel kernel uses one flag block and then clears
+// it. GSU=2 busy-waits until that flag is 1. GSU>2 only uses atomic_dec to
+// elect the reducer, so a shared flag returns a wrong result instead of
+// hanging. The flag block is carved from that launch's workspace when the
+// workspace is large enough, and cleared on the stream that runs the kernel.
+// Two launches that do not share a workspace therefore do not share flags,
+// including two hipGraphs captured on one stream and replayed together, and
+// two extension-API Gemms initialized on the default stream.
 //
-// gfx942 only. A and B are ones. Each launch uses its own alpha and its own D
-// segment, and D is filled with a sentinel first, then compared with a
-// one-at-a-time run. A solution whose reported workspace is 0 did not carve
-// flags (GSU=1, including an auto-GSU solution that runs as 1) and is skipped.
-// GSU=2 can wedge the queue; on a stall the process exits without hipFree.
+// gfx942 only. A is ones. Each launch has its own B, so the partials in the
+// workspace differ: the MBSK reduction does not apply alpha, and alpha is
+// multiplied only when D is written. Each launch also has its own D segment,
+// filled with a sentinel first, and is compared with a one-at-a-time run.
+// A solution whose reported workspace is 0 did not carve flags (GSU=1,
+// including an auto-GSU solution that runs as 1) and is skipped. GSU=2 can
+// wedge the queue; on a stall the process exits without hipFree.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -83,8 +87,8 @@ namespace
         hipblasLtHandle_t        handle = nullptr;
         hipblasLtMatmulDesc_t    desc   = nullptr;
         hipblasLtMatrixLayout_t  layA = nullptr, layB = nullptr, layD = nullptr;
-        void *                   dA = nullptr, *dB = nullptr;
-        std::vector<void*>       dD, dWs;
+        void*                    dA = nullptr;
+        std::vector<void*>       dD, dB, dWs;
         std::vector<hipStream_t> streams;
 
         ~Resources()
@@ -94,10 +98,11 @@ namespace
                     static_cast<void>(hipStreamDestroy(s));
             for(auto p : dD)
                 static_cast<void>(hipFree(p));
+            for(auto p : dB)
+                static_cast<void>(hipFree(p));
             for(auto p : dWs)
                 static_cast<void>(hipFree(p));
             static_cast<void>(hipFree(dA));
-            static_cast<void>(hipFree(dB));
             if(layA)
                 hipblasLtMatrixLayoutDestroy(layA);
             if(layB)
@@ -260,12 +265,9 @@ namespace
         }
         logChosen(which, prop, chosen);
         const size_t          nA = static_cast<size_t>(chosen.shape.m * chosen.shape.k);
-        const size_t          nB = static_cast<size_t>(chosen.shape.k * chosen.shape.n);
-        std::vector<uint16_t> onesA(nA, kFp16One), onesB(nB, kFp16One);
+        std::vector<uint16_t> onesA(nA, kFp16One);
         if(hipMalloc(&r.dA, nA * sizeof(uint16_t)) != hipSuccess
-           || hipMalloc(&r.dB, nB * sizeof(uint16_t)) != hipSuccess
-           || hipMemcpy(r.dA, onesA.data(), nA * sizeof(uint16_t), hipMemcpyHostToDevice) != hipSuccess
-           || hipMemcpy(r.dB, onesB.data(), nB * sizeof(uint16_t), hipMemcpyHostToDevice) != hipSuccess)
+           || hipMemcpy(r.dA, onesA.data(), nA * sizeof(uint16_t), hipMemcpyHostToDevice) != hipSuccess)
         {
             ADD_FAILURE() << "A/B allocation failed";
             return 2;
@@ -282,7 +284,7 @@ namespace
     {
         std::fprintf(stderr,
                      "\n[  FAILED  ] GsuMbsk_pre_checkin %s wedged.\n"
-                     "  See ROCM-31842 / #13316. Exiting without cleanup because hipFree would block.\n\n",
+                     "  See ROCM-36514 / ROCM-31842 / #13316. Exiting without cleanup because hipFree would block.\n\n",
                      what);
         std::fflush(stderr);
         std::_Exit(1);
@@ -323,9 +325,41 @@ namespace
         }
     }
 
+    // Exact fp16 for integers 1..1024.
+    uint16_t fp16PositiveInt(int value)
+    {
+        int shift = 0;
+        int x     = value;
+        while(x > 1)
+        {
+            x >>= 1;
+            ++shift;
+        }
+        const int stored   = shift + 15;
+        const int mantissa = (value << (10 - shift)) & 0x3ff;
+        return static_cast<uint16_t>((stored << 10) | mantissa);
+    }
+
+    void allocateDistinctB(Resources& r, int count, size_t nB, std::vector<void*>& out)
+    {
+        out.assign(static_cast<size_t>(count), nullptr);
+        for(int i = 0; i < count; ++i)
+        {
+            std::vector<uint16_t> host(nB, fp16PositiveInt(1 + i));
+            ASSERT_EQ(hipMalloc(&out[static_cast<size_t>(i)], nB * sizeof(uint16_t)), hipSuccess);
+            r.dB.push_back(out[static_cast<size_t>(i)]);
+            ASSERT_EQ(hipMemcpy(out[static_cast<size_t>(i)],
+                                host.data(),
+                                nB * sizeof(uint16_t),
+                                hipMemcpyHostToDevice),
+                      hipSuccess);
+        }
+    }
+
     void serialReferences(Resources&                    r,
                           const Chosen&                chosen,
                           const std::vector<float>&    alphas,
+                          const std::vector<void*>&    bPtrs,
                           std::vector<std::vector<float>>& out)
     {
         const size_t nD     = static_cast<size_t>(chosen.shape.m * chosen.shape.n);
@@ -347,7 +381,7 @@ namespace
                                       &alpha,
                                       r.dA,
                                       r.layA,
-                                      r.dB,
+                                      bPtrs[i],
                                       r.layB,
                                       &beta,
                                       d,
@@ -411,10 +445,13 @@ namespace
             return;
 
         const size_t       nD = static_cast<size_t>(chosen.shape.m * chosen.shape.n);
+        const size_t       nB = static_cast<size_t>(chosen.shape.k * chosen.shape.n);
         std::vector<float> alphas;
+        std::vector<void*> bPtrs;
         fillAlphas(alphas, kThreads, kIterations);
+        allocateDistinctB(r, kThreads * kIterations, nB, bPtrs);
         std::vector<std::vector<float>> refs;
-        serialReferences(r, chosen, alphas, refs);
+        serialReferences(r, chosen, alphas, bPtrs, refs);
         if(HasFailure())
             return;
 
@@ -454,7 +491,7 @@ namespace
                                        &alphas[alphaIndex],
                                        r.dA,
                                        r.layA,
-                                       r.dB,
+                                       bPtrs[alphaIndex],
                                        r.layB,
                                        &beta,
                                        out,
@@ -494,10 +531,13 @@ namespace
             return;
 
         const size_t       nD = static_cast<size_t>(chosen.shape.m * chosen.shape.n);
+        const size_t       nB = static_cast<size_t>(chosen.shape.k * chosen.shape.n);
         std::vector<float> alphas;
+        std::vector<void*> bPtrs;
         fillAlphas(alphas, kThreads, kGraphReps);
+        allocateDistinctB(r, kThreads * kGraphReps, nB, bPtrs);
         std::vector<std::vector<float>> refs;
-        serialReferences(r, chosen, alphas, refs);
+        serialReferences(r, chosen, alphas, bPtrs, refs);
         if(HasFailure())
             return;
 
@@ -523,7 +563,7 @@ namespace
                                       &alpha,
                                       r.dA,
                                       r.layA,
-                                      r.dB,
+                                      bPtrs[0],
                                       r.layB,
                                       &beta,
                                       r.dD[0],
@@ -553,7 +593,7 @@ namespace
                                           &alphas[slot],
                                           r.dA,
                                           r.layA,
-                                          r.dB,
+                                          bPtrs[slot],
                                           r.layB,
                                           &beta,
                                           out,
@@ -608,10 +648,13 @@ namespace
             return;
 
         const size_t       nD = static_cast<size_t>(chosen.shape.m * chosen.shape.n);
+        const size_t       nB = static_cast<size_t>(chosen.shape.k * chosen.shape.n);
         std::vector<float> alphas;
+        std::vector<void*> bPtrs;
         fillAlphas(alphas, kThreads, kExtIters);
+        allocateDistinctB(r, kThreads * kExtIters, nB, bPtrs);
         std::vector<std::vector<float>> refs;
-        serialReferences(r, chosen, alphas, refs);
+        serialReferences(r, chosen, alphas, bPtrs, refs);
         if(HasFailure())
             return;
 
@@ -646,7 +689,7 @@ namespace
                 const size_t slot = static_cast<size_t>(idx * kExtIters + iter);
                 void*        out  = segment(r.dD[idx], static_cast<size_t>(iter), nD);
                 pair[idx]->setMaxWorkspaceBytes(chosen.workspace);
-                ASSERT_EQ(pair[idx]->setProblem(r.desc, &alphas[slot], r.dA, r.layA, r.dB, r.layB,
+                ASSERT_EQ(pair[idx]->setProblem(r.desc, &alphas[slot], r.dA, r.layA, bPtrs[slot], r.layB,
                                                 &beta, out, r.layD, out, r.layD),
                           HIPBLAS_STATUS_SUCCESS);
                 // initialize on the default stream; run below uses the other streams.
@@ -671,9 +714,9 @@ namespace
                 if(gemms1[iter].run(r.streams[1]) != HIPBLAS_STATUS_SUCCESS)
                     failures.fetch_add(1);
         });
-        ASSERT_TRUE(drain(r.streams, "extension run"));
         t0.join();
         t1.join();
+        ASSERT_TRUE(drain(r.streams, "extension run"));
         ASSERT_EQ(failures.load(), 0);
         for(int idx = 0; idx < kThreads; ++idx)
             for(int iter = 0; iter < kExtIters; ++iter)
