@@ -103,6 +103,10 @@ bool sameEnvName(const std::string& a, const std::string& b)
     return ENV_CASE_INSENSITIVE ? upper(a) == upper(b) : a == b;
 }
 
+// JITKC_* switches that relax a check: in secure execution they stay in the host (buildWorkerEnvironment).
+constexpr auto SECURE_HOST_ONLY = std::to_array<const char*>(
+    {"JITKC_LLVM_ARGS", "JITKC_EXPERIMENT_NO_INTRINSIC_TABLE", "JITKC_WORKER_CORE"});
+
 // The variables a worker keeps from the host's environment (workerEnvironment).
 bool keepForWorker(const std::string& name, const std::vector<std::string>& extra)
 {
@@ -202,9 +206,13 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
         { // Windows' "=C:=C:\..." per-drive entries go too
             continue;
         }
-        // In secure execution JITKC_LLVM_ARGS stays in the host too: it sets code generator options
-        // outside jitkc.llvm_option's allow-list (the worker, not itself in secure execution, would apply it).
-        if(secure && sameEnvName(e.substr(0, eq), "JITKC_LLVM_ARGS"))
+        // In secure execution the switches that relax a check stay in the host too (the worker, not itself
+        // in secure execution, would apply them): JITKC_LLVM_ARGS sets code generator options outside
+        // jitkc.llvm_option's allow-list, JITKC_EXPERIMENT_NO_INTRINSIC_TABLE drops the intrinsic-table
+        // check, JITKC_WORKER_CORE lifts the worker's core-dump limit.
+        if(secure && std::ranges::any_of(SECURE_HOST_ONLY, [&](const char* n) {
+               return sameEnvName(e.substr(0, eq), n);
+           }))
         {
             continue;
         }
@@ -229,6 +237,11 @@ std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& 
                                     : envName(a) < envName(b);
     });
     return env;
+}
+
+bool workerCoreRequested(bool secure)
+{
+    return getSecureEnv("JITKC_WORKER_CORE", secure).value_or("") == "1";
 }
 
 std::filesystem::path pathFromUtf8(const std::string& s)
@@ -920,8 +933,8 @@ void workerSetup(const WorkerArgs& args)
         ::setrlimit(RLIMIT_AS, &lim);
     }
     // No core files from a crashing worker (a JIT host must not fill the disk; dumping also takes
-    // hundreds of ms). JITKC_WORKER_CORE=1 keeps the inherited limit for debugging.
-    if(const auto c = jitkc::getEnv("JITKC_WORKER_CORE"); !c || *c != "1")
+    // hundreds of ms). JITKC_WORKER_CORE=1 keeps the inherited limit for debugging, outside secure execution.
+    if(!workerCoreRequested(isSecureExecution()))
     {
         const rlimit none{.rlim_cur = 0, .rlim_max = 0};
         ::setrlimit(RLIMIT_CORE, &none);

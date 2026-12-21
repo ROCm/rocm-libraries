@@ -32,6 +32,7 @@
 #include "core/compiler.h"
 #include "core/env.h"
 #include "core/input_limits.h"
+#include "core/intrinsics.h"
 #include "core/local_compiler.h"
 #include "core/sanitizers.h"
 #include "core/secure_env.h"
@@ -1902,6 +1903,32 @@ void testSecureEnv()
     CHECK(!jitkc::debugLinesRequested(true), "secure execution must ignore JITKC_DEBUG_LINES");
     tp::unsetEnv("JITKC_KERNARG_PRELOAD");
     tp::unsetEnv("JITKC_DEBUG_LINES");
+
+    // The switches that relax a check apply outside secure execution only, and in secure execution stay in
+    // the host: JITKC_EXPERIMENT_NO_INTRINSIC_TABLE (drops the intrinsic-table check) and JITKC_WORKER_CORE
+    // (lifts the worker's core-dump limit).
+    tp::setEnv("JITKC_EXPERIMENT_NO_INTRINSIC_TABLE", "1");
+    tp::setEnv("JITKC_WORKER_CORE", "1");
+    CHECK(jitkc::intrinsicTableDisabled(false) && proc::workerCoreRequested(false),
+          "JITKC_EXPERIMENT_NO_INTRINSIC_TABLE and JITKC_WORKER_CORE must apply outside secure "
+          "execution");
+    CHECK(!jitkc::intrinsicTableDisabled(true),
+          "secure execution must ignore JITKC_EXPERIMENT_NO_INTRINSIC_TABLE");
+    CHECK(!proc::workerCoreRequested(true), "secure execution must ignore JITKC_WORKER_CORE");
+    tp::unsetEnv("JITKC_EXPERIMENT_NO_INTRINSIC_TABLE");
+    tp::unsetEnv("JITKC_WORKER_CORE");
+    {
+        const std::vector<std::string> relax
+            = {"HOME=/var/empty", "JITKC_EXPERIMENT_NO_INTRINSIC_TABLE=1", "JITKC_WORKER_CORE=1"};
+        const auto plain = proc::buildWorkerEnvironment(relax, false);
+        CHECK(has(plain, "JITKC_EXPERIMENT_NO_INTRINSIC_TABLE") && has(plain, "JITKC_WORKER_CORE"),
+              "the relaxing switches must reach the worker outside secure execution");
+        const auto env = proc::buildWorkerEnvironment(relax, true);
+        CHECK(!has(env, "JITKC_EXPERIMENT_NO_INTRINSIC_TABLE"),
+              "secure execution must keep JITKC_EXPERIMENT_NO_INTRINSIC_TABLE from the worker");
+        CHECK(!has(env, "JITKC_WORKER_CORE"),
+              "secure execution must keep JITKC_WORKER_CORE from the worker");
+    }
 
     // Limits the environment relaxes are bounded (0, "none", included) and ignored in secure execution:
     // JITKC_KNOB_WALK_BUDGET, and JITKC_MEMORY_CAP_MB through the same helper.

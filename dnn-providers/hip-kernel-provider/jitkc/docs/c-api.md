@@ -116,8 +116,9 @@ missing from every directory, the worker exits at once and writes the directorie
   `LD_DEBUG` while debugging), list their names in `JITKC_WORKER_ENV_PASS`, separated by commas.
 - In secure execution (a set-user-ID or set-group-ID process, or one that gained capabilities) the library reads
   none of `JITKC_WORKER_PATH`, `JITKC_WORKER_POOL`, `JITKC_WORKER_DEADLINE_MS`, `JITKC_WORKER_MEMORY_MB` and
-  `JITKC_INPUT_LIMITS`, ignores `JITKC_WORKER_ENV_PASS`, and keeps `LD_LIBRARY_PATH` and `JITKC_LLVM_ARGS` from
-  the worker.
+  `JITKC_INPUT_LIMITS`, ignores `JITKC_WORKER_ENV_PASS`, and keeps `LD_LIBRARY_PATH`, `JITKC_LLVM_ARGS`,
+  `JITKC_EXPERIMENT_NO_INTRINSIC_TABLE` (drops the intrinsic-table check) and `JITKC_WORKER_CORE` (lifts the
+  worker's core-dump limit) from the worker, which ignores the last two in secure execution too.
 - `JITKC_LLVM_ARGS` (a debugging aid: LLVM command-line options for every compile) is part of the worker's
   toolchain identity, so it changes every content key while it is set.
 

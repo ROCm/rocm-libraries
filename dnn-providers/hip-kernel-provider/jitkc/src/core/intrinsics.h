@@ -18,6 +18,11 @@ namespace jitkc
 // first one that is not (with its kernel line).
 std::string checkIntrinsics(const ir::Kernel& k, const std::string& target);
 
+// Whether JITKC_EXPERIMENT_NO_INTRINSIC_TABLE (a measurement switch) turns the table check off: read through
+// the secure-environment helper, so ignored in secure execution. `secure` is for tests; checkIntrinsics
+// passes isSecureExecution().
+bool intrinsicTableDisabled(bool secure);
+
 // The table as text (one row per family: name, targets), for documentation and tests.
 std::string intrinsicTable();
 

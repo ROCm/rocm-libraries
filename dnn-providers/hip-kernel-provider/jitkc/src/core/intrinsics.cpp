@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "core/intrinsics.h"
 #include "core/env.h"
+#include "core/secure_env.h"
 #include "desc/descriptor.h"
 
 #include <array>
@@ -468,11 +469,8 @@ std::string checkOp(const Op& op, uint32_t cls, const std::string& target, const
     }
     // Measurement switch only (never set in production): measure what a port reaches once the
     // table has the rows it needs, with LLVM as the only judge. A missing instruction then aborts
-    // in the backend instead of a diagnostic.
-    static const bool s_noTable = [] {
-        const auto e = jitkc::getEnv("JITKC_EXPERIMENT_NO_INTRINSIC_TABLE");
-        return e && !e->empty() && *e != "0";
-    }();
+    // in the backend instead of a diagnostic. Ignored in secure execution.
+    static const bool s_noTable = intrinsicTableDisabled(isSecureExecution());
     if(s_noTable)
     {
         return {};
@@ -595,6 +593,12 @@ std::string checkIntrinsics(const Kernel& k, const std::string& target)
         }
     }
     return {};
+}
+
+bool intrinsicTableDisabled(bool secure)
+{
+    const auto e = getSecureEnv("JITKC_EXPERIMENT_NO_INTRINSIC_TABLE", secure);
+    return e && !e->empty() && *e != "0";
 }
 
 std::string intrinsicTable()

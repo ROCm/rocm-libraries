@@ -74,7 +74,8 @@ std::unique_ptr<Child> spawn(const SpawnOptions& opts, std::string& err);
 // Everything else, LD_PRELOAD included, stays in the host: the worker finds its libraries through its
 // RUNPATH (Linux) or its computed DLL directories (Windows). Then adjustWorkerEnvironment() applies the
 // code generator's own settings. Sorted by name. In secure execution (core/secure_env.h)
-// JITKC_WORKER_ENV_PASS is ignored, and LD_LIBRARY_PATH and JITKC_LLVM_ARGS do not pass.
+// JITKC_WORKER_ENV_PASS is ignored, and LD_LIBRARY_PATH, JITKC_LLVM_ARGS,
+// JITKC_EXPERIMENT_NO_INTRINSIC_TABLE and JITKC_WORKER_CORE do not pass.
 std::vector<std::string> workerEnvironment();
 // workerEnvironment() from explicit host NAME=value entries; `secure` as isSecureExecution() (tests).
 std::vector<std::string> buildWorkerEnvironment(const std::vector<std::string>& host, bool secure);
@@ -121,6 +122,9 @@ std::string parseWorkerArgs(int argc, char** argv, WorkerArgs& out);
 // host closes its end of the channel (the host exited or died; on Windows the host's Job Object
 // kill-on-close does it).
 void workerSetup(const WorkerArgs& args);
+// Whether JITKC_WORKER_CORE=1 asks workerSetup to keep the inherited core-dump limit: read through the
+// secure-environment helper, so ignored in secure execution. `secure` is for tests.
+bool workerCoreRequested(bool secure);
 // Blocking channel I/O for frames. readChannel returns false on EOF or error.
 bool readChannel(uint8_t* p, size_t n);
 bool writeChannel(const uint8_t* p, size_t n);
