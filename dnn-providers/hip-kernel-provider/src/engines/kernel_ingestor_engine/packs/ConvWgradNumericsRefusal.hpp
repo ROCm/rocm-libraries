@@ -1,5 +1,5 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
-// SPDX-License-Identifier:  MIT
+// SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -17,7 +17,7 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_numerics_refusal
 {
 
-/// Correctness refusal of the gfx950 bf16 NHWC 3x3 wgrad pack. On large reductions every
+/// Correctness refusal of the gfx950 bf16 3x3 wgrad pack. On large reductions every
 /// fp32 accumulation order the kernels use rounds at the magnitude of the running sums, so
 /// a dW element near zero can land past the bf16 tolerance of a float64 reference.
 /// ConvWgradNumericsRefusalIds.inc lists, per problem (n, c, k, h, w), the kernel ids
@@ -34,15 +34,15 @@ struct Entry
 
 inline const std::unordered_map<std::string, std::unordered_set<std::string>>& refused()
 {
-    static const auto table = [] {
+    static const auto s_table = [] {
         // The table is a generated list of string pairs.
         // NOLINTNEXTLINE(modernize-avoid-c-arrays)
-        static const Entry entries[] = {
+        static const Entry s_entries[] = {
 #include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusalIds.inc"
-            {nullptr, nullptr}, // end (keeps an empty table well-formed)
+            {.shape = nullptr, .id = nullptr}, // end (keeps an empty table well-formed)
         };
         std::unordered_map<std::string, std::unordered_set<std::string>> t;
-        for(const auto& e : entries)
+        for(const auto& e : s_entries)
         {
             if(e.shape != nullptr)
             {
@@ -51,7 +51,7 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& r
         }
         return t;
     }();
-    return table;
+    return s_table;
 }
 
 /// The table key of problem (@p n, @p c, @p k, @p h, @p w).
@@ -62,7 +62,9 @@ inline std::string shapeKey(int64_t n, int64_t c, int64_t k, int64_t h, int64_t 
 }
 
 /// Drops the refused candidates of problem @p key from @p keep when the problem is in
-/// scope (@p inScope). When every kept candidate would go, keeps them all.
+/// scope (@p inScope). Unlike the cold re-rank (conv_cold_refusal::dropRefused), this is a
+/// correctness refusal: when every kept candidate is refused, none is kept, and another
+/// engine serves the problem.
 inline void
     apply(bool inScope,
           const std::string& key,
@@ -76,7 +78,7 @@ inline void
     const auto it = refused().find(key);
     if(it != refused().end())
     {
-        conv_cold_refusal::dropRefused(it->second, candidates, keep);
+        conv_cold_refusal::clearRefused(it->second, candidates, keep);
     }
 }
 

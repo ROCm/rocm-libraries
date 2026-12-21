@@ -492,7 +492,11 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // beyond plain NHWC graphs (NCHW operands through their NHWC copies here, batch slices
     // in wgrad::batchSplitPlan) take only the instances that round once. A full-window
     // NCHW graph is matched as its 1x1 NHWC view (no copies, a reduction over N alone) and
-    // is served as that NHWC problem.
+    // is served as that NHWC problem. Plain NHWC graphs keep the staging base's serving set
+    // unchanged: the drift depends on the reduction length (N*Ho*Wo per split), not on the
+    // layout, but no measured length threshold exists yet to gate every layout on, and
+    // refusing these instances for all NHWC problems would drop serving coverage the base
+    // ships. A reduction-length gate for every layout is a follow-up.
     const bool nchw
         = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
               return layout == conv_aot::Layout::NCHW;
@@ -1043,8 +1047,9 @@ const ConvWgradDispatchHandler& dispatchHandler()
 }
 
 /// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
-/// NHWC 3x3 stride-1 dilation-1 ungrouped problems; every other serving instance is a
-/// candidate and the ranker chooses.
+/// 3x3 stride-1 dilation-1 ungrouped problems of any layout (an NCHW graph runs the same
+/// instances on its NHWC copies); every other serving instance is a candidate and the
+/// ranker chooses.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
@@ -1053,11 +1058,8 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     if(const auto matched = matchedFromBound(context, bound))
     {
         const auto& p = matched->problem;
-        const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
-                          && matched->layouts[1] == conv_aot::Layout::NHWC
-                          && matched->layouts[2] == conv_aot::Layout::NHWC;
         conv_wgrad_numerics_refusal::apply(
-            nhwc && matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
+            matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
                 && p.strideH == 1 && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1
                 && p.groups == 1,
             conv_wgrad_numerics_refusal::shapeKey(p.n, p.c, p.k, p.hi, p.wi),
