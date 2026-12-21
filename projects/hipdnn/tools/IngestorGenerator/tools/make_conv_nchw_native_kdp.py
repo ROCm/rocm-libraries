@@ -381,8 +381,22 @@ def main(argv=None) -> int:
     for item in args.recipe_udd:
         name, _, path = item.partition("=")
         recipe_udds[name] = json.loads(Path(path).read_text())
+    def packs_of(recipe, identity):
+        """The multi-launch packs an instance can land in: its recipe, "fold" for a
+        depthwise / patch wgrad pass, and "<recipe>ts" for a two-stage dense wgrad
+        (every --wgrad-two-stage entry of split > 1 may become one)."""
+        base = recipe
+        if not base and identity.algorithm in getattr(native, "WGRAD_FOLDED", ()):
+            base = "fold"
+        if is_two_stage(identity):
+            return {f"{base}ts"}
+        packs = {base} if base else set()
+        if args.wgrad_two_stage and identity.algorithm == SPLIT_ALGORITHM:
+            packs.add(f"{base}ts")
+        return packs
+
     # Checked before any catalog is rewritten.
-    for recipe in sorted({recipe for _, recipe, _ in kept if recipe}):
+    for recipe in sorted(set().union(*(packs_of(r, i) for _, r, i in kept))):
         if recipe not in recipe_udds:
             parser.error(f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>")
 

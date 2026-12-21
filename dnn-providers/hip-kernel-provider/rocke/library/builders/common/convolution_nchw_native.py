@@ -458,7 +458,7 @@ def build_gfx950_conv_nchw_native_aot_wgrad_fold(
     """The ``fold`` launch of a depthwise / patch wgrad instance: rocKE's
     ``direct_wgrad_fold`` writing the 16-bit dW itself (``DwWgradFoldSpec``
     with ``out`` = the dtype, the fold ``plan_for`` takes under
-    ROCKE_WGRAD_HONEST=1), so no cast launch follows."""
+    PlanOptions.wgrad_fold16), so no cast launch follows."""
     from kernels.common.conv_direct_dw_wgrad import DwWgradFoldSpec, build_dw_wgrad_fold
 
     ok, why = supports_gfx950_conv_nchw_native_aot_wgrad_fold(spec, arch=arch)

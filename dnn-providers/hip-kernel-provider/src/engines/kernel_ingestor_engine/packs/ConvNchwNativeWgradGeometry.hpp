@@ -33,7 +33,7 @@
 ///   spec.launch_grid(split));
 /// * depthwise / patch: the pass stores fp32 partial slots into the workspace, then
 ///   direct_wgrad_fold sums them into the 16-bit dW (plan_for under
-///   ROCKE_WGRAD_HONEST=1: the fold writes the dW dtype itself);
+///   PlanOptions.wgrad_fold16: the fold writes the dW dtype itself);
 /// * pw: / pwf: a 1x1 stride-2 wgrad as direct_nchw_subsample2 (Xs into the workspace,
 ///   zeroing dW) and the label's 1x1 stride-1 kernel over Xs (pwf: as one flat row);
 /// * stem: a stride-2 odd stem (C <= 4) as the phase split (Xp into the workspace,
@@ -287,7 +287,8 @@ inline std::optional<WgradInstance> parseWgradInstance(std::string_view instance
         instance.split = split;
         read.integer("tile_m", instance.tileM);
         read.integer("tile_c", instance.tileC);
-        read.integer("tile_h", instance.tileH);
+        // A pp binary takes tile_h 0 (the finest row blocking, pp_unroll); checked below.
+        read.integer("tile_h", instance.tileH, 0);
         read.integer("tile_w", instance.tileW);
         read.integer("waves_m", instance.wavesM);
         read.integer("waves_c", instance.wavesC);
@@ -315,7 +316,8 @@ inline std::optional<WgradInstance> parseWgradInstance(std::string_view instance
         {
             read.compileOnly(name);
         }
-        if(split < 1 || (!instance.atomic && split != 1) || (instance.twoStage && !instance.atomic))
+        if(split < 1 || (!instance.atomic && split != 1) || (instance.twoStage && !instance.atomic)
+           || (instance.tileH < 1 && !instance.pp))
         {
             return std::nullopt;
         }

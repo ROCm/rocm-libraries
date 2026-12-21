@@ -565,7 +565,11 @@ def _dense_wgrad_step(identity, problem, split, dy_bytes, x_bytes, pointers, lau
     # dnat_splits / stem_splits / patch_splits: at most one spatial tile per split.
     if split < 1 or split > spec.n_tiles or (not spec.atomic and split != 1):
         return None
-    vals = direct_nchw_wgrad_launch_values(1, 2, 3, dy_bytes, x_bytes, split, spec)
+    try:
+        # check_direct_nchw_wgrad_launch: the byte kernargs, split and grid limits.
+        vals = direct_nchw_wgrad_launch_values(spec, 1, 2, 3, dy_bytes, x_bytes, split)
+    except ValueError:
+        return None
     grid, block = spec.launch_grid(split), spec.threads
     if not _launch_fits(grid, block):
         return None
@@ -709,7 +713,7 @@ def wgrad_record(identity, label, problem, rocke) -> str:
 
 def _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke) -> str:
     """plan_for's pass + fold plan, with the fold writing the 16-bit dW
-    (ROCKE_WGRAD_HONEST=1)."""
+    (PlanOptions.wgrad_fold16)."""
     from kernels.common.conv_abi import conv_direct_arg_names
 
     plan_for = rocke[2]
@@ -723,8 +727,17 @@ def _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke) -> str
         def hsaco_path(_identity):
             return Path("k")
 
-    os.environ["ROCKE_WGRAD_HONEST"] = "1"
-    plan, _ = plan_for(_Cache(), identity, Path("k"), {"kernel_name": "k"}, p, "gfx950")
+    from benchmarks.common.direct_kernel_sweep import PlanOptions
+
+    plan, _ = plan_for(
+        _Cache(),
+        identity,
+        Path("k"),
+        {"kernel_name": "k"},
+        p,
+        "gfx950",
+        PlanOptions(wgrad_fold16=True),
+    )
     if plan is None:
         return "D"
     main, fold = plan.steps

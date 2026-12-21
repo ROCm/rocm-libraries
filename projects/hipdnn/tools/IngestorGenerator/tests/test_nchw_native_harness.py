@@ -37,11 +37,35 @@ _HARNESS = _TOOLS / "nchw_native_harness.py"
 _CPP = {
     "fwd": _TOOLS / "nchw_native_harness.cpp",
     "dgrad": _TOOLS / "nchw_native_dgrad_harness.cpp",
+    "wgrad": _TOOLS / "nchw_native_harness.cpp",
 }
 _SPLIT_UDD = {
     "fwd": "gfx950_conv_fwd_aot_split_c.udd.json",
     "dgrad": "gfx950_conv_dgrad_aot_nchw_split_c.udd.json",
 }
+#: The wgrad packs (recipe -> UDD) and the catalogs the label list regenerates: the
+#: depthwise / patch fold pack and the two-stage packs
+#: of the plain, pw:, pwf: and stem: entries, per dtype (--wgrad-two-stage leaves the
+#: listed labels no single-launch split-1 entry).
+_WGRAD_UDD = {
+    "fold": "gfx950_conv_wgrad_aot_nchw_fold.udd.json",
+    "ts": "gfx950_conv_wgrad_aot_nchw_ts.udd.json",
+    "pwts": "gfx950_conv_wgrad_aot_nchw_pw_ts.udd.json",
+    "pwfts": "gfx950_conv_wgrad_aot_nchw_pw_ts.udd.json",
+    "stemts": "gfx950_conv_wgrad_aot_nchw_stem_ts.udd.json",
+}
+_KDPS = {"fwd": 4, "dgrad": 4, "wgrad": 10}
+
+
+def _tool_args(direction, bundle):
+    """The catalog tool's per-direction arguments (as the bundle's catalogs were made)."""
+    if direction != "wgrad":
+        return ["--split-c-udd", str(bundle / _SPLIT_UDD[direction])]
+    args = ["--wgrad-two-stage", "--ordinal-field", "q_tiles"]
+    args += ["--single-udd", str(bundle / "gfx950_conv_wgrad_aot_nchw_single.udd.json")]
+    for recipe, udd in _WGRAD_UDD.items():
+        args += ["--recipe-udd", f"{recipe}={bundle / udd}"]
+    return args
 _MIN_PAIRS = 1000
 
 
@@ -76,7 +100,7 @@ def _run(*argv):
     )
 
 
-@pytest.mark.parametrize("direction", ["fwd", "dgrad"])
+@pytest.mark.parametrize("direction", ["fwd", "dgrad", "wgrad"])
 def test_cpp_geometry_matches_rocke_on_synthetic_problems(
     direction, compiler, work, capsys
 ):
@@ -97,14 +121,13 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
             "--labels",
             str(_FIXTURES / f"{direction}_labels.txt"),
             "--mirror",
-            "--split-c-udd",
-            str(bundle / _SPLIT_UDD[direction]),
+            *_tool_args(direction, bundle),
         ]
     )
     assert status == 0
     capsys.readouterr()
     kdps = sorted((bundle / "artifacts").glob("*.kdp.json"))
-    assert len(kdps) == 4
+    assert len(kdps) == _KDPS[direction]
     no_graphs = work / direction / "no_graphs"  # the harness takes a graph directory
     no_graphs.mkdir()
     cases, python_records = work / f"{direction}.cases", work / f"{direction}.py.tsv"
