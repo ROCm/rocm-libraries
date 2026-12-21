@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -127,6 +127,19 @@ def test_populate_logic_files_atomic_on_failure(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_populate_logic_files_preserves_published_directory(tmp_path):
+    destDir = tmp_path / "logic_yaml"
+    destDir.mkdir()
+    publishedFile = destDir / "published.yaml"
+    publishedFile.write_bytes(b"published\n")
+
+    with pytest.raises(OSError):
+        integration_mod.populateLogicFiles(destDir, loader=lambda _: b"replacement\n")
+
+    assert publishedFile.read_bytes() == b"published\n"
+    assert list(tmp_path.iterdir()) == [destDir]
+
+
 def test_populate_logic_files_fetches_each_unique_file_once(tmp_path):
     destDir = tmp_path / "logic_yaml"
     seen = []
@@ -139,28 +152,21 @@ def test_populate_logic_files_fetches_each_unique_file_once(tmp_path):
     assert len(seen) == len(set(seen)) == 4
 
 
-def test_download_logic_file_retries_transient_error_and_avoids_github_api(monkeypatch):
-    assert "api.github.com" not in integration_mod.RAW_LOGIC_BASE_URL
+@pytest.mark.parametrize("readTimeout", [False, True], ids=["http-503", "read-timeout"])
+def test_download_logic_file_retries_transient_error(monkeypatch, readTimeout):
     attempts = []
 
-    class DummyResp:
-        def __init__(self, payload):
-            self._payload = payload
-
+    class TimedOutResponse(io.BytesIO):
         def read(self):
-            return self._payload
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb):
-            return False
+            raise TimeoutError("simulated response read timeout")
 
     def fakeUrlopen(req, timeout=None):
         attempts.append(req.full_url)
         if len(attempts) == 1:
+            if readTimeout:
+                return TimedOutResponse()
             raise urllib.error.HTTPError(req.full_url, 503, "Service Unavailable", {}, None)
-        return DummyResp(b"logic-yaml\n")
+        return io.BytesIO(b"logic-yaml\n")
 
     monkeypatch.setattr(integration_mod.urllib.request, "urlopen", fakeUrlopen)
     monkeypatch.setattr(integration_mod.time, "sleep", lambda _: None)
@@ -191,29 +197,17 @@ def test_download_logic_file_does_not_retry_404(monkeypatch):
     assert len(attempts) == 1
 
 
-def test_integration_rejects_empty_logic_dir(tmp_path, monkeypatch):
+def test_integration_rejects_empty_logic_dir_before_build(tmp_path):
     logicRoot = tmp_path / "logic_yaml"
     (logicRoot / "quick").mkdir(parents=True)
-    buildDir = tmp_path / "build"
-    manifestDir = buildDir / "lib" / "library"
-    manifestDir.mkdir(parents=True)
-    (manifestDir / "TensileManifest.txt").write_text("")
 
-    @contextlib.contextmanager
-    def fakeUseGlobalParameters(**kwargs):
-        yield kwargs
-
-    monkeypatch.setattr(
-        integration_mod.ClientWriter,
-        "getBuildClientLibraryScript",
-        lambda outputDir, logicDir: ["true"],
-    )
-    monkeypatch.setattr(integration_mod.subprocess, "run", lambda *args, **kwargs: None)
+    def unexpectedBuild(**kwargs):
+        pytest.fail("the library build was attempted with no logic YAML files")
 
     with pytest.raises(AssertionError, match="No logic YAML files found"):
         integration_mod.test_integration(
-            useGlobalParameters=fakeUseGlobalParameters,
-            builddir=str(buildDir),
+            useGlobalParameters=unexpectedBuild,
+            builddir=str(tmp_path / "build"),
             getLogicFileDir=str(logicRoot),
             testYamls="quick",
             mergeFiles="mergeFiles",

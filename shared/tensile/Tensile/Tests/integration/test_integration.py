@@ -97,7 +97,8 @@ def _readLogicFileFromGit(repoRoot, relPath):
   if not gitExe:
     return None
   result = subprocess.run(
-      [gitExe, "-C", repoRoot, "-c", "safe.directory=*", "show", f"HEAD:{LOGIC_PREFIX}/{relPath}"],
+      [gitExe, "-C", repoRoot, "-c", f"safe.directory={os.path.realpath(repoRoot)}",
+       "show", f"HEAD:{LOGIC_PREFIX}/{relPath}"],
       stdout=subprocess.PIPE,
       stderr=subprocess.PIPE,
       check=False,
@@ -126,10 +127,10 @@ def _downloadLogicFile(relPath, baseUrl=RAW_LOGIC_BASE_URL, timeout=60, attempts
       lastError = err
       if err.code not in (429, 500, 502, 503, 504) or attempt + 1 == attempts:
         raise RuntimeError(f"Failed to download {url}: HTTP {err.code} {err.reason}") from err
-    except urllib.error.URLError as err:
+    except (urllib.error.URLError, TimeoutError) as err:
       lastError = err
       if attempt + 1 == attempts:
-        raise RuntimeError(f"Failed to download {url}: {err.reason}") from err
+        raise RuntimeError(f"Failed to download {url}: {err}") from err
     time.sleep(attempt + 1)
   raise RuntimeError(f"Failed to download {url}") from lastError
 
@@ -171,8 +172,6 @@ def populateLogicFiles(logicDir, repoRoot=None, loader=None):
         with open(dst, "wb") as f:
           f.write(contents[relPath])
 
-    if os.path.exists(logicDir):
-      shutil.rmtree(logicDir)
     os.replace(stagingDir, logicDir)
   except BaseException:
     shutil.rmtree(stagingDir, ignore_errors=True)
@@ -231,6 +230,12 @@ def test_integration(useGlobalParameters, builddir, getLogicFileDir,
     pytest.skip("only run pre_checkin test in certain combo")
 
   logicFileDir = os.path.join(getLogicFileDir, testYamls)
+  logicFiles = [
+      entry.path for entry in os.scandir(logicFileDir)
+      if entry.is_file() and os.path.splitext(entry.name)[1] == ".yaml"
+  ]
+  assert logicFiles, f"No logic YAML files found in {logicFileDir}"
+
   outputDir    = os.path.join(builddir, "lib")
 
   with useGlobalParameters(OutputPath=outputDir,
@@ -254,10 +259,6 @@ def test_integration(useGlobalParameters, builddir, getLogicFileDir,
       lines = f.read().split("\n")
       coList = [line for line in lines if coExt in line]
       libList = [line for line in lines if libExt in line]
-
-    logicFiles = [os.path.join(logicFileDir, f) for f in os.listdir(logicFileDir) \
-      if (os.path.isfile(os.path.join(logicFileDir, f)) and os.path.splitext(f)[1]==".yaml")]
-    assert logicFiles, f"No logic YAML files found in {logicFileDir}"
 
     clientParametersPaths = []
     isaStr = "".join([str(e) for e in Common.globalParameters["CurrentISA"]])
