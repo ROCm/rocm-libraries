@@ -38,17 +38,19 @@ SOFTWARE.
 #include <algorithm>
 
 #include "rpp_hip_pixel_io.hpp"
+#include "rpp_hip_schedule.hpp"
 #include "rpp_reduce_ops.hpp"
 
 namespace rpp {
 
-constexpr int kReduceBlockX = 16, kReduceBlockY = 16;
-constexpr int kReduceThreads = kReduceBlockX * kReduceBlockY;
-// Blocks per image at most; taller images loop over rows instead, so partials stay small.
-constexpr int kReduceMaxTiles = 256;
-// Rows a thread folds at most. A block then folds under 2^24 / 255 values per channel, so 8-bit
-// sums stay exact in its float partial.
-constexpr int kReduceMaxRows = 32;
+// Keep the reduction tree fixed. Schedules can reshape its 256 threads and trade
+// row reuse for more partials. Changing either can change floating-point summation order.
+constexpr int kReduceThreads = 256;
+template <typename Op>
+struct HipReduceSchedule : HipBlockShape<> {
+    static constexpr int kTargetTiles = 256;
+    static constexpr int kMaxRows = 32;
+};
 
 // Merges each thread's n values of v[j][threadIdx] into v[j][0]. Every thread of the block calls
 // it.
@@ -62,26 +64,28 @@ __device__ void block_reduce(V (&v)[N][kReduceThreads], int tid) {
     }
 }
 
-// Stage 1: each thread folds 8 pixels of every gridDim.y * kReduceBlockY-th ROI row, and each block
-// writes its merged terms to partials[tile * C * kTerms + j], tile counting blocks in the batch.
+// Stage 1: each thread folds 8 pixels of every gridDim.y * Schedule::kBlockY-th ROI row, and each
+// block writes its merged terms to partials[tile * C * kTerms + j], tile counting blocks in the
+// batch.
 template <typename T, int C, bool Pkd3, typename MakeOp>
 __global__ void __launch_bounds__(kReduceThreads)
     reduce_tiles_hip(T* src, uint3 srcNCH, const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp,
                      float* partials) {
     using Op = decltype(makeOp(0));
+    using Schedule = HipReduceSchedule<Op>;
     constexpr int K = Op::kTerms, CK = C * K;
     constexpr ReduceCombine kC = Op::kCombine;
-    const int tid = hipThreadIdx_y * kReduceBlockX + hipThreadIdx_x;
+    const int tid = hipThreadIdx_y * Schedule::kBlockX + hipThreadIdx_x;
     const int b = hipBlockIdx_z;
-    const int x = (hipBlockIdx_x * kReduceBlockX + hipThreadIdx_x) * 8;
-    const int yStep = hipGridDim_y * kReduceBlockY;
+    const int x = (hipBlockIdx_x * Schedule::kBlockX + hipThreadIdx_x) * 8;
+    const int yStep = hipGridDim_y * Schedule::kBlockY;
 
     float acc[CK];
     for (float& a : acc) a = reduce_identity<kC>();
     const int2 size = roi_size(roi, b, roiType);
     const Op op = makeOp(b);
     const int2 o = roi_origin(roi, b);
-    for (int y = hipBlockIdx_y * kReduceBlockY + hipThreadIdx_y; x < size.x && y < size.y;
+    for (int y = hipBlockIdx_y * Schedule::kBlockY + hipThreadIdx_y; x < size.x && y < size.y;
          y += yStep) {
         T* row = src + b * srcNCH.x + (y + o.y) * srcNCH.z;
         if (x + 8 <= size.x) {
@@ -145,12 +149,17 @@ template <int C, typename T, typename Out, typename MakeOp>
 RppStatus reduce_hip_channels(T* src, RpptDescPtr srcDesc, Out* dst, RpptROIPtr roi,
                               RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
     using Op = decltype(makeOp(0));
-    const dim3 block(kReduceBlockX, kReduceBlockY);
-    const int gridX = (srcDesc->w + 8 * kReduceBlockX - 1) / (8 * kReduceBlockX);
-    const int rowTiles = (srcDesc->h + kReduceBlockY - 1) / kReduceBlockY;
+    using Schedule = HipReduceSchedule<Op>;
+    constexpr int rows = Schedule::kMaxRows;
+    static_assert(Schedule::kBlockX * Schedule::kBlockY == kReduceThreads);
+    static_assert(Schedule::kTargetTiles > 0 && rows > 0);
+    // A float partial must sum even the largest byte samples exactly.
+    static_assert(255LL * 8 * kReduceThreads * rows <= (1 << 24));
+    const dim3 block = Schedule::block();
+    const int gridX = (srcDesc->w + 8 * Schedule::kBlockX - 1) / (8 * Schedule::kBlockX);
+    const int rowTiles = (srcDesc->h + Schedule::kBlockY - 1) / Schedule::kBlockY;
     const int gridY = std::min(
-        rowTiles,
-        std::max({1, kReduceMaxTiles / gridX, (rowTiles + kReduceMaxRows - 1) / kReduceMaxRows}));
+        rowTiles, std::max({1, Schedule::kTargetTiles / gridX, (rowTiles + rows - 1) / rows}));
     const dim3 grid(gridX, gridY, srcDesc->n);
     const int tiles = gridX * gridY;
     RPP_RETURN_IF_ERROR(
