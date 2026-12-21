@@ -235,6 +235,16 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
     # registers into the fragments of its 8 (c, tap) positions. Not with
     # c_mask / row_bands; C * KH * KW % 8 == 0 (aligned W rows).
     w_kcyx: bool = False
+    # Few input channels at stride 2 (the stems; C baked, 1..4): the tap-GEMM
+    # kernel of kernels.common.conv_direct_nchw_dgrad_tapgemm (Z = dY x W over
+    # the (tap, channel) pairs, then the per-phase overlap-add from LDS).
+    tap_gemm: int = 0
+    # tap_gemm column-group form (K == ck * tg_kchunks, every chunk's A
+    # fragments in registers): N tiles per group (0: the chunked form, all
+    # N tiles at once).
+    tg_ng: int = 0
+    # tg_ng form: dY chunks staged one after the other into one LDS slot.
+    tg_kchunks: int = 1
 
     # ---- derived ----------------------------------------------------------
 
@@ -306,6 +316,12 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
 
     @property
     def lds_bytes(self) -> int:
+        if self.tap_gemm:
+            from kernels.common.conv_direct_nchw_dgrad_tapgemm import (
+                tapgemm_lds_bytes,
+            )
+
+            return tapgemm_lds_bytes(self)
         # + one dump slot per tile for a partial last staging pass.
         return 2 * (self.lds_x_elems + _ALIGN + self.lds_w_elems + self.frag)
 
@@ -333,7 +349,7 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
         c_tiles = (
             p.groups * ceil_div(p.cpg, self.tile_c)
             if self.grouped
-            else ceil_div(p.total_c, self.tile_c)
+            else 1 if self.tap_gemm else ceil_div(p.total_c, self.tile_c)
         )
         n = ceil_div(wp, self.tile_j) * ceil_div(hp, self.tile_i) * p.N * c_tiles
         return (n, 1, 1)
@@ -358,11 +374,28 @@ class DirectNchwDgradSpec(WideHalo, NchwMfmaTiling):
             "gr" if self.grouped else "",
             "rb" if self.row_bands else "",
             "wk" if self.w_kcyx else "",
+            f"tg{self.tap_gemm}" if self.tap_gemm else "",
+            f"ng{self.tg_ng}" if self.tg_ng else "",
+            f"kc{self.tg_kchunks}" if self.tg_kchunks != 1 else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        if (self.tg_ng or self.tg_kchunks != 1) and not self.tap_gemm:
+            raise ValueError("tg_ng / tg_kchunks take tap_gemm")
+        if self.tap_gemm:
+            from kernels.common.conv_direct_nchw_dgrad_tapgemm import tapgemm_reason
+
+            check_nchw_problem(p, grouped=self.grouped)
+            if self.w_kcyx:
+                raise ValueError("w_kcyx: no tap_gemm")
+            why = tapgemm_reason(self)
+            if why:
+                raise ValueError(why)
+            if max_operand_bytes(p, 2) + 2 * self.ck * p.Ho * p.Wo > _OOB_BASE:
+                raise ValueError("tensors must fit below the masked-access offset")
+            return
         if self.row_bands and (self.S != 1 or p.KH < 2 or p.dil_h < 2):
             raise ValueError(
                 "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1"
@@ -428,6 +461,12 @@ def build_direct_conv_nchw_dgrad(
     ok, why = is_valid_direct_nchw_dgrad_spec(spec, arch)
     if not ok:
         raise ValueError(f"invalid DirectNchwDgradSpec for {arch}: {why}")
+    if spec.tap_gemm:
+        from kernels.common.conv_direct_nchw_dgrad_tapgemm import (
+            build_nchw_dgrad_tapgemm,
+        )
+
+        return build_nchw_dgrad_tapgemm(spec, arch)
 
     p = spec.problem
     dtype = p.dtype
