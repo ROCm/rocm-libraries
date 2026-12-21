@@ -337,13 +337,13 @@ static void test_wip_knob_refusals(void)
          "bk 192 needs bx 256"},
         {"bx 96",
          [](rocke_fwd_flex_mfma_spec_t* s) { s->bx = 96; },
-         "bx must be 256, or 128 with bk 128 / 256"},
+         "bx must be 256, 192, or 128 with bk 128 / 256"},
         {"bx 128 bk 64",
          [](rocke_fwd_flex_mfma_spec_t* s) {
              s->bx = 128;
              s->bk = 64;
          },
-         "bx must be 256, or 128 with bk 128 / 256"},
+         "bx must be 256, 192, or 128 with bk 128 / 256"},
         {"cs 3", [](rocke_fwd_flex_mfma_spec_t* s) { s->cs = 3; }, "cs must be 1, 2 or 4"},
         {"cs 2 bk 128",
          [](rocke_fwd_flex_mfma_spec_t* s) {
@@ -415,7 +415,7 @@ static void test_wip_knob_refusals(void)
              s->xt8 = true;
              s->bk = 64;
          },
-         "xt8: bx 256, bk 128 / 256, cs 1 only"},
+         "xt8: bx 256 / 192, bk 128 / 256, cs 1 only"},
         {"flat wt",
          [](rocke_fwd_flex_mfma_spec_t* s) {
              s->flat = true;
