@@ -180,7 +180,23 @@ typedef struct rocke_cshuffle_epilogue
      * exclusive LDS bytes (not aliased onto A/B) and the step-0 reuse barrier is
      * elided. Default false keeps the aliased/low-LDS behavior (byte-identical). */
     bool no_alias; /* default false */
+    /* M-major store (0 = off, the default N-major store): the C tile is staged
+     * transposed ([tile_n][tile_m + ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD]) and each
+     * thread stores m_major_vec consecutive GEMM-M elements of one GEMM-N
+     * column (an NCHW Y / dX). addr_fn returns the first element's offset.
+     * MFMA only, 16-bit output. Mirrors CShuffleEpilogue.m_major_vec. */
+    int m_major_vec; /* default 0 */
+    /* M-major store with an interleave (0 = off): runs of m_major_x adjacent
+     * staged GEMM-N rows are one output row's interleaved columns (patch dgrad:
+     * a filter row's taps); a stored vector is m_major_vec / m_major_x GEMM-M
+     * positions times those columns, position major. Mirrors
+     * CShuffleEpilogue.m_major_x. */
+    int m_major_x; /* default 0 */
 } rocke_cshuffle_epilogue_t;
+
+/* CShuffleEpilogue.M_MAJOR_LDS_PAD: the row pad (elements) of the transposed
+ * M-major staging tile. */
+#define ROCKE_CSHUFFLE_M_MAJOR_LDS_PAD 8
 
 /* Construct with the Python defaults (store_vec=8, smem_name_hint="C_smem",
  * out_dtype="f16", war_barriers=1). */

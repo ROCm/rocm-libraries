@@ -616,6 +616,8 @@ def _spec_raw(idx: int):
         return _patch_dtl_spec(idx)
     if idx == 109:
         return _patch_spec(idx)
+    if 110 <= idx <= 119:
+        return _out_nchw_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -1106,6 +1108,69 @@ def _patch_spec(idx: int):
     spec, arch = _mfma_split_k_spec(66)
     problem = _cp(fy=4, fx=1, N=2, Hi=32, Wi=8, C=64, K=64, sH=4, sW=1)
     return replace(spec, split_k=1, patch=True, problem=problem), arch
+
+
+# NCHW output (out_nchw): the cshuffle epilogue stages the C tile transposed
+# and stores out_nchw consecutive GEMM-M elements of one output channel. On
+# gfx950 MFMA, a 3x3 pad-1 problem. Keep in lockstep with make_cfg_out_nchw()
+# in conv_implicit_gemm_emit.c.
+#  110: fp16 out_nchw=8, 64x64x64, 2x2 warps, 16x16x32 atom, mem
+#  111: bf16 out_nchw=4, grouped (groups=2), 32x32x16 atom, compv3
+#  112: fp16 out_nchw=2, 128x64x64, 4x2 warps, 32x32x16 atom, compv4
+#  113: fp16 out_nchw=1 (scalar stores)
+#  114: fp16 out_nchw=8, 32x32x64 (fewer vectors than threads: the clamp)
+#  115: out_nchw=3: rejected by both engines
+#  116: out_nchw on the default epilogue: rejected by both engines
+#  117: out_nchw with split_k=2: rejected by both engines
+#  118: out_nchw on the patch GEMM: rejected by both engines
+#  119: out_nchw on gfx1250 WMMA (config 41 unsplit): rejected by both engines
+_ONCHW = dict(N=2, Hi=16, Wi=16, C=64, K=64, fy=3, fx=3, pH=1, pW=1)
+
+
+def _out_nchw_spec(idx: int):
+    if idx == 119:
+        spec, arch = _split_k_spec(41)
+        return replace(spec, split_k=1, out_nchw=8), arch
+    bf16 = ConvDataSpec("bf16", "bf16", "bf16")
+    wt32 = dict(warp_tile_m=32, warp_tile_n=32, warp_tile_k=16)
+    base = dict(
+        problem=_cp(**_ONCHW),
+        tile_m=64,
+        tile_n=64,
+        tile_k=64,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=16,
+        warp_tile_n=16,
+        warp_tile_k=32,
+        pipeline="mem",
+        epilogue="cshuffle",
+        vector_size_a=8,
+        vector_size_b=8,
+        vector_size_c=8,
+        out_nchw=8,
+    )
+    kw = {
+        110: {},
+        111: dict(
+            wt32,
+            data=bf16,
+            problem=_cp(
+                N=1, Hi=16, Wi=16, C=128, K=128, fy=3, fx=3, pH=1, pW=1, groups=2
+            ),
+            pipeline="compv3",
+            out_nchw=4,
+        ),
+        112: dict(wt32, tile_m=128, warp_m=4, pipeline="compv4", out_nchw=2),
+        113: dict(out_nchw=1),
+        114: dict(tile_m=32, tile_n=32),
+        115: dict(out_nchw=3),
+        116: dict(epilogue="default", vector_size_c=1),
+        117: dict(split_k=2),
+        118: dict(problem=_cp(**_FWD_PATCH), patch=True),
+    }[idx]
+    base.update(kw)
+    return ImplicitGemmConvSpec(**base), "gfx950"
 
 
 def main() -> int:
