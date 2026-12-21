@@ -73,11 +73,12 @@ LABEL_ALGORITHMS = {
         # the stride-1 dgrad as the rr forward over dY: its weight format reads the
         # dgrad's own filter (``dg``), no transpose
         "direct_fwd_rr_mfma",
-        # the 1-D stride-1 dgrad as the tap1d forward over dY: the engine's NCHW prep launch
-        # flips the filter (taps reversed, C and K swapped), so NCHW graphs only
+        # the 1-D stride-1 dgrad as the tap1d forward over dY, reading the filter the
+        # engine's prep launch flips (taps reversed, C and K swapped): from KCYX on NCHW
+        # graphs, from KYXC (FLIP_SWAP) on all-NHWC graphs
         "direct_fwd_tap1d_mfma",
         # the stride-1 dgrad as the pp forward over dY, reading the filter the engine's prep
-        # launch flips (NHWC and NCHW graphs)
+        # launch flips from KYXC (all-NHWC graphs only; NCHW graphs keep their candidates)
         "direct_fwd_pp_mfma",
     ),
 }
