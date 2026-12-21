@@ -25,38 +25,12 @@ SOFTWARE.
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_pointwise.hpp"
 
-namespace {
-
-// dst = table[src], indexed by src's working-range value (I8's is v + 128).
-struct LookupHipOp {
-    const float* table;  // 256 entries in dst's working range
-    __device__ float4 operator()(float4 x) const {
-        return make_float4(table[static_cast<int>(x.x)], table[static_cast<int>(x.y)],
-                           table[static_cast<int>(x.z)], table[static_cast<int>(x.w)]);
-    }
-};
-
-struct LookupHipParams {
-    const float* table;
-    __device__ LookupHipOp operator()(int) const {
-        return {table};
-    }
-};
-
-// Copies the caller's table (pinned host memory) into device memory once, in D's working range.
-template <typename D>
-__global__ void lut_fill_table_hip(const D* lut, float* table) {
-    const int i = hipThreadIdx_x;
-    table[i] = static_cast<float>(lut[i]) + rpp::PixelTraits<D>::kOffset;
-}
-
-}  // namespace
-
 namespace rpp {
 
-// Table entries are written unchanged.
-template <>
-struct NoClamp<LookupHipOp> : std::true_type {};
+template <typename D>
+struct HipPointwiseSchedule<ByteLutHipParams<D, false>> {
+    static constexpr bool kUnrollPlanes = true;
+};
 
 }  // namespace rpp
 
@@ -64,11 +38,8 @@ template <typename S, typename D>
 RppStatus hip_exec_lut_tensor(S* srcPtr, RpptDescPtr srcDescPtr, D* dstPtr, RpptDescPtr dstDescPtr,
                               D* lutPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rpp::Handle& handle) {
-    float* table = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
-    lut_fill_table_hip<D><<<1, 256, 0, handle.GetStream()>>>(lutPtr, table);
-    HIP_CHECK_LAUNCH_RETURN();
     return rpp::pointwise_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType,
-                              handle, LookupHipParams{table});
+                              handle, rpp::ByteLutHipParams<D, false>{lutPtr});
 }
 
 template RppStatus hip_exec_lut_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp8u*, RpptROIPtr,

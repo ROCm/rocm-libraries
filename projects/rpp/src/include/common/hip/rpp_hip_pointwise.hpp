@@ -94,6 +94,13 @@ __global__ void pointwise_pkd3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uint2 ds
     rpp_hip_pack_float8_and_store8(dst + dstIdx, &v[0]);
 }
 
+// Independent plane loads can hide lookup latency, at the cost of more live registers.
+// Opt in per params functor to keep the default loop for register-heavy operations.
+template <typename MakeOp>
+struct HipPointwiseSchedule {
+    static constexpr bool kUnrollPlanes = false;
+};
+
 template <typename S, typename D, int N, typename MakeOp>
 __global__ void pointwise_pln_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint3 dstNCH, int planes,
                                   const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
@@ -111,10 +118,18 @@ __global__ void pointwise_pln_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint3 ds
     d_float8 v[N];
     for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
     const auto op = makeOp(id_z);
+    constexpr bool unroll = HipPointwiseSchedule<MakeOp>::kUnrollPlanes;
     for (int p = 0;;) {
         apply_op8<S, D, N>(op, &v[0], &v[N - 1]);
         rpp_hip_pack_float8_and_store8(dst + dstIdx, &v[0]);
-        if (++p == planes) break;
+        ++p;
+        // Pointwise images have one or three planes. A fixed upper bound lets the compiler
+        // issue the remaining two planes together after the single-plane exit.
+        if constexpr (unroll) {
+            if (planes == 1 || p == 3) break;
+        } else if (p == planes) {
+            break;
+        }
         srcIdx += srcNCH.y;
         dstIdx += dstNCH.y;
         for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
@@ -213,18 +228,26 @@ __global__ void fill_byte_lut_hip(float* table, MakeOp makeOp) {
     table[b * 256 + i] = fminf(fmaxf(rintf(y), 0.0f), PixelTraits<T>::kMax);
 }
 
+// Generated tables store working-range floats. Caller-provided tables store D directly.
+template <typename D>
 struct ByteLutHipOp {
-    const float* table;
+    const D* table;
     __device__ float4 operator()(float4 x) const {
         return make_float4(table[static_cast<int>(x.x)], table[static_cast<int>(x.y)],
-                           table[static_cast<int>(x.z)], table[static_cast<int>(x.w)]);
+                           table[static_cast<int>(x.z)], table[static_cast<int>(x.w)]) +
+               PixelTraits<D>::kOffset;
     }
 };
 
+// Generated entries are already clamped. Preserve caller-provided entries verbatim.
+template <typename D>
+struct NoClamp<ByteLutHipOp<D>> : std::true_type {};
+
+template <typename D, bool PerImage>
 struct ByteLutHipParams {
-    const float* table;
-    __device__ ByteLutHipOp operator()(int b) const {
-        return {table + b * 256};
+    const D* table;
+    __device__ ByteLutHipOp<D> operator()(int b) const {
+        return {PerImage ? table + b * 256 : table};
     }
 };
 
@@ -238,7 +261,7 @@ RppStatus pointwise_hip(S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc
         fill_byte_lut_hip<S><<<dim3(1, dstDesc->n), 256, 0, handle.GetStream()>>>(table, makeOp);
         HIP_CHECK_LAUNCH_RETURN();
         return pointwise_hip_launch(Srcs<S, 1>{{src}}, srcDesc, dst, dstDesc, roi, roiType, handle,
-                                    ByteLutHipParams{table});
+                                    ByteLutHipParams<float, true>{table});
     } else {
         return pointwise_hip_launch(Srcs<S, 1>{{src}}, srcDesc, dst, dstDesc, roi, roiType, handle,
                                     makeOp);
