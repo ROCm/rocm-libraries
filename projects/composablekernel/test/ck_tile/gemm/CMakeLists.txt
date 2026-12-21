@@ -223,13 +223,21 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
                 test_gemm_pipeline_comp_tdm_v3_bf16_wmma.cpp)
             add_gtest_executable(test_ck_tile_gemm_pipeline_comp_tdm_v3_bf16_large_wmma
                 test_gemm_pipeline_comp_tdm_v3_bf16_large_wmma.cpp)
+            add_gtest_executable(test_ck_tile_gemm_pipeline_comp_tdm_large_tensor_wmma
+                test_gemm_pipeline_comp_tdm_large_tensor_wmma.cpp)
             add_gtest_executable(test_ck_tile_gemm_pipeline_comp_tdm_v3_unaligned_mnk_wmma
                 test_gemm_pipeline_comp_tdm_v3_unaligned_mnk_wmma.cpp)
+            # The read-ahead K loop (Policy::kReadAhead), fp8: even / odd / partial K tile counts,
+            # split-K, with and without kReadAheadAnyK (SMOKE_TEST).
+            add_gtest_executable(test_ck_tile_gemm_pipeline_comp_tdm_v3_readahead_wmma
+                test_gemm_pipeline_comp_tdm_v3_readahead_wmma.cpp)
             foreach(test_target test_ck_tile_gemm_pipeline_comp_tdm_v3_wmma
                                 test_ck_tile_gemm_pipeline_comp_tdm_v3_longk_wmma
                                 test_ck_tile_gemm_pipeline_comp_tdm_v3_bf16_wmma
                                 test_ck_tile_gemm_pipeline_comp_tdm_v3_bf16_large_wmma
-                                test_ck_tile_gemm_pipeline_comp_tdm_v3_unaligned_mnk_wmma)
+                                test_ck_tile_gemm_pipeline_comp_tdm_large_tensor_wmma
+                                test_ck_tile_gemm_pipeline_comp_tdm_v3_unaligned_mnk_wmma
+                        test_ck_tile_gemm_pipeline_comp_tdm_v3_readahead_wmma)
                 target_compile_options(${test_target} PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
                 # Re-enable, for these targets only, the post-RA machine scheduler that the top-level
                 # CMakeLists turns off (-enable-post-misched=0; the later option wins). It issues the
@@ -238,11 +246,13 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
                 target_compile_options(${test_target} PRIVATE "SHELL:-mllvm -enable-post-misched=1")
                 ck_tile_restrict_archs(${test_target} "^gfx125")
             endforeach()
-            # Fails if a compiler change makes the comp_tdm_v3 kernels use scratch.
+            # Fails if a compiler change makes the comp_tdm_v3 kernels use scratch (for read-ahead:
+            # the block-B order spills with the CShuffle epilogue and, unhoisted, with
+            # kReadAheadAnyK, so those pairs are not in the test).
             get_filename_component(_llvm_bin_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
             find_program(CK_LLVM_OBJDUMP llvm-objdump HINTS "${_llvm_bin_dir}" NO_DEFAULT_PATH)
             find_program(CK_LLVM_READELF llvm-readelf HINTS "${_llvm_bin_dir}" NO_DEFAULT_PATH)
-            foreach(_v3_suffix "" "_bf16")
+            foreach(_v3_suffix "" "_bf16" "_readahead")
                 set(_v3_binary test_ck_tile_gemm_pipeline_comp_tdm_v3${_v3_suffix}_wmma)
                 set(_v3_check test_ck_tile_gemm_pipeline_comp_tdm_v3${_v3_suffix}_resources)
                 if(TARGET ${_v3_binary} AND CK_LLVM_OBJDUMP AND CK_LLVM_READELF)
@@ -311,6 +321,13 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
             endforeach()
             target_compile_definitions(test_ck_tile_gemm_e_permute_tdm_v3 PRIVATE E_PERMUTE_TDM_V3)
             list(APPEND CK_TILE_GEMM_TEST_TARGETS ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS})
+            # As for tdm_run_ahead_wmma: fail, not skip, on a non-gfx125 runner of a gfx125-only build.
+            foreach(test_target test_ck_tile_gemm_e_permute_wmma ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS})
+                if(NOT _ra_non_gfx125_targets AND TEST ${test_target})
+                    set_property(TEST ${test_target}
+                        APPEND PROPERTY ENVIRONMENT "CK_TILE_REQUIRE_GFX125=1")
+                endif()
+            endforeach()
             # The A-stationary GEMM (plain and permuted E); its async mainloop is gfx125 only. A
             # mismatched barrier or async-count wait would hang, hence the cap. The resource check
             # fails if a compiler change makes its kernels spill VGPRs or use scratch.
@@ -343,12 +360,13 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
         set_tests_properties(${test_target} PROPERTIES LABELS "CK_TILE_GEMM_TESTS")
     endforeach()
     # The loop above replaces the SMOKE_TEST label, and the gfx1250 CI stage only runs "ninja smoke".
-    # Keep the gfx125 async-LDS tests, the TDM LDS padding test and the E-permute tests in that set;
-    # all of them fit the smoke time budget on the gfx1250 emulator. The A-stationary test joins
-    # them: its device cases are smoke-sized (B = 2, N <= 768, host reference).
+    # Keep the gfx125 async-LDS tests, the TDM LDS padding test and the E-permute tests (gfx950 XDL
+    # and gfx125) in that set; the gfx125 ones fit the smoke time budget on the gfx1250 emulator.
+    # The A-stationary test joins them: its device cases are smoke-sized (B = 2, N <= 768, host
+    # reference).
     foreach(test_target ${CK_TILE_GEMM_ASYNC_WMMA_TARGETS} test_ck_tile_gemm_pipeline_tdm_lds_padding_wmma
-                        test_ck_tile_gemm_e_permute_wmma ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS}
-                        test_ck_tile_gemm_a_stationary)
+                        test_ck_tile_gemm_e_permute test_ck_tile_gemm_e_permute_wmma
+                        ${CK_TILE_GEMM_E_PERMUTE_TDM_TARGETS} test_ck_tile_gemm_a_stationary)
         if(TEST ${test_target})
             set_property(TEST ${test_target} APPEND PROPERTY LABELS "SMOKE_TEST")
         endif()
@@ -379,7 +397,9 @@ if(GPU_TARGETS MATCHES "gfx94|gfx95|gfx90a|gfx11|gfx12")
                         test_ck_tile_gemm_pipeline_comp_tdm_v3_longk_wmma
                         test_ck_tile_gemm_pipeline_comp_tdm_v3_bf16_wmma
                         test_ck_tile_gemm_pipeline_comp_tdm_v3_bf16_large_wmma
-                        test_ck_tile_gemm_pipeline_comp_tdm_v3_unaligned_mnk_wmma)
+                        test_ck_tile_gemm_pipeline_comp_tdm_large_tensor_wmma
+                        test_ck_tile_gemm_pipeline_comp_tdm_v3_unaligned_mnk_wmma
+                        test_ck_tile_gemm_pipeline_comp_tdm_v3_readahead_wmma)
         if(TEST ${test_target})
             set_property(TEST ${test_target} APPEND PROPERTY LABELS "CK_TILE_GEMM_TESTS")
             list(APPEND CK_TILE_GEMM_TEST_TARGETS ${test_target})

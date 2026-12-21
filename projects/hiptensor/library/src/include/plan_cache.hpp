@@ -28,9 +28,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -206,19 +208,21 @@ namespace hiptensor
     class PlanCache
     {
     public:
-        using HashId     = std::size_t;
-        using Uid        = std::size_t;
-        using time_point = std::chrono::system_clock::time_point;
+        using HashId   = std::size_t;
+        using Uid      = std::size_t;
+        using UseStamp = uint64_t;
 
-        PlanCache();
+        //The plan cache of a device with the architecture deviceArch and cuCount compute units.
+        //Plan cache files record them, and only files of the same device are read back.
+        PlanCache(std::string deviceArch, uint32_t cuCount);
         ~PlanCache() = default;
 
-        //Get hash ID from peration descriptor pointer
-        //Calculate hash key by: hash({Tag, DatatypeA, DatatypeB, DatatypeC, DatatypeD, DatatypeCompute, mOperationType, mContractionOpId, lengths, strides, modes})
-        HashId getHashID(hiptensorOperationDescriptor_t desc);
+        //Get hash ID from operation descriptor pointer, for the solutions of a backend
+        //The key takes the backend and every field of the problem that selects a kernel
+        HashId getHashID(hiptensorOperationDescriptor_t desc, std::string const& backend);
 
-        //Query solution Uid through operation descriptor pointer
-        Uid querySolutionUid(hiptensorOperationDescriptor_t desc);
+        //Query solution Uid of a backend through operation descriptor pointer
+        Uid querySolutionUid(hiptensorOperationDescriptor_t desc, std::string const& backend);
 
         //Add a cache record to the solution table
         //If the table size exceeds the maximum size, then remove one LRU(least-recently-used) record
@@ -227,8 +231,13 @@ namespace hiptensor
         //Function for serialization to disk
         hiptensorStatus_t writeFile(const char fileName[]);
 
-        //Function for deserialization from disk
-        hiptensorStatus_t readFile(const char fileName[]);
+        //Function for deserialization from disk. A file that is not a plan cache file, such as
+        //one of earlier versions without a header, is refused with HIPTENSOR_STATUS_INVALID_VALUE,
+        //a file of another format version, platform or device with HIPTENSOR_STATUS_NOT_SUPPORTED,
+        //and a damaged file (such as one truncated or with data after its last line) with
+        //HIPTENSOR_STATUS_IO_ERROR. The cache is left unchanged then.
+        //On success, numCachelinesRead is the number of lines read.
+        hiptensorStatus_t readFile(const char fileName[], uint32_t& numCachelinesRead);
 
         uint32_t getCachelinesNum()
         {
@@ -239,17 +248,28 @@ namespace hiptensor
         void resize(uint32_t numEntries);
 
     private:
+        //Architecture name and compute unit count of the device
+        std::string const mDeviceArch;
+        uint32_t const    mCuCount;
+
         //Max size of the hash table
         uint32_t mMaxCachelines;
 
         //Hash table to store solution uid for lookup by hash key
         std::unordered_map<HashId, Uid> mPlanCacheLines;
 
-        //Heap to sort the solution uid by used time
-        UpdatablePriorityQueue<HashId, time_point> mPqUidUsedTimes;
+        //Heap to sort the solution uid by use, the least recently used on top
+        UpdatablePriorityQueue<HashId, UseStamp> mPqUidUsedTimes;
+
+        //Stamp of the next use of a cache line, increasing with every use
+        UseStamp mNextUseStamp;
 
         //Mutex to implement the plan cache in a thread-safe manner
         mutable std::mutex mMutex;
+
+        //Mutex that serializes writing and reading plan cache files, held during the file I/O
+        //without holding mMutex
+        std::mutex mFileMutex;
 
         //Get solution id through hash key
         Uid getSolutionID(HashId hashId);

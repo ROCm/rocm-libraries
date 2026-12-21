@@ -19,8 +19,8 @@
 
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.helpers.attention.h"
+#include "rocke/helper_rocke.helpers.reduction.h"
 #include "rocke/ir.h"
-#include "rocke/ir_internal.h" /* rocke_i_type_is */
 
 /* ----------------------------------------------------------------- helpers */
 
@@ -163,34 +163,19 @@ int rocke_wave_reduce_stages(rocke_ir_builder_t* b, int wave_size, int lanes_per
 
 /* -------------------------------------------------- cross-lane sum reduction */
 
+/* b.fadd as a butterfly_allreduce combine. */
+static rocke_value_t*
+    rocke_attn_fadd_cb(rocke_ir_builder_t* b, rocke_value_t* own, rocke_value_t* remote, void* user)
+{
+    (void)user;
+    return rocke_b_fadd(b, own, remote);
+}
+
 rocke_value_t* rocke_warp_xor_reduce_sum(rocke_ir_builder_t* b, rocke_value_t* v, int stages)
 {
-    /* cur = v
-     * for k in range(stages):
-     *     mask = 1 << k
-     *     if mask <= 8 and cur.type in (f32, i32):  # inside the 16-lane DPP row
-     *         # 1, 2 -> quad_perm; 4, 8 -> dpp 7, 15 (row_half_mirror / row_mirror)
-     *         remote = b.warp_shuffle_xor_dpp(cur, mask if mask <= 2 else 2 * mask - 1)
-     *     else:
-     *         remote = b.warp_shuffle_xor(cur, mask)      # ds_swizzle
-     *     cur = b.fadd(cur, remote)
-     * return cur
-     * The stages ascend, so each quad (half-row) already holds one sum and the
-     * i ^ 7 (i ^ 15) partner adds the same value as i ^ 4 (i ^ 8).
-     * Mirrors helpers/attention.py::warp_xor_reduce_sum (same f32/i32 guard). */
-    rocke_value_t* cur = v;
-    int k;
-    for(k = 0; k < stages; ++k)
-    {
-        int mask = 1 << k;
-        rocke_value_t* remote;
-        if(mask <= 8 && (rocke_i_type_is(cur->type, "f32") || rocke_i_type_is(cur->type, "i32")))
-            remote = rocke_b_warp_shuffle_xor_dpp(b, cur, mask <= 2 ? mask : 2 * mask - 1);
-        else
-            remote = rocke_b_warp_shuffle_xor(b, cur, mask);
-        cur = rocke_b_fadd(b, cur, remote);
-    }
-    return cur;
+    /* butterfly_allreduce(b, v, b.fadd, stages=stages).
+     * Mirrors helpers/attention.py::warp_xor_reduce_sum. */
+    return rocke_butterfly_allreduce(b, v, rocke_attn_fadd_cb, NULL, stages);
 }
 
 /* ------------------------------------------------------ fp8 in-register dequant */
@@ -272,4 +257,165 @@ rocke_value_t* rocke_dequant_fp8x8_to_dtype(rocke_ir_builder_t* b,
 
     /* return b.vec_pack(deq, dtype) */
     return rocke_b_vec_pack(b, deq, 8, dtype);
+}
+
+// pv32_v_load_paired: two transpose reads provide one 32x32x16 PV A operand.
+rocke_value_t* rocke_pv32_v_load_paired(rocke_ir_builder_t* b,
+                                        rocke_value_t* V_lds,
+                                        rocke_value_t* v_buf,
+                                        int n,
+                                        int k,
+                                        rocke_value_t* lane_half32,
+                                        rocke_value_t* lane_col32,
+                                        const rocke_type_t* dtype)
+{
+    /* col_group16 = (lane_col32 / 16) * 16. Python emits the div (with its const
+     * 16) BEFORE the mul's const 16; bind the div first. */
+    rocke_value_t* col_div16 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 16));
+    rocke_value_t* col_group16 = rocke_b_mul(b, col_div16, rocke_b_const_i32(b, 16));
+    /* tr_col32 = col_group16 + (lane_col32 % 4) * 4. Bind the mod first. */
+    rocke_value_t* tr_col_mod = rocke_b_mod(b, lane_col32, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_col_rhs = rocke_b_mul(b, tr_col_mod, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_col32 = rocke_b_add(b, col_group16, tr_col_rhs);
+    /* tr_row_base32 = (k*16 + lane_half32*4) + ((lane_col32 / 4) % 4). Python
+     * evaluates the inner add (const(k*16), mul(lane_half32,4)) BEFORE the mod. */
+    rocke_value_t* tr_row_k = rocke_b_const_i32(b, (int64_t)(k * 16));
+    rocke_value_t* tr_row_inner
+        = rocke_b_add(b, tr_row_k, rocke_b_mul(b, lane_half32, rocke_b_const_i32(b, 4)));
+    rocke_value_t* tr_row_div4 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_row_mod = rocke_b_mod(b, tr_row_div4, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_row_base32 = rocke_b_add(b, tr_row_inner, tr_row_mod);
+
+    /* Python computes col = add(const(n*32), tr_col32) INLINE inside EACH
+     * ds_read call (helpers/attention.py 844-846, 851-853), so it is emitted
+     * TWICE -- once per read. Mirror that (do NOT hoist) for value numbering. */
+    rocke_value_t* col0 = rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n * 32)), tr_col32);
+    rocke_value_t* idx0[3] = {v_buf, tr_row_base32, col0};
+    rocke_value_t* A_r0 = rocke_b_ds_read_tr16_b64(b, V_lds, idx0, 3, dtype);
+    rocke_value_t* row1 = rocke_b_add(b, tr_row_base32, rocke_b_const_i32(b, 8));
+    rocke_value_t* col1 = rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n * 32)), tr_col32);
+    rocke_value_t* idx1[3] = {v_buf, row1, col1};
+    rocke_value_t* A_r1 = rocke_b_ds_read_tr16_b64(b, V_lds, idx1, 3, dtype);
+    return rocke_b_vec_concat(b, A_r0, A_r1);
+}
+
+/* ------------------------------------------------- 2D / 3D launch routing */
+
+int rocke_attention_next_power_of_2(int x)
+{
+    if(x > (1 << 30))
+        return 0;
+    int p = 1;
+    while(p < x)
+        p <<= 1;
+    return p;
+}
+
+bool rocke_attention_select_2d_config(int block_size,
+                                      int head_size,
+                                      int sliding_window,
+                                      bool all_decode,
+                                      int max_seqlen_q,
+                                      int max_seqlen_k,
+                                      int num_queries_per_kv,
+                                      int num_2d_prgms,
+                                      rocke_attention_2d_config_t* out)
+{
+    (void)sliding_window;
+    (void)max_seqlen_k;
+    (void)num_2d_prgms;
+    if(out == NULL || num_queries_per_kv <= 0)
+        return false;
+    int block_m
+        = (num_queries_per_kv <= 16) ? 16 : rocke_attention_next_power_of_2(num_queries_per_kv);
+    if(block_m == 0)
+        return false;
+    int tile_size = 64;
+    int max_num_stages_2d = (head_size > 128) ? 2 : 4;
+    int num_stages_2d;
+    int num_warps;
+    if(!all_decode)
+    {
+        num_stages_2d = 1;
+        num_warps = 2;
+    }
+    else
+    {
+        num_stages_2d = 3;
+        num_warps = 2;
+        tile_size = block_size;
+    }
+    if(max_seqlen_q >= 256)
+    {
+        block_m = 128;
+        num_stages_2d = 1;
+        num_warps = 4;
+    }
+    out->block_m = block_m;
+    out->block_q = block_m / num_queries_per_kv;
+    out->tile_size = tile_size;
+    out->num_warps = num_warps;
+    out->num_stages = (max_num_stages_2d < num_stages_2d) ? max_num_stages_2d : num_stages_2d;
+    out->waves_per_eu = 2;
+    return true;
+}
+
+bool rocke_attention_use_2d_kernel(int head_size,
+                                   int sliding_window,
+                                   bool all_decode,
+                                   int max_seqlen_q,
+                                   int max_seqlen_k,
+                                   int target_num_prgms,
+                                   int num_2d_prgms)
+{
+    (void)head_size;
+    (void)all_decode;
+    (void)max_seqlen_q;
+    return sliding_window > 0 || max_seqlen_k <= 512 || num_2d_prgms > target_num_prgms;
+}
+
+bool rocke_attention_select_3d_config(int head_size,
+                                      int block_size,
+                                      int element_size,
+                                      int max_seqlen_k,
+                                      int target_num_prgms,
+                                      int num_2d_prgms,
+                                      rocke_attention_3d_config_t* attn,
+                                      rocke_attention_3d_config_t* reduce)
+{
+    (void)head_size;
+    (void)element_size;
+    (void)max_seqlen_k;
+    if(attn == NULL || reduce == NULL || num_2d_prgms <= 0)
+        return false;
+    int reduce_num_warps = 2;
+    int attn_warps = 2;
+    int tile_size = block_size;
+    /* math.ceil(target / num_2d): C division truncates toward zero, which is
+     * already the ceiling for a negative quotient. */
+    int num_segments = target_num_prgms / num_2d_prgms;
+    if(target_num_prgms > 0 && target_num_prgms % num_2d_prgms != 0)
+        num_segments += 1;
+    /* Clamped before rounding up: past 128 the result is 128 either way. */
+    if(num_segments > 128)
+        num_segments = 128;
+    num_segments = rocke_attention_next_power_of_2(num_segments);
+    if(num_segments > 128)
+        num_segments = 128;
+    int min_segments = (tile_size <= 16) ? 16 : 8;
+    if(num_segments < min_segments)
+        num_segments = min_segments;
+    if(num_segments == min_segments)
+        reduce_num_warps = 1;
+    attn->tile_size = tile_size;
+    attn->num_segments_per_seq = num_segments;
+    attn->num_warps = attn_warps;
+    attn->num_stages = 1;
+    attn->waves_per_eu = 2;
+    reduce->tile_size = tile_size;
+    reduce->num_segments_per_seq = num_segments;
+    reduce->num_warps = reduce_num_warps;
+    reduce->num_stages = 1;
+    reduce->waves_per_eu = 2;
+    return true;
 }

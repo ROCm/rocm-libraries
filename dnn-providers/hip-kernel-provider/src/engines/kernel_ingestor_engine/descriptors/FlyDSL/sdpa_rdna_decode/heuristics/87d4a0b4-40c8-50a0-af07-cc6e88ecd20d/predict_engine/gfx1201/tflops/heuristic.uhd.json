@@ -1,21 +1,16 @@
 {
-  "version": "1.0",
-  "id": "abb6e79f-b813-40ab-b4b1-17dc2a006983",
-  "name": "hipkernel:flydsl_sdpa_rdna_decode (gfx1201, 139 contribution(s))",
-  "adapter": "mlp_data",
+  "version": "1.2",
+  "id": "0614499c-5fab-4d58-8a81-8a257d213810",
+  "name": "hipkernel:flydsl_sdpa_rdna_decode (gfx1201, 48 contribution(s))",
+  "adapter": "tree_data",
   "features_signature": [
-    "$device.total_global_mem",
     "$flydsl_sdpa_rdna.align_bottom_right",
-    "$flydsl_sdpa_rdna.bias.uid",
     "$flydsl_sdpa_rdna.causal",
+    "$flydsl_sdpa_rdna.left_bound",
     "$flydsl_sdpa_rdna.right_bound",
-    "$flydsl_sdpa_rdna.scale",
     "$flydsl_sdpa_rdna.scale_source",
-    "$flydsl_sdpa_rdna.seq_len_kv.uid",
-    "$flydsl_sdpa_rdna.seq_len_q.uid",
+    "$flydsl_sdpa_rdna.sink.float",
     "$flydsl_sdpa_rdna.sink.stride",
-    "$flydsl_sdpa_rdna.sink.uid",
-    "$flydsl_sdpa_rdna.stats.uid",
     "$graph.arithmetic_intensity",
     "$graph.flops",
     "$graph.flops_by_type.SdpaAttributes",
@@ -47,12 +42,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].attn_mask.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].attn_mask.numel",
         -1
       ]
     },
@@ -92,12 +81,6 @@
         -1
       ]
     },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].attn_scale_value",
-        1.0
-      ]
-    },
     "$graph.nodes[0].data_dependent",
     "$graph.nodes[0].diagonal_alignment",
     "$graph.nodes[0].flops",
@@ -114,16 +97,20 @@
     "$graph.nodes[0].k.dims[1]",
     "$graph.nodes[0].k.dims[2]",
     "$graph.nodes[0].k.dims[3]",
-    "$graph.nodes[0].k.numel",
     "$graph.nodes[0].k.strides[0]",
     "$graph.nodes[0].k.strides[1]",
     "$graph.nodes[0].k.strides[2]",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].left_bound",
+        -1
+      ]
+    },
     "$graph.nodes[0].o.data_type",
     "$graph.nodes[0].o.dims[0]",
     "$graph.nodes[0].o.dims[1]",
     "$graph.nodes[0].o.dims[2]",
     "$graph.nodes[0].o.dims[3]",
-    "$graph.nodes[0].o.numel",
     "$graph.nodes[0].o.strides[0]",
     "$graph.nodes[0].o.strides[1]",
     "$graph.nodes[0].o.strides[2]",
@@ -133,7 +120,6 @@
     "$graph.nodes[0].q.dims[1]",
     "$graph.nodes[0].q.dims[2]",
     "$graph.nodes[0].q.dims[3]",
-    "$graph.nodes[0].q.numel",
     "$graph.nodes[0].q.strides[0]",
     "$graph.nodes[0].q.strides[1]",
     "$graph.nodes[0].q.strides[2]",
@@ -170,12 +156,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].scale.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].scale.numel",
         -1
       ]
     },
@@ -247,12 +227,6 @@
     },
     {
       "value_or_default": [
-        "$graph.nodes[0].seq_len_kv.numel",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
         "$graph.nodes[0].seq_len_kv.rank",
         -1
       ]
@@ -314,12 +288,6 @@
     {
       "value_or_default": [
         "$graph.nodes[0].seq_len_q.dims[3]",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
-        "$graph.nodes[0].seq_len_q.numel",
         -1
       ]
     },
@@ -391,12 +359,6 @@
     },
     {
       "value_or_default": [
-        "$graph.nodes[0].sink_token.numel",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
         "$graph.nodes[0].sink_token.rank",
         -1
       ]
@@ -463,12 +425,6 @@
     },
     {
       "value_or_default": [
-        "$graph.nodes[0].stats.numel",
-        -1
-      ]
-    },
-    {
-      "value_or_default": [
         "$graph.nodes[0].stats.rank",
         -1
       ]
@@ -508,45 +464,42 @@
     "$graph.nodes[0].v.dims[1]",
     "$graph.nodes[0].v.dims[2]",
     "$graph.nodes[0].v.dims[3]",
-    "$graph.nodes[0].v.numel",
     "$graph.nodes[0].v.strides[0]",
     "$graph.nodes[0].v.strides[1]",
     "$graph.nodes[0].v.strides[2]",
     "$graph.tensor_count",
-    "$graph.tensors[0].data_type",
-    "$graph.tensors[0].dims[0]",
-    "$graph.tensors[0].dims[1]",
-    "$graph.tensors[0].dims[2]",
-    "$graph.tensors[0].dims[3]",
-    "$graph.tensors[0].strides[0]",
-    "$graph.tensors[0].strides[1]",
-    "$graph.tensors[0].strides[2]",
-    "$graph.tensors[1].data_type",
-    "$graph.tensors[1].dims[0]",
-    "$graph.tensors[1].dims[1]",
-    "$graph.tensors[1].dims[2]",
-    "$graph.tensors[1].dims[3]",
-    "$graph.tensors[1].strides[0]",
-    "$graph.tensors[1].strides[1]",
-    "$graph.tensors[1].strides[2]",
-    "$graph.tensors[2].data_type",
-    "$graph.tensors[2].dims[0]",
-    "$graph.tensors[2].dims[1]",
-    "$graph.tensors[2].dims[2]",
-    "$graph.tensors[2].dims[3]",
-    "$graph.tensors[2].strides[0]",
-    "$graph.tensors[2].strides[1]",
-    "$graph.tensors[2].strides[2]",
-    "$graph.tensors[3].data_type",
-    "$graph.tensors[3].dims[0]",
-    "$graph.tensors[3].dims[1]",
-    "$graph.tensors[3].dims[2]",
-    "$graph.tensors[3].dims[3]",
-    "$graph.tensors[3].strides[0]",
-    "$graph.tensors[3].strides[1]",
-    "$graph.tensors[3].strides[2]"
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.bias.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.seq_len_kv.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.seq_len_q.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.sink.uid",
+        -1
+      ]
+    },
+    {
+      "!=": [
+        "$flydsl_sdpa_rdna.stats.uid",
+        -1
+      ]
+    }
   ],
-  "features_hash": "sha256:d37f7a180afc5d02",
+  "features_hash": "sha256:4f6444113ad6cdfe",
   "trained_against": {
     "ued": {
       "id": "87d4a0b4-40c8-50a0-af07-cc6e88ecd20d",
@@ -562,8 +515,9 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/534f31590e303c0cbdc342aea64c1ad6adc62050b49fc122f7bd82b0e703de17",
-    "feature_semantics_revision": 1
+    "selector_revision": "generic-untuned-v1/7883d9c190102f4042c10c15a4f4c38ab55999a6ebfb010fc90b41042b5e86aa",
+    "codegen_revision": "generic-codegen-v1/08e08bd8bc8ba696e29cb09e2f1a65c1dd5afadd5e97c69035bf185face82612",
+    "feature_semantics_revision": 2
   },
   "objective": "max",
   "score": {
@@ -571,8 +525,8 @@
     "calibrated": true,
     "transform": "log"
   },
-  "mlp_data": {
+  "tree_data": {
     "artifact": "model.bin",
-    "hash": "f62f689e79c37142449307015e6aa8c3ac212a64b37e8ba5cbecb6b296c6e19a"
+    "hash": "915c714b514f4f05073c0943b387555e85602b1a82bf87ad17454f8d2c22dac0"
   }
 }

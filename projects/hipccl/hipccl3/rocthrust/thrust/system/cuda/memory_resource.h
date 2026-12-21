@@ -39,15 +39,11 @@
 
 THRUST_NAMESPACE_BEGIN
 
-namespace system
+namespace system::cuda
 {
-namespace cuda
-{
-
 //! \cond
 namespace detail
 {
-
 using allocation_fn   = cudaError_t (*)(void**, std::size_t);
 using deallocation_fn = cudaError_t (*)(void*);
 
@@ -55,10 +51,8 @@ template <allocation_fn Alloc, deallocation_fn Dealloc, typename Pointer>
 class cuda_memory_resource final : public mr::memory_resource<Pointer>
 {
 public:
-  Pointer do_allocate(std::size_t bytes, std::size_t alignment = THRUST_MR_DEFAULT_ALIGNMENT) override
+  Pointer do_allocate(std::size_t bytes, [[maybe_unused]] std::size_t alignment = THRUST_MR_DEFAULT_ALIGNMENT) override
   {
-    (void) alignment;
-
     void* ret;
     cudaError_t status = Alloc(&ret, bytes);
 
@@ -71,17 +65,11 @@ public:
     return Pointer(ret);
   }
 
-  void do_deallocate(Pointer p, std::size_t bytes, std::size_t alignment) override
+  void do_deallocate(Pointer p, [[maybe_unused]] std::size_t bytes, [[maybe_unused]] std::size_t alignment) override
   {
-    (void) bytes;
-    (void) alignment;
-
-    cudaError_t status = Dealloc(thrust::detail::pointer_traits<Pointer>::get(p));
-
-    if (status != cudaSuccess)
-    {
-      thrust::cuda_cub::throw_on_error(status, "CUDA free failed");
-    }
+    // We skip error checking here, we shouldn't throw in deallocate in case this is called in a destructor or after
+    // main exits and CUDA calls can start returning errors about CUDA being cleaned up.
+    [[maybe_unused]] auto status = Dealloc(thrust::detail::pointer_traits<Pointer>::get(p));
   }
 };
 
@@ -94,8 +82,7 @@ using device_memory_resource = detail::cuda_memory_resource<cudaMalloc, cudaFree
 using managed_memory_resource =
   detail::cuda_memory_resource<detail::cudaMallocManaged, cudaFree, thrust::cuda::universal_pointer<void>>;
 using pinned_memory_resource =
-  detail::cuda_memory_resource<cudaMallocHost, cudaFreeHost, thrust::cuda::universal_pointer<void>>;
-
+  detail::cuda_memory_resource<cudaMallocHost, cudaFreeHost, thrust::cuda::universal_host_pinned_pointer<void>>;
 } // namespace detail
 //! \endcond
 
@@ -113,9 +100,7 @@ using universal_memory_resource = detail::managed_memory_resource;
  *  cuda::universal_pointer.
  */
 using universal_host_pinned_memory_resource = detail::pinned_memory_resource;
-
-} // namespace cuda
-} // namespace system
+} // namespace system::cuda
 
 namespace cuda
 {

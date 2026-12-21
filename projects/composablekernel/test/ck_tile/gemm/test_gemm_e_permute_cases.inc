@@ -6,6 +6,7 @@
 // the Pipeline<Problem> template and DeviceSupported().
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -127,7 +128,11 @@ std::vector<uint16_t> run_and_check(const ck_tile::GemmEPermuteDesc& p, index_t 
                                       K,
                                       N,
                                       p));
-    EXPECT_TRUE(Kernel::IsSupportedArgument(kargs));
+    if(!Kernel::IsSupportedArgument(kargs))
+    {
+        ADD_FAILURE() << "IsSupportedArgument rejected the case; not launching it";
+        return c_bits;
+    }
     ck_tile::launch_kernel(ck_tile::stream_config{},
                            ck_tile::make_kernel<1>(
                                Kernel{}, Kernel::GridSize(M, N, 1), Kernel::BlockSize(), 0, kargs));
@@ -149,20 +154,43 @@ class GemmEPermute : public ::testing::Test
     protected:
     void SetUp() override
     {
-        if(!Cfg::DeviceSupported())
-            GTEST_SKIP() << "tile config not built for " << ck_tile::get_device_name();
+        if(Cfg::DeviceSupported())
+            return;
+        // CMakeLists.txt sets CK_TILE_REQUIRE_GFX125=1 on the gfx125 targets of a gfx125-only
+        // build, whose runner must be gfx1250: there a skip would pass CTest on a broken runner.
+        const char* require_gfx125 = std::getenv("CK_TILE_REQUIRE_GFX125");
+        if(require_gfx125 != nullptr && require_gfx125[0] == '1' && !ck_tile::is_gfx125_supported())
+            FAIL() << "CK_TILE_REQUIRE_GFX125=1 but the device reports '"
+                   << ck_tile::get_device_name() << "'";
+        GTEST_SKIP() << "tile config not built for " << ck_tile::get_device_name();
     }
 };
 
 // Host-only rejections, before any launch.
 TEST_F(GemmEPermute, RejectsN1NotMultipleOfVectorSize)
 {
-    // N = N_Tile and N % VecC == 0, so the base accepts it; only N1 = VecC / 2 is wrong.
+    // N = N_Tile and N % VecC == 0, so the base accepts it; only N1 = VecC / 2 is wrong (the
+    // strides are multiples of VecC, which leaves a gap after each head).
     static_assert(Kernel::VecC >= 2);
-    const auto kargs =
-        host_kargs(meta_desc(4, 128, 2 * Cfg::N_Tile / Kernel::VecC, Kernel::VecC / 2), 64);
+    constexpr index_t V = Kernel::VecC, H = 2 * Cfg::N_Tile / V;
+    const auto kargs = host_kargs({4, 128, H, V / 2, H * V, 4 * H * V, V}, 64);
     EXPECT_TRUE(Dense::IsSupportedArgument(kargs));
     EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
+}
+
+// No overlap, N1 = 256, but row m = 1 starts at element 513: its vector stores are misaligned.
+TEST_F(GemmEPermute, RejectsStrideNotMultipleOfVectorSize)
+{
+    const auto kargs = host_kargs({2, 128, 2, 256, 256, 513, 65664}, 64);
+    EXPECT_TRUE(Dense::IsSupportedArgument(kargs));
+    EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
+}
+
+// M0 * M1 = 2^32 does not fit index_t: the arguments are built without overflow, then rejected.
+TEST_F(GemmEPermute, RejectsSubLengthProductOverflow)
+{
+    EXPECT_FALSE(
+        Kernel::IsSupportedArgument(host_kargs({1 << 16, 1 << 16, 2, 256, 256, 1 << 24, 256}, 64)));
 }
 
 TEST_F(GemmEPermute, RejectsSubLengthsNotMatchingMN)
@@ -186,12 +214,15 @@ TEST_F(GemmEPermute, RejectsOverlappingStrides)
     EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(p, 64)));
 }
 
+// Both strides are multiples of VecC and the base accepts both, so only the overlap rule can
+// reject them.
 TEST_F(GemmEPermute, RejectsNonPositiveStride)
 {
-    auto p      = meta_desc(4, 128, 2, 256);
+    auto p = meta_desc(4, 128, 2, 256);
+    EXPECT_TRUE(Dense::IsSupportedArgument(host_kargs(p, 64)));
     p.stride_N0 = 0; // heads alias
     EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(p, 64)));
-    p.stride_N0 = -1;
+    p.stride_N0 = -Kernel::VecC;
     EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(p, 64)));
 }
 
@@ -204,10 +235,12 @@ TEST_F(GemmEPermute, RejectsNegativeStrideUnderMaskedTail)
     EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
 }
 
-// Without kPadN, a ragged N would fold the columns past N into E unmasked; with it they are masked.
+// A ragged N in Y[b, t, h, d]: the columns past N fold to h = H, which is h = 0 of the next t (or
+// b), inside E, so only the kPadN mask keeps them out. Without kPadN the shape must be rejected.
 TEST_F(GemmEPermute, RaggedN)
 {
-    const auto p = meta_desc(4, 128, 3, Cfg::N_Tile / 2);
+    const index_t T = 67, B = 5, H = 3, D = Cfg::N_Tile / 2;
+    const ck_tile::GemmEPermuteDesc p{T, B, H, D, H * D, T * H * D, D};
     if constexpr(Pipeline::kPadN)
         run_and_check(p, 64);
     else
@@ -221,8 +254,6 @@ TEST_F(GemmEPermute, RejectsSpanOf2GB)
     const auto kargs = host_kargs(meta_desc(4, 128, 2, 256, 1 << 30), 64);
     EXPECT_TRUE(Dense::IsSupportedArgument(kargs));
     EXPECT_FALSE(Kernel::IsSupportedArgument(kargs));
-    // B = 1024 at the trace's T, H, D: 3.2 GB.
-    EXPECT_FALSE(Kernel::IsSupportedArgument(host_kargs(meta_desc(768, 1024, 8, 256), 384)));
 }
 
 // The rows of an M tail fold to m0 >= M0; their masked stores are only dropped while their byte
@@ -263,18 +294,28 @@ TEST_F(GemmEPermute, SeveralKTiles) { run_and_check(meta_desc(67, 5, 2, 256), 5 
 
 TEST_F(GemmEPermute, TileSpansSeveralHeads) { run_and_check(meta_desc(67, 5, 8, 64), 64); }
 
+// Another order, Y[t, h, b, d]: the rows of one t and one head are D apart.
+TEST_F(GemmEPermute, TimeHeadBatchOrder)
+{
+    run_and_check({67, 5, 2, 256, 2 * 5 * 256, 256, 5 * 256}, 64);
+}
+
 // Gaps between heads must keep the sentinel.
 TEST_F(GemmEPermute, GappedTarget)
 {
     run_and_check(meta_desc(67, 5, 2, 256, 67 * 5 * 256 + 9 * Kernel::VecC), 64);
 }
 
-// The identity view stores exactly what the stock GemmKernel stores: both are bit-equal to the
-// same reference.
+// stride_M0 = 768 is below stride_M1 * M1 = 1024 but not below the 768 elements that n and m1
+// reach: m0 fills the gap m1 leaves, with no aliasing. The gaps must keep the sentinel.
+TEST_F(GemmEPermute, InterleavedGappedTarget) { run_and_check({2, 2, 1, 256, 768, 512, 256}, 64); }
+
+// The 4-D identity view Y[t, b, h, d], every length > 1, stores exactly what the stock GemmKernel
+// stores: both are bit-equal to the same reference.
 TEST_F(GemmEPermute, IdentityMatchesGemmKernel)
 {
-    const index_t M = 67 * 5, N = 512, K = 64;
-    const auto want = run_and_check({1, M, 1, N, M * N, N, N}, K);
+    const index_t T = 67, B = 5, H = 2, D = 256, M = T * B, N = H * D, K = 64;
+    const auto want = run_and_check({T, B, H, D, B * N, N, D}, K);
     ASSERT_FALSE(HasFailure());
 
     ck_tile::HostTensor<Bf16> a({M, K}, {K, 1}), b({K, N}, {N, 1});

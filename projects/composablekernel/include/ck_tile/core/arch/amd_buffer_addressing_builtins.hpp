@@ -2946,8 +2946,10 @@ __device__ void amd_async_global_load_to_lds(CK_TILE_LDS_ADDR T* smem_ptr,
         if(is_valid_element)
         {
             // This b128 asm path encodes only the nontemporal hint, for the policy value NT; other
-            // policies (SE_NT, DEVICE_NT, ...) are dropped here, as on the other asm paths. The
-            // hint must be a literal in the asm string, so the operand list is repeated.
+            // policies (SE_NT, DEVICE_NT, ...) are dropped here, as on the other asm paths. On
+            // gfx125 RT_NON_SPECULATIVE has the same value as NT (1), so it also gets
+            // th:TH_LOAD_NT; the builtin branch passes the same value 1 for it. The hint must be
+            // a literal in the asm string, so the operand list is repeated.
             if constexpr(use_asm_path && coherence == amd_buffer_coherence_enum::NT)
             {
                 asm volatile(
@@ -2994,7 +2996,8 @@ __device__ void amd_async_global_load_to_lds(CK_TILE_LDS_ADDR T* smem_ptr,
 // Keep s_wait_xcnt in the same asm as the stores so the compiler cannot reuse their address
 // operands before the wait. Eight per burst is a batching choice, not a hardware limit: an active
 // D128 wave issues two bursts (16 address operands per asm instead of 32); 4 and 16 were not
-// measured. No bounds check; the caller waits on DScnt before and on ASYNCcnt after.
+// measured. No bounds check; the caller waits on DScnt before, and calls
+// amd_async_global_store_from_lds_wait() before the LDS is reused or released.
 CK_TILE_DEVICE void amd_async_global_store_from_lds_b128_x8(const void* global_base,
                                                             const uint32_t (&global_offset)[8],
                                                             const uint32_t (&lds_addr)[8])
@@ -3035,10 +3038,22 @@ CK_TILE_DEVICE void amd_async_global_store_from_lds_b128_x8(const void* global_b
 #endif
 }
 
+// Waits until the amd_async_global_store_from_lds_b128_x8 stores have read their LDS sources.
+// The stores are inline asm without an asyncmark, so s_wait_asynccnt() (wait_asyncmark() when
+// the compiler has the asyncmark builtins) does not wait for them; this waits on ASYNCcnt itself.
+CK_TILE_DEVICE void amd_async_global_store_from_lds_wait()
+{
+#if defined(__gfx125__)
+    __builtin_amdgcn_s_wait_asynccnt(0);
+#endif
+}
+
 // One global_store_async_from_lds_b128: each lane copies 16 bytes from LDS byte address lds_addr
 // to global_ptr; ImmOffset bytes are added to both addresses. coherence is the cache policy (NT
-// for a nontemporal store). No bounds check; the caller waits on DScnt before and on ASYNCcnt
-// after, with s_wait_asynccnt_pinned since the store carries no asyncmark.
+// for a nontemporal store). No bounds check; the caller waits on DScnt before. Like
+// amd_async_global_store_from_lds_b128_x8, the store carries no asyncmark, so before the LDS is
+// reused or released the caller waits on ASYNCcnt itself: amd_async_global_store_from_lds_wait(),
+// or s_wait_asynccnt_hw<N>() for a partial wait.
 template <index_t ImmOffset                   = 0,
           amd_buffer_coherence_enum coherence = amd_buffer_coherence_enum::coherence_default>
 CK_TILE_DEVICE void amd_async_global_store_from_lds_b128(void* global_ptr, uint32_t lds_addr)

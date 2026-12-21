@@ -2,9 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "AsmSdpaConfigHelpers.hpp"
-#include "../../../engines/asm_sdpa_engine/asm/AsmKernelPath.hpp"
 #include "../../../engines/asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
-#include "AsmSdpaTestSupport.hpp"
 #include "hip_kernel_provider_common/SdpaConfigConstants.hpp"
 #include "hip_kernel_provider_common/SdpaConfigEnumerations.hpp"
 
@@ -31,7 +29,7 @@ static DataType toDataType(const std::string& configDataType)
                                                          {config::HALF, DataType::HALF},
                                                          {config::FLOAT, DataType::FLOAT}};
 
-    auto it = typeMap.find(configDataType);
+    const auto it = typeMap.find(configDataType);
     if(it == typeMap.end())
     {
         throw std::runtime_error("Unsupported datatype name in config: " + configDataType);
@@ -194,6 +192,7 @@ SdpaFwdGraph buildGraph(const GraphTestCase& testCase, LengthInputs lengthInputs
 
     const int64_t batch = testCase.batch;
     const int64_t numHeads = testCase.numHeads;
+    const int64_t numHeadsKv = testCase.numHeadsKv.value_or(numHeads);
     const int64_t seqQ = testCase.seqQ;
     const int64_t seqKv = testCase.seqKv;
 
@@ -205,33 +204,33 @@ SdpaFwdGraph buildGraph(const GraphTestCase& testCase, LengthInputs lengthInputs
 
     // Create tensor dimensions
     const std::vector<int64_t> qDims = {batch, numHeads, seqQ, config.hdim_q};
-    const std::vector<int64_t> kDims = {batch, numHeads, seqKv, config.hdim_q};
-    const std::vector<int64_t> vDims = {batch, numHeads, seqKv, config.hdim_v};
+    const std::vector<int64_t> kDims = {batch, numHeadsKv, seqKv, config.hdim_q};
+    const std::vector<int64_t> vDims = {batch, numHeadsKv, seqKv, config.hdim_v};
     // Use physical memory layout: B, Seq, H, D for compatibility with group mode
     const std::vector<int64_t> layout = {3, 1, 2, 0};
 
-    auto graph = std::make_shared<Graph>();
+    const auto graph = std::make_shared<Graph>();
     graph->set_io_data_type(DataType::FLOAT)
         .set_compute_data_type(DataType::FLOAT)
         .set_intermediate_data_type(DataType::FLOAT);
 
-    auto q = std::make_shared<TensorAttributes>();
+    const auto q = std::make_shared<TensorAttributes>();
     q->set_uid(K_Q_UID)
-        .set_name("q")
+        .set_name(K_Q_TENSOR_NAME)
         .set_dim(qDims)
         .set_stride(generateStrides(qDims, layout))
         .set_data_type(inDataType);
 
-    auto k = std::make_shared<TensorAttributes>();
+    const auto k = std::make_shared<TensorAttributes>();
     k->set_uid(K_K_UID)
-        .set_name("k")
+        .set_name(K_K_TENSOR_NAME)
         .set_dim(kDims)
         .set_stride(generateStrides(kDims, layout))
         .set_data_type(inDataType);
 
-    auto v = std::make_shared<TensorAttributes>();
+    const auto v = std::make_shared<TensorAttributes>();
     v->set_uid(K_V_UID)
-        .set_name("v")
+        .set_name(K_V_TENSOR_NAME)
         .set_dim(vDims)
         .set_stride(generateStrides(vDims, layout))
         .set_data_type(inDataType);
@@ -310,9 +309,9 @@ SdpaFwdGraph buildGraph(const GraphTestCase& testCase, LengthInputs lengthInputs
                 .set_name(name);
             return descale;
         };
-        attributes.set_descale_q(makeDescale(K_DESCALE_Q_UID, "descale_q"));
-        attributes.set_descale_k(makeDescale(K_DESCALE_K_UID, "descale_k"));
-        attributes.set_descale_v(makeDescale(K_DESCALE_V_UID, "descale_v"));
+        attributes.set_descale_q(makeDescale(K_DESCALE_Q_UID, K_DESCALE_Q_TENSOR_NAME));
+        attributes.set_descale_k(makeDescale(K_DESCALE_K_UID, K_DESCALE_K_TENSOR_NAME));
+        attributes.set_descale_v(makeDescale(K_DESCALE_V_UID, K_DESCALE_V_TENSOR_NAME));
     }
 
     // Configure mask type
@@ -392,34 +391,6 @@ SdpaFwdGraph buildSdpaFwdReferenceGraph(const GraphTestCase& testCase)
                                     + testCase.name + ")");
     }
     return buildGraph(testCase, LengthInputs::PER_BATCH);
-}
-
-std::vector<std::string> getFwdKernelTocKeys(const fmha_v3_fwdConfig& config,
-                                             const std::string& arch)
-{
-    std::vector<std::string> tocKeys{asm_kernels::getFwdKernelTocKey(config.co_name, arch, false)};
-    if(arch == "gfx942")
-    {
-        tocKeys.push_back(asm_kernels::getFwdKernelTocKey(config.co_name, arch, true));
-    }
-    return tocKeys;
-}
-
-std::vector<AsmKernelTocEntry> getFwdKernelTocEntries(const std::string& arch)
-{
-    std::vector<AsmKernelTocEntry> entries;
-    for(const auto& [key, config] : cfg_fmha_fwd)
-    {
-        if(config.arch != arch)
-        {
-            continue;
-        }
-        for(auto& tocKey : getFwdKernelTocKeys(config, arch))
-        {
-            entries.push_back({std::move(tocKey), config.knl_name});
-        }
-    }
-    return entries;
 }
 
 } // namespace asm_sdpa_engine

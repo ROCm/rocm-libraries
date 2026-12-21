@@ -1,4 +1,4 @@
-// Copyright (c) 2020-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2020-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -70,7 +70,7 @@ int main(void)
   // print the initial points
   std::cout << std::fixed;
   std::cout << "Generated " << N << " points" << std::endl;
-  for (size_t i = 0; i < N; i++)
+  for (size_t i = 0; i < x.size(); i++)
   {
     std::cout << "(" << x[i] << "," << y[i] << ")" << std::endl;
   }
@@ -78,10 +78,10 @@ int main(void)
 
   // remove points where x^2 + y^2 > 1 and determine new array sizes
   size_t new_size =
-    thrust::remove_if(thrust::make_zip_iterator(thrust::make_tuple(x.begin(), y.begin())),
-                      thrust::make_zip_iterator(thrust::make_tuple(x.end(), y.end())),
+    thrust::remove_if(thrust::make_zip_iterator(x.begin(), y.begin()),
+                      thrust::make_zip_iterator(x.end(), y.end()),
                       is_outside_circle<float>())
-    - thrust::make_zip_iterator(thrust::make_tuple(x.begin(), y.begin()));
+    - thrust::make_zip_iterator(x.begin(), y.begin());
 
   // resize the vectors (note: this does not free any memory)
   x.resize(new_size);
@@ -89,7 +89,7 @@ int main(void)
 
   // print the filtered points
   std::cout << "After stream compaction, " << new_size << " points remain" << std::endl;
-  for (size_t i = 0; i < new_size; i++)
+  for (size_t i = 0; i < x.size(); i++)
   {
     std::cout << "(" << x[i] << "," << y[i] << ")" << std::endl;
   }

@@ -3,7 +3,7 @@
 
 """Performance knobs of the gfx950 GDN/KDA decode emitter, without a GPU.
 
-Covers the ``spec -> IR`` contract of the eleven knobs (ALGORITHM.md §4.10):
+Covers the ``spec -> IR`` contract of the twelve knobs (ALGORITHM.md §4.10):
 
 * the validator rejects every non-bool flag, every unknown hint, every
   out-of-range ``waves_per_eu`` and every unknown ``row_loads``, and each
@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import dataclasses as dc
 import itertools
+import re
 
 import pytest
+from rocke.tests.bool_flags import bool_flag_reason
 
 from kernels.gfx950.gdn_decode import (
     ROW_LOADS,
@@ -40,6 +42,7 @@ from kernels.gfx950.gdn_decode import (
     late_row_inputs,
     row_loads_applies,
     row_loads_overrides,
+    state_saddr_applies,
     stream_rows_applies,
     xcd_remap_applies,
 )
@@ -54,6 +57,7 @@ BOOL_KNOBS = (
     "conv_once",
     "norm_gate_once",
     "out_lds",
+    "state_saddr",
 )
 # One workgroup per head, Hk == Hv: the tile every fused mode accepts.
 _FUSED = dict(
@@ -92,7 +96,7 @@ def test_non_bool_flag_is_rejected(field, value):
     spec = _spec(**_FUSED, fuse_conv=True, fuse_out_norm=True, **knobs)
     ok, why = is_valid_spec(spec, arch=ARCH)
     assert not ok
-    assert f"{field} must be a bool" in why
+    assert why == bool_flag_reason(field, value)
 
 
 @pytest.mark.parametrize("field", BOOL_KNOBS)
@@ -102,7 +106,6 @@ def test_launcher_cache_hit_does_not_bypass_flag_validation(field, value, monkey
     # ("false" and 1 with the knob on, 0 and None with it off). Warm the cache
     # under both names: ``launcher_for`` must still raise, never hand back the
     # cached launcher.
-    pytest.importorskip("torch", reason="the builder module imports torch")
     from builders.gfx950.gdn import gdn_decode as builder
 
     def spec_for(flag):
@@ -117,7 +120,7 @@ def test_launcher_cache_hit_does_not_bypass_flag_validation(field, value, monkey
     assert len(cache) == 2  # the knob changes the name, so both keys are distinct
     monkeypatch.setattr(builder, "_LAUNCHER_CACHE", cache)
 
-    with pytest.raises(ValueError, match=f"{field} must be a bool"):
+    with pytest.raises(ValueError, match=re.escape(bool_flag_reason(field, value))):
         builder.launcher_for(spec_for(value), arch=ARCH)
     # the valid specs keep hitting the cache
     assert builder.launcher_for(spec_for(True), arch=ARCH) is cached
@@ -278,6 +281,20 @@ _TILE_CASES = [
         stream_rows_applies,
         True,
     ),
+    ("state_saddr", _spec(), state_saddr_applies, True),
+    ("state_saddr", _spec(simple=True), state_saddr_applies, False),
+    (
+        "state_saddr",
+        _spec(**_FUSED, gate_kind="kda", state_dtype="f32", fuse_conv=True),
+        state_saddr_applies,
+        True,
+    ),
+    (
+        "state_saddr",
+        _spec(state_dtype="f32", interleave_cols=True),
+        state_saddr_applies,
+        True,
+    ),
 ]
 
 
@@ -339,8 +356,9 @@ def _knob_variants():
         "w1_co_rll": _spec(
             **_ONE_WAVE, fuse_out_norm=True, conv_once=True, row_loads="late"
         ),
+        "sa": dc.replace(plain, state_saddr=True),
     }
-    tile = ("dpp_reduce", "xcd_remap", "stream_rows")
+    tile = ("dpp_reduce", "xcd_remap", "stream_rows", "state_saddr")
     for r in range(2, len(tile) + 1):
         for combo in itertools.combinations(tile, r):
             out["+".join(combo)] = dc.replace(plain, **{k: True for k in combo})
@@ -441,7 +459,10 @@ _ROW_LOADS_CASES = {
         True,
         False,
     ),
-    "w1k8_cv_rn_co_wpe4": (_spec(**_W1, conv_once=True, waves_per_eu=4), True, True),
+    # Any waves_per_eu floor keeps the late order. Under a floor of 4 one wave
+    # cannot hold its state loaded first (dispatch declines it), so the
+    # case takes a floor of 1.
+    "w1k8_cv_rn_co_wpe1": (_spec(**_W1, conv_once=True, waves_per_eu=1), True, True),
     "w1k16_cv_rn_co": (
         _spec(**dict(_W1, warp_threads_k=16), conv_once=True),
         True,
@@ -473,3 +494,374 @@ def test_row_loads_name_and_ir_follow_its_predicate(case, order):
     assert (forced.kernel_name() == auto.kernel_name()) is (not changes)
     token = {"first": "_rlf", "late": "_rll"}[order]
     assert forced.kernel_name().endswith(token) is changes
+
+
+# ---------------------------------------------------------------- state_saddr
+
+
+def test_state_saddr_defaults_off_and_is_inert_on_simple():
+    base = _spec()
+    assert base.state_saddr is False
+    assert base.state_saddr_on is False
+    assert "_sa" not in base.kernel_name()
+
+    simple_off = _spec(simple=True)
+    simple_on = _spec(simple=True, state_saddr=True)
+    assert not state_saddr_applies(simple_on)
+    assert not simple_on.state_saddr_on
+    assert simple_on.kernel_name() == simple_off.kernel_name()
+    assert _lower(simple_on) == _lower(simple_off)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(),
+        dict(state_dtype="f32", interleave_cols=True),
+        dict(
+            **_FUSED,
+            gate_kind="kda",
+            state_dtype="f32",
+            fuse_conv=True,
+            fuse_out_norm=True,
+            conv_once=True,
+            out_lds=True,
+            stream_rows=True,
+        ),
+    ],
+    ids=["plain_bf16_bpv8", "plain_f32_interleaved", "fused_kda_f32_bpv1"],
+)
+def test_state_saddr_codegen_splits_uniform_base_and_zext_lane_offset(overrides):
+    # Use streaming state hints so every state load and store is uniquely
+    # tagged with !nontemporal and countable in lowered LLVM IR.
+    off = _spec(state_load_hint="streaming", state_store_hint="streaming", **overrides)
+    on = dc.replace(off, state_saddr=True)
+    assert on.state_saddr_on
+    assert "_sa" in on.kernel_name()
+    assert on.kernel_name() != off.kernel_name()
+
+    ir_off = _lower(off)
+    ir_on = _lower(on)
+    assert _lower_modulo_name(on) != _lower_modulo_name(off)
+    # Every state load and store is preserved one-for-one.
+    assert _nontemporal(ir_on, "load") == _nontemporal(ir_off, "load") > 0
+    assert _nontemporal(ir_on, "store") == _nontemporal(ir_off, "store") > 0
+    # state_saddr widens the uniform head/tile coordinates to i64 before
+    # byte scaling (1 zext for hv_i, +1 for tile_v_start when BPV > 1), plus
+    # 1 zext for the 32-bit per-lane byte offset, advancing %state via byte
+    # GEPs with element index 0 at the access.
+    extra_zext = 2 + int(on.blocks_per_v_dim > 1)
+    assert ir_on.count("zext i32 ") == ir_off.count("zext i32 ") + extra_zext
+    assert ir_on.count("getelementptr inbounds i8, ptr addrspace(1)") > ir_off.count(
+        "getelementptr inbounds i8, ptr addrspace(1)"
+    )
+    elem_ty = "float" if on.state_dtype == "f32" else "bfloat"
+    zero_idx_pat = f"getelementptr inbounds {elem_ty}, ptr addrspace(1) %gptr_"
+    assert sum(
+        1
+        for line in ir_on.splitlines()
+        if zero_idx_pat in line and line.endswith(", i32 0")
+    ) == _nontemporal(ir_on, "load") + _nontemporal(ir_on, "store")
+    assert (
+        sum(
+            1
+            for line in ir_off.splitlines()
+            if zero_idx_pat in line and line.endswith(", i32 0")
+        )
+        == 0
+    )
+
+
+def _eval_state_byte_offsets(
+    spec: GdnDecodeSpec,
+    *,
+    bidx: int,
+    tid: int,
+    read_pool: int,
+    write_pool: int,
+) -> tuple[list[int], list[int]]:
+    """Evaluate every `%state` global load/store byte offset in ``spec``'s IR.
+
+    Models 32-bit wrapping on ``i32`` arithmetic and 64-bit arithmetic on
+    ``i64`` so any accidental ``i32`` overflow in state address calculations
+    surfaces as a wrong byte offset.
+    """
+    kernel = build_gdn_decode(spec, arch=ARCH)
+    elem_bytes = {"f16": 2, "bf16": 2, "f32": 4}[spec.state_dtype]
+    i32_mask = (1 << 32) - 1
+    i64_mask = (1 << 64) - 1
+
+    def _signed32(v: int) -> int:
+        v &= i32_mask
+        return v - (1 << 32) if v & (1 << 31) else v
+
+    def _wrap(v: int, ty_str: str) -> int:
+        return v & (i64_mask if ty_str == "i64" else i32_mask)
+
+    # Map SSA value name -> int (for integer values) or ("state", byte_offset)
+    # for pointers derived from the ``%state`` kernel parameter.
+    env: dict[str, object] = {"%state": ("state", 0)}
+    loads: list[int] = []
+    stores: list[int] = []
+
+    def _walk(ops) -> None:
+        for op in ops:
+            name = op.name
+            if name == "gpu.thread_id" and op.attrs.get("axis") == "x":
+                env[op.result.name] = tid & i32_mask
+            elif name == "gpu.block_id" and op.attrs.get("axis") == "x":
+                env[op.result.name] = bidx & i32_mask
+            elif name == "arith.constant" and op.attrs.get("ity") in ("i32", "i64"):
+                env[op.result.name] = _wrap(int(op.attrs["value"]), op.attrs["ity"])
+            elif name == "memref.global_load_typed" and op.operands:
+                base_name = op.operands[0].name
+                if base_name == "%read_indices":
+                    env[op.result.name] = read_pool & i32_mask
+                elif base_name == "%write_indices":
+                    env[op.result.name] = write_pool & i32_mask
+            elif name in (
+                "arith.add",
+                "arith.sub",
+                "arith.mul",
+                "arith.div",
+                "arith.rem",
+                "arith.mod",
+            ):
+                lhs = env.get(op.operands[0].name)
+                rhs = env.get(op.operands[1].name)
+                if isinstance(lhs, int) and isinstance(rhs, int):
+                    ty = str(op.result.type)
+                    if name == "arith.add":
+                        val = lhs + rhs
+                    elif name == "arith.sub":
+                        val = lhs - rhs
+                    elif name == "arith.mul":
+                        val = lhs * rhs
+                    elif name == "arith.div":
+                        a, b_val = (
+                            (_signed32(lhs), _signed32(rhs))
+                            if ty == "i32"
+                            else (lhs, rhs)
+                        )
+                        val = int(a / b_val)
+                    else:
+                        a, b_val = (
+                            (_signed32(lhs), _signed32(rhs))
+                            if ty == "i32"
+                            else (lhs, rhs)
+                        )
+                        val = a - int(a / b_val) * b_val
+                    env[op.result.name] = _wrap(val, ty)
+            elif name == "arith.zext":
+                src = env.get(op.operands[0].name)
+                if isinstance(src, int):
+                    env[op.result.name] = src & i32_mask
+            elif name == "arith.sext":
+                src = env.get(op.operands[0].name)
+                if isinstance(src, int):
+                    env[op.result.name] = _signed32(src) & i64_mask
+            elif name == "tile.global_ptr_add":
+                base = env.get(op.operands[0].name)
+                off = env.get(op.operands[1].name)
+                if (
+                    isinstance(base, tuple)
+                    and base[0] == "state"
+                    and isinstance(off, int)
+                ):
+                    env[op.result.name] = ("state", base[1] + off)
+            elif name in ("memref.global_load_vN", "memref.global_store_vN"):
+                base = env.get(op.operands[0].name)
+                idx = env.get(op.operands[1].name)
+                if (
+                    isinstance(base, tuple)
+                    and base[0] == "state"
+                    and isinstance(idx, int)
+                ):
+                    byte_off = base[1] + _signed32(idx) * elem_bytes
+                    (loads if name == "memref.global_load_vN" else stores).append(
+                        byte_off
+                    )
+            for reg in op.regions:
+                _walk(reg.ops)
+
+    _walk(kernel.body.ops)
+    return loads, stores
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        dict(),
+        dict(state_dtype="f32", interleave_cols=True),
+        dict(
+            head_k_dim=256,
+            head_v_dim=128,
+            num_warps=2,
+            warp_threads_k=16,
+            blocks_per_v_dim=4,
+            state_dtype="f32",
+            interleave_cols=True,
+        ),
+        dict(
+            **_FUSED,
+            gate_kind="kda",
+            state_dtype="f32",
+            fuse_conv=True,
+            fuse_out_norm=True,
+            conv_once=True,
+            out_lds=True,
+            stream_rows=True,
+        ),
+        dict(
+            **{**_FUSED, "warp_threads_k": 8},
+            gate_kind="kda",
+            state_dtype="f32",
+            fuse_conv=True,
+            fuse_out_norm=True,
+            interleave_cols=True,
+            conv_once=True,
+            out_lds=True,
+            stream_rows=True,
+        ),
+    ],
+    ids=[
+        "plain_bf16_bpv8",
+        "plain_f32_interleaved_bpv8",
+        "multi_k_chunk_f32_bpv4",
+        "fused_kda_f32_w4k16_bpv1",
+        "fused_kda_f32_w4k8_bpv1",
+    ],
+)
+def test_state_saddr_byte_offsets_match_knob_off(overrides):
+    off = _spec(**overrides)
+    on = dc.replace(off, state_saddr=True)
+    assert is_valid_spec(on, arch=ARCH)[0]
+    bpv = on.blocks_per_v_dim
+    hv = on.num_v_heads
+    bs = on.num_warps * on.wave_size
+    coords = [
+        (0, 0, 0, 0),
+        (bpv - 1, bs - 1, 3, 7),
+        ((hv - 1) * bpv + bpv - 1, min(bs - 1, 77), 11, 5),
+        (hv * bpv + (hv // 2) * bpv + (bpv // 2), bs // 2 + 3, 2, 19),
+    ]
+    for bidx, tid, read_pool, write_pool in coords:
+        loads_off, stores_off = _eval_state_byte_offsets(
+            off, bidx=bidx, tid=tid, read_pool=read_pool, write_pool=write_pool
+        )
+        loads_on, stores_on = _eval_state_byte_offsets(
+            on, bidx=bidx, tid=tid, read_pool=read_pool, write_pool=write_pool
+        )
+        assert loads_on and loads_on == loads_off
+        assert stores_on and stores_on == stores_off
+
+
+@pytest.mark.parametrize(
+    "bpv",
+    [1, 8],
+    ids=["bpv1", "bpv8"],
+)
+def test_state_saddr_uniform_offset_scales_in_i64(bpv):
+    # Large head count whose per-slot state exceeds 4 GiB:
+    # HV=32768, DV=256, DK=256, f32 => HV*DV*DK = 2^31 elems, 2^33 bytes.
+    # Any i32 head/tile product or i32 byte multiply before zext would wrap.
+    spec = _spec(
+        num_k_heads=16384,
+        num_v_heads=32768,
+        head_k_dim=256,
+        head_v_dim=256,
+        num_warps=2,
+        warp_threads_k=16,
+        blocks_per_v_dim=bpv,
+        state_dtype="f32",
+        state_saddr=True,
+    )
+    assert is_valid_spec(spec, arch=ARCH)[0]
+    kernel = build_gdn_decode(spec, arch=ARCH)
+
+    # Structural IR check: locate the uniform offset added to the state slot
+    # pointer and verify every multiply/add in its SSA def tree runs in i64
+    # (no i32 multiply feeding zext).
+    defs: dict[str, object] = {}
+    state_ptrs: dict[str, object] = {}
+
+    def _collect(ops) -> None:
+        for op in ops:
+            if len(op.results) == 1:
+                defs[op.result.name] = op
+            if op.name == "tile.global_ptr_add":
+                state_ptrs[op.result.name] = op
+            for reg in op.regions:
+                _collect(reg.ops)
+
+    _collect(kernel.body.ops)
+    slot_ptrs = {
+        name for name, op in state_ptrs.items() if op.operands[0].name == "%state"
+    }
+    assert slot_ptrs
+    uni_offsets = [
+        op.operands[1] for op in state_ptrs.values() if op.operands[0].name in slot_ptrs
+    ]
+    assert len(uni_offsets) == 2  # read slot base and write slot base
+
+    def _assert_i64_scaled(val) -> None:
+        op = defs[val.name]
+        assert str(val.type) == "i64"
+        if op.name == "arith.zext":
+            src = defs.get(op.operands[0].name)
+            assert (
+                src is None
+                or src.name != "arith.mul"
+                or (
+                    # tile_v_start = (bidx % BPV) * TILE_V is a small row index
+                    # (< DV), never a byte or head-stride product.
+                    src.operands[1].name in defs
+                    and defs[src.operands[1].name].attrs.get("value")
+                    == spec.head_v_dim // bpv
+                )
+            )
+            return
+        if op.name == "arith.constant":
+            assert op.attrs.get("ity") == "i64"
+            return
+        assert op.name in ("arith.mul", "arith.add"), op.name
+        for operand in op.operands:
+            _assert_i64_scaled(operand)
+
+    for off_val in uni_offsets:
+        assert defs[off_val.name].name in ("arith.mul", "arith.add")
+        _assert_i64_scaled(off_val)
+
+    # Boundary arithmetic check: evaluate at the last value head (hv = 32767),
+    # where hv * DV * DK * 4 exceeds 2^32 (and 2^31).
+    hv = spec.num_v_heads - 1
+    tile_v_idx = bpv - 1
+    bidx = hv * bpv + tile_v_idx
+    tid = 77
+    read_pool, write_pool = 1, 2
+    loads, stores = _eval_state_byte_offsets(
+        spec, bidx=bidx, tid=tid, read_pool=read_pool, write_pool=write_pool
+    )
+    eb = 4
+    slot_bytes = spec.num_v_heads * spec.head_v_dim * spec.head_k_dim * eb
+    wtk = spec.warp_threads_k
+    wtv = spec.wave_size // wtk
+    wgroup_v = spec.num_warps * wtv
+    tile_v_start = tile_v_idx * (spec.head_v_dim // bpv)
+    wid, w_tid = tid // spec.wave_size, tid % spec.wave_size
+    gv_start = wid * wtv + (w_tid // wtk)
+    warp_k_start = (w_tid % wtk) * 8
+    warp_tile_k = wtk * 8
+    expected_in_slot = [
+        (
+            hv * spec.head_v_dim * spec.head_k_dim
+            + (tile_v_start + gv_start + vi * wgroup_v) * spec.head_k_dim
+            + (warp_k_start + ki * warp_tile_k)
+        )
+        * eb
+        for vi in range(spec.rows_per_lane)
+        for ki in range(spec.head_k_dim // warp_tile_k)
+    ]
+    assert loads == [read_pool * slot_bytes + o for o in expected_in_slot]
+    assert stores == [write_pool * slot_bytes + o for o in expected_in_slot]
+    assert min(expected_in_slot) > (1 << 32)

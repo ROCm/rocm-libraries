@@ -44,8 +44,8 @@ struct HandleImpl {
     void PreInitializeBufferCPU() {
         this->initHandle = new InitHandle();
         this->initHandle->nbatchSize = this->nBatchSize;
-        this->initHandle->mem.mcpu.scratchBufferHost =
-            (Rpp32f*)malloc(sizeof(Rpp32f) * 99532800 * this->nBatchSize);  // 7680 * 4320 * 3
+        this->initHandle->mem.mcpu.scratchBufferHost = (Rpp32f*)malloc(
+            sizeof(Rpp32f) * RPP_HOST_SCRATCH_ELEMENTS_PER_SAMPLE * this->nBatchSize);
     }
 };
 

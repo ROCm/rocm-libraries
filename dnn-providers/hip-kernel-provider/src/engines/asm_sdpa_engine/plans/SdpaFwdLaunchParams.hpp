@@ -69,6 +69,16 @@ inline SdpaFwdLaunchParams computeFwdLaunchParams(const SdpaFwdParams& params)
 
     // tune_opt: default 5; downgrade to 3 when masked and either nhead is
     // not 8-aligned or seqLen exceeds 16K; override 0 for hd192x128/gfx942.
+    // In group mode seqLen is hipDNN's S_q (the per-batch bound), while AITER tests
+    // the packed total_q. The two can select different values when the lengths
+    // straddle 16384 in either direction: the common multi-batch case S_q <= 16384 <
+    // total_q (e.g. B=4, S_q=8192 gives 5 here, 3 in AITER) or S_q > 16384 >= total_q
+    // (e.g. S_q=16385 with a short batch gives 3 here, 5 in AITER). By disassembly of
+    // every shipped causal group kernel (gfx942 MI300/MI308 hd128 and hd192x128;
+    // gfx950 hd128, hd192x128 and hd256), tune_opt 3 and 5 take identical code paths:
+    // the kernels that load s_opt mask it to bit 0 (s_and_b32 reg, reg, 1, where
+    // 3 & 1 == 5 & 1 == 1) before reading the swizzle bits s_opt >> 1, or zero it
+    // (gfx942 MI308 hd128 and gfx942 hd192x128); gfx950 hd256 never loads s_opt.
     uint32_t tuneOpt = 5;
     if(masked && ((params.numHeadsQ % 8 != 0) || (params.seqLenQ > 16384U)))
     {
@@ -91,10 +101,20 @@ inline SdpaFwdLaunchParams computeFwdLaunchParams(const SdpaFwdParams& params)
 
     // Group mode: hipDNN's S_q is the maximum per-batch Q length, so every batch gets
     // ceil(S_q / tileSizeQo) tiles and the kernel reads each batch's real length from the
-    // ptr_qseq offsets. Precondition, not checked: S_q >= max_b(offset[b+1] - offset[b]).
-    // An understated S_q launches too few tiles and silently leaves the tail rows of the
-    // longer batches unwritten. Checking it would need a device-to-host copy of the offset
-    // tensor and a stream sync before every launch, so it stays a caller contract.
+    // table behind ptr_qseq: cu_seq_len_q when the graph has it, else the Q/O ragged
+    // offsets. S_q is also the source of kernarg s_seq_len (SdpaFwdArgsBuilder.hpp), by
+    // design: the gfx942 hd192x128 causal group kernel computes its tile index from
+    // ceil(s_seq_len / 128), so the two must not diverge. Pinned by
+    // TestSdpaFwdPlanGridMath.QTileGridDimMatchesCeilOfKernelArgSeqLenForEveryRegistryRow.
+    // The gfx950 bf16 hd256 group kernels read s_seq_len and s_kv_seq_len only to size
+    // provisional buffer descriptors, then replace those sizes with per-batch sizes from
+    // the offset tables before touching tensor data; their Q tile starts at
+    // blockIdx.z * 128, and neither length controls tiling, loop bounds or masks
+    // (disassembly). Precondition, not checked: S_q >= max_b(table[b+1] - table[b]).
+    // Understating S_q can launch too few tiles and silently leave tail rows of the longer
+    // batches unwritten (599 vs 600 still needs the same number of 128-row tiles, so not
+    // every understatement loses one). Checking it would need a device-to-host copy of
+    // that table and a stream sync before every launch, so it stays a caller contract.
     const unsigned int qTiles = (params.seqLenQ + params.tileSizeQo - 1U) / params.tileSizeQo;
 
     unsigned int gdx = (qTiles + tgDiv - 1U) / tgDiv;

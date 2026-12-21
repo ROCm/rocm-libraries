@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <string>
 
 #include "ck_tile/core.hpp"
@@ -23,6 +24,14 @@ struct GemmEPermuteDesc
     index_t stride_M0, stride_M1, stride_N0;
 };
 
+/// @brief len0 * len1 as index_t, or 0 when it is not a positive index_t; IsSupportedArgument
+///        then rejects the GEMM, since 0 differs from the product of the sub-lengths.
+CK_TILE_HOST index_t gemm_e_permute_extent(index_t len0, index_t len1)
+{
+    const long_index_t n = long_index_t{len0} * len1;
+    return n >= 1 && n <= std::numeric_limits<index_t>::max() ? static_cast<index_t>(n) : 0;
+}
+
 struct GemmEPermuteHostArgs : public GemmHostArgs
 {
     // stride_E = N: the base size checks then see the dense [M, N] footprint.
@@ -38,12 +47,12 @@ struct GemmEPermuteHostArgs : public GemmHostArgs
                        b_ptr_,
                        e_ptr_,
                        k_batch_,
-                       e_permute_.M0 * e_permute_.M1,
-                       e_permute_.N0 * e_permute_.N1,
+                       gemm_e_permute_extent(e_permute_.M0, e_permute_.M1),
+                       gemm_e_permute_extent(e_permute_.N0, e_permute_.N1),
                        K_,
                        stride_A_,
                        stride_B_,
-                       e_permute_.N0 * e_permute_.N1),
+                       gemm_e_permute_extent(e_permute_.N0, e_permute_.N1)),
           e_permute(e_permute_)
     {
     }
@@ -51,9 +60,11 @@ struct GemmEPermuteHostArgs : public GemmHostArgs
     GemmEPermuteDesc e_permute;
 };
 
-/// @brief The element span of E (largest offset + 1), or -1 if two (m, n) share an address or a
-///        stride is not positive: sorted by stride, each sub-dimension of length > 1 must start
-///        past the extent of the previous one.
+/// @brief The element span of E (largest offset + 1), or -1 if a stride is not positive or E may
+///        overlap itself. No two (m, n) may share an address: sorted by stride, each sub-dimension
+///        of length > 1 must start at or past the span of the ones below it, so gaps are fine. As
+///        span starts at 1, this also needs positive strides. Layouts that interleave beyond this
+///        rule are rejected even where they would not alias.
 CK_TILE_HOST long_index_t gemm_e_permute_span(const GemmEPermuteDesc& p)
 {
     std::array<std::array<long_index_t, 2>, 4> dims{
@@ -64,7 +75,7 @@ CK_TILE_HOST long_index_t gemm_e_permute_span(const GemmEPermuteDesc& p)
     long_index_t span = 1;
     for(auto d = dims.begin(); d != end; ++d)
     {
-        if((*d)[0] < 1 || (d != dims.begin() && (*d)[0] < (*(d - 1))[0] * (*(d - 1))[1]))
+        if((*d)[0] < span)
         {
             return -1;
         }
@@ -91,8 +102,8 @@ CK_TILE_HOST auto make_gemm_e_permute_descriptor(const GemmEPermuteDesc& p)
 
 /// @brief GEMM whose E tile is stored through the [M0, M1, N0, N1] view of GemmEPermuteDesc: a
 ///        GEMM and a permute of its output in one kernel, with no dense C in memory.
-/// @note  v1: k_batch == 1, no D tensors, row-major E, no TDM epilogue, E span below 2 GB, the
-///        rows a masked M (N) tail folds into past M0 (N0) included.
+/// @note  Requires k_batch == 1, no D tensors, row-major E, no TDM epilogue, and an E span below
+///        2 GB, the rows a masked M (N) tail folds into past M0 (N0) included.
 template <typename TilePartitioner_, typename GemmPipeline_, typename EpiloguePipeline_>
 struct GemmEPermuteKernel
     : public UniversalGemmKernel<
@@ -123,10 +134,13 @@ struct GemmEPermuteKernel
 
     CK_TILE_HOST static KernelArgs MakeKernelArgs(const GemmEPermuteHostArgs& h)
     {
-        // The merge's magic numbers need lengths >= 1; IsSupportedArgument rejects the others.
-        const auto& p         = h.e_permute;
-        const bool positive   = std::min({p.M0, p.M1, p.N0, p.N1}) >= 1;
-        const auto desc_input = positive ? p : GemmEPermuteDesc{1, 1, 1, 1, 1, 1, 1};
+        // The merge's magic numbers need lengths >= 1 whose products fit index_t;
+        // IsSupportedArgument rejects the others.
+        const auto& p    = h.e_permute;
+        const bool valid = std::min({p.M0, p.M1, p.N0, p.N1}) >= 1 &&
+                           gemm_e_permute_extent(p.M0, p.M1) > 0 &&
+                           gemm_e_permute_extent(p.N0, p.N1) > 0;
+        const auto desc_input = valid ? p : GemmEPermuteDesc{1, 1, 1, 1, 1, 1, 1};
         return KernelArgs{
             GemmKernel<TilePartitioner_, GemmPipeline_, EpiloguePipeline_>::MakeKernelArgs(h),
             p,
@@ -153,10 +167,15 @@ struct GemmEPermuteKernel
         {
             return reject("needs M0, M1, N0, N1 >= 1 with M0 * M1 == M and N0 * N1 == N");
         }
-        // A vector store must not straddle an n0 boundary.
-        if(p.N1 % VecC != 0)
+        // A vector store must not straddle an n0 boundary, and must start VecC-aligned.
+        const auto misaligned = [](index_t len, index_t stride) {
+            return len > 1 && stride % VecC != 0;
+        };
+        if(p.N1 % VecC != 0 || misaligned(p.M0, p.stride_M0) || misaligned(p.M1, p.stride_M1) ||
+           misaligned(p.N0, p.stride_N0))
         {
-            return reject("N1 must be a multiple of the C vector size");
+            return reject(
+                "N1 and the strides of M0, M1, N0 must be multiples of the C vector size");
         }
         const long_index_t span = gemm_e_permute_span(p);
         if(span < 0)

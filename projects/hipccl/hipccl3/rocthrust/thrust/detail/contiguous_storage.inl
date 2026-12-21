@@ -33,13 +33,17 @@
 #include <thrust/detail/allocator/value_initialize_range.h>
 #include <thrust/detail/contiguous_storage.h>
 
-#include <stdexcept> // for std::runtime_error
+#include _THRUST_STD_INCLUDE(__utility/move.h)
+#include _THRUST_STD_INCLUDE(__utility/swap.h)
+
+#include <nv/target>
+
+#include _THRUST_STD_INCLUDE(__host_stdlib/stdexcept)
 
 THRUST_NAMESPACE_BEGIN
 
 namespace detail
 {
-
 THRUST_EXEC_CHECK_DISABLE
 template <typename T, typename Alloc>
 THRUST_HOST_DEVICE contiguous_storage<T, Alloc>::contiguous_storage(const Alloc& alloc)
@@ -256,15 +260,14 @@ THRUST_HOST_DEVICE contiguous_storage<T, Alloc>& contiguous_storage<T, Alloc>::o
     m_allocator = _THRUST_STD::move(other.m_allocator);
   }
 
-  m_begin = std::move(other.m_begin);
-  m_size  = std::move(other.m_size);
+  m_begin = _THRUST_STD::move(other.m_begin);
+  m_size  = _THRUST_STD::move(other.m_size);
 
   other.m_begin = pointer(static_cast<T*>(0));
   other.m_size  = 0;
 
   return *this;
 }
-
 } // namespace detail
 
 THRUST_NAMESPACE_END

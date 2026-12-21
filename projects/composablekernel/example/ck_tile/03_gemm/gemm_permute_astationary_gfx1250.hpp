@@ -97,6 +97,8 @@ __global__ void __launch_bounds__(Threads, 1) kernel(const Bf16* __restrict__ a,
                 *dst = uint4{0, 0, 0, 0};
         }
     };
+    // The LDS can arrive with DS writes of its last owner still queued (see lds_flush).
+    lds_flush(lds);
     if(rows == BM)
         load_a_tile(bool_constant<false>{});
     else
@@ -261,9 +263,15 @@ __global__ void __launch_bounds__(Threads, 1) kernel(const Bf16* __restrict__ a,
                 const int r                                                 = tb * 16 + lane % 16;
                 stage[r * RowUnits + ((nb * 2 + lane / 16) ^ r % RowUnits)] = o.q;
             }
+        // No lds_flush(stage) here, although the lds_flush note in arch.hpp asks for one ahead of
+        // an async copy out of LDS written by DS stores: in this 484-VGPR loop the flush made the
+        // kernel spill and run about a third slower. The async stores (next tile's K loop, final
+        // drain) only wait for s_wait_dscnt 0, like the LDS-sourced TDM store of tdm_store_2d
+        // (tdm_epilogue.hpp), which waits for dscnt and a barrier but issues no flush either.
         y_slab = reinterpret_cast<const char*>(
             y + ((int64_t{h} * batch + b) * time + t0 + rw0) * D + d0);
     }
+    // No lds_flush(stage), as in the K loop: see the stage writes above.
     s_wait_dscnt_pinned<0>();
     static_for<0, Stores, 1>{}([&](auto j) { store_y(j, !full_slab); });
     // The stage must stay allocated until the async stores have read it.

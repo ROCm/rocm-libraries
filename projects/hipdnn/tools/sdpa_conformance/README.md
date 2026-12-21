@@ -9,7 +9,8 @@ Every case ends as `pass`, `fail`, `crash`, `not-run`, `declined` (hipDNN has no
 | Path | Role |
 |---|---|
 | `hipdnn_sdpa/` | adapter from torch tensors to hipDNN SDPA graphs |
-| `aotriton/vendor/` | AOTriton's tests, byte-identical at a pinned commit |
+| `aotriton/vendor/` | AOTriton's tests, byte-identical at pin `4285e50f1c` (excludes `pyaotriton` ABI tests `test_lazy_tensor.py` and `test_pyaotriton_binding.py`; see [`aotriton/VENDOR.md`](aotriton/VENDOR.md)) |
+| `adversarial/` | hipDNN-owned adversarial SDPA suite (`test_fwd_*.py`, `test_bwd_*.py`, HIP VMM guard pages, subprocess isolation) |
 | `aotriton/shim/` | `aotriton_flash.py` and `pyaotriton` replacements |
 | `aotriton/hipdnn_aotriton_plugin.py` | outcome table, mode record, CSV, `--shard`, `--fake` |
 | `aotriton/run_aotriton.py`, `reconcile.py`, `completion.py` | GPU runner and its passes; offline `not-run` reconciliation, engine tables and run report; the shards a resumed link must finish |
@@ -39,7 +40,7 @@ process imports `hipdnn_frontend` first and fails unless the `libhipdnn_backend`
 hipDNN prefixes" below.
 
 The `hipdnn_frontend` in that venv must carry every binding `hipdnn_sdpa` calls on it (for example
-`Tensor.set_ragged_offset`, `Graph.sdpa`, `Graph.sdpa_backward`). Each pytest process checks them
+`Tensor.set_ragged_offset_multiplier`, `Graph.sdpa`, `Graph.sdpa_backward`). Each pytest process checks them
 after the import (`hipdnn_sdpa.missing_bindings()`) and stops with a pytest usage error (exit 4), naming the missing
 `Class.attr` names, when the frontend is older; there is no version check, only this one.
 
@@ -59,17 +60,21 @@ is dnn-benchmarking's `docs/setup.md`, section of the same name.
 ```
 python aotriton/run_aotriton.py --arch gfx950 --run <name>                 # test_backward + test_varlen
 python aotriton/run_aotriton.py --arch gfx950 --run <name> --suite forward # test_forward.py
+python aotriton/run_aotriton.py --arch gfx950 --run <name> --suite adversarial # adversarial/ suite
 python aotriton/run_aotriton.py --out <dir> --shard 2/4 --release 1        # one shard, FOR_RELEASE=1
 python aotriton/run_aotriton.py --out <dir> --fake always-decline          # harness check: no passes
 ```
 
+Packed varlen graphs share one INT32 token-offset table per side and use each
+tensor's own sequence stride as its ragged offset multiplier.
+
 Other options: `--packed-gpu` (adds `tests/`' `gpu` cases), `--workers N` (default one per GPU),
 `-- <pytest args>`, `--hipdnn-nodeids-file PATH` (plugin option: run only the listed node ids). Pin engines with `HIPDNN_FWD_ENGINE` / `HIPDNN_BWD_ENGINE`.
-`--layout-mode {pytorch,efficient,aotriton}` (default `pytorch`) chooses the memory layout every SDPA
-tensor is allocated in, with no copies: `pytorch` stores O, dO and the gradients like Q (dQ/dK/dV/dB
-like their inputs), `efficient` stores O, dO, dQ, dK and dV BSHD (dB like the bias), `aotriton` keeps
-the vendored suite's own layouts (O and dO BHSD). q/k/v/b keep the vendored cases' own layouts in every
-mode. The mode reaches the pytest workers as `HIPDNN_SDPA_CONFORMANCE_LAYOUT_MODE`, appears in the pytest
+`--layout-mode {pytorch,efficient,aotriton}` (default `pytorch`) chooses layouts for dense cases
+without copying: `pytorch` stores O, dO and the gradients like their inputs;
+`efficient` stores O, dO, dQ, dK and dV BSHD (dB like the bias); `aotriton`
+keeps the vendored layouts (O and dO BHSD). Each mode keeps the vendored
+Q/K/V/b layouts. The mode reaches the pytest workers as `HIPDNN_SDPA_CONFORMANCE_LAYOUT_MODE`, appears in the pytest
 header, and `--all-engines` pass 2 inherits it. Varlen cases are unaffected.
 Layout coverage differs by mode (apart from `test_memory_layouts`, which sets every layout itself in every mode): the default `pytorch` never runs AOTriton's own mix (BSHD Q/K/V with BHSD
 O/dO), because O and dO follow Q; `aotriton` runs that mix but never BSHD O/dO; `efficient` always runs BSHD
@@ -84,13 +89,14 @@ wrong argument.
 when Stats are requested can be exercised; AOTriton's M buffer is filled with zeros (its wrapper rejects NaN in M) and
 `test_forward.py` compares only O. The runner refuses it for any collection that includes
 backward or varlen cases, whose backward consumes the forward's Stats.
+`--suite adversarial` runs `adversarial/` (5 `test_fwd_*.py` + 6 `test_bwd_*.py` modules). It composes with `--all-engines`, `--pairs`, `--exhaustive`, `--kernel-ids`, `--resume`, `--shard` and `--workers`, refuses `--fwd-no-stats` (`test_fwd_numerical_hazards.py` covers `stats=None` directly), and is unaffected by `--layout-mode`. Guard-page tests (`test_fwd_kv_bounds.py`, `test_bwd_kv_bounds.py`, `test_bwd_bias_pitch.py`) execute in isolated subprocesses with `vmm_guard_canary` verifying HIP VMM faulting once per worker.
 `--all-engines` tests every applicable engine, not only the heuristic winner. After the normal run
 (pass 1) the runner adds, under `<out>/all-engines/`, one pytest run per pass, each with its own
 `results.csv`, `nodeids.txt` (the cases it must run) and `pass.json` (kind, direction, pins):
 
 | Pass directory | Pins | Cases |
 |---|---|---|
-| `fwd/<engine>/`, `bwd/<engine>/` | one engine | each applicable engine that did not serve the case (`test_forward.py` pins `HIPDNN_FWD_ENGINE`, every other case `HIPDNN_BWD_ENGINE`) |
+| `fwd/<engine>/`, `bwd/<engine>/` | one engine | each applicable engine that did not serve the case (`test_forward.py` and `test_fwd_*.py` pin `HIPDNN_FWD_ENGINE`, every other case `HIPDNN_BWD_ENGINE`) |
 | `pair/<fwd>__<bwd>/` (only with `--pairs`) | both | backward cases: every stats-capable forward that did not serve the case against every backward engine |
 | `refwd/discovery/`, `refwd/<bwd>/` | `HIPDNN_FWD_ENGINE=reference` | backward cases whose forward failed or crashed in any pass: the backward unpinned, then each backward engine; with `--pairs` the pair passes then cover them too |
 

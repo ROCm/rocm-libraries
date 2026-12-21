@@ -19,7 +19,7 @@
 <rect x="24" y="180" width="6" height="66" rx="3" class="s1"/>
 <text x="40" y="202" class="t1 b" text-anchor="start">Weight, repacked</text>
 <text x="40" y="219" class="t2 s" text-anchor="start">1.5 MiB, L2-resident</text>
-<text x="40" y="236" class="t2 s" text-anchor="start">repack 5.7 us per call</text>
+<text x="40" y="236" class="t2 s" text-anchor="start">repack, under 1% of the call</text>
 <rect x="244" y="88" width="168" height="82" rx="6" class="cell"/>
 <rect x="244" y="88" width="6" height="82" rx="3" class="s3"/>
 <text x="260" y="108" class="t1 b" text-anchor="start">LDS: A only</text>
@@ -137,5 +137,5 @@
 <text x="24" y="420" class="t2 s" text-anchor="start">Grid on the trace shape: 3072 x 8 = 24,576 workgroups for the library kernel, 3072 for A-stationary</text>
 <line x1="24" y1="432" x2="836" y2="432" class="grid"/>
 <text x="24" y="455" class="t1 b" text-anchor="start">Measured</text>
-<text x="100" y="455" class="t2 n" text-anchor="start">Trace shape, gfx950, whole kernels: library kernel 993 to 995 us, A-stationary 687 to 689 us per call</text>
+<text x="100" y="455" class="t2 n" text-anchor="start">Trace shape, gfx950, whole kernels vs the best two kernels: library kernel 1.72x, A-stationary 2.48x</text>
 </svg>

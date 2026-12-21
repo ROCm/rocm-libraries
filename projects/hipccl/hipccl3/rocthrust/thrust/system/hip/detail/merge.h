@@ -46,7 +46,9 @@
 #  include <thrust/system/hip/detail/dispatch.h>
 #  include <thrust/system/hip/detail/util.h>
 
-#  include <cstdint>
+#  include _THRUST_STD_INCLUDE(__iterator/distance.h)
+#  include _THRUST_STD_INCLUDE(__utility/pair.h)
+#  include _THRUST_STD_INCLUDE(cstdint)
 
 // rocPRIM includes
 #  include <rocprim/rocprim.hpp>
@@ -86,8 +88,8 @@ ResultIt THRUST_HIP_RUNTIME_FUNCTION merge(
 {
   using size_type = size_t;
 
-  size_type input1_size = static_cast<size_type>(thrust::distance(keys1_begin, keys1_end));
-  size_type input2_size = static_cast<size_type>(thrust::distance(keys2_begin, keys2_end));
+  size_type input1_size = static_cast<size_type>(_THRUST_STD::distance(keys1_begin, keys1_end));
+  size_type input2_size = static_cast<size_type>(_THRUST_STD::distance(keys2_begin, keys2_end));
 
   if (input1_size == 0 && input2_size == 0)
   {
@@ -135,7 +137,7 @@ template <typename Derived,
           typename KeysOutputIt,
           typename ItemsOutputIt,
           typename CompareOp>
-THRUST_HIP_RUNTIME_FUNCTION pair<KeysOutputIt, ItemsOutputIt> merge(
+THRUST_HIP_RUNTIME_FUNCTION _THRUST_STD::pair<KeysOutputIt, ItemsOutputIt> merge(
   execution_policy<Derived>& policy,
   KeysIt1 keys1_begin,
   KeysIt1 keys1_end,
@@ -154,12 +156,12 @@ THRUST_HIP_RUNTIME_FUNCTION pair<KeysOutputIt, ItemsOutputIt> merge(
 
   predicate_wrapper<KeyType, ValueType, CompareOp> wrapped_binary_pred(compare_op);
 
-  size_type input1_size = static_cast<size_type>(thrust::distance(keys1_begin, keys1_end));
-  size_type input2_size = static_cast<size_type>(thrust::distance(keys2_begin, keys2_end));
+  size_type input1_size = static_cast<size_type>(_THRUST_STD::distance(keys1_begin, keys1_end));
+  size_type input2_size = static_cast<size_type>(_THRUST_STD::distance(keys2_begin, keys2_end));
 
   if (input1_size == 0 && input2_size == 0)
   {
-    return thrust::make_pair(keys_out_begin, items_out_begin);
+    return _THRUST_STD::make_pair(keys_out_begin, items_out_begin);
   };
 
   size_t storage_size = 0;
@@ -201,7 +203,7 @@ THRUST_HIP_RUNTIME_FUNCTION pair<KeysOutputIt, ItemsOutputIt> merge(
   hip_rocprim::throw_on_error(hip_rocprim::synchronize_optional(policy), "merge: failed to synchronize");
 
   size_t count = input1_size + input2_size;
-  return thrust::make_pair(keys_out_begin + count, items_out_begin + count);
+  return _THRUST_STD::make_pair(keys_out_begin + count, items_out_begin + count);
 }
 
 } // namespace __merge
@@ -210,7 +212,7 @@ THRUST_HIP_RUNTIME_FUNCTION pair<KeysOutputIt, ItemsOutputIt> merge(
 // Thrust API entry points
 //-------------------------
 THRUST_EXEC_CHECK_DISABLE
-template <class Derived, class KeysIt1, class KeysIt2, class ResultIt, class CompareOp = less<>>
+template <class Derived, class KeysIt1, class KeysIt2, class ResultIt, class CompareOp = ::cuda::std::less<>>
 ResultIt THRUST_HOST_DEVICE
 merge(execution_policy<Derived>& policy,
       KeysIt1 keys1_begin,
@@ -264,8 +266,8 @@ template <class Derived,
           class ItemsIt2,
           class KeysOutputIt,
           class ItemsOutputIt,
-          class CompareOp = less<>>
-pair<KeysOutputIt, ItemsOutputIt> THRUST_HOST_DEVICE merge_by_key(
+          class CompareOp = ::cuda::std::less<>>
+_THRUST_STD::pair<KeysOutputIt, ItemsOutputIt> THRUST_HOST_DEVICE merge_by_key(
   execution_policy<Derived>& policy,
   KeysIt1 keys1_begin,
   KeysIt1 keys1_end,
@@ -280,7 +282,7 @@ pair<KeysOutputIt, ItemsOutputIt> THRUST_HOST_DEVICE merge_by_key(
   // struct workaround is required for HIP-clang
   struct workaround
   {
-    THRUST_HOST static pair<KeysOutputIt, ItemsOutputIt> par(
+    THRUST_HOST static _THRUST_STD::pair<KeysOutputIt, ItemsOutputIt> par(
       execution_policy<Derived>& policy,
       KeysIt1 keys1_begin,
       KeysIt1 keys1_end,
@@ -305,7 +307,7 @@ pair<KeysOutputIt, ItemsOutputIt> THRUST_HOST_DEVICE merge_by_key(
         compare_op);
     }
 #  if defined(__HIP_DEVICE_COMPILE__)
-    THRUST_DEVICE static pair<KeysOutputIt, ItemsOutputIt> seq(
+    THRUST_DEVICE static _THRUST_STD::pair<KeysOutputIt, ItemsOutputIt> seq(
       execution_policy<Derived>& policy,
       KeysIt1 keys1_begin,
       KeysIt1 keys1_end,

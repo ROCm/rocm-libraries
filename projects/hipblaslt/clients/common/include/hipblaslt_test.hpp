@@ -42,6 +42,7 @@
 #endif
 
 #include "argument_model.hpp"
+#include "client_reporting.hpp"
 #include "hipblaslt_arguments.hpp"
 #include "test_cleanup.hpp"
 #include <algorithm>
@@ -52,6 +53,7 @@
 #include <functional>
 #include <future>
 #include <hipblaslt/hipblaslt.h>
+#include <initializer_list>
 #include <iostream>
 #include <mutex>
 #include <queue>
@@ -73,24 +75,48 @@
 #define CHECK_HIP_ERROR2(ERROR) ASSERT_EQ(ERROR, hipSuccess)
 #define CHECK_HIP_ERROR(ERROR) CHECK_HIP_ERROR2(ERROR)
 
-// True when HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP is set to a value other than 0, so that a run on a
-// large-memory host fails, rather than skips, any case that does not fit.
-inline bool hipblaslt_memory_skip_fails()
+// Whether test `test_name` fails, rather than skips, when memory is short. `setting` is the value
+// of HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP: 0 always skips and any other value always fails. Unset or
+// empty, a stop by the memory preflight skips, since the preflight measured the shortage. An
+// allocation that fails after the preflight let the case run fails the tests that the quick and
+// standard tiers select (smoke, quick and pre_checkin, matched as clients/tests/test_categories.yaml
+// matches them), and skips the rest.
+inline bool
+    hipblaslt_memory_stop_fails(const char* setting, const std::string& test_name, bool preflight)
 {
-    const char* value = std::getenv("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP");
-    return value && *value && strcmp(value, "0") != 0;
+    if(setting && *setting)
+        return strcmp(setting, "0") != 0;
+    if(preflight)
+        return false;
+    for(const char* category : {"smoke", "quick", "pre_checkin"})
+        if(test_name.find(category) != std::string::npos)
+            return true;
+    return false;
 }
 
-// Ends the test because memory is short, as WHY explains: a skip, or a failure under
-// HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP.
-#define SKIP_FOR_MEMORY(WHY)                                 \
+// hipblaslt_memory_stop_fails for the running test.
+inline bool hipblaslt_memory_skip_fails(bool preflight)
+{
+    const auto*       info = ::testing::UnitTest::GetInstance()->current_test_info();
+    const std::string name
+        = info ? std::string(info->test_suite_name()) + "." + info->name() : std::string();
+    return hipblaslt_memory_stop_fails(
+        std::getenv("HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP"), name, preflight);
+}
+
+// Ends the test because memory is short, as WHY explains: a failure or a skip, as
+// hipblaslt_memory_skip_fails decides.
+#define STOP_FOR_MEMORY(WHY, PREFLIGHT)                      \
     do                                                       \
     {                                                        \
-        if(hipblaslt_memory_skip_fails())                    \
+        if(hipblaslt_memory_skip_fails(PREFLIGHT))           \
             FAIL() << MEMORY_SHORTAGE_STRING << (WHY);       \
         else                                                 \
             GTEST_SKIP() << MEMORY_SHORTAGE_STRING << (WHY); \
     } while(0)
+
+// Ends the test because the memory preflight found that the case does not fit.
+#define SKIP_FOR_MEMORY(WHY) STOP_FOR_MEMORY(WHY, true)
 
 // The tests that stopped because memory was short, for the summary at the end of the run.
 class MemoryShortageLog
@@ -131,18 +157,18 @@ private:
     std::vector<std::pair<std::string, std::string>> m_entries;
 };
 
-#define CHECK_DEVICE_ALLOCATION(ERROR)                                    \
-    do                                                                    \
-    {                                                                     \
-        /* Use error__ in case ERROR contains "error" */                  \
-        hipError_t error__ = (ERROR);                                     \
-        if(error__ == hipErrorOutOfMemory)                                \
-            SKIP_FOR_MEMORY("a device allocation failed: out of memory"); \
-        else if(error__ != hipSuccess)                                    \
-        {                                                                 \
-            FAIL() << hipGetErrorString(error__);                         \
-            return;                                                       \
-        }                                                                 \
+#define CHECK_DEVICE_ALLOCATION(ERROR)                                           \
+    do                                                                           \
+    {                                                                            \
+        /* Use error__ in case ERROR contains "error" */                         \
+        hipError_t error__ = (ERROR);                                            \
+        if(error__ == hipErrorOutOfMemory)                                       \
+            STOP_FOR_MEMORY("a device allocation failed: out of memory", false); \
+        else if(error__ != hipSuccess)                                           \
+        {                                                                        \
+            FAIL() << hipGetErrorString(error__);                                \
+            return;                                                              \
+        }                                                                        \
     } while(0)
 
 // This wraps the hipBLASLt call with catch_signals_and_exceptions_as_failures().
@@ -167,12 +193,12 @@ private:
     } while(0)
 
 // WHY is empty when the host allocations succeeded, and otherwise says which one failed.
-#define CHECK_HOST_ALLOCATION(WHY)  \
-    do                              \
-    {                               \
-        std::string why__ = (WHY);  \
-        if(!why__.empty())          \
-            SKIP_FOR_MEMORY(why__); \
+#define CHECK_HOST_ALLOCATION(WHY)         \
+    do                                     \
+    {                                      \
+        std::string why__ = (WHY);         \
+        if(!why__.empty())                 \
+            STOP_FOR_MEMORY(why__, false); \
     } while(0)
 
 #define CHECK_SOLUTION_FOUND(SOL_COUNT)     \
@@ -381,59 +407,8 @@ void catch_signals_and_exceptions_as_failures(std::function<void()> test, bool s
 #define CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(test) \
     catch_signals_and_exceptions_as_failures([&] { test; }, true)
 
-// Function to catch signals and exceptions as failures
-void launch_test_on_threads(std::function<void()> test,
-                            size_t                numThreads,
-                            size_t                numStreams,
-                            size_t                numDevices);
-
-// Macro to call catch_signals_and_exceptions_as_failures() with a lambda expression
-#define LAUNCH_TEST_ON_THREADS(test, threads, streams, devices) \
-    launch_test_on_threads([&] { test; }, threads, streams, devices)
-
-// Function to catch signals and exceptions as failures
-void launch_test_on_streams(std::function<void()> test, size_t numStreams, size_t numDevices);
-
-// Macro to call catch_signals_and_exceptions_as_failures() with a lambda expression
-#define LAUNCH_TEST_ON_STREAMS(test, streams, devices) \
-    launch_test_on_streams([&] { test; }, streams, devices)
-
-// Macro to run test across threads
-#define RUN_TEST_ON_THREADS_STREAMS(test)                                                    \
-    do                                                                                       \
-    {                                                                                        \
-        const auto& arg          = GetParam();                                               \
-        size_t      threads      = arg.threads;                                              \
-        size_t      streams      = arg.streams;                                              \
-        size_t      devices      = arg.devices;                                              \
-        int         availDevices = 0;                                                        \
-        bool        HMM          = arg.HMM;                                                  \
-        CHECK_HIP_ERROR(hipGetDeviceCount(&availDevices));                                   \
-        if(devices > availDevices)                                                           \
-        {                                                                                    \
-            SUCCEED() << TOO_MANY_DEVICES_STRING;                                            \
-            return;                                                                          \
-        }                                                                                    \
-        else if(HMM)                                                                         \
-        {                                                                                    \
-            for(int i = 0; i < devices; i++)                                                 \
-            {                                                                                \
-                int flag = 0;                                                                \
-                CHECK_HIP_ERROR(hipDeviceGetAttribute(                                       \
-                    &flag, hipDeviceAttribute_t(hipDeviceAttributeManagedMemory), i)); \
-                if(!flag)                                                                    \
-                {                                                                            \
-                    SUCCEED() << HMM_NOT_SUPPORTED;                                          \
-                    return;                                                                  \
-                }                                                                            \
-            }                                                                                \
-        }                                                                                    \
-        g_stream_pool.reset(devices, streams);                                               \
-        if(threads)                                                                          \
-            LAUNCH_TEST_ON_THREADS(test, threads, streams, devices);                         \
-        else                                                                                 \
-            LAUNCH_TEST_ON_STREAMS(test, streams, devices);                                  \
-    } while(0)
+// The legacy streams argument repeats each test; tests manage their own HIP streams.
+void run_test_on_devices(const Arguments& arg, std::function<void(const Arguments&)> test);
 
 // Thread worker class
 class thread_pool
@@ -458,30 +433,7 @@ public:
     void submit(std::function<void()> func, std::promise<void> promise);
 };
 
-class stream_pool
-{
-    std::vector<std::vector<hipStream_t>> m_streams;
-
-public:
-    stream_pool() = default;
-
-    void reset(size_t numDevices = 0, size_t numStreams = 0);
-
-    ~stream_pool()
-    {
-        reset();
-    }
-
-    auto& operator[](size_t deviceId)
-    {
-        return m_streams.at(deviceId);
-    }
-};
-
-extern stream_pool g_stream_pool;
 extern thread_pool g_thread_pool;
-
-extern thread_local std::unique_ptr<std::function<void(hipblasLtHandle_t)>> t_set_stream_callback;
 
 /* ============================================================================================ */
 /*! \brief  Normalized test name to conform to Google Tests */
