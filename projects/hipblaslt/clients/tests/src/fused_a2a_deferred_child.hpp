@@ -138,31 +138,6 @@ namespace hipblaslt_bench
             return true;
         }
 
-        bool prepareLocalGemm()
-        {
-            CHECK_LT_RC(hipblasLtMatmulDescCreate(&res.plainMm, HIPBLAS_COMPUTE_32F, HIP_R_32F));
-            const hipblasOperation_t opT = HIPBLAS_OP_T;
-            CHECK_LT_RC(hipblasLtMatmulDescSetAttribute(
-                res.plainMm, HIPBLASLT_MATMUL_DESC_TRANSA, &opT, sizeof(opT)));
-            int plainCount = 0;
-            CHECK_LT_RC(hipblasLtMatmulAlgoGetHeuristic(res.handle,
-                                                        res.plainMm,
-                                                        res.lay[0],
-                                                        res.lay[1],
-                                                        res.lay[2],
-                                                        res.lay[3],
-                                                        res.pref,
-                                                        1,
-                                                        &res.plainHeur,
-                                                        &plainCount));
-            if(plainCount == 0)
-            {
-                hipblaslt_cerr << "error: no plain GEMM solution for the local work\n";
-                return false;
-            }
-            return true;
-        }
-
         hipblasStatus_t launch(uint32_t                                 channel,
                                uint32_t                                 slice,
                                const void*                              b,
@@ -391,9 +366,6 @@ namespace hipblaslt_bench
         // matmul run with nothing in flight.
         bool runInterleaved(uint32_t launches, bool reverseWaits)
         {
-            if(!agreeOk(prepareLocalGemm()))
-                return false;
-
             std::vector<hipblasLtBfloat16> gold, landed;
             for(uint32_t round = 0; round < launches / kCommChannels; ++round)
             {

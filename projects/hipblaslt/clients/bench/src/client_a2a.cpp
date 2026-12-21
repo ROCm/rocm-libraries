@@ -44,6 +44,10 @@ try
          value<int64_t>(&arg.K[0])->default_value(8192),
          "Bound extent")
 
+        ("transA",
+         value<char>(&arg.transA)->default_value('T'),
+         "N = no transpose, T = transpose")
+
         ("a2a_mode",
          value<std::string>(&a2a_mode)->default_value(kCollectiveGemmA2A),
          "gemm-a2a: all-to-all of D's leading features after the GEMM;"
@@ -116,6 +120,11 @@ try
     if(collective == Collective::Unknown)
     {
         hipblaslt_cerr << "error: unknown --a2a_mode " << a2a_mode << "\n";
+        return 1;
+    }
+    if(arg.transA != 'N' && arg.transA != 'T')
+    {
+        hipblaslt_cerr << "error: --transA " << arg.transA << " is not N or T\n";
         return 1;
     }
     if(collective == Collective::A2AGemm)
@@ -206,7 +215,7 @@ try
     auto check = [&](int64_t launchIndex) {
         return collective == Collective::A2AGemm
                     ? a2a_gemm_check(env, arg, res, launchIndex)
-                    : check_recv(env, arg, res, 0, hostGold, hostLanded);
+                    : gemm_a2a_check(env, arg, res, 0, hostGold, hostLanded);
     };
     auto writeInput = [&](int64_t launchIndex) {
         return collective != Collective::A2AGemm
