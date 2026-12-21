@@ -33,6 +33,7 @@ from rocisa.register import RegisterPool
 
 # Import the writer first to populate the component registry.
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly  # noqa: F401
+from tensilelite.Common.Constants import BUFFER_OOB
 from tensilelite.Component import Component
 from tensilelite.Components.StreamK import StreamKTwoTileDPFirst
 from tensilelite.Toolchain.Validators import ToolchainDefaults, validateToolchain
@@ -261,7 +262,7 @@ def _trace_kernel(writer, arch, wave):
     accum_directive = "  .amdhsa_accum_offset 8\n" if arch == "gfx950" else ""
     return f""".amdgcn_target "amdgcn-amd-amdhsa--{arch}"
 .set sgprAddressFlags, 4
-.set BufferOOB, 0xffffffff
+.set BufferOOB, {BUFFER_OOB:#x}
 .set Srd127_96, {SrdUpperValue(writer.states.version).getValue()}
 .text
 .globl test_kernel
