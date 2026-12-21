@@ -82,12 +82,18 @@
 #  68  rejected by both engines: hcw with cs 1
 #  69  rejected by both engines: pf 7
 #  70  rejected by both engines: bx 192 with cs 2
+#  71  rejected by both engines: spx under ds (ds, wt, split_c 2)
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_flex_mfma import (
     FwdFlexMfmaSpec,
     build_fwd_flex_mfma,
 )
 from kernels.common.conv_direct_grouped import DirectConvProblem
+
+#: Configs whose refusal is pinned to its reason (run_diff.py expected_rejections).
+_EXPECTED_REJECTIONS = {
+    71: r"spx: split_c > 1, cs 1, no ds, grp or xcd",
+}
 
 
 def _p(
@@ -277,6 +283,16 @@ def _spec(idx: int):
         68: (S(problem=_p(), hcw=True), "gfx950"),
         69: (S(problem=_p(), pf=7), "gfx950"),
         70: (S(problem=_p(), bx=192, cs=2, bk=256), "gfx950"),
+        71: (
+            S(
+                problem=_p(stride=2, C=256, K=128),
+                ds=True,
+                wt=True,
+                split_c=2,
+                spx=True,
+            ),
+            "gfx950",
+        ),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")

@@ -811,7 +811,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         # (bk 128: three stages fit; wt keeps its weight stages below 64 KiB)
         return "cold_pf: sw with bk 128 only, no grp"
     if spec.spx and (
-        spec.split_c < 2 or spec.cs != 1 or spec.ds or spec.grp or spec.xcd
+        spec.split_c < 2 or spec.cs != 1 or was_ds or spec.grp or spec.xcd
     ):
         return "spx: split_c > 1, cs 1, no ds, grp or xcd"
     if spec.hcw and (spec.cs != 2 or (p.KH * p.KW) % 3):

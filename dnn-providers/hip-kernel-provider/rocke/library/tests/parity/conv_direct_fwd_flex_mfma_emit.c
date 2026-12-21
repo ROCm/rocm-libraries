@@ -493,6 +493,16 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->cs = 2;
         s->bk = 256;
         return 0;
+    case 71: /* rejected by both engines: spx under ds (ds, wt, split_c 2) */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->split_c = 2;
+        s->spx = true;
+        return 0;
     default:
         return -1;
     }

@@ -418,6 +418,13 @@ def test_knob_class_reasons():
         problem=_problem(C=256, K=128), ds=True, wt=True
     )
     assert "LDS" in why(problem=_problem(KH=7, KW=7, PAD=3))
+    # spx under ds: the ds branch resets spec.ds before the spx rule, which must
+    # still see it (else the spec builds as ..._wt_ds_spx)
+    strided = _problem(C=256, K=128, stride=2)
+    assert why(problem=strided, ds=True, wt=True, split_c=2) is None
+    assert "spx: split_c > 1, cs 1, no ds" in (
+        why(problem=strided, ds=True, wt=True, split_c=2, spx=True) or ""
+    )
     assert why(arch="gfx942") == (
         "fwd_flex_mfma needs the 16-byte LDS DMA (absent on gfx942)"
     )

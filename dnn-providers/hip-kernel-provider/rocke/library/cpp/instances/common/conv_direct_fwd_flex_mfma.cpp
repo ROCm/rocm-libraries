@@ -994,7 +994,7 @@ const char*
         /* (bk 128: three stages fit; wt keeps its weight stages below 64 KiB) */
         return "cold_pf: sw with bk 128 only, no grp";
     }
-    if(spec->spx && (spec->split_c < 2 || spec->cs != 1 || spec->ds || spec->grp || spec->xcd))
+    if(spec->spx && (spec->split_c < 2 || spec->cs != 1 || was_ds || spec->grp || spec->xcd))
     {
         return "spx: split_c > 1, cs 1, no ds, grp or xcd";
     }
