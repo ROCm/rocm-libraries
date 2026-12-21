@@ -1,0 +1,134 @@
+// Copyright Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
+#include "hipBuffer.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <utility>
+
+namespace
+{
+    // Element conversions in these tests truncate and wrap, as a C++ cast does.
+    constexpr roc::hostnumerics::ScalarConversionOptions truncateAndWrap{
+        roc::hostnumerics::IntegerRounding::TowardZero,
+        roc::hostnumerics::IntegerOverflow::ModuloWrap};
+
+    template <std::size_t N>
+    void copyToHost(HipHostBuffer& buffer, const std::array<int32_t, N>& values)
+    {
+        std::copy(values.begin(), values.end(), buffer.as<int32_t>());
+    }
+
+    template <std::size_t N>
+    void expectHostEquals(const HipHostBuffer& buffer, const std::array<int32_t, N>& expected)
+    {
+        const auto* actual = buffer.as<int32_t>();
+        for(std::size_t i = 0; i < expected.size(); ++i)
+            EXPECT_EQ(actual[i], expected[i]) << "mismatch at element " << i;
+    }
+}
+
+TEST(HipBuffer, smoke_MoveConstructionTransfersOwnership)
+{
+    constexpr std::array<int32_t, 5> values{3, 1, 4, 1, 5};
+    HipHostBuffer                    input(HIP_R_32I, values.size());
+    copyToHost(input, values);
+
+    std::optional<HipDeviceBuffer> moved;
+    void*                          allocation = nullptr;
+    {
+        HipDeviceBuffer source(HIP_R_32I, values.size());
+        ASSERT_EQ(source.memcheck(), hipSuccess);
+        ASSERT_EQ(synchronize(source, input), hipSuccess);
+        allocation = source.buf();
+
+        moved.emplace(std::move(source));
+
+        EXPECT_EQ(moved->buf(), allocation);
+        EXPECT_EQ(moved->getNumBytes(), values.size() * sizeof(int32_t));
+        EXPECT_EQ(source.buf(), nullptr);
+        EXPECT_EQ(source.getNumBytes(), 0);
+        EXPECT_EQ(source.memcheck(), hipSuccess);
+    }
+
+    HipHostBuffer observed(HIP_R_32I, values.size());
+    ASSERT_EQ(synchronize(observed, *moved), hipSuccess);
+    expectHostEquals(observed, values);
+}
+
+TEST(HipBuffer, smoke_MoveAssignmentReleasesPriorOwnership)
+{
+    constexpr std::array<int32_t, 5> values{2, 7, 1, 8, 2};
+    HipHostBuffer                    input(HIP_R_32I, values.size());
+    copyToHost(input, values);
+
+    std::optional<HipDeviceBuffer> destination;
+    destination.emplace(HIP_R_8U, 7);
+    ASSERT_EQ(destination->memcheck(), hipSuccess);
+    void* priorAllocation = destination->buf();
+
+    void* transferredAllocation = nullptr;
+    {
+        HipDeviceBuffer source(HIP_R_32I, values.size());
+        ASSERT_EQ(source.memcheck(), hipSuccess);
+        ASSERT_EQ(synchronize(source, input), hipSuccess);
+        transferredAllocation = source.buf();
+        ASSERT_NE(transferredAllocation, priorAllocation);
+
+        *destination = std::move(source);
+
+        EXPECT_EQ(destination->buf(), transferredAllocation);
+        EXPECT_EQ(destination->getNumBytes(), values.size() * sizeof(int32_t));
+        EXPECT_EQ(source.buf(), nullptr);
+        EXPECT_EQ(source.getNumBytes(), 0);
+        EXPECT_EQ(source.memcheck(), hipSuccess);
+    }
+
+    HipHostBuffer observed(HIP_R_32I, values.size());
+    ASSERT_EQ(synchronize(observed, *destination), hipSuccess);
+    expectHostEquals(observed, values);
+
+    HipDeviceBuffer replacement(HIP_R_8U, 7);
+    EXPECT_EQ(replacement.memcheck(), hipSuccess);
+}
+
+TEST(HipBuffer, PackedTensorViewsUseLogicalElementOffsets)
+{
+    using roc::hostnumerics::Layout;
+    using roc::hostnumerics::ScalarType;
+    using roc::hostnumerics::Shape;
+    using roc::hostnumerics::Tensor;
+
+    constexpr size_t batchStride = 5;
+    HipHostBuffer    storage(HIP_R_6F_E2M3, 2 * batchStride);
+    auto             complete = storage.tensor(ScalarType::Float6E2M3,
+                                   Layout::contiguousLastDimensionFastest(Shape{2 * batchStride}));
+    std::ranges::fill(complete.rawEncodedBackingStorage(), std::byte{0});
+
+    const std::array<float, 3> firstValues{1.0f, 0.5f, -1.0f};
+    const std::array<float, 3> secondValues{2.0f, -0.5f, -2.0f};
+    const Tensor               first = Tensor::copyValuesWithConversion(
+        ScalarType::Float6E2M3, Shape{3}, std::span<const float>(firstValues), truncateAndWrap);
+    const Tensor second = Tensor::copyValuesWithConversion(
+        ScalarType::Float6E2M3, Shape{3}, std::span<const float>(secondValues), truncateAndWrap);
+
+    storage.tensor(ScalarType::Float6E2M3, Layout(Shape{3}, {1}, 0)).copyLogicalElementsFrom(first);
+    storage.tensor(ScalarType::Float6E2M3, Layout(Shape{3}, {1}, batchStride))
+        .copyLogicalElementsFrom(second);
+
+    for(size_t index = 0; index < firstValues.size(); ++index)
+    {
+        EXPECT_EQ(complete.loadAs<float>({index}, truncateAndWrap), firstValues[index]);
+        EXPECT_EQ(complete.loadAs<float>({batchStride + index}, truncateAndWrap),
+                  secondValues[index]);
+    }
+    EXPECT_EQ(complete.loadAs<float>({3}, truncateAndWrap), 0.0f);
+    EXPECT_EQ(complete.loadAs<float>({4}, truncateAndWrap), 0.0f);
+}

@@ -4,9 +4,9 @@
 
 Executes the LDS/GEMM region of an emitted gfx950 subtile kernel (DepthU 128,
 direct-to-LDS loads, 256-K scale epoch) for one K and StreamK local start,
-from the loop-counter setup to ``label_Summation_End``.  Every branch there is
-uniform and depends only on K and the start, so a scalar interpreter resolves
-each to one path through preloop, main loop, NGLL/NLL and tail.
+from the loop-counter setup to ``label_Summation_End``.  Scalar branches select
+a path through preloop, main loop, NGLL/NLL and tail. The FP8 tail also masks
+individual data lanes, leaving the load origin of the surviving lanes intact.
 
 Along the path it tracks the SRD offset and LDS write half of every operand,
 the read half of every local-read base, and which load last wrote each LDS
@@ -166,6 +166,27 @@ class Kernel:
                 return m.group(1) if m.group(2) == "start" else None
         return None
 
+    def _after_fp8_mask(self, pc, vval):
+        """Follow the surviving lanes through a predicated clear of A/B data."""
+        save, branch = self.prog[pc:pc + 2]
+        join = self.labels[branch.args[0]]
+        assert pc + 2 < join < len(self.prog) - 1, f"line {branch.line}: invalid FP8 mask target"
+        restore = self.prog[join + 1]
+        assert restore.op == "s_mov_b64" and restore.args == ["exec", save.args[0]], \
+            f"line {restore.line}: FP8 mask does not restore EXEC"
+        for clear in self.prog[pc + 2:join]:
+            assert clear.op == "v_mov_b64" and clear.args[1:] == ["0"], \
+                f"line {clear.line}: unexpected instruction in FP8 mask"
+            dst = _regs(clear.args[0])
+            assert len(dst) == 2 and all(f == "v" for f, _ in dst), \
+                f"line {clear.line}: FP8 mask must clear a VGPR pair"
+            for _, i in dst:
+                value = vval.get(i)
+                assert value and value[0] == "lds" and value[1] \
+                    and all(load[0] in ("A", "B") for load in value[1]), \
+                    f"line {clear.line}: FP8 mask clears v{i} without an A/B data load"
+        return join + 2
+
     def run(self, K, start=0, max_steps=400000, fused=False):
         """The scaled MFMAs on the path for (K, start).
 
@@ -233,6 +254,12 @@ class Kernel:
                     npc = self.labels[a[0]]
             elif op == "s_cbranch_vccz":
                 npc = self.labels[a[0]]    # alpha != 0
+            elif op == "s_and_saveexec_b64" and prog[npc].op == "s_cbranch_execz":
+                npc = self._after_fp8_mask(pc, vval)
+                # The scalar interpreter does not track incoming EXEC or the lane predicate.
+                for _, i in _regs(a[0]):
+                    S.pop(i, None)
+                scc = None
             elif op == "s_setpc_b64":
                 # A long branch: s_getpc, s_add_i32 tmp, <label>, 4, two adds, s_setpc.
                 target = next((x.args[1] for x in prog[pc - 3:pc]

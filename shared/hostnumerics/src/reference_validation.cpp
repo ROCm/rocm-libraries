@@ -10,6 +10,30 @@
 #include "detail/tensor_storage.hpp"
 
 namespace roc::hostnumerics::detail {
+void requireRank(const Shape& shape, size_t rank, std::string_view operation, const char* name) {
+    if (shape.rank() != rank)
+        throw std::runtime_error(std::string(operation) + " " + name + " must have rank " +
+                                 std::to_string(rank) + ".");
+}
+
+void validateRuntimeVector(const Tensor& view, size_t expected, std::string_view operation,
+                           const char* name) {
+    requireRank(view.shape(), 1, operation, name);
+    if (view.shape()[0] != expected)
+        throw std::runtime_error(std::string(operation) + " " + name + " length mismatch.");
+}
+
+bool tensorStorageRangesOverlap(const Tensor& left, const Tensor& right) {
+    return byteRangesOverlap(left.rawEncodedBackingStorage(), right.rawEncodedBackingStorage());
+}
+
+bool tensorsHaveIdenticalStorageMapping(const Tensor& left, const Tensor& right) {
+    const auto leftStorage = left.rawEncodedBackingStorage();
+    const auto rightStorage = right.rawEncodedBackingStorage();
+    return left.type() == right.type() && left.layout() == right.layout() &&
+           leftStorage.data() == rightStorage.data() && leftStorage.size() == rightStorage.size();
+}
+
 void requireProvablyDistinctDestinationElementOffsets(const Tensor& destination,
                                                       std::string_view operation,
                                                       const char* destinationName) {
@@ -20,7 +44,14 @@ void requireProvablyDistinctDestinationElementOffsets(const Tensor& destination,
 
 void rejectOverlappingTensorStorage(const Tensor& destination, const Tensor& input,
                                     const char* message) {
-    if (byteRangesOverlap(destination.rawEncodedBackingStorage(), input.rawEncodedBackingStorage()))
+    if (tensorStorageRangesOverlap(destination, input)) throw std::runtime_error(message);
+}
+
+void rejectOverlappingTensorStorageUnlessIdenticallyMapped(const Tensor& destination,
+                                                           const Tensor& input,
+                                                           const char* message) {
+    if (tensorStorageRangesOverlap(destination, input) &&
+        !tensorsHaveIdenticalStorageMapping(destination, input))
         throw std::runtime_error(message);
 }
 }  // namespace roc::hostnumerics::detail

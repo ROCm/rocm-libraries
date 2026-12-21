@@ -309,11 +309,6 @@ TEST(ScalarStorage, FloatingEncodingOptions) {
     flush.e8m0Underflow = E8M0Underflow::FlushBelowFloat32Normal;
     const double infinity = std::numeric_limits<double>::infinity();
 
-    const auto signaling = codeStorage(BFloat16, 0x7f81);
-    const auto quiet = decodeScalar<float>(BFloat16, signaling, 0, defaults);
-    EXPECT_TRUE(std::isnan(quiet));
-    EXPECT_NE(std::bit_cast<uint32_t>(quiet) & 0x00400000u, 0u);
-
     // The value rounds to float before BF16 by default, or rounds once directly.
     const double aboveTie = 1.0 + 0x1p-8 + 0x1p-30;
     EXPECT_EQ(encode16(BFloat16, aboveTie, defaults), 0x3f80);

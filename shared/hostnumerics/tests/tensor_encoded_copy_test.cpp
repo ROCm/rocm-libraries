@@ -1,29 +1,21 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include <gtest/gtest.h>
-
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <set>
 #include <span>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
-#include <roc/hostnumerics/tensor.hpp>
-
+#include "_tensor_core_test_support.hpp"
 #include "test_support.hpp"
 
 using roc::hostnumerics::test::truncateAndWrap;
 
-namespace {
-using roc::hostnumerics::test::require;
-using roc::hostnumerics::test::requireError;
-
-TEST(TensorCore, TensorEncodedCopies) {
+namespace tensor_core_test {
+void testTensorEncodedCopies() {
     using namespace roc::hostnumerics;
     Tensor packedCopySource(ScalarType::Int4, Shape{4});
     packedCopySource.storeFrom({0}, -8, truncateAndWrap);
@@ -150,29 +142,6 @@ TEST(TensorCore, TensorEncodedCopies) {
             "Selected Tensor copy-out ignored the requested logical index order.");
 }
 
-TEST(TensorCore, CopiesOverlappingPackedBroadcastSource) {
-    using namespace roc::hostnumerics;
-    const std::array<uint8_t, 4> encoded{0x21, 0x43, 0x65, 0xa7};
-    const Shape shape{2, 3};
-    const Tensor dense = Tensor::copyEncodedBackingStorage(
-        ScalarType::Int4, Layout::contiguousLastDimensionFastest(shape),
-        std::as_bytes(std::span(encoded)));
-    const Tensor repeated = dense.shareStorageWithLayout(Layout(shape, {0, 1}, 1));
-    const auto storage = dense.rawEncodedBackingStorage();
-
-    // Each source row reads 2, 3, 4. The first destination row overwrites
-    // source nibbles that the second row still needs.
-    dense.copyLogicalElementsFrom(repeated);
-    const std::array<uint8_t, 4> denseExpected{0x32, 0x24, 0x43, 0xa7};
-    EXPECT_TRUE(std::ranges::equal(storage, std::as_bytes(std::span(denseExpected))));
-
-    // The shared source now repeats 3, 4, 2. The shifted write preserves the
-    // low nibble in its first byte and the trailing padding.
-    repeated.copyLogicalElementsToEncodedStorage(storage.subspan(1));
-    const std::array<uint8_t, 4> shiftedExpected{0x32, 0x34, 0x24, 0xa7};
-    EXPECT_TRUE(std::ranges::equal(storage, std::as_bytes(std::span(shiftedExpected))));
-}
-
 TEST(TensorCore, ShiftedSelectedCopyPreservesCrossByteEncodings) {
     using namespace roc::hostnumerics;
     const std::array<uint8_t, 7> encoded{0xa5, 0x33, 0xfc, 0x99, 0x63, 0x28, 0x55};
@@ -228,4 +197,4 @@ TEST(TensorCore, SelectedTensorPreservesPackedOrderAndRepeats) {
     EXPECT_TRUE(std::ranges::equal(selected.rawEncodedBackingStorage(),
                                    std::as_bytes(std::span(expected))));
 }
-}  // namespace
+}  // namespace tensor_core_test
