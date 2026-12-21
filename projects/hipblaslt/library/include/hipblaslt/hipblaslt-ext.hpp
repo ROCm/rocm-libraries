@@ -582,13 +582,17 @@ namespace hipblaslt_ext
         *  @param[in]
         *  workspace               Pointer to the workspace buffer allocated in the GPU
         * memory. The pointer must be 16B aligned (that is, the lowest 4 bits of the address must
-        * be 0).
+        * be 0). When the instance can run concurrently with other GEMMs on the same handle,
+        * the buffer holds at least the workspace size reported for algo, which includes the
+        * split-K flags, and is not used by another GEMM running at the same time.
         *  @param[in]
         *  useUserArgs                Use user args. This does not affect standard GEMM.
         * (This parameter might be deprecated in the future.)
         *  @param[in]
-        *  stream                  The HIP stream where all the GPU work will be
-        * submitted. (This parameter might be deprecated in the future.)
+        *  stream                  The HIP stream the instance runs on. Stream-K kernels
+        * select their flags by this stream, so an instance that can run concurrently with
+        * other GEMMs on the same handle should be run on this stream. See hipblasLtHandle_t
+        * in hipblaslt.h. (This parameter might be deprecated in the future.)
         *
         *  \retval HIPBLAS_STATUS_SUCCESS           If the operation completed
         * successfully. \retval HIPBLAS_STATUS_INVALID_VALUE If the gemm_count = 0 or
@@ -619,13 +623,17 @@ namespace hipblaslt_ext
         *  @param[in]
         *  workspace               Pointer to the workspace buffer allocated in the GPU
         * memory. Pointer must be 16B aligned (that is, the lowest 4 bits of the address must
-        * be 0).
+        * be 0). When the instance can run concurrently with other GEMMs on the same handle,
+        * the buffer holds at least the workspace size reported for algo, which includes the
+        * split-K flags, and is not used by another GEMM running at the same time.
         *  @param[in]
         *  useUserArgs                Use user args. This does not affect standard GEMM.
         * (This parameter might be deprecated in the future.)
         *  @param[in]
-        *  stream                  The HIP stream where all the GPU work will be
-        * submitted. (This parameter might be deprecated in the future.)
+        *  stream                  The HIP stream the instance runs on. Stream-K kernels
+        * select their flags by this stream, so an instance that can run concurrently with
+        * other GEMMs on the same handle should be run on this stream. See hipblasLtHandle_t
+        * in hipblaslt.h. (This parameter might be deprecated in the future.)
         *
         *  \retval HIPBLAS_STATUS_SUCCESS           If the operation completed
         * successfully. \retval HIPBLAS_STATUS_INVALID_VALUE If the gemm_count = 0 or
