@@ -71,7 +71,7 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx942"
-constexpr std::array<const char*, 10> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 11> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_dgrad_aot_bf16_compv3",
     "hipkernel:gfx942_conv_dgrad_aot_bf16_compv4",
     "hipkernel:gfx942_conv_dgrad_aot_bf16_direct",
@@ -80,10 +80,11 @@ constexpr std::array<const char*, 10> ARCH0_PACK_NAMES = {
     "hipkernel:gfx942_conv_dgrad_aot_fp16_compv4",
     "hipkernel:gfx942_conv_dgrad_aot_fp16_direct",
     "hipkernel:gfx942_conv_dgrad_aot_fp16_mem",
+    "hipkernel:gfx942_conv_dgrad_aot_nchw_prep",
     "hipkernel:gfx942_conv_dgrad_aot_nchw_transpose",
     "hipkernel:gfx942_conv_dgrad_aot_table_upload",
 };
-constexpr std::array<const char*, 375> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 378> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_dgrad_aot_4c_bf16_fdf82ba7025e177d6e902a66b5479fca550dfb25",
     "gfx942_conv_dgrad_aot_4c_fp16_be933f52e48b4280ad066d3dbf6e929c90b24025",
     "gfx942_conv_dgrad_aot_bf16_017a91cabeb81bbcce81753c5b3676085420bfa5",
@@ -430,6 +431,7 @@ constexpr std::array<const char*, 375> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_dgrad_aot_mfma_rtc_fp16_8c25c2a187792273da2ffa12349ae4426eb126f2",
     "gfx942_conv_dgrad_aot_mfma_rtc_fp16_a6efd7a5feb9f97f36be02efe7258effa21de20b",
     "gfx942_conv_dgrad_aot_mfma_rtc_fp16_ff3e7cdd5505b9f9a4bd1860703c63a07f59c3e8",
+    "gfx942_conv_dgrad_aot_nchw_prep",
     "gfx942_conv_dgrad_aot_nchw_transpose_narrow_cols_v1",
     "gfx942_conv_dgrad_aot_nchw_transpose_narrow_cols_v2",
     "gfx942_conv_dgrad_aot_nchw_transpose_narrow_cols_v4",
@@ -438,6 +440,8 @@ constexpr std::array<const char*, 375> ARCH0_KERNEL_NAMES = {
     "gfx942_conv_dgrad_aot_nchw_transpose_narrow_rows_v2",
     "gfx942_conv_dgrad_aot_nchw_transpose_narrow_rows_v4",
     "gfx942_conv_dgrad_aot_nchw_transpose_narrow_rows_v8",
+    "gfx942_conv_dgrad_aot_nchw_transpose_u8",
+    "gfx942_conv_dgrad_aot_nchw_transpose_u8_tall",
     "gfx942_conv_dgrad_aot_nchw_transpose_v1",
     "gfx942_conv_dgrad_aot_nchw_transpose_v2",
     "gfx942_conv_dgrad_aot_nchw_transpose_v4",

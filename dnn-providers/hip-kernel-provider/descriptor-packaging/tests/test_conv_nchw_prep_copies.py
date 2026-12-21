@@ -1,15 +1,15 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The merged NCHW prep and tail kernels ship once per gfx950 conv AOT bundle.
+"""The merged NCHW prep and tail kernels ship once per gfx950 / gfx942 conv AOT bundle.
 
 `ConvNchwPrep.cpp` runs a convolution's input transposes, a zero fill and a
 small record table as one launch whose workgroup ranges run independent tasks,
 and holds the 16-byte transpose tiles. Each gfx950 conv bundle carries its own
-copy of the source and its launch contract, so that the bundle packs from its
+copy of the source and its launch contract (so do the three gfx942 conv bundles), so that the bundle packs from its
 own folder alone; the native packs launch every engine's copy against the
 gfx950 dgrad copy of the contract (packs/ConvNchwTranspose.hpp), so a copy that
 drifts launches a kernel with an argument block the host does not compute. A
-bundle without the pack (gfx942, gfx1250) keeps its separate transposes.
+bundle without the pack (gfx1250) keeps its separate transposes.
 
 `ConvNchwTail.cpp` folds the fp32 partial sums of an NHWC output, casts them and
 stores them transposed into the graph's NCHW tensor in one launch (a forward
@@ -35,6 +35,9 @@ _ROCKE = (
 )
 _BUNDLES = (
     "gfx950_conv_dgrad_aot",
+    "gfx942_conv_dgrad_aot",
+    "gfx942_conv_fwd_aot",
+    "gfx942_conv_wgrad_aot",
     "gfx950_conv_fwd_aot",
     "gfx950_conv_wgrad_aot",
 )
@@ -93,7 +96,12 @@ def test_the_bundles_without_the_prep_pack_ship_none_of_its_files():
         assert not list(folder.glob("*_nchw_prep.kdp.json")), folder.name
 
 
-_TAIL_BUNDLES = ("gfx950_conv_fwd_aot", "gfx950_conv_wgrad_aot")
+_TAIL_BUNDLES = (
+    "gfx950_conv_fwd_aot",
+    "gfx950_conv_wgrad_aot",
+    "gfx942_conv_fwd_aot",
+    "gfx942_conv_wgrad_aot",
+)
 
 
 @pytest.mark.parametrize("name", ["ConvNchwTail.cpp", "ConvNchwTailContract.hpp"])

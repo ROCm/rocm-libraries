@@ -36,7 +36,7 @@
 /// NCHW support for the conv AOT engines (hipkernel:Gfx950ConvFwdAot,
 /// hipkernel:Gfx942ConvFwdAot, hipkernel:Gfx1250ConvFwdAot, hipkernel:Gfx950ConvDgradAot,
 /// hipkernel:Gfx942ConvDgradAot, hipkernel:Gfx1250ConvDgradAot,
-/// hipkernel:Gfx950ConvWgradAot). Their kernels address
+/// hipkernel:Gfx950ConvWgradAot, hipkernel:Gfx942ConvWgradAot). Their kernels address
 /// packed NHWC only, so an operand the graph holds packed NCHW (a filter KCYX) runs through
 /// an NHWC copy in the caller's workspace: an input is transposed into its copy before the
 /// convolution, an output out of its copy after it.
@@ -147,6 +147,46 @@ inline Staging stage(int64_t base, const std::array<Operand, 3>& operands)
     }
     staging.workspaceBytes = end;
     return staging;
+}
+
+/// A wgrad problem's extents as its staging reads them: dY [N, K, Ho*Wo], X [N, C, Hi*Wi]
+/// and dW [K, C/G, Y*X] in hipDNN order.
+struct WgradExtents
+{
+    int64_t n;
+    int64_t c;
+    int64_t k;
+    int64_t cpg;
+    int64_t outPixels;
+    int64_t inPixels;
+    int64_t taps;
+};
+
+/// The NHWC copies of a wgrad convolution's NCHW operands (dY, X, dW in @p layouts, of
+/// @p bytes each, dW at its graph tensor's width) after @p base bytes of its own workspace.
+/// One rule for every wgrad engine (ConvWgradAotNative, Gfx942ConvWgradNative).
+inline Staging stageWgrad(int64_t base,
+                          const std::array<Layout, 3>& layouts,
+                          const WgradExtents& e,
+                          const std::array<int64_t, 3>& bytes)
+{
+    return stage(base,
+                 {Operand{layouts[0], true, e.n, e.k, e.outPixels, bytes[0]},
+                  Operand{layouts[1], true, e.n, e.c, e.inPixels, bytes[1]},
+                  Operand{layouts[2], false, e.k, e.cpg, e.taps, bytes[2]}});
+}
+
+/// The bytes a wgrad plan's merged prep launch zeroes: the workspace it adds into
+/// (@p workspaceBytes, when the plan zeroes it and has one), else dW (@p dwBytes) when the
+/// plan zeroes dW, else none.
+inline int64_t
+    wgradZeroBytes(bool zeroDw, int64_t dwBytes, bool zeroWs, std::optional<int64_t> workspaceBytes)
+{
+    if(zeroWs && workspaceBytes)
+    {
+        return *workspaceBytes;
+    }
+    return zeroDw ? dwBytes : 0;
 }
 
 using contract::Shape;
@@ -781,6 +821,23 @@ struct TailSource
     int64_t batchStride;
     bool bf16;
 };
+
+/// The fp32 partial sums a wgrad plan's last step folds (a two-stage reduce, or the cast of
+/// a direct pipeline's fp32 dW), as ConvNchwTail reads them: @p replicas slabs of the
+/// [groups][replicas][wgM][wgN] workspace (conv_wgrad_workspace_reduce). Served only when
+/// @p staging holds dW as an output whose copy is that [wgM * groups][wgN] matrix; nullopt
+/// otherwise (the plan keeps its fold and dW's transpose). One rule for every wgrad engine.
+inline std::optional<TailSource> wgradFoldTailSource(
+    const Staging& staging, int64_t replicas, int64_t wgM, int64_t wgN, int64_t groups, bool bf16)
+{
+    const auto* dw = staging.find(2);
+    if(dw == nullptr || dw->input || replicas < 1 || wgM < 1 || groups < 1
+       || dw->transpose.batch != wgM * groups || dw->transpose.rows * dw->transpose.cols != wgN)
+    {
+        return std::nullopt;
+    }
+    return TailSource{replicas, wgM * wgN, wgM, replicas * wgM * wgN, wgN, bf16};
+}
 
 /// A ConvNchwTail launch's arguments but the pointers, its grid and the operand it writes.
 struct TailPlan
