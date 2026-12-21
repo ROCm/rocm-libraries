@@ -23,6 +23,16 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx942|gfx950")
     endif()
 endif()
 
+if("gfx1250" IN_LIST SUPPORTED_GPU_TARGETS)
+    add_gtest_executable(test_gemm_bias_relu_bf16_gfx1250 test_gemm_bias_relu_bf16_gfx1250_wmma.cpp)
+    if(TARGET test_gemm_bias_relu_bf16_gfx1250)
+        ck_tile_restrict_archs(test_gemm_bias_relu_bf16_gfx1250 "^gfx1250$")
+        target_include_directories(test_gemm_bias_relu_bf16_gfx1250 PRIVATE ${PROJECT_SOURCE_DIR})
+        target_compile_definitions(test_gemm_bias_relu_bf16_gfx1250 PRIVATE
+            CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT=CK_TILE_FLOAT_TO_BFLOAT16_STANDARD)
+    endif()
+endif()
+
 # Multi-D GEMM with the TDM pipelines and TdmMultiDEpilogue (gfx1250 only).
 # The "_wmma" suffix drops gfx9 targets; the remaining gfx11/gfx12 targets are removed below
 # because the TDM pipelines are gfx125-only (and the 128x128x64 configs exceed 64 KB LDS there).
