@@ -494,6 +494,11 @@ def test_history_and_startup_settings_rules(tmp_path):
         ({**tpe, "tpe_n_startup": 5, "trials_per_problem": 16, "warm_start": hist},
          "tpe_n_startup=5: expected > 5 "),
         ({"warm_start": hist}, "history_file: strategy 'random' ignores it"),
+        # The warm starts must leave trials to the strategy.
+        ({**tpe, "trials_per_problem": 5, "warm_start": hist},
+         r"5 warm starts .*expected < trials_per_problem \(5\)"),
+        ({**tpe, "trials_per_problem": 7, "warm_start": {**pairs, **hist, "top_k": 2}},
+         r"7 warm starts .*expected < trials_per_problem \(7\)"),
         ({**tpe, "warm_start": {**pairs, "history_top_k": 3}}, "requires history_file"),
         ({**tpe, "warm_start": {**hist, "history_top_k": 0}}, ">= 1"),
         ({**tpe, "warm_start": {"history_file": "absent.jsonl"}}, "no such file"),
@@ -518,7 +523,8 @@ def test_history_and_startup_settings_rules(tmp_path):
                           ('{"event": "trial"}\n', "no verified result event")]:
         Path(hist["history_file"]).write_text(text)
         with pytest.raises(AS.SettingsError, match=message):
-            AS.SearchCoordinator(adapter, settings(**tpe, warm_start=hist), tmp_path / "run")
+            AS.SearchCoordinator(adapter, settings(**tpe, trials_per_problem=8, warm_start=hist),
+                                 tmp_path / "run")
 
 
 def test_history_start_points_run_first_and_are_recorded(tmp_path):
@@ -538,7 +544,7 @@ def test_history_start_points_run_first_and_are_recorded(tmp_path):
     problems = {"P2": [k for k in kernels if k != "K"], "P1": kernels}
     calls = []
     run(tmp_path, FakeAdapter(problems), {}, calls=calls, pair_loader=json_pairs,
-        strategy="hill", warm_start=warm)
+        strategy="hill", trials_per_problem=5, warm_start=warm)
     assert [c["warm"] for c in calls] == [
         [rec("C"), rec("F"), rec("A"), rec("B")], [rec("A"), rec("B")]]
     meta = strict(tmp_path / "out" / "run.json")
@@ -547,19 +553,36 @@ def test_history_start_points_run_first_and_are_recorded(tmp_path):
     assert meta["warm_start_sha256"][str(history)] == hashlib.sha256(
         history.read_bytes()).hexdigest()
     # The real small-budget listed TPE measures them first, as trials.
-    adapter = FakeAdapter(problems)
+    adapter, lines = FakeAdapter(problems), []
     co = AS.SearchCoordinator(
         adapter, settings(strategy="tpe", tpe_candidate_pool="listed", tpe_n_startup=8,
                           tpe_gamma_schedule="sqrt", trials_per_problem=10,
                           batch_per_problem=4, warm_start=warm),
-        tmp_path / "real", pair_loader=json_pairs)
+        tmp_path / "real", pair_loader=json_pairs, log=lines.append)
     assert co.run().exit_code == 0
+    assert "  [search] history: 1 of 2 problems got start points (1 history problems)" in lines
     assert [r.kernel_name for r in adapter.measured if r.problem_key == "P2"][:4] == [
         "C", "F", "A", "B"]
     assert co.ledger.trials == {"P2": 10, "P1": 10}
     tpe = co.problems[0].strategy
     assert (tpe.name, tpe.n_startup, tpe.gamma_schedule) == ("tpe_listed", 8, "sqrt")
     assert len(tpe.history) == 10
+
+
+def test_history_start_points_count_against_the_cover_trials(tmp_path):
+    # Two cover picks and two history start points would fill all four
+    # trials, and the strategy would never run.
+    kernels = list("ABCDEFGHIJKL")
+    earlier = AS.SearchCoordinator(
+        FakeAdapter({"P1": kernels}), settings(strategy="exhaustive", trials_per_problem=12),
+        tmp_path / "earlier")
+    assert earlier.run().exit_code == 0
+    adapter = FakeAdapter({"P2": kernels})
+    summary, _, _ = run(tmp_path, adapter, {}, strategy="tpe", warm_start={
+        "history_file": str(tmp_path / "earlier" / "trials.jsonl"), "history_top_k": 2,
+        "cover": "tile_n"})
+    assert summary.exit_code == 1 and not adapter.measured
+    assert "P2 has 4 warm picks (2 from cover 'tile_n', 2 from history_file)" in summary.error
 
 
 @pytest.mark.parametrize("unused, message", [
@@ -787,7 +810,8 @@ def test_comparison_refuses_invalid_baseline_and_existing_output(tmp_path):
     history = history_file(tmp_path / "history.jsonl", {"P2": {"A": 1.0}})
     for extra in ({"tpe_n_startup": 8},
                   {"warm_start": {"pairs_file": str(warm), "history_file": history}}):
-        tuned = settings(**{"strategy": "tpe", "warm_start": {"pairs_file": str(warm)}, **extra})
+        tuned = settings(**{"strategy": "tpe", "trials_per_problem": 16,
+                            "warm_start": {"pairs_file": str(warm)}, **extra})
         with pytest.raises(AS.SettingsError, match="baseline must"):
             compare.prepare(tuned.to_json(), warm, warm, tmp_path / "new", [0])
     Path(history).write_text('{"event": "trial"}\n')

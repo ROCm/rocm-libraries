@@ -918,10 +918,16 @@ Each pick is the kernel that most lowers the mean, over the history's
 problems, of the lowest log latency ratio to that problem's best among the
 picks and the warm pairs. A kernel counts only where it was measured, only
 kernels eligible for the current problem are picked, and the problem's own
-entries are ignored. The picks run before the warm pairs and count as
-trials. `run.json` lists them per problem (`history_start`) and hashes the
-file (`warm_start_sha256`). A problem without usable history searches as it
-does without the setting. Every strategy that takes warm starts accepts it.
+entries are ignored (as in the leave-one-out replay below; to reuse them, put
+that problem's best kernels in `warm_start.pairs_file`). Kernels are matched by
+name only, so the history must come from the same arch, dtype, layout and
+catalog. The picks run before the warm pairs and count as trials: the warm
+starts must leave at least one trial to the strategy, and with `hill` the
+climb starts from the first history pick. `run.json` lists them per problem
+(`history_start`) and hashes the file (`warm_start_sha256`); the run log
+says how many problems got start points. A problem without usable history
+searches as it does without the setting. Every strategy that takes warm
+starts accepts it.
 
 Offline replay of the recorded measurements of the study above (the same 144
 kernels, six shapes and one MI355X/gfx950 GPU; 100 search seeds; history =

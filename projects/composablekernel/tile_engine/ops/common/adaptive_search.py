@@ -429,6 +429,11 @@ class SearchSettings:
                     f"{w}.tpe_n_startup={tpe_startup}: expected > {starts} (warm_start."
                     "top_k with a pairs_file plus history_top_k with a history_file), "
                     "or the warm starts alone can fill the startup")
+            if warm.history_file is not None and starts >= trials:
+                raise SettingsError(
+                    f"{ww}: {starts} warm starts (history_top_k, plus top_k with a "
+                    f"pairs_file): expected < trials_per_problem ({trials}), or the "
+                    "strategy would never run")
         cd, cw = data.get("confirm", {}), w + ".confirm"
         _check_keys(cd, [f for f in ConfirmSettings.__dataclass_fields__], cw)
         confirm = ConfirmSettings(
@@ -1135,6 +1140,10 @@ class SearchCoordinator:
             attach = getattr(p.strategy, "attach_noise", None)
             if attach is not None:
                 attach(self.noise)
+        if self.history and self.log is not None:
+            self.log(f"  [search] history: {sum(bool(p.history_start) for p in self.problems)}"
+                     f" of {len(self.problems)} problems got start points "
+                     f"({len(self.history)} history problems)")
         self._run_json = {
             "schema_version": SCHEMA_VERSION,
             "sampling_policy": "adaptive",
@@ -1197,22 +1206,25 @@ class SearchCoordinator:
         picks = [by_name[n] for n in dict.fromkeys(names) if n in by_name]
         if picks:
             picks = picks[: warm.top_k]
+        covered = None
         if warm is not None and warm.cover is not None:
             covered = self._cover(p, warm.cover, picks)
             picks += covered
-            if len(picks) >= self.settings.trials_per_problem:
-                shown = warm.cover if isinstance(warm.cover, str) else list(warm.cover)
-                raise SettingsError(
-                    f"warm_start.cover: {p.key} has {len(picks)} warm picks "
-                    f"({len(covered)} from cover {shown!r}) for "
-                    f"trials_per_problem {self.settings.trials_per_problem}: the "
-                    "strategy would never run; raise trials_per_problem, or "
-                    "cover fewer fields or a field with fewer values")
         p.warm = [c.kernel_name for c in picks]
         if self.history:
             p.history_start = history_start_points(
                 {q: lat for q, lat in self.history.items() if q != p.key}, by_name,
                 warm.history_top_k, p.warm)
+        n = len(p.history_start) + len(picks)
+        if covered is not None and n >= self.settings.trials_per_problem:
+            shown = warm.cover if isinstance(warm.cover, str) else list(warm.cover)
+            hist = f", {len(p.history_start)} from history_file" if p.history_start else ""
+            raise SettingsError(
+                f"warm_start.cover: {p.key} has {n} warm picks "
+                f"({len(covered)} from cover {shown!r}{hist}) for "
+                f"trials_per_problem {self.settings.trials_per_problem}: the "
+                "strategy would never run; raise trials_per_problem, or "
+                "cover fewer fields or a field with fewer values")
         return tuple(dict(by_name[n].record) for n in p.history_start + p.warm)
 
     @staticmethod
