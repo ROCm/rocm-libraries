@@ -1946,7 +1946,10 @@ uint64_t rocblaslt_get_solution_uid_from_algo(rocblaslt_handle             handl
                                               const rocblaslt_matmul_algo& algo)
 {
     // An algo from an older build, or one built by writing only bytes 0-3,
-    // records no UID, so its index is looked up.
+    // records no UID, so its index is looked up. So is a registered local
+    // kernel's, which can give up the UID an earlier algo stored.
+    if(TensileLite::isLocalKernelIndex(rocblaslt::algo::buildIndex(algo)))
+        return getSolutionUidFromAlgoIndex(handle, algo);
     if(const uint64_t stored = rocblaslt::algo::uid(algo))
         return stored;
     return getSolutionUidFromAlgoIndex(handle, algo);
