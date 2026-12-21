@@ -539,7 +539,8 @@ def main(argv=None) -> int:
         md = entry["metadata"]
         label = entry["key"]  # the instance_id, and the split of a split instance
         spec_dict = {name: md[name] for name in SPEC_FIELDS}
-        digest = hashlib.sha1(label.encode()).hexdigest()[:20]
+        # A name digest, not a security hash.
+        digest = hashlib.sha1(label.encode(), usedforsecurity=False).hexdigest()[:20]
         multi = entry["split"] or entry["recipe"]
         body = {
             "version": "1.1" if multi else "1.0",
