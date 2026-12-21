@@ -23,15 +23,19 @@
 #include "stinkytofu/bindings/python/Module.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <sstream>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/pipeline/Backend.hpp"
+#include "stinkytofu/pipeline/BackendRegistry.hpp"
 #include "stinkytofu/serialization/asm/StinkyAsmEmitter.hpp"
 #include "stinkytofu/serialization/asm/StinkyAsmPrinter.hpp"
 #include "stinkytofu/support/ErrorHandling.hpp"
@@ -158,6 +162,69 @@ bool StinkyAsmModule::ModuleOptions::sgprsCompacted() const {
 
 uint32_t StinkyAsmModule::ModuleOptions::numWaves() const {
     return static_cast<uint32_t>(WaveGroup0 * WaveGroup1 * std::max(1, LocalSplitU));
+}
+
+Expected<StinkyAsmModule::ModuleOptions::PipelineKind> StinkyAsmModule::ModuleOptions::pipeline()
+    const {
+    if (OptimizationPipeline.empty()) return PipelineKind::Full;
+    if (OptimizationPipeline == "fmha-minimal") return PipelineKind::FmhaMinimal;
+    return Expected<PipelineKind>::Error("OptimizationPipeline: unknown value '" +
+                                         OptimizationPipeline + "' (known: '', 'fmha-minimal')");
+}
+
+std::string StinkyAsmModule::pipelineRefusal() const {
+    const ModuleOptions& options = getModuleOptions();
+    const auto kind = options.pipeline();
+    if (kind.hasError()) return kind.getError();
+    if (*kind == ModuleOptions::PipelineKind::Full) return {};
+
+    // fmha-minimal runs two passes (the note on OptimizationPipeline). Each reason
+    // below is a setting one of the dropped passes would honour, so running without
+    // it would ignore the setting without an error.
+    std::vector<std::string> reasons;
+    const auto refuse = [&reasons](bool refused, std::string reason) {
+        if (refused) reasons.push_back(std::move(reason));
+    };
+    refuse(options.OptLevel != 0,
+           "OptLevel is " + std::to_string(options.OptLevel) + ", must be 0");
+    refuse(options.EnableESM2, "EnableESM2 is set");
+    refuse(options.RegisterAllocation != 0,
+           "RegisterAllocation is " + std::to_string(options.RegisterAllocation) + ", must be 0");
+    refuse(options.EnableWaitCntInsertion, "EnableWaitCntInsertion is set");
+    // Any non-empty configuration is refused, although at RegisterAllocation 0 only one that
+    // does not parse adds a pass (one that reports it, RegisterAllocationPipeline.cpp).
+    refuse(!options.RegisterAllocationConfig.empty(),
+           "RegisterAllocationConfig is '" + options.RegisterAllocationConfig + "', must be empty");
+    refuse(!options.CloneList.empty(), "CloneList is not empty");
+    refuse(options.ClusterBarrier, "ClusterBarrier is set");
+    refuse(options.TDMLoadWaveSync, "TDMLoadWaveSync is set");
+    refuse(options.EnableSwInstructionPrefetchAbs, "EnableSwInstructionPrefetchAbs is set");
+    refuse(options.EnableSwInstructionPrefetchRelStatic,
+           "EnableSwInstructionPrefetchRelStatic is set");
+    refuse(!options.RemoveInstructions.empty(),
+           "RemoveInstructions is '" + options.RemoveInstructions + "', must be empty");
+    refuse(options.RequiresXCntForVolatileVMEM, "RequiresXCntForVolatileVMEM is set");
+    refuse(options.EnableXnackReplay, "EnableXnackReplay is set");
+    refuse(options.RequiresVNopAfterTensorOp, "RequiresVNopAfterTensorOp is set");
+    // VerifyEach is wired only into the PassManagers configureStandardInstrumentations sets
+    // up (ScopeAdaptor.hpp); this pipeline has none, so it would verify nothing.
+    refuse(options.VerifyEach, "VerifyEach is set");
+    // FlattenCalleesPass would put each callable function back into the entry at its
+    // placement marker; without it emitAssembly prints the function after the entry.
+    refuse(numFunctions() > 1, "the module has " + std::to_string(numFunctions() - 1) +
+                                   " callable function(s) (FlattenCalleesPass does not run)");
+    refuse(getPassBuilder().hasExtensionCallbacks(),
+           "a pass is registered at an extension point (this pipeline has none)");
+    const bool gfx1250 = getArch() == std::array<int, 3>{12, 5, 0};
+    refuse(!gfx1250,
+           "the architecture is " + BackendRegistry::makeArchKey(getArch()) + ", not gfx1250");
+    if (reasons.empty()) return {};
+
+    std::string message = "OptimizationPipeline 'fmha-minimal' refused: ";
+    for (size_t i = 0; i < reasons.size(); ++i) message += (i == 0 ? "" : "; ") + reasons[i];
+    // Unsetting the option runs the full gfx1250 pipeline on gfx1250 only.
+    if (!gfx1250) return message + ".";
+    return message + ". Unset OptimizationPipeline to run the full gfx1250 pipeline.";
 }
 
 std::array<int, 3> StinkyAsmModule::getArch() const {

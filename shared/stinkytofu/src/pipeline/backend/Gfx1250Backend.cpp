@@ -483,11 +483,43 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     return true;
 }
 
+/// Build the OptimizationPipeline "fmha-minimal" pipeline (Module.hpp) into \p mpm: the
+/// passes of buildGfx1250Pipeline a producer of finished code still needs, in the same
+/// order and scopes. StinkyAsmModule::pipelineRefusal has ruled out every option a
+/// dropped pass would honour, and a callable function and an extension-point pass.
+/// InsertInitialUnclausedVmemPass is dropped too: whether the kernel starts with its
+/// entry prologue is the producer's choice.
+bool buildGfx1250FmhaMinimalPipeline(ModulePassManager& mpm, StinkyAsmModule& module) {
+    const auto& moduleOptions = module.getModuleOptions();
+    auto debugStreams = createDebugOutputStreams(moduleOptions);
+    configureModuleInstrumentations(mpm, moduleOptions, "module", debugStreams, &module);
+    mpm.addPass(createMainOnlyAdaptor(createVRegPlacementPass()));
+    mpm.addPass(createFunctionToModuleAdaptor(createInsertVgprMsbPass()));
+    return true;
+}
+
+/// The registered gfx1250 and gfx1251 builder: the pipeline OptimizationPipeline names
+/// (pipelineRefusal refuses fmha-minimal on gfx1251). A module that pipeline refuses is
+/// misconfigured, like an unset tile config, so it stops the build here for every
+/// caller of a gfx1250 or gfx1251 module; the Python runOptimizationPipeline raises the
+/// same message as ValueError before reaching this point.
+bool buildSelectedGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module,
+                                  const PassBuilder& PB) {
+    // PB is the module's own PassBuilder (Backend::runOptimization), whose callbacks
+    // pipelineRefusal checks.
+    if (const std::string refusal = module.pipelineRefusal(); !refusal.empty())
+        report_fatal_error(refusal);
+    if (*module.getModuleOptions().pipeline() ==
+        StinkyAsmModule::ModuleOptions::PipelineKind::FmhaMinimal)
+        return buildGfx1250FmhaMinimalPipeline(mpm, module);
+    return buildGfx1250Pipeline(mpm, module, PB);
+}
+
 struct Gfx1250Registrar {
     Gfx1250Registrar() {
         BackendRegistry::setArchPipeline(
-            GFX1250_ARCH,
-            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
+            GFX1250_ARCH, {buildSelectedGfx1250Pipeline,
+                           {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
     }
 };
 static Gfx1250Registrar s_gfx1250Registrar;
@@ -495,8 +527,8 @@ static Gfx1250Registrar s_gfx1250Registrar;
 struct Gfx1251Registrar {
     Gfx1251Registrar() {
         BackendRegistry::setArchPipeline(
-            GFX1251_ARCH,
-            {buildGfx1250Pipeline, {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
+            GFX1251_ARCH, {buildSelectedGfx1250Pipeline,
+                           {"loopWithPrefetch", "noLoadLoopBody", "globalWriteEpilogue"}});
     }
 };
 static Gfx1251Registrar s_gfx1251Registrar;

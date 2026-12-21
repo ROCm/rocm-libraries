@@ -69,6 +69,16 @@ stinkytofu-opt [options] <ir_file> [--pass1] [--pass2] ...
 - `--time-passes`: Report per-pass wall time on stderr (self / total / runs, slowest first)
 - `--vgpr-msb-unused-slots-dont-care`, `--no-vgpr-msb-unused-slots-dont-care`: whether the bank slots an instruction does not use are don't-care (`VgprMsbUnusedSlotsDontCare`). With it, `InsertVgprMsbPass` needs an `s_set_vgpr_msb` only when a slot the next instruction uses holds another bank, and rewrites its last setter instead when nothing since has read the slots that change. The scheduler's bank tiebreak and the register allocator's `msb[...]` prediction follow it. On by default, as the module option is, in both modes; `--no-vgpr-msb-unused-slots-dont-care` gives every instruction its whole word
 - `--no-tensor-op-vnop`: report the `RequiresVNopAfterTensorOp` capability as off for a target that has it (gfx1250), so `InsertTensorOpVNopPass` places no `v_nop` after a tensor op and the DAG scheduler costs none. Works in individual-pass mode and under `-O`.
+- `--optimization-pipeline=<name>`: With `-O<N>`, sets `ModuleOptions.OptimizationPipeline`, the
+  gfx1250 pipeline `-O<N>` runs: empty (the default) is the full pipeline, `fmha-minimal` runs
+  only `VRegPlacementPass` and `InsertVgprMsbPass` (see the option's note in `Module.hpp`).
+  `fmha-minimal` needs `-O0`; a module it refuses (for
+  example under `-O1` or `--verify-each`) stops the tool with
+  `FATAL ERROR: OptimizationPipeline 'fmha-minimal' refused: ...`, which names every reason, and
+  a non-zero exit status. Under `fmha-minimal` the tool does not set `RequiresXCntForVolatileVMEM`,
+  `EnableXnackReplay` and `RequiresVNopAfterTensorOp`, which it otherwise sets for gfx1250 in place
+  of rocisa's archCaps: the passes that honour them do not run, and the pipeline refuses a module
+  that sets them. The `v_nop` after a tensor op is then the input's. An unknown name is an error.
 - `--list-passes`: Display all available optimization passes
 - `--help`: Show usage information
 

@@ -35,6 +35,7 @@
 #include "stinkytofu/core/IRBase.hpp"
 #include "stinkytofu/pipeline/CloneSpec.hpp"
 #include "stinkytofu/pipeline/PassBuilder.hpp"
+#include "stinkytofu/support/ErrorHandling.hpp"
 
 /*
  * @brief Define the options for the ModuleOptions struct
@@ -75,6 +76,47 @@
  * On by default. Turn it off, so every instruction is given its whole word,
  * from TensileLite through `StinkyTofuModuleOptions` or `StinkyTofuParameters`,
  * or with stinkytofu-opt `--no-vgpr-msb-unused-slots-dont-care`.
+ *
+ * @note OptimizationPipeline: the gfx1250 pipeline Backend runs
+ * (ModuleOptions::pipeline; stinkytofu-opt `--optimization-pipeline=<name>`).
+ *   "" (default):   the full pipeline.
+ *   "fmha-minimal": two passes for a producer that hands over finished code, as
+ *          the FMHA kernels of rocisa-attn: VRegPlacementPass and
+ *          InsertVgprMsbPass, nothing else. StinkyRemoveNopPass,
+ *          AsmMovePropagationPass and SetMatrixReusePass do not run, so the
+ *          producer's s_nop, v_nop, moves and matrix-reuse hints stay as written.
+ *          The producer owns every hazard the
+ *          full pipeline would fix; InsertCoexecHazardPass does not run, so no
+ *          v_nop is added between a WMMA and a VALU reading its result.
+ *          InsertTensorOpVNopPass does not run, so the v_nop after a tensor op
+ *          is the producer's.
+ *          InsertInitialUnclausedVmemPass does not run, so StinkyTofu adds no
+ *          entry prologue (s_mov_b64 s[64:65], 0; v_nop; global_prefetch_b8
+ *          through s[64:65]) and getRequiredSgprCount counts s[64:65] only when
+ *          the producer's code uses it: whether the kernel starts with such a
+ *          prologue is the producer's choice. No CFGBuilderPass runs, so
+ *          InsertVgprMsbPass works on the blocks the producer built (it may
+ *          build one): an s_set_vgpr_msb next to a branch can stand elsewhere
+ *          and carry another word than under the full pipeline.
+ *          AccumulateInstructionSizePass does not run, so
+ *          getTotalInstructionBytes() stays -1 and no
+ *          accumulate_instruction_size_pass_debug.txt is written to the output
+ *          directory. A module that would need a pass this pipeline drops is
+ *          refused, with every reason in one message
+ *          (StinkyAsmModule::pipelineRefusal): OptLevel other than 0,
+ *          EnableESM2, RegisterAllocation other than 0, EnableWaitCntInsertion,
+ *          RegisterAllocationConfig, CloneList, ClusterBarrier,
+ *          TDMLoadWaveSync, SW instruction prefetch, RemoveInstructions,
+ *          RequiresXCntForVolatileVMEM, EnableXnackReplay or
+ *          RequiresVNopAfterTensorOp, VerifyEach, a callable function, a pass
+ *          registered at an extension point, or an architecture other than
+ *          gfx1250. A new option that gates a pass of the full pipeline has to
+ *          be refused in pipelineRefusal too.
+ * Any other value is an error, and a refused module is one too. The Python
+ * runOptimizationPipeline raises ValueError for both, and the builder of the
+ * gfx1250 and gfx1251 pipelines stops any other caller with a fatal error.
+ * Backend has no pipeline for any other architecture and runs nothing there,
+ * so a C++ caller on one gets no check.
  */
 #define MODULE_OPTIONS_LIST(X)                    \
     X(DebugLevel, int)                            \
@@ -131,6 +173,7 @@
     X(RegisterAllocationConfig, std::string)      \
     X(RegisterAllocationDump, bool)               \
     X(RemoveInstructions, std::string)            \
+    X(OptimizationPipeline, std::string)          \
     X(CloneList, std::vector<CloneSpec>)          \
     X(DsReadQueueDepth, int)                      \
     X(DsReadDrainLatency, int)                    \
@@ -238,6 +281,15 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
         /// that is unset (0) counts as 1. The result is 0 when the wave group is
         /// unset; it is passed through as 0, not defaulted to 1 (see Backend.cpp).
         uint32_t numWaves() const;
+
+        /// The pipelines OptimizationPipeline names.
+        enum class PipelineKind { Full, FmhaMinimal };
+
+        /// OptimizationPipeline parsed by the rule in its note above; "" is Full.
+        /// The error names the unknown value.
+        /// Exported by itself: on Windows the export of StinkyAsmModule does not cover the members
+        /// of this nested struct, and stinkytofu-opt, which links the shared library, calls it.
+        STINKYTOFU_EXPORT Expected<PipelineKind> pipeline() const;
     };
 
     /**
@@ -315,6 +367,14 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
      * @brief Run optimization pipeline on the module
      */
     void runOptimizationPipeline();
+
+    /**
+     * @brief Why the pipeline OptimizationPipeline names may not run on this module
+     * @return "" when it may; otherwise one message with every reason (the note on
+     * OptimizationPipeline lists them). The default pipeline is never refused; an
+     * unknown value returns its parse error.
+     */
+    std::string pipelineRefusal() const;
 
     /**
      * @brief Read uint64 metadata from the underlying Function by key.

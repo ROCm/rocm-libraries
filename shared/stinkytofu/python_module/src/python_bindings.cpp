@@ -100,15 +100,21 @@ NB_MODULE(_stinkytofu, m) {
         .def(
             "runOptimizationPipeline",
             [](StinkyAsmModule& self) {
+                // The gfx1250 backend stops the process on a module its OptimizationPipeline
+                // refuses.
+                if (const std::string refusal = self.pipelineRefusal(); !refusal.empty())
+                    throw nb::value_error(("runOptimizationPipeline: " + refusal).c_str());
                 // The pipeline's VRegPlacementPass can only stop the process when it cannot place
                 // a VRegTable, so the placement is tried here first, where it can raise.
                 checkVRegPlacement(self);
                 self.runOptimizationPipeline();
             },
-            "Run the optimization pipeline on this module. When the entry function carries a "
-            "VRegTable that cannot be placed, or a virtual operand without a VRegTable to place, "
-            "raises VRegAllocationError, VRegTableError or VRegInternalError before any pass "
-            "runs and leaves the module unchanged.")
+            "Run the optimization pipeline on this module. When the module's OptimizationPipeline "
+            "is unknown or refuses the module (StinkyAsmModule::pipelineRefusal), raises "
+            "ValueError with every reason before any pass runs and leaves the module unchanged. "
+            "When the entry function carries a VRegTable that cannot be placed, or a virtual "
+            "operand without a VRegTable to place, raises VRegAllocationError, VRegTableError or "
+            "VRegInternalError before any pass runs and leaves the module unchanged.")
         .def("getVRegPlacement", &vregPlacementOf,
              "The placement the pipeline gave the entry function's VRegTable: {'starts' (one per "
              "virtual register, in id order), 'high_water': (vgpr, sgpr), 'vgpr_resource_count', "
