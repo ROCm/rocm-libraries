@@ -6,7 +6,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-import yaml
 
 from geko.config_generator import mi_grid, mi_probe
 
@@ -53,17 +52,12 @@ def test_native_lds_evidence_distinguishes_exclusion_from_validation_refusal(lds
     assert verdict == expected
 
 
-def test_compact_yaml_inclusion_and_exclusion_round_trip(tmp_path) -> None:
-    excluded = (*_MI[:5], 9, *_MI[6:])
-    result = mi_grid.Classification("gfx950", "BBS_TN", {_MI: "built", excluded: "excluded"}, 1, 2)
-    include_path, exclude_path = tmp_path / "include.yaml", tmp_path / "exclude.yaml"
-    mi_grid.write_mi_list(include_path, result, "rocm-libraries 0123456789, 2026-12-19", list_format="include")
-    mi_grid.write_mi_list(exclude_path, result, "rocm-libraries 0123456789, 2026-12-19", list_format="exclude")
-
-    headers = {
-        "Architecture": "gfx950",
-        "GemmType": "BBS_TN",
-        "Source": "rocm-libraries 0123456789, 2026-12-19",
-    }
-    assert yaml.safe_load(include_path.read_text(encoding="utf-8")) == {**headers, "MatrixInstructions": [list(_MI)]}
-    assert yaml.safe_load(exclude_path.read_text(encoding="utf-8")) == {**headers, "unbuildable_mis": [list(excluded)]}
+@pytest.mark.parametrize("overflow, expected", [(2, "excluded"), (8, "excluded"), (7, "uncertain")])
+def test_codegen_refusal_without_resource_evidence_stays_uncertain(overflow, expected) -> None:
+    probe = _probe(lambda *_: {"Valid": True})
+    probe._writer_type = lambda *_: SimpleNamespace(
+        states=SimpleNamespace(overflowedResources=overflow),
+        getSourceFileString=lambda _: (-2, ""),
+    )
+    verdict, _, _ = mi_grid._classify_mi(probe, _MI, ({},), ())
+    assert verdict == expected

@@ -35,6 +35,10 @@ _LOW_RESOURCE = {
     "AdaptiveGemm": 0,
 }
 
+# TensileLite's KernelWriterAssembly also uses overflowedResources for non-resource
+# codegen refusals (e.g. invalid LSU). Only accept register/occupancy or LDS verdicts.
+_RESOURCE_OVERFLOW_CODES = frozenset({1, 2, 4, 6, 8})
+
 
 class SubtileOnly(Exception):
     """This GEMM uses subtile kernels, which do not consume these lists."""
@@ -138,6 +142,8 @@ class GenericProbe:
         self.assembler = makeAssemblyToolchain(cxx, bundler, "4", debug=False).assembler
         self.isa_info = makeIsaInfoMap([self.isa], cxx)
         applyArchCapOverrides(self.isa_info, [self.arch])
+        if not self.isa_info[self.isa].asmCaps["SupportedISA"]:
+            raise RuntimeError(f"{cxx} does not support {self.arch}; cannot probe buildable MIs")
 
         raw = LibraryIO.read(str(path))
         gp = {**raw.get("GlobalParameters", {}), "CpuOnly": True, "PrintSolutionRejectionReason": False}
@@ -220,4 +226,4 @@ class GenericProbe:
             return None
         if error == 0:
             return True
-        return False if writer.states.overflowedResources else None
+        return False if writer.states.overflowedResources in _RESOURCE_OVERFLOW_CODES else None

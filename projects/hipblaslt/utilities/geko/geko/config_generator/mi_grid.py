@@ -16,7 +16,7 @@ from typing import NamedTuple
 from .mi_probe import GenericProbe, MI, Settings
 
 Profiles = tuple[Settings, ...]
-_worker_args: tuple[GenericProbe, Profiles, Profiles]
+_worker_args: tuple[GenericProbe, Profiles, Profiles] | tuple[()] = ()
 
 # (PrefetchGlobalRead, 1LDSBuffer, TransposeLDS), most promising schedules first.
 _SCHEDULES = (
@@ -187,15 +187,13 @@ def classify_candidates(arch: str, dtype: str, layout: str, hipblaslt: Path, wor
     return Classification(probe.arch, probe.gemm_name, verdicts, checks, validations)
 
 
-def write_mi_list(path: Path, result: Classification, source: str, *, list_format: str = "include") -> None:
-    """Write one flow-style MI per line, using the inclusion or exclusion key."""
-    exclude = list_format == "exclude"
-    key = "unbuildable_mis" if exclude else "MatrixInstructions"
-    rows = (f"  - {json.dumps(mi)}\n" for mi, status in result.verdicts.items() if (status == "excluded") == exclude)
+def write_mi_list(path: Path, result: Classification, source: str) -> None:
+    """Write the compact inclusion list: successful witnesses and uncertain MIs."""
+    rows = (f"  - {json.dumps(mi)}\n" for mi, status in result.verdicts.items() if status != "excluded")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as stream:
         for header, value in (("Architecture", result.arch), ("GemmType", result.gemm_name), ("Source", source)):
             stream.write(f"{header}: {json.dumps(value)}\n")
         first = next(rows, None)
-        stream.write(f"{key}:\n{first}" if first is not None else f"{key}: []\n")
+        stream.write(f"MatrixInstructions:\n{first}" if first is not None else "MatrixInstructions: []\n")
         stream.writelines(rows)

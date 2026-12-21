@@ -6,6 +6,8 @@ from __future__ import annotations
 import datetime
 from pathlib import Path
 
+import pytest
+
 from geko.config_generator import mi_candidates
 from geko.config_generator import mi_designer as mid
 from geko.config_generator.constants import library_logic_architecture
@@ -68,10 +70,12 @@ def test_load_candidate_mfmas_uses_override(tmp_path: Path) -> None:
 def test_load_candidate_mfmas_reads_buildable_list(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
     cfg = dict(_config(), BUILDABLE_MIS=True)
-    listed = [(32, 32, 16, 1, 1, 1, 1, 4, 1), (16, 16, 32, 1, 1, 2, 3, 2, 2)]
-    _write_list(cfg, listed)
+    candidates = mi_candidates.enumerate_candidate_mis("gfx950", "H")
+    first, second = candidates[1], candidates[9]
+    outside_pool = (*first[:5], 1000, *first[6:])
+    _write_list(cfg, [second, outside_pool, first, first])
     valid, _, _ = mid.MIDesign(tmp_path, cfg).load_candidate_mfmas()
-    assert [_mi9(m) for m in valid] == listed
+    assert [_mi9(m) for m in valid] == [first, second]
 
 
 def test_load_candidate_mfmas_enumerates_without_opt_in_or_list(monkeypatch, tmp_path: Path, caplog) -> None:
@@ -100,6 +104,30 @@ def test_list_whose_headers_name_another_gemm_type_is_not_used(monkeypatch, tmp_
         path.write_text(path.read_text().replace(right, wrong))
         valid, _, _ = mid.MIDesign(tmp_path, cfg).load_candidate_mfmas()
         assert [_mi9(m) for m in valid] == every, wrong
+
+
+@pytest.mark.parametrize("list_contents", ["MatrixInstructions: [", "MatrixInstructions: []"])
+def test_unusable_list_keeps_ordinary_candidates(monkeypatch, tmp_path: Path, list_contents: str) -> None:
+    monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
+    cfg = _config()
+    expected, _, _ = mid.MIDesign(tmp_path, cfg).load_candidate_mfmas()
+    path = mi_candidates.buildable_list_path(cfg["ARCH"], cfg["GemmProblem"].name)
+    path.parent.mkdir(parents=True)
+    path.write_text(f"Architecture: gfx950\nGemmType: HHS_NN\n{list_contents}\n")
+
+    actual, _, _ = mid.MIDesign(tmp_path, dict(cfg, BUILDABLE_MIS=True)).load_candidate_mfmas()
+    assert actual == expected
+
+
+def test_list_with_no_mi_for_override_keeps_override_candidates(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
+    cfg = dict(_config(), MFMA=[16, 16, 32, 1])
+    expected, _, _ = mid.MIDesign(tmp_path, cfg).load_candidate_mfmas()
+    _write_list(cfg, [(32, 32, 16, 1, 1, 1, 1, 4, 1)])
+
+    assert expected
+    actual, _, _ = mid.MIDesign(tmp_path, dict(cfg, BUILDABLE_MIS=True)).load_candidate_mfmas()
+    assert actual == expected
 
 
 def test_generated_lists_read_back_even_when_no_mi_builds(tmp_path: Path) -> None:

@@ -103,7 +103,7 @@ If the YAML omits them, these are filled from `HARDWARE_MAP[ARCH]` in [`load_inp
 
 With `SIZE_OPTION: 2`, each log row's `scaleA` / `scaleB` gives its MX format. The MX keys apply to the log's `F4` / `F8` rows that carry none, and must agree with the rows that do. Output files of an MX format the data type does not imply are tagged with it, e.g. `F8BS_MXE8B32_TN_0.yaml` (MXFP8) or `F4BS_MXF8B16_TN_0.yaml` (NVFP4).
 
-With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
+With `--tune` (the `geko` CLI), this file supplies the GEMM problems, each with its MX format (`MX`, `MX_BLOCK`, `MX_SCALE_TYPE`), and the keys in `LIST_FORWARDED_KEYS` in [`constants.py`](constants.py) (`StreamK`, `LIBRARY_TYPE`, `MACROTILE_OPT`, `MT_DU`, `ONE_SIZE_PER_CONFIG`, `MI_FILTER`, `BUILDABLE_MIS`, `EPILOGUES`, `GSU_PER_MI`, `DATA_INIT`, `CLUSTER`, `DUCTILE_VALIDATION_PROFILE`); architecture, backend and search space come from the command line, and other keys are ignored. `scripts/config_generator.py --config` applies every key.
 
 ### Environment variable override
 
@@ -136,12 +136,12 @@ MI_FILTER=0 python3 scripts/config_generator.py --hipblaslt /path/to/hipBLASLt -
 MI Designer's candidate MatrixInstructions come from geko's tiling rules
 ([`mi_candidates.enumerate_candidate_mis`](mi_candidates.py)), which do not know whether TensileLite can
 build a kernel for an MI: large tiles often overflow registers or LDS for every parameter setting.
-With `BUILDABLE_MIS: True`, for GEMM types with a list in [`mi_lists/`](mi_lists/)`<arch>/<GEMM name>.yaml`,
-MI Designer loads its candidate MIs from the list instead of enumerating all tiling-rule MIs. DepthU remains
-a normal fork axis; only unbuildable MIs are filtered out. Subtile kernels are not covered and keep every
-candidate. Lists are generated with StreamK off (observed superset of StreamK-on) and are opt-in by default
-(`BUILDABLE_MIS: False`). With the option on and no list present, MI Designer falls back to full enumeration
-and logs the exact `generate_buildable_mis.py` command.
+When `BUILDABLE_MIS: True` and `mi_lists/<arch>/<GEMM name>.yaml` exists, MI Designer
+keeps only the listed MIs from its ordinary candidate pool. DepthU remains a normal fork
+axis. These lists are based on a bounded CPU probe of the generic space with StreamK off;
+an exclusion is not proof that no setting can build the MI. Subtile kernels are not covered
+and keep every candidate. The option defaults to `False`. If the requested list is missing,
+unreadable, or incompatible, MI Designer logs a diagnostic and uses its ordinary candidate pool.
 
 ```bash
 BUILDABLE_MIS=1 geko --tune --inline 4096 4096 1 4096 B B S T N --arch gfx950 --devices 0

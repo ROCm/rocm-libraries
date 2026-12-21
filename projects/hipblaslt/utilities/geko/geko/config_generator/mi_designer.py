@@ -13,16 +13,23 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import sys
 
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from geko.config_generator.constants import *
-from geko.config_generator.shared_utils import ForkParameter, GroupDimension
+from geko.config_generator.constants import (
+    GRANTHRESHOLD,
+    MAX_GSU_WORKSPACE_SIZE,
+    ROUND1,
+    ROUND2,
+    ROUND3,
+    MinKGSU,
+    computeDataTypeSize,
+)
 from geko.config_generator.mi_candidates import allowable_mfmas, get_candidate_mis, smallest_mfma_dims
+from geko.config_generator.shared_utils import ForkParameter, GroupDimension
 
 
 
@@ -150,9 +157,8 @@ class MIDesign:
       return MFMAParameters(MT0, MT1, TT0, TT1, WG0, WG1, MI.MIBlockM)
 
   def load_candidate_mfmas(self) -> Tuple[List[MFMA], int, int]:
-      """Candidate MatrixInstructions for the active GEMM type and ARCH (mi_candidates.get_candidate_mis): with
-      BUILDABLE_MIS on and a list for this GEMM type, the MIs TensileLite can build within the generic (GA)
-      ranges, else every MI geko's tiling rules allow.
+      """Candidate MatrixInstructions for the active GEMM type and ARCH: with BUILDABLE_MIS on,
+      restrict the ordinary candidate pool to the buildable-MI list when one applies.
 
       Returns:
           (candidate_mfmas, smallest_M_in_MFMA, smallest_N_in_MFMA). The smallest
