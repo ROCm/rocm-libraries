@@ -410,6 +410,10 @@ The workflow for using fields is as follows:
 
       Note that the lower coordinate is inclusive (contained within the brick) and
       the upper coordinate is exclusive (the first index past the end of the brick).
+      On every axis, the upper coordinate must be strictly greater than the lower
+      coordinate. :cpp:func:`rocfft_brick_create` returns
+      ``rocfft_status_invalid_arg_value`` if the upper coordinate is equal to
+      (an empty brick) or less than the lower coordinate on any axis.
 
       Specify the device on which the brick resides, along
       with the strides of the brick in device memory.

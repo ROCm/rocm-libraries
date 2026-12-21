@@ -5,6 +5,12 @@ Documentation for rocFFT is available at
 
 ## (Unreleased) rocFFT 1.0.43
 
+### Changed
+
+* `rocfft_brick_create` now rejects empty bricks (where the lower and upper coordinates are equal on any axis)
+  and returns `rocfft_status_invalid_arg_value`.  Bricks whose upper coordinate is less than the lower coordinate
+  on any axis now also return `rocfft_status_invalid_arg_value` instead of `rocfft_status_failure`.
+
 ### Optimized
 
 * Improved performance on devices with at least 320KiB of LDS for some lengths of large 1D FFTs.
