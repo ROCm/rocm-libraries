@@ -39,11 +39,18 @@ from rocisa.functions import (isStinkyTofuTarget, scalarEvenSplitCount, scalarEv
                               scalarStaticIsEdgeTileFromOffsetUInt31, scalarStaticIsEdgeTileUInt31,
                               scalarStaticPaddedOffset, scalarStaticQueueSelect,
                               scalarStaticRemainderUInt32, scalarUInt32DivideAndRemainder,
-                              vectorStaticAlignDown, vectorStaticDivide)
+                              scalarUInt24DivideAndRemainder, vectorStaticAlignDown,
+                              vectorStaticDivide)
 from rocisa.instruction import (SAddCU32, SAddU32, SAndB32, SCMovB32, SCSelectB32, SCmpGtU32,
                                 SCmpLtU32, SLShiftLeftB32, SLShiftRightB32, SMovB32, SMovB64,
                                 SMulI32, SSubU32, VAddU32, VLShiftRightB32, VMovB32, VMulLOU32)
 from rocisa.register import RegisterPool
+from rocisa.instruction import SAbsI32, SCmpGeI32, SCmpGtI32
+from tensilelite.Common import clusterEnabled
+from tensilelite.ExecutionPolicy import isPersistent
+from tensilelite.Components.WorkGroupMappingAlgos import (ClusterAIDRemap, DefaultWGM, clusterRemapEnabled,
+                                                          decodeWGM, hoistsWGMReciprocals,
+                                                          persistentClusterAIDRemap, wgmReciprocals)
 from tensilelite.Common import log2
 from tensilelite.Common.MxScaleLayout import mxSegmentSplit
 from tensilelite.Components import TDMSplit as _tdm_split
@@ -3349,3 +3356,347 @@ def test_a3_decode_on_gfx1250(ulp):
                                 "sGSU": gsuIn | 0x8000}, rcp=_rcp_of_f32(ulp))
                 assert (out["sWorkGroup0"], out["sWorkGroup1"], out["sWorkGroup2"]) == \
                     _decode_today(idx, nwg0, nwg1, gsu, ulp), (idx, nwg0, nwg1, gsu)
+
+
+# A4 emitted: WorkGroupMappingAlgos.DefaultWGM per tile, with wgmReciprocals once before the
+# persistent loop. _default_wgm_today is DefaultWGM before the hoist, verbatim: today's
+# per-tile mapping (udiv32 three times on persistent kernels) and today's text everywhere.
+def _default_wgm_today(writer, kernel, sgprWGM, wg0="WorkGroup0", wg1="WorkGroup1"):
+    """Remap the tile coordinates in wg0/wg1 in place.
+
+    ReuseAcrossPersistent passes scratch registers to learn which M-tile a tile
+    it has not claimed yet will read; everyone else remaps WorkGroup0/1.
+    """
+    module = Module("graWGMCalc")
+    module.addComment0("WGM Calculation")
+
+    if clusterEnabled(kernel["ClusterDim"]):
+      # The WG-unit WGM below never runs in a cluster kernel: the cluster remap already ordered the work-groups,
+      # and only ClusterAIDRemap applies WGM, in cluster units, with tmpWGM (the decoded, signed WGM) as the band
+      # height. So emit just that, and nothing when ClusterAIDRemap is off.
+      if clusterRemapEnabled(kernel) or persistentClusterAIDRemap(kernel):
+        tmpWGM = writer.sgprPool.checkOut(1, tag="DefaultWGM_tmpWGM")
+        module.add(decodeWGM(kernel, tmpWGM, sgprWGM))
+        module.add(ClusterAIDRemap(writer, kernel, tmpWGM, sgprWGM))
+        writer.sgprPool.checkIn(tmpWGM)
+      return module
+
+    # We allocate a temp sgpr and keep sgpr[WGM] untouched.
+    tmpWGM = writer.sgprPool.checkOut(1, tag="DefaultWGM_tmpWGM")
+    module.add(decodeWGM(kernel, tmpWGM, sgprWGM))
+
+    wgmLabel         = Label(label=writer.labels.getNameInc("WGM"), comment="")
+    wgmLabelPositive = Label(label=writer.labels.getNameInc("WGMPositive"), comment="")
+
+    module.add(SCmpGtI32(src0=sgpr(tmpWGM), src1=1, comment="WGM > 1 ?"))
+    module.add(SCBranchSCC1(labelName=wgmLabelPositive.getLabelName(), comment="branch if WGM > 1"))
+    # Persistent kernels decode a tile every iteration: use the EXEC-free divide
+    # (TileDecode.udiv32), which also returns the remainder directly.
+    exact = isPersistent(kernel)
+    with writer.allocTmpSgprList(nums=[2,1,1], tag="DefaultWGM_tmpSgprInfoList") as tmpSgprInfoList:
+        wgmDivisor = tmpSgprInfoList[0].idx
+        wgmDivisor2 = tmpSgprInfoList[0].idx + 1
+        blockId2 = tmpSgprInfoList[1].idx
+        wgSerial2 = tmpSgprInfoList[2].idx
+        wgmDivisorMagicNumber = tmpSgprInfoList[0].idx + 1
+        wgmAbs = tmpWGM
+        tmpVgpr = writer.vgprPool.checkOut(2, "udiv32") if exact else writer.vgprPool.checkOutAligned(4, 2, "div")
+        tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
+
+        # TODO: Unify this when sgpr is enough
+        for wgmType in [True, False]: # Negative/Positive
+            if wgmType:
+                workgroupFirst = wg1
+                workgroupSecond = wg0
+                numWorkgroupsFirst = "NumWorkGroups1"
+                numWorkgroupsSecond = "NumWorkGroups0"
+            else:
+                workgroupFirst = wg0
+                workgroupSecond = wg1
+                numWorkgroupsFirst = "NumWorkGroups0"
+                numWorkgroupsSecond = "NumWorkGroups1"
+
+            if not wgmType:
+                module.add(wgmLabelPositive)
+                module.add(SMovB32(dst=sgpr(wgmAbs), src=sgpr(tmpWGM), comment="WGM"))
+            else:
+                module.add(SCmpGeI32(src0=sgpr(tmpWGM), src1=0, comment="WGM >= 0 ?"))
+                module.add(SCBranchSCC1(labelName=wgmLabel.getLabelName(), comment="branch if WGM >= 0"))
+                module.add(SAbsI32(dst=sgpr(wgmAbs), src=sgpr(tmpWGM), comment="abs(WGM)"))
+            if exact:
+                # Scratch: the divisor pair is not live yet.
+                module.add(udiv32(blockId2, wgSerial2, workgroupSecond, wgmAbs, tmpVgpr, wgmDivisor, comment="blockId = %s / WGM" % workgroupSecond))
+            else:
+                # note this overwrites blockId2+1
+                module.add(scalarUInt24DivideAndRemainder(qReg=blockId2, dReg=workgroupSecond, divReg=wgmAbs, rReg=wgSerial2, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+                module.add(SMulI32(dst=sgpr(wgSerial2), src0=sgpr(blockId2), src1=sgpr(wgmAbs), comment="quotient * non-magic divisor"))
+                module.add(SSubU32(dst=sgpr(wgSerial2), src0=sgpr(workgroupSecond), src1=sgpr(wgSerial2), comment="%s=remainder"%workgroupSecond))
+            module.add(SMulI32(dst=sgpr(wgSerial2), src0=sgpr(wgSerial2), src1=sgpr(numWorkgroupsFirst), comment="(wg1 %% WGM)*%s"%numWorkgroupsFirst))
+            module.add(SAddU32(dst=sgpr(wgSerial2), src0=sgpr(wgSerial2), src1=sgpr(workgroupFirst), comment="wgSerial = wg0 + (wg1 %% WGM)*%s"%numWorkgroupsFirst))
+
+            if exact:
+                # Scratch: wgSerial already holds the first coordinate, which is rewritten below.
+                module.add(udiv32(wgmDivisor, wgmDivisorMagicNumber, numWorkgroupsSecond, wgmAbs, tmpVgpr, workgroupFirst, comment="numFullBlocks = %s / WGM" % numWorkgroupsSecond))
+            else:
+                module.add(scalarUInt24DivideAndRemainder(qReg=wgmDivisor, dReg=numWorkgroupsSecond, divReg=wgmAbs, rReg=wgSerial2, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+                module.add(SMulI32(dst=sgpr(wgmDivisor2), src0=sgpr(wgmAbs), src1=sgpr(wgmDivisor), comment="quotient * non-magic divisor"))
+                module.add(SSubU32(dst=sgpr(wgmDivisorMagicNumber), src0=sgpr(numWorkgroupsSecond), src1=sgpr(wgmDivisor2), comment="%s=remainder"%numWorkgroupsSecond))
+            module.add(SCmpEQU32(src0=sgpr(wgmDivisorMagicNumber), src1=0, comment="remainder == 0 ?"))
+            module.add(SCMovB32(dst=sgpr(wgmDivisorMagicNumber), src=sgpr(wgmAbs), comment="remainder = WGM if remainder == 0"))
+
+            module.add(SCmpGeU32(src0=sgpr(blockId2), src1=sgpr(wgmDivisor), comment="blockId >= numFullBlocks ?"))
+            module.add(SCSelectB32(dst=sgpr(wgmDivisor), src0=sgpr(wgmDivisorMagicNumber), src1=sgpr(wgmAbs)))
+
+            # For WGM >= 1
+            # WorkGroup0 = wgSerial2 / wgmDivisor
+            # WorkGroup1 = wgSerial2 - (wgmDivisor * WorkGroup0)
+            if exact:
+                # Scratch: the short-band size was folded into the divisor.
+                module.add(udiv32(workgroupFirst, workgroupSecond, wgSerial2, wgmDivisor, tmpVgpr, wgmDivisorMagicNumber, comment="%s = wgSerial / divisor" % workgroupFirst))
+            else:
+                module.add(scalarUInt24DivideAndRemainder(qReg=workgroupFirst, dReg=wgSerial2, divReg=wgmDivisor, rReg=workgroupSecond, tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=True))
+                module.add(SMulI32(dst=sgpr(workgroupSecond), src0=sgpr(workgroupFirst), src1=sgpr(wgmDivisor), comment="quotient * non-magic divisor"))
+                module.add(SSubU32(dst=sgpr(workgroupSecond), src0=sgpr(wgSerial2), src1=sgpr(workgroupSecond), comment="%s=remainder"%workgroupSecond))
+            module.add(SMulI32(dst=sgpr(blockId2), src0=sgpr(blockId2), src1=sgpr(wgmAbs), comment="blockId * WGM"))
+            module.add(SAddU32(dst=sgpr(workgroupSecond), src0=sgpr(workgroupSecond), src1=sgpr(blockId2), comment="wg1 += blockId * WGM"))
+            if wgmType:
+                module.add(SBranch(wgmLabel.getLabelName()))
+
+    module.add(wgmLabel)
+
+    writer.sgprPool.checkIn(tmpWGM)
+    tmpVgprRes = None
+    writer.vgprPool.checkIn(tmpVgpr)
+
+    return module
+
+
+class _WgmWriter:
+    """What DefaultWGM and wgmReciprocals read of the writer: labels and the register pools."""
+    def __init__(self, start=60):
+        from rocisa.label import LabelManager
+        self.labels = LabelManager()
+        self.vgprPool = RegisterPool(0, RegisterType.Vgpr, defaultPreventOverflow=False)
+        self.sgprPool = RegisterPool(0, RegisterType.Sgpr, defaultPreventOverflow=False)
+        self.sgprPool.add(start, 40, "test")
+        self.states = types.SimpleNamespace(WGMTransformLevels=-1)
+
+    @contextmanager
+    def allocTmpSgprList(self, nums, alignments=None, tag=""):
+        idx = [self.sgprPool.checkOut(n, tag) for n in nums]
+        yield [types.SimpleNamespace(idx=i, size=n) for i, n in zip(idx, nums)]
+        for i in idx:
+            self.sgprPool.checkIn(i)
+
+    @contextmanager
+    def allocTmpSgpr(self, num, alignment=None, tag=""):
+        idx = self.sgprPool.checkOut(num, tag)
+        yield types.SimpleNamespace(idx=idx, size=num)
+        self.sgprPool.checkIn(idx)
+
+
+def _wgm_kernel(strategy="StreamK", xcc=1, cluster=(1, 1), sfc=()):
+    return {"TileProcessingStrategy": strategy, "WorkAssignment": "StaticGrid",
+            "WorkGroupMappingXCC": xcc, "ClusterDim": list(cluster), "WavefrontSize": 32,
+            "SpaceFillingAlgo": list(sfc), "PrefetchAcrossPersistent": 0}
+
+
+def _wgm_field(wgm, xcc, high):
+    """s[sgprWGM] holding wgm, with other bits set to high (the WGMXCC fields)."""
+    if xcc == -1:
+        return (wgm & 0x3FF) | (high << 10 & M32)
+    return (wgm & 0xFFFF) | (high << 16 & M32)
+
+
+def _wgm_ref(wg0, wg1, nwg0, nwg1, wgm):
+    """DefaultWGM in exact math: bands of W = abs(WGM) along wg1 (WGM > 1) or wg0 (WGM < 0)."""
+    if 0 <= wgm <= 1:
+        return wg0, wg1
+    first, second, nf, ns = (wg0, wg1, nwg0, nwg1) if wgm > 1 else (wg1, wg0, nwg1, nwg0)
+    w = abs(wgm)
+    block, r0 = divmod(second, w)
+    serial = add(mul(r0, nf), first)
+    nfull, rem = divmod(ns, w)
+    div = (rem or w) if block >= nfull else w
+    q, r = divmod(serial, div)
+    first, second = q, add(r, mul(block, w))
+    return (first, second) if wgm > 1 else (second, first)
+
+
+@_cached
+def _wgm_progs(xcc, wg0="WorkGroup0", wg1="WorkGroup1"):
+    """(today's per-tile mapping, the setup, the per-tile mapping after it), as programs."""
+    _target(NEW)
+    kernel = _wgm_kernel(xcc=xcc)
+    today = _default_wgm_today(_WgmWriter(), kernel, "WGM", wg0, wg1)
+    w = _WgmWriter()
+    return Program(today), Program(wgmReciprocals(w, kernel)), Program(DefaultWGM(w, kernel, "WGM", wg0, wg1))
+
+
+def _wgm_both(xcc, wgm, high, nwg0, nwg1, tiles, ulp):
+    """Runs today's and the hoisted mapping on every tile; returns their (wg0, wg1) lists."""
+    today, setup, now = _wgm_progs(xcc)
+    rcp = _rcp_of_f32(ulp)
+    regs = {"sWGM": _wgm_field(wgm, xcc, high), "sNumWorkGroups0": nwg0, "sNumWorkGroups1": nwg1}
+    once = setup.run(regs, rcp=rcp)
+    out = []
+    for wg0, wg1 in tiles:
+        a = today.run(dict(regs, sWorkGroup0=wg0, sWorkGroup1=wg1), rcp=rcp)
+        b = now.run(dict(once, sWorkGroup0=wg0, sWorkGroup1=wg1), rcp=rcp)
+        out.append(((a["sWorkGroup0"], a["sWorkGroup1"]), (b["sWorkGroup0"], b["sWorkGroup1"])))
+    return out
+
+
+@pytest.mark.parametrize("ulp", [-1, 0, 1])
+@pytest.mark.parametrize("xcc", [1, -1])
+def test_a4_emitted_wgm_matches_today_small_grids(xcc, ulp):
+    """Setup once plus the hoisted per-tile mapping give today's (wg0, wg1) for every tile of
+    small grids, both WGM signs, WGM 0 and 1, short and full last bands (n % W == 0)."""
+    rng = random.Random(42 + ulp + 3 * xcc)
+    full = short = 0
+    for wgm in list(range(-9, 10)) + [-40, 33]:
+        for nwg0 in (1, 2, 3, 5, 7, 8, 13):
+            for nwg1 in (1, 3, 8, 9):
+                tiles = [(a, b) for a in range(nwg0) for b in range(nwg1)]
+                ns = nwg1 if wgm > 1 else nwg0
+                if abs(wgm) > 1:
+                    full += ns % abs(wgm) == 0
+                    short += ns % abs(wgm) != 0
+                for (a, b), t in zip(_wgm_both(xcc, wgm, rng.getrandbits(22), nwg0, nwg1, tiles, ulp), tiles):
+                    assert a == b == _wgm_ref(t[0], t[1], nwg0, nwg1, wgm), (wgm, nwg0, nwg1, t)
+    assert full > 20 and short > 100
+
+
+@pytest.mark.parametrize("ulp", [-1, 0, 1])
+def test_a4_emitted_wgm_matches_today_large(ulp):
+    """W across the field (1..32768, 1..512 with WorkGroupMappingXCC == -1), large grids and any
+    u32 grid, tiles at the edges of the last band and at random inside the grid."""
+    rng = random.Random(50 + ulp)
+    for i in range(300):
+        xcc = -1 if i % 3 == 0 else 1
+        top = 512 if xcc == -1 else 32768
+        w = (1, 2, top, top - 1)[i % 4] if i < 8 else rng.randrange(1, top + 1)
+        wgm = -w if i % 2 or w in (1, top) else w  # the field holds -top..top-1
+        if i < 200:
+            nwg0, nwg1 = rng.randrange(1, 1 << 16), rng.randrange(1, 1 << 16)
+        else:
+            nwg0, nwg1 = rng.randrange(1, 1 << 32), rng.randrange(1, 1 << 32)
+        ns = nwg1 if wgm > 1 else nwg0
+        last = (ns // w) * w
+        edge = {s for s in (last, ns - 1, last - 1, last + w - 1) if 0 <= s < ns}
+        tiles = {(0, 0), (nwg0 - 1, nwg1 - 1), (rng.randrange(nwg0), rng.randrange(nwg1))}
+        tiles |= {((s, rng.randrange(nwg1)) if wgm < 0 else (rng.randrange(nwg0), s)) for s in edge}
+        tiles = sorted(tiles)
+        for (a, b), t in zip(_wgm_both(xcc, wgm, rng.getrandbits(22), nwg0, nwg1, tiles, ulp), tiles):
+            assert a == b == _wgm_ref(t[0], t[1], nwg0, nwg1, wgm), (xcc, wgm, nwg0, nwg1, t)
+
+
+def test_a4_emitted_wgm_scratch_coordinates():
+    """ReuseAcrossPersistent's peek remaps scratch SGPRs, not WorkGroup0/1."""
+    today, setup, now = _wgm_progs(1, 90, 91)
+    for wgm in (-3, 4):
+        regs = {"sWGM": wgm & 0xFFFF, "sNumWorkGroups0": 7, "sNumWorkGroups1": 10}
+        once = setup.run(regs)
+        for t in [(a, b) for a in range(7) for b in range(10)]:
+            a = today.run(dict(regs, s90=t[0], s91=t[1]))
+            b = now.run(dict(once, s90=t[0], s91=t[1]))
+            assert (a["s90"], a["s91"]) == (b["s90"], b["s91"]) == _wgm_ref(t[0], t[1], 7, 10, wgm)
+
+
+def test_a4_emitted_wgm_shape():
+    """Per tile: no reciprocal, no VGPR, no EXEC write, 26 instructions a branch; once: two
+    reciprocals, skipped for WGM 0 and 1, which then read neither reciprocal."""
+    _target(NEW)
+    kernel = _wgm_kernel()
+    w = _WgmWriter()
+    setup = wgmReciprocals(w, kernel)
+    vgprs = w.vgprPool.size()
+    per = DefaultWGM(w, kernel, "WGM")
+    assert w.vgprPool.size() == vgprs
+    lines = [l.split("//")[0].strip() for l in str(per).splitlines()]
+    lines = [l for l in lines if l and not l.startswith("/*")]
+    assert not [l for l in lines if l.startswith("v_") or "exec" in l]
+    neg = lines[lines.index("s_abs_i32 s60, s60") + 1:lines.index("s_branch label_WGM")]
+    pos = lines[lines.index("label_WGMPositive:") + 2:lines.index("label_WGM:")]
+    assert len(neg) == len(pos) == 26
+    assert str(setup).count("v_rcp_iflag_f32") == 2
+    once = Program(setup)
+    for wgm in (0, 1):
+        regs = once.run({"sWGM": wgm, "sNumWorkGroups0": 5, "sNumWorkGroups1": 6})
+        assert "sWGMReciprocal" not in regs and "sWGMLastBandReciprocal" not in regs
+        out = Program(per).run(dict(regs, sWorkGroup0=3, sWorkGroup1=4))
+        assert (out["sWorkGroup0"], out["sWorkGroup1"]) == (3, 4)
+
+
+def test_a4_bands_need_the_tile_in_the_grid():
+    """The band height is min(W, rows left from the band start): that needs wg < nwg along the
+    bands, which every caller's tile decode gives (a remainder of nwg0 and of nwg0 * nwg1).
+    Outside the grid today's and the hoisted mapping may differ."""
+    today, setup, now = _wgm_progs(1)
+    regs = {"sWGM": 4, "sNumWorkGroups0": 3, "sNumWorkGroups1": 8}  # two full bands
+    once = setup.run(regs)
+    a = today.run(dict(regs, sWorkGroup0=1, sWorkGroup1=9))
+    b = now.run(dict(once, sWorkGroup0=1, sWorkGroup1=9))
+    assert (a["sWorkGroup0"], a["sWorkGroup1"]) != (b["sWorkGroup0"], b["sWorkGroup1"])
+
+
+def test_a4_hoist_targets():
+    """Persistent kernels on gfx1250 without clusters or SpaceFillingAlgo; nothing elsewhere."""
+    _target(NEW)
+    assert hoistsWGMReciprocals(_wgm_kernel("StreamK"))
+    assert hoistsWGMReciprocals(_wgm_kernel("DataParallel", xcc=-1))
+    assert not hoistsWGMReciprocals(_wgm_kernel("None"))
+    assert not hoistsWGMReciprocals(_wgm_kernel(cluster=(2, 1)))
+    assert not hoistsWGMReciprocals(_wgm_kernel(sfc=["Hilbert"]))
+    for isa in _OLD_ISAS:
+        _target(isa)
+        assert not hoistsWGMReciprocals(_wgm_kernel("StreamK"))
+        assert not hoistsWGMReciprocals(_wgm_kernel("DataParallel"))
+
+
+# Today's text: persistent (udiv32) and not (rocisa divide), WorkGroupMapping layouts, the
+# coordinates of graWorkGroup and of the ReuseAcrossPersistent peek. SGPRs from s40, below the
+# 64 the s_delay_alu pass is given.
+_WGM_TEXT_CASES = [(s, x, wg) for s in ("None", "StreamK", "DataParallel") for x in (1, -1)
+                   for wg in (("WorkGroup0", "WorkGroup1"), (54, 55))]
+
+
+def _wgm_site(fn, case):
+    strategy, xcc, (wg0, wg1) = case
+    def build(module):
+        w = _WgmWriter(40)
+        module.add(fn(w, _wgm_kernel(strategy, xcc), "WGM", wg0, wg1))
+        return w
+    return build
+
+
+def _text(module):
+    """The text from a known VGPR bank state: gfx1250 prints s_set_vgpr_msb where it changes."""
+    rocIsa.getInstance().setVgprMsb(-1)
+    return str(module)
+
+
+@pytest.mark.parametrize("isa", _OLD_ISAS + [NEW])
+def test_a4_default_wgm_text_unchanged(isa):
+    """Old targets print today's DefaultWGM for every kernel, gfx1250 for kernels that are not
+    persistent: same text and nesting, and the same registers left in the pools."""
+    _target(isa)
+    for case in _WGM_TEXT_CASES:
+        if isa == NEW and case[0] != "None":
+            continue
+        today, now = Module("site"), Module("site")
+        wt, wn = _wgm_site(_default_wgm_today, case)(today), _wgm_site(DefaultWGM, case)(now)
+        assert _text(now) == _text(today), case
+        assert _item_types(now) == _item_types(today), case
+        assert (wn.sgprPool.size(), wn.vgprPool.size()) == (wt.sgprPool.size(), wt.vgprPool.size())
+
+
+_WGM_FRAME = ([("s", n) for n in ("WGM", "WorkGroup0", "WorkGroup1", "NumWorkGroups0", "NumWorkGroups1")],
+              lambda: [SMovB32(dst=sgpr("WorkGroup0"), src=3), SMovB32(dst=sgpr("WorkGroup1"), src=4)],
+              lambda: [SAddU32(dst=sgpr(10), src0=sgpr("WorkGroup0"), src1=sgpr("WorkGroup1"))])
+
+
+@pytest.mark.parametrize("isa", _DELAY_ISAS)
+def test_a4_default_wgm_delay_alu_unchanged(isa):
+    _check_delay_alu(isa, _WGM_FRAME, lambda m, c: _wgm_site(_default_wgm_today, c)(m),
+                     lambda m, c: _wgm_site(DefaultWGM, c)(m), _WGM_TEXT_CASES)

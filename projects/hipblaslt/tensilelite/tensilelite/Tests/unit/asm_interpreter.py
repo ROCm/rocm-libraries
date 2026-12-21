@@ -6,9 +6,11 @@ Registers hold u32 bit patterns, keyed by operand text with named registers shor
 (``s[sgprQ]`` -> ``sQ``, ``v[vgprX]`` -> ``vX``); a pair ``s[4:5]`` is s4 (low) and s5; SCC is
 the key ``scc``. Reading an unset
 register or SCC, or an opcode that is not modelled here, raises, so nothing passes by
-being skipped. SCC follows the ISA: carry or borrow for add/sub, result != 0 for shifts
-and logic, S0 < S1 for s_min_u32, the compare for s_cmp; multiplies and moves keep it.
-s_branch and s_cbranch_scc0/1 jump to a label of the same text; any other target raises.
+being skipped. SCC follows the ISA: carry or borrow for add/sub, result != 0 for shifts,
+logic and s_abs_i32, S0 < S1 for s_min_u32, the compare for s_cmp; multiplies, moves and
+s_sext_i32_i16 keep it. s_branch and s_cbranch_scc0/1 jump to a label of the same text;
+any other target raises, and so does a run that has not ended after 100000 instructions.
+s_nop 0 and s_set_vgpr_msb 0 do nothing here.
 """
 
 import math
@@ -39,6 +41,10 @@ def _nz(v):
     return v, v != 0
 
 
+def _i32(a):
+    return a - (1 << 32) if a & 0x80000000 else a
+
+
 def rcp_rounded(x):
     """v_rcp_iflag_f32 as a correctly rounded reciprocal."""
     return math.inf if x == 0 else 1.0 / x
@@ -57,6 +63,9 @@ _OPS = {
     "s_lshr_b32": (2, True, False, lambda a, b: _nz(a >> (b & 31))),
     "s_and_b32": (2, True, False, lambda a, b: _nz(a & b)),
     "s_or_b32": (2, True, False, lambda a, b: _nz(a | b)),
+    "s_xor_b32": (2, True, False, lambda a, b: _nz(a ^ b)),
+    "s_abs_i32": (1, True, False, lambda a: _nz(abs(_i32(a)) & M32)),
+    "s_sext_i32_i16": (1, True, False, lambda a: ((a & 0xFFFF) - ((a & 0x8000) << 1) & M32, KEEP)),
     "s_min_u32": (2, True, False, lambda a, b: (min(a, b), a < b)),
     "s_lshr_b64": (2, True, False, lambda a, b: (a >> (b & 63), a >> (b & 63) != 0)),
     "s_cselect_b32": (2, True, True, lambda a, b, c: (a if c else b, KEEP)),
@@ -68,6 +77,9 @@ _OPS = {
     "s_cmp_le_u32": (2, False, False, lambda a, b: (None, a <= b)),
     "s_cmp_gt_u32": (2, False, False, lambda a, b: (None, a > b)),
     "s_cmp_ge_u32": (2, False, False, lambda a, b: (None, a >= b)),
+    "s_cmp_lt_i32": (2, False, False, lambda a, b: (None, _i32(a) < _i32(b))),
+    "s_cmp_gt_i32": (2, False, False, lambda a, b: (None, _i32(a) > _i32(b))),
+    "s_cmp_ge_i32": (2, False, False, lambda a, b: (None, _i32(a) >= _i32(b))),
     "v_mov_b32": (1, True, False, lambda a: (a, KEEP)),
     "v_readfirstlane_b32": (1, True, False, lambda a: (a, KEEP)),
     "v_and_b32": (2, True, False, lambda a, b: (a & b, KEEP)),
@@ -83,6 +95,8 @@ _OPS = {
 _BRANCHES = {"s_branch": None, "s_cbranch_scc0": 0, "s_cbranch_scc1": 1}
 # no effect on what is modelled: VGPR bank 0 (gfx1250 prints it in front of VALU code), a nop
 _NO_OPS = {"s_set_vgpr_msb 0", "s_nop 0"}
+# a run that has not ended after this many instructions raises
+_MAX_STEPS = 100000
 
 _NAMED = re.compile(r"([sv])\[(?:sgpr|vgpr)(\w+)\]")
 _PAIR = re.compile(r"s\[(\d+):(\d+)\]")
@@ -130,7 +144,7 @@ class Program:
                 continue
             op, _, rest = line.partition(" ")
             if op in _BRANCHES:
-                self.insts.append((op, rest.strip(), None, None, None))
+                self.insts.append((op, rest.strip(), None, None, None))  # the target in dst
                 continue
             if op not in _OPS:
                 raise NotImplementedError("not modelled: " + line)
@@ -145,6 +159,7 @@ class Program:
                 raise ValueError("branch out of the text: %s %s" % (op, target))
 
     def __len__(self):
+        """The instructions, branches included, no-ops not."""
         return len(self.insts)
 
     def opcodes(self):
@@ -154,7 +169,9 @@ class Program:
         """A copy of ``regs`` after the run; ``rcp`` maps an f32 to its v_rcp_iflag_f32 value."""
         regs = dict(regs)
         pc = 0
-        while pc < len(self.insts):
+        for _ in range(_MAX_STEPS):
+            if pc == len(self.insts):
+                return regs
             op, dst, operands, reads_scc, fn = self.insts[pc]
             pc += 1
             if op in _BRANCHES:
@@ -175,4 +192,4 @@ class Program:
                 _write(regs, dst, value)
             if scc is not KEEP:
                 regs["scc"] = int(scc)
-        return regs
+        raise RuntimeError("no exit after %d instructions" % _MAX_STEPS)

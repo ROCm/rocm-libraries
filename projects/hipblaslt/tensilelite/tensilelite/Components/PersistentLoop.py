@@ -498,9 +498,16 @@ class PersistentLoop(Component):
         assert(0)
 
     def initialize(self, writer, kernel):
+        from .WorkGroupMappingAlgos import hoistsWGMReciprocals, wgmReciprocals
         processing = Component.TileProcessingStrategy.find(writer)
         writer.states.currentTileWork = processing.tileWork(kernel)
-        return Component.WorkAssignment.find(writer).initialize(writer, kernel, processing)
+        if not hoistsWGMReciprocals(kernel):
+            return Component.WorkAssignment.find(writer).initialize(writer, kernel, processing)
+        # Loop invariants first: every way into the loop passes here.
+        module = Module("Persistent loop invariants")
+        module.add(wgmReciprocals(writer, kernel))
+        module.add(Component.WorkAssignment.find(writer).initialize(writer, kernel, processing))
+        return module
 
     def activateReservedOrAcquire(self, writer, kernel, tPA, tPB):
         processing = Component.TileProcessingStrategy.find(writer)
