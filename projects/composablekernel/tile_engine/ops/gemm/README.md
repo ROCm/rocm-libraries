@@ -732,7 +732,7 @@ python gemm_full_benchmark.py $RUN --pairs calibration-pairs.json \
     --devices 0, --workers 16 --verify --build-timeout 1200
 ```
 
-`trials_per_problem` 100 is not exhaustive (the TDM selections have 459 to 1618
+`trials_per_problem` 100 is not exhaustive (the TDM selections have 1836 to 5920
 candidates per problem). The exhaustive reference for a search is a plain run
 of the same config, `--pipelines` and problems with `--verify`, or `--pairs` with a
 `--list-pairs` file to split it into one problem per run; it builds and

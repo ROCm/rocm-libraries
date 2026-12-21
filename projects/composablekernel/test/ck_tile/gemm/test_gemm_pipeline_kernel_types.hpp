@@ -400,13 +400,13 @@ using Waves1x1 = ck_tile::sequence<1, 1, 1>;
 
 // Rings other than the default <4, 3>, and the single-wave block. Compiled in their own TU.
 using KernelTypesCompTDMRunAheadPolicyWmma = ::testing::Types<
-    // The benchmarked winner's ring, at the production tile and at a cheap one.
+    // A three-slot ring running two steps ahead (the most it can: RunAhead = NumSlots - 1), at a 256x256x64 tile and a 64x64x32 one.
     std::tuple<    Row,     Col,     Row,       BF16,      BF16,        F32,       BF16,       I256,        I256,         I64,        I16,        I16, Intrawave, CompTDMRunAheadRing<3, 2>>,
     std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<3, 2>>,
     // The smallest ring: two slots, every retire drains, a slot is reused every other step;
     // persistent, so the ring restarts at slot 0 on each of a workgroup's tiles.
     std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<2, 1>, Persistent>,
-    // The benchmarked winner's ring, persistent: the ring restarts on each tile.
+    // Ring<3, 2>, persistent: the ring restarts at slot 0 on each of a workgroup's tiles.
     std::tuple<    Row,     Col,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<3, 2>, Persistent>,
     // RunAhead 1 with idle slots: the retire count is always 0. Non-persistent and persistent.
     std::tuple<    Col,     Row,     Row,       F16,       F16,         F32,       F16,        I64,         I64,          I32,        I16,        I16, Intrawave, CompTDMRunAheadRing<4, 1>>,

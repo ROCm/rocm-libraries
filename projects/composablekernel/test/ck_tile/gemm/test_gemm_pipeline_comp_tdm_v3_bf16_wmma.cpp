@@ -4,7 +4,7 @@
 // comp_tdm_v3 bf16 gtest, short shapes (SMOKE_TEST): one, two and three K tiles and 512x512x1024 in
 // every A/B layout; split-K: which k_batch the kernel accepts, and k_batch 2, 3 and 4 over a
 // partial last K tile; batched GEMM (V3BatchedConfigs, BatchedGemmKernel); and the persistent
-// kernel (V3PersistentConfigs).
+// kernel (V3PersistentConfigs, fp8 and bf16).
 // Instances (V3Bf16Configs), inputs and checks: test_gemm_pipeline_comp_tdm_v3_util.hpp.
 
 #include "test_gemm_pipeline_comp_tdm_v3_util.hpp"

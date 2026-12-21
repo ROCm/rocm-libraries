@@ -50,8 +50,9 @@ TYPED_TEST(TestCkTileGemmPipelineCompTDMProducerConsumerWmma, TdmEpilogueRejects
 
 // BatchedGemmKernel arms the producer/consumer named barriers: every batch has its own A, B and
 // C, and a batch boundary lies between two workgroups of one launch. On the persistent rows two
-// workgroups loop over every tile of every batch, so a batch boundary also lies between two work
-// items of one workgroup.
+// workgroups run the first call's 2 work items (one each) and loop over the second call's 30
+// (2 x 3 tiles x 5 batches), so a batch boundary also lies between two work items of one
+// workgroup.
 TYPED_TEST(TestCkTileGemmPipelineCompTDMProducerConsumerWmma, Batched)
 {
     constexpr auto M_Tile = TestFixture::M_Tile;

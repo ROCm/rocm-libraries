@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier: MIT
+
 #include "test_gemm_pipeline_kernel_types.hpp"
 #include "test_gemm_pipeline_wmma_base.hpp"
 #include "gtest/gtest.h"
@@ -17,10 +20,11 @@ TYPED_TEST_SUITE(TestCkTileGemmPipelineCompTDMWmma, KernelTypesCompTDMWmma);
 #undef TEST_SUITE_NAME
 
 // BatchedGemmKernel: every batch has its own A, B and C, in one launch. On the persistent rows two
-// workgroups loop over every tile of every batch. The batched kernel launches no clusters, so the
-// cluster rows do not apply. Packed types (pk_fp4) are left out: BatchedGemmKernel and
-// reference_batched_gemm_gpu both advance the A/B pointers by the batch stride in values, not in
-// packed elements, so every batch after the first reads the wrong data.
+// workgroups run the first call's 2 work items (one each) and loop over the second call's 30
+// (2 x 3 tiles x 5 batches). The batched kernel launches no clusters, so the cluster rows do not
+// apply. Packed types (pk_fp4) are left out: BatchedGemmKernel and reference_batched_gemm_gpu
+// both advance the A/B pointers by the batch stride in values, not in packed elements, so every
+// batch after the first reads the wrong data.
 TYPED_TEST(TestCkTileGemmPipelineCompTDMWmma, Batched)
 {
     using A = typename TestFixture::ADataType;
