@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include <miopen/pooling/solvers.hpp>
+#include "launchNd.hpp"
 
 #include <miopen/pooling/invoke_params.hpp>
 #include <miopen/datatype.hpp>
@@ -18,7 +19,7 @@ namespace solver {
 
 namespace pooling {
 
-bool PoolingBackwardNd::IsApplicable(const ExecutionContext&,
+bool PoolingBackwardNd::IsApplicable(const ExecutionContext& context,
                                      const miopen::pooling::ProblemDescription& problem) const
 {
     static const auto strict = TensorDescriptor::LayoutValidationMode::StrictDecreasingStrides;
@@ -41,16 +42,20 @@ bool PoolingBackwardNd::IsApplicable(const ExecutionContext&,
                    && problem.GetYDesc().IsPossibleLayout4D5D("NCHW", strict))     //
                   )                                                                //
            /// \todo This solver does not support workspace index mask mode yet.
-           && !(problem.GetPooling().GetMode() == miopenPoolingMax //
-                && problem.GetPooling().GetWorkspaceIndexMode() == miopenPoolingWorkspaceIndexMask);
+           &&
+           !(problem.GetPooling().GetMode() == miopenPoolingMax //
+             && problem.GetPooling().GetWorkspaceIndexMode() == miopenPoolingWorkspaceIndexMask) &&
+           FindPoolingNdConfig<PerformanceConfigPoolingNdBackward>(context, problem).has_value();
 }
 
 ConvSolution PoolingBackwardNd::GetSolution(const ExecutionContext& context,
                                             const miopen::pooling::ProblemDescription& problem,
                                             const PerformanceConfigPoolingNdBackward& config) const
 {
-    auto result = ConvSolution{miopenStatusSuccess};
-
+    const auto launch = GetPoolingNdLaunch(problem, config);
+    if(!launch)
+        return ConvSolution{miopenStatusNotImplemented};
+    auto result        = ConvSolution{miopenStatusSuccess};
     auto kernel        = KernelInfo{};
     kernel.kernel_file = "MIOpenPoolingBwdND.cpp";
     kernel.kernel_name = "mloPoolingND";
@@ -77,38 +82,26 @@ ConvSolution PoolingBackwardNd::GetSolution(const ExecutionContext& context,
                                           ? MLO_POOLING_OP_AVE
                                           : MLO_POOLING_OP_AVE_INCLUSIVE);
 
-    int pix_w_per_work = config.pix_w_per_work;
-    int pix_h_per_work = config.pix_h_per_work;
-    int pix_d_per_work = config.pix_d_per_work;
+    const int pix_w_per_work = config.pix_w_per_work;
+    const int pix_h_per_work = config.pix_h_per_work;
+    const int pix_d_per_work = config.pix_d_per_work;
 
-    int batch = top.GetLengths()[0];
-    int chal  = top.GetLengths()[1];
+    const auto batch = launch->batch;
+    const auto chal  = launch->chal;
 
     const bool is2d = (bot.GetNumDims() == 4);
 
-    int bot_d = is2d ? 1 : *(bot.GetLengths().rbegin() + 2);
-    int bot_h = *(bot.GetLengths().rbegin() + 1);
-    int bot_w = *(bot.GetLengths().rbegin());
+    const auto bot_d = launch->dim_d;
+    const auto bot_h = launch->dim_h;
+    const auto bot_w = launch->dim_w;
 
-    int pix_blk_w = std::max((bot_w + pix_w_per_work - 1) / pix_w_per_work, 1);
-    int pix_blk_h = std::max((bot_h + pix_h_per_work - 1) / pix_h_per_work, 1);
-    int pix_blk_d = std::max((bot_d + pix_d_per_work - 1) / pix_d_per_work, 1);
-
-    int max_activ_workitem = 65536;
-    int total_work         = batch * chal * pix_blk_w * pix_blk_h * pix_blk_d;
-    int activ_work         = std::min(total_work, max_activ_workitem);
-
-#if WORKAROUND_ISSUE_MIFIN_80
-    const std::size_t lcl_work = config.local_size;
-#else
-    const std::size_t wavesize = context.GetStream().GetWavefrontWidth();
-    const std::size_t lcl_work = wavesize;
-#endif
-    size_t grp_num = (activ_work + lcl_work - 1) / lcl_work;
-
-    auto strides = problem.GetPooling().strides;
-    auto lens    = problem.GetPooling().lens;
-    auto pads    = problem.GetPooling().pads;
+    constexpr auto max_activ_workitem = static_cast<int>(PoolingNdLaunch::max_activ_workitem);
+    const auto total_work             = launch->total_work;
+    const auto lcl_work               = launch->lcl_work;
+    const auto grp_num                = launch->grp_num;
+    auto strides                      = problem.GetPooling().strides;
+    auto lens                         = problem.GetPooling().lens;
+    auto pads                         = problem.GetPooling().pads;
 
     if(is2d)
     {
@@ -296,11 +289,20 @@ bool PoolingBackwardNd::IsValidPerformanceConfig(
 }
 
 PerformanceConfigPoolingNdBackward PoolingBackwardNd::GetDefaultPerformanceConfig(
-    const ExecutionContext&, const miopen::pooling::ProblemDescription& problem) const
+    const ExecutionContext& context, const miopen::pooling::ProblemDescription& problem) const
 {
-    PerformanceConfigPoolingNdBackward config;
-    config.HeuristicInit(problem);
-    return config;
+    if(const auto config =
+           FindPoolingNdConfig<PerformanceConfigPoolingNdBackward>(context, problem))
+        return *config;
+    MIOPEN_THROW(miopenStatusNotImplemented, "No legal PoolingBackwardNd launch configuration");
+}
+
+PerformanceConfigPoolingNdBackward
+PoolingBackwardNd::Search(const ExecutionContext& context,
+                          const miopen::pooling::ProblemDescription& problem,
+                          const AnyInvokeParams& invoke_context) const
+{
+    return GenericSearch(*this, context, problem, invoke_context);
 }
 
 } // namespace pooling

@@ -36,19 +36,21 @@
 #include "Debug.hpp"
 #include "OnlineTuner.hpp"
 #include "alpha_mode_logging.hpp"
-#include "include/check_numerics_matrix.hpp"
-#include "rocblaslt-types.h"
-#include "mx_scale_format.hpp"
-#include "rocblaslt_fused_a2a_peers.hpp"
 #include "candidate_preparation.hpp"
 #include "gemm_scheduling_for_test.hpp"
 #include "get_all_search_type_for_test.hpp"
 #include "grouped_predicate_problem.hpp"
-#include "solution_lookup_miss_for_test.hpp"
+#include "include/check_numerics_matrix.hpp"
+#include "mx_scale_format.hpp"
+#include "rocblaslt-types.h"
+#include "rocblaslt_algo_fields.hpp"
+#include "rocblaslt_fused_a2a_peers.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocblaslt_secure_env.hpp"
+#include "solution_lookup_miss_for_test.hpp"
 #include "tensile_host.hpp"
 #include "tuning_scratch.hpp"
+#include "uid_mapping_arch.hpp"
 
 #ifdef HIPBLASLT_USE_ROCROLLER
 #include "rocroller_host.hpp"
@@ -298,6 +300,40 @@ RocblasltContractionProblem::RocblasltContractionProblem(hipblasOperation_t     
 
 namespace
 {
+    /**
+     * The SolutionUID an algo for this solution stores.
+     *
+     * Args:
+     *     solution: The solution the algo names.
+     *
+     * Returns:
+     *     uint64_t. The solution's UID, or 0 for a JIT kernel. For a registered
+     *     local kernel, the UID the local kernel library holds for it now, or
+     *     0: it can give up the UID it kept at registration.
+     *
+     * Raises:
+     *     None.
+     */
+    uint64_t storedUidOf(const TensileLite::ContractionSolution& solution)
+    {
+#ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
+        if(TensileLite::isLocalKernelIndex(solution.index))
+        {
+            auto const local = TensileLite::globalLocalKernelLibrary<
+                TensileLite::ContractionProblemGemm,
+                TensileLite::ContractionSolution>();
+            return local ? local->uidOfIndex(solution.index) : 0;
+        }
+#endif
+        return rocblaslt::algo::storableUid(solution.index, solution.solutionUid);
+    }
+
+    // Complex fp16/bf16 inputs use complex-f32 alpha/beta and accumulation.
+    inline bool isLowpComplex(rocisa::DataType type)
+    {
+        return type == rocisa::DataType::ComplexHalf || type == rocisa::DataType::ComplexBFloat16;
+    }
+
     template <typename T>
     inline const T& read_scalar_from_ptr(const void* ptr)
     {
@@ -342,7 +378,8 @@ namespace
                                 double*          beta)
     {
 
-        if(typeA == rocisa::DataType::ComplexFloat || typeA == rocisa::DataType::ComplexDouble)
+        if(typeA == rocisa::DataType::ComplexFloat || typeA == rocisa::DataType::ComplexDouble
+           || isLowpComplex(typeA))
         {
             if(typeA == rocisa::DataType::ComplexDouble)
             {
@@ -515,6 +552,10 @@ namespace
             return rocisa::DataType::ComplexFloat;
         case HIP_C_64F:
             return rocisa::DataType::ComplexDouble;    
+        case HIP_C_16F:
+            return rocisa::DataType::ComplexHalf;
+        case HIP_C_16BF:
+            return rocisa::DataType::ComplexBFloat16;
         case HIP_R_6F_E2M3:
             return rocisa::DataType::Float6;
         case HIP_R_6F_E3M2:
@@ -558,6 +599,10 @@ namespace
             return HIP_C_32F;
         case rocisa::DataType::ComplexDouble:
             return HIP_C_64F;    
+        case rocisa::DataType::ComplexHalf:
+            return HIP_C_16F;
+        case rocisa::DataType::ComplexBFloat16:
+            return HIP_C_16BF;
         case rocisa::DataType::Float6:
             return static_cast<hipDataType>(HIP_R_6F_E2M3);
         case rocisa::DataType::BFloat6:
@@ -638,8 +683,13 @@ namespace
         return agg;
     }
 
-    rocisa::DataType roc2TensileType(rocblaslt_compute_type type, bool fallback = true)
+    // inputType: complex fp16/bf16 inputs with compute f32 accumulate in complex-f32.
+    rocisa::DataType roc2TensileType(rocblaslt_compute_type type,
+                                     bool                   fallback  = true,
+                                     rocisa::DataType       inputType = rocisa::DataType::None)
     {
+        if(type == rocblaslt_compute_f32 && isLowpComplex(inputType))
+            return rocisa::DataType::ComplexFloat;
         switch(type)
         {
         case rocblaslt_compute_f16: // setting compute_type to f16_r will fallback to f32_r
@@ -973,7 +1023,8 @@ namespace
         bool isComplexInput = (typeATensile == rocisa::DataType::ComplexFloat
                                || typeATensile == rocisa::DataType::ComplexDouble);
 
-        auto alphaBetaType = isComplexInput ? typeATensile : roc2TensileType(typeCompute);
+        auto alphaBetaType = isComplexInput ? typeATensile
+                                            : roc2TensileType(typeCompute, true, typeATensile);
 
         return TensileLite::ContractionProblemGemm::createDefaultProblem(
             (opA != HIPBLAS_OP_N),
@@ -986,7 +1037,7 @@ namespace
             alphaBetaType,
             roc2TensileComputeInputTypeA(typeATensile, typeBTensile, typeCompute),
             roc2TensileComputeInputTypeB(typeATensile, typeBTensile, typeCompute),
-            roc2TensileType(typeCompute),
+            roc2TensileType(typeCompute, true, typeATensile),
             alpha,
             beta,
             false,
@@ -1298,7 +1349,8 @@ namespace
                                             bool           isCpp)
     {
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
-                               || problem.a().dataType() == rocisa::DataType::ComplexDouble);
+                               || problem.a().dataType() == rocisa::DataType::ComplexDouble
+                               || isLowpComplex(problem.a().dataType()));
         const char* int4Encoding = benchInt4Encoding(problem);
         auto s = log_str(
             __func__,
@@ -1439,7 +1491,8 @@ namespace
                                               bool           isCpp)
     {
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
-                               || problem.a().dataType() == rocisa::DataType::ComplexDouble);
+                               || problem.a().dataType() == rocisa::DataType::ComplexDouble
+                               || isLowpComplex(problem.a().dataType()));
 
         log_profile("matmul",
                     "M",
@@ -1558,7 +1611,8 @@ namespace
                                               bool               isCpp)
     {
         bool isComplexInput = (problem.a().dataType() == rocisa::DataType::ComplexFloat
-                               || problem.a().dataType() == rocisa::DataType::ComplexDouble);
+                               || problem.a().dataType() == rocisa::DataType::ComplexDouble
+                               || isLowpComplex(problem.a().dataType()));
                                
         log_profile("matmul",
                     "M",
@@ -2149,7 +2203,7 @@ namespace
         auto b_type       = hipDataType_to_tensile_type(prob.b_type);
         auto c_type       = hipDataType_to_tensile_type(prob.c_type);
         auto d_type       = hipDataType_to_tensile_type(prob.d_type);
-        auto compute_type = roc2TensileType(prob.compute_type, false);
+        auto compute_type = roc2TensileType(prob.compute_type, false, a_type);
 
         // Tensor descriptors for a, b
         TensileLite::TensorDescriptor a, b;
@@ -2550,7 +2604,7 @@ namespace
         auto b_type       = hipDataType_to_tensile_type(prob.b_type);
         auto c_type       = hipDataType_to_tensile_type(prob.c_type);
         auto d_type       = hipDataType_to_tensile_type(prob.d_type);
-        auto compute_type = roc2TensileType(prob.compute_type, false);
+        auto compute_type = roc2TensileType(prob.compute_type, false, a_type);
 
         // Tensile Indices for contraction problem
         TensileLite::ContractionProblemGemm::FreeIndices  freeIndex(2);
@@ -3081,7 +3135,8 @@ namespace
         {
             const rocisa::DataType complex_check_type
                 = (prob.a_type == HIP_C_64F)   ? rocisa::DataType::ComplexDouble
-                  : (prob.a_type == HIP_C_32F) ? rocisa::DataType::ComplexFloat
+                  : (prob.a_type == HIP_C_32F || prob.a_type == HIP_C_16F
+                     || prob.a_type == HIP_C_16BF) ? rocisa::DataType::ComplexFloat
                                                : rocisa::DataType::None;
 
             TensileLite::ConstantVariant visitable_alpha_beta_arg;
@@ -3319,6 +3374,10 @@ namespace
         else if(deviceString.find("gfx1250") != std::string::npos)
         {
             return TensileLite::LazyLoadingInit::gfx1250;
+        }
+        else if(deviceString.find("gfx1251") != std::string::npos)
+        {
+            return TensileLite::LazyLoadingInit::gfx1251;
         }
         return TensileLite::LazyLoadingInit::None;
     }
@@ -3893,7 +3952,8 @@ struct AdaptiveReselectionKey
 struct AdaptiveReselection
 {
     AdaptiveReselectionKey key;
-    int                    solution = -1;
+    int                    solution    = -1;
+    uint64_t               solutionUid = 0;
     // The tagged solution runs at the query hint: at the launch hint, neither
     // the heuristic's pick nor the tagged solution fits the caller's
     // workspace (or keeps uniform summation order).
@@ -4576,6 +4636,34 @@ bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& pr
     return handle->useRocRoller == 1
            || (handle->useRocRoller == -1
                && (isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType)));
+}
+
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob)
+{
+    const auto isFnuz
+        = [](hipDataType type) { return type == HIP_R_8F_E4M3_FNUZ || type == HIP_R_8F_E5M2_FNUZ; };
+    if(!isFnuz(prob.a_type) && !isFnuz(prob.b_type))
+        return rocblaslt_status_success;
+
+    const bool gfx950 = std::string_view(handle->properties.gcnArchName).substr(0, 6) == "gfx950";
+    // gfx950 has no FNUZ MX kernels, including in the TensileLite library.
+    if(gfx950 && (isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType)))
+        return rocblaslt_status_not_supported;
+
+    // Check the original types before rocRoller folds FNUZ and OCP into the same kernel key.
+    if(useRocRoller(handle, prob)
+#ifdef HIPBLASLT_USE_ROCROLLER
+       && rocRollerUsesOcpFp8(handle)
+#else
+       // Checked-in gfx950 kernels already require exact types. Return the same
+       // status as the JIT build when forcing this backend with FNUZ.
+       && gfx950
+#endif
+    )
+        return rocblaslt_status_not_supported;
+
+    return rocblaslt_status_success;
 }
 
 namespace
@@ -5541,7 +5629,7 @@ namespace
             // which is what lets a rerun under the same ceiling be skipped.
             indexes.reserve(all.size());
             for(const auto& result : all)
-                indexes.push_back(*(int*)result.algo.data);
+                indexes.push_back(rocblaslt::algo::buildIndex(result.algo));
             return indexes;
         }
 
@@ -5571,7 +5659,7 @@ namespace
 
         indexes.reserve(returned);
         for(int i = 0; i < returned; i++)
-            indexes.push_back(*(int*)ranked[i].algo.data);
+            indexes.push_back(rocblaslt::algo::buildIndex(ranked[i].algo));
         return indexes;
     }
 
@@ -5977,8 +6065,8 @@ namespace
                 static_cast<void>(resetSynchronizer());
 
                 rocblaslt_matmul_algo algo{};
-                *(int*)algo.data         = solution->index;
-                algo.max_workspace_bytes = prob.workspaceSize;
+                rocblaslt::algo::setSolution(algo, solution->index, storedUidOf(*solution));
+                rocblaslt::algo::setMaxWorkspaceBytes(algo, prob.workspaceSize);
 
                 // Inside the guard, not before it. isSolutionSupported resolves
                 // and predicate-checks the candidate, and a lazily materialised
@@ -6386,6 +6474,15 @@ static bool readsStreamKFlags(const TensileLite::ContractionSolution& solution)
     if(solution.usesRocRollerStreamK())
         return true;
 
+    // A K-split custom kernel (TilesKPartials) keeps its arrival counters in its
+    // Synchronizer and leaves them at zero; in the stream's block, two streams
+    // sharing a handle never meet in them. Its predicates bound m so the
+    // counters fit the whole block.
+    static_assert(_rocblaslt_handle::c_syncSkStreamBlockElements == 32768,
+                  "the TilesKPartials kernels' predicates assume a 32,768-int block");
+    if(solution.customKernel.workspaceType == TensileLite::CustomWorkspaceType::TilesKPartials)
+        return true;
+
     // Amax uses Synchronizer for its counter, so retain its GSU region.
     return solution.sizeMapping.isStreamK() && solution.sizeMapping.streamKAtomic == 0
            && !solution.problemType.outputAmaxD;
@@ -6439,7 +6536,8 @@ static rocblaslt_status bindSynchronizers(rocblaslt_handle                      
 
 namespace
 {
-    thread_local int t_lastLaunchedIndex = -1;
+    thread_local int      t_lastLaunchedIndex = -1;
+    thread_local uint64_t t_lastReselectedUid = 0;
 } // namespace
 
 int tuningLastLaunchedIndexForTest()
@@ -6447,6 +6545,13 @@ int tuningLastLaunchedIndexForTest()
     const int index     = t_lastLaunchedIndex;
     t_lastLaunchedIndex = -1;
     return index;
+}
+
+uint64_t adaptiveLastReselectedUidForTest()
+{
+    const uint64_t uid  = t_lastReselectedUid;
+    t_lastReselectedUid = 0;
+    return uid;
 }
 
 void tuningInjectFailureForTest(int stage)
@@ -6494,7 +6599,10 @@ namespace
         AdaptiveReselection choice;
         const bool          pickFits = !picked.empty() && fits(picked[0]);
         if(pickFits)
-            choice.solution = picked[0]->index;
+        {
+            choice.solution    = picked[0]->index;
+            choice.solutionUid = storedUidOf(*picked[0]);
+        }
         else
         {
             choice.solution = key.taggedSolution;
@@ -6547,9 +6655,9 @@ namespace
         // Ranked with the workspace limit the query used, which hipblasLtMatmul
         // clamps the caller's workspace to.
         AdaptiveReselectionKey key{data->problem,
-                                   *(const int*)algo->data,
+                                   rocblaslt::algo::buildIndex(*algo),
                                    queryHint,
-                                   algo->max_workspace_bytes,
+                                   rocblaslt::algo::maxWorkspaceBytes(*algo),
                                    data->mxScaleNeed};
 
         const AdaptiveReselection* choice = data->adaptiveReselections.find(key);
@@ -6567,8 +6675,11 @@ namespace
         }
         if(choice->solution == choice->key.taggedSolution)
             return algo;
-        reselectedAlgo             = *algo;
-        *(int*)reselectedAlgo.data = choice->solution;
+        // setSolution, not a write of bytes 0-3: the copy would otherwise keep
+        // the UID of the solution the caller's algo named, while running another.
+        reselectedAlgo = *algo;
+        rocblaslt::algo::setSolution(reselectedAlgo, choice->solution, choice->solutionUid);
+        t_lastReselectedUid = rocblaslt::algo::uid(reselectedAlgo);
         return &reselectedAlgo;
     }
 } // namespace
@@ -6802,7 +6913,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         // on is checked again below, before the launch state is written.
         if(data->mxScaleNeed != rocblaslt_mx_scale_need::Any)
         {
-            if(auto chosen = solutionAt(*(int*)algo->data))
+            if(auto chosen = solutionAt(rocblaslt::algo::buildIndex(*algo)))
             {
                 if(auto st = checkMxScaleLayout(__func__, data->mxScaleNeed, *chosen);
                    st != rocblaslt_status_success)
@@ -6815,7 +6926,7 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         // would launch a different kernel.
         if(routedToRocRoller)
         {
-            auto chosen = solutionAt(*reinterpret_cast<const int*>(algo->data));
+            auto chosen = solutionAt(rocblaslt::algo::buildIndex(*algo));
             if(!chosen)
             {
                 log_error(__func__, "No solution for a routed rocRoller GEMM");
@@ -6843,7 +6954,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         int32_t             hotIterations      = ClientArguments.GetHotIterationsValue();
         int32_t             coldIterations     = ClientArguments.GetColdIterationsValue();
 
-        int* solutionIndex = (int*)algo->data;
+        const int  callerIndex   = rocblaslt::algo::buildIndex(*algo);
+        const int* solutionIndex = &callerIndex;
 
         // Online tuning's measurement half, under the key replay looked up. A
         // replayed call has nothing to measure. Nothing here waits on the GPU.
@@ -7242,8 +7354,9 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
         if(get_logger_layer_mode() & rocblaslt_layer_mode_log_extended_profile)
         {
             // The tuner can launch an index other than algo's.
-            auto loggedAlgo           = *algo;
-            *(int*)loggedAlgo.data    = *solutionIndex;
+            // setSolution, so the copy does not keep the UID of algo's solution.
+            auto loggedAlgo = *algo;
+            rocblaslt::algo::setSolution(loggedAlgo, *solutionIndex, 0);
             std::string kernel_name   = getKernelNameFromAlgoIndex(handle, loggedAlgo);
             std::string Solution_name = getSolutionNameFromAlgoIndex(handle, loggedAlgo);
 
@@ -7347,6 +7460,35 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
             skInputs.Synchronizer
                 = synchronizerForSolution(*solution, prob.streamKFlags, prob.Synchronizer);
             auto kernels = solution->solve(data->problem, skInputs, *hardware);
+
+            std::optional<PendingCommWait> pendingWait;
+            RocblasltFusionInfo            fusedInfo;
+            if(rocblaslt_resolve_fused_a2a(prob, fusedInfo)
+               && fusedInfo.mode == RocblasltFusionInfo::Mode::GemmA2A
+               && fusedInfo.a2aCompletionMode == HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_DEFERRED)
+            {
+                if(kernels.size() != 1)
+                {
+                    log_error(__func__, "a deferred all-to-all expects exactly one kernel");
+                    if(rocblaslt::Debug::Instance().printLogAsMarker())
+                        rocblaslt::Debug::Instance().logMarkerStop();
+                    return rocblaslt_status_internal_error;
+                }
+                pendingWait.emplace();
+                pendingWait->streamKey = _rocblaslt_handle::streamKey(prob.stream);
+                pendingWait->kernels.push_back(
+                    solution->generateCommWaitCall(data->problem, skInputs));
+                auto const& wait = pendingWait->kernels.back();
+                if(adapter->initKernel(wait.kernelName, wait.codeObjectFile, wait.isHelperKernel)
+                   != hipSuccess)
+                {
+                    log_error(__func__, "the deferred all-to-all's wait kernel is not loaded");
+                    if(rocblaslt::Debug::Instance().printLogAsMarker())
+                        rocblaslt::Debug::Instance().logMarkerStop();
+                    return rocblaslt_status_not_supported;
+                }
+            }
+
             // Remove this after supports getting comgr buffers from hip.
             bool isPreloaded = false;
             if(rocblaslt::Debug::Instance().preload())
@@ -7403,6 +7545,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                       && std::any_of(kernels.begin(), kernels.end(), [](auto const& k) {
                              return k.occupancyProbe;
                          });
+            if(pendingWait && status == rocblaslt_status_success)
+                handle->pending_comm_wait[fusedInfo.commChannel] = std::move(pendingWait);
             if(rocblaslt::Debug::Instance().printLogAsMarker())
                 rocblaslt::Debug::Instance().logMarkerStop();
         }
@@ -7440,7 +7584,37 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     return status;
 }
 
-rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
+rocblaslt_status rocblaslt_device_comm_wait(rocblaslt_handle handle,
+                                            uint32_t         channel,
+                                            hipStream_t      stream)
+{
+    try
+    {
+        auto  adapter = get_library_and_adapter(nullptr, nullptr, nullptr, handle->device);
+        auto& pending = handle->pending_comm_wait[channel];
+        for(auto const& kernel : pending->kernels)
+        {
+            const hipError_t err = adapter->launchKernel(kernel, stream, nullptr, nullptr);
+            if(err != hipSuccess)
+                return hip2RocStatus(err);
+        }
+        pending.reset();
+        return rocblaslt_status_success;
+    }
+    catch(const std::exception& e)
+    {
+        log_error(__func__, e.what());
+        return rocblaslt_status_internal_error;
+    }
+    catch(...)
+    {
+        log_error(__func__, "unknown exception");
+        return rocblaslt_status_internal_error;
+    }
+}
+
+rocblaslt_status gemmCreate(rocblaslt_handle                   handle,
+                            RocblasltContractionProblem const& problem,
                             std::shared_ptr<void>&             gemmData,
                             size_t&                            gemmCount)
 {
@@ -7465,6 +7639,10 @@ rocblaslt_status gemmCreate(RocblasltContractionProblem const& problem,
             log_error(__func__, "invalid data pointer");
             return rocblaslt_status_invalid_pointer;
         }
+        if(auto status = validateFp8InputEncoding(handle, problem);
+           status != rocblaslt_status_success)
+            return status;
+
         gemmCount = 1;
 
         // Building the key queries the device, and this runs on every gemm
@@ -7642,16 +7820,16 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             return rocblaslt_status_invalid_pointer;
         }
 
-        int* solutionIndex = (int*)algo.data;
+        const int32_t solutionIndex = rocblaslt::algo::buildIndex(algo);
         if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GEMM)
         {
             std::shared_ptr<TensileDataGemm> data
                 = std::static_pointer_cast<TensileDataGemm>(gemmData);
 
-            auto solution = library->getSolutionByIndex(data->problem, *hardware, *solutionIndex);
+            auto solution = library->getSolutionByIndex(data->problem, *hardware, solutionIndex);
             if(!solution)
             {
-                log_error(__func__, "No solution for index", *solutionIndex);
+                log_error(__func__, "No solution for index", solutionIndex);
                 return rocblaslt_status_invalid_value;
             }
             if(auto st = checkGroupedGemmMatch(__func__, false, *solution);
@@ -7672,7 +7850,7 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                     return st;
             }
 #endif
-            data->algoIndex = *solutionIndex;
+            data->algoIndex = solutionIndex;
             if(data->problem.getParams().uniformSummationOrder() == 1)
                 warnUniformSummationOrderBypass(__func__, tuning != nullptr);
 
@@ -7743,10 +7921,10 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                 = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
 
             auto solution
-                = library->getSolutionByIndex(data->problem.gemms[0], *hardware, *solutionIndex);
+                = library->getSolutionByIndex(data->problem.gemms[0], *hardware, solutionIndex);
             if(!solution || !solution->deviceScalarAlphaSupported(data->problem.gemms))
             {
-                log_error(__func__, "No solution for index", *solutionIndex);
+                log_error(__func__, "No solution for index", solutionIndex);
                 return rocblaslt_status_invalid_value;
             }
             if(auto st = checkGroupedGemmMatch(__func__, true, *solution);
@@ -7755,7 +7933,7 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
             if(auto st = checkMxScaleLayout(__func__, data->mxScaleNeed, *solution);
                st != rocblaslt_status_success)
                 return st;
-            data->algoIndex = *solutionIndex;
+            data->algoIndex = solutionIndex;
 
             if(!data->problem.gemms.empty()
                && data->problem.gemms[0].getParams().uniformSummationOrder() == 1)
@@ -8162,6 +8340,59 @@ rocblaslt_status getDeviceUserArgumentsValuesFromContractionProblem(rocblaslt_ha
     return status;
 }
 
+static_assert(kGroupedNativeArgsOffset == TENSILE_COMMON_KERNEL_ARGS_SIZE,
+              "the native argument block starts over the ArgType 2 records pointer");
+
+namespace
+{
+    void logGroupedRun(const TensileDataGroupedGemm&           data,
+                       const TensileLite::ContractionSolution& solution)
+    {
+        UserClientArguments ClientArguments;
+        bool                flush              = ClientArguments.GetFlushValue();
+        int32_t             rotatingBufferSize = ClientArguments.GetRotatingBufferSizeValue();
+        int32_t             hotIterations      = ClientArguments.GetHotIterationsValue();
+        int32_t             coldIterations     = ClientArguments.GetColdIterationsValue();
+        if((get_logger_layer_mode() & rocblaslt_layer_mode_log_bench)
+           || rocblaslt::Debug::Instance().printLogAsMarker()
+           || rocblaslt::Debug::Instance().benchPrintCommand())
+        {
+            logBenchFromTensileDataGemm(data.problem,
+                                        data.inputs,
+                                        data.algoIndex,
+                                        flush,
+                                        rotatingBufferSize,
+                                        coldIterations,
+                                        hotIterations,
+                                        true);
+        }
+        if((get_logger_layer_mode() & rocblaslt_layer_mode_log_profile))
+        {
+            logProfileFromTensileDataGemm(data.problem,
+                                          data.inputs,
+                                          data.algoIndex,
+                                          flush,
+                                          rotatingBufferSize,
+                                          coldIterations,
+                                          hotIterations,
+                                          false);
+        }
+        if(get_logger_layer_mode() & rocblaslt_layer_mode_log_extended_profile)
+        {
+            logExtendedProfileFromTensileDataGemm(data.problem,
+                                                  data.inputs,
+                                                  data.algoIndex,
+                                                  solution.kernelName,
+                                                  solution.solutionName,
+                                                  flush,
+                                                  rotatingBufferSize,
+                                                  coldIterations,
+                                                  hotIterations,
+                                                  false);
+        }
+    }
+} // namespace
+
 // HIPBLASLT_CHECK_NUMERICS is intentionally NOT wired here: the kernel reads
 // per-gemm D pointers from `deviceUserArgs` (a GPU buffer), which may differ
 // from the host-side `data->inputs.grouped[i].d` captured at create time.
@@ -8187,55 +8418,12 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
             return rocblaslt_status_invalid_pointer;
         }
 
-        // Get the values of static member variables flush and rotating size from UserClientArguments
-        UserClientArguments ClientArguments;
-        bool                flush              = ClientArguments.GetFlushValue();
-        int32_t             rotatingBufferSize = ClientArguments.GetRotatingBufferSizeValue();
-        int32_t             hotIterations      = ClientArguments.GetHotIterationsValue();
-        int32_t             coldIterations     = ClientArguments.GetColdIterationsValue();
-
         if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
         {
             std::shared_ptr<TensileDataGroupedGemm> data
                 = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
-            if((get_logger_layer_mode() & rocblaslt_layer_mode_log_bench)
-               || rocblaslt::Debug::Instance().printLogAsMarker()
-               || rocblaslt::Debug::Instance().benchPrintCommand())
-            {
-                logBenchFromTensileDataGemm(data->problem,
-                                            data->inputs,
-                                            data->algoIndex,
-                                            flush,
-                                            rotatingBufferSize,
-                                            coldIterations,
-                                            hotIterations,
-                                            true);
-            }
-            if((get_logger_layer_mode() & rocblaslt_layer_mode_log_profile))
-            {
-                logProfileFromTensileDataGemm(data->problem,
-                                              data->inputs,
-                                              data->algoIndex,
-                                              flush,
-                                              rotatingBufferSize,
-                                              coldIterations,
-                                              hotIterations,
-                                              false);
-            }
             auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
-            if(get_logger_layer_mode() & rocblaslt_layer_mode_log_extended_profile)
-            {
-                logExtendedProfileFromTensileDataGemm(data->problem,
-                                                      data->inputs,
-                                                      data->algoIndex,
-                                                      solution->kernelName,
-                                                      solution->solutionName,
-                                                      flush,
-                                                      rotatingBufferSize,
-                                                      coldIterations,
-                                                      hotIterations,
-                                                      false);
-            }
+            logGroupedRun(*data, *solution);
 
             for(auto& it : data->kernels)
             {
@@ -8244,14 +8432,14 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
                 {
                     if(deviceUserArgs != nullptr)
                     {
-                        int gemmCount = 0;
-                        memcpy(&gemmCount, arg, sizeof(int));
+                        uint32_t gemmCount = 0;
+                        memcpy(&gemmCount, arg, sizeof(gemmCount));
                         // Device user args: the per-gemm epilogue is unknown on the host. These
                         // calls come from the grouped path, which never sets the pure-gemm bit
                         // (ContractionSolution::PureGemmArgBit); clearing it is only defensive.
-                        gemmCount = gemmCount & 0x1FFFFFFF;
-                        gemmCount = gemmCount | (2 << 30);
-                        memcpy(arg, &gemmCount, sizeof(int));
+                        gemmCount = gemmCount & 0x1FFFFFFF & ~kGroupedNativeArgsFlag;
+                        gemmCount = gemmCount | (2u << 30);
+                        memcpy(arg, &gemmCount, sizeof(gemmCount));
                     }
                     memcpy(arg + TENSILE_COMMON_KERNEL_ARGS_SIZE, &deviceUserArgs, sizeof(void*));
                 }
@@ -8277,6 +8465,94 @@ rocblaslt_status runKernelFromNewDeviceUserArguments(rocblaslt_handle       hand
     }
 
     return status;
+}
+
+bool groupedNativeArgsDeclared(rocblaslt_handle      handle,
+                               std::shared_ptr<void> gemmData,
+                               size_t*               kernels)
+{
+    try
+    {
+        std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                               library;
+        std::shared_ptr<hipDeviceProp_t>       deviceProp;
+        std::shared_ptr<TensileLite::Hardware> hardware;
+        get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+        auto data = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        *kernels  = data->kernels.size();
+        if(!library)
+            return false;
+        auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
+        return solution && solution->internalArgsSupport.groupedNativeArgs
+               && solution->internalArgsSupport.useUniversalArgs;
+    }
+    catch(const std::exception& e)
+    {
+        log_info(__func__, "packing records after an exception:", e.what());
+        return false;
+    }
+    catch(...)
+    {
+        log_info(__func__, "packing records after an unknown exception");
+        return false;
+    }
+}
+
+bool groupedNativeArgsSupported(rocblaslt_handle handle, std::shared_ptr<void> gemmData)
+{
+    // A GSU reduction kernel after the GEMM reads records, so the GEMM must run alone.
+    size_t kernels = 0;
+    return groupedNativeArgsDeclared(handle, gemmData, &kernels) && kernels == 1;
+}
+
+// HIPBLASLT_CHECK_NUMERICS is not wired here, for the reason given above
+// runKernelFromNewDeviceUserArguments.
+rocblaslt_status runKernelFromGroupedNativeArgs(rocblaslt_handle      handle,
+                                                std::shared_ptr<void> gemmData,
+                                                const void*           native,
+                                                size_t                nativeBytes,
+                                                hipStream_t           stream)
+{
+    try
+    {
+        std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
+                                               library;
+        std::shared_ptr<hipDeviceProp_t>       deviceProp;
+        std::shared_ptr<TensileLite::Hardware> hardware;
+        auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+        if(!library)
+            return rocblaslt_status_invalid_pointer;
+
+        auto data     = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
+        auto solution = library->getSolutionByIndex(*hardware, data->algoIndex);
+        if(!solution || !solution->internalArgsSupport.groupedNativeArgs
+           || data->kernels.size() != 1)
+            return rocblaslt_status_internal_error;
+        logGroupedRun(*data, *solution);
+
+        // HIP passes only the bytes of declared arguments, which run through the block.
+        auto&        args = data->kernels[0].args;
+        const size_t end  = (kGroupedNativeArgsOffset + nativeBytes + 7) / 8 * 8;
+        if(args.size() < end)
+            args.appendPadding(end - args.size());
+        uint8_t* arg       = args.rawdata();
+        uint32_t gemmCount = 0;
+        memcpy(&gemmCount, arg, sizeof(gemmCount));
+        gemmCount = (gemmCount & 0x1FFFFFFF & ~kGroupedNativeArgsFlag) | (2u << 30)
+                    | kGroupedNativeArgsFlag;
+        memcpy(arg, &gemmCount, sizeof(gemmCount));
+        memcpy(arg + kGroupedNativeArgsOffset, native, nativeBytes);
+
+        rocblaslt_status status
+            = hip2RocStatus(adapter->launchKernels(data->kernels, stream, nullptr, nullptr));
+        if(rocblaslt::Debug::Instance().printLogAsMarker())
+            rocblaslt::Debug::Instance().logMarkerStop();
+        return status;
+    }
+    catch(...)
+    {
+        return rocblaslt_status_internal_error;
+    }
 }
 
 // HIPBLASLT_CHECK_NUMERICS is intentionally NOT wired here: same reason as
@@ -8306,11 +8582,11 @@ rocblaslt_status runKernelFromDeviceUserArguments(rocblaslt_handle             h
             return rocblaslt_status_invalid_pointer;
         }
 
-        int* solutionIndex = (int*)algo.data;
-        // don't overwrite data->algoIndex = *solutionIndex; here
+        const int32_t solutionIndex = rocblaslt::algo::buildIndex(algo);
+        // don't overwrite data->algoIndex = solutionIndex; here
         if(gemmType == rocblaslt::RocGemmType::ROCBLASLT_GROUPED_GEMM)
         {
-            auto solution = library->getSolutionByIndex(*hardware, *solutionIndex);
+            auto solution = library->getSolutionByIndex(*hardware, solutionIndex);
             std::shared_ptr<TensileDataGroupedGemm> data
                 = std::static_pointer_cast<TensileDataGroupedGemm>(gemmData);
             auto kernel = solution->solveGroupedGemmGPU(
@@ -8352,11 +8628,10 @@ void _convertToHeuristicResultArray(
     for(size_t i = 0; i < *returnAlgoCount; i++)
     {
         auto solution = solutions[i];
-        memset(heuristicResultsArray[i].algo.data, 0, sizeof(heuristicResultsArray[i].algo.data));
-        int* solutionIndex = (int*)(heuristicResultsArray[i].algo.data);
-        *solutionIndex     = solution->index;
-        heuristicResultsArray[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
-        heuristicResultsArray[i].algo.fallback            = false;
+        heuristicResultsArray[i].algo = rocblaslt_matmul_algo{};
+        rocblaslt::algo::setSolution(
+            heuristicResultsArray[i].algo, solution->index, storedUidOf(*solution));
+        rocblaslt::algo::setMaxWorkspaceBytes(heuristicResultsArray[i].algo, maxWorkSpaceBytes);
         heuristicResultsArray[i].state                    = rocblaslt_status_success;
         heuristicResultsArray[i].workspaceSize = solution->requiredWorkspaceSize(problem, hardware);
     }
@@ -8760,7 +9035,7 @@ static rocblaslt_status
     const std::vector<RocRollerSelectedTile>& ranked
         = rankedAlready != nullptr ? *rankedAlready : rankedStorage;
     // ON asks HasCapability(HasBlockScaling32). rocRoller's architecture files
-    // list that for gfx950 and gfx1250, not gfx942. gfx1250 never routes, and
+    // list that for gfx950 and gfx1250, not gfx942. gfx1250 and gfx1251 never route, and
     // the OFF build does not link the architecture library.
     if((isBlockScaling(prob.scaleAType) || isBlockScaling(prob.scaleBType))
        && std::string(handle->properties.gcnArchName).find("gfx950") == std::string::npos)
@@ -9225,17 +9500,15 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
 
         //workaround: findAllSolutions should get all solutions without duplications.
         //Sorting by index makes duplicates adjacent, so only the last kept entry can match.
-        if(i > 0 && *(int*)(heuristicResults[i - 1].algo.data) == solution->index)
+        if(i > 0 && rocblaslt::algo::buildIndex(heuristicResults[i - 1].algo) == solution->index)
         {
             ++duplicated_counts;
             continue;
         }
         memset(&heuristicResults[i], 0, sizeof(rocblaslt_matmul_heuristic_result));
-        memset(heuristicResults[i].algo.data, 0, sizeof(heuristicResults[i].algo.data));
-        int* solutionIndex                           = (int*)(heuristicResults[i].algo.data);
-        *solutionIndex                               = solution->index;
-        heuristicResults[i].algo.max_workspace_bytes = maxWorkSpaceBytes;
-        heuristicResults[i].algo.fallback            = false;
+        rocblaslt::algo::setSolution(
+            heuristicResults[i].algo, solution->index, storedUidOf(*solution));
+        rocblaslt::algo::setMaxWorkspaceBytes(heuristicResults[i].algo, maxWorkSpaceBytes);
         heuristicResults[i].state                    = rocblaslt_status_success;
         if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
             heuristicResults[i].workspaceSize = solution->requiredWorkspaceSize(prob, *hardware);
@@ -9264,6 +9537,12 @@ rocblaslt_status getAllSolutions(RocblasltContractionProblem&                   
                                  size_t                                          maxWorkSpaceBytes,
                                  TensileLite::SolutionLibrarySearchType          searchType)
 {
+    if(auto status = validateFp8InputEncoding(handle, prob); status != rocblaslt_status_success)
+    {
+        heuristicResults.clear();
+        return status;
+    }
+
 #ifdef HIPBLASLT_USE_ROCROLLER
     if(useRocRoller(handle, prob))
         return getAllSolutionsRocRoller(prob, handle, heuristicResults, maxWorkSpaceBytes);
@@ -9379,6 +9658,33 @@ static rocblaslt_status validateGemmLibraryAndHardware(const GemmMasterLibraryPt
     return rocblaslt_status_success;
 }
 
+/**
+ * Build the heuristic result for a solution looked up by index or by UID. The
+ * algo carries the solution's build index, which is what every later call on the
+ * algo runs, and the solution's SolutionUID, or none for a solution without one.
+ *
+ * Args:
+ *     solution: The solution found in the library.
+ *     maxWorkSpaceBytes: Workspace limit recorded in the algo.
+ *
+ * Returns:
+ *     A successful result whose algo names the solution.
+ *
+ * Raises:
+ *     None.
+ */
+static rocblaslt_matmul_heuristic_result
+    makeIndexAlgoResult(const TensileLite::ContractionSolution& solution, size_t maxWorkSpaceBytes)
+{
+    rocblaslt_matmul_heuristic_result result;
+    memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
+    rocblaslt::algo::setSolution(result.algo, solution.index, storedUidOf(solution));
+    rocblaslt::algo::setMaxWorkspaceBytes(result.algo, maxWorkSpaceBytes);
+    result.state         = rocblaslt_status_success;
+    result.workspaceSize = 0;
+    return result;
+}
+
 rocblaslt_status
     getSolutionsFromIndex(rocblaslt_handle                                handle,
                           std::vector<int>&                               solutionIndex,
@@ -9419,19 +9725,79 @@ rocblaslt_status
             isOutOfBound = true;
             continue;
         }
-        rocblaslt_matmul_heuristic_result result;
-        memset(&result, 0, sizeof(rocblaslt_matmul_heuristic_result));
-        memset(result.algo.data, 0, sizeof(result.algo.data));
-        int* const pAlgoIndex = reinterpret_cast<int*>(result.algo.data);
-        *pAlgoIndex           = solution->index;
-        result.algo.max_workspace_bytes = maxWorkSpaceBytes;
-        result.algo.fallback            = false;
-        result.state                    = rocblaslt_status_success;
-        result.workspaceSize            = 0;
         i++;
-        heuristicResults.push_back(result);
+        heuristicResults.push_back(makeIndexAlgoResult(*solution, maxWorkSpaceBytes));
     }
     if(isOutOfBound)
+        return rocblaslt_status_invalid_value;
+    return rocblaslt_status_success;
+}
+
+rocblaslt_status
+    getSolutionsFromUid(rocblaslt_handle                                handle,
+                        const std::vector<uint64_t>&                    solutionUid,
+                        std::vector<rocblaslt_matmul_heuristic_result>& heuristicResults,
+                        size_t                                          maxWorkSpaceBytes)
+{
+    GemmMasterLibraryPtr                   library;
+    std::shared_ptr<hipDeviceProp_t>       deviceProp;
+    std::shared_ptr<TensileLite::Hardware> hardware;
+
+    auto adapter = get_library_and_adapter(&library, &deviceProp, &hardware, handle->device);
+
+    if(rocblaslt_status const st = validateGemmLibraryAndHardware(
+           library,
+           hardware,
+           __func__,
+           "Tensile Hardware is null; cannot resolve solution UIDs (library not "
+           "initialized for this device?)");
+       st != rocblaslt_status_success)
+        return st;
+
+    // Without a loaded map no UID can resolve in this process, which a caller
+    // must be able to tell from a UID that is not in this build.
+    using UidMappingStatus
+        = TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>::UidMappingStatus;
+    if(library->uidMappingStatus() != UidMappingStatus::Loaded)
+    {
+        log_error(__func__,
+                  "no SolutionUID map loaded from",
+                  library->uidMappingPath.empty() ? std::string("(no lazy-load library)")
+                                                  : library->uidMappingPath);
+        return rocblaslt_status_not_supported;
+    }
+
+    // The process loads one library, for the first device it initializes, so
+    // its map cannot name the solutions of a device of another architecture.
+    const std::string& deviceArch = rocblaslt_internal_get_arch_name(handle->device);
+    if(!rocblaslt::uidMappingServesArch(library->uidMappingPath, deviceArch))
+    {
+        log_error(__func__,
+                  "the SolutionUID map",
+                  library->uidMappingPath,
+                  "is for",
+                  rocblaslt::uidMappingArch(library->uidMappingPath),
+                  "and cannot resolve UIDs for a",
+                  deviceArch,
+                  "device");
+        return rocblaslt_status_arch_mismatch;
+    }
+
+    // A UID the library does not know does not stop the others: a caller that
+    // passes several still gets every solution it can have, and learns of the
+    // rest from the status. Zero is never a stored UID, so it is unknown too.
+    bool hasUnknownUid = false;
+    for(auto uid : solutionUid)
+    {
+        auto solution = library->getSolutionByUid(*hardware, uid);
+        if(!solution)
+        {
+            hasUnknownUid = true;
+            continue;
+        }
+        heuristicResults.push_back(makeIndexAlgoResult(*solution, maxWorkSpaceBytes));
+    }
+    if(hasUnknownUid)
         return rocblaslt_status_invalid_value;
     return rocblaslt_status_success;
 }
@@ -9463,15 +9829,15 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
 
     *workspaceSizeInBytes = 0;
 
-    int* const solutionIndex = reinterpret_cast<int*>(algo->data);
-    // don't overwrite data->algoIndex = *solutionIndex; here
+    const int32_t solutionIndex = rocblaslt::algo::buildIndex(*algo);
+    // don't overwrite data->algoIndex = solutionIndex; here
     if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGemm>::value)
     {
-        auto solution = library->getSolutionByIndex(tensile_prob, *hardware, *solutionIndex);
+        auto solution = library->getSolutionByIndex(tensile_prob, *hardware, solutionIndex);
         if(!solution)
         {
             std::ostringstream msg;
-            msg << "getSolutionByIndex returned null for index " << *solutionIndex
+            msg << "getSolutionByIndex returned null for index " << solutionIndex
                 << " (solution missing from library map; check Tensile packaging or version "
                    "skew)";
             log_error(__func__, msg.str());
@@ -9529,7 +9895,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         // set this flag for SW predicate
         tensile_prob.setParams().setFallbackStatus(isCUFallback);
 
-        tensile_prob.setWorkspaceSize(algo->max_workspace_bytes);
+        tensile_prob.setWorkspaceSize(rocblaslt::algo::maxWorkspaceBytes(*algo));
         TensileLite::Task task(*hardware, tensile_prob, *solution);
         if(!(*solution->hardwarePredicate)(*hardware))
         {
@@ -9590,11 +9956,11 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
     else if constexpr(std::is_same<MyProblem, TensileLite::ContractionProblemGroupedGemm>::value)
     {
         auto solution
-            = library->getSolutionByIndex(tensile_prob.gemms[0], *hardware, *solutionIndex);
+            = library->getSolutionByIndex(tensile_prob.gemms[0], *hardware, solutionIndex);
         if(!solution)
         {
             std::ostringstream msg;
-            msg << "getSolutionByIndex returned null for grouped gemm, index " << *solutionIndex
+            msg << "getSolutionByIndex returned null for grouped gemm, index " << solutionIndex
                 << " (solution missing from library map; check Tensile packaging or version "
                    "skew)";
             log_error(__func__, msg.str());
@@ -9667,7 +10033,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         auto problemWs = solution->requiredWorkspaceSizeGroupedGemm(tensile_prob.gemms, *hardware);
         for(int i = 0; i < tensile_prob.gemms.size(); i++)
         {
-            tensile_prob.gemms[i].setWorkspaceSize(algo->max_workspace_bytes);
+            tensile_prob.gemms[i].setWorkspaceSize(rocblaslt::algo::maxWorkspaceBytes(*algo));
             tensile_prob.gemms[i].setWorkspaceSizeGroupedGemm(problemWs);
             tensile_prob.gemms[i].setGroupedGemmCount(tensile_prob.gemms.size());
             // setGroupedGemm(true) feeds the grouped-GEMM branch of
@@ -10204,12 +10570,12 @@ std::string getSolutionNameFromData(rocblaslt_handle             handle,
 
 std::string getKernelNameFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo)
 {
-    int* solutionIndex = (int*)algo.data;
+    const int32_t solutionIndex = rocblaslt::algo::buildIndex(algo);
 
 #ifdef HIPBLASLT_USE_ROCROLLER
-    if(*solutionIndex < 0)
+    if(solutionIndex < 0)
     {
-        return rocRollerShortKernelNameFromEncodedSolutionIndex(*solutionIndex);
+        return rocRollerShortKernelNameFromEncodedSolutionIndex(solutionIndex);
     }
 #endif
 
@@ -10225,18 +10591,18 @@ std::string getKernelNameFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_
         return std::string();
     }
 
-    auto solution = library->getSolutionByIndex(*hardware, *solutionIndex);
+    auto solution = library->getSolutionByIndex(*hardware, solutionIndex);
     return solution ? solution->kernelName : std::string();
 }
 
 std::string getSolutionNameFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo)
 {
-    int* solutionIndex = (int*)algo.data;
- 
+    const int32_t solutionIndex = rocblaslt::algo::buildIndex(algo);
+
 #ifdef HIPBLASLT_USE_ROCROLLER
-    if(*solutionIndex < 0)
+    if(solutionIndex < 0)
     {
-        return rocRollerShortKernelNameFromEncodedSolutionIndex(*solutionIndex);
+        return rocRollerShortKernelNameFromEncodedSolutionIndex(solutionIndex);
     }
 #endif
 
@@ -10252,14 +10618,14 @@ std::string getSolutionNameFromAlgoIndex(rocblaslt_handle handle, const rocblasl
         return std::string();
     }
 
-    auto solution = library->getSolutionByIndex(*hardware, *solutionIndex);
+    auto solution = library->getSolutionByIndex(*hardware, solutionIndex);
     return solution ? solution->solutionName : std::string();
 }
 
 int getMXScaleFormatFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo)
 {
-    int* solutionIndex = (int*)algo.data;
-    if(*solutionIndex < 0)
+    const int32_t solutionIndex = rocblaslt::algo::buildIndex(algo);
+    if(solutionIndex < 0)
         return -1;
 
     std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
@@ -10271,18 +10637,25 @@ int getMXScaleFormatFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmu
     if(!library)
         return -1;
 
-    auto solution = library->getSolutionByIndex(*hardware, *solutionIndex);
+    auto solution = library->getSolutionByIndex(*hardware, solutionIndex);
     return solution ? solution->problemType.mxScaleFormat : -1;
 }
 
 uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_matmul_algo& algo)
 {
-    int* solutionIndex = (int*)algo.data;
+    const int32_t solutionIndex = rocblaslt::algo::buildIndex(algo);
 
-    // A negative index is not a TensileLite solution. An index at or above
-    // JitKernelIndexBase is a JIT or a registered local kernel, and neither is in
-    // the shipped UID map, so a UID reported for it could not be looked up again.
-    if(*solutionIndex < 0 || *solutionIndex >= TensileLite::JitKernelIndexBase)
+    // A negative index is not a TensileLite solution. A JIT kernel stores no
+    // UID (see storableUid), and without local kernels compiled in nothing
+    // resolves the local range: resolveSolutionByIndex would load an unrelated
+    // shard for it. A registered local kernel reports the UID it has now, or 0
+    // (see storedUidOf).
+#ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
+    const bool unresolvable = solutionIndex < 0 || TensileLite::isJitKernelIndex(solutionIndex);
+#else
+    const bool unresolvable = solutionIndex < 0 || solutionIndex >= TensileLite::JitKernelIndexBase;
+#endif
+    if(unresolvable)
         return 0;
 
     std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
@@ -10296,10 +10669,10 @@ uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_ma
     if(!library || !hardware)
         return 0;
 
-    auto solution = library->resolveSolutionByIndex(*hardware, *solutionIndex);
+    auto solution = library->resolveSolutionByIndex(*hardware, solutionIndex);
     if(!solution)
         return 0;
-    return solution->solutionUid;
+    return storedUidOf(*solution);
 }
 
 /***************************************************************
@@ -10665,24 +11038,64 @@ namespace
     {
         uks::PayloadRecord   record;
         LocalKernelSolutions solutions;
+        // This process may not have registered every payload saved before
+        // this one, so its UIDs might be theirs: it keeps none and reserves
+        // them (LocalKernelLibrary::addSolutions).
+        bool reserveUids = false;
     };
 
+    using UidTaken = std::function<bool(uint64_t)>;
+
+    bool carriesUid(LocalKernelSolutions const& solutions)
+    {
+        return std::any_of(solutions.begin(), solutions.end(), [](auto const& entry) {
+            return entry.second->solutionUid != 0;
+        });
+    }
+
+    // Whether a payload solution's UID is a shipped solution's, so that it
+    // keeps none (LocalKernelLibrary::addSolutions): getAlgosFromUid must find
+    // one solution by a UID, in this process and in one that has not
+    // registered the payload. Without this architecture's UID map no shipped
+    // UID can be ruled out, so every UID counts as taken.
+    //
+    // Loads the map when `needed`, which is when a payload solution carries a
+    // UID, so callers make this before taking registry.mutex.
+    UidTaken shippedUidTaken(GemmMasterLibraryPtr const& library,
+                             TensileLite::AMDGPU const&  gpu,
+                             bool                        needed)
+    {
+        using Status = TensileLite::MasterSolutionLibrary<
+            TensileLite::ContractionProblemGemm>::UidMappingStatus;
+        if(!needed || !library || library->uidMappingStatus() != Status::Loaded
+           || !rocblaslt::uidMappingServesArch(library->uidMappingPath,
+                                               TensileLite::LocalDeviceClass::of(gpu).target))
+            return [](uint64_t) { return true; };
+        return [library](uint64_t uid) { return library->uidMapping().count(uid) != 0; };
+    }
+
     // Registers the payloads' solutions in one call, so loading many copies
-    // the library's snapshot once. Registers all of them or none. Requires
-    // registry.mutex.
+    // the library's snapshot once. Registers all of them or none. A solution
+    // keeps its UID unless `uidTaken` or an earlier registered kernel has it.
+    // Requires registry.mutex.
     bool publishLocalKernelPayloads(LocalKernelRegistry&              registry,
                                     LocalKernelLibrary&               localLibrary,
                                     std::string const&                scope,
-                                    std::vector<LoadedPayload> const& payloads)
+                                    std::vector<LoadedPayload> const& payloads,
+                                    UidTaken const&                   uidTaken)
     {
         std::vector<std::shared_ptr<TensileLite::ContractionSolution>> list;
+        std::vector<bool>                                              reserve;
         for(auto const& payload : payloads)
             for(auto const& entry : payload.solutions)
+            {
                 list.push_back(entry.second);
+                reserve.push_back(payload.reserveUids);
+            }
         if(list.empty())
             return true;
 
-        const auto assigned = localLibrary.addSolutions(list);
+        const auto assigned = localLibrary.addSolutions(list, uidTaken, reserve);
         if(assigned.size() != list.size())
         {
             log_error(__func__, "local kernel index range exhausted");
@@ -10743,16 +11156,21 @@ namespace
     // was, if the journal cannot be read: a scope with no cursor yet is then
     // read again when the next device of it is initialized. Otherwise `read`,
     // if not null, receives the V line of the journal that was read.
-    bool replayLocalKernelJournal(LocalKernelRegistry&       registry,
-                                  uks::Store const&          store,
-                                  std::string const&         scope,
-                                  TensileLite::AMDGPU const& gpu,
-                                  LocalKernelLibrary&        localLibrary,
-                                  size_t*                    added,
-                                  std::string*               error,
-                                  bool                       onlyIfUnread = false,
-                                  uks::JournalCursor const*  start        = nullptr,
-                                  std::string*               read         = nullptr)
+    //
+    // Payloads keep their UIDs as on registration, against `shipped`'s.
+    // Replay registers them in journal order, so every process that reads a
+    // journal keeps the same UIDs for its kernels.
+    bool replayLocalKernelJournal(LocalKernelRegistry&        registry,
+                                  uks::Store const&           store,
+                                  std::string const&          scope,
+                                  TensileLite::AMDGPU const&  gpu,
+                                  LocalKernelLibrary&         localLibrary,
+                                  GemmMasterLibraryPtr const& shipped,
+                                  size_t*                     added,
+                                  std::string*                error,
+                                  bool                        onlyIfUnread = false,
+                                  uks::JournalCursor const*   start        = nullptr,
+                                  std::string*                read         = nullptr)
     {
         using Key = LocalKernelRegistry::Key;
         *added    = 0;
@@ -10861,33 +11279,76 @@ namespace
                 std::cerr << "\nrocblaslt warning: skipping saved local kernel payload "
                           << id.datHash << " " << id.coHash << std::endl;
         }
+        const bool needUidMap
+            = std::any_of(candidates.begin(), candidates.end(), [](auto const& c) {
+                  return carriesUid(c.loaded.solutions);
+              });
+        const UidTaken uidTaken = shippedUidTaken(shipped, gpu, needUidMap);
 
         lock.lock();
+
+        // A journal that replaced the one this process read can order its
+        // payloads differently, or give a UID to a payload this process never
+        // saw, so the owners the old one decided can no longer be told: the
+        // kernels registered for this scope give up the UIDs they kept, which
+        // stay reserved. The payloads of the new journal register after them.
+        const bool replaced = !readIn.empty() && cursor.journal != readIn;
+        if(replaced)
+        {
+            std::vector<int> indices;
+            for(auto const& [key, payload] : registry.payloads)
+                if(key.first == scope)
+                    indices.insert(indices.end(), payload.indices.begin(), payload.indices.end());
+            localLibrary.reserveKeptUids(indices);
+        }
+
+        // The first record of a payload skipped for now, because its objects
+        // did not verify: this process has not registered it, though every
+        // process that can read it does, before the payloads saved after it.
+        // Those keep no UID here, since it might be the skipped payload's.
+        // A payload skipped for not suiting the device is skipped everywhere.
+        // A payload skipped in a replaced journal is a gap only if the new one
+        // has it, which makes it a candidate here.
+        uint64_t                 gapAt = std::numeric_limits<uint64_t>::max();
+        std::set<uks::PayloadId> reread;
+        for(auto const& c : candidates)
+            reread.insert(c.entry->payload.id);
+        for(auto const& [skippedKey, skipped] : registry.unverified)
+            if(!replaced && skippedKey.first == scope && !reread.count(skippedKey.second))
+                gapAt = std::min(gapAt, skipped.offset);
+
         std::vector<LoadedPayload> loaded;
         for(auto& c : candidates)
         {
             const Key key{scope, c.entry->payload.id};
             if(registry.payloads.count(key))
                 continue; // registered meanwhile
-            const bool stillSkipped = (c.unverified && *c.unverified == c.state)
-                                      || (c.rejected && *c.rejected == c.state);
-            if(stillSkipped)
+            const bool stillUnverified = c.unverified && *c.unverified == c.state;
+            if(stillUnverified || (c.rejected && *c.rejected == c.state))
+            {
+                if(stillUnverified)
+                    gapAt = std::min(gapAt, c.entry->offset);
                 continue;
+            }
             if(!c.verified)
             {
                 registry.rejected.erase(key);
                 registry.unverified[key] = {c.state, c.entry->payload, c.entry->offset};
+                gapAt = std::min(gapAt, c.entry->offset);
                 continue;
             }
             registry.unverified.erase(key);
             if(c.other)
                 registry.add(key, *c.other);
             else if(!c.loaded.solutions.empty())
+            {
+                c.loaded.reserveUids = c.entry->offset > gapAt;
                 loaded.push_back(std::move(c.loaded));
+            }
             else
                 registry.rejected[key] = c.state;
         }
-        if(publishLocalKernelPayloads(registry, localLibrary, scope, loaded))
+        if(publishLocalKernelPayloads(registry, localLibrary, scope, loaded, uidTaken))
         {
             for(auto const& payload : loaded)
                 *added += payload.solutions.size();
@@ -10966,13 +11427,14 @@ namespace
         bool m_changed  = false;
     };
 
-    // Initializes the library for the handle's device if needed.
+    // Initializes the library for the handle's device if needed. `shipped`, if
+    // not null, receives the shipped library.
     rocblaslt_status getLocalKernelLibrary(rocblaslt_handle                     handle,
                                            std::shared_ptr<LocalKernelLibrary>* localLibrary,
-                                           TensileLite::hip::SolutionAdapter**  adapter)
+                                           TensileLite::hip::SolutionAdapter**  adapter,
+                                           GemmMasterLibraryPtr*                shipped = nullptr)
     {
-        std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
-                                               library;
+        GemmMasterLibraryPtr                   library;
         std::shared_ptr<hipDeviceProp_t>       deviceProp;
         std::shared_ptr<TensileLite::Hardware> hardware;
 
@@ -10982,6 +11444,8 @@ namespace
         *localLibrary = library->localLibrary;
         if(adapter)
             *adapter = a;
+        if(shipped)
+            *shipped = library;
         return rocblaslt_status_success;
     }
 
@@ -11009,6 +11473,7 @@ namespace
                                      scope,
                                      *gpu,
                                      *library->localLibrary,
+                                     library,
                                      &added,
                                      &error,
                                      true))
@@ -11046,7 +11511,8 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
     // kernels, which takes the lock too.
     std::shared_ptr<LocalKernelLibrary> localLibrary;
     TensileLite::hip::SolutionAdapter*  adapter = nullptr;
-    if(auto st = getLocalKernelLibrary(handle, &localLibrary, &adapter);
+    GemmMasterLibraryPtr                shipped;
+    if(auto st = getLocalKernelLibrary(handle, &localLibrary, &adapter, &shipped);
        st != rocblaslt_status_success)
         return st;
     auto const gpu = localKernelDevice(handle->device);
@@ -11156,6 +11622,42 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
         return rocblaslt_status_internal_error;
     }
 
+    // With a library, the payload is registered by reading the journal back,
+    // after what other processes saved before it, as every later process
+    // registers it: it keeps a UID only if no payload saved before it has the
+    // UID. If the read back fails, or does not register it, it is registered
+    // directly below, possibly before payloads other processes saved earlier,
+    // so it keeps no UID and reserves its UIDs.
+    if(store)
+    {
+        size_t      added = 0;
+        std::string readError;
+        try
+        {
+            if(replayLocalKernelJournal(
+                   registry, *store, scope, *gpu, *localLibrary, shipped, &added, &readError))
+            {
+                std::lock_guard<std::mutex> lock(registry.mutex);
+                if(auto found = registry.payloads.find(key); found != registry.payloads.end())
+                {
+                    kernelIndices = found->second.indices;
+                    return rocblaslt_status_success;
+                }
+            }
+            else if(!readError.empty())
+                std::cerr << "\nrocblaslt warning: cannot read back saved local kernels: "
+                          << readError << std::endl;
+        }
+        catch(std::exception const& e)
+        {
+            std::cerr << "\nrocblaslt warning: cannot read back saved local kernels: " << e.what()
+                      << std::endl;
+        }
+    }
+
+    payload.reserveUids     = store != nullptr;
+    const UidTaken uidTaken = shippedUidTaken(shipped, *gpu, carriesUid(payload.solutions));
+
     // Another thread may have registered it since the lookup, for this scope
     // or another, whose solutions are shared if they suit.
     std::lock_guard<std::mutex> lock(registry.mutex);
@@ -11167,7 +11669,7 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
             LocalKernelPayload const copy = *shared;
             registry.add(key, copy);
         }
-        else if(!publishLocalKernelPayloads(registry, *localLibrary, scope, loaded))
+        else if(!publishLocalKernelPayloads(registry, *localLibrary, scope, loaded, uidTaken))
             return rocblaslt_status_internal_error;
     }
     kernelIndices = registry.payloads.at(key).indices;
@@ -11187,7 +11689,8 @@ rocblaslt_status rocblaslt_local_kernel_set_exact_match(
         return rocblaslt_status_internal_error;
 
     std::shared_ptr<LocalKernelLibrary> localLibrary;
-    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr);
+    GemmMasterLibraryPtr                shipped;
+    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr, &shipped);
        st != rocblaslt_status_success)
         return st;
 
@@ -11307,8 +11810,17 @@ rocblaslt_status rocblaslt_local_kernel_set_exact_match(
     std::string read;
     try
     {
-        if(replayLocalKernelJournal(
-               registry, *store, scope, *gpu, *localLibrary, &added, &error, false, &saved, &read)
+        if(replayLocalKernelJournal(registry,
+                                    *store,
+                                    scope,
+                                    *gpu,
+                                    *localLibrary,
+                                    shipped,
+                                    &added,
+                                    &error,
+                                    false,
+                                    &saved,
+                                    &read)
            && read == saved.journal)
             return rocblaslt_status_success;
         if(!error.empty())
@@ -11335,7 +11847,8 @@ rocblaslt_status rocblaslt_local_kernel_refresh(rocblaslt_handle handle, size_t*
         return rocblaslt_status_internal_error;
 
     std::shared_ptr<LocalKernelLibrary> localLibrary;
-    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr);
+    GemmMasterLibraryPtr                shipped;
+    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr, &shipped);
        st != rocblaslt_status_success)
         return st;
 
@@ -11356,7 +11869,7 @@ rocblaslt_status rocblaslt_local_kernel_refresh(rocblaslt_handle handle, size_t*
     size_t      added = 0;
     std::string error;
     if(!replayLocalKernelJournal(
-           localKernelRegistry(), *store, scope, *gpu, *localLibrary, &added, &error))
+           localKernelRegistry(), *store, scope, *gpu, *localLibrary, shipped, &added, &error))
     {
         log_error(__func__, "cannot read the local kernel library", error);
         return rocblaslt_status_internal_error;

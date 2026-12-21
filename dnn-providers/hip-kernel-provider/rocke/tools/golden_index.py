@@ -297,6 +297,9 @@ GOLDENS: tuple[Golden, ...] = (
         "mla_prefill_gfx942_ir_sha256.json",
         "test_mla_prefill_gfx942_golden.py",
     ),
+    _library_test_golden(
+        "dsa_topk", "dsa_topk_ir_sha256.json", "test_dsa_topk_golden.py"
+    ),
     # One generator records the shared and concrete native host contracts.
     Golden(
         name="attention_dense_spec_vectors",
@@ -317,6 +320,24 @@ GOLDENS: tuple[Golden, ...] = (
             ),
         ),
         fingerprint=DOCUMENT,
+    ),
+    # The dense launch-time stride admission's cases, read by the Python rules'
+    # test and by the hip-kernel-provider's C++ twin of the rules.
+    Golden(
+        name="attention_dense_stride_vectors",
+        files=("platform/tests/golden/attention_dense_stride_vectors.json",),
+        checked_by=("library/tests/test_attention_dense_strided_admission.py",),
+        record=(
+            RecordStep(
+                cwd="library",
+                argv=(
+                    "tests/test_attention_dense_strided_admission.py",
+                    "--regenerate",
+                ),
+                pythonpath=("../platform/python", "."),
+            ),
+        ),
+        fingerprint=UNFINGERPRINTED,
     ),
     Golden(
         name="tensor_transforms_emit",

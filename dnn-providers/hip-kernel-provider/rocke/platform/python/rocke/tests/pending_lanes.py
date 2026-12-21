@@ -200,14 +200,6 @@ _BACKWARD_EXHAUSTIVE = (
     "pull-request tier; rocke_library_attention_bwd_comprehensive_pytest runs a "
     "covering sample of it"
 )
-_BACKWARD_DEBUG_CONFIG_DEVICE_CASES = (
-    "its device cases of the debug configuration run in no entry: "
-    "rocke_library_attention_bwd_gpu_pytest runs only the shipped configuration "
-    "(ROCKE_BWD_CONFIG=default), and rocke_library_attention_bwd_cpu_pytest, "
-    "which on a supported device collects every distinct configuration "
-    "(ROCKE_BWD_CONFIG unset), deselects device cases (-m 'not gpu'); no tier "
-    "runs the debug configuration on a device yet"
-)
 _BACKWARD_DEVICE_TWINS = (
     "per-lever device twins of the backward kernel, left out of the attention "
     "backward GPU entry; they need a GPU run on gfx942 and gfx950 first"
@@ -785,8 +777,8 @@ def _waiting_tests(
     return tuple(ticket.waiting(path, reason, team, node=node) for node in nodes)
 
 
-# The attention backward device twins left out of its GPU entries.
-_ATTENTION_BWD_ENTRIES = LaneTicket("AICK-3259", TICKET, "2026-12-31")
+# The attention backward device twins left out of the library GPU entries.
+_ATTENTION_BWD_ENTRIES = LaneTicket("AICK-3662", TICKET, "2027-02-26")
 # The cases that take torch tensors or capture a graph, until they run without
 # torch.
 _TORCH_CASES = LaneTicket("AICK-3408", TICKET, "2027-01-08")
@@ -827,12 +819,10 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_dq_levers.py",
         "library/tests/test_attention_bwd_exhaustive_sample.py",
         "library/tests/test_attention_bwd_hsaco_cache.py",
-        "library/tests/test_attention_bwd_mutations.py",
         "library/tests/test_attention_bwd_perf_gate.py",
         "library/tests/test_attention_bwd_rocke_arm.py",
         "library/tests/test_attention_bwd_stage_sample.py",
         "library/tests/test_attention_bwd_sweep.py",
-        "library/tests/test_attention_bwd_unified_mutations.py",
         "library/tests/test_attention_bwd_xt.py",
         whole_file=True,
     ),
@@ -844,28 +834,6 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_mirror.py",
         "library/tests/test_attention_bwd_numeric.py",
         "library/tests/test_attention_dense_bwd_numeric.py",
-    ),
-    # Named per test: a record cannot name the debug parameters alone, so these
-    # also cover the same tests' default-configuration cases, which
-    # rocke_library_attention_bwd_gpu_pytest runs.
-    *_waiting_tests(
-        _SCHEDULED_TIERS,
-        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_fwd_chain.py",
-        "test_chain_dropped_dead_row_select_gives_nan",
-        "test_chain_lse_in_log2_units_is_detected",
-        "test_frozen_fixture",
-        "test_lse_store_forward_chain",
-        "test_probe_forward_chain",
-    ),
-    *_waiting_tests(
-        _SCHEDULED_TIERS,
-        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_noatomic.py",
-        "test_slice_store_forms_agree",
-        "test_slices_pass_and_repeat_bitwise",
     ),
     *_waiting(
         _SCHEDULED_TIERS,
@@ -961,6 +929,17 @@ PENDING: tuple[PendingTest, ...] = (
         "comprehensive-tier entry, runs it",
         _LIBRARY,
         node="TestConvDgradCorrectnessFullSample",
+    ),
+    *_waiting_tests(
+        _SCHEDULED_TIERS,
+        "a slow direct dgrad case left out of the pull-request tier, which runs its "
+        "shape in the other dtype: the pull-request entries deselect it "
+        "(-m 'not exhaustive') and rocke_library_conv_dgrad_sweep_gpu_pytest, a "
+        "comprehensive-tier entry, runs it",
+        _LIBRARY,
+        "library/tests/test_direct_conv_correctness.py",
+        "TestDirectConvDgradCorrectness::test_dgrad[bf16-dg_asym_cpg16_kpg32_g4]",
+        "TestDirectConvDgradCorrectness::test_dgrad[fp16-dg_32c_N2H8W8_g8]",
     ),
     _TORCH_CASES.waiting(
         "library/tests/test_attention_bwd_bench.py",
@@ -1064,11 +1043,28 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
+        "it checks tools/static_analysis/static_analysis_checks.py over the files git "
+        "lists, which the installed test tree has neither of; run_all.py runs it",
+        _LIBRARY,
+        "library/tests/test_static_analysis_checks.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
         "its source-tree cases (they read platform tools, C++ sources, docs or the "
         "git history, which the installed test tree omits) skip in CI; run_all.py "
         "runs them",
         _LIBRARY,
         "library/tests/test_reference_common.py",
+    ),
+    *_waiting(
+        _SOURCE_CHECKOUT,
+        "its cases that read the hip-kernel-provider source tree or export the rocKE "
+        "source tree to a subprocess skip in the installed test tree; run_all.py runs "
+        "them",
+        _LIBRARY,
+        "library/tests/test_attention_dense_decode.py",
+        "library/tests/test_attention_dense_strided_ab_dryrun.py",
     ),
     *_waiting(
         _SOURCE_CHECKOUT,
@@ -1078,6 +1074,7 @@ PENDING: tuple[PendingTest, ...] = (
         "platform/python/rocke/benchmark/perf/tests/test_wavescope_pmc.py",
         "platform/tests/instances/differential/test_canonical_text.py",
         "platform/tests/instances/differential/test_check_byte_identity_progress.py",
+        "platform/tests/instances/differential/test_check_native_golden.py",
         "platform/tests/instances/differential/test_gate_verdict.py",
         "platform/tests/instances/differential/test_gfx950_scaled_mfma_emit.py",
         "platform/tests/instances/differential/test_golden_store.py",
@@ -1154,6 +1151,9 @@ PENDING: tuple[PendingTest, ...] = (
         "without it, and no CI build makes it (a provider build does not set "
         "ROCKE_BUILD_PYBIND)",
         _LIBRARY,
+        "library/tests/test_attention_routing_cpp_parity.py",
+        "library/tests/test_attention_selector_cpp_parity.py",
+        "library/tests/test_attention_spec_cpp_parity.py",
         "library/tests/test_selector_cpp_parity.py",
     ),
     *_waiting(
@@ -1161,6 +1161,7 @@ PENDING: tuple[PendingTest, ...] = (
         "its cases that lower through the C++ engine's shared library (librocke) skip "
         "where the build installs none (the Windows provider build)",
         _LIBRARY,
+        "library/tests/test_attention_bwd_ir_cpp_parity.py",
         "library/tests/test_attention_bwd_lds_alignment.py",
         "library/tests/test_attention_ir_cpp_parity.py",
         "library/tests/test_gdn_decode_ir_cpp_parity.py",
@@ -1183,6 +1184,9 @@ PENDING: tuple[PendingTest, ...] = (
         "rocke_library_engine) skip in CI, whose build's Python has no pybind11 to "
         "build them",
         _LIBRARY,
+        "library/tests/test_attention_4warp_gqa_cpp_parity.py",
+        "library/tests/test_attention_additive_bias_routes.py",
+        "library/tests/test_attention_binding_spec_fields.py",
         "library/tests/test_attention_tiled_3d_kv_lds_swizzle.py",
         "library/tests/test_attention_tiled_3d_running_max.py",
         "library/tests/test_attention_tiled_3d_wave_page_id_load.py",
@@ -1249,6 +1253,16 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
+        "requires rocke_library_engine (non-skipping C++ bridge test); registered "
+        "under ROCKE_BUILD_PYBIND=ON, which CI's build Python lacks pybind11 to enable",
+        _LIBRARY,
+        "library/tests/test_gfx942_kda_chunkwise_cpp_bridge.py",
+        "library/tests/test_gfx950_kda_chunkwise_cpp_bridge.py",
+        "library/tests/test_gfx950_gdn_decode_cpp_bridge.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _BUILD_VARIANT_TOOLS,
         "its cases that lower through the C++ engine's Python modules (rocke_engine, "
         "rocke_library_engine) skip in CI, whose build's Python has no pybind11 to "
         "build them; its cases that lower through the C++ engine's shared library "
@@ -1268,6 +1282,7 @@ PENDING: tuple[PendingTest, ...] = (
         "build them",
         _PLATFORM,
         "platform/tests/core/test_f64_mma.py",
+        "platform/tests/helpers/test_attention_arch_caps.py",
         "platform/tests/instances/test_block_scale_gemm_scales.py",
         "platform/tests/instances/test_gemm_tdm_padding.py",
         "platform/tests/instances/test_gemm_tdm_traits_cpp_engine.py",
@@ -1403,7 +1418,10 @@ PENDING: tuple[PendingTest, ...] = (
         "its device cases need gfx950, which no pull-request runner has",
         _LIBRARY,
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_attention_dense_bias_gfx950_gpu.py",
         "library/tests/test_attention_dense_gfx950_numeric.py",
+        "library/tests/test_attention_dense_strided_numeric.py",
+        "library/tests/test_attention_kv_tail_numeric.py",
         "library/tests/test_attention_tiled_2d_gfx950_biased_numeric.py",
         "library/tests/test_attention_tiled_3d_kv_lds_swizzle.py",
         "library/tests/test_attention_tiled_3d_scalar_reduce.py",
@@ -1420,6 +1438,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_direct_fwd_flex_mfma.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
         "library/tests/test_dsa_indexer_numeric.py",
+        "library/tests/test_dsa_topk_numeric.py",
         "library/tests/test_extended_parity_attention.py",
         "library/tests/test_fwd_small_mfma.py",
         "library/tests/test_gdn_decode_fused_gfx950_numeric.py",
@@ -1648,22 +1667,30 @@ PENDING: tuple[PendingTest, ...] = (
 
 _ATTENTION_BUILDS = "library/tests/test_attention_builds.py"
 _GDN_DECODE_FUSED = "library/tests/test_gdn_decode_fused.py"
+_GDN_DECODE_SPEC = "library/tests/test_gdn_decode_spec.py"
 _MLA_PREFILL = "library/tests/test_mla_prefill_gfx942.py"
 _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
-# The llvm-project commits of three LLVM 24 compiler builds: the one CI pinned
-# when most records here were measured, the one CI uses since its TheRock
-# update to 38faae63e02b, and one a ROCm install ships.
+# The llvm-project commits of four LLVM 24 compiler builds: the one CI pinned
+# when most records here were measured, the one CI used after its TheRock
+# update to 38faae63e02b, the one CI uses since its TheRock update to
+# ed701ce717a4, and one a ROCm install ships.
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
+_LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
-# CI's current LLVM 24 build (TheRock 38faae63e02b; ROCm 10.3).
-_LLVM_24_THEROCK_38FAAE6 = Compilers(
-    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_38FAAE6_COMMIT,)
+# CI's current LLVM 24 build (TheRock ed701ce717a4, a ROCm 10.4 development build).
+_LLVM_24_THEROCK_ED701CE = Compilers(
+    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_ED701CE_COMMIT,)
+)
+# CI's LLVM 24 builds before its TheRock update to ed701ce717a4.
+_LLVM_24_CI_BEFORE_ED701CE = Compilers(
+    llvm_major=24,
+    llvm_commits=(_LLVM_24_CI_COMMIT, _LLVM_24_THEROCK_38FAAE6_COMMIT),
 )
 # The LLVM 24 builds of the ROCm 10.1 and 10.2 releases. A kernel measured on several
 # builds gets one record per build, each with that build's own count.
@@ -1683,7 +1710,7 @@ _BWD_RING_SCHED = "library/tests/test_attention_bwd_ring_sched.py"
 _BWD_SAMPLED_GATE = (
     "the non-default dQ and schedule values of the exhaustive backward resource "
     "gate, in the cases its covering sample runs: CI's LLVM 24 build "
-    f"(llvm-project {_LLVM_24_THEROCK_38FAAE6_COMMIT}) spills this many bytes"
+    f"(llvm-project {_LLVM_24_THEROCK_ED701CE_COMMIT}) spills this many bytes"
 )
 # The issue that tracks the spill retunes, and the one date by which every
 # measured budget is re-decided.
@@ -1794,9 +1821,33 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_co",
             36,
         ),
+    ),
+    # Its interleaved-columns twin spills a different amount on the LLVM 24
+    # build of llvm-project 0b12d57f0b92, so it holds one record per measured
+    # count. The ROCm 10.1 and 10.2 releases' builds spill neither.
+    *_measured(
+        _GDN_DECODE_FUSED,
+        _LLVM_24_CI_BEFORE_ED701CE,
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
+        "interleaved columns: the LLVM 24 builds of llvm-project "
+        f"{_LLVM_24_CI_COMMIT} and {_LLVM_24_THEROCK_38FAAE6_COMMIT} spill this "
+        "many bytes more loading the rows first than late (0 B late); ROCm 7.1 "
+        "(LLVM 20) spills neither",
         (
             "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co",
             36,
+        ),
+    ),
+    *_measured(
+        _GDN_DECODE_FUSED,
+        _LLVM_24_THEROCK_ED701CE,
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
+        "interleaved columns: CI's LLVM 24 build (llvm-project "
+        f"{_LLVM_24_THEROCK_ED701CE_COMMIT}) spills this many bytes more loading "
+        "the rows first than late (0 B late)",
+        (
+            "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co",
+            84,
         ),
     ),
     *_measured(
@@ -1814,6 +1865,16 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_kda_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co_ngo_olds",
             24,
         ),
+    ),
+    *_measured(
+        _GDN_DECODE_SPEC,
+        _LLVM_24_THEROCK_ED701CE,
+        "gfx950 unfused decode, f32 state, head_k_dim 192: the tile (1, 2, 2) "
+        "that auto dispatch picks there, the first its register rule admits. CI's "
+        f"LLVM 24 build (llvm-project {_LLVM_24_THEROCK_ED701CE_COMMIT}) fills the "
+        "wave's 512 registers and spills this many bytes; the build of "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT} holds it at 484 with no scratch",
+        ("rocke_gdn_decode_bf16_kh16_vh32_dk192_dv128_w1k2b2_stf32_l2", 60),
     ),
     # Keyed by MlaPrefillSpec.fwd_kernel_identity(), the name without the
     # device's XCD count: the 6- and 8-XCD variants spill the same bytes. Keyed
@@ -1835,10 +1896,10 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _DENSE_BWD_IR,
-        _LLVM_24_THEROCK_38FAAE6,
+        _LLVM_24_THEROCK_ED701CE,
         "gfx942 bf16 d128 dense backward split dQ kernels of the golden dense "
         "instances: CI's LLVM 24 build (llvm-project "
-        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}) holds them at 256 arch VGPRs and "
+        f"{_LLVM_24_THEROCK_ED701CE_COMMIT}) holds them at 256 arch VGPRs and "
         "spills this many bytes",
         ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 84),
         (
@@ -1864,37 +1925,37 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _BWD_DQ,
-        _LLVM_24_THEROCK_38FAAE6,
+        _LLVM_24_THEROCK_ED701CE,
         f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
-        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_0406d70c22", 12),
-        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_7957efd87e", 12),
-        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 12),
-        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_0406d70c22", 100),
-        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_7957efd87e", 100),
-        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 100),
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_0406d70c22", 64),
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_7957efd87e", 64),
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 64),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_0406d70c22", 64),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_7957efd87e", 64),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 64),
     ),
     *_measured(
         _BWD_DQ_SCHED,
-        _LLVM_24_THEROCK_38FAAE6,
+        _LLVM_24_THEROCK_ED701CE,
         f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
-        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 12),
-        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 100),
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 64),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 64),
     ),
     *_measured(
         _BWD_RING_SCHED,
-        _LLVM_24_THEROCK_38FAAE6,
+        _LLVM_24_THEROCK_ED701CE,
         f"gfx950 fp16 d64 band main kernel on a ring schedule: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
     ),
     *_measured_sgpr_spills(
         _BWD_MIRROR,
-        _LLVM_24_THEROCK_38FAAE6,
+        _LLVM_24_THEROCK_ED701CE,
         "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
         "and the d64 one-tile twin at edge tiles): "
         "CI's LLVM 24 build spills this many SGPRs, with no scratch",
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
-        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 1),
     ),
     *_measured_sgpr_spills(
         _BWD_ACCESS,

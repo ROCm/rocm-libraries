@@ -39,10 +39,9 @@ auto FusedElementGenerator()
 // The second shape has more output than input channels, so a bias add indexed by the wrong
 // channel cannot pass both.
 //
-// Only three-dimensional shapes are listed. The two-dimensional NHWC equivalent is served by
-// MIOpen on gfx90a but disagrees with the CPU reference by far more than half-precision
-// rounding, while the reference is the same code that agrees on the three-dimensional shapes.
-// That is a convolution bug to raise on its own, not something this test should carry.
+// The two-dimensional NHWC shape (2d-nhwc) is listed too. ConvCKIgemmFwdBiasResAddActivFused
+// used to pass its 2-D strides to a 3-D CK operation wrongly (ALMIOPEN-3485), which gave wrong
+// values or a GPU fault; it is fixed, and this case keeps it so.
 struct FusedCase
 {
     const char* name;
@@ -63,7 +62,8 @@ std::vector<FusedCase> FusedCases()
              miopenTensorNDHWC,
              {1, 4, 14, 11, 1},
              {8, 4, 3, 3, 3},
-             {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}}}};
+             {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}}},
+            {"2d-nhwc", miopenTensorNHWC, {1, 16, 8, 8}, {16, 16, 3, 3}, {{1, 1}, {1, 1}, {1, 1}}}};
 }
 
 // One value per output channel. Unit strides throughout: the bias is one value per channel,
@@ -1482,9 +1482,9 @@ TEST_F(GPU_HipdnnShimConvDeclined_FP32, UnsupportedProblemsAreDeclinedWithReason
         const char* reason;
     };
     for(const AttributeCase& attribute_case :
-        {AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC,
-                       1,
-                       "non-default MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC"},
+        {AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
+                       0,
+                       "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL"},
          AttributeCase{MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL,
                        1,
                        "non-default MIOPEN_CONVOLUTION_ATTRIB_FP16_ALT_IMPL"},

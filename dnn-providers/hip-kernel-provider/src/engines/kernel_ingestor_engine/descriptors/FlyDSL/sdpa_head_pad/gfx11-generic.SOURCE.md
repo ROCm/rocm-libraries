@@ -28,7 +28,7 @@ instance list is untouched.
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
 | rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `705f91da804e1ab0aaba23e8676924f54b02e44d9d622f48e2558bcdfc06263a` |
+| inputs_sha256 | `a5954940e8cae0dff86811878933eece039283b662187ce8cb9ba073882e3eb7` |
 
 ## Instances
 
@@ -37,4 +37,4 @@ changes when the object does. The full record is `gfx11-generic/manifest.json`.
 
 | Instance | Priority | VGPRs | LDS | SHA256 |
 | --- | ---: | ---: | ---: | --- |
-| `sdpa_head_pad_f16_bt256` | 100 | 30 | 0 | `a6af2665b7bd1f40` |
+| `sdpa_head_pad_f16_bt256` | 100 | 26 | 0 | `eb79ead07ad5fe0f` |

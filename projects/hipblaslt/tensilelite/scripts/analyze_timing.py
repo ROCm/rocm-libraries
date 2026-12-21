@@ -199,8 +199,8 @@ TIMING_HIERARCHY = {
                     "pre_solution_mx_copy_inputs_d2d_after_regen": {},
                     "pre_solution_mx_copy_inputs_d2d_no_regen": {},
                     "pre_solution_mx_cpu_sync_after_regen": {},
+                    # Older logs (before the regen split, or before the sync ran only on regen).
                     "pre_solution_mx_cpu_sync_no_regen": {},
-                    # Older logs (before the regen split).
                     "pre_solution_mx_copy_valid_to_gpu": {},
                     "pre_solution_mx_copy_inputs_d2d": {},
                     "pre_solution_mx_cpu_sync": {},
@@ -555,6 +555,8 @@ OVERLAPPING_TOTALS_ORDER = [
     "python_kernel_build_src_co.setup",
     "python_kernel_build_src_co.cache_check",
     "python_kernel_build_src_co.cache_hit",
+    # Looking up (and on a miss, building) the HIP-header PCH the compile uses.
+    "python_kernel_build_src_co.pch",
     "python_kernel_build_src_co.compile",
     "python_kernel_build_src_co.unbundle",
     "python_kernel_build_src_co.move",

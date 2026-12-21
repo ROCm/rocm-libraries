@@ -1,12 +1,15 @@
 {
-  "version": "1.0",
-  "id": "7d10560e-7a2c-418c-bf32-0fbe607c1e88",
-  "name": "hipkernel:flydsl_sdpa_bwd_merged (gfx950, 68 contribution(s))",
+  "version": "1.2",
+  "id": "488db9de-1cc0-40c1-b451-b460ceb0dd67",
+  "name": "hipkernel:flydsl_sdpa_bwd_merged (gfx950, 42 contribution(s))",
   "adapter": "mlp_data",
   "features_signature": [
+    "$device.memory_clock_rate",
+    "$device.peak_memory_bandwidth",
     "$flydsl_sdpa_bwd_merged.batch",
     "$flydsl_sdpa_bwd_merged.bias_row_broadcast",
     "$flydsl_sdpa_bwd_merged.class",
+    "$flydsl_sdpa_bwd_merged.dbias",
     "$flydsl_sdpa_bwd_merged.dropout",
     "$flydsl_sdpa_bwd_merged.dtype",
     "$flydsl_sdpa_bwd_merged.gqa_pack",
@@ -14,6 +17,7 @@
     "$flydsl_sdpa_bwd_merged.head_dim_v",
     "$flydsl_sdpa_bwd_merged.heads",
     "$flydsl_sdpa_bwd_merged.kv_heads",
+    "$flydsl_sdpa_bwd_merged.reduce_planes",
     "$flydsl_sdpa_bwd_merged.seq_kv",
     "$flydsl_sdpa_bwd_merged.seq_q",
     "$graph.arithmetic_intensity",
@@ -87,6 +91,72 @@
       ]
     },
     "$graph.nodes[0].data_dependent",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].dbias.virtual",
+        -1
+      ]
+    },
     "$graph.nodes[0].diagonal_alignment",
     "$graph.nodes[0].dk.data_type",
     "$graph.nodes[0].dk.dims[0]",
@@ -135,6 +205,12 @@
     "$graph.nodes[0].k.strides[0]",
     "$graph.nodes[0].k.strides[1]",
     "$graph.nodes[0].k.strides[2]",
+    {
+      "value_or_default": [
+        "$graph.nodes[0].left_bound",
+        -1
+      ]
+    },
     "$graph.nodes[0].o.data_type",
     "$graph.nodes[0].o.dims[0]",
     "$graph.nodes[0].o.dims[1]",
@@ -488,11 +564,78 @@
         -1
       ]
     },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.data_type",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.dims[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.rank",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[0]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[1]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[2]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.strides[3]",
+        -1
+      ]
+    },
+    {
+      "value_or_default": [
+        "$graph.nodes[0].sink_token.virtual",
+        -1
+      ]
+    },
     "$graph.nodes[0].stats.dims[0]",
     "$graph.nodes[0].stats.dims[1]",
     "$graph.nodes[0].stats.dims[2]",
     "$graph.nodes[0].stats.strides[0]",
     "$graph.nodes[0].stats.strides[1]",
+    "$graph.nodes[0].stats.strides[2]",
     "$graph.nodes[0].v.data_type",
     "$graph.nodes[0].v.dims[0]",
     "$graph.nodes[0].v.dims[1]",
@@ -503,7 +646,7 @@
     "$graph.nodes[0].v.strides[2]",
     "$graph.tensor_count"
   ],
-  "features_hash": "sha256:d03d38f9164ff633",
+  "features_hash": "sha256:951a53d90286cbb7",
   "trained_against": {
     "ued": {
       "id": "f7ea7021-d005-538d-8db5-22a9ea6d9cd3",
@@ -519,24 +662,26 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/aa34d73c91971610c0d3ff0df772b916270e4f71b680fe2050c6b29c730323da",
+    "selector_revision": "generic-untuned-v1/2d85d5fa29478c1526e5d3614bc90fbdf22756f9f29b2c9d58eabc5be990e37c",
+    "codegen_revision": "generic-codegen-v1/33d3e1944facc08930503b674d9755e2de5b9950ab08280edb31d92f712473d3",
     "feature_semantics_revision": 2,
     "x-restamps": [
       {
-        "member": "feature_semantics_revision",
-        "from": 1,
-        "to": 2,
+        "member": "selector_revision",
+        "from": "generic-untuned-v1/61c5c60d56cf9518a1c7f685469a7412f9a6b3bc7c712041a9574efa483cffa3",
+        "to": "generic-untuned-v1/2d85d5fa29478c1526e5d3614bc90fbdf22756f9f29b2c9d58eabc5be990e37c",
         "proof": "forced",
-        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This backward engine serves unequal head sizes up to 32 (not MLA's 192/128), where graph.flops moved; its estimates on those graphs may be off until it is retrained.",
-        "unproven": [
-          "the model reads 5 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.flops_by_type.SdpaBackwardAttributes, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+        "changes": [
+          {
+            "scope": "engine",
+            "what": "`rankers` changed",
+            "rule": null,
+            "count": 2
+          }
         ],
-        "reads": [
-          "graph.arithmetic_intensity",
-          "graph.flops",
-          "graph.flops_by_type.SdpaBackwardAttributes",
-          "graph.logical_bytes",
-          "graph.nodes[0].flops"
+        "reason": "Only sibling-arch entries in rankers.tflops changed when merging parallel per-arch CDNA L2 ranker packets; this arch's own L2 ranker, kernels, KMDs, UMDs, knobs, and dispatches are bit-for-bit identical to the Stage-V-validated training selector document.",
+        "unproven": [
+          "2 change(s) in 1 group(s) are not covered by a rule of this tool"
         ]
       }
     ]
@@ -549,7 +694,7 @@
   },
   "mlp_data": {
     "artifact": "model.bin",
-    "hash": "1c1c5cc82fe56cfdd65641aa6aec691eb830a23d6c327e2e9c54a95f1c38a545"
+    "hash": "674222ec7e1da7ee4eba781320eb8b5f6a6a14ffeecbc136e008f6350f54b73e"
   },
   "categorical_encoding": {
     "$flydsl_sdpa_bwd_merged.dtype": {

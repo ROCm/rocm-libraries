@@ -25,42 +25,7 @@ if(MIOPEN_BACKEND_HIP)
   list(APPEND SOURCES main_hip.cpp)
 endif()
 
-# Add files to SKIP_TESTS when ASAN packaging is enabled.  These are temporary until a fix is found for
-# the hang that occurs with CK kernels.
 if(THEROCK_SANITIZER STREQUAL "ASAN")
-    # Disable tests that currently hang or crash under ASAN with CK kernels.
-    list(APPEND SKIP_TESTS
-        group_conv_tf32_reuse_test.cpp
-        group_conv3d_bwd.cpp
-        group_conv3d_fwd.cpp
-        group_conv3d_wrw.cpp
-        miopendriver_conv2d_trans.cpp
-        miopendriver_conv_immed.cpp
-        miopendriver_regression_half_gfx9.cpp
-        unit_conv_solver_ConvCkGroupedConvFwd.cpp
-        unit_conv_solver_ConvDepthwiseBwdData2D_test.cpp
-        unit_conv_solver_ConvHipImplicitGemm3DGroupBwdXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemm3DGroupFwdXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemm3DGroupWrwXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmGroupBwdXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmGroupWrwXdlops.cpp
-    )
-    # Disable tests that are inert on gfx942 configuration (unsupported arch or
-    # test_drive<> framework disabled).  These did not actually launch CK kernels
-    # during gfx942 testing but are kept skipped pending more extensive testing.
-    list(APPEND SKIP_TESTS
-        conv_hip_igemm_xdlops.cpp
-        conv_igemm_mlir_xdlops_bwd_wrw.cpp
-        conv_igemm_mlir_xdlops_fwd.cpp
-        smoke_solver_ConvAsmImplicitGemmGTCDynamicXdlopsNHWC_bf16.cpp
-        smoke_solver_ConvAsmImplicitGemmGTCDynamicXdlopsNHWC_fp32_fp16.cpp
-        unit_conv_solver_ConvHipImplicitGemmBwdDataV4R1Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmForwardV4R4Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmForwardV4R4Xdlops_Padded_Gemm.cpp
-        unit_conv_solver_ConvHipImplicitGemmForwardV4R5Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmWrwV4R4Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmWrwV4R4Xdlops_Padded_Gemm.cpp
-    )
     # temporarily disable due to test failures
     list(APPEND SKIP_TESTS unit_conv_solver_ConvWinoRageRxS.cpp)
     # temporarily disable: LeakSanitizer reports a memory leak at exit
@@ -86,6 +51,7 @@ if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER)
         hipdnn_shim_batchnorm.cpp
         hipdnn_shim_conv.cpp
         hipdnn_shim_conv_gaps.cpp
+        hipdnn_shim_conv_settings.cpp
         hipdnn_shim_conv_translation.cpp
         version_api.cpp
     )
@@ -372,7 +338,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
     ${PROJECT_SOURCE_DIR}/src/private/routing.cpp
     ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
     ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
-  target_link_libraries(miopen_gtest_common PRIVATE hipdnn_frontend_dynamic)
+  target_link_libraries(miopen_gtest_common PUBLIC hipdnn_frontend_dynamic)
 endif()
 if(WIN32)
   # Refer to https://en.cppreference.com/w/cpp/language/types for details.

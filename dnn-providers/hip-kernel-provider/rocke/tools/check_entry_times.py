@@ -70,15 +70,16 @@ it with its reason. Every tier fails on an entry whose CTest ``TIMEOUT`` is over
 own name, well inside the CI step.
 
 A projection divides an entry's recorded time over its shards, so tests added
-to an entry do not move it. So ``check`` also fails a collected split pytest
-entry (``check`` lists the cases of split entries only; an unsplit entry's
-growth is not judged) that selects more tests than its recorded time covers:
-``record`` keeps, with each pytest entry's time, the number of tests the run it
-measured ran (``test_counts``: every process's summary line, over every shard
-of a whole run), and the grown entry fails until its time is re-recorded from a
-run of its current tests. An entry without a count (a column recorded before
-counts existed, a runner that is not pytest, logs without a whole run of it)
-cannot be judged; ``check`` names it and fails nothing for it. Neither can a
+to an entry do not move it. So ``check`` also fails a collected split entry
+(``check`` lists the cases of split entries only; an unsplit entry's growth is
+not judged) that selects more cases than its recorded time covers: ``record``
+keeps, with each entry's time, the number of cases the run it measured ran
+(``test_counts``: for a pytest entry every process's summary line, over every
+shard of a whole run; for a split runner that is not pytest, the cases its
+split line says the run splits), and the grown entry fails until its time is
+re-recorded from a run of its current cases. An entry without a count (a column
+recorded before counts existed, an unsplit runner that is not pytest, logs
+without a whole run of a pytest entry) cannot be judged; ``check`` names it and fails nothing for it. Neither can a
 build that makes the C++ engine's Python modules (``--build-makes-engine-modules``,
 which its CTest entry passes when the build has ``ROCKE_BUILD_PYBIND`` on): CI's
 build does not make them, so there entries select tests that CI does not run,
@@ -1144,6 +1145,11 @@ _SHARD = re.compile(r"(?:^|\s)(\d+): rocke-ctest-shard: (\d+)/(\d+)\b")
 # (a worker's line carries its `[w<index>]` prefix, the run of the tests that run
 # alone `[alone]`): the comma-separated counts before ` in <seconds>s`.
 _SUMMARY = re.compile(r"(?:^|\s)(\d+): (?:\[\w+\] )?=+ (.+?) in [\d.]+s\b.*=+\s*$")
+# The split line a split entry prints on each shard (rocke.tests.ci_shard,
+# Shard.split_line): the cases the whole run splits, the same on every shard.
+_SPLIT = re.compile(
+    r"(?:^|\s)(\d+): (?:\[\w+\] )?rocke-ctest-shard [\d,]+/\d+: split \S+ of (\d+);"
+)
 # The outcomes of a test that ran. `deselected` (another shard's or worker's
 # tests), warnings and `subtests ...` are not tests of the entry's own.
 _RAN_OUTCOMES = frozenset(
@@ -1227,6 +1233,23 @@ def _tests_run_in_log(text: str) -> dict[str, int]:
     return {
         names[number]: ran
         for number, ran in by_number.items()
+        if names.get(number, "").startswith(ROCKE_ENTRY_PREFIX)
+    }
+
+
+def _cases_split_in_log(text: str) -> dict[str, int]:
+    """Each ``rocke_*`` split entry's case count, as its split line in one
+    shard's log gives it."""
+    by_number: dict[str, int] = {}
+    names = {}
+    for line in text.splitlines():
+        if match := _SPLIT.search(line):
+            by_number[match.group(1)] = int(match.group(2))
+        elif match := _RESULT.search(line):
+            names[match.group(1)] = match.group(2)
+    return {
+        names[number]: cases
+        for number, cases in by_number.items()
         if names.get(number, "").startswith(ROCKE_ENTRY_PREFIX)
     }
 
@@ -1322,14 +1345,17 @@ def measured_entries_from_ctest_logs(logs: Iterable[Path]) -> list[str]:
 
 
 def entry_test_counts_from_ctest_logs(logs: Iterable[Path]) -> dict[str, int]:
-    """Per ``rocke_*`` pytest entry, the number of tests one whole run of it ran:
-    over the logs of every shard of a run, the tests each passed shard run
-    reports (:func:`_tests_run_in_log`), added up; the median over the runs the
-    logs hold whole. A test runs in one shard and one process of a run, so that
-    is the entry's selection when it ran, the count its recorded time covers.
-    An entry the logs show on some shards only, or with no pytest summary (a
-    runner that is not pytest), has none."""
+    """Per ``rocke_*`` entry, the number of tests one whole run of it ran, the
+    count its recorded time covers. A pytest entry's: over the logs of every
+    shard of a run, the tests each passed shard run reports
+    (:func:`_tests_run_in_log`), added up; the median over the runs the logs
+    hold whole (a test runs in one shard and one process of a run). An entry
+    the logs show on some shards only has none. A split runner that is not
+    pytest prints no summary: its count is the cases its split line says the
+    run splits (:func:`_cases_split_in_log`), the median over its passed shard
+    runs. Any other entry has none."""
     samples: dict[str, dict[int, dict[int, list[int]]]] = {}
+    split_cases: dict[str, list[int]] = {}
     for log in logs:
         text = _read_log(log)
         runs = _shard_runs_in_log(text)
@@ -1338,6 +1364,9 @@ def entry_test_counts_from_ctest_logs(logs: Iterable[Path]) -> dict[str, int]:
                 run = runs[name]
                 by_index = samples.setdefault(name, {}).setdefault(run.count, {})
                 by_index.setdefault(run.index, []).append(ran)
+        for name, cases in _cases_split_in_log(text).items():
+            if name in runs:
+                split_cases.setdefault(name, []).append(cases)
     counts = {}
     for name, by_count in sorted(samples.items()):
         wholes = [
@@ -1347,7 +1376,10 @@ def entry_test_counts_from_ctest_logs(logs: Iterable[Path]) -> dict[str, int]:
         ]
         if wholes:
             counts[name] = round(statistics.median(wholes))
-    return counts
+    for name, cases in sorted(split_cases.items()):
+        if name not in samples:
+            counts[name] = round(statistics.median(cases))
+    return dict(sorted(counts.items()))
 
 
 def recorded_test_counts(
