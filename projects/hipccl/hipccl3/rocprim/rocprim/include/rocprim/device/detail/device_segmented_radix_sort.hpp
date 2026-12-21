@@ -625,13 +625,12 @@ private:
         sort_type().sort(keys, values, storage.sort, comparator);
     }
 
-    template<class K = Key>
     ROCPRIM_DEVICE
-    auto invoke_warp_sort(Key (&keys)[items_per_thread],
+    void invoke_warp_sort(Key (&keys)[items_per_thread],
                           Value (&values)[items_per_thread],
                           storage_type& storage,
                           unsigned int  begin_bit,
-                          unsigned int  end_bit) -> std::enable_if_t<!is_integral<K>::value>
+                          unsigned int  end_bit)
     {
         if(begin_bit == 0 && end_bit == 8 * sizeof(Key))
         {
@@ -639,28 +638,9 @@ private:
         }
         else
         {
-            ::rocprim::detail::radix_merge_compare_float_bits<Descending, Key> comparator(
-                begin_bit,
-                end_bit - begin_bit);
-            invoke_warp_sort(keys, values, storage, comparator);
-        }
-    }
-
-    template<class K = Key>
-    ROCPRIM_DEVICE
-    auto invoke_warp_sort(Key (&keys)[items_per_thread],
-                          Value (&values)[items_per_thread],
-                          storage_type& storage,
-                          unsigned int  begin_bit,
-                          unsigned int  end_bit) -> std::enable_if_t<is_integral<K>::value>
-    {
-        if(begin_bit == 0 && end_bit == 8 * sizeof(Key))
-        {
-            invoke_warp_sort(keys, values, storage, radix_comparator_type<false>{});
-        }
-        else
-        {
-            radix_comparator_type<true> comparator(begin_bit, end_bit - begin_bit);
+            ::rocprim::detail::radix_bits_compare_t<Descending, Key> comparator(begin_bit,
+                                                                                end_bit
+                                                                                    - begin_bit);
             invoke_warp_sort(keys, values, storage, comparator);
         }
     }

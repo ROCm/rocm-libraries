@@ -104,14 +104,6 @@ using __custom__uint64_t2 = common::custom_type<uint64_t, uint64_t, true>;
     INSTANTIATE(params<int,                 int,                                    true,   31, 32>)
     INSTANTIATE(params<unsigned long long,  char,                                   false,  32, 64>)
     INSTANTIATE(params<int64_t,             int,                                    true,   1, 64>)
-    // start_bit and end_bit with floating-point keys
-
-    INSTANTIATE(params<float,               int,                                    false,  3, 29>)
-    INSTANTIATE(params<float,               short,                                  true,   9, 32>)
-    INSTANTIATE(params<double,              int,                                    false,  7, 55>)
-    INSTANTIATE(params<double,              char,                                   true,  32, 64>)
-    INSTANTIATE(params<rocprim::half,       int,                                    false,  2, 13>)
-    INSTANTIATE(params<rocprim::bfloat16,   int,                                    true,   4, 16>)
 #elif ROCPRIM_TEST_TYPE_SLICE == 2
     INSTANTIATE(params<unsigned short,      __custom_double2,   false,  8, 11>)
 
@@ -128,7 +120,6 @@ using __custom__uint64_t2 = common::custom_type<uint64_t, uint64_t, true>;
     INSTANTIATE(params<int,     char, true,     0, 32, true>)
     INSTANTIATE(params<float,   char, false,    0, 32, true>)
     INSTANTIATE(params<float,   char, true,     0, 32, true>)
-    INSTANTIATE(params<float,   char, false,    5, 30, true>)
 
     // test with graphs
     INSTANTIATE(params<int, int, false, 0, sizeof(int) * 8, false, true>)
@@ -143,4 +134,20 @@ using __custom__uint64_t2 = common::custom_type<uint64_t, uint64_t, true>;
     INSTANTIATE(params<__custom__int2,       int,    false,  7,  55>)
     INSTANTIATE(params<__custom__int2,       int,    true,   0,  32>)
     INSTANTIATE(params<__custom__uint64_t2,  float,  false,  64, 99>)
+#elif ROCPRIM_TEST_TYPE_SLICE == 3
+    // A new slice keeps the Id<line> names of every instantiation above, and
+    // with them the test filters in rtest.xml.
+
+    // start_bit and end_bit with floating-point keys
+
+    INSTANTIATE(params<float,               int,                                    false,  3, 29>)
+    INSTANTIATE(params<float,               short,                                  true,   9, 32>)
+    INSTANTIATE(params<double,              int,                                    false,  7, 55>)
+    INSTANTIATE(params<double,              char,                                   true,  32, 64>)
+    INSTANTIATE(params<rocprim::half,       int,                                    false,  2, 13>)
+    INSTANTIATE(params<rocprim::bfloat16,   int,                                    true,   4, 16>)
+
+    // a bit range over a large size, more than 1 block per batch
+
+    INSTANTIATE(params<float,   char, false,    5, 30, true>)
 #endif

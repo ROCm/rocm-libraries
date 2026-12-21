@@ -891,6 +891,13 @@ struct radix_merge_compare_float_bits
     }
 };
 
+/// The comparator that reproduces the radix order of the bit range [start_bit, start_bit +
+/// radix_bits) for any key type. Both alternatives are constructed from (start_bit, radix_bits).
+template<bool Descending, class T>
+using radix_bits_compare_t = std::conditional_t<is_integral<T>::value,
+                                                radix_merge_compare<Descending, true, T>,
+                                                radix_merge_compare_float_bits<Descending, T>>;
+
 template<class KeyType,
          unsigned int BlockSize,
          unsigned int ItemsPerThread,
