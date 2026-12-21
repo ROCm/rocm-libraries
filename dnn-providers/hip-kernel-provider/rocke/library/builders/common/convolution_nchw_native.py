@@ -191,7 +191,9 @@ def _spec_reason(spec: Gfx950ConvNchwNativeAotSpec, arch: str) -> str | None:
     if not isinstance(spec, Gfx950ConvNchwNativeAotSpec):
         return "expected Gfx950ConvNchwNativeAotSpec"
     if arch not in ARCHES:
-        return f"native-NCHW instances are packaged for {ARCHES}, not {arch!r}"
+        return (
+            f"native-NCHW instances are packaged for {', '.join(ARCHES)}, not {arch!r}"
+        )
     why = nchw_native_label_reason(spec.instance_id, arch)
     if why is not None:
         return why
