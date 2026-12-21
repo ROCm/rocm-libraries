@@ -7470,6 +7470,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                 if(kernels.size() != 1)
                 {
                     log_error(__func__, "a deferred all-to-all expects exactly one kernel");
+                    if(rocblaslt::Debug::Instance().printLogAsMarker())
+                        rocblaslt::Debug::Instance().logMarkerStop();
                     return rocblaslt_status_internal_error;
                 }
                 pendingWait.emplace();
@@ -7481,6 +7483,8 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
                    != hipSuccess)
                 {
                     log_error(__func__, "the deferred all-to-all's wait kernel is not loaded");
+                    if(rocblaslt::Debug::Instance().printLogAsMarker())
+                        rocblaslt::Debug::Instance().logMarkerStop();
                     return rocblaslt_status_not_supported;
                 }
             }
