@@ -417,13 +417,14 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
     default:
         return std::nullopt;
     }
-    if(auto helper = helperRegistry().find(
-           HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra}))
+    if(auto helper
+       = helperRegistry().find(HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra}))
     {
         return helper;
     }
     // The helper of another pack of the same archive, when exactly one ships it.
-    return helperRegistry().find(HelperKey{archiveOf(kernel), DescriptorId{}, dtype, variant, extra});
+    return helperRegistry().find(
+        HelperKey{archiveOf(kernel), DescriptorId{}, dtype, variant, extra});
 }
 
 struct AotPrepared
@@ -946,8 +947,8 @@ public:
                && dwStaged->transpose.batch == wgM * groups
                && dwStaged->transpose.rows * dwStaged->transpose.cols == wgN)
             {
-                const int64_t slabs = plan->wsStoreSlabs > 0 ? plan->wsStoreSlabs
-                                                             : reduceWsReplicas;
+                const int64_t slabs
+                    = plan->wsStoreSlabs > 0 ? plan->wsStoreSlabs : reduceWsReplicas;
                 tail = conv_nchw::prepareTail(_loader,
                                               context,
                                               ENGINE_NAME,
@@ -1224,8 +1225,7 @@ const std::vector<KernelArgument>& nativeStepSignature(native::WgradKernel kind,
         = make(native::PHASE_SPLIT_POINTER_NAMES, native::PHASE_SPLIT_KERNARG_NAMES, false);
     static const auto s_gather
         = make(native::GATHER_POINTER_NAMES, native::GATHER_KERNARG_NAMES, false);
-    static const auto s_cast
-        = make(native::CAST_POINTER_NAMES, native::CAST_KERNARG_NAMES, false);
+    static const auto s_cast = make(native::CAST_POINTER_NAMES, native::CAST_KERNARG_NAMES, false);
     switch(kind)
     {
     case native::WgradKernel::CAST:
@@ -1255,7 +1255,9 @@ struct PreparedNativeStep
 class PreparedNativeWgrad : public PreparedDispatch
 {
 public:
-    PreparedNativeWgrad(Binding binding, native::WgradPlan plan, std::vector<PreparedNativeStep> steps)
+    PreparedNativeWgrad(Binding binding,
+                        native::WgradPlan plan,
+                        std::vector<PreparedNativeStep> steps)
         : _binding(binding)
         , _plan(std::move(plan))
         , _steps(std::move(steps))
@@ -1340,13 +1342,13 @@ public:
         for(const auto& step : plan->steps)
         {
             const auto& signature = nativeStepSignature(step.kernel, grouped);
-            auto code = step.launchName.empty()
-                            ? buildIngestorKernelCode(_loader, context, kernel, signature)
-                            : buildIngestorKernelCode(
-                                  _loader,
-                                  context,
-                                  launchKernelDefinition(kernel, step.launchName),
-                                  signature);
+            auto code
+                = step.launchName.empty()
+                      ? buildIngestorKernelCode(_loader, context, kernel, signature)
+                      : buildIngestorKernelCode(_loader,
+                                                context,
+                                                launchKernelDefinition(kernel, step.launchName),
+                                                signature);
             code.setBlockSize(static_cast<unsigned int>(step.launch.block), 1, 1);
             code.setGridSize(static_cast<unsigned int>(step.launch.grid[0]),
                              static_cast<unsigned int>(step.launch.grid[1]),
@@ -1483,10 +1485,9 @@ void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
     // Two-stage (two_stage labels): the recipe's launches plus the cast.
     static const NativeWgradDispatchHandler s_ts(
         nativeLoader(), {native::WGRAD_CONV_LAUNCH, native::WGRAD_CAST_LAUNCH});
-    static const NativeWgradDispatchHandler s_pwTs(nativeLoader(),
-                                                   {native::WGRAD_SUBSAMPLE_LAUNCH,
-                                                    native::WGRAD_CONV_LAUNCH,
-                                                    native::WGRAD_CAST_LAUNCH});
+    static const NativeWgradDispatchHandler s_pwTs(
+        nativeLoader(),
+        {native::WGRAD_SUBSAMPLE_LAUNCH, native::WGRAD_CONV_LAUNCH, native::WGRAD_CAST_LAUNCH});
     static const NativeWgradDispatchHandler s_stemTs(nativeLoader(),
                                                      {native::WGRAD_SPLIT_LAUNCH,
                                                       native::WGRAD_CONV_LAUNCH,

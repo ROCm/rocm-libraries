@@ -84,7 +84,10 @@ RECIPE_LAUNCHES.update(
             ("conv", ""),
             ("gather", "build_gfx950_conv_nchw_native_aot_stem_gather"),
         ),
-        "fold": (("conv", ""), ("fold", "build_gfx950_conv_nchw_native_aot_wgrad_fold")),
+        "fold": (
+            ("conv", ""),
+            ("fold", "build_gfx950_conv_nchw_native_aot_wgrad_fold"),
+        ),
     }
 )
 #: Two-stage dense wgrad (``two_stage`` label knob): the main kernel adds into an fp32
@@ -98,7 +101,9 @@ RECIPE_LAUNCHES.update(
         "ts": (("conv", ""), WGRAD_CAST_LAUNCH),
         "pwts": RECIPE_LAUNCHES["pw"] + (WGRAD_CAST_LAUNCH,),
         "pwfts": RECIPE_LAUNCHES["pw"] + (WGRAD_CAST_LAUNCH,),
-        "stemts": RECIPE_LAUNCHES["stem"][:2] + (WGRAD_CAST_LAUNCH,) + RECIPE_LAUNCHES["stem"][2:],
+        "stemts": RECIPE_LAUNCHES["stem"][:2]
+        + (WGRAD_CAST_LAUNCH,)
+        + RECIPE_LAUNCHES["stem"][2:],
     }
 )
 
@@ -115,6 +120,8 @@ def two_stage_twin(identity):
 def is_two_stage(identity) -> bool:
     knobs = json.loads(identity.knobs) if identity.knobs else {}
     return identity.algorithm == "direct_nchw_wgrad" and bool(knobs.get(TWO_STAGE_KNOB))
+
+
 #: The algorithm whose instances also take a launch-time split (the wgrad split
 #: kernarg): one catalog entry per (instance_id, split), the split in ``split_k``.
 SPLIT_ALGORITHM = "direct_nchw_wgrad"
@@ -381,6 +388,7 @@ def main(argv=None) -> int:
     for item in args.recipe_udd:
         name, _, path = item.partition("=")
         recipe_udds[name] = json.loads(Path(path).read_text())
+
     def packs_of(recipe, identity):
         """The multi-launch packs an instance can land in: its recipe, "fold" for a
         depthwise / patch wgrad pass, and "<recipe>ts" for a two-stage dense wgrad
@@ -411,8 +419,11 @@ def main(argv=None) -> int:
         if identity.algorithm != SPLIT_ALGORITHM:
             return [None]
         label = identity.label()
-        seen = split_table.get(label) or split_table.get(native.split_recipe(
-            native.mirror_label(label))[1]) or default_splits
+        seen = (
+            split_table.get(label)
+            or split_table.get(native.split_recipe(native.mirror_label(label))[1])
+            or default_splits
+        )
         if recipe == "stem":
             seen = sorted({min(s, STEM_MAX_SPLIT[identity.dtype_a]) for s in seen})
         return seen

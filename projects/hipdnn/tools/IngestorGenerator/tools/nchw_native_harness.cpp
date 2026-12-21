@@ -123,22 +123,42 @@ std::string wgradRecord(const native::WgradInstance& instance,
         const char* kind = "";
         switch(step.kernel)
         {
-        case native::WgradKernel::NCHW_WGRAD: kind = "nchw_wgrad"; break;
-        case native::WgradKernel::DIRECT_WGRAD: kind = "direct_wgrad"; break;
-        case native::WgradKernel::FOLD: kind = "fold"; break;
-        case native::WgradKernel::SUBSAMPLE: kind = "subsample"; break;
-        case native::WgradKernel::PHASE_SPLIT: kind = "phase_split"; break;
-        case native::WgradKernel::GATHER: kind = "gather"; break;
-        case native::WgradKernel::CAST: kind = "cast"; break;
+        case native::WgradKernel::NCHW_WGRAD:
+            kind = "nchw_wgrad";
+            break;
+        case native::WgradKernel::DIRECT_WGRAD:
+            kind = "direct_wgrad";
+            break;
+        case native::WgradKernel::FOLD:
+            kind = "fold";
+            break;
+        case native::WgradKernel::SUBSAMPLE:
+            kind = "subsample";
+            break;
+        case native::WgradKernel::PHASE_SPLIT:
+            kind = "phase_split";
+            break;
+        case native::WgradKernel::GATHER:
+            kind = "gather";
+            break;
+        case native::WgradKernel::CAST:
+            kind = "cast";
+            break;
         }
         std::vector<std::string> pointers;
         for(const auto& operand : step.pointers)
         {
             switch(operand.buffer)
             {
-            case native::WgradBuffer::DY: pointers.emplace_back("dy"); break;
-            case native::WgradBuffer::X: pointers.emplace_back("x"); break;
-            case native::WgradBuffer::DW: pointers.emplace_back("dw"); break;
+            case native::WgradBuffer::DY:
+                pointers.emplace_back("dy");
+                break;
+            case native::WgradBuffer::X:
+                pointers.emplace_back("x");
+                break;
+            case native::WgradBuffer::DW:
+                pointers.emplace_back("dw");
+                break;
             case native::WgradBuffer::WORKSPACE:
                 pointers.push_back("ws@" + std::to_string(operand.offset));
                 break;

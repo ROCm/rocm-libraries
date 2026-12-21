@@ -200,12 +200,23 @@ constexpr std::array<std::string_view, 14> NCHW_WGRAD_KERNARG_NAMES{"dY_bytes",
                                                                     "nht_magic",
                                                                     "nht_shift"};
 constexpr std::array<std::string_view, 3> DIRECT_WGRAD_POINTER_NAMES{"A", "B", "D"};
-constexpr std::array<std::string_view, 17> DIRECT_WGRAD_KERNARG_NAMES_NATIVE{
-    "A_bytes",        "B_bytes",        "D_bytes",        "p_N",
-    "p_Hi",           "p_Wi",           "p_Ho",           "p_Wo",
-    "p_groups",       "p_total_c",      "p_total_k",      "p_dY_stride_n",
-    "p_dY_stride_ho", "p_dY_stride_wo", "p_X_stride_n",   "p_X_stride_hi",
-    "p_X_stride_wi"};
+constexpr std::array<std::string_view, 17> DIRECT_WGRAD_KERNARG_NAMES_NATIVE{"A_bytes",
+                                                                             "B_bytes",
+                                                                             "D_bytes",
+                                                                             "p_N",
+                                                                             "p_Hi",
+                                                                             "p_Wi",
+                                                                             "p_Ho",
+                                                                             "p_Wo",
+                                                                             "p_groups",
+                                                                             "p_total_c",
+                                                                             "p_total_k",
+                                                                             "p_dY_stride_n",
+                                                                             "p_dY_stride_ho",
+                                                                             "p_dY_stride_wo",
+                                                                             "p_X_stride_n",
+                                                                             "p_X_stride_hi",
+                                                                             "p_X_stride_wi"};
 constexpr std::array<std::string_view, 2> FOLD_POINTER_NAMES{"A", "D"};
 constexpr std::array<std::string_view, 4> FOLD_KERNARG_NAMES_NATIVE{
     "A_bytes", "D_bytes", "parts", "channels"};
@@ -254,14 +265,14 @@ constexpr int64_t F32_BYTES = 4;
 /// The wgrad instance @p instanceId names with launch-time @p split, or nullopt when it
 /// is not a label of a family this header launches (or holds a knob its spec does not
 /// take).
-inline std::optional<WgradInstance> parseWgradInstance(std::string_view instanceId,
-                                                       int64_t split)
+inline std::optional<WgradInstance> parseWgradInstance(std::string_view instanceId, int64_t split)
 {
     auto recipe = WgradRecipe::DIRECT;
     auto labelText = instanceId;
-    for(const auto& [prefix, value] : {std::pair<std::string_view, WgradRecipe>{"pw:", WgradRecipe::PW},
-                                       {"pwf:", WgradRecipe::PWF},
-                                       {"stem:", WgradRecipe::STEM}})
+    for(const auto& [prefix, value] :
+        {std::pair<std::string_view, WgradRecipe>{"pw:", WgradRecipe::PW},
+         {"pwf:", WgradRecipe::PWF},
+         {"stem:", WgradRecipe::STEM}})
     {
         if(instanceId.substr(0, prefix.size()) == prefix)
         {
@@ -366,9 +377,9 @@ inline std::optional<WgradInstance> parseWgradInstance(std::string_view instance
     {
         // The T x T stride-1 phase kernel padded T / 2 (stem_phase_geometry of the
         // "same"-padded R = 2T - 1 stem).
-        if(instance.family != WgradFamily::DENSE || c.kh != c.kw || c.kh < 2
-           || c.padH != c.kh / 2 || c.padW != c.kh / 2 || c.strideH != 1 || c.strideW != 1
-           || c.dilH != 1 || c.dilW != 1 || c.cpg != 0 || c.kpg != 0)
+        if(instance.family != WgradFamily::DENSE || c.kh != c.kw || c.kh < 2 || c.padH != c.kh / 2
+           || c.padW != c.kh / 2 || c.strideH != 1 || c.strideW != 1 || c.dilH != 1 || c.dilW != 1
+           || c.cpg != 0 || c.kpg != 0)
         {
             return std::nullopt;
         }
@@ -393,13 +404,12 @@ inline bool denseWgradServes(const WgradInstance& s, const Problem& p, int64_t h
     const auto taps = p.kh * p.kw;
     if(s.pp)
     {
-        if(s.grouped || p.groups != 1 || p.h != ho || p.w != wo || p.w % ALIGN != 0
-           || p.c % 2 != 0)
+        if(s.grouped || p.groups != 1 || p.h != ho || p.w != wo || p.w % ALIGN != 0 || p.c % 2 != 0)
         {
             return false;
         }
-        const auto big = std::max(ELEMENT_BYTES * p.n * p.c * p.h * p.w,
-                                  ELEMENT_BYTES * p.n * p.k * ho * wo);
+        const auto big
+            = std::max(ELEMENT_BYTES * p.n * p.c * p.h * p.w, ELEMENT_BYTES * p.n * p.k * ho * wo);
         return big + 64 < (int64_t{1} << 31) - 1;
     }
     if(s.grouped)
@@ -520,7 +530,8 @@ inline std::optional<WgradStep> denseWgradStep(const WgradInstance& s,
     std::array<int64_t, 3> grid{};
     if(s.grouped)
     {
-        grid = {ceilDiv(p.cpg(), s.tileC) * s.yGroups, ceilDiv(p.kpg(), s.tileM) * p.groups, s.split};
+        grid = {
+            ceilDiv(p.cpg(), s.tileC) * s.yGroups, ceilDiv(p.kpg(), s.tileM) * p.groups, s.split};
     }
     else if(s.cTail || s.cMask || s.pp)
     {
@@ -533,7 +544,8 @@ inline std::optional<WgradStep> denseWgradStep(const WgradInstance& s,
     WgradStep step;
     step.kernel = WgradKernel::NCHW_WGRAD;
     step.launchName = std::move(launchName);
-    step.launch.grid = s.xcdRemap ? std::array<int64_t, 3>{grid[0] * grid[1] * grid[2], 1, 1} : grid;
+    step.launch.grid
+        = s.xcdRemap ? std::array<int64_t, 3>{grid[0] * grid[1] * grid[2], 1, 1} : grid;
     step.launch.block = s.wavesM * s.wavesC * s.wavesT * WAVE_SIZE;
     if(!wgradLaunchFits(step.launch))
     {
@@ -608,8 +620,7 @@ inline std::optional<WgradPlan> foldedWgradPlan(const WgradInstance& s, const Pr
         {
             return std::nullopt;
         }
-        const auto units
-            = ceilDiv(p.n, s.planes) * ceilDiv(ho, s.dwTileH) * ceilDiv(wo, s.dwTileW);
+        const auto units = ceilDiv(p.n, s.planes) * ceilDiv(ho, s.dwTileH) * ceilDiv(wo, s.dwTileW);
         parts = std::min(units, ceilDiv(s.targetBlocks, p.c));
         foldTaps = taps;
         channels = p.groups;
@@ -645,8 +656,8 @@ inline std::optional<WgradPlan> foldedWgradPlan(const WgradInstance& s, const Pr
             return std::nullopt;
         }
     }
-    const auto wsBytes = s.family == WgradFamily::DEPTHWISE ? parts * taps * p.c * 4
-                                                            : 4 * parts * p.k * foldTaps;
+    const auto wsBytes
+        = s.family == WgradFamily::DEPTHWISE ? parts * taps * p.c * 4 : 4 * parts * p.k * foldTaps;
     WgradStep fold;
     fold.kernel = WgradKernel::FOLD;
     fold.launchName = WGRAD_FOLD_LAUNCH;
@@ -707,9 +718,9 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         // the problem's one stride.
         p.strideH = p.strideW;
     }
-    if(p.n < 1 || p.c < 1 || p.k < 1 || p.h < 1 || p.w < 1 || p.groups < 1
-       || p.c % p.groups != 0 || p.k % p.groups != 0 || p.strideH < 1 || p.strideW < 1
-       || p.dilH < 1 || p.dilW < 1 || p.padH < 0 || p.padW < 0 || p.strideH != p.strideW)
+    if(p.n < 1 || p.c < 1 || p.k < 1 || p.h < 1 || p.w < 1 || p.groups < 1 || p.c % p.groups != 0
+       || p.k % p.groups != 0 || p.strideH < 1 || p.strideW < 1 || p.dilH < 1 || p.dilW < 1
+       || p.padH < 0 || p.padW < 0 || p.strideH != p.strideW)
     {
         return std::nullopt;
     }
@@ -742,14 +753,15 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         {
             // conv into the fp32 workspace at 0, then the cast into dW.
             const auto wsBytes = F32_BYTES * p.k * p.cpg() * taps;
-            auto conv = denseWgradStep(s,
-                                       p,
-                                       ho,
-                                       wo,
-                                       dyBytes,
-                                       xBytes,
-                                       {{WgradBuffer::DY, 0}, {WgradBuffer::X, 0}, {WgradBuffer::WORKSPACE, 0}},
-                                       WGRAD_CONV_LAUNCH);
+            auto conv = denseWgradStep(
+                s,
+                p,
+                ho,
+                wo,
+                dyBytes,
+                xBytes,
+                {{WgradBuffer::DY, 0}, {WgradBuffer::X, 0}, {WgradBuffer::WORKSPACE, 0}},
+                WGRAD_CONV_LAUNCH);
             auto cast = castStep(0, {WgradBuffer::DW, 0}, p.k, p.cpg() * taps, wsBytes, dwBytes);
             if(!conv || !cast)
             {
@@ -762,14 +774,15 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
             plan.graphBytes = graphBytes;
             return plan;
         }
-        auto step = denseWgradStep(s,
-                                   p,
-                                   ho,
-                                   wo,
-                                   dyBytes,
-                                   xBytes,
-                                   {{WgradBuffer::DY, 0}, {WgradBuffer::X, 0}, {WgradBuffer::DW, 0}},
-                                   "");
+        auto step
+            = denseWgradStep(s,
+                             p,
+                             ho,
+                             wo,
+                             dyBytes,
+                             xBytes,
+                             {{WgradBuffer::DY, 0}, {WgradBuffer::X, 0}, {WgradBuffer::DW, 0}},
+                             "");
         if(!step)
         {
             return std::nullopt;
@@ -793,20 +806,8 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         // pw_s2_problem(p, flat): the 1x1 stride-1 problem over Xs [N][C][Ho][Wo] (pwf:
         // one 1 x Ho*Wo row).
         const auto flat = s.recipe == WgradRecipe::PWF;
-        const Problem q{p.n,
-                        p.c,
-                        p.k,
-                        flat ? 1 : ho,
-                        flat ? ho * wo : wo,
-                        1,
-                        1,
-                        1,
-                        1,
-                        0,
-                        0,
-                        1,
-                        1,
-                        1};
+        const Problem q{
+            p.n, p.c, p.k, flat ? 1 : ho, flat ? ho * wo : wo, 1, 1, 1, 1, 0, 0, 1, 1, 1};
         const auto elements = p.n * p.c * ho * wo;
         const auto xsBytes = ELEMENT_BYTES * elements;
         // subsample_values zeroes dW (z_elems = dW.numel): whole 8-element runs, at most
@@ -820,8 +821,8 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         // (the subsample still zeroes dW; the cast overwrites it whole).
         const auto accOffset = alignStaging(xsBytes);
         const auto accBytes = F32_BYTES * zElements;
-        const WgradOperand convOut
-            = s.twoStage ? WgradOperand{WgradBuffer::WORKSPACE, accOffset} : WgradOperand{WgradBuffer::DW, 0};
+        const WgradOperand convOut = s.twoStage ? WgradOperand{WgradBuffer::WORKSPACE, accOffset}
+                                                : WgradOperand{WgradBuffer::DW, 0};
         auto conv = denseWgradStep(s,
                                    q,
                                    q.ho(),
@@ -845,7 +846,8 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
         {
             return std::nullopt;
         }
-        subsample.pointers = {{WgradBuffer::X, 0}, {WgradBuffer::WORKSPACE, 0}, {WgradBuffer::DW, 0}};
+        subsample.pointers
+            = {{WgradBuffer::X, 0}, {WgradBuffer::WORKSPACE, 0}, {WgradBuffer::DW, 0}};
         subsample.args = {wgradI32(elements),
                           wgradI32(p.h),
                           wgradI32(p.w),
@@ -877,8 +879,8 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
     // stem: stem_reason(p), and the stem the label's phase kernel serves.
     const auto t = s.label.caps.kh;
     if(p.groups != 1 || p.strideH != 2 || p.kh != p.kw || p.kh % 2 == 0 || p.padH != p.padW
-       || p.dilH != 1 || p.dilW != 1 || p.c > 4 || p.h % 2 != 0 || p.w % 16 != 0
-       || ho != p.h / 2 || wo != p.w / 2 || p.kh != 2 * t - 1 || p.padH != t - 1)
+       || p.dilH != 1 || p.dilW != 1 || p.c > 4 || p.h % 2 != 0 || p.w % 16 != 0 || ho != p.h / 2
+       || wo != p.w / 2 || p.kh != 2 * t - 1 || p.padH != t - 1)
     {
         return std::nullopt;
     }
@@ -888,7 +890,20 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
     }
     // stem_phase_problem: 4C channels over the H/2 x W/2 phase image, T x T, padding
     // ceil(P / 2), stride 1; its output extent is pinned to the phase image.
-    const Problem q{p.n, 4 * p.c, p.k, p.h / 2, p.w / 2, t, t, 1, 1, (p.padH + 1) / 2, (p.padH + 1) / 2, 1, 1, 1};
+    const Problem q{p.n,
+                    4 * p.c,
+                    p.k,
+                    p.h / 2,
+                    p.w / 2,
+                    t,
+                    t,
+                    1,
+                    1,
+                    (p.padH + 1) / 2,
+                    (p.padH + 1) / 2,
+                    1,
+                    1,
+                    1};
     const auto xpOffset = int64_t{0};
     const auto wpOffset = alignStaging(xBytes);
     const auto wpElements = q.k * q.c * t * t;
@@ -916,13 +931,17 @@ inline std::optional<WgradPlan> wgradPlan(const WgradInstance& s, const Problem&
                                q.w,
                                dyBytes,
                                xBytes,
-                               {{WgradBuffer::DY, 0}, {WgradBuffer::WORKSPACE, xpOffset}, {WgradBuffer::WORKSPACE, s.twoStage ? accOffset : wpOffset}},
+                               {{WgradBuffer::DY, 0},
+                                {WgradBuffer::WORKSPACE, xpOffset},
+                                {WgradBuffer::WORKSPACE, s.twoStage ? accOffset : wpOffset}},
                                WGRAD_CONV_LAUNCH);
     if(!conv)
     {
         return std::nullopt;
     }
-    split.pointers = {{WgradBuffer::X, 0}, {WgradBuffer::WORKSPACE, xpOffset}, {WgradBuffer::WORKSPACE, wpOffset}};
+    split.pointers = {{WgradBuffer::X, 0},
+                      {WgradBuffer::WORKSPACE, xpOffset},
+                      {WgradBuffer::WORKSPACE, wpOffset}};
     split.args = {wgradI32(n16), wgradI32(p.h), wgradI32(p.w), wgradI32(wpElements / 8)};
     WgradStep gather;
     gather.kernel = WgradKernel::GATHER;

@@ -1643,7 +1643,10 @@ def build_direct_conv_nchw_wgrad(
                                 # f32 slab: element j at 16-bit index 2j.
                                 v = b.vec_extract(accs_out[acc_i(mt, t, ct)], i)
                                 b.smem_store_vN_f32(
-                                    x_lds, [c0, b.mul(b.add(base_i, ci(t)), ci(2))], v, 1
+                                    x_lds,
+                                    [c0, b.mul(b.add(base_i, ci(t)), ci(2))],
+                                    v,
+                                    1,
                                 )
                                 continue
                             v = _trunc(b.vec_extract(accs_out[acc_i(mt, t, ct)], i))
@@ -1688,6 +1691,7 @@ def build_direct_conv_nchw_wgrad(
                                 ),
                             )
                             ok = ct_ok if ok is None else b.land(ok, ct_ok)
+
                         def _emit_run() -> None:
                             if TS:
                                 pr = b.smem_load_vN_f32(

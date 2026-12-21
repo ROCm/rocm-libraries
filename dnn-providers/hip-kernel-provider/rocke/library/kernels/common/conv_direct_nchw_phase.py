@@ -38,7 +38,10 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from rocke.core.ir import BF16, F16, I32, IRBuilder, KernelDef, PtrType
-from rocke.helpers.magic_division import calculate_magic_numbers, do_magic_division_dynamic
+from rocke.helpers.magic_division import (
+    calculate_magic_numbers,
+    do_magic_division_dynamic,
+)
 from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
@@ -85,19 +88,21 @@ def stem_fwd_phase_problem(p: DirectConvProblem):
 
 
 def stem_fwd_phase_weights(W, R: int, P: int):
-    """Torch ``[K][C][R][R]`` -> the phase filter ``[K][4C][T][T]`` (plan
+    """Numpy ``[K][C][R][R]`` -> the phase filter ``[K][4C][T][T]`` (plan
     time, untimed like the family's KRSC repack)."""
-    import torch
+    import numpy as np
 
     T, pad = stem_phase_geometry(R, P)
     K, C = W.shape[0], W.shape[1]
-    out = torch.zeros(K, 4 * C, T, T, dtype=W.dtype)
+    out = np.zeros((K, 4 * C, T, T), dtype=W.dtype)
     for y in range(R):
         uy = y + 2 * pad - P
         for x in range(R):
             ux = x + 2 * pad - P
             for c in range(C):
-                out[:, 4 * c + 2 * (uy % 2) + (ux % 2), uy // 2, ux // 2] = W[:, c, y, x]
+                out[:, 4 * c + 2 * (uy % 2) + (ux % 2), uy // 2, ux // 2] = W[
+                    :, c, y, x
+                ]
     return out
 
 
@@ -108,7 +113,9 @@ def pin_out_extent(vals: dict, natural: dict) -> dict:
     ``Ho x Wo``; the output-extent keys are taken from ``natural``."""
     out = dict(vals)
     for k, v in natural.items():
-        if k in ("p_Ho", "p_Wo") or (k.startswith("p_magic_") and ("Ho" in k or "Wo" in k)):
+        if k in ("p_Ho", "p_Wo") or (
+            k.startswith("p_magic_") and ("Ho" in k or "Wo" in k)
+        ):
             out[k] = v
     return out
 
@@ -206,7 +213,9 @@ def _magic(name: str, d: int) -> dict:
     return {f"m{name}": m - (1 << 32) if m >= (1 << 31) else m, f"s{name}": sh}
 
 
-def subsample_values(X_ptr, Xs_ptr, Z_ptr, p: DirectConvProblem, z_elems: int = 0) -> dict:
+def subsample_values(
+    X_ptr, Xs_ptr, Z_ptr, p: DirectConvProblem, z_elems: int = 0
+) -> dict:
     return {
         "X": int(X_ptr),
         "Xs": int(Xs_ptr),
@@ -427,7 +436,9 @@ def build_scatter(spec: ScatterSpec, arch: str = "gfx950") -> KernelDef:
         vals.append(b.select(even, v, zero))
     for g, v in zip(gs, vals):
         with b.scf_if(b.cmp_lt(g, n)):
-            b.global_store_vN(dx, b.mul(g, ci(2)), b.vec_pack([v, zero], et), 2, align=4)
+            b.global_store_vN(
+                dx, b.mul(g, ci(2)), b.vec_pack([v, zero], et), 2, align=4
+            )
     return b.kernel
 
 

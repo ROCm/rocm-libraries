@@ -35,9 +35,10 @@ const std::string DEPTHWISE
 const std::string PW = "pw:wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=32-"
                        "tile_h=8-tile_m=64-tile_w=16-waves_c=1"
                        + TAIL;
-const std::string STEM = "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-"
-                         "epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4"
-                         + TAIL;
+const std::string STEM
+    = "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-"
+      "epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4"
+      + TAIL;
 
 native::WgradInstance parsed(const std::string& label, int64_t split)
 {
@@ -46,14 +47,8 @@ native::WgradInstance parsed(const std::string& label, int64_t split)
     return instance.value_or(native::WgradInstance{});
 }
 
-native::Problem problem(int64_t n,
-                        int64_t c,
-                        int64_t k,
-                        int64_t hw,
-                        int64_t r,
-                        int64_t stride,
-                        int64_t pad,
-                        int64_t g)
+native::Problem problem(
+    int64_t n, int64_t c, int64_t k, int64_t hw, int64_t r, int64_t stride, int64_t pad, int64_t g)
 {
     return native::Problem{n, c, k, hw, hw, r, r, stride, stride, pad, pad, 1, 1, g};
 }
@@ -61,8 +56,8 @@ native::Problem problem(int64_t n,
 TEST(TestConvNchwNativeWgradGeometry, RefusesLabelsItDoesNotLaunch)
 {
     EXPECT_FALSE(native::parseWgradInstance(GROUPED, 0)); // a dense entry needs a split
-    EXPECT_FALSE(native::parseWgradInstance(
-        GROUPED.substr(0, GROUPED.find(TAIL)) + "-bogus=1" + TAIL, 8));
+    EXPECT_FALSE(
+        native::parseWgradInstance(GROUPED.substr(0, GROUPED.find(TAIL)) + "-bogus=1" + TAIL, 8));
     // A stem phase kernel padded other than T / 2.
     auto padded = STEM;
     padded.replace(padded.find("p2x2"), 4, "p1x1");
@@ -78,9 +73,9 @@ TEST(TestConvNchwNativeWgradGeometry, GroupedDenseZeroesDwAndAddsGroups)
     ASSERT_EQ(plan->steps.size(), 1U);
     EXPECT_EQ(plan->steps[0].launch.grid, (std::array<int64_t, 3>{32, 1, 1}));
     EXPECT_EQ(plan->steps[0].launch.block, 192);
-    EXPECT_EQ(plan->steps[0].args,
-              (std::vector<int32_t>{
-                  4194304, 4194304, 1, 16, 512, 512, 16, 16, 16, 16, 1, 0, 1, 1, 32}));
+    EXPECT_EQ(
+        plan->steps[0].args,
+        (std::vector<int32_t>{4194304, 4194304, 1, 16, 512, 512, 16, 16, 16, 16, 1, 0, 1, 1, 32}));
 }
 
 TEST(TestConvNchwNativeWgradGeometry, DepthwiseFoldsSlotsIntoDw)
@@ -93,8 +88,23 @@ TEST(TestConvNchwNativeWgradGeometry, DepthwiseFoldsSlotsIntoDw)
     ASSERT_EQ(plan->steps.size(), 2U);
     EXPECT_EQ(plan->steps[0].launch.grid, (std::array<int64_t, 3>{240, 9, 1}));
     EXPECT_EQ(plan->steps[0].args,
-              (std::vector<int32_t>{15728640, 62914560, 77760, 128,    32,   32,  16,  16, 240,
-                                    240,      240,      61440, 3840,   240,  245760, 7680, 240}));
+              (std::vector<int32_t>{15728640,
+                                    62914560,
+                                    77760,
+                                    128,
+                                    32,
+                                    32,
+                                    16,
+                                    16,
+                                    240,
+                                    240,
+                                    240,
+                                    61440,
+                                    3840,
+                                    240,
+                                    245760,
+                                    7680,
+                                    240}));
     EXPECT_EQ(plan->steps[1].launch.grid, (std::array<int64_t, 3>{34, 1, 1}));
     EXPECT_EQ(plan->steps[1].launch.block, 1024);
     EXPECT_EQ(plan->steps[1].args, (std::vector<int32_t>{77760, 4320, 9, 240}));
@@ -123,8 +133,8 @@ TEST(TestConvNchwNativeWgradGeometry, StemSplitsPhasesAndGathers)
     EXPECT_EQ(plan->steps[0].args, (std::vector<int32_t>{1204224, 224, 224, 1536}));
     EXPECT_EQ(plan->steps[1].pointers[2].offset, 38535168);
     EXPECT_EQ(plan->steps[1].args,
-              (std::vector<int32_t>{205520896, 38535168, 256, 128, 12, 64, 112, 112, 112, 112, 1,
-                                    2, 613566757, 5}));
+              (std::vector<int32_t>{
+                  205520896, 38535168, 256, 128, 12, 64, 112, 112, 112, 112, 1, 2, 613566757, 5}));
     EXPECT_EQ(plan->steps[2].launch.grid, (std::array<int64_t, 3>{37, 1, 1}));
     EXPECT_EQ(plan->steps[2].args, (std::vector<int32_t>{9408, 3}));
     // bf16 phase binaries stop at 128 partials (_STEM_MAX_SPLIT).

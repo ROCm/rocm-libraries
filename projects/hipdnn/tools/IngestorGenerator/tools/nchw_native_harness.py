@@ -507,8 +507,13 @@ def wgrad_synth_shape(label, identity):
     if recipe == "stem":
         t = identity.filter_h
         return dataclasses.replace(
-            identity, filter_h=2 * t - 1, filter_w=2 * t - 1, pad_h=t - 1, pad_w=t - 1,
-            stride_h=2, stride_w=2,
+            identity,
+            filter_h=2 * t - 1,
+            filter_w=2 * t - 1,
+            pad_h=t - 1,
+            pad_w=t - 1,
+            stride_h=2,
+            stride_w=2,
         )
     return identity
 
@@ -536,7 +541,20 @@ def wgrad_graph_problem(graph):
         return None
     groups = c // cpg
     dtype = "fp16" if x["data_type"] == "half" else "bf16"
-    return (n, c, k, h, wi, kh, kw, *par["stride"], *par["pre_padding"], *par["dilation"], groups, dtype)
+    return (
+        n,
+        c,
+        k,
+        h,
+        wi,
+        kh,
+        kw,
+        *par["stride"],
+        *par["pre_padding"],
+        *par["dilation"],
+        groups,
+        dtype,
+    )
 
 
 def _launch_fits(grid, block) -> bool:
@@ -550,16 +568,22 @@ def _launch_fits(grid, block) -> bool:
 
 
 def _wgrad_step(kind, launch, grid, block, pointers, args) -> str:
-    return "/".join([kind, launch or "-", _fmt(grid), str(block), ",".join(pointers), _fmt(args)])
+    return "/".join(
+        [kind, launch or "-", _fmt(grid), str(block), ",".join(pointers), _fmt(args)]
+    )
 
 
-def _dense_wgrad_step(identity, problem, split, dy_bytes, x_bytes, pointers, launch, rocke):
+def _dense_wgrad_step(
+    identity, problem, split, dy_bytes, x_bytes, pointers, launch, rocke
+):
     """rocKE's direct_nchw_wgrad launch of ``identity`` on ``problem``, or None."""
     from kernels.common.conv_direct_nchw_wgrad import direct_nchw_wgrad_launch_values
 
     direct_spec_for_problem = rocke[3]
     knobs = json.loads(identity.knobs) if identity.knobs else {}
-    spec, _ = direct_spec_for_problem(identity.algorithm, problem, knobs, "gfx950", identity.wave_size)
+    spec, _ = direct_spec_for_problem(
+        identity.algorithm, problem, knobs, "gfx950", identity.wave_size
+    )
     if spec is None:
         return None
     # dnat_splits / stem_splits / patch_splits: at most one spatial tile per split.
@@ -573,19 +597,34 @@ def _dense_wgrad_step(identity, problem, split, dy_bytes, x_bytes, pointers, lau
     grid, block = spec.launch_grid(split), spec.threads
     if not _launch_fits(grid, block):
         return None
-    return _wgrad_step("nchw_wgrad", launch, grid, block, pointers, list(vals.values())[3:]), spec
+    return (
+        _wgrad_step(
+            "nchw_wgrad", launch, grid, block, pointers, list(vals.values())[3:]
+        ),
+        spec,
+    )
 
 
 def _cast_step(ws_off, dst, wg_m, wg_n, ws_bytes, dst_bytes) -> str:
     """The cast of a two-stage plan: rocKE's direct_wgrad_reduce at one replica
     (wgrad_reduce_grid / wgrad_reduce_signature of WgradReduceSpec's default tiles)."""
-    from kernels.common.conv_wgrad_workspace_reduce import _DEFAULT_TILE_M, _DEFAULT_TILE_N
+    from kernels.common.conv_wgrad_workspace_reduce import (
+        _DEFAULT_TILE_M,
+        _DEFAULT_TILE_N,
+    )
 
     grid = (-(-wg_n // _DEFAULT_TILE_N), -(-wg_m // _DEFAULT_TILE_M), 1)
     block = _DEFAULT_TILE_M * _DEFAULT_TILE_N
     if not _launch_fits(grid, block) or max(ws_bytes, dst_bytes) > OOB_BASE:
         return None
-    return _wgrad_step("cast", "cast", grid, block, (f"ws@{ws_off}", dst), [wg_m, wg_n, ws_bytes, dst_bytes, 1])
+    return _wgrad_step(
+        "cast",
+        "cast",
+        grid,
+        block,
+        (f"ws@{ws_off}", dst),
+        [wg_m, wg_n, ws_bytes, dst_bytes, 1],
+    )
 
 
 def wgrad_record(identity, label, problem, rocke) -> str:
@@ -603,8 +642,20 @@ def wgrad_record(identity, label, problem, rocke) -> str:
     if sh != sw or dt != identity.dtype_a or c % g or k % g:
         return "D"
     p = DirectConvProblem(
-        N=n, H=h, W=w, groups=g, cpg=c // g, kpg=k // g, KH=kh, KW=kw, PAD=ph,
-        stride=sh, dtype=dt, dil_h=dh, dil_w=dw, pad_w=pw if pw != ph else -1,
+        N=n,
+        H=h,
+        W=w,
+        groups=g,
+        cpg=c // g,
+        kpg=k // g,
+        KH=kh,
+        KW=kw,
+        PAD=ph,
+        stride=sh,
+        dtype=dt,
+        dil_h=dh,
+        dil_w=dw,
+        pad_w=pw if pw != ph else -1,
     )
     if p.Ho < 1 or p.Wo < 1:
         return "D"
@@ -622,12 +673,23 @@ def wgrad_record(identity, label, problem, rocke) -> str:
             return _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke)
         if ts:
             acc = 4 * k * (c // g) * kh * kw
-            got = _dense_wgrad_step(identity, p, split, dy_bytes, x_bytes, ("dy", "x", "ws@0"), "conv", rocke)
+            got = _dense_wgrad_step(
+                identity,
+                p,
+                split,
+                dy_bytes,
+                x_bytes,
+                ("dy", "x", "ws@0"),
+                "conv",
+                rocke,
+            )
             cast = _cast_step(0, "dw", k, (c // g) * kh * kw, acc, dw_bytes)
             if got is None or cast is None:
                 return "D"
             return "|".join(["A", "zero=0", f"ws={acc}", f"zws=0:{acc}", got[0], cast])
-        got = _dense_wgrad_step(identity, p, split, dy_bytes, x_bytes, ("dy", "x", "dw"), "", rocke)
+        got = _dense_wgrad_step(
+            identity, p, split, dy_bytes, x_bytes, ("dy", "x", "dw"), "", rocke
+        )
         if got is None:
             return "D"
         step, spec = got
@@ -654,7 +716,9 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         acc_off = -(-xs_bytes // STAGING_ALIGNMENT) * STAGING_ALIGNMENT
         acc = 4 * zel
         out = f"ws@{acc_off}" if ts else "dw"
-        got = _dense_wgrad_step(identity, q, split, dy_bytes, xs_bytes, ("dy", "ws@0", out), "conv", rocke)
+        got = _dense_wgrad_step(
+            identity, q, split, dy_bytes, xs_bytes, ("dy", "ws@0", out), "conv", rocke
+        )
         if got is None:
             return "D"
         ss = SubsampleSpec(dtype=dt)
@@ -662,13 +726,29 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         if not _launch_fits(ss.grid(p), ss.block()[0]):
             return "D"
         names = ("n", "H", "W", "Ho", "Wo", "z8", "mWo", "sWo", "mHo", "sHo")
-        sub = _wgrad_step("subsample", "subsample", ss.grid(p), ss.block()[0], ("x", "ws@0", "dw"),
-                          [vals[x] for x in names])
+        sub = _wgrad_step(
+            "subsample",
+            "subsample",
+            ss.grid(p),
+            ss.block()[0],
+            ("x", "ws@0", "dw"),
+            [vals[x] for x in names],
+        )
         if ts:
             cast = _cast_step(acc_off, "dw", k, c, acc, dw_bytes)
             if cast is None:
                 return "D"
-            return "|".join(["A", "zero=0", f"ws={acc_off + acc}", f"zws={acc_off}:{acc}", sub, got[0], cast])
+            return "|".join(
+                [
+                    "A",
+                    "zero=0",
+                    f"ws={acc_off + acc}",
+                    f"zws={acc_off}:{acc}",
+                    sub,
+                    got[0],
+                    cast,
+                ]
+            )
         return "|".join(["A", "zero=0", f"ws={xs_bytes}", sub, got[0]])
     # stem
     from kernels.common import conv_direct_nchw_stem_wgrad as sw_
@@ -690,25 +770,55 @@ def wgrad_record(identity, label, problem, rocke) -> str:
         return "D"
     acc_off = -(-(wp_off + 2 * zel) // STAGING_ALIGNMENT) * STAGING_ALIGNMENT
     out = f"ws@{acc_off}" if ts else f"ws@{wp_off}"
-    got = _dense_wgrad_step(identity, q, split, dy_bytes, x_bytes, ("dy", "ws@0", out), "conv", rocke)
+    got = _dense_wgrad_step(
+        identity, q, split, dy_bytes, x_bytes, ("dy", "ws@0", out), "conv", rocke
+    )
     if got is None:
         return "D"
     gs = sw_.StemGatherSpec(R=kh, P=ph, dtype=dt)
-    if not _launch_fits(pgrid, ps.block()[0]) or not _launch_fits(gs.grid(p), gs.block()[0]):
+    if not _launch_fits(pgrid, ps.block()[0]) or not _launch_fits(
+        gs.grid(p), gs.block()[0]
+    ):
         return "D"
     sv = sw_.stem_phase_split_values(1, 2, 3, p, zel)
     gv = sw_.stem_gather_values(1, 2, gs, p)
-    split_step = _wgrad_step("phase_split", "split", pgrid, ps.block()[0], ("x", "ws@0", f"ws@{wp_off}"),
-                             [sv[x] for x in ("n16", "H", "W", "z8")])
-    gather = _wgrad_step("gather", "gather", gs.grid(p), gs.block()[0], (f"ws@{wp_off}", "dw"),
-                         [gv["n"], gv["C"]])
+    split_step = _wgrad_step(
+        "phase_split",
+        "split",
+        pgrid,
+        ps.block()[0],
+        ("x", "ws@0", f"ws@{wp_off}"),
+        [sv[x] for x in ("n16", "H", "W", "z8")],
+    )
+    gather = _wgrad_step(
+        "gather",
+        "gather",
+        gs.grid(p),
+        gs.block()[0],
+        (f"ws@{wp_off}", "dw"),
+        [gv["n"], gv["C"]],
+    )
     if ts:
-        cast = _cast_step(acc_off, f"ws@{wp_off}", q.total_k, q.total_c * t * t, 4 * zel, 2 * zel)
+        cast = _cast_step(
+            acc_off, f"ws@{wp_off}", q.total_k, q.total_c * t * t, 4 * zel, 2 * zel
+        )
         if cast is None:
             return "D"
-        return "|".join(["A", "zero=0", f"ws={acc_off + 4 * zel}", f"zws={acc_off}:{4 * zel}", split_step,
-                         got[0], cast, gather])
-    return "|".join(["A", "zero=0", f"ws={wp_off + 2 * zel}", split_step, got[0], gather])
+        return "|".join(
+            [
+                "A",
+                "zero=0",
+                f"ws={acc_off + 4 * zel}",
+                f"zws={acc_off}:{4 * zel}",
+                split_step,
+                got[0],
+                cast,
+                gather,
+            ]
+        )
+    return "|".join(
+        ["A", "zero=0", f"ws={wp_off + 2 * zel}", split_step, got[0], gather]
+    )
 
 
 def _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke) -> str:
@@ -744,14 +854,28 @@ def _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke) -> str
     ws = plan.workspaces["ws"]
     if fold.buffers[2] != "dw16" or ws > OOB_BASE:
         return "D"
-    if not _launch_fits(main.grid, main.block[0]) or not _launch_fits(fold.grid, fold.block[0]):
+    if not _launch_fits(main.grid, main.block[0]) or not _launch_fits(
+        fold.grid, fold.block[0]
+    ):
         return "D"
     names = [name for name, _ in conv_direct_arg_names(direction="wgrad")][6:]
     vals = main.conv_args.to_launch_values(1, 2, 3, dy_bytes, x_bytes, ws)
-    first = _wgrad_step("direct_wgrad", "conv", main.grid, main.block[0], ("dy", "x", "ws@0"),
-                        [dy_bytes, x_bytes, ws] + [vals[x] for x in names])
-    second = _wgrad_step("fold", "fold", fold.grid, fold.block[0], ("ws@0", "dw"),
-                         [ws, dw_bytes] + [v for _, v in fold.scalars])
+    first = _wgrad_step(
+        "direct_wgrad",
+        "conv",
+        main.grid,
+        main.block[0],
+        ("dy", "x", "ws@0"),
+        [dy_bytes, x_bytes, ws] + [vals[x] for x in names],
+    )
+    second = _wgrad_step(
+        "fold",
+        "fold",
+        fold.grid,
+        fold.block[0],
+        ("ws@0", "dw"),
+        [ws, dw_bytes] + [v for _, v in fold.scalars],
+    )
     return "|".join(["A", "zero=0", f"ws={ws}", first, second])
 
 

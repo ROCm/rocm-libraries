@@ -378,13 +378,25 @@ def stem_main_spec(identity: KernelIdentity, arch: str = _ARCH):
 
     r, pad = stem_geometry(identity)
     dt = identity.dtype_a
-    shapes = ((16, 64, 1024),) if r == 7 else tuple((128, k, 224) for k in (64, 32, 24, 16))
+    shapes = (
+        ((16, 64, 1024),) if r == 7 else tuple((128, k, 224) for k in (64, 32, 24, 16))
+    )
     knobs = json.loads(identity.knobs) if identity.knobs else {}
     why = "no stem probe"
     for n, k, h in shapes:
         probe = sw.stem_phase_problem(
             DirectConvProblem(
-                N=n, H=h, W=h, groups=1, cpg=3, kpg=k, KH=r, KW=r, PAD=pad, stride=2, dtype=dt
+                N=n,
+                H=h,
+                W=h,
+                groups=1,
+                cpg=3,
+                kpg=k,
+                KH=r,
+                KW=r,
+                PAD=pad,
+                stride=2,
+                dtype=dt,
             )
         )
         try:
@@ -412,7 +424,9 @@ def _stem_label_reason(identity: KernelIdentity, arch: str) -> str | None:
     ):
         return "recipe stem runs a T x T stride-1 phase kernel padded T // 2 of runtime channels"
     spec, why = stem_main_spec(identity, arch)
-    return None if spec is not None else f"spec does not validate on a stem probe: {why}"
+    return (
+        None if spec is not None else f"spec does not validate on a stem probe: {why}"
+    )
 
 
 def probe_spec(instance_id: str, arch: str = _ARCH):
@@ -435,7 +449,9 @@ def wgrad_fold_taps(identity: KernelIdentity) -> int:
     """The fold's dW extent per output channel (direct_wgrad_fold_knobs):
     ``KH * KW`` for depthwise, ``KH * KW * cpg`` for patch (cpg baked)."""
     taps = identity.filter_h * identity.filter_w
-    return taps * identity.cpg if identity.algorithm == "direct_nchw_patch_wgrad" else taps
+    return (
+        taps * identity.cpg if identity.algorithm == "direct_nchw_patch_wgrad" else taps
+    )
 
 
 def supports_gfx950_conv_nchw_native_aot_wgrad_fold(
@@ -511,7 +527,10 @@ def build_gfx950_conv_nchw_native_aot_stem_gather(
 ) -> KernelDef:
     """The ``gather`` launch of a ``stem:`` instance: dW out of the phase-domain
     dW' (``build_stem_gather`` of the stem's ``R`` / ``P``)."""
-    from kernels.common.conv_direct_nchw_stem_wgrad import StemGatherSpec, build_stem_gather
+    from kernels.common.conv_direct_nchw_stem_wgrad import (
+        StemGatherSpec,
+        build_stem_gather,
+    )
 
     ok, why = supports_gfx950_conv_nchw_native_aot_stem_gather(spec, arch=arch)
     if not ok:
@@ -573,4 +592,3 @@ def build_gfx950_conv_nchw_native_aot_wgrad_cast(
         direct_job_for_identity(identity), arch, identity.dtype_a
     )
     return kernel
-
