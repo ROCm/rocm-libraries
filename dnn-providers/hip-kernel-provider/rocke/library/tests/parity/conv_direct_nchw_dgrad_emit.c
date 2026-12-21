@@ -515,6 +515,17 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->ck = 16;
         spec->tile_c = 32;
         break;
+    case 76: /* rejected by both engines: w_kcyx with c_mask. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 3, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->c_mask = true;
+        break;
+    case 77: /* rejected by both engines: w_kcyx with C * KH * KW % 8 != 0. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 3, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
     default:
         return -1;
     }

@@ -738,3 +738,23 @@ def test_gpu_wgrad_matches_reference(shape, dtype):
         assert np.isfinite(dW).all(), spec.kernel_name()
         rel = nref.rel_err(dW, want)
         assert rel < 1e-3, (spec.kernel_name(), rel)
+
+
+def test_dot2_tile_step_refusals():
+    """The dot2 tile-origin and column-step rules (mirrored in
+    conv_direct_nchw_host.cpp), with the specs next to them that pass."""
+    knobs = dict(rows=1, vec=4, planes=4)
+    for cls, S, th, tw, opt, why in (
+        (dw.DirectNchwDwFwdSpec, 1, 16, 12, "dot2", "the tile origin must advance"),
+        (dwb.DirectNchwDwDgradSpec, 1, 16, 12, "dot2", "the tile origin must advance"),
+        (dwb.DirectNchwDwDgradSpec, 2, 8, 16, "dot2", "column step must be a multiple"),
+        (dwb.DirectNchwDwDgradSpec, 1, 8, 8, "dot2", None),
+        (dwb.DirectNchwDwDgradSpec, 1, 16, 16, "mfma", None),
+    ):
+        p = _problem(H=56, W=56, groups=8, stride=S)
+        spec = cls(problem=p, tile_h=th, tile_w=tw, **knobs, **{opt: True})
+        ok, msg = dw.is_valid_direct_nchw_dw_fwd_spec(spec, _ARCH)
+        if why is None:
+            assert ok, (cls, opt, msg)
+        else:
+            assert not ok and why in msg, (cls, S, tw, msg)

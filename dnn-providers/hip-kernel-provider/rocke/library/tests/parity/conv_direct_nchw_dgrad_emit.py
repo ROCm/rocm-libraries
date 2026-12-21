@@ -1222,6 +1222,49 @@ _CONFIGS = [
         ck=16,
         tile_c=32,
     ),
+    # 76: rejected by both engines: w_kcyx with c_mask.
+    dict(
+        P=dict(
+            N=1,
+            H=16,
+            W=16,
+            groups=1,
+            cpg=64,
+            kpg=3,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        w_kcyx=True,
+        atom="32x32x8",
+        ck=8,
+        c_mask=True,
+    ),
+    # 77: rejected by both engines: w_kcyx with C * KH * KW % 8 != 0.
+    dict(
+        P=dict(
+            N=1,
+            H=16,
+            W=16,
+            groups=1,
+            cpg=3,
+            kpg=64,
+            KH=3,
+            KW=3,
+            PAD=1,
+            stride=1,
+            dtype="fp16",
+            dil_h=1,
+            dil_w=1,
+            pad_w=-1,
+        ),
+        w_kcyx=True,
+    ),
 ]
 
 

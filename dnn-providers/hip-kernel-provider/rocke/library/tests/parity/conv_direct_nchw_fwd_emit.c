@@ -1006,6 +1006,17 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->load_spread = 4;
         spec->pin_prefetch = true;
         break;
+    case 120: /* rejected by both engines: w_kcyx with smallk. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->smallk = true;
+        break;
+    case 121: /* rejected by both engines: w_kcyx with w_flip and persist. */
+        spec->problem = make_problem_full(1, 16, 16, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->persist = 1;
+        break;
     default:
         return -1;
     }
