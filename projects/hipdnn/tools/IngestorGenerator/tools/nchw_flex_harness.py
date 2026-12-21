@@ -8,9 +8,11 @@ Proves ``packs/ConvFlexGeometry.hpp`` equal to rocKE's own launch plan for every
 split-C fold and its workspace. The graph readers, perturbations and synthetic
 problems are ``conv_label_harness_common.py``'s:
 
-    python nchw_flex_harness.py emit --direction fwd --graphs <dir> --graph-map <tsv> \\
-        --kdp <bundle>/artifacts/<bundle>_nchw_flex_fp16.kdp.json --cases cases.tsv --records py.tsv
-    nchw_flex_harness < cases.tsv > cpp.tsv     (nchw_flex_harness.cpp, built alone)
+    python nchw_flex_harness.py --direction {fwd|dgrad} [--graphs <dir> --graph-map <tsv>] \\
+        [--synth] --kdp <bundle>/artifacts/<bundle>_nchw_flex_fp16.kdp.json --cases cases.tsv \\
+        --records py.tsv
+    nchw_flex_harness < cases.tsv > cpp.tsv     (nchw_flex_harness.cpp, built alone; the
+                                                 direction is the cases file's first line)
     python direct_label_harness.py compare py.tsv cpp.tsv
 
 rocKE's records: forward ``plan_for`` after ``identity_supports_problem``; dgrad
@@ -23,7 +25,6 @@ records are declines.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import sys
@@ -148,11 +149,7 @@ def emit(args) -> int:
         plan_for,
         direct_spec_for_problem,
     )
-    files = []
-    for g in args.graphs:
-        files += (
-            sorted(glob.glob(os.path.join(g, "*.json"))) if os.path.isdir(g) else [g]
-        )
+    files = _h.graph_files(args.graphs)
     keep = None
     if args.graph_map:
         keep = set()
@@ -204,8 +201,10 @@ def emit(args) -> int:
                 )
             for i, prob in enumerate(_h.synthetic_problems(shape)):
                 pairs.append((f"synth~{i}", prob, label, ident))
+    pairs = pairs[:: args.every]
     accepted = 0
     with open(args.cases, "w") as cases, open(args.records, "w") as records:
+        cases.write(_h.CASES_HEADER.format(direction=args.direction))
         for name, prob, label, ident in pairs:
             cases.write(f"{name}\t{' '.join(str(v) for v in prob)}\t{label}\n")
             rec = flex_record(args.direction, ident, prob, rocke)
@@ -220,14 +219,20 @@ def emit(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--rocke-root", type=Path, default=_h.DEFAULT_ROCKE_ROOT)
-    parser.add_argument("--direction", choices=("fwd", "dgrad"), default="fwd")
-    parser.add_argument("--graphs", action="append", required=True)
+    parser.add_argument("--direction", choices=("fwd", "dgrad"), required=True)
+    parser.add_argument("--graphs", action="append", default=[])
     parser.add_argument("--graph-map", default=None)
     parser.add_argument("--kdp", action="append", required=True)
     parser.add_argument("--cases", required=True)
     parser.add_argument("--records", required=True)
     parser.add_argument("--perturb", action="store_true")
     parser.add_argument("--synth", action="store_true")
+    parser.add_argument(
+        "--every",
+        type=int,
+        default=1,
+        help="keep every N-th (graph or synthetic problem, label) pair (a quicker sample)",
+    )
     return emit(parser.parse_args(argv))
 
 
