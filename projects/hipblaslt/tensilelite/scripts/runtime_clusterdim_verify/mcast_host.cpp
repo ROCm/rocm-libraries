@@ -20,6 +20,10 @@
 // workgroups exit before the dump, so the expected count is
 // ceil(M/mt0) * ceil(N/mt1) * GSU * waves. internalArgs1 then also carries the
 // partition's AID and XCC counts (RCD_NUM_AID, RCD_NUM_XCC; default 2 and 8).
+// RCD_AID_MASKS=1 (with RCD_AID=1) names the columns for instrument_aid.py --masks.
+//
+// RCD_BATCH=B (default 1) launches B batches: gridZ = B, SizesFree2 = B, and B times
+// the records. Every row ends with a batch column.
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
@@ -78,10 +82,20 @@ int main(int argc, char** argv)
         const char* n = getenv("RCD_NUM_AID");
         partBits      = (uint32_t(n ? atoi(n) : 2) << 22) | (uint32_t(x ? atoi(x) : 8) << 16);
     }
-    if(aid)
-        printf("M,N,K,GSU,WGM,gridX,gridY,wg0,wg1,wg2,wave,aidmsg,ttmp7,ttmp9,ttmp6\n");
+    bool        aidMasks = aid && getenv("RCD_AID_MASKS") != nullptr;
+    const char* b        = getenv("RCD_BATCH");
+    uint32_t    batch    = b ? atoi(b) : 1;
+    if(batch < 1)
+    {
+        fprintf(stderr, "bad RCD_BATCH '%s'\n", b);
+        return 1;
+    }
+    if(aidMasks)
+        printf("M,N,K,GSU,WGM,gridX,gridY,wg0,wg1,wg2,gsuIdx,wave,mask0,mask1,mask2,ttmp6,batch\n");
+    else if(aid)
+        printf("M,N,K,GSU,WGM,gridX,gridY,wg0,wg1,wg2,wave,aidmsg,ttmp7,ttmp9,ttmp6,batch\n");
     else
-        printf("M,N,K,GSU,gridX,gridY,wg0,wg1,wg2,wave,mask0,mask1,mask2,ttmp6\n");
+        printf("M,N,K,GSU,gridX,gridY,wg0,wg1,wg2,wave,mask0,mask1,mask2,ttmp6,batch\n");
     for(int a = 11; a < argc; ++a)
     {
         uint32_t M, N, K, gsu;
@@ -94,7 +108,8 @@ int main(int argc, char** argv)
         }
         uint32_t gridX    = roundUp(ceilDiv(M, mt0), cx);
         uint32_t gridY    = roundUp(ceilDiv(N, mt1) * gsu, cy);
-        uint32_t expected = aid ? ceilDiv(M, mt0) * ceilDiv(N, mt1) * gsu * waves : gridX * gridY * waves;
+        uint32_t expected = (aid ? ceilDiv(M, mt0) * ceilDiv(N, mt1) * gsu * waves : gridX * gridY * waves)
+                            * batch;
         size_t   bufBytes = 64 + size_t(expected) * 32 * 2; // 2x room to catch extra records
 
         void* dbuf;
@@ -109,7 +124,7 @@ int main(int argc, char** argv)
         put32(12, gridX * gridY);  // numWG
         put32(16, M);              // SizesFree0
         put32(20, N);              // SizesFree1
-        put32(24, 1u);             // SizesFree2 (batch)
+        put32(24, batch);          // SizesFree2 (batch)
         put32(28, K);              // SizesSum0
         uint64_t p = reinterpret_cast<uint64_t>(dbuf);
         if(getenv("RCD_VERBOSE"))
@@ -129,7 +144,7 @@ int main(int argc, char** argv)
         HIP_LAUNCH_CONFIG cfg   = {};
         cfg.gridDimX            = gridX;
         cfg.gridDimY            = gridY;
-        cfg.gridDimZ            = 1;
+        cfg.gridDimZ            = batch;
         cfg.blockDimX           = threads;
         cfg.blockDimY           = 1;
         cfg.blockDimZ           = 1;
@@ -154,12 +169,16 @@ int main(int argc, char** argv)
         for(uint32_t i = 0; i < n; ++i)
         {
             const uint32_t* r = &host[16 + i * 8];
-            if(aid)
-                printf("%u,%u,%u,%u,%d,%u,%u,%u,%u,%u,%u,0x%x,0x%x,0x%x,0x%x\n", M, N, K, gsu, wgm,
-                       gridX, gridY, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+            if(aidMasks) // dword 2 = (WorkGroup2 << 16) | GSUSumIdx
+                printf("%u,%u,%u,%u,%d,%u,%u,%u,%u,%u,%u,%u,0x%x,0x%x,0x%x,0x%x,%u\n", M, N, K, gsu,
+                       wgm, gridX, gridY, r[0], r[1], r[2] >> 16, r[2] & 0xffff, r[3], r[4], r[5],
+                       r[6], r[7], batch);
+            else if(aid)
+                printf("%u,%u,%u,%u,%d,%u,%u,%u,%u,%u,%u,0x%x,0x%x,0x%x,0x%x,%u\n", M, N, K, gsu, wgm,
+                       gridX, gridY, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], batch);
             else
-                printf("%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,0x%x,0x%x,0x%x,0x%x\n", M, N, K, gsu, gridX,
-                       gridY, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+                printf("%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,0x%x,0x%x,0x%x,0x%x,%u\n", M, N, K, gsu, gridX,
+                       gridY, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], batch);
         }
     }
     CHECK(hipModuleUnload(mod));

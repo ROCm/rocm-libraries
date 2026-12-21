@@ -4,18 +4,48 @@
 develop static `[X,Y]` kernel，檢查兩件事：
 
 - multicast mask（`run_verify.sh`）：四方交叉驗證 `run_xval.sh`，通過後全掃 `run_all.sh`
-  （5 個 MT × 47 個 cluster shape）。
+  （9 個 MT × 47 個 cluster shape，其中 4 個是 sparse，檢查 TDM metadata 的 multicast mask）。
 - ClusterAIDRemap（`run_aid_verify.sh`）：四方交叉驗證 `run_aid_xval.sh`，通過後全掃 `run_aid.sh`
-  （2 個 MT × 47 個 shape）。
+  （2 個 MT × 47 個 shape），再跑 `run_aid_mask.sh`：同樣的 kernel 與 problem，在
+  `label_TDMInitA:` dump remap 後重算的 multicast mask（multicast 全掃關掉 AID、`run_aid.sh`
+  不 dump mask，只有這一步檢查它）。
 
 四方 = develop / runtime kernel × debug buffer dump / 未修改 kernel 的 rocgdb 讀 SGPR。
 
 ## 目前進度（2026-12-21）
 
+全部在單張 gfx1250（SPX，8 XCC / 2 AID）上跑，以 amd-smi 確認無人使用後用 flock 獨佔
+（該機器沒有 `gpu-guard`）。
+
+batch = 1：
+
 - multicast 四方交叉驗證：PASS（mt16x256_mxf4，2x8 / 3x5 / 7x2，四種方法 record 完全一致）。
-- multicast 全掃、AID 交叉驗證、AID 全掃：尚未跑。
+- multicast 全掃：PASS（5 個 dense MT × 47 shape）。
+- sparse multicast：交叉驗證 PASS（mt64x64_spA / mt64x64_spB）；全掃 PASS（4 個 sparse config ×
+  47 shape），metadata mask 在 Sparse=1 跟 A、Sparse=2 跟 B，與 reference 一致。
+- AID 四方交叉驗證：PASS（mt256x256_f8，2x8 / 4x4 / 3x5，GPU 重跑兩次結果相同）。2x8 / 4x4 只比對
+  1024 筆是預期的：buffer 與 gdb 兩種 launch 落在差 1 的 XCC，padded grid 存活的 hardware WG 不同，
+  `aid_xval_compare.py` 只允許「該 cluster 在兩次 launch 落在不同 XCC」的 key 單邊出現。
+- AID 全掃：PASS（2 MT × 47 shape = 94，其中 24 個 remap）。
+- AID remap 後 mask：PASS（94 個），reference 一致；reduced mask record：remap 800、非 remap 1856。
 - AID reference model（develop 的 f(n) AID split、三矩形 WGM banding、padded WG 在 remap 後的
   位置退出）已在 CPU 窮舉自檢：73,728 個組合皆為 bijection，存活 WG 恰好覆蓋每個真實 tile 一次。
+
+batch = 3（`RCD_BATCH=3`）：
+
+- multicast 全掃（9 MT × 47）、AID 全掃（94）、AID remap 後 mask（94）：全部 PASS。
+- record 數恰為 batch 1 的 3 倍，wg2 = 0/1/2 各佔 1/3；每個 batch slice 的 AID 映射各自是
+  permutation。reduced mask 數也恰為 3 倍（2400 / 5568）。remapped WG 數不是剛好 3 倍，因為是否
+  移位取決於 WG 實際落在哪個 XCC，加了 z 維度後分配不同。
+
+待補：
+
+- 端到端 GEMM 數值驗證（目前只驗 mask / remap 的 SGPR 值）。
+- host 端 cluster shape 選擇的單元測試（`test_runtime_cluster_dim.py`、`RuntimeClusterDim_test.cpp`）
+  與不合法 shape 的 rejection 測試。
+- mxf8、nvf4、subtile 的 MT config。
+- 非 SPX partition（需要 admin 切換）。
+- 在 `gpu-guard` 下正式跑一次。
 
 ## 需求
 
@@ -71,7 +101,7 @@ develop static `[X,Y]` kernel，檢查兩件事：
    ```
 
    報告：`$RCD_WORKDIR/xval/*/report.md`、`work/report.md`、`aid_xval/*/report.md`、
-   `aid_work/report.md`，最後一行是 `RESULT: PASS` 或 `FAIL`。
+   `aid_work/report.md`、`aid_mask_work/report.md`，最後一行是 `RESULT: PASS` 或 `FAIL`。
 
 5. 要中途停止（例如預約快到期）時，產生已驗證 / 未驗證清單，之後只補跑缺的組合：
 
@@ -89,6 +119,7 @@ develop static `[X,Y]` kernel，檢查兩件事：
 | `RCD_WORKDIR` | kernel、code object、CSV、報告 | `/tmp/rcd_verify_$USER` |
 | `PY` | 有 tensilelite 依賴的 python | `$BRANCH_TL/.venv/bin/python` |
 | `RCD_NUM_XCC` / `RCD_NUM_AID` | AID 驗證時 host 傳給 kernel 的 partition | 8 / 2 |
+| `RCD_BATCH` | 每次 launch 的 batch 數（grid z），驗證 WorkGroup2 不為 0 的情況；建議另設 `RCD_WORKDIR`，複製既有的 `meta.json`、`*.s` 就不必重新產生 kernel | 1 |
 
 `/tmp` 重開機會清空，要保留結果就把 `RCD_WORKDIR` 設到家目錄。
 

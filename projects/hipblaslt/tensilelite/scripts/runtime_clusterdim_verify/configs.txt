@@ -6,3 +6,9 @@ mt64x256_bbs    | mab/bbs_tn_m64_mab.yaml  |
 mt128x128_f8    | medium/f8_tn_medium.yaml |
 mt256x128_f8    | medium/f8_tn_medium.yaml | --set MatrixInstruction=[16,16,128,1,1,8,4,2,2] --set DepthU=256 --set TDMIterateMode=-1
 mt256x256_f8    | maf/f8_tn_maf.yaml       |
+# sparse (TDM metadata multicast mask): Tests/common/sparse/gfx1250/spmm_tdm_multicast.yaml,
+# BenchmarkProblems 1 = Sparse=2 (metadata follows B), 2 = Sparse=1 (metadata follows A)
+mt32x32_spB     | ../../../../Tests/common/sparse/gfx1250/spmm_tdm_multicast.yaml | --problem 1
+mt64x64_spB     | ../../../../Tests/common/sparse/gfx1250/spmm_tdm_multicast.yaml | --problem 1 --set MatrixInstruction=[16,16,64,1,1,2,2,2,2]
+mt32x32_spA     | ../../../../Tests/common/sparse/gfx1250/spmm_tdm_multicast.yaml | --problem 2
+mt64x64_spA     | ../../../../Tests/common/sparse/gfx1250/spmm_tdm_multicast.yaml | --problem 2 --set MatrixInstruction=[16,16,64,1,1,2,2,2,2]

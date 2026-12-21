@@ -7,6 +7,8 @@
 #   RCD_WORKDIR  generated kernels, code objects, CSVs and reports
 #                (default: /tmp/rcd_verify_$USER; several GB for the full sweeps)
 #   PY           python with the tensilelite requirements (default: $BRANCH_TL/.venv)
+#   RCD_BATCH    batches per launch (default 1); mcast_host reads it, the compare
+#                scripts read it from the batch column
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BRANCH_TL=${BRANCH_TL:-$(cd "$HERE/../.." && pwd)}
 DEVELOP_TL=${DEVELOP_TL:-}
@@ -73,10 +75,12 @@ build_host() {
     fi
 }
 
-# instrumented code object; sets KERN KARG KOFF (and KREMAP with INSTRUMENT=instrument_aid.py)
+# instrumented code object; sets KERN KARG KOFF (and KREMAP with INSTRUMENT=instrument_aid.py);
+# INSTRUMENT_ARGS go to the instrument script
 assemble_dump() {  # src.s out.co
     local s=$1 co=$2 tmp=${2%.co} info
-    info=$("$PY" "$HERE/${INSTRUMENT:-instrument.py}" "$s" "$tmp.dump.s")
+    # shellcheck disable=SC2086
+    info=$("$PY" "$HERE/${INSTRUMENT:-instrument.py}" ${INSTRUMENT_ARGS:-} "$s" "$tmp.dump.s")
     KREMAP=$(sed -nE 's/.*remap=([01]).*/\1/p' <<<"$info")
     "$LLVM/clang" -x assembler --target=amdgcn-amd-amdhsa -mcode-object-version=5 \
         -Xclangas -target-feature -Xclangas +real-true16 \

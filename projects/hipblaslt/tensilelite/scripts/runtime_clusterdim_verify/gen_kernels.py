@@ -107,6 +107,7 @@ def _summary(state):
         "threads": wg[0] * wg[1] * wg[2], "wavefront": state["WavefrontSize"],
         "Multicast": bool(state.get("Multicast")), "GlobalSplitU": state["GlobalSplitU"],
         "ProblemType": str(state["ProblemType"].get("OperationType", "")),
+        "Sparse": int(state["ProblemType"].get("Sparse", 0)),
     }
 
 
@@ -128,6 +129,8 @@ def main():
     ap.add_argument("--shapes", default="", help="comma list like 2x8,4x4 (default: all)")
     ap.add_argument("--worktree", default=WORKTREE, help="tensilelite dir whose codegen is used")
     ap.add_argument("--static-only", action="store_true", help="no [-1,-1] kernel (e.g. develop)")
+    ap.add_argument("--problem", type=int, default=0,
+                    help="index of the BenchmarkProblems entry to use (default: the first)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=YAML",
                     help="extra parameter for every kernel, e.g. 'MatrixInstruction=[16,16,128,1,1,8,4,2,2]'")
     args = ap.parse_args()
@@ -141,6 +144,7 @@ def main():
     _setup()
     from tensilelite import LibraryIO
     base = LibraryIO.read(args.yaml)
+    base["BenchmarkProblems"] = [base["BenchmarkProblems"][args.problem]]
     os.makedirs(args.out, exist_ok=True)
     cfgDir = os.path.join(args.out, "cfg")
     os.makedirs(cfgDir, exist_ok=True)

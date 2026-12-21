@@ -6,13 +6,13 @@
 For every MT config directory and cluster shape, develop static_cd{X}x{Y} and
 branch runtime records are checked:
 
-  count    every problem has ceil(M/MT0) * ceil(N/MT1) * GSU * waves records,
-           one per (WorkGroup before remap, wave)
+  count    every problem has ceil(M/MT0) * ceil(N/MT1) * GSU * batch * waves
+           records, one per (WorkGroup before remap, WorkGroup2, wave)
   hw       ttmp6 reports the launched cluster shape
   waves    all waves of a workgroup end with the same WorkGroup0/1
   ref      WorkGroup0/1 after the remap equal the reference model below (GSU 1)
-  perm     per problem the surviving workgroups end on every real tile exactly
-           once (padded workgroups exit at their remapped position)
+  perm     per problem and WorkGroup2 the surviving workgroups end on every real
+           tile exactly once (padded workgroups exit at their remapped position)
   s==r     static and runtime agree on every (problem, WGM, workgroup, wave)
            whose cluster ran on the same XCC in both launches
 
@@ -117,7 +117,7 @@ def ref_remap(r, mt0, mt1, cs, ck, X=NUM_XCC, naid=NUM_AID):
 
 def key(r):
     (wg0, wg1), _ = hw_coords(r)
-    return (r["M"], r["N"], r["GSU"], r["WGM"], wg0, wg1, r["wave"])
+    return (r["M"], r["N"], r["GSU"], r["WGM"], wg0, wg1, r["wave"], r["wg2"])
 
 
 def check(rows, mt0, mt1, cs, ck, waves, problems):
@@ -133,28 +133,34 @@ def check(rows, mt0, mt1, cs, ck, waves, problems):
     for p, rs in byProb.items():
         M, N, gsu, _ = p
         tx, ty = ceil_div(M, mt0), ceil_div(N, mt1)
-        want = tx * ty * gsu * waves
+        batch = rs[0].get("batch", 1)
+        want = tx * ty * gsu * batch * waves
         if len(rs) != want or len({key(r) for r in rs}) != want:
             errs.append("count: problem %s has %d records (%d unique), expected %d"
                         % (p, len(rs), len({key(r) for r in rs}), want))
-        perWG = {}
+        if {r["wg2"] for r in rs} != set(range(batch)):
+            errs.append("count: problem %s has WorkGroup2 %s, batch %d"
+                        % (p, sorted({r["wg2"] for r in rs}), batch))
+        perWG = defaultdict(dict)  # WorkGroup2 -> {WorkGroup before remap: after}
         for r in rs:
             orig, shape = hw_coords(r)
             if shape != (cs, ck):
                 errs.append("hw: ttmp6 shape %s, launched %dx%d" % (shape, cs, ck))
                 break
             out = (r["wg0"], r["wg1"])
-            if perWG.setdefault(orig, out) != out:
-                errs.append("waves: workgroup %s ends at %s and %s" % (orig, perWG[orig], out))
+            z = perWG[r["wg2"]]
+            if z.setdefault(orig, out) != out:
+                errs.append("waves: workgroup %s ends at %s and %s" % (orig, z[orig], out))
             want = ref_remap(r, mt0, mt1, cs, ck)
             if want is not None and want != out:
                 refBad += 1
-                firstRef = firstRef or (p, orig, r["wave"], hex(r["aidmsg"]), out, want)
+                firstRef = firstRef or (p, orig, r["wg2"], r["wave"], hex(r["aidmsg"]), out, want)
         if gsu == 1:
-            remapped += sum(1 for o, n in perWG.items() if o != n)
             tiles = [(x, y) for x in range(tx) for y in range(ty)]
-            if sorted(perWG.values()) != tiles:
-                permBad += 1
+            for z in perWG.values():
+                remapped += sum(1 for o, n in z.items() if o != n)
+                if sorted(z.values()) != tiles:
+                    permBad += 1
     if refBad:
         errs.append("ref: %d records differ, first %s" % (refBad, firstRef))
     return errs, refBad, permBad, remapped
