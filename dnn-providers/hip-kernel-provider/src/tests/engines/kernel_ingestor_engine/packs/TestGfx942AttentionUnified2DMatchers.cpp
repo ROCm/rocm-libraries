@@ -157,8 +157,8 @@ TEST(TestGfx942AttentionUnified2DMatchers, AcceptsAQueryAsLongAsOrShorterThanThe
     EXPECT_TRUE(graphMatches(shorter));
 }
 
-/// Decode (seqlen_q 1) is the split-KV Unified3d engine's at every GQA ratio its catalog
-/// ships (1, 2, 4, 8, 16), and named so in the decline.
+/// Decode (seqlen_q 1) is the split-KV Unified3d engine's at every (head size, GQA ratio)
+/// cell its catalog ships, and named so in the decline.
 TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRatiosItShips)
 {
     GraphSpec decode;
@@ -175,8 +175,8 @@ TEST(TestGfx942AttentionUnified2DMatchers, LeavesDecodeToTheSplitKvEngineAtTheRa
 }
 
 /// A group the catalog ships no kernel for is declined by name rather than left to empty the
-/// catalog at kernel_match: at prefill and at decode alike, since the split-KV engine ships no
-/// such group either.
+/// catalog at kernel_match, at prefill and at decode alike. The GQA decline runs before the
+/// decode handoff, so a decode group Unified3d does ship (3, 5, 6, 7) is still named "gqa".
 TEST(TestGfx942AttentionUnified2DMatchers, DeclinesAGroupTheCatalogDoesNotShipByName)
 {
     int64_t checked = 0;
