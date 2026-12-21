@@ -108,8 +108,10 @@ struct Gfx950Traits : MfmaDgradVariants
 
     // The graphs of the native NCHW suite (every operand NCHW): the dgrad through the
     // forward kernel (dense, a width tail, grouped, K % 8 != 0 under c_mask dense and
-    // grouped, split-C), the strided and pointwise dgrad, depthwise, dilation and a 1-D
-    // row filter. The counts are unused: the engine decides which native kernels serve.
+    // grouped, split-C), the strided and pointwise dgrad, depthwise, dilation, a 1-D row
+    // filter, and a 1-D row at stride (1, 8), which the engine folds to rocKE's single
+    // stride 8 (foldRowStride) for the s8x8 patch kernels. The counts are unused: the
+    // engine decides which native kernels serve.
     static const std::vector<DgradGraph>& nativeGraphs()
     {
         static const std::vector<DgradGraph> s_graphs{
@@ -125,6 +127,7 @@ struct Gfx950Traits : MfmaDgradVariants
             {"NativeDepthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}, {}, {}},
             {"NativeDilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}, {}, {}},
             {"NativeRow1x7", {2, 64, 64, 1, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}, {}, {}},
+            {"NativeRow1x16RowStride1ColStride8", {2, 64, 64, 1, 256, 1, 16, 1, 8, 0, 4, 1, 1, 1}, {}, {}},
         };
         return s_graphs;
     }
@@ -169,6 +172,13 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryRe
     aCapturedPlanRestoresItsTablesOnEveryReplay();
 }
 
+// The merged ConvNchwPrep launch of a dX zero fill and a one-chunk record table, and the
+// separate launches of a table past its argument block.
+TEST_F(IntegrationGpuGfx950ConvDgradAot, AZeroFillAndOneChunkTableRunMergedOrSeparately)
+{
+    aZeroFillAndOneChunkTableRunMergedOrSeparately();
+}
+
 // The NCHW checks run once, not per graph: a one-graph instantiation under the Standard
 // prefix keeps these device tests out of the quick tier.
 class IntegrationGpuGfx950ConvDgradAotSingle : public ConvDgradAotHarness<Gfx950Traits>
@@ -190,6 +200,76 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, ACapturedPlanReplaysTheTransposes
     aCapturedPlanRestoresItsTablesOnEveryReplay({true, true, true});
 }
 
+// A filter covering its whole unpadded NCHW dX (H = Y, W = X) is planned as a 1x1 conv on
+// C * H * W channels over the same bytes (conv_aot::fullWindowView), which changes the
+// problem the kernels compute. On NCHW dY, W and dX, at stride 1 and 2 (the view sets the
+// stride to 1), on C * H * W = 147 (only width-1 stores) and on C * H * W = 50176: dX
+// checked against the reference, and the plan checked to be the view's, with the
+// candidate count and workspace (no NHWC copies) of the explicit 1x1 graph. The winner
+// itself can differ: the engine's trained ranker reads the graph's own extents.
+TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, AFullWindowNchwConvRunsAsAOneByOneConv)
+{
+    // The "from <n> candidate(s)" count of the last selection log.
+    const auto candidates = [](const LogRecorderBase& recorder) {
+        std::string count;
+        for(const auto& log : recorder.getRecordedLogs())
+        {
+            const auto at = log.message.find(detail::SELECTED_KERNEL_LOG);
+            const auto from = log.message.find(" from ", at == std::string::npos ? 0 : at);
+            if(at != std::string::npos && from != std::string::npos)
+            {
+                count = log.message.substr(from + 6, log.message.find(' ', from + 6) - from - 6);
+            }
+        }
+        return count;
+    };
+    struct Case
+    {
+        const char* name;
+        DgradProblem problem;
+    };
+    const std::vector<Case> cases{
+        {"7x7", {2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+        {"5x5 stride 2", {2, 16, 32, 5, 5, 5, 5, 2, 2, 0, 0, 1, 1, 1}},
+        {"C3 7x7", {2, 3, 16, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+        {"C256 14x14", {2, 256, 32, 14, 14, 14, 14, 1, 1, 0, 0, 1, 1, 1}},
+    };
+    const NchwOperands all{true, true, true};
+    unsigned int seed = 251;
+    for(const auto& variant : dtypeVariants())
+    {
+        for(const auto& testCase : cases)
+        {
+            SCOPED_TRACE(variant.name + " " + testCase.name);
+            const auto& p = testCase.problem;
+            DgradProblem view = p;
+            view.c = p.c * p.hi * p.wi;
+            view.hi = view.wi = view.y = view.x = 1;
+            view.strideH = view.strideW = 1;
+            const ScopedPluginLogCapture capture(this);
+            auto& recorder = capture.recorder();
+
+            const auto pointwise = buildGraph(variant.dtype, view);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*pointwise, {benchmarkingKnob(false)}));
+            const auto pointwiseCandidates = candidates(recorder);
+            ASSERT_FALSE(pointwiseCandidates.empty()) << recorder.getRecordedLogsAsString();
+            int64_t pointwiseWorkspace = -1;
+            ASSERT_EQ(pointwise->get_workspace_size(pointwiseWorkspace).code, ErrorCode::OK);
+
+            recorder.clearLogs();
+            auto reference = makeReference(variant, p, seed++, all);
+            const auto graph = buildGraph(variant.dtype, p, 16, all);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {benchmarkingKnob(false)}));
+            EXPECT_EQ(candidates(recorder), pointwiseCandidates)
+                << recorder.getRecordedLogsAsString();
+            int64_t workspaceSize = -1;
+            ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+            EXPECT_EQ(workspaceSize, pointwiseWorkspace);
+            ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, variant.dtype, reference));
+        }
+    }
+}
+
 // ---- Per dtype: every catalog instance pinned and checked ----
 
 class IntegrationGpuGfx950ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx950Traits>
@@ -204,6 +284,15 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
 TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
 {
     everyNativeInstanceServingAGraphMatchesCpuReference(GetParam(), Gfx950Traits::nativeGraphs());
+}
+
+// The native launch's own workspace refusals (missing, misaligned, over dY), on a native
+// kernel that stages its filter.
+TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog,
+       AStagedNativeNchwKernelRefusesAMissingMisalignedOrOverlappingWorkspace)
+{
+    aStagedNativeKernelRefusesAMissingMisalignedOrOverlappingWorkspace(
+        GetParam(), {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1});
 }
 
 INSTANTIATE_TEST_SUITE_P(AotCatalog,

@@ -1225,6 +1225,46 @@ protected:
         }
     }
 
+    /// An implicit-GEMM plan that zero-fills dX and writes a one-chunk record table: on an
+    /// engine whose bundle ships ConvNchwPrep, both run as one launch when the table fits
+    /// its argument block (prep::TABLE_WORDS, 960 words: 32 sub-GEMM records of 30 words),
+    /// and as the separate zero fill and table upload when it does not (33 records, 990
+    /// words, still one upload chunk). Padded, so not a patch problem, each graph has one
+    /// sub-GEMM per stride phase that holds a filter tap (y x x of them), and a stride past
+    /// the filter's height leaves dX rows no phase writes, which the plan zero-fills
+    /// (dxFullyWritten). dX starts NaN and the workspace 0xFF, so a skipped fill or a table
+    /// the kernels read unwritten fails the reference.
+    void aZeroFillAndOneChunkTableRunMergedOrSeparately()
+    {
+        struct TableCase
+        {
+            const char* name;
+            DgradProblem problem;
+        };
+        const std::array<TableCase, 2> cases{{
+            {"32 records, merged", {2, 32, 32, 21, 24, 4, 8, 5, 8, 1, 1, 1, 1, 1}},
+            {"33 records, separate", {2, 32, 32, 21, 44, 3, 11, 4, 11, 1, 1, 1, 1, 1}},
+        }};
+        unsigned int seed = 71;
+        for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+        {
+            for(const auto& testCase : cases)
+            {
+                SCOPED_TRACE(std::string(testCase.name)
+                             + (dtype == DataType::HALF ? " fp16" : " bf16"));
+                const DgradVariant variant{testCase.name, dtype, std::nullopt};
+                auto reference = makeReference(variant, testCase.problem, seed++);
+                const auto graph = buildGraph(dtype, testCase.problem, 16);
+                ASSERT_NO_FATAL_FAILURE(
+                    buildAndCompile(*graph,
+                                    {benchmarkingKnob(false),
+                                     KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                     KnobSetting("patch", int64_t{0})}));
+                ASSERT_NO_FATAL_FAILURE(executeAndVerify(*graph, dtype, reference));
+            }
+        }
+    }
+
     /// A graph holding dY, W or dX packed NCHW (W as KCYX) is served through NHWC copies
     /// in the workspace: the plan transposes its NCHW inputs in, runs the NHWC kernels,
     /// and transposes an NCHW dX out. The problems make the run-time choice of vector
@@ -1558,9 +1598,17 @@ protected:
             SCOPED_TRACE(graphCase.name);
             auto reference = makeReference(variant, graphCase.problem, seed++, all);
             size_t served = 0;
+            // A 1-D row (H == KH == 1, no row padding) runs at its column stride
+            // (foldRowStride in ConvNchwNativeDgradGeometry.hpp): rocKE's problem holds one
+            // stride, so a native kernel bakes the column stride twice.
+            auto baked = graphCase.problem;
+            if(baked.hi == 1 && baked.y == 1 && baked.padH == 0)
+            {
+                baked.strideH = baked.strideW;
+            }
             for(const auto* kernel : natives)
             {
-                if(!kernel->capabilityAdmits(graphCase.problem))
+                if(!kernel->capabilityAdmits(baked))
                 {
                     continue;
                 }
@@ -1609,6 +1657,71 @@ protected:
         std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
                   << natives.size() << " native NCHW kernels ran, " << executions
                   << " pinned executions checked against the CPU reference\n";
+    }
+
+    /// A native NCHW kernel that stages its filter in the workspace, pinned on @p problem
+    /// (every operand NCHW): a missing workspace, one 8 bytes off alignment (launchNative's
+    /// own error text) and one over dY are refused before any kernel runs; the aligned
+    /// workspace then serves the graph. The first native kernel of the
+    /// dtype that the engine plans for @p problem with a workspace is the one checked.
+    void aStagedNativeKernelRefusesAMissingMisalignedOrOverlappingWorkspace(
+        const DgradVariant& variant, const DgradProblem& problem)
+    {
+        const auto& catalog = shippedCatalog();
+        ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
+        const NchwOperands all{true, true, true};
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
+        auto reference = makeReference(variant, problem, 503, all);
+        std::shared_ptr<Graph> graph;
+        int64_t workspaceSize = 0;
+        std::string pinned;
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(kernel.dtype != dtypeToken(variant.dtype) || kernel.family != HELPER_FAMILY
+               || kernel.variant != "none" || kernel.name.find("_nchw_native_") == std::string::npos
+               || !kernel.capabilityAdmits(problem))
+            {
+                continue;
+            }
+            recorder.clearLogs();
+            graph = buildGraph(variant.dtype, problem, 16, all);
+            auto knobs = kernel.knobs;
+            knobs.push_back(benchmarkingKnob(false));
+            if(!tryBuild(*graph, knobs).empty() || selectedKernel(recorder) != kernel.id)
+            {
+                continue;
+            }
+            ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+            if(workspaceSize > 0)
+            {
+                pinned = kernel.name;
+                break;
+            }
+        }
+        ASSERT_FALSE(pinned.empty()) << "no native NCHW kernel stages its filter on this graph";
+        SCOPED_TRACE(pinned);
+        auto buffers = reference.gpu->toDeviceVariantPack();
+        const std::string unaligned = "native NCHW requires a workspace aligned to 16 bytes";
+        const auto missing = graph->execute(_handle, buffers, nullptr);
+        EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize) + 16), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+        EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+        EXPECT_NE(misaligned.err_msg.find(unaligned), std::string::npos) << misaligned.err_msg;
+        // A workspace over dY: the filter staging would write it before the conv reads it.
+        const auto overlapping = graph->execute(_handle, buffers, buffers.at(DY_UID));
+        EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over dY";
+        EXPECT_NE(overlapping.err_msg.find("requires a workspace that overlaps no gradient, "
+                                           "filter, or input-gradient tensor"),
+                  std::string::npos)
+            << overlapping.err_msg;
+        // The refusals launched nothing; the aligned workspace still serves the graph.
+        const auto served = graph->execute(_handle, buffers, workspace);
+        EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
     ScopedTestCacheDir _cacheDir{Traits::CACHE_TAG, ScopedTestCacheDir::Scope::TEST};

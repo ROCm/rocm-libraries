@@ -683,6 +683,7 @@ class NchwStageEmitter:
             CK = sp.ck
             self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
             self.w_chunk_bytes = b.mul(b.const_i32(CK * N_TAPS * self.EB), m_total)
+        if self.w_row_step is None:
             self.w_row_step = [None] + [
                 b.mul(m_total, b.const_i32(i * N_TAPS * self.EB))
                 for i in range(1, FRAG)

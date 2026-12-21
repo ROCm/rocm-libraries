@@ -376,6 +376,49 @@ def test_knob_collisions_are_separated_per_dtype(make_bundle, tmp_path, capsys):
     capsys.readouterr()
 
 
+def _foreign_copy(bundle, name="foreign_nhwc.kdp.json"):
+    """The untagged native catalog renamed into a KDP of another family (a name outside
+    the native catalogs): the same knob tuples, dispatched by the same engine."""
+    source = bundle / "artifacts" / f"{bundle.name}_nchw_native_fp16.kdp.json"
+    foreign = bundle / "artifacts" / name
+    shutil.move(source, foreign)
+    return foreign
+
+
+def test_ordinals_avoid_the_knob_tuples_of_every_kdp_of_the_bundle(bundle, capsys):
+    run(bundle, [_PLAIN_A], split=False)
+    assert instances(bundle, "_nchw_native_fp16")[_PLAIN_A]["metadata"]["block_q"] == 0
+    # A KDP that is not a native catalog (here: a copy under another name) holds the
+    # tuple at ordinal 0: the new catalog's instance, alone in its own tag, must move.
+    _foreign_copy(bundle)
+    run(bundle, [_PLAIN_A], "--tag", "extra", split=False)
+    moved = instances(bundle, "_nchw_native_extra_fp16")[_PLAIN_A]["metadata"]
+    assert moved["block_q"] == 1
+    capsys.readouterr()
+
+
+def test_a_knob_tuple_shared_with_another_kdp_is_refused(bundle, capsys):
+    run(bundle, [_PLAIN_A], split=False)
+    foreign = _foreign_copy(bundle)
+    # --ordinals-from pins the instance to the ordinal the foreign KDP already uses.
+    with pytest.raises(SystemExit) as refused:
+        run(
+            bundle,
+            [_PLAIN_A],
+            "--tag",
+            "extra",
+            "--ordinals-from",
+            str(foreign),
+            split=False,
+        )
+    assert "collide with other KDPs" in str(refused.value)
+    assert foreign.name in str(refused.value)
+    assert not (
+        bundle / "artifacts" / f"{bundle.name}_nchw_native_extra_fp16.kdp.json"
+    ).exists()
+    capsys.readouterr()
+
+
 def test_split_c_dgrad_through_the_forward_goes_to_the_split_catalog(
     make_bundle, tmp_path, capsys
 ):

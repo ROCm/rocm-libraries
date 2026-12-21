@@ -407,68 +407,64 @@ inline std::vector<Variant> transposeVariants(std::string_view engine, const std
     return found;
 }
 
-/// Where a ConvNchwPrep kernel is filed: the engine that loaded it and its archive.
-struct PrepKey
+/// Where a ConvNchwPrep or ConvNchwTail kernel is filed: the engine that loaded it and its
+/// archive.
+struct BundleKey
 {
     std::string engine;
     std::string archive;
 
-    bool operator<(const PrepKey& other) const
+    bool operator<(const BundleKey& other) const
     {
         return std::tie(engine, archive) < std::tie(other.engine, other.archive);
     }
 };
 
 /// Every ConvNchwPrep kernel the conv AOT engines have loaded.
-inline HelperRegistry<PrepKey>& prepRegistry()
+inline HelperRegistry<BundleKey>& prepRegistry()
 {
-    static HelperRegistry<PrepKey> s_registry;
+    static HelperRegistry<BundleKey> s_registry;
     return s_registry;
-}
-
-/// Whether @p kernel is a ConvNchwPrep kernel of an engine of wave size @p waveSize:
-/// packaged code whose metadata names TRANSPOSE_VARIANT and the pipeline "prep".
-inline bool isPrepKernel(const KernelDefinition& kernel, int64_t waveSize)
-{
-    const auto field = [&](const char* name) -> const auto* {
-        const auto it = kernel.metadata.find(name);
-        return it == kernel.metadata.end() ? nullptr : &it->second;
-    };
-    const auto* variant = field("direct_variant");
-    const auto* pipeline = field("pipeline");
-    const auto* wave = field("wave_size");
-    const auto* variantName = variant == nullptr ? nullptr : std::get_if<std::string>(variant);
-    const auto* pipelineName = pipeline == nullptr ? nullptr : std::get_if<std::string>(pipeline);
-    const auto* waveValue = wave == nullptr ? nullptr : std::get_if<int64_t>(wave);
-    return kernel.source.kind == KernelSourceKind::KPACK && variantName != nullptr
-           && *variantName == TRANSPOSE_VARIANT && pipelineName != nullptr
-           && *pipelineName == "prep" && waveValue != nullptr && *waveValue == waveSize;
 }
 
 /// Every ConvNchwTail kernel the conv AOT engines have loaded.
-inline HelperRegistry<PrepKey>& tailRegistry()
+inline HelperRegistry<BundleKey>& tailRegistry()
 {
-    static HelperRegistry<PrepKey> s_registry;
+    static HelperRegistry<BundleKey> s_registry;
     return s_registry;
 }
 
-/// Whether @p kernel is a ConvNchwTail kernel of an engine of wave size @p waveSize:
-/// packaged code whose metadata names TRANSPOSE_VARIANT and the pipeline "tail".
-inline bool isTailKernel(const KernelDefinition& kernel, int64_t waveSize)
+/// Whether @p kernel is packaged code of an engine of wave size @p waveSize whose metadata
+/// names TRANSPOSE_VARIANT and the pipeline @p pipeline.
+inline bool
+    isPipelineKernel(const KernelDefinition& kernel, int64_t waveSize, std::string_view pipeline)
 {
     const auto field = [&](const char* name) -> const auto* {
         const auto it = kernel.metadata.find(name);
         return it == kernel.metadata.end() ? nullptr : &it->second;
     };
     const auto* variant = field("direct_variant");
-    const auto* pipeline = field("pipeline");
+    const auto* pipelineField = field("pipeline");
     const auto* wave = field("wave_size");
     const auto* variantName = variant == nullptr ? nullptr : std::get_if<std::string>(variant);
-    const auto* pipelineName = pipeline == nullptr ? nullptr : std::get_if<std::string>(pipeline);
+    const auto* pipelineName
+        = pipelineField == nullptr ? nullptr : std::get_if<std::string>(pipelineField);
     const auto* waveValue = wave == nullptr ? nullptr : std::get_if<int64_t>(wave);
     return kernel.source.kind == KernelSourceKind::KPACK && variantName != nullptr
            && *variantName == TRANSPOSE_VARIANT && pipelineName != nullptr
-           && *pipelineName == "tail" && waveValue != nullptr && *waveValue == waveSize;
+           && *pipelineName == pipeline && waveValue != nullptr && *waveValue == waveSize;
+}
+
+/// Whether @p kernel is a ConvNchwPrep kernel of an engine of wave size @p waveSize.
+inline bool isPrepKernel(const KernelDefinition& kernel, int64_t waveSize)
+{
+    return isPipelineKernel(kernel, waveSize, "prep");
+}
+
+/// Whether @p kernel is a ConvNchwTail kernel of an engine of wave size @p waveSize.
+inline bool isTailKernel(const KernelDefinition& kernel, int64_t waveSize)
+{
+    return isPipelineKernel(kernel, waveSize, "tail");
 }
 
 /// Files @p kernel when it is a transpose kernel of @p engine (wave size @p waveSize), or
@@ -477,12 +473,12 @@ inline bool fileTranspose(std::string_view engine, int64_t waveSize, const Kerne
 {
     if(isPrepKernel(kernel, waveSize))
     {
-        prepRegistry().add(PrepKey{std::string(engine), archiveOf(kernel)}, kernel);
+        prepRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
         return true;
     }
     if(isTailKernel(kernel, waveSize))
     {
-        tailRegistry().add(PrepKey{std::string(engine), archiveOf(kernel)}, kernel);
+        tailRegistry().add(BundleKey{std::string(engine), archiveOf(kernel)}, kernel);
         return true;
     }
     const auto variant = transposeVariantOf(kernel, waveSize);
@@ -648,8 +644,7 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         {
             return std::nullopt;
         }
-        task->variant
-            = static_cast<int32_t>(static_cast<int64_t>(variant.shape) * 16 + variant.width);
+        task->variant = prep::taskVariant(variant.shape, static_cast<int32_t>(variant.width));
         task->batch = static_cast<int32_t>(t.batch);
         task->rows = static_cast<int32_t>(t.rows);
         task->cols = static_cast<int32_t>(t.cols);
@@ -659,20 +654,20 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
     }
     if(zeroBytes > 0)
     {
-        const int64_t units = zeroBytes / 16;
-        const int64_t perBlock = int64_t{prep::BLOCK_THREADS} * 4;
-        const auto blocks = std::clamp<int64_t>((units + perBlock - 1) / perBlock, 1, 8192);
+        const int64_t units = zeroBytes / prep::ZERO_UNIT_BYTES;
         if(units > I32_MAX)
         {
             return std::nullopt;
         }
+        const int64_t perBlock = int64_t{prep::BLOCK_THREADS} * 4;
+        const auto blocks = std::clamp<int64_t>((units + perBlock - 1) / perBlock, 1, 8192);
         auto* task = add(prep::Kind::ZERO, blocks);
         if(task == nullptr)
         {
             return std::nullopt;
         }
         task->rows = static_cast<int32_t>(units);
-        task->cols = static_cast<int32_t>(zeroBytes % 16);
+        task->cols = static_cast<int32_t>(zeroBytes % prep::ZERO_UNIT_BYTES);
         plan.zeroTask = count - 1;
     }
     if(!table.empty())
@@ -718,7 +713,7 @@ inline std::optional<PreparedPrep> preparePrep(const compilation::KpackKernelLoa
                                                int64_t zeroBytes,
                                                const std::vector<int32_t>& table)
 {
-    const auto kernel = prepRegistry().find(PrepKey{std::string(engine), archive});
+    const auto kernel = prepRegistry().find(BundleKey{std::string(engine), archive});
     const auto variants = stagingVariants(engine, archive, staging);
     if(!kernel || !variants)
     {
@@ -823,11 +818,10 @@ inline std::optional<TailPlan> planTail(const Staging& staging, const TailSource
         return std::nullopt;
     }
     const auto ceilDiv = [](int64_t a, int64_t b) { return (a + b - 1) / b; };
+    // A tile of at most 32 rows keeps at least 16 columns.
+    static_assert(tail::TILE_ELEMENTS / 32 >= 16, "conv NCHW tail tile shape");
     const int64_t tileRows = std::min<int64_t>(t.rows, 32);
-    const int64_t tileCols
-        = std::min<int64_t>({t.cols,
-                             std::max<int64_t>(16, tail::TILE_ELEMENTS / tileRows),
-                             tail::TILE_ELEMENTS / tileRows});
+    const int64_t tileCols = std::min<int64_t>(t.cols, tail::TILE_ELEMENTS / tileRows);
     const auto tilesRows = ceilDiv(t.rows, tileRows);
     const auto tilesCols = ceilDiv(t.cols, tileCols);
     const auto blocks = t.batch * tilesRows * tilesCols;
@@ -879,7 +873,7 @@ inline std::optional<PreparedTail> prepareTail(const compilation::KpackKernelLoa
                                                const Staging& staging,
                                                const TailSource& source)
 {
-    const auto kernel = tailRegistry().find(PrepKey{std::string(engine), archive});
+    const auto kernel = tailRegistry().find(BundleKey{std::string(engine), archive});
     auto plan = kernel ? planTail(staging, source) : std::nullopt;
     if(!plan)
     {

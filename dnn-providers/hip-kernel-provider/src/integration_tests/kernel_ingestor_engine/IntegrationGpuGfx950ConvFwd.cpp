@@ -3,12 +3,20 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
 #include <memory>
+#include <set>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "IntegrationGpuConvDgradAot.hpp"
 #include "IntegrationGpuConvFwdAot.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
@@ -397,6 +405,476 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingMisalignedOrOve
     nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace();
 }
 
+namespace
+{
+
+/// Y of @p graph after one execute on X and W drawn from @p seed, as host bytes in the
+/// graph's own layout. @p workspaceSize is the plan's.
+std::vector<unsigned char> executedOutput(Graph& graph,
+                                          hipdnnHandle_t handle,
+                                          hipStream_t stream,
+                                          int64_t workspaceSize,
+                                          unsigned int seed)
+{
+    auto [serialized, serializationError] = graph.to_binary();
+    EXPECT_TRUE(serializationError.is_good()) << serializationError.get_message();
+    const auto wrapper
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+            serialized.data(), serialized.size());
+    GraphTensorBundle gpu(wrapper.getTensorMap());
+    for(const auto uid : {int64_t{1}, int64_t{2}})
+    {
+        gpu.randomizeTensor(uid, -1.0F, 1.0F, seed + static_cast<unsigned int>(uid));
+    }
+    gpu.getTensor(3).fillWithSentinelValue();
+    auto buffers = gpu.toDeviceVariantPack();
+    void* workspace = nullptr;
+    if(workspaceSize > 0)
+    {
+        EXPECT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
+        // Poisoned: a fold that read a slab before every split wrote it would show.
+        EXPECT_EQ(hipMemset(workspace, 0x7B, static_cast<size_t>(workspaceSize)), hipSuccess);
+    }
+    const auto result = graph.execute(handle, buffers, workspace);
+    EXPECT_EQ(hipStreamSynchronize(stream), hipSuccess);
+    if(workspace != nullptr)
+    {
+        EXPECT_EQ(hipFree(workspace), hipSuccess);
+    }
+    EXPECT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+    const auto& y = gpu.getTensor(3);
+    std::vector<unsigned char> bytes(y.elementSpace() * y.elementSize());
+    EXPECT_EQ(hipMemcpy(bytes.data(), buffers.at(3), bytes.size(), hipMemcpyDeviceToHost),
+              hipSuccess);
+    return bytes;
+}
+
+} // namespace
+
+// A split-C instance on an NCHW Y: the fold of its fp32 partial sums, the cast and Y's
+// transpose run as one ConvNchwTail launch, which must give the bytes the separate fold
+// and transpose give. Each split_c the catalog ships for a 3x3 stride-1 non-grouped conv,
+// in both dtypes: Y checked against the reference, then against the same instance on an
+// NHWC Y (the plain fold, no tail), element for element and bit for bit.
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, SplitCFoldIntoATransposedOutputMatchesTheSeparateFold)
+{
+    // 512 channels in 32-channel chunks leave every split whole chunks; Y's 25088 elements
+    // and up to 8 x 25088 partial sums are within the tail's limits (planTail).
+    ConvProblem problem;
+    problem.n = 1;
+    problem.c = 512;
+    problem.k = 512;
+    problem.hi = 7;
+    problem.wi = 7;
+    const int64_t pixels = problem.hi * problem.wi;
+    unsigned int seed = 91;
+    for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+    {
+        for(const int64_t splitC : {int64_t{2}, int64_t{4}, int64_t{8}})
+        {
+            SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16" : "bf16") + " split_c "
+                         + std::to_string(splitC));
+            const std::vector<KnobSetting> knobs{disableBenchmarkingKnob(),
+                                                 KnobSetting("split_c", splitC)};
+            const ScopedPluginLogCapture capture(this);
+            auto& recorder = capture.recorder();
+
+            const auto nhwc = buildGraph(dtype, problem);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*nhwc, knobs));
+            const auto nhwcKernel = selectedKernel(recorder);
+            const auto nhwcBytes = executedOutput(*nhwc, _handle, _stream, _workspaceSize, seed);
+
+            recorder.clearLogs();
+            const auto nchw = buildGraph(dtype, problem, {false, false, true});
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*nchw, knobs));
+            ASSERT_EQ(selectedKernel(recorder), nhwcKernel) << recorder.getRecordedLogsAsString();
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*nchw, dtype, seed));
+            const auto nchwBytes = executedOutput(*nchw, _handle, _stream, _workspaceSize, seed);
+
+            ASSERT_EQ(nchwBytes.size(), nhwcBytes.size());
+            size_t mismatched = 0;
+            for(int64_t k = 0; k < problem.k; ++k)
+            {
+                for(int64_t pixel = 0; pixel < pixels; ++pixel)
+                {
+                    // Y[0, k, pixel] in NCHW is Y[0, pixel, k] in NHWC; 2-byte elements.
+                    const auto at = static_cast<size_t>(2 * (k * pixels + pixel));
+                    const auto from = static_cast<size_t>(2 * (pixel * problem.k + k));
+                    mismatched += nchwBytes[at] != nhwcBytes[from]
+                                          || nchwBytes[at + 1] != nhwcBytes[from + 1]
+                                      ? 1
+                                      : 0;
+                }
+            }
+            EXPECT_EQ(mismatched, 0U) << "elements of the fused tail differ from the separate fold";
+            ++seed;
+        }
+    }
+}
+
+// A filter covering its whole unpadded NCHW X (H = Y, W = X) is planned as a 1x1 conv on
+// C * H * W channels over the same bytes (conv_aot::fullWindowView), which changes the
+// problem the kernels compute. On NCHW X, W and Y, dense and grouped, at stride 1 and 2
+// (the view sets the stride to 1), on C * H * W = 147 (only width-1 loads) and on
+// C * H * W = 50176: Y checked against the reference, and the plan checked to be the view's,
+// with the kernel and workspace (no NHWC copies) of the explicit 1x1 graph.
+TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
+{
+    struct Case
+    {
+        const char* name;
+        ConvProblem problem;
+    };
+    const std::vector<Case> cases{
+        {"dense 7x7", {2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+        {"dense 5x5 stride 2", {2, 16, 32, 5, 5, 5, 5, 2, 2, 0, 0, 1, 1, 1}},
+        {"grouped G4 3x3", {2, 32, 64, 3, 3, 3, 3, 1, 1, 0, 0, 1, 1, 4}},
+        {"C3 7x7", {2, 3, 16, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}},
+        {"C256 14x14", {2, 256, 32, 14, 14, 14, 14, 1, 1, 0, 0, 1, 1, 1}},
+    };
+    unsigned int seed = 131;
+    for(const auto dtype : {DataType::HALF, DataType::BFLOAT16})
+    {
+        for(const auto& testCase : cases)
+        {
+            SCOPED_TRACE(std::string(dtype == DataType::HALF ? "fp16 " : "bf16 ") + testCase.name);
+            const auto& p = testCase.problem;
+            ConvProblem view = p;
+            view.c = p.c * p.hi * p.wi;
+            view.k = p.k;
+            view.hi = view.wi = view.y = view.x = 1;
+            view.strideH = view.strideW = 1;
+            const ScopedPluginLogCapture capture(this);
+            auto& recorder = capture.recorder();
+
+            const auto pointwise = buildGraph(dtype, view);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*pointwise, {disableBenchmarkingKnob()}));
+            const auto pointwiseKernel = selectedKernel(recorder);
+            const auto pointwiseWorkspace = _workspaceSize;
+
+            recorder.clearLogs();
+            const auto graph = buildGraph(dtype, p, {true, true, true});
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+            EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
+                << recorder.getRecordedLogsAsString();
+            EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
+        }
+    }
+}
+
+// ---- hipkernel:Gfx950ConvFwdAot: the native NCHW kernels, each pinned ----
+//
+// shippedCatalog reads only the <prefix>_<dtype>_*.kdp.json shards, so the suites above
+// never load the native catalogs (<prefix>_nchw_native[_tag][_split_c]_<dtype>.kdp.json),
+// and their NCHW graphs never select a native kernel. This suite reads the whole bundle
+// (conv_dgrad_aot_test::readShippedCatalog: the same KMD/UED knob encoding), pins each
+// native kernel of the dtype on every graph below whose baked geometry it has (every
+// operand NCHW), and runs each plan the engine builds: it must select the pinned kernel
+// and match the CPU reference with Y poisoned. That runs the engine's native launch path
+// (launchNative): the KRSC filter transpose, the c_mask zero-fill and padded copy, and the
+// split-C pass into the workspace followed by the reduce with the plan's reduce kernargs.
+
+namespace
+{
+
+struct NativeFwdGraph
+{
+    std::string name;
+    ConvProblem problem;
+};
+
+// The graphs of the native suite (every operand NCHW): dense 3x3 (also a width tail, a
+// large C for split-C and a K = 3 for smallk), C % 8 != 0 for c_mask (3x3, 4x4 and the 7x7
+// stride-2 stem; no 1x1 c_mask kernel ships), grouped (also with a channel tail), stride 2,
+// pointwise, a 5x5 channel tail, the 1-D row and column filters, dilation, depthwise and the
+// strided 1-D patch row.
+// clang-format off
+const std::vector<NativeFwdGraph>& nativeFwdGraphs()
+{
+    static const std::vector<NativeFwdGraph> s_graphs{
+        {"Dense3x3", {2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3WidthTail", {2, 64, 64, 15, 30, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3C512", {1, 512, 512, 7, 7, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3C256Hw28", {2, 256, 256, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"Dense3x3K3", {2, 64, 3, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask3x3C12", {2, 12, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask3x3C3", {2, 3, 32, 16, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1}},
+        {"CMask7x7Stride2C3", {2, 3, 64, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1}},
+        {"Grouped3x3G4", {2, 128, 128, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 4}},
+        {"Grouped3x3G2C24", {2, 48, 48, 16, 30, 3, 3, 1, 1, 1, 1, 1, 1, 2}},
+        {"Strided3x3", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 1}},
+        {"Strided3x3Pad0", {2, 64, 64, 29, 29, 3, 3, 2, 2, 0, 0, 1, 1, 1}},
+        {"Valid3x3", {2, 64, 64, 18, 34, 3, 3, 1, 1, 0, 0, 1, 1, 1}},
+        {"Pointwise", {2, 64, 128, 16, 16, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
+        {"PointwiseWidthTail", {2, 64, 128, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 1}},
+        {"PointwiseStride2", {2, 64, 128, 14, 14, 1, 1, 2, 2, 0, 0, 1, 1, 1}},
+        {"Patch2x2Stride2", {2, 64, 64, 16, 32, 2, 2, 2, 2, 0, 0, 1, 1, 1}},
+        {"Dense5x5C40WidthTail", {2, 40, 64, 16, 30, 5, 5, 1, 1, 2, 2, 1, 1, 1}},
+        {"Dense4x4", {2, 12, 64, 16, 16, 4, 4, 1, 1, 2, 2, 1, 1, 1}},
+        {"Row1x7", {2, 64, 64, 8, 64, 1, 7, 1, 1, 0, 3, 1, 1, 1}},
+        {"Column7x1WidthTail", {2, 64, 64, 64, 12, 7, 1, 1, 1, 3, 0, 1, 1, 1}},
+        {"Row1x11Dilated3", {2, 64, 64, 4, 96, 1, 11, 1, 1, 0, 15, 1, 3, 1}},
+        {"Dilated3x3", {2, 64, 64, 32, 32, 3, 3, 1, 1, 2, 2, 2, 2, 1}},
+        {"Depthwise3x3", {2, 64, 64, 28, 28, 3, 3, 1, 1, 1, 1, 1, 1, 64}},
+        {"Depthwise3x3Stride2", {2, 64, 64, 28, 28, 3, 3, 2, 2, 1, 1, 1, 1, 64}},
+        {"Depthwise5x5", {2, 64, 64, 28, 28, 5, 5, 1, 1, 2, 2, 1, 1, 64}},
+        {"Depthwise5x5Stride2", {2, 64, 64, 28, 28, 5, 5, 2, 2, 2, 2, 1, 1, 64}},
+        {"Depthwise1x31", {2, 64, 64, 4, 128, 1, 31, 1, 1, 0, 15, 1, 1, 64}},
+        {"PatchRow1x16Stride8", {2, 64, 64, 1, 256, 1, 16, 8, 8, 0, 4, 1, 1, 1}},
+    };
+    return s_graphs;
+}
+// clang-format on
+
+/// Whether @p kernel bakes @p problem's whole geometry (a native kernel bakes its filter,
+/// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
+/// in baked geometry share every knob, so pinning one on a graph it cannot serve would
+/// select its sibling.
+/// The absolute tolerance of @p p's output: 0.001 up to a reduction of 576 terms
+/// (C/G * KH * KW), growing with its square root beyond. Outputs that cancel to near zero
+/// over a long reduction keep the fp32 summation-order difference between the device
+/// (MFMA) and the reference, which every native kernel shows alike (about 0.002 at 4608
+/// terms), so a fixed 0.001 fails on the data rather than on the kernel.
+float absoluteTolerance(const ConvProblem& p)
+{
+    const auto terms = static_cast<float>(p.c / p.groups * p.y * p.x);
+    return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
+}
+
+bool bakesGeometryOf(const conv_dgrad_aot_test::CatalogKernel& kernel, const ConvProblem& p)
+{
+    const auto cpg = p.c / p.groups;
+    const auto kpg = p.k / p.groups;
+    return kernel.filterH == p.y && kernel.filterW == p.x && kernel.strideH == p.strideH
+           && kernel.strideW == p.strideW && kernel.padH == p.padH && kernel.padW == p.padW
+           && kernel.dilationH == p.dilationH && kernel.dilationW == p.dilationW
+           && (kernel.cpg == 0 || kernel.cpg == cpg) && (kernel.kpg == 0 || kernel.kpg == kpg);
+}
+
+} // namespace
+
+class IntegrationGpuGfx950ConvFwdAotNative : public IntegrationGpuConvFwdAotBase
+{
+protected:
+    IntegrationGpuGfx950ConvFwdAotNative()
+        : IntegrationGpuConvFwdAotBase(GFX950_TARGET)
+    {
+    }
+
+    /// The whole shipped bundle, native catalogs included, read once.
+    static const conv_dgrad_aot_test::DgradCatalog& bundle()
+    {
+        static const auto s_catalog
+            = conv_dgrad_aot_test::readShippedCatalog(GFX950_TARGET.descriptorPrefix);
+        return s_catalog;
+    }
+
+    /// Builds @p graph's plan for this engine with @p knobs; the error text of the first
+    /// failing stage, empty on success (then _workspaceSize is the plan's).
+    std::string tryBuild(Graph& graph, const std::vector<KnobSetting>& knobs)
+    {
+        auto result = graph.build_operation_graph(_handle);
+        if(result.code != ErrorCode::OK)
+        {
+            return "build_operation_graph: " + result.err_msg;
+        }
+        std::vector<int64_t> engineIds;
+        result = graph.get_ranked_engine_ids(engineIds);
+        if(result.code != ErrorCode::OK)
+        {
+            return "get_ranked_engine_ids: " + result.err_msg;
+        }
+        if(std::find(engineIds.begin(), engineIds.end(), engineId()) == engineIds.end())
+        {
+            return std::string("the plugin did not offer ") + engineName();
+        }
+        // Hard selection: a preferred-engine hint can fall back silently to another
+        // provider.
+        result = graph.create_execution_plan_ext(engineId(), knobs);
+        if(result.code != ErrorCode::OK)
+        {
+            return "create_execution_plan_ext: " + result.err_msg;
+        }
+        result = graph.check_support();
+        if(result.code != ErrorCode::OK)
+        {
+            return "check_support: " + result.err_msg;
+        }
+        result = graph.build_plans();
+        if(result.code != ErrorCode::OK)
+        {
+            return "build_plans: " + result.err_msg;
+        }
+        int64_t selected = 0;
+        result = graph.get_execution_plan_engine_id(selected);
+        if(result.code != ErrorCode::OK || selected != engineId())
+        {
+            return std::string("the plan's engine is not ") + engineName();
+        }
+        int64_t workspaceSize = -1;
+        result = graph.get_workspace_size(workspaceSize);
+        if(result.code != ErrorCode::OK || workspaceSize < 0)
+        {
+            return "get_workspace_size: " + result.err_msg;
+        }
+        _workspaceSize = workspaceSize;
+        return {};
+    }
+};
+
+// A native NCHW kernel that stages its filter in the workspace (a KRSC transpose or a
+// c_mask padded copy), pinned on an all-NCHW dense 3x3 graph: a missing workspace, one 8
+// bytes off alignment (launchNative's own error text) and one over X are refused before
+// any kernel runs; the aligned workspace then serves the graph.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative,
+       AStagedNativeNchwKernelRefusesAMissingMisalignedOrOverlappingWorkspace)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const ConvProblem problem{2, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::shared_ptr<Graph> graph;
+    std::string pinned;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype != conv_dgrad_aot_test::dtypeToken(variant.dtype)
+           || kernel.family != conv_dgrad_aot_test::HELPER_FAMILY || kernel.variant != "none"
+           || kernel.name.find("_nchw_native_") == std::string::npos
+           || !bakesGeometryOf(kernel, problem))
+        {
+            continue;
+        }
+        recorder.clearLogs();
+        graph = buildGraph(variant.dtype, problem, {true, true, true});
+        auto knobs = kernel.knobs;
+        knobs.push_back(disableBenchmarkingKnob());
+        if(tryBuild(*graph, knobs).empty()
+           && conv_dgrad_aot_test::selectedKernel(recorder) == kernel.id && _workspaceSize > 0)
+        {
+            pinned = kernel.name;
+            break;
+        }
+    }
+    ASSERT_FALSE(pinned.empty()) << "no native NCHW kernel stages its filter on this graph";
+    SCOPED_TRACE(pinned);
+    auto [serialized, serializationError] = graph->to_binary();
+    ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
+    const auto wrapper
+        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper::fromSerializedBlob(
+            serialized.data(), serialized.size());
+    GraphTensorBundle gpu(wrapper.getTensorMap());
+    auto buffers = gpu.toDeviceVariantPack();
+
+    const std::string unaligned = "native NCHW requires a workspace aligned to 16 bytes";
+    const auto missing = graph->execute(_handle, buffers, nullptr);
+    EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+    void* workspace = nullptr;
+    ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(_workspaceSize) + 16), hipSuccess);
+    const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+    const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+    EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+    EXPECT_NE(misaligned.err_msg.find(unaligned), std::string::npos) << misaligned.err_msg;
+    // A workspace over X: the filter staging would write it before the conv reads it.
+    const auto overlapping = graph->execute(_handle, buffers, buffers.at(1));
+    EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over X";
+    EXPECT_NE(overlapping.err_msg.find(
+                  "requires a workspace that overlaps no input, filter, or output tensor"),
+              std::string::npos)
+        << overlapping.err_msg;
+    // The refusals launched nothing; the aligned workspace still serves the graph.
+    const auto served = graph->execute(_handle, buffers, workspace);
+    EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+    ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+}
+
+// Every native NCHW kernel of the dtype whose baked geometry a graph of nativeFwdGraphs()
+// has is pinned there; each plan the engine builds must select it and match the reference.
+// Every graph must be served by at least one native kernel. The engine judges the channel
+// and spatial rules, so a kernel it declines for a graph is not a failure.
+TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    const auto& variant = GetParam();
+    const auto& catalog = bundle();
+    ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+    const auto dtype = conv_dgrad_aot_test::dtypeToken(variant.dtype);
+    std::vector<const conv_dgrad_aot_test::CatalogKernel*> natives;
+    for(const auto& kernel : catalog.kernels)
+    {
+        if(kernel.dtype == dtype && kernel.family == conv_dgrad_aot_test::HELPER_FAMILY
+           && kernel.variant == "none" && kernel.name.find("_nchw_native_") != std::string::npos)
+        {
+            natives.push_back(&kernel);
+        }
+    }
+    ASSERT_FALSE(natives.empty()) << "no native NCHW kernel in the shipped forward bundle";
+
+    const ScopedPluginLogCapture capture(this);
+    auto& recorder = capture.recorder();
+    std::set<std::string> covered;
+    size_t executions = 0;
+    size_t splitCExecutions = 0;
+    unsigned int seed = 601;
+    for(const auto& graphCase : nativeFwdGraphs())
+    {
+        SCOPED_TRACE(graphCase.name);
+        size_t served = 0;
+        for(const auto* kernel : natives)
+        {
+            if(!bakesGeometryOf(*kernel, graphCase.problem))
+            {
+                continue;
+            }
+            SCOPED_TRACE(kernel->name);
+            recorder.clearLogs();
+            const auto graph = buildGraph(variant.dtype, graphCase.problem, {true, true, true});
+            auto knobs = kernel->knobs;
+            knobs.push_back(disableBenchmarkingKnob());
+            const auto error = tryBuild(*graph, knobs);
+            if(!error.empty())
+            {
+                EXPECT_TRUE(conv_dgrad_aot_test::knobsUnsatisfiable(error, recorder))
+                    << error << "\n"
+                    << recorder.getRecordedLogsAsString();
+                continue;
+            }
+            if(conv_dgrad_aot_test::selectedKernel(recorder) != kernel->id)
+            {
+                ADD_FAILURE() << "pinned, but '" << conv_dgrad_aot_test::selectedKernel(recorder)
+                              << "' selected: " << recorder.getRecordedLogsAsString();
+                continue;
+            }
+            // executeAndVerifyStorage fills Y with a sentinel before the launch.
+            executeAndVerifyStorage(
+                *graph, variant.dtype, seed++, absoluteTolerance(graphCase.problem));
+            ++served;
+            const auto splitC
+                = std::find_if(kernel->knobs.begin(), kernel->knobs.end(), [](const auto& knob) {
+                      return knob.knobId() == "split_c";
+                  });
+            const auto* splits
+                = splitC == kernel->knobs.end() ? nullptr : std::get_if<int64_t>(&splitC->value());
+            if(splits != nullptr && *splits > 1)
+            {
+                ++splitCExecutions;
+            }
+            ++executions;
+            covered.insert(kernel->id);
+        }
+        EXPECT_GT(served, 0U) << "no native NCHW kernel served " << graphCase.name;
+        std::cout << "[ conv fwd ] " << variant.name << " " << graphCase.name << ": " << served
+                  << " native NCHW kernel(s) served\n";
+    }
+    // The split-C pass into the workspace and its reduce ran at least once.
+    EXPECT_GT(splitCExecutions, 0U) << "no split-C native kernel ran";
+    std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of "
+              << natives.size() << " native NCHW kernels ran, " << executions
+              << " pinned executions (" << splitCExecutions
+              << " split-C) checked against the CPU reference\n";
+}
+
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT
 
 #ifdef HKP_TEST_GFX950_CONV_FWD_AOT
@@ -407,6 +885,11 @@ INSTANTIATE_TEST_SUITE_P(AotCatalog,
 INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
                          IntegrationGpuGfx950ConvFwdAotNchw,
                          ::testing::ValuesIn(aotVariants(true)),
+                         [](const auto& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(AotInstances,
+                         IntegrationGpuGfx950ConvFwdAotNative,
+                         ::testing::Values(Variant{"Fp16", DataType::HALF, 0},
+                                           Variant{"Bf16", DataType::BFLOAT16, 0}),
                          [](const auto& info) { return info.param.name; });
 #endif
 

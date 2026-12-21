@@ -467,6 +467,11 @@ struct StagedPlan
 {
     wgrad::Plan plan;
     conv_nchw::Staging staging;
+    /// The helper extras (fold taps, reduce workspace replicas) the plan's helpers were
+    /// found by, read on the problem each launch computes (one batch slice when sliced),
+    /// so prepare() loads the helpers the matcher checked.
+    int64_t taps = 0;
+    int64_t reduceWsReplicas = 0;
 };
 
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
@@ -481,13 +486,21 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    // A single-stage split-K instance adds its partial sums into the 16-bit dW with packed
-    // atomics, rounding once per split: on long reductions its dW drifts past a 16-bit
-    // tolerance that a single rounding of the fp32 sum meets. The paths this engine serves
-    // beyond plain NHWC graphs (NCHW operands through their NHWC copies here, batch slices
-    // in wgrad::batchSplitPlan) take only the instances that round once. A full-window
-    // NCHW graph is matched as its 1x1 NHWC view (no copies, a reduction over N alone) and
-    // is served as that NHWC problem.
+    // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
+    // into the 16-bit dW with packed atomics, rounding dW once per split. On a long reduction
+    // the split-K resolver runs it at the degree cap (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), and dW
+    // then misses torch.testing.assert_close's default 16-bit tolerance that a plan rounding
+    // the fp32 sum once meets (IntegrationGpuGfx950ConvWgrad.
+    // PackedAtomicSplitKErrorStaysWithinTheDegreeCap measures both on gfx950). The error is
+    // that of the arithmetic, not of the layout: an NCHW operand runs through an exact NHWC
+    // copy. The paths this engine serves beyond plain NHWC graphs (NCHW operands through
+    // their NHWC copies here, batch slices in wgrad::batchSplitPlan) take only the
+    // instances that round once. A full-window NCHW graph is matched as its 1x1 NHWC view
+    // (no copies, a reduction over N alone) and is served as that NHWC problem. Plain NHWC
+    // graphs keep the staging base's serving set unchanged: gating every layout (on the
+    // degree, or on the reduction length) would drop serving coverage the base ships and
+    // belongs with the base engine's split-K policy. The atomic_16bit_split_k=0 pin drops
+    // these instances on every layout.
     const bool nchw
         = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
               return layout == conv_aot::Layout::NCHW;
@@ -528,7 +541,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    return StagedPlan{std::move(*plan), std::move(staging)};
+    return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
 }
 
 bool aotKernelMatches(const MatchContext& context,
@@ -756,8 +769,8 @@ public:
         auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf(kernel, scratch);
-        const auto [taps, reduceWsReplicas]
-            = wgrad::helperExtras(matched->problem, *prepared.instance);
+        const auto taps = staged->taps;
+        const auto reduceWsReplicas = staged->reduceWsReplicas;
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {
@@ -1038,8 +1051,12 @@ const ConvWgradDispatchHandler& dispatchHandler()
 }
 
 /// The candidate filter: only the numerics refusal (conv_wgrad_numerics_refusal), for bf16
-/// NHWC 3x3 stride-1 dilation-1 ungrouped problems; every other serving instance is a
-/// candidate and the ranker chooses.
+/// 3x3 stride-1 dilation-1 ungrouped problems of any layout (an NCHW graph runs the same
+/// instances on its NHWC copies); every other serving instance is a candidate and the
+/// ranker chooses. Scope and key read the matched problem, so a full-window graph (matchProblem's
+/// view) is keyed as the 1x1 problem it runs, and an entry of its 3x3 extents does not
+/// apply to it: the view runs other arithmetic (a 1x1 conv over C*H*W channels, reducing
+/// over N alone) than the 3x3 problems the table's entries were measured on.
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
                                      const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
@@ -1048,11 +1065,8 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     if(const auto matched = matchedFromBound(context, bound))
     {
         const auto& p = matched->problem;
-        const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
-                          && matched->layouts[1] == conv_aot::Layout::NHWC
-                          && matched->layouts[2] == conv_aot::Layout::NHWC;
         conv_wgrad_numerics_refusal::apply(
-            nhwc && matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
+            matched->dtype == data_objects::DataType::BFLOAT16 && p.y == 3 && p.x == 3
                 && p.strideH == 1 && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1
                 && p.groups == 1,
             conv_wgrad_numerics_refusal::shapeKey(p.n, p.c, p.k, p.hi, p.wi),

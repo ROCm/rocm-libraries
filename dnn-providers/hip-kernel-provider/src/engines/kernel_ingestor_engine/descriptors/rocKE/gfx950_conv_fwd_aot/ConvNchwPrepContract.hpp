@@ -7,10 +7,6 @@
 
 #include "ConvNchwTransposeContract.hpp"
 
-#ifndef TALL_ROWS_VALUE
-#define TALL_ROWS_VALUE 256
-#endif
-
 /// @file ConvNchwPrepContract.hpp
 /// The launch contract of the ConvNchwPrep kernels (ConvNchwPrep.cpp), shared by the
 /// kernels and by the conv AOT native packs (packs/ConvNchwTranspose.hpp) that launch them.
@@ -44,18 +40,31 @@ constexpr int32_t SHAPE_TILE_U = 3;
 /// TALL_ROWS rows by TILE columns, for a transpose whose output lines (rows long) are not
 /// 16-byte aligned: a longer output run per line leaves fewer partial slots.
 constexpr int32_t SHAPE_TILE_U_TALL = 4;
-constexpr int32_t TALL_ROWS = TALL_ROWS_VALUE;
+constexpr int32_t TALL_ROWS = 256;
 /// The 8-element slots one TILE line spans at most.
 constexpr int32_t SLOTS_PER_LINE = hkp_conv_nchw_transpose::TILE / 8 + 1;
+/// The bytes one unit of a ZERO task clears (one 16-byte store).
+constexpr int32_t ZERO_UNIT_BYTES = 16;
+
+/// Task::variant of a TRANSPOSE task: transpose shape @p shape (Shape, SHAPE_TILE_U) at
+/// vector width @p width (below 16) of its global loads and stores, in elements.
+constexpr int32_t taskVariant(int32_t shape, int32_t width)
+{
+    return shape * 16 + width;
+}
+constexpr int32_t taskVariant(hkp_conv_nchw_transpose::Shape shape, int32_t width)
+{
+    return taskVariant(static_cast<int32_t>(shape), width);
+}
 
 enum class Kind : int32_t
 {
     NONE = 0,
-    /// src -> dst, transpose (batch, rows, cols) at variant = shape * 16 + width, on
+    /// src -> dst, transpose (batch, rows, cols) at variant = taskVariant(shape, width), on
     /// blocksX * zcount workgroups (x = local % blocksX walks the shape's grid, z = local /
     /// blocksX walks the batch by zcount).
     TRANSPOSE = 1,
-    /// dst zeroed: rows 16-byte units, then cols trailing bytes.
+    /// dst zeroed: rows ZERO_UNIT_BYTES-byte units, then cols trailing bytes.
     ZERO = 2,
     /// dst[0, rows) = Args::words[0, rows).
     TABLE = 3,

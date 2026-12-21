@@ -407,7 +407,11 @@ protected:
         _workspaceSize = workspaceSize;
     }
 
-    void executeAndVerifyStorage(Graph& graph, DataType dtype, unsigned int seed)
+    /// @p absoluteTolerance is the comparison's absolute slack (see below).
+    void executeAndVerifyStorage(Graph& graph,
+                                 DataType dtype,
+                                 unsigned int seed,
+                                 float absoluteTolerance = 0.001F)
     {
         auto [serialized, serializationError] = graph.to_binary();
         ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
@@ -446,8 +450,8 @@ protected:
         // cancellation/order differences in accumulation; relative slack covers
         // two output ulps. Inputs are bounded to [-1,1] and the reference uses FP32.
         const float relativeTolerance = dtype == DataType::HALF ? 0.002F : 0.016F;
-        const auto validator
-            = createAllCloseValidator(frontendToSdkDataType(dtype), 0.001F, relativeTolerance);
+        const auto validator = createAllCloseValidator(
+            frontendToSdkDataType(dtype), absoluteTolerance, relativeTolerance);
         EXPECT_TRUE(validator->allClose(cpu.getTensor(3), gpu.getTensor(3)));
     }
 

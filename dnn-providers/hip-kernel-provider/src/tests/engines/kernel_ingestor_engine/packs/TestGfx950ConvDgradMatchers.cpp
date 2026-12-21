@@ -221,7 +221,7 @@ TEST(TestGfx950ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
     };
     const auto viewed = matchOf(shape);
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
-              (std::vector<int64_t>{2, 16 * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+              (std::vector<int64_t>{2, int64_t{16} * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
               (std::vector<int64_t>{0, 0, 0}));
     auto grouped = shape;
@@ -452,6 +452,36 @@ TEST(TestGfx950ConvDgradKernelMatcher, EachFamilyServesItsOwnProblemsInItsOwnDty
         EXPECT_FALSE(matchesShape(mfmaShape(), kernels[i])) << kernels[i].name;
         EXPECT_FALSE(matchesShape(dense, kernels[i])) << kernels[i].name;
     }
+}
+
+TEST(TestGfx950ConvDgradKernelMatcher, ALabelCarriedInstanceServesAsItsImplicitGemmBase)
+{
+    // instance_id names a rocKE label (conv_aot::isLabelCarried) and block_q its catalog
+    // ordinal: the instance launches as its base, which must be an implicit-GEMM one.
+    const auto labelled = [](KernelDefinition kernel, int64_t ordinal) {
+        kernel.metadata["instance_id"] = std::string("dgrad-implicit_gemm-test-label");
+        kernel.metadata["block_q"] = ordinal;
+        return kernel;
+    };
+    const auto implicit = kernelOf(implicitEntry());
+    const auto depthwise = kernelOf(depthwiseEntry(3, 1));
+    auto kernels = std::vector<KernelDefinition>{
+        implicit, labelled(implicit, 3), labelled(implicit, 0), depthwise, labelled(depthwise, 3)};
+    for(const auto* helper : helperEntries())
+    {
+        kernels.push_back(kernelOf(*helper));
+    }
+    prepare(kernels);
+    const DgradShape dense;
+    EXPECT_TRUE(matchesShape(dense, kernels[0]));
+    EXPECT_TRUE(matchesShape(dense, kernels[1]));
+    EXPECT_EQ(matchesShape(groupedShape(16, 8), kernels[1]),
+              matchesShape(groupedShape(16, 8), kernels[0]));
+    // No catalog ordinal: not a label-carried instance of any base.
+    EXPECT_FALSE(matchesShape(dense, kernels[2]));
+    // A direct base is refused: only implicit-GEMM instances are label-carried.
+    EXPECT_TRUE(matchesShape(depthwiseShape(), kernels[3]));
+    EXPECT_FALSE(matchesShape(depthwiseShape(), kernels[4]));
 }
 
 TEST(TestGfx950ConvDgradKernelMatcher, AnMfmaInstanceNeedsItsHelpersInItsOwnPack)

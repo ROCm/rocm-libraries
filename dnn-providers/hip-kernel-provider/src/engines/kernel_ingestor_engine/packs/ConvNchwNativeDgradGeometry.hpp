@@ -309,9 +309,10 @@ inline bool dgradServes(const DgradInstance& s, const Problem& p, int64_t ho, in
 
 inline Launch dgradLaunch(const DgradInstance& s, const Problem& p)
 {
-    // DirectNchwDgradSpec.grid / threads_per_block over the stride-phase grid.
+    // DirectNchwDgradSpec.grid / threads_per_block over the stride-phase grid. rocKE's
+    // single stride S is both strides here (capsServe requires strideH == strideW).
     const auto hp = ceilDiv(p.h, p.strideH);
-    const auto wp = ceilDiv(p.w, p.strideH);
+    const auto wp = ceilDiv(p.w, p.strideW);
     const auto cTiles = s.grouped ? p.groups * ceilDiv(p.cpg(), s.tileC) : ceilDiv(p.c, s.tileC);
     Launch launch;
     launch.grid[0] = ceilDiv(wp, s.tileJ) * ceilDiv(hp, s.tileI) * p.n * cTiles;
