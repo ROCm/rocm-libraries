@@ -66,8 +66,10 @@ sys.path.insert(0, str(_COMMON_DIR))
 sys.path.insert(0, str(_THIS_DIR))
 
 from gemm_utils import (  # noqa: E402
+    GEMM_STRIDE_KEYS,
     _resolve_arch,
     expand_sweep,
+    gemm_strides_from_dict,
     parse_streamk_budgets,
     setup_multiple_gemm_dispatchers,
     with_streamk_budgets,
@@ -246,6 +248,16 @@ def load_problems(path, variant):
     return DEFAULT_PROBLEMS
 
 
+def problem_dims(prob, leading_dims=True):
+    """The problem dict a worker gets for problems-file entry ``prob``: M, N, K
+    and, with ``leading_dims``, the leading dimensions it sets (``stride_A``,
+    ``stride_B``, ``stride_C``; a missing or 0 one leaves that operand packed)."""
+    dims = {"M": int(prob["M"]), "N": int(prob["N"]), "K": int(prob["K"])}
+    if leading_dims:
+        dims.update(gemm_strides_from_dict(prob))
+    return dims
+
+
 class _Workers:
     """The measurement subprocesses of one call of ``benchmark_on_devices`` or
     ``run_repeats``. An interrupt of the main thread (Ctrl-C, or SIGTERM that
@@ -336,6 +348,7 @@ def _run_batch_on_device(
     """
     prob_idx, prob_dict, batch = unit
     M, N, K = prob_dict["M"], prob_dict["N"], prob_dict["K"]
+    strides = {k: prob_dict[k] for k in GEMM_STRIDE_KEYS if k in prob_dict}
 
     def _fail(name, kind, error):
         if failures is not None:
@@ -451,6 +464,7 @@ def _run_batch_on_device(
                         "non_zero": result.get("non_zero", 0),
                         "max_rel": result.get("max_rel", ""),
                         "verified": result.get("verified", ""),
+                        **strides,
                         **{f: result.get(f, "") for f in extra_fields},
                     }
                 )
@@ -677,8 +691,7 @@ def run_repeats(plan, count, problems, built_kernels, devices, run_args, extra=N
     work = queue.Queue()
     for rep in range(count):
         for p, name in plan:
-            prob = problems[p]
-            prob_dict = {"M": int(prob["M"]), "N": int(prob["N"]), "K": int(prob["K"])}
+            prob_dict = problem_dims(problems[p])
             i = index[name]
             work.put((rep, (p, prob_dict, [(i, *built_kernels[i])])))
     stats = {"ok": 0, "failed": 0}
@@ -795,6 +808,7 @@ def benchmark_on_devices(
     device_of=None,
     title=None,
     extra_fields=(),
+    leading_dims=True,
 ):
     """Phase 3: fan (problem, kernel-batch) units out over device-pinned workers.
 
@@ -802,6 +816,12 @@ def benchmark_on_devices(
     ``problems[i]``. Rows go to ``csv_path`` as they arrive. Returns a stats
     dict with measurements, failures, skipped and seconds. ``extra_fields``
     names worker result keys written as CSV columns after CSV_FIELDS.
+
+    A problem's leading dimensions (``stride_A``, ``stride_B``, ``stride_C``) go
+    to the worker with its M, N, K. A run in which some problem sets one writes
+    the three as the last CSV columns, empty for a packed operand; any other
+    run's CSV is unchanged. ``leading_dims=False`` is for a worker that does not
+    read them: they are dropped, so no row reports one that was not applied.
 
     ``record_failures``, if given, is called with each batch's FAILURE_FIELDS
     dicts (under the output lock); ``measured``, if given, is a list every CSV
@@ -820,13 +840,17 @@ def benchmark_on_devices(
         print(f"  {title} (timeout {args.kernel_timeout}s per kernel)", flush=True)
 
     csv_file = open(csv_path, "w", newline="")
-    writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS + list(extra_fields))
+    prob_dicts = [problem_dims(prob, leading_dims) for prob in problems]
+    strided = any(k in d for d in prob_dicts for k in GEMM_STRIDE_KEYS)
+    stride_fields = list(GEMM_STRIDE_KEYS) if strided else []
+    writer = csv.DictWriter(
+        csv_file, fieldnames=CSV_FIELDS + list(extra_fields) + stride_fields
+    )
     writer.writeheader()
 
     work_q = queue.Queue()
     pinned = None if device_of is None else {d: queue.Queue() for d in devices}
-    for prob_idx, (prob, idx) in enumerate(zip(problems, pairs)):
-        prob_dict = {"M": int(prob["M"]), "N": int(prob["N"]), "K": int(prob["K"])}
+    for prob_idx, (prob_dict, idx) in enumerate(zip(prob_dicts, pairs)):
         q = work_q if pinned is None else pinned[device_of[prob_idx]]
         for start in range(0, len(idx), args.batch_size):
             batch = [(i, *built_kernels[i]) for i in idx[start : start + args.batch_size]]
@@ -950,7 +974,13 @@ def main():
                         help="multi_abd: B element-wise op (default: config/PassThrough)")
     parser.add_argument("--multi-abd-cde-op", default=None, choices=_MABD_OPS,
                         help="multi_abd: CDE element-wise op (default: config/PassThrough)")
-    parser.add_argument("--problems", default=None, help="JSON file of M,N,K problems")
+    parser.add_argument(
+        "--problems",
+        default=None,
+        help="JSON file of M,N,K problems; an entry may also set stride_A, "
+        "stride_B and stride_C, the operands' leading dimensions in elements "
+        "(missing or 0: packed)",
+    )
     parser.add_argument("--csv", type=str, default="gemm_results.csv")
     parser.add_argument("--workers", type=int, default=8, help="Parallel build workers")
     parser.add_argument(
@@ -1280,9 +1310,7 @@ def main():
             "configs": config_paths,
             **({"budget_pct": budgets} if budgets else {}),
             **pipeline_metadata,
-            "problems": [
-                {"M": int(p["M"]), "N": int(p["N"]), "K": int(p["K"])} for p in problems
-            ],
+            "problems": [problem_dims(p) for p in problems],
             "kernels": kernels,
             "pairs": listed,
         }
@@ -1359,6 +1387,17 @@ def main():
         # --pairs: only the listed problems, and the listed kernels among
         # those); only proposed ones are built.
         from gemm_search import DriverHooks, run_gemm_search
+
+        # The search names a problem "MxNxK" and rebuilds it from M, N and K
+        # alone, so it would search and measure the packed problem instead.
+        strided = [problem_key(p) for p in problems if gemm_strides_from_dict(p)]
+        if strided:
+            print(
+                f"  ERROR: search mode does not support leading dimensions "
+                f"(stride_A/B/C); {len(strided)} problems set them: "
+                f"{', '.join(strided[:3])}{' ...' if len(strided) > 3 else ''}"
+            )
+            return 1
 
         if wanted is None:
             eligible = [
