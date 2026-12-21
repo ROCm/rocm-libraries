@@ -1219,7 +1219,8 @@ inline int64_t twoStageNumericsFloor(int64_t reduction)
 /// workspace accumulates, so no 16-bit atomic cap): the degree clamped to the z budget,
 /// which on gfx942 may be 1 -- the CK formula does not refuse a single K tile the way
 /// gfx950's cost model does; the extra slices add zeros. On a long reduction the degree is
-/// raised to the numerics floor (twoStageNumericsFloor).
+/// raised to the numerics floor (twoStageNumericsFloor); a floor past the z budget has no
+/// degree (std::nullopt; Python raises), since a clamped floor would leave longer slices.
 inline std::optional<int64_t>
     resolveTwoStageSplitK(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
 {
@@ -1238,6 +1239,12 @@ inline std::optional<int64_t>
                                            gridGroups,
                                            instance.warpM * instance.warpN * WAVE_SIZE);
     const auto floor = twoStageNumericsFloor(p.n * g.ho * g.wo);
+    if(floor > zCap)
+    {
+        // Clamping the floor to the z budget would run slices longer than the chain the
+        // floor exists to bound: the instance is refused instead (Python raises).
+        return std::nullopt;
+    }
     return std::max<int64_t>(1, std::min(std::max(requested, floor), zCap));
 }
 

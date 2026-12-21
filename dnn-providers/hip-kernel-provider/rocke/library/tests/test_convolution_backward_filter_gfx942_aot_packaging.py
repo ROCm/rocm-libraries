@@ -920,6 +920,19 @@ def test_a_two_stage_workspace_past_i32_is_refused():
     assert gc._offers(ident, req) == (False, why)
 
 
+def test_a_numerics_floor_past_the_z_budget_refuses_the_two_stage_instance():
+    """128 groups leave 65535 // 128 = 511 slices of grid z. A reduction of
+    2048 * 511 rows runs at the floor's 511 slices; one row more needs 512, and
+    clamping it to the budget would run slices past the chain the floor bounds, so
+    the instance is refused (the C++ resolveTwoStageSplitK returns no degree)."""
+    ident = _implicit(True)
+    at = _p(1, 511, 2048, 128, 128, 1, 1, groups=128)
+    assert gc.resolve_wgrad_split_k(ident, at.to_problem()) == 511
+    past = _p(1, 1, 2048 * 511 + 1, 128, 128, 1, 1, groups=128)
+    with pytest.raises(ValueError, match="numerics floor"):
+        gc.resolve_wgrad_split_k(ident, past.to_problem())
+
+
 def test_a_direct_instance_off_its_baked_shape_is_refused():
     """The direct launch spec of a shape the binary does not bake is refused
     with rocKE's own reason."""

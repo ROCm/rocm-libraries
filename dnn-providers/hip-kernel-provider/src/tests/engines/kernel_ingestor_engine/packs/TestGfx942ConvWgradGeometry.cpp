@@ -963,13 +963,24 @@ TEST(TestGfx942ConvWgradGeometry, TheTwoStageNumericsFloorHoldsEachSliceToTheMea
     // 1449 x 1449 pixels pass 2048 * 1024 rows: the floor stops at its cap.
     EXPECT_EQ(wgrad::twoStageNumericsFloor(int64_t{1449} * 1449), 1024);
 
-    // A z budget below the floor wins: 128 groups leave 65535 / 128 = 511 slices.
+    // A z budget below the floor refuses the instance rather than clamp the floor, which
+    // would leave slices longer than the chain: 128 groups leave 65535 / 128 = 511 slices.
+    ASSERT_EQ(wgrad::MAX_GRID_DIM_Z / 128, 511);
     const Problem grouped{1, 128, 128, 1500, 1500, 1, 1, 1, 1, 0, 0, 1, 1, 128, FP16};
     const auto g = wgrad::deriveGeometry(grouped);
     ASSERT_TRUE(g);
     ASSERT_EQ(wgrad::twoStageNumericsFloor(int64_t{1500} * 1500), 1024);
-    EXPECT_EQ(wgrad::resolveTwoStageSplitK(grouped, *g, instance),
-              std::optional<int64_t>(wgrad::MAX_GRID_DIM_Z / 128));
+    EXPECT_EQ(wgrad::resolveTwoStageSplitK(grouped, *g, instance), std::nullopt);
+    // At the boundary: 2048 * 511 rows need 511 slices, within the budget; one row more
+    // needs 512.
+    const Problem atBudget{1, 128, 128, 511, 2048, 1, 1, 1, 1, 0, 0, 1, 1, 128, FP16};
+    const auto gAt = wgrad::deriveGeometry(atBudget);
+    ASSERT_TRUE(gAt);
+    EXPECT_EQ(wgrad::resolveTwoStageSplitK(atBudget, *gAt, instance), std::optional<int64_t>(511));
+    const Problem pastBudget{1, 128, 128, 1, int64_t{2048} * 511 + 1, 1, 1, 1, 1, 0, 0, 1, 1, 128, FP16};
+    const auto gPast = wgrad::deriveGeometry(pastBudget);
+    ASSERT_TRUE(gPast);
+    EXPECT_EQ(wgrad::resolveTwoStageSplitK(pastBudget, *gPast, instance), std::nullopt);
 }
 
 // A batch whose dY or X passes the i32 kernel ABI while one image fits runs as balanced

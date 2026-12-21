@@ -1284,7 +1284,8 @@ def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int
     its scratch, and on a long reduction it runs at least at
     :func:`gfx942_two_stage_numerics_floor`. Raises ``ValueError`` for a
     two-stage instance on a problem it cannot launch (it has no unsplit form to
-    fall back to).
+    fall back to), or whose numerics floor exceeds the grid's z budget (slices
+    within the budget would be longer than the floor's chain).
     """
     if identity.split_k == 1:
         return 1
@@ -1312,7 +1313,15 @@ def resolve_wgrad_split_k(identity: KernelIdentity, problem: ConvProblem) -> int
 
     grid_groups = max(1, problem.groups // max(1, identity.group_merge))
     floor = gfx942_two_stage_numerics_floor(problem)
-    return max(1, min(max(resolved.split_k, floor), MAX_GRID_DIM_Z // grid_groups))
+    z_cap = MAX_GRID_DIM_Z // grid_groups
+    if floor > z_cap:
+        # Clamping the floor to the z budget would run slices longer than the chain the
+        # floor exists to bound: refuse the instance instead.
+        raise ValueError(
+            f"the two-stage numerics floor ({floor} slices) exceeds the grid's z budget "
+            f"({z_cap} slices for {grid_groups} groups)"
+        )
+    return max(1, min(max(resolved.split_k, floor), z_cap))
 
 
 @functools.lru_cache(maxsize=4096)
