@@ -441,11 +441,12 @@ validParameters = { # we need to make sure this matches develop
     #    0 = off (default).
     #    1 = require interleave; allow additional LDS up to MaxLDS.
     #        Reject the kernel candidate if the layout or buffering is unsupported.
-    #   -1 = auto: enable only when supported and LDS usage does not exceed mode 0;
+    #    2 = require WTCB on [2,2] with VWB < WaveTileB and one or an even number of A vector groups.
+    #   -1 = auto. Use mode 1 if supported within mode 0's LDS budget,
     #        otherwise disable interleave.
     #
     # Recommended: set [0, 1] when tuning to compare baseline vs interleaved.
-    "LDSSegmentInterleave": [-1, 0, 1],
+    "LDSSegmentInterleave": [-1, 0, 1, 2],
     # LDSSegmentBRotate (gfx1250, needs LDSSegmentInterleave=1; MIWaveGroup [2,2], [4,1] or [1,4]): split B into
     # two N-halves in different LDS segments and let SIMD pair 1 (odd waves) read its B vIdx groups
     # rotated by half (v -> (v + nV/2) mod nV), so the two LDS read ports never read the same

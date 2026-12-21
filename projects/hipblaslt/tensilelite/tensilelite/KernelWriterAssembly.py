@@ -76,7 +76,7 @@ from .Component import Component
 from .Components.TensorDataMover import TensorDataMoverLoad
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
   mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
-from .Components.LraTileAssignment import mx2dFreeOffset
+from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
 from .Components.ClusterLoad import ClusterLoadTDM
@@ -3987,33 +3987,31 @@ class KernelWriterAssembly(KernelWriter):
       return False
 
     module.addComment0("reduce multicast mask to real WGs in cluster")
-    # Reuse the NumWorkGroups0/1 named SGPRs here: at this point they are uninitialized.
-    # Note: the grouped-gemm path also borrows NumWorkGroups0/1 as temps later, but
-    # grouped-gemm + Multicast is not a supported combination today; if that changes,
-    # verify the two uses do not overlap (they write/consume in sequence, so they should
-    # not cause failures).
-    with self.allocTmpSgpr(2, tag="reduceMulticastMaskScratch") as rmScratch:
-      tiles = self.sgprs["NumWorkGroups0"]
-      gsuTmp = self.sgprs["NumWorkGroups1"]
+    # validX / validY are accumulated in maskRowSgpr / maskColSgpr themselves; the scratch
+    # pair is free once each ceil-divide is done, so it also holds clusterBase and GSU.
+    # Non-power-of-2 ceil-divide uses the scratch as a 64-bit pair, which needs even alignment.
+    pow2Tiles = all(mt & (mt - 1) == 0 for mt in (kernel["MacroTile0"], kernel["MacroTile1"]))
+    with self.allocTmpSgpr(2, alignment=1 if pow2Tiles else 2, tag="reduceMulticastMaskScratch") as rmScratch:
+      tmp = rmScratch.idx
       regStateRes = ContinuousRegister(idx=rmScratch.idx, size=2)
       # validX = clamp(tilesM - (WorkGroup0 - wg_x), 0..cx)
-      module.add(scalarStaticCeilDivide(qReg=sgpr(tiles), dReg=sgpr("SizeI"), divisor=kernel["MacroTile0"], tmpSgprRes=regStateRes))
-      module.add(SSubU32(dst=sgpr(maskColSgpr), src0=sgpr("WorkGroup0"), src1=sgpr(sgprWgX), comment="clusterBaseX"))
-      module.add(SSubU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(maskColSgpr), comment="tilesM - clusterBaseX"))
-      module.add(SMinU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=cx, comment="validX = min(.., cx)"))
-      module.add(SBfmB32(dst=sgpr(maskRowSgpr), src0=sgpr(tiles), src1=0, comment="maskRow bits = (1<<validX)-1"))
+      module.add(scalarStaticCeilDivide(qReg=sgpr(maskRowSgpr), dReg=sgpr("SizeI"), divisor=kernel["MacroTile0"], tmpSgprRes=regStateRes))
+      module.add(SSubU32(dst=sgpr(tmp), src0=sgpr("WorkGroup0"), src1=sgpr(sgprWgX), comment="clusterBaseX"))
+      module.add(SSubU32(dst=sgpr(maskRowSgpr), src0=sgpr(maskRowSgpr), src1=sgpr(tmp), comment="tilesM - clusterBaseX"))
+      module.add(SMinU32(dst=sgpr(maskRowSgpr), src0=sgpr(maskRowSgpr), src1=cx, comment="validX = min(.., cx)"))
+      module.add(SBfmB32(dst=sgpr(maskRowSgpr), src0=sgpr(maskRowSgpr), src1=0, comment="maskRow bits = (1<<validX)-1"))
       # validY = clamp(tilesN*GSU - (WorkGroup1 - wg_y), 0..cy). WorkGroup1 is the
       # raw y grid index (grid.y = tilesN*GSU before rounding), so the Y extent
       # must include the GSU factor.
-      module.add(scalarStaticCeilDivide(qReg=sgpr(tiles), dReg=sgpr("SizeJ"), divisor=kernel["MacroTile1"], tmpSgprRes=regStateRes))
+      module.add(scalarStaticCeilDivide(qReg=sgpr(maskColSgpr), dReg=sgpr("SizeJ"), divisor=kernel["MacroTile1"], tmpSgprRes=regStateRes))
       if kernel["GlobalSplitU"] != 0:
-        module.add(SAndB32(dst=sgpr(gsuTmp), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
-        module.add(SMulI32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(gsuTmp), comment="tilesN * GSU (raw y extent)"))
-      module.add(SSubU32(dst=sgpr(maskColSgpr), src0=sgpr("WorkGroup1"), src1=sgpr(sgprWgY), comment="clusterBaseY"))
-      module.add(SSubU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=sgpr(maskColSgpr), comment="tilesN*GSU - clusterBaseY"))
-      module.add(SMinU32(dst=sgpr(tiles), src0=sgpr(tiles), src1=cy, comment="validY = min(.., cy)"))
-      module.add(SMulI32(dst=sgpr(tiles), src0=sgpr(tiles), src1=cx, comment="validY*cx"))
-      module.add(SBfmB32(dst=sgpr(maskColSgpr), src0=sgpr(tiles), src1=0, comment="maskCol bits = (1<<(validY*cx))-1"))
+        module.add(SAndB32(dst=sgpr(tmp), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+        module.add(SMulI32(dst=sgpr(maskColSgpr), src0=sgpr(maskColSgpr), src1=sgpr(tmp), comment="tilesN * GSU (raw y extent)"))
+      module.add(SSubU32(dst=sgpr(tmp), src0=sgpr("WorkGroup1"), src1=sgpr(sgprWgY), comment="clusterBaseY"))
+      module.add(SSubU32(dst=sgpr(maskColSgpr), src0=sgpr(maskColSgpr), src1=sgpr(tmp), comment="tilesN*GSU - clusterBaseY"))
+      module.add(SMinU32(dst=sgpr(maskColSgpr), src0=sgpr(maskColSgpr), src1=cy, comment="validY = min(.., cy)"))
+      module.add(SMulI32(dst=sgpr(maskColSgpr), src0=sgpr(maskColSgpr), src1=cx, comment="validY*cx"))
+      module.add(SBfmB32(dst=sgpr(maskColSgpr), src0=sgpr(maskColSgpr), src1=0, comment="maskCol bits = (1<<(validY*cx))-1"))
     return True
 
   def remapWgSerial(self, kernel, earlyStop=True):
@@ -4956,7 +4954,9 @@ class KernelWriterAssembly(KernelWriter):
         moduleWg.addComment0("init: add agpr [%u...%u) to pool" % \
                             (0, numAccvgprs))
 
-      if not isPersistent(kernel) and not kernel["UseSubtileImpl"]:
+      # deferLdsAddrsPastFirstTdm: _persistentComputeSection emits them at ShadowInitStart.
+      self.states.deferLdsAddrs = self.deferLdsAddrsPastFirstTdm(kernel, tPA)
+      if not isPersistent(kernel) and not kernel["UseSubtileImpl"] and not self.states.deferLdsAddrs:
         moduleWg.add(self.localReadAddresses(kernel, tPA, tPB, tPM))
         moduleWg.add(self.localWriteAddresses(kernel, tPA, tPB, tPM))
 
@@ -8327,6 +8327,14 @@ class KernelWriterAssembly(KernelWriter):
     tile01    = tP["tile01Idx"]
     miWaveGroup = kernel["MIWaveGroup"]
     num1DWaves  = miWaveGroup[tile01]                     # N-axis wave count for B
+    dividedForWaveId = waveIdDivisor(kernel, tile01, waveWidth)
+    if (kernel.get("_WaveTileContiguousA") or kernel.get("_WaveTileContiguousB")) and kernel["ProblemType"]["Gradient"]:
+      # Swizzled TDM bypasses the normal LRA setup. Bias reduction needs the
+      # same wave and K coordinates for both operands, including the masked axis.
+      self.states.lraTileProperties[tile01] = LraTilePropertiesMFMA(
+          dividendForKId=geom.mi, num1DBlocks=1, num1DWaves=num1DWaves,
+          dividedForBlkId=geom.mi, dividedForWaveId=dividedForWaveId,
+          vectorWidth=geom.vw, maxKId=geom.kM)
     tReg    = self.vgprPool.checkOut(1, "lroSwizTDM")     # result, kept for lraFinalOffset
     lReg    = self.vgprPool.checkOut(1, "laneSwizTDM")
     dummy   = self.vgprPool.checkOut(1, "dummySwizTDM")
@@ -8352,23 +8360,18 @@ class KernelWriterAssembly(KernelWriter):
         self.vgprPool.checkIn(nOReg)
       else:
         module.add(vectorStaticMultiplyAdd(vgpr(tReg), vgpr(lReg), innerK, vgpr(tReg), tmpSgprInfo, "lro = nIdx*innerK + kM*blockOff"))
-      # Multi-wave N split: this wave's nO band. Mirror LraTileAssignment's wtid0 term.
-      # wtid0 = (Serial // (waveWidth*MIWaveGroup[0])) % MIWaveGroup[1]. N-waves interleave at
-      # MI_N granularity (strideWave == one nO), and a wave's MIWaveTile sub-tiles stride by
-      # MIWaveGroup[N] nO (applied in _localReadSwizzledTDM) -> lro += wtid0 * nOStride.
+      # Select the wave's free-dimension band with the same coordinates as the
+      # ordinary local reader. The swizzle geometry supplies the per-wave stride.
       if num1DWaves > 1:
-        # VectorWidth>1 widens each wave's tile span to VW nO-tiles, so the N-waves interleave at
-        # VW*MI_N (VW nO-tiles) granularity -> the per-wave nO-band offset scales by VW. vw==1 -> nOStride.
         strideWaveN = geom.waveBase(1)
-        dividedForWaveId = waveWidth if tile01 == 0 else waveWidth * miWaveGroup[0]
         wReg = self.vgprPool.checkOut(1, "waveSwizTDM")
-        module.add(vectorStaticDivide(wReg, "Serial", dividedForWaveId, tmpVgprRes, "wtid = Serial // (waveWidth*MIWaveGroup[0])"))
+        module.add(vectorStaticDivide(wReg, "Serial", dividedForWaveId, tmpVgprRes, "logical wave coordinate quotient"))
         module.add(vectorStaticRemainder(dummy, wReg, wReg, num1DWaves, tmpVgprRes, tmpSgprInfo, "wtid0 = wtid %% MIWaveGroup[N]"))
         # LDSSegmentInterleave: when B spans its whole LDS component (segment_interleave gates this to the
         # tight MIWaveGroup=[2,2] case), the wave's segment jump REPLACES the swizzle nO-band term -- mirror
         # LraTileAssignment's [2,2] branch: stash wtid0*writeStrideBytes, added post-pad in lraFinalOffset,
         # and drop the wtid0*strideWaveN add. The write already deposits at wId*writeStrideBytes + ldsBaseB.
-        segOffAB = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+        segOffAB = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
         # WTCA assigns an entire A component to each M-wave, even when B stays whole.
         segSpansComp = bool(segOffAB) and segOffAB.get("footprintPacked", False) and (
             geom.contiguous or (not segOffAB.get("bBaseline", False)
@@ -8733,10 +8736,10 @@ class KernelWriterAssembly(KernelWriter):
     if (tc in ("A", "B", "MXSA", "MXSB")) and kernel["DirectToVgpr%s"%tc]:
       module = Module("lraDeclareAddresses (Empty)")
     elif (kernel["LdsOffset%s"%tc] != 0) or \
-         (kernel.get("LDSSegmentInterleave") == 1 and
+         (kernel.get("LDSSegmentInterleave") in (1, 2) and
           (tc in ("MXSA", "MXSB") or
            kernel["LDSSegInterleaveOffsets"].get("ldsBase" + tc) is not None)):
-      _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+      _segOff = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
       # ldsBase<tc> covers A/B (interleaved or baseline) and relocated MX scales; falls back
       # to the plain LdsOffset when this tensor has no segment-interleave base.
       _ldsBase = _segOff.get("ldsBase" + tc, kernel["LdsOffset%s"%tc])
@@ -13666,6 +13669,12 @@ class KernelWriterAssembly(KernelWriter):
   def endSummation(self, kernel, tPA, tPB, noSkipLoad = True, label = None, isOptNLL = False):
     module = Module("endSummation")
 
+    # Retire parked increments on both the OptNLL and ordinary store paths.
+    # Otherwise defineSgpr can try to reclaim a slot that defineMultiSgprIndex
+    # has already assigned to a store argument.
+    for name in ("GlobalReadIncsA", "GlobalReadIncsB", "GlobalReadIncsMXSA", "GlobalReadIncsMXSB"):
+      self.removeSgprVarFromPool(name)
+
     module.add(Label((self.labels.getUniqueNamePrefix("Summation_End") if label is None else label), ""))
 
     if kernel["StorePriorityOpt"]:
@@ -15821,10 +15830,11 @@ class KernelWriterAssembly(KernelWriter):
               skipOptNLLModule.addComment1("skip if tail loop required")
               module.add(skipOptNLLModule)
 
-        # save the vgprPool for generating the normal path.
-        # so we can avoid explicit vgpr check-in/out
+        # The parked names belong to the pool snapshot. OptNLL consumes
+        # them independently of the ordinary path.
         self.savedVgprPool = deepcopy(self.vgprPool)
         self.savedSgprPool = deepcopy(self.sgprPool)
+        self.savedFreeSgprVarPool = self.states.freeSgprVarPool.copy()
 
         # comment out the following codes that attempt to reduce vgpr consumption
         # however, the kernel vgpr count is governed by peak vgpr consumption so saving
@@ -15952,6 +15962,9 @@ class KernelWriterAssembly(KernelWriter):
 
     self.vgprPool, self.savedVgprPool = swapBackGprPool(self.vgprPool, self.savedVgprPool, isNotLast)
     self.sgprPool, self.savedSgprPool = swapBackGprPool(self.sgprPool, self.savedSgprPool, isNotLast)
+    if self.savedFreeSgprVarPool is not None and not isNotLast:
+      self.states.freeSgprVarPool = self.savedFreeSgprVarPool
+      self.savedFreeSgprVarPool = None
     return module
 
   ##############################################################################
@@ -27852,7 +27865,7 @@ class KernelWriterAssembly(KernelWriter):
     # segment overrides below answer a layout question and would hand it a whole segment jump.
     if not geo.isSplit:
       return 0
-    if kernel.get("LDSSegmentInterleave") == 1 and tc in ("A", "B"):
+    if kernel.get("LDSSegmentInterleave") in (1, 2) and tc in ("A", "B"):
       _segOff = kernel["LDSSegInterleaveOffsets"]
       _portSplit = (tc == "A" and _segOff.get("portSplitA", False)) or \
                    (tc == "B" and _segOff.get("portSplitB", False))
@@ -28426,9 +28439,9 @@ class KernelWriterAssembly(KernelWriter):
     """Turn the TDM component id in SGPR `offsetIdx` into the LDS address of its piece."""
     mod = Module(f"TDM LDS address {tc}")
     dataBytes = pieceBytes
-    _segOffAB = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") == 1 else {}
+    _segOffAB = kernel["LDSSegInterleaveOffsets"] if kernel.get("LDSSegmentInterleave") in (1, 2) else {}
     # Active tensor only gets the component wave jump; the baseline tensor (aBaseline/bBaseline) is untouched.
-    _segAB = bool(kernel.get("LDSSegmentInterleave") == 1) and (
+    _segAB = bool(kernel.get("LDSSegmentInterleave") in (1, 2)) and (
         (tc == "A" and not _segOffAB.get("aBaseline", False)) or
         (tc == "B" and not _segOffAB.get("bBaseline", False)))
     _segPortSplit = _segAB and ((tc == "A" and _segOffAB.get("portSplitA", False)) or
@@ -28481,7 +28494,7 @@ class KernelWriterAssembly(KernelWriter):
               f"padBytes = numPadBlocks * ({ldsPadSize=})"))
       mod.add(SAddU32(sgpr(offsetIdx), sgpr(offsetIdx), sgpr(tmpIdx), \
               "woffset += padBytes"))
-    if kernel.get("LDSSegmentInterleave") == 1 and _segOffAB.get("ldsBase" + tc) is not None:
+    if kernel.get("LDSSegmentInterleave") in (1, 2) and _segOffAB.get("ldsBase" + tc) is not None:
         # A/B interleaved-or-shared base (e.g. ldsBaseB for [2,2]/[4,1], ldsBaseA for [1,4]),
         # or relocated MX scale base.
         ldsConstOffset = _segOffAB["ldsBase" + tc]

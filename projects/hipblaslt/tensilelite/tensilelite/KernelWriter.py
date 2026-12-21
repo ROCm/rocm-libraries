@@ -134,6 +134,41 @@ def _loopReadsFeedOwnTrip(kernel, numItersPLR):
   return not numItersPLR and not kernel["UseCustomMainLoopSchedule"]
 
 
+def _commentText(textBlock):
+  """The words of a block comment, without its /* */ or // framing."""
+  lines = (line.strip().removeprefix("//").removeprefix("/*").removesuffix("*/").strip(" *")
+           for line in str(textBlock).splitlines())
+  return " ".join(line for line in lines if line)
+
+
+def _blockCommentsOnInstructions(modules):
+  """Move the block comments of `modules` onto the comment of the instruction after them.
+
+  The prologue from setupNewTile on is scheduled by StinkyTofu, which re-emits its
+  instructions and drops the block comments between them but keeps each instruction's
+  comment. Setup moved into that region (deferSetupPastFirstTdm) keeps its headers and
+  sub-headings this way. Headings after the last instruction (a block that emits no
+  instruction, such as the TDM local write addresses) go on that last instruction.
+  """
+  pending, last = [], None
+  for module in modules:
+    module.setParent()
+    for item in module.flatitems():
+      if isinstance(item, TextBlock):
+        text = _commentText(item)
+        if text:
+          pending.append(text)
+        item.parent.removeItem(item)
+      elif isinstance(item, Instruction):
+        if pending:
+          item.comment = "; ".join(pending + ([item.comment] if item.comment else []))
+          pending = []
+        last = item
+  if pending and last is not None:
+    last.comment = "; ".join(([last.comment] if last.comment else []) + pending)
+  return modules
+
+
 def noDsSpreadModule(body):
   # StinkyTofu's DsSpread does not pace a region whose ds_loads are all inside this module
   # (kNoDsSpreadGroupName); the credit queue alone does.
@@ -332,6 +367,8 @@ class StateValues:
   scheduleIterAlg: int                   = 0
   ## ShadowInit
   doShadowInit: int                      = 0
+  # LocalReadAddr/LocalWriteAddr emitted at ShadowInitStart, not in the prologue (deferLdsAddrsPastFirstTdm)
+  deferLdsAddrs: bool                    = False
   ## Loop
   actualSummationLoops: int              = 0
   otherSummationLoops: int               = 0
@@ -3261,6 +3298,52 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     return iterCode
 
+  def deferSetupPastFirstTdm(self, kernel) -> bool:
+    """Whether prologue setup that the first TDM load does not read moves behind it.
+
+    The first tensor_load_to_lds of A and B is issued at the end of setupNewTile;
+    everything in front of it delays the load. Setup the load does not need can
+    run after it, at ShadowInitStart: the join of the paths with and without
+    prefetch, which precedes every reader of that setup (PGR2 loads, GL2
+    prefetches, local reads). Only kernels with TDM A and B whose shadow init
+    also initializes C (doShadowInit 2): there ShadowInitStart runs once per
+    tile (once per work-group without a persistent loop) and ValuC is still in
+    the VGPR pool, as it was where the setup used to run. A persistent kernel
+    recomputes the setup for every tile at either place. PrefetchAcrossPersistent
+    issues the next tile's first loads in the previous tile, and UseLoopModel
+    issues them in the GIR prologue after ShadowInitStart, so there is nothing
+    to hide there and the setup keeps the original order.
+    """
+    prefetchAcrossPersistent = isPersistent(kernel) and \
+        bool(kernel["PrefetchAcrossPersistent"] or self.isPrefetchAcrossPersistentEnabled(kernel))
+    return bool(kernel["enableTDMA"] and kernel["enableTDMB"]) \
+        and not kernel["UseSubtileImpl"] and not prefetchAcrossPersistent \
+        and not kernel.get("UseLoopModel", False) \
+        and kernel["PrefetchGlobalRead"] >= 1 and self.states.doShadowInit == 2
+
+  def deferGL2PrefetchCalcAddr(self, kernel) -> bool:
+    """The PrefetchGL2 address setup moves behind the first TDM load (deferSetupPastFirstTdm).
+
+    No global_prefetch is issued before ShadowInitStart: the first ones follow
+    the PGR loads (after closeSumAtLeastUnroll) or sit in the loop.
+    """
+    return bool(kernel["PrefetchGL2"]) and self.deferSetupPastFirstTdm(kernel)
+
+  def deferLdsAddrsPastFirstTdm(self, kernel, tPA) -> bool:
+    """The local read/write address VALU moves behind the first TDM load (deferSetupPastFirstTdm).
+
+    Nothing in between reads LocalReadAddr/LocalWriteAddr when setupNewTile leaves
+    them alone: no MX scales (mxPhaseLraFixup), no sparse metadata, no
+    IncLdsBufSwitch, and one-offset local reads (localReadInitPointers then emits
+    no instruction). With TDM A and B localWriteAddresses emits nothing for A/B.
+    A persistent kernel then also skips the local-read offset reset at tile
+    activation: the addresses are rebuilt from scratch every tile.
+    """
+    return self.deferSetupPastFirstTdm(kernel) \
+        and not kernel["ProblemType"]["MXBlockA"] and not kernel["ProblemType"]["MXBlockB"] \
+        and not kernel["ProblemType"]["Sparse"] and not self.states.IncLdsBufSwitch \
+        and tPA["localReadInstruction"].numOffsets == 1
+
   ##############################################################################
   # returns list of modules or text
   ##############################################################################
@@ -3295,7 +3378,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       tPMRef = tensorParametersB
 
     if isPersistent(kernel):
-      if not kernel["UseSubtileImpl"]:
+      # Rebuilt for every tile (the loop swaps them); at ShadowInitStart when deferLdsAddrs.
+      if not kernel["UseSubtileImpl"] and not self.states.deferLdsAddrs:
         module.add(self.localReadAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
         module.add(self.localWriteAddresses(kernel, tensorParametersA, tensorParametersB, tPM))
 
@@ -3306,7 +3390,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         if tPMX is not None and mxFreePhase(kernel, tPMX["tensorChar"]):
           module.add(self.mxPhaseLraFixup(kernel, tPMX))
 
-    if kernel["PrefetchGL2"]:
+    if kernel["PrefetchGL2"] and not self.deferGL2PrefetchCalcAddr(kernel):
       module.add(self.gl2PrefetchCalcAddr(kernel, tensorParametersA, tensorParametersB))
 
     tdmA: bool = kernel["enableTDMA"]
@@ -6524,6 +6608,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if kernel["PrefetchGlobalRead"]:
       if self.states.doShadowInit:
         module.add(self.openShadowInit())
+        # Setup moved behind the first TDM load (deferSetupPastFirstTdm); ahead of the
+        # SrdD/SrdC removal so it can still use them as temporaries, as it did before.
+        # The scheduler drops block comments here, so their headers ride on instruction comments.
+        if self.deferGL2PrefetchCalcAddr(kernel):
+          gl2 = Module("GL2 Prefetch Addresses")
+          gl2.addComment2("GL2 Prefetch Addresses (after the first TDM load)")
+          gl2.add(self.gl2PrefetchCalcAddr(kernel, tensorParametersA, tensorParametersB))
+          for setup in _blockCommentsOnInstructions([gl2]):
+            module.add(setup)
+        if self.states.deferLdsAddrs:
+          for setup in _blockCommentsOnInstructions([
+              self.localReadAddresses(kernel, tensorParametersA, tensorParametersB, tPM),
+              self.localWriteAddresses(kernel, tensorParametersA, tensorParametersB, tPM)]):
+            module.add(setup)
         # SrdD/SrdC are used starting now, remove from sgpr pool
         self.removeSgprVarFromPool("SrdD")
         self.removeSgprVarFromPool("SrdC")
@@ -8598,11 +8696,6 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     module.add(self.a2aExitTally(kernel))
 
-    # Drop GlobalReadIncs* from the free pool so endSummation's store-phase SRDs don't
-    # re-check-out an already-grabbed slot.
-    for grIncName in ("GlobalReadIncsA", "GlobalReadIncsB", "GlobalReadIncsMXSA", "GlobalReadIncsMXSB"):
-      self.removeSgprVarFromPool(grIncName)
-
     module.add(self.endSummation(kernel, tensorParametersA, tensorParametersB))
     if isPersistent(kernel):
       module.add(Component.TileProcessingStrategy.find(self).skipPhantomTileStore(self, kernel))
@@ -10473,7 +10566,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # whose vIdx groups reach it through the read immediate ([2,2] VWB=WaveTileB/2, [1,1] A and B)
         # needs extra LocalReadAddr registers. Where the jump lives in the base-register value (one
         # wave per component, or bcontig) the baseline reach reservation already covers it.
-        if kernel.get("LDSSegmentInterleave") == 1:
+        if kernel.get("LDSSegmentInterleave") in (1, 2):
           numComp = segNumComponents(kernel)
           segOffsets = kernel["LDSSegInterleaveOffsets"]
           for tc in ("A", "B"):
@@ -12277,6 +12370,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                  printRP=self.db["PrintRP"])
     self.savedVgprPool = None
     self.savedSgprPool = None
+    self.savedFreeSgprVarPool = None
 
     ## accumulator Buffer for storeCinUnroll feature
     self.agprPool = RegisterPool(self.states.totalAgprs, RegisterType.Accvgpr, defaultPreventOverflow=False, printRP=False)
