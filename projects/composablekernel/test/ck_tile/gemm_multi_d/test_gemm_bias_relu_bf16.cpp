@@ -4,14 +4,25 @@
 #include <gtest/gtest.h>
 
 #include "ck_tile/host/device_memory.hpp"
+#include "ck_tile/host/device_prop.hpp"
 #include "example/ck_tile/19_gemm_multi_d/gemm_bias_relu.hpp"
 
 namespace {
 
 using namespace ck_tile;
 
+// CMake builds this test only for gfx942 and gfx950, so other devices have no code object.
+bool is_raw_w_device()
+{
+    const auto arch = get_device_name();
+    return arch == "gfx942" || arch == "gfx950";
+}
+
 void check_bias_relu(int m, int n, int k)
 {
+    if(!is_raw_w_device())
+        GTEST_SKIP() << "Raw W requires gfx942 or gfx950";
+
     HostTensor<bf16_t> x({m, k}), w({n, k}), bias({n}), y({m, n});
     // Place the second product in the last K tile. Even rows accumulate 1 + 2^-9,
     // which rounds to 1 in BF16. Subtracting 1 must leave 2^-9, not zero.
