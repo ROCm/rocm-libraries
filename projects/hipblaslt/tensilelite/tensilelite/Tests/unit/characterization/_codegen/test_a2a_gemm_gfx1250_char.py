@@ -231,8 +231,14 @@ def _cluster_config(cluster):
     return _pinned_config(0, {"ClusterDim": [[1, 1] if cluster is None else list(cluster)]})
 
 
-def _emit(config, cluster):
-    return emit_kernels_from_config(config, limit=12 if cluster is None else None, arch=_ARCH)
+#: GIR owns no fused all-to-all kernel (Mode.ownable), so the plain GEMMs they are compared with
+#: are written on the memory tokens too.
+_PLAIN_GIR = {"StinkyTofuGirFrameOwnFamilies": []}
+
+
+def _emit(config, cluster, overrides=None):
+    return emit_kernels_from_config(config, limit=12 if cluster is None else None, arch=_ARCH,
+                                    global_overrides=overrides)
 
 
 @functools.cache
@@ -257,7 +263,7 @@ def _plain_kernels(cluster):
         path = os.path.join(tmp, "plain.yaml")
         with open(path, "w") as f:
             yaml.safe_dump(config, f)
-        return _emit(path, cluster)
+        return _emit(path, cluster, _PLAIN_GIR)
 
 
 @pytest.fixture(scope="module", params=_CLUSTERS,
@@ -560,7 +566,7 @@ def _gl2_plain_kernels(group):
         path = os.path.join(tmp, "plain.yaml")
         with open(path, "w") as f:
             yaml.safe_dump(config, f)
-        return emit_kernels_from_config(path, limit=None, arch=_ARCH)
+        return emit_kernels_from_config(path, limit=None, arch=_ARCH, global_overrides=_PLAIN_GIR)
 
 
 @pytest.fixture(scope="module", params=_GL2_GROUPS)

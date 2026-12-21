@@ -31,9 +31,12 @@ def forcedMode():
     return _FORCED[value]
 
 
+#: The PrefetchGlobalRead at which GIR can order each legacy family it can own.
+_OWNABLE_PGR = {Families.TDM3: 2, Families.TDM2_PGR1: 1}
+
 #: The legacy families whose kernels can hand their LDS ordering to GIR;
 #: `StinkyTofuGirFrameOwnFamilies` may list only these.
-OWNABLE_FAMILIES = frozenset({Families.TDM3})
+OWNABLE_FAMILIES = frozenset(_OWNABLE_PGR)
 
 
 def ownedFamilies():
@@ -48,13 +51,17 @@ def ownedFamilies():
     return frozenset(families)
 
 
-def ownable(state):
+def ownable(state, family=None):
     """Whether GIR can own the LDS ordering of `state`, a solution or kernel written without the
-    loop model, as far as its family does not already say.
+    loop model, as a kernel of `family`, by default the family `state` is in. Solution asks about
+    tdm3 before it settles NumLdsBlk.
 
-    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) at PGR2 on gfx1250,
-    and they order more than one wave. The frame analysis counts the waves LocalSplitU adds along K
-    (`ModuleOptions::numWaves`), so they get cross-wave fences too. It does not count those of
+    GIR's fences are scheduled by StinkyTofu's O3 pipeline (ScheduleIterAlg 4) on gfx1250, and
+    they order more than one wave: tdm3 at PGR2, tdm2_pgr1 at PGR1. A PGR0 kernel
+    prefetches no tile ahead of its loop, so the region StinkyTofu analyses is its loop body alone,
+    without the back edge. The frame analysis counts the waves LocalSplitU adds along K
+    (`ModuleOptions::numWaves`), so they get cross-wave fences too; LocalSplitU above 1 is admitted
+    for tdm3 only, the one family it is tested in. The analysis does not count the waves of
     WaveSplitK, which stays out. The ring turns once per trip only with one loop body, which
     HalfPLR, ExpandPointerSwap, UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or
     triple, and decoupled PGR, TDMSplit and PrefetchAcrossPersistent rotate their buffers
@@ -68,10 +75,13 @@ def ownable(state):
     test is on the parameter, not on `_TDMStoreLdsOffset`: Solution settles that offset only after
     `keepsLegacyTripleBuffer` has decided the third buffer."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
-    return tuple(state["ISA"]) == (12, 5, 0) \
+    family = Families.classify(state) if family is None else family
+    return family in _OWNABLE_PGR \
+        and tuple(state["ISA"]) == (12, 5, 0) \
         and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
-        and state["PrefetchGlobalRead"] == 2 \
+        and state["PrefetchGlobalRead"] == _OWNABLE_PGR[family] \
         and state["NumThreads"] > state["WavefrontSize"] \
+        and (state["LocalSplitU"] == 1 or family == Families.TDM3) \
         and not state.get("WaveSplitK") \
         and not state["HalfPLR"] and not state["ExpandPointerSwap"] \
         and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
@@ -99,7 +109,8 @@ def keepsLegacyTripleBuffer(state):
     if forced is not None:
         return forced == OBSERVE
     return Families.TDM3 in ownedFamilies() \
-        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 and ownable(state)
+        and Families.classify(dict(state, NumLdsBlk=3)) == Families.TDM3 \
+        and ownable(state, Families.TDM3)
 
 
 _warnedObservedTripleBuffer = False
@@ -130,7 +141,8 @@ def girFrameMode(kernel):
         return forced
     if kernel.get("UseLoopModel"):
         return OWN
-    return OWN if Families.classify(kernel) in ownedFamilies() and ownable(kernel) else OFF
+    family = Families.classify(kernel)
+    return OWN if family in ownedFamilies() and ownable(kernel, family) else OFF
 
 
 _warnedForcedLoopModel = False
