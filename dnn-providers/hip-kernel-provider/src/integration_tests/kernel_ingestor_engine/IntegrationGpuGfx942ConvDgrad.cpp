@@ -191,6 +191,11 @@ TEST_P(IntegrationGpuGfx942ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
     everyInstanceMatchesCpuReference(GetParam());
 }
 
+TEST_P(IntegrationGpuGfx942ConvDgradAotCatalog, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    everyNativeNchwInstanceMatchesCpuReference(GetParam());
+}
+
 INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
                          IntegrationGpuGfx942ConvDgradAot,
                          ::testing::ValuesIn(graphVariants(Gfx942Traits::graphs())),
