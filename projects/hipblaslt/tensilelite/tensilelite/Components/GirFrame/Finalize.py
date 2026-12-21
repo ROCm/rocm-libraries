@@ -35,7 +35,7 @@ from .Recorder import (ACCESS, OPERANDS, READ_STREAM, RESET, SWAP, TENSOR_STREAM
 STREAMS = (READ_STREAM, TENSOR_STREAM, WRITE_STREAM)
 
 
-class Generation(NamedTuple):
+class StreamGeneration(NamedTuple):
     """One stream of one operand's LDS address, rotating through `ring` buffers; `entry` is its
     phase where control enters the loop."""
     id: int
@@ -74,7 +74,7 @@ class LegacyFrame:
     #: refuses any, so only a kernel emitted with K1 off has one: the GIR frame differential's
     #: fault injection turns it off to check that FrameDiff finds a missing stamp on its own.
     untagged: list = field(default_factory=list)
-    #: (operand, stream) -> Generation.
+    #: (operand, stream) -> StreamGeneration.
     generations: dict = field(default_factory=dict)
     #: block index -> {(operand, stream): the swaps the recorder marked in the block}.
     swaps: dict = field(default_factory=dict)
@@ -380,7 +380,7 @@ def _swapsByBlock(actions):
 
 
 def _generationsOf(actions, stamped, ring):
-    """`{(operand, stream): Generation}` for every stream a swap moves or a rotating access
+    """`{(operand, stream): StreamGeneration}` for every stream a swap moves or a rotating access
     names."""
     keys = {key for counts in _swapsByBlock(actions).values() for key in counts}
     for block, pairs in stamped.items():
@@ -390,7 +390,8 @@ def _generationsOf(actions, stamped, ring):
                 keys.update((OPERANDS[access["operand"]], record.stream)
                             for access in data["accesses"])
     ordered = sorted(keys, key=lambda key: (OPERANDS.index(key[0]), STREAMS.index(key[1])))
-    return {key: Generation(index, key[0], key[1], ring) for index, key in enumerate(ordered)}
+    return {key: StreamGeneration(index, key[0], key[1], ring)
+            for index, key in enumerate(ordered)}
 
 
 def textFrames(blocks, references, swaps, generations, ring):
