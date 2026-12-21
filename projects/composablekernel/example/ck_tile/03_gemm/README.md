@@ -254,6 +254,10 @@ A-stationary kernel is 1.20x faster.
   `K = 384`, `D = 256`, `H = 8` compiled in. Any T, and B up to 21,845 on gfx950 and 10,922 on
   gfx1250 (the A window of a workgroup uses 32-bit offsets); A, weight and Y must be dense,
   non-overlapping and 16-byte aligned.
+- gfx1250 A-stationary kernel: the async stores read the BF16 stage after `s_wait_dscnt 0` with no
+  `lds_flush`, which `arch.hpp` asks for ahead of a copy out of DS-written LDS (a flush there cost
+  about a third of the kernel time; `tdm_store_2d` in `tdm_epilogue.hpp` issues none either). The
+  bit-exact checks pass, but they cannot rule out a stale read from a still-queued DS write.
 - BF16 outputs are converted with `type_convert`, which on gfx950 and gfx1250 (ROCm 7 and later)
   is the native conversion instruction, round to nearest even as in torch.
 - Tests: four gtests run the same 17 cases, 6 on the device with a sentinel over the whole E span
