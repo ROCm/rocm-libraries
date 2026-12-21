@@ -4,8 +4,8 @@ The algorithm catalogue below is target-independent. The sections after it carry
 CDNA-only lessons are marked [CDNA]. jitKC ships no convolution kernel: the conv kernels, their notes and the
 family's decision journal live with the library that ships them.
 
-Sources: internal optimization runbooks and empirical case studies, including a gfx1151 fused-convolution case
-study (internal prior art). External papers are cited in full; a citation marked
+Sources: rocKE `platform/dsl_docs/optimization/optimization_runbook.md` and its empirical case studies, including the gfx1151
+fused-convolution case study (rocKE `library/builders/gfx1151/deep_conv_fusion/CASE-STUDY-optimizations.md`). External papers are cited in full; a citation marked
 "(not checked against the publication)" was written from memory and still needs a check.
 
 ## Ground rules for jitKC conv kernels
@@ -94,7 +94,7 @@ before cache hits; it is the main on-chip data-movement term, and on a power-cap
 f32 VALU direct conv on CDNA: accumulate in `vec<f32,2>` pairs (`std.math.fma2`; `gpu/cdna-common.md`, Packed f32).
 
 Implicit GEMM costs ~15-20 extra VGPRs for coordinate math and reached ~60-65% of the GEMM efficiency on CDNA
-(internal runbook); do not push VGPRs below that floor.
+(rocKE `platform/dsl_docs/optimization/optimization_runbook.md` §4.2a); do not push VGPRs below that floor.
 
 ## Implicit GEMM levers
 

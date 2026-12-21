@@ -1,7 +1,8 @@
 # The optimization loop
 
 The doctrine is adapted from Loom's agent-driven kernel development workflow. The loop skeleton, bottleneck
-classification and failure modes come from an internal optimization runbook (internal prior art). The method holds for any GPU kernel
+classification and failure modes come from the rocKE optimization runbook
+(`platform/dsl_docs/optimization/optimization_runbook.md` in rocKE). The method holds for any GPU kernel
 compiler; the commands for jitKC are in the boxes headed "How to do it with jitkc". The skill
 `skills/jitkc-optimize-kernel` is the step-by-step procedure; this page explains why.
 The human-level description of the same process, including how expertise in a family is built over time, is
@@ -74,7 +75,8 @@ Missing any of these keeps the work in baseline reproduction.
 Before redesigning, sweep the kernel's existing tuning knobs on the target shapes: enumerate the valid space
 and time a bounded subset. Gaps that looked structural have turned out to be one wrong knob (wave count, tile
 size). Re-sweep after every structural change: optima move when other levers change (gfx1151 fused conv: going
-from 4 to 16 waves was +24% only after other changes). Source: internal optimization runbook, Step 0.
+from 4 to 16 waves was +24% only after other changes). Source: rocKE `platform/dsl_docs/optimization/optimization_runbook.md`, Step 0; the gfx1151
+example is rocKE `library/builders/gfx1151/deep_conv_fusion/CASE-STUDY-optimizations.md` §F.
 
 ### Knob economy
 
@@ -181,7 +183,7 @@ compiler's occupancy line every time.
 
 ## 9. Classify the bottleneck
 
-Source: internal optimization runbook, bottleneck decision tree. Low occupancy short-circuits the tree: check it
+Source: rocKE `platform/dsl_docs/optimization/optimization_runbook.md` §3.1a, bottleneck decision tree. Low occupancy short-circuits the tree: check it
 before reading LDS or bandwidth counters.
 
 ### gfx11 (no hardware counters in this workflow)
@@ -222,7 +224,8 @@ stalls 21% for a 15-18% speedup).
 
 ### ISA and counter signatures
 
-Approximate patterns from the internal runbook's attention pass; calibrate thresholds per family.
+Approximate patterns from the attention pass in rocKE `platform/dsl_docs/optimization/optimization_runbook.md` §17.4; calibrate thresholds per
+family.
 
 | Signature | Reads as | Lever |
 |---|---|---|
@@ -252,7 +255,8 @@ Approximate patterns from the internal runbook's attention pass; calibrate thres
   (always take the lock); clock/power state after an idle period (warm up).
 
 Error signatures: errors two orders of magnitude above the dtype tolerance mean a structural bug (wrong lane
-or tile); order-1 relative error means a missing term (internal runbook, empirical case studies).
+or tile); order-1 relative error means a missing term (rocKE `platform/dsl_docs/optimization/optimization_runbook.md` §17.3;
+rocKE `platform/dsl_docs/optimization/utilities/skills/empirical-case-studies.md`).
 
 ## 11. Stop reasons
 

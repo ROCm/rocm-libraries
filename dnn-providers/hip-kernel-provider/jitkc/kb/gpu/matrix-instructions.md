@@ -2,8 +2,8 @@
 
 A convenience index of AMD matrix instructions, sourced from public XML
 instruction and encoding records. The paired WMMA scale-load entries are sourced
-separately from pinned LLVM definitions. The tables are not exhaustive. Sources: an internal matrix-instruction
-summary (internal prior art); in
+separately from pinned LLVM definitions. The tables are not exhaustive. Sources: rocKE's matrix-instruction
+summary (`platform/dsl_docs/reference/matrix_instructions_summary.md`); in
 jitKC every instruction here is reachable through `jitkc.intrinsic` with its LLVM intrinsic name.
 
 ## Contents

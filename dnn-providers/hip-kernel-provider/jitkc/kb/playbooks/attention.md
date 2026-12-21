@@ -7,8 +7,8 @@ target's `gpu/` page alongside. Kernels and their journal live in the attention 
 Every lever states its mechanism, when it helps, when it hurts, and its evidence. Evidence is tagged with the
 architecture and shape set it came from; "(one arch)" or "(one shape set)" marks evidence that has not been
 repeated elsewhere. "(older LLVM)" marks numbers measured on a compiler older than the current one: re-measure
-before relying on them. Sources: internal attention runbooks and kernels for gfx942, gfx950 and gfx1151 (internal
-prior art), named in words.
+before relying on them. Sources: rocKE's attention kernels and their documents for gfx942, gfx950 and gfx1151
+(`library/builders/gfx*/attention/` and `library/builders/common/attention_3d_decode/` in rocKE), named in words.
 
 ## 1. Shared method and levers
 
@@ -199,7 +199,8 @@ differences between the two follow from that list.
   keep the default when it fits, so the next decode step hits (`gpu/cdna-common.md`).
 - **Grid.** One workgroup per sequence for all-decode batches: a grid sized for prefill leaves empty
   workgroups and, at one query per q-block, put all useful work on even IDs and so on half the XCDs.
-- **Evidence.** gfx950 and gfx942 decode split rule and 3-D decode case study (internal attention runbooks); 3-D vs 3-D ≈1.20x over
+- **Evidence.** gfx950 and gfx942 decode split rule and 3-D decode case study (rocKE `library/builders/common/attention_3d_decode/CASE_STUDY.md`,
+gfx950 `ALGORITHM.md` §5-6); 3-D vs 3-D ≈1.20x over
   another compiler's split-KV kernel on gfx950 (one arch).
 
 ### 2.8 Fold GQA heads into one workgroup
