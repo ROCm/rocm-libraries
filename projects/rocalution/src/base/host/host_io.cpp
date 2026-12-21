@@ -35,6 +35,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -469,7 +470,10 @@ namespace rocalution
         std::vector<int> tmp(nrow + 1);
 
         // Read 32 bit integers
-        in.read((char*)tmp.data(), sizeof(int) * (nrow + 1));
+        if(!in.read(reinterpret_cast<char*>(tmp.data()), sizeof(int) * (nrow + 1)))
+        {
+            return;
+        }
 
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1024)
@@ -491,6 +495,16 @@ namespace rocalution
     {
         // We can directly read into array
         in.read((char*)ptr, sizeof(int64_t) * (nrow + 1));
+    }
+
+    // Keep ownership until all reads and any temporary conversions have succeeded.
+    template <typename T>
+    static auto allocate_csr_buffer(int64_t count)
+    {
+        T* data = nullptr;
+        allocate_host(count, &data);
+        auto deleter = [](T* p) { free_host(&p); };
+        return std::unique_ptr<T[], decltype(deleter)>(data, deleter);
     }
 
     template <typename ValueType, typename IndexType, typename PointerType>
@@ -522,90 +536,77 @@ namespace rocalution
 
         // rocALUTION version
         int version;
-        in.read((char*)&version, sizeof(int));
-
-        // Read sizes
-
-        // We need backward compatibility
-        if(version < 30000)
+        if(!in.read(reinterpret_cast<char*>(&version), sizeof(version)))
         {
-            // 32 bit backward compatibility sizes
-            int nrow32;
-            int ncol32;
-            int nnz32;
+            LOG_INFO("ReadFileCSR: missing file version");
+            return false;
+        }
 
-            // Read sizes
-            in.read((char*)&nrow32, sizeof(int));
-            in.read((char*)&ncol32, sizeof(int));
-            in.read((char*)&nnz32, sizeof(int));
-
-            // Convert to 64 bit
-            nrow = static_cast<int64_t>(nrow32);
-            ncol = static_cast<int64_t>(ncol32);
-            nnz  = static_cast<int64_t>(nnz32);
-
-            // Always read 32 bit row pointers
-            int* ptr32 = NULL;
-
-            // Allocate for row pointers
-            allocate_host(nrow32 + 1, &ptr32);
-            allocate_host(nrow + 1, ptr);
-
-            // Read row pointers in 32bit
-            in.read((char*)ptr32, (nrow32 + 1) * sizeof(int));
-
-            // Convert to actual precision
-            for(int i = 0; i < nrow32 + 1; ++i)
+        // Files written before 3.0 store both sizes and row offsets as 32-bit integers.
+        const bool legacy = version < 30000;
+        if(legacy)
+        {
+            int sizes[3];
+            if(!in.read(reinterpret_cast<char*>(sizes), sizeof(sizes)))
             {
-                (*ptr)[i] = ptr32[i];
+                LOG_INFO("ReadFileCSR: incomplete matrix sizes");
+                return false;
             }
 
-            free_host(&ptr32);
+            nrow = sizes[0];
+            ncol = sizes[1];
+            nnz  = sizes[2];
         }
         else
         {
-            // Read sizes
             in.read((char*)&nrow, sizeof(int64_t));
             in.read((char*)&ncol, sizeof(int64_t));
             in.read((char*)&nnz, sizeof(int64_t));
-
-            // Allocate row pointer array
-            allocate_host(nrow + 1, ptr);
-
-            // Read data - precision is determined by nnz
-            if(nnz < std::numeric_limits<int>::max())
-            {
-                read_csr_row_ptr_32(in, nrow, *ptr);
-            }
-            else
-            {
-                read_csr_row_ptr_64(in, nrow, *ptr);
-            }
         }
 
-        //        if(version != __ROCALUTION_VER)
-        //        {
-        //            LOG_INFO("ReadFileCSR: file version mismatch");
-        //            return false;
-        //        }
+        // Local CSR operations must be able to represent nrow + 1, including the sentinel.
+        if(!in || nrow < 0 || nrow >= std::numeric_limits<int>::max() || ncol < 0
+           || ncol > std::numeric_limits<int>::max() || nnz < 0
+           || (nnz > 0 && (nrow == 0 || ncol == 0)))
+        {
+            LOG_INFO("ReadFileCSR: invalid matrix sizes");
+            return false;
+        }
 
-        // Allocate arrays
-        allocate_host(nnz, col);
-        allocate_host(nnz, val);
+        auto offsets = allocate_csr_buffer<PointerType>(nrow + 1);
+        if(binary_csr_uses_32_bit_offsets(nnz))
+        {
+            read_csr_row_ptr_32(in, nrow, offsets.get());
+        }
+        else
+        {
+            read_csr_row_ptr_64(in, nrow, offsets.get());
+        }
 
-        // Read in columns and values
-        in.read((char*)*col, nnz * sizeof(int));
-        read_csr_values(in, nnz, *val);
+        if(!in)
+        {
+            LOG_INFO("ReadFileCSR: incomplete row offsets");
+            return false;
+        }
 
-        // Check ifstream status
+        auto columns = allocate_csr_buffer<IndexType>(nnz);
+        if(!in.read(reinterpret_cast<char*>(columns.get()), nnz * sizeof(int)))
+        {
+            LOG_INFO("ReadFileCSR: incomplete column indices");
+            return false;
+        }
+
+        auto values = allocate_csr_buffer<ValueType>(nnz);
+        read_csr_values(in, nnz, values.get());
         if(!in)
         {
             LOG_INFO("ReadFileCSR: invalid matrix data");
             return false;
         }
 
-        in.close();
-
+        *ptr = offsets.release();
+        *col = columns.release();
+        *val = values.release();
         return true;
     }
 
@@ -3592,7 +3593,7 @@ namespace rocalution
         out.write((char*)&nnz, sizeof(int64_t));
 
         // Write row pointer data, depending on nnz
-        if(nnz <= std::numeric_limits<int>::max())
+        if(binary_csr_uses_32_bit_offsets(nnz))
         {
             write_csr_row_ptr_32(out, nrow, ptr);
         }
