@@ -11,7 +11,6 @@ jitkc {compile|check|enumerate|schema|key|bir} <descriptor.jitkcd.json> [--targe
      [--std-dir DIR] [--module-path DIR]... [--debug-lines]
 jitkc hipdnn <descriptor.jitkcd.json> -o DIR [--arch gfx950,gfx1151] [--aot] [--depfile F] [--cache DIR]
      [--aot-select all|defaults] [--artifact-fields|--no-artifact-fields] [--manifest F] [--verify|--verify-only]
-     [--emit-knobs]
 ```
 
 Every command except a successful `bir` prints one JSON object on standard output, with `"ok": true` or `false`. On failure it also
@@ -267,15 +266,8 @@ build/jitkc hipdnn tests/kernels/rownorm/rownorm.jitkcd.json -o out/rownorm-jit 
 ```
 
 - Each UKD has `"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json"}` and its knob vector as
-  metadata. hipDNN compiles it when a plan is built.
-- `--emit-knobs` (off by default) also writes each JIT UKD's full knob vector into its kernel source. hipDNN's
-  plugin SDK (1.3.0) has no `knobs` key on a `jitkc` source and refuses this output; it is for hosts that read
-  the key:
-  `"kernel_source": {"kind": "jitkc", "descriptor": "rownorm.jitkcd.json", "knobs": {"block": 64, "dtype": "f16",
-  "vec": 1}}`. Such a host compiles that vector, not the metadata, so the metadata may hold only the KMD fields:
-  knobs that `metadata_knobs` leaves out are still compiled at their shipped values, not their defaults. It
-  applies to the JIT UKDs of `--aot` too; prebuilt (`hsaco`) UKDs never carry `knobs`. Without the flag the
-  output is unchanged.
+  metadata. hipDNN compiles it when a plan is built. The source has no other key: hipDNN's plugin SDK (1.3.0)
+  refuses any other, `knobs` included, so knobs that `metadata_knobs` leaves out compile at their defaults.
 - `--arch` lists the targets; a vector ships when it is valid on at least one of them. An unknown target is an
   error. The KDP's `arch` lists the targets with a shipped vector, a generic target by its own name
   (`["gfx942", "gfx11-generic"]`): a host compiles each entry for the target that admits its device, so a
@@ -359,8 +351,8 @@ Make-style dependency file: the descriptor, the kernel file, any catalog, and ev
 5. When a UKD uses the bundle, the descriptor, the kernel file and every module are bundled, and every module
    `digests.json` lists is present. A kernel whose imports cannot be resolved fails this check.
 6. No two UKDs of one KDP carry the same metadata tuple over `<kernel>.kmd.json`'s fields (as above).
-7. A JIT UKD's `kernel_source.knobs`, when present, names every knob of the descriptor and no other, with values
-   the descriptor accepts, and each metadata field that is also a knob has the same value.
+7. A JIT UKD's `kernel_source` is exactly `{"kind": "jitkc", "descriptor": <the bundled descriptor>}`: the plugin
+   SDK refuses any other key.
 
 The report lists every failure under `failures`. `--verify` checks before the manifest is written: when a check
 fails, no manifest is left (an earlier run's is removed), so the next build reruns the step.

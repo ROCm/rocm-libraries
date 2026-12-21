@@ -32,9 +32,6 @@
 //                   -o (default <dir>/<name>.manifest.json); --depfile writes a Make depfile for it.
 //                   --verify checks the output after writing it; --verify-only checks without compiling.
 //                   See docs/cli.md.
-//                --emit-knobs: every JIT UKD also carries its full knob vector in kernel_source.knobs, so
-//                   the provider compiles it even when hipdnn.metadata_knobs leaves knobs out of the metadata.
-//                   Off by default; AOT (hsaco) UKDs never carry it.
 //   --cache DIR (compile, hipdnn --aot): a disk cache of code object + metadata by content key
 //                (jitkcCompileKey), a jitkc convenience; the C API has no disk cache.
 //   --walk-budget N (enumerate, hipdnn): the visited-node budget of the knob-space walk (default
@@ -114,7 +111,6 @@ struct Args
     bool artifactFieldsGiven = false;
     bool verify = false; // hipdnn --verify: check the AOT output after writing it
     bool verifyOnly = false; // hipdnn --verify-only: check an existing AOT output, compile nothing
-    bool emitKnobs = false; // hipdnn: JIT UKDs carry kernel_source.knobs (the full knob vector)
     std::vector<std::string> knobs;
     std::string stdDir;
     std::vector<std::string> modulePaths;
@@ -142,7 +138,6 @@ int usage()
         "[--depfile F] [--cache DIR]\n"
         "            [--aot-select all|defaults] [--artifact-fields|--no-artifact-fields] "
         "[--manifest F] [--verify|--verify-only]\n"
-        "            [--emit-knobs]\n"
         "       every command: [--memory-cap-mb N] (default JITKC_MEMORY_CAP_MB, else 16384; 0: "
         "none)\n"
         "            [--input-limits kind=bytes,...] (as JITKC_INPUT_LIMITS)\n"
@@ -651,68 +646,6 @@ struct AotLayout
     bool artifactFields = true;
 };
 
-// A JIT UKD's kernel_source.knobs, when present: it must name every knob of descriptor `k` and nothing else,
-// with values that fit the descriptor, and agree with each metadata field that is also a knob. Returns one
-// line per failure.
-std::vector<std::string>
-    jitKnobProblems(const jitkcKernel_t* k, const std::string& where, const json& ukd)
-{
-    std::vector<std::string> bad;
-    const json ks = ukd.value("kernel_source", json::object());
-    const auto it = ks.find("knobs");
-    if(it == ks.end())
-    {
-        return bad;
-    }
-    const json& knobs = *it;
-    if(!knobs.is_object())
-    {
-        bad.push_back(where + ": kernel_source.knobs is not an object");
-        return bad;
-    }
-    const json schema = json::parse(jitkcKernelSchemaJson(k));
-    std::set<std::string> declared;
-    for(const json& kj : schema.value("knobs", json::array()))
-    {
-        declared.insert(kj.at("name").get<std::string>());
-    }
-    std::set<std::string> named;
-    for(auto kv = knobs.begin(); kv != knobs.end(); ++kv)
-    {
-        named.insert(kv.key());
-    }
-    if(named != declared)
-    {
-        bad.push_back(cat({where,
-                           ": kernel_source.knobs ",
-                           knobs.dump(),
-                           " is not the descriptor's full knob vector ",
-                           json(declared).dump()}));
-    }
-    else if(!knobsOf(k, knobs))
-    {
-        bad.push_back(
-            cat({where, ": kernel_source.knobs ", knobs.dump(), " do not fit the descriptor"}));
-    }
-    const json meta = ukd.value("metadata", json::object());
-    for(auto field = meta.begin(); field != meta.end(); ++field)
-    {
-        if(knobs.contains(field.key()) && knobs.at(field.key()) != field.value())
-        {
-            bad.push_back(cat({where,
-                               ": metadata ",
-                               field.key(),
-                               "=",
-                               field.value().dump(),
-                               " disagrees with kernel_source.knobs ",
-                               field.key(),
-                               "=",
-                               knobs.at(field.key()).dump()}));
-        }
-    }
-    return bad;
-}
-
 // The drift checks over an AOT output directory, everything read from disk except the object digests when
 // `objectDigests` is given (--verify runs before the manifest is written); null reads the manifest's
 // `objects`. Returns one line per failure:
@@ -726,7 +659,8 @@ std::vector<std::string>
 //   (e) when a UKD references the bundle: the descriptor, the kernel file and every imported module are
 //       bundled, and every module digests.json lists is present;
 //   (f) no two UKDs of one KDP carry the same metadata tuple (duplicateTuples), over `<kernel>.kmd.json`;
-//   (g) a JIT UKD's kernel_source.knobs, when present, is the full knob vector (jitKnobProblems).
+//   (g) a JIT UKD's kernel_source is exactly {"kind": "jitkc", "descriptor": <the bundled descriptor>}: the
+//       plugin SDK refuses any other key (a `knobs` key among them).
 std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                                    const jitkcKernel_t* source,
                                    const AotLayout& l,
@@ -1001,15 +935,11 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
             {
                 const json ks = ukd.value("kernel_source", json::object());
                 const std::string where = l.name + ".kdp.json " + ukd.value("name", std::string());
-                if(ks.value("kind", "") != "jitkc" || ks.value("descriptor", "") != l.descFile)
+                if(ks != json{{"kind", "jitkc"}, {"descriptor", l.descFile}}) // (g)
                 {
                     bad.push_back(where
                                   + R"(: kernel_source is not {"kind": "jitkc", "descriptor": ")"
                                   + l.descFile + "\"}");
-                }
-                for(std::string& line : jitKnobProblems(keyKernel, where, ukd)) // (g)
-                {
-                    bad.push_back(std::move(line));
                 }
                 referencesBundle = true;
             }
@@ -1508,9 +1438,8 @@ int runHipdnn(const Args& a,
     }
     // KMD: one field per metadata knob (hipdnn.metadata_knobs, default every knob). Knobs left out of the
     // metadata are still compile inputs: an AOT code object is compiled from the full vector, so a catalog
-    // can mirror another producer's KMD exactly. A JIT UKD carries its full vector in kernel_source.knobs
-    // with --emit-knobs; without it the UKD carries only its metadata, and the provider compiles the knobs
-    // left out at their defaults.
+    // can mirror another producer's KMD exactly. A JIT UKD carries only its metadata, and the provider
+    // compiles the knobs left out at their defaults.
     std::vector<std::string> metaKnobs;
     if(hd.contains("metadata_knobs"))
     {
@@ -2014,25 +1943,14 @@ int runHipdnn(const Args& a,
         }
         return meta;
     };
-    std::vector<std::string> allKnobs;
-    for(const json& kj : schema["knobs"])
-    {
-        allKnobs.push_back(kj["name"].get<std::string>());
-    }
-    // A JIT UKD: the provider compiles the bundled descriptor with its metadata as the knob vector, or with
-    // kernel_source.knobs (the full vector, --emit-knobs) when the UKD carries it.
+    // A JIT UKD: the provider compiles the bundled descriptor with its metadata as the knob vector.
     const auto jitUkd = [&](const Variant& v, const std::string& id) {
-        json ukd = {{"version", "1.0"},
+        return json{{"version", "1.0"},
                     {"id", id},
                     {"name", v.name},
                     {"kernel_source", {{"kind", "jitkc"}, {"descriptor", descFile}}},
                     {"metadata", metaOf(v)},
                     {"priority", v.priority}};
-        if(a.emitKnobs)
-        {
-            ukd["kernel_source"]["knobs"] = valuesOf(v, allKnobs);
-        }
-        return ukd;
     };
     const auto kdpOf = [&](const std::string& id, const std::string& kdpName, json ukds) {
         return json{{"version", "1.0"},
@@ -2886,10 +2804,6 @@ int runCli(int argc, char** argv)
         else if(s == "--verify-only")
         {
             a.verifyOnly = true;
-        }
-        else if(s == "--emit-knobs")
-        {
-            a.emitKnobs = true;
         }
         else if(s == "--input-limits")
         {

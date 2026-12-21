@@ -27,8 +27,7 @@ names a jitKC descriptor, relative to the descriptor pack (KDP) that lists the U
 ```
 
 The UKD's metadata **is** the knob vector. hipDNN's plugin SDK (1.3.0) gives a `jitkc` source no `knobs` key and
-refuses one as unknown, so `jitkc hipdnn --emit-knobs` output, which writes `kernel_source.knobs`, does not load in
-hipDNN. The provider compiles:
+refuses one as unknown; knob choice at run time (L3) is later work. The provider compiles:
 
 1. the full knob vector in `jitkc_artifact`, for a prebuilt UKD (below);
 2. otherwise the UKD's metadata without the `jitkc_*` fields. Fields the descriptor does not declare as knobs

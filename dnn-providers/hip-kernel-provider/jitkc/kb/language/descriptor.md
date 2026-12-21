@@ -184,11 +184,9 @@ descriptor: each ships as its own bundle in `<out>/jitkc_aux/<name>/` and every 
 auxiliary's name, the descriptor and kernel file names, module paths) must be portable: not a Windows device name
 (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-9, LPT0-9, COM/LPT with a superscript 1-3; any case, with or without an
 extension), not ending in a dot or space, without `<>:"|?*/\` or control characters, and not differing from another
-output path only in case; otherwise it fails before writing (docs/cli.md). By default a JIT UKD's `kernel_source` has only `kind` and `descriptor`, its metadata
-is its knob vector, and a JIT provider compiles knobs left out of `metadata_knobs` at their defaults. With
-`jitkc hipdnn --emit-knobs` (opt-in) every JIT UKD also carries its full knob vector in `kernel_source.knobs`, and the
-provider compiles that vector instead of the metadata; the metadata may then hold only the KMD fields, for example
-another producer's variant fields. AOT (`hsaco`) UKDs never carry `knobs`. The symbols name native escape-hatch
+output path only in case; otherwise it fails before writing (docs/cli.md). A JIT UKD's `kernel_source` has only `kind` and `descriptor` (the plugin SDK
+refuses any other key), its metadata is its knob vector, and a JIT provider compiles knobs left out of
+`metadata_knobs` at their defaults. The symbols name native escape-hatch
 functions in the provider until declarative graph matching exists.
 `engine` defaults to `jitkc:<name>`. One descriptor is one kernel and every code object holds one kernel: an
 operation with several launches (split-KV decode + merge, RMSNorm-bwd partial + reduce) has one descriptor per launch,

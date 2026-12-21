@@ -549,7 +549,7 @@ so the IDs below have gaps.
 | D49 | A compile failure at plan build is accepted as a failure: the UKD declines and the failure is remembered for the process (§3.1); a transient-failure retry is future work | A bad candidate must not fail the plan or be recompiled per match |
 | D62 | The landing ships one engine, `jitkc:rmsnorm`, at L1 and L2 with fused graphs compiled at plan build; L3 is later (§1) | One real engine proves adapter, staging, ranking and lanes end to end |
 | D63 | Landing gate: test coverage with oracles, green superbuild CI, green GPU runs of the test kernels and of `jitkc:rmsnorm` on gfx942, gfx950 and gfx1151, flag-OFF quick tests, reviews (§7) | The landing ships one engine, so its tests join the gate |
-| D64 | J1: the plugin SDK accepts the `jitkc` kind in every build, with no `knobs` field; SDK 1.3.0 (§3.3) | An additive kind; flag-gating a header-only SDK would split one SDK version into two; the knobs are the UKD metadata |
+| D64 | J1: the plugin SDK accepts the `jitkc` kind in every build, with no `knobs` field, and `jitkc hipdnn` writes none; SDK 1.3.0 (§3.3) | An additive kind; flag-gating a header-only SDK would split one SDK version into two; the knobs are the UKD metadata |
 | D65 | Rules A, B and C: jitKC references nothing in HKP; HKP uses jitKC only as a package; HKP's changes are minimal (§3.2) | jitKC can move out of HKP with no change inside `jitkc/` |
 | D66 | One gate and one CMake module; outside the gate only J1 and the lane-registrar hook (§3.3) | A leak outside the gate fails a check |
 | D67 | Fallback order rows and a jitKC-only interim instance ranking, specific before generic, until UHD models replace them (§3.1, §3.4) | Hash order otherwise; a specific entry was written for the problem |
@@ -589,7 +589,7 @@ Later phases, each with its own gate, are in the plan under "Longer term".
 | 3e | Pack-extension seam: `engineOrderRules()`, order rules declared by engine packs, lane registration through the seam | Removes the remaining `#ifdef` blocks; jitKC engines declare their own order rules |
 | 3f | Packer extra roots | Optional: generated catalogs join the product pack, visible to the probe and census |
 | 3g | Packer kind registry with an opt-in `--enable-kind jitkc` | Optional: the packer knows the `jitkc` kind with a flag-OFF command line identical to develop's |
-| 3h | Plugin SDK extras: provider-declared adaptable kinds; a `knobs` field only if a producer needs one | A flag-OFF HKP drops `jitkc` UKDs at load |
+| 3h | Plugin SDK extras: provider-declared adaptable kinds; a `knobs` field when L3 (run-time knob choice) needs one | A flag-OFF HKP drops `jitkc` UKDs at load |
 | 3i | Flag-OFF equivalence job (configure, build and package diff against `develop`) | N8 checked by CI; the isolation lint is in the landing |
 | 3j | (in the landing: the TheRock `enable_jitkc` input and `hkp_jitkc_register_lanes()`) | - |
 | 3k | Per-launch grid and a split of module load from kernel lookup (HKP `compilation/`) | Conv engines |
