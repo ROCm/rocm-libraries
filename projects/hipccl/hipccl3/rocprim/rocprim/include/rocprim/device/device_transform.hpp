@@ -26,6 +26,7 @@
 #include "../detail/various.hpp"
 #include "../iterator/constant_iterator.hpp"
 #include "../iterator/zip_iterator.hpp"
+#include "../type_traits.hpp"
 #include "../types/tuple.hpp"
 
 #include "config_types.hpp"
@@ -130,6 +131,20 @@ inline hipError_t transform_impl(InputIterator     input,
 
     return hipSuccess;
 }
+
+// The predicated overloads of transform take (predicate, transform_op) where the other
+// overloads take (transform_op, stream). Without a constraint, a stream passed as 0,
+// nullptr or hipStreamDefault (an int) deduces transform_op as that type. That exact
+// match beats the conversion to hipStream_t that the other overloads need, so the call
+// goes to the predicated overload and fails to compile. Enable the predicated overloads
+// only when both function objects can be called on the input values, the same way the
+// kernel calls them. The predicate is checked first, so a binary transform call, which
+// passes its size in that position, is rejected before transform_op is instantiated.
+template<class Predicate, class TransformOp, class... InputTypes>
+using enable_if_predicated_transform_t
+    = std::enable_if_t<std::conjunction_v<::rocprim::is_invocable<Predicate&, InputTypes&...>,
+                                          ::rocprim::is_invocable<TransformOp&, InputTypes&...>>,
+                       hipError_t>;
 
 } // namespace detail
 
@@ -287,13 +302,17 @@ template<class Config = default_config,
          class OutputIterator,
          class Predicate,
          class UnaryFunction>
-inline hipError_t transform(InputIterator     input,
-                            OutputIterator    output,
-                            const size_t      size,
-                            Predicate         predicate,
-                            UnaryFunction     transform_op,
-                            const hipStream_t stream            = 0,
-                            bool              debug_synchronous = false)
+inline auto transform(InputIterator     input,
+                      OutputIterator    output,
+                      const size_t      size,
+                      Predicate         predicate,
+                      UnaryFunction     transform_op,
+                      const hipStream_t stream            = 0,
+                      bool              debug_synchronous = false)
+    -> detail::enable_if_predicated_transform_t<
+        Predicate,
+        UnaryFunction,
+        typename std::iterator_traits<InputIterator>::value_type>
 {
     constexpr bool is_pointer
         = std::is_pointer<InputIterator>::value && std::is_pointer<OutputIterator>::value;
@@ -537,13 +556,17 @@ template<class Config = default_config,
          class OutputIterator,
          class Predicate,
          class TransformOp>
-inline hipError_t transform(rocprim::tuple<InputIterators...> input_iters,
-                            OutputIterator                    output,
-                            const size_t                      size,
-                            Predicate                         predicate,
-                            TransformOp                       transform_op,
-                            const hipStream_t                 stream            = 0,
-                            bool                              debug_synchronous = false)
+inline auto transform(rocprim::tuple<InputIterators...> input_iters,
+                      OutputIterator                    output,
+                      const size_t                      size,
+                      Predicate                         predicate,
+                      TransformOp                       transform_op,
+                      const hipStream_t                 stream            = 0,
+                      bool                              debug_synchronous = false)
+    -> detail::enable_if_predicated_transform_t<
+        Predicate,
+        TransformOp,
+        typename std::iterator_traits<InputIterators>::value_type...>
 {
     return transform<Config>(
         ::rocprim::make_zip_iterator(input_iters),
