@@ -157,6 +157,44 @@ def test_cacheline_images_follow_double_buffered_lds(gp_gfx950, gfx950_iim, asse
         assert starts["B"] - starts["A"] == 64 * 384
 
 
+def _mainLoopEvents(src):
+    """The main loop as a string of events: R ds_read, L an A or B tile
+    load, V a vmcnt wait, S s_barrier."""
+    loop = src.split("label_LoopBeginL:")[1].split("s_cbranch_scc0 label_LoopBeginL")[0]
+    patterns = [("R", r"ds_read"), ("L", r"buffer_load_dwordx4 .*s\[sgprSrd[AB]:"),
+                ("V", r"s_waitcnt vmcnt"), ("S", r"s_barrier")]
+    return "".join(next((e for e, p in patterns if re.match(p, l)), "")
+                   for l in (l.strip() for l in loop.splitlines()))
+
+
+@pytest.mark.parametrize("problem", [{}, _STA], ids=["cachelines", "cachelines_ring"])
+def test_cacheline_and_ring_loads_issue_among_reads(gp_gfx950, gfx950_iim, assembler, problem):
+    # A slot's tile loads that overwrite nothing it reads issue among its
+    # reads; the rest wait for the reads behind a barrier.
+    src = emit(gfx950_iim, assembler, problem=problem, **_DU512_MT64x64)
+    events = _mainLoopEvents(src)
+    assert re.search(r"VSR+L+R", events), events
+    assert re.search(r"SR+L[RL]*SL", events), events
+    # B's cacheline-image loads past row 0 add the row offset to the address
+    # VGPR rather than taking it in soffset.
+    lastWrite = {}
+    baseVgprs, rowVgprs = set(), set()
+    for l in src.splitlines():
+        m = re.match(r"\s*buffer_load_dwordx4 v(\d+), s\[sgprSrdB:sgprSrdB\+3\], (\S+) offen", l)
+        if m:
+            vaddr, soffset = m.groups()
+            assert soffset == "0", l
+            add = re.match(r"v_add_u32 v%s, s\d+, v(\d+)" % vaddr, lastWrite.get(vaddr, ""))
+            (rowVgprs if add else baseVgprs).add(vaddr)
+            if add:
+                baseVgprs.add(add.group(1))
+            continue
+        m = re.match(r"\s*(v_\w+|ds_read\w*) v(\d+),", l)
+        if m:
+            lastWrite[m.group(2)] = l.strip()
+    assert rowVgprs and len(baseVgprs) == 1, (baseVgprs, rowVgprs)
+
+
 @pytest.mark.parametrize("pgr", [0, 2])
 @pytest.mark.parametrize("problem", [{}, _STA], ids=["canonical", "STA"])
 def test_depth_u_512_keeps_k_step_images_off_pgr1(gp_gfx950, gfx950_iim, assembler, problem, pgr):

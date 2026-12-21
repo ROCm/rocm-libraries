@@ -30,12 +30,14 @@ class _SlotPlacer:
       - preferences: (placer, pos, inst) -> bool — like validators, but
         dropped when no slot satisfies them
       - adjusters:  (placer, limit, inst) -> limit — shift search start
+      - reverseAdjusters: like adjusters, for a reverse walk
       - onPlace:    (placer, pos, inst) -> None — update rule state after placement
     """
 
     def __init__(self, intervals: int, numModules: int,
                  pathOrders: List[List[int]],
                  validators=None, adjusters=None, onPlace=None,
+                 reverseAdjusters=None,
                  slotsPerInterval: int = 2,
                  maxPerSlot: int = 2,
                  dataDsReadCap: Optional[Tuple[int, int]] = None,
@@ -56,6 +58,9 @@ class _SlotPlacer:
         self._validators = validators or []
         self._preferences = preferences or []
         self._adjusters = adjusters or []
+        self._reverseAdjusters = reverseAdjusters or []
+        # Set by placePath for the path being walked (see there).
+        self.pathOrderOnly = False
         self._onPlace = onPlace
         self.denseToFit = False
         # (first, last) slot every search and forced placement stays within.
@@ -85,12 +90,14 @@ class _SlotPlacer:
             for item in self._placed[slot]
         )
 
-    def adjustLimit(self, limit: int, inst) -> int:
-        for adj in self._adjusters:
+    def adjustLimit(self, limit: int, inst, reverse: bool = False) -> int:
+        for adj in (self._reverseAdjusters if reverse else self._adjusters):
             limit = adj(self, limit, inst)
         return limit
 
     def bounds(self, mid: int) -> Tuple[int, int]:
+        if self.pathOrderOnly:
+            return 0, self.totalSlots - 1
         lo = 0
         pred = self._prevInPath[mid]
         if 0 <= pred < self._n and self._lastPos[pred] is not None:
@@ -225,21 +232,24 @@ class _SlotPlacer:
 
     def placePath(self, pathInsts: List[Tuple[int, object]], reverse: bool = False,
                   multiDU: bool = False, startLimit: Optional[int] = None,
-                  atomicDtl: bool = False):
+                  atomicDtl: bool = False, pathOrderOnly: bool = False):
         """Place a sequence of (moduleId, instruction) items into slots.
 
-        Walks pathInsts in order, applying adjusters (forward only) and
-        finding valid slots. When no empty slot is found, force-places at
-        the closest valid position respecting dependencies (allowing >2
-        items per slot).
+        Walks pathInsts in order, applying adjusters (reverseAdjusters on a
+        reverse walk) and finding valid slots. When no empty slot is found,
+        force-places at the closest valid position respecting dependencies
+        (allowing >2 items per slot).
 
         When multiDU is True, wait_gr immediately followed by barrier is
         placed as an atomic pair in the same slot so other paths cannot
         insert m0 setup between them.
 
-        The extra arguments are the dual-period half-disjoint phase placer.
-        Default calls keep the original walk.
+        startLimit and atomicDtl select the dual-period half-disjoint phase
+        placer.  pathOrderOnly, for a reverse walk of a path interleaved
+        across its modules, makes the walk's own ordering the only constraint.
         """
+        assert not pathOrderOnly or (reverse and not multiDU)
+        self.pathOrderOnly = pathOrderOnly
         phase = startLimit is not None or atomicDtl
         limit = (self.totalSlots - 1) if reverse else 0
         if phase and not reverse and not multiDU:
@@ -271,13 +281,13 @@ class _SlotPlacer:
         if not multiDU:
             for item in pathInsts:
                 mid, inst = item
-                if not reverse:
-                    limit = self.adjustLimit(limit, inst)
+                limit = self.adjustLimit(limit, inst, reverse)
                 pos = self.findSlot(mid, inst, limit, reverse=reverse)
                 if pos is None:
                     pos = self._forceSlot(mid, limit, reverse)
                 self.place(pos, item, reverse=reverse)
                 limit = (pos - 1) if reverse else (pos + 1)
+            self.pathOrderOnly = False
             return
 
         idx = 0
@@ -477,6 +487,9 @@ class _SchedulingRules:
         self.bufLoadIdx = 0
         self.bufLoadMaxSlot = 0
         self.numBufLoads = 0
+        self.reverseBufLoadStride = 0
+        self.reverseBufLoadIdx = 0
+        self.reverseBufLoadCount = 0
 
     # ── Validators: (placer, pos, inst) -> bool ──
 
@@ -485,8 +498,11 @@ class _SchedulingRules:
 
         The legacy pair keeps the other slot free of ds_reads. The MXFP8
         budget is two, or three when denseToFit is set. SA and SB count.
+        A split slot's interleaved path (_interleaveReadsAndLoads) is not
+        capped, so its reads end early enough to leave the slot's gated
+        loads room.
         """
-        if not _isDsRead(inst):
+        if not _isDsRead(inst) or placer.pathOrderOnly:
             return True
         explicit = placer.dataDsReadCap
         if explicit is None:
@@ -646,6 +662,22 @@ class _SchedulingRules:
                         + self.bufLoadIdx * stride)
         self.bufLoadIdx += 1
         return limit
+
+    def spreadBufferLoadsReverse(self, placer, limit, inst):
+        """Spread a reverse path's buffer_loads back from the region's end:
+        the n-th placed may sit no later than n strides before it."""
+        if not _isBufferLoad(inst) or self.reverseBufLoadStride <= 0:
+            return limit
+        limit = min(limit, placer.totalSlots - 1
+                    - self.reverseBufLoadIdx * self.reverseBufLoadStride)
+        self.reverseBufLoadIdx += 1
+        return max(limit, 0)
+
+    def setupBufLoadSpreadingReverse(self, placer, pathInsts):
+        """Spread an interleaved reverse path's buffer_loads, among its reads
+        or after them, evenly over the whole region."""
+        self.reverseBufLoadCount = sum(1 for _, inst in pathInsts if _isBufferLoad(inst))
+        self.reverseBufLoadStride = max(1, placer.totalSlots // self.reverseBufLoadCount)
 
     # ── Placement hook: (placer, pos, inst) -> None ──
 
@@ -1977,6 +2009,43 @@ def _scheduleHalfDisjointHalf(
     return scheduled
 
 
+def _interleaveReadsAndLoads(pathInsts):
+    """Interleave a split slot's ds_reads with its early buffer_loads
+    (LogicalScheduler._markIssueEarly).
+
+    The section runs from the first ds_read to the next waitcnt.  Each load
+    with the setup before it forms a unit; the units are spread evenly over
+    the reads and both keep their own order, so wait counts hold.  What
+    follows the last load stays at the end.  Returns None if the section has
+    fewer than two units or a ds_read inside one, whose order against the
+    other reads the spreading would not keep.
+    """
+    insts = [inst for _, inst in pathInsts]
+    start = next((i for i, x in enumerate(insts) if _isDsRead(x)), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start, len(insts)) if _isWaitCnt(insts[i])), len(insts))
+    reads, units, unit = [], [], []
+    for item in pathInsts[start:end]:
+        if _isDsRead(item[1]) and not unit:
+            reads.append(item)
+            continue
+        unit.append(item)
+        if _isBufferLoad(item[1]):
+            if any(_isDsRead(x) for _, x in unit):
+                return None
+            units.append(unit)
+            unit = []
+    if len(units) < 2:
+        return None
+    # Unit u goes after read floor(u * len(reads) / len(units)).
+    after = [[] for _ in reads]
+    for u, unitItems in enumerate(units):
+        after[u * len(reads) // len(units)].extend(unitItems)
+    section = [item for r, tail in zip(reads, after) for item in [r] + tail]
+    return pathInsts[:start] + section + unit + pathInsts[end:]
+
+
 def extractPathsFromBeforeDeps(emittedModules) -> Tuple[int, List[List[int]], List[List[int]]]:
     """Extract non-MFMA dependency paths using only EmittedModule.before links.
 
@@ -2259,6 +2328,7 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
         len(mfmas) - 1, n, pathOrders,
         validators=base_validators,
         adjusters=base_adjusters,
+        reverseAdjusters=[rules.spreadBufferLoadsReverse],
         onPlace=rules.trackPlacement)
 
     for order, hasWaitGR in paths:
@@ -2267,9 +2337,19 @@ def instructionSchedule(emittedModules, multiDU: bool = False,
         reverse = (not multiDU) and hasWaitGR
         pathInsts = _flattenPath(order, emittedModules, reverse=reverse)
         rules.resetPath()
+        pathOrderOnly = False
+        grs = [emittedModules[mid].source for mid in order if emittedModules[mid].opType == "gr"]
         if not hasWaitGR:
             rules.setupBufLoadSpreading(placer, pathInsts, order)
-        placer.placePath(pathInsts, reverse=reverse, multiDU=multiDU)
+        elif reverse and any(gr.issueEarly for gr in grs):
+            # Split ring and cacheline-image slots (LogicalScheduler._markIssueEarly).
+            mixed = _interleaveReadsAndLoads(pathInsts[::-1])
+            if mixed is not None:
+                pathInsts = mixed[::-1]
+                rules.setupBufLoadSpreadingReverse(placer, pathInsts)
+                pathOrderOnly = True
+        placer.placePath(pathInsts, reverse=reverse, multiDU=multiDU,
+                         pathOrderOnly=pathOrderOnly)
         if multiDU and hasWaitGR:
             rules.setPostWaitGrDsReadFence(placer)
 
