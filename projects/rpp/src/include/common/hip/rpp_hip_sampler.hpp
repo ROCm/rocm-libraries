@@ -26,7 +26,7 @@ SOFTWARE.
  * @file rpp_hip_sampler.hpp
  * @brief HIP driver for inverse-mapped image transforms.
  *
- * Each thread maps one output pixel to its source coordinates and reuses the interpolation
+ * Each thread maps a horizontal group of output pixels and reuses the interpolation
  * samples' border indices across channels.
  */
 
@@ -37,33 +37,30 @@ SOFTWARE.
 
 #include "handle.hpp"
 #include "rpp_hip_pixel_io.hpp"
+#include "rpp_hip_schedule.hpp"
 #include "rpp_sampler_ops.hpp"
 
 namespace rpp {
 
-// Maps reading consecutive coordinate tables benefit from keeping a wave on one row.
 template <typename MakeMap>
-struct HipSamplerSchedule {
-    static constexpr int kBlockX = 16;
-    static constexpr int kBlockY = 16;
+struct HipSamplerSchedule : HipBlockShape<> {
+    static constexpr int kPixelsPerThread = 1;
 };
 
-// One thread per output pixel of one image. The taps are resolved once and read for every
-// channel; a tap the border sends to the constant reads black.
-template <typename Interp, BorderMode B, typename T, typename MakeMap>
-__global__ void sampler_hip_kernel(const T* __restrict__ src, HipPlaneSteps s, T* __restrict__ dst,
-                                   HipPlaneSteps d, int channels, const RpptROI* roi,
-                                   RpptRoiType roiType, MakeMap makeMap) {
+// Maps with contiguous coordinate storage can overload this for a complete group.
+// A partial group at the right edge always uses the scalar map.
+template <int P, typename Map>
+__device__ __forceinline__ void sampler_coordinates(const Map& map, int x, int y, float (&sx)[P],
+                                                    float (&sy)[P]) {
+#pragma unroll
+    for (int i = 0; i < P; ++i) map(x + i, y, sx[i], sy[i]);
+}
+
+// Resolve each tap once for all channels. Constant-border taps read black.
+template <typename Interp, BorderMode B, typename T>
+__device__ __forceinline__ void sample_pixel(const T* in, HipPlaneSteps s, T* out, uint channelStep,
+                                             int channels, RoiXywh r, float sx, float sy) {
     constexpr int K = Interp::kTaps;
-    const int x = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
-    const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
-    const int z = hipBlockIdx_z;
-    const int2 size = roi_size(roi, z, roiType);
-    if (x >= size.x || y >= size.y) return;
-    const int2 o = roi_origin(roi, z);
-    const RoiXywh r{o.x, o.y, size.x, size.y};
-    float sx, sy;
-    makeMap(z, r)(x, y, sx, sy);
     const AxisTaps<Interp, B, float> ax(sx, r.w), ay(sy, r.h);
     int ix[K], iy[K];
     for (int t = 0; t < K; t++) {
@@ -72,8 +69,6 @@ __global__ void sampler_hip_kernel(const T* __restrict__ src, HipPlaneSteps s, T
         ix[t] = cx < 0 ? -1 : (r.x0 + cx) * s.w;
         iy[t] = cy < 0 ? -1 : (r.y0 + cy) * s.h;
     }
-    const T* in = src + z * s.n;
-    T* out = dst + z * d.n + y * d.h + x * d.w;
     for (int c = 0; c < channels; c++) {
         const T* plane = in + c * s.c;
         const auto texel = [&](int i, int j) {
@@ -90,7 +85,61 @@ __global__ void sampler_hip_kernel(const T* __restrict__ src, HipPlaneSteps s, T
                 v += row * ay.w[j];
             }
         }
-        out[c * d.c] = from_working1<T>(v);
+        out[c * channelStep] = from_working1<T>(v);
+    }
+}
+
+// Keep the channel count constant so the compiler can keep the group in registers.
+// Fixed-size copies allow vector stores even for rows without vector alignment.
+template <int C, typename Interp, BorderMode B, typename T, int P>
+__device__ __forceinline__ void sample_group(const T* in, HipPlaneSteps s, T* out, HipPlaneSteps d,
+                                             RoiXywh r, const float (&sx)[P],
+                                             const float (&sy)[P]) {
+    T values[P][C];
+#pragma unroll
+    for (int i = 0; i < P; ++i) sample_pixel<Interp, B>(in, s, values[i], 1, C, r, sx[i], sy[i]);
+    if (d.w == C) {
+        __builtin_memcpy(out, values, sizeof(values));
+    } else {
+        for (int c = 0; c < C; ++c) {
+            T plane[P];
+#pragma unroll
+            for (int i = 0; i < P; ++i) plane[i] = values[i][c];
+            __builtin_memcpy(out + c * d.c, plane, sizeof(plane));
+        }
+    }
+}
+
+template <typename Interp, BorderMode B, typename T, typename MakeMap>
+__global__ void sampler_hip_kernel(const T* __restrict__ src, HipPlaneSteps s, T* __restrict__ dst,
+                                   HipPlaneSteps d, int channels, const RpptROI* roi,
+                                   RpptRoiType roiType, MakeMap makeMap) {
+    constexpr int P = HipSamplerSchedule<MakeMap>::kPixelsPerThread;
+    const int x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * P;
+    const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
+    const int z = hipBlockIdx_z;
+    const int2 size = roi_size(roi, z, roiType);
+    if (x >= size.x || y >= size.y) return;
+    const int2 o = roi_origin(roi, z);
+    const RoiXywh r{o.x, o.y, size.x, size.y};
+    const auto map = makeMap(z, r);
+    const T* in = src + z * s.n;
+    T* out = dst + z * d.n + y * d.h + x * d.w;
+    if constexpr (P > 1) {
+        if (x + P <= size.x) {
+            float sx[P], sy[P];
+            sampler_coordinates(map, x, y, sx, sy);
+            if (channels == 1)
+                sample_group<1, Interp, B>(in, s, out, d, r, sx, sy);
+            else
+                sample_group<3, Interp, B>(in, s, out, d, r, sx, sy);
+            return;
+        }
+    }
+    for (int i = 0; i < P && x + i < size.x; ++i) {
+        float sx, sy;
+        map(x + i, y, sx, sy);
+        sample_pixel<Interp, B>(in, s, out + i * d.w, d.c, channels, r, sx, sy);
     }
 }
 
@@ -104,9 +153,10 @@ RppStatus sampler_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
     return with_interp(interp, [&](auto policy) {
         using Interp = decltype(policy);
         using Schedule = HipSamplerSchedule<MakeMap>;
-        const dim3 block(Schedule::kBlockX, Schedule::kBlockY);
-        const dim3 grid((dstDesc->w + block.x - 1) / block.x, (dstDesc->h + block.y - 1) / block.y,
-                        dstDesc->n);
+        constexpr int P = Schedule::kPixelsPerThread;
+        static_assert(P == 1 || P == 2 || P == 4 || P == 8);
+        const dim3 block = Schedule::block();
+        const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, P);
         sampler_hip_kernel<Interp, B><<<grid, block, 0, handle.GetStream()>>>(
             src, hip_plane_steps(srcDesc), dst, hip_plane_steps(dstDesc),
             static_cast<int>(srcDesc->c), roi, roiType, makeMap);

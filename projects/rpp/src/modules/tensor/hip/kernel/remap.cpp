@@ -29,10 +29,22 @@ namespace rpp {
 
 // Read contiguous runs of both coordinate tables, including when mapped from host memory.
 template <>
-struct HipSamplerSchedule<RemapMaps> {
-    static constexpr int kBlockX = 64;
-    static constexpr int kBlockY = 4;
+struct HipSamplerSchedule<RemapMaps> : HipBlockShape<64, 4> {
+    static constexpr int kPixelsPerThread = 8;
 };
+
+template <int P>
+__device__ __forceinline__ void sampler_coordinates(const RemapMap& map, int x, int y,
+                                                    float (&sx)[P], float (&sy)[P]) {
+    const uint offset = y * map.hStride + x;
+    __builtin_memcpy(sx, map.col + offset, sizeof(sx));
+    __builtin_memcpy(sy, map.row + offset, sizeof(sy));
+#pragma unroll
+    for (int i = 0; i < P; ++i) {
+        sx[i] -= map.x0;
+        sy[i] -= map.y0;
+    }
+}
 
 }  // namespace rpp
 
