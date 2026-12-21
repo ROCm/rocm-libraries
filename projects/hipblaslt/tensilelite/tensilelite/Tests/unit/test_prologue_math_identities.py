@@ -2553,10 +2553,11 @@ def test_a13_srd_shift_folds_a_known_buffer_oob():
         assert str(old.shiftSrd("D", numRecords=oob)) == str(old.shiftSrd("D")) == ""
 
 
-# A1 at its sites. On StinkyTofu targets GSUOn.graWorkGroup computes this workgroup's
+# A1 and A3 at their sites. On StinkyTofu targets GSUOn.graWorkGroup computes this workgroup's
 # GSU split start once (GSUOn.splitStart, into GSUSumIdx+1), the address sites copy it and the
 # loop count divides with udiv32.
-# *_today are the emitters before that change, verbatim (the KernelWriterAssembly ones with
+# The non-persistent 1D -> 3D decode (remapWgSerial) divides with udiv32 and keeps the remainders.
+# *_today are the emitters before those changes, verbatim (the KernelWriterAssembly ones with
 # their two-space indent; GL2Prefetch and TensorDataMover take math.log2, here
 # tensilelite.Common.log2: the same for the power-of-two DepthU used).
 
@@ -2862,6 +2863,56 @@ def _compute_metadata_srd_today(self, kernel, tP, tc, indices):
   return module
 
 
+def _remap_wg_serial_today(self, kernel, earlyStop=True):
+  module = Module("RemapWgSerial")
+  ########
+  # remap wg serial to wg0,wg1,wg2
+  ########
+  # FIXME: Here does not support UseBatch: False
+  if "WorkGroup2" in self.sgprs:
+    with self.allocTmpSgpr(2, tag="remapWgSerial_tmpSgpr") as tmpSgpr:
+      module.addComment1("remap wg from 1D(idxWG012) to 3D(wg2,wg1,wg0)")
+      module.addComment0("wg2 = idxWG012 * smallMagicNumber(1/(numWG0*numWG1))")
+      tmpVgpr     = self.vgprPool.checkOut(2, tag="remapWgSerial_tmpVgpr")
+      tmpVgprRes  = ContinuousRegister(tmpVgpr, 2)
+      module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr("NumWorkGroups0"), src1=sgpr("NumWorkGroups1")))
+      if kernel["GlobalSplitU"] != 0:
+        module.add(SAndB32(dst=sgpr(tmpSgpr.idx+1), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
+        module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr(tmpSgpr.idx+1)))
+      module.add(scalarUInt32DivideAndRemainder(qReg=tmpSgpr.idx, dReg="WorkGroup0", divReg=tmpSgpr.idx, rReg=tmpSgpr.idx+1,\
+                                      tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+      module.add(SMovB32(dst=sgpr("WorkGroup2"), src=sgpr(tmpSgpr.idx)))
+
+      # Convert 1D to 2D
+      sgprWGM = "WGM"
+      module.addComment0("idxWG01 = idxWG012 - wg2 * numWG0 * numWG1")
+      module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr("NumWorkGroups1"), src1=sgpr("NumWorkGroups0")))
+      module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr("WorkGroup2")))
+      if kernel["GlobalSplitU"] != 0:
+        module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr(tmpSgpr.idx+1)))
+      module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr.idx)))
+      module.addComment0("wg1 = idxWG01 * smallMagicNumber(1/numWG0)")
+      module.add(scalarUInt32DivideAndRemainder(qReg=tmpSgpr.idx, dReg="WorkGroup0", divReg="NumWorkGroups0", rReg=tmpSgpr.idx+1,\
+                                      tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+      self.vgprPool.checkIn(tmpVgpr)
+      module.add(SMovB32(dst=sgpr("WorkGroup1"), src=sgpr(tmpSgpr.idx)))
+      module.addComment0("wg0 = idxWG01 - wg1 * numWG0")
+      module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr("WorkGroup1"), src1=sgpr("NumWorkGroups0")))
+      module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr.idx)))
+
+    # early stop if wgIdx exceed wg needed
+    if earlyStop:
+      module.addComment1("Early stop if wg exceed")
+      module.add(SCmpGeU32(src0=sgpr("WorkGroup2"), src1=sgpr("SizesFree+2")))
+      label_EarlyStop = Label(self.labels.getNameInc("EarlyStop_if_wg_exceed"), "")
+      label_nonEarlyStop = Label(self.labels.getNameInc("NoEarlyStop_wgExceed"), "")
+      module.add(SCBranchSCC0(labelName=label_nonEarlyStop.getLabelName()))
+      module.add(label_EarlyStop)
+      module.add(SEndpgm())
+      module.add(label_nonEarlyStop)
+  return module
+
+
 def _gsu_on():
     from tensilelite.Components.GSU import GSUOn  # not at the top: Components import in a cycle
     return GSUOn()
@@ -3084,20 +3135,42 @@ def _meta_now(case):
     return KernelWriterAssembly.computeMetaDataSrd(w, kernel, tP, "Metadata", indices)
 
 
+# KernelWriterAssembly.remapWgSerial: (GlobalSplitU, earlyStop)
+_REMAP_CASES = [(gsu, stop) for gsu in (0, 2, -1) for stop in (False, True)]
+_REMAP_NAMES = ("GSU", "WorkGroup0", "WorkGroup1", "WorkGroup2", "NumWorkGroups0",
+                "NumWorkGroups1", "SizesFree")
+
+
+def _remap_case(case):
+    kernel = _site_kernel(_cur_isa(), gsu=case[0])
+    return kernel, _site_writer(kernel)
+
+
+def _remap_today(case):
+    kernel, w = _remap_case(case)
+    return _remap_wg_serial_today(w, kernel, earlyStop=case[1])
+
+
+def _remap_now(case):
+    kernel, w = _remap_case(case)
+    return KernelWriterAssembly.remapWgSerial(w, kernel, earlyStop=case[1])
+
+
 _SITES_TODAY_NOW = {
     "graWorkGroup": (_gra_today, _gra_now, _GRA_CASES, _GRA_NAMES),
     "computeLoadSrd": (_srd_today, _srd_now, _SRD_CASES, _SRD_NAMES),
     "gsuIterOffset": (_tdm_today, _tdm_now, _OFS_CASES, _OFS_NAMES),
     "calculateGSUIterOffset": (_gl2_today, _gl2_now, _OFS_CASES, _OFS_NAMES),
     "computeMetaDataSrd": (_meta_today, _meta_now, _META_CASES, _META_NAMES),
+    "remapWgSerial": (_remap_today, _remap_now, _REMAP_CASES, _REMAP_NAMES),
 }
 
 
 @pytest.mark.parametrize("site", sorted(_SITES_TODAY_NOW))
 @pytest.mark.parametrize("isa", _OLD_ISAS)
 def test_prologue_sites_text_unchanged_on_old_targets(isa, site):
-    """Targets without StinkyTofu: every GSU split site prints today's text with today's module
-    nesting."""
+    """Targets without StinkyTofu: every GSU split site and the 1D -> 3D decode print today's text
+    with today's module nesting."""
     today, now, cases, _ = _SITES_TODAY_NOW[site]
     _same_text(isa, today, now, cases)
 
@@ -3251,3 +3324,28 @@ def test_a1_gl2_site_after_the_loop_count_on_gfx1250(deferred):
                 assert Program(want).opcodes() == ["s_mov_b32"]
                 assert "s[sgprGSUSumIdx+1]" in str(want)
         assert [str(i) for i in now.flatitems()] == [str(i) for i in want.flatitems()], (deferred, tf)
+
+
+@pytest.mark.parametrize("ulp", [-1, 0, 1])
+def test_a3_decode_on_gfx1250(ulp):
+    """remapWgSerial on gfx1250: two udiv32 whose remainders are idxWG01 and wg0, the same
+    (wg0, wg1, wg2) as today's multiply-back for d = numWG0*numWG1*GSU != 0; no EXEC write."""
+    _target(NEW)
+    rng = random.Random(70 + ulp)
+    for gsuArg in (0, 2):
+        kernel = _site_kernel(NEW, gsu=gsuArg)
+        w = _site_writer(kernel)
+        module = KernelWriterAssembly.remapWgSerial(w, kernel, earlyStop=False)
+        prog = Program(module)
+        assert "exec" not in str(module) and len(prog) == (41 if gsuArg else 39)
+        mask = int(w.gsuMaskHex(kernel), 16)
+        for nwg0, nwg1, gsuIn in _a3_grids()[::3]:
+            gsu = gsuIn & mask if gsuArg else 1  # the kernel reads GSU & mask, or no GSU
+            d = mul(mul(nwg0, nwg1), gsu)
+            if not d:
+                continue
+            for idx in {0, d - 1, d, rng.randrange(d), rng.getrandbits(32), M32}:
+                out = prog.run({"sWorkGroup0": idx, "sNumWorkGroups0": nwg0, "sNumWorkGroups1": nwg1,
+                                "sGSU": gsuIn | 0x8000}, rcp=_rcp_of_f32(ulp))
+                assert (out["sWorkGroup0"], out["sWorkGroup1"], out["sWorkGroup2"]) == \
+                    _decode_today(idx, nwg0, nwg1, gsu, ulp), (idx, nwg0, nwg1, gsu)

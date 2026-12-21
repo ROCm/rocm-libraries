@@ -4042,26 +4042,34 @@ class KernelWriterAssembly(KernelWriter):
         if kernel["GlobalSplitU"] != 0:
           module.add(SAndB32(dst=sgpr(tmpSgpr.idx+1), src0=sgpr("GSU"), src1=self.gsuMaskHex(kernel), comment="Restore GSU"))
           module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr(tmpSgpr.idx+1)))
-        module.add(scalarUInt32DivideAndRemainder(qReg=tmpSgpr.idx, dReg="WorkGroup0", divReg=tmpSgpr.idx, rReg=tmpSgpr.idx+1,\
-                                        tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
-        module.add(SMovB32(dst=sgpr("WorkGroup2"), src=sgpr(tmpSgpr.idx)))
+        if isStinkyTofuTarget():
+          # exact without EXEC writes; the remainders are idxWG01 and wg0. WorkGroup1 is scratch until set.
+          module.add(udiv32("WorkGroup2", tmpSgpr.idx+1, "WorkGroup0", tmpSgpr.idx, tmpVgpr, "WorkGroup1",
+                            comment="wg2, idxWG01 = idxWG012 divmod numWG0*numWG1*GSU"))
+          module.add(udiv32("WorkGroup1", "WorkGroup0", tmpSgpr.idx+1, "NumWorkGroups0", tmpVgpr, tmpSgpr.idx,
+                            comment="wg1, wg0 = idxWG01 divmod numWG0"))
+          self.vgprPool.checkIn(tmpVgpr)
+        else:
+          module.add(scalarUInt32DivideAndRemainder(qReg=tmpSgpr.idx, dReg="WorkGroup0", divReg=tmpSgpr.idx, rReg=tmpSgpr.idx+1,\
+                                          tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+          module.add(SMovB32(dst=sgpr("WorkGroup2"), src=sgpr(tmpSgpr.idx)))
 
-        # Convert 1D to 2D
-        sgprWGM = "WGM"
-        module.addComment0("idxWG01 = idxWG012 - wg2 * numWG0 * numWG1")
-        module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr("NumWorkGroups1"), src1=sgpr("NumWorkGroups0")))
-        module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr("WorkGroup2")))
-        if kernel["GlobalSplitU"] != 0:
-          module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr(tmpSgpr.idx+1)))
-        module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr.idx)))
-        module.addComment0("wg1 = idxWG01 * smallMagicNumber(1/numWG0)")
-        module.add(scalarUInt32DivideAndRemainder(qReg=tmpSgpr.idx, dReg="WorkGroup0", divReg="NumWorkGroups0", rReg=tmpSgpr.idx+1,\
-                                        tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
-        self.vgprPool.checkIn(tmpVgpr)
-        module.add(SMovB32(dst=sgpr("WorkGroup1"), src=sgpr(tmpSgpr.idx)))
-        module.addComment0("wg0 = idxWG01 - wg1 * numWG0")
-        module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr("WorkGroup1"), src1=sgpr("NumWorkGroups0")))
-        module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr.idx)))
+          # Convert 1D to 2D
+          sgprWGM = "WGM"
+          module.addComment0("idxWG01 = idxWG012 - wg2 * numWG0 * numWG1")
+          module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr("NumWorkGroups1"), src1=sgpr("NumWorkGroups0")))
+          module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr("WorkGroup2")))
+          if kernel["GlobalSplitU"] != 0:
+            module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr(tmpSgpr.idx), src1=sgpr(tmpSgpr.idx+1)))
+          module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr.idx)))
+          module.addComment0("wg1 = idxWG01 * smallMagicNumber(1/numWG0)")
+          module.add(scalarUInt32DivideAndRemainder(qReg=tmpSgpr.idx, dReg="WorkGroup0", divReg="NumWorkGroups0", rReg=tmpSgpr.idx+1,\
+                                          tmpVgprRes=tmpVgprRes, wavewidth=kernel["WavefrontSize"], doRemainder=False))
+          self.vgprPool.checkIn(tmpVgpr)
+          module.add(SMovB32(dst=sgpr("WorkGroup1"), src=sgpr(tmpSgpr.idx)))
+          module.addComment0("wg0 = idxWG01 - wg1 * numWG0")
+          module.add(SMulI32(dst=sgpr(tmpSgpr.idx), src0=sgpr("WorkGroup1"), src1=sgpr("NumWorkGroups0")))
+          module.add(SSubU32(dst=sgpr("WorkGroup0"), src0=sgpr("WorkGroup0"), src1=sgpr(tmpSgpr.idx)))
 
       # early stop if wgIdx exceed wg needed
       if earlyStop:

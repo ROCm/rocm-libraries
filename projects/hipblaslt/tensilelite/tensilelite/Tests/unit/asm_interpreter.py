@@ -123,7 +123,7 @@ class Program:
         self.labels = {}
         for line in str(module).splitlines():
             line = line.split("//", 1)[0].strip()
-            if not line or line in _NO_OPS:
+            if not line or line in _NO_OPS or line.startswith("/*") and line.endswith("*/"):
                 continue
             if line.endswith(":"):
                 self.labels[line[:-1]] = len(self.insts)
