@@ -95,55 +95,29 @@ inline const char* get_hipsparse_clients_matrices_dir()
     return s_hipsparse_clients_matrices_dir;
 }
 
-inline std::string get_filename(const std::string& matrix_filename)
+inline fs::path resolve_matrix_path(const std::string& matrix_filename)
 {
-    std::string matrix_filename_with_ext = matrix_filename;
-
-    // Check if file already has extension, keep it, otherwise add .csr extension
-    size_t last_dot_pos = matrix_filename_with_ext.find_last_of('.');
-    if(last_dot_pos == std::string::npos || last_dot_pos == 0)
-    {
-        matrix_filename_with_ext += ".bin";
-    }
+    fs::path name(matrix_filename);
+    if(!name.has_extension())
+        name += ".bin";
+    if(name.is_absolute())
+        return name;
 
     const char* matrices_dir = get_hipsparse_clients_matrices_dir();
     if(matrices_dir == nullptr)
-    {
         matrices_dir = getenv("HIPSPARSE_CLIENTS_MATRICES_DIR");
-    }
-
-    fs::path matrix_path;
     if(matrices_dir != nullptr)
-    {
-        matrix_path = fs::path(matrices_dir) / matrix_filename_with_ext;
-    }
-    else
-    {
-        static constexpr const char* possible_relative_paths[] = {
-            // Development build: executable in build_dir/clients/staging, matrices in build_dir/clients/matrices
-            "../matrices",
-            // TheRock installation: executable in TheRock/bin, matrices in TheRock/clients/matrices
-            "../clients/matrices",
-        };
+        return fs::path(matrices_dir) / name;
 
-        for(const auto& rel_path : possible_relative_paths)
-        {
-            fs::path test_path = fs::path(hipsparse_exepath()) / rel_path;
-            if(fs::exists(test_path))
-            {
-                matrix_path = test_path / matrix_filename_with_ext;
-                break;
-            }
-        }
+    // The development build and TheRock installation use different matrix directories.
+    const fs::path bin = hipsparse_exepath();
+    const fs::path dev = bin / "../matrices";
+    return (fs::exists(dev) ? dev : bin / "../clients/matrices") / name;
+}
 
-        if(matrix_path.empty())
-        {
-            missing_file_error_message(matrix_path.string().c_str());
-            std::cerr << "exit(HIPSPARSE_STATUS_INTERNAL_ERROR)" << std::endl;
-            exit(HIPSPARSE_STATUS_INTERNAL_ERROR);
-        }
-    }
-
+inline std::string get_filename(const std::string& matrix_filename)
+{
+    const fs::path matrix_path = resolve_matrix_path(matrix_filename);
     FILE* tmpf = fopen(matrix_path.string().c_str(), "r");
     if(!tmpf)
     {
@@ -1476,6 +1450,25 @@ int read_bin_matrix(const char*          filename,
     return 0;
 }
 
+inline int64_t generated_csr_nnz(int64_t rows, int64_t cols)
+{
+    const double scale = rows > 1000 || cols > 1000 ? 2.0 / std::max(rows, cols) : 0.02;
+    return static_cast<int64_t>(rows * scale * cols);
+}
+
+inline int64_t hyb_width_limit(int rows, int64_t nnz)
+{
+    return rows > 0 ? 2 * (nnz - 1) / rows + 1 : 0;
+}
+
+inline int max_csr_row_width(const std::vector<int>& offsets)
+{
+    int width = 0;
+    for(size_t i = 1; i < offsets.size(); ++i)
+        width = std::max(width, offsets[i] - offsets[i - 1]);
+    return width;
+}
+
 /* ============================================================================================ */
 /*! \brief  Generate CSR matrix from file. File can be either mtx or bin. If filename is empty, a random matrix is generated*/
 template <typename I, typename J, typename T>
@@ -1492,12 +1485,7 @@ bool generate_csr_matrix(const std::string    filename,
     // If no filename passed, generate matrix
     if(filename == "" || filename == "*")
     {
-        double scale = 0.02;
-        if(nrow > 1000 || ncol > 1000)
-        {
-            scale = 2.0 / std::max(nrow, ncol);
-        }
-        nnz = nrow * scale * ncol;
+        nnz = generated_csr_nnz(nrow, ncol);
 
         std::vector<J> coo_row_ind;
         gen_matrix_coo(nrow, ncol, (J)nnz, coo_row_ind, csr_col_ind, csr_val, idx_base);

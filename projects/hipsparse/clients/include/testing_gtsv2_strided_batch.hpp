@@ -128,7 +128,7 @@ void testing_gtsv2_strided_batch(Arguments argus)
     // hipSPARSE handle
     hipsparseLocalHandle_t handle(argus);
 
-    int batch_stride = 2 * m;
+    const int batch_stride = argus.ld_multiplier_A * m;
 
     // Host structures
     std::vector<T> hdl(batch_stride * batch_count, make_DataType<T>(1));

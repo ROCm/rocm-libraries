@@ -313,7 +313,7 @@ void testing_csr2csr_compress(Arguments argus)
 {
     int                  m        = argus.M;
     int                  n        = argus.N;
-    T                    tol      = argus.get_alpha<T>();
+    T                    tol      = argus.get_tol<T>();
     hipsparseIndexBase_t idx_base = argus.baseA;
     std::string          filename = argus.filename;
 
@@ -512,7 +512,7 @@ void testing_csr2csr_compress(Arguments argus)
         namespace p = hipsparse_parameters;
         display_timing_info_with_parameters(argus,
                                             p::csr2csr_compress,
-                                            {{p::M, m}, {p::N, n}, {p::alpha, tol}},
+                                            {{p::M, m}, {p::N, n}, {p::tol, tol}},
                                             display_key_t::nnzA,
                                             hnnz_A,
                                             display_key_t::nnzC,

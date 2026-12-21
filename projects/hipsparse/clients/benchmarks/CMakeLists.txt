@@ -57,12 +57,34 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         set_property(GLOBAL APPEND_STRING PROPERTY HIPSPARSE_INSTALLED_BENCH_TESTS "${installed_test}")
     endfunction()
 
-    # Exercise sweep expansion and dispatch. Invalid sweeps must not start timing.
-    function(hipsparse_test_preflight name diagnostic)
-        hipsparse_test_bench(preflight-${name} "${diagnostic}"
-            "start benchmarking;hipsparse_bench error:" ${ARGN})
+    function(hipsparse_test_bench_script name script)
+        add_test(NAME hipsparse-bench-${name}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tests/${script}"
+                    "$<TARGET_FILE:hipsparse-bench>" ${ARGN})
+        set_tests_properties(hipsparse-bench-${name} PROPERTIES LABELS "standard;pr")
+
+        string(JOIN "]] [[" args ${ARGN})
+        string(CONCAT installed_test
+            "add_test(hipsparse-bench-${name} python3 ${script} "
+            "../hipsparse-bench${CMAKE_EXECUTABLE_SUFFIX} [[${args}]])\n"
+            "set_tests_properties(hipsparse-bench-${name} PROPERTIES LABELS \"standard;pr\")\n")
+        set_property(GLOBAL APPEND_STRING PROPERTY HIPSPARSE_INSTALLED_BENCH_TESTS "${installed_test}")
     endfunction()
 
+    # PASS_REGULAR_EXPRESSION ignores exit status. Check rejection and output together.
+    function(hipsparse_test_preflight name diagnostic)
+        hipsparse_test_bench_script(preflight-${name} check_bench_failure.py "${diagnostic}" ${ARGN})
+    endfunction()
+
+    hipsparse_test_bench_script(preflight-matrix test_bench_sweeps.py SweepTest.test_matrix_preflight)
+    hipsparse_test_preflight(csr2hyb-width "--ell_width 2 exceeds the ELL width limit of 1"
+        -f csr2hyb -m 51 -n 26 --hybpart 1 --bench-x --ell_width 1 2)
+    hipsparse_test_preflight(compress-tol "--tol.*non-negative value"
+        -f csr2csr_compress --bench-x --tol 0 -1)
+    hipsparse_test_preflight(compress-toli "--toli.*zero for a real compute type"
+        -f csr2csr_compress --bench-x --toli 0 1)
+    hipsparse_test_preflight(compress-alphai "Option --alphai is not supported for csr2csr_compress"
+        -f csr2csr_compress -r c --bench-x --alphai 0 1)
     hipsparse_test_preflight(mixed-types "Unsupported type combination for csrmm: .*a_type=f16_r"
         -f csrmm --bench-x --a_type f32_r f16_r)
     hipsparse_test_preflight(unused-option "Option --orderC is not supported for sddmm_csr.*--orderA, --orderB"
@@ -72,6 +94,8 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         -f gtsv2 --bench-x --indextype s d)
     hipsparse_test_preflight(gtsv-rows "at least 2 for gtsv2"
         -f gtsv2 --bench-x -m 128 0)
+    hipsparse_test_preflight(gtsv-stride "--ld_multiplier_A.*--batch_count to fit in an int"
+        -f gtsv2_strided_batch -m 128 --batch_count 2 --bench-x --ld_multiplier_A 1 8388608)
     hipsparse_test_preflight(gpsv-rows "at least 3 for gpsv_interleaved_batch"
         -f gpsv_interleaved_batch --bench-x -m 128 2)
     hipsparse_test_preflight(rectangular-solve "csrsm requires a square matrix"
@@ -98,6 +122,9 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         hipsparse_test_preflight(sddmm-transpose${operand}
             "Invalid value for --transpose${operand}.*N or T for sddmm_csr"
             -f sddmm_csr --bench-x --transpose${operand} N C)
+        hipsparse_test_preflight(bsrsm2-transpose${operand}
+            "Invalid value for --transpose${operand}.*N or T for bsrsm2"
+            -f bsrsm2 --bench-x --transpose${operand} N C)
     endforeach()
     hipsparse_test_preflight(bsrmm-transposeA "Invalid value for --transposeA.*N for bsrmm"
         -f bsrmm --bench-x --transposeA N T)
@@ -110,6 +137,13 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
         -f csrgemm --bench-x --transposeB N T)
 
     if(HIPSPARSE_ENABLE_HIP)
+        # A wider C must keep its own storage size when the solver initializes B.
+        hipsparse_test_bench(csrsm-padded-output
+            "yes +csrsm" "returned without recording a timing result"
+            -f csrsm -m 64 -n 64 -k 8 --diag U --ld_multiplier_B 2 --ld_multiplier_C 3 -v 1 -i 1)
+        hipsparse_test_bench_script(gtsv-stride test_bench_sweeps.py SweepTest.test_gtsv_stride)
+        hipsparse_test_bench_script(matrix-width test_bench_sweeps.py SweepTest.test_matrix_width)
+        hipsparse_test_bench_script(json-output test_bench_sweeps.py SweepTest.test_json_output)
         # Dispatch checks that the timing counter advances even when verification is skipped.
         # At 2% density a generated 2x2 matrix has no entries, hence a missing diagonal.
         hipsparse_test_bench(csrilu02-zero-pivot
@@ -117,7 +151,7 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
             -f csrilu02 -m 2 -v 1 -i 1)
         hipsparse_test_bench(csr2csr-compress-empty
             "yes +csr2csr_compress" "returned without recording a timing result"
-            -f csr2csr_compress --alpha 1e9 -v 1 -i 1)
+            -f csr2csr_compress --tol 1e9 -v 1 -i 1)
         hipsparse_test_bench(csr2hyb-zero-rows
             "yes +csr2hyb" "returned without recording a timing result"
             -f csr2hyb -m 0 -v 1 -i 1)
@@ -145,14 +179,14 @@ if(HIPSPARSE_BUILD_TESTING OR BUILD_TESTING)
             -f gpsv_interleaved_batch --bench-x --gpsv_alg 0 1)
     endif()
 
-    hipsparse_test_bench(unknown-function-help
-        "Invalid value for --function: 'bad'" "Usage:;SPARSE function to test;Query device"
+    hipsparse_test_bench_script(unknown-function-help check_bench_failure.py
+        "Invalid value for --function: 'bad'"
         -f bad --help)
-    hipsparse_test_bench(unknown-sweep-function-help
-        "Invalid value for --function: 'bad'" "Usage:;SPARSE function to test;Query device"
+    hipsparse_test_bench_script(unknown-sweep-function-help check_bench_failure.py
+        "Invalid value for --function: 'bad'"
         -h --bench-x -f csrmv bad)
-    hipsparse_test_bench(unsupported-option-help
-        "Option --orderC is not supported for sddmm_csr" "Usage:;Query device"
+    hipsparse_test_bench_script(unsupported-option-help check_bench_failure.py
+        "Option --orderC is not supported for sddmm_csr"
         --help -f sddmm_csr --orderC 0)
     hipsparse_test_bench(sddmm-csr-help
         "--indexbaseC.*--orderA.*--orderB.*--sddmm_alg"

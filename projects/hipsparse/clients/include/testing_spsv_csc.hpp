@@ -169,10 +169,7 @@ void testing_spsv_csc(Arguments argus)
     // hipSPARSE handle
     hipsparseLocalHandle_t handle(argus);
 
-    // Host structures. A CSC matrix stores A^T in CSR layout, i.e.
-    //   csc_col_ptr == csr_row_ptr(A^T), csc_row_ind == csr_col_ind(A^T).
-    // We therefore generate a square CSR matrix and feed its arrays directly to
-    // hipsparseCreateCsc.
+    // File inputs must keep their original triangle when converted to CSC.
     std::vector<I> hcsc_col_ptr;
     std::vector<J> hcsc_row_ind;
     std::vector<T> hcsc_val;
@@ -182,7 +179,7 @@ void testing_spsv_csc(Arguments argus)
 
     I nnz;
     CHECK_GENERATE_MATRIX_ERROR(
-        generate_csr_matrix(filename, m, n, nnz, hcsc_col_ptr, hcsc_row_ind, hcsc_val, idx_base));
+        generate_csc_matrix(filename, m, n, nnz, hcsc_col_ptr, hcsc_row_ind, hcsc_val, idx_base));
 
     if(m != n)
     {

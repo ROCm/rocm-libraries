@@ -130,6 +130,16 @@ void testing_hybmv(Arguments argus)
     CHECK_GENERATE_MATRIX_ERROR(
         generate_csr_matrix(filename, m, n, nnz, hcsr_row_ptr, hcol_ind, hval, idx_base));
 
+    if(argus.timing && part == HIPSPARSE_HYB_PARTITION_MAX && m > 0 && n > 0)
+    {
+        const int  width = max_csr_row_width(hcsr_row_ptr);
+        const auto limit = hyb_width_limit(m, nnz);
+        if(width > limit)
+            throw std::invalid_argument("hybmv: invalid ELL width " + std::to_string(width)
+                                        + " for MAX partition; expected 0 to "
+                                        + std::to_string(limit));
+    }
+
     // Redefine sparse matrix values
     hipsparseInit<T>(hval, hval.size(), 1);
 
@@ -174,25 +184,20 @@ void testing_hybmv(Arguments argus)
     CHECK_HIP_ERROR(hipMemcpy(d_alpha, &h_alpha, sizeof(T), hipMemcpyHostToDevice));
     CHECK_HIP_ERROR(hipMemcpy(d_beta, &h_beta, sizeof(T), hipMemcpyHostToDevice));
 
-    // ELL width limit
-    int64_t width_limit = (m > 0) ? ((2 * (static_cast<int64_t>(nnz) - 1)) / m + 1) : 0;
-
     // Limit ELL user width
     if(part == HIPSPARSE_HYB_PARTITION_USER)
     {
         const int64_t scaled_width = (m > 0) ? (static_cast<int64_t>(user_ell_width) * nnz / m) : 0;
-        user_ell_width             = static_cast<int>(std::min(width_limit, scaled_width));
+        user_ell_width = static_cast<int>(std::min(hyb_width_limit(m, nnz), scaled_width));
     }
 
     // Convert CSR to HYB
     CHECK_HIPSPARSE_ERROR(
         hipsparseXcsr2hyb(handle, m, n, descr, dval, dptr, dcol, hyb, user_ell_width, part));
+    const auto* dhyb = reinterpret_cast<const testhyb*>(hyb);
 
     if(argus.unit_check)
     {
-        // Copy HYB structure to CPU
-        testhyb* dhyb = (testhyb*)hyb;
-
         // The legacy 32-bit ell_nnz field saturates at INT_MAX in rocSPARSE.
         const int64_t ell_nnz = static_cast<int64_t>(m) * dhyb->ell_width;
         const int     coo_nnz = dhyb->coo_nnz;
@@ -294,7 +299,7 @@ void testing_hybmv(Arguments argus)
                                              {p::N, n},
                                              {p::alpha, h_alpha},
                                              {p::beta, h_beta},
-                                             {p::ell_width, user_ell_width}},
+                                             {p::ell_width, dhyb->ell_width}},
                                             display_key_t::nnz,
                                             nnz,
                                             display_key_t::gflops,

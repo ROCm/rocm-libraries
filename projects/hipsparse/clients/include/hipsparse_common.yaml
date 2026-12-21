@@ -367,6 +367,9 @@ Arguments:
   - lda: c_int
   - ldb: c_int
   - ldc: c_int
+  - ld_multiplier_A: c_int
+  - ld_multiplier_B: c_int
+  - ld_multiplier_C: c_int
   - batch_count: c_int
   - index_type_I: hipsparseIndexType_t
   - index_type_J: hipsparseIndexType_t
@@ -380,6 +383,8 @@ Arguments:
   - alphai: c_double
   - beta: c_double
   - betai: c_double
+  - tol: c_double
+  - toli: c_double
   - threshold: c_double
   - percentage: c_double
   - c: c_double
@@ -480,6 +485,9 @@ Defaults:
   lda: 1
   ldb: 1
   ldc: 1
+  ld_multiplier_A: 1
+  ld_multiplier_B: 1
+  ld_multiplier_C: 1
   batch_count: -1
   index_type_I: i32
   index_type_J: i32
@@ -493,6 +501,8 @@ Defaults:
   alphai: 0.0
   beta: 0.0
   betai: 0.0
+  tol: 1.0
+  toli: 0.0
   threshold: 1.0
   percentage: 0.0
   c: 1.0

@@ -117,6 +117,30 @@ TEST_P(matrix_readers, real_matrix_with_complex_storage)
     EXPECT_EQ(values[0].y, 0.0f);
 }
 
+TEST_P(matrix_readers, csc_preserves_lower_triangle)
+{
+    path.replace_extension(".mtx");
+    std::ofstream file(path);
+    file << "%%MatrixMarket matrix coordinate real general\n2 2 3\n1 1 1\n2 1 2\n2 2 1\n";
+    file.close();
+    ASSERT_TRUE(file.good());
+
+    const int            base = GetParam();
+    int                  m = 0, n = 0;
+    int64_t              nnz;
+    std::vector<int64_t> offsets;
+    std::vector<int>     rows;
+    std::vector<float>   values;
+    ASSERT_TRUE(generate_csc_matrix(path.string(), m, n, nnz, offsets, rows, values, GetParam()));
+    EXPECT_EQ(m, 2);
+    EXPECT_EQ(n, 2);
+    EXPECT_EQ(nnz, 3);
+    // Reinterpreting CSR as CSC would put the 2 above the diagonal, making a lower solve a no-op.
+    EXPECT_EQ(offsets, (std::vector<int64_t>{base, base + 2, base + 3}));
+    EXPECT_EQ(rows, (std::vector<int>{base, base + 1, base + 1}));
+    EXPECT_EQ(values, (std::vector<float>{1, 2, 1}));
+}
+
 TEST_P(matrix_readers, symmetric_pattern_missing_diagonal)
 {
     path.replace_extension(".mtx");

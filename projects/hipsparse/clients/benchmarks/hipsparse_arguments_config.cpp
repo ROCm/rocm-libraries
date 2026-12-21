@@ -26,6 +26,7 @@
 #include "hipsparse_bench_cmdlines.hpp"
 #include "hipsparse_routine.hpp"
 #include "hipsparse_routine_parameters.hpp"
+#include "utility.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -51,16 +52,22 @@ namespace
         return names;
     }
 
-    const option_names* routine_options(const std::string& function)
+    const auto& registered_options()
     {
         // Adding a benchmark without its matching parameter definition must fail to build.
 #define HIPSPARSE_DO_ROUTINE(name) {#name, supported_options(hipsparse_parameters::name)},
         static const std::map<std::string_view, option_names> options{HIPSPARSE_FOREACH_ROUTINE};
 #undef HIPSPARSE_DO_ROUTINE
+        return options;
+    }
+
+    const option_names* routine_options(const std::string& function)
+    {
         if(function.empty())
             return nullptr;
 
-        const auto found = options.find(function);
+        const auto& options = registered_options();
+        const auto  found   = options.find(function);
         if(found == options.end())
         {
             std::ostringstream message;
@@ -181,8 +188,8 @@ namespace
             if(input.conversion_error || value != 'N')
                 input.reject("N for " + routine);
         }
-        else if(routine.rfind("sddmm_", 0) == 0 || (operand_a && routine == "bsrsv2")
-                || (!operand_a && routine == "bsrmm"))
+        else if(routine.rfind("sddmm_", 0) == 0 || routine == "bsrsm2"
+                || (operand_a && routine == "bsrsv2") || (!operand_a && routine == "bsrmm"))
         {
             if(input.conversion_error || (value != 'N' && value != 'T'))
                 input.reject("N or T for " + routine);
@@ -464,6 +471,18 @@ void hipsparse_arguments_config::set_description(options_description& desc,
      value<int>(&this->ldc)->default_value(2),
      "Leading dimension (default: 2)")
 
+    ("ld_multiplier_A",
+     value<int>(&this->ld_multiplier_A)->default_value(1),
+     "Positive multiplier for the leading dimension of A or the GTSV2 RHS stride (default: 1)")
+
+    ("ld_multiplier_B",
+     value<int>(&this->ld_multiplier_B)->default_value(1),
+     "Positive multiplier for the leading dimension of dense B (default: 1)")
+
+    ("ld_multiplier_C",
+     value<int>(&this->ld_multiplier_C)->default_value(1),
+     "Positive multiplier for the leading dimension of dense C (default: 1)")
+
     ("batch_count",
      value<int>(&this->batch_count)->default_value(1),
      "Batch count (default: 1)")
@@ -515,6 +534,12 @@ void hipsparse_arguments_config::set_description(options_description& desc,
     ("betai",
      value<double>(&this->betai)->default_value(0.0), "Imaginary part of beta")
 
+    ("tol",
+     value<double>(&this->tol)->default_value(1.0), "Non-negative real part of the compression tolerance")
+
+    ("toli",
+     value<double>(&this->toli)->default_value(0.0), "Imaginary part of tol (ignored by compression)")
+
     ("threshold",
      value<double>(&this->threshold)->default_value(1.0), "specifies the scalar threshold")
 
@@ -529,11 +554,13 @@ void hipsparse_arguments_config::set_description(options_description& desc,
 
     ("transposeA",
      value<char>(&this->b_transA)->default_value('N'),
-     "N = no transpose, T = transpose, C = conjugate transpose")
+     routine == "bsrsm2" ? "N = no transpose, T = transpose"
+                         : "N = no transpose, T = transpose, C = conjugate transpose")
 
     ("transposeB",
      value<char>(&this->b_transB)->default_value('N'),
-     "N = no transpose, T = transpose, C = conjugate transpose, (default = N)")
+     routine == "bsrsm2" ? "N = no transpose, T = transpose"
+                         : "N = no transpose, T = transpose, C = conjugate transpose, (default = N)")
 
     ("indexbaseA",
      value<int>(&this->b_baseA)->default_value(0),
@@ -650,7 +677,8 @@ void hipsparse_arguments_config::set_description(options_description& desc,
 
     ("ell_width",
      value<int>(&this->ell_width)->default_value(0),
-     "Non-negative ELL width (default 0); csr2hyb also accepts -33 for automatic width")
+     "Non-negative ELL width (default 0); requires --hybpart 1 (USER). "
+     "csr2hyb also accepts -33 for automatic width")
 
     ("permute",
      value<int>(&this->permute)->default_value(0),
@@ -730,7 +758,7 @@ void hipsparse_arguments_config::set_description(options_description& desc,
     // clang-format on
 }
 
-void hipsparse_arguments_config::print_help(const std::string& routine)
+void hipsparse_arguments_config::print_help(const std::string& routine, std::ostream& out)
 {
     // Always show the original defaults, even if other options accompanied --help.
     hipsparse_arguments_config defaults;
@@ -738,15 +766,18 @@ void hipsparse_arguments_config::print_help(const std::string& routine)
     defaults.set_description(help, routine);
     if(const auto* options = routine_options(routine))
     {
-        std::cout << "Usage: hipsparse-bench -f " << routine << " [options]\n\n";
-        help.print(std::cout, [&](const std::string& name) {
+        out << "Usage: hipsparse-bench -f " << routine << " [options]\n\n";
+        help.print(out, [&](const std::string& name) {
             return name != "function" && options->count(name);
         });
     }
     else
     {
-        std::cout << help << std::endl;
-        hipsparse_bench_cmdlines::help(std::cout);
+        option_names used;
+        for(const auto& [name, supported] : registered_options())
+            used.insert(supported.begin(), supported.end());
+        help.print(out, [&](const std::string& name) { return used.count(name); });
+        hipsparse_bench_cmdlines::help(out);
     }
 }
 
@@ -909,6 +940,9 @@ void hipsparse_arguments_config::validate_values(const variables_map& vm)
     check_positive("lda", lda);
     check_positive("ldb", ldb);
     check_positive("ldc", ldc);
+    check_positive("ld_multiplier_A", ld_multiplier_A);
+    check_positive("ld_multiplier_B", ld_multiplier_B);
+    check_positive("ld_multiplier_C", ld_multiplier_C);
     check_positive("batch_count", batch_count);
 
     // The host drivers initialize the boundary diagonals before calling the solver.
@@ -919,8 +953,37 @@ void hipsparse_arguments_config::validate_values(const variables_map& vm)
     if(function_name == "gpsv_interleaved_batch" && M < 3)
         invalid_value("sizem", M, "at least 3 for " + function_name);
 
-    // For a file-backed matrix the driver checks the dimensions after loading.
+    // The host solvers use int indices. Check the stride before multiplying by the count.
+    if((function_name == "gtsv_interleaved_batch" || function_name == "gpsv_interleaved_batch")
+       && static_cast<int64_t>(M) * batch_count > std::numeric_limits<int>::max())
+        throw std::invalid_argument(function_name
+                                    + " requires --sizem * --batch_count to fit in an int");
+    if(function_name == "gtsv2" || function_name == "gtsv2_nopivot"
+       || function_name == "gtsv2_strided_batch")
+    {
+        const bool    batched = function_name == "gtsv2_strided_batch";
+        const int64_t stride  = static_cast<int64_t>(M) * ld_multiplier_A;
+        if(stride > std::numeric_limits<int>::max())
+            throw std::invalid_argument(function_name
+                                        + " requires --sizem * --ld_multiplier_A to fit in an int");
+        if(stride * (batched ? batch_count : N) > std::numeric_limits<int>::max())
+            throw std::invalid_argument(function_name + " requires --sizem * --ld_multiplier_A * "
+                                        + (batched ? "--batch_count" : "--sizen")
+                                        + " to fit in an int");
+    }
+
+    // A file supplies the sparse matrix dimensions, but not SpMM's dense column count.
     const bool generated = b_filename.empty() || b_filename == "*";
+    if(!generated && options && (options->count("spmm_alg") || options->count("spmv_alg")))
+    {
+        for(const char* dimension : {"sizem", options->count("spmm_alg") ? "sizek" : "sizen"})
+        {
+            if(vm.count(dimension))
+                throw std::invalid_argument("Option " + input(dimension).name
+                                            + " conflicts with --file for " + function_name
+                                            + ": matrix dimensions come from the file");
+        }
+    }
     if(generated && M != N && options && (options->count("spsv_alg") || options->count("spsm_alg")))
         throw std::invalid_argument(function_name
                                     + " requires a square matrix (--sizem == --sizen)");
@@ -949,12 +1012,16 @@ void hipsparse_arguments_config::validate_values(const variables_map& vm)
     check_scalar("alphai", alphai);
     check_scalar("beta", beta);
     check_scalar("betai", betai);
+    check_scalar("tol", tol);
+    check_scalar("toli", toli);
     if(compute_type != HIP_C_32F && compute_type != HIP_C_64F)
     {
         if(alphai != 0)
             invalid_value("alphai", alphai, "zero for a real compute type");
         if(betai != 0)
             invalid_value("betai", betai, "zero for a real compute type");
+        if(toli != 0)
+            invalid_value("toli", toli, "zero for a real compute type");
         if(boostvali != 0)
             invalid_value("boostvali", boostvali, "zero for a real compute type");
     }
@@ -962,6 +1029,7 @@ void hipsparse_arguments_config::validate_values(const variables_map& vm)
     check_scalar("percentage", percentage);
     check_scalar("c", c);
     check_scalar("s", s);
+    check_nonnegative("tol", tol);
     check_nonnegative("threshold", threshold);
     if(percentage < 0 || percentage > 100)
         invalid_value("percentage", percentage, "a value from 0 to 100");
@@ -978,6 +1046,19 @@ void hipsparse_arguments_config::validate_values(const variables_map& vm)
         invalid_value("slice_size", slice_size, "at most --sizem for sellmv");
     if(function_name != "csr2hyb" || ell_width != -33)
         check_nonnegative("ell_width", ell_width);
+    if((function_name == "hybmv" || function_name == "csr2hyb") && vm.count("ell_width")
+       && part != HIPSPARSE_HYB_PARTITION_USER)
+        throw std::invalid_argument("--ell_width requires --hybpart 1 (USER) for " + function_name);
+    // For generated CSR inputs the dimensions alone determine the USER width limit.
+    if(generated && function_name == "csr2hyb" && part == HIPSPARSE_HYB_PARTITION_USER && M > 0
+       && N > 0 && ell_width != -33)
+    {
+        const auto limit = hyb_width_limit(M, generated_csr_nnz(M, N));
+        if(ell_width > limit)
+            throw std::invalid_argument("csr2hyb: --ell_width " + std::to_string(ell_width)
+                                        + " exceeds the ELL width limit of "
+                                        + std::to_string(limit));
+    }
     check_positive("iters", iters);
     check_nonnegative("device", device_id);
 }

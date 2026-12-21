@@ -120,7 +120,7 @@ void testing_gtsv2(Arguments argus)
     // hipSPARSE handle
     hipsparseLocalHandle_t handle(argus);
 
-    int ldb = 2 * m;
+    const int ldb = argus.ld_multiplier_A * m;
 
     // Host structures
     std::vector<T> hdl(m, make_DataType<T>(1));
@@ -212,6 +212,8 @@ void testing_gtsv2(Arguments argus)
         display_timing_info_with_parameters(argus,
                                             p::gtsv2,
                                             {},
+                                            display_key_t::ldb,
+                                            ldb,
                                             display_key_t::bandwidth,
                                             gpu_gbyte,
                                             display_key_t::time_ms,

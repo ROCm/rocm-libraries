@@ -58,6 +58,7 @@ hipsparseStatus_t hipsparse_record_output_legend(const std::string& s);
 hipsparseStatus_t hipsparse_record_output(const std::string& s);
 hipsparseStatus_t hipsparse_record_timing(double msec, double gflops, double gbs);
 bool              display_timing_info_is_stdout_disabled();
+bool              display_timing_info_record_rawdata();
 
 inline auto& operator<<(std::ostream& out, const hipComplex& z)
 {
@@ -129,6 +130,7 @@ struct display_key_t
         batch_countB,
         batch_countC,
         batch_stride,
+        ldb,
         alpha,
         beta,
         percentage,
@@ -349,6 +351,10 @@ struct display_key_t
         case batch_stride:
         {
             return "batch_stride";
+        }
+        case ldb:
+        {
+            return "ldb";
         }
         case alpha:
         {
@@ -664,22 +670,25 @@ inline void display_timing_info_impl(const benchmark_columns& columns, S name, T
         throw std::runtime_error("Failed to record benchmark timing");
     ++hipsparse_timing_count;
 
-    const bool params_only = display_timing_info_is_stdout_disabled();
-    int        max_label   = 0;
-    display_timing_info_max_size_strings(&max_label, name, ts...);
-    for(const auto* fields : {&columns.inputs, &columns.types})
-        for(const auto& col : *fields)
-            max_label = std::max(max_label, static_cast<int>(std::strlen(col.name)));
-
-    std::ostringstream legend, values;
-    display_benchmark_columns(legend, values, max_label + 4, params_only, columns, name, ts...);
-    if(params_only)
+    // A sweep can request both the compact JSON parameters and the full timing table.
+    if(display_timing_info_record_rawdata())
     {
-        hipsparse_record_output_legend(legend.str());
-        hipsparse_record_output(values.str());
+        std::ostringstream legend, values;
+        display_benchmark_columns(legend, values, 0, true, columns, name, ts...);
+        if(hipsparse_record_output_legend(legend.str()) != HIPSPARSE_STATUS_SUCCESS
+           || hipsparse_record_output(values.str()) != HIPSPARSE_STATUS_SUCCESS)
+            throw std::runtime_error("Failed to record benchmark parameters");
     }
-    else
+    if(!display_timing_info_is_stdout_disabled())
     {
+        int max_label = 0;
+        display_timing_info_max_size_strings(&max_label, name, ts...);
+        for(const auto* fields : {&columns.inputs, &columns.types})
+            for(const auto& col : *fields)
+                max_label = std::max(max_label, static_cast<int>(std::strlen(col.name)));
+
+        std::ostringstream legend, values;
+        display_benchmark_columns(legend, values, max_label + 4, false, columns, name, ts...);
         std::cout << legend.str() << '\n' << values.str() << std::endl;
     }
 }

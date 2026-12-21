@@ -24,6 +24,7 @@
 
 #include "hipsparse_bench.hpp"
 #include "utility.hpp"
+#include <fstream>
 
 // Return version.
 std::string hipsparse_get_version()
@@ -65,6 +66,23 @@ std::string hipsparse_get_version()
     return os.str();
 }
 
+namespace
+{
+    void validate_matrix_file(const std::string& file)
+    {
+        if(file.empty() || file == "*")
+            return;
+
+        const auto path = resolve_matrix_path(file);
+        if(path.extension() != ".bin" && path.extension() != ".mtx")
+            throw std::invalid_argument("Invalid --file '" + file + "': expected .bin or .mtx");
+
+        std::error_code ec;
+        if(!fs::is_regular_file(path, ec) || !std::ifstream(path))
+            throw std::invalid_argument("Cannot read --file '" + path.string() + "'");
+    }
+}
+
 hipsparseStatus_t hipsparse_bench::preflight(int& argc, char**& argv)
 {
     hipsparse_arguments_config args;
@@ -75,6 +93,7 @@ hipsparseStatus_t hipsparse_bench::preflight(int& argc, char**& argv)
     if(help_requested)
         return HIPSPARSE_STATUS_SUCCESS;
 
+    validate_matrix_file(args.filename);
     routine(args.function_name.c_str());
     device_id = args.device_id;
     return routine.dispatch(config, hipsparse_routine::dispatch_mode::preflight);

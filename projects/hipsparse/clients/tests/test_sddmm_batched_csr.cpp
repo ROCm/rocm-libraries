@@ -24,20 +24,5 @@
 #include "test.hpp"
 #include "testing_sddmm_batched_csr.hpp"
 
-TEST_ROUTINE_WITH_CONFIG(sddmm_batched_csr,
-                         generic,
-                         hipsparse_test_config_ijt,
-                         arg.M,
-                         arg.N,
-                         arg.K,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.beta,
-                         arg.betai,
-                         arg.transA,
-                         arg.transB,
-                         arg.orderA,
-                         arg.orderB,
-                         arg.baseC,
-                         arg.sddmm_alg,
-                         arg.graph_test);
+TEST_ROUTINE_WITH_CONFIG(
+    sddmm_batched_csr, generic, hipsparse_test_config_ijt, arg, hipsparse_parameters::sddmm);

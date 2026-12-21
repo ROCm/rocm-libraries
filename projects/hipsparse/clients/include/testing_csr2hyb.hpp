@@ -185,11 +185,10 @@ void testing_csr2hyb(Arguments argus)
         }
         else if(part == HIPSPARSE_HYB_PARTITION_MAX)
         {
-            for(int i = 0; i < m; ++i)
-                ell_width = std::max(hcsr_row_ptr[i + 1] - hcsr_row_ptr[i], ell_width);
+            ell_width = max_csr_row_width(hcsr_row_ptr);
         }
 
-        const int64_t width_limit = (2 * static_cast<int64_t>(nnz) - 1) / m + 1;
+        const int64_t width_limit = hyb_width_limit(m, nnz);
         if(part != HIPSPARSE_HYB_PARTITION_AUTO && (ell_width < 0 || ell_width > width_limit))
         {
             if(argus.timing)
@@ -360,7 +359,7 @@ void testing_csr2hyb(Arguments argus)
         namespace p = hipsparse_parameters;
         display_timing_info_with_parameters(argus,
                                             p::csr2hyb,
-                                            {{p::M, m}, {p::N, n}, {p::ell_width, user_ell_width}},
+                                            {{p::M, m}, {p::N, n}, {p::ell_width, ell_width}},
                                             display_key_t::ell_nnz,
                                             ell_nnz,
                                             display_key_t::coo_nnz,

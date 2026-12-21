@@ -28,19 +28,5 @@
 TEST_ROUTINE_WITH_CONFIG(
     spsm_coo, generic, hipsparse_test_config_it, arg, hipsparse_parameters::coosm.fields);
 
-TEST_ROUTINE_WITH_CONFIG(spsm_ex_coo,
-                         generic,
-                         hipsparse_test_config_it,
-                         arg.M,
-                         arg.N,
-                         arg.K,
-                         arg.alpha,
-                         arg.alphai,
-                         arg.transA,
-                         arg.transB,
-                         arg.orderB,
-                         arg.orderC,
-                         arg.diag_type,
-                         arg.fill_mode,
-                         arg.baseA,
-                         arg.spsm_alg);
+TEST_ROUTINE_WITH_CONFIG(
+    spsm_ex_coo, generic, hipsparse_test_config_it, arg, hipsparse_parameters::spsm);

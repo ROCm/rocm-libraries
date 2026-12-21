@@ -236,8 +236,8 @@ void testing_sddmm_coo(Arguments argus)
     I C_m = m;
     I C_n = n;
 
-    int ld_multiplier_A = 1;
-    int ld_multiplier_B = 1;
+    const int ld_multiplier_A = argus.ld_multiplier_A;
+    const int ld_multiplier_B = argus.ld_multiplier_B;
 
     int64_t lda
         = (orderA == HIPSPARSE_ORDER_COL)
@@ -259,6 +259,10 @@ void testing_sddmm_coo(Arguments argus)
     int64_t ncolA = (orderA == HIPSPARSE_ORDER_COL) ? A_n : lda;
     int64_t nrowB = (orderB == HIPSPARSE_ORDER_COL) ? ldb : B_m;
     int64_t ncolB = (orderB == HIPSPARSE_ORDER_COL) ? B_n : ldb;
+
+    if((nrowA > 0 && ncolA > std::numeric_limits<int64_t>::max() / nrowA)
+       || (nrowB > 0 && ncolB > std::numeric_limits<int64_t>::max() / nrowB))
+        throw std::invalid_argument("Padded dense matrix exceeds the host index range");
 
     int64_t nnz_A = nrowA * ncolA;
     int64_t nnz_B = nrowB * ncolB;

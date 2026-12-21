@@ -91,11 +91,16 @@ namespace hipsparse_parameters
     inline constexpr auto col_block_dimA = field<&Arguments::col_block_dimA>("col-blockdimA", "col_block_dimA");
     inline constexpr auto row_block_dimB = field<&Arguments::row_block_dimB>("row-blockdimB", "row_block_dimB");
     inline constexpr auto col_block_dimB = field<&Arguments::col_block_dimB>("col-blockdimB", "col_block_dimB");
+    inline constexpr auto ld_multiplier_A = field<&Arguments::ld_multiplier_A>("ld_multiplier_A", "ld_multiplier_A");
+    inline constexpr auto ld_multiplier_B = field<&Arguments::ld_multiplier_B>("ld_multiplier_B", "ld_multiplier_B");
+    inline constexpr auto ld_multiplier_C = field<&Arguments::ld_multiplier_C>("ld_multiplier_C", "ld_multiplier_C");
     inline constexpr auto batch_count = field<&Arguments::batch_count>("batch_count", "batch_count");
     inline constexpr auto alpha = field<&Arguments::alpha>("alpha", "alpha");
     inline constexpr auto alphai = field<&Arguments::alphai>("alphai", nullptr);
     inline constexpr auto beta = field<&Arguments::beta>("beta", "beta");
     inline constexpr auto betai = field<&Arguments::betai>("betai", nullptr);
+    inline constexpr auto tol = field<&Arguments::tol>("tol", "tol");
+    inline constexpr auto toli = field<&Arguments::toli>("toli", nullptr);
     inline constexpr auto c = field<&Arguments::c>("c", "c");
     inline constexpr auto s = field<&Arguments::s>("s", "s");
     inline constexpr auto transA = field<&Arguments::transA, hipsparse_operation2string>("transposeA", "transA");
@@ -153,16 +158,16 @@ namespace hipsparse_parameters
     // Level 3
     inline constexpr routine bsrmm{t, {M, N, K, block_dim, alpha, alphai, beta, betai, transA, transB, dirA, baseA, graph, file}};
     inline constexpr routine bsrsm2{t, {M, N, block_dim, alpha, alphai, diag, uplo, policy, transA, transB, dirA, baseA, graph, file}};
-    inline constexpr list spmm = {M, N, K, alpha, alphai, beta, betai, transA, transB, orderB, orderC, baseA, spmm_alg, graph, preprocess, file};
+    inline constexpr list spmm = {M, N, K, alpha, alphai, beta, betai, transA, transB, orderB, orderC, ld_multiplier_B, ld_multiplier_C, baseA, spmm_alg, graph, preprocess, file};
     inline constexpr routine coomm{iabct, spmm};
     inline constexpr routine cscmm{ijabct, spmm};
     inline constexpr routine csrmm = cscmm;
-    inline constexpr list spsm = {M, N, K, alpha, alphai, transA, transB, orderB, orderC, diag, uplo, baseA, spsm_alg, file};
+    inline constexpr list spsm = {M, N, K, alpha, alphai, transA, transB, orderB, orderC, ld_multiplier_B, ld_multiplier_C, diag, uplo, baseA, spsm_alg, file};
     inline constexpr routine coosm{it, spsm};
     inline constexpr routine csrsm{ijt, spsm};
     inline constexpr routine cscsm = csrsm;
     inline constexpr routine gemmi{t, {M, N, K, alpha, alphai, beta, betai, graph, file}};
-    inline constexpr list sddmm = {M, N, K, alpha, alphai, beta, betai, transA, transB, orderA, orderB, baseC, sddmm_alg, graph, preprocess, file};
+    inline constexpr list sddmm = {M, N, K, alpha, alphai, beta, betai, transA, transB, orderA, orderB, ld_multiplier_A, ld_multiplier_B, baseC, sddmm_alg, graph, preprocess, file};
     inline constexpr routine sddmm_coo{iabct, sddmm};
     inline constexpr routine sddmm_coo_aos = sddmm_coo;
     inline constexpr routine sddmm_csc{ijabct, sddmm};
@@ -176,9 +181,9 @@ namespace hipsparse_parameters
     inline constexpr routine bsrilu02{t, {M, block_dim, numericboost, boosttol, boostval, boostvali, dirA, policy, baseA, file}};
     inline constexpr routine csric02{t, {M, policy, baseA, file}};
     inline constexpr routine csrilu02{t, {M, numericboost, boosttol, boostval, boostvali, policy, baseA, file}};
-    inline constexpr routine gtsv2{t, {M, N}};
+    inline constexpr routine gtsv2{t, {M, N, ld_multiplier_A}};
     inline constexpr routine gtsv2_nopivot = gtsv2;
-    inline constexpr routine gtsv2_strided_batch{t, {M, batch_count}};
+    inline constexpr routine gtsv2_strided_batch{t, {M, batch_count, ld_multiplier_A}};
     inline constexpr routine gtsv_interleaved_batch{t, {M, batch_count, gtsv_alg}};
     inline constexpr routine gpsv_interleaved_batch{t, {M, batch_count, gpsv_alg}};
 
@@ -189,7 +194,7 @@ namespace hipsparse_parameters
     inline constexpr routine csr2hyb{t, {M, N, baseA, part, ell_width, file}};
     inline constexpr routine csr2bsr{t, {M, N, block_dim, baseA, baseB, dirA, file}};
     inline constexpr routine csr2gebsr{t, {M, N, row_block_dimA, col_block_dimA, baseA, baseB, dirA, file}};
-    inline constexpr routine csr2csr_compress{t, {M, N, alpha, alphai, baseA, file}};
+    inline constexpr routine csr2csr_compress{t, {M, N, tol, toli, baseA, file}};
     inline constexpr routine coo2csr = csr2coo;
     inline constexpr routine hyb2csr{t, {M, N, baseA, file}};
     inline constexpr list to_dense = {M, N, orderA, baseA, sparse2dense, file};

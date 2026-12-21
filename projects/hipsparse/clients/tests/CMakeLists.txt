@@ -209,6 +209,9 @@ if(HIPSPARSE_CTEST_INSTALL_FILE)
     # Benchmarks are a separate package; the tests package can be installed alone.
     get_property(bench_tests GLOBAL PROPERTY HIPSPARSE_INSTALLED_BENCH_TESTS)
     if(bench_tests)
+        rocm_install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/check_bench_failure.py"
+                           "${CMAKE_CURRENT_SOURCE_DIR}/test_bench_sweeps.py"
+                     DESTINATION "${CMAKE_INSTALL_BINDIR}/hipsparse" COMPONENT tests)
         file(APPEND "${HIPSPARSE_CTEST_INSTALL_FILE}"
             "if(EXISTS \"../hipsparse-bench${CMAKE_EXECUTABLE_SUFFIX}\")\n"
             "${bench_tests}endif()\n")

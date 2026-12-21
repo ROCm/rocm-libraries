@@ -70,6 +70,9 @@ struct Arguments
     int lda;
     int ldb;
     int ldc;
+    int ld_multiplier_A;
+    int ld_multiplier_B;
+    int ld_multiplier_C;
 
     int batch_count;
 
@@ -86,6 +89,8 @@ struct Arguments
     double alphai;
     double beta;
     double betai;
+    double tol;
+    double toli;
     double threshold;
     double percentage;
     double c;
@@ -155,9 +160,12 @@ struct Arguments
         this->row_block_dimB = 2;
         this->col_block_dimB = 2;
 
-        this->lda = -1;
-        this->ldb = -1;
-        this->ldc = -1;
+        this->lda             = -1;
+        this->ldb             = -1;
+        this->ldc             = -1;
+        this->ld_multiplier_A = 1;
+        this->ld_multiplier_B = 1;
+        this->ld_multiplier_C = 1;
 
         this->batch_count = -1;
 
@@ -174,6 +182,8 @@ struct Arguments
         this->alphai     = 0.0;
         this->beta       = 0.0;
         this->betai      = 0.0;
+        this->tol        = 1.0;
+        this->toli       = 0.0;
         this->threshold  = 0.0;
         this->percentage = 0.0;
         this->c          = 1.0;
@@ -245,6 +255,12 @@ struct Arguments
     }
 
     template <typename T>
+    T get_tol() const
+    {
+        return convert_alpha_beta<T>(tol, toli);
+    }
+
+    template <typename T>
     T get_threshold() const
     {
         return threshold;
@@ -305,6 +321,9 @@ struct Arguments
         HIPSPARSE_FORMAT_CHECK(lda);
         HIPSPARSE_FORMAT_CHECK(ldb);
         HIPSPARSE_FORMAT_CHECK(ldc);
+        HIPSPARSE_FORMAT_CHECK(ld_multiplier_A);
+        HIPSPARSE_FORMAT_CHECK(ld_multiplier_B);
+        HIPSPARSE_FORMAT_CHECK(ld_multiplier_C);
         HIPSPARSE_FORMAT_CHECK(batch_count);
         HIPSPARSE_FORMAT_CHECK(index_type_I);
         HIPSPARSE_FORMAT_CHECK(index_type_J);
@@ -318,6 +337,8 @@ struct Arguments
         HIPSPARSE_FORMAT_CHECK(alphai);
         HIPSPARSE_FORMAT_CHECK(beta);
         HIPSPARSE_FORMAT_CHECK(betai);
+        HIPSPARSE_FORMAT_CHECK(tol);
+        HIPSPARSE_FORMAT_CHECK(toli);
         HIPSPARSE_FORMAT_CHECK(threshold);
         HIPSPARSE_FORMAT_CHECK(percentage);
         HIPSPARSE_FORMAT_CHECK(c);
@@ -455,6 +476,9 @@ private:
         print("lda", arg.lda);
         print("ldb", arg.ldb);
         print("ldc", arg.ldc);
+        print("ld_multiplier_A", arg.ld_multiplier_A);
+        print("ld_multiplier_B", arg.ld_multiplier_B);
+        print("ld_multiplier_C", arg.ld_multiplier_C);
         print("batch_count", arg.batch_count);
         print("index_type_I", hipsparse_indextype2string(arg.index_type_I));
         print("index_type_J", hipsparse_indextype2string(arg.index_type_J));
@@ -468,6 +492,8 @@ private:
         print("alphai", arg.alphai);
         print("beta", arg.beta);
         print("betai", arg.betai);
+        print("tol", arg.tol);
+        print("toli", arg.toli);
         print("threshold", arg.threshold);
         print("percentage", arg.percentage);
         print("c", arg.c);

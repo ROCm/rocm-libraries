@@ -235,8 +235,8 @@ void testing_spsm_coo(Arguments argus)
     I C_m = m;
     I C_n = k;
 
-    int ld_multiplier_B = 1;
-    int ld_multiplier_C = 1;
+    const int ld_multiplier_B = argus.ld_multiplier_B;
+    const int ld_multiplier_C = argus.ld_multiplier_C;
 
     int64_t ldb
         = (orderB == HIPSPARSE_ORDER_COL)
@@ -255,6 +255,10 @@ void testing_spsm_coo(Arguments argus)
     int64_t nrowC = (orderC == HIPSPARSE_ORDER_COL) ? ldc : C_m;
     int64_t ncolC = (orderC == HIPSPARSE_ORDER_COL) ? C_n : ldc;
 
+    if((nrowB > 0 && ncolB > std::numeric_limits<I>::max() / nrowB)
+       || (nrowC > 0 && ncolC > std::numeric_limits<I>::max() / nrowC))
+        throw std::invalid_argument("Padded dense matrix exceeds the host index range");
+
     int64_t nnz_B = nrowB * ncolB;
     int64_t nnz_C = nrowC * ncolC;
 
@@ -263,11 +267,7 @@ void testing_spsm_coo(Arguments argus)
     std::vector<T> hC_2(nnz_C);
     std::vector<T> hC_gold(nnz_C);
 
-    hipsparseInit<T>(hB, 1, nnz_B);
-
-    hC_1    = hB;
-    hC_2    = hC_1;
-    hC_gold = hC_1;
+    hipsparseInit(hB);
 
     // allocate memory on device
     auto drow_managed    = hipsparse_unique_ptr{device_malloc(sizeof(I) * nnz), device_free};

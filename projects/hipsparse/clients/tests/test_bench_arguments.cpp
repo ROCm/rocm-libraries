@@ -149,6 +149,62 @@ namespace
         }
     }
 
+    TEST_P(bench_arguments, solver_batch_size_fits_int)
+    {
+        // Check the last valid M and the first overflow with two batches.
+        const int max = std::numeric_limits<int>::max();
+        for(const char* f :
+            {"gtsv_interleaved_batch", "gpsv_interleaved_batch", "gtsv2_strided_batch"})
+        {
+            SCOPED_TRACE(f);
+            parse({"-f", f, "-m", std::to_string(max / 2), "--batch_count=2"});
+            EXPECT_THROW(parse({"-f", f, "-m", std::to_string(max / 2 + 1), "--batch_count=2"}),
+                         std::invalid_argument);
+        }
+    }
+
+    TEST_P(bench_arguments, gtsv2_ld_multiplier)
+    {
+        const int max = std::numeric_limits<int>::max();
+        for(const std::string f : {"gtsv2", "gtsv2_nopivot", "gtsv2_strided_batch"})
+        {
+            SCOPED_TRACE(f);
+            const char* count = f == "gtsv2_strided_batch" ? "--batch_count=2" : "--sizen=2";
+            parse({"-f", f});
+            EXPECT_EQ(config.ld_multiplier_A, 1);
+            parse({"-f", f, "--ld_multiplier_A", "3", "-m", std::to_string(max / 6), count});
+            EXPECT_EQ(config.ld_multiplier_A, 3);
+            EXPECT_THROW(
+                parse({"-f", f, "--ld_multiplier_A=3", "-m", std::to_string(max / 6 + 1), count}),
+                std::invalid_argument);
+            EXPECT_THROW(parse({"-f", f, "--ld_multiplier_A=2", "-m", std::to_string(max / 2 + 1)}),
+                         std::invalid_argument);
+        }
+        expect_unsupported("gtsv_interleaved_batch", "--ld_multiplier_A", "2");
+        expect_unsupported("gpsv_interleaved_batch", "--ld_multiplier_A", "2");
+    }
+
+    TEST_P(bench_arguments, file_backed_products_reject_overwritten_dimensions)
+    {
+        for(const char* f : {"coomm", "cscmm", "csrmm"})
+        {
+            SCOPED_TRACE(f);
+            EXPECT_THROW(parse({"-f", f, "--file=A.bin", "-m", "128"}), std::invalid_argument);
+            EXPECT_THROW(parse({"-f", f, "--sizek=128", "--file=A.bin"}), std::invalid_argument);
+            parse({"-f", f, "--file=A.bin", "-n", "17"});
+            EXPECT_EQ(config.N, 17);
+            parse({"-f", f, "--file=*", "-m", "11", "-k", "13"});
+        }
+        for(const char* f : {"coomv", "csrmv", "sellmv"})
+        {
+            SCOPED_TRACE(f);
+            EXPECT_THROW(parse({"-f", f, "--file=A.bin", "--sizem=128"}), std::invalid_argument);
+            EXPECT_THROW(parse({"-f", f, "-n", "128", "--file=A.bin"}), std::invalid_argument);
+            parse({"-f", f, "--file=A.bin"});
+            parse({"-f", f, "--file=*", "-m", "11", "-n", "13"});
+        }
+    }
+
     TEST_P(bench_arguments, sell_slice_uses_matrix_rows)
     {
         EXPECT_THROW(parse({"-f", "sellmv", "-m", "128", "--slice_size", "256"}),
@@ -238,6 +294,29 @@ namespace
         }
     }
 
+    TEST_P(bench_arguments, dense_leading_dimension_multipliers)
+    {
+        for(const char* f : {"csrmm", "cscmm", "coomm", "csrsm", "cscsm", "coosm"})
+        {
+            SCOPED_TRACE(f);
+            parse({"-f", f});
+            EXPECT_EQ(config.ld_multiplier_B, 1);
+            EXPECT_EQ(config.ld_multiplier_C, 1);
+            parse({"-f", f, "--ld_multiplier_B=2", "--ld_multiplier_C", "3"});
+            EXPECT_EQ(config.ld_multiplier_B, 2);
+            EXPECT_EQ(config.ld_multiplier_C, 3);
+            expect_unsupported(f, "--ld_multiplier_A", "2");
+        }
+        for(const char* f : {"sddmm_csr", "sddmm_csc", "sddmm_coo", "sddmm_coo_aos"})
+        {
+            SCOPED_TRACE(f);
+            parse({"-f", f, "--ld_multiplier_A=3", "--ld_multiplier_B=2"});
+            EXPECT_EQ(config.ld_multiplier_A, 3);
+            EXPECT_EQ(config.ld_multiplier_B, 2);
+            expect_unsupported(f, "--ld_multiplier_C", "2");
+        }
+    }
+
     TEST_P(bench_arguments, sddmm_csr_shared_parameters)
     {
         parse({"-f",
@@ -257,6 +336,8 @@ namespace
                "--transposeA=T",
                "--orderA=1",
                "--orderB=0",
+               "--ld_multiplier_A=2",
+               "--ld_multiplier_B=3",
                "--indexbaseC=1",
                "--graph_test=1",
                "--call_preprocess=0"});
@@ -265,7 +346,7 @@ namespace
         std::ostringstream suffix;
         hipsparse_test_name_suffix_generator(
             suffix, static_cast<const Arguments&>(config), p::sddmm_csr.fields);
-        EXPECT_EQ(suffix.str(), "7_9_4_2_-1_3_0.5_T_NT_col_row_1b_default_1_0");
+        EXPECT_EQ(suffix.str(), "7_9_4_2_-1_3_0.5_T_NT_col_row_2_3_1b_default_1_0");
 
         // A file can replace the requested dimensions. Report the actual matrix
         // and the complex scalars used by the API, not the raw test-name fields.
@@ -306,6 +387,8 @@ namespace
             EXPECT_EQ(fields["beta"], "(3,0.5)");
             EXPECT_EQ(fields["orderA"], "col");
             EXPECT_EQ(fields["orderB"], "row");
+            EXPECT_EQ(fields["ld_multiplier_A"], "2");
+            EXPECT_EQ(fields["ld_multiplier_B"], "3");
             EXPECT_EQ(fields["baseC"], "1b");
             EXPECT_EQ(fields["graph_test"], "yes");
             EXPECT_EQ(fields["call_preprocess"], "no");
@@ -438,6 +521,20 @@ namespace
             EXPECT_THROW(parse({"-f", function, "-r", "s", "--compute_type=f64_r"}),
                          std::invalid_argument);
         }
+    }
+
+    TEST_P(bench_arguments, global_help_shows_only_registered_and_global_options)
+    {
+        std::ostringstream out;
+        hipsparse_arguments_config::print_help("", out);
+        const auto help = out.str();
+        for(const char* option : {"--function", "--help", "--device", "--iters", "--verify"})
+            EXPECT_NE(help.find(option), std::string::npos) << option;
+        for(const char* option :
+            {"--spmm_alg", "--spmv_alg", "--ell_width", "--gpsv_alg", "--file"})
+            EXPECT_NE(help.find(option), std::string::npos) << option;
+        for(const char* option : {"--format", "--spgemm_alg", "--permute", "--threshold", "--lda"})
+            EXPECT_EQ(help.find(option), std::string::npos) << option;
     }
 
     TEST_P(bench_arguments, function_help_lists_all_registered_routines)
@@ -665,8 +762,10 @@ namespace
 
     TEST_P(bench_arguments, imaginary_scalars_require_complex_compute)
     {
-        const routine_option scalars[]
-            = {{"csrmv", "--alphai"}, {"csrmv", "--betai"}, {"csrilu02", "--boostvali"}};
+        const routine_option scalars[] = {{"csrmv", "--alphai"},
+                                          {"csrmv", "--betai"},
+                                          {"csr2csr_compress", "--toli"},
+                                          {"csrilu02", "--boostvali"}};
         for(const auto& [function, option] : scalars)
         {
             SCOPED_TRACE(option);
@@ -675,6 +774,49 @@ namespace
             parse({"-f", function, "-r", "d", option, "0"});
             parse({"-f", function, option, "3", "--compute_type", "f32_c"});
         }
+    }
+
+    TEST_P(bench_arguments, compression_tolerance)
+    {
+        const char* f = "csr2csr_compress";
+        parse({"-f", f});
+        EXPECT_EQ(config.tol, 1.0);
+        EXPECT_EQ(config.toli, 0.0);
+        expect_unsupported(f, "--alpha", "1");
+        expect_unsupported(f, "--alphai", "0");
+        expect_unsupported("csrmv", "--tol", "1");
+        expect_unsupported("csrmv", "--toli", "0");
+        expect_invalid_value(f, "--tol", "-1", "a non-negative value");
+        expect_invalid_value(f, "--tol", "NaN", "a finite number");
+        expect_invalid_value(f, "--toli", "NaN", "a finite number");
+        for(const char* precision : {"s", "d", "c", "z"})
+        {
+            SCOPED_TRACE(precision);
+            EXPECT_THROW(parse({"-f", f, "-r", precision, "--tol=-0.5"}), std::invalid_argument);
+            parse({"-f", f, "-r", precision, "--tol=0"});
+            EXPECT_EQ(config.tol, 0.0);
+            parse({"-f", f, "-r", precision, "--tol", "0.5"});
+            EXPECT_EQ(config.tol, 0.5);
+        }
+        parse({"-f", f, "-r", "c", "--tol=0.25", "--toli=-0.5"});
+        const auto tol = config.get_tol<hipComplex>();
+        EXPECT_EQ(tol.x, 0.25f);
+        EXPECT_EQ(tol.y, -0.5f);
+    }
+
+    TEST_P(bench_arguments, explicit_ell_width_requires_user_partition)
+    {
+        for(const char* f : {"hybmv", "csr2hyb"})
+        {
+            SCOPED_TRACE(f);
+            EXPECT_THROW(parse({"-f", f, "--ell_width=0"}), std::invalid_argument);
+            EXPECT_THROW(parse({"-f", f, "--hybpart=2", "--ell_width=1"}), std::invalid_argument);
+            parse({"-f", f, "--hybpart=2"});
+            parse({"-f", f, "--ell_width=1", "--hybpart=1"});
+        }
+        EXPECT_THROW(parse({"-f", "csr2hyb", "--ell_width=-33"}), std::invalid_argument);
+        EXPECT_THROW(parse({"-f", "hybmv", "--hybpart=1", "--ell_width=-33"}),
+                     std::invalid_argument);
     }
 
     TEST_P(bench_arguments, transpose_restrictions)
@@ -688,6 +830,9 @@ namespace
         expect_invalid_value("csrgemm", "--transposeB", "C");
         expect_invalid_value("bsrsv2", "--transposeA", "C");
         expect_invalid_value("bsrmm", "--transposeB", "C");
+        expect_invalid_value("bsrsm2", "--transposeA", "C", "N or T for bsrsm2");
+        expect_invalid_value("bsrsm2", "--transposeB", "C", "N or T for bsrsm2");
+        parse({"-f", "bsrsm2", "--transposeA", "T", "--transposeB", "T"});
         parse({"-f", "bsrsv2", "--transposeA", "T"});
         parse({"-f", "bsrmm", "--transposeB", "T"});
 
@@ -756,6 +901,8 @@ namespace
                                           {"csrmv", "--beta"},
                                           {"csrmv", "--alphai"},
                                           {"csrmv", "--betai"},
+                                          {"csr2csr_compress", "--tol"},
+                                          {"csr2csr_compress", "--toli"},
                                           {"csrilu02", "--boostval"},
                                           {"csrilu02", "--boostvali"}};
         for(const auto& [function, option] : scalars)
@@ -1031,6 +1178,9 @@ namespace
                                            {unregistered, "--lda"},
                                            {unregistered, "--ldb"},
                                            {unregistered, "--ldc"},
+                                           {"gtsv2", "--ld_multiplier_A"},
+                                           {"csrmm", "--ld_multiplier_B"},
+                                           {"csrmm", "--ld_multiplier_C"},
                                            {"gtsv2_strided_batch", "--batch_count"},
                                            {"sellmv", "--slice_size"},
                                            {"axpyi", "--iters"}};
@@ -1137,8 +1287,8 @@ namespace
 
         parse({"-f", "csr2csc", "--action", "0"});
         EXPECT_EQ(config.action, HIPSPARSE_ACTION_NUMERIC);
-        parse({"-f", "csr2hyb", "--hybpart", "2", "--ell_width", "-33"});
-        EXPECT_EQ(config.part, HIPSPARSE_HYB_PARTITION_MAX);
+        parse({"-f", "csr2hyb", "--hybpart", "1", "--ell_width", "-33"});
+        EXPECT_EQ(config.part, HIPSPARSE_HYB_PARTITION_USER);
         EXPECT_EQ(config.ell_width, -33);
         parse_global({"--percentage", "100"});
         EXPECT_EQ(config.percentage, 100);

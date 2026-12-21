@@ -70,6 +70,12 @@ hipsparseStatus_t hipsparse_record_timing(double msec, double gflops, double gbs
     }
 }
 
+bool display_timing_info_record_rawdata()
+{
+    const auto* app = hipsparse_bench_app::instance();
+    return app && !app->no_rawdata();
+}
+
 bool display_timing_info_is_stdout_disabled()
 {
     auto* s_bench_app = hipsparse_bench_app::instance();
