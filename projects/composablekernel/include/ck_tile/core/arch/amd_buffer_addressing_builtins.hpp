@@ -2946,8 +2946,10 @@ __device__ void amd_async_global_load_to_lds(CK_TILE_LDS_ADDR T* smem_ptr,
         if(is_valid_element)
         {
             // This b128 asm path encodes only the nontemporal hint, for the policy value NT; other
-            // policies (SE_NT, DEVICE_NT, ...) are dropped here, as on the other asm paths. The
-            // hint must be a literal in the asm string, so the operand list is repeated.
+            // policies (SE_NT, DEVICE_NT, ...) are dropped here, as on the other asm paths. On
+            // gfx125 RT_NON_SPECULATIVE has the same value as NT (1), so it also gets
+            // th:TH_LOAD_NT; the builtin branch passes the same value 1 for it. The hint must be
+            // a literal in the asm string, so the operand list is repeated.
             if constexpr(use_asm_path && coherence == amd_buffer_coherence_enum::NT)
             {
                 asm volatile(
