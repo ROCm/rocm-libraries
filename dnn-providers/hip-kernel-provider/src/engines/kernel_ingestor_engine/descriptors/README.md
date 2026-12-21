@@ -63,8 +63,8 @@ fp32 partial sums of an NHWC output (a forward split-C fold, a two-stage wgrad r
 them and stores them transposed into the graph's NCHW tensor in one launch, replacing the
 fold or cast launch and the output transpose on outputs of at most 2^21 elements.
 The gfx950 and gfx942 conv fwd and dgrad bundles also carry native NCHW catalogs
-(`<bundle>_nchw_native[_<tag>][_split_c]_<dtype>.kdp.json`; the gfx950 ones in `artifacts/`,
-the gfx942 ones still committed beside the bundle), with the split-C dispatch their split-C
+(`<bundle>_nchw_native[_<tag>][_split_c]_<dtype>.kdp.json`, in the bundle's DVC `artifacts/`),
+with the split-C dispatch their split-C
 catalogs launch through (`<bundle>_split_c.udd.json` for fwd,
 `<bundle>_nchw_split_c.udd.json` for dgrad): rocKE's `direct_nchw_*` kernels,
 which read and write the graph's NCHW activations directly and stage only the filter

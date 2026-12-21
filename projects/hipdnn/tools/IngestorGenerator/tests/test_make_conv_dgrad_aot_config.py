@@ -159,11 +159,21 @@ def load_specs(arch):
     return tuple(sorted(out, key=lambda s: (s.dtype, s.instance_id)))
 
 
+def catalog_kdps(arch):
+    """``arch``'s shipped AOT catalog shards: its artifacts/ KDPs less the native
+    NCHW packs (make_conv_nchw_native_kdp.py), which are not catalog instances."""
+    return sorted(
+        kdp
+        for kdp in (shipped_dir(arch) / "artifacts").glob("*.kdp.json")
+        if "_nchw_native" not in kdp.name
+    )
+
+
 @functools.cache
 def load_shipped(arch):
     """instance_id -> (shard, kernel descriptor) of ``arch``'s shipped bundle."""
     out = {}
-    for kdp in sorted((shipped_dir(arch) / "artifacts").glob("*.kdp.json")):
+    for kdp in catalog_kdps(arch):
         document = json.loads(kdp.read_text())
         shard = kdp.name[: -len(".kdp.json")][len(slug(arch)) + 1 :]
         assert document["name"] == f"hipkernel:{slug(arch)}_{shard}"
@@ -414,7 +424,7 @@ def test_the_shipped_ranker_was_trained_on_the_shipped_catalog(arch):
     if trained is None:
         pytest.skip(f"{tool.product_engine(arch)} ships no trained ranker")
     artifacts = shipped_dir(arch) / "artifacts"
-    kdps = sorted(artifacts.glob("*.kdp.json"))
+    kdps = catalog_kdps(arch)
     if not kdps:
         pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {artifacts}")
     shipped = kdp_files_fingerprint(kdps)

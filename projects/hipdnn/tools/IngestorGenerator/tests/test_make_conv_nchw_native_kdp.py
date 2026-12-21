@@ -592,7 +592,7 @@ def test_the_gfx942_packs_regenerate_from_their_labels(
     """The committed packs are what the tool writes for their own labels: gfx942
     labels, stamped and probed for gfx942."""
     shipped = _DESCRIPTORS / slug
-    packs = sorted(shipped.glob(f"{slug}_nchw_native*.kdp.json"))
+    packs = sorted((shipped / "artifacts").glob(f"{slug}_nchw_native*.kdp.json"))
     assert packs
     labels = sorted(
         kernel["metadata"]["instance_id"]
@@ -616,8 +616,7 @@ def test_the_gfx942_packs_regenerate_from_their_labels(
         str(shipped / split_udd),
     ]
     assert tool.main(argv) == 0
-    # The tool writes the catalogs into the bundle's DVC folder (artifacts/); the
-    # gfx942 ones are still committed beside the bundle's other descriptors.
+    # The tool writes the catalogs into the bundle's DVC folder (artifacts/).
     written = bundle / "artifacts"
     for pack in packs:
         assert (written / pack.name).read_bytes() == pack.read_bytes(), pack.name
@@ -632,7 +631,7 @@ def test_the_builder_packages_a_label_for_its_own_arch_only():
     native = _native_builder()
     pack = (
         _DESCRIPTORS
-        / "gfx942_conv_fwd_aot/gfx942_conv_fwd_aot_nchw_native_fp16.kdp.json"
+        / "gfx942_conv_fwd_aot/artifacts/gfx942_conv_fwd_aot_nchw_native_fp16.kdp.json"
     )
     label = json.loads(pack.read_text())["kernelDescriptors"][0]["metadata"][
         "instance_id"

@@ -148,6 +148,13 @@ def _kdps(folder: Path) -> list[Path]:
     return paths
 
 
+def _catalog_kdps(folder: Path) -> list[Path]:
+    """``folder``'s AOT catalog shards: its KDPs less the native NCHW packs
+    (make_conv_nchw_native_kdp.py), which share artifacts/ but are not catalog
+    instances."""
+    return [path for path in _kdps(folder) if "_nchw_native" not in path.name]
+
+
 @pytest.fixture
 def seed_kdp() -> Path:
     """The seed's fp16 KDP, a real catalog to rewrite; skipped when DVC has not
@@ -192,7 +199,7 @@ def test_shipped_bundle_is_its_catalog_with_instance_derived_ids(bundle):
     engine, folder, specs, sharding = bundle
     slug = tool.engine_slug(engine)
     shipped = {}
-    for kdp in _kdps(folder):
+    for kdp in _catalog_kdps(folder):
         document = json.loads(kdp.read_text())
         shard = kdp.name[: -len(".kdp.json")][len(slug) + 1 :]
         assert document["name"] == f"hipkernel:{slug}_{shard}"
@@ -367,7 +374,7 @@ def test_the_shipped_ranker_was_trained_on_the_shipped_catalog(name):
     fingerprint limited to bundles that ship a ranker)."""
     engine, folder, _, _ = _BUNDLES[name]
     trained = _TRAINED_CATALOG_SHA256[name]
-    kdps = _kdps(folder)
+    kdps = _catalog_kdps(folder)
     kernels = [
         kernel
         for kdp in kdps
