@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 
 /// @file ConvNchwNativeWgradGeometry.hpp
@@ -209,6 +210,13 @@ constexpr std::array<std::string_view, 2> FOLD_POINTER_NAMES{"A", "D"};
 constexpr std::array<std::string_view, 4> FOLD_KERNARG_NAMES_NATIVE{
     "A_bytes", "D_bytes", "parts", "channels"};
 constexpr std::array<std::string_view, 3> SUBSAMPLE_POINTER_NAMES{"X", "Xs", "Z"};
+/// The kernarg names of direct_nchw_subsample2 after X, Xs and Z
+/// (subsample_signature in conv_direct_nchw_phase.py).
+constexpr std::array<std::string_view, 10> SUBSAMPLE_KERNARG_NAMES{
+    "n", "H", "W", "Ho", "Wo", "z8", "mWo", "sWo", "mHo", "sHo"};
+/// SubsampleSpec: 256 threads, 8 elements each.
+constexpr int64_t SUBSAMPLE_THREADS = 256;
+constexpr int64_t SUBSAMPLE_ELEMENTS = 8;
 constexpr std::array<std::string_view, 3> PHASE_SPLIT_POINTER_NAMES{"X", "Xp", "Z"};
 constexpr std::array<std::string_view, 4> PHASE_SPLIT_KERNARG_NAMES{"n16", "H", "W", "z8"};
 constexpr std::array<std::string_view, 2> GATHER_POINTER_NAMES{"Wp", "dW"};

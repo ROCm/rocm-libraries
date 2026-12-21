@@ -1195,7 +1195,7 @@ private:
 const std::vector<KernelArgument>& nativeStepSignature(native::WgradKernel kind, bool grouped)
 {
     const auto make = [](auto pointers, auto names, bool groups) {
-        std::vector<ArgumentSpec> arguments;
+        std::vector<conv_aot::ArgumentSpec> arguments;
         for(const auto name : pointers)
         {
             arguments.push_back({name, true});
