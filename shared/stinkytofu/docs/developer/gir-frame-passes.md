@@ -436,6 +436,16 @@ taken sooner: stricter, never weaker. Without that case the two halves of one
 fused unit land on separate markers, and the second fence protects a storage the
 first already published.
 
+A RAW on the copy its own block issued earlier in the same trip (`gap == 0`)
+does not move to the deadline of RAWs that read only an older copy of that
+action. Each edge keeps its FIFO rank there, but one wait answers for both, and
+it must drain the copy just issued before reads that need only the older one.
+With one copy ahead (PrefetchGlobalRead 1 on two buffers) a trip reads the rest
+of the tile the previous trip loaded and then the first part of the tile it
+loads itself; merged, the loop drains the tensor counter right after the issue.
+Kept apart, the older reads' marker publishes nothing the previous trip's fence
+did not, and Phase 3b retires it.
+
 Fences are **not** merged by distance. Folding a later fence into a nearby
 earlier one removes the work that was paying for its wait, which costs more than
 the barrier it saves; the dscnt-neutral WAR reuse below is a different rule and

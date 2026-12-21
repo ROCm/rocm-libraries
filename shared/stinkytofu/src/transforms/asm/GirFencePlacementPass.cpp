@@ -355,7 +355,9 @@ bool countsFor(const StinkyInstruction& inst, Counter counter) {
 /// producer action may share the earliest of their deadlines when that slot is legal for every
 /// edge and either no issue on the producer's counter lies between them -- so each edge's FIFO
 /// rank is unchanged -- or every edge names one producer INSTRUCTION, which one wait discharges
-/// whole. Different groups that land on the same instruction naturally share one marker.
+/// whole. A RAW on the copy its own block issued this trip does not move to the deadline of RAWs
+/// that read only an older copy: one wait there would drain this trip's copy before reads that do
+/// not need it. Different groups that land on the same instruction naturally share one marker.
 GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis::Result& hazards,
                                int wmmaLead, FenceDischarge* discharge = nullptr) {
     using Group = std::tuple<BasicBlock*, uint64_t, Counter>;
@@ -436,6 +438,11 @@ GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis
             return std::all_of(held.begin(), held.end(), same) &&
                    std::all_of(joining.begin(), joining.end(), same);
         };
+        const auto readsThisTrip = [block](const std::vector<const GirFrameHazard*>& edges) {
+            return std::any_of(edges.begin(), edges.end(), [block](const GirFrameHazard* hazard) {
+                return hazard->gap == 0 && hazard->producer->getParent() == block;
+            });
+        };
         for (++deadline; deadline != byDeadline.rend(); ++deadline) {
             const size_t candidate = deadline->first;
             bool crossedIssue =
@@ -457,7 +464,9 @@ GirRawPlacementPlan rawMarkers(const FrameCFG& cfg, const GirFrameHazardAnalysis
                 std::all_of(
                     deadline->second.begin(), deadline->second.end(),
                     [&](const GirFrameHazard* hazard) { return legalAt(*hazard, candidate); });
-            if ((crossedIssue && !sharesOneProducer(cluster, deadline->second)) || !legal) {
+            const bool drainsSooner = readsThisTrip(cluster) && !readsThisTrip(deadline->second);
+            if ((crossedIssue && !sharesOneProducer(cluster, deadline->second)) || !legal ||
+                drainsSooner) {
                 flush();
                 clusterHigh = candidate;
                 cluster = deadline->second;
