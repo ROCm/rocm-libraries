@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2016-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2016-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -23,6 +23,7 @@
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
 #include "handle.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_hpr2.hpp"
 
 template <int DIM_X, int DIM_Y, int N_TX, typename T>
@@ -38,8 +39,7 @@ __forceinline__ __device__ void rocblas_hpr2_kernel_calc(bool        is_upper,
     rocblas_int tx = (blockIdx.x * DIM_X * N_TX) + threadIdx.x;
     rocblas_int ty = blockIdx.y * DIM_Y + threadIdx.y;
 
-    int index = is_upper ? ((ty * (ty + 1)) / 2) + tx : ((ty * (2 * n - ty + 1)) / 2) + (tx - ty);
-
+    int64_t index = rocblas_packed_triangle_index(is_upper, n, tx, ty);
 #pragma unroll
     for(int i = 0; i < N_TX; i++, tx += DIM_X, index += DIM_X)
     {

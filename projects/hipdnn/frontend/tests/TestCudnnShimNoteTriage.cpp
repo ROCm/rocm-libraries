@@ -38,9 +38,9 @@ void addPointwiseGraph(fe::graph::Graph& graph)
     const int64_t n = 4;
     graph.set_io_data_type(fe::DataType_t::FLOAT).set_compute_data_type(fe::DataType_t::FLOAT);
 
-    auto a = hipdnn_shim_test::makeTensor(graph, {n, n, n, n}, {n * n * n, n * n, n, 1}, 1);
-    auto b = hipdnn_shim_test::makeTensor(graph, {n, n, n, n}, {n * n * n, n * n, n, 1}, 2);
-    auto c = graph.pointwise(
+    const auto a = hipdnn_shim_test::makeTensor(graph, {n, n, n, n}, {n * n * n, n * n, n, 1}, 1);
+    const auto b = hipdnn_shim_test::makeTensor(graph, {n, n, n, n}, {n * n * n, n * n, n, 1}, 2);
+    const auto c = graph.pointwise(
         a, b, fe::graph::Pointwise_attributes{}.set_mode(fe::PointwiseMode_t::ADD));
     ASSERT_NE(c, nullptr);
     c->set_output(true).set_uid(3);
@@ -557,19 +557,19 @@ TEST(TestCudnnShimNoteTriage, DeselectEngineIndicesBeforeBuildDoesNotPoisonNativ
     fe::graph::Graph graph;
     graph.set_io_data_type(fe::DataType_t::HALF).set_compute_data_type(fe::DataType_t::FLOAT);
 
-    auto x = graph.tensor(fe::graph::Tensor_attributes{}
-                              .set_name("image")
-                              .set_dim({n, c, h, w})
-                              .set_stride({c * h * w, 1, c * w, c})
-                              .set_uid(1));
-    auto weight = graph.tensor(fe::graph::Tensor_attributes{}
-                                   .set_name("filter")
-                                   .set_dim({k, c, r, s})
-                                   .set_stride({c * r * s, 1, c * s, c})
-                                   .set_uid(2));
+    const auto x = graph.tensor(fe::graph::Tensor_attributes{}
+                                    .set_name("image")
+                                    .set_dim({n, c, h, w})
+                                    .set_stride({c * h * w, 1, c * w, c})
+                                    .set_uid(1));
+    const auto weight = graph.tensor(fe::graph::Tensor_attributes{}
+                                         .set_name("filter")
+                                         .set_dim({k, c, r, s})
+                                         .set_stride({c * r * s, 1, c * s, c})
+                                         .set_uid(2));
 
     // conv_fprop makes the graph Mode::Native.
-    auto y = graph.conv_fprop(
+    const auto y = graph.conv_fprop(
         x,
         weight,
         fe::graph::Conv_fprop_attributes{}.set_padding({0, 0}).set_stride({1, 1}).set_dilation(
@@ -1353,6 +1353,36 @@ TEST_F(TestCudnnShimEngineFilterReplacement, FilterRetryAfterFailedPlanCreationU
     auto built = graph.build_plans(fe::BuildPlanPolicy_t::ALL);
     ASSERT_TRUE(built.is_good()) << built.get_message();
     expectBarred(graph, PLAN_A);
+    expectExecutes(graph, PLAN_B);
+}
+
+// As in cuDNN FE, a copy owns its plan list and filters: filtering, recreating plans and
+// building through the copy leave the original's built plan and filters alone.
+TEST_F(TestCudnnShimEngineFilterReplacement, ACopyOwnsItsPlansAndFilters)
+{
+    installRegisteredEnginePlanMocks();
+    fe::graph::Graph graph;
+    ASSERT_NO_FATAL_FAILURE(createPlans(graph));
+    ASSERT_TRUE(graph.build_plans(fe::BuildPlanPolicy_t::HEURISTICS_CHOICE).is_good());
+
+    fe::graph::Graph copy = graph;
+    copy.deselect_engines(std::vector<std::string>{nameA()});
+    ASSERT_TRUE(copy.create_execution_plans({fe::HeurMode_t::A}).is_good());
+    auto copyBuilt = copy.build_plans(fe::BuildPlanPolicy_t::HEURISTICS_CHOICE);
+    ASSERT_TRUE(copyBuilt.is_good()) << copyBuilt.get_message();
+    std::string copyPlan;
+    ASSERT_TRUE(copy.get_plan_name(copyPlan).is_good());
+    EXPECT_EQ(copyPlan, nameB());
+
+    std::string plan;
+    ASSERT_TRUE(graph.get_plan_name(plan).is_good());
+    EXPECT_EQ(plan, nameA());
+    expectExecutes(graph, PLAN_A);
+
+    // The copy's filter never reached the original, so building every plan bars none.
+    auto built = graph.build_plans(fe::BuildPlanPolicy_t::ALL);
+    ASSERT_TRUE(built.is_good()) << built.get_message();
+    expectExecutes(graph, PLAN_A);
     expectExecutes(graph, PLAN_B);
 }
 

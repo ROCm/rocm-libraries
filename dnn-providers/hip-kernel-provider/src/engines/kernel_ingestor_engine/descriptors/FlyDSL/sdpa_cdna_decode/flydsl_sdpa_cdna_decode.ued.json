@@ -12,13 +12,13 @@
   "predict_engine": {
     "default": "3dad889b-22c8-561d-b374-f1653290544f",
     "gfx90a": [
-      "6eadef6e-57e6-422f-95ca-e24f65d85ae3"
+      "82e35e5c-a55a-44a9-8003-acdc7fe5ee8d"
     ],
     "gfx942": [
-      "59a7dc6c-60fb-492e-a92f-a4950e416674"
+      "00d3cc17-2b10-4edf-867c-ac1629b11865"
     ],
     "gfx950": [
-      "9ba0fc23-1443-4dd9-91d6-e8f99cb5da8c"
+      "4623ecee-06ec-4dec-9124-46073012fec8"
     ]
   },
   "metadata": "3ebdeb0d-adbe-50c3-b251-ea4b5710d50f",
@@ -31,5 +31,6 @@
   ],
   "behavior_notes": [
     "supports_graph_capture"
-  ]
+  ],
+  "numerical_notes": []
 }

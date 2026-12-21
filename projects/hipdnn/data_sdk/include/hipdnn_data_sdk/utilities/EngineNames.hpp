@@ -115,7 +115,8 @@ inline std::optional<int64_t> parseEngineNumericId(std::string_view value)
     const bool hasLeadingPlus = value.front() == '+';
     const auto* first = value.data() + (hasLeadingPlus ? 1 : 0);
     const auto* last = value.data() + value.size();
-    if(first == last)
+    // One sign at most: from_chars would accept the '-' of "+-5" after the stripped '+'.
+    if(first == last || (hasLeadingPlus && (*first == '+' || *first == '-')))
     {
         return std::nullopt;
     }
@@ -203,11 +204,11 @@ struct EngineRegistrar
 {
     EngineRegistrar(std::string_view name)
     {
-        auto id = engineNameToId(name);
+        const auto id = engineNameToId(name);
 
         // Check for duplicate registration or hash collision BEFORE inserting
         auto& idToNameMap = detail::getMutableEngineIdToNameMap();
-        auto it = idToNameMap.find(id);
+        const auto it = idToNameMap.find(id);
         if(it != idToNameMap.end())
         {
             if(it->second == name)

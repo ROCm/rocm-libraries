@@ -41,6 +41,18 @@ def run_pipeline(**kwargs):
     return pipeline.run_pipeline(generic_targets_json=GENERIC_TARGETS_JSON, **kwargs)
 
 
+def marshalled_signature(kernel):
+    """The argument list a rocKE kernel's params describe, as hkp_pack records it off the
+    compiled object: (name, kind) per param, ``global_buffer`` for a pointer and
+    ``by_value`` for a scalar."""
+    from rocke.core.ir import PtrType
+
+    return [
+        (p.name, "global_buffer" if isinstance(p.type, PtrType) else "by_value")
+        for p in kernel.params
+    ]
+
+
 def _read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -65,13 +77,24 @@ def _load_kpack(rocm_kpack_dir):
     return kpack
 
 
-def _run(source_root, tmp_path, hipcc, rocm_kpack_dir, arches, source_label=None):
+def _run(
+    source_root,
+    tmp_path,
+    hip_compiler,
+    rocm_kpack_dir,
+    arches,
+    source_label=None,
+    hip_path=None,
+    device_lib_path=None,
+):
     """Pack one root. A root holding an `embedded_source` descriptor needs a label."""
     return run_pipeline(
         source_root=source_root,
         arches=list(arches),
         out_root=tmp_path / "out",
-        hipcc=hipcc,
+        hip_compiler=hip_compiler,
+        hip_path=hip_path,
+        device_lib_path=device_lib_path,
         rocm_kpack_dir=rocm_kpack_dir,
         inter_root=tmp_path / "inter",
         source_label=source_label,

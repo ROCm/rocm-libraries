@@ -3,7 +3,8 @@
 
 // Round trip global -> LDS -> global through the gfx1250 b128 async LDS copies:
 // amd_async_global_load_to_lds (asm path) and amd_async_global_store_from_lds_b128, each with the
-// default and the nontemporal cache policy, ordered by s_wait_asynccnt_pinned.
+// default and the nontemporal cache policy, ordered by s_wait_asynccnt_hw after the loads and
+// amd_async_global_store_from_lds_wait after the stores.
 
 #include <cstdint>
 #include <cstring>
@@ -45,14 +46,14 @@ struct AsyncLdsRoundTripKernel
             lds + lane * 4, src, lane * 4, true);
         ck_tile::amd_async_global_load_to_lds<int32_t, 4, kHalf, true, Coherence>(
             lds + lane * 4, src, kHalf + lane * 4, true);
-        ck_tile::s_wait_asynccnt_pinned<0>();
+        ck_tile::s_wait_asynccnt_hw<0>();
 
         const uint32_t lds_addr =
             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lds + lane * 4));
         ck_tile::amd_async_global_store_from_lds_b128<0, Coherence>(dst + lane * 4, lds_addr);
         ck_tile::amd_async_global_store_from_lds_b128<kHalf * sizeof(int32_t), Coherence>(
             dst + lane * 4, lds_addr);
-        ck_tile::s_wait_asynccnt_pinned<0>();
+        ck_tile::amd_async_global_store_from_lds_wait();
 #else
         ck_tile::ignore = src;
         ck_tile::ignore = dst;

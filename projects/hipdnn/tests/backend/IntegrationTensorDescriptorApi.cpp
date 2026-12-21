@@ -49,7 +49,7 @@ protected:
     static hipdnnBackendDescriptor_t createTensorDesc()
     {
         hipdnnBackendDescriptor_t desc = nullptr;
-        auto status = hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_TENSOR_DESCRIPTOR, &desc);
+        const auto status = hipdnnBackendCreateDescriptor(HIPDNN_BACKEND_TENSOR_DESCRIPTOR, &desc);
         EXPECT_EQ(status, HIPDNN_STATUS_SUCCESS);
         return desc;
     }
@@ -73,8 +73,8 @@ TEST_F(IntegrationTensorDescriptorApi, SetAndGetAllAttributes)
     auto desc = createTensorDesc();
     ASSERT_NE(desc, nullptr);
 
-    auto dims = toVec(K_TENSOR_DIMS);
-    auto strides = toVec(K_TENSOR_STRIDES);
+    const auto dims = toVec(K_TENSOR_DIMS);
+    const auto strides = toVec(K_TENSOR_STRIDES);
 
     ASSERT_NO_FATAL_FAILURE(
         setAllTensorAttributes(desc, K_TENSOR_UID, "test_tensor", dims, strides));
@@ -703,7 +703,20 @@ TEST_F(IntegrationTensorDescriptorApi, RaggedOffsetMultiplierRoundTrips)
     auto desc = createTensorDesc();
     ASSERT_NE(desc, nullptr);
 
-    ASSERT_NO_FATAL_FAILURE(setScalarTensorAttributes(desc, HIPDNN_DATA_FLOAT));
+    ASSERT_NO_FATAL_FAILURE(setAllTensorAttributes(
+        desc, K_TENSOR_UID, "ragged", toVec(K_SMALL_TENSOR_DIMS), toVec(K_SMALL_TENSOR_STRIDES)));
+    auto offsetDesc = createAndFinalizeTensorDesc(K_TENSOR_UID + 1,
+                                                  "offsets",
+                                                  {K_SMALL_TENSOR_DIMS.front() + 1, 1, 1, 1},
+                                                  toVec(K_SCALAR_STRIDES),
+                                                  false,
+                                                  HIPDNN_DATA_INT64);
+    ASSERT_EQ(hipdnnBackendSetAttribute(desc,
+                                        HIPDNN_ATTR_TENSOR_RAGGED_OFFSET_DESC,
+                                        HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                        1,
+                                        static_cast<const void*>(&offsetDesc)),
+              HIPDNN_STATUS_SUCCESS);
 
     int64_t multiplier = 512;
     ASSERT_EQ(
@@ -726,6 +739,7 @@ TEST_F(IntegrationTensorDescriptorApi, RaggedOffsetMultiplierRoundTrips)
     EXPECT_EQ(elementCount, 1);
 
     hipdnnBackendDestroyDescriptor(desc);
+    hipdnnBackendDestroyDescriptor(offsetDesc);
 }
 
 // Contract: the ragged offset multiplier defaults to 1 when never set.

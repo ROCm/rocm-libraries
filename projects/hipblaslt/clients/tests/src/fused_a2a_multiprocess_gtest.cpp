@@ -53,33 +53,40 @@ namespace
         return {extent + kFusedA2ALocalFeatures, extent};
     }
 
-    // Expected to gain A2AGemm collective.
-    enum class Collective
-    {
-        GemmA2A,
-        Unknown,
-    };
+    using hipblaslt_bench::Collective;
+    using hipblaslt_bench::collective_name;
+    using hipblaslt_bench::parse_collective;
 
-    constexpr const char* kCollectiveGemmA2A = "gemm-a2a";
+    // A2AGemm: only K grows with the world; at 2 ranks this is 1024 x 512 x 1024.
+    constexpr int64_t kA2AGemmFeatures   = 1024;
+    constexpr int64_t kA2AGemmTokens     = 512;
+    constexpr int64_t kA2AGemmBlockBound = 512;
 
-    // An unset name selects GemmA2A, the only collective before A2A_COLLECTIVE.
-    Collective parse_collective(const char* name)
+    // Largest DepthU * A2ASubRounds the A2AGemm path is tuned with.
+    constexpr int64_t kA2AGemmMaxBoundStep = 128;
+
+    int64_t a2a_gemm_bound_for_world(uint32_t world)
     {
-        if(name == nullptr || name[0] == '\0' || std::strcmp(name, kCollectiveGemmA2A) == 0)
-            return Collective::GemmA2A;
-        return Collective::Unknown;
+        return kA2AGemmBlockBound * int64_t(world);
     }
 
-    const char* collective_name(Collective c)
+    // {tokens, K per rank, largest world} of the staging-keep problems: the shape
+    // above, a row count the tail work-groups do not divide over more tiles than a
+    // gfx950 has CUs, one row per tail work-group, and fewer rows than a
+    // work-group has waves.
+    struct A2AGemmShape
     {
-        switch(c)
-        {
-        case Collective::GemmA2A:
-            return kCollectiveGemmA2A;
-        case Collective::Unknown:
-            break;
-        }
-        return "";
+        int64_t  tokens;
+        int64_t  blockBound;
+        uint32_t maxWorld;
+    };
+    constexpr A2AGemmShape kStagingKeepShapes[]
+        = {{kA2AGemmTokens, kA2AGemmBlockBound, 8}, {16768, 384, 4}, {128, 40960, 8}, {2, 512, 8}};
+
+    int64_t env_or(const char* name, int64_t fallback)
+    {
+        const char* v = std::getenv(name);
+        return v ? std::atoll(v) : fallback;
     }
 
     uint32_t rank_child_launches()
@@ -93,12 +100,23 @@ namespace
         return kRankChildDefaultLaunches;
     }
 
-    Arguments rank_child_arguments(const hipblaslt_bench::LauncherEnv& env)
+    Arguments rank_child_arguments(const hipblaslt_bench::LauncherEnv& env, Collective collective)
     {
-        const FusedA2AShape shape = fused_a2a_shape_for_world(env.world);
-
         Arguments arg;
         arg.init();
+        if(collective == Collective::A2AGemm)
+        {
+            arg.M[0]       = kA2AGemmFeatures;
+            arg.N[0]       = env_or("A2A_TOKENS", kA2AGemmTokens);
+            arg.K[0]       = env_or("A2A_BLOCK_BOUND", kA2AGemmBlockBound) * int64_t(env.world);
+            arg.a2a_extent = arg.K[0];
+            arg.a2a_world  = uint8_t(env.world);
+            arg.beta       = 2.0;
+            arg.norm_check = 1;
+            return arg;
+        }
+
+        const FusedA2AShape shape = fused_a2a_shape_for_world(env.world);
         arg.M[0]       = shape.features;
         arg.N[0]       = kFusedA2ATokens;
         arg.K[0]       = kFusedA2AContractBound;
@@ -136,17 +154,19 @@ namespace hipblaslt_bench
             return kRankChildFailed;
         }
 
-        const Arguments arg = rank_child_arguments(env);
+        const Arguments arg = rank_child_arguments(env, collective);
 
         TcpRendezvous rendezvous(env, kRendezvousTimeoutSec);
 
-        if(!join_group(env, rendezvous, HIPBLASLT_DEVICE_COMM_MAX_WORLD))
+        if(!join_group(env, rendezvous, HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD))
             return kRankChildSkipped;
 
         const CollectiveAgreement agreement = make_agreement(rendezvous, env.world);
 
         RankResources res;
         res.rendezvous = &rendezvous;
+        res.collective = collective;
+        res.stagingKeep = std::getenv("A2A_STAGING_KEEP") != nullptr;
         if(!setup_rank(env, arg, res))
             return kRankChildFailed;
 
@@ -170,24 +190,45 @@ namespace hipblaslt_bench
         uint32_t                       launchCount = 0;
         hipblasStatus_t                lastStatus  = HIPBLAS_STATUS_SUCCESS;
         std::vector<hipblasLtBfloat16> gold, landed;
-        auto                           launch = make_launch(res, heur, launchCount, lastStatus);
+        auto           launch   = make_launch(res, heur, launchCount, lastStatus, float(arg.beta));
+        const uint32_t launches = rank_child_launches();
+
+        if(collective == Collective::A2AGemm)
+        {
+            bool verified = true;
+            for(uint32_t i = 0; i < launches && verified; ++i)
+            {
+                const bool written = a2a_gemm_write_input(env, arg, res, int64_t(i));
+                if(!agreement.agree(written, std::logical_and<>{}))
+                    return kRankChildFailed;
+
+                launch(int64_t(i));
+
+                const bool synced  = hipStreamSynchronize(res.stream) == hipSuccess;
+                const bool correct = synced && a2a_gemm_check(env, arg, res, int64_t(i));
+                const bool ok      = correct && lastStatus == HIPBLAS_STATUS_SUCCESS;
+                if(!ok)
+                    hipblaslt_cerr << "error: rank " << env.rank << " failed launch " << i << "\n";
+                verified = agreement.agree(ok, std::logical_and<>{});
+            }
+            return verified ? kRankChildPassed : kRankChildFailed;
+        }
 
         const size_t recvBytes
             = size_t(arg.a2a_world) * arg.N[0] * shard_of(arg) * sizeof(hipblasLtBfloat16);
 
         // A failed launch still runs the rest of the iteration.
-        bool           verified = true;
-        bool           cleared  = true;
-        const uint32_t launches = rank_child_launches();
+        bool verified = true;
+        bool cleared  = true;
         for(uint32_t i = 0; i < launches && verified; ++i)
         {
-            const uint32_t slice = i % kRecvSlices;
-            const bool     sliced
-                = hipblasLtFusedEpilogueSetAttribute(res.fused,
-                                                     HIPBLASLT_FUSED_EPILOGUE_A2A_PREFIX_RECV_PTRS,
-                                                     res.recvPtrs[slice],
-                                                     arg.a2a_world * sizeof(res.recvPtrs[slice][0]))
-                  == HIPBLAS_STATUS_SUCCESS;
+            const uint32_t slice  = i % kRecvSlices;
+            const bool     sliced = hipblasLtExperimentalFusionSetAttribute(
+                                    res.fused,
+                                    HIPBLASLT_EXPERIMENTAL_FUSION_A2A_RECV_PTRS,
+                                    res.recvPtrs[slice],
+                                    arg.a2a_world * sizeof(res.recvPtrs[slice][0]))
+                                == HIPBLAS_STATUS_SUCCESS;
 
             launch(int64_t(i));
 
@@ -218,14 +259,40 @@ namespace hipblaslt_bench
 constexpr uint32_t kFusedWorlds[] = {2, 3, 4, 5, 6, 7, 8};
 
 // Collectives the multi-process sweep runs.
-constexpr Collective kFusedCollectives[] = {Collective::GemmA2A};
+constexpr Collective kFusedCollectives[] = {Collective::GemmA2A, Collective::A2AGemm};
 
 TEST(FusedA2ACollective_smoke, NamesRoundTrip)
 {
     EXPECT_EQ(parse_collective(nullptr), Collective::GemmA2A);
     EXPECT_EQ(parse_collective(""), Collective::GemmA2A);
     EXPECT_EQ(parse_collective(collective_name(Collective::GemmA2A)), Collective::GemmA2A);
+    EXPECT_EQ(parse_collective(collective_name(Collective::A2AGemm)), Collective::A2AGemm);
     EXPECT_EQ(parse_collective("bias"), Collective::Unknown);
+}
+
+TEST(FusedA2AWorldShape_smoke, EveryWorldFrom2To8FitsTheA2AGemmShape)
+{
+    for(uint32_t world : kFusedWorlds)
+    {
+        const int64_t k        = a2a_gemm_bound_for_world(world);
+        const int64_t rowBytes = (k / int64_t(world)) * int64_t(sizeof(hipblasLtBfloat16));
+        EXPECT_EQ(k % (kA2AGemmMaxBoundStep * int64_t(world)), 0) << "world " << world;
+        EXPECT_LE(rowBytes / 16, int64_t{1} << 14) << "world " << world;
+        EXPECT_EQ(rowBytes % 128, 0) << "world " << world;
+    }
+
+    EXPECT_EQ(a2a_gemm_bound_for_world(2), 1024);
+}
+
+TEST(FusedA2AWorldShape_smoke, EveryStagingKeepShapeIsALegalA2AGemmProblem)
+{
+    for(const A2AGemmShape& shape : kStagingKeepShapes)
+    {
+        const int64_t rowBytes = shape.blockBound * int64_t(sizeof(hipblasLtBfloat16));
+        EXPECT_EQ(shape.blockBound % kA2AGemmMaxBoundStep, 0) << shape.blockBound;
+        EXPECT_LE(rowBytes / 16, int64_t{1} << 14) << shape.blockBound;
+        EXPECT_EQ(rowBytes % 128, 0) << shape.blockBound;
+    }
 }
 
 // One rule has to give a legal fused-A2A problem at every world, with the same
@@ -334,13 +401,15 @@ class FusedA2AMultiProcess_multi_gpu
 {
 };
 
+class FusedA2AStagingKeep_multi_gpu
+    : public ::testing::TestWithParam<std::tuple<uint32_t, A2AGemmShape>>
+{
+};
+
 // Four launches over two channels walk 0, 1, 0, 1, so each channel is reused
 // once while every rank is a peer of the other.
-TEST_P(FusedA2AMultiProcess_multi_gpu, ReusedChannelsStayCorrect)
+void expect_ranks_pass(uint32_t world, std::vector<std::pair<std::string, std::string>> extraEnv)
 {
-    const Collective collective = std::get<0>(GetParam());
-    const uint32_t   world      = std::get<1>(GetParam());
-
     int deviceCount = 0;
     if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount < int(world))
         GTEST_SKIP() << "needs " << world << " devices, found " << deviceCount;
@@ -348,9 +417,7 @@ TEST_P(FusedA2AMultiProcess_multi_gpu, ReusedChannelsStayCorrect)
     uint16_t port = 0;
     ASSERT_TRUE(hipblaslt_bench::free_port(port)) << "could not reserve a loopback port";
 
-    const std::vector<std::pair<std::string, std::string>> extraEnv
-        = {{"A2A_LAUNCHES", std::to_string(kLaunches)},
-           {"A2A_COLLECTIVE", collective_name(collective)}};
+    extraEnv.emplace_back("A2A_LAUNCHES", std::to_string(kLaunches));
 
     std::vector<pid_t> pids(world, -1);
     for(uint32_t rank = 0; rank < world; ++rank)
@@ -380,11 +447,47 @@ TEST_P(FusedA2AMultiProcess_multi_gpu, ReusedChannelsStayCorrect)
         EXPECT_EQ(codes[rank], hipblaslt_bench::kRankChildPassed) << "rank " << rank;
 }
 
+TEST_P(FusedA2AMultiProcess_multi_gpu, ReusedChannelsStayCorrect)
+{
+    expect_ranks_pass(std::get<1>(GetParam()),
+                      {{"A2A_COLLECTIVE", collective_name(std::get<0>(GetParam()))}});
+}
+
+TEST_P(FusedA2AStagingKeep_multi_gpu, StagingBufferHoldsTheGatheredB)
+{
+    const A2AGemmShape shape = std::get<1>(GetParam());
+    expect_ranks_pass(std::get<0>(GetParam()),
+                      {{"A2A_COLLECTIVE", collective_name(Collective::A2AGemm)},
+                       {"A2A_STAGING_KEEP", "1"},
+                       {"A2A_TOKENS", std::to_string(shape.tokens)},
+                       {"A2A_BLOCK_BOUND", std::to_string(shape.blockBound)}});
+}
+
 INSTANTIATE_TEST_SUITE_P(
     World,
     FusedA2AMultiProcess_multi_gpu,
     ::testing::Combine(::testing::ValuesIn(kFusedCollectives), ::testing::ValuesIn(kFusedWorlds)),
     [](const ::testing::TestParamInfo<std::tuple<Collective, uint32_t>>& info) {
-        const char* tag = std::get<0>(info.param) == Collective::GemmA2A ? "GemmA2A" : "Unknown";
+        const Collective c   = std::get<0>(info.param);
+        const char*      tag = c == Collective::GemmA2A   ? "GemmA2A"
+                               : c == Collective::A2AGemm ? "A2AGemm"
+                                                          : "Unknown";
         return std::string(tag) + "_" + std::to_string(std::get<1>(info.param)) + "gpu";
+    });
+
+INSTANTIATE_TEST_SUITE_P(
+    World,
+    FusedA2AStagingKeep_multi_gpu,
+    ::testing::ValuesIn([] {
+        std::vector<std::tuple<uint32_t, A2AGemmShape>> params;
+        for(uint32_t world : kFusedWorlds)
+            for(const A2AGemmShape& shape : kStagingKeepShapes)
+                if(world <= shape.maxWorld)
+                    params.emplace_back(world, shape);
+        return params;
+    }()),
+    [](const ::testing::TestParamInfo<std::tuple<uint32_t, A2AGemmShape>>& info) {
+        const A2AGemmShape shape = std::get<1>(info.param);
+        return std::to_string(std::get<0>(info.param)) + "gpu_" + std::to_string(shape.tokens)
+               + "x" + std::to_string(shape.blockBound);
     });
