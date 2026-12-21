@@ -216,7 +216,10 @@ struct Phases
         {
             for(const auto& c : cols)
             {
-                count += !zf || r.first * c.first > 0;
+                if(!zf || r.first * c.first > 0)
+                {
+                    ++count;
+                }
             }
         }
         return count;

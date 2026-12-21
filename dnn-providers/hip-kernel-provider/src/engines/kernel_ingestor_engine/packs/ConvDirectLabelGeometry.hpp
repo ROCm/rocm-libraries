@@ -372,9 +372,13 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
         return std::nullopt;
     }
     const auto threads = s.blockWaves * WAVE_SIZE;
-    const auto blockCh
-        = s.mfma ? s.blockWaves * (s.dense ? DENSE_CH : MFMA_CH) : threads * s.chPerLane;
-    const auto tileW = s.mfma ? (s.dense ? 16 / s.wFold : 32 / s.wFold) : s.blockW;
+    const auto mfmaCh = s.dense ? DENSE_CH : MFMA_CH;
+    const auto blockCh = s.mfma ? s.blockWaves * mfmaCh : threads * s.chPerLane;
+    int64_t tileW = s.blockW;
+    if(s.mfma)
+    {
+        tileW = (s.dense ? 16 : 32) / s.wFold;
+    }
     const auto nTiles = s.mfma ? ceilDiv(q.n, s.wFold) : q.n;
     const auto hTiles = ceilDiv(q.h, s.blockH);
     if(tileW < 1 || nTiles * hTiles > MAX_GRID)
@@ -428,7 +432,7 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         constexpr int64_t PERSIST = 256;
         constexpr int64_t I32_MAX = 0x7FFFFFFF;
         const auto nwk = s.k4w ? 4 : 2;
-        const auto tk = 16 * nwk * s.kw16;
+        const auto tk = int64_t{16} * nwk * s.kw16;
         const auto tp = s.k4w ? 8 : 16;
         if(s.grp ? (p.groups < 2 || p.kpg % tk != 0) : p.groups != 1)
         {
@@ -553,7 +557,8 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         // fwd_smallc_mfma_reason: groups 1 (baked caps: square, undilated, one padding);
         // K % 4, and a patch kernel's K % 8 (quad: K % 16); its other rules read only the
         // baked caps and the spec.
-        if(p.groups != 1 || p.kpg % (s.patch ? (s.quad ? 16 : 8) : 4) != 0)
+        const int64_t patchKAlign = s.quad ? 16 : 8;
+        if(p.groups != 1 || p.kpg % (s.patch ? patchKAlign : 4) != 0)
         {
             return std::nullopt;
         }

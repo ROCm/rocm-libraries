@@ -86,8 +86,9 @@ inline std::optional<int64_t> parseInt(std::string_view text)
     {
         return std::nullopt;
     }
-    const auto* end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, value);
+    const char* const begin = text.data();
+    const char* const end = begin + text.size();
+    const auto result = std::from_chars(begin, end, value);
     if(result.ec != std::errc() || result.ptr != end)
     {
         return std::nullopt;

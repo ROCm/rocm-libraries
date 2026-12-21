@@ -112,11 +112,15 @@ struct Engine
     std::string_view problemToken;
     compilation::KpackModuleCache& (*moduleCache)();
     /// The packs of multi-launch flex kernels (make_conv_flex_kdp.py): ("transpose",
-    /// "conv") and ("conv", "reduce"). Empty: the engine ships no flex kernel.
+    /// "conv") and ("conv", "reduce"). Empty: the engine ships no flex kernel. `= {}` lets
+    /// engines without them leave the fields out (-Wmissing-field-initializers).
+    // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view flexRtcDispatchSymbol = {};
+    // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view flexSplitCDispatchSymbol = {};
     /// The packs of two-launch label kernels (make_conv_direct_label_kdp.py, rr): launches
     /// "wfmt" and "conv". Empty: the engine ships none.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view labelRrDispatchSymbol = {};
 };
 
@@ -993,9 +997,17 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    auto plan = prepared.flex    ? flexPlan(matched, *prepared.flex, prepFlip)
-                : prepared.label ? directLabelPlan(matched, *prepared.label)
-                                 : dgrad::instancePlan(matched.problem, *prepared.instance);
+    auto plan = [&] {
+        if(prepared.flex)
+        {
+            return flexPlan(matched, *prepared.flex, prepFlip);
+        }
+        if(prepared.label)
+        {
+            return directLabelPlan(matched, *prepared.label);
+        }
+        return dgrad::instancePlan(matched.problem, *prepared.instance);
+    }();
     if(!plan)
     {
         return std::nullopt;
@@ -1410,10 +1422,17 @@ public:
         // two-launch label kernel (rr) through the handler of its "wfmt" and "conv"
         // launches, every other kernel through the single-launch handler.
         const bool rrLabel = prepared.label && !kernel.sources.empty();
-        if(prepared.flex ? flexLaunchNames(*plan) != _launchNames
-           : rrLabel
-               ? _launchNames != std::set<std::string>{LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH}
-               : !_launchNames.empty())
+        bool launchesMismatch = !_launchNames.empty();
+        if(prepared.flex)
+        {
+            launchesMismatch = flexLaunchNames(*plan) != _launchNames;
+        }
+        else if(rrLabel)
+        {
+            launchesMismatch
+                = _launchNames != std::set<std::string>{LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH};
+        }
+        if(launchesMismatch)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1443,10 +1462,15 @@ public:
             if(prepared.flex)
             {
                 // A flex plan's own launches: `sources` of a multi-launch pack.
-                const char* name
-                    = step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE ? FLEX_TRANSPOSE_LAUNCH
-                      : step.kernel == dgrad::PlanKernel::FLEX_REDUCE  ? FLEX_REDUCE_LAUNCH
-                                                                       : FLEX_CONV_LAUNCH;
+                const char* name = FLEX_CONV_LAUNCH;
+                if(step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE)
+                {
+                    name = FLEX_TRANSPOSE_LAUNCH;
+                }
+                else if(step.kernel == dgrad::PlanKernel::FLEX_REDUCE)
+                {
+                    name = FLEX_REDUCE_LAUNCH;
+                }
                 const auto definition = _launchNames.empty() ? KernelDefinition(kernel)
                                                              : launchKernelDefinition(kernel, name);
                 steps.push_back({loadKernel(_loader, context, definition, step), std::move(step)});

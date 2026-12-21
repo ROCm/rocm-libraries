@@ -109,7 +109,9 @@ struct Engine
     std::string_view problemToken;
     compilation::KpackModuleCache& (*moduleCache)();
     /// The packs of two-launch label kernels (make_conv_direct_label_kdp.py, rr): launches
-    /// "wfmt" and "conv". Empty: the engine ships none.
+    /// "wfmt" and "conv". Empty: the engine ships none. `= {}` lets engines without them
+    /// leave the field out (-Wmissing-field-initializers).
+    // NOLINTNEXTLINE(readability-redundant-member-init)
     std::string_view labelRrDispatchSymbol = {};
 };
 
