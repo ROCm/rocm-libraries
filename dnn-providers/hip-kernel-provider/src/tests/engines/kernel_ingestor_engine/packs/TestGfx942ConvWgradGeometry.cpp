@@ -1112,7 +1112,7 @@ TEST(TestGfx942ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
 /// and _tiled: one launch, no workspace) run the batch as slices into that dW, each slice's
 /// launch over its window of dY and X, with no helper step. The shipped catalog holds no
 /// such instance today, so the instances are the serialized cases'.
-TEST(TestGfx942ConvWgradGeometry, ABatchPastTheI32AbiAddsAtomicallyIntoAnFp32Dw)
+TEST(TestGfx942ConvWgradGeometry, ABatchPastTheI32AbiAddsAtomicallyIntoADwAccumulator)
 {
     // 768 x 768 x 256 channels: 288 MiB per image, 7 images within the ABI.
     const Problem whole{8, 256, 256, 768, 768, 3, 3, 1, 1, 1, 1, 1, 1, 1, FP16, true};
@@ -1740,7 +1740,7 @@ TEST(TestGfx942ConvWgradNative, TheCandidateFilterDropsTheListedKernelsOfTheBoun
     ASSERT_EQ(refusal::refused().at(key).count(
                   hipdnn_plugin_sdk::ingestor::toString(kernels[1].kernelId)),
               0U);
-    std::vector<const KernelDefinition*> candidates{&kernels[0], &kernels[1]};
+    const std::vector<const KernelDefinition*> candidates{kernels.data(), &kernels[1]};
     std::vector<KernelDefinition> allListed(listed.size());
     std::vector<const KernelDefinition*> allCandidates;
     for(size_t i = 0; i < listed.size(); ++i)
@@ -1864,7 +1864,8 @@ TEST(TestGfx942ConvWgradNative, TheStagingLaysOutEachNchwCopyAfterTheWorkspace)
     namespace conv_nchw = hip_kernel_provider::kernel_ingestor_engine::conv_nchw;
     // A grouped problem: N 2, C 64, K 32, G 4 (cpg 16), 3x3 over 10x12 -> 8x10.
     const conv_nchw::WgradExtents e{2, 64, 32, 16, 80, 120, 9};
-    const std::array<int64_t, 3> bytes{2 * 32 * 80 * 2, 2 * 64 * 120 * 2, 32 * 16 * 9 * 2};
+    // dy 2*32*80, x 2*64*120, dw 32*16*9 elements at 2 bytes each.
+    const std::array<int64_t, 3> bytes{10240, 30720, 9216};
     const auto staging
         = conv_nchw::stageWgrad(1000, {Layout::NCHW, Layout::NCHW, Layout::NCHW}, e, bytes);
     ASSERT_EQ(staging.operands.size(), 3U);

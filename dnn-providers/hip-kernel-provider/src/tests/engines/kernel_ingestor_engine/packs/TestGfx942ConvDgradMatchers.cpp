@@ -270,7 +270,7 @@ TEST(TestGfx942ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
     const auto values = std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)));
     ASSERT_EQ(values.size(), 21U);
     EXPECT_EQ((std::vector<int64_t>(values.begin() + 3, values.begin() + 17)),
-              (std::vector<int64_t>{2, 16 * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+              (std::vector<int64_t>{2, 400, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
     // Every operand reads as NHWC: no transposes.
     EXPECT_EQ((std::vector<int64_t>(values.begin() + 18, values.end())),
               (std::vector<int64_t>{0, 0, 0}));
