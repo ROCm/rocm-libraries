@@ -55,7 +55,8 @@ struct GaussianFilterParams {
 constexpr Tolerance kGaussianFilterTolerance = tolerance(1.0, 1e-3, 1e-2);
 
 template <typename T>
-void run_gaussian_filter(const TestConfig& cfg, const GaussianFilterParams& op) {
+void run_gaussian_filter(const TestConfig& cfg, const GaussianFilterParams& op,
+                         Rpp32u handleBatch) {
     // The HIP filter kernel requires srcDesc.offsetInBytes >= 12 * (kernelSize/2) as read-slack for
     // the window, so src carries a leading pad. dst keeps offset 0.
     RpptDesc srcDesc = make_src_descriptor(cfg);
@@ -88,7 +89,7 @@ void run_gaussian_filter(const TestConfig& cfg, const GaussianFilterParams& op) 
     srcDev.write(src.data(), src.size() * dtype_size(cfg.dtype));
     dst.write(image, imageBytes);  // define outside-ROI dst to mirror the golden
 
-    RppHandle handle(cfg.backend, cfg.size.n);
+    RppHandle handle(cfg.backend, handleBatch);
     ASSERT_EQ(rppt_gaussian_filter(srcDev.ptr(), &srcDesc, dst.ptr(), &dstDesc, stdDev.data(),
                                    op.kernelSize, RpptImageBorderType::REPLICATE, roi.data(), XYWH,
                                    handle.get(), cfg.backend),
@@ -134,9 +135,29 @@ class GaussianFilterTest : public SkipListTest<WithParams<GaussianFilterParams>>
 TEST_P(GaussianFilterTest, Correctness) {
     const auto& p = GetParam();
     dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
-        p.cfg.dtype, [&](auto tag) { run_gaussian_filter<Element<decltype(tag)>>(p.cfg, p.op); });
+        p.cfg.dtype, [&](auto tag) {
+            run_gaussian_filter<Element<decltype(tag)>>(p.cfg, p.op, p.cfg.size.n);
+        });
 }
 
 INSTANTIATE_TEST_SUITE_P(Image_Filter, GaussianFilterTest,
                          ::testing::ValuesIn(gaussian_filter_configs()),
+                         op_config_name<GaussianFilterParams>);
+
+class GaussianFilterMismatchedHandleBatchTest
+    : public SkipListTest<WithParams<GaussianFilterParams>> {};
+
+TEST_P(GaussianFilterMismatchedHandleBatchTest, Correctness) {
+    const auto& p = GetParam();
+    dispatch_dtype<DType::F32>(p.cfg.dtype, [&](auto tag) {
+        run_gaussian_filter<Element<decltype(tag)>>(p.cfg, p.op, 1);
+    });
+}
+
+INSTANTIATE_TEST_SUITE_P(Image_Filter, GaussianFilterMismatchedHandleBatchTest,
+                         ::testing::ValuesIn(with_params<GaussianFilterParams>(
+                             make_configs({DType::F32}, presets::kLayoutsFull, {Roi::Full},
+                                          {presets::kDefaultSize}),
+                             {GaussianFilterParams{3, 1.0f}, GaussianFilterParams{5, 1.0f},
+                              GaussianFilterParams{7, 1.0f}, GaussianFilterParams{9, 1.0f}})),
                          op_config_name<GaussianFilterParams>);

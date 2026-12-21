@@ -57,7 +57,7 @@ struct EmbossParams {
 constexpr Tolerance kEmbossTolerance = tolerance(1.0, 1e-3, 5e-3);
 
 template <typename T>
-void run_emboss(const TestConfig& cfg, const EmbossParams& op) {
+void run_emboss(const TestConfig& cfg, const EmbossParams& op, Rpp32u handleBatch) {
     // The kernel clamps the window to the ROI itself, so no caller pad is required. src still
     // carries a leading pad here to keep a non-zero offsetInBytes covered. dst keeps offset 0.
     RpptDesc srcDesc = make_src_descriptor(cfg);
@@ -90,7 +90,7 @@ void run_emboss(const TestConfig& cfg, const EmbossParams& op) {
     srcDev.write(src.data(), src.size() * dtype_size(cfg.dtype));
     dst.write(image, imageBytes);  // define outside-ROI dst to mirror the golden
 
-    RppHandle handle(cfg.backend, cfg.size.n);
+    RppHandle handle(cfg.backend, handleBatch);
     ASSERT_EQ(
         rppt_emboss(srcDev.ptr(), &srcDesc, dst.ptr(), &dstDesc, strength.data(), op.kernelSize,
                     RpptImageBorderType::REPLICATE, roi.data(), XYWH, handle.get(), cfg.backend),
@@ -136,8 +136,27 @@ class EmbossTest : public SkipListTest<WithParams<EmbossParams>> {};
 TEST_P(EmbossTest, Correctness) {
     const auto& p = GetParam();
     dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
-        p.cfg.dtype, [&](auto tag) { run_emboss<Element<decltype(tag)>>(p.cfg, p.op); });
+        p.cfg.dtype, [&](auto tag) {
+            run_emboss<Element<decltype(tag)>>(p.cfg, p.op, p.cfg.size.n);
+        });
 }
 
 INSTANTIATE_TEST_SUITE_P(Image_Filter, EmbossTest, ::testing::ValuesIn(emboss_configs()),
+                         op_config_name<EmbossParams>);
+
+class EmbossMismatchedHandleBatchTest : public SkipListTest<WithParams<EmbossParams>> {};
+
+TEST_P(EmbossMismatchedHandleBatchTest, Correctness) {
+    const auto& p = GetParam();
+    dispatch_dtype<DType::F32>(p.cfg.dtype, [&](auto tag) {
+        run_emboss<Element<decltype(tag)>>(p.cfg, p.op, 1);
+    });
+}
+
+INSTANTIATE_TEST_SUITE_P(Image_Filter, EmbossMismatchedHandleBatchTest,
+                         ::testing::ValuesIn(with_params<EmbossParams>(
+                             make_configs({DType::F32}, presets::kLayoutsFull, {Roi::Full},
+                                          {presets::kDefaultSize}),
+                             {EmbossParams{1.0f, 3}, EmbossParams{1.0f, 5}, EmbossParams{1.0f, 7},
+                              EmbossParams{1.0f, 9}})),
                          op_config_name<EmbossParams>);
