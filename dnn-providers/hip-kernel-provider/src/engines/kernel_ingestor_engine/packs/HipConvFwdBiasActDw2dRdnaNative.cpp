@@ -40,7 +40,7 @@
  *        (descriptors/hip/conv_bias_act_dw2d_rdna/): matching, scoring, dispatch, and the
  *        function that registers them.
  *
- * The engine serves, on the gfx11 and gfx12 RDNA targets, a depthwise 2-D (or 1-D) conv-forward
+ * The engine serves, on the supported RDNA targets, a depthwise 2-D (or 1-D) conv-forward
  * node whose virtual output feeds a pointwise ADD with a per-output-channel bias, whose virtual
  * output feeds a forward activation; or, without the bias, a depthwise 2-D (or 1-D)
  * conv-forward node whose virtual output feeds the activation directly. It runs the depthwise 2D
