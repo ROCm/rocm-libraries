@@ -207,8 +207,9 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
     EXPECT_GT(packedAtomic, 0U) << "no single-stage split-K instance in the catalog";
 }
 
-// batchSliceImages restates deriveGeometry's i32 limits per image: every slice size it
-// returns must derive, or the slicer would quietly serve nothing.
+// batchSliceImages sizes its slices from one image's tensorBytes: every problem past the
+// i32 ABI whose one image fits is sliced, and every slice size it returns derives. A slicer
+// whose per-image size drifts from deriveGeometry's refuses some of them and fails here.
 TEST(TestGfx950ConvWgradGeometry, EverySliceSizeDerives)
 {
     size_t sliced = 0;
@@ -223,7 +224,14 @@ TEST(TestGfx950ConvWgradGeometry, EverySliceSizeDerives)
                     for(const int64_t stride : {1, 2})
                     {
                         const wgrad::Problem p{n, hw, hw, c, k, 3, 3, stride, stride, 1, 1};
+                        auto one = p;
+                        one.n = 1;
+                        // Past the ABI as a whole while one image fits: sliced, always.
+                        const bool sliceable
+                            = !wgrad::deriveGeometry(p) && wgrad::deriveGeometry(one);
                         const auto images = wgrad::batchSliceImages(p);
+                        EXPECT_EQ(images.has_value(), sliceable)
+                            << n << " " << hw << " " << c << " " << k << " " << stride;
                         if(!images)
                         {
                             continue;
