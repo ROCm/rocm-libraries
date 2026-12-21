@@ -22,6 +22,7 @@ skip in a platform-only tree. Importing run_diff creates its /tmp working dir.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import hashlib
 import io
@@ -115,18 +116,19 @@ class TestFamiliesThatBuildNoKernel(unittest.TestCase):
     def test_one_is_emitted_once_and_fills_every_flavor(self):
         emitted = []
 
-        def reference(name, mode, canonical, src_dir, flavor, configs):
-            emitted.append((name, flavor))
-            return {"0": f"{name}@{flavor}"}, None
+        def reference(name, mode, canonical, src_dir, flavors, configs):
+            emitted.append((name, flavors))
+            return {flavor: {"0": f"{name}@{flavor}"} for flavor in flavors}, None
 
         families = [("conv_abi", Path("lib")), ("plat", Path("platform"))]
         with mock.patch.object(run_diff, "python_reference_shas", reference):
             results = run_diff.python_reference_families(
                 families, list(self.FLAVORS), "ll", False, 2, config_ends={}
             )
+        # One emitter process per family: a kernel family's process emits
+        # every flavor, so each config is built once.
         self.assertEqual(
-            sorted(emitted),
-            [("conv_abi", "llvm20"), *(("plat", flavor) for flavor in self.FLAVORS)],
+            sorted(emitted), [("conv_abi", ("llvm20",)), ("plat", self.FLAVORS)]
         )
         for flavor in self.FLAVORS:
             shas, errors = results[flavor]
@@ -135,7 +137,7 @@ class TestFamiliesThatBuildNoKernel(unittest.TestCase):
             self.assertEqual(shas["plat"], {"0": f"plat@{flavor}"})
 
     def test_a_failed_emission_fails_every_flavor(self):
-        def reference(name, mode, canonical, src_dir, flavor, configs):
+        def reference(name, mode, canonical, src_dir, flavors, configs):
             return {}, "emitter crashed"
 
         with mock.patch.object(run_diff, "python_reference_shas", reference):
@@ -191,10 +193,11 @@ class TestConfigChunks(unittest.TestCase):
                 )
 
 
-# An emitter of 75 configs, each printing "config <index>"; each run appends its
-# pid and the config it ran to calls.txt beside it, so a test sees which process
-# ran which config. Config 50 ends its process when the file crash.txt is beside
-# it.
+# An emitter of 75 configs, each printing "config <index>"; each run appends the
+# config it ran to calls-<pid>.txt beside it, so a test sees which process ran
+# which config (``_configs_by_process``). Each process has a file of its own:
+# appends of two processes to one file can lose lines on Windows. Config 50
+# ends its process when the file crash.txt is beside it.
 _CHUNKED_EMITTER = """
 import os
 import sys
@@ -208,13 +211,22 @@ def main():
     if index >= 75:
         sys.stderr.write(f"unknown config {index}\\n")
         return 1
-    with open(HERE / "calls.txt", "a", encoding="ascii") as calls:
-        calls.write(f"{os.getpid()} {index}\\n")
+    with open(HERE / f"calls-{os.getpid()}.txt", "a", encoding="ascii") as calls:
+        calls.write(f"{index}\\n")
     if index == 50 and (HERE / "crash.txt").exists():
         os._exit(124)
     sys.stdout.write(f"config {index}")
     return 0
 """
+
+
+def _configs_by_process(parity: Path) -> list[list[int]]:
+    """The configs each emitter process ran, in run order, one list per
+    process (``_CHUNKED_EMITTER``'s calls-<pid>.txt files), sorted."""
+    return sorted(
+        [int(line) for line in calls.read_text().splitlines()]
+        for calls in parity.glob("calls-*.txt")
+    )
 
 
 class TestChunkedGoldenRun(unittest.TestCase):
@@ -252,14 +264,31 @@ class TestChunkedGoldenRun(unittest.TestCase):
                 for index in range(75)
             },
         )
-        processes: dict[str, list[int]] = {}
-        for line in (self.parity / "calls.txt").read_text().splitlines():
-            pid, index = line.split()
-            processes.setdefault(pid, []).append(int(index))
         self.assertEqual(
-            sorted(processes.values()),
+            _configs_by_process(self.parity),
             [list(range(0, 75, 2)), list(range(1, 75, 2))],
         )
+
+    def test_an_emitter_without_ll_at_flavors_runs_once_per_flavor(self):
+        """The emitter ignores its mode, so it never acknowledges
+        LL_AT_FLAVORS_MODE: the worker runs it in ll mode at each flavor."""
+        flavors = ["llvm20", "llvm22"]
+        results = run_diff.python_reference_families(
+            [("fam", self.parity)], flavors, "ll", False, 4
+        )
+        expected = {
+            str(index): hashlib.sha256(f"config {index}".encode()).hexdigest()
+            for index in range(75)
+        }
+        for flavor in flavors:
+            shas, errors = results[flavor]
+            self.assertEqual(errors, [])
+            self.assertEqual(shas["fam"], expected)
+        runs = collections.Counter(
+            index for ran in _configs_by_process(self.parity) for index in ran
+        )
+        # The first config of each process also ran once in the mode it ignored.
+        self.assertEqual(runs, {i: 3 if i in (0, 1) else 2 for i in range(75)})
 
     def test_a_crash_in_one_chunk_fails_the_family(self):
         (self.parity / "crash.txt").write_text("")
@@ -317,10 +346,124 @@ class GoldenGateTree(unittest.TestCase):
             code = run_diff.main()
         return code, out.getvalue()
 
-    def reference_families(self, fams, flavors, *_):
-        """The stand-in for the Python emitters: ``self.current``'s hashes."""
+    def reference_families(self, fams, flavors, *args):
+        """The stand-in for the Python emitters: ``self.current``'s hashes. It
+        keeps the run's config selection (its last argument) in
+        ``self.selection``."""
+        self.selection = args[-1]
         shas = {name: self.current[name] for name, _ in fams}
         return {flavor: (shas, []) for flavor in flavors}
+
+
+class TestBlessedDuplicates(GoldenGateTree):
+    """--blessed-duplicates: a blessed config whose LLVM IR at every flavor is
+    that of a lower config of its family is checked (check), left out (skip),
+    or checked alone (only); skip and only together check every config."""
+
+    def setUp(self):
+        super().setUp()
+        self.bless(self.golden, {"plat": {"0": "a", "1": "a", "2": "b", "3": "b"}})
+        self.bless(self.lib_golden, {"libfam": {"0": "l0"}})
+
+    def test_skip_leaves_the_duplicates_out(self):
+        self.current = {"plat": {"0": "a", "2": "b"}, "libfam": {"0": "l0"}}
+        code, out = self.main("--check-golden", "--blessed-duplicates", "skip")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.selection.duplicates, {"plat": frozenset({"1", "3"})})
+        self.assertIn("left out        : 2 (--blessed-duplicates skip)", out)
+        # Without the policy, the configs the run left out are missing.
+        code, out = self.main("--check-golden")
+        self.assertEqual(code, 1)
+        self.assertIn("MISSING (gone)  : 2", out)
+
+    def test_only_checks_the_duplicates_of_the_families_that_have_them(self):
+        self.current = {"plat": {"1": "a", "3": "b"}}
+        code, out = self.main("--check-golden", "--blessed-duplicates", "only")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("GOLDEN OK"), 1)
+        self.current = {"plat": {"1": "a", "3": "changed"}}
+        code, out = self.main("--check-golden", "--blessed-duplicates", "only")
+        self.assertEqual(code, 1)
+        self.assertIn("plat[3]", out)
+
+    def test_only_with_no_duplicate_in_scope_checks_nothing_and_passes(self):
+        code, out = self.main(
+            "--check-golden", "--blessed-duplicates", "only", "--only", "libfam"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("no blessed duplicates in scope; nothing to check", out)
+        # A typo in --only still fails, as it does without the policy.
+        code, out = self.main(
+            "--check-golden", "--blessed-duplicates", "only", "--only", "typo"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("NO_FAMILIES", out)
+
+    def test_the_policy_needs_a_python_only_ll_check(self):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+            self.main("--record-golden", "--blessed-duplicates", "skip")
+        self.assertIn(
+            "--blessed-duplicates failed - --blessed-duplicates=skip, expected "
+            "--python-only --check-golden --mode ll",
+            errors.getvalue(),
+        )
+
+
+class TestConfigSelection(unittest.TestCase):
+    """A config is a blessed duplicate only when its hash at every flavor is a
+    lower config's; the selection splits each family's configs by policy."""
+
+    def test_a_config_equal_at_one_flavor_only_is_not_a_duplicate(self):
+        with TemporaryDirectory() as tmp:
+            golden = Path(tmp) / "llvm_gfx_all.json"
+            store = run_diff.GoldenStore()
+            store.record(run_diff.LL, "llvm20", {"fam": {"0": "x", "1": "x", "2": "x"}})
+            store.record(run_diff.LL, "llvm24", {"fam": {"0": "y", "1": "z", "2": "y"}})
+            store.save(golden)
+            duplicates = run_diff.blessed_duplicate_configs(
+                {golden: {"fam"}}, ["llvm20", "llvm24"]
+            )
+        self.assertEqual(duplicates, {"fam": frozenset({"2"})})
+
+    def test_a_config_not_blessed_at_a_flavor_is_not_a_duplicate(self):
+        with TemporaryDirectory() as tmp:
+            golden = Path(tmp) / "llvm_gfx_all.json"
+            store = run_diff.GoldenStore()
+            store.record(run_diff.LL, "llvm20", {"fam": {"0": "x"}})
+            store.record(run_diff.LL, "llvm24", {"fam": {"0": "y", "1": "z", "2": "z"}})
+            store.save(golden)
+            duplicates = run_diff.blessed_duplicate_configs(
+                {golden: {"fam"}}, ["llvm20", "llvm24"]
+            )
+        self.assertEqual(duplicates, {})
+
+    def test_each_policy_chunks_its_configs(self):
+        duplicates = {"fam": frozenset({"1", "3"})}
+        limit = run_diff.config_limit("fam")
+        skip = run_diff.ConfigSelection(run_diff.BlessedDuplicates.SKIP, duplicates)
+        self.assertEqual(
+            skip.chunks("fam", 4), [[i for i in range(limit) if i not in (1, 3)]]
+        )
+        only = run_diff.ConfigSelection(run_diff.BlessedDuplicates.ONLY, duplicates)
+        self.assertEqual(only.chunks("fam", 4), [[1, 3]])
+        self.assertEqual(only.chunks("other", 4), [])
+        self.assertEqual(run_diff.EVERY_CONFIG.chunks("fam", 4), [range(limit)])
+
+    def test_skip_drops_a_chunk_that_holds_only_duplicates(self):
+        limit = run_diff.config_limit("fam")
+        size = run_diff.CONFIGS_PER_PROCESS
+        # Two processes; every config of the second one is a duplicate.
+        odd = frozenset(str(i) for i in range(1, limit, 2))
+        skip = run_diff.ConfigSelection(run_diff.BlessedDuplicates.SKIP, {"fam": odd})
+        self.assertEqual(skip.chunks("fam", 2 * size), [list(range(0, limit, 2))])
+
+    def test_a_policy_that_is_not_a_blessed_duplicates_value_is_refused(self):
+        with self.assertRaisesRegex(
+            TypeError,
+            r"ConfigSelection failed - policy='skip', expected a BlessedDuplicates",
+        ):
+            run_diff.ConfigSelection("skip")
 
 
 class TestGoldenRoutingGates(GoldenGateTree):

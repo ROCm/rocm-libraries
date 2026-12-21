@@ -694,8 +694,8 @@ repos:
                instances/(common/(manifest_runner/)?)?|numeric/|runtime/)?[^/]+\.py|
               core/arch/data/[^/]+|
               tests/(__init__|ci_shard|ctest_listing|hip_identity_cases|
-                hip_outcomes|host_cpus|platform_build|staged_payload|
-                subprocess_launcher)\.py
+                hip_outcomes|host_cpus|llvm_flavor_frames|platform_build|
+                staged_payload|subprocess_launcher)\.py
             )|
             tests/core/test_optimization_barrier_cli\.py|
             tests/instances/differential/(compare_refusals|golden_store|

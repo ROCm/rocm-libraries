@@ -779,12 +779,18 @@ class TestModeRejection(unittest.TestCase):
         )
 
     def reference_shas(self, emissions):
+        """python_reference_shas of family conv, canonical ir, at the
+        emitter's own flavor, from one batch of ``emissions``: that flavor's
+        hashes and the error."""
         with mock.patch.object(
             run_diff,
-            "_run_python_batch",
-            return_value=run_diff.BatchResult(emissions),
+            "_run_python_batch_at_flavors",
+            return_value={None: run_diff.BatchResult(emissions)},
         ):
-            return run_diff.python_reference_shas("conv", "ir", True, Path("."))
+            hashes, error = run_diff.python_reference_shas(
+                "conv", "ir", True, Path(".")
+            )
+        return hashes.get(None, {}), error
 
     def test_a_failing_config_keeps_its_family_in_the_golden(self):
         end = run_diff.Emission(1, False, None, "unknown config 2\n")

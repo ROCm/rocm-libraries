@@ -1014,16 +1014,27 @@ def _compilers_overlap(a: Compilers, b: Compilers) -> bool:
 
 def _clashing_budgets(budgets) -> list[tuple[str, str]]:
     """The (path, kernel) pairs with two budgets that one compiler build could
-    both match, so which one applies would depend on their order."""
-    return sorted(
-        {
-            (a.path, a.kernel_name)
-            for i, a in enumerate(budgets)
-            for b in budgets[i + 1 :]
-            if (a.path, a.kernel_name) == (b.path, b.kernel_name)
-            and _compilers_overlap(a.compilers, b.compilers)
-        }
-    )
+    both match where ``measured_budget``'s choice would not hold: two of one
+    kind (both named builds, or both LLVM majors), so their order would decide;
+    or a named-build budget that allows more than the major budget it wins
+    over, so the build it names could spill more than the major allows."""
+    clashes = set()
+    for i, a in enumerate(budgets):
+        for b in budgets[i + 1 :]:
+            if (a.path, a.kernel_name) != (b.path, b.kernel_name):
+                continue
+            if not _compilers_overlap(a.compilers, b.compilers):
+                continue
+            if a.compilers.names_builds == b.compilers.names_builds:
+                clashes.add((a.path, a.kernel_name))
+                continue
+            named, major = (a, b) if a.compilers.names_builds else (b, a)
+            if (
+                named.scratch_bytes > major.scratch_bytes
+                or named.sgpr_spills > major.sgpr_spills
+            ):
+                clashes.add((a.path, a.kernel_name))
+    return sorted(clashes)
 
 
 def test_a_kernel_may_hold_one_budget_per_build_but_not_two_for_one():
@@ -1033,13 +1044,60 @@ def test_a_kernel_may_hold_one_budget_per_build_but_not_two_for_one():
     assert _clashing_budgets([one, _measured_budget(compilers=other)]) == []
     clash = [("library/tests/test_x.py", "rocke_x")]
     assert _clashing_budgets([one, _measured_budget(compilers=ci)]) == clash
-    # A major-only record covers every commit of that major.
+    # A major record beside a named build's: allowed while the named build is
+    # held to as much or less.
     major = _measured_budget(compilers=Compilers(llvm_major=24))
-    assert _clashing_budgets([one, major]) == clash
+    assert _clashing_budgets([one, major]) == []
+    assert (
+        _clashing_budgets([_measured_budget(compilers=ci, scratch_bytes=4), major])
+        == []
+    )
+    assert (
+        _clashing_budgets([_measured_budget(compilers=ci, scratch_bytes=9), major])
+        == clash
+    )
+    looser_sgpr = _measured_budget(compilers=ci, sgpr_spills=1)
+    assert _clashing_budgets([major, looser_sgpr]) == clash
+    # Two records of one major clash; of two majors, they do not.
+    assert _clashing_budgets([major, _measured_budget()]) == clash
     assert (
         _clashing_budgets([_measured_budget(compilers=Compilers(llvm_major=20)), major])
         == []
     )
+
+
+def test_a_named_build_keeps_its_budget_and_its_majors_other_builds_share_one(
+    monkeypatch,
+):
+    """A named build's budget wins over its major's in either order; another
+    build of the major gets the major's (equal spills pass, more fail); a
+    build of a major no budget names gets none and fails closed."""
+    import rocke.tests.pending_lanes as lanes
+
+    major = _measured_budget(scratch_bytes=84)
+    named = _measured_budget(
+        scratch_bytes=36,
+        compilers=Compilers(llvm_major=24, llvm_commits=("d196b6e0be62",)),
+    )
+    assert _clashing_budgets([major, named]) == []
+    path, kernel = major.path, major.kernel_name
+    measured = CompilerBuild(24, "d196b6e0be625ae654e4d7e06bbeba0e380b51f4")
+    new_build = CompilerBuild(24, "5f9fa83246b2f012e9dc58cdfda116bbdd4e9df1")
+    unknown_major = CompilerBuild(25, "5f9fa83246b2f012e9dc58cdfda116bbdd4e9df1")
+
+    def passes(build: CompilerBuild, spilled: int) -> bool:
+        return spilled <= lanes.measured_scratch_allowance(path, kernel, build)
+
+    for order in ((major, named), (named, major)):
+        monkeypatch.setattr(lanes, "MEASURED_BUDGETS", order)
+        assert lanes.measured_budget(path, kernel, measured) is named
+        assert lanes.measured_budget(path, kernel, new_build) is major
+        assert passes(measured, 36) and not passes(measured, 37)
+        assert passes(new_build, 84) and not passes(new_build, 85)
+        assert passes(CompilerBuild(24, None), 84)
+        assert lanes.measured_budget(path, kernel, unknown_major) is None
+        assert passes(unknown_major, 0) and not passes(unknown_major, 1)
+        assert not passes(CompilerBuild(None, None), 1)
 
 
 def test_every_measured_budget_is_current(request):

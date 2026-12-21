@@ -25,7 +25,8 @@
 #       TESTS <path>... [IGNORE <path>...] [ARGUMENTS <argument>...]
 #       LABELS <label>... TIMEOUT <seconds> [PYTHONPATH <value>]
 #       [ENVIRONMENT <name=value>...]
-#       [WORKERS] [GPU] [COMPILER_TOOLS] [COMPILER_REQUIREMENT])
+#       [WORKERS [WORKER_COUNT <count>]] [GPU] [COMPILER_TOOLS]
+#       [COMPILER_REQUIREMENT])
 #
 # TESTS (paths or node ids) and IGNORE (each an --ignore, after the tests) are
 # relative to the staged library tests directory, tests/library/tests of the
@@ -35,7 +36,7 @@
 function(rocke_library_pytest_entry name)
   cmake_parse_arguments(PARSE_ARGV 1 _library
                         "WORKERS;GPU;COMPILER_TOOLS;COMPILER_REQUIREMENT"
-                        "PYTHONPATH;TIMEOUT"
+                        "PYTHONPATH;TIMEOUT;WORKER_COUNT"
                         "TESTS;IGNORE;ARGUMENTS;LABELS;ENVIRONMENT")
   if(_library_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
@@ -59,6 +60,13 @@ function(rocke_library_pytest_entry name)
       list(APPEND _flags ${_flag})
     endif()
   endforeach()
+  # rocke_installed_pytest_entry checks the count, and refuses a WORKER_COUNT
+  # without one.
+  if(DEFINED _library_WORKER_COUNT)
+    list(APPEND _flags WORKER_COUNT ${_library_WORKER_COUNT})
+  elseif("WORKER_COUNT" IN_LIST _library_KEYWORDS_MISSING_VALUES)
+    list(APPEND _flags WORKER_COUNT)
+  endif()
   rocke_installed_pytest_entry(_entry ${name} ${_flags}
     TESTS ${_library_TESTS}
     ARGUMENTS ${_arguments}
@@ -68,6 +76,18 @@ function(rocke_library_pytest_entry name)
   set(_ROCKE_INSTALLED_CTEST_ENTRIES "${_ROCKE_INSTALLED_CTEST_ENTRIES}${_entry}"
       PARENT_SCOPE)
 endfunction()
+
+# The worker count of the library entries whose tests spend most of their time
+# on the CPU, building, lowering and compiling kernels: eight on Linux, where in
+# a gfx942 CI-test-container comparison, one run of the four standard shards at
+# each count with 16 CPUs per shard, each of these entries finished sooner on
+# every shard in eight workers than in four; on Windows, where no run has
+# measured eight, the default.
+if(WIN32)
+  set(_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT ${_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT})
+else()
+  set(_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT 8)
+endif()
 
 # Oracle-free launches of the shipped dense kernels: the uniform-probability
 # gate and the key-permutation relation. Only the GPU modules run here; their
@@ -152,6 +172,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
 # failures outside an individual test item. The exhaustive items of these files
 # run in rocke_library_conv_exhaustive_pytest below instead.
 rocke_library_pytest_entry(rocke_library_conv_pytest WORKERS
+  WORKER_COUNT ${_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT}
   TESTS ${_ROCKE_LIBRARY_CONV_TESTS}
   ARGUMENTS -m "not exhaustive and not gpu" -v -rs --timeout=30
   LABELS ckc python conv host standard
@@ -340,6 +361,8 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_prefill_builder_gfx950.py"
     "test_attention_dense_paged_launch.py"
     "test_attention_dense_gfx950_varlen_kv_bound.py"
+    # Its exhaustive cases (the tiles between each body's smallest and largest)
+    # run in rocke_library_attention_cpu_exhaustive_pytest below.
     "test_attention_dense_gfx950_strided_matches_packed.py"
     "test_attention_dense_spec_vectors.py"
     "test_attention_dense_varlen_offsets.py"
@@ -419,15 +442,26 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
 # The rocKE umbrella sets the requirement when it stages the provider's pack
 # headers (tests/hkp_packs); standalone platform builds leave it off, so the
 # reduce LDS cases skip there when no copy exists.
-set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu"
+set(_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS
     --deselect "${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}" -v -rs --timeout=30)
 if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
-  list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS --rocke-require-hkp-pack-headers)
+  list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS --rocke-require-hkp-pack-headers)
 endif()
 rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
+  WORKER_COUNT ${_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT}
   TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
-  ARGUMENTS ${_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS}
+  ARGUMENTS -m "not gpu and not exhaustive" ${_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS}
   LABELS ckc python attention host standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# The exhaustive cases of the same files, which the entry above deselects: the
+# strided gfx950 dense bodies at every legal tile between each body's smallest
+# and largest, in the comprehensive tier (TESTING.md section 5.0.3 says which CI
+# jobs run it).
+rocke_library_pytest_entry(rocke_library_attention_cpu_exhaustive_pytest WORKERS
+  TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
+  ARGUMENTS -m "exhaustive and not gpu" ${_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS}
+  LABELS ckc python attention host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library attention backward CPU tests (no GPU): the backward tuning registries
@@ -492,7 +526,8 @@ if(WIN32)
   message(STATUS "rocKE: rocke_library_attention_bwd_cpu_pytest not registered on Windows (see comment above)")
 else()
   rocke_library_pytest_entry(rocke_library_attention_bwd_cpu_pytest
-    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    WORKERS WORKER_COUNT ${_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT}
+    COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS}
     ARGUMENTS -m "not gpu and not exhaustive"
               --deselect "test_attention_bwd_compile.py::test_source_files_cover_the_lowering_and_the_kernels"
@@ -1138,7 +1173,8 @@ set(_ROCKE_LIBRARY_GPU_TESTS
 # The exhaustive items of these files (the conv dgrad sweep's full sample and
 # the direct dgrad cases its standard sample leaves out) run in
 # rocke_library_conv_dgrad_sweep_gpu_pytest below instead.
-rocke_library_pytest_entry(rocke_library_gpu_pytest WORKERS GPU
+rocke_library_pytest_entry(rocke_library_gpu_pytest WORKERS
+  WORKER_COUNT ${_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT} GPU
   TESTS ${_ROCKE_LIBRARY_GPU_TESTS}
   ARGUMENTS -m "not exhaustive" -v -rs
   LABELS ckc python gpu
