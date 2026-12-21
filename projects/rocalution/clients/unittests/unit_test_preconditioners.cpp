@@ -3179,6 +3179,43 @@ TYPED_TEST(preconditioners, saddle_point_solves_the_two_diagonal_blocks)
     }
 }
 
+TYPED_TEST(preconditioners, saddle_point_with_only_one_block_falling_back_to_csr)
+{
+    using T = typename TypeParam::value_type;
+
+    // K = diag(2, 4) and E = F = [[0, 1], [1, 0]]. Only F stores its local
+    // diagonal, so it stays in MCSR while E falls back to CSR on extraction.
+    Csr<T> ref(4);
+    ref.add(0, 2);
+    ref.add(2, 0);
+    ref.add(3, 1);
+    ref.end_row();
+    ref.add(1, 4);
+    ref.add(2, 1);
+    ref.add(3, 0);
+    ref.end_row();
+    ref.add(1, 1);
+    ref.add(2, 0);
+    ref.end_row();
+    ref.add(0, 1);
+    ref.add(3, 0);
+    ref.end_row();
+
+    auto A = this->make(ref, {rocalution::MCSR, 1});
+    ASSERT_EQ(A->GetFormat(), rocalution::MCSR);
+
+    rocalution::Jacobi<Matrix<T>, Vector<T>, T> k_solver, s_solver;
+
+    rocalution::DiagJacobiSaddlePointPrecond<Matrix<T>, Vector<T>, T> p;
+    p.Set(k_solver, s_solver);
+    p.SetOperator(*A);
+    p.Build();
+
+    // S = E diag(K)^-1 F = diag(1/4, 1/2), so Jacobi solves both blocks exactly.
+    const std::vector<T> r = {2, 8, 3, 5};
+    EXPECT_EQ(apply(p, *A, r), (std::vector<T>{1, 2, 12, 10}));
+}
+
 TYPED_TEST(preconditioners, multielimination_and_saddle_point_rebuild)
 {
     using T                = typename TypeParam::value_type;

@@ -2936,14 +2936,18 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
     for_each_type<RealTypes>([&](auto type) {
         using T = typename decltype(type)::type;
 
-        // Missing diagonals at 1 and 7, stored zeros at 4 and 10. BCSR padding
-        // can turn missing diagonals into stored zeros without changing the permutation.
-        const Csr<T> ref = filtered(
-            transformed(pentadiagonal<T>(),
-                        [](int i, int j, T v) { return i == j && (i == 4 || i == 10) ? T(0) : v; }),
-            [](int i, int j, T) { return i != j || (i != 1 && i != 7); });
+        // MCSR needs every diagonal stored. Elsewhere omit two of the four zeros
+        // so BCSR padding can fill them back in without changing the permutation.
+        Csr<T> ref = transformed(
+            pentadiagonal<T>(), [](int i, int j, T v) { return i == j && i % 3 == 1 ? T(0) : v; });
+        if(!is(MCSR))
+        {
+            ref = filtered(ref, [](int i, int j, T) { return i != j || (i != 1 && i != 7); });
+        }
 
-        auto             A    = make(ref);
+        auto A = make(ref);
+        ASSERT_EQ(A->GetFormat(), format().id);
+
         int              size = 0;
         LocalVector<int> perm;
         if(backend() == Backend::Accelerator)
@@ -2951,7 +2955,7 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
             perm.MoveToAccelerator();
         }
         std::string log = logged([&] { A->ZeroBlockPermutation(size, &perm); });
-        expect_fallback_warning(log, "ZeroBlockPermutation", native(*A, "ZeroBlockPermutation"));
+        expect_fallback_warning(log, "ZeroBlockPermutation", native("ZeroBlockPermutation"));
         EXPECT_EQ(backend_of(perm), backend_name(backend()));
 
         EXPECT_EQ(size, 8);
