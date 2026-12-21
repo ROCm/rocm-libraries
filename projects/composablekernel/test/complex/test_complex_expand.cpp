@@ -519,14 +519,14 @@ TYPED_TEST(ComplexExpandDevice, PaddedTensorsWideLoads)
                              .width_f64 = 2});
 }
 
-// 231 numbers: no run longer than 1 divides it.
+// 231 numbers in one mode: an odd length, so one number at a time.
 TYPED_TEST(ComplexExpandDevice, OddSizes)
 {
     check_expand<TypeParam>(
         {.len = {7, 33}, .in = {33, 1}, .out = {33, 1}, .width_f32 = 1, .width_f64 = 1});
 }
 
-// Column-major B, row-major rows: two modes, runs of 4 along the second one.
+// Column-major B, row-major rows: two modes that don't merge.
 TYPED_TEST(ComplexExpandDevice, Transpose)
 {
     check_expand<TypeParam>(
@@ -565,7 +565,7 @@ TYPED_TEST(ComplexExpandDevice, TwelveModes)
     check_expand<TypeParam>(t);
 }
 
-// 30,720 numbers in three modes that don't merge: several blocks of threads, runs of 2.
+// 30,720 numbers in three modes that don't merge: several blocks of threads.
 TYPED_TEST(ComplexExpandDevice, SeveralBlocks)
 {
     check_expand<TypeParam>({.len = {64, 48, 10}, .in = {1, 64, 3072}, .out = {480, 10, 1}});
@@ -578,7 +578,8 @@ TYPED_TEST(ComplexExpandDevice, MoreWorkThanThreads)
         {.len = {1025, 1031}, .in = {1031, 1}, .out = {1031, 1}, .conj_cases = 1});
 }
 
-// The same with wide loads: 4,227,100 numbers are 1,056,775 work items for both types.
+// The same with wide loads: 4,227,100 numbers are 1,056,775 work items for float and twice as many
+// for double.
 TYPED_TEST(ComplexExpandDevice, MoreWorkThanThreadsWideLoads)
 {
     check_expand<TypeParam>({.len        = {1025, 4124},

@@ -17,13 +17,12 @@
 //
 //   mode    one index of the tensor, with a length and a stride; strides count complex numbers
 //   line    one pass along the innermost mode, with all other indices fixed
-//   load    V numbers that are neighbours in memory, read and written together; V is 1, 2 or 4
-//   run     up to 8 loads that follow each other in a line; one work item of a thread
+//   load    V numbers that are neighbours in memory, read and written together; V is 1, 2 or 4;
+//           one work item of a thread
 
 #include <algorithm>
 #include <cstdint>
 #include <limits>
-#include <numeric>
 #include <stdexcept>
 #include <vector>
 
@@ -352,21 +351,24 @@ int complex_prepare_load_width(const ComplexPreparePlan& plan,
 
 // y0, y1 = op(x) for every complex number of the plan's tensor. op is called as
 // op(y0, y1, x), like the operators of DeviceElementwise with one input and two outputs.
-// V is 1, or what complex_prepare_load_width allows; V * run divides the innermost length.
+// V is 1, or what complex_prepare_load_width allows; V divides the innermost length.
 //
 // DeviceElementwiseImpl can do the same step. This kernel is used because it is faster for this
 // one case; it only takes complex_t, one input, and outputs that share one layout.
 //
-// How the numbers are cut into work items, for a line of 48 numbers with V = 4 and run = 2:
+// Neighbouring threads must read neighbouring numbers: the threads of a wave load together, and
+// a cache line they share is then fetched once for all of them. So a work item is one load, and
+// not several loads that follow each other, although that would save divisions. For a line of 24
+// numbers with V = 4:
 //
-//   line    | run 0       | run 1       | run 2       | run 3       | run 4       | run 5       |
-//           | load  load  | load  load  | load  load  | load  load  | load  load  | load  load  |
+//   line      | 0  1  2  3 | 4  5  6  7 | 8  9 10 11 | 12 .. 15 | 16 .. 19 | 20 .. 23 |
+//   thread    | t          | t + 1      | t + 2      | t + 3    | t + 4    | t + 5    |
 //
-// A work item is one run. Thread t of T takes the items t, t + T, t + 2T, ..., so a tensor of
-// any size runs on a grid of any size. For each item the kernel finds
+// Thread t of T takes the items t, t + T, t + 2T, ..., so a tensor of any size runs on a grid of
+// any size. For each item the kernel finds
 //   (1) its line and its first number in that line,
 //   (2) where the line starts, from its index in every other mode, by division,
-//   (3) and then does the loads of the run, moving only pointers.
+//   (3) and then does the load.
 template <typename R, typename Op, int V>
 __global__ void
 #if CK_USE_LAUNCH_BOUNDS
@@ -376,15 +378,12 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
                            complex_t<R>* p_y0,
                            complex_t<R>* p_y1,
                            const ComplexPreparePlan plan,
-                           const index_t run,
                            const Op op)
 {
     using C                      = complex_t<R>;
     const int last               = plan.nd - 1; // the innermost mode
-    const index_t items_per_line = plan.len[last] / (V * run);
-    const index_t num_items      = plan.total / (V * run);
-    const index_t x_stride       = plan.in[last] * V; // from one load to the next
-    const index_t y_stride       = plan.out[last] * V;
+    const index_t items_per_line = plan.len[last] / V;
+    const index_t num_items      = plan.total / V;
     const index_t num_threads    = static_cast<index_t>(gridDim.x * blockDim.x);
     const index_t first_item     = static_cast<index_t>(blockIdx.x * blockDim.x + threadIdx.x);
     for(index_t item = first_item; item < num_items; item += num_threads)
@@ -392,7 +391,7 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
         // (1) The line of this item, counted over all other modes, and the item's first
         //     number in it.
         index_t line        = item / items_per_line;
-        const index_t first = (item - line * items_per_line) * run * V;
+        const index_t first = (item - line * items_per_line) * V;
         index_t x_offset    = first * plan.in[last];
         index_t y_offset    = first * plan.out[last];
 
@@ -412,42 +411,39 @@ __launch_bounds__(CK_MAX_THREAD_PER_BLOCK, CK_MIN_BLOCK_PER_CU)
             y_offset += line * plan.out[0];
         }
 
-        // (3) The loads of the run.
+        // (3) The load.
         const C* x = p_x + x_offset;
         C* y0      = p_y0 + y_offset;
         C* y1      = p_y1 + y_offset;
-        for(index_t load = 0; load < run; ++load, x += x_stride, y0 += y_stride, y1 += y_stride)
+        if constexpr(V == 1)
         {
-            if constexpr(V == 1)
+            const C v = *x;
+            op(*y0, *y1, v);
+        }
+        else
+        {
+            // Copies, not casts of the pointers: reading complex numbers through a pointer
+            // to another type is undefined behaviour. The compiler makes the same 16-byte
+            // loads and stores of them, because complex_prepare_load_width has checked
+            // that the pointers are aligned.
+            constexpr std::size_t kAlign = alignof(ComplexPack<C, V>);
+            ComplexPack<C, V> v, r0, r1;
+            __builtin_memcpy(&v, __builtin_assume_aligned(x, kAlign), sizeof(v));
+            // An operator may take the V numbers of a load together.
+            if constexpr(requires { op.template Batch<V>(r0.e, r1.e, v.e); })
             {
-                const C v = *x;
-                op(*y0, *y1, v);
+                op.template Batch<V>(r0.e, r1.e, v.e);
             }
             else
             {
-                // Copies, not casts of the pointers: reading complex numbers through a pointer
-                // to another type is undefined behaviour. The compiler makes the same 16-byte
-                // loads and stores of them, because complex_prepare_load_width has checked
-                // that the pointers are aligned.
-                constexpr std::size_t kAlign = alignof(ComplexPack<C, V>);
-                ComplexPack<C, V> v, r0, r1;
-                __builtin_memcpy(&v, __builtin_assume_aligned(x, kAlign), sizeof(v));
-                // An operator may take the V numbers of a load together.
-                if constexpr(requires { op.template Batch<V>(r0.e, r1.e, v.e); })
-                {
-                    op.template Batch<V>(r0.e, r1.e, v.e);
-                }
-                else
-                {
 #pragma unroll
-                    for(int k = 0; k < V; ++k)
-                    {
-                        op(r0.e[k], r1.e[k], v.e[k]);
-                    }
+                for(int k = 0; k < V; ++k)
+                {
+                    op(r0.e[k], r1.e[k], v.e[k]);
                 }
-                __builtin_memcpy(__builtin_assume_aligned(y0, kAlign), &r0, sizeof(r0));
-                __builtin_memcpy(__builtin_assume_aligned(y1, kAlign), &r1, sizeof(r1));
             }
+            __builtin_memcpy(__builtin_assume_aligned(y0, kAlign), &r0, sizeof(r0));
+            __builtin_memcpy(__builtin_assume_aligned(y1, kAlign), &r1, sizeof(r1));
         }
     }
 }
@@ -485,7 +481,6 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     }
 
     constexpr int V            = kComplexPrepareWidth<R>;
-    constexpr index_t kMaxRun  = 8;
     constexpr index_t kBlock   = CK_MAX_THREAD_PER_BLOCK;
     constexpr index_t kMaxGrid = 4096;
     static_assert(kMaxGrid * kBlock <= (index_t{1} << 20),
@@ -494,13 +489,9 @@ void launch_complex_prepare(const StreamConfig& stream_config,
     // The widest load the layout and the pointers allow: V or 1.
     const index_t width = complex_prepare_load_width(plan, p_x, p_y0, p_y1);
 
-    // The longest run, up to kMaxRun loads, that divides the loads of a line. kMaxRun is a power
-    // of two, so this is their greatest common divisor.
-    const index_t run = std::gcd(plan.len[plan.nd - 1] / width, kMaxRun);
-
     // One thread for each work item, in up to kMaxGrid blocks; with more items than that,
     // every thread takes several.
-    const index_t num_items = plan.total / (width * run);
+    const index_t num_items = plan.total / width;
     const dim3 grid(static_cast<unsigned>(std::min(kMaxGrid, (num_items + kBlock - 1) / kBlock)));
     const dim3 block(static_cast<unsigned>(kBlock));
 
@@ -514,7 +505,6 @@ void launch_complex_prepare(const StreamConfig& stream_config,
                            p_y0,
                            p_y1,
                            plan,
-                           run,
                            op);
 }
 
