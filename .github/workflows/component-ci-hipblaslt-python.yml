@@ -47,14 +47,14 @@ jobs:
       windows: ${{ steps.plan.outputs.windows }}
     steps:
       - name: Checkout the lane planner
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
 
       # GPU runner labels change without notice; the shared config has the current ones.
       - name: Checkout the shared CI config
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ROCm/therock-ci-config
           path: ci-config
@@ -84,7 +84,7 @@ jobs:
       image: ${{ inputs.docker_image }}
     steps:
       - name: Checkout the bindings
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The status test reads the checkout's hipblas-common.h.
@@ -133,7 +133,7 @@ jobs:
       HIPBLASLT_PY_REQUIRE_GPU: "1"
     steps:
       - name: Checkout the bindings
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The status test reads the checkout's hipblas-common.h.
@@ -187,7 +187,7 @@ jobs:
         run: git config --global core.longpaths true
 
       - name: Checkout the bindings
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # The status test reads the checkout's hipblas-common.h.
@@ -197,7 +197,7 @@ jobs:
             projects/hipblas-common/library/include
 
       - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
