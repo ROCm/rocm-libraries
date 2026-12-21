@@ -1976,7 +1976,7 @@
           patch=0,
         ),
       ]),
-      'len': 25,
+      'len': 26,
       'type': 'list',
     }),
     'InitCIterWmma': dict({
@@ -2027,7 +2027,7 @@
         0,
         1,
       ]),
-      'len': 3,
+      'len': 4,
       'type': 'list',
     }),
     'LDSTrInst': dict({
