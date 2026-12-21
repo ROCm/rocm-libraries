@@ -42,7 +42,7 @@
  *        (descriptors/hip/conv_dgrad_fma_2d_rdna/): matching, scoring, dispatch, and the
  *        function that registers them.
  *
- * The engine serves a graph of exactly one 2-D conv_dgrad node on the gfx11 and gfx12 RDNA
+ * The engine serves a graph of exactly one 2-D conv_dgrad node on the supported RDNA
  * targets: rank 4 other than the unit-H shape a 1-D problem takes (hip_conv_dgrad_fma_1d_rdna
  * serves that), packed channels-first or channels-last, FLOAT / HALF / BFLOAT16, any stride,
  * dilation and padding, groups == 1 or at least two dx channels per group.
