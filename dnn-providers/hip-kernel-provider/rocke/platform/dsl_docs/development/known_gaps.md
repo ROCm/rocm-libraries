@@ -244,8 +244,16 @@ and the two hipDNN code paths that accept `attn_mask` (the shared dense matcher
 `AttentionDenseNative.cpp`, which only the gfx950 dense pack enables, and
 `Gfx1151WmmaAttentionNative.cpp`) keep their own copies of the layout rules, and
 the two C++ copies already differ on a broadcast axis's stride and on bounding
-bytes versus element indices. Merging them is a follow-up. A gfx942 dense pack
+bytes versus element indices. Both log the cause of each decline with the same
+keys (`attn_mask`, `size_limit`). Merging them is a follow-up. A gfx942 dense pack
 needs no third copy: it turns the bias feature on in its arch descriptor.
+
+The RDNA WMMA kernels (gfx11 / gfx12) are not part of this gap: they build the
+bias in their own body (`wmma_fmha_fwd_v2` and `wmma_fmha_decode`, spec field
+`bias: "f32" | "q"`), on the dense, ragged and paged layouts; see
+[RDNA additive bias](../instances/attention.md#rdna-additive-bias). The hipDNN
+catalog that serves them has its own gaps, listed under
+[RDNA hipDNN catalog gaps](../../../library/dispatch/attention/README.md#rdna-hipdnn-catalog-gaps).
 
 ---
 
