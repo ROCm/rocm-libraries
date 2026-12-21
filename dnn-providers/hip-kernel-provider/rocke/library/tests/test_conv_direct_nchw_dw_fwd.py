@@ -536,6 +536,23 @@ def test_opt_in_paths_validate_and_name():
     assert not ok and "exclusive" in why
 
 
+def test_toeplitz_path_is_refused_without_the_16x16x32_atom():
+    """The Toeplitz MFMA issues gfx950's 16x16x32 atom: every mfma geometry
+    of the rows, valid on gfx950, is refused on gfx942, which lacks it."""
+    checked = 0
+    for shape in _GPU_OPT_IN_SHAPES:
+        p = _problem(**shape)
+        for knobs in _opt_in_knobs(p):
+            if not knobs.get("mfma"):
+                continue
+            spec = make_direct_spec(DIRECT_NCHW_DW_FWD, p, knobs, 64)
+            assert dw.is_valid_direct_nchw_dw_fwd_spec(spec, _ARCH)[0]
+            ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(spec, "gfx942")
+            assert not ok and "16x16x32" in why, (spec.kernel_name(), why)
+            checked += 1
+    assert checked
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("shape", _GPU_OPT_IN_SHAPES)
