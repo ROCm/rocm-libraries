@@ -5133,6 +5133,34 @@ TYPED_TEST(local_matrix_precision, factorizes_and_solves_on_the_accelerator)
 
 TYPED_TEST_SUITE(local_matrix_host_precision, Precisions, PrecisionName);
 
+TYPED_TEST(local_matrix_host_precision, read_file_mtx_preserves_the_imaginary_parts)
+{
+    using T    = TypeParam;
+    auto check = [](const char* field, const char* value, int lower_imag, int upper_imag) {
+        SCOPED_TRACE(field);
+        const std::string file = temp_file("mtx");
+        {
+            std::ofstream out(file);
+            out << "%%MatrixMarket matrix coordinate " << field << "\n2 2 1\n2 1 " << value << "\n";
+        }
+        LocalMatrix<T> A;
+        A.ReadFileMTX(file);
+        std::remove(file.c_str());
+
+        Csr<T> ref(2);
+        ref.add(1, with_imaginary_part<T>(2, upper_imag));
+        ref.end_row();
+        ref.add(0, with_imaginary_part<T>(2, lower_imag));
+        ref.end_row();
+        expect_matrix(A, ref, csr_format, Backend::Host);
+    };
+
+    check("real symmetric", "2.0", 0, 0);
+    check("integer symmetric", "2", 0, 0);
+    check("complex symmetric", "2 3", 3, 3);
+    check("complex hermitian", "2 3", 3, -3);
+}
+
 // IC(0) of a Hermitian positive definite matrix is the lower factor L of L L^H
 TYPED_TEST(local_matrix_host_precision, incomplete_cholesky_factorizes_and_solves_on_the_host)
 {

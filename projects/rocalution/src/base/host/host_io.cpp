@@ -25,6 +25,7 @@
 #include "../../utils/allocate_free.hpp"
 #include "../../utils/def.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/math_functions.hpp"
 #include "../../utils/rocsparseio.h"
 #include "rocalution/version.hpp"
 
@@ -194,7 +195,7 @@ namespace rocalution
                 }
                 --(*row)[i];
                 --(*col)[i];
-                (*val)[i] = read_complex<ValueType>(tmp, tmp);
+                (*val)[i] = read_complex<ValueType>(tmp, 0.0);
             }
         }
         else if(!strncmp(b.matrix_type, "pattern", 7))
@@ -215,9 +216,11 @@ namespace rocalution
             return false;
         }
 
-        // Expand symmetric matrix
+        // Expand a symmetric or Hermitian matrix.
         if(strncmp(b.storage_type, "general", 7))
         {
+            const bool hermitian = strcmp(b.storage_type, "hermitian") == 0;
+
             // Count diagonal entries
             int ndiag = 0;
             for(int64_t i = 0; i < nnz; ++i)
@@ -256,7 +259,7 @@ namespace rocalution
                 {
                     (*row)[idx] = sym_col[i];
                     (*col)[idx] = sym_row[i];
-                    (*val)[idx] = sym_val[i];
+                    (*val)[idx] = hermitian ? rocalution_conj(sym_val[i]) : sym_val[i];
                     ++idx;
                 }
             }
