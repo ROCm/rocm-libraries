@@ -25,8 +25,10 @@
 #define ROCBLAS_BETA_FEATURES_API
 #include "testing_common.hpp"
 
+// Runs the test with alpha and beta passed through the given pointer mode
 template <typename Ti, typename To, typename Tc>
-void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
+void testing_gemm_batched_ex_get_solutions_impl(const Arguments&     arg,
+                                                rocblas_pointer_mode pointer_mode)
 {
     rocblas_gemm_algo algo = rocblas_gemm_algo_solution_index;
     int32_t           solution_index(arg.solution_index);
@@ -39,16 +41,27 @@ void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
     gpu_time_used = cpu_time_used      = 0.0;
     double               rocblas_error = 0.0;
     rocblas_local_handle handle{arg};
-    auto                 transA = char2rocblas_operation(arg.transA);
-    auto                 transB = char2rocblas_operation(arg.transB);
-    int                  M = arg.M, N = arg.N, K = arg.K;
-    int                  lda = arg.lda, ldb = arg.ldb, ldc = arg.ldc, ldd = arg.ldd;
-    auto                 A_row       = transA == rocblas_operation_none ? M : std::max(K, 1);
-    auto                 A_col       = transA == rocblas_operation_none ? std::max(K, 1) : M;
-    auto                 B_row       = transB == rocblas_operation_none ? std::max(K, 1) : N;
-    auto                 B_col       = transB == rocblas_operation_none ? N : std::max(K, 1);
-    int                  batch_count = arg.batch_count;
-    auto                 d_type      = arg.d_type;
+    CHECK_ROCBLAS_ERROR(rocblas_set_pointer_mode(handle, pointer_mode));
+
+    // alpha and beta are passed as host or device pointers depending on the pointer mode
+    DEVICE_MEMCHECK(device_vector<Tc>, d_alpha_Tc, (1));
+    DEVICE_MEMCHECK(device_vector<Tc>, d_beta_Tc, (1));
+    CHECK_HIP_ERROR(hipMemcpy(d_alpha_Tc, &h_alpha_Tc, sizeof(Tc), hipMemcpyHostToDevice));
+    CHECK_HIP_ERROR(hipMemcpy(d_beta_Tc, &h_beta_Tc, sizeof(Tc), hipMemcpyHostToDevice));
+    const Tc* d_alpha_ptr = d_alpha_Tc;
+    const Tc* d_beta_ptr  = d_beta_Tc;
+    const Tc* alpha_ptr   = pointer_mode == rocblas_pointer_mode_host ? &h_alpha_Tc : d_alpha_ptr;
+    const Tc* beta_ptr    = pointer_mode == rocblas_pointer_mode_host ? &h_beta_Tc : d_beta_ptr;
+    auto      transA      = char2rocblas_operation(arg.transA);
+    auto      transB      = char2rocblas_operation(arg.transB);
+    int       M = arg.M, N = arg.N, K = arg.K;
+    int       lda = arg.lda, ldb = arg.ldb, ldc = arg.ldc, ldd = arg.ldd;
+    auto      A_row       = transA == rocblas_operation_none ? M : std::max(K, 1);
+    auto      A_col       = transA == rocblas_operation_none ? std::max(K, 1) : M;
+    auto      B_row       = transB == rocblas_operation_none ? std::max(K, 1) : N;
+    auto      B_col       = transB == rocblas_operation_none ? N : std::max(K, 1);
+    int       batch_count = arg.batch_count;
+    auto      d_type      = arg.d_type;
 
     // Quick-return or error sizes
     // Note: K==0 is not an early exit, since we still must multiply C by beta
@@ -63,7 +76,7 @@ void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
                                                       M,
                                                       N,
                                                       K,
-                                                      &h_alpha_Tc,
+                                                      alpha_ptr,
                                                       nullptr,
                                                       arg.a_type,
                                                       lda,
@@ -116,12 +129,9 @@ void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
     CHECK_DEVICE_ALLOCATION(dD.memcheck());
     device_batch_matrix<To>& dDref = (arg.outofplace) ? dD : dC;
 
-    DEVICE_MEMCHECK(device_vector<Tc>, d_alpha_Tc, (1));
-    DEVICE_MEMCHECK(device_vector<Tc>, d_beta_Tc, (1));
-
-#define GEMM_B_EX_ARGS                                                                        \
-    handle, transA, transB, M, N, K, &h_alpha_Tc, dA.ptr_on_device(), arg.a_type, lda,        \
-        dB.ptr_on_device(), arg.b_type, ldb, &h_beta_Tc, dC.ptr_on_device(), arg.c_type, ldc, \
+#define GEMM_B_EX_ARGS                                                                      \
+    handle, transA, transB, M, N, K, alpha_ptr, dA.ptr_on_device(), arg.a_type, lda,        \
+        dB.ptr_on_device(), arg.b_type, ldb, beta_ptr, dC.ptr_on_device(), arg.c_type, ldc, \
         dDref.ptr_on_device(), arg.d_type, ldd, batch_count, arg.compute_type, algo
 #define rocblas_gemm_batched_exM(...) rocblas_gemm_batched_ex(__VA_ARGS__)
 
@@ -314,4 +324,14 @@ void testing_gemm_batched_ex_get_solutions_by_type(const Arguments& arg)
             = std::includes(ary_type.begin(), ary_type.end(), ary.begin(), ary.end());
         EXPECT_TRUE(ary_is_subset);
     }
+}
+
+template <typename Ti, typename To, typename Tc>
+void testing_gemm_batched_ex_get_solutions(const Arguments& arg)
+{
+    if(arg.pointer_mode_host)
+        testing_gemm_batched_ex_get_solutions_impl<Ti, To, Tc>(arg, rocblas_pointer_mode_host);
+
+    if(arg.pointer_mode_device)
+        testing_gemm_batched_ex_get_solutions_impl<Ti, To, Tc>(arg, rocblas_pointer_mode_device);
 }
