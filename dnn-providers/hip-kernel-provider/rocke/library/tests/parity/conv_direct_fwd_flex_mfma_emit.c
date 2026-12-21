@@ -503,6 +503,46 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->split_c = 2;
         s->spx = true;
         return 0;
+    case 72: /* rejected by both engines: flat under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 128;
+        s->problem.kpg = 200;
+        s->ds = true;
+        s->bk = 128;
+        s->flat = true;
+        return 0;
+    case 73: /* rejected by both engines: k_tail under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 36;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->bk = 128;
+        s->k_tail = true;
+        return 0;
+    case 74: /* rejected by both engines: cs 2 under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->cs = 2;
+        s->bx = 128;
+        return 0;
+    case 75: /* bf16, 3x3 s2 dgrad, C = 256, K = 128, ds, wt, xcd, kmaj, bx 128, bk 128 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->xcd = 1;
+        s->kmaj = true;
+        s->bx = 128;
+        s->bk = 128;
+        return 0;
     default:
         return -1;
     }

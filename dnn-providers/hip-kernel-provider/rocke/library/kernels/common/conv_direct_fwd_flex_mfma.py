@@ -762,7 +762,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.cs not in (1, 2, 4):
         return "cs must be 1, 2 or 4"
     if spec.cs == 2:
-        if spec.bx != 128 or spec.bk != 256 or spec.c_tail or spec.ds or spec.flat:
+        if spec.bx != 128 or spec.bk != 256 or spec.c_tail or was_ds or spec.flat:
             return "cs 2: bx 128 and bk 256 only, no c_tail, ds or flat"
         if (p.KH * p.KW) % 3:
             return (
@@ -788,15 +788,15 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         return why
     if spec.xcd not in (False, True, 2, 3):
         return "xcd: off, on, 2 (contiguous XCD runs) or 3 (no rotation)"
-    if spec.xcd in (2, 3) and (not spec.sw or spec.ds or spec.zl or spec.cs != 1):
+    if spec.xcd in (2, 3) and (not spec.sw or was_ds or spec.zl or spec.cs != 1):
         return "xcd 2 / 3: sw, cs 1, no ds / zl"
-    if spec.kmaj and (not spec.xcd or spec.ds or spec.grp):
-        return "kmaj: needs xcd, no ds, no grp"
+    if spec.kmaj and (not spec.xcd or spec.grp):
+        return "kmaj: needs xcd, no grp"
     if spec.onchw and (
         spec.cs == 4 or spec.split_c != 1 or was_ds or spec.grp or spec.k_tail
     ):
         return "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail"
-    if spec.sw and (spec.cs != 1 or spec.ds or spec.flat or p.KH * p.KW < 3):
+    if spec.sw and (spec.cs != 1 or was_ds or spec.flat or p.KH * p.KW < 3):
         return "sw: cs 1 only, no ds or flat, at least 3 taps"
     if spec.cold_pf not in (0, 1, 2):
         return "cold_pf: 0, 1 or 2"
@@ -827,7 +827,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
         if p.groups < 2:
             return "grp: grouped problems only"
         if (
-            spec.ds
+            was_ds
             or spec.flat
             or spec.k_tail
             or spec.xt8
@@ -856,7 +856,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     ):
         return "xt8: bx 256 / 192, bk 128 / 256, cs 1 only"
     if spec.flat:
-        if spec.c_tail or spec.wt or spec.ds or spec.cs != 1:
+        if spec.c_tail or spec.wt or was_ds or spec.cs != 1:
             return "flat: no c_tail, wt, ds or cs"
         if p.total_c % 8 or p.total_c % _CK == 0:
             return f"flat: C {p.total_c} must be a multiple of 8 and not of {_CK}"
@@ -870,7 +870,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.k_tail:
         if KK % 8 == 0:
             return f"k_tail: K {KK} must not be a multiple of 8"
-        if spec.cs != 1 or spec.wt or spec.ds:
+        if spec.cs != 1 or spec.wt or was_ds:
             return "k_tail: no cs, wt or ds"
     elif KK % 8:
         return f"K {KK} must be a multiple of 8 (16-byte output writes)"

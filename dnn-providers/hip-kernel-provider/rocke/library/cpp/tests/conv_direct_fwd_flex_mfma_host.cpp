@@ -197,6 +197,33 @@ static void test_knobs_accepted(void)
     expect_refused("zl without zf", &s, "gfx950", "zl: needs zf");
     s.zl = 8;
     expect_refused("zl 8 without zf", &s, "gfx950", "zl: needs zf");
+    /* The rules after the ds branch see the forward over dY with ds off: they
+     * must test was_ds. flat and k_tail would validate on a ds spec (the
+     * forward problem's C / K fit them) and k_tail / flat say "no ds". */
+    s = base_spec();
+    s.ds = true;
+    s.bk = 128;
+    s.problem.cpg = 128;
+    s.problem.kpg = 200;
+    s.flat = true;
+    expect_refused("ds flat", &s, "gfx950", "flat: no c_tail, wt, ds or cs");
+    s = base_spec();
+    s.ds = true;
+    s.bk = 128;
+    s.problem.cpg = 36;
+    s.problem.kpg = 128;
+    s.k_tail = true;
+    expect_refused("ds k_tail", &s, "gfx950", "k_tail: no cs, wt or ds");
+    /* kmaj only reorders the items: a ds spec takes it (GPU-checked). */
+    s = base_spec();
+    s.ds = true;
+    s.wt = true;
+    s.bk = 128;
+    s.problem.cpg = 128;
+    s.problem.kpg = 128;
+    s.xcd = 1;
+    s.kmaj = true;
+    expect_ok("ds xcd kmaj", &s);
 }
 
 static void test_arch_and_dtype_refusals(void)
@@ -389,7 +416,7 @@ static void test_wip_knob_refusals(void)
          "wt: bk 128 / 192 / 256 only, no c_tail with cs 4"},
         {"kmaj without xcd",
          [](rocke_fwd_flex_mfma_spec_t* s) { s->kmaj = true; },
-         "kmaj: needs xcd, no ds, no grp"},
+         "kmaj: needs xcd, no grp"},
         {"sw 1x1",
          [](rocke_fwd_flex_mfma_spec_t* s) {
              s->sw = true;

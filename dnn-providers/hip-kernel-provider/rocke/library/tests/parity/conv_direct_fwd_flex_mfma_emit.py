@@ -83,6 +83,10 @@
 #  69  rejected by both engines: pf 7
 #  70  rejected by both engines: bx 192 with cs 2
 #  71  rejected by both engines: spx under ds (ds, wt, split_c 2)
+#  72  rejected by both engines: flat under ds
+#  73  rejected by both engines: k_tail under ds
+#  74  rejected by both engines: cs 2 under ds
+#  75  bf16, 3x3 s2 dgrad, C = 256, K = 128, ds, wt, xcd, kmaj, bx 128, bk 128
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_flex_mfma import (
     FwdFlexMfmaSpec,
@@ -93,6 +97,9 @@ from kernels.common.conv_direct_grouped import DirectConvProblem
 #: Configs whose refusal is pinned to its reason (run_diff.py expected_rejections).
 _EXPECTED_REJECTIONS = {
     71: r"spx: split_c > 1, cs 1, no ds, grp or xcd",
+    72: r"flat: no c_tail, wt, ds or cs",
+    73: r"k_tail: no cs, wt or ds",
+    74: r"cs 2: bx 128 and bk 256 only, no c_tail, ds or flat",
 }
 
 
@@ -290,6 +297,30 @@ def _spec(idx: int):
                 wt=True,
                 split_c=2,
                 spx=True,
+            ),
+            "gfx950",
+        ),
+        72: (
+            S(problem=_p(stride=2, C=128, K=200), ds=True, bk=128, flat=True),
+            "gfx950",
+        ),
+        73: (
+            S(problem=_p(stride=2, C=36, K=128), ds=True, bk=128, k_tail=True),
+            "gfx950",
+        ),
+        74: (
+            S(problem=_p(stride=2, C=256, K=128), ds=True, wt=True, cs=2, bx=128),
+            "gfx950",
+        ),
+        75: (
+            S(
+                problem=_p(stride=2, C=256, K=128),
+                ds=True,
+                wt=True,
+                xcd=True,
+                kmaj=True,
+                bx=128,
+                bk=128,
             ),
             "gfx950",
         ),

@@ -256,6 +256,11 @@ _TRANSPOSED_ROWS = [
 # Strided dgrad in one launch (ds): (id, DGRAD problem kwargs, knobs). The
 # problem is the dgrad's: H / W are dX's, cpg is dX's channels, kpg dY's.
 _DS_ROWS = [
+    (
+        "s2_3x3_wt_xcd_kmaj",
+        dict(stride=2, C=256, K=128),
+        dict(bx=128, bk=128, wt=True, xcd=True, kmaj=True),
+    ),
     ("s2_3x3_wt", dict(stride=2, C=256, K=128), dict(bx=128, bk=128, wt=True)),
     (
         "s2_3x3_wt_cold_pf1",
@@ -464,6 +469,24 @@ def test_knob_class_reasons():
     assert "spx: split_c > 1, cs 1, no ds" in (
         why(problem=strided, ds=True, wt=True, split_c=2, spx=True) or ""
     )
+    # the other rules after the ds branch: each names ds, and each must see it
+    assert "flat: no c_tail, wt, ds or cs" in (
+        why(problem=_problem(C=128, K=200, stride=2), ds=True, bk=128, flat=True) or ""
+    )
+    assert "k_tail: no cs, wt or ds" in (
+        why(problem=_problem(C=36, K=128, stride=2), ds=True, bk=128, k_tail=True) or ""
+    )
+    assert "cs 2: bx 128 and bk 256 only, no c_tail, ds or flat" in (
+        why(problem=strided, ds=True, wt=True, cs=2, bx=128) or ""
+    )
+    assert "xcd 2 / 3: sw, cs 1, no ds / zl" in (
+        why(problem=strided, ds=True, wt=True, xcd=2, sw=True) or ""
+    )
+    assert "sw: cs 1 only, no ds or flat" in (
+        why(problem=strided, ds=True, wt=True, sw=True) or ""
+    )
+    # kmaj only reorders the items: a ds spec takes it (a GPU row below)
+    assert why(problem=strided, ds=True, wt=True, xcd=True, kmaj=True) is None
     assert why(arch="gfx942") == (
         "fwd_flex_mfma needs the 16-byte LDS DMA (absent on gfx942)"
     )

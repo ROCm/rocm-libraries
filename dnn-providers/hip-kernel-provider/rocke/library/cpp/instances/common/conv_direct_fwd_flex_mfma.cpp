@@ -898,7 +898,7 @@ const char*
     const long long tk = rocke_direct_conv_problem_total_k(p);
     if(spec->cs == 2)
     {
-        if(spec->bx != 128 || spec->bk != 256 || spec->c_tail || spec->ds || spec->flat)
+        if(spec->bx != 128 || spec->bk != 256 || spec->c_tail || was_ds || spec->flat)
         {
             return "cs 2: bx 128 and bk 256 only, no c_tail, ds or flat";
         }
@@ -953,19 +953,19 @@ const char*
     {
         return "xcd: off, on, 2 (contiguous XCD runs) or 3 (no rotation)";
     }
-    if((spec->xcd == 2 || spec->xcd == 3) && (!spec->sw || spec->ds || spec->zl || spec->cs != 1))
+    if((spec->xcd == 2 || spec->xcd == 3) && (!spec->sw || was_ds || spec->zl || spec->cs != 1))
     {
         return "xcd 2 / 3: sw, cs 1, no ds / zl";
     }
-    if(spec->kmaj && (!spec->xcd || spec->ds || spec->grp))
+    if(spec->kmaj && (!spec->xcd || spec->grp))
     {
-        return "kmaj: needs xcd, no ds, no grp";
+        return "kmaj: needs xcd, no grp";
     }
     if(spec->onchw && (spec->cs == 4 || spec->split_c != 1 || was_ds || spec->grp || spec->k_tail))
     {
         return "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail";
     }
-    if(spec->sw && (spec->cs != 1 || spec->ds || spec->flat || (long long)p->KH * p->KW < 3))
+    if(spec->sw && (spec->cs != 1 || was_ds || spec->flat || (long long)p->KH * p->KW < 3))
     {
         return "sw: cs 1 only, no ds or flat, at least 3 taps";
     }
@@ -1014,8 +1014,7 @@ const char*
         {
             return "grp: grouped problems only";
         }
-        if(spec->ds || spec->flat || spec->k_tail || spec->xt8 || spec->cs != 1
-           || spec->split_c != 1)
+        if(was_ds || spec->flat || spec->k_tail || spec->xt8 || spec->cs != 1 || spec->split_c != 1)
         {
             return "grp: cs 1 and split_c 1, no ds, flat, k_tail or xt8";
         }
@@ -1057,7 +1056,7 @@ const char*
     }
     if(spec->flat)
     {
-        if(spec->c_tail || spec->wt || spec->ds || spec->cs != 1)
+        if(spec->c_tail || spec->wt || was_ds || spec->cs != 1)
         {
             return "flat: no c_tail, wt, ds or cs";
         }
@@ -1093,7 +1092,7 @@ const char*
             ROCKE_ERR_SNPRINTF(msg, cap, "k_tail: K %lld must not be a multiple of 8", KK);
             return msg;
         }
-        if(spec->cs != 1 || spec->wt || spec->ds)
+        if(spec->cs != 1 || spec->wt || was_ds)
         {
             return "k_tail: no cs, wt or ds";
         }
