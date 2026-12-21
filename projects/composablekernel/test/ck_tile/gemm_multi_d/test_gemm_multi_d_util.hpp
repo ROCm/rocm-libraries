@@ -512,6 +512,44 @@ class TestCkTileGemmMultiD : public ::testing::Test
             return row;
     }
 
+    // True if the D fusion visibly changed E: at least half of the elements of e differ from
+    // the GEMM of a and b without Ds by more than atol + rtol * |plain|, and at least half are
+    // non-zero.
+    static bool differs_from_plain_gemm(const ck_tile::HostTensor<ADataType>& a,
+                                        const ck_tile::HostTensor<BDataType>& b,
+                                        const ck_tile::HostTensor<EDataType>& e,
+                                        const double rtol,
+                                        const double atol)
+    {
+        ck_tile::HostTensor<EDataType> plain(e.get_lengths(), e.get_strides());
+        plain.SetZero();
+        ck_tile::reference_gemm<ADataType, BDataType, AccDataType, EDataType>(a, b, plain);
+        const std::size_t M     = e.get_length(0);
+        const std::size_t N     = e.get_length(1);
+        std::size_t num_diff    = 0;
+        std::size_t num_nonzero = 0;
+        for(std::size_t m = 0; m < M; ++m)
+        {
+            for(std::size_t n = 0; n < N; ++n)
+            {
+                const double dev = ck_tile::type_convert<float>(e(m, n));
+                const double ref = ck_tile::type_convert<float>(plain(m, n));
+                if(std::abs(dev - ref) > atol + rtol * std::abs(ref))
+                {
+                    ++num_diff;
+                }
+                if(dev != 0.0)
+                {
+                    ++num_nonzero;
+                }
+            }
+        }
+        std::cout << "Elements differing from the GEMM without Ds: " << num_diff
+                  << ", non-zero elements: " << num_nonzero << std::endl;
+        const std::size_t num_elems = M * N;
+        return (num_diff >= num_elems / 2) && (num_nonzero >= num_elems / 2);
+    }
+
     public:
     void SetUp() override
     {
@@ -691,37 +729,12 @@ class TestCkTileGemmMultiD : public ::testing::Test
 
         if(expect_differs_from_plain_gemm)
         {
-            // The D fusion must have an effect: compare against the GEMM without Ds.
-            ck_tile::HostTensor<EDataType> e_m_n_plain(
-                host_tensor_descriptor(M, N, StrideE, ELayout{}));
-            e_m_n_plain.SetZero();
-            ck_tile::reference_gemm<ADataType, BDataType, AccDataType, EDataType>(
-                a_m_k_tesnor, b_k_n_tensors, e_m_n_plain);
             // The smallest ramp value of D0 is 0.5; atol alone can exceed it (bf16 E).
-            const double atol       = std::min<double>(rtol_atol.at(ck_tile::number<1>{}), 0.25);
-            std::size_t num_diff    = 0;
-            std::size_t num_nonzero = 0;
-            for(int m = 0; m < M; ++m)
-            {
-                for(int n = 0; n < N; ++n)
-                {
-                    const double dev   = ck_tile::type_convert<float>(e_m_n_device_result(m, n));
-                    const double plain = ck_tile::type_convert<float>(e_m_n_plain(m, n));
-                    if(std::abs(dev - plain) > atol)
-                    {
-                        ++num_diff;
-                    }
-                    if(dev != 0.0)
-                    {
-                        ++num_nonzero;
-                    }
-                }
-            }
-            std::cout << "Elements differing from the GEMM without Ds: " << num_diff
-                      << ", non-zero elements: " << num_nonzero << std::endl;
-            // Most elements must be affected by the D fusion, and E must not be all zero.
-            const std::size_t num_elems = static_cast<std::size_t>(M) * N;
-            pass = pass && (num_diff >= num_elems / 2) && (num_nonzero >= num_elems / 2);
+            const double atol = std::min<double>(rtol_atol.at(ck_tile::number<1>{}), 0.25);
+
+            pass = differs_from_plain_gemm(
+                       a_m_k_tesnor, b_k_n_tensors, e_m_n_device_result, 0.0, atol) &&
+                   pass;
         }
 
         return pass;
@@ -774,15 +787,21 @@ class TestCkTileGemmMultiD : public ::testing::Test
         auto b           = make_batches<BDataType>(batch_count, K, N, StrideB, BLayout{});
         auto d0          = make_batches<D0DataType>(num_d0, M, N, StrideD0, D0Layout{});
         auto d1          = make_batches<D1DataType>(batch_count, M, N, StrideD1, D1Layout{});
-        uint32_t seed    = 11939u;
+        // The tolerance on a bf16 E is a few ULPs of max |E|, up to about 16 here, so added Ds
+        // come from [16, 48]: a dropped D (D0 + D1 >= 32) or another batch's D then fails the
+        // check. Multiplied Ds stay in [-1, 1] so E keeps its range.
+        constexpr bool kMultiplyDs = std::is_same_v<CDElementWiseFn, MultiplyMultiply>;
+        const float d_lo           = kMultiplyDs ? -1.f : 16.f;
+        const float d_hi           = kMultiplyDs ? 1.f : 48.f;
+        uint32_t seed              = 11939u;
         for(int i = 0; i < batch_count; ++i)
         {
             ck_tile::FillUniformDistribution<ADataType>{-5.f, 5.f, seed++}(a[i]);
             ck_tile::FillUniformDistribution<BDataType>{-5.f, 5.f, seed++}(b[i]);
-            ck_tile::FillUniformDistribution<D1DataType>{-1.f, 1.f, seed++}(d1[i]);
+            ck_tile::FillUniformDistribution<D1DataType>{d_lo, d_hi, seed++}(d1[i]);
         }
         for(auto& t : d0)
-            ck_tile::FillUniformDistribution<D0DataType>{-1.f, 1.f, seed++}(t);
+            ck_tile::FillUniformDistribution<D0DataType>{d_lo, d_hi, seed++}(t);
 
         const auto batch_stride = [](const auto& tensors) {
             return static_cast<ck_tile::index_t>(tensors[0].get_element_space_size());
@@ -856,12 +875,17 @@ class TestCkTileGemmMultiD : public ::testing::Test
                 kIsTdm ? 0.0
                        : ck_tile::get_absolute_threshold<EDataType, EDataType, EDataType>(
                              max_accumulated_value);
+            const double rtol = rtol_atol.at(ck_tile::number<0>{}) + epilogue_rtol;
+            const double atol = rtol_atol.at(ck_tile::number<1>{}) + epilogue_atol;
+
             pass = ck_tile::check_err(e_dev,
                                       e_ref,
                                       "Error: Incorrect results in batch " + std::to_string(i),
-                                      rtol_atol.at(ck_tile::number<0>{}) + epilogue_rtol,
-                                      rtol_atol.at(ck_tile::number<1>{}) + epilogue_atol) &&
+                                      rtol,
+                                      atol) &&
                    pass;
+            // check_err can only see a dropped D if the Ds move E by more than the tolerance.
+            pass = differs_from_plain_gemm(a[i], b[i], e_dev, rtol, atol) && pass;
         }
         return pass;
     }
