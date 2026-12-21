@@ -384,6 +384,7 @@ inline bool validProblem(const Problem& p)
 
 /// The plan of @p instance on the forward problem @p graph, or nullopt where rocKE's plan_for
 /// refuses the binary (and where its launch would leave the i32 ABI or the hardware grid).
+/// Also nullopt where plan_for would run it in batch chunks, as fwdPlan.
 inline std::optional<DgradPlan> dgradPlan(const DgradInstance& instance, const Problem& graph)
 {
     using namespace detail;
