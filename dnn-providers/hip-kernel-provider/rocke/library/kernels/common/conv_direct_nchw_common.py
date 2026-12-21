@@ -70,6 +70,12 @@ NCHW_ARCH_ATOMS = {
 #: (XCDs, CUs) a persistent native-NCHW grid is sized for, per arch
 #: (``num_xcds`` / ``num_cus`` of DirectNchwFwdSpec), from rocKE's XCD and CU
 #: tables (``rocke.helpers.grid``, ``rocke.helpers.split_k.num_cus``).
+#: One entry per arch: gfx942 is sized for its 304-CU / 8-XCD part, so on
+#: another gfx942 part (e.g. the 228-CU / 6-XCD one ``rocke.helpers.grid``
+#: lists) the persistent grid is oversized and the chiplet remap assumes the
+#: wrong XCD count. That costs performance only: the persistent loop strides
+#: over every tile whatever the grid, and the remap is a permutation of the
+#: workgroup ids, so every output tile is still computed exactly once.
 ARCH_XCD_CUS = {
     "gfx950": (NUM_XCDS_GFX950, num_cus("gfx950")),
     "gfx942": (NUM_XCDS_GFX942, num_cus("gfx942")),
