@@ -19,6 +19,7 @@ from .nodes import (
     RelativePhase,
     successor_labels,
 )
+from .st_contract import install_contract
 
 
 # --- the facts ---------------------------------------------------------------
@@ -525,16 +526,12 @@ def install_frame_contract(prog, st_module):
     constraints.  Actions and the storage they touch ride on the instructions, and nothing is
     encoded, so there is no text format for a writer and a reader to disagree about.
     """
-    from rocisa import GirFrameContract
-
     contract = build_contract(prog)
-    out = GirFrameContract()
-    for generation in sorted(contract.generations.values(), key=lambda g: g.id):
-        out.addGeneration(id=generation.id, ring=generation.ring, entry=generation.entry)
-    for edge in contract.edges:
-        out.addIncoming(dst=edge.dst, src=edge.src, gen=edge.gen, value=edge.value,
-                        relative=edge.relative)
-    for need in contract.requires:
-        out.addRequires(dst=need.dst, src=need.src, gen=need.gen, values=list(need.values))
-    st_module.setGirFrameContract(out)
+    install_contract(
+        st_module,
+        generations=[(generation.id, generation.ring, generation.entry)
+                     for generation in contract.generations.values()],
+        incomings=[(edge.dst, edge.src, edge.gen, edge.value, edge.relative)
+                   for edge in contract.edges],
+        requires=[(need.dst, need.src, need.gen, need.values) for need in contract.requires])
     return contract

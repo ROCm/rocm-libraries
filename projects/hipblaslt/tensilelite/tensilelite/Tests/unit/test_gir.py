@@ -791,6 +791,42 @@ def test_three_copy_frame_contract_has_backedge_incoming_and_guard_requirements(
     } <= set(contract.generations)
 
 
+class _Contract:
+    """The calls `install_frame_contract` makes on a GirFrameContract."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __getattr__(self, name):
+        return lambda **fields: self.calls.append((name, fields))
+
+
+def test_install_frame_contract_hands_stinkytofu_generations_incomings_and_requirements(
+        monkeypatch):
+    import types
+    import rocisa
+    from tensilelite.Lowering.gir import frame_contract
+    from tensilelite.Lowering.gir.frame_contract import Contract, Edge, Generation, Requires
+
+    built = Contract(
+        generations={2: Generation(2, ring=4), 0: Generation(0, ring=2, entry=1, advance=1)},
+        edges=[Edge(dst=5, src=3, gen=0, value=1, relative=True),
+               Edge(dst=3, src=5, gen=2, value=3, relative=False)],
+        requires=[Requires(dst=3, src=5, gen=2, values=(0, 1))])
+    monkeypatch.setattr(frame_contract, "build_contract", lambda prog: built)
+    monkeypatch.setattr(rocisa, "GirFrameContract", _Contract)
+    installed = []
+    assert frame_contract.install_frame_contract(
+        None, types.SimpleNamespace(setGirFrameContract=installed.append)) is built
+    [contract] = installed
+    assert contract.calls == [
+        ("addGeneration", {"id": 0, "ring": 2, "entry": 1}),
+        ("addGeneration", {"id": 2, "ring": 4, "entry": 0}),
+        ("addIncoming", {"dst": 5, "src": 3, "gen": 0, "value": 1, "relative": True}),
+        ("addIncoming", {"dst": 3, "src": 5, "gen": 2, "value": 3, "relative": False}),
+        ("addRequires", {"dst": 3, "src": 5, "gen": 2, "values": [0, 1]})]
+
+
 def _ring3_chain_kernel(valloc_a, valloc_b):
     """A TN bf16 MT384x192 shape: an LDS ring of three, and a body unrolled into three copies.
 
