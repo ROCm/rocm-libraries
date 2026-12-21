@@ -498,14 +498,26 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         return std::nullopt;
     }
     // A single-stage split-K instance (wgrad::usesPacked16BitAtomic) adds its partial sums
-    // into the 16-bit dW with packed atomics, rounding dW once per split. It is served on
-    // every layout alike, as on gfx950: an NCHW operand runs through an exact NHWC copy, so
-    // the arithmetic and the rounding are those of the NHWC graph, which serves it. Its error
-    // depends on the split degree, which the split-K resolver caps
-    // (ATOMIC_16BIT_MAX_SPLIT_K), and the numerics refusal table
-    // (Gfx942ConvWgradNumericsRefusal.hpp, keyed without the layouts) drops the measured
-    // (problem, kernel) pairs on either layout. Batch slices do not take them
-    // (wgrad::batchSplitPlan).
+    // into the 16-bit dW with packed atomics, rounding dW once per split. At the split-K cap
+    // (ATOMIC_16BIT_MAX_SPLIT_K) its dW misses the default 16-bit tolerance on long
+    // reductions that a single rounding of the fp32 sum meets; the cap here is above
+    // gfx950's, whose engine refuses these instances on NCHW graphs for the same reason
+    // (IntegrationGpuGfx950ConvWgrad.PackedAtomicSplitKErrorStaysWithinTheDegreeCap). The
+    // error is that of the arithmetic, not of the layout, but as on gfx950 the paths this
+    // engine serves beyond plain NHWC graphs (NCHW operands through their NHWC copies here,
+    // batch slices in wgrad::batchSplitPlan) take only the instances that round once. Plain
+    // NHWC graphs keep the serving set they had before NCHW support; the numerics refusal
+    // table (Gfx942ConvWgradNumericsRefusal.hpp) drops the measured (problem, kernel) pairs
+    // there. A reduction-length gate for every layout is a follow-up.
+    const bool nchw
+        = std::any_of(matched.layouts.begin(), matched.layouts.end(), [](conv_aot::Layout layout) {
+              return layout == conv_aot::Layout::NCHW;
+          });
+    if(nchw && prepared.instance->implicit
+       && wgrad::usesPacked16BitAtomic(*prepared.instance->implicit))
+    {
+        return std::nullopt;
+    }
     auto plan = wgrad::instancePlan(matched.problem, *prepared.instance);
     if(!plan && wgrad::batchSliceImages(matched.problem))
     {

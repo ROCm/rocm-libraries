@@ -1720,9 +1720,8 @@ TEST(TestGfx942ConvWgradNative, TheCandidateFilterDropsTheListedKernelsOfTheBoun
 /// NCHW operands run through NHWC copies in the caller's workspace, after the plan's own
 /// regions, each copy aligned to 256 bytes; a kernel serves such a graph only where its
 /// archive ships the transposes. A single-stage split-K instance (packed 16-bit atomics,
-/// one rounding per split) serves an NCHW graph exactly where it serves the NHWC one: the
-/// NCHW operands run through exact NHWC copies, so the layout changes neither the plan nor
-/// its rounding.
+/// one rounding per split) serves the NHWC graph but no graph with an NCHW operand, as on
+/// gfx950: at the split-K cap its dW misses the 16-bit tolerance on long reductions.
 TEST(TestGfx942ConvWgradNative, NchwOperandsRunThroughNhwcCopiesAfterThePlansWorkspace)
 {
     const std::string archive = "test_gfx942_conv_wgrad_nchw.kpack";
@@ -1780,11 +1779,9 @@ TEST(TestGfx942ConvWgradNative, NchwOperandsRunThroughNhwcCopiesAfterThePlansWor
         {"two-stage, all NCHW", all, *allBound, 1, true, WS + 2 * ACTIVATION + FILTER},
         {"two-stage, KCYX dW", dwOnly, *dwBound, 1, true, WS + FILTER},
         {"two-stage, NHWC", nhwc, *nhwcBound, 1, true, WS},
-        // Packed 16-bit atomics serve every layout alike: the NHWC plan (it zeroes dW and
-        // launches once), plus the copies.
-        {"packed atomic, all NCHW", all, *allBound, 3, true, 2 * ACTIVATION + FILTER},
-        {"packed atomic, KCYX dW", dwOnly, *dwBound, 3, true, FILTER},
-        {"packed atomic, NCHW X", xOnly, *xBound, 3, true, ACTIVATION},
+        {"packed atomic, all NCHW", all, *allBound, 3, false, 0},
+        {"packed atomic, KCYX dW", dwOnly, *dwBound, 3, false, 0},
+        {"packed atomic, NCHW X", xOnly, *xBound, 3, false, 0},
         {"packed atomic, NHWC", nhwc, *nhwcBound, 3, true, 0},
     };
     static_assert(WS % 256 == 0 && ACTIVATION % 256 == 0, "copies start where they end");
