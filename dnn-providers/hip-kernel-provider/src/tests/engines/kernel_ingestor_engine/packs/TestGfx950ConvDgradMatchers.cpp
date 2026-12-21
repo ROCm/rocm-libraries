@@ -222,7 +222,7 @@ TEST(TestGfx950ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
     };
     const auto viewed = matchOf(shape);
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
-              (std::vector<int64_t>{2, 16 * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+              (std::vector<int64_t>{2, int64_t{16} * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
               (std::vector<int64_t>{0, 0, 0}));
     auto grouped = shape;

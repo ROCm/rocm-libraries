@@ -5,10 +5,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <iostream>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -296,6 +300,175 @@ WgradProblem longReductionProblem()
     return problem;
 }
 
+/// longReductionProblem() at stride 2: the same 16 x 16 x 3 x 3 dW over a reduction twice as
+/// long, where each output pixel reads every other input pixel. The split-K resolver runs the
+/// shipped single-stage split-K instances on it at the degree cap
+/// (TestGfx950ConvWgradGeometry.PackedAtomicDegreeOfTheErrorCases).
+WgradProblem stride2LongReductionProblem()
+{
+    WgradProblem problem = longReductionProblem();
+    problem.n = 64;
+    problem.hi = 56;
+    problem.wi = 56;
+    problem.strideH = 2;
+    problem.strideW = 2;
+    return problem;
+}
+
+/// The 16-bit bits of @p value at @p dtype (round to nearest even).
+uint16_t toBits(DataType dtype, float value)
+{
+    uint16_t bits = 0;
+    if(dtype == DataType::BFLOAT16)
+    {
+        const hipdnn_data_sdk::types::bfloat16 rounded(value);
+        static_assert(sizeof(rounded) == sizeof(bits));
+        std::memcpy(&bits, &rounded, sizeof(bits));
+    }
+    else
+    {
+        const hipdnn_data_sdk::types::half rounded(value);
+        static_assert(sizeof(rounded) == sizeof(bits));
+        std::memcpy(&bits, &rounded, sizeof(bits));
+    }
+    return bits;
+}
+
+float fromBits(DataType dtype, uint16_t bits)
+{
+    if(dtype == DataType::BFLOAT16)
+    {
+        hipdnn_data_sdk::types::bfloat16 value{};
+        std::memcpy(&value, &bits, sizeof(bits));
+        return static_cast<float>(value);
+    }
+    hipdnn_data_sdk::types::half value{};
+    std::memcpy(&value, &bits, sizeof(bits));
+    return static_cast<float>(value);
+}
+
+/// One unit in the last place of @p exact (> 0) at @p dtype: 7 stored mantissa bits for
+/// bf16, 10 for fp16 (whose normal range starts at 2^-14).
+double ulpAt(DataType dtype, double exact)
+{
+    const bool bf16 = dtype == DataType::BFLOAT16;
+    const int exponent
+        = std::max(static_cast<int>(std::floor(std::log2(exact))), bf16 ? -126 : -14);
+    return std::ldexp(1.0, exponent - (bf16 ? 7 : 10));
+}
+
+/// dY and X of a wgrad problem as logical NKHW / NCHW arrays of 16-bit values, and the exact
+/// (fp64) dW they give, as a logical KCYX array.
+struct ExactWgrad
+{
+    std::vector<uint16_t> dy;
+    std::vector<uint16_t> x;
+    std::vector<double> dw;
+};
+
+/// Draws dY and X uniformly from [0.25, 1) at @p dtype and sums dW in fp64. Every term is
+/// positive, so no dW element cancels towards zero and its error in ulps of the exact value
+/// measures the rounding of the plan alone.
+ExactWgrad exactWgrad(DataType dtype, const WgradProblem& p, unsigned int seed)
+{
+    EXPECT_EQ(p.groups, 1);
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> uniform(0.25f, 1.0f);
+    const int64_t ho = p.ho();
+    const int64_t wo = p.wo();
+    ExactWgrad data;
+    data.dy.resize(static_cast<size_t>(p.n * p.k * ho * wo));
+    data.x.resize(static_cast<size_t>(p.n * p.c * p.hi * p.wi));
+    for(auto& v : data.dy)
+    {
+        v = toBits(dtype, uniform(rng));
+    }
+    for(auto& v : data.x)
+    {
+        v = toBits(dtype, uniform(rng));
+    }
+    std::vector<double> dy(data.dy.size());
+    std::vector<double> x(data.x.size());
+    std::transform(data.dy.begin(), data.dy.end(), dy.begin(), [&](uint16_t b) {
+        return static_cast<double>(fromBits(dtype, b));
+    });
+    std::transform(data.x.begin(), data.x.end(), x.begin(), [&](uint16_t b) {
+        return static_cast<double>(fromBits(dtype, b));
+    });
+    data.dw.assign(static_cast<size_t>(p.k * p.c * p.y * p.x), 0.0);
+    for(int64_t k = 0; k < p.k; ++k)
+    {
+        for(int64_t c = 0; c < p.c; ++c)
+        {
+            for(int64_t r = 0; r < p.y; ++r)
+            {
+                for(int64_t s = 0; s < p.x; ++s)
+                {
+                    double sum = 0.0;
+                    for(int64_t n = 0; n < p.n; ++n)
+                    {
+                        for(int64_t oh = 0; oh < ho; ++oh)
+                        {
+                            const int64_t ih = oh * p.strideH - p.padH + r * p.dilationH;
+                            if(ih < 0 || ih >= p.hi)
+                            {
+                                continue;
+                            }
+                            const double* dyRow
+                                = &dy[static_cast<size_t>(((n * p.k + k) * ho + oh) * wo)];
+                            const double* xRow
+                                = &x[static_cast<size_t>(((n * p.c + c) * p.hi + ih) * p.wi)];
+                            for(int64_t ow = 0; ow < wo; ++ow)
+                            {
+                                const int64_t iw = ow * p.strideW - p.padW + s * p.dilationW;
+                                if(iw >= 0 && iw < p.wi)
+                                {
+                                    sum += dyRow[ow] * xRow[iw];
+                                }
+                            }
+                        }
+                    }
+                    data.dw[static_cast<size_t>(((k * p.c + c) * p.y + r) * p.x + s)] = sum;
+                }
+            }
+        }
+    }
+    return data;
+}
+
+/// A logical NCHW-ordered [d0, d1, d2, d3] array stored NHWC ([d0, d2, d3, d1]) unless @p nchw.
+std::vector<uint16_t>
+    storeAs(const std::vector<uint16_t>& logical, const std::array<int64_t, 4>& dims, bool nchw)
+{
+    if(nchw)
+    {
+        return logical;
+    }
+    const auto [d0, d1, d2, d3] = dims;
+    std::vector<uint16_t> stored(logical.size());
+    for(int64_t a = 0; a < d0; ++a)
+    {
+        for(int64_t b = 0; b < d1; ++b)
+        {
+            for(int64_t h = 0; h < d2 * d3; ++h)
+            {
+                stored[static_cast<size_t>((a * d2 * d3 + h) * d1 + b)]
+                    = logical[static_cast<size_t>((a * d1 + b) * d2 * d3 + h)];
+            }
+        }
+    }
+    return stored;
+}
+
+/// The largest error of a plan's dW against the exact one: in ulps of the exact value, and
+/// as a multiple of torch.testing.assert_close's default tolerance for the dtype
+/// (atol 1e-5, rtol 1e-3 for fp16 and 1.6e-2 for bf16), so above 1 fails that check.
+struct DwError
+{
+    double maxUlp = 0.0;
+    double maxOfAssertCloseTolerance = 0.0;
+};
+
 std::string dtypeName(const ::testing::TestParamInfo<DataType>& info)
 {
     return info.param == DataType::BFLOAT16 ? "Bfp16" : "Fp16";
@@ -410,6 +583,75 @@ protected:
             EXPECT_TRUE(output.validator->allClose(*run.cpuBundle.tensors.at(output.uid),
                                                    *run.gpuBundle.tensors.at(output.uid)))
                 << "guarded run mismatch in tensor " << output.name;
+        }
+    }
+
+    /// Runs @p problem (@p nchw's operands packed NCHW) under @p knobs on @p data's dY and X,
+    /// and measures its dW against the exact one.
+    void measureDwError(const WgradProblem& problem,
+                        const std::vector<KnobSetting>& knobs,
+                        const NchwOperands& nchw,
+                        const ExactWgrad& data,
+                        DwError& error)
+    {
+        const auto graph = buildWgradGraph(dtype(), problem, nchw);
+        ASSERT_NO_FATAL_FAILURE(buildPlansForEngine(*graph, engineId(), knobs));
+        int64_t workspaceSize = 0;
+        auto result = graph->get_workspace_size(workspaceSize);
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+
+        const auto dyStored
+            = storeAs(data.dy, {problem.n, problem.k, problem.ho(), problem.wo()}, nchw[0]);
+        const auto xStored
+            = storeAs(data.x, {problem.n, problem.c, problem.hi, problem.wi}, nchw[1]);
+        const hipdnn_data_sdk::utilities::Workspace<> dy(dyStored.size() * 2);
+        const hipdnn_data_sdk::utilities::Workspace<> x(xStored.size() * 2);
+        const hipdnn_data_sdk::utilities::Workspace<> dw(data.dw.size() * 2);
+        const hipdnn_data_sdk::utilities::Workspace<> workspace(
+            std::max<size_t>(1, static_cast<size_t>(workspaceSize)));
+        ASSERT_EQ(hipMemcpy(dy.get(), dyStored.data(), dyStored.size() * 2, hipMemcpyHostToDevice),
+                  hipSuccess);
+        ASSERT_EQ(hipMemcpy(x.get(), xStored.data(), xStored.size() * 2, hipMemcpyHostToDevice),
+                  hipSuccess);
+        ASSERT_EQ(hipMemset(dw.get(), POISON, data.dw.size() * 2), hipSuccess);
+
+        std::unordered_map<int64_t, void*> variantPack{
+            {DY_UID, dy.get()}, {X_UID, x.get()}, {DW_UID, dw.get()}};
+        result = graph->execute(_handle, variantPack, workspace.get());
+        ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+        std::vector<uint16_t> dwStored(data.dw.size());
+        ASSERT_EQ(hipMemcpy(dwStored.data(), dw.get(), dwStored.size() * 2, hipMemcpyDeviceToHost),
+                  hipSuccess);
+
+        const double rtol = dtype() == DataType::BFLOAT16 ? 1.6e-2 : 1e-3;
+        constexpr double ATOL = 1e-5;
+        const int64_t taps = problem.y * problem.x;
+        for(int64_t k = 0; k < problem.k; ++k)
+        {
+            for(int64_t c = 0; c < problem.c; ++c)
+            {
+                for(int64_t tap = 0; tap < taps; ++tap)
+                {
+                    // dW is KCYX when NCHW, else KYXC.
+                    const auto stored = nchw[2] ? (k * problem.c + c) * taps + tap
+                                                : (k * taps + tap) * problem.c + c;
+                    const double exact
+                        = data.dw[static_cast<size_t>((k * problem.c + c) * taps + tap)];
+                    const auto got = static_cast<double>(
+                        fromBits(dtype(), dwStored[static_cast<size_t>(stored)]));
+                    const double err = std::fabs(got - exact);
+                    // NaN (an unwritten, poisoned or overflowed element) fails both bounds.
+                    const double ulps = std::isfinite(got)
+                                            ? err / ulpAt(dtype(), exact)
+                                            : std::numeric_limits<double>::infinity();
+                    error.maxUlp = std::max(error.maxUlp, ulps);
+                    error.maxOfAssertCloseTolerance
+                        = std::max(error.maxOfAssertCloseTolerance,
+                                   std::isfinite(got) ? err / (ATOL + rtol * std::fabs(exact))
+                                                      : std::numeric_limits<double>::infinity());
+                }
+            }
         }
     }
 
@@ -807,6 +1049,74 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsMatchCpuReference)
         SCOPED_TRACE(testCase.name);
         ASSERT_NO_FATAL_FAILURE(
             verifyPinned(testCase.problem, testCase.knobs, seed++, testCase.nchw));
+    }
+}
+
+// The numbers behind keeping single-stage split-K (packed 16-bit atomics into dW) off NCHW
+// graphs and batch slices (aotKernelPlan in ConvWgradAotNative.cpp). On both shapes, a
+// stride-1 and a stride-2 long reduction, the split-K resolver runs the shipped instances
+// at or near the degree cap, WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64
+// (TestGfx950ConvWgradGeometry.PackedAtomicDegreeOfTheErrorCases). dW rounds once per
+// split: on positive data, where no element cancels, each rounding adds at most half an ulp
+// of the final value, so the error stays within 64 / 2 ulps, but it passes
+// torch.testing.assert_close's default 16-bit tolerance. A two-stage plan rounds the fp32
+// sum once: within one ulp and that tolerance, on NHWC and on NCHW (through its exact NHWC
+// copies) alike. Each run prints its largest error, in ulps and against that tolerance.
+TEST_P(IntegrationGpuGfx950ConvWgrad, PackedAtomicSplitKErrorStaysWithinTheDegreeCap)
+{
+    constexpr double DEGREE_CAP = 64.0;
+    struct Plan
+    {
+        const char* name;
+        std::vector<KnobSetting> knobs;
+        NchwOperands nchw;
+        bool roundsOnce;
+    };
+    const std::array<Plan, 3> plans{{
+        {"packed atomic, NHWC",
+         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+          KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
+          KnobSetting(SPLIT_K_KNOB, int64_t{2}),
+          KnobSetting(ATOMIC_16BIT_KNOB, int64_t{1})},
+         {},
+         false},
+        {"two-stage, NHWC",
+         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+          KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
+         {},
+         true},
+        {"two-stage, NCHW",
+         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+          KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
+         {true, true, true},
+         true},
+    }};
+    const std::array<std::pair<const char*, WgradProblem>, 2> problems{
+        {{"stride 1", longReductionProblem()}, {"stride 2", stride2LongReductionProblem()}}};
+    unsigned int seed = 40;
+    for(const auto& [problemName, problem] : problems)
+    {
+        const auto data = exactWgrad(dtype(), problem, seed++);
+        for(const auto& plan : plans)
+        {
+            const std::string name = std::string(problemName) + ", " + plan.name;
+            SCOPED_TRACE(name);
+            DwError error;
+            ASSERT_NO_FATAL_FAILURE(measureDwError(problem, plan.knobs, plan.nchw, data, error));
+            std::cout << "[ measured ] " << (dtype() == DataType::BFLOAT16 ? "bf16" : "fp16")
+                      << ", " << name << " (N*Ho*Wo " << problem.termCount() << "): max "
+                      << error.maxUlp << " ulp, " << error.maxOfAssertCloseTolerance
+                      << "x the assert_close tolerance\n";
+            if(plan.roundsOnce)
+            {
+                EXPECT_LE(error.maxUlp, 1.0);
+                EXPECT_LE(error.maxOfAssertCloseTolerance, 1.0);
+            }
+            else
+            {
+                EXPECT_LE(error.maxUlp, DEGREE_CAP / 2);
+            }
+        }
     }
 }
 

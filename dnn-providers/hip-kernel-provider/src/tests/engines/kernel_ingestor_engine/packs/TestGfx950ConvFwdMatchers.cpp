@@ -859,7 +859,7 @@ TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
     ASSERT_EQ(viewed.size(), 21U);
     // n, c, k, hi, wi, y, x, strides, pads, dilations, groups.
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
-              (std::vector<int64_t>{2, 32 * 49, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+              (std::vector<int64_t>{2, int64_t{32} * 49, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
     // X and W read as NHWC; Y (1x1 image) is NHWC either way.
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
               (std::vector<int64_t>{0, 0, 0}));

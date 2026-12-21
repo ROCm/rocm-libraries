@@ -349,8 +349,9 @@ TEST(TestConvNchwTranspose, ATailPlanFoldsTheStagedOutputsPartialsInTiles)
                                      {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
                                       nchw::Operand{Layout::NHWC, true, 64, 64, 9, 73728},
                                       nchw::Operand{Layout::NCHW, false, 2, 64, 196, 50176}});
-    const int64_t elems = 2 * 196 * 64;
-    const nchw::TailSource source{4, elems, std::numeric_limits<int32_t>::max(), 0, 196 * 64, true};
+    const int64_t elems = int64_t{2} * 196 * 64;
+    const nchw::TailSource source{
+        4, elems, std::numeric_limits<int32_t>::max(), 0, int64_t{196} * 64, true};
     const auto plan = nchw::planTail(staging, source);
     ASSERT_TRUE(plan);
     EXPECT_EQ(plan->operand, 2U);

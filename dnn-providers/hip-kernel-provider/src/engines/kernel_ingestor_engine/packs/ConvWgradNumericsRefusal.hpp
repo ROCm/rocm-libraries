@@ -25,7 +25,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_numerics_refus
 /// validation input, as {"n,c,k,h,w", "kernel id"} pairs (shapeKey), each followed by a
 /// comma, taken from validation sweeps run outside this repository (no generator ships
 /// here); an empty list refuses nothing. The key carries no padding: an entry applies to
-/// every padding of its n, c, k, h and w.
+/// every padding of its n, c, k, h and w that the engine matches as a 3x3 problem. An
+/// unpadded filter over the whole image is matched as a 1x1 view (conv_aot::fullWindowView)
+/// and is out of scope.
 struct Entry
 {
     const char* shape;
