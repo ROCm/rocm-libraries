@@ -133,15 +133,12 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/${CMAKE_INSTALL_BINDIR})
 
 if(WIN32)
     set(HIPDNN_PLUGIN_ROOTDIR "${CMAKE_INSTALL_BINDIR}" CACHE STRING "Root location for plugins")
-    set(HIPDNN_PLUGIN_FULL_ROOTDIR "${CMAKE_INSTALL_FULL_BINDIR}" CACHE STRING
-                                                                        "Root location for plugins"
-    )
 else()
     set(HIPDNN_PLUGIN_ROOTDIR "${CMAKE_INSTALL_LIBDIR}" CACHE STRING "Root location for plugins")
-    set(HIPDNN_PLUGIN_FULL_ROOTDIR "${CMAKE_INSTALL_FULL_LIBDIR}" CACHE STRING
-                                                                        "Root location for plugins"
-    )
 endif()
+unset(HIPDNN_PLUGIN_FULL_ROOTDIR CACHE)
+get_filename_component(HIPDNN_PLUGIN_FULL_ROOTDIR "${HIPDNN_PLUGIN_ROOTDIR}" ABSOLUTE
+                       BASE_DIR "${CMAKE_INSTALL_PREFIX}")
 
 set(HIPDNN_PLUGIN_ENGINE_SUBDIR "hipdnn_plugins/engines"
     CACHE STRING "Subdirectory for official hipDNN engine plugins"
@@ -150,11 +147,9 @@ set(HIPDNN_BUILD_PLUGIN_ENGINE_DIR
     "${CMAKE_BINARY_DIR}/${HIPDNN_PLUGIN_ROOTDIR}/${HIPDNN_PLUGIN_ENGINE_SUBDIR}"
     CACHE PATH "Build directory for official hipDNN engine plugins"
 )
+unset(HIPDNN_FULL_INSTALL_PLUGIN_ENGINE_DIR CACHE)
 set(HIPDNN_FULL_INSTALL_PLUGIN_ENGINE_DIR
     "${HIPDNN_PLUGIN_FULL_ROOTDIR}/${HIPDNN_PLUGIN_ENGINE_SUBDIR}"
-    CACHE
-        STRING
-        "Full install directory for official hipDNN engine plugins. Uses the CMAKE_INSTALL_PREFIX set at configure time (defaults to /opt/rocm/)."
 )
 set(HIPDNN_RELATIVE_INSTALL_PLUGIN_ENGINE_DIR
     "${HIPDNN_PLUGIN_ROOTDIR}/${HIPDNN_PLUGIN_ENGINE_SUBDIR}"
@@ -167,11 +162,9 @@ set(HIPDNN_BUILD_PLUGIN_HEURISTIC_DIR
     "${CMAKE_BINARY_DIR}/${HIPDNN_PLUGIN_ROOTDIR}/${HIPDNN_PLUGIN_HEURISTIC_SUBDIR}"
     CACHE PATH "Build directory for official hipDNN heuristic plugins"
 )
+unset(HIPDNN_FULL_INSTALL_PLUGIN_HEURISTIC_DIR CACHE)
 set(HIPDNN_FULL_INSTALL_PLUGIN_HEURISTIC_DIR
     "${HIPDNN_PLUGIN_FULL_ROOTDIR}/${HIPDNN_PLUGIN_HEURISTIC_SUBDIR}"
-    CACHE
-        STRING
-        "Full install directory for official hipDNN heuristic plugins. Uses the CMAKE_INSTALL_PREFIX set at configure time (defaults to /opt/rocm/)."
 )
 set(HIPDNN_RELATIVE_INSTALL_PLUGIN_HEURISTIC_DIR
     "${HIPDNN_PLUGIN_ROOTDIR}/${HIPDNN_PLUGIN_HEURISTIC_SUBDIR}"
