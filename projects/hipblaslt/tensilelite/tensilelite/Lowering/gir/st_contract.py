@@ -1,0 +1,80 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The GIR frame contract StinkyTofu gets, and the one place that hands it over.
+
+A contract has two authors: the loop model derives one from its GIR program
+(`frame_contract.ProgramFrame`), and the recorder from a finished kernel body
+(`GirFrame.Finalize.LegacyFrame`). Each keeps what only it needs next to a `FrameContract`, which
+holds what StinkyTofu reads, so both say it in the same words. The facts name an instruction by its
+action id and a block by its anchor, the id of the block's first action.
+"""
+
+from dataclasses import dataclass, field
+from typing import NamedTuple
+
+
+class Generation(NamedTuple):
+    """A phase that takes `ring` values and is `entry` where control enters: which buffer of a
+    rotating storage is current, or which arm a guard saw."""
+    id: int
+    ring: int
+    entry: int = 0
+
+
+class Incoming(NamedTuple):
+    """The phase of `gen` on entering `dst` from `src`: `value` itself, or, when `relative`, the
+    phase it had in `src` moved on by `value`."""
+    dst: int
+    src: int
+    gen: int
+    value: int
+    relative: bool
+
+
+class Requires(NamedTuple):
+    """Control goes from `src` to `dst` only while `gen` has one of `values`.
+
+    The mirror of `Incoming`, which SETS a phase on an edge where this CONSTRAINS one. A guard
+    generation records which arm of a correlated branch ran, so a later edge can refuse the arms
+    that cannot reach it. An edge without one is not constrained."""
+    dst: int
+    src: int
+    gen: int
+    values: tuple
+
+
+class CfgEdge(NamedTuple):
+    """Control passes from anchor `src` to anchor `dst` with no action in between, across a back
+    edge when `back`."""
+    src: int
+    dst: int
+    back: bool
+
+
+@dataclass
+class FrameContract:
+    """What StinkyTofu is told about a kernel's frames beside the actions on its instructions."""
+    #: generation id -> Generation.
+    generations: dict = field(default_factory=dict)
+    incomings: list = field(default_factory=list)
+    requires: list = field(default_factory=list)
+    #: Every `CfgEdge` of the kernel, or none: StinkyTofu refuses a transition missing from a
+    #: contract that states any, and checks nothing for one that states none.
+    cfgEdges: list = field(default_factory=list)
+
+
+def install_contract(stModule, contract):
+    """Hand `contract` to `stModule`: its generations by id, then its incomings, requirements and
+    CFG edges in the order it holds them."""
+    from rocisa import GirFrameContract
+    out = GirFrameContract()
+    for generation in sorted(contract.generations.values()):
+        out.addGeneration(id=generation.id, ring=generation.ring, entry=generation.entry)
+    for incoming in contract.incomings:
+        out.addIncoming(dst=incoming.dst, src=incoming.src, gen=incoming.gen, value=incoming.value,
+                        relative=incoming.relative)
+    for need in contract.requires:
+        out.addRequires(dst=need.dst, src=need.src, gen=need.gen, values=list(need.values))
+    for edge in contract.cfgEdges:
+        out.addEdge(src=edge.src, dst=edge.dst, back=edge.back)
+    stModule.setGirFrameContract(out)

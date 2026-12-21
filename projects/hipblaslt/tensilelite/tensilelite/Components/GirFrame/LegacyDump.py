@@ -19,10 +19,10 @@ from .DumpFormat import CONTRACT_BEGIN, CONTRACT_END, DUMP_MARKER, contractText,
 def reachableFrames(frame):
     """`{block index: {phases}}`: each block's phases on entry, over the generations in id order,
     on every path from the region's entry."""
-    generations = sorted(frame.generations.values())
+    generations = sorted(frame.contract.generations.values())
     if not frame.blocks:
         return {}
-    advance = {block.index: tuple(frame.swaps.get(block.index, {}).get((g.operand, g.stream), 0)
+    advance = {block.index: tuple(frame.swaps.get(block.index, {}).get(frame.streams[g.id], 0)
                                   for g in generations)
                for block in frame.blocks}
     rings = tuple(g.ring for g in generations)
@@ -77,8 +77,8 @@ def _blockRecords(frame):
 
 
 def _edgeRecords(frame):
-    for source, destination, crossed in frame.edges:
-        yield "edge src=%d dst=%d back=%d" % (source, destination, int(crossed))
+    for edge in frame.contract.cfgEdges:
+        yield "edge src=%d dst=%d back=%d" % edge
 
 
 def _actionRecords(frame, facts):
@@ -91,7 +91,7 @@ def _actionRecords(frame, facts):
 
 
 def _frameRecords(frame):
-    generations = sorted(frame.generations.values())
+    generations = sorted(frame.contract.generations.values())
     for index, phases in sorted(reachableFrames(frame).items()):
         if frame.blocks[index].anchor is None:
             continue
@@ -111,7 +111,7 @@ def _statRecords(frame, facts):
 
 def _contractRecords(frame):
     yield CONTRACT_BEGIN
-    yield from contractText(frame.generations.values(), frame.incomings, frame.edges).splitlines()
+    yield from contractText(frame.contract).splitlines()
     yield CONTRACT_END
 
 
@@ -120,7 +120,7 @@ def frontendDump(frame, kernelName="", numWaves=1):
     facts = _actionFacts(frame)
     lines = ["%s side=frontend mode=legacy" % DUMP_MARKER,
              "kernel name=%s num_waves=%d loop_copies=1 steady=-" % (kernelName or "-", numWaves),
-             "gens data=%s" % join(g.id for g in sorted(frame.generations.values()))]
+             "gens data=%s" % join(sorted(frame.contract.generations))]
     lines += _blockRecords(frame)
     lines += _edgeRecords(frame)
     lines += _actionRecords(frame, facts)

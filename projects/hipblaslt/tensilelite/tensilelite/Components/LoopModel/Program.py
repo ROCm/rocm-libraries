@@ -178,7 +178,7 @@ def finalizeLoopModelProgram(
 @dataclass(frozen=True)
 class _ProgramExercise:
     program: GirProgram
-    contract: object
+    frame: object
     emit_plan: dict
 
 
@@ -201,7 +201,7 @@ def exerciseLoopModelProgram(
     )
     return _ProgramExercise(
         program=program,
-        contract=build_contract(program),
+        frame=build_contract(program),
         emit_plan=plan_program(program),
     )
 

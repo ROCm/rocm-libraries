@@ -313,7 +313,7 @@ def test_counted_loop_exit_translates_the_drain_frame_once(pgr):
     steady = plans["steady"][0].action_id
     drain = plans["drain0"][0].action_id
     transfers = {(edge.dst, edge.src, edge.gen, edge.value)
-                 for edge in build_contract(program).edges if edge.relative}
+                 for edge in build_contract(program).contract.incomings if edge.relative}
     assert {(steady, steady, gen_id, advances[gen_id] % ring)
             for gen_id, ring in rings.items()} <= transfers
     drain_basis = -sum(
