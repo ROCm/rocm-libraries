@@ -20,9 +20,10 @@ endif()
 # HIP for every SUPPORTED_GPU_TARGETS, so keep device-side instantiations out of this file.
 add_gtest_executable(test_barrier test_barrier.cpp)
 
-# Gated on the target list, not per-target: in a mixed build this still compiles for
-# every GPU target, and is safe only because the device path is discarded by
-# `if constexpr`. It additionally skips at runtime when the device is not gfx1250.
+# Gated on the target list, not per-target: in a mixed build these still compile for
+# every GPU target, and are safe only because their device paths are discarded off gfx125
+# (`if constexpr` or `#if defined(__gfx125__)`). They additionally skip at runtime when the
+# device is not gfx1250.
 if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     add_gtest_executable(test_barrier_device test_barrier_device.cpp)
     if(result EQUAL 0)
@@ -30,12 +31,9 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         # run instead of letting it hold a GPU for the 1500s CTest default.
         set_tests_properties(test_barrier_device PROPERTIES TIMEOUT 600)
     endif()
-else()
-    message(DEBUG "Skipping test_barrier_device: requires a gfx125x target")
-endif()
-
-if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
     add_gtest_executable(test_async_lds_store test_async_lds_store.cpp)
+else()
+    message(DEBUG "Skipping test_barrier_device, test_async_lds_store: requires a gfx125x target")
 endif()
 
 # Compile-only, for every gfx125 variant the compiler supports, whatever GPU_TARGETS is: most
