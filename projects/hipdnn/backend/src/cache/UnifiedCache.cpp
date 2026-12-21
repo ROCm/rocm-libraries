@@ -41,7 +41,7 @@ struct UnifiedCache::StoreState
     /// concurrent callers (including synchronous log callbacks) use L0 without waiting.
     std::unique_ptr<ICacheStore> store;
     bool opening = false;
-    std::chrono::steady_clock::time_point nextOpen{};
+    std::chrono::steady_clock::time_point nextOpen;
     std::chrono::milliseconds openDelay = BackoffOptions{}.firstBackoff;
     uint64_t maxBytes = 0;
     uint64_t maxEntries = 0;
@@ -381,15 +381,18 @@ void UnifiedCache::openPluginStore(StoreState& state)
 
     // The C9 wrapper can only handle failures *after* a successful open. Back off here
     // as well, without holding either cache mutex while a plugin or logger calls out.
-    std::unique_ptr<ICacheStore> opened;
-    try
-    {
-        opened = _storeFactory(state.placement);
-    }
-    catch(...)
-    {
-        // Treat a throwing factory like a failed open; never log a connection string.
-    }
+    const auto tryOpen = [&]() -> std::unique_ptr<ICacheStore> {
+        try
+        {
+            return _storeFactory(state.placement);
+        }
+        catch(...)
+        {
+            // Use the same retry path as a failed open. Exception text may contain credentials.
+            return nullptr;
+        }
+    };
+    auto opened = tryOpen();
     {
         const std::lock_guard<std::mutex> lock(state.mutex);
         state.opening = false;
@@ -441,7 +444,12 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConf
     {
         auto state = makeStoreState(config, identity);
         const std::lock_guard<std::mutex> lock(_mutex);
-        existing = _stores.try_emplace(identity, std::move(state)).first->second;
+        const auto [it, inserted] = _stores.try_emplace(identity);
+        if(inserted)
+        {
+            it->second.swap(state);
+        }
+        existing = it->second;
     }
     else
     {

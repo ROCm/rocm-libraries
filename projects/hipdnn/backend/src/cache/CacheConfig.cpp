@@ -74,9 +74,11 @@ bool isSecretParameter(std::string_view name)
         name.remove_prefix(1);
         if(c == '%')
         {
+            const auto hex = name.substr(0, 2);
             unsigned int byte = 0;
-            if(name.size() < 2
-               || std::from_chars(name.data(), name.data() + 2, byte, 16).ptr != name.data() + 2)
+            if(hex.size() != 2
+               || std::from_chars(hex.data(), hex.data() + hex.size(), byte, 16).ptr
+                      != hex.data() + hex.size())
             {
                 return false;
             }

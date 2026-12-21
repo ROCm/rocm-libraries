@@ -1320,6 +1320,7 @@ TEST(TestUnifiedCache, ConcurrentMemoryOnlyIfAbsentKeepsExactlyOneWriter)
     constexpr size_t WRITERS = 8;
     std::atomic<size_t> ready{0};
     std::vector<std::thread> threads;
+    threads.reserve(WRITERS);
     std::vector<CacheWrite> results(WRITERS);
     for(size_t i = 0; i < WRITERS; ++i)
     {
@@ -1474,7 +1475,7 @@ TEST(TestUnifiedCache, PluginOpenBackoffStopsGrowingAtFiveMinutes)
                        tuning);
     EXPECT_FALSE(cache.info().storeOpened);
     int expectedOpens = 1;
-    for(int seconds : {1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300})
+    for(const int seconds : {1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300})
     {
         now += std::chrono::seconds(seconds) - std::chrono::milliseconds(1);
         EXPECT_FALSE(cache.get(recordSpec(), KEY));

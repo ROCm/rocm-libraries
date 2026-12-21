@@ -56,7 +56,7 @@ std::optional<std::string_view> offloadTarget(const std::vector<std::string>& op
 /// Process-local key for a binary compiled from the plugin's fixed embedded sources.
 /// Both key builders return nullopt to bypass all reuse for unsupported compiler inputs.
 std::optional<std::string> hiprtcBinaryKey(std::string_view programName,
-                                            const std::vector<std::string>& options);
+                                           const std::vector<std::string>& options);
 
 /// The code object key also identifies the target and all embedded source and header text.
 std::optional<std::vector<uint8_t>> codeObjectKey(std::string_view targetId,

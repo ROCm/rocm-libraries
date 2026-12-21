@@ -233,12 +233,12 @@ public:
             const auto* ptr = loaded.get();
             {
                 const std::lock_guard<std::mutex> lock(_mutex);
-                const auto [it, inserted]
-                    = _byPath.try_emplace(ptr->libraryPath(), std::move(loaded));
+                const auto [it, inserted] = _byPath.try_emplace(ptr->libraryPath());
                 if(!inserted)
                 {
                     return it->second.get();
                 }
+                it->second.swap(loaded);
             }
             // Read the current level after publication so a concurrent update cannot miss us.
             hipdnnSeverity_t level{};

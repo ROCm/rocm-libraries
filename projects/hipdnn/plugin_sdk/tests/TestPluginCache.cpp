@@ -131,10 +131,15 @@ hipdnnPluginCacheCallbacks_t tableFor(FakeCache& fake)
 // the probes. Distinct callback functions, user data and scopes must travel together.
 struct CallbackProbe
 {
+    explicit CallbackProbe(int value)
+        : tag(value)
+    {
+    }
+
     int tag;
     bool mismatch = false;
     int releases = 0;
-    std::function<void()> onCall{};
+    std::function<void()> onCall;
 
     void check(int expected, void* scope)
     {
