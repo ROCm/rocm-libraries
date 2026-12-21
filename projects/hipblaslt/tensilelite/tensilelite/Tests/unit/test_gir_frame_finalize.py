@@ -201,8 +201,9 @@ def test_the_frame_counts_the_swaps_on_the_way_and_names_each_token_from_its_blo
         (3, 3, [{"gen": readGen, "gdelta": 0, "absolute": -1}]),
         (6, 3, [{"gen": tensorGen, "gdelta": 1, "absolute": -1}]),
         (7, 7, [{"gen": readGen, "gdelta": 0, "absolute": -1}])]
-    assert frame.generations == {("A", read): Finalize.Generation(readGen, "A", read, 2, 0),
-                                 ("A", tensor): Finalize.Generation(tensorGen, "A", tensor, 2, 1)}
+    assert frame.generations == {
+        ("A", read): Finalize.StreamGeneration(readGen, "A", read, 2, 0),
+        ("A", tensor): Finalize.StreamGeneration(tensorGen, "A", tensor, 2, 1)}
     assert frame.edges == [(0, 3, False), (3, 3, True), (3, 7, False)]
     assert frame.incomings == [(3, 0, readGen, 0), (3, 0, tensorGen, 1), (3, 3, readGen, 1),
                                (3, 3, tensorGen, 1), (7, 3, readGen, 1), (7, 3, tensorGen, 1)]
@@ -488,8 +489,8 @@ class _Contract:
 
 def test_a_recorded_frame_hands_stinkytofu_one_contract_of_its_records(monkeypatch):
     monkeypatch.setattr(rocisa, "GirFrameContract", _Contract)
-    generations = {("B", Recorder.READ_STREAM): Finalize.Generation(1, "B", "read", 2, 1),
-                   ("A", Recorder.TENSOR_STREAM): Finalize.Generation(0, "A", "tensor", 2)}
+    generations = {("B", Recorder.READ_STREAM): Finalize.StreamGeneration(1, "B", "read", 2, 1),
+                   ("A", Recorder.TENSOR_STREAM): Finalize.StreamGeneration(0, "A", "tensor", 2)}
     frame = Finalize.LegacyFrame("kernel", [], {}, generations=generations,
                                  incomings=[(3, 1, 0, 1)], edges=[(1, 3, False), (3, 3, True)])
     contracts = []
