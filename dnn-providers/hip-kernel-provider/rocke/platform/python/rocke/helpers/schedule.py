@@ -67,8 +67,10 @@ def _dtype_bytes(dtype: str) -> int:
 VALU = 0x002  # vector ALU (v_add, v_mul, v_cvt, ...)
 SALU = 0x004  # scalar ALU
 MFMA = 0x008  # matrix-fused multiply-add
+VMEM = 0x010  # any VMEM instruction (reads and writes)
 VMEM_READ = 0x020  # global / buffer load
 VMEM_WRITE = 0x040
+DS = 0x080  # any LDS instruction (reads, writes and ds_bpermute)
 DS_READ = 0x100  # LDS load
 DS_WRITE = 0x200  # LDS store
 TRANS = 0x400  # transcendentals (v_exp_f32, v_log_f32, v_rcp_f32, ...)
@@ -781,3 +783,128 @@ class SchedulePolicy:
             raise AssertionError(
                 f"schedule policy {self.name} expected sched_group_barrier ops"
             )
+
+
+class DeadlinePacer:
+    """Deadline-first placement of VALU work over a run of MFMA chunks, so each
+    chunk's MFMAs carry an even share of the work. The gfx942 dense qk_lookahead
+    tile body uses it for PV(j)'s tail of the softmax, the row sum and S(j+1)'s
+    scale.
+
+    A unit is ``(cost, dead, deps, fn)``: estimated issue cycles, the last chunk
+    it may go in, the units whose results it reads, and the function that emits
+    it; ``lo`` is the first chunk it may go in, and a ``trans`` unit (a
+    transcendental) is placed only by :meth:`fill_trans`. ``fixed`` holds the
+    issue cycles each chunk already carries (memory, SALU, placed trans units),
+    and counts against the chunk's share. :meth:`fill` places the other units in
+    chunk ``si``: the ready ones (every dependency placed in an earlier chunk, so
+    no result is read right after it issues), earliest deadline first, while the
+    chunk holds less than (remaining cost) / (remaining chunks) and at least half
+    of the next unit still fits; plus every ready unit at its deadline, and at
+    least one unit. :meth:`drain` emits what is left after the last chunk, in
+    dependency order."""
+
+    def __init__(self, n_chunks, fixed=None):
+        self.n_chunks = n_chunks
+        # Estimated issue cycles each chunk already holds (memory, SALU).
+        self.fixed = list(fixed) if fixed is not None else [0] * n_chunks
+        self._units = []  # dict(cost, dead, deps, fn, slot, lo)
+
+    def add(self, cost, dead, deps, fn, lo=0, trans=False):
+        """Adds a unit and returns its id, for later units' ``deps``. ``lo`` is
+        the first chunk it may go in. A ``trans`` unit (a transcendental) goes
+        only in a chunk's MFMA region, right after the MFMA, one per chunk
+        (:meth:`fill_trans`)."""
+        self._units.append(
+            {
+                "cost": cost,
+                "dead": dead,
+                "deps": deps,
+                "fn": fn,
+                "slot": None,
+                "lo": lo,
+                "trans": trans,
+            }
+        )
+        return len(self._units) - 1
+
+    def fill_trans(self, si, allowed=None, only_if_due=False):
+        """Emits at most one ready trans unit for chunk ``si`` (earliest deadline
+        first) when the chunk has room for it (never if ``only_if_due``), or when
+        it is due: for some deadline D, more unplaced trans units are due by D
+        than later chunks up to D that ``allowed`` lets take one. Returns its
+        cost, or 0."""
+        U = self._units
+        if allowed is None:
+            allowed = lambda k: True
+        rem = sum(u["cost"] for u in U if u["slot"] is None) + sum(self.fixed[si:])
+        cap = rem / (self.n_chunks - si) - self.fixed[si]
+        ready = [
+            i
+            for i, u in enumerate(U)
+            if u["trans"]
+            and u["slot"] is None
+            and u["lo"] <= si
+            and all(U[d]["slot"] is not None and U[d]["slot"] < si for d in u["deps"])
+        ]
+        if not ready:
+            return 0
+        i = min(ready, key=lambda i: (U[i]["dead"], i))
+        dls = sorted({u["dead"] for u in U if u["trans"] and u["slot"] is None})
+        must = U[i]["dead"] <= si or any(
+            sum(1 for u in U if u["trans"] and u["slot"] is None and u["dead"] <= d)
+            > sum(1 for k in range(si + 1, min(d, self.n_chunks - 1) + 1) if allowed(k))
+            for d in dls
+        )
+        if not must and (only_if_due or cap < U[i]["cost"] / 2):
+            return 0
+        U[i]["fn"]()
+        U[i]["slot"] = si
+        self.fixed[si] += U[i]["cost"]
+        return U[i]["cost"]
+
+    def trans_left(self):
+        return sum(1 for u in self._units if u["trans"] and u["slot"] is None)
+
+    def fill(self, si):
+        """Emits chunk ``si``'s units; returns their ids in emission order."""
+        U = self._units
+        rem = sum(u["cost"] for u in U if u["slot"] is None) + sum(self.fixed[si:])
+        cap = rem / (self.n_chunks - si) - self.fixed[si]
+        ready = [
+            i
+            for i, u in enumerate(U)
+            if u["slot"] is None
+            and not u["trans"]
+            and u["lo"] <= si
+            and all(U[d]["slot"] is not None and U[d]["slot"] < si for d in u["deps"])
+        ]
+        ready.sort(key=lambda i: (U[i]["dead"], i))
+        took = 0
+        placed = []
+        for i in ready:
+            u = U[i]
+            must = u["dead"] <= si
+            if must or (took < cap and took + u["cost"] / 2 <= cap) or took == 0:
+                u["fn"]()
+                u["slot"] = si
+                took += u["cost"]
+                placed.append(i)
+        return placed
+
+    def drain(self, what):
+        """Emits the units no chunk took, once their dependencies are placed;
+        raises if a dependency cycle leaves any (``what`` names them)."""
+        U = self._units
+        left = [i for i, u in enumerate(U) if u["slot"] is None]
+        guard = 0
+        while left and guard < 8:
+            for i in left:
+                u = U[i]
+                if all(U[d]["slot"] is not None for d in u["deps"]):
+                    u["fn"]()
+                    u["slot"] = self.n_chunks
+            left = [i for i, u in enumerate(U) if u["slot"] is None]
+            guard += 1
+        if left:
+            raise AssertionError(f"unscheduled {what}")

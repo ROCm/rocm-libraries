@@ -1366,9 +1366,9 @@ bool candidateServesLayout(const MatchContext& context,
  * one that does not serves exactly the graphs that carry none.
  *
  * On an arch that serves grids, the candidate's launch grid must be legal at the graph's
- * shape (AttentionDensePersistent.hpp gridIllegality): hq_minor_swz at a head count that
- * is not a multiple of the XCD count, or a persistent decode past its fast-division bound,
- * is declined so another grid serves the graph.
+ * shape (AttentionDensePersistent.hpp gridIllegality): hq_minor_swz or xcd_local at a head
+ * count that is not a multiple of the XCD count, or a persistent decode past its
+ * fast-division bound, is declined so another grid serves the graph.
  *
  * The operands' layout was admitted by graphMatches at the loosest tile. Here the K/V slab
  * rule is asked again with the candidate's own block_n (its reach past the data grows with
@@ -2064,8 +2064,11 @@ public:
         // Which of the contract's argument lists the saved kernel must take is selected by
         // the saved stats uid and grid, read before restoreIngestorLaunch checks anything. A
         // kernel whose arguments disagree with them -- an LSE kernel saved without a stats
-        // output, a persistent kernel saved under another decode or as a grid, or the
-        // reverse -- is then refused by the signature check.
+        // output, a persistent kernel saved under a decode with other fast-division pairs or
+        // as a grid, or the reverse -- is then refused by the signature check. Orders that
+        // take the same arguments (the one-CTA-per-block orders; the hq_minor_swz and
+        // xcd_local decodes) are not told apart here: a plan saves its code and its launch
+        // values together.
         const bool writesLse
             = _arch.servesStats() && savedStatsUidSelector(inputs) != ATTENTION_DENSE_NO_STATS;
         const AttentionDenseGrid grid
@@ -2376,7 +2379,8 @@ AttentionDenseGrid readSavedGrid(const SavedLaunchInputs& inputs,
                 inputs,
                 PERSIST_DECODE_VALUE,
                 "must name a decode the persistent kernel reads the shape for at run time "
-                "(qb_major, hkv_major, bt_hkv_minor or hq_minor_swz); the plan holds '"
+                "(qb_major, hkv_major, bt_hkv_minor, hq_minor_swz or xcd_local); the plan "
+                "holds '"
                     + decodeName + "'");
         }
         grid.decode = *decode;

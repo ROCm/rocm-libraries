@@ -78,7 +78,14 @@ jobs:
 
       - name: Fold merged fragments
         if: github.event_name != 'push' || steps.refresh.outputs.count != '0'
-        run: python3 .github/scripts/changelog_fragments.py --project "projects/$PROJECT" --fold
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 .github/scripts/changelog_fragments.py \
+            --project "projects/$PROJECT" \
+            --fold \
+            --pr-body "$RUNNER_TEMP/pr-body.md"
 
       - name: Create Libraries App token
         id: app-token
@@ -101,9 +108,4 @@ jobs:
           delete-branch: true
           commit-message: 'docs(${{ matrix.project }}): fold changelog fragments'
           title: 'docs(${{ matrix.project }}): fold changelog fragments'
-          body: |
-            Moves merged `${{ matrix.project }}` fragments into the unreleased changelog and removes the consumed files.
-
-            Before merging, check that the target heading is still the newest unreleased heading on `develop`
-            and that the consumed fragments still exist there unchanged. If either changed, refresh this PR first.
-            Do not push to this branch; use **Changelog fragments → Run workflow** to refresh it.
+          body-path: ${{ runner.temp }}/pr-body.md

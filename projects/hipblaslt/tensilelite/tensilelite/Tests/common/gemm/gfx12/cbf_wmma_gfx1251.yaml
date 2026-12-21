@@ -1,0 +1,444 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# One shared WMMA configuration covers all N/T/C pairs and both destinations.
+# Full output validation covers five shapes, including one batched edge case.
+# The batched case covers partial M/N tiles and K=576 across two batches.
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx950, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100,
+    skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict, emu_full]
+GlobalParameters:
+  Architecture: gfx1251
+  PrintSolutionRejectionReason: true
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  BoundsCheck: 0
+  ValidationMaxToPrint: 8
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 3
+  DataInitTypeAlpha: 21
+  DataInitTypeBeta: 21
+  NumWarmups: 1
+  EnqueuesPerSync: 1
+BenchmarkProblems:
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: false
+    TransposeB: false
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: &id001
+    - MatrixInstruction:
+      - [16, 16, 32, 1, 1, 6, 5, 2, 2] # MT=192x160, WG=2x2 (4 waves), WT=6x5 (30 subtiles/wave)
+    - Groups: # TDMInst 0 with PrefetchGlobalRead 1; TDMInst 3 with PrefetchGlobalRead 2 (the shipped setting)
+      - - TDMInst: 0
+          PrefetchGlobalRead: 1
+        - TDMInst: 3
+          PrefetchGlobalRead: 2
+    - TDMIterateMode: [-1]
+    - DepthU: [32]
+    - StaggerU: [0]
+    - ScheduleIterAlg: [4]
+    - PrefetchLocalRead: [1]
+    - GlobalSplitU: [1]
+    - GlobalReadVectorWidthA: [1]
+    - GlobalReadVectorWidthB: [1]
+    - StoreVectorWidth: [1]
+    - 1LDSBuffer: [0]
+    - WavefrontSize: [32]
+    - AssertSummationElementMultiple: [1]
+    BenchmarkFinalParameters:
+    - ProblemSizes: &id002
+      - Exact: [16, 16, 1, 32]
+      - Exact: [256, 256, 1, 128]
+      - Exact: [1024, 1024, 1, 1027]
+      - Exact: [2048, 1031, 2, 576]
+      - Exact: [2048, 2048, 1, 1059]
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: false
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: false
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: true
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: false
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: true
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: false
+    ComplexConjugateA: true
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: true
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: CBF
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: true
+    ComplexConjugateB: true
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: false
+    TransposeB: false
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: false
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: false
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: true
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: false
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: false
+    ComplexConjugateB: true
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: false
+    ComplexConjugateA: true
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: true
+    ComplexConjugateB: false
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
+- - OperationType: GEMM
+    DataType: CBF
+    DataTypeA: CBF
+    DataTypeB: CBF
+    MacDataTypeA: CBF
+    MacDataTypeB: CBF
+    DestDataType: C
+    ComputeDataType: C
+    HighPrecisionAccumulate: true
+    MXBlockA: 0
+    MXBlockB: 0
+    TransposeA: true
+    TransposeB: true
+    ComplexConjugateA: true
+    ComplexConjugateB: true
+    UseBeta: true
+    Batched: true
+  - BenchmarkCommonParameters:
+    - KernelLanguage: [Assembly]
+    ForkParameters: *id001
+    BenchmarkFinalParameters:
+    - ProblemSizes: *id002
