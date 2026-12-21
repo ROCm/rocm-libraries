@@ -5,7 +5,7 @@
 version = 1
 
 # The engine serves conv_fprop -> [ADD(bias) ->] ADD(residual) [-> activation] and
-# conv_fprop -> [ADD(bias) ->] activation -> ADD(residual) on the gfx11 and gfx12 RDNA targets:
+# conv_fprop -> [ADD(bias) ->] activation -> ADD(residual) on the supported RDNA targets:
 # the convolutions of hipkernel:hip_conv_fwd_fma_igemm_rdna, a bias of one value per output
 # channel in the data dtype, a residual of the output's dims, strides and dtype, virtual
 # intermediates, and the activations of hipkernel:hip_conv_fwd_bias_act_fma_igemm_rdna in fp32
