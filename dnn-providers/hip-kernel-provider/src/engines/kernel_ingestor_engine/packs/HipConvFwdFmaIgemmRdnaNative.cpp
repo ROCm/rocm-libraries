@@ -42,10 +42,10 @@
  * @brief The native half of `hipkernel:hip_conv_fwd_fma_igemm_rdna` (descriptors/hip/conv_rdna/):
  *        matching, scoring, dispatch, and the function that registers them.
  *
- * The engine serves a graph of exactly one conv-forward node on the gfx11 and gfx12 RDNA
- * targets with the FMA implicit-GEMM kernel (ConvRdnaFmaIgemm.hpp, kernels/ConvFwdFmaIgemm.cpp):
- * 1-D, 2-D and 3-D problems, packed NC[D][H]W or N[D][H]WC, FLOAT / HALF / BFLOAT16, any stride,
- * dilation and padding, and groups of at least 16 output channels. The matcher refuses
+ * The engine serves a graph of exactly one conv-forward node on the supported RDNA targets.
+ * The FMA implicit-GEMM kernel (kernels/ConvFwdFmaIgemm.cpp) supports 1-D, 2-D and 3-D problems,
+ * packed NC[D][H]W or N[D][H]WC, FLOAT / HALF / BFLOAT16, and any stride, dilation and padding.
+ * Grouped convolutions require at least 16 output channels per group. The matcher refuses
  * everything else, so another engine gets the plan.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
