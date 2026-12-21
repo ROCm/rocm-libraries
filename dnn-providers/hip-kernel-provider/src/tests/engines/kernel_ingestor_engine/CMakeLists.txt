@@ -18,6 +18,12 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/TestRestoredSlotProgramPlan.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestEnginePredictorCensus.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestModelBindingSupport.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillContract.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillGpu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillHiprtc.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillPlan.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillProgramCache.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/helpers/TestMetadataFillSections.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddDispatchHandler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestPointwiseAddMatchers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwise.cpp
@@ -75,7 +81,14 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanMultiKernelCodec.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestIngestorPlanLaunchContractGoldens.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/serialization/TestSerializableSourceKind.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestStandalonePointwiseV2.cpp
 )
+
+if(HIPDNN_ENABLE_SDPA)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250ShortMhaBackward.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx1250SplitKv.cpp)
+endif()
 
 # The HIP MLOps code the HipMlops pack shares (packs/hip_mlops/): each family's applicability
 # checks, compile options and launches. These read no descriptors, so they build with the
@@ -112,6 +125,13 @@ if(HKP_HIP_MLOPS_SHIPPED)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsBatchnormTrainingPack.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsDeterminism.cpp
     )
+endif()
+
+# The PReLU pack is independently selectable as a production descriptor root.
+hkp_product_offers_engine(_hkp_prelu_shipped "hipkernel:PRelu")
+if(_hkp_prelu_shipped)
+    target_sources(hip_kernel_provider_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/hip_mlops/TestHipMlopsPreluPack.cpp)
 endif()
 
 # Some host tests check the engine's C++ restatements of rocKE rules (admission, split
@@ -414,6 +434,8 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslRmsNormBwdEngine.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslRmsNormObjects.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaRdnaEngine.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaGfx1250Engine.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaGfx1250RemovedValues.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaCdnaEngine.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdEngine.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdSplitEngine.cpp
@@ -442,6 +464,7 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
     # every other, so the tests ask at run time whether the device's shard is staged.
     foreach(_flydsl_op rmsnorm rmsnorm_bwd sdpa_cdna sdpa_cdna_dualwave sdpa_cdna_decode
                        sdpa_rdna sdpa_rdna_decode sdpa_aiw sdpa_dropout_mask
+                       sdpa_gfx1250 sdpa_gfx1250_prefill
                        sdpa_head_pad sdpa_bwd_merged sdpa_bwd_prep sdpa_bwd_dkdv
                        sdpa_bwd_dq)
         string(REPLACE ";" "," _flydsl_archs
@@ -487,6 +510,7 @@ if(HIPKERNELPROVIDER_FLYDSL_ACTIVE)
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaRdnaPacks.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaRdnaDecodePacks.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaAiwPacks.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaGfx1250Packs.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaCdnaPacks.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdPacks.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestFlydslSdpaBwdSplitPacks.cpp

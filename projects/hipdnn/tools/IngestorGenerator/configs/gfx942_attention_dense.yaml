@@ -1,6 +1,7 @@
 # Packaged-dialect (`variants`) config for the hipkernel:Gfx942AttentionDense catalog: a
 # reduced snapshot of configs/gfx942_attention_dense.engine.yaml's full enumeration
-# (tools/registry_enumerator.py, 1,598 kernels: 1,500 plain, 98 with the additive bias).
+# (tools/registry_enumerator.py, 1,622 kernels: 1,524 plain, 98 with the additive bias; the
+# 24 xcd_local persistent arms among the plain ones are not in the shipped catalog).
 #
 # Plain kernels: tools/variant_reduce.py over an autotune sweep of the 1,500 plain kernels
 # on gfx942 (304 CUs), two timed rounds over the 814 non-windowed served graphs and 153
@@ -306,7 +307,7 @@ reduction:
     - kv_segments
     - window_wave_skip
     - chiplet_num_xcds
-  aot_budget_per_arch: 1600
+  aot_budget_per_arch: 1700
 packs:
 - name: gfx942_attention_dense
   arch:

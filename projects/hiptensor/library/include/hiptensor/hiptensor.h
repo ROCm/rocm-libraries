@@ -61,6 +61,10 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandl
                                                                   const uint32_t    numEntries);
 
 //! @brief Writes the plan cache of a hipTensor handle to a file.
+//! @details The file starts with a header holding a format version, the platform (operating
+//! system and C++ standard library) hipTensor was built for, and the architecture and compute
+//! unit count of the handle's device. hiptensorHandleReadPlanCacheFromFile() reads the file back
+//! only for the same format version, platform, and device architecture and compute unit count.
 //! @param[in] handle The hipTensor handle whose plan cache will be written.
 //! @param[in] fileName The name of the file to write the cache to.
 //! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
@@ -72,6 +76,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorHandleWritePlanCacheToFile(const hiptensorHandle_t handle, const char fileName[]);
 
 //! @brief Reads a plan cache from a file into a hipTensor handle.
+//! @details The file must have been written by hiptensorHandleWritePlanCacheToFile() with the same
+//! file format version, on the same platform (operating system and C++ standard library), and for
+//! a device with the same architecture and compute unit count as the handle's device. Files
+//! written by hipTensor versions before the file had a header are refused. The lines read replace
+//! the plan cache lines of the handle, and the plan cache takes the maximum number of lines of the
+//! written cache. If the file is refused or cannot be read, the plan cache is left unchanged.
 //! @param[in] handle The hipTensor handle to populate with the plan cache.
 //! @param[in] fileName The name of the file to read the cache from.
 //! @param[out] numCachelinesRead On exit, this variable will hold the number of successfully-read cachelines.
@@ -79,8 +89,13 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! disabled, nothing is read, `numCachelinesRead` is set to 0 and `HIPTENSOR_STATUS_SUCCESS` is
 //! returned.
 //! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
-//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` or `numCachelinesRead` is `NULL`.
-//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` or `numCachelinesRead` is `NULL`, or if the
+//! file is not a plan cache file, including a file written by a hipTensor version before the file
+//! had a header.
+//! @retval HIPTENSOR_STATUS_NOT_SUPPORTED if the file was written with another file format version,
+//! on another platform, or for a device with another architecture or compute unit count.
+//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened or read, or is damaged (for
+//! instance truncated, or with data after its last line).
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(
     hiptensorHandle_t handle, const char fileName[], uint32_t* numCachelinesRead);
 
@@ -474,14 +489,15 @@ HIPTENSOR_EXPORT const char* hiptensorGetErrorString(const hiptensorStatus_t err
 //! \f]
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with permutation information.
-//! @param[in] alpha Scaling factor for A (typeScalar type). Pointer to host memory.
-//! @param[in] A Multi-mode tensor (typeA type) with nmodeA modes. Pointer to GPU-accessible memory.
+//! @param[in] alpha Scaling factor for A (typeScalar type). Pointer to host memory. If alpha is zero, A is not read and
+//! \f$\Psi\f$ is not applied, so NaN or Inf in A, or produced by \f$\Psi\f$, does not reach B: B is set to zero.
+//! @param[in] A Multi-mode tensor (typeA type) with nmodeA modes. Pointer to GPU-accessible memory. May be `NULL` if alpha is zero.
 //! @param[in,out] B Multi-mode tensor (typeB type) with nmodeB modes. Pointer to GPU-accessible memory.
 //! @param[in] stream HIP stream for all operations.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including A with a nonzero alpha.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t handle,
                                                     const hiptensorPlan_t   plan,
                                                     const void*             alpha,
@@ -541,18 +557,22 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!   - \f$\Phi_{AC}\f$ is a binary element-wise operator.
 //!   - \f$\Pi^A\f$ and \f$\Pi^C\f$ represent mode permutations.
 //!
+//! An input whose scaling factor is zero is not read and its unary operator is not applied: its term is zero, so NaN or Inf in
+//! that input, or produced by its operator, does not reach D, and the input may be `NULL`. For example, with \f$\alpha = 0\f$,
+//! \f$D = \Phi_{AC}(0, \gamma \Psi_C(C))\f$; with both scaling factors zero, D is set to zero.
+//!
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
 //! @param[in] alpha Scaling factor for A. Host memory pointer.
-//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if alpha is zero.
 //! @param[in] gamma Scaling factor for C. Host memory pointer.
-//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if gamma is zero.
 //! @param[out] D Multi-mode tensor in GPU-accessible memory. C and D may be identical only if descC == descD.
 //! @param[in] stream Stream for performing the operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including an input whose scaling factor is nonzero.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t handle,
                                                                      const hiptensorPlan_t   plan,
                                                                      const void*             alpha,
@@ -619,20 +639,24 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!   - Modes present in \f$A\f$ or \f$B\f$ but absent from \f$D\f$ would imply contraction, which is handled by hiptensorContraction or hiptensorReduction; `hiptensorCreateElementwiseTrinary` rejects such an operation with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
 //!   - Each mode can appear at most once in each tensor.
 //!
+//! An input whose scaling factor is zero is not read and its unary operator is not applied: its term is zero, so NaN or Inf in
+//! that input, or produced by its operator, does not reach D, and the input may be `NULL`. For example, with \f$\beta = 0\f$,
+//! \f$D = \Phi_{ABC}(\Phi_{AB}(\alpha \Psi_A(A), 0), \gamma \Psi_C(C))\f$; with every scaling factor zero, D is set to zero.
+//!
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
 //! @param[in] alpha Scaling factor for A. Host memory pointer.
-//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if alpha is zero.
 //! @param[in] beta Scaling factor for B. Host memory pointer.
-//! @param[in] B Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] B Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if beta is zero.
 //! @param[in] gamma Scaling factor for C. Host memory pointer.
-//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if gamma is zero.
 //! @param[out] D Multi-mode tensor in GPU-accessible memory. C and D may be identical only if descC == descD.
 //! @param[in] stream Stream for performing the operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including an input whose scaling factor is nonzero.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorElementwiseTrinaryExecute(const hiptensorHandle_t handle,
                                        const hiptensorPlan_t   plan,
@@ -688,15 +712,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!
 //! @param[in] handle An opaque handle representing the hipTensor library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
-//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D.
-//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
+//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory. If alpha is zero, A is
+//! not read and neither opA nor opReduce is applied, so NaN or Inf in A, or produced by opA, does not reach D: \f$ D = beta * opC(C) \f$.
+//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D. May be `NULL` if alpha is zero.
+//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory. If beta is zero, neither C
+//! nor the previous contents of D are read and opC is not applied, so NaN or Inf in C or D, or produced by opC, does not reach D. If
+//! alpha and beta are both zero, D is set to zero.
+//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory. May be `NULL` if beta is zero.
 //! @param[out] D Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
 //! @param[out] workspace Scratchpad (device) memory of size --at least-- `workspaceSize` bytes.
 //! @param[in] workspaceSize Please use \ref hiptensorEstimateWorkspaceSize() to query the required workspace.
 //! @param[in] stream The stream in which all the computation is performed.
 //! @retval HIPTENSOR_STATUS_SUCCESS The operation completed successfully.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if a required argument is `NULL`, including A with a nonzero alpha or C with a nonzero beta.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                                    const hiptensorPlan_t   plan,
                                                    const void*             alpha,
