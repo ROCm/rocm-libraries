@@ -57,7 +57,9 @@ def ownable(state):
     the waves LocalSplitU and WaveSplitK add along K would get no cross-wave fence. The ring turns
     once per trip only with one loop body, which HalfPLR, ExpandPointerSwap,
     UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or triple, and decoupled PGR,
-    TDMSplit and PrefetchAcrossPersistent rotate their buffers otherwise."""
+    TDMSplit and PrefetchAcrossPersistent     rotate their buffers otherwise. A fused all-to-all kernel passes its election ticket through
+    LDS without the recorder, so its region holds LDS accesses the contract does not describe."""
+    from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
     return tuple(state["ISA"]) == (12, 5, 0) \
         and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
         and state["PrefetchGlobalRead"] == 2 \
@@ -67,7 +69,8 @@ def ownable(state):
         and state["UnrollLoopSwapGlobalReadOrder"] != 1 \
         and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
         and not pgrLevelsForTensors(state)[0] and not state["TDMSplit"] \
-        and not state["PrefetchAcrossPersistent"]
+        and not state["PrefetchAcrossPersistent"] \
+        and not isFusedA2A(state["ProblemType"])
 
 
 def ownsLegacyLds(kernel):

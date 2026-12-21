@@ -78,6 +78,8 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"DirectToVgprA": True},
     # Decoupled PGR, even at equal depths.
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
+    # The fused all-to-all election passes its ticket through LDS without the recorder.
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
 ])
 def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
     auto(["tdm3"])
