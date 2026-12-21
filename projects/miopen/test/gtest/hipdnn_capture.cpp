@@ -116,50 +116,53 @@ TEST_P(GPU_HipdnnCapture_FP32, ColdHandleRejectedUnderRouteTraceLogLevel)
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     EXPECT_EXIT(
         {
-            hipStream_t stream = nullptr;
-            if(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking) != hipSuccess)
-                std::exit(10);
-            miopenHandle_t handle = nullptr;
-            if(miopenCreateWithStream(&handle, stream) != miopenStatusSuccess)
-                std::exit(11);
+            int exit_code = 0;
+            {
+                hipStream_t stream = nullptr;
+                if(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking) != hipSuccess)
+                    std::exit(10);
+                miopenHandle_t handle = nullptr;
+                if(miopenCreateWithStream(&handle, stream) != miopenStatusSuccess)
+                    std::exit(11);
 
-            auto x = MakeInput();
-            auto w = MakeWeights();
-            OwnedConvDescriptor conv;
-            InitConvDescriptor(conv);
-            std::vector<std::size_t> out_lengths;
-            OutputLengths(conv.handle, x, w, out_lengths);
-            tensor<float> y{out_lengths};
-            DeviceBuf x_dev(x.data.size() * sizeof(float));
-            DeviceBuf w_dev(w.data.size() * sizeof(float));
-            DeviceBuf y_dev(y.data.size() * sizeof(float));
+                auto x = MakeInput();
+                auto w = MakeWeights();
+                OwnedConvDescriptor conv;
+                InitConvDescriptor(conv);
+                std::vector<std::size_t> out_lengths;
+                OutputLengths(conv.handle, x, w, out_lengths);
+                tensor<float> y{out_lengths};
+                DeviceBuf x_dev(x.data.size() * sizeof(float));
+                DeviceBuf w_dev(w.data.size() * sizeof(float));
+                DeviceBuf y_dev(y.data.size() * sizeof(float));
 
-            if(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal) != hipSuccess)
-                std::exit(12);
-            const miopenStatus_t status = miopenConvolutionForward(handle,
-                                                                   &kOne,
-                                                                   &x.desc,
-                                                                   x_dev.ptr,
-                                                                   &w.desc,
-                                                                   w_dev.ptr,
-                                                                   conv.handle,
-                                                                   miopenConvolutionFwdAlgoGEMM,
-                                                                   &kZero,
-                                                                   &y.desc,
-                                                                   y_dev.ptr,
-                                                                   nullptr,
-                                                                   0);
-            hipGraph_t graph            = nullptr;
-            const hipError_t end_err    = hipStreamEndCapture(stream, &graph);
-            if(graph != nullptr)
-                static_cast<void>(hipGraphDestroy(graph));
-            static_cast<void>(miopenDestroy(handle));
-            static_cast<void>(hipStreamDestroy(stream));
-            if(status != miopenStatusUnsupportedOp)
-                std::exit(20);
-            if(end_err != hipSuccess)
-                std::exit(21);
-            std::exit(0);
+                if(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal) != hipSuccess)
+                    std::exit(12);
+                const miopenStatus_t status = miopenConvolutionForward(handle,
+                                                                       &kOne,
+                                                                       &x.desc,
+                                                                       x_dev.ptr,
+                                                                       &w.desc,
+                                                                       w_dev.ptr,
+                                                                       conv.handle,
+                                                                       miopenConvolutionFwdAlgoGEMM,
+                                                                       &kZero,
+                                                                       &y.desc,
+                                                                       y_dev.ptr,
+                                                                       nullptr,
+                                                                       0);
+                hipGraph_t graph            = nullptr;
+                const hipError_t end_err    = hipStreamEndCapture(stream, &graph);
+                if(graph != nullptr)
+                    static_cast<void>(hipGraphDestroy(graph));
+                static_cast<void>(miopenDestroy(handle));
+                static_cast<void>(hipStreamDestroy(stream));
+                if(status != miopenStatusUnsupportedOp)
+                    exit_code = 20;
+                else if(end_err != hipSuccess)
+                    exit_code = 21;
+            }
+            std::exit(exit_code);
         },
         ::testing::ExitedWithCode(0),
         "");

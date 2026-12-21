@@ -13,6 +13,8 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <optional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -87,6 +89,42 @@ struct HandleHolderForExit
 
 using OwnedStream = Owned<hipStream_t, hipStreamDestroy>;
 
+// These exit-without-destroy death tests intentionally leave a live
+// miopenHandle_t allocated across std::exit(0). Under ASan+LSan, LeakSanitizer
+// flags the intentionally undestroyed handle at exit and overrides exit code 0
+// with 1. Appending detect_leaks=0 to ASAN_OPTIONS around EXPECT_EXIT disables
+// leak detection only in the forked+exec'd child while keeping ASan memory
+// checks active in the child and LSan untouched in the parent.
+struct ScopedDisableChildLeakDetection
+{
+    ScopedDisableChildLeakDetection()
+    {
+        if(const char* prev = std::getenv("ASAN_OPTIONS"))
+            saved = prev;
+        const std::string updated =
+            saved && !saved->empty() ? (*saved + ":detect_leaks=0") : "detect_leaks=0";
+        Set(updated.c_str());
+    }
+    ~ScopedDisableChildLeakDetection() { Set(saved ? saved->c_str() : nullptr); }
+
+    ScopedDisableChildLeakDetection(const ScopedDisableChildLeakDetection&)            = delete;
+    ScopedDisableChildLeakDetection& operator=(const ScopedDisableChildLeakDetection&) = delete;
+
+    static void Set(const char* value)
+    {
+#ifdef _WIN32
+        _putenv_s("ASAN_OPTIONS", value != nullptr ? value : "");
+#else
+        if(value != nullptr)
+            setenv("ASAN_OPTIONS", value, 1);
+        else
+            unsetenv("ASAN_OPTIONS");
+#endif
+    }
+
+    std::optional<std::string> saved;
+};
+
 } // namespace
 
 using GPU_HipdnnTeardown_FP32 = ::testing::TestWithParam<int>;
@@ -94,6 +132,7 @@ using GPU_HipdnnTeardown_FP32 = ::testing::TestWithParam<int>;
 TEST_P(GPU_HipdnnTeardown_FP32, ExitWithoutDestroyAfterForwardedConv)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
+    const ScopedDisableChildLeakDetection disable_lsan;
     EXPECT_EXIT(
         {
             miopenHandle_t handle = nullptr;
@@ -112,6 +151,7 @@ TEST_P(GPU_HipdnnTeardown_FP32, ExitWithoutDestroyAfterForwardedConv)
 TEST_P(GPU_HipdnnTeardown_FP32, DestroyHandleBeforeForwardingThenExitWithLiveHandle)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
+    const ScopedDisableChildLeakDetection disable_lsan;
     EXPECT_EXIT(
         {
             miopenHandle_t unused = nullptr;
