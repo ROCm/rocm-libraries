@@ -3,11 +3,11 @@
 
 # Temporary, branch-only validation for ROCm/TheRock#10657. No build or PR gate.
 name: CTest selection live validation 10657
-run-name: CTest selection live validation (gfx942, TheRock 6a5351e62)
+run-name: CTest selection live validation (rocBLAS retry, gfx942, TheRock 6a5351e62)
 
 on:
   push:
-    branches: [users/bsyrowik/ctest-selection-live-10657]
+    branches: [users/bsyrowik/ctest-selection-live-10657-rocblas]
     paths:
       - .github/workflows/ctest-selection-live-10657.yml
       - .github/scripts/ctest_selection_live.py
@@ -18,8 +18,9 @@ permissions:
   actions: read
 
 concurrency:
+  # Keep this retry independent of the original branch's running MIOpen jobs.
   group: ctest-selection-live-10657-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   live:
@@ -34,15 +35,6 @@ jobs:
           - scenario: defaults
             component: rocblas
             fetch_args: --blas --tests
-          - scenario: defaults
-            component: miopen
-            fetch_args: --blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests
-          - scenario: ctest
-            component: miopen
-            fetch_args: --blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests
-          - scenario: gtest
-            component: miopen
-            fetch_args: --blas --miopen --hipdnn --miopenprovider --hipkernelprovider --rand --tests
     container:
       image: ghcr.io/rocm/no_rocm_image_ubuntu24_04@sha256:a13e8370a2d1d33a910e47669cdf075dbe9554685e78592f22935ec7c7c35e39
       options: >-
