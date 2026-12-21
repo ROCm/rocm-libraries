@@ -483,7 +483,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -646,7 +647,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -809,7 +811,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -972,7 +975,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1135,7 +1139,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1298,7 +1303,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1461,7 +1467,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1624,7 +1631,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1787,7 +1795,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1950,7 +1959,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2113,7 +2123,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2276,7 +2287,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2439,7 +2451,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2602,7 +2615,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2765,7 +2779,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2928,7 +2943,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -3091,7 +3107,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -3254,7 +3271,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -3417,7 +3435,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -3580,7 +3599,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -3743,7 +3763,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -3906,7 +3927,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -4069,7 +4091,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -4232,7 +4255,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -4395,7 +4419,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -4558,7 +4583,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -4721,7 +4747,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -4884,7 +4911,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -5047,7 +5075,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -5210,7 +5239,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -5373,7 +5403,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -5536,7 +5567,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -5699,7 +5731,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -5862,7 +5895,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -6025,7 +6059,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -6188,7 +6223,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -6351,7 +6387,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -6514,7 +6551,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -6677,7 +6715,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -6840,7 +6879,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -7003,7 +7043,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -7166,7 +7207,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -7329,7 +7371,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -7492,7 +7535,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -7655,7 +7699,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -7818,7 +7863,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -7981,7 +8027,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -8144,7 +8191,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -8307,7 +8355,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -8470,7 +8519,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -8633,7 +8683,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 216,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -8796,7 +8847,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 27,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -8959,7 +9011,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 1
+        "reduce_ws_replicas": 1,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -9122,7 +9175,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 2,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -9285,7 +9339,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 8,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -9448,7 +9503,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -9611,7 +9667,8 @@
         "wave_q4": 0,
         "gather_grouped": 0,
         "taps": 0,
-        "reduce_ws_replicas": 0
+        "reduce_ws_replicas": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     }

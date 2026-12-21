@@ -390,7 +390,8 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 1,
         "split_k": 1,
-        "two_stage": 0
+        "two_stage": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -463,7 +464,8 @@
         "prefetch_addr": 1,
         "prefetch_global_regs": 0,
         "split_k": 1,
-        "two_stage": 0
+        "two_stage": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -536,7 +538,8 @@
         "prefetch_addr": 1,
         "prefetch_global_regs": 0,
         "split_k": 1,
-        "two_stage": 0
+        "two_stage": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -609,7 +612,8 @@
         "prefetch_addr": 1,
         "prefetch_global_regs": 0,
         "split_k": 2,
-        "two_stage": 1
+        "two_stage": 1,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -682,7 +686,8 @@
         "prefetch_addr": 0,
         "prefetch_global_regs": 1,
         "split_k": 2,
-        "two_stage": 1
+        "two_stage": 1,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     }

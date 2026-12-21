@@ -431,7 +431,8 @@
         "lanes_c": 16,
         "lanes_w": 8,
         "lane_ch": 2,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -542,7 +543,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 14,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -653,7 +655,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 8,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -764,7 +767,8 @@
         "lanes_c": 16,
         "lanes_w": 16,
         "lane_ch": 4,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -875,7 +879,8 @@
         "xcd_pair": 0,
         "q_tiles": 4,
         "rows_per_chunk": 16,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -986,7 +991,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 8,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1097,7 +1103,8 @@
         "xcd_pair": 0,
         "q_tiles": 4,
         "rows_per_chunk": 28,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1208,7 +1215,8 @@
         "lanes_c": 16,
         "lanes_w": 16,
         "lane_ch": 4,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1319,7 +1327,8 @@
         "xcd_pair": 0,
         "q_tiles": 4,
         "rows_per_chunk": 14,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1430,7 +1439,8 @@
         "xcd_pair": 0,
         "q_tiles": 4,
         "rows_per_chunk": 7,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1541,7 +1551,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 56,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1652,7 +1663,8 @@
         "lanes_c": 8,
         "lanes_w": 8,
         "lane_ch": 0,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1763,7 +1775,8 @@
         "xcd_pair": 0,
         "q_tiles": 4,
         "rows_per_chunk": 8,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1874,7 +1887,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 56,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -1985,7 +1999,8 @@
         "lanes_c": 8,
         "lanes_w": 16,
         "lane_ch": 0,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2096,7 +2111,8 @@
         "xcd_pair": 0,
         "q_tiles": 4,
         "rows_per_chunk": 16,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2207,7 +2223,8 @@
         "lanes_c": 8,
         "lanes_w": 8,
         "lane_ch": 0,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2318,7 +2335,8 @@
         "lanes_c": 8,
         "lanes_w": 8,
         "lane_ch": 0,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2429,7 +2447,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 8,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2540,7 +2559,8 @@
         "lanes_c": 8,
         "lanes_w": 8,
         "lane_ch": 0,
-        "xcd_pair": 0
+        "xcd_pair": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2651,7 +2671,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 14,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2762,7 +2783,8 @@
         "xcd_pair": 0,
         "q_tiles": 4,
         "rows_per_chunk": 8,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     },
@@ -2873,7 +2895,8 @@
         "xcd_pair": 0,
         "q_tiles": 8,
         "rows_per_chunk": 32,
-        "swz": 0
+        "swz": 0,
+        "atomic_16bit_split_k": 0
       },
       "priority": 0
     }
