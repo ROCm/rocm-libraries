@@ -3046,8 +3046,26 @@ def test_native_nchw_w_tail_grid_probe_and_count():
         tail_only = variant == "direct_nchw_wgrad"
         if tail_only and c in daj._NCHW_WGRAD_TAIL_ONLY_CAPS:
             assert tails and len(tails) == len(grid), c
-        assert len(tails) <= 4, (variant, c)
-        assert not any(k.get("persist") for k in tails)
+        # (+ the searched w_tail geometries of the 3x3 stride-1 forward rows:
+        # daj._FWD_TAIL_S12_P1 / _P0 and the c_tail + w_tail _FWD_CTAIL_S12_P0,
+        # their persistent forms daj._FWD_TAIL_PERSIST_GEOMS and the w_tail
+        # rows of daj._RG_FWD.)
+        key = (c.KH, c.KW, c.PAD, c.PAD_W, c.stride)
+        rg = list(daj._RG_FWD.get(key, ())) if variant == "direct_nchw_fwd" else []
+        s12 = {
+            (3, 3, 1, 1, 1): len(daj._FWD_TAIL_S12_P1)
+            + len(daj._FWD_TAIL_PERSIST_GEOMS),
+            (3, 3, 0, 0, 1): 5,
+        }
+        limit = 4 + (
+            s12.get(key, 0) + sum(1 for k in rg if k.get("w_tail"))
+            if variant == "direct_nchw_fwd"
+            else 0
+        )
+        assert len(tails) <= limit, (variant, c)
+        persistent = [k for k in tails if k.get("persist")]
+        assert variant == "direct_nchw_fwd" or not persistent
+        assert len(persistent) <= len(daj._FWD_TAIL_PERSIST_GEOMS) + len(rg)
         for knobs in tails:
             probe = daj.probe_problem(c, "fp16", variant, knobs)
             w_bad, wo_bad = _off_runs(probe)
@@ -3071,9 +3089,12 @@ def test_native_nchw_w_tail_grid_probe_and_count():
         counts[variant] = counts.get(variant, 0) + len(tails)
     # (+ the c_tail knobs that also carry w_tail: fwd 4, wgrad 3; + the
     # small-channel ones: fwd 2, dgrad 1, wgrad 2.) The 5x5 "same" dgrad /
-    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4.
+    # wgrad and the "valid" 5x5 wgrad on 5x5 maps: dgrad 2, wgrad 4. The
+    # forward "same" 3x3 adds its 30 searched w_tail rows, 7 persistent ones
+    # and 3 of _RG_FWD, the "valid" 3x3 3 + 2 (c_tail ones included) and 2 of
+    # _RG_FWD.
     assert counts == {
-        "direct_nchw_fwd": 27,
+        "direct_nchw_fwd": 74,
         "direct_nchw_dgrad": 21,
         "direct_nchw_wgrad": 21,
     }
@@ -3157,8 +3178,9 @@ def test_native_nchw_c_tail_grid_probe_and_count():
             rows.add((variant, c.KH, c.KW, c.PAD, c.PAD_W, c.stride))
         counts[variant] = counts.get(variant, 0) + len(tails)
     # (dgrad 3x3 stride 2: the small-C stems' 16-channel c_tail tiles, P2c.)
+    # (fwd "valid" 3x3: + 2 searched c_tail + w_tail rows.)
     assert counts == {
-        "direct_nchw_fwd": 12,
+        "direct_nchw_fwd": 14,
         "direct_nchw_dgrad": 4,
         "direct_nchw_wgrad": 10,
     }
@@ -3262,8 +3284,12 @@ def test_native_nchw_small_channel_grid_probe_and_count():
         assert all(k in grid for k in small)
         if c in daj._NCHW_SMALL_CH_CAPS[variant]:
             assert grid == small, (variant, c)
-        # (The grouped knobs that also carry c_mask: the P3 test.)
-        cm = [k for k in grid if k.get("c_mask") and not k.get("grouped")]
+        # (The grouped knobs that also carry c_mask: the P3 test; the searched
+        # c_mask geometry of the dgrad "same" 3x3: daj._RG_DGRAD.)
+        rg = list(daj._RG_DGRAD.get(key, ())) if variant == "direct_nchw_dgrad" else []
+        cm = [
+            k for k in grid if k.get("c_mask") and not k.get("grouped") and k not in rg
+        ]
         assert all(k in small for k in cm)
         _, jobs = daj._caps_jobs(_ARCH, wave, variant, direction, c, "fp16")
         built = [j for _, j in jobs if j.spec_kwargs in small]
@@ -3343,7 +3369,7 @@ def test_native_nchw_small_channel_selection(variant, knobs):
 def test_native_nchw_grouped_grid_probe_and_count():
     """The grouped (P3) knobs: a few per 3x3 "same" caps row (with the w_tail /
     c_tail / c_mask twins the corpus' grouped rows need), built on a grouped
-    probe; no persist or split-C."""
+    probe; no persist, split-C only in the forward's small-grid cells."""
     from kernels.conv import direct_aot_jobs as daj
     from kernels.conv.direct_variants import make_direct_spec
 
@@ -3364,14 +3390,17 @@ def test_native_nchw_grouped_grid_probe_and_count():
             assert probe.groups > 1 and probe.cpg > 1
             spec = make_direct_spec(variant, probe, job.spec_kwargs, wave)
             assert not getattr(spec, "persist", 0)
-            assert getattr(spec, "split_c", 1) == 1
+            if variant != "direct_nchw_fwd":
+                assert getattr(spec, "split_c", 1) == 1
             rebuilt = daj.direct_job_for_identity(job.identity)
             assert rebuilt.spec_kwargs == job.spec_kwargs
         if grouped:
             rows.add((variant,) + key)
         counts[variant] = counts.get(variant, 0) + len(grouped)
+    # The forward: + 8 split-C cells (sc 4 / 8, tile_k 16 / 32, w_tail forms)
+    # for the small-grid batch-1 grouped rows, + 2 wide-K c_tail cells.
     assert counts == {
-        "direct_nchw_fwd": 9,
+        "direct_nchw_fwd": 19,
         "direct_nchw_dgrad": 9,
         "direct_nchw_wgrad": 13,
     }

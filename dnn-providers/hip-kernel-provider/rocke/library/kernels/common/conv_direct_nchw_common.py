@@ -47,6 +47,7 @@ __all__ = [
     "max_operand_bytes",
     "is_valid_nchw_mfma_spec",
     "launch_arch_reason",
+    "load_elem",
     "mfma_arch_reason",
     "mma_reason",
     "tail_end_load",
@@ -256,6 +257,13 @@ def tail_end_load(b: IRBuilder, dtype: str, rsrc: Value, nbytes: Value) -> Value
     return b.buffer_load_f16(rsrc, off, b.const_i32(0))
 
 
+def load_elem(b: IRBuilder, dtype: str, rsrc: Value, off: Value, soff: Value) -> Value:
+    """One 16-bit element at byte offset ``off`` (2-byte aligned)."""
+    if dtype == "bf16":
+        return b.buffer_load_bf16(rsrc, off, soff)
+    return b.buffer_load_f16(rsrc, off, soff)
+
+
 def tail_has(b: IRBuilder, base: Value, size: int, count: Value) -> Value:
     """Whether the tile ``base .. base + size - 1`` holds index ``count - 1``."""
     last = b.sub(count, b.const_i32(1))
@@ -442,6 +450,13 @@ class NchwStageEmitter:
         self.x_grp: Optional[list] = None
         self.w_red_in: Optional[list] = None
         self.c_mask = False
+        # W source form (stage_w / stage_w_rows / stage_w_runs): "frag" a
+        # repacked [M][KH][KW][R] filter, one fragment load per slot; "rows" /
+        # "runs" the graph's own filter (w_kcyx), see those methods. ``w_dsts``
+        # holds, per W unit of those, the LDS slots it commits to.
+        self.w_mode = "frag"
+        self.w_dsts: list = []
+        self.w_row_step: Optional[list] = None
 
     # ---- staging metadata ---------------------------------------------------
     def unit_passes(self, n_units: int):
@@ -489,13 +504,16 @@ class NchwStageEmitter:
         *,
         m_row_off: Optional[Value] = None,
         red_in: Optional[list] = None,
+        flip: bool = False,
     ) -> None:
         """W fragment-slot metadata: slot ``g`` holds lane ``g % WAVE``'s
         ``FRAG`` reduction channels of (tap, m tile, k atom); the source is
         ``[M][KH][KW][R]`` (R the reduction dimension, ``red_total`` its
         stride). ``m_row_off`` (grouped) offsets the source row by the group's
         first output channel; ``red_in`` collects each slot's first
-        chunk-relative reduction channel (the channel-tail masks)."""
+        chunk-relative reduction channel (the channel-tail masks). ``flip``
+        reads tap ``(r, s)`` from source tap ``(KH-1-r, KW-1-s)`` (the filter
+        rotated by 180 degrees)."""
         b, sp = self.b, self.spec
         THREADS, WAVE = sp.threads_per_block, sp.wave_size
         KATOMS, M_TILES = sp.k_atoms, sp.m_tiles_total
@@ -527,9 +545,10 @@ class NchwStageEmitter:
                 valid = b.land(valid, in_tile)
                 lds_idx = b.select(in_tile, lds_idx, b.const_i32(sp.lds_w_elems))
             m_row = b.add(m_row_off, m_out) if m_row_off is not None else m_out
-            elems = b.add(
-                b.mul(b.add(b.mul(m_row, b.const_i32(N_TAPS)), tap), red_total), r_in
-            )
+            m_taps = b.mul(m_row, b.const_i32(N_TAPS))
+            if flip:
+                tap = b.sub(b.const_i32(N_TAPS - 1), tap)
+            elems = b.add(b.mul(b.add(m_taps, tap), red_total), r_in)
             self.w_meta.append(
                 (b.select(valid, b.mul(elems, self.c_eb), self.oob), lds_idx)
             )
@@ -540,6 +559,268 @@ class NchwStageEmitter:
             CK = sp.ck
             self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
             self.w_chunk_bytes = b.const_i32(CK * self.EB)
+
+    def stage_w_rows(
+        self,
+        m_base: Value,
+        m_total: Value,
+        *,
+        row_off: Optional[Value] = None,
+        red_in: Optional[list] = None,
+        flip: bool = False,
+    ) -> None:
+        """W metadata of a ``[R][M][KH][KW]`` source read in place (``w_kcyx``:
+        the dgrad's KCYX filter, or the forward's filter seen from the
+        transposed problem): a unit is ``FRAG`` consecutive reduction rows of
+        the chunk times one 8-element run of the tile's contiguous ``m_tile *
+        taps`` span, ``FRAG`` 16-byte loads transposed in registers into the
+        fragments of its 8 (m, tap) positions. ``row_off`` (grouped) is the
+        group's first source row; ``flip`` as in :meth:`stage_w`.
+        ``M * KH * KW`` must be a multiple of 8 (aligned rows)."""
+        b, sp = self.b, self.spec
+        WAVE = sp.wave_size
+        KATOMS, M_TILES = sp.k_atoms, sp.m_tiles_total
+        AT, AK, FRAG = sp.atom_tile, sp.atom_k, sp.frag
+        N_TAPS = sp.problem.KH * sp.problem.KW
+        VR = M_TILES * AT * N_TAPS // ALIGN
+        UNITS = (sp.ck // FRAG) * VR
+        fill = not self.w_dsts
+        self.w_mode = "rows"
+        span = b.mul(m_total, b.const_i32(N_TAPS))
+        for u, in_tile in self.unit_passes(UNITS):
+            v = b.mod(u, b.const_i32(VR))
+            r0 = b.mul(b.div(u, b.const_i32(VR)), b.const_i32(FRAG))
+            if red_in is not None:
+                red_in.append(r0)
+            pos = b.add(
+                b.mul(m_base, b.const_i32(N_TAPS)), b.mul(v, b.const_i32(ALIGN))
+            )
+            valid = b.cmp_lt(pos, span)
+            if in_tile is not None:
+                valid = b.land(valid, in_tile)
+            row = b.add(row_off, r0) if row_off is not None else r0
+            elems = b.add(b.mul(row, span), pos)
+            self.w_meta.append(
+                (b.select(valid, b.mul(elems, self.c_eb), self.oob), None)
+            )
+            if not fill:
+                continue
+            # Position e: m = (8v + e) // taps, tap (8v + e) % taps; rows
+            # r0 .. r0 + FRAG - 1 are one fragment (lane_hi, k atom).
+            katom = b.div(r0, b.const_i32(AK))
+            lane_hi = b.div(b.mod(r0, b.const_i32(AK)), b.const_i32(FRAG))
+            dsts = []
+            for e in range(ALIGN):
+                q = b.add(b.mul(v, b.const_i32(ALIGN)), b.const_i32(e))
+                m_l = b.div(q, b.const_i32(N_TAPS))
+                tap = b.mod(q, b.const_i32(N_TAPS))
+                if flip:
+                    tap = b.sub(b.const_i32(N_TAPS - 1), tap)
+                m_tile = b.div(m_l, b.const_i32(AT))
+                g_lane = b.add(
+                    b.mod(m_l, b.const_i32(AT)), b.mul(lane_hi, b.const_i32(AT))
+                )
+                slot = b.add(b.mul(tap, b.const_i32(M_TILES)), m_tile)
+                slot = b.add(b.mul(slot, b.const_i32(KATOMS)), katom)
+                d = b.mul(
+                    b.add(b.mul(slot, b.const_i32(WAVE)), g_lane), b.const_i32(FRAG)
+                )
+                if in_tile is not None:
+                    d = b.select(in_tile, d, b.const_i32(sp.lds_w_elems))
+                dsts.append(d)
+            self.w_dsts.append(dsts)
+        if self.x_chunk_bytes is None:
+            CK = sp.ck
+            self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
+            self.w_chunk_bytes = b.mul(b.const_i32(CK * N_TAPS * self.EB), m_total)
+        if self.w_row_step is None:
+            self.w_row_step = [None] + [
+                b.mul(m_total, b.const_i32(i * N_TAPS * self.EB))
+                for i in range(1, FRAG)
+            ]
+
+    def stage_w_runs(
+        self,
+        m_base: Value,
+        m_total: Value,
+        red_total: Value,
+        *,
+        m_row_off: Optional[Value] = None,
+        red_in: Optional[list] = None,
+        c_mask: bool = False,
+    ) -> None:
+        """W metadata of an ``[M][R][KH][KW]`` source read in place (``w_kcyx``:
+        the forward's KCYX filter): a unit is one lane's ``FRAG`` reduction
+        channels of (m tile, k atom) over every tap -- a contiguous run of
+        ``FRAG * taps`` elements, ``taps`` FRAG-wide loads -- committed as one
+        fragment per tap. ``c_mask``: the run is read element by element
+        (2-byte loads), the channels at or past the reduction extent taking
+        the out-of-bounds offset."""
+        b, sp = self.b, self.spec
+        WAVE = sp.wave_size
+        KATOMS = sp.k_atoms
+        AT, AK, FRAG = sp.atom_tile, sp.atom_k, sp.frag
+        N_TAPS = sp.problem.KH * sp.problem.KW
+        UNITS = sp.m_tiles_total * KATOMS * WAVE
+        fill = not self.w_dsts
+        self.w_mode = "runs_cm" if c_mask else "runs"
+        for u, in_tile in self.unit_passes(UNITS):
+            g_lane = b.mod(u, b.const_i32(WAVE))
+            rest = b.div(u, b.const_i32(WAVE))
+            katom = b.mod(rest, b.const_i32(KATOMS))
+            m_tile = b.div(rest, b.const_i32(KATOMS))
+            m_out = b.add(
+                m_base,
+                b.add(b.mul(m_tile, b.const_i32(AT)), b.mod(g_lane, b.const_i32(AT))),
+            )
+            r_in = b.add(
+                b.mul(katom, b.const_i32(AK)),
+                b.mul(b.div(g_lane, b.const_i32(AT)), b.const_i32(FRAG)),
+            )
+            if red_in is not None:
+                red_in.append(r_in)
+            valid = b.cmp_lt(m_out, m_total)
+            if in_tile is not None:
+                valid = b.land(valid, in_tile)
+            if fill:
+                # LDS slot of tap t: fragment slot (t, m tile, k atom, lane).
+                dsts = [
+                    (
+                        b.mul(b.add(u, b.const_i32(t * UNITS)), b.const_i32(FRAG))
+                        if t
+                        else b.mul(u, b.const_i32(FRAG))
+                    )
+                    for t in range(N_TAPS)
+                ]
+                if in_tile is not None:
+                    dump = b.const_i32(sp.lds_w_elems)
+                    dsts = [b.select(in_tile, d, dump) for d in dsts]
+                self.w_dsts.append(dsts)
+            m_row = b.add(m_row_off, m_out) if m_row_off is not None else m_out
+            elems = b.mul(b.add(b.mul(m_row, red_total), r_in), b.const_i32(N_TAPS))
+            self.w_meta.append(
+                (b.select(valid, b.mul(elems, self.c_eb), self.oob), None)
+            )
+        if self.x_chunk_bytes is None:
+            CK = sp.ck
+            self.x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), self.x_stride), self.c_eb)
+            self.w_chunk_bytes = b.const_i32(CK * N_TAPS * self.EB)
+
+    def w_thunks(self, w_offs, cw: Value, left: Optional[Value] = None) -> list:
+        """The W loads of one chunk as deferred emitters, in issue order (the
+        form :attr:`w_mode` says); ``w_offs`` the units' (masked) offsets,
+        ``cw`` the chunk's byte offset, ``left`` the reduction channels left
+        from the chunk's first one (``runs_cm``)."""
+        b, dtype, c0 = self.b, self.dtype, self.c0
+        FRAG, EB = self.spec.frag, self.EB
+        mode = self.w_mode
+        if mode == "frag":
+            return [
+                (
+                    lambda off=off: _buf_load_vN(
+                        b, dtype, self.w_rsrc, b.add(off, cw), c0, FRAG // 2
+                    )
+                )
+                for off in w_offs
+            ]
+        if mode == "rows":
+            step = self.w_row_step
+
+            def row_load(off, i):
+                a = b.add(b.add(off, cw), step[i]) if i else b.add(off, cw)
+                return _buf_load_vN(b, dtype, self.w_rsrc, a, c0, ALIGN // 2)
+
+            return [
+                (lambda off=off, i=i: row_load(off, i))
+                for off in w_offs
+                for i in range(FRAG)
+            ]
+        N_TAPS = self.spec.problem.KH * self.spec.problem.KW
+        if mode == "runs":
+            return [
+                (
+                    lambda off=off, t=t: _buf_load_vN(
+                        b,
+                        dtype,
+                        self.w_rsrc,
+                        (
+                            b.add(b.add(off, cw), b.const_i32(t * FRAG * EB))
+                            if t
+                            else b.add(off, cw)
+                        ),
+                        c0,
+                        FRAG // 2,
+                    )
+                )
+                for off in w_offs
+                for t in range(N_TAPS)
+            ]
+        # runs_cm: channel c of a unit out of bounds (zero) at or past ``left``.
+        out = []
+        for ui, off in enumerate(w_offs):
+            for c in range(FRAG):
+                o_c = off
+                if c:
+                    keep = b.cmp_lt(b.add(self.w_red_in[ui], b.const_i32(c)), left)
+                    o_c = b.select(keep, off, self.oob)
+                for t in range(N_TAPS):
+                    out.append(
+                        lambda o_c=o_c, c=c, t=t: load_elem(
+                            b,
+                            dtype,
+                            self.w_rsrc,
+                            (
+                                b.add(
+                                    b.add(o_c, cw), b.const_i32((c * N_TAPS + t) * EB)
+                                )
+                                if c or t
+                                else b.add(o_c, cw)
+                            ),
+                            c0,
+                        )
+                    )
+        return out
+
+    def commit_w(self, ws, w_meta=None) -> None:
+        """Store one chunk's W loads to LDS (the form :attr:`w_mode` says).
+        ``w_meta``: the slots of the first staged tile (a builder that stages
+        a later tile from inside a branch keeps those), default
+        :attr:`w_meta`. The ``rows`` / ``runs`` slots do not depend on the
+        tile and are those of the first call."""
+        b, c0, io = self.b, self.c0, self.io
+        FRAG = self.spec.frag
+        mode = self.w_mode
+        if mode == "frag":
+            for (_, lds_idx), v in zip(self.w_meta if w_meta is None else w_meta, ws):
+                b.smem_store_vN(self.W_smem, [c0, lds_idx], v, FRAG)
+            return
+        if mode == "rows":
+            # Position e of the FRAG rows -> one fragment (its channels the rows).
+            for ui, dsts in enumerate(self.w_dsts):
+                rows_v = ws[ui * FRAG : (ui + 1) * FRAG]
+                for e, d in enumerate(dsts):
+                    vals = [b.vec_extract(rv, e) for rv in rows_v]
+                    b.smem_store_vN(self.W_smem, [c0, d], b.vec_pack(vals, io), FRAG)
+            return
+        N_TAPS = self.spec.problem.KH * self.spec.problem.KW
+        if mode == "runs":
+            # Run element c * taps + t -> the fragment of tap t, channel c.
+            for ui, dsts in enumerate(self.w_dsts):
+                run = ws[ui * N_TAPS : (ui + 1) * N_TAPS]
+                for t, d in enumerate(dsts):
+                    vals = []
+                    for c in range(FRAG):
+                        e = c * N_TAPS + t
+                        vals.append(b.vec_extract(run[e // FRAG], e % FRAG))
+                    b.smem_store_vN(self.W_smem, [c0, d], b.vec_pack(vals, io), FRAG)
+            return
+        # runs_cm: one element per (channel c, tap t).
+        per = FRAG * N_TAPS
+        for ui, dsts in enumerate(self.w_dsts):
+            run = ws[ui * per : (ui + 1) * per]
+            for t, d in enumerate(dsts):
+                vals = [run[c * N_TAPS + t] for c in range(FRAG)]
+                b.smem_store_vN(self.W_smem, [c0, d], b.vec_pack(vals, io), FRAG)
 
     # ---- prefetch and commit ------------------------------------------------
     def issue_loads(self, cx: Value, cw: Value, ch=None, red_total=None):
@@ -599,10 +880,7 @@ class NchwStageEmitter:
                 else:
                     v = _buf_load_vN(b, dtype, self.x_rsrc, a, c0, width // 2)
                 xs.append(v)
-        ws = [
-            _buf_load_vN(b, dtype, self.w_rsrc, b.add(off, cw), c0, FRAG // 2)
-            for off in w_offs
-        ]
+        ws = [f() for f in self.w_thunks(w_offs, cw, left if ch is not None else None)]
         return xs, ws
 
     def commit(self, xs, ws) -> None:
@@ -628,8 +906,7 @@ class NchwStageEmitter:
                     b.smem_store_vN(self.X_smem, [c0, d], vals[0], 1)
                 else:
                     b.smem_store_vN(self.X_smem, [c0, d], b.vec_pack(vals, io), G)
-        for (_, lds_idx), v in zip(self.w_meta, ws):
-            b.smem_store_vN(self.W_smem, [c0, lds_idx], v, FRAG)
+        self.commit_w(ws)
 
     # ---- LDS reads and MFMA -------------------------------------------------
     def read_bases(
