@@ -1,5 +1,5 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
-// SPDX-License-Identifier:  MIT
+// SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -22,14 +22,37 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_cold_refusal
 /// outside this repository (no generator ships here); an empty list refuses nothing.
 inline const std::unordered_set<std::string>& refusedIds()
 {
-    static const std::unordered_set<std::string> ids{
+    static const std::unordered_set<std::string> s_ids{
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusalIds.inc"
     };
-    return ids;
+    return s_ids;
+}
+
+/// Clears @p keep for every candidate whose id is in @p ids, even when that leaves no
+/// candidate. Returns whether any candidate is still kept.
+inline bool clearRefused(
+    const std::unordered_set<std::string>& ids,
+    const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
+    std::vector<bool>& keep)
+{
+    bool any = false;
+    for(size_t i = 0; i < candidates.size() && i < keep.size(); ++i)
+    {
+        if(!keep[i])
+        {
+            continue;
+        }
+        if(ids.count(hipdnn_plugin_sdk::ingestor::toString(candidates[i]->kernelId)) != 0)
+        {
+            keep[i] = false;
+        }
+        any = any || keep[i];
+    }
+    return any;
 }
 
 /// Drops the candidates whose ids are in @p ids from @p keep. When every kept candidate
-/// would go, keeps them all: a refusal re-ranks, it never takes away support.
+/// would go, keeps them all: a cold refusal re-ranks, it never takes away support.
 inline void
     dropRefused(const std::unordered_set<std::string>& ids,
                 const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
@@ -40,20 +63,7 @@ inline void
         return;
     }
     std::vector<bool> next = keep;
-    bool any = false;
-    for(size_t i = 0; i < candidates.size() && i < next.size(); ++i)
-    {
-        if(!next[i])
-        {
-            continue;
-        }
-        if(ids.count(hipdnn_plugin_sdk::ingestor::toString(candidates[i]->kernelId)) != 0)
-        {
-            next[i] = false;
-        }
-        any = any || next[i];
-    }
-    if(any)
+    if(clearRefused(ids, candidates, next))
     {
         keep = std::move(next);
     }

@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -240,6 +241,42 @@ TEST(TestGfx950ConvFwdAotSelection, KeepsAServingWinInstanceAlongsideImplicitGem
     const auto serving = serveAndSelect(fixture.context(), kernels, selected);
     ASSERT_FALSE(serving.empty());
     EXPECT_EQ(serving.front(), 0U) << "the win instance did not serve this depthwise problem";
+}
+
+TEST(TestGfx950ConvFwdAotSelection, ALabelCarriedInstanceTakesNoPartInTheWidthSelection)
+{
+    // A label-carried instance (conv_aot::isLabelCarried) stays a candidate beside the
+    // widest-vector selection and leaves that selection as it is without it.
+    std::vector<KernelDefinition> kernels;
+    for(const auto& sample : aotSample())
+    {
+        kernels.push_back(sampleKernel(sample));
+    }
+    // A scalar instance (row 15), which the width selection drops on this graph.
+    auto label = sampleKernel(aotSample()[15]);
+    label.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+    label.metadata["block_q"] = int64_t{3};
+    kernels.push_back(label);
+    const size_t labelIndex = kernels.size() - 1;
+    const auto& [problem, expected] = selectionCases().front();
+    const GraphFixture fixture(convGraph(problem), gfx950());
+    std::vector<size_t> selected;
+    const auto serving = serveAndSelect(fixture.context(), kernels, selected);
+    EXPECT_NE(std::find(serving.begin(), serving.end(), labelIndex), serving.end());
+    auto withLabel = expected;
+    withLabel.push_back(labelIndex);
+    EXPECT_EQ(selected, withLabel);
+
+    // A direct base is no label-carried instance: it does not serve.
+    auto direct = directSampleKernel();
+    const GraphFixture depthwise(convGraph({2, 32, 32, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 32}),
+                                 gfx950());
+    std::vector<size_t> directSelected;
+    EXPECT_EQ(serveAndSelect(depthwise.context(), {direct}, directSelected),
+              (std::vector<size_t>{0}));
+    direct.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+    direct.metadata["block_q"] = int64_t{3};
+    EXPECT_TRUE(serveAndSelect(depthwise.context(), {direct}, directSelected).empty());
 }
 
 std::shared_ptr<const void> foreignPayload(const KernelDefinition& /*kernel*/)

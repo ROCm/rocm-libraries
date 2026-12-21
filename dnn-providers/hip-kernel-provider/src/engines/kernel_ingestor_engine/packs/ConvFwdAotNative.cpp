@@ -87,7 +87,7 @@ struct Engine
     /// gfx950-only, so the gfx942 engine refuses a win kernel its packs might carry.
     bool windowedDepthwise;
     /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW input as
-    /// a 1x1 conv on C * H * W channels (conv_aot::fullWindowView): on until the engine's
+    /// a 1x1 conv on C * H * W channels (conv_aot::fullWindowView): off until the engine's
     /// own kernels have been checked on that view.
     bool fullWindowView;
     std::string_view graphMatcherSymbol;
@@ -221,6 +221,9 @@ struct ConvLaunch
     /// staging; geometry/kernargs/reduce above restate the plan's conv and reduce launches.
     std::optional<native::FwdPlan> nativePlan = std::nullopt;
     native::WeightStaging nativeStaging = {};
+    /// The split-C fp32 partial slabs of the output at the start of the workspace, one per
+    /// split, that reduce folds; 0 without a split-C fold.
+    int64_t splitSlabs = 0;
 };
 
 using conv_aot::hasSpatialRankTwo;
@@ -818,22 +821,17 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::str
     {
         return nativeInstance(kernel, arch);
     }
-    // A label-carried implicit-GEMM instance (a rocKE label-carried catalog entry): its fields
-    // are the engine's spec of a base identity whose other fields select code only, its
-    // instance_id the rocKE label, and block_q a catalog ordinal (>= 1) that keeps its
-    // enrolled knob tuple apart from the base's. It launches exactly as that base.
-    if(const auto* id = stringMetadata(kernel, "instance_id");
-       id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0)
+    // A label-carried implicit-GEMM instance launches exactly as its base
+    // (conv_aot::isLabelCarried), which must be an implicit-GEMM instance.
+    if(conv_aot::isLabelCarried(kernel, conv_aot::FWD_LABEL_PREFIX))
     {
-        const auto ordinal = intMetadata(kernel, "block_q");
-        if(!ordinal || *ordinal < 1)
+        const auto base = conv_aot::labelCarriedBase(kernel);
+        auto instance = base ? gfx950Instance(*base, arch) : std::nullopt;
+        if(!instance || !std::holds_alternative<conv::AotInstance>(*instance))
         {
             return std::nullopt;
         }
-        auto base = kernel;
-        base.metadata["block_q"] = int64_t{0};
-        base.metadata["instance_id"] = std::string("label-carried");
-        return gfx950Instance(base, arch);
+        return instance;
     }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
@@ -1235,6 +1233,7 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
             convLaunch.reduce = conv::splitReduceLaunch(matched.problem, matched.geometry);
             convLaunch.workspaceBytes
                 = conv::splitWorkspaceBytes(matched.problem, matched.geometry, *direct);
+            convLaunch.splitSlabs = direct->splitC;
         }
         return convLaunch;
     }
@@ -1426,6 +1425,7 @@ double
 /// targets.)
 template <const Engine& E>
 std::vector<bool> widestVectorFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
 {
     std::vector<bool> keep(candidates.size(), true);
@@ -1451,8 +1451,8 @@ std::vector<bool> widestVectorFilter(const MatchContext& context,
         // A label-carried instance (instance_id = its rocKE label) stays a candidate and
         // takes no part in the width selection, so the engine's own candidate set is
         // exactly what it is without the label-carried catalog.
-        const auto* id = stringMetadata(*candidates[i], "instance_id");
-        const bool labelCarried = id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0;
+        const bool labelCarried
+            = conv_aot::isLabelCarried(*candidates[i], conv_aot::FWD_LABEL_PREFIX);
         if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
            gemm != nullptr && gemm->groupMerge == 1 && !labelCarried)
         {
@@ -1472,7 +1472,7 @@ std::vector<bool> widestVectorFilter(const MatchContext& context,
         return keep;
     }
     // Every candidate was admitted by aotKernelMatches, so the graph matches.
-    const auto matched = matchProblem<E>(context);
+    const auto matched = matchedFromBound<E>(context, bound);
     if(!matched)
     {
         return keep;
@@ -1496,13 +1496,13 @@ std::vector<bool> widestVectorFilter(const MatchContext& context,
 /// cold-dominance refusal (conv_cold_refusal) for NHWC 3x3 stride-1 dilation-1 problems.
 template <const Engine& E>
 std::vector<bool> aotCandidateFilter(const MatchContext& context,
-                                     const BoundTokens& /*bound*/,
+                                     const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
 {
-    auto keep = widestVectorFilter<E>(context, candidates);
+    auto keep = widestVectorFilter<E>(context, bound, candidates);
     if constexpr(&E == &GFX950_ENGINE)
     {
-        if(const auto matched = matchProblem<E>(context))
+        if(const auto matched = matchedFromBound<E>(context, bound))
         {
             const auto& p = matched->problem;
             const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
@@ -1872,12 +1872,8 @@ public:
         }
         const auto& t = output->transpose;
         const int64_t elems = t.batch * t.rows * t.cols;
-        if(elems < 1 || launch.workspaceBytes % (elems * 4) != 0)
-        {
-            return std::nullopt;
-        }
-        const int64_t slabs = launch.workspaceBytes / (elems * 4);
-        if(slabs < 1)
+        const int64_t slabs = launch.splitSlabs;
+        if(elems < 1 || slabs < 1 || slabs * elems * 4 > launch.workspaceBytes)
         {
             return std::nullopt;
         }

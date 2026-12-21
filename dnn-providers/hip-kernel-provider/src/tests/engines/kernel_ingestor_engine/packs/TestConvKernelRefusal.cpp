@@ -1,5 +1,5 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
-// SPDX-License-Identifier:  MIT
+// SPDX-License-Identifier: MIT
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
@@ -19,8 +19,9 @@
 /**
  * @file TestConvKernelRefusal.cpp
  * @brief The conv AOT packs' kernel-id refusal tables (ConvColdRefusal.hpp,
- *        ConvWgradNumericsRefusal.hpp): which candidates a table drops, that a refusal
- *        never takes away the last candidate, and the shipped tables' keys. Host-only.
+ *        ConvWgradNumericsRefusal.hpp): which candidates a table drops, that a cold
+ *        refusal never takes away the last candidate while a numerics refusal does, and
+ *        the shipped tables' keys. Host-only.
  */
 namespace
 {
@@ -64,7 +65,7 @@ TEST(TestConvKernelRefusal, ATableDropsItsKernelsAmongTheKeptCandidates)
     EXPECT_EQ(keep, (std::vector<bool>{false, true, false, true}));
 }
 
-TEST(TestConvKernelRefusal, ARefusalNeverTakesAwayTheLastCandidate)
+TEST(TestConvKernelRefusal, AColdRefusalNeverTakesAwayTheLastCandidate)
 {
     const auto all = kernels(3);
     const auto candidates = pointers(all);
@@ -79,6 +80,20 @@ TEST(TestConvKernelRefusal, ARefusalNeverTakesAwayTheLastCandidate)
     EXPECT_EQ(every, std::vector<bool>(3, true));
     numerics::apply(false, numerics::shapeKey(1, 2, 3, 4, 5), candidates, every);
     EXPECT_EQ(every, std::vector<bool>(3, true));
+}
+
+TEST(TestConvKernelRefusal, ANumericsRefusalCanLeaveNoCandidate)
+{
+    // The numerics table is a correctness refusal: a refused kernel is dropped even when
+    // it is the last candidate, so the problem goes to another engine.
+    const auto all = kernels(3);
+    const auto candidates = pointers(all);
+    std::vector<bool> keep{true, false, true};
+    EXPECT_FALSE(cold::clearRefused({idOf(all[0]), idOf(all[2])}, candidates, keep));
+    EXPECT_EQ(keep, (std::vector<bool>{false, false, false}));
+    std::vector<bool> some{true, true, true};
+    EXPECT_TRUE(cold::clearRefused({idOf(all[1])}, candidates, some));
+    EXPECT_EQ(some, (std::vector<bool>{true, false, true}));
 }
 
 TEST(TestConvKernelRefusal, TheShippedTablesAreWellFormed)
