@@ -501,6 +501,12 @@ _GPU_OPT_IN_SHAPES = [
     dict(N=1, H=56, W=56, groups=48, KH=7, KW=7, PAD=3),
     dict(N=2, H=24, W=24, groups=40, KH=7, KW=7, PAD=3),
     dict(N=1, H=15, W=15, groups=64, KH=5, KW=5, PAD=2, stride=2),
+    # Wo % 4 != 0: the vec-2 (Wo % 4 == 2) and scalar (odd Wo) store tails of
+    # both paths, which the shapes above (Wo % 4 == 0) never reach.
+    dict(N=1, H=27, W=27, groups=64, KH=7, KW=7, PAD=3),
+    dict(N=1, H=30, W=30, groups=32),
+    dict(N=2, H=27, W=27, groups=32, stride=2),
+    dict(N=1, H=29, W=29, groups=40, stride=2),
 ]
 
 

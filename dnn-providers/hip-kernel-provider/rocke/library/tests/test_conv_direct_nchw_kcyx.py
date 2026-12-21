@@ -309,7 +309,13 @@ class TestKcyxGpu(unittest.TestCase):
         ref = nchw_dgrad_reference(
             pd, storage.decode(dY, pd.dtype), storage.decode(W, pd.dtype)
         )
-        w = W if spec.w_kcyx else repack_weights_cyxk(W, 1, groups=pd.groups)
+        # The transposed problem's C' is the dgrad's K: c_mask pads it to
+        # weight_c_align in the CYXK copy.
+        w = (
+            W
+            if spec.w_kcyx
+            else repack_weights_cyxk(W, spec.weight_c_align, groups=pd.groups)
+        )
         out, f32 = _launch(
             spec,
             build_direct_conv_nchw_fwd,
@@ -432,6 +438,21 @@ class TestKcyxGpu(unittest.TestCase):
         # The transposed problem's C' is the dgrad's K: K % ck != 0.
         for wk in (False, True):
             self._run_fprop(_p(1, 16, 32, 64, 48), c_tail=True, w_kcyx=wk)
+
+    def test_dgrad_through_the_forward_c_mask(self):
+        # c_mask on the transposed problem: its C' is the dgrad's K, K % 8 != 0
+        # (the CYXK copy zero-pads K to weight_c_align; no w_kcyx with it).
+        cm = dict(atom="32x32x8", ck=8, lds_pad=0, stage_group=4, c_mask=True)
+        cases = [
+            (_p(1, 16, 32, 8, 12), {}),
+            (_p(2, 12, 32, 64, 3), {}),
+            (_p(1, 14, 32, 16, 5, dtype="bf16"), {}),
+            (_p(1, 15, 30, 32, 20, P=0), dict(w_tail=True)),
+        ]
+        for p, kw in cases:
+            with self.subTest(p=p, **kw):
+                self.assertEqual(_fprop(p, **dict(cm, **kw)).weight_c_align, 8)
+                self._run_fprop(p, **dict(cm, **kw))
 
     def test_dgrad_kcyx(self):
         cases = [
