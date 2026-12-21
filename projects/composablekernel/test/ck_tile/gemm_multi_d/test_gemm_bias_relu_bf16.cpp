@@ -140,6 +140,12 @@ TEST(GemmBiasRelu, RejectNonBroadcastStride)
     const auto args = Kernel::MakeKernelArgs(
         {nullptr, nullptr, {nullptr}, nullptr, 1, 128, 128, 256, 256, 256, {128}, 128});
     EXPECT_FALSE(Kernel::IsSupportedArgument(args));
+
+    // The same arguments with stride 0 pass, so the stride alone causes the rejection. The
+    // remaining checks query the device, so run this part only where the kernel is built.
+    if(!is_raw_w_device())
+        GTEST_SKIP() << "Raw W requires gfx942 or gfx950";
+    EXPECT_TRUE(Kernel::IsSupportedArgument(gemm_bias_relu::make_args<Kernel>(128, 128, 256)));
 }
 
 } // namespace
