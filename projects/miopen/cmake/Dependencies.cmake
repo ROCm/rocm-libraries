@@ -116,18 +116,16 @@ function(_fetch_composable_kernel VERSION HASH)
     _save_var(DISABLE_OFFLOAD_COMPRESS)
     _save_var(ENABLE_CLANG_CPP_CHECKS)
 
-    # Use GPU_ARCHs for CK as it stops CK's cmake from including the tests.
+    # GPU_ARCHS keeps CK's tests out of the build.
     set(GPU_ARCHS "${GPU_TARGETS}" CACHE INTERNAL "")
     set(CMAKE_BUILD_TYPE "Release" CACHE INTERNAL "")
     set(MIOPEN_REQ_LIBS_ONLY ON CACHE INTERNAL "")
     set(DISABLE_OFFLOAD_COMPRESS ON CACHE INTERNAL "")
-    # Override MIOpen's directory-scoped shared-library default only for CK.
-    # The plugin must embed the CK archive, not depend on an uninstalled DSO.
+    # Link CK statically into the plugin.
     set(BUILD_SHARED_LIBS OFF)
     set(ENABLE_CLANG_CPP_CHECKS OFF CACHE INTERNAL "")
 
-    # CK clears the GPU_TARGETS cache entry when GPU_ARCHS is set. HIP may
-    # repopulate it with the build host's GPUs instead of the requested plugins.
+    # CK clears GPU_TARGETS when GPU_ARCHS is set.
     if(DEFINED CACHE{GPU_TARGETS})
         set(_miopen_gpu_targets "$CACHE{GPU_TARGETS}")
     endif()

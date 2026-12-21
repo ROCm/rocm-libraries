@@ -23,8 +23,7 @@ function(ck_impl_base_arch ARCH OUT_VAR)
     set(${OUT_VAR} "${_base}" PARENT_SCOPE)
 endfunction()
 
-# GPU base archs for which MIOpen has CK grouped conv kernels.
-# CK also supports targets such as gfx103x that lack MIOpen grouped conv kernels.
+# MIOpen grouped convolution supports a subset of CK targets.
 set(_CK_SUPPORTED_ARCHS
     gfx908 gfx90a gfx942 gfx950
     gfx1100 gfx1101 gfx1102 gfx1103
