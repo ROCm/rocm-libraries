@@ -113,6 +113,12 @@ typedef struct rocke_direct_nchw_wgrad_spec
     /* Rows with groups > 1 (not depthwise): every group's k tiles in the grid
      * (group-major), a trailing groups kernarg. */
     bool grouped; /* default false */
+    /* Two-stage mode (Stage 1 of a two-stage launch): dW is an fp32 KCYX
+     * workspace the host zeroes, every partial is added with an f32 atomic,
+     * and Stage 2 (direct_wgrad_reduce at one replica) casts it into the
+     * 16-bit dW. Needs atomic; the "lds" slab holds f32 values. Kernel
+     * name flag "ts". */
+    bool two_stage; /* default false */
 } rocke_direct_nchw_wgrad_spec_t;
 
 /* Spec with the Python dataclass defaults; problem == problem_default(). */

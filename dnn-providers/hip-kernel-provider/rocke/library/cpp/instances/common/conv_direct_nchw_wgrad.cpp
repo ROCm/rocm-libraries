@@ -128,6 +128,10 @@ Derived derive(const rocke_direct_nchw_wgrad_spec_t* s)
     d.epi_elems = strcmp(s->epilogue, "lds") == 0
                       ? (long long)s->waves_m * kAtom * s->waves_c * kAtom * d.wg_taps
                       : 0;
+    if(s->two_stage)
+    {
+        d.epi_elems *= 2; /* a two-stage slab holds f32 values, two elements each */
+    }
     d.x_buf_stride = (d.lds_x_elems + kRun + kRun - 1) / kRun * kRun;
     d.dy_buf_stride = d.lds_dy_elems + kRun;
     int nb = s->lds_buffers;
@@ -378,6 +382,12 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
         rocke_spec_set_reason(reason, reason_cap, "atomic=False needs the lds epilogue");
         return false;
     }
+    if(s->two_stage && !s->atomic)
+    {
+        rocke_spec_set_reason(
+            reason, reason_cap, "two_stage adds into the fp32 workspace: needs atomic");
+        return false;
+    }
     if(s->lds_wpad < 0)
     {
         rocke_spec_set_reason(reason, reason_cap, "lds_wpad must be >= 0");
@@ -433,6 +443,7 @@ extern "C" rocke_direct_nchw_wgrad_spec_t rocke_direct_nchw_wgrad_spec_default(v
     s.c_tail = false;
     s.c_mask = false;
     s.grouped = false;
+    s.two_stage = false;
     return s;
 }
 
@@ -490,6 +501,7 @@ extern "C" rocke_status_t rocke_direct_nchw_wgrad_kernel_name(
         wp,
         s->lds_buffers == 2 ? "db" : "",
         s->atomic ? "" : "st",
+        s->two_stage ? "ts" : "",
         s->w_tail ? "wt" : "",
         s->c_tail ? "ct" : "",
         s->c_mask ? "cm" : "",
@@ -647,7 +659,9 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     wo_opts.align_set = true;
     V dY = rocke_b_param(b, "dY", rocke_ptr_type(b, io, "global"), &ro);
     V X = rocke_b_param(b, "X", rocke_ptr_type(b, io, "global"), &ro);
-    V dW = rocke_b_param(b, "dW", rocke_ptr_type(b, io, "global"), &wo_opts);
+    const bool TS = spec->two_stage;
+    /* two_stage: dW is the fp32 KCYX workspace (Stage 1 of a two-stage launch). */
+    V dW = rocke_b_param(b, "dW", rocke_ptr_type(b, TS ? rocke_f32() : io, "global"), &wo_opts);
     V dY_bytes = rocke_b_param(b, "dY_bytes", rocke_i32(), NULL);
     V X_bytes = rocke_b_param(b, "X_bytes", rocke_i32(), NULL);
     V split = rocke_b_param(b, "split", rocke_i32(), NULL);
@@ -1586,6 +1600,14 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                         V base_i = e.add(bi4, tap0);
                         for(int t = 0; t < TPW; ++t)
                         {
+                            if(TS)
+                            {
+                                /* f32 slab: element j at 16-bit index 2j. */
+                                V v = rocke_b_vec_extract(b, accs_out[acc_i(mt, t, ct)], i);
+                                V si = e.muli(e.addi(base_i, t), 2);
+                                e.smem_store_f32(x_lds, c0, si, v, 1);
+                                continue;
+                            }
                             V v = trunc(rocke_b_vec_extract(b, accs_out[acc_i(mt, t, ct)], i));
                             e.smem_store(x_lds, c0, e.addi(base_i, t), v, 1);
                         }
@@ -1638,14 +1660,26 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                             V ct_ok = e.land(ck1, ck5);
                             ok = ok == NULL ? ct_ok : e.land(ok, ct_ok);
                         }
+                        auto emit_run = [&]() {
+                            if(TS)
+                            {
+                                V pr = e.smem_load_f32(x_lds, c0, e.muli(lds_i, 2), 2);
+                                rocke_b_global_atomic_add(
+                                    b, dW, idx, rocke_b_vec_extract(b, pr, 0), "monotonic");
+                                V idx1 = e.add(idx, c1);
+                                rocke_b_global_atomic_add(
+                                    b, dW, idx1, rocke_b_vec_extract(b, pr, 1), "monotonic");
+                                return;
+                            }
+                            atomic_add(idx, e.smem_load(x_lds, c0, lds_i, io, 2));
+                        };
                         if(ok != NULL)
                         {
-                            e.if_(ok,
-                                  [&]() { atomic_add(idx, e.smem_load(x_lds, c0, lds_i, io, 2)); });
+                            e.if_(ok, emit_run);
                         }
                         else
                         {
-                            atomic_add(idx, e.smem_load(x_lds, c0, lds_i, io, 2));
+                            emit_run();
                         }
                     }
                 }
@@ -1677,6 +1711,29 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                         V f1 = e.muli(C, T);
                         V f2 = e.mul(k_row, f1);
                         V flat0 = e.add(f2, ctap);
+                        if(TS)
+                        {
+                            /* One f32 atomic per tap (no pairing). */
+                            auto taps_add = [&]() {
+                                for(int t = 0; t < TPW; ++t)
+                                {
+                                    V at = t ? e.addi(flat0, t) : flat0;
+                                    V v = rocke_b_vec_extract(b, accs_out[acc_i(mt, t, ct)], i);
+                                    rocke_b_global_atomic_add(b, dW, at, v, "monotonic");
+                                }
+                            };
+                            if(CM)
+                            {
+                                V lk1 = e.lt(k, K);
+                                V lk2 = e.lt(c, C);
+                                e.if_(e.land(lk1, lk2), taps_add);
+                            }
+                            else
+                            {
+                                taps_add();
+                            }
+                            continue;
+                        }
                         std::vector<V> vals;
                         for(int t = 0; t < TPW; ++t)
                         {
@@ -1776,6 +1833,11 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                     {
                         rocke_b_buffer_store_f16(b, dw_rsrc, o, c0, out);
                     }
+                    continue;
+                }
+                if(TS)
+                {
+                    e.if_(ok, [&]() { rocke_b_global_atomic_add(b, dW, el, val, "monotonic"); });
                     continue;
                 }
                 e.if_(ok, [&]() {

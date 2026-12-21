@@ -250,8 +250,11 @@ extern "C" {
  *     nhw_floor, acc2, lds_acc, sflush, ndy, ndyw, q2t, sf_rot and sf_per at
  *     its end (after pp_sched), and rocke_implicit_gemm_conv_wgrad_spec_t
  *     gained ws_store at its end (after prefetch_global_regs), which changes
- *     their sizes. */
-#define ROCKE_ABI_VERSION 37
+ *     their sizes.
+ * 38: rocke_direct_nchw_wgrad_spec_t gained two_stage at its end (after
+ *     grouped), in its old tail padding: size unchanged, but an old caller
+ *     leaves that byte unset. */
+#define ROCKE_ABI_VERSION 38
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

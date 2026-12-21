@@ -663,6 +663,47 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->epilogue = "direct";
         spec->c_tail = true;
         break;
+    case 80: /* fp16 3x3 s1 p1 C256 K256 W65: two_stage + w_tail + waves_t 3 (lds epilogue, f32 slab). */
+        spec->problem = make_problem_full(1, 64, 65, 1, 256, 256, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->tile_m = 32;
+        spec->tile_c = 32;
+        spec->tile_h = 8;
+        spec->tile_w = 16;
+        spec->waves_m = 1;
+        spec->waves_c = 1;
+        spec->waves_t = 3;
+        spec->w_tail = true;
+        spec->two_stage = true;
+        break;
+    case 81: /* fp16 3x3 s2 p0 C252 K252 W64: two_stage + w_tail + c_mask + direct epilogue + waves_t 3. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 252, 252, 3, 3, 0, 2, "fp16", 1, 1, -1);
+        spec->tile_m = 32;
+        spec->tile_c = 16;
+        spec->tile_h = 8;
+        spec->tile_w = 16;
+        spec->waves_m = 1;
+        spec->waves_c = 1;
+        spec->waves_t = 3;
+        spec->epilogue = "direct";
+        spec->w_tail = true;
+        spec->c_mask = true;
+        spec->two_stage = true;
+        break;
+    case 82: /* bf16 3x3 s1 p1, two_stage (default lds epilogue). */
+        spec->problem = make_problem(3, 3, 1, 1, "bf16");
+        spec->two_stage = true;
+        break;
+    case 83: /* fp16 5x5 s1 p2, y_groups=5 + epilogue="direct" + two_stage. */
+        spec->problem = make_problem(5, 5, 1, 2, "fp16");
+        spec->y_groups = 5;
+        spec->epilogue = "direct";
+        spec->two_stage = true;
+        break;
+    case 84: /* rejected by both engines: two_stage with atomic=False. */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->atomic = false;
+        spec->two_stage = true;
+        break;
     default:
         return -1;
     }
