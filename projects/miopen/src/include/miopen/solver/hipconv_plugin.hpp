@@ -64,6 +64,9 @@ public:
                       void* out,
                       void* workspace,
                       hipStream_t stream) const;
+    /// hipconv's message for the calling thread's last failed call, such as a Launch that
+    /// returned a HIP error.
+    std::string LastError() const;
 
 private:
     HipConvPlugin() = default;
