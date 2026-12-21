@@ -5,6 +5,7 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/host/kernel_launch.hpp"
+#include "ck_tile/host/reference/reference_gemm.hpp"
 #include "ck_tile/host/reference/reference_permute.hpp"
 #include "ck_tile/host/tensor_shuffle_utils.hpp"
 #include "ck_tile/ops/elementwise/binary_elementwise_operation.hpp"
@@ -108,6 +109,31 @@ inline float run(const void* x,
 
     return launch_kernel(
         stream, make_kernel<1>(Gemm{}, Gemm::GridSize(m, n, 1), Gemm::BlockSize(), 0, args));
+}
+
+// Compare every bit of Y with a host FP32 GEMM of X and raw W (B[K,N]) followed by the same
+// bias add, ReLU and rounding. Prints the first mismatch.
+inline bool verify(const HostTensor<bf16_t>& x,
+                   const HostTensor<bf16_t>& w,
+                   const HostTensor<bf16_t>& bias,
+                   const HostTensor<bf16_t>& y)
+{
+    const auto m = y.get_length(0), n = y.get_length(1);
+    HostTensor<float> acc({m, n});
+    reference_gemm<bf16_t, bf16_t, float>(x, w, acc);
+    for(std::size_t i = 0; i < m; ++i)
+        for(std::size_t j = 0; j < n; ++j)
+        {
+            const auto expected =
+                float_to_bf16_rtn_raw(std::max(0.f, acc(i, j) + bf16_to_float(bias(j))));
+            if(bit_cast<uint16_t>(y(i, j)) != expected)
+            {
+                std::cerr << "Y[" << i << "," << j << "] expected " << bf16_to_float_raw(expected)
+                          << ", got " << bf16_to_float(y(i, j)) << '\n';
+                return false;
+            }
+        }
+    return true;
 }
 
 } // namespace gemm_bias_relu

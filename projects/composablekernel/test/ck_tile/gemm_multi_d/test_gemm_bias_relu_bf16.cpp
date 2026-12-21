@@ -5,6 +5,7 @@
 
 #include "ck_tile/host/device_memory.hpp"
 #include "ck_tile/host/device_prop.hpp"
+#include "ck_tile/host/fill.hpp"
 #include "example/ck_tile/19_gemm_multi_d/gemm_bias_relu.hpp"
 
 namespace {
@@ -63,6 +64,32 @@ void check_bias_relu(int m, int n, int k)
 TEST(GemmBiasRelu, SingleTile) { check_bias_relu(2, 8, 64); }
 
 TEST(GemmBiasRelu, PartialTiles) { check_bias_relu(131, 264, 136); }
+
+// check_bias_relu gives every column the same dot product and leaves interior K tiles zero.
+// Random integers also catch row, column and K-tile indexing errors; the FP32 sums stay exact.
+TEST(GemmBiasRelu, RandomIntegers)
+{
+    if(!is_raw_w_device())
+        GTEST_SKIP() << "Raw W requires gfx942 or gfx950";
+
+    constexpr int m = 131, n = 264, k = 136;
+    HostTensor<bf16_t> x({m, k}), w({k, n}, {1, k}), bias({n}), y({m, n});
+    FillUniformDistributionIntegerValue<bf16_t>{-5, 5, 123}(x);
+    FillUniformDistributionIntegerValue<bf16_t>{-5, 5, 456}(w);
+    for(int j = 0; j < n; ++j)
+        bias(j) = float_to_bf16((j % 31 - 15) * 0.25f);
+
+    DeviceMem dx(x), dw(w), db(bias), dy(y.get_element_space_size_in_bytes());
+    gemm_bias_relu::run(dx.GetDeviceBuffer(),
+                        dw.GetDeviceBuffer(),
+                        db.GetDeviceBuffer(),
+                        dy.GetDeviceBuffer(),
+                        m,
+                        n,
+                        k);
+    dy.FromDevice(y.data());
+    EXPECT_TRUE(gemm_bias_relu::verify(x, w, bias, y));
+}
 
 TEST(GemmBiasRelu, PackedLayoutReuseAndRounding)
 {

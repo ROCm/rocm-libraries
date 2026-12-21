@@ -5,7 +5,6 @@
 #include "ck_tile/host/arg_parser.hpp"
 #include "ck_tile/host/device_memory.hpp"
 #include "ck_tile/host/fill.hpp"
-#include "ck_tile/host/reference/reference_gemm.hpp"
 
 #include <chrono>
 #include <string_view>
@@ -90,20 +89,8 @@ int main(int argc, char* argv[])
         return 0;
 
     dy.FromDevice(y.data());
-    HostTensor<float> acc({m, n});
-    reference_gemm<bf16_t, bf16_t, float>(x, w, acc);
-    for(int i = 0; i < m; ++i)
-        for(int j = 0; j < n; ++j)
-        {
-            const auto expected =
-                float_to_bf16_rtn_raw(std::max(0.f, acc(i, j) + bf16_to_float(bias(j))));
-            if(bit_cast<uint16_t>(y(i, j)) != expected)
-            {
-                std::cerr << "Y[" << i << "," << j << "] expected " << bf16_to_float_raw(expected)
-                          << ", got " << bf16_to_float(y(i, j)) << '\n';
-                return 1;
-            }
-        }
+    if(!gemm_bias_relu::verify(x, w, bias, y))
+        return 1;
     std::cout << "All BF16 output bits match\n";
     return 0;
 }

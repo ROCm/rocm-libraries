@@ -216,10 +216,11 @@ GEMM followed by the same bias add, ReLU and rounding, and prints the mean time 
 (default 50, after `-warmup` 5) and TFLOP/s. `-v=0` skips the host check; timing is unchanged. GEMM
 timing excludes allocation, transfers and the one-time host shuffle, which is reported separately.
 
-The test checks a single tile (2 x 8 x 64), partial tiles (131 x 264 x 136), rounding ties, and
-that a non-zero D stride is rejected. On gfx950 it also runs the packed kernel (128 x 256 x 256):
-it checks the packed layout, reuses one packed buffer for two inputs, and checks cancellation and
-both rounding-tie directions. It also checks that unsupported packed shapes are rejected.
+The test checks rounding ties on a single tile (2 x 8 x 64) and on partial tiles (131 x 264 x 136),
+random integers on the same partial tiles, and that a non-zero D stride is rejected while stride 0
+passes. On gfx950 it also runs the packed kernel (128 x 256 x 256): it checks the packed layout,
+reuses one packed buffer for two inputs, and checks cancellation and both rounding-tie directions.
+It also checks that unsupported packed shapes are rejected.
 
 #### Limits
 
