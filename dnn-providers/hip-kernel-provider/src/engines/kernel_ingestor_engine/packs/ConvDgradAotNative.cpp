@@ -39,6 +39,7 @@
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
@@ -91,6 +92,10 @@ struct Engine
 {
     const dgrad::Target& target;
     std::string_view name;
+    /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW dX as a
+    /// 1x1 conv on C * H * W channels (conv_aot::fullWindowView): off until the engine's
+    /// own kernels have been checked on that view.
+    bool fullWindowView;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -104,6 +109,7 @@ struct Engine
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "hipkernel:Gfx950ConvDgradAot",
+                               true,
                                "hipkernel.gfx950_conv_dgrad_aot.graph_match",
                                "hipkernel.gfx950_conv_dgrad_aot.kernel_match",
                                "hipkernel.gfx950_conv_dgrad_aot.score",
@@ -115,6 +121,7 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                &gfx950ConvDgradAotKpackModuleCache};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
+                               false,
                                "hipkernel.gfx942_conv_dgrad_aot.graph_match",
                                "hipkernel.gfx942_conv_dgrad_aot.kernel_match",
                                "hipkernel.gfx942_conv_dgrad_aot.score",
@@ -126,6 +133,7 @@ constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                &gfx942ConvDgradAotKpackModuleCache};
 constexpr Engine GFX1250_ENGINE{dgrad::GFX1250,
                                 "hipkernel:Gfx1250ConvDgradAot",
+                                false,
                                 "hipkernel.gfx1250_conv_dgrad_aot.graph_match",
                                 "hipkernel.gfx1250_conv_dgrad_aot.kernel_match",
                                 "hipkernel.gfx1250_conv_dgrad_aot.score",
@@ -184,8 +192,8 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     const auto* w = (*tensors)[1];
     const auto* dx = (*tensors)[2];
     const auto dyLayout = packedLayout(dy);
-    const auto wLayout = packedLayout(w);
-    const auto dxLayout = packedLayout(dx);
+    auto wLayout = packedLayout(w);
+    auto dxLayout = packedLayout(dx);
     if(!dyLayout || !wLayout || !dxLayout)
     {
         return std::nullopt;
@@ -195,21 +203,54 @@ std::optional<MatchedProblem> matchProblem(const Engine& engine, const MatchCont
     const auto* dyDims = dy->dims();
     // hipDNN carries no groups attribute: a filter holding C / groups channels encodes it.
     // The layout checks above already made every extent positive.
-    const auto channelsPerGroup = wDims->Get(1);
+    auto channelsPerGroup = wDims->Get(1);
     if(dxDims->Get(1) % channelsPerGroup != 0)
     {
         return std::nullopt;
     }
     const auto groups = dxDims->Get(1) / channelsPerGroup;
+    // A filter covering the whole unpadded dX is a 1x1 conv on C * Hi * Wi channels (a view
+    // of the same bytes, no copy).
+    int64_t channels = dxDims->Get(1);
+    int64_t hi = dxDims->Get(2);
+    int64_t wi = dxDims->Get(3);
+    int64_t fy = wDims->Get(2);
+    int64_t fx = wDims->Get(3);
+    int64_t strideH = attributes.stride()->Get(0);
+    int64_t strideW = attributes.stride()->Get(1);
+    const auto view
+        = engine.fullWindowView
+              ? conv_aot::fullWindowView(channels,
+                                         hi,
+                                         wi,
+                                         channelsPerGroup,
+                                         fy,
+                                         fx,
+                                         attributes.pre_padding()->Get(0),
+                                         attributes.pre_padding()->Get(1),
+                                         attributes.dilation()->Get(0),
+                                         attributes.dilation()->Get(1),
+                                         conv_aot::hasPackedStrides(dx, conv_aot::Layout::NCHW),
+                                         conv_aot::hasPackedStrides(w, conv_aot::Layout::NCHW),
+                                         false)
+              : std::nullopt;
+    if(view)
+    {
+        channels = view->channels;
+        channelsPerGroup = view->channelsPerGroup;
+        hi = wi = fy = fx = 1;
+        strideH = strideW = 1;
+        wLayout = dxLayout = conv_aot::Layout::NHWC;
+    }
     const dgrad::Problem problem{dxDims->Get(0),
-                                 dxDims->Get(1),
+                                 channels,
                                  wDims->Get(0),
-                                 dxDims->Get(2),
-                                 dxDims->Get(3),
-                                 wDims->Get(2),
-                                 wDims->Get(3),
-                                 attributes.stride()->Get(0),
-                                 attributes.stride()->Get(1),
+                                 hi,
+                                 wi,
+                                 fy,
+                                 fx,
+                                 strideH,
+                                 strideW,
                                  attributes.pre_padding()->Get(0),
                                  attributes.pre_padding()->Get(1),
                                  attributes.dilation()->Get(0),
@@ -308,6 +349,19 @@ std::optional<dgrad::AotInstance> aotInstance(const KernelDefinition& kernel,
     if(kernel.source.kind != KernelSourceKind::KPACK)
     {
         return std::nullopt;
+    }
+    // A label-carried implicit-GEMM instance launches exactly as its base
+    // (conv_aot::isLabelCarried), which must be an implicit-GEMM instance.
+    if(conv_aot::isLabelCarried(kernel, conv_aot::DGRAD_LABEL_PREFIX))
+    {
+        const auto base = conv_aot::labelCarriedBase(kernel);
+        auto instance
+            = base ? dgrad::parseAotInstance(KernelMetadata{*base}, target) : std::nullopt;
+        if(!instance || instance->family != dgrad::KernelFamily::IMPLICIT_GEMM)
+        {
+            return std::nullopt;
+        }
+        return instance;
     }
     return dgrad::parseAotInstance(KernelMetadata{kernel}, target);
 }
@@ -809,6 +863,15 @@ public:
     {
         return _transposes;
     }
+    /// The inputs' transposes, the dX zero fill and the table as one launch, when merged.
+    const std::optional<conv_nchw::PreparedPrep>& prep() const
+    {
+        return _prep;
+    }
+    void setPrep(std::optional<conv_nchw::PreparedPrep> prep)
+    {
+        _prep = std::move(prep);
+    }
 
 private:
     Binding _binding;
@@ -821,6 +884,7 @@ private:
     bool _zeroDx;
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
+    std::optional<conv_nchw::PreparedPrep> _prep;
 };
 
 /// Implicit-GEMM kernel launches this plugin has made, over the process: one per batch
@@ -908,15 +972,33 @@ public:
         }
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, E.name, archiveOf(kernel), staged->staging);
-        return std::make_unique<PreparedConvDgrad>(matched->binding,
-                                                   matched->geometry.tensorBytes,
-                                                   std::move(steps),
-                                                   std::move(plan->workspaces),
-                                                   std::move(tableUpload),
-                                                   std::move(tables),
-                                                   plan->zeroDx,
-                                                   std::move(staged->staging),
-                                                   std::move(transposes));
+        // The input transposes, the dX zero fill and a one-chunk table as one launch; a
+        // longer table keeps its own launches.
+        std::vector<int32_t> tableWords;
+        if(tables.size() == 1 && tables.front().offset == 0)
+        {
+            const auto& chunk = tables.front();
+            tableWords.assign(chunk.chunk.words, chunk.chunk.words + chunk.words);
+        }
+        const int64_t zeroBytes = plan->zeroDx ? matched->geometry.tensorBytes[2] : 0;
+        auto prep = conv_nchw::preparePrep(
+            _loader, context, E.name, archiveOf(kernel), staged->staging, zeroBytes, tableWords);
+        if(!prep && !tableWords.empty())
+        {
+            prep = conv_nchw::preparePrep(
+                _loader, context, E.name, archiveOf(kernel), staged->staging, zeroBytes, {});
+        }
+        auto dgradPrepared = std::make_unique<PreparedConvDgrad>(matched->binding,
+                                                                 matched->geometry.tensorBytes,
+                                                                 std::move(steps),
+                                                                 std::move(plan->workspaces),
+                                                                 std::move(tableUpload),
+                                                                 std::move(tables),
+                                                                 plan->zeroDx,
+                                                                 std::move(staged->staging),
+                                                                 std::move(transposes));
+        dgradPrepared->setPrep(std::move(prep));
+        return dgradPrepared;
     }
 
     void launch(const Handle& handle,
@@ -1010,9 +1092,26 @@ public:
         };
         // Every step below goes on the launch stream, so the plan stays stream-ordered.
         const auto stream = handle.getStream();
-        // The NCHW inputs into their NHWC copies, ahead of every step that reads them.
-        conv_nchw::launchInputTransposes(dgradPrepared.transposes(), stream, tensors, workspace);
-        if(dgradPrepared.zeroDx())
+        // The NCHW inputs into their NHWC copies, ahead of every step that reads them; with
+        // the dX zero fill and the table in the same launch where they merged.
+        const auto& merged = dgradPrepared.prep();
+        const bool zeroMerged = merged && merged->plan.zeroTask >= 0;
+        const bool tableMerged = merged && merged->plan.tableTask >= 0;
+        if(merged)
+        {
+            conv_nchw::launchPrep(*merged,
+                                  stream,
+                                  tensors,
+                                  workspace,
+                                  zeroMerged ? operands[2] : nullptr,
+                                  tableMerged ? region(dgrad::Buffer::SUB_GEMM).first : nullptr);
+        }
+        else
+        {
+            conv_nchw::launchInputTransposes(
+                dgradPrepared.transposes(), stream, tensors, workspace);
+        }
+        if(dgradPrepared.zeroDx() && !zeroMerged)
         {
             // The records leave some dX rows or columns unwritten (a strided problem whose
             // filter misses a residue): _dx_fully_written.
@@ -1024,7 +1123,11 @@ public:
         // which the launch copies, so nothing here waits on the host and a graph captured
         // from this launch holds no reference to host memory.
         char* tables = nullptr;
-        if(const auto& chunks = dgradPrepared.tables(); !chunks.empty())
+        if(const auto& chunks = dgradPrepared.tables(); !chunks.empty() && tableMerged)
+        {
+            tables = region(dgrad::Buffer::SUB_GEMM).first;
+        }
+        else if(!chunks.empty())
         {
             tables = region(dgrad::Buffer::SUB_GEMM).first;
             const auto& upload = dgradPrepared.tableUpload()->kernelForStream(stream);
@@ -1112,13 +1215,38 @@ const ConvDgradDispatchHandler<E>& dispatchHandler()
     return s_handler;
 }
 
+/// The candidate filter: on the gfx950 engine, the cold-dominance refusal
+/// (conv_cold_refusal) for NHWC 3x3 stride-1 dilation-1 problems; every other serving
+/// instance is a candidate and the ranker chooses.
+template <const Engine& E>
+std::vector<bool> aotCandidateFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
+                                     const std::vector<const KernelDefinition*>& candidates)
+{
+    std::vector<bool> keep(candidates.size(), true);
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        if(const auto matched = matchedFromBound(E, context, bound))
+        {
+            const auto& p = matched->problem;
+            const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
+                              && matched->layouts[1] == conv_aot::Layout::NHWC
+                              && matched->layouts[2] == conv_aot::Layout::NHWC;
+            conv_cold_refusal::apply(nhwc && p.y == 3 && p.x == 3 && p.strideH == 1
+                                         && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1,
+                                     candidates,
+                                     keep);
+        }
+    }
+    return keep;
+}
+
 template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
-    // No CandidateFilterFn: the catalog is small, so every serving instance is a
-    // candidate and the ranker chooses.
     scope.add(std::string(E.graphMatcherSymbol), &graphMatches<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotKernelMatches<E>);
+    scope.add(std::string(E.kernelMatcherSymbol), &aotCandidateFilter<E>);
     scope.add(std::string(E.kernelMatcherSymbol), &aotPrepare<E>);
     scope.add(std::string(E.scoreSymbol), &aotScore<E>);
     scope.add(std::string(E.dispatchSymbol), &dispatchHandler<E>());

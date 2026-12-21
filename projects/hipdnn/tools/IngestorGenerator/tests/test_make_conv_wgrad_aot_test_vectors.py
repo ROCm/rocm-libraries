@@ -45,6 +45,8 @@ def test_the_vectors_hold_exactly_the_shipped_instances():
         kernel["kernel_source"]["spec"]["instance_id"]
         for path in _BUNDLE.glob("*.kdp.json")
         for kernel in json.loads(path.read_text())["kernelDescriptors"]
+        # The bundle's own HIP helpers (the NCHW transposes) are no rocKE instances.
+        if kernel["kernel_source"]["kind"] != "hip"
     }
     assert set(in_vectors) == shipped
 

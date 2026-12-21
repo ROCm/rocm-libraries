@@ -39,6 +39,7 @@
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx1250ConvFwdGeometry.hpp"
@@ -83,6 +84,10 @@ struct Engine
     /// Whether the engine launches direct_depthwise_win: its Toeplitz MFMA form is
     /// gfx950-only, so the gfx942 engine refuses a win kernel its packs might carry.
     bool windowedDepthwise;
+    /// Whether the engine plans a conv whose filter covers its whole unpadded NCHW input as
+    /// a 1x1 conv on C * H * W channels (conv_aot::fullWindowView): off until the engine's
+    /// own kernels have been checked on that view.
+    bool fullWindowView;
     std::string_view graphMatcherSymbol;
     std::string_view kernelMatcherSymbol;
     std::string_view scoreSymbol;
@@ -106,6 +111,7 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                64,
                                "hipkernel:Gfx950ConvFwdAot",
                                true,
+                               true,
                                "hipkernel.gfx950_conv_fwd_aot.graph_match",
                                "hipkernel.gfx950_conv_fwd_aot.kernel_match",
                                "hipkernel.gfx950_conv_fwd_aot.score",
@@ -119,6 +125,7 @@ constexpr Engine GFX950_ENGINE{"gfx950",
 constexpr Engine GFX942_ENGINE{"gfx942",
                                64,
                                "hipkernel:Gfx942ConvFwdAot",
+                               false,
                                false,
                                "hipkernel.gfx942_conv_fwd_aot.graph_match",
                                "hipkernel.gfx942_conv_fwd_aot.kernel_match",
@@ -134,6 +141,7 @@ constexpr Engine GFX942_ENGINE{"gfx942",
 constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 32,
                                 "hipkernel:Gfx1250ConvFwdAot",
+                                false,
                                 false,
                                 "hipkernel.gfx1250_conv_fwd_aot.graph_match",
                                 "hipkernel.gfx1250_conv_fwd_aot.kernel_match",
@@ -207,6 +215,9 @@ struct ConvLaunch
     /// partial sums; its workspaceBytes is the launch's whole workspace.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     conv_nchw::Staging staging = {};
+    /// The split-C fp32 partial slabs of the output at the start of the workspace, one per
+    /// split, that reduce folds; 0 without a split-C fold.
+    int64_t splitSlabs = 0;
 };
 
 using conv_aot::hasSpatialRankTwo;
@@ -300,8 +311,8 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     }
     // Each operand packed NHWC or NCHW (W as KYXC or KCYX), the latter through an NHWC
     // copy (conv_nchw).
-    const auto xLayout = packedLayout(x);
-    const auto wLayout = packedLayout(w);
+    auto xLayout = packedLayout(x);
+    auto wLayout = packedLayout(w);
     const auto yLayout = packedLayout(y);
     if(!xLayout || !wLayout || !yLayout)
     {
@@ -323,15 +334,44 @@ std::optional<MatchedProblem> matchProblem(const MatchContext& context)
     {
         return std::nullopt;
     }
+    // A filter covering the whole unpadded X is a 1x1 conv on C * H * W channels (a view of
+    // the same bytes, no copy).
+    int64_t channels = xDims->Get(1);
+    int64_t hi = xDims->Get(2);
+    int64_t wi = xDims->Get(3);
+    int64_t fy = wDims->Get(2);
+    int64_t fx = wDims->Get(3);
+    int64_t strideH = attributes.stride()->Get(0);
+    int64_t strideW = attributes.stride()->Get(1);
+    if(E.fullWindowView
+       && conv_aot::fullWindowView(channels,
+                                   hi,
+                                   wi,
+                                   channelsPerGroup,
+                                   fy,
+                                   fx,
+                                   attributes.pre_padding()->Get(0),
+                                   attributes.pre_padding()->Get(1),
+                                   attributes.dilation()->Get(0),
+                                   attributes.dilation()->Get(1),
+                                   conv_aot::hasPackedStrides(x, conv_aot::Layout::NCHW),
+                                   conv_aot::hasPackedStrides(w, conv_aot::Layout::NCHW),
+                                   true))
+    {
+        channels *= hi * wi;
+        hi = wi = fy = fx = 1;
+        strideH = strideW = 1;
+        xLayout = wLayout = conv_aot::Layout::NHWC;
+    }
     const conv::Problem problem{xDims->Get(0),
-                                xDims->Get(1),
+                                channels,
                                 wDims->Get(0),
-                                xDims->Get(2),
-                                xDims->Get(3),
-                                wDims->Get(2),
-                                wDims->Get(3),
-                                attributes.stride()->Get(0),
-                                attributes.stride()->Get(1),
+                                hi,
+                                wi,
+                                fy,
+                                fx,
+                                strideH,
+                                strideW,
                                 attributes.pre_padding()->Get(0),
                                 attributes.pre_padding()->Get(1),
                                 attributes.dilation()->Get(0),
@@ -764,6 +804,18 @@ bool isPrebuilt(const KernelDefinition& kernel)
 /// metadata.
 std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
 {
+    // A label-carried implicit-GEMM instance launches exactly as its base
+    // (conv_aot::isLabelCarried), which must be an implicit-GEMM instance.
+    if(conv_aot::isLabelCarried(kernel, conv_aot::FWD_LABEL_PREFIX))
+    {
+        const auto base = conv_aot::labelCarriedBase(kernel);
+        auto instance = base ? gfx950Instance(*base) : std::nullopt;
+        if(!instance || !std::holds_alternative<conv::AotInstance>(*instance))
+        {
+            return std::nullopt;
+        }
+        return instance;
+    }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
     {
@@ -1069,6 +1121,7 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
             convLaunch.reduce = conv::splitReduceLaunch(matched.problem, matched.geometry);
             convLaunch.workspaceBytes
                 = conv::splitWorkspaceBytes(matched.problem, matched.geometry, *direct);
+            convLaunch.splitSlabs = direct->splitC;
         }
         return convLaunch;
     }
@@ -1250,8 +1303,8 @@ double
 /// (conv_fwd_aot_runtime_candidates in convolution_forward.py is the same policy, for both
 /// targets.)
 template <const Engine& E>
-std::vector<bool> aotCandidateFilter(const MatchContext& context,
-                                     const BoundTokens& /*bound*/,
+std::vector<bool> widestVectorFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
                                      const std::vector<const KernelDefinition*>& candidates)
 {
     std::vector<bool> keep(candidates.size(), true);
@@ -1274,8 +1327,13 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         // keyed twice.
         // A merged instance records derived widths (0), so no width comparison applies
         // to it: like a direct one, it stays.
+        // A label-carried instance (instance_id = its rocKE label) stays a candidate and
+        // takes no part in the width selection, so the engine's own candidate set is
+        // exactly what it is without the label-carried catalog.
+        const bool labelCarried
+            = conv_aot::isLabelCarried(*candidates[i], conv_aot::FWD_LABEL_PREFIX);
         if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
-           gemm != nullptr && gemm->groupMerge == 1)
+           gemm != nullptr && gemm->groupMerge == 1 && !labelCarried)
         {
             implicitGemm.push_back(i);
             keys.push_back({*prepared.epilogue, gemm->vectorA, gemm->vectorB, gemm->vectorC});
@@ -1293,7 +1351,7 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         return keep;
     }
     // Every candidate was admitted by aotKernelMatches, so the graph matches.
-    const auto matched = matchProblem<E>(context);
+    const auto matched = matchedFromBound<E>(context, bound);
     if(!matched)
     {
         return keep;
@@ -1309,6 +1367,31 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
     for(size_t j = 0; j < implicitGemm.size(); ++j)
     {
         keep[implicitGemm[j]] = selected[j];
+    }
+    return keep;
+}
+
+/// The candidate filter: the widest-vector policy above, then, on the gfx950 engine, the
+/// cold-dominance refusal (conv_cold_refusal) for NHWC 3x3 stride-1 dilation-1 problems.
+template <const Engine& E>
+std::vector<bool> aotCandidateFilter(const MatchContext& context,
+                                     const BoundTokens& bound,
+                                     const std::vector<const KernelDefinition*>& candidates)
+{
+    auto keep = widestVectorFilter<E>(context, bound, candidates);
+    if constexpr(&E == &GFX950_ENGINE)
+    {
+        if(const auto matched = matchedFromBound<E>(context, bound))
+        {
+            const auto& p = matched->problem;
+            const bool nhwc = matched->layouts[0] == conv_aot::Layout::NHWC
+                              && matched->layouts[1] == conv_aot::Layout::NHWC
+                              && matched->layouts[2] == conv_aot::Layout::NHWC;
+            conv_cold_refusal::apply(nhwc && p.y == 3 && p.x == 3 && p.strideH == 1
+                                         && p.strideW == 1 && p.dilationH == 1 && p.dilationW == 1,
+                                     candidates,
+                                     keep);
+        }
     }
     return keep;
 }
@@ -1479,6 +1562,25 @@ public:
         _staging = std::move(staging);
         _transposes = std::move(transposes);
     }
+    /// The inputs' transposes as one launch, when merged.
+    const std::optional<conv_nchw::PreparedPrep>& prep() const
+    {
+        return _prep;
+    }
+    void setPrep(std::optional<conv_nchw::PreparedPrep> prep)
+    {
+        _prep = std::move(prep);
+    }
+    /// The split-C fold and the output transpose as one launch, when fused (the fold is
+    /// then not launched).
+    const std::optional<conv_nchw::PreparedTail>& tail() const
+    {
+        return _tail;
+    }
+    void setTail(std::optional<conv_nchw::PreparedTail> tail)
+    {
+        _tail = std::move(tail);
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -1492,6 +1594,8 @@ private:
     std::array<int64_t, 3> _wholeBytes{};
     conv_nchw::Staging _staging;
     std::vector<conv_nchw::PreparedTranspose> _transposes;
+    std::optional<conv_nchw::PreparedPrep> _prep;
+    std::optional<conv_nchw::PreparedTail> _tail;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1596,7 +1700,50 @@ public:
             launch->staging,
             conv_nchw::prepareTransposes(
                 _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging));
+        // NHWC kernels on NCHW operands: X and W transposed in one launch, when the bundle
+        // ships the merged prep kernel; a split-C fold and the output transpose in another,
+        // when it ships the fused tail.
+        prepared->setPrep(conv_nchw::preparePrep(
+            _loader, context, E.name, conv_nchw::archiveOf(kernel), launch->staging, 0, {}));
+        prepared->setTail(prepareFoldTail(*matched, *launch, kernel, context));
         return prepared;
+    }
+
+    /// The ConvNchwTail launch replacing a split-C fold and the transpose of an NCHW
+    /// output, when @p launch has such a fold over fp32 slabs at the start of the
+    /// workspace; nullopt otherwise.
+    std::optional<conv_nchw::PreparedTail> prepareFoldTail(const MatchedProblem& matched,
+                                                           const ConvLaunch& launch,
+                                                           const KernelDefinition& kernel,
+                                                           const MatchContext& context) const
+    {
+        if(!launch.reduce || !launch.batchChunks.empty())
+        {
+            return std::nullopt;
+        }
+        const auto* output = launch.staging.find(2);
+        if(output == nullptr || output->input)
+        {
+            return std::nullopt;
+        }
+        const auto& t = output->transpose;
+        const int64_t elems = t.batch * t.rows * t.cols;
+        const int64_t slabs = launch.splitSlabs;
+        if(elems < 1 || slabs < 1 || slabs * elems * 4 > launch.workspaceBytes)
+        {
+            return std::nullopt;
+        }
+        return conv_nchw::prepareTail(_loader,
+                                      context,
+                                      E.name,
+                                      conv_nchw::archiveOf(kernel),
+                                      launch.staging,
+                                      {slabs,
+                                       elems,
+                                       std::numeric_limits<int32_t>::max(),
+                                       0,
+                                       t.rows * t.cols,
+                                       matched.dtype != data_objects::DataType::HALF});
     }
 
     void launch(const Handle& handle,
@@ -1665,8 +1812,22 @@ public:
         // The kernels address the NHWC copies of NCHW operands: the inputs are transposed
         // into them first and the output out of its copy last, all on the launch stream.
         const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
-        conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
-        launchConv(convPrepared, stream, operands, workspace);
+        if(const auto& merged = convPrepared.prep())
+        {
+            conv_nchw::launchPrep(*merged, stream, tensors, workspace, nullptr, nullptr);
+        }
+        else
+        {
+            conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
+        }
+        const auto& tail = convPrepared.tail();
+        launchConv(convPrepared, stream, operands, workspace, tail.has_value());
+        if(tail)
+        {
+            // The fold and cast of the partial sums, stored straight into the NCHW Y.
+            conv_nchw::launchTail(*tail, stream, workspace, tensors);
+            return;
+        }
         conv_nchw::launchOutputTransposes(convPrepared.transposes(), stream, tensors, workspace);
     }
 
@@ -1682,7 +1843,8 @@ private:
     static void launchConv(const PreparedConvFwd& convPrepared,
                            hipStream_t stream,
                            const std::array<void*, 3>& operands,
-                           void* workspace)
+                           void* workspace,
+                           bool skipFold = false)
     {
         if(!convPrepared.batchChunks().empty())
         {
@@ -1732,6 +1894,10 @@ private:
                          {operands[0], operands[1], workspace},
                          {bytes[0], bytes[1], workspaceBytes},
                          convPrepared.kernargs());
+        if(skipFold)
+        {
+            return;
+        }
         launchConvKernel(*reduce,
                          stream,
                          {workspace, operands[1], operands[2]},

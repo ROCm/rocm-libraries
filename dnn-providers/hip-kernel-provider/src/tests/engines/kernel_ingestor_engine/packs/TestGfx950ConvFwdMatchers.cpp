@@ -152,6 +152,28 @@ TEST(TestGfx950ConvFwdAotKernelMatcher, OneInstanceServesEveryShapeItsCapabiliti
     }
 }
 
+// A label-carried implicit-GEMM instance (instance_id a rocKE label, block_q a catalog
+// ordinal >= 1) launches exactly as its base instance; without an ordinal it is refused.
+TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceServesAsItsBase)
+{
+    ConvShape shape;
+    shape.groups = 1;
+    shape.c = 12;
+    shape.k = 18;
+    const GraphFixture fixture(buildGraph(convSpec(shape)), gfx950Properties());
+    for(const AotWidths widths : {AotWidths{4, 4, 2}, AotWidths{8, 8, 2}})
+    {
+        const auto base = aotKernel(widths);
+        auto label = base;
+        label.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+        label.metadata["block_q"] = int64_t{3};
+        EXPECT_EQ(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label),
+                  matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
+        label.metadata["block_q"] = int64_t{0};
+        EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label));
+    }
+}
+
 TEST(TestGfx950ConvFwdAotKernelMatcher, BakedWidthsMustDivideThePerGroupChannelRuns)
 {
     // A and B run along C / groups, D along K / groups.
@@ -808,6 +830,45 @@ TEST(TestGfx950ConvFwdAotGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLay
     padded.tensors[0].strides = {7168, 224, 16, 1};
     const GraphFixture fixture(buildGraph(padded), gfx950Properties());
     EXPECT_FALSE(matchesGraph(GFX950_CONV_FWD_AOT, fixture.context()));
+}
+
+// A filter covering its whole unpadded NCHW input is the same bytes as a 1x1 conv on
+// C * H * W channels: gfx950 plans that view (NHWC layouts, so no transposes); gfx942,
+// whose kernels have not been checked on it, plans the conv as given.
+TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    auto shape = denseShape(32, 64, 7, 7);
+    shape.y = shape.x = 7;
+    shape.pH = shape.pW = 0;
+    const auto spec = withNchw(convSpec(shape), {true, true, true});
+    const auto valuesOf = [&](const PackSymbols& pack, const char* arch, const char* token) {
+        const GraphFixture fixture(buildGraph(spec), deviceProperties(arch));
+        const auto bound = matchesGraph(pack, fixture.context());
+        EXPECT_TRUE(bound) << arch;
+        return bound ? std::get<std::vector<int64_t>>(bound->at(token)) : std::vector<int64_t>{};
+    };
+    const auto viewed = valuesOf(GFX950_CONV_FWD_AOT, "gfx950", "_gfx950_conv_fwd.problem");
+    ASSERT_EQ(viewed.size(), 21U);
+    // n, c, k, hi, wi, y, x, strides, pads, dilations, groups.
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
+              (std::vector<int64_t>{2, int64_t{32} * 49, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    // X and W read as NHWC; Y (1x1 image) is NHWC either way.
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
+              (std::vector<int64_t>{0, 0, 0}));
+    const auto given = valuesOf(GFX942_FWD.pack, "gfx942", "_gfx942_conv_fwd.problem");
+    ASSERT_EQ(given.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
+              (std::vector<int64_t>{2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}));
+    EXPECT_EQ(given[18], 1);
+    // Padding, or a filter smaller than the image, is no full window.
+    auto padded = shape;
+    padded.pH = padded.pW = 1;
+    padded.h = padded.w = 5;
+    const GraphFixture fixture(buildGraph(withNchw(convSpec(padded), {true, true, true})),
+                               deviceProperties("gfx950"));
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    EXPECT_EQ(std::get<std::vector<int64_t>>(bound->at("_gfx950_conv_fwd.problem"))[4], 32);
 }
 
 // An NCHW operand runs through an NHWC copy in the caller's workspace, each copy aligned

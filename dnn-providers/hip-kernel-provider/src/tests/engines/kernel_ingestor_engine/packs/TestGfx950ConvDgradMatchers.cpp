@@ -196,6 +196,41 @@ TEST(TestGfx950ConvDgradGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLayo
     }
 }
 
+// A filter covering its whole unpadded NCHW dX is the same bytes as a 1x1 conv on
+// C * H * W channels: the problem is that view, every operand NHWC. A grouped conv keeps
+// its own problem (no grouped kernel serves the view).
+TEST(TestGfx950ConvDgradGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
+{
+    DgradShape shape;
+    shape.c = 16;
+    shape.k = 64;
+    shape.h = shape.w = shape.y = shape.x = 5;
+    shape.pH = shape.pW = 0;
+    const auto matchOf = [&](const DgradShape& s) {
+        auto spec = graphSpec(s);
+        for(auto& tensor : spec.tensors)
+        {
+            const auto& dims = tensor.dims;
+            tensor.strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
+        }
+        const GraphFixture fixture(buildGraph(spec), gfx950Properties());
+        const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+        EXPECT_TRUE(bound) << s;
+        return bound ? std::get<std::vector<int64_t>>(bound->at(std::string(PROBLEM_TOKEN)))
+                     : std::vector<int64_t>(21, 0);
+    };
+    const auto viewed = matchOf(shape);
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 3, viewed.begin() + 17)),
+              (std::vector<int64_t>{2, int64_t{16} * 25, 64, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}));
+    EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
+              (std::vector<int64_t>{0, 0, 0}));
+    auto grouped = shape;
+    grouped.groups = 2;
+    const auto given = matchOf(grouped);
+    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
+              (std::vector<int64_t>{2, 16, 64, 5, 5, 5, 5, 1, 1, 0, 0, 1, 1, 2}));
+}
+
 // The matcher reads the 1.3.0 alignment field (the UED's sdk_version claims it): a declared
 // alignment that is a multiple of 16 bytes is served, as the 8-byte one is refused below.
 TEST(TestGfx950ConvDgradGraphMatcher, AcceptsAlignmentsThatAreMultiplesOf16Bytes)
@@ -417,6 +452,36 @@ TEST(TestGfx950ConvDgradKernelMatcher, EachFamilyServesItsOwnProblemsInItsOwnDty
         EXPECT_FALSE(matchesShape(mfmaShape(), kernels[i])) << kernels[i].name;
         EXPECT_FALSE(matchesShape(dense, kernels[i])) << kernels[i].name;
     }
+}
+
+TEST(TestGfx950ConvDgradKernelMatcher, ALabelCarriedInstanceServesAsItsImplicitGemmBase)
+{
+    // instance_id names a rocKE label (conv_aot::isLabelCarried) and block_q its catalog
+    // ordinal: the instance launches as its base, which must be an implicit-GEMM one.
+    const auto labelled = [](KernelDefinition kernel, int64_t ordinal) {
+        kernel.metadata["instance_id"] = std::string("dgrad-implicit_gemm-test-label");
+        kernel.metadata["block_q"] = ordinal;
+        return kernel;
+    };
+    const auto implicit = kernelOf(implicitEntry());
+    const auto depthwise = kernelOf(depthwiseEntry(3, 1));
+    auto kernels = std::vector<KernelDefinition>{
+        implicit, labelled(implicit, 3), labelled(implicit, 0), depthwise, labelled(depthwise, 3)};
+    for(const auto* helper : helperEntries())
+    {
+        kernels.push_back(kernelOf(*helper));
+    }
+    prepare(kernels);
+    const DgradShape dense;
+    EXPECT_TRUE(matchesShape(dense, kernels[0]));
+    EXPECT_TRUE(matchesShape(dense, kernels[1]));
+    EXPECT_EQ(matchesShape(groupedShape(16, 8), kernels[1]),
+              matchesShape(groupedShape(16, 8), kernels[0]));
+    // No catalog ordinal: not a label-carried instance of any base.
+    EXPECT_FALSE(matchesShape(dense, kernels[2]));
+    // A direct base is refused: only implicit-GEMM instances are label-carried.
+    EXPECT_TRUE(matchesShape(depthwiseShape(), kernels[3]));
+    EXPECT_FALSE(matchesShape(depthwiseShape(), kernels[4]));
 }
 
 TEST(TestGfx950ConvDgradKernelMatcher, AnMfmaInstanceNeedsItsHelpersInItsOwnPack)
