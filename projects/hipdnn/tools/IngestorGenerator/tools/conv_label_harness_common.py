@@ -104,7 +104,7 @@ def perturbations(problem):
 
 def synthetic_problems(identity):
     """Small problems with ``identity``'s baked caps: batches, channels, groups, extents
-    on and off the kernels' divisibility rules (W % 8, C % 8, C % ck, Wo % 2, ...)."""
+    on and off the kernels' divisibility rules (W % 8, C % 8, C % ck, K % 8, ...)."""
     kh, kw = identity.filter_h, identity.filter_w
     s, ph, pw = identity.stride_h, identity.pad_h, identity.pad_w
     dh, dw = identity.dilation_h, identity.dilation_w
@@ -123,8 +123,12 @@ def synthetic_problems(identity):
                             if identity.cpg
                             else (1, 3, 8, 24, 64, 80, 256)
                         ):
+                            # 24 and 68: K % 8 but not % 16, and K % 4 but not % 8
+                            # (the small-C patch kernels' K % 8 / quad K % 16 rules).
                             for kpg in (
-                                (identity.kpg,) if identity.kpg else (3, 16, 64, 96)
+                                (identity.kpg,)
+                                if identity.kpg
+                                else (3, 16, 24, 64, 68, 96)
                             ):
                                 shapes.append((g * cpg, g * kpg, g))
                 for c, k, g in shapes:

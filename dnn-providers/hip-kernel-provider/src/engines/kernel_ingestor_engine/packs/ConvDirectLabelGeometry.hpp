@@ -90,6 +90,10 @@ struct Instance
     int64_t outH = 4;
     int64_t outW = 32;
     int64_t tilesPerBlock = 1;
+    /// smallc patch: the stride == filter stem kernel, whose 8-channel (quad: 16) output
+    /// stores need K % 8 (quad: K % 16).
+    bool patch = false;
+    bool quad = false;
     // smallk (FwdSmallkMfmaSpec; outH / outW shared, defaults 16 / 16)
     int64_t waves = 4;
     // rowstream (FwdRowstreamMfmaSpec)
@@ -162,10 +166,16 @@ inline std::optional<Instance> parseInstance(std::string_view text)
         r.integer("out_h", s.outH);
         r.integer("out_w", s.outW);
         r.integer("tiles_per_block", s.tilesPerBlock);
+        bool nt = false;
+        r.flag("patch", s.patch);
+        r.flag("quad", s.quad);
+        r.flag("nt", nt);
         r.compileOnly("prefetch");
-        r.compileOnly("patch");
-        r.compileOnly("nt");
-        r.compileOnly("quad");
+        // nt / quad are patch-mode fields (fwd_smallc_mfma_reason).
+        if(!s.patch && (s.quad || nt))
+        {
+            return std::nullopt;
+        }
     }
     else if(s.label.direction == "fwd" && a == "direct_fwd_smallk_mfma")
     {
@@ -541,8 +551,9 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     case Family::SMALLC:
     {
         // fwd_smallc_mfma_reason: groups 1 (baked caps: square, undilated, one padding);
-        // K % 4.
-        if(p.groups != 1 || p.kpg % 4 != 0)
+        // K % 4, and a patch kernel's K % 8 (quad: K % 16); its other rules read only the
+        // baked caps and the spec.
+        if(p.groups != 1 || p.kpg % (s.patch ? (s.quad ? 16 : 8) : 4) != 0)
         {
             return std::nullopt;
         }
