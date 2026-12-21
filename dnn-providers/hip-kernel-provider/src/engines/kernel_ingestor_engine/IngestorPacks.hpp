@@ -43,18 +43,26 @@ struct IngestorPack
 /// Every pack this provider ships. **Adding an engine edits this table.**
 const std::vector<IngestorPack>& ingestorPacks();
 
-/// One function per pack, one per file: each pack's matchers, scorer, and dispatch handler
-/// are internal to its native file, reachable only through the registry, so there's no
-/// per-pack header.
+/// Each pack registers its matchers, scorer and dispatch handler from its native file,
+/// so they need no per-pack header.
 
 /// @see packs/PointwiseNative.cpp
 void registerPointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetPointwiseModuleCache();
 
 void registerStandalonePointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void registerHipMlopsPreluSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetStandalonePointwiseModuleCache();
 void registerStandalonePointwiseV2Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetStandalonePointwiseV2ModuleCache();
+
+/// @see packs/HipGfx1250SdpaNative.cpp, which serves both engines
+void registerGfx1250SdpaSplitKvSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx1250SdpaSplitKvModuleCache();
+void registerGfx1250SdpaGroupedBwdSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx1250SdpaGroupedBwdModuleCache();
+void registerGfx1250BwdPitchCopySymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx1250BwdPitchCopyModuleCache();
 
 /// @see packs/hip_mlops/HipMlopsNative.cpp, which serves the nine HIP MLOps engines, one per
 /// primary operation
@@ -115,6 +123,15 @@ void resetFlydslSdpaRdnaDecodeModuleCache();
 /// @see packs/FlydslSdpaAiwNative.cpp
 void registerFlydslSdpaAiwSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetFlydslSdpaAiwModuleCache();
+
+/// @see packs/FlydslSdpaGfx1250Native.cpp
+void registerFlydslSdpaGfx1250Symbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetFlydslSdpaGfx1250ModuleCache();
+
+/// @see packs/FlydslSdpaGfx1250PrefillNative.cpp
+void registerFlydslSdpaGfx1250PrefillSymbols(
+    hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetFlydslSdpaGfx1250PrefillModuleCache();
 
 /// @see packs/FlydslSdpaCdnaNative.cpp
 void registerFlydslSdpaCdnaSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
@@ -352,6 +369,24 @@ constexpr std::array<EngineOrderRule, sizeof...(Rules)> engineOrderRuleTable(Rul
     return {rules...};
 }
 
+inline constexpr std::string_view FLYDSL_SDPA_GFX1250_ENGINE_NAME = "hipkernel:flydsl_sdpa_gfx1250";
+inline constexpr std::string_view FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_gfx1250_prefill";
+inline constexpr std::string_view FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_rdna_decode";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_decode";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_direct";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_selective";
+inline constexpr std::string_view FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME
+    = "hipkernel:flydsl_sdpa_bwd_split";
+inline constexpr std::string_view GFX1250_SDPA_SPLIT_KV_ENGINE_NAME
+    = "hipkernel:gfx1250_sdpa_split_kv";
+inline constexpr std::string_view GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME
+    = "hipkernel:gfx1250_sdpa_grouped_bwd";
+
 #ifdef HIPDNN_ENGINE_JITKC
 /// The engine name jitkc's rmsnorm descriptor declares (src/engines/jitkc/norm/rmsnorm).
 inline constexpr std::string_view JITKC_RMSNORM_ENGINE_NAME = "jitkc:rmsnorm";
@@ -364,7 +399,20 @@ inline constexpr auto ENGINE_ORDER_RULES = engineOrderRuleTable(
 #endif
     EngineOrderRule{GFX942_ATTENTION_DENSE_ENGINE_NAME, GFX942_ATTENTION_UNIFIED_2D_ENGINE_NAME},
     EngineOrderRule{FLYDSL_RMSNORM_ENGINE_NAME, RMS_NORM_FWD_ENGINE_NAME},
-    EngineOrderRule{FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME});
+    EngineOrderRule{FLYDSL_RMSNORM_BWD_ENGINE_NAME, RMS_NORM_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME, FLYDSL_SDPA_GFX1250_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_RDNA_DECODE_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_GFX1250_PREFILL_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_GFX1250_ENGINE_NAME, GFX1250_SDPA_SPLIT_KV_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME, FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DECODE_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_DIRECT_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_SELECTIVE_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME},
+    EngineOrderRule{FLYDSL_SDPA_BWD_SPLIT_ENGINE_NAME, GFX1250_SDPA_GROUPED_BWD_ENGINE_NAME});
 
 /// @see packs/Gfx1151WmmaAttentionNative.cpp, which serves both engines
 void registerGfx1151WmmaAttentionSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);

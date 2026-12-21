@@ -274,7 +274,8 @@ TEST(TestIngestorDescriptors, HeuristicDescriptorDefaultsToStaticOrder)
                                       f12,
                                       f13,
                                       f14,
-                                      f15]
+                                      f15,
+                                      f16]
             = EngineDescriptor{};
     }
     {

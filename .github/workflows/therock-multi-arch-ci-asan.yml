@@ -5,9 +5,11 @@
 #
 # Opt-in host-asan presubmit and on-demand ASAN builds, run through TheRock's
 # multi_arch_ci_asan.yml. A pull request runs only with the `ci:host-asan`
-# label. It builds host-asan for gfx90a, and `ci:gfx90a` also runs the tests.
-# A `ci:gfx<family>` label adds another family. workflow_dispatch defaults to
-# host-asan; pick `build_variant: asan` for full ASAN.
+# label. It builds host-asan for gfx90a and tests it, with no `ci:gfx90a`
+# label needed (linux_test_amdgpu_families, ROCm/TheRock#10683). A
+# `ci:gfx<family>` label builds that family without testing it.
+# workflow_dispatch defaults to host-asan; pick `build_variant: asan` for full
+# ASAN.
 #
 # For scheduled nightly runs, see therock-multi-arch-ci-asan-nightly.yml.
 
@@ -67,7 +69,7 @@ jobs:
       actions: read
       id-token: write
     # Keep this ref and `ref:` below on the same TheRock commit.
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@e382f077ad3a24068b0eb18a0062f22176b5bfa9 # 2026-12-15
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@fc68693a10796fb8709664bff12932b028955c48 # 2026-12-19
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # Must be a quoted string.
@@ -75,12 +77,16 @@ jobs:
       # Without this label the run is skipped.
       pull_request_opt_in_label: "ci:host-asan"
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
+      # Pull requests test gfx90a, so it needs no ci:gfx90a label. Every other
+      # family builds without tests. Empty otherwise, so a dispatch keeps the
+      # families it builds.
+      linux_test_amdgpu_families: ${{ github.event_name == 'pull_request' && 'gfx90a' || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (github.event_name == 'workflow_dispatch' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: e382f077ad3a24068b0eb18a0062f22176b5bfa9 # 2026-12-15
+      ref: fc68693a10796fb8709664bff12932b028955c48 # 2026-12-19
       # Lets TheRock find the changed files and skip docs-only changes.
       external_repo: >-
         {
