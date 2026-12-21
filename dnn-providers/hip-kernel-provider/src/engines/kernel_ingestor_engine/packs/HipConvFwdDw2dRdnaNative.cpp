@@ -45,7 +45,7 @@
  *        matching, scoring, dispatch, and the function that registers them.
  *
  * The engine serves a graph of exactly one depthwise 2-D (or 1-D) conv-forward node
- * (groups == C >= 2, K a multiple of C) on the gfx11 and gfx12 RDNA targets, packed NC[H]W or
+ * (groups == C >= 2, K a multiple of C) on the supported RDNA targets, packed NC[H]W or
  * N[H]WC, FLOAT / HALF / BFLOAT16, any stride, dilation and padding. Its specialized kernel
  * (kernels/ConvFwdDepthwise2d.cpp) takes NCHW with K == C and compiles the filter, padding,
  * stride and dilation in; the bundle carries it for the shapes in UNDILATED_SHAPES and
