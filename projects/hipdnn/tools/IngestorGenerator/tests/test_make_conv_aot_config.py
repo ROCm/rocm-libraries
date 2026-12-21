@@ -66,6 +66,18 @@ _BUNDLES = {
 }
 #: The architecture of each bundle's engine.
 _BUNDLE_ARCH = {"product": "gfx950", "seed": "gfx950", "gfx942": "gfx942"}
+#: Per bundle, the native NCHW packs (make_conv_nchw_native_kdp.py) committed beside
+#: it, as ``<slug>_nchw_native_<suffix>.kdp.json``. Stated here, not read from the
+#: bundle under test, so a dropped or stray native pack fails.
+_NATIVE_NCHW_PACKS = {
+    "product": [
+        f"{kind}{dtype}"
+        for kind in ("", "dw_", "kcyx_", "kcyx_split_c_")
+        for dtype in ("bf16", "fp16")
+    ],
+    "seed": [],
+    "gfx942": ["fp16", "split_c_fp16"],
+}
 #: Per bundle, whether its engine ships a trained ranker: its UED binds the model after
 #: the native scorer and its heuristics/ (DVC-tracked as heuristics.dvc) sits beside
 #: the KDPs. Stated here, not read from the bundle under test, so a regenerated bundle
@@ -213,6 +225,7 @@ def test_shipped_bundle_is_its_catalog_with_instance_derived_ids(bundle):
 def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
     engine, folder, specs, sharding = bundle
     slug = tool.engine_slug(engine)
+    name = next(n for n, bundled in _BUNDLES.items() if bundled[1] == folder)
     # heuristics/ holds the UHD pipeline's trained ranking models, not descriptors;
     # the DVC pointers and their .gitignore are not descriptors either.
     kdps = _kdps(folder)
@@ -260,11 +273,13 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         + dispatches
         + transposes
         # The native NCHW packs (make_conv_nchw_native_kdp.py) are committed beside them.
-        + [path.name for path in folder.glob("*_nchw_native*.kdp.json")]
+        + [
+            f"{slug}_nchw_native_{suffix}.kdp.json"
+            for suffix in _NATIVE_NCHW_PACKS[name]
+        ]
     )
     # Beside the descriptors: the DVC-tracked KDPs, and the trained ranker of an engine
     # that ships one (heuristics.dvc).
-    name = next(n for n, bundled in _BUNDLES.items() if bundled[1] == folder)
     folders = {path.name for path in folder.iterdir() if path.is_dir()}
     ranker = (folder / "heuristics.dvc").is_file() or "heuristics" in folders
     assert ranker == _SHIPS_A_RANKER[name], name

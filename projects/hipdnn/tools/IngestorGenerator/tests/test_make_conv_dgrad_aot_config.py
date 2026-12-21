@@ -80,6 +80,23 @@ _IMPLICIT_PER_DTYPE = {"gfx942": 128, "gfx950": 141, "gfx1250": 25}
 #: Per engine, whether it has the MFMA pipelines, whose instances launch
 #: weight-transform helpers of their own shard.
 _MFMA_HELPERS = {"gfx942": True, "gfx950": True, "gfx1250": False}
+#: Per engine, the native NCHW packs (make_conv_nchw_native_kdp.py) committed beside
+#: its bundle, as ``<slug>_nchw_native_<suffix>.kdp.json``, and whether the split-C
+#: dispatch their split-C pack launches through (``<slug>_nchw_split_c.udd.json``)
+#: ships with them. Stated here, not read from the bundle under test, so a dropped or
+#: stray native pack fails.
+_NATIVE_NCHW_PACKS = {
+    "gfx942": (["fp16", "split_c_fp16"], True),
+    "gfx950": (
+        [
+            f"{kind}{dtype}"
+            for kind in ("", "kcyx_", "kcyx_split_c_")
+            for dtype in ("bf16", "fp16")
+        ],
+        True,
+    ),
+    "gfx1250": ([], False),
+}
 #: Per engine, the fingerprint (tools/catalog_fingerprint.py) of the catalog its shipped
 #: ranker was trained on, every shard's kernels together; None for an engine that ships
 #: no ranker. A recorded fingerprint means its UED binds the model after the native
@@ -320,8 +337,15 @@ def test_the_shipped_bundle_is_sharded_below_the_hosting_size_limit(arch, specs)
         )
         # The native NCHW packs (make_conv_nchw_native_kdp.py) are committed beside them,
         # with the split-C dispatch their split-C pack launches through.
-        + [path.name for path in folder.glob("*_nchw_native*.kdp.json")]
-        + [path.name for path in folder.glob("*_nchw_split_c.udd.json")]
+        + [
+            f"{slug(arch)}_nchw_native_{suffix}.kdp.json"
+            for suffix in _NATIVE_NCHW_PACKS[arch][0]
+        ]
+        + (
+            [f"{slug(arch)}_nchw_split_c.udd.json"]
+            if _NATIVE_NCHW_PACKS[arch][1]
+            else []
+        )
     )
     matcher = json.loads((folder / "kernel_dtype_matches_graph.umd.json").read_text())
     top_level = [path for path in folder.iterdir() if path.is_file()]
