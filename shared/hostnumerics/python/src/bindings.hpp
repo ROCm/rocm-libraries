@@ -16,4 +16,5 @@ void registerCoreBindings(nanobind::module_& module);
 void registerIndexRangeBindings(nanobind::module_& module);
 nanobind::class_<Tensor> registerTensorBindings(nanobind::module_& module);
 void registerMxBindings(nanobind::module_& module);
+void registerBlockDequantizationBindings(nanobind::module_& module);
 }  // namespace roc::hostnumerics::python_bindings
