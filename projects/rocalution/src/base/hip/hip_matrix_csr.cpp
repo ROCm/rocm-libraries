@@ -1000,13 +1000,13 @@ namespace rocalution
             size_t size   = 0;
             char*  buffer = NULL;
 
-            // Determine maximum
+            // The permuted row lengths start after the leading zero used by the scan.
             PtrType* d_max = NULL;
             allocate_hip(1, &d_max);
             CHECK_HIP_STATUS(
                 rocprim::reduce(buffer,
                                 size,
-                                d_nnzPerm,
+                                d_nnzPerm + 1,
                                 d_max,
                                 0,
                                 this->nrow_,
@@ -1018,7 +1018,7 @@ namespace rocalution
             CHECK_HIP_STATUS(
                 rocprim::reduce(buffer,
                                 size,
-                                d_nnzPerm,
+                                d_nnzPerm + 1,
                                 d_max,
                                 0,
                                 this->nrow_,
