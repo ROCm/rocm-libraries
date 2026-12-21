@@ -47,6 +47,23 @@ There are 2 template parameters for this kernel template.
 ## codegen
 To speed up compile time, we instantiate the kernels into separate file. In this way we can benefit from parallel building from CMake/Make system. This is achieved by `generate.py` script. Besides, you can look into this script to learn how to instantiate a kernel instance step by step, which is described in `FMHA_FWD_KERNEL_BODY` variable.
 
+### Scheduled gfx115 forward pipeline
+
+`qr_gfx115_sched` (`BlockFmhaPipelineQRKSVSGfx115Sched`) is a hand-scheduled Wave32 WMMA forward
+pipeline for `gfx115` targets (`gfx1150`/`gfx1151`/`gfx1152`/`gfx1153`). It covers native
+FP16 and BF16 `D256/V256` (`BM=64`, `BN=64`, 8 warps `4M x 2D`, `16 KiB` unioned XOR-swizzled LDS,
+`occupancy 6`) and `D512/V512` (`BM=128`, `BN=64`, 16 warps `8M x 2D`, `64 KiB` unioned LDS,
+`occupancy 1`) with row-major V, batch and group modes, no-mask / causal / sliding-window masks,
+and optional LSE. Both geometries split the head dimension across warp pairs (`wd in {0, 1}`),
+stream Q from L0 cache (zero scratch spills), exchange partial QK scores via 128-bit LDS accesses,
+use LDS-only barriers, overlap K/V global prefetch, and explicitly interleave `ds_read` and
+`v_wmma_f32_16x16x16` via `sched_group_barrier`.
+
+The generated `gfx115` dispatcher tries `qr_gfx115_sched` first when inputs are 16-byte aligned
+(pointers, row strides, head strides, and batch strides) with no bias, dropout, logits soft cap,
+quantization scale, or attention sinks (`sink_ptr == nullptr` and `sink_size == 0`), falling back
+to the generic `qr` / `qr_hpad` instances for `D256` otherwise.
+
 ### Basic TDM forward feature coverage
 
 On gfx125, FP16/BF16 `qr_tdm` supports logits soft cap, dropout, group-mode
