@@ -1646,6 +1646,106 @@ namespace TensileLite
         return padded;
     }
 
+    // DRAM channel interleave per target: consecutive `interleaveBytes` go to consecutive channels,
+    // and the alias period of kStaggerAliasBytes is interleave x channels, so a row stride that is a
+    // multiple of it puts the same K column of every row on one channel.
+    // gfx1151 (measured): the slowdown of aliased strides drops in steps at row strides that are odd
+    // multiples of 1024, 512 and 256 B, and with stagger mapping 0 the time falls as the start
+    // offsets reach 1, 2, 4 and 8 distinct 256 B blocks, at any fixed number of offsets: 8 channels
+    // x 256 B. `maxTiles` is fitted, see staggerByMTileCoversMoreChannels.
+    struct StaggerChannelModel
+    {
+        size_t interleaveBytes;
+        size_t maxTiles;
+    };
+    static const std::unordered_map<AMDGPU::Processor, StaggerChannelModel> kStaggerChannelModel
+        = {{AMDGPU::Processor::gfx1151, {256, 255}}};
+
+    // StaggerU as the kernel applies it: halved until `StaggerU << shift` fits the unroll-loop
+    // count. `loops` is the lower bound of the kernel's count (it ignores the tail-loop iteration),
+    // so the result can be one halving below the kernel's.
+    static size_t effectiveStaggerU(size_t staggerU, size_t shift, size_t loops)
+    {
+        while(staggerU > 1 && (staggerU << shift) > loops)
+            staggerU >>= 1;
+        return staggerU;
+    }
+
+    // Channels reached by `offsets` distinct K start offsets spaced `stepBytes` apart, when every
+    // row of the operand maps to the same channel. Workgroups at the same offset share a channel.
+    static size_t
+        channelsCovered(size_t offsets, size_t stepBytes, size_t interleaveBytes, size_t channels)
+    {
+        std::vector<bool> seen(channels, false);
+        size_t            covered = 0;
+        for(size_t i = 0; i < offsets && covered < channels; ++i)
+        {
+            const size_t c = (i * stepBytes / interleaveBytes) % channels;
+            covered += seen[c] ? 0 : 1;
+            seen[c] = true;
+        }
+        return covered;
+    }
+
+    // True if a bf16/fp16 TN GEMM whose weight (A) rows alias should take its stagger offset from
+    // the M tile index (mapping 0) instead of the tuned N tile index (mapping 1). Workgroups that
+    // start at the same K offset read the same channel at the same time, so the offsets must
+    // reach the channels; mapping 1 yields min(StaggerU, N tiles) offsets (StaggerU is a power of
+    // two, the kernel uses the tile index modulo StaggerU), few when N is small. Switch when
+    // mapping 0 reaches more channels and mapping 1 has at most half as many offsets as there are
+    // channels and reaches at most half of them.
+    // Never for a K split (`gsu` > 1): a round-robin split advances the read by GSU x DepthU, so the
+    // offsets are not `step` apart, and the tile limit below was fitted on unsplit launches only.
+    // gfx1151 data (all bf16/fp16 target shapes, minimal strides; every solution they select spaces
+    // the offsets 256 B apart): mapping 0 is slower whenever it reaches no more channels (e.g.
+    // 64x64x8192 with a 64x16 tile: 1 M tile, 4 N tiles) and, for most shapes, when mapping 1
+    // already reaches more than half. The gain shrinks and the loss grows with the tile count:
+    // below 256 tiles no measured shape is slower than 0.97x; at 256 (64 x 4) one of 13 is, so the
+    // limit is 255. Fewer L2 hits and more DRAM reads under mapping 0 were measured on the shapes
+    // where it loses; that this is the cost that grows with the tile count is a hypothesis.
+    static bool staggerByMTileCoversMoreChannels(ContractionProblemGemm const& problem,
+                                                 SizeMapping const&            sizeMapping,
+                                                 size_t                        staggerU,
+                                                 size_t                        shift,
+                                                 size_t                        gsu,
+                                                 size_t                        aliasBytes,
+                                                 StaggerChannelModel const&    model)
+    {
+        if(sizeMapping.isPersistent() || gsu > 1 || !problem.transA() || problem.transB()
+           || problem.batchSize(0) != 1)
+            return false;
+        for(auto const* t : {&problem.a(), &problem.b()})
+            if(t->dataType() != rocisa::DataType::Half
+               && t->dataType() != rocisa::DataType::BFloat16)
+                return false;
+        auto const& weight = problem.a();
+        if(weight.dimensions() < 2 || !ldAliasesChannels(weight.strides()[1], weight, aliasBytes))
+            return false;
+        const size_t mt0 = sizeMapping.macroTile.x;
+        const size_t mt1 = sizeMapping.macroTile.y;
+        const size_t du  = sizeMapping.depthU;
+        if(mt0 == 0 || mt1 == 0 || du == 0)
+            return false;
+        const size_t mTiles = (problem.freeSizeA(0) + mt0 - 1) / mt0;
+        const size_t nTiles = (problem.freeSizeB(0) + mt1 - 1) / mt1;
+        if(mTiles * nTiles > model.maxTiles)
+            return false;
+        const size_t loops = problem.boundSize(0) / du;
+        // The kernel turns the stagger off for such short loops.
+        if(sizeMapping.PrefetchGlobalRead >= 3
+           && loops + 1 <= size_t(sizeMapping.PrefetchGlobalRead))
+            return false;
+        const size_t su       = effectiveStaggerU(staggerU, shift, loops);
+        const size_t channels = aliasBytes / model.interleaveBytes;
+        // Half and BFloat16 only (checked above): the element size is exactly 2 bytes.
+        const size_t step = (size_t{1} << shift) * du * 2;
+        const size_t offN = std::min(su, nTiles);
+        const size_t byN  = channelsCovered(offN, step, model.interleaveBytes, channels);
+        const size_t byM
+            = channelsCovered(std::min(su, mTiles), step, model.interleaveBytes, channels);
+        return byM > byN && 2 * byN <= channels && 2 * offN <= channels;
+    }
+
     std::tuple<size_t, size_t, size_t> ContractionSolution::calculateAutoStaggerU(
         Problem const& problem, Hardware const* hardware, uint32_t skgrid, int32_t autoWGM) const
     {
@@ -1734,6 +1834,25 @@ namespace TensileLite
                 defaultStaggerUMapping     = StaggerUMapping::WG0;
                 defaultStaggerU            = 0;
                 defaultStaggerUStrideShift = 0;
+            }
+            // A fixed StaggerU or stride shift (env override) replaces the values the rule
+            // judges, so the tuned mapping stays.
+            else if(auto model = kStaggerChannelModel.find(pAMDGPU->processor);
+                    aliasBytes != kStaggerAliasBytes.end() && model != kStaggerChannelModel.end()
+                    && pAMDGPU->fixedStaggerU == std::numeric_limits<size_t>::max()
+                    && pAMDGPU->fixedStaggerUStrideShift == std::numeric_limits<size_t>::max()
+                    && defaultStaggerUMapping == StaggerUMapping::WG1 && defaultStaggerU != 0
+                    && staggerByMTileCoversMoreChannels(problem,
+                                                        sizeMapping,
+                                                        defaultStaggerU,
+                                                        defaultStaggerUStrideShift,
+                                                        problem.getParams().gsu() > 0
+                                                            ? problem.getParams().gsu()
+                                                            : calculateAutoGSU(problem, hardware),
+                                                        aliasBytes->second,
+                                                        model->second))
+            {
+                defaultStaggerUMapping = StaggerUMapping::WG0;
             }
         }
 
