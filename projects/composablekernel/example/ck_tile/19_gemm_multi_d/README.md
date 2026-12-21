@@ -2,6 +2,13 @@
 
 This example demonstrates GEMM with multiple D tensors (multi-output GEMM) using the CK Tile programming model. This is useful for fused operations where the GEMM output is combined with multiple side inputs (e.g., bias, residual, or other elementwise sources).
 
+For BF16 GEMM with column bias and ReLU, choose the example for your device:
+
+| Device | Executable | Raw weight path | Guide |
+|---|---|---|---|
+| gfx942 / gfx950 | `tile_example_gemm_bias_relu` | Wave64 MFMA, CompV3, CShuffle | [Fusion and optional gfx950 prepacking](#bf16-gemm-with-column-bias-and-relu-gfx942-gfx950) |
+| gfx1250 | `tile_example_gemm_bias_relu_gfx1250` | Wave32 WMMA, two LDS slots, TDM | [Follow a tile from input to output](README_gfx1250.md) |
+
 ---
 
 ## Algorithm and Math
@@ -88,14 +95,12 @@ bias add and the ReLU run in the epilogue; one policy argument of `CShuffleEpilo
 run on the FP32 accumulators, before the LDS shuffle:
 
 ```cpp
-template <typename Shape, typename GemmPipeline>
-using BiasReluKernel = GemmKernelMultiD<GemmSpatiallyLocalTilePartitioner<Shape, 8, 9>,
-                                        GemmPipeline,
-                                        CShuffleEpilogue<Problem<Shape>, CShuffleRowBroadcast>>;
+// Inside BiasReluPolicy<Gfx9>:
+using Epilogue = CShuffleEpilogue<Problem<Shape, Traits>, CShuffleRowBroadcast>;
 ```
 
-`gemm_bias_relu::Kernel` (raw W, the default of `run`) and `gemm_bias_relu::PackedKernel` are its two
-instantiations.
+`gemm_bias_relu::Kernel` instantiates `BiasReluKernel<Gfx9>` for raw W. The optional
+`PackedKernel` pairs the same epilogue policy with a weight preshuffle pipeline.
 
 | Per 128 x 128 output tile (one workgroup) | `CShuffleEpilogue<Problem>` | `CShuffleEpilogue<Problem, CShuffleRowBroadcast>` |
 |---|---|---|
@@ -231,7 +236,7 @@ both rounding-tie directions. It also checks that unsupported packed shapes are 
 | Exactly one D, row-major, with row stride 0; row-major `Y` | `static_assert`; the stride in `IsSupportedArgument` |
 | No epilogue scales (`scale_m`, `scale_n`) | `static_assert` when both are passed |
 | `X`, `W` and `Y` are each smaller than 2 GiB (fewer than 2^30 BF16 elements) | `IsSupportedArgument` |
-| Example and test built for gfx942 and gfx950 only | CMake creates both targets only for these archs |
+| MFMA example and test: gfx942 and gfx950 only | CMake filters their targets to gfx942/gfx950; gfx1250 has [separate targets](README_gfx1250.md) |
 
 `gemm_bias_relu::run` throws `std::invalid_argument` for any rejected argument set.
 

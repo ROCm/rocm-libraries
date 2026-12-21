@@ -14,12 +14,8 @@
 namespace gemm_bias_relu {
 
 using namespace ck_tile;
-using Row       = tensor_layout::gemm::RowMajor;
-using Col       = tensor_layout::gemm::ColumnMajor;
-using RawShape  = TileGemmShape<sequence<128, 128, 64>, sequence<2, 2, 1>, sequence<32, 32, 16>>;
-using RawTraits = TileGemmUniversalTraits<true, true, true, false, Row, Col, Row>;
-using Pipeline  = GemmPipelineAgBgCrCompV3<
-     UniversalGemmPipelineProblem<bf16_t, bf16_t, float, RawShape, RawTraits>>;
+using Row         = tensor_layout::gemm::RowMajor;
+using Col         = tensor_layout::gemm::ColumnMajor;
 using PackedShape = TileGemmShape<sequence<64, 128, 64>, sequence<1, 4, 1>, sequence<16, 16, 32>>;
 using PackedTraits =
     TileGemmUniversalTraits<false, false, false, true, Row, Col, Row, false, false, false, 1, true>;
@@ -31,9 +27,8 @@ using PackedPipeline = WeightPreshufflePipelineAGmemBGmemCRegV2<
                                  PackedTraits,
                                  GemmPipelineScheduler::Default>>;
 
-static_assert(RawTraits::TransposeC == PackedTraits::TransposeC);
 using AddRelu = element_wise::Compose<element_wise::Add, element_wise::Relu, true>;
-template <typename Shape>
+template <typename Shape, typename Traits, typename Op = AddRelu, bool DoubleBuffer = false>
 using Problem = CShuffleEpilogueProblem<bf16_t,
                                         bf16_t,
                                         tuple<bf16_t>,
@@ -41,7 +36,7 @@ using Problem = CShuffleEpilogueProblem<bf16_t,
                                         bf16_t,
                                         tuple<Row>,
                                         Row,
-                                        AddRelu,
+                                        Op,
                                         Shape::kM,
                                         Shape::kN,
                                         Shape::BlockWarps::at(number<0>{}),
@@ -49,13 +44,48 @@ using Problem = CShuffleEpilogueProblem<bf16_t,
                                         Shape::WarpTile::at(number<0>{}),
                                         Shape::WarpTile::at(number<1>{}),
                                         Shape::WarpTile::at(number<2>{}),
-                                        RawTraits::TransposeC>;
-template <typename Shape, typename GemmPipeline>
-using BiasReluKernel = GemmKernelMultiD<GemmSpatiallyLocalTilePartitioner<Shape, 8, 9>,
-                                        GemmPipeline,
-                                        CShuffleEpilogue<Problem<Shape>, CShuffleRowBroadcast>>;
-using Kernel         = BiasReluKernel<RawShape, Pipeline>;
-using PackedKernel   = BiasReluKernel<PackedShape, PackedPipeline>;
+                                        Traits::TransposeC,
+                                        1,
+                                        false,
+                                        1,
+                                        1,
+                                        DoubleBuffer>;
+
+template <typename Arch>
+struct BiasReluPolicy;
+
+struct Gfx9
+{
+};
+
+template <>
+struct BiasReluPolicy<Gfx9>
+{
+    using Shape    = TileGemmShape<sequence<128, 128, 64>, sequence<2, 2, 1>, sequence<32, 32, 16>>;
+    using Traits   = TileGemmUniversalTraits<true, true, true, false, Row, Col, Row>;
+    using Pipeline = GemmPipelineAgBgCrCompV3<
+        UniversalGemmPipelineProblem<bf16_t, bf16_t, float, Shape, Traits>>;
+    using Epilogue = CShuffleEpilogue<Problem<Shape, Traits>, CShuffleRowBroadcast>;
+    static constexpr bool SupportsPrepack = true;
+
+    static bool IsSupportedDevice()
+    {
+        const auto name = get_device_name();
+        return name == "gfx942" || name == "gfx950";
+    }
+};
+
+template <typename Arch>
+using BiasReluKernel =
+    GemmKernelMultiD<GemmSpatiallyLocalTilePartitioner<typename BiasReluPolicy<Arch>::Shape, 8, 9>,
+                     typename BiasReluPolicy<Arch>::Pipeline,
+                     typename BiasReluPolicy<Arch>::Epilogue>;
+
+using Kernel = BiasReluKernel<Gfx9>;
+using PackedKernel =
+    GemmKernelMultiD<GemmSpatiallyLocalTilePartitioner<PackedShape, 8, 9>,
+                     PackedPipeline,
+                     CShuffleEpilogue<Problem<PackedShape, PackedTraits>, CShuffleRowBroadcast>>;
 
 struct WeightLayout
 {
@@ -82,6 +112,13 @@ inline bool is_supported(const typename Gemm::UniversalGemmKernel::KernelArgs& a
 {
     if(args.M <= 0 || args.N <= 0 || args.K <= 0)
         return false;
+    // TDM clips partial tiles in hardware. Keep the example's vector and buffer limits
+    // even when the underlying TDM store can address larger output tensors.
+    if constexpr(Gemm::kIsTdmPipeline)
+    {
+        if(args.N % 8 || args.K % 8 || static_cast<std::size_t>(args.M) * args.N >= (1u << 30))
+            return false;
+    }
     if constexpr(std::is_same_v<Gemm, PackedKernel>)
     {
         if(args.M % PackedShape::kM || args.N % PackedShape::kN || args.K % PackedShape::kK ||

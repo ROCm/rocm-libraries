@@ -19,3 +19,12 @@ if(BIAS_RELU_TARGETS)
     target_compile_definitions(tile_example_gemm_bias_relu PRIVATE
         CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT=CK_TILE_FLOAT_TO_BFLOAT16_STANDARD)
 endif()
+
+# Keep TDM instantiations out of the gfx942/gfx950 executable, including in multi-arch builds.
+if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
+    set_source_files_properties(gemm_bias_relu_gfx1250.cpp PROPERTIES LANGUAGE HIP)
+    add_executable(tile_example_gemm_bias_relu_gfx1250 gemm_bias_relu_gfx1250.cpp)
+    set_property(TARGET tile_example_gemm_bias_relu_gfx1250 PROPERTY HIP_ARCHITECTURES gfx1250)
+    target_compile_definitions(tile_example_gemm_bias_relu_gfx1250 PRIVATE
+        CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT=CK_TILE_FLOAT_TO_BFLOAT16_STANDARD)
+endif()
