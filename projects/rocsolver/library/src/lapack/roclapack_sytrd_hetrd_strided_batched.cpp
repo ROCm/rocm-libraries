@@ -83,7 +83,7 @@ try
     // use smaller batch_count but more sweeps
     // if n is large to reduce temporary storage
     // -----------------------------------------------------------------
-    I constexpr MEDIUM_BATCH_COUNT = 8 * 1024;
+    I constexpr MEDIUM_BATCH_COUNT = 6 * 1024;
     I const max_batch_count = (n > xxTRD_xxTD2_SWITCHSIZE) ? MEDIUM_BATCH_COUNT : MAX_BATCH_COUNT;
     I const nsweep = ceildiv(batch_count_arg, max_batch_count);
     I const bid_inc = (nsweep == 0) ? 0 : ceildiv(batch_count_arg, nsweep);
