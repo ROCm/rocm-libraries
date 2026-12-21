@@ -686,13 +686,8 @@ namespace TensileLite
         bool const pointerArrayBatch
             = problem.batchMode() == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY;
 
-        auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
-            = calculateAutoWGM(problem, hardware, launch.grid);
-        auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
-            = calculateAutoStaggerU(problem, hardware, launch.grid, autoWGM);
         uint32_t autoGsuVal = calculateAutoGSU(problem, hardware);
         uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsuVal;
-        AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, hardware);
 
         {
             int idx = 0;
@@ -1260,6 +1255,13 @@ namespace TensileLite
 
         if constexpr(insertKernelArgs)
             if(!internalArgsSupport.useUniversalArgs)
+            {
+                // generateSingleCall already packed these for the universal layout.
+                auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
+                    = calculateAutoWGM(problem, hardware, launch.grid);
+                auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
+                    = calculateAutoStaggerU(problem, hardware, launch.grid, autoWGM);
+                AdaptiveGemmNTAB ntab = calculateAdaptiveGemmNTAB(problem, hardware);
                 kernelArgs<T_Debug, true>(0,
                                           (uint32_t)KERNELARGTYPE::NORMAL,
                                           args,
@@ -1275,9 +1277,10 @@ namespace TensileLite
                                           autoStaggerUStrideShift,
                                           autoGsuVal,
                                           ntab);
+            }
 
-	// NOTE: an assumption here is A & B must be both MX data types or non-MX data types.
-	//       Mixing is not supported.
+        // NOTE: an assumption here is A & B must be both MX data types or non-MX data types.
+        //       Mixing is not supported.
         if(!problemType.useScaleAB.empty())
         {
             args.template append<void const*>("scaleA", inputs.scaleA);
@@ -1646,7 +1649,9 @@ namespace TensileLite
     std::tuple<size_t, size_t, size_t> ContractionSolution::calculateAutoStaggerU(
         Problem const& problem, Hardware const* hardware, uint32_t skgrid, int32_t autoWGM) const
     {
-        if(usesStreamKSpatialCluster())
+        // Uniform order disables the entire stagger group regardless of WGM. Return
+        // before runtime overrides and never put these zeros in the prediction cache.
+        if(problem.getParams().uniformSummationOrder() != 0 || usesStreamKSpatialCluster())
             return std::make_tuple(size_t{0}, size_t{0}, size_t{0});
         // Hardware
         AMDGPU const*         pAMDGPU   = dynamic_cast<AMDGPU const*>(hardware);
@@ -1739,22 +1744,6 @@ namespace TensileLite
             defaultStaggerU = pAMDGPU->fixedStaggerU;
         if(pAMDGPU->fixedStaggerUStrideShift != std::numeric_limits<size_t>::max())
             defaultStaggerUStrideShift = pAMDGPU->fixedStaggerUStrideShift;
-
-        // Uniform summation order runs only with StaggerU off: mapping,
-        // stagger and stride shift are all forced to 0 (this includes
-        // StaggerUMapping=1, which previously was allowed).
-        //
-        // The placement of this clamp is load-bearing. It must sit AFTER the
-        // TENSILE_FIXED_STAGGERU* overrides directly above, or an env override
-        // could reintroduce a stagger, and BELOW the staggerUParamsCache write,
-        // so the cache keeps holding the real origami prediction rather than
-        // this mode's zeros for concurrent callers who did not request it.
-        if(problem.getParams().uniformSummationOrder() != 0)
-        {
-            defaultStaggerUMapping     = 0;
-            defaultStaggerU            = 0;
-            defaultStaggerUStrideShift = 0;
-        }
 
         assert(defaultStaggerUMapping <= StaggerUMapping::InPhase);
         // StaggerU should be power of 2 and less than 65: [0, 2, 4, 8, 16, 32, 64]
