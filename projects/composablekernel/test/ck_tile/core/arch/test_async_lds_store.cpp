@@ -3,7 +3,8 @@
 
 // Round trip global -> LDS -> global through the gfx1250 b128 async LDS copies:
 // amd_async_global_load_to_lds (asm path) and amd_async_global_store_from_lds_b128, each with the
-// default and the nontemporal cache policy, ordered by s_wait_asynccnt_pinned.
+// default and the nontemporal cache policy, ordered by s_wait_asynccnt_hw after the loads and
+// amd_async_global_store_from_lds_wait after the stores.
 
 #include <cstdint>
 #include <cstring>
@@ -30,14 +31,16 @@ struct AsyncLdsRoundTripKernel
 {
     static constexpr int kBlockSize = kWaveSize;
 
-    CK_TILE_DEVICE void operator()(const int32_t* __restrict__ src, int32_t* __restrict__ dst) const
+    CK_TILE_DEVICE void operator()(const int32_t* __restrict__ src,
+                                   int32_t* __restrict__ dst,
+                                   uint32_t* __restrict__ lane0_lds_addr) const
     {
 #if defined(__gfx125__)
         constexpr auto Coherence = Nontemporal
                                        ? ck_tile::amd_buffer_coherence_enum::NT
                                        : ck_tile::amd_buffer_coherence_enum::coherence_default;
         // lds is the only LDS allocation, so lane 0 copies from LDS address 0 (the case a cast
-        // through a generic pointer gets wrong).
+        // through a generic pointer gets wrong). Lane 0 reports its address for the host to check.
         __shared__ int32_t lds[2 * kHalf];
         const int lane = threadIdx.x;
 
@@ -45,17 +48,20 @@ struct AsyncLdsRoundTripKernel
             lds + lane * 4, src, lane * 4, true);
         ck_tile::amd_async_global_load_to_lds<int32_t, 4, kHalf, true, Coherence>(
             lds + lane * 4, src, kHalf + lane * 4, true);
-        ck_tile::s_wait_asynccnt_pinned<0>();
+        ck_tile::s_wait_asynccnt_hw<0>();
 
         const uint32_t lds_addr =
             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lds + lane * 4));
+        if(lane == 0)
+            *lane0_lds_addr = lds_addr;
         ck_tile::amd_async_global_store_from_lds_b128<0, Coherence>(dst + lane * 4, lds_addr);
         ck_tile::amd_async_global_store_from_lds_b128<kHalf * sizeof(int32_t), Coherence>(
             dst + lane * 4, lds_addr);
-        ck_tile::s_wait_asynccnt_pinned<0>();
+        ck_tile::amd_async_global_store_from_lds_wait();
 #else
         ck_tile::ignore = src;
         ck_tile::ignore = dst;
+        ck_tile::ignore = lane0_lds_addr;
 #endif
     }
 };
@@ -73,8 +79,10 @@ void run_round_trip()
 
     ck_tile::DeviceMem d_src(h_src.size() * sizeof(int32_t));
     ck_tile::DeviceMem d_dst(h_dst.size() * sizeof(int32_t));
+    ck_tile::DeviceMem d_lane0_lds_addr(sizeof(uint32_t));
     d_src.ToDevice(h_src.data());
     d_dst.SetBytePattern(0xFF);
+    d_lane0_lds_addr.SetBytePattern(0xFF);
 
     using Kernel = AsyncLdsRoundTripKernel<Nontemporal>;
     ck_tile::launch_and_check(
@@ -84,10 +92,15 @@ void run_round_trip()
                              dim3(Kernel::kBlockSize),
                              0,
                              static_cast<const int32_t*>(d_src.GetDeviceBuffer()),
-                             static_cast<int32_t*>(d_dst.GetDeviceBuffer())));
+                             static_cast<int32_t*>(d_dst.GetDeviceBuffer()),
+                             static_cast<uint32_t*>(d_lane0_lds_addr.GetDeviceBuffer())));
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     d_dst.FromDevice(h_dst.data());
+    uint32_t lane0_lds_addr = 0xFFFFFFFFu;
+    d_lane0_lds_addr.FromDevice(&lane0_lds_addr);
 
+    // Without LDS address 0 on lane 0 the round trip no longer covers that case.
+    EXPECT_EQ(lane0_lds_addr, 0u);
     EXPECT_EQ(std::memcmp(h_dst.data(), h_src.data(), h_src.size() * sizeof(int32_t)), 0);
 }
 
@@ -95,4 +108,6 @@ void run_round_trip()
 
 TEST(AsyncLdsRoundTrip, B128_Default) { run_round_trip<false>(); }
 
+// Smoke test: the nontemporal hint changes only the cache policy, so this checks that the NT forms
+// copy the data correctly; it cannot tell whether the hint is encoded.
 TEST(AsyncLdsRoundTrip, B128_Nontemporal) { run_round_trip<true>(); }
