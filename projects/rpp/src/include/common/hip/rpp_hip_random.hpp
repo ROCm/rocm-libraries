@@ -91,6 +91,18 @@ __device__ __forceinline__ uint rpp_hip_rng_xorwow_u32(T* xorwowState) {
     return xorwowState->x[4] + xorwowState->counter;  // return x[4] + counter
 }
 
+// Murmur3 finalizer. The Box-Muller below reads the top bits of the u32, which barely change
+// between threads whose seeds differ only in their low bits, so the first draws are nearly equal.
+__device__ __forceinline__ uint rpp_hip_rng_mix_u32(uint x) {
+    x ^= x >> 16;
+    x *= 0x85EBCA6B;
+    x ^= x >> 13;
+    x *= 0xC2B2AE35;
+    x ^= x >> 16;
+
+    return x;
+}
+
 template <typename T>
 __device__ __forceinline__ float rpp_hip_rng_xorwow_f32(T* xorwowState) {
     // Update xorwow state
@@ -120,8 +132,8 @@ __device__ __forceinline__ void rpp_hip_rng_8_xorwow_f32(T* xorwowState,
 __device__ __forceinline__ float rpp_hip_rng_1_gaussian_f32(RpptXorwowStateBoxMuller* xorwowState) {
     if (xorwowState->boxMullerFlag == 0) {
         float2 result_f2;
-        uint x = rpp_hip_rng_xorwow_u32(xorwowState);
-        uint y = rpp_hip_rng_xorwow_u32(xorwowState);
+        uint x = rpp_hip_rng_mix_u32(rpp_hip_rng_xorwow_u32(xorwowState));
+        uint y = rpp_hip_rng_mix_u32(rpp_hip_rng_xorwow_u32(xorwowState));
         float u = x * RPP_2POW32_INV + RPP_2POW32_INV_DIV_2;
         float v = y * RPP_2POW32_INV_MUL_2PI + RPP_2POW32_INV_MUL_2PI_DIV_2;
         float s = 1 / rpp_hip_math_inverse_sqrt1(-2.0f * __logf(u));
@@ -138,8 +150,8 @@ __device__ __forceinline__ float rpp_hip_rng_1_gaussian_f32(RpptXorwowStateBoxMu
 __device__ __forceinline__ float2
 rpp_hip_rng_2_gaussian_f32(RpptXorwowStateBoxMuller* xorwowState) {
     float2 result_f2;
-    uint x = rpp_hip_rng_xorwow_u32(xorwowState);
-    uint y = rpp_hip_rng_xorwow_u32(xorwowState);
+    uint x = rpp_hip_rng_mix_u32(rpp_hip_rng_xorwow_u32(xorwowState));
+    uint y = rpp_hip_rng_mix_u32(rpp_hip_rng_xorwow_u32(xorwowState));
     float u = x * RPP_2POW32_INV + RPP_2POW32_INV_DIV_2;
     float v = y * RPP_2POW32_INV_MUL_2PI + RPP_2POW32_INV_MUL_2PI_DIV_2;
     float s = 1 / rpp_hip_math_inverse_sqrt1(-2.0f * __logf(u));
