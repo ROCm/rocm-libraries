@@ -1,5 +1,5 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
-// SPDX-License-Identifier:  MIT
+// SPDX-License-Identifier: MIT
 
 #pragma once
 
@@ -7,12 +7,12 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
 #include <vector>
 
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 
+#include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradGeometry.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::gfx942_conv_wgrad_numerics_refusal
@@ -35,15 +35,15 @@ struct Entry
 
 inline const std::unordered_map<std::string, std::unordered_set<std::string>>& refused()
 {
-    static const auto table = [] {
+    static const auto s_table = [] {
         // The table is a generated list of string pairs.
         // NOLINTNEXTLINE(modernize-avoid-c-arrays)
-        static const Entry entries[] = {
+        static const Entry s_entries[] = {
 #include "engines/kernel_ingestor_engine/packs/Gfx942ConvWgradNumericsRefusalIds.inc"
             {nullptr, nullptr}, // end (keeps an empty table well-formed)
         };
         std::unordered_map<std::string, std::unordered_set<std::string>> t;
-        for(const auto& e : entries)
+        for(const auto& e : s_entries)
         {
             if(e.problem != nullptr)
             {
@@ -52,7 +52,7 @@ inline const std::unordered_map<std::string, std::unordered_set<std::string>>& r
         }
         return t;
     }();
-    return table;
+    return s_table;
 }
 
 /// The table key of @p p: "n,c,k,hi,wi,y,x,strideH,strideW,padH,padW,dilationH,dilationW,
@@ -86,31 +86,9 @@ inline std::string problemKey(const gfx942_conv_wgrad::Problem& p)
     return key;
 }
 
-/// Drops from @p keep the candidates @p ids refuses. When every kept candidate would go,
-/// keeps them all: a refusal re-ranks, it never takes away support.
-inline void
-    dropRefused(const std::unordered_set<std::string>& ids,
-                const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
-                std::vector<bool>& keep)
-{
-    std::vector<bool> next = keep;
-    bool any = false;
-    for(size_t i = 0; i < candidates.size() && i < next.size(); ++i)
-    {
-        if(next[i]
-           && ids.count(hipdnn_plugin_sdk::ingestor::toString(candidates[i]->kernelId)) != 0)
-        {
-            next[i] = false;
-        }
-        any = any || next[i];
-    }
-    if(any)
-    {
-        keep = std::move(next);
-    }
-}
-
-/// Drops the refused candidates of problem @p p from @p keep.
+/// Drops the refused candidates of problem @p p from @p keep. This is a correctness
+/// refusal, as on gfx950 (conv_wgrad_numerics_refusal::apply): when every kept candidate is
+/// refused, none is kept, and another engine serves the problem.
 inline void
     apply(const gfx942_conv_wgrad::Problem& p,
           const std::vector<const hipdnn_plugin_sdk::ingestor::KernelDefinition*>& candidates,
@@ -119,7 +97,7 @@ inline void
     const auto it = refused().find(problemKey(p));
     if(it != refused().end())
     {
-        dropRefused(it->second, candidates, keep);
+        conv_cold_refusal::clearRefused(it->second, candidates, keep);
     }
 }
 

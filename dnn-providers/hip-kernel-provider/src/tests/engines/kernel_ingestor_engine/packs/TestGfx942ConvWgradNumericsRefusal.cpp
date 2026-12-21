@@ -1,14 +1,17 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
-// SPDX-License-Identifier:  MIT
+// SPDX-License-Identifier: MIT
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <algorithm>
 #include <cstdint>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 
@@ -17,8 +20,9 @@
 /**
  * @file TestGfx942ConvWgradNumericsRefusal.cpp
  * @brief The gfx942 wgrad pack's numerics refusal table (Gfx942ConvWgradNumericsRefusal.hpp):
- *        the problem key, which candidates a table drops, that a refusal never takes away
- *        the last candidate, and the shipped table's format. Host-only.
+ *        the problem key, which candidates a listed problem drops, that a refusal drops
+ *        the last candidate too (another engine serves the problem), and the shipped
+ *        table's format. Host-only.
  */
 namespace
 {
@@ -48,11 +52,6 @@ std::vector<const KernelDefinition*> pointers(const std::vector<KernelDefinition
     return out;
 }
 
-std::string idOf(const KernelDefinition& kernel)
-{
-    return hipdnn_plugin_sdk::ingestor::toString(kernel.kernelId);
-}
-
 TEST(TestGfx942ConvWgradNumericsRefusal, TheProblemKeyStatesTheWholeProblem)
 {
     const wgrad::Problem p{
@@ -64,28 +63,92 @@ TEST(TestGfx942ConvWgradNumericsRefusal, TheProblemKeyStatesTheWholeProblem)
     EXPECT_EQ(refusal::problemKey(f), "8,128,256,96,64,3,3,2,1,1,0,1,2,4,fp16,f32");
 }
 
-TEST(TestGfx942ConvWgradNumericsRefusal, ATableDropsItsKernelsAmongTheKeptCandidates)
+/// The first problem the shipped table lists, parsed back from its key, and its ids.
+std::pair<wgrad::Problem, std::vector<std::string>> firstListedProblem()
 {
-    const auto all = kernels(4);
-    const auto candidates = pointers(all);
-    std::vector<bool> keep{true, true, false, true};
-    refusal::dropRefused({idOf(all[0]), idOf(all[2])}, candidates, keep);
-    EXPECT_EQ(keep, (std::vector<bool>{false, true, false, true}));
+    std::string key;
+    for(const auto& [k, ids] : refusal::refused())
+    {
+        if(key.empty() || k < key)
+        {
+            key = k;
+        }
+    }
+    EXPECT_FALSE(key.empty()) << "the shipped table lists no problem";
+    std::vector<std::string> fields;
+    std::stringstream stream(key);
+    for(std::string field; std::getline(stream, field, ',');)
+    {
+        fields.push_back(field);
+    }
+    wgrad::Problem p{};
+    if(fields.size() != 16)
+    {
+        ADD_FAILURE() << key;
+        return {p, {}};
+    }
+    p.n = std::stoll(fields[0]);
+    p.c = std::stoll(fields[1]);
+    p.k = std::stoll(fields[2]);
+    p.hi = std::stoll(fields[3]);
+    p.wi = std::stoll(fields[4]);
+    p.y = std::stoll(fields[5]);
+    p.x = std::stoll(fields[6]);
+    p.strideH = std::stoll(fields[7]);
+    p.strideW = std::stoll(fields[8]);
+    p.padH = std::stoll(fields[9]);
+    p.padW = std::stoll(fields[10]);
+    p.dilationH = std::stoll(fields[11]);
+    p.dilationW = std::stoll(fields[12]);
+    p.groups = std::stoll(fields[13]);
+    p.dtype = fields[14] == "bf16" ? wgrad::ElementType::BF16 : wgrad::ElementType::FP16;
+    p.dwFloat = fields[15] == "f32";
+    EXPECT_EQ(refusal::problemKey(p), key);
+    const auto& listed = refusal::refused().at(key);
+    std::vector<std::string> ids(listed.begin(), listed.end());
+    std::sort(ids.begin(), ids.end());
+    return {p, ids};
 }
 
-TEST(TestGfx942ConvWgradNumericsRefusal, ARefusalNeverTakesAwayTheLastCandidate)
+KernelDefinition kernelWithId(const std::string& id)
 {
-    const auto all = kernels(3);
+    KernelDefinition kernel;
+    kernel.kernelId = hipdnn_flatbuffers_sdk::utilities::parseUuid(id);
+    return kernel;
+}
+
+TEST(TestGfx942ConvWgradNumericsRefusal, AListedProblemDropsItsKernelsAmongTheKeptCandidates)
+{
+    const auto [problem, ids] = firstListedProblem();
+    ASSERT_FALSE(ids.empty());
+    // A listed kernel, an unlisted one, and a listed one already dropped.
+    auto all = kernels(1);
+    all.insert(all.begin(), kernelWithId(ids.front()));
+    all.push_back(kernelWithId(ids.back()));
     const auto candidates = pointers(all);
-    std::vector<bool> keep{true, false, true};
-    refusal::dropRefused({idOf(all[0]), idOf(all[2])}, candidates, keep);
-    EXPECT_EQ(keep, (std::vector<bool>{true, false, true}));
-    // An empty set, or a problem the table does not list, keeps every candidate.
-    std::vector<bool> every(3, true);
-    refusal::dropRefused({}, candidates, every);
-    EXPECT_EQ(every, std::vector<bool>(3, true));
+    std::vector<bool> keep{true, true, false};
+    refusal::apply(problem, candidates, keep);
+    EXPECT_EQ(keep, (std::vector<bool>{false, true, false}));
+}
+
+TEST(TestGfx942ConvWgradNumericsRefusal, ARefusalDropsTheLastCandidateToo)
+{
+    const auto [problem, ids] = firstListedProblem();
+    ASSERT_FALSE(ids.empty());
+    // Every candidate listed: none is kept, and another engine serves the problem.
+    std::vector<KernelDefinition> all;
+    for(const auto& id : ids)
+    {
+        all.push_back(kernelWithId(id));
+    }
+    const auto candidates = pointers(all);
+    std::vector<bool> keep(all.size(), true);
+    refusal::apply(problem, candidates, keep);
+    EXPECT_EQ(keep, std::vector<bool>(all.size(), false));
+    // A problem the table does not list keeps every candidate.
+    std::vector<bool> every(all.size(), true);
     refusal::apply(wgrad::Problem{1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}, candidates, every);
-    EXPECT_EQ(every, std::vector<bool>(3, true));
+    EXPECT_EQ(every, std::vector<bool>(all.size(), true));
 }
 
 TEST(TestGfx942ConvWgradNumericsRefusal, TheShippedTableIsWellFormed)
