@@ -3312,6 +3312,7 @@ def _arch_filter_accepts(
         operator=operator,
         num_slots=num_slots,
         ring_param=ring_param,
+        d_tensors=variant == "multi_d",
     )
 
 

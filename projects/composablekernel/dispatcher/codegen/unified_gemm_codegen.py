@@ -2464,6 +2464,7 @@ class UnifiedGemmCodegen:
             operator=operator,
             num_slots=num_slots,
             ring_param=ring_param,
+            d_tensors=self._d_tensor_config(variant) is not None,
         )
 
     def _warp_tiles_unlisted(self, variant: Optional["GemmVariant"]) -> bool:

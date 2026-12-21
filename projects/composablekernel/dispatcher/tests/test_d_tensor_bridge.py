@@ -50,6 +50,7 @@ from unified_gemm_codegen import (  # noqa: E402
     GemmVariant,
     KernelConfig,
     TraitConfig,
+    UnifiedGemmCodegen,
 )
 
 
@@ -335,6 +336,23 @@ class TestDTensorRejects(unittest.TestCase):
             **{**ct_ok.__dict__, "layout_c": "col"}
         )
         self.assertFalse(cu.validate_kernel_config(ct_col_e.to_ctypes_config()).is_valid)
+
+    def test_arch_filter_rejects_tdm_for_multi_abd(self):
+        # multi_abd shares the GEMM_MULTI_D operator but has no TDM D epilogue.
+        trait = dict(pipeline="comp_tdm", epilogue="tdm", scheduler="intrawave")
+        for variant, ok in (("multi_d", True), ("multi_abd", False)):
+            got = gu._arch_filter_accepts(
+                "gfx1250", "bf16", "rcrr", variant,
+                (128, 128, 64), (2, 2, 1), (16, 16, 32), **trait,
+            )  # fmt: skip
+            self.assertEqual(got, ok, variant)
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = UnifiedGemmCodegen(tmp, "bf16", "rcrr", "gfx1250")
+            if gen.arch_filter is None:
+                self.skipTest("arch filter unavailable")
+            tile = TileConfig(128, 128, 64, 2, 2, 1, 16, 16, 32)
+            for variant, ok in ((GemmVariant.MULTI_D, True), (GemmVariant.MULTI_ABD, False)):
+                self.assertEqual(gen._is_tile_arch_valid(tile, variant, **trait), ok, variant)
 
 
 class TestBatchedDTensors(unittest.TestCase):

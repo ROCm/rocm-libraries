@@ -458,6 +458,10 @@ class KernelConfig:
     pad_n: Optional[bool] = None
     pad_k: Optional[bool] = None
 
+    # The kernel fuses D tensors (gfx1250 TDM rules). None means the
+    # GEMM_MULTI_D operator; multi-ABD shares that operator without them.
+    d_tensors: Optional[bool] = None
+
     @property
     def dtype_key(self) -> str:
         """Generate data type combination key for warp tile lookup.
@@ -651,6 +655,7 @@ class ArchFilter:
         pad_k: Optional[bool] = None,
         num_slots: int = 0,
         ring_param: int = 0,
+        d_tensors: Optional[bool] = None,
     ) -> bool:
         """
         Quick validation check for a kernel configuration.
@@ -670,6 +675,8 @@ class ArchFilter:
             pad_m, pad_n, pad_k: Padding traits; None skips the pad rules.
             num_slots: comp_tdm_pc / comp_tdm_ra ring slots; 0 is the default ring.
             ring_param: ring PublishLag / RunAhead; 0 with the default ring.
+            d_tensors: The kernel fuses D tensors; None means
+                     operator == GEMM_MULTI_D.
 
         Returns:
             True if configuration is valid for this architecture
@@ -698,6 +705,7 @@ class ArchFilter:
             pad_k=pad_k,
             num_slots=num_slots,
             ring_param=ring_param,
+            d_tensors=d_tensors,
         )
         return self.validate_kernel(config).valid
 
@@ -942,7 +950,11 @@ class ArchFilter:
             waves=(config.warp_m, config.warp_n, config.warp_k),
             tile_k=config.tile_k,
             ring=(config.num_slots, config.ring_param),
-            d_tensors=config.operator == OperatorType.GEMM_MULTI_D,
+            d_tensors=(
+                config.operator == OperatorType.GEMM_MULTI_D
+                if config.d_tensors is None
+                else config.d_tensors
+            ),
         )
         if reason:
             result.add_error(reason)
