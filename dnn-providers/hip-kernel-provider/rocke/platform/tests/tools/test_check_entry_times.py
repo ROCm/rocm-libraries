@@ -1459,11 +1459,13 @@ def _grown_sweep_check(tmp_path: Path, test_counts: dict | None) -> list[str]:
 
 
 def test_check_fails_an_entry_that_selects_more_tests_than_its_time_covers(
-    tmp_path, capsys
+    tmp_path, capsys, monkeypatch
 ) -> None:
     """The projection divides the recorded time over the shards, so tests
     added to an entry do not move it: the check fails the grown entry instead,
-    until a time recorded from a run of its current tests covers them."""
+    until a time recorded from a run of its current tests covers them. (The
+    sweep's entry stands for any entry; the arch-dependent ones are exempt.)"""
+    monkeypatch.setattr(check, "ARCH_DEPENDENT_COUNT_ENTRIES", frozenset())
     covered = len(HEAVY) + len(LIGHT)
     argv = _grown_sweep_check(tmp_path, {"rocke_library_gpu_pytest": covered})
     assert check.main(argv) == 0
@@ -2024,3 +2026,19 @@ def test_lower_ceiling_refuses_an_unknown_column(tmp_path) -> None:
     lower = [*options, "lower-ceiling", "--column", "macos", "--tier", "standard"]
     with pytest.raises(KeyError, match="lower-ceiling failed - column='macos'"):
         check.main([*lower, *source])
+
+
+def test_growth_of_an_arch_dependent_entry_is_not_judged_against_one_count() -> None:
+    """A GPU entry that collects a different count per architecture has no one
+    count to judge growth by: gfx950 collects more of it than gfx942, whose log
+    its count came from."""
+    name = "rocke_library_gpu_pytest"
+    assert name in check.ARCH_DEPENDENT_COUNT_ENTRIES
+    keys = check.ShardKeyListing({f"case{i}": f"case{i}" for i in range(6)})
+    other = check.ShardKeyListing({f"case{i}": f"case{i}" for i in range(6)})
+    times = {"linux": {"test_counts": {name: 4, "rocke_other_pytest": 4}}}
+    breaches = check.grown_entry_breaches(
+        {name: keys, "rocke_other_pytest": other}, times
+    )
+    assert [b for b in breaches if name in b] == []
+    assert any("rocke_other_pytest" in b for b in breaches)

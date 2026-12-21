@@ -203,6 +203,7 @@ __all__ = [
     "evaluate_tiers",
     "gpu_allowlist_breaches",
     "gpu_entry_breaches",
+    "ARCH_DEPENDENT_COUNT_ENTRIES",
     "grown_entry_breaches",
     "host_column",
     "item_budget_breaches",
@@ -264,6 +265,14 @@ _PYTEST_MODULE = ("-m", "pytest")
 # standard tier's shards in the CI runs measured (the entry's own name,
 # `rocke_entry_time_check`, hashed to shard 3, the heaviest).
 _CHECK_KEY = "rocke_entry_time_check_case"
+# Entries whose collected test count depends on the GPU architecture of the
+# host (their cases are selected by the device's arch: gfx942's CI collects
+# 4905 of `rocke_library_gpu_pytest`, gfx950's 5479), so one recorded count is
+# wrong on one of the architectures CI runs a standard tier on. Their growth is
+# not judged against it; their recorded time still enters the projection.
+ARCH_DEPENDENT_COUNT_ENTRIES = frozenset(
+    {"rocke_library_gpu_pytest", "rocke_library_attention_bwd_gpu_pytest"}
+)
 _CHECK_COSTS = {_CHECK_KEY: 1.0}
 
 
@@ -1418,12 +1427,17 @@ def grown_entry_breaches(
     tests to an entry does not move it: only a time recorded from a run of the
     grown selection shows what the new tests cost. An entry without a recorded
     count, or that skips on this host (``None``), cannot be judged and is not
-    a breach (:func:`uncounted_entries` names it)."""
+    a breach (:func:`uncounted_entries` names it), nor is one of
+    ``ARCH_DEPENDENT_COUNT_ENTRIES``."""
     breaches = []
     for column, recorded in entry_times.items():
         counts = recorded.get("test_counts", {})
         for name, keys in sorted(entry_keys.items()):
-            if keys is None or name not in counts:
+            if (
+                keys is None
+                or name not in counts
+                or name in ARCH_DEPENDENT_COUNT_ENTRIES
+            ):
                 continue
             collected = len(keys.key_of_case)
             if collected > counts[name]:
