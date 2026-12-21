@@ -1,0 +1,44 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFencePlacementPass --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# One wave stores a ticket at a fixed LDS address and every wave reads it, before a tensor copy
+# fills the same storage. The ticket's read waits for the store and fences it. The tile's read
+# depends on the store too, but the ticket's fence has already answered for it: the tile's fence
+# waits for the tensor copy alone, and the second tile read needs no fence at all.
+#
+# CHECK-LABEL: @gir_fence_retired_lds_raw
+# CHECK: ^skip:
+# CHECK: "st.s_wait_dscnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_load_b32"(v0,
+# CHECK: "st.tensor_load_to_lds"
+# CHECK-NOT: "st.s_wait_dscnt"
+# CHECK: "st.s_wait_tensorcnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_load_b128"(v10,
+# CHECK-NOT: "st.s_barrier_signal"
+# CHECK: "st.ds_load_b128"(v11,
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=2 entry=0
+gen 1  ring=2 entry=0
+}
+
+st.func @gir_fence_retired_lds_raw() {
+^entry:
+  "st.s_cbranch_scc0"("skip", SCC0)
+  Successors: ^skip, ^store
+^store:
+  "st.ds_store_b32"(v0, v1) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 0, anchor = 0, kind = ds, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0, access1_write = 1, access1_operand = 1, access1_ring = 2, access1_abs = 0 } }
+  Successors: ^skip
+^skip:
+  v2 = "st.ds_load_b32"(v0) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 1, anchor = 1, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_abs = 0, access0_cross = 1, access1_write = 0, access1_operand = 1, access1_ring = 2, access1_abs = 0, access1_cross = 1 } }
+  Successors: ^tile
+^tile:
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 2, anchor = 2, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  v[4:7] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 3, anchor = 2, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1 } }
+  Successors: ^next
+^next:
+  v[8:11] = "st.ds_load_b128"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 4, anchor = 4, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 2, access0_gen = 0, access0_cross = 1, access1_write = 0, access1_operand = 1, access1_ring = 2, access1_gen = 1, access1_cross = 1 } }
+}
