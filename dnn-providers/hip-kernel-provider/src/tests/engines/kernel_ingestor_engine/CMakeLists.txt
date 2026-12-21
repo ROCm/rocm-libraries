@@ -59,6 +59,8 @@ target_sources(hip_kernel_provider_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestUnifiedAttentionGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestSdpaGraphMatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdMatchers.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvNchwNativeGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvNchwNativeDgradGeometry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvNchwTranspose.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestConvKernelRefusal.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/TestGfx950ConvFwdGeometry.cpp

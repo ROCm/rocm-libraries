@@ -123,10 +123,8 @@ static void test_validators(void)
         set_problem(&s.problem, 1, 16, 15, 1, 64, 64, 3, 3, 1, 1);
         s.w_tail = true;
         s.persist = 1;
-        check_reason("fwd",
-                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
-                     why,
-                     "w_tail: persist not supported");
+        check_reason(
+            "fwd", rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why), why, NULL);
     }
     { /* fwd: cpg=40, c_tail=True */
         rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
@@ -220,10 +218,18 @@ static void test_validators(void)
         set_problem(&s.problem, 1, 16, 16, 2, 64, 64, 3, 3, 1, 1);
         s.grouped = true;
         s.split_c = 2;
+        check_reason(
+            "fwd", rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why), why, NULL);
+    }
+    { /* fwd: groups=2, cpg=64, kpg=64, grouped=True, persist=1 */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 2, 64, 64, 3, 3, 1, 1);
+        s.grouped = true;
+        s.persist = 1;
         check_reason("fwd",
                      rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
                      why,
-                     "grouped: persist / split_c not supported");
+                     "grouped: persist not supported");
     }
     { /* fwd: dil_h=2, dil_w=2, PAD=2 */
         rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();

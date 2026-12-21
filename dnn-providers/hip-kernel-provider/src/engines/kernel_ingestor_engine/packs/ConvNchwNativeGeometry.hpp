@@ -18,8 +18,9 @@
 
 /// @file ConvNchwNativeGeometry.hpp
 /// The label layer of the label-carried direct conv instances of the gfx950 conv AOT
-/// engines (native NCHW, flex in ConvFlexGeometry.hpp, the generic label family in
-/// ConvDirectLabelGeometry.hpp).
+/// engines (native NCHW in ConvNchwNativeFwdGeometry.hpp and
+/// ConvNchwNativeDgradGeometry.hpp, flex in ConvFlexGeometry.hpp, the generic label
+/// family in ConvDirectLabelGeometry.hpp).
 ///
 /// Such an instance's descriptor names the kernel by its rocKE KernelIdentity label
 /// (instance_id, kernels/conv/kernel_label.py). The label holds the baked capabilities
@@ -294,7 +295,9 @@ public:
     {
     }
 
-    void integer(const char* name, int64_t& field)
+    /// Values below @p minimum are refused: tiles, waves and channel steps divide the
+    /// problem's extents, so a 0 would fault in the matcher.
+    void integer(const char* name, int64_t& field, int64_t minimum = 1)
     {
         const auto it = _label.knobs.find(name);
         if(it == _label.knobs.end())
@@ -303,7 +306,7 @@ public:
         }
         ++_used;
         const auto value = parseInt(it->second);
-        if(!value)
+        if(!value || *value < minimum)
         {
             _ok = false;
             return;

@@ -838,6 +838,140 @@ static int make_cfg(int idx, rocke_direct_nchw_fwd_spec_t* spec)
         spec->w_tail = true;
         spec->row_bands = true;
         break;
+    case 97: /* fp16 3x3 s1 p1 C96 K64 W32: w_flip (the dgrad through the forward). */
+        spec->problem = make_problem_full(2, 32, 32, 1, 96, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_flip = true;
+        break;
+    case 98: /* bf16 3x3 s1 p1 C64 K64 W30: w_flip + w_tail. */
+        spec->problem = make_problem_full(1, 30, 30, 1, 64, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_flip = true;
+        spec->w_tail = true;
+        break;
+    case 99: /* fp16 5x5 s1 p2 C64 K64 W32: w_flip + atom 16x16x32. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 5, 5, 2, 1, "fp16", 1, 1, -1);
+        spec->w_flip = true;
+        spec->atom = "16x16x32";
+        spec->tile_k = 32;
+        break;
+    case 100: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx. */
+        spec->problem = make_problem_full(2, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        break;
+    case 101: /* fp16 3x3 s1 p1 C48 K64 W32: w_kcyx + c_tail. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 48, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_tail = true;
+        break;
+    case 102: /* fp16 7x7 s2 p3 C3 K64 W64: w_kcyx + c_mask. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 3, 64, 7, 7, 3, 2, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_mask = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->lds_pad = 0;
+        spec->tile_i = 4;
+        break;
+    case 103: /* bf16 3x3 s2 p0 C3 K32 W29: w_kcyx + c_mask + w_tail + col_split. */
+        spec->problem = make_problem_full(1, 29, 29, 1, 3, 32, 3, 3, 0, 2, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->c_mask = true;
+        spec->w_tail = true;
+        spec->col_split = true;
+        spec->atom = "32x32x8";
+        spec->ck = 8;
+        spec->lds_pad = 0;
+        spec->tile_i = 4;
+        spec->tile_k = 32;
+        spec->waves_m = 1;
+        break;
+    case 104: /* fp16 3x3 s1 p1 C96 K64 W32: w_kcyx + w_flip. */
+        spec->problem = make_problem_full(2, 32, 32, 1, 96, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        break;
+    case 105: /* fp16 3x3 s1 p1 g4 C128 K128 W32: w_kcyx + w_flip + grouped. */
+        spec->problem = make_problem_full(1, 32, 32, 4, 32, 32, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->grouped = true;
+        spec->atom = "16x16x32";
+        spec->tile_k = 32;
+        break;
+    case 106: /* bf16 3x3 s1 p1 C48 K64 W32: w_kcyx + w_flip + c_tail. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 48, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->c_tail = true;
+        break;
+    case 107: /* fp16 3x3 s1 p1 C64 K64 W30: persist 1 + w_tail. */
+        spec->problem = make_problem_full(2, 30, 30, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->persist = 1;
+        spec->w_tail = true;
+        break;
+    case 108: /* bf16 3x3 s1 p1 C64 K64 W65: persist 2 + persist_ep + w_tail + w_kcyx + whole_halo. */
+        spec->problem = make_problem_full(1, 33, 65, 1, 64, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->persist = 2;
+        spec->persist_ep = 1;
+        spec->w_tail = true;
+        spec->w_kcyx = true;
+        spec->whole_halo = true;
+        break;
+    case 109: /* fp16 3x3 s1 p1 g4 C512 K256 W8: grouped + split_c 2. */
+        spec->problem = make_problem_full(1, 8, 8, 4, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->grouped = true;
+        spec->split_c = 2;
+        spec->atom = "16x16x32";
+        spec->tile_i = 4;
+        spec->tile_j = 16;
+        spec->tile_k = 32;
+        break;
+    case 110: /* fp16 3x3 s1 p1 g4 C256 K512 W14: grouped + split_c 4 + w_flip + w_kcyx + w_tail. */
+        spec->problem = make_problem_full(1, 14, 14, 4, 128, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->grouped = true;
+        spec->split_c = 4;
+        spec->w_flip = true;
+        spec->w_kcyx = true;
+        spec->w_tail = true;
+        spec->atom = "16x16x32";
+        spec->tile_i = 4;
+        spec->tile_j = 16;
+        spec->tile_k = 32;
+        break;
+    case 111: /* fp16 3x3 s1 p1 C64 K64 W64: w_kcyx + load_spread 4 + pin_prefetch. */
+        spec->problem = make_problem_full(1, 32, 64, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->load_spread = 4;
+        break;
+    case 112: /* bf16 3x3 s1 p1 C128 K64 W32: w_kcyx + w_flip + split_c 2 + load_spread 4. */
+        spec->problem = make_problem_full(1, 32, 32, 1, 128, 64, 3, 3, 1, 1, "bf16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->split_c = 2;
+        spec->load_spread = 4;
+        break;
+    case 113: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx + w_flip + atom 16x16x16 (4-element fragments). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->atom = "16x16x16";
+        spec->ck = 16;
+        spec->tile_k = 32;
+        break;
+    case 114: /* fp16 3x3 s1 p1 C64 K64 W32: w_kcyx + atom 16x16x16 (4-element fragments). */
+        spec->problem = make_problem_full(1, 32, 32, 1, 64, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->w_kcyx = true;
+        spec->atom = "16x16x16";
+        spec->ck = 16;
+        spec->tile_k = 32;
+        break;
+    case 115: /* fp16 1x7 s1 p0/3 C64 K64 W64: w_kcyx + w_flip (1 x R). */
+        spec->problem = make_problem_full(1, 1, 64, 1, 64, 64, 1, 7, 0, 1, "fp16", 1, 1, 3);
+        spec->w_kcyx = true;
+        spec->w_flip = true;
+        spec->tile_i = 1;
+        spec->tile_j = 64;
+        spec->waves_n = 1;
+        break;
     default:
         return -1;
     }

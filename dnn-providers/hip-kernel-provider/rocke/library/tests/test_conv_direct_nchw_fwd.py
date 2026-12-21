@@ -246,9 +246,12 @@ class TestFwdNchwWTailHost(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("w_tail", why)
         self.assertFalse(is_valid_direct_nchw_fwd_spec(_spec(tail))[0])
-        for kw in (dict(persist=1), dict(smallk=True)):
+        ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True, smallk=True))
+        self.assertFalse(ok)
+        # The persistent loop carries the staged tile's columns-left values.
+        for kw in (dict(persist=1), dict(persist=2, persist_ep=1)):
             ok, why = is_valid_direct_nchw_fwd_spec(_spec(tail, w_tail=True, **kw))
-            self.assertFalse(ok, kw)
+            self.assertTrue(ok, (kw, why))
 
     def test_name_and_ir(self):
         from rocke.core.lower_llvm import lower_kernel_to_llvm
@@ -817,6 +820,8 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             if identity.algorithm != DIRECT_NCHW_FWD or knobs.get("split_c", 1) == 1:
                 continue
             if knobs.get("w_tail"):  # W 16: the aligned binaries serve it
+                continue
+            if knobs.get("grouped"):  # the grouped split-C cells: groups > 1
                 continue
             plan, why = plan_for(
                 _FakeCache(),

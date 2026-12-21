@@ -27,6 +27,7 @@
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwPrepContract.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvNchwTransposeContract.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_fwd_aot/ConvNchwTailContract.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
@@ -59,7 +60,8 @@ using hipdnn_plugin_sdk::ingestor::MatchContext;
 /// The direct_variant every transpose kernel's metadata names.
 constexpr std::string_view TRANSPOSE_VARIANT = "nchw_transpose";
 /// Where each NHWC copy starts in the workspace, past the convolution's own regions.
-constexpr int64_t STAGING_ALIGNMENT = 256;
+using conv_aot::alignStaging;
+using conv_aot::STAGING_ALIGNMENT;
 
 /// One launch of a transpose kernel: @c batch row-major [rows][cols] matrices of 16-bit
 /// elements into [cols][rows].
@@ -136,11 +138,6 @@ struct Staging
         return nullptr;
     }
 };
-
-inline int64_t alignStaging(int64_t bytes)
-{
-    return (bytes + STAGING_ALIGNMENT - 1) / STAGING_ALIGNMENT * STAGING_ALIGNMENT;
-}
 
 /// The staging of @p operands after @p base bytes of the convolution's own workspace;
 /// workspaceBytes is @p base when every operand is NHWC.
