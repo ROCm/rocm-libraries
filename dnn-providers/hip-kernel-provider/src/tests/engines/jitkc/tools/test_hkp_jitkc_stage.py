@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
-"""Host tests of src/engines/jitkc/tools/hkp_jitkc_stage.py, the step that stages a jitKC catalog into the product
-arch content root.
+"""Host tests of hkp_jitkc_stage.py (the engine tree's tools directory), the step that stages a jitKC catalog into
+the product arch content root.
 
 The packer is replaced by a stub that copies the private source root into a shard for every arch an AOT KDP's
 `arch` lists, as the real packer narrows KDPs, and records its command line. So these cases test the staging logic
