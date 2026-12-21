@@ -71,8 +71,9 @@ enum class Kind : int32_t
     /// A dgrad filter as the filter of the forward problem over dY: the graph's KCYX
     /// (batch = K, rows = C, cols = Y*X, 16-bit elements) into [C][Y*X][K] with the taps
     /// reversed, dst[(c * cols + t) * batch + k] = src[(k * rows + c) * cols + cols - 1 - t],
-    /// on blocksX workgroups (blockEnd - begin). variant 1: the source is the NHWC filter
-    /// KYXC, dst[(c * cols + t) * batch + k] = src[(k * cols + cols - 1 - t) * rows + c].
+    /// grid-strided over the task's own workgroup range (blockEnd - begin; blocksX and zcount
+    /// are unused). variant 1: the source is the NHWC filter KYXC,
+    /// dst[(c * cols + t) * batch + k] = src[(k * cols + cols - 1 - t) * rows + c].
     FLIP_SWAP = 4,
 };
 
