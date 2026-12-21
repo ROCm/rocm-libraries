@@ -2,8 +2,8 @@
 
 This root holds the descriptors the provider **ships**. Its sibling `test_descriptors/`
 stages into the build tree for the unit and integration binaries and is installed only
-under `HIPKERNELPROVIDER_ENABLE_TESTS`. It holds the rocKE bundles below, plus
-`FlyDSL/<op>/` bundles.
+under `HIPKERNELPROVIDER_ENABLE_TESTS`. The production root is organized by the
+producer that builds the kernels, not by operation or GPU architecture.
 
 | Bundle | Engine | Native pack |
 |---|---|---|
@@ -39,7 +39,7 @@ writes an implicit-GEMM plan's record tables into the caller's workspace. The ke
 launch contract (`ConvDgradTableUploadContract.hpp`) are copied into every bundle, so that
 each bundle packs on its own (the UHD pipeline packs one engine's folder alone); the copies
 must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
-`packs/ConvDgradAotNative.cpp` includes the gfx950 copy. All seven conv bundles also carry
+`packs/ConvDgradAotNative.cpp` includes the gfx950 copy. All eight conv bundles also carry
 `<bundle>_nchw_transpose.kdp.json` in git: twelve `hip` kernels built from the bundle's own
 `ConvNchwTranspose.cpp`, a square-tile shape and two shapes for a matrix with a small extent
 (a 3x3 filter's 9 columns, an image's 3 channels), each in four vector widths (1, 2, 4 and 8
@@ -47,17 +47,18 @@ must stay byte-identical (`test_conv_dgrad_table_upload_copies.py`), and
 transpose an operand the graph holds packed NCHW (a filter KCYX) into an NHWC copy in the
 caller's workspace and an NHWC output back. Their launch contract
 (`ConvNchwTransposeContract.hpp`) is copied the same way and must stay byte-identical across
-the seven bundles (`test_conv_nchw_transpose_copies.py`); `packs/ConvNchwTranspose.hpp`
+the eight bundles (`test_conv_nchw_transpose_copies.py`); `packs/ConvNchwTranspose.hpp`
 includes the gfx950 dgrad copy and picks a shape and width for each transpose at run time
-(`selectVariant`). The three gfx950 conv bundles also carry `<bundle>_nchw_prep.kdp.json`:
+(`selectVariant`). The three gfx950 conv bundles and the three gfx942 conv bundles also carry
+`<bundle>_nchw_prep.kdp.json`:
 `ConvNchwPrep` (built from the bundle's own `ConvNchwPrep.cpp`), which runs a plan's input
 transposes, its zero fill (dgrad's dX, wgrad's dW or workspace) and a one-chunk dgrad record
 table as one launch whose workgroup ranges run independent tasks, and two 16-byte-vector
 transpose tiles (square and tall) that replace a scalar or 2-wide tile on extents a wider
 vector does not divide. Its launch contract (`ConvNchwPrepContract.hpp`) is copied the same
-way and must stay byte-identical across the three bundles (`test_conv_nchw_prep_copies.py`);
-a bundle without the pack keeps its separate launches. The gfx950 fwd and wgrad bundles
-also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail` (from the bundle's own
+way and must stay byte-identical across those bundles (`test_conv_nchw_prep_copies.py`);
+a bundle without the pack keeps its separate launches. The gfx950 and gfx942 fwd and wgrad
+bundles also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail` (from the bundle's own
 `ConvNchwTail.cpp`, contract `ConvNchwTailContract.hpp`, copies byte-identical) folds the
 fp32 partial sums of an NHWC output (a forward split-C fold, a two-stage wgrad reduce), casts
 them and stores them transposed into the graph's NCHW tensor in one launch, replacing the

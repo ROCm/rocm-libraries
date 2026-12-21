@@ -102,42 +102,6 @@ std::vector<int64_t> leftPad(const std::vector<int64_t>& values, size_t rank, in
     return padded;
 }
 
-void checkBiasIsPerChannel(const TensorAttributes& bias, const TensorAttributes& convOutput)
-{
-    const auto outputDims = toVector(convOutput.dims());
-    if(outputDims.size() < 2)
-    {
-        decline("Convolution output must have at least a batch and a channel dimension");
-    }
-
-    auto biasDims = toVector(bias.dims());
-    auto biasStrides = toVector(bias.strides());
-    if(biasDims.size() > outputDims.size() || biasStrides.size() != biasDims.size())
-    {
-        decline("Bias tensor rank must not exceed the convolution output rank");
-    }
-
-    // A lower-rank bias is right-aligned against the output, so its missing leading
-    // dimensions are units.
-    biasDims = leftPad(biasDims, outputDims.size(), 1);
-    biasStrides = leftPad(biasStrides, outputDims.size(), 1);
-
-    for(size_t i = 0; i < biasDims.size(); ++i)
-    {
-        const int64_t expected = (i == 1) ? outputDims[1] : 1;
-        if(biasDims[i] != expected)
-        {
-            decline("Bias tensor must be a per-channel tensor with dims [1, C, 1, ...] where C is "
-                    "the convolution output channel count");
-        }
-    }
-
-    if(biasDims[1] > 1 && biasStrides[1] != 1)
-    {
-        decline("Bias tensor channels must be contiguous");
-    }
-}
-
 // Bias data type. The fused MIOpen solver never validates the bias data type and returns garbage
 // when it differs from the io data type. The node checks of the fused builder let an fp32 bias
 // through on an fp16 or bf16 convolution because the convolution intermediate is float and equals
@@ -864,6 +828,42 @@ bool hasPassByValueTensor(const TensorMap& tensorMap)
     return std::any_of(tensorMap.begin(), tensorMap.end(), [](const auto& entry) {
         return hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(entry.second);
     });
+}
+
+void checkBiasIsPerChannel(const TensorAttributes& bias, const TensorAttributes& convOutput)
+{
+    const auto outputDims = toVector(convOutput.dims());
+    if(outputDims.size() < 2)
+    {
+        decline("Convolution output must have at least a batch and a channel dimension");
+    }
+
+    auto biasDims = toVector(bias.dims());
+    auto biasStrides = toVector(bias.strides());
+    if(biasDims.size() > outputDims.size() || biasStrides.size() != biasDims.size())
+    {
+        decline("Bias tensor rank must not exceed the convolution output rank");
+    }
+
+    // A lower-rank bias is right-aligned against the output, so its missing leading
+    // dimensions are units.
+    biasDims = leftPad(biasDims, outputDims.size(), 1);
+    biasStrides = leftPad(biasStrides, outputDims.size(), 1);
+
+    for(size_t i = 0; i < biasDims.size(); ++i)
+    {
+        const int64_t expected = (i == 1) ? outputDims[1] : 1;
+        if(biasDims[i] != expected)
+        {
+            decline("Bias tensor must be a per-channel tensor with dims [1, C, 1, ...] where C is "
+                    "the convolution output channel count");
+        }
+    }
+
+    if(biasDims[1] > 1 && biasStrides[1] != 1)
+    {
+        decline("Bias tensor channels must be contiguous");
+    }
 }
 
 void checkConvFwdBiasActivLayouts(

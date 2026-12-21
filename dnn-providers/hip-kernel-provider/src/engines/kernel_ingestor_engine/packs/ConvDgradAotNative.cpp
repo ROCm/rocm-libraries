@@ -137,7 +137,7 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "hipkernel.gfx950_conv_dgrad_aot.label_rr_dispatch"};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
-                               false,
+                               true,
                                "hipkernel.gfx942_conv_dgrad_aot.graph_match",
                                "hipkernel.gfx942_conv_dgrad_aot.kernel_match",
                                "hipkernel.gfx942_conv_dgrad_aot.score",

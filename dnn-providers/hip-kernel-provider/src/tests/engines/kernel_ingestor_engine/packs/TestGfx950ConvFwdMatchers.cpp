@@ -841,8 +841,7 @@ TEST(TestGfx950ConvFwdAotGraphMatcher, AcceptsPackedNchwOperandsAndBindsTheirLay
 }
 
 // A filter covering its whole unpadded NCHW input is the same bytes as a 1x1 conv on
-// C * H * W channels: gfx950 plans that view (NHWC layouts, so no transposes); gfx942,
-// whose kernels have not been checked on it, plans the conv as given.
+// C * H * W channels: gfx950 and gfx942 plan that view (NHWC layouts, so no transposes).
 TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
 {
     auto shape = denseShape(32, 64, 7, 7);
@@ -863,11 +862,10 @@ TEST(TestGfx950ConvFwdAotGraphMatcher, PlansAFullWindowNchwConvAsAOneByOneConv)
     // X and W read as NHWC; Y (1x1 image) is NHWC either way.
     EXPECT_EQ((std::vector<int64_t>(viewed.begin() + 18, viewed.end())),
               (std::vector<int64_t>{0, 0, 0}));
-    const auto given = valuesOf(GFX942_FWD.pack, "gfx942", "_gfx942_conv_fwd.problem");
-    ASSERT_EQ(given.size(), 21U);
-    EXPECT_EQ((std::vector<int64_t>(given.begin() + 3, given.begin() + 17)),
-              (std::vector<int64_t>{2, 32, 64, 7, 7, 7, 7, 1, 1, 0, 0, 1, 1, 1}));
-    EXPECT_EQ(given[18], 1);
+    const auto gfx942 = valuesOf(GFX942_FWD.pack, "gfx942", "_gfx942_conv_fwd.problem");
+    ASSERT_EQ(gfx942.size(), 21U);
+    EXPECT_EQ((std::vector<int64_t>(gfx942.begin() + 3, gfx942.end())),
+              (std::vector<int64_t>(viewed.begin() + 3, viewed.end())));
     // Padding, or a filter smaller than the image, is no full window.
     auto padded = shape;
     padded.pH = padded.pW = 1;

@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "id": "a6facc5c-24eb-593e-87b5-1505f24711aa",
+  "name": "gfx1250 bwd pitch copy metadata",
+  "fields": [
+    {
+      "name": "module",
+      "type": "string",
+      "default_value": ""
+    },
+    {
+      "name": "tier",
+      "type": "string",
+      "default_value": ""
+    }
+  ]
+}
