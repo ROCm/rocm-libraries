@@ -291,7 +291,7 @@ class KernelIdentity:
         if fields["streamk"] == "off" and not fields["streamk_reduction"]:
             del fields["streamk"], fields["streamk_reduction"]
         payload = json.dumps(fields, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha1(payload.encode()).hexdigest()
+        return hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()
 
     def label(self) -> str:
         """The kernel's name in logs, benchmark tables and instance lists.

@@ -106,7 +106,9 @@ def test_the_dvc_pointers_name_the_enumerated_instance_lists(tmp_path):
         pointer = _HERE.parent / "configs" / f"{path.name}.dvc"
         text = pointer.read_text(encoding="utf-8")
         data = path.read_bytes()
-        assert f"md5: {hashlib.md5(data).hexdigest()}" in text, pointer.name
+        assert (
+            f"md5: {hashlib.md5(data, usedforsecurity=False).hexdigest()}" in text
+        ), pointer.name
         assert f"size: {len(data)}" in text, pointer.name
         assert f"path: {path.name}" in text, pointer.name
 
@@ -417,7 +419,7 @@ def test_the_bound_ranker_model_is_the_recorded_artifact():
     if not model.exists():
         pytest.skip(f"model.bin not pulled (dvc pull): {model}")
     data = model.read_bytes()
-    assert hashlib.md5(data).hexdigest() == recorded["model_md5"]
+    assert hashlib.md5(data, usedforsecurity=False).hexdigest() == recorded["model_md5"]
     assert len(data) == recorded["model_size"]
     uhd = json.loads(path.read_text())
     assert hashlib.sha256(data).hexdigest() == uhd["tree_data"]["hash"]

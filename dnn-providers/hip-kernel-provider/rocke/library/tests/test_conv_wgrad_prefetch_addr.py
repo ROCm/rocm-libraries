@@ -394,7 +394,8 @@ class TestKernelIdentityPrefetchAddr(unittest.TestCase):
         del fields["split_k_cluster"]  # cluster split-K forward, off
         del fields["streamk"], fields["streamk_reduction"]  # stream-K, off
         legacy = hashlib.sha1(
-            json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+            json.dumps(fields, sort_keys=True, separators=(",", ":")).encode(),
+            usedforsecurity=False,
         ).hexdigest()
         self.assertEqual(ident.stable_hash(), legacy)
 

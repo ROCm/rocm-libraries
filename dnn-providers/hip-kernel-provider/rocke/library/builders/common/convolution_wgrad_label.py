@@ -163,7 +163,8 @@ def kernel_symbol(spec: _cbf.Gfx950ConvWgradAotSpec) -> str:
     """A kernel symbol unique per pack entry."""
     key = f"{spec.instance_id}|{spec.dtype}|{spec.direct_variant}|{spec.taps}|{spec.reduce_ws_replicas}"
     return (
-        "hkp_conv_wgrad_aot_gfx950_c2b_" + hashlib.sha1(key.encode()).hexdigest()[:24]
+        "hkp_conv_wgrad_aot_gfx950_c2b_"
+        + hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()[:24]
     )
 
 
