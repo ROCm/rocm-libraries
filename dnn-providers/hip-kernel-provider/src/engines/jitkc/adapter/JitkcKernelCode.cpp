@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <map>
@@ -139,6 +140,8 @@ struct Jit
     std::map<std::string, std::string> failed; // compile key -> diagnostic
     std::map<std::string, std::shared_ptr<const jitkcArtifact_t>> prebuilt;
     std::unordered_map<std::string, std::shared_ptr<const ArtifactFacts>> facts;
+    std::map<std::string, int64_t>
+        specificity; // descriptor|knobs|target -> declined lattice points
 
     Jit()
     {
@@ -1012,6 +1015,106 @@ std::string checkJitkcMatch(const MatchContext& context,
         }
     }
     return {};
+}
+
+namespace
+{
+
+/// The descriptor's integer scalar params (`i8`..`i64`, `u8`..`u64`), in descriptor order: the
+/// problem values its param facts, applicability and launch formulas can read.
+std::vector<std::string> integerParams(const jitkcKernel_t& descriptor)
+{
+    const char* schemaText = jitkcKernelSchemaJson(&descriptor);
+    const nlohmann::json schema
+        = nlohmann::json::parse(schemaText != nullptr ? schemaText : "", nullptr, false);
+    std::vector<std::string> names;
+    if(schema.is_discarded() || !schema.contains("params") || !schema["params"].is_array())
+    {
+        return names;
+    }
+    for(const auto& param : schema["params"])
+    {
+        const auto name = param.find("name");
+        const auto type = param.find("type");
+        if(name == param.end() || !name->is_string() || type == param.end() || !type->is_string())
+        {
+            continue;
+        }
+        const auto& t = type->get_ref<const std::string&>();
+        if(t.size() >= 2 && (t[0] == 'i' || t[0] == 'u')
+           && (t.substr(1) == "8" || t.substr(1) == "16" || t.substr(1) == "32"
+               || t.substr(1) == "64"))
+        {
+            names.push_back(name->get<std::string>());
+        }
+    }
+    return names;
+}
+
+} // namespace
+
+int64_t jitkcSpecificity(const MatchContext& context, const KernelDefinition& kernel)
+{
+    const JitkcEntry entry = resolveEntry(kernel);
+    const std::string target = deviceJitkcTarget(context);
+    const std::string key = entry.descriptorPath + "|" + entry.knobKey + "|" + target;
+    auto& j = jit();
+    {
+        const std::lock_guard<std::mutex> lock(j.mutex);
+        const auto it = j.specificity.find(key);
+        if(it != j.specificity.end())
+        {
+            return it->second;
+        }
+    }
+    const auto knobs = knobsFor(entry, kernel);
+    const auto params = integerParams(*entry.descriptor);
+    int64_t declined = 0;
+    for(int64_t point = 0; point < JITKC_SPECIFICITY_LATTICE; ++point)
+    {
+        const auto args = makeJitkcArgs();
+        for(size_t index = 0; index < params.size(); ++index)
+        {
+            const auto stride = static_cast<int64_t>(2 * index + 1);
+            jitkcArgsSetInt(args.get(),
+                            params[index].c_str(),
+                            1 + (point * stride) % JITKC_SPECIFICITY_LATTICE);
+        }
+        jitkcDiag_t* diag = nullptr;
+        if(jitkcKernelCheckArgs(
+               entry.descriptor.get(), knobs.get(), target.c_str(), args.get(), &diag)
+           != JITKC_STATUS_SUCCESS)
+        {
+            ++declined;
+        }
+        jitkcDiagDestroy(diag);
+    }
+    const std::lock_guard<std::mutex> lock(j.mutex);
+    return j.specificity.emplace(key, declined).first->second;
+}
+
+bool isJitkcShippedFor(const MatchContext& context, const KernelDefinition& kernel)
+{
+    return isPrebuiltEligible(resolveEntry(kernel), deviceJitkcTarget(context));
+}
+
+double jitkcInstanceRankScore(int64_t specificity, double tieBreak, bool shipped)
+{
+    // log1p of a finite magnitude stays below 710, so the folded tie-break stays inside
+    // [1/8, 7/8) and the shipped bonus (2^-36, far above the ulp at a specificity of
+    // JITKC_SPECIFICITY_LATTICE) never carries it to the next specificity.
+    constexpr double SPAN = 2048.0;
+    constexpr double SHIPPED_BONUS = 1.0 / 68719476736.0; // 2^-36
+    double folded = 0.125;
+    if(std::isfinite(tieBreak))
+    {
+        folded = 0.5 + std::copysign(std::log1p(std::fabs(tieBreak)), tieBreak) / SPAN;
+    }
+    else if(tieBreak > 0.0)
+    {
+        folded = 0.875 - 2.0 * SHIPPED_BONUS;
+    }
+    return static_cast<double>(specificity) + folded + (shipped ? SHIPPED_BONUS : 0.0);
 }
 
 JitkcLoadedKernel loadJitkcKernel(const MatchContext& context,

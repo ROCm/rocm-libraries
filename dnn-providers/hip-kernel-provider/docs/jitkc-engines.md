@@ -115,8 +115,8 @@ hkp_jitkc_engine(
 ```
 
 Each engine's host file describes the engine with a `JitkcEngineDescription`
-(`src/engines/jitkc/adapter/JitkcFamilyPack.hpp`): its name, its symbol registration, its module-cache reset and
-its dispatch symbols. The family's pack file folds the descriptions into one pack with
+(`src/engines/jitkc/adapter/JitkcFamilyPack.hpp`): its name, its symbol registration, its module-cache reset, its
+dispatch symbols, its score symbol and its tie-break score ([Instance ranking](#instance-ranking)). The family's pack file folds the descriptions into one pack with
 `jitkcFamilyPack<...>(HKP_JITKC_PACK_LABEL)`:
 
 ```cpp
@@ -128,7 +128,9 @@ JitkcEngineDescription jitkcRmsNormEngine()
     return JitkcEngineDescription{"jitkc:rmsnorm",
                                   &registerSymbols,
                                   &resetJitkcPrebuiltCaches,
-                                  {DISPATCH_SYMBOL}};
+                                  {DISPATCH_SYMBOL},
+                                  SCORE_SYMBOL, // the pack registers the instance ranking here
+                                  &score};      // the engine's tie-break
 }
 }
 
@@ -153,6 +155,34 @@ registration throws is rolled back alone and logged, and its siblings stay regis
 never throws). The failed engine's descriptors then name unregistered symbols, so it serves nothing, and the
 dispatch-handler census reports its missing dispatch symbol. A symbol belongs to one engine; two engines registering
 the same symbol make the second fail. The pack's module-cache reset runs each distinct reset once.
+
+## Instance ranking
+
+jitKC engines rank their own catalog entries by an interim rule until a trained UHD model for the engine replaces
+it: **when a generic and a specific entry both serve a problem, the specific one ranks first.** The rule applies to
+jitKC engines only. The jitKC family-pack helper registers it under each engine's score symbol
+(`JitkcEngineDescription::scoreSymbol`, the descriptor's `hipdnn.symbols.score`); an engine's own
+`registerSymbols` must not register that symbol. No other engine's ranking, and no shared catalog sort, changes.
+
+The score orders entries by three keys, each deciding only among entries the keys before it tie:
+
+1. **Specificity** (`jitkcSpecificity`, `src/engines/jitkc/adapter/JitkcKernelCode.hpp`): how many problems of a
+   fixed lattice the entry's knob vector declines on the device. The lattice gives each integer scalar param of the
+   descriptor every value 1 to 1024 once; jitKC's `jitkcKernelCheckArgs` evaluates the param facts, the
+   applicability and the launch limits for the entry's knobs. A generic entry accepts every lattice problem
+   (specificity 0). A divisibility requirement such as `cols % 8 == 0` declines 7/8 of it (896); a fixed extent
+   declines nearly all of it. The value comes from the descriptor and the entry's knobs alone, never compiles, and
+   is memoized per descriptor, knob vector and target.
+2. **The engine's tie-break** (`JitkcEngineDescription::tieBreak`, higher first; none when null).
+3. **Shipped before JIT:** a prebuilt object for the device before a JIT entry, among tie-break scores equal to a
+   relative 3e-8.
+
+Ranking sees only entries the engine's kernel matcher accepted, so an entry that is more specific than the problem
+allows is never a candidate, and a problem only a generic entry serves gets the generic entry.
+
+For `jitkc:rmsnorm` the specificity is set by `cols % vec == 0`: the widest `vec` that divides the row leads, its
+`block` picked by the engine's tie-break. On gfx942 at 4096 columns that is a vec 8 JIT entry for fp16 and bf16
+(the shipped default is vec 4), and for fp32 (at most vec 4) the shipped default, block 256 vec 4.
 
 ## Engine tests
 

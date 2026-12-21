@@ -72,6 +72,43 @@ std::string checkJitkcMatch(const hipdnn_plugin_sdk::ingestor::MatchContext& con
                             const jitkcArgs_t& problem,
                             bool requiresJit = false);
 
+// ---------------------------------------------------------------------------------------------
+// jitKC engines' interim instance ranking (docs/jitkc-engines.md, "Instance ranking"). Only the
+// jitKC family-pack helper (JitkcFamilyPack.hpp) calls these, under each jitKC engine's own score
+// symbol; no other engine's ranking and no shared catalog sort uses them. A trained UHD model for
+// an engine replaces the rule.
+// ---------------------------------------------------------------------------------------------
+
+/// The problems of the specificity lattice: each integer scalar param of the descriptor takes
+/// every value 1..JITKC_SPECIFICITY_LATTICE once (param j, in descriptor order, at point i is
+/// 1 + (i * (2j + 1)) mod JITKC_SPECIFICITY_LATTICE).
+constexpr int64_t JITKC_SPECIFICITY_LATTICE = 1024;
+
+/// How specific the UKD's knob vector is on this device: the number of lattice problems its
+/// descriptor's param facts, applicability and launch limits decline (jitkcKernelCheckArgs with
+/// the entry's knobs and only the integer params set). 0 is a generic entry, one that accepts
+/// every problem the engine supports; a divisibility requirement `cols % 8 == 0` declines 7/8 of
+/// the lattice (896), a fixed extent nearly all of it. Never compiles; memoized per (descriptor,
+/// knob vector, target).
+/// @throws HipdnnPluginException INVALID_VALUE when the UKD is not a jitkc kernel or its knobs
+///         are malformed (the ranker then degrades to declared order).
+int64_t jitkcSpecificity(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                         const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+
+/// Whether the UKD is a shipped object for this device (a `kpack` entry whose artifact was
+/// compiled for this target), not a JIT entry.
+bool isJitkcShippedFor(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                       const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
+
+/// The score a jitKC engine's ranker returns: higher ranks first, ordered by
+///   1. @p specificity (more specific first; never overridden by the keys below);
+///   2. @p tieBreak, the engine's own native score, within one specificity;
+///   3. @p shipped before JIT, within tie-break scores equal to a relative 3e-8.
+/// The tie-break is folded monotonically into [1/8, 7/8) and added to the integer specificity,
+/// so a finite tie-break never reaches the next specificity; NaN ranks lowest within its
+/// specificity.
+double jitkcInstanceRankScore(int64_t specificity, double tieBreak, bool shipped);
+
 /// A loaded jitkc kernel: the code and the artifact that describes how to launch it.
 struct JitkcLoadedKernel
 {

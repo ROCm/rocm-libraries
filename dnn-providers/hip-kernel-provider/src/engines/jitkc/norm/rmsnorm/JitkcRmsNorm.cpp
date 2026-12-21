@@ -476,7 +476,9 @@ bool kernelMatches(const MatchContext& context,
         .empty();
 }
 
-/// Widest vector, then about four strides of the row per thread.
+/// The engine's tie-break within one specificity: widest vector, then about four strides of the
+/// row per thread. The family pack registers jitKC's instance ranking (specific entries first,
+/// then this, then shipped before JIT; JitkcFamilyPack.hpp) under SCORE_SYMBOL, not this.
 double
     score(const MatchContext& /*context*/, const BoundTokens& bound, const KernelDefinition& kernel)
 {
@@ -588,7 +590,6 @@ void registerSymbols(SymbolScope<Handle>& scope)
     static const DispatchHandler s_dispatchHandler;
     scope.add(std::string(GRAPH_MATCHER_SYMBOL), &graphMatches);
     scope.add(std::string(KERNEL_MATCHER_SYMBOL), &kernelMatches);
-    scope.add(std::string(SCORE_SYMBOL), &score);
     scope.add(std::string(DISPATCH_SYMBOL), &s_dispatchHandler);
 }
 
@@ -600,8 +601,12 @@ void registerSymbols(SymbolScope<Handle>& scope)
 // two fallback rows of ENGINE_ORDER_RULES (IngestorPacks.hpp) until a UHD engine heuristic orders them.
 JitkcEngineDescription jitkcRmsNormEngine()
 {
-    return JitkcEngineDescription{
-        "jitkc:rmsnorm", &registerSymbols, &resetJitkcPrebuiltCaches, {DISPATCH_SYMBOL}};
+    return JitkcEngineDescription{"jitkc:rmsnorm",
+                                  &registerSymbols,
+                                  &resetJitkcPrebuiltCaches,
+                                  {DISPATCH_SYMBOL},
+                                  SCORE_SYMBOL,
+                                  &score};
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine

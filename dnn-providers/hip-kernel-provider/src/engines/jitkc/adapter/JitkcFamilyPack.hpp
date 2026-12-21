@@ -8,14 +8,18 @@
 #include <algorithm>
 #include <exception>
 #include <initializer_list>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
+#include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_plugin_sdk/ingestor/SymbolScope.hpp>
 
 #include "core/Handle.hpp"
 #include "engines/jitkc/adapter/JitkcEnginePacks.hpp"
+#include "engines/jitkc/adapter/JitkcKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 
 /**
@@ -39,6 +43,12 @@
  * descriptors then name unregistered symbols, so it serves nothing, the same as a failed pack.
  * A symbol therefore belongs to one engine: two engines registering one symbol make the second
  * fail.
+ *
+ * Instance ranking (interim, jitKC engines only; docs/jitkc-engines.md, "Instance ranking"): the
+ * pack registers each engine's score symbol itself, as jitkcInstanceScore<engine>: specific
+ * entries before generic ones (jitkcSpecificity), then the engine's own tieBreak, then shipped
+ * before JIT (jitkcInstanceRankScore). Only engines folded into a jitKC family pack get it; no
+ * other engine's ranking changes. A trained UHD model for the engine replaces it.
  */
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
@@ -55,6 +65,12 @@ struct JitkcEngineDescription
     void (*resetModuleCache)();
     /// Its dispatch symbols.
     std::vector<std::string_view> dispatchSymbols;
+    /// The score symbol its UHD names (the descriptor's `hipdnn.symbols.score`). The pack
+    /// registers the jitKC instance ranking under it; registerSymbols must not.
+    std::string_view scoreSymbol;
+    /// The engine's own order among entries of equal specificity (higher first), or null for
+    /// none. Called only from the ranking the pack registers.
+    hipdnn_plugin_sdk::ingestor::ScoreFn tieBreak = nullptr;
 };
 
 using JitkcEngineDescriber = JitkcEngineDescription (*)();
@@ -62,15 +78,35 @@ using JitkcEngineDescriber = JitkcEngineDescription (*)();
 namespace detail
 {
 
-inline void registerJitkcFamilyEngine(JitkcEngineDescriber describe)
+/// jitKC engines' interim instance ranking for the engine @p Describe describes: the score the
+/// pack registers under its scoreSymbol (see the file comment).
+template <JitkcEngineDescriber Describe>
+double jitkcInstanceScore(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
+                          const hipdnn_plugin_sdk::ingestor::BoundTokens& bound,
+                          const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel)
+{
+    static const hipdnn_plugin_sdk::ingestor::ScoreFn s_tieBreak = Describe().tieBreak;
+    const double tieBreak = s_tieBreak != nullptr ? s_tieBreak(context, bound, kernel) : 0.0;
+    return jitkcInstanceRankScore(
+        jitkcSpecificity(context, kernel), tieBreak, isJitkcShippedFor(context, kernel));
+}
+
+template <JitkcEngineDescriber Describe>
+void registerJitkcFamilyEngine()
 {
     std::string_view engine = "(description failed)";
     try
     {
-        const JitkcEngineDescription description = describe();
+        const JitkcEngineDescription description = Describe();
         engine = description.engine;
+        if(description.scoreSymbol.empty())
+        {
+            throw std::invalid_argument(
+                "a jitKC engine names its score symbol (JitkcEngineDescription::scoreSymbol)");
+        }
         hipdnn_plugin_sdk::ingestor::SymbolScope<Handle> scope;
         description.registerSymbols(scope);
+        scope.add(std::string(description.scoreSymbol), &jitkcInstanceScore<Describe>);
         scope.commit();
     }
     catch(const std::exception& error)
@@ -87,7 +123,7 @@ inline void registerJitkcFamilyEngine(JitkcEngineDescriber describe)
 template <JitkcEngineDescriber... Engines>
 void registerJitkcFamilySymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& /*scope*/)
 {
-    (registerJitkcFamilyEngine(Engines), ...);
+    (registerJitkcFamilyEngine<Engines>(), ...);
 }
 
 /// Calls each distinct non-null reset once (engines usually share resetJitkcPrebuiltCaches).

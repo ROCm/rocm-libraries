@@ -26,7 +26,10 @@ SPDX-License-Identifier:  MIT
 - **Instances:** knobs `dtype`, `block` (threads per row: 64 to 1024, a multiple of the wave size) and `vec`
   (elements per load: 1, 2, 4 or 8; at most 4 for fp32). The descriptor's applicability requires
   `cols % vec == 0`.
-- **Ranking:** widest `vec` first, then the `block` that gives each thread about four row strides.
+- **Ranking:** jitKC engines' interim instance ranking ([jitkc-engines.md](../../../../../docs/jitkc-engines.md#instance-ranking)):
+  the most specific entry first, which here is the widest `vec` whose divisibility requirement the row meets
+  (`cols % vec == 0`). Among entries of one `vec`, this engine's tie-break picks the `block` that gives each thread
+  about four row strides, then a shipped object before a JIT entry. A trained UHD model replaces the rule.
 - **Precision:** fp32 accumulation and normalization, one rounding to the operand dtype at the store.
 
 ## Not yet covered

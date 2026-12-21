@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <optional>
@@ -88,6 +89,7 @@ using data_objects::DataType;
 
 constexpr std::string_view ENGINE = "jitkc:rmsnorm";
 constexpr std::string_view DISPATCH = "jitkc.rmsnorm.dispatch";
+constexpr std::string_view SCORE = "jitkc.rmsnorm.score";
 /// The norm family's pack (src/engines/jitkc/norm/hkp_engine.cmake), which carries this engine.
 constexpr std::string_view FAMILY_PACK = "jitkc:norm";
 
@@ -221,6 +223,13 @@ TEST(TestJitkcRmsNorm, ItsSymbolsRegister)
 {
     registerNativeIngestorSymbols();
     EXPECT_NE(DispatchRegistry<Handle>::tryResolve(std::string(DISPATCH)), nullptr);
+    // Its score symbol carries jitKC engines' instance ranking, registered by the family pack, with
+    // the engine's own score as the tie-break (JitkcFamilyPack.hpp).
+    const auto engine = jitkcRmsNormEngine();
+    EXPECT_EQ(engine.scoreSymbol, SCORE);
+    EXPECT_NE(engine.tieBreak, nullptr);
+    EXPECT_EQ(ScoreRegistry::tryResolve(std::string(SCORE)),
+              &detail::jitkcInstanceScore<&jitkcRmsNormEngine>);
 }
 
 // ---------------------------------------------------------------------------
@@ -543,12 +552,34 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogShipsTheDefaultsPrebuiltAndTheRestAsJitEn
     }
 }
 
-// The engine's state manager over the staged set. The ranker puts the widest vector first, then the
-// block giving each thread about four row strides: for f32 at 4096 columns that is the default
-// vector, so the shipped object leads (no compile at plan build); for f16 the vec 8 JIT entry leads
-// and the shipped object follows it. A graph only a narrower vector serves (4098 columns: no vec of
-// 4 or 8 divides them) is served by JIT entries alone.
-TEST(TestJitkcRmsNorm, ItsStagedCatalogRanksAPrebuiltObjectFirstAndServesTheRestFromJitEntries)
+/// The first @p count entries of @p ranked as "<name> (shipped|jit)", for the failure message and
+/// the log.
+std::string describeRanking(const std::vector<const KernelDefinition*>& ranked, size_t count = 7)
+{
+    std::string text;
+    for(size_t i = 0; i < ranked.size() && i < count; ++i)
+    {
+        text += (i == 0 ? "" : ", ") + ranked[i]->name
+                + (ranked[i]->source.kind == KernelSourceKind::KPACK ? " (shipped)" : " (jit)");
+    }
+    return text;
+}
+
+int64_t knob(const KernelDefinition& kernel, const char* name)
+{
+    return kernel.getIntMetadata(name);
+}
+
+// The engine's state manager over the staged set, ranked by jitKC engines' instance ranking
+// (docs/jitkc-engines.md, "Instance ranking"): the most specific entry first, here the widest vec
+// dividing the row (`cols % vec == 0`), then the engine's tie-break (the block giving each thread
+// about four row strides), then shipped before JIT.
+//   - f32, 4096 columns: vec 4 is the widest f32 vector and block 256 the tie-break's pick, the
+//     shipped default, so the shipped object leads (no compile at plan build);
+//   - f16, 4096 columns: every vec 8 JIT entry (block 128 first) leads the shipped vec 4 object;
+//   - f16, 4100 columns (a multiple of 4, not of 8): the shipped vec 4 object leads;
+//   - f16, 4098 columns (no vec of 4 or 8 divides them): JIT entries alone, vec 2 first.
+TEST(TestJitkcRmsNorm, ItsStagedCatalogRanksTheMostSpecificEntryFirst)
 {
     const auto archs = catalogArchs();
     if(archs.empty())
@@ -565,15 +596,37 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogRanksAPrebuiltObjectFirstAndServesTheRest
     ASSERT_TRUE(manager.isApplicable(shipped.context()));
     const auto sorted = manager.sortedDefinitions(shipped.context());
     ASSERT_FALSE(sorted.empty());
-    EXPECT_EQ(sorted.front()->source.kind, KernelSourceKind::KPACK) << sorted.front()->name;
+    std::cout << "[ranking] " << arch << " f32 4096: " << describeRanking(sorted) << "\n";
+    EXPECT_EQ(sorted.front()->source.kind, KernelSourceKind::KPACK) << describeRanking(sorted);
+    EXPECT_EQ(knob(*sorted.front(), "vec"), 4);
+    EXPECT_EQ(knob(*sorted.front(), "block"), 256);
 
     const GraphFixture wide(buildFlydslRmsNormGraph(DataType::HALF, {8, 4096}), deviceFor(arch));
     const auto ranked = manager.sortedDefinitions(wide.context());
     ASSERT_FALSE(ranked.empty());
-    EXPECT_EQ(ranked.front()->source.kind, KernelSourceKind::JITKC) << ranked.front()->name;
-    EXPECT_TRUE(std::any_of(ranked.begin(), ranked.end(), [](const KernelDefinition* k) {
-        return k->source.kind == KernelSourceKind::KPACK;
-    }));
+    std::cout << "[ranking] " << arch << " f16 4096: " << describeRanking(ranked) << "\n";
+    EXPECT_EQ(ranked.front()->source.kind, KernelSourceKind::JITKC) << describeRanking(ranked);
+    EXPECT_EQ(knob(*ranked.front(), "vec"), 8);
+    EXPECT_EQ(knob(*ranked.front(), "block"), 128);
+    // Specificity first: every vec 8 entry before any narrower one, and the vec 4 entries led by
+    // the shipped object.
+    const auto firstNarrow
+        = std::find_if(ranked.begin(), ranked.end(), [](const KernelDefinition* k) {
+              return k->getIntMetadata("vec") != 8;
+          });
+    EXPECT_TRUE(std::all_of(firstNarrow, ranked.end(), [](const KernelDefinition* k) {
+        return k->getIntMetadata("vec") < 8;
+    })) << describeRanking(ranked, ranked.size());
+    ASSERT_NE(firstNarrow, ranked.end());
+    EXPECT_EQ((*firstNarrow)->source.kind, KernelSourceKind::KPACK)
+        << describeRanking(ranked, ranked.size());
+
+    const GraphFixture quad(buildFlydslRmsNormGraph(DataType::HALF, {8, 4100}), deviceFor(arch));
+    const auto quadRanked = manager.sortedDefinitions(quad.context());
+    ASSERT_FALSE(quadRanked.empty());
+    std::cout << "[ranking] " << arch << " f16 4100: " << describeRanking(quadRanked) << "\n";
+    EXPECT_EQ(quadRanked.front()->source.kind, KernelSourceKind::KPACK)
+        << describeRanking(quadRanked);
 
     // Graph schema 1.3.0 declares each tensor's alignment: an operand not on a 16-byte boundary
     // declines, since the kernel loads up to 16 bytes at a time.
@@ -600,6 +653,8 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogRanksAPrebuiltObjectFirstAndServesTheRest
     ASSERT_TRUE(manager.isApplicable(narrow.context()));
     const auto served = manager.sortedDefinitions(narrow.context());
     ASSERT_FALSE(served.empty());
+    std::cout << "[ranking] " << arch << " f16 4098: " << describeRanking(served) << "\n";
+    EXPECT_EQ(knob(*served.front(), "vec"), 2) << describeRanking(served);
     for(const auto* kernel : served)
     {
         EXPECT_EQ(kernel->source.kind, KernelSourceKind::JITKC) << kernel->name;
