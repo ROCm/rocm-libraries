@@ -1829,6 +1829,10 @@ class KernelWriterAssembly(KernelWriter):
       if GL2PrefetchLoad.useSAddr(kernel):
         for tc in gl2Tensors:
           module.add(self.defineSgpr(f"GL2PrefetchBase{tc}", 2, 2))
+      # Prefetch instructions the launched cluster shape needs (GL2PrefetchLoad.issueLoad).
+      if kernel["PrefetchGL2PadGuard"]:
+        for tc in gl2Tensors:
+          module.add(self.defineSgpr(f"GL2PrefetchSlots{tc}", 1))
 
     if self.sgprPool.size() > self.states.regCaps["MaxSgpr"]:
       print ("warning: Number of defined SGPRS (%d) overflowed max SGPRS (%d)." \

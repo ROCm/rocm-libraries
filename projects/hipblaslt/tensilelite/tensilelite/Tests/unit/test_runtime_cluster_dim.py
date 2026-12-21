@@ -7,7 +7,8 @@
 # ClusterDim = [-1, -1] leaves the cluster shape to the host, which always picks
 # more than one workgroup. It must classify as a cluster everywhere [1, 1] does
 # not, and Solution.assignDerivedParameters accepts it only on the
-# non-persistent path (no persistent loop, StreamK, GL2 prefetch or fused A2A).
+# non-persistent path (no persistent loop, StreamK or fused A2A). GL2 prefetch
+# needs GSU 1 and an operand layout the runtime address math covers.
 #
 # Usage:
 #   pytest test_runtime_cluster_dim.py -v
@@ -29,6 +30,8 @@ _DESIGNED = os.path.join(
 _NON_PERSISTENT = os.path.join(_DESIGNED, "cluster_padding_npot_mt1.yaml")
 # Known-good gfx1250 persistent DataParallel/StaticGrid cluster config.
 _PERSISTENT = os.path.join(_DESIGNED, "streamk_cluster_coop_load.yaml")
+# Known-good gfx1250 non-persistent BF16 TN (K-contiguous A and B) GSU 1 cluster config.
+_BF16_TN = os.path.join(_DESIGNED, "xccremap.yaml")
 
 _ARCH = "gfx1250"
 _RUNTIME = [-1, -1]
@@ -156,14 +159,83 @@ def test_every_persistent_policy_rejects_runtime_cluster(tmp_path, rejections, p
     assert _rejectedForRuntimeCluster(rejections, "TileProcessingStrategy=None"), rejections
 
 
-def test_gl2_prefetch_runtime_cluster_rejected(tmp_path, rejections):
-    control = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "fixed.yaml",
-                                            {"ClusterDim": [[2, 4]], "PrefetchGL2": [1]}))
-    runtime = _derive_states(_write_variant(tmp_path, _NON_PERSISTENT, "runtime.yaml",
-                                            {"ClusterDim": [_RUNTIME], "PrefetchGL2": [1]}))
-    assert control, "control: the fixed-cluster PrefetchGL2 config should derive"
-    assert runtime == [], "PrefetchGL2 must reject runtime ClusterDim"
-    assert _rejectedForRuntimeCluster(rejections, "PrefetchGL2=0"), rejections
+@pytest.mark.parametrize("prefetchGL2", [1, 2])
+def test_gl2_prefetch_runtime_cluster_derives(tmp_path, prefetchGL2):
+    """K-contiguous A/B at GSU 1 prefetch under a runtime ClusterDim. The prologue takes
+    the cluster position from TTMP6, so a GSU request at launch is turned off."""
+    states = _derive_states(_write_variant(tmp_path, _BF16_TN, "runtime.yaml",
+                                           {"ClusterDim": [_RUNTIME], "PrefetchGL2": [prefetchGL2]}))
+    assert states
+    for state in states:
+        assert list(state["ClusterDim"]) == _RUNTIME
+        assert state["PrefetchGL2"] == prefetchGL2
+        assert state["PrefetchGL2PadGuard"] == 0
+        assert state["InternalSupportParams"]["SupportUserGSU"] is False
+
+
+def test_gl2_prefetch_pad_guard(tmp_path):
+    """PrefetchGL2PadGuard only means something for a runtime ClusterDim with PrefetchGL2."""
+    runtime = _derive_states(_write_variant(tmp_path, _BF16_TN, "runtime.yaml", {
+        "ClusterDim": [_RUNTIME], "PrefetchGL2": [1], "PrefetchGL2PadGuard": [1]}))
+    fixed = _derive_states(_write_variant(tmp_path, _BF16_TN, "fixed.yaml", {
+        "ClusterDim": [[2, 2]], "PrefetchGL2": [1], "PrefetchGL2PadGuard": [1]}))
+    off = _derive_states(_write_variant(tmp_path, _BF16_TN, "off.yaml", {
+        "ClusterDim": [_RUNTIME], "PrefetchGL2": [0], "PrefetchGL2PadGuard": [1]}))
+    assert runtime and fixed and off
+    assert all(s["PrefetchGL2PadGuard"] == 1 for s in runtime)
+    assert all(s["PrefetchGL2PadGuard"] == 0 for s in fixed + off)
+
+
+def test_gl2_prefetch_runtime_cluster_needs_gsu1(tmp_path, rejections):
+    control = _derive_states(_write_variant(tmp_path, _BF16_TN, "fixed.yaml",
+                                            {"ClusterDim": [[2, 2]], "PrefetchGL2": [1], "GlobalSplitU": [2]}))
+    runtime = _derive_states(_write_variant(tmp_path, _BF16_TN, "runtime.yaml",
+                                            {"ClusterDim": [_RUNTIME], "PrefetchGL2": [1], "GlobalSplitU": [2]}))
+    assert control, "control: the fixed-cluster GSU 2 PrefetchGL2 config should derive"
+    assert runtime == []
+    assert _rejectedForRuntimeCluster(rejections, "GlobalSplitU=1 with PrefetchGL2"), rejections
+
+
+def _gl2State(**overrides):
+    problemType = {"FusedA2A": "Disabled", "TLUA": False, "TLUB": False, "MXBlockA": 0, "MXBlockB": 0,
+                   "Sparse": 0, "SwizzleTensorA": False, "SwizzleTensorB": False}
+    problemType.update(overrides.pop("ProblemType", {}))
+    state = {
+        "ClusterDim": list(_RUNTIME), "ISA": [12, 5, 0], "CustomKernel": {"generated": True},
+        "TileProcessingStrategy": "None", "PrefetchGL2": 1, "GlobalSplitU": 1,
+        "SpaceFillingAlgo": [], "TDMInst": 3, "InternalSupportParams": {"SupportUserGSU": True},
+        "ProblemType": problemType,
+    }
+    state.update(overrides)
+    return state
+
+
+@pytest.mark.parametrize("overrides, requirement", [
+    ({}, None),
+    ({"ProblemType": {"TLUA": True, "SwizzleTensorA": True}}, None),
+    ({"ProblemType": {"TLUB": True, "SwizzleTensorB": True}}, None),
+    ({"ProblemType": {"Sparse": 1, "TLUMetadata": False}}, None),
+    ({"GlobalSplitU": -1}, "GlobalSplitU=1"),
+    ({"SpaceFillingAlgo": [1, 1]}, "SpaceFillingAlgo=[]"),
+    ({"ProblemType": {"TLUA": True}}, "TLUA=False"),
+    ({"ProblemType": {"TLUB": True, "SwizzleTensorB": True}, "TDMInst": 1}, "TLUB=False"),
+    ({"ProblemType": {"MXBlockB": 32}}, "no MX scales"),
+    ({"ProblemType": {"Sparse": 2, "TLUMetadata": True}}, "TLUMetadata=False"),
+], ids=["nt", "swizzled-tdm-a", "swizzled-tdm-b", "sparse", "gsu", "sfc", "tlua", "tlub-no-tdm",
+        "mx", "tlu-metadata"])
+def test_gl2_prefetch_runtime_cluster_layouts(rejections, overrides, requirement):
+    """The runtime prefetch math needs a coalesced extent independent of the cluster shape."""
+    from types import SimpleNamespace
+    solutionModule = importlib.import_module("tensilelite.SolutionStructs.Solution")
+    state = _gl2State(**overrides)
+    isaInfoMap = {(12, 5, 0): SimpleNamespace(archCaps={"WorkGroupIdFromTTM": True})}
+
+    accepted = solutionModule._validateRuntimeClusterDim(state, False, isaInfoMap)
+    assert accepted is (requirement is None)
+    if requirement is None:
+        assert state["InternalSupportParams"]["SupportUserGSU"] is False
+    else:
+        assert _rejectedForRuntimeCluster(rejections, requirement), rejections
 
 
 @pytest.mark.parametrize("customKernel, accepted", [

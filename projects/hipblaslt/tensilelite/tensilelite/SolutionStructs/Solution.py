@@ -652,25 +652,43 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
 
   The kernel reads the launched shape from the hardware workgroup id (TTMP), so
   only the non-persistent cluster path can follow it. Persistent and StreamK
-  traversals, GL2 prefetch and fused A2A fix the shape at compile time, and a
-  handwritten custom kernel declares one fixed shape with its own launch grid.
+  traversals and fused A2A fix the shape at compile time, and a handwritten
+  custom kernel declares one fixed shape with its own launch grid.
+
+  GL2 prefetch takes each workgroup's place in the cluster from TTMP6, which
+  matches WorkGroup0/1 only at GSU 1 and without a space-filling walk. Its
+  runtime address math covers operands whose coalesced extent does not depend on
+  the cluster shape: K-contiguous A/B/metadata and swizzled-TDM A/B.
   """
   if not isRuntimeClusterDim(state["ClusterDim"]):
     return True
   isa = tuple(state["ISA"])
-  constraints = (
+  pt = state["ProblemType"]
+  constraints = [
       (not isCustomKernelConfig(state), "a Tensile-generated kernel (not a custom kernel)"),
       (isaInfoMap[isa].archCaps.get("WorkGroupIdFromTTM", False),
        "an ISA that reports the cluster shape in TTMP (WorkGroupIdFromTTM)"),
       (not isPersistent(state), "TileProcessingStrategy=None"),
-      (state["PrefetchGL2"] == 0, "PrefetchGL2=0"),
-      (state["ProblemType"]["FusedA2A"] == "Disabled", "FusedA2A=Disabled"),
-  )
+      (pt["FusedA2A"] == "Disabled", "FusedA2A=Disabled"),
+  ]
+  if state["PrefetchGL2"] > 0:
+    swizzledTDM = lambda tc, bit: bool(pt["SwizzleTensor%s" % tc] and state["TDMInst"] & bit)
+    constraints += [
+        (state["GlobalSplitU"] == 1, "GlobalSplitU=1 with PrefetchGL2"),
+        (not state["SpaceFillingAlgo"], "SpaceFillingAlgo=[] with PrefetchGL2"),
+        (not pt["TLUA"] or swizzledTDM("A", 0x01), "TLUA=False or a swizzled-TDM A with PrefetchGL2"),
+        (not pt["TLUB"] or swizzledTDM("B", 0x02), "TLUB=False or a swizzled-TDM B with PrefetchGL2"),
+        (not (pt["MXBlockA"] or pt["MXBlockB"]), "no MX scales with PrefetchGL2"),
+        (not (pt["Sparse"] and pt.get("TLUMetadata", False)), "TLUMetadata=False with Sparse and PrefetchGL2"),
+    ]
   for supported, requirement in constraints:
     if not supported:
       reject(state, printRejectionReason,
              "Runtime ClusterDim %s requires %s" % (RUNTIME_CLUSTER_DIM, requirement))
       return False
+  if state["PrefetchGL2"] > 0:
+    # A GSU request at launch would move WorkGroup1 off the TTMP6 position.
+    state["InternalSupportParams"]["SupportUserGSU"] = False
   return True
 
 
@@ -8738,6 +8756,8 @@ class Solution(collections.abc.Mapping):
     if state["PrefetchGL2"] == 0:
       state["PrefetchGL2Inc64Bit"] = False
       state["PrefetchGL2SAddr"] = False
+    if state["PrefetchGL2"] == 0 or not isRuntimeClusterDim(state["ClusterDim"]):
+      state["PrefetchGL2PadGuard"] = 0
     if state["PrefetchGL2"] > 0:
       if not isaInfoMap[isa].asmCaps["HasGlobalPrefetch"]:
         reject(state, printRejectionReason, "ISA %s does not support global prefetch" % isa)

@@ -382,6 +382,9 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
     # PrefetchGL2SAddr=False (vgpr-pair address) is the default; naming it would rename every kernel.
     if not state.get("PrefetchGL2SAddr", False):
       requiredParametersTemp.discard("PrefetchGL2SAddr")
+    # PrefetchGL2PadGuard=0 is the default; naming it would rename every kernel.
+    if not state.get("PrefetchGL2PadGuard", 0):
+      requiredParametersTemp.discard("PrefetchGL2PadGuard")
     # MXScaleVgprInterleaveExtraVgpr=False (interleave within the default VGPR span) is the default;
     # naming it would rename every kernel.
     if not state.get("MXScaleVgprInterleaveExtraVgpr", False):

@@ -229,6 +229,12 @@ class GL2Config:
     k_start: int = None       # StreamKLocalStart: a StreamK work item's first unroll
                               # iteration within its tile; None leaves the K-start
                               # path off, as for non-StreamK kernels.
+    runtime_cd: bool = False  # compile with ClusterDim [-1, -1] and launch `cluster`.
+                              # The grid is one cluster, so the prologue builds the
+                              # TTMP6 the hardware would report (position and extents
+                              # minus 1) and the kernel reads that sgpr instead.
+    pad_guard: int = 0        # PrefetchGL2PadGuard (runtime_cd only): also exports
+                              # GL2PrefetchSlots{tc} for the host to check.
 
     @property
     def lc(self):
@@ -318,6 +324,12 @@ def tensor_gl2nl(spec, cfg):
     """Loads per thread (gl2nl), matching GL2Prefetch.init."""
     nc = tensor_dims(spec, cfg)[3]
     return max(1, ceil(nc / num_cooperative_threads(cfg, spec.subtc)))
+
+
+def runtime_gl2nl(spec, cfg):
+    """Loads per thread of a runtime ClusterDim kernel: the most any launchable shape needs."""
+    from tensilelite.ExecutionPolicy import runtimeClusterShapes
+    return max(tensor_gl2nl(spec, replace(cfg, cluster=cd)) for cd in runtimeClusterShapes())
 
 
 def free_dim_size(cfg, subtc):
@@ -784,8 +796,11 @@ def _make_kernel(cfg):
         "PrefetchGL2": cfg.pgl,
         "PrefetchGL2Inc64Bit": cfg.inc64,
         "PrefetchGL2SAddr": cfg.saddr,
+        "PrefetchGL2PadGuard": cfg.pad_guard,
         "GlobalSplitU": cfg.gsu,
     }
+    if cfg.runtime_cd:
+        kernel["ClusterDim"] = [-1, -1]
     if m_spec is not None:
         kernel["MacroTileMetadata"] = m_spec.mt
         kernel["_DepthUMetadata"] = cfg.depth_u_metadata
@@ -879,6 +894,8 @@ def build_kernel(cfg, with_prefetch=False):
         shared += ["WGOUT"]   # per-region output shift = linear_wg_id * n_out
     if cfg.saddr:
         shared += ["BaseDelta"]   # GL2PrefetchBase{tc} - Address{tc} (low 32 bits)
+    if cfg.runtime_cd:
+        shared += ["Ttmp6"]
     if "A" in subtcs:
         shared += ["StrideAI", "StrideAL", "SizeI"]
     if "B" in subtcs:
@@ -919,6 +936,9 @@ def build_kernel(cfg, with_prefetch=False):
         if cfg.saddr:
             w.sgprs[f"GL2PrefetchBase{t.tc}"] = w.sgprPool.checkOutAligned(
                 2, 2, f"GL2PrefetchBase{t.tc}", preventOverflow=False)
+        if cfg.pad_guard:
+            w.sgprs[f"GL2PrefetchSlots{t.tc}"] = w.sgprPool.checkOut(
+                1, f"GL2PrefetchSlots{t.tc}", preventOverflow=False)
         if cfg.batched:    # batch stride Stride{tc}K (index 2 -> 'K')
             w.sgprs[f"Stride{t.tc}K"] = w.sgprPool.checkOut(1, f"Stride{t.tc}K", preventOverflow=False)
 
@@ -947,10 +967,16 @@ def build_kernel(cfg, with_prefetch=False):
             tp["swizzleK"] = inner_k * (WAVESIZE // mi)
             tp["swizzlePadK"] = round(HOST_PAD_K_BYTES / t.bpe)
         comp.init(w, kernel, tp)
-        assert tp["gl2nc"] == tensor_dims(t, cfg)[3], \
-            f"{t.tc}: gl2nc {tp['gl2nc']} != expected {tensor_dims(t, cfg)[3]}"
-        assert tp["gl2nl"] == tensor_gl2nl(t, cfg), \
-            f"{t.tc}: gl2nl {tp['gl2nl']} != expected {tensor_gl2nl(t, cfg)}"
+        if cfg.runtime_cd:
+            assert tp["gl2Shapes"][cfg.cluster]["nc"] == tensor_dims(t, cfg)[3], \
+                f"{t.tc}: gl2nc {tp['gl2Shapes'][cfg.cluster]['nc']} != expected {tensor_dims(t, cfg)[3]}"
+            assert tp["gl2nl"] == runtime_gl2nl(t, cfg), \
+                f"{t.tc}: gl2nl {tp['gl2nl']} != expected {runtime_gl2nl(t, cfg)}"
+        else:
+            assert tp["gl2nc"] == tensor_dims(t, cfg)[3], \
+                f"{t.tc}: gl2nc {tp['gl2nc']} != expected {tensor_dims(t, cfg)[3]}"
+            assert tp["gl2nl"] == tensor_gl2nl(t, cfg), \
+                f"{t.tc}: gl2nl {tp['gl2nl']} != expected {tensor_gl2nl(t, cfg)}"
         n_addr = comp.numAddrVgpr(kernel)
         for i in range(tp["gl2nl"]):
             name = f"GL2PrefetchAddr{t.tc}_{i}"
@@ -961,6 +987,8 @@ def build_kernel(cfg, with_prefetch=False):
     # each of the n_stages re-exports every tensor's loads.
     n_stages = cfg.n_inc + 1
     n_out_per_wg = n_stages * sum(cfg.num_threads * tp["gl2nl"] for _, tp in tps)
+    if cfg.pad_guard:
+        n_out_per_wg += len(tps)   # one GL2PrefetchSlots{tc} word per tensor
 
     # ---- body: setIncrement (all), then calculateStartAddr (each), then the
     # guarded skipPGR. calculateStartAddr folds in the base Address{tc} and the
@@ -1051,6 +1079,12 @@ def build_kernel(cfg, with_prefetch=False):
         prologue.add(TextBlock("  s_and_b32 s%d, 0xFFFF, ttmp7\n" % w.sgprs["WorkGroup1"]))
     if cfg.grid_z > 1:
         prologue.add(TextBlock("  s_lshr_b32 s%d, ttmp7, 16\n" % w.sgprs["WorkGroup2"]))
+    if cfg.runtime_cd:
+        # TTMP6 of a [cx, cy] cluster launch: wg_x | wg_y << 4 | (cx - 1) << 12 | (cy - 1) << 16
+        t6 = w.sgprs["Ttmp6"]
+        prologue.add(TextBlock("  s_lshl_b32 s%d, s%d, 4\n" % (t6, w.sgprs["WorkGroup1"])))
+        prologue.add(TextBlock("  s_or_b32 s%d, s%d, s%d\n" % (t6, t6, w.sgprs["WorkGroup0"])))
+        prologue.add(TextBlock("  s_or_b32 s%d, s%d, 0x%x\n" % (t6, t6, ((cx - 1) << 12) | ((cy - 1) << 16))))
     if cfg.gsu_on:
         # NB: production does not get the group index from z. GSUOn.graWorkGroup
         # launches cy*GSU workgroups along *y* and splits them, WorkGroup1 = wg_y /
@@ -1148,13 +1182,30 @@ def build_kernel(cfg, with_prefetch=False):
             export_tensor(t, tp, region)
             layout.append((t, num_loads, stage, region))
             region += cfg.num_threads * num_loads
+    if cfg.pad_guard:
+        for t, tp in tps:
+            epi.add(TextBlock("  v_mov_b32 v%d, s%d\n" % (val, w.sgprs[f"GL2PrefetchSlots{t.tc}"])))
+            epi.add(TextBlock("  v_mov_b32 v%d, %d\n" % (off, region)))
+            if cfg.n_regions > 1:
+                epi.add(TextBlock("  v_add_nc_u32 v%d, s%d, v%d\n" % (off, w.sgprs["WGOUT"], off)))
+            epi.add(TextBlock("  v_lshlrev_b32 v%d, 2, v%d\n" % (off, off)))
+            epi.add(TextBlock("  v_add_co_u32 v%d, vcc_lo, s%d, v%d\n" % (a_lo, w.sgprs["OutPtr"], off)))
+            epi.add(TextBlock("  v_mov_b32 v%d, s%d\n" % (a_hi, w.sgprs["OutPtr"] + 1)))
+            epi.add(TextBlock("  v_add_co_ci_u32 v%d, vcc_lo, v%d, 0, vcc_lo\n" % (a_hi, a_hi)))
+            epi.add(TextBlock("  flat_store_b32 v[%d:%d], v%d\n" % (a_lo, a_hi, val)))
+            layout.append((t, 0, "slots", region))
+            region += 1
     if with_prefetch:
         for t, tp in tps:
             epi.add(comp.clearIncrement(w, kernel, tp))
     epi.add(TextBlock("  s_wait_storecnt 0x0\n"))
     n_out = region
 
-    inner = "\n".join([str(prologue), str(body), str(epi)])
+    bodyText, epiText = str(body), str(epi)
+    if cfg.runtime_cd:
+        import re
+        bodyText, epiText = (re.sub(r"\bttmp6\b", "s%d" % w.sgprs["Ttmp6"], text) for text in (bodyText, epiText))
+    inner = "\n".join([str(prologue), bodyText, epiText])
 
     set_lines = [".set vgprSerial, 0"]
     set_lines += [".set sgpr%s, %d" % (n, i) for n, i in w.sgprs.items()]
@@ -1465,9 +1516,12 @@ def run_config(cfg, tmp_dir, debug=False):
     # cooperate, each owns a different K chunk and is checked against it. Batches
     # and groups share the z axis as batch * n_groups + group, so divmod splits
     # them back apart.
+    slots = [(t, region) for t, _, stage, region in layout if stage == "slots"]
+    layout = [entry for entry in layout if entry[2] != "slots"]
     per = {(t.tc, stage, b, g): []
            for t, _, stage, _ in layout
            for b in range(cfg.num_batches) for g in range(n_groups)}
+    errors = []
     for lin in range(n_regions):
         b, g = divmod(lin // n_wg, n_groups)
         lin_base = lin * n_out
@@ -1478,8 +1532,11 @@ def run_config(cfg, tmp_dir, debug=False):
                 shift = ptr_array_base(t.tc, b) & 0xFFFF_FFFF
                 chunk = [(v - shift) & 0xFFFF_FFFF for v in chunk]
             per[(t.tc, stage, b, g)].extend(chunk)
+        for t, region in slots:
+            if vals[lin_base + region] != tensor_gl2nl(t, cfg):
+                errors.append(f"{t.tc}: GL2PrefetchSlots {vals[lin_base + region]} in region {lin}, "
+                              f"expected {tensor_gl2nl(t, cfg)}")
 
-    errors = []
     for t, _, stage, _ in layout:
         for b in range(cfg.num_batches):
             for g in range(n_groups):

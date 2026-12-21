@@ -383,6 +383,13 @@ validParameters = { # we need to make sure this matches develop
     # from the base (within one prefetch tile) must fit in 32 bits.
     # Forced off when PrefetchGL2 == 0.
     "PrefetchGL2SAddr": [False, True],
+    # Runtime ClusterDim [-1, -1] only: a kernel emits the most prefetch loads any
+    # launchable shape needs, and a launch whose shape needs fewer has extra loads.
+    # 0: the extra loads prefetch the last chunk again.
+    # 1: the extra loads run with EXEC = 0, from a per-tensor load count in an sgpr
+    #    (GL2PrefetchSlots{tc}). Cheaper on prefetch-dense loops, slower on sparse ones.
+    # Forced to 0 without PrefetchGL2 or a runtime ClusterDim.
+    "PrefetchGL2PadGuard": [0, 1],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
     # So we can schedule these localReads to the front of the loop

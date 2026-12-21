@@ -7369,12 +7369,13 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     self.removeSgprVarFromPool("SrdWS")
 
-    # The L2 prefetch increments are set again for every tile and nothing after the main loop
-    # reads them. Give them back when the 4 temporaries of the tail loop no longer fit.
+    # The L2 prefetch increments and slot counts are set again for every tile and nothing after
+    # the main loop reads them. Give them back when the 4 temporaries of the tail loop no longer fit.
     if kernel["PrefetchGL2"] and not self.tmpSgprFits(4):
       for tc in ("A", "B", "MXSA", "MXSB", "Metadata"):
-        if "GL2PrefetchInc%s" % tc in self.sgprs:
-          module.add(self.undefineSgpr("GL2PrefetchInc%s" % tc))
+        for name in ("GL2PrefetchInc%s" % tc, "GL2PrefetchSlots%s" % tc):
+          if name in self.sgprs:
+            module.add(self.undefineSgpr(name))
 
     if not kernel["NoTailLoop"]:
       ########################################

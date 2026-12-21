@@ -285,6 +285,7 @@
       'PrefetchAcrossPersistent',
       'PrefetchGL2',
       'PrefetchGL2Inc64Bit',
+      'PrefetchGL2PadGuard',
       'PrefetchGL2SAddr',
       'PrefetchGlobalRead',
       'PrefetchLocalRead',

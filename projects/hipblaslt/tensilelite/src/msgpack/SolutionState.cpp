@@ -1400,6 +1400,9 @@ namespace TensileLite
                     clusterDim = dim->integers();
                 if(clusterDim.size() < 2)
                     state["ClusterDim"].fail("a list of 2 values");
+                // A runtime ClusterDim folds up to the largest launchable extent.
+                if(clusterDim[0] == -1 && clusterDim[1] == -1)
+                    clusterDim[0] = clusterDim[1] = SizeMapping::MaxRuntimeClusterExtent;
                 // Python's problemType.get(key, fallback) or fallback.
                 auto orFallback = [&problem](char const* key, int64_t fallback) {
                     auto const* value = problem.find(key);

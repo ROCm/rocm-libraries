@@ -2200,9 +2200,7 @@ namespace TensileLite
 
     namespace
     {
-        // The kernel reads the launched shape from TTMP6, which holds each extent
-        // minus 1 in 4 bits.
-        constexpr size_t kMaxRuntimeClusterExtent = 15;
+        constexpr size_t kMaxRuntimeClusterExtent = SizeMapping::MaxRuntimeClusterExtent;
 
         bool isRuntimeClusterShape(size_t x, size_t y)
         {
