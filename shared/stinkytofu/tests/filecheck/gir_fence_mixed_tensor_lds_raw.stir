@@ -1,0 +1,33 @@
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=2 --GirFencePlacementPass --StinkyBuildImplicitDependencyPass --StinkyWaitCntInsertionPass=girFrameWaits --print-output
+#
+# One read depends on both a tensor copy and a cross-wave LDS store. The first read already waits
+# for every tensor copy, so the fence at the second read has no tensorcnt of its own and its tensor
+# RAW moves to the first fence. The LDS RAW stays: the second fence still needs its dscnt wait and
+# its barrier.
+#
+# CHECK-LABEL: @gir_fence_mixed_tensor_lds_raw
+# CHECK: "st.s_wait_tensorcnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_load_b128"(v10,
+# CHECK: "st.ds_store_b32"
+# CHECK-NOT: "st.s_wait_tensorcnt"
+# CHECK: "st.s_wait_dscnt"(0)
+# CHECK-NEXT: "st.s_barrier_signal"(-1,
+# CHECK: "st.ds_load_b128"(v11,
+
+st.metadata "gir.frame_contract" {
+gir-frame-contract
+
+gen 0  ring=1 entry=0
+gen 100  ring=1 entry=0
+gen 200  ring=1 entry=0
+}
+
+st.func @gir_fence_mixed_tensor_lds_raw() {
+^entry:
+  "st.tensor_load_to_lds"(s[4:7], s[20:27]) { mod.gir_action = { action = 0, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 1, access0_ring = 1, access0_gen = 100, access0_cross = 1 } }
+  "st.tensor_load_to_lds"(s[0:3], s[10:17]) { mod.gir_action = { action = 1, anchor = 0, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 1, access0_gen = 0, access0_cross = 1 } }
+  v[0:3] = "st.ds_load_b128"(v10) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 2, anchor = 0, kind = ds, access0_write = 0, access0_operand = 0, access0_ring = 1, access0_gen = 0, access0_cross = 1 } }
+  "st.ds_store_b32"(v20, v21) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 3, anchor = 0, kind = ds, access0_write = 1, access0_operand = 2, access0_ring = 1, access0_gen = 200, access0_cross = 1 } }
+  v[4:7] = "st.ds_load_b128"(v11) { mod.ds = { na = 1, offset = 0, gds = false }, mod.gir_action = { action = 4, anchor = 0, kind = ds, access0_write = 0, access0_operand = 1, access0_ring = 1, access0_gen = 100, access0_cross = 1, access1_write = 0, access1_operand = 2, access1_ring = 1, access1_gen = 200, access1_cross = 1 } }
+}
