@@ -5,7 +5,8 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ## (Unreleased) rocALUTION 4.2.0
 
 ### Resolved issues
-* Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, including empty matrices and files written by rocALUTION 3.0 or later. Both use 32-bit row offsets for exactly `INT_MAX` nonzeros.
+* Fixed `ReadFileCSR()` computing the row offset count in 32-bit arithmetic for files written before rocALUTION 3.0. `ReadFileCSR()` and `WriteFileCSR()` now reject matrices with `INT_MAX` or more rows, even for empty matrices and newer file versions.
+* Fixed `ReadFileCSR()` expecting 64-bit row offsets in files with exactly `INT_MAX` nonzeros. `WriteFileCSR()` stores 32-bit offsets at this boundary.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 
 ## (Unreleased) rocALUTION 4.1.2

@@ -1975,6 +1975,21 @@ TEST(binary_csr, rejected_write_preserves_existing_file)
     expect_csr_eq(A, ref, false);
 }
 
+TEST(binary_csr, round_trips_matrices_without_entries)
+{
+    const std::string file = temp_file("csr");
+    for(const auto& ref : {without_entries<double>(0, 0), without_entries<double>(3, 2)})
+    {
+        SCOPED_TRACE(testing::Message() << ref.n << " x " << ref.m);
+        ASSERT_IN_LOOP(ref.host_csr()->WriteFileCSR(file));
+        HostMatrixCSR<double> A(descriptor());
+        const bool            read = A.ReadFileCSR(file);
+        std::remove(file.c_str());
+        ASSERT_IN_LOOP(read);
+        expect_csr_eq(A, ref, false);
+    }
+}
+
 TYPED_TEST(host_matrix_csr, reads_binary_csr_files_from_before_version_3)
 {
     using T = typename TypeParam::value_type;
@@ -2033,6 +2048,26 @@ TEST(binary_csr, rejects_invalid_sizes_before_reading_offsets)
     reject(30000, int64_t{1}, int64_t{max} + 1, 0);
 }
 
+TEST(binary_csr, rejects_incomplete_64_bit_sizes_before_reading_offsets)
+{
+    const std::string file    = temp_file("csr");
+    const int         version = 30000;
+    const int64_t     sizes[] = {3, 2}; // Missing nnz.
+    std::ofstream     out(file, std::ios::binary);
+    out << "#rocALUTION binary csr file\n";
+    out.write(reinterpret_cast<const char*>(&version), sizeof(version));
+    out.write(reinterpret_cast<const char*>(sizes), sizeof(sizes));
+    out.close();
+    ASSERT_TRUE(out);
+
+    const Csr<double> ref = general<double>(4);
+    auto              A   = ref.host_csr();
+    const std::string log = logged([&] { EXPECT_FALSE(A->ReadFileCSR(file)); });
+    std::remove(file.c_str());
+    EXPECT_NE(log.find("invalid matrix sizes"), std::string::npos) << log;
+    expect_csr_eq(*A, ref, false);
+}
+
 TEST(binary_csr, truncated_legacy_files_leave_the_matrix_unchanged)
 {
     const std::string file = temp_file("csr");
@@ -2048,7 +2083,7 @@ TEST(binary_csr, truncated_legacy_files_leave_the_matrix_unchanged)
         out << "#rocALUTION binary csr file\n";
         out.write(reinterpret_cast<const char*>(data), count * sizeof(int));
         out.close();
-        ASSERT_TRUE(out);
+        ASSERT_IN_LOOP(out);
 
         EXPECT_FALSE(A->ReadFileCSR(file));
         expect_csr_eq(*A, ref, false);
