@@ -856,6 +856,22 @@ set_tests_properties(dispatcher_test_streamk_gpu_correctness PROPERTIES
     ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
 )
 
+# GEMM leading dimensions (stride_A/B/C): padded rows and sliced views through
+# dispatcher_run_gemm_strided, fp16 and bf16; a preshuffled kernel reports a
+# strided B as unsupported.
+add_test(
+    NAME dispatcher_test_gemm_leading_dim_gpu_correctness
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_gemm_leading_dim_gpu_correctness.py
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..
+)
+
+set_tests_properties(dispatcher_test_gemm_leading_dim_gpu_correctness PROPERTIES
+    LABELS "dispatcher;python;bridge;gpu"
+    TIMEOUT 600
+    SKIP_RETURN_CODE 77
+    ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python:${CMAKE_CURRENT_SOURCE_DIR}/../codegen:${CMAKE_CURRENT_SOURCE_DIR}/../scripts"
+)
+
 # AQuant grouped GEMM: fp8 / bf8 per-(m,k)-group A-side scales (gfx950).
 add_test(
     NAME dispatcher_test_aquant_gpu_correctness
