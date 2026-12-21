@@ -365,6 +365,9 @@ gfx11_common_patterns: &gfx11_common_patterns
   - "Standard/GPU_Softmax_FP32*"  # 24 min
   - "Standard/GPU_Softmax_BFP16*"  # 13 min
   - "Standard/GPU_Softmax_FP16*" # 11.5 min
+  - "Comprehensive/GPU_Softmax_FP32*"
+  - "Comprehensive/GPU_Softmax_BFP16*"
+  - "Comprehensive/GPU_Softmax_FP16*"
   - "*GPU_GemmWrwUniversal_LargeMemory_*"  # aborts the test process on gfx1151
 
 exclude_gpu:

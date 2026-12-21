@@ -200,14 +200,6 @@ _BACKWARD_EXHAUSTIVE = (
     "pull-request tier; rocke_library_attention_bwd_comprehensive_pytest runs a "
     "covering sample of it"
 )
-_BACKWARD_DEBUG_CONFIG_DEVICE_CASES = (
-    "its device cases of the debug configuration run in no entry: "
-    "rocke_library_attention_bwd_gpu_pytest runs only the shipped configuration "
-    "(ROCKE_BWD_CONFIG=default), and rocke_library_attention_bwd_cpu_pytest, "
-    "which on a supported device collects every distinct configuration "
-    "(ROCKE_BWD_CONFIG unset), deselects device cases (-m 'not gpu'); no tier "
-    "runs the debug configuration on a device yet"
-)
 _BACKWARD_DEVICE_TWINS = (
     "per-lever device twins of the backward kernel, left out of the attention "
     "backward GPU entry; they need a GPU run on gfx942 and gfx950 first"
@@ -827,12 +819,10 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_dq_levers.py",
         "library/tests/test_attention_bwd_exhaustive_sample.py",
         "library/tests/test_attention_bwd_hsaco_cache.py",
-        "library/tests/test_attention_bwd_mutations.py",
         "library/tests/test_attention_bwd_perf_gate.py",
         "library/tests/test_attention_bwd_rocke_arm.py",
         "library/tests/test_attention_bwd_stage_sample.py",
         "library/tests/test_attention_bwd_sweep.py",
-        "library/tests/test_attention_bwd_unified_mutations.py",
         "library/tests/test_attention_bwd_xt.py",
         whole_file=True,
     ),
@@ -844,28 +834,6 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_mirror.py",
         "library/tests/test_attention_bwd_numeric.py",
         "library/tests/test_attention_dense_bwd_numeric.py",
-    ),
-    # Named per test: a record cannot name the debug parameters alone, so these
-    # also cover the same tests' default-configuration cases, which
-    # rocke_library_attention_bwd_gpu_pytest runs.
-    *_waiting_tests(
-        _SCHEDULED_TIERS,
-        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_fwd_chain.py",
-        "test_chain_dropped_dead_row_select_gives_nan",
-        "test_chain_lse_in_log2_units_is_detected",
-        "test_frozen_fixture",
-        "test_lse_store_forward_chain",
-        "test_probe_forward_chain",
-    ),
-    *_waiting_tests(
-        _SCHEDULED_TIERS,
-        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_noatomic.py",
-        "test_slice_store_forms_agree",
-        "test_slices_pass_and_repeat_bitwise",
     ),
     *_waiting(
         _SCHEDULED_TIERS,
@@ -1285,6 +1253,16 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
+        "requires rocke_library_engine (non-skipping C++ bridge test); registered "
+        "under ROCKE_BUILD_PYBIND=ON, which CI's build Python lacks pybind11 to enable",
+        _LIBRARY,
+        "library/tests/test_gfx942_kda_chunkwise_cpp_bridge.py",
+        "library/tests/test_gfx950_kda_chunkwise_cpp_bridge.py",
+        "library/tests/test_gfx950_gdn_decode_cpp_bridge.py",
+        whole_file=True,
+    ),
+    *_waiting(
+        _BUILD_VARIANT_TOOLS,
         "its cases that lower through the C++ engine's Python modules (rocke_engine, "
         "rocke_library_engine) skip in CI, whose build's Python has no pybind11 to "
         "build them; its cases that lower through the C++ engine's shared library "
@@ -1460,6 +1438,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_direct_fwd_flex_mfma.py",
         "library/tests/test_direct_fwd_pp_mfma.py",
         "library/tests/test_dsa_indexer_numeric.py",
+        "library/tests/test_dsa_topk_numeric.py",
         "library/tests/test_extended_parity_attention.py",
         "library/tests/test_fwd_small_mfma.py",
         "library/tests/test_gdn_decode_fused_gfx950_numeric.py",

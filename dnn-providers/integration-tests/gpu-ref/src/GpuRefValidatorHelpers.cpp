@@ -1,9 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
-#include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
-
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
 
 #include <string>
 
@@ -21,16 +20,11 @@ std::vector<std::string> buildValidatorDefines(const char* dataType, const char*
     return defines;
 }
 
-void launchValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args)
+bool launchFlagValidatorKernel(hipFunction_t function, int64_t totalElements, ValidatorArgs& args)
 {
-    launchKernelForElements(
-        function, totalElements, &args, sizeof(ValidatorArgs), VALIDATOR_BLOCK_SIZE);
-}
-
-void launchValidatorKernel(hipFunction_t function, int64_t totalElements, RmsValidatorArgs& args)
-{
-    launchKernelForElements(
-        function, totalElements, &args, sizeof(RmsValidatorArgs), VALIDATOR_BLOCK_SIZE);
+    return launchKernelWithZeroedResult(
+               function, totalElements, args, &ValidatorArgs::failureFlag, VALIDATOR_BLOCK_SIZE)
+           == 0;
 }
 
 } // namespace detail
