@@ -189,6 +189,9 @@ TEST_F(GemmAStationary, RejectsOverlappingE)
     EXPECT_FALSE(Trace::IsSupportedArgument(host_kargs(p)));
     // A plain row stride below N.
     EXPECT_FALSE(Trace::IsSupportedArgument(host_kargs(plain_desc(768, 2048, 1024), true)));
+    // Interleaved, yet free of overlap: the 256-wide rows start at 0, 512, 768 and 1280, each
+    // stride at or past the span of the dimensions below it.
+    EXPECT_TRUE(Trace::IsSupportedArgument(host_kargs(Desc{2, 2, 1, 256, 768, 512, 256})));
 }
 
 TEST_F(GemmAStationary, RejectsNNotTiled)
