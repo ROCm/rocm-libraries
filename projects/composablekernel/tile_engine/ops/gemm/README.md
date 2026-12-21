@@ -969,11 +969,12 @@ python compare_search.py prepare --baseline search.json \
 ```
 
 This only writes configs and a manifest; it **does not start GPU jobs**.
-The baseline must be TPE with warm pairs, no prior, fixed confirmation and no
-experimental controls. Each seed runs every arm of `compare_search.ARMS`,
-deterministically shuffled: `baseline`, one arm per technique in the table
-above, the `confirmation_control` and `portfolio_control` controls, and
-`combined`.
+The baseline must be TPE with warm pairs, no prior, fixed confirmation, no
+`deadline_s` and no experimental controls; every row of the ranked CSV must have
+a finite positive `predicted_tflops`. Each seed runs every arm of
+`compare_search.ARMS`, deterministically shuffled: `baseline`, one arm per
+technique in the table above, the `confirmation_control` and
+`portfolio_control` controls, and `combined`.
 The fixed-confirmation control and race share a maximum of
 `max(9, baseline.fresh_calls)` calls per finalist. Portfolio membership has its
 own control, so changing the search family is not mistaken for adding TPE.
@@ -1016,9 +1017,11 @@ python compare_search.py summarize comparison/manifest.json > comparison/results
 ```
 
 The CSV keeps each seed separate, includes failures/missing runs, counts
-exhaustive fallbacks, and refuses changed settings/inputs/domains/execution contexts
-or a purported full prior with missing eligible entries. Context checks include
-the recorded source commit/content hashes and host-cache mode; each problem must
+exhaustive fallbacks, reports each run's `stop_reason`, and marks a run
+`status=invalid` (the reason in `error`) for changed settings/inputs/domains/execution
+contexts or a purported full prior with missing eligible entries; the other runs
+are still summarized. Context checks include the recorded source commit (an
+unknown commit fails) and content hashes and host-cache mode; each problem must
 have the same actual warm-start count as its control. Warm candidate identities
 and prior inputs may intentionally differ by arm, but each arm's inputs must
 match its prepared hashes. These checks cover recorded provenance, not unrecorded
@@ -1041,7 +1044,7 @@ The raw timing ratio still includes same-winner problems. Sequential runs can
 have timing drift, and race/control medians can use different sample counts
 (for example, three versus nine), so even identical winners need not give a
 unit ratio. This descriptive ratio is not isolated evidence of selection quality.
-An incomplete matrix exits nonzero; partial runs are never silently dropped.
+An incomplete or invalid matrix exits 1; partial runs are never silently dropped.
 
 Use longer, independent, interleaved remeasurement of the union of finalists
 before drawing performance conclusions. Hold GPU partition/CU count, clocks,

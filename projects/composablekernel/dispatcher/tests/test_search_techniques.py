@@ -349,8 +349,9 @@ def test_comparison_runs_all_independent_and_combined_arms(comparison):
     output = io.StringIO()
     assert compare.summarize(comparison, output) == 0
     rows = list(csv.DictReader(io.StringIO(output.getvalue())))
-    assert len(rows) == 11
+    assert len(rows) == len(compare.ARMS)
     assert all(r["status"] == "complete" and r["paired_winners"] == "2" for r in rows)
+    assert {r["stop_reason"] for r in rows} == {"searched"}
     assert all(float(r["control_relative_quality"]) == 1 for r in rows)
     assert next(r for r in rows if r["arm"] == "race")["control_arm"] == "confirmation_control"
     assert next(r for r in rows if r["arm"] == "portfolio_tpe")["control_arm"] == "portfolio_control"
@@ -401,9 +402,10 @@ def test_comparison_reports_missing_and_failed_runs_without_quality_bias(compari
 
 @pytest.mark.parametrize("change", [
     "settings", "domain", "prior", "input", "source", "source_commit", "source_hash",
-    "host_cache", "warm_count",
+    "unknown_commit", "host_cache", "warm_count", "timing_environment", "devices", "build",
+    "verify_tol",
 ])
-def test_comparison_rejects_mismatched_experiments(comparison, change):
+def test_comparison_marks_mismatched_experiments_invalid(comparison, change):
     case = next(c for c in json.loads(comparison.read_text())["runs"] if c["arm"] == "broad_prior")
     path = Path(case["output_dir"]) / "run.json"
     meta = strict(path)
@@ -421,6 +423,12 @@ def test_comparison_rejects_mismatched_experiments(comparison, change):
             sources["ck_commit"] = "changed"
         else:
             sources["sha256"]["config"] = "changed"
+    elif change == "unknown_commit":
+        meta["context"]["sources"]["ck_commit"] = None
+    elif change in ("timing_environment", "devices", "build"):
+        meta["context"][change] = {"changed": True}
+    elif change == "verify_tol":
+        meta["context"]["measurement"]["verify_tol"] = 0.5
     elif change == "host_cache":
         meta["context"]["measurement"]["host_cache"] = {"dir": "cache"}
     elif change == "warm_count":
@@ -428,8 +436,13 @@ def test_comparison_rejects_mismatched_experiments(comparison, change):
     else:
         meta["problems"]["128x128x128"]["prior_entries"] -= 1
     path.write_text(json.dumps(meta))
-    with pytest.raises(ValueError):
-        compare.summarize(comparison, io.StringIO())
+    output = io.StringIO()
+    assert compare.summarize(comparison, output) == AS.EXIT_FAIL
+    rows = {r["arm"]: r for r in csv.DictReader(io.StringIO(output.getvalue()))}
+    assert rows["broad_prior"]["status"] == "invalid"
+    assert rows["broad_prior"]["error"].startswith("ValueError: ")
+    assert rows["broad_prior"]["control_relative_quality"] == ""
+    assert all(r["status"] == "complete" for a, r in rows.items() if a != "broad_prior")
 
 
 @pytest.mark.parametrize("arm, interrupted", [
@@ -460,7 +473,7 @@ def test_comparison_retains_real_setup_failed_arms_and_controls(comparison, arm,
     output = io.StringIO()
     assert compare.summarize(comparison, output) == 1
     rows = {r["arm"]: r for r in csv.DictReader(io.StringIO(output.getvalue()))}
-    assert len(rows) == 11
+    assert len(rows) == len(compare.ARMS)
     assert rows[arm]["status"] == "setup_failed"
     assert rows[arm]["exit_code"] == str(expected_exit)
     assert expected_error in rows[arm]["error"]
@@ -481,8 +494,48 @@ def test_comparison_failed_search_still_validates_successful_setup(comparison):
     summary = strict(directory / "summary.json")
     summary.update(status="no_winner", exit_code=1, winners={}, error=meta["error"])
     (directory / "summary.json").write_text(json.dumps(summary))
-    with pytest.raises(ValueError, match="warm/prior inputs changed"):
-        compare.summarize(comparison, io.StringIO())
+    output = io.StringIO()
+    assert compare.summarize(comparison, output) == AS.EXIT_FAIL
+    row = next(r for r in csv.DictReader(io.StringIO(output.getvalue()))
+               if r["arm"] == "broad_prior")
+    assert row["status"] == "invalid" and "warm/prior inputs changed" in row["error"]
+
+
+def test_comparison_invalid_runs_do_not_stop_the_summary(comparison):
+    cases = {c["arm"]: c for c in strict(comparison)["runs"]}
+    path = Path(cases["baseline"]["output_dir"]) / "summary.json"
+    summary = strict(path)
+    next(iter(summary["winners"].values()))["median_ms"] = -1.0
+    path.write_text(json.dumps(summary))
+    path = Path(cases["diverse_warm"]["output_dir"]) / "summary.json"
+    summary = strict(path)
+    del summary["budget"]
+    path.write_text(json.dumps(summary))
+    output = io.StringIO()
+    assert compare.summarize(comparison, output) == AS.EXIT_FAIL
+    rows = {r["arm"]: r for r in csv.DictReader(io.StringIO(output.getvalue()))}
+    assert rows["baseline"]["status"] == "invalid"
+    assert "invalid confirmed latency" in rows["baseline"]["error"]
+    assert rows["diverse_warm"]["status"] == "invalid"
+    assert rows["diverse_warm"]["error"] == "KeyError: 'budget'"
+    for arm, (control, _) in compare.ARMS.items():
+        if arm not in ("baseline", "diverse_warm"):
+            assert rows[arm]["status"] == "complete"
+            # An invalid control leaves its arms' paired metrics empty.
+            assert (rows[arm]["paired_winners"] == "") == (control == "baseline")
+
+
+def test_comparison_cli_reports_data_errors_without_usage_exit(comparison, tmp_path, capsys):
+    assert compare.main(["summarize", str(comparison)]) == 0
+    case = next(c for c in strict(comparison)["runs"] if c["arm"] == "broad_prior")
+    (Path(case["output_dir"]) / "run.json").write_text("{")
+    assert compare.main(["summarize", str(comparison)]) == AS.EXIT_FAIL
+    assert ",invalid," in capsys.readouterr().out
+    assert compare.main(["summarize", str(tmp_path / "absent.json")]) == AS.EXIT_FAIL
+    assert "compare_search: FileNotFoundError" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as usage:
+        compare.main(["summarize"])
+    assert usage.value.code == AS.EXIT_USAGE
 
 
 def test_comparison_allows_per_run_cache_directories(comparison):
@@ -519,9 +572,42 @@ def test_comparison_refuses_invalid_baseline_and_existing_output(tmp_path):
         compare.prepare(settings().to_json(), "absent", "absent", tmp_path, [0])
     warm = tmp_path / "warm.json"
     warm.write_text('{"P1": ["A"]}')
+    ranked = tmp_path / "ranked.csv"
+    ranked.write_text("problem,rank,kernel,predicted_tflops\n1x1x1,1,A,1.5\n")
     base = settings(strategy="tpe", warm_start={"pairs_file": str(warm)}).to_json()
+    with pytest.raises(AS.SettingsError, match="deadline_s"):
+        compare.prepare({**base, "deadline_s": 60}, ranked, warm, tmp_path / "new", [0])
     with pytest.raises(AS.SettingsError, match="distinct"):
-        compare.prepare(base, warm, warm, tmp_path / "new", [0, 0])
+        compare.prepare(base, ranked, warm, tmp_path / "new", [0, 0])
     with pytest.raises(FileExistsError):
-        compare.prepare(base, warm, warm, tmp_path, [0])
+        compare.prepare(base, ranked, warm, tmp_path, [0])
     assert not (tmp_path / "configs").exists()
+
+
+@pytest.mark.parametrize("value", ["0", "-1.5", "nan", "inf"])
+def test_comparison_refuses_ranked_rows_the_prior_would_skip(tmp_path, value):
+    warm, ranked = tmp_path / "warm.json", tmp_path / "ranked.csv"
+    warm.write_text('{"1x1x1": ["A"]}')
+    ranked.write_text("problem,rank,kernel,predicted_tflops\n"
+                      f"1x1x1,1,A,2.0\n1x1x1,2,B,{value}\n")
+    base = settings(strategy="tpe", warm_start={"pairs_file": str(warm)}).to_json()
+    with pytest.raises(AS.SettingsError, match=r"finite positive.*'1x1x1': 1"):
+        compare.prepare(base, ranked, warm, tmp_path / "new", [0])
+    assert not (tmp_path / "new").exists()
+
+
+def test_comparison_pairs_each_arm_with_a_same_seed_control(tmp_path):
+    warm, ranked = tmp_path / "warm.json", tmp_path / "ranked.csv"
+    warm.write_text('{"1x1x1": ["A"]}')
+    ranked.write_text("problem,rank,kernel,predicted_tflops\n1x1x1,1,A,2.0\n")
+    base = settings(strategy="tpe", warm_start={"pairs_file": str(warm)}).to_json()
+    orders = []
+    for name in ("one", "two"):
+        runs = strict(compare.prepare(base, ranked, warm, tmp_path / name, [0, 1]))["runs"]
+        assert {(c["arm"], c["seed"]) for c in runs} == {
+            (a, s) for a in compare.ARMS for s in (0, 1)}
+        assert all(c["settings"]["seed"] == c["seed"] for c in runs)
+        orders.append([(c["arm"], c["seed"]) for c in runs])
+    assert orders[0] == orders[1]
+    by_seed = [[a for a, s in orders[0] if s == seed] for seed in (0, 1)]
+    assert by_seed[0] != by_seed[1]
