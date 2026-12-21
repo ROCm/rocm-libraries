@@ -1040,6 +1040,11 @@ def test_onchw_rows_are_valid():
             assert fwd_flex_mfma_reason(spec) is None, (pkw, knobs)
     bad = FwdFlexMfmaSpec(problem=_problem(C=512, K=96), onchw=True, split_c=2)
     assert fwd_flex_mfma_reason(bad) is not None
+    # the ds branch resets spec.ds before the onchw rule, which must still see it
+    ds_onchw = FwdFlexMfmaSpec(
+        problem=_problem(C=256, K=128, stride=2), ds=True, wt=True, onchw=True
+    )
+    assert "onchw" in (fwd_flex_mfma_reason(ds_onchw) or "")
 
 
 @pytest.mark.gpu

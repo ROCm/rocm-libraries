@@ -961,8 +961,7 @@ const char*
     {
         return "kmaj: needs xcd, no ds, no grp";
     }
-    if(spec->onchw
-       && (spec->cs == 4 || spec->split_c != 1 || spec->ds || spec->grp || spec->k_tail))
+    if(spec->onchw && (spec->cs == 4 || spec->split_c != 1 || was_ds || spec->grp || spec->k_tail))
     {
         return "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail";
     }

@@ -792,7 +792,7 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.kmaj and (not spec.xcd or spec.ds or spec.grp):
         return "kmaj: needs xcd, no ds, no grp"
     if spec.onchw and (
-        spec.cs == 4 or spec.split_c != 1 or spec.ds or spec.grp or spec.k_tail
+        spec.cs == 4 or spec.split_c != 1 or was_ds or spec.grp or spec.k_tail
     ):
         return "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail"
     if spec.sw and (spec.cs != 1 or spec.ds or spec.flat or p.KH * p.KW < 3):
