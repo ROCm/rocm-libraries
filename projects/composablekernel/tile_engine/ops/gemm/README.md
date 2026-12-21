@@ -941,7 +941,11 @@ shapes) gave this mean excess latency at 16 / 32 / 64 trials:
 | History + listed TPE | 5.24 / 1.00 / 0.30% | 4.05 / 0.32 / 0.30% |
 | History + small-budget listed TPE | 3.63 / 0.57 / 0.29% | 3.74 / 0.30 / 0.29% |
 
-These numbers are replay only: no GPU run has used these settings. The
+These numbers are replay only: no GPU run has used these settings. In the
+last row with five warm pairs, the ten warm starts filled the startup, so
+`tpe_n_startup: 8` did not change the startup trials there; the settings
+reject that combination, and the sqrt schedule with the default
+`tpe_n_startup` runs the same startup trials. The
 table pools 100 search seeds, the paragraph on listed TPE above 20, hence
 its different listed-TPE values. The six shapes form about three landscapes,
 and five of them had a related shape in their history. History from another
