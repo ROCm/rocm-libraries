@@ -34,6 +34,7 @@
 #include <hipblaslt/hipblaslt-types.h>
 
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -833,7 +834,31 @@ rocblaslt_status rocblaslt_matrix_transform(rocblaslt_handle                 han
         return rocblaslt_status_invalid_value;
     }
 
-    const auto refLayout = layoutA ? layoutA : layoutB;
+    constexpr int64_t maxDim = std::numeric_limits<uint32_t>::max();
+    const auto        fitsDim = [](int64_t v) { return v >= 0 && v <= maxDim; };
+
+    for(const auto layout : {layoutA, layoutB})
+    {
+        if(layout && (layout->type != layoutC->type || layout->batch_count != layoutC->batch_count))
+        {
+            return rocblaslt_status_invalid_value;
+        }
+    }
+
+    for(const auto layout : {layoutA, layoutB, layoutC})
+    {
+        if(layout && !fitsDim(layout->ld))
+        {
+            return rocblaslt_status_invalid_value;
+        }
+    }
+
+    if(!fitsDim(layoutC->m) || !fitsDim(layoutC->n) || layoutC->batch_count < 1)
+    {
+        return rocblaslt_status_invalid_value;
+    }
+
+    const auto refLayout = A ? layoutA : (B ? layoutB : layoutC);
 
     if(!A && !layoutA)
     {

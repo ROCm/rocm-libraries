@@ -1749,3 +1749,282 @@ TEST(MatrixTransformTest, StridedBatch_NullA_Half)
 {
     runStridedBatchTransform<hipblasLtHalf, hipblasLtFloat>(HIP_R_16F, HIP_R_32F, false, true, 4);
 }
+namespace
+{
+    size_t transformTypeSize(hipDataType type)
+    {
+        return type == HIP_R_16F || type == HIP_R_16BF ? 2 : 4;
+    }
+
+    void runMismatchedTypeTransform(hipDataType typeA,
+                                    hipDataType typeB,
+                                    hipDataType typeC,
+                                    bool        nullA,
+                                    hipblasStatus_t expected)
+    {
+        constexpr int64_t n         = 16;
+        constexpr size_t  guardSize = 4096;
+        const size_t      bytesA    = n * n * transformTypeSize(typeA);
+        const size_t      bytesB    = n * n * transformTypeSize(typeB);
+        const size_t      bytesC    = n * n * transformTypeSize(typeC);
+
+        void* dA = nullptr;
+        void* dB = nullptr;
+        void* dC = nullptr;
+        ASSERT_EQ(hipMalloc(&dA, bytesA), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dB, bytesB), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dC, bytesC + guardSize), hipSuccess);
+        ASSERT_EQ(hipMemset(dA, 0, bytesA), hipSuccess);
+        ASSERT_EQ(hipMemset(dB, 0, bytesB), hipSuccess);
+        ASSERT_EQ(hipMemset(dC, 0xA5, bytesC + guardSize), hipSuccess);
+
+        hipblasLtHandle_t handle{};
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+
+        hipblasLtMatrixTransformDesc_t desc{};
+        ASSERT_EQ(hipblasLtMatrixTransformDescCreate(&desc, HIP_R_32F), HIPBLAS_STATUS_SUCCESS);
+
+        hipblasLtMatrixLayout_t layoutA{}, layoutB{}, layoutC{};
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutA, typeA, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutB, typeB, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&layoutC, typeC, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        const hipblasLtOrder_t order = HIPBLASLT_ORDER_COL;
+        for(auto layout : {layoutA, layoutB, layoutC})
+        {
+            ASSERT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                          layout, HIPBLASLT_MATRIX_LAYOUT_ORDER, &order, sizeof(order)),
+                      HIPBLAS_STATUS_SUCCESS);
+        }
+
+        float alpha = 1;
+        float beta  = 1;
+        auto  status = hipblasLtMatrixTransform(handle,
+                                               desc,
+                                               &alpha,
+                                               nullA ? nullptr : dA,
+                                               nullA ? nullptr : layoutA,
+                                               &beta,
+                                               dB,
+                                               layoutB,
+                                               dC,
+                                               layoutC,
+                                               nullptr);
+        EXPECT_EQ(status, expected);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        std::vector<unsigned char> hostC(bytesC + guardSize);
+        ASSERT_EQ(hipMemcpy(hostC.data(), dC, hostC.size(), hipMemcpyDeviceToHost), hipSuccess);
+        const size_t damaged = std::count_if(hostC.begin() + bytesC, hostC.end(), [](unsigned char c) {
+            return c != 0xA5;
+        });
+        EXPECT_EQ(damaged, 0u);
+        if(expected != HIPBLAS_STATUS_SUCCESS)
+        {
+            const size_t changed = std::count_if(
+                hostC.begin(), hostC.begin() + bytesC, [](unsigned char c) { return c != 0xA5; });
+            EXPECT_EQ(changed, 0u);
+        }
+
+        hipblasLtMatrixLayoutDestroy(layoutA);
+        hipblasLtMatrixLayoutDestroy(layoutB);
+        hipblasLtMatrixLayoutDestroy(layoutC);
+        hipblasLtMatrixTransformDescDestroy(desc);
+        hipblasLtDestroy(handle);
+        hipFree(dA);
+        hipFree(dB);
+        hipFree(dC);
+    }
+}
+
+TEST(MatrixTransformTest, MismatchedTypes_FloatInputs_HalfOutput)
+{
+    runMismatchedTypeTransform(
+        HIP_R_32F, HIP_R_32F, HIP_R_16F, false, HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformTest, MismatchedTypes_FloatB)
+{
+    runMismatchedTypeTransform(
+        HIP_R_16F, HIP_R_32F, HIP_R_16F, false, HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformTest, MismatchedTypes_FloatC)
+{
+    runMismatchedTypeTransform(
+        HIP_R_16F, HIP_R_16F, HIP_R_32F, false, HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformTest, MismatchedTypes_NullA_BAndCDiffer)
+{
+    runMismatchedTypeTransform(
+        HIP_R_16F, HIP_R_16F, HIP_R_32F, true, HIPBLAS_STATUS_INVALID_VALUE);
+}
+
+TEST(MatrixTransformTest, MatchingTypes_GuardIntact_Float)
+{
+    runMismatchedTypeTransform(HIP_R_32F, HIP_R_32F, HIP_R_32F, false, HIPBLAS_STATUS_SUCCESS);
+}
+
+TEST(MatrixTransformTest, MatchingTypes_GuardIntact_Half)
+{
+    runMismatchedTypeTransform(HIP_R_16F, HIP_R_16F, HIP_R_16F, false, HIPBLAS_STATUS_SUCCESS);
+}
+
+namespace
+{
+    struct LargeStrideLayouts
+    {
+        hipblasLtMatrixTransformDesc_t desc{};
+        hipblasLtHandle_t              handle{};
+        hipblasLtMatrixLayout_t        a{}, b{}, c{};
+
+        ~LargeStrideLayouts()
+        {
+            if(a)
+            {
+                (void)hipblasLtMatrixLayoutDestroy(a);
+            }
+            if(b)
+            {
+                (void)hipblasLtMatrixLayoutDestroy(b);
+            }
+            if(c)
+            {
+                (void)hipblasLtMatrixLayoutDestroy(c);
+            }
+            if(desc)
+            {
+                (void)hipblasLtMatrixTransformDescDestroy(desc);
+            }
+            if(handle)
+            {
+                (void)hipblasLtDestroy(handle);
+            }
+        }
+    };
+
+    void setLayoutBatch(hipblasLtMatrixLayout_t layout, int32_t count, int64_t stride)
+    {
+        EXPECT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                      layout, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT, &count, sizeof(count)),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_EQ(hipblasLtMatrixLayoutSetAttribute(
+                      layout, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &stride, sizeof(stride)),
+                  HIPBLAS_STATUS_SUCCESS);
+    }
+
+    void runBatchMismatch(bool    nullAPointer,
+                          int32_t batchA,
+                          int32_t batchB,
+                          int32_t batchC)
+    {
+        constexpr int64_t n     = 16;
+        constexpr int64_t elems = n * n;
+        const int32_t     maxBatch = std::max({batchA, batchB, batchC});
+        const size_t      bytes    = elems * maxBatch * sizeof(float);
+
+        DeviceBuffer dA, dB, dC;
+        ASSERT_EQ(hipMalloc(&dA.ptr, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dB.ptr, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dC.ptr, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dA.ptr, 0, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dB.ptr, 0, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dC.ptr, 0x7F, bytes), hipSuccess);
+
+        LargeStrideLayouts l;
+        ASSERT_EQ(hipblasLtMatrixTransformDescCreate(&l.desc, HIP_R_32F), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.a, HIP_R_32F, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.b, HIP_R_32F, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.c, HIP_R_32F, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        setLayoutBatch(l.a, batchA, elems);
+        setLayoutBatch(l.b, batchB, elems);
+        setLayoutBatch(l.c, batchC, elems);
+        ASSERT_EQ(hipblasLtCreate(&l.handle), HIPBLAS_STATUS_SUCCESS);
+
+        float      alpha  = 1;
+        float      beta   = 1;
+        const auto status = hipblasLtMatrixTransform(l.handle,
+                                                     l.desc,
+                                                     &alpha,
+                                                     nullAPointer ? nullptr : dA.ptr,
+                                                     l.a,
+                                                     &beta,
+                                                     dB.ptr,
+                                                     l.b,
+                                                     dC.ptr,
+                                                     l.c,
+                                                     nullptr);
+        EXPECT_EQ(status, HIPBLAS_STATUS_INVALID_VALUE);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        std::vector<unsigned char> hC(bytes);
+        ASSERT_EQ(hipMemcpy(hC.data(), dC.ptr, bytes, hipMemcpyDeviceToHost), hipSuccess);
+        EXPECT_TRUE(std::all_of(hC.begin(), hC.end(), [](unsigned char v) { return v == 0x7F; }));
+    }
+
+    void runLdOutOfRange(bool bigLdB, bool bigLdC)
+    {
+        constexpr int64_t n     = 16;
+        constexpr int64_t elems = n * n;
+        constexpr int64_t big   = int64_t(1) << 32;
+        const size_t      bytes = elems * sizeof(float);
+
+        DeviceBuffer dA, dB, dC;
+        ASSERT_EQ(hipMalloc(&dA.ptr, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dB.ptr, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&dC.ptr, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dA.ptr, 0, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dB.ptr, 0, bytes), hipSuccess);
+        ASSERT_EQ(hipMemset(dC.ptr, 0x7F, bytes), hipSuccess);
+
+        LargeStrideLayouts l;
+        ASSERT_EQ(hipblasLtMatrixTransformDescCreate(&l.desc, HIP_R_32F), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.a, HIP_R_32F, n, n, n), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.b, HIP_R_32F, n, n, bigLdB ? big : n),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&l.c, HIP_R_32F, n, n, bigLdC ? big : n),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtCreate(&l.handle), HIPBLAS_STATUS_SUCCESS);
+
+        float      alpha  = 1;
+        float      beta   = 1;
+        const auto status = hipblasLtMatrixTransform(
+            l.handle, l.desc, &alpha, dA.ptr, l.a, &beta, dB.ptr, l.b, dC.ptr, l.c, nullptr);
+        EXPECT_EQ(status, HIPBLAS_STATUS_INVALID_VALUE);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        std::vector<unsigned char> hC(bytes);
+        ASSERT_EQ(hipMemcpy(hC.data(), dC.ptr, bytes, hipMemcpyDeviceToHost), hipSuccess);
+        EXPECT_TRUE(std::all_of(hC.begin(), hC.end(), [](unsigned char v) { return v == 0x7F; }));
+    }
+}
+
+TEST(MatrixTransformTest, BatchMismatch_NullAWithOneBatchAdesc)
+{
+    runBatchMismatch(true, 1, 2, 2);
+}
+
+TEST(MatrixTransformTest, BatchMismatch_PresentAOneBatch)
+{
+    runBatchMismatch(false, 1, 2, 2);
+}
+
+TEST(MatrixTransformTest, BatchMismatch_BroadcastB)
+{
+    runBatchMismatch(false, 2, 1, 2);
+}
+
+TEST(MatrixTransformTest, BatchMismatch_BroadcastC)
+{
+    runBatchMismatch(false, 2, 2, 1);
+}
+
+TEST(MatrixTransformTest, LeadingDimension_OutOfUint32Range_B)
+{
+    runLdOutOfRange(true, false);
+}
+
+TEST(MatrixTransformTest, LeadingDimension_OutOfUint32Range_C)
+{
+    runLdOutOfRange(false, true);
+}
