@@ -76,14 +76,13 @@ from kernels.common.conv_direct_nchw_common import (
     DTYPES,
     OOB_BASE,
     launch_arch_reason,
+    mma_reason,
 )
 
 _V = 4  # fp32 elements of one 16-byte LDS read
 _MAX_TAPS = 128  # taps held in registers per thread
 _MAX_ACC = 64  # accumulators per thread
 _D2_VW = 8  # halves per staging vector of the dot2 path (16 bytes)
-# Arches with the wave64 16x16x32 f16/bf16 MFMA atom of the Toeplitz path.
-_MFMA_ARCHES = ("gfx950",)
 # Arches whose backend selects llvm.amdgcn.fdot2 for bf16 (v_dot2c_f32_bf16).
 _DOT2_BF16_ARCHES = ("gfx950",)
 
@@ -433,8 +432,11 @@ def is_valid_direct_nchw_dw_fwd_spec(spec: DirectNchwDwFwdSpec, arch: str = "gfx
     try:
         target = ArchTarget.from_gfx(arch)
         spec.validate()
-        if spec.mfma and arch not in _MFMA_ARCHES:
-            return False, f"mfma: no 16x16x32 16-bit MFMA on {arch}"
+        if spec.mfma:
+            # The Toeplitz path's 16x16x32 atom, from the arch's MMA catalog.
+            why = mma_reason(target, arch, "16x16x32", 16, 32, spec.problem.dtype)
+            if why:
+                return False, why
         if spec.dot2 and spec.problem.dtype == "bf16" and arch not in _DOT2_BF16_ARCHES:
             return False, f"dot2: no bf16 dot2 on {arch}"
         why = launch_arch_reason(
@@ -884,6 +886,11 @@ def _build_dot2_body(
       with a zero tap). Tap pairs are packed once per thread.
     * Epilogue: the ``vec`` outputs of a row go out as one vector store when
       the output width is a multiple of ``vec`` (else pairs, else scalars).
+
+    Non-finite semantics: a lone tap's zero partner still multiplies the
+    staged column next to it (``col + 1``, one past the receptive field), so
+    an Inf / NaN in X just outside an output's receptive field makes that
+    output NaN (``0 * Inf``).
     """
     p = spec.problem
     dtype = p.dtype

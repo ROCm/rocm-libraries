@@ -2683,7 +2683,8 @@ _FWD_TAIL_GEOMS = (
 # _FWD_TAIL_S12_P1 / _DGRAD_FPROP_S12_P1 for the "same" 3x3 (forward and its
 # dgrad-via-forward transpose), the _P0 tables for the "valid" 3x3 (whose
 # dgrad transpose has padding 2), _FWD_CTAIL_S12_P0 for the valid 3x3 with C % 32
-# != 0. No persistent geometries (w_tail does not take persist).
+# != 0. The ps<N> rows are persistent (persist N; "pe" persist_ep), w_tail ones
+# included.
 _FWD_TAIL_S12_P1 = (
     (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 0, 4, 64, 2, 8, "wt"),
     (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 0, "wh+wt"),

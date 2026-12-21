@@ -1,0 +1,115 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+"""The packaging predicates of the native-NCHW conv AOT instances
+(``builders/common/convolution_nchw_native.py``): each refusal of
+``nchw_native_label_reason``, the spec checks of
+``supports_gfx950_conv_nchw_native_aot`` and the split-C reduction predicate,
+one case per rule, each tripping only its own rule on an otherwise packageable
+label. Host-only (no build)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from builders.common import convolution_nchw_native as cn
+from kernels.conv import direct_aot_jobs as daj
+
+
+def _first_label(variant: str) -> str:
+    """The first label rocKE's direct grid enrolls for ``variant`` (fp16)."""
+    direction, rows = daj.DIRECT_NCHW_CAPABILITIES[variant]
+    _, cell = daj._caps_jobs("gfx950", 64, variant, direction, rows[0], "fp16")
+    return next(iter(cell))[1].identity.label()
+
+
+@pytest.fixture(scope="module")
+def fwd() -> str:
+    return _first_label("direct_nchw_fwd")
+
+
+@pytest.fixture(scope="module")
+def dgrad() -> str:
+    return _first_label("direct_nchw_dgrad")
+
+
+def test_grid_labels_are_packageable(fwd, dgrad):
+    for label in (fwd, dgrad, cn.mirror_label(fwd), cn.mirror_label(dgrad)):
+        assert cn.nchw_native_label_reason(label) is None, label
+        spec = cn.Gfx950ConvNchwNativeAotSpec(
+            instance_id=label, dtype=cn.KernelIdentity.from_label(label).dtype_a
+        )
+        assert cn.supports_gfx950_conv_nchw_native_aot(spec) == (True, "ok")
+    assert cn.mirror_label(cn.mirror_label(fwd)) == fwd
+
+
+@pytest.mark.parametrize(
+    "edit, reason",
+    [
+        (lambda label: "garbage", "not a KernelIdentity label"),
+        (lambda label: label.replace("-gfx950-", "-gfx942-"), "arch 'gfx942' is not"),
+        (
+            lambda label: label.replace("fwd-direct_nchw_fwd", "fwd-direct_nchw_wgrad"),
+            "direct_fwd/direct_nchw_wgrad is not a packaged native family",
+        ),
+        (
+            lambda label: replace(
+                cn.KernelIdentity.from_label(label), dtype_b="bf16"
+            ).label(),
+            "mixed operand dtypes",
+        ),
+        (lambda label: label.replace("-fp16-", "-fp32-"), "dtype 'fp32' is not"),
+        (lambda label: label.replace("-wave64-", "-wave32-"), "wave size 32 is not 64"),
+        (
+            lambda label: label.replace("tile_i=4-", "tile_i=5-"),
+            "rocKE's direct grid does not build it",
+        ),
+    ],
+)
+def test_label_refusals(fwd, edit, reason):
+    label = edit(fwd)
+    assert label != fwd
+    why = cn.nchw_native_label_reason(label)
+    assert why is not None and why.startswith(reason), why
+
+
+def test_label_refused_when_the_spec_does_not_validate(fwd, monkeypatch):
+    monkeypatch.setattr(cn, "validate_direct_spec", lambda *a: (False, "no"))
+    assert cn.nchw_native_label_reason(fwd) == "spec does not validate: no"
+
+
+@pytest.mark.parametrize(
+    "fields, arch, reason",
+    [
+        ({}, "gfx942", "native-NCHW instances are packaged for gfx950"),
+        (dict(layout="NHWC"), "gfx950", "layout 'NHWC' / kernel_family 2 is not"),
+        (dict(kernel_family=1), "gfx950", "layout 'NCHW' / kernel_family 1 is not"),
+        (dict(dtype="bf16"), "gfx950", "dtype 'bf16' / wave size 64 disagree"),
+        (dict(wave_size=32), "gfx950", "dtype 'fp16' / wave size 32 disagree"),
+    ],
+)
+def test_spec_refusals(fwd, fields, arch, reason):
+    spec = cn.Gfx950ConvNchwNativeAotSpec(instance_id=fwd, **fields)
+    ok, why = cn.supports_gfx950_conv_nchw_native_aot(spec, arch=arch)
+    assert not ok and why.startswith(reason), why
+    with pytest.raises(ValueError, match="invalid native-NCHW instance"):
+        cn.build_gfx950_conv_nchw_native_aot(spec, arch=arch)
+
+
+def test_spec_refuses_another_type():
+    ok, why = cn.supports_gfx950_conv_nchw_native_aot(object())
+    assert not ok and why == "expected Gfx950ConvNchwNativeAotSpec"
+
+
+def test_split_reduce_refusals(fwd, dgrad):
+    def reason(label):
+        spec = cn.Gfx950ConvNchwNativeAotSpec(instance_id=label)
+        return cn.supports_gfx950_conv_nchw_native_aot_split_reduce(spec)
+
+    assert reason(fwd) == (False, "only a split-C instance has a split reduction")
+    assert reason(dgrad) == (
+        False,
+        "only a native forward kernel has a split-C reduction",
+    )
+    assert reason(fwd.replace("-gfx950-", "-gfx942-"))[0] is False

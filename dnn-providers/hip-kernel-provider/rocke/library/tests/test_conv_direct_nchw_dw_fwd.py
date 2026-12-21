@@ -560,6 +560,30 @@ def test_opt_in_paths_refuse_unsupported_targets():
     assert not ok and "rows" in why
 
 
+@pytest.mark.parametrize(
+    "shape, knobs, reason",
+    [
+        ({}, dict(vec=8), "mfma: vec must be 4"),
+        ({}, dict(tile_w=40), "mfma: tile_w a multiple of 16"),
+        ({}, dict(tile_h=16, rows=2), "mfma: tile_w a multiple of 16"),
+        (dict(KH=1, KW=11, PAD=0, pad_w=1), {}, "mfma: a filter row must fit"),
+        (dict(KH=17, KW=1, PAD=8, pad_w=0), {}, "mfma: filter too large"),
+    ],
+)
+def test_mfma_tiling_refusals(shape, knobs, reason):
+    """Each Toeplitz MFMA rule refuses on its own: the base spec is valid and
+    one knob or filter extent trips exactly the rule named."""
+    base = dict(tile_h=32, tile_w=64, rows=1, vec=4, planes=4, mfma=True)
+    p = _problem(N=1, H=56, W=56, groups=8)
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(
+        dw.DirectNchwDwFwdSpec(problem=p, **base), _ARCH
+    )
+    assert ok, why
+    spec = dw.DirectNchwDwFwdSpec(problem=replace(p, **shape), **dict(base, **knobs))
+    ok, why = dw.is_valid_direct_nchw_dw_fwd_spec(spec, _ARCH)
+    assert not ok and why.startswith(reason), why
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("dtype", ["fp16", "bf16"])
 @pytest.mark.parametrize("shape", _GPU_OPT_IN_SHAPES)

@@ -605,10 +605,11 @@ bool is_valid(const Spec& s, const char* arch, char* reason, size_t cap)
     {
         return false;
     }
-    /* _MFMA_ARCHES / _DOT2_BF16_ARCHES */
-    if(s.mfma && strcmp(arch, "gfx950") != 0)
+    /* mma_reason (the Toeplitz path's 16x16x32 atom) / _DOT2_BF16_ARCHES */
+    if(s.mfma
+       && !rocke_dnchw::mma_check(
+           target, arch, "16x16x32", 16, 32, problem_is_bf16(&s.problem), reason, cap))
     {
-        rocke_spec_set_reasonf(reason, cap, "mfma: no 16x16x32 16-bit MFMA on %s", arch);
         return false;
     }
     if(s.dot2 && problem_is_bf16(&s.problem) && strcmp(arch, "gfx950") != 0)

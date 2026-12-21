@@ -145,16 +145,24 @@ class TestKcyxHost(unittest.TestCase):
         self._refused(_fprop(p, w_kcyx=True, persist=1), "no persist")
         # K' * KH * KW of the transposed problem (= the dgrad's C * 9) % 8.
         self._refused(
-            _fprop(
-                _p(1, 16, 32, 4, 64),
-                w_kcyx=True,
-                c_mask=True,
-                atom="32x32x8",
-                ck=8,
-                lds_pad=0,
-                stage_group=4,
-            ),
-            "w_kcyx",
+            _fprop(_p(1, 16, 32, 12, 64), w_kcyx=True),
+            "w_kcyx with w_flip: K * KH * KW % 8",
+        )
+        self._ok(_fprop(_p(1, 16, 32, 16, 64), w_kcyx=True))
+        # c_mask pads C in registers only on the forward: no w_flip with it.
+        cm = dict(c_mask=True, atom="32x32x8", ck=8, lds_pad=0, stage_group=4)
+        self._ok(_fprop(_p(1, 16, 32, 8, 12), **cm))
+        self._refused(
+            _fprop(_p(1, 16, 32, 8, 12), w_kcyx=True, **cm),
+            "w_kcyx with c_mask: no w_flip",
+        )
+        # The small-K kernel reads the KRSC copy only.
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        smallk = next(iter(nchw_fwd_knobs(1, 4)))
+        self._ok(_fwd(_p(1, 16, 32, 64, 4), **smallk))
+        self._refused(
+            _fwd(_p(1, 16, 32, 64, 4), w_kcyx=True, **smallk), "w_kcyx: no smallk"
         )
         self._refused(
             _fwd(_p(1, 16, 32, 64, 64, groups=4), persist=1), "grouped: persist"
