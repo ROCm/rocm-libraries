@@ -135,13 +135,14 @@ bool isVariantOf(const KernelDefinition& kernel, const ConvProblem& problem)
            && kernel.getIntMetadata(std::string(TILE_N_FIELD)) == tileN(problem);
 }
 
-const std::vector<KernelArgument>& kernelSignature(bool hasBias, bool hasActivation)
+const std::vector<KernelArgument>&
+    kernelSignature(bool hasBias, bool hasActivation, bool hasResidual)
 {
     static const KernelArgument s_buffer{
         "global_buffer", static_cast<uint32_t>(sizeof(void*)), 0, ""};
     static const KernelArgument s_scalar{"by_value", static_cast<uint32_t>(sizeof(int)), 0, ""};
     static const KernelArgument s_float{"by_value", static_cast<uint32_t>(sizeof(float)), 0, ""};
-    const auto make = [](size_t buffers, bool activation) {
+    const auto make = [](size_t buffers, bool activation, bool residual) {
         std::vector<KernelArgument> signature(buffers, s_buffer);
         // N, C, Di, Hi, Wi, K, Z, Y, X, Do, Ho, Wo, sd, sh, sw, pd, ph, pw, dd, dh, dw, groups.
         signature.insert(signature.end(), 22, s_scalar);
@@ -152,11 +153,21 @@ const std::vector<KernelArgument>& kernelSignature(bool hasBias, bool hasActivat
             signature.insert(signature.end(), 3, s_float);
             signature.push_back(s_scalar);
         }
+        if(residual)
+        {
+            // residual_after_act.
+            signature.push_back(s_scalar);
+        }
         return signature;
     };
-    static const std::vector<KernelArgument> s_plain = make(3, false);
-    static const std::vector<KernelArgument> s_bias = make(4, false);
-    static const std::vector<KernelArgument> s_biasActivation = make(4, true);
+    static const std::vector<KernelArgument> s_plain = make(3, false, false);
+    static const std::vector<KernelArgument> s_bias = make(4, false, false);
+    static const std::vector<KernelArgument> s_biasActivation = make(4, true, false);
+    static const std::vector<KernelArgument> s_biasActivationResidual = make(5, true, true);
+    if(hasResidual)
+    {
+        return s_biasActivationResidual;
+    }
     if(hasActivation)
     {
         return s_biasActivation;
@@ -167,7 +178,8 @@ const std::vector<KernelArgument>& kernelSignature(bool hasBias, bool hasActivat
 void addCompileOptions(compilation::KernelCompileOptions& options,
                        const ConvProblem& problem,
                        bool hasBias,
-                       bool hasActivation)
+                       bool hasActivation,
+                       bool hasResidual)
 {
     const int channelsLast = problem.layout == Layout::CHANNELS_LAST ? 1 : 0;
     options.add("CONV_DTYPE", dtypeCode(problem.dtype));
@@ -183,6 +195,10 @@ void addCompileOptions(compilation::KernelCompileOptions& options,
     {
         options.add("CONV_HAS_ACT", 1);
     }
+    if(hasResidual)
+    {
+        options.add("CONV_HAS_RESIDUAL", 1);
+    }
 }
 
 void launch(const compilation::IRunnableKernel& kernel,
@@ -193,7 +209,8 @@ void launch(const compilation::IRunnableKernel& kernel,
             const void* bias,
             bool hasBias,
             const ConvProblem& p,
-            const Activation* activation)
+            const Activation* activation,
+            const Residual* residual)
 {
     // A 2-D problem carries depth 1, depth stride and dilation 1 and depth padding 0.
     const auto run = [&](auto&&... buffers) {
@@ -224,7 +241,16 @@ void launch(const compilation::IRunnableKernel& kernel,
                           p.groups,
                           epilogue...);
         };
-        if(activation != nullptr)
+        if(residual != nullptr)
+        {
+            withEpilogue(static_cast<int>(activation->mode),
+                         activation->p0,
+                         activation->p1,
+                         activation->p2,
+                         hasBias ? 1 : 0,
+                         residual->afterActivation ? 1 : 0);
+        }
+        else if(activation != nullptr)
         {
             withEpilogue(static_cast<int>(activation->mode),
                          activation->p0,
@@ -237,7 +263,11 @@ void launch(const compilation::IRunnableKernel& kernel,
             withEpilogue();
         }
     };
-    if(hasBias || activation != nullptr)
+    if(residual != nullptr)
+    {
+        run(x, w, y, bias, residual->data);
+    }
+    else if(hasBias || activation != nullptr)
     {
         run(x, w, y, bias);
     }

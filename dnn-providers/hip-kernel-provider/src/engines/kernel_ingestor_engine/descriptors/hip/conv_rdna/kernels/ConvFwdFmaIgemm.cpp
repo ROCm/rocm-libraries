@@ -35,6 +35,10 @@
 //                       stored; the kernel then takes the activation (ACT_* below), its three
 //                       parameters and has_bias after `groups`. Built with CONV_HAS_BIAS; a graph
 //                       without a bias passes has_bias 0, and the bias pointer is not read
+//   CONV_HAS_RESIDUAL   1 = add residual[m][k] (a tensor of the output's shape, dtype and layout)
+//                       to every output, before or after the activation; the kernel then takes
+//                       the residual pointer after the bias and residual_after_act (0 or 1) after
+//                       has_bias. Built with CONV_HAS_BIAS and CONV_HAS_ACT
 
 #ifndef CONV_DTYPE
 #define CONV_DTYPE 0
@@ -53,6 +57,9 @@
 #endif
 #ifndef CONV_HAS_ACT
 #define CONV_HAS_ACT 0
+#endif
+#ifndef CONV_HAS_RESIDUAL
+#define CONV_HAS_RESIDUAL 0
 #endif
 
 #define TILE_M 128
@@ -155,6 +162,9 @@ extern "C" __global__ void __launch_bounds__(BLOCK_SIZE)
 #if CONV_HAS_BIAS
                     const data_t* __restrict__ bias,
 #endif
+#if CONV_HAS_RESIDUAL
+                    const data_t* __restrict__ residual,
+#endif
                     int N,
                     int C,
                     int Di,
@@ -184,6 +194,10 @@ extern "C" __global__ void __launch_bounds__(BLOCK_SIZE)
                     float act_p1,
                     float act_p2,
                     int has_bias
+#endif
+#if CONV_HAS_RESIDUAL
+                    ,
+                    int residual_after_act
 #endif
     )
 {
@@ -382,12 +396,18 @@ extern "C" __global__ void __launch_bounds__(BLOCK_SIZE)
         if(m >= M)
             continue;
 #if CONV_CHANNELS_LAST
-        data_t* out_m = out + m * K + static_cast<long long>(g) * Kg;
+        const long long out_offset = m * K + static_cast<long long>(g) * Kg;
         const long long out_kstride = 1;
 #else
         const long long n = m / sp_out;
-        data_t* out_m = out + (n * K + static_cast<long long>(g) * Kg) * sp_out + (m - n * sp_out);
+        const long long out_offset
+            = (n * K + static_cast<long long>(g) * Kg) * sp_out + (m - n * sp_out);
         const long long out_kstride = sp_out;
+#endif
+        data_t* out_m = out + out_offset;
+#if CONV_HAS_RESIDUAL
+        // The residual has the output's layout, so it is read at the output's offsets.
+        const data_t* residual_m = residual + out_offset;
 #endif
         for(int j = 0; j < MICRO_N; ++j)
         {
@@ -397,8 +417,17 @@ extern "C" __global__ void __launch_bounds__(BLOCK_SIZE)
 #else
             float v = acc[i][j];
 #endif
+#if CONV_HAS_RESIDUAL
+            const float r = k < Kg ? to_float(residual_m[k * out_kstride]) : 0.f;
+            if(residual_after_act == 0)
+                v += r;
+#endif
 #if CONV_HAS_ACT
             v = activate(v, act, act_p0, act_p1, act_p2);
+#endif
+#if CONV_HAS_RESIDUAL
+            if(residual_after_act != 0)
+                v += r;
 #endif
             if(k < Kg)
                 out_m[k * out_kstride] = from_float(v);

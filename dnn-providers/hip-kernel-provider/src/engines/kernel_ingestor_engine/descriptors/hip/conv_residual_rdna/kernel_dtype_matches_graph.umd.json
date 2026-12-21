@@ -1,0 +1,7 @@
+{
+  "version": "1.0",
+  "id": "6a9083db-8868-42e1-92ce-26e793c1bf57",
+  "name": "kernel dtype matches the graph's dtype",
+  "scope": "kernel",
+  "match_symbol": "hipkernel.hip_conv_fwd_residual_fma_igemm_rdna.kernel_match"
+}
