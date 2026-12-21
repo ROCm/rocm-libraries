@@ -1,0 +1,319 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Refusals and ordinal handling of the conv label pack tools (make_conv_flex_kdp.py,
+make_conv_direct_label_kdp.py, make_conv_implicit_label_kdp.py, make_conv_direct_kdp.py)
+and of their shared conv_label_kdp_common.py.
+
+The tool runs work on a temporary copy of a shipped gfx950 bundle; they are skipped when
+numpy (the rocKE builders) is missing or the bundle's DVC outputs are not pulled."""
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+_TOOLS = Path(__file__).resolve().parent.parent / "tools"
+sys.path.insert(0, str(_TOOLS))
+
+import conv_label_kdp_common as common  # noqa: E402
+import launch_surface  # noqa: E402
+
+_REPO = launch_surface.find_repo_root(_TOOLS)
+_DESCRIPTORS = (
+    _REPO
+    / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine"
+    / "descriptors/rocKE"
+)
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "conv_label_packs"
+_FWD = "gfx950_conv_fwd_aot"
+_DGRAD = "gfx950_conv_dgrad_aot"
+
+
+def _pack(path: Path, entries):
+    """A pack holding ``entries``: (instance_id, ordinal or None)."""
+    descs = []
+    for iid, ordinal in entries:
+        md = {"instance_id": iid}
+        if ordinal is not None:
+            md["block_q"] = ordinal
+        descs.append({"metadata": md})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"kernelDescriptors": descs}))
+    return path
+
+
+# ---------------------------------------------------------------------------
+# conv_label_kdp_common: Kept, pack_path, check_dvc_outputs
+# ---------------------------------------------------------------------------
+
+
+def _number(kept, groups):
+    entries = {iid: {"iid": iid} for group in groups for iid in group}
+    kept.number(
+        [[entries[i] for i in group] for group in groups],
+        lambda e: e,
+        lambda e: e["iid"],
+    )
+    return {iid: e.get("block_q") for iid, e in entries.items()}
+
+
+def test_kept_entries_keep_their_ordinal_and_new_ones_take_the_next(tmp_path):
+    pack = _pack(tmp_path / "p.kdp.json", [("a", 7), ("b", 3), ("c", 0)])
+    kept = common.Kept([pack], "block_q")
+    # a and b share a tuple with the new x and y; c and z are alone in theirs.
+    got = _number(kept, [["x", "a", "b", "y"], ["c"], ["z"]])
+    assert got == {"a": 7, "b": 3, "x": 8, "y": 9, "c": 0, "z": None}
+
+
+def test_new_entries_of_a_new_tuple_are_numbered_from_one(tmp_path):
+    kept = common.Kept([tmp_path / "missing.kdp.json"], "block_q")
+    assert _number(kept, [["x", "y"], ["z"]]) == {"x": 1, "y": 2, "z": None}
+
+
+def test_renumber_ignores_the_existing_packs(tmp_path):
+    pack = _pack(tmp_path / "p.kdp.json", [("a", 7), ("b", 3)])
+    kept = common.Kept([pack], "block_q", renumber=True)
+    assert _number(kept, [["b", "a"]]) == {"b": 1, "a": 2}
+    assert kept.sorted("p.kdp.json", ["b", "a"], lambda e: e) == ["b", "a"]
+
+
+def test_kept_entries_keep_their_place_and_new_ones_follow(tmp_path):
+    pack = _pack(tmp_path / "p.kdp.json", [("c", 1), ("a", 2), ("b", 3)])
+    kept = common.Kept([pack], "block_q")
+    assert kept.sorted("p.kdp.json", ["a", "x", "b", "c", "w"], lambda e: e) == [
+        "c",
+        "a",
+        "b",
+        "x",
+        "w",
+    ]
+    # another pack's order does not apply
+    assert kept.sorted("q.kdp.json", ["b", "a"], lambda e: e) == ["b", "a"]
+
+
+def test_pack_path_prefers_where_the_bundle_ships_the_pack(tmp_path):
+    bundle = tmp_path / "b"
+    (bundle / "artifacts").mkdir(parents=True)
+    assert common.pack_path(bundle, "n.kdp.json") == bundle / "artifacts/n.kdp.json"
+    (bundle / "n.kdp.json").write_text("{}")
+    assert common.pack_path(bundle, "n.kdp.json") == bundle / "n.kdp.json"
+    (bundle / "artifacts/n.kdp.json").write_text("{}")
+    assert common.pack_path(bundle, "n.kdp.json") == bundle / "artifacts/n.kdp.json"
+    assert common.pack_path(bundle, "n.kdp.json", tmp_path) == tmp_path / "n.kdp.json"
+
+
+def test_a_bundle_whose_dvc_outputs_are_not_pulled_is_refused(tmp_path):
+    bundle = tmp_path / "b"
+    bundle.mkdir()
+    (bundle / "artifacts.dvc").write_text(
+        "outs:\n- md5: x.dir\n  nfiles: 2\n  path: artifacts\n"
+    )
+    with pytest.raises(SystemExit, match="not pulled"):
+        common.check_dvc_outputs(bundle)
+    (bundle / "artifacts").mkdir()
+    (bundle / "artifacts/one.kdp.json").write_text("{}")
+    with pytest.raises(SystemExit, match="found 1"):
+        common.check_dvc_outputs(bundle)
+    (bundle / "artifacts/two.kdp.json").write_text("{}")
+    common.check_dvc_outputs(bundle)
+
+
+# ---------------------------------------------------------------------------
+# The tools on a copy of a shipped bundle
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def rocke():
+    pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+
+
+def _bundle(name, tmp_path):
+    source = _DESCRIPTORS / name
+    try:
+        common.check_dvc_outputs(source)
+    except SystemExit as exc:
+        pytest.skip(str(exc))
+    target = tmp_path / name
+    shutil.copytree(source, target)
+    return target
+
+
+def _labels(name):
+    return [
+        line.split("#", 1)[0].strip()
+        for line in (_FIXTURES / name).read_text().splitlines()
+        if line.split("#", 1)[0].strip()
+    ]
+
+
+def _write(tmp_path, name, labels):
+    path = tmp_path / name
+    path.write_text("".join(f"{label}\n" for label in labels))
+    return str(path)
+
+
+def _descs(path):
+    return json.loads(Path(path).read_text())["kernelDescriptors"]
+
+
+def test_every_tool_refuses_a_bundle_without_its_dvc_outputs(rocke, tmp_path, capsys):
+    import make_conv_direct_kdp
+    import make_conv_direct_label_kdp
+    import make_conv_flex_kdp
+    import make_conv_implicit_label_kdp
+
+    bundle = _bundle(_FWD, tmp_path)
+    shutil.rmtree(bundle / "heuristics")
+    labels = str(_FIXTURES / "fwd_label.txt")
+    for main in (
+        make_conv_flex_kdp.main,
+        make_conv_direct_label_kdp.main,
+        make_conv_implicit_label_kdp.main,
+        make_conv_direct_kdp.main,
+    ):
+        with pytest.raises(SystemExit, match="not pulled"):
+            main(["--bundle", str(bundle), "--direction", "fwd", "--labels", labels])
+
+
+def test_a_rerun_appends_a_new_label_and_keeps_every_other(rocke, tmp_path, capsys):
+    """Dropping a label and adding it back puts it last with the next free ordinal of
+    its knob tuple; every other instance keeps its ordinal and place."""
+    import make_conv_direct_label_kdp as tool
+
+    bundle = _bundle(_FWD, tmp_path)
+    run = lambda labels: tool.main(  # noqa: E731
+        [
+            "--bundle",
+            str(bundle),
+            "--direction",
+            "fwd",
+            "--rr-udd",
+            str(bundle / f"{_FWD}_label_rr.udd.json"),
+            "--labels",
+            _write(tmp_path, "l.txt", labels),
+        ]
+    )
+    pack = common.pack_path(bundle, f"{_FWD}_label_fp16.kdp.json")
+    shipped = _descs(pack)
+    # A label whose knob tuple other shipped labels share (it carries an ordinal).
+    ued = json.loads((bundle / f"{_FWD}.ued.json").read_text())["knobs"]
+    tup = lambda d: tuple(  # noqa: E731
+        d["metadata"].get(k) for k in ued if k != "block_q"
+    )
+    shared = [d for d in shipped if sum(tup(o) == tup(d) for o in shipped) > 1]
+    assert shared, "the fp16 label pack has no shared knob tuple to test with"
+    moved = shared[0]["metadata"]["instance_id"]
+    labels = _labels("fwd_label.txt")
+    run([x for x in labels if x != moved])
+    without = _descs(pack)
+    assert [d["metadata"]["instance_id"] for d in without] == [
+        d["metadata"]["instance_id"]
+        for d in shipped
+        if d["metadata"]["instance_id"] != moved
+    ]
+    run(labels)
+    back = _descs(pack)
+    assert back[:-1] == without
+    assert back[-1]["metadata"]["instance_id"] == moved
+    used = {d["metadata"]["block_q"] for d in without if tup(d) == tup(shared[0])}
+    assert back[-1]["metadata"]["block_q"] == max(used) + 1
+    # --renumber restores the tool's own order and 1..n numbering
+    tool.main(
+        [
+            "--bundle",
+            str(bundle),
+            "--direction",
+            "fwd",
+            "--rr-udd",
+            str(bundle / f"{_FWD}_label_rr.udd.json"),
+            "--labels",
+            _write(tmp_path, "l.txt", labels),
+            "--renumber",
+        ]
+    )
+    ids = [d["metadata"]["instance_id"] for d in _descs(pack)]
+    assert ids == sorted(ids)
+    capsys.readouterr()
+
+
+def test_flex_refuses_a_split_c_prep_flip_label(rocke, tmp_path, capsys):
+    import make_conv_flex_kdp as tool
+
+    bundle = _bundle(_DGRAD, tmp_path)
+    split = [
+        x
+        for x in _labels("fwd_nchw_flex.txt")
+        if x.startswith("fwd-") and "-split_c=1-" not in x and "-wt=" not in x
+    ]
+    assert split, "no split-C forward flex label in the fixtures"
+    with pytest.raises(SystemExit, match="split_c 1"):
+        tool.main(
+            [
+                "--bundle",
+                str(bundle),
+                "--direction",
+                "dgrad",
+                "--labels",
+                _write(tmp_path, "none.txt", []),
+                "--prep-flip-labels",
+                _write(tmp_path, "flip.txt", split[:1]),
+                "--udd",
+                f"split_c={bundle / (_DGRAD + '_nchw_flex_split_c.udd.json')}",
+                "--out-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+    assert not (tmp_path / "out").exists()
+
+
+def _implicit(bundle, tmp_path, direction, labels, *extra):
+    import make_conv_implicit_label_kdp as tool
+
+    return tool.main(
+        [
+            "--bundle",
+            str(bundle),
+            "--direction",
+            direction,
+            "--labels",
+            _write(tmp_path, "ig.txt", labels),
+            "--out-dir",
+            str(tmp_path / "out"),
+            *extra,
+        ]
+    )
+
+
+def test_implicit_refuses_split_k_for_dgrad_before_writing(rocke, tmp_path, capsys):
+    bundle = _bundle(_DGRAD, tmp_path)
+    label = _labels("dgrad_ig_fp16.txt")[0]
+    with pytest.raises(SystemExit):
+        _implicit(bundle, tmp_path, "dgrad", [label, f"{label} @split_k=4"])
+    assert "@split_k" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_implicit_refuses_split_k_without_its_udd_before_writing(
+    rocke, tmp_path, capsys
+):
+    bundle = _bundle(_FWD, tmp_path)
+    labels = _labels("fwd_ig_fp16.txt")
+    assert any("@split_k" in x for x in labels)
+    with pytest.raises(SystemExit):
+        _implicit(bundle, tmp_path, "fwd", labels)
+    assert "--split-udd" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+def test_implicit_refuses_a_run_that_keeps_no_label(rocke, tmp_path, capsys):
+    bundle = _bundle(_FWD, tmp_path)
+    # a dgrad label is no forward label: dropped, and nothing is left to write
+    dgrad = _labels("dgrad_ig_fp16.txt")[0]
+    with pytest.raises(SystemExit, match="no label was kept"):
+        _implicit(bundle, tmp_path, "fwd", [dgrad])
+    assert not (tmp_path / "out").exists()
+    assert not list(bundle.rglob("*_ig_None*"))
