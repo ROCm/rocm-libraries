@@ -57,6 +57,14 @@ Tensor arithmeticTransform(ScalarType type, const Shape& shape, Function functio
     switch (type) {
         case ScalarType::Int32:
             return transform<int32_t>(shape, function, inputs...);
+        // As for Float16 and BFloat16, compute in single precision and round each result
+        // component once.
+        case ScalarType::ComplexFloat16:
+            return transform<std::complex<float>, ScalarType::ComplexFloat16>(shape, function,
+                                                                              inputs...);
+        case ScalarType::ComplexBFloat16:
+            return transform<std::complex<float>, ScalarType::ComplexBFloat16>(shape, function,
+                                                                               inputs...);
         case ScalarType::ComplexFloat32:
             return transform<std::complex<float>>(shape, function, inputs...);
         case ScalarType::ComplexFloat64:

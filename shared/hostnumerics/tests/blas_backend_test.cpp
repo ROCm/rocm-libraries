@@ -289,6 +289,51 @@ TEST(BlasBackend, ScaledOperandsRoundAgainToTheirStorageType) {
     }
 }
 
+// Complex FP16 and BF16 operands are decoded for BLAS, and its complex FP32 result is rounded
+// once into the output type, as Blocked does.
+TEST(BlasBackend, ComplexLowPrecisionOperandsAndOutput) {
+    using namespace roc::hostnumerics;
+    using Complex = std::complex<float>;
+    // Every product and sum below is a multiple of 1/4 smaller than 16 in magnitude, which
+    // FP16 and BF16 represent exactly.
+    const std::array<Complex, 6> aValues{Complex{1, 2},    Complex{-3, 1}, Complex{0.5f, -1},
+                                         Complex{2, 0.5f}, Complex{1, 0},  Complex{-2, -2}};
+    const std::array<Complex, 6> bValues{Complex{2, -1},   Complex{-1, 2}, Complex{0.5f, 1},
+                                         Complex{1, 0.5f}, Complex{3, -1}, Complex{-2, 0}};
+    for (const ScalarType inputType : {ScalarType::ComplexFloat16, ScalarType::ComplexBFloat16}) {
+        SCOPED_TRACE(scalarTypeName(inputType));
+        Tensor a(inputType, Shape{2, 3});
+        Tensor b(inputType, Shape{3, 2});
+        for (size_t index = 0; index < aValues.size(); ++index) {
+            a.storeFrom({index / 3, index % 3}, aValues[index], test::truncateAndWrap);
+            b.storeFrom({index / 2, index % 2}, bValues[index], test::truncateAndWrap);
+        }
+        for (const ScalarType outputType : {inputType, ScalarType::ComplexFloat32}) {
+            SCOPED_TRACE(scalarTypeName(outputType));
+            MatmulOptions options(ScalarType::ComplexFloat32);
+            options.conjugateA = true;
+            Tensor blas(outputType, Shape{2, 2});
+            GemmTestCase problem(a, b, blas, options);
+            EXPECT_EQ(referenceGemmWithBlasBackend(problem, GemmBackend::Blas).backendUsed,
+                      GemmBackend::Blas);
+            Tensor blocked(outputType, Shape{2, 2});
+            GemmTestCase blockedProblem(a, b, blocked, options);
+            referenceGemm(blockedProblem, GemmBackend::Blocked);
+            EXPECT_TRUE(compare(blas, blocked, {}).passed());
+            for (size_t row = 0; row < 2; ++row) {
+                for (size_t column = 0; column < 2; ++column) {
+                    Complex expected = 0;
+                    for (size_t reduction = 0; reduction < 3; ++reduction)
+                        expected += std::conj(aValues[row * 3 + reduction]) *
+                                    bValues[reduction * 2 + column];
+                    EXPECT_EQ(blas.loadAs<Complex>({row, column}, test::truncateAndWrap), expected)
+                        << "row " << row << ", column " << column;
+                }
+            }
+        }
+    }
+}
+
 TEST(BlasBackend, Behavior) {
     using namespace roc::hostnumerics;
 

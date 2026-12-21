@@ -9,7 +9,7 @@ namespace roc::hostnumerics {
 // Each operation returns a new contiguous tensor, preserving its input type.
 // Tensor operands must have the same type and broadcast along trailing axes.
 // Numbers convert to that type before arithmetic. Int32 arithmetic wraps.
-// Supported types: Float16, BFloat16, Float32, Float64, Int32 and both complex types.
+// Supported types: Float16, BFloat16, Float32, Float64, Int32 and the complex types.
 // Division, exp and sqrt require one of the four real floating-point types.
 Tensor add(const Tensor& left, const Tensor& right);
 Tensor subtract(const Tensor& left, const Tensor& right);

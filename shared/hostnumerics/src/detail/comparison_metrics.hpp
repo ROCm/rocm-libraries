@@ -73,7 +73,7 @@ double integerUlpDistance(Expected expected, Observed observed, double differenc
         if constexpr (std::is_integral_v<decltype(value)> &&
                       std::numeric_limits<decltype(value)>::digits >
                           std::numeric_limits<double>::digits) {
-            if (type != ScalarType::Float64 && type != ScalarType::ComplexFloat64)
+            if (scalarComponentType(type) != ScalarType::Float64)
                 return roundIntegerToOddDouble(value);
         }
         return static_cast<double>(value);

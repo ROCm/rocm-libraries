@@ -24,6 +24,12 @@ constexpr bool isSmallFloat(ScalarType type) {
            info.storageBits <= 16;
 }
 
+// ComplexFloat16 and ComplexBFloat16: complex types whose components are small floats.
+constexpr bool isComplexSmallFloat(ScalarType type) {
+    return scalarTypeInfo(type).category == ScalarCategory::Complex &&
+           isSmallFloat(scalarComponentType(type));
+}
+
 enum class NonFiniteCodes : uint8_t {
     // Every code is finite (FP4 and FP6).
     None,

@@ -261,6 +261,58 @@ class HostNumericsTutorial(unittest.TestCase):
         )
         self.assertIn("index 1 [1]", str(report))
 
+    def test_08_check_a_complex_fp16_product(self):
+        # ComplexFloat16 stores an FP16 real code, then an FP16 imaginary code. Each component
+        # converts as FP16 does: 1 + 2^-11 is halfway between 1 and the next FP16 value and
+        # rounds to the even neighbor, 1.
+        conversion = hn.ScalarConversionOptions(
+            hn.IntegerRounding.TowardZero, hn.IntegerOverflow.ModuloWrap
+        )
+        a = hn.Tensor.from_values(
+            hn.ScalarType.ComplexFloat16, [1, 2], [1 + 2**-11 + 1j, 2 - 1j], conversion
+        )
+        self.assertEqual(a.values, [1 + 1j, 2 - 1j])
+        self.assertEqual(
+            np.frombuffer(a.storage, dtype=np.uint16).tolist(),
+            [0x3C00, 0x3C00, 0x4000, 0xBC00],
+        )
+
+        # A GPU complex FP16 GEMM accumulates in complex FP32, so the reference does too and
+        # rounds each component of D once. Here D = (1 + i)(2048 + i) + (2 - i)(1)
+        # = 2049 + 2048i. FP16 values between 2048 and 4096 are even integers, and the tie
+        # 2049 rounds to 2048.
+        b = hn.Tensor.from_values(
+            hn.ScalarType.ComplexFloat16, [2, 1], [2048 + 1j, 1 + 0j], conversion
+        )
+        d = hn.matmul(
+            a,
+            b,
+            output_type=hn.ScalarType.ComplexFloat16,
+            accumulator_type=hn.ScalarType.ComplexFloat32,
+            compute_type_a=None,
+            compute_type_b=None,
+            math_mode=hn.MathMode.Default,
+            accumulation_rounding=hn.AccumulationRounding.TypeDefault,
+            conjugate_a=False,
+            conjugate_b=False,
+            output_layout=None,
+            backend=hn.GemmBackend.Automatic,
+        )
+        self.assertEqual(d.values, [2048 + 2048j])
+
+        # A device result one FP16 step away in the imaginary part is one unit in the last
+        # place of that component.
+        device = hn.Tensor.from_values(
+            hn.ScalarType.ComplexFloat16, [1, 1], [2048 + 2050j], conversion
+        )
+        options = hn.ComparisonOptions()
+        options.ulp_type = hn.ScalarType.ComplexFloat16
+        options.compute_ulp = True
+        options.maximum_ulp_tolerance = 1.0
+        report = hn.compare(device, d, options)
+        self.assertEqual(report.maximum_ulp, 1.0)
+        self.assertTrue(report.ulp_passed)
+
 
 if __name__ == "__main__":
     unittest.main()
