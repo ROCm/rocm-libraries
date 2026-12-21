@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -232,6 +233,18 @@ TEST(GemmAStationaryHost, RejectsOtherDevices)
     EXPECT_FALSE(Trace::IsSupportedArgument(host_kargs(meta_desc(768, 512, 8, 256))));
 }
 
+// The repack needs whole 16-column flat rows and a row stride that covers N: with N = 40 the
+// device would skip 8 columns and the host repack would write past a K * N flat weight.
+TEST(GemmAStationaryHost, RepackRejectsColumnTailAndShortStride)
+{
+    using Repack = ck_tile::GemmAStationaryWeightRepackKernel<ShortK::Pipeline>;
+    EXPECT_TRUE(Repack::IsSupportedArgument(512, 512 + 64));
+    EXPECT_FALSE(Repack::IsSupportedArgument(40, 40));
+    EXPECT_FALSE(Repack::IsSupportedArgument(512, 256));
+    EXPECT_FALSE(Repack::IsSupportedArgument(0, 0));
+    EXPECT_THROW(Repack::RunOnHost(nullptr, nullptr, 40, 40), std::runtime_error);
+}
+
 // The device repack writes exactly the host repack's flat weight.
 template <typename K_>
 void check_device_repack(index_t N, index_t stride_W)
@@ -240,6 +253,7 @@ void check_device_repack(index_t N, index_t stride_W)
     const index_t K = K_::Pipeline::kK;
     ck_tile::HostTensor<Bf16> w({K, N}, {stride_W, 1}), want({K * N}, {1}), got({K * N}, {1});
     ck_tile::FillUniformDistribution<Bf16>{-1.f, 1.f, 11941}(w);
+    ASSERT_TRUE(Repack::IsSupportedArgument(N, stride_W));
     Repack::RunOnHost(w.data(), want.data(), N, stride_W);
     ck_tile::DeviceMem w_dev(w), w_flat_dev(got.get_element_space_size_in_bytes());
     ck_tile::launch_kernel(

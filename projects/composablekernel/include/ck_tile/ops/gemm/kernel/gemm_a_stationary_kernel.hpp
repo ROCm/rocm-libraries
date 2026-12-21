@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <stdexcept>
 #include <string>
 
 #include "ck_tile/core.hpp"
@@ -74,6 +75,7 @@ struct GemmAStationaryKernel
 /// @brief Repacks the weight W [K, N] (row-major, row stride stride_W; N a multiple of 16) into
 ///        the flat layout of Pipeline (Pipeline::FlatWeightOffset). One thread writes one 16 B
 ///        chunk: 8 consecutive k of one column. RunOnHost is the same repack on the host.
+/// @note  Check IsSupportedArgument before the launch: the device kernel cannot.
 template <typename Pipeline_>
 struct GemmAStationaryWeightRepackKernel
 {
@@ -93,9 +95,21 @@ struct GemmAStationaryWeightRepackKernel
 
     CK_TILE_HOST static constexpr dim3 BlockSize() { return dim3(kBlockSize); }
 
+    /// The flat weight holds whole 16-column rows (K * N elements): with a column tail the
+    /// device would skip it and FlatWeightOffset would reach past K * N.
+    CK_TILE_HOST static bool IsSupportedArgument(index_t N, index_t stride_W)
+    {
+        return N > 0 && N % 16 == 0 && stride_W >= N;
+    }
+
     CK_TILE_HOST static void
     RunOnHost(const BDataType* w, BDataType* w_flat, index_t N, index_t stride_W)
     {
+        if(!IsSupportedArgument(N, stride_W))
+        {
+            throw std::runtime_error(
+                "GemmAStationaryWeightRepack: needs N > 0, N % 16 == 0 and stride_W >= N");
+        }
         for(index_t k = 0; k < kK; ++k)
             for(index_t n = 0; n < N; ++n)
                 w_flat[Pipeline::FlatWeightOffset(k, n)] = w[long_index_t{k} * stride_W + n];
