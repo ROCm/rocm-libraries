@@ -1007,13 +1007,10 @@ TEST_CASE("GEMM: compute_cvt_overhead unit test", "[gemm]") {
           .a_mx_block_size = 0,
           .b_mx_block_size = 0,
       };
-      // gfx1250's pack model does not look at the dtype (the caller does), and part of the pack always stays
-      // exposed, so the zero below holds for the gfx950-fitted model only.
+      // The conversion model counts VALU instructions and does not look at the dtype (the caller does);
+      // part of the conversion always stays exposed, so it is non-negative on every architecture.
       auto result_test_with_Float = origami::gemm::compute_cvt_overhead(problem_Float, hardware, config);
-      if (hardware.is_cdna5())
-        REQUIRE(result_test_with_Float >= 0.0);
-      else
-        REQUIRE(result_test_with_Float == 0.0);
+      REQUIRE(result_test_with_Float >= 0.0);
 
       // Test 2: Test with XFloat32 as mi_dtype and BFloat16 as a_dtype and b_dtype
       origami::problem_t problem_XFloat32 = {
@@ -1029,27 +1026,44 @@ TEST_CASE("GEMM: compute_cvt_overhead unit test", "[gemm]") {
       };
       auto result_test_with_XFloat32 =
           origami::gemm::compute_cvt_overhead(problem_XFloat32, hardware, config);
-      if (hardware.is_cdna5())
-        REQUIRE(result_test_with_XFloat32 >= 0.0);
-      else
-        REQUIRE(result_test_with_XFloat32 == 0.0);
+      REQUIRE(result_test_with_XFloat32 >= 0.0);
 
-      // Test 3: Test conversion overhead calculation (TODO) (Need more clarification)
-      // Test 4: Test with different tile sizes
-      // gfx1250 prices the VALU instruction count of its own pack code (see the gfx1250 test
-      // below), so the "fully hidden" zero only holds for the gfx950-fitted model.
+      // Different tile sizes.
       auto check = [&](const origami::config_t& c) {
-        const double r = origami::gemm::compute_cvt_overhead(problem, hardware, c);
-        if (hardware.is_cdna5())
-          REQUIRE(r >= 0.0);
-        else
-          REQUIRE(r == 0.0);
+        REQUIRE(origami::gemm::compute_cvt_overhead(problem, hardware, c) >= 0.0);
       };
       check(config);
       check(make_config(128, 128, 64, 32, 32, 8, false, 1));
       check(make_config(64, 64, 256, 32, 32, 8, false, 1));
     }
   }
+}
+
+TEST_CASE("GEMM: XF32 conversion cost outside gfx1250 is the counted cvt VALU less the MFMA-hidden share",
+          "[gemm][cvt]") {
+  using h      = origami::heuristic_defaults_t;
+  auto problem = make_problem(4096, 4096, 4096);
+  set_problem_dtypes(problem, origami::data_type_t::XFloat32);
+  // MT192x256x32, MI32x32x16, 2x2 waves: a 96x128x32 wave tile.
+  auto config                   = make_config(192, 256, 32, 32, 32, 16);
+  config.tensile().wave_group_m = 2;
+  config.tensile().wave_group_n = 2;
+
+  auto hw950        = make_hardware(950);
+  const double lanes = static_cast<double>(hw950.wavefront_size());
+  const double valu  = static_cast<double>(hw950.wavefront_size() / hw950.simd_lanes());
+  const double valu_clk =
+      h::XF32_CVT_PER_LANE_VALUE * (96.0 + 128.0) * 32.0 / lanes * (1.0 + h::XF32_SWAP_PER_CVT) * valu;
+  const double mfma_clk = (96.0 / 32.0) * (128.0 / 32.0) * (32.0 / 16.0) *
+                          static_cast<double>(hw950.get_mi_latency(32, 32, 16, problem.mi_dtype)) *
+                          static_cast<double>(hw950.parallel_mi_cu);
+  const double expected = valu_clk - std::min(h::XF32_CVT_HIDE_FRAC * valu_clk, mfma_clk);
+  REQUIRE(origami::gemm::compute_cvt_overhead(problem, hw950, config) == Catch::Approx(expected));
+
+  // An RDNA part without native TF32 takes the same model (no longer the zero of the old fitted model).
+  auto rdna = hw950;
+  rdna.arch = origami::hardware_t::architecture_t::gfx1100;
+  REQUIRE(origami::gemm::compute_cvt_overhead(problem, rdna, config) > 0.0);
 }
 
 TEST_CASE("GEMM: tf32 conversion cost follows the kernel's wave layout", "[gemm][cvt]") {

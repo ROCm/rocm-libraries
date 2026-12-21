@@ -86,6 +86,22 @@ struct heuristic_defaults_t {
   static constexpr double EPILOGUE_OCC_SATURATION      = 2.0;
   static constexpr double SCALAR_STORE_EXPOSED_PENALTY = 4.0;
 
+  /// XF32 (3 x BF16) operand conversion, counted in the disassembled gfx950 MFMA kernels (78 of 78
+  /// kernels, MI16x16x32 and MI32x32x16, LocalSplitU 1/2/4, DepthU 16-512): every wave issues one
+  /// v_cvt_pk_bf16_f32 per fp32 value of its lanes per K-iteration, i.e. (wave_m + wave_n) x wave_k / 64.
+  /// These XF32_* values apply to every architecture without native TF32 except gfx1250, which has its
+  /// own GFX1250_XF32_* constants below (gfx90a is not charged a conversion cost).
+  static constexpr double XF32_CVT_PER_LANE_VALUE = 1.0;
+  /// v_swap_b32 / v_mov_b64 register rearrangement per conversion instruction (mean of the same kernels,
+  /// 0 to 0.4 depending on the layout).
+  static constexpr double XF32_SWAP_PER_CVT = 0.25;
+  /// Share of the conversion VALU time that overlaps the wave's own MFMAs (VALU co-issue in the MFMA
+  /// shadow).  The rest, and all VALU time beyond the MFMA time, is exposed.  Fitted on gfx950 on the 46
+  /// meta_tf32 problems whose pick moved between model variants, swept over {0, 0.25, 0.5, 0.75, 1}: 0.75
+  /// gives the best geomean (0.999 of the previous gfx950 model); 1.0 re-picks MT128x256x16 for NN
+  /// 3840x8192x1024 (+13%).
+  static constexpr double XF32_CVT_HIDE_FRAC = 0.75;
+
   // gfx1250 (CDNA5) constants, read only where hardware.is_cdna5().  Each is a hardware fact or
   // comes from a microbenchmark of the one mechanism it describes (named with it).
   //

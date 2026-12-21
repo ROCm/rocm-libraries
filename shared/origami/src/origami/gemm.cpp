@@ -1331,99 +1331,71 @@ static double compute_w4a16_decode_latency(const problem_t& problem,
   return std::max(t_dram, t_waves) * CYCLES_PER_US + heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD;
 }
 
-// Compute cvt overhead in tf32 emulation
+// Exposed XF32 (3 x BF16 emulation) operand-conversion time per K-iteration, in cycles of one wave
+// (the units of L_compute).  Every wave converts its own A rows and B columns of the K-iteration
+// with vector-ALU instructions next to the 3 x BF16 matrix instructions; part of that VALU time
+// hides under the wave's matrix time and the rest is exposed:
+//   exposed = valu_clk - min(cap_clk, matrix_clk)
+// gfx1250 (WMMA "cvt + sub" pack code, GFX1250_XF32_*): instructions per 8 fp32 values of a lane,
+// hidden under the 3 x BF16 WMMA issue time, capped by the VALU TensileLite places between WMMAs.
+// Other architectures without native TF32 (XF32_*, counted on gfx950): one v_cvt_pk_bf16_f32 per
+// fp32 value of a lane plus register rearrangement, hidden under the wave's MFMA time, capped at
+// XF32_CVT_HIDE_FRAC of the conversion time.
 double compute_cvt_overhead(const problem_t& problem,
                             const hardware_t& hardware,
                             const config_t& config) {
-  // Wavefront tile sizes
+  using h = heuristic_defaults_t;
   const dim3_t wave        = compute_wave_share(config);
   const double wave_tile_m = static_cast<double>(wave.m);
   const double wave_tile_n = static_cast<double>(wave.n);
-  const double wave_tile_k = static_cast<double>(wave.k) / static_cast<double>(config.mi.k);
+  const double MI_M        = static_cast<double>(config.mi.m);
+  const double MI_N        = static_cast<double>(config.mi.n);
+  const double MI_K        = static_cast<double>(config.mi.k);
+  const double lanes       = static_cast<double>(kernel_wavefront_size(hardware, config));
+  if (!(lanes > 0.0) || !(MI_M > 0.0) || !(MI_N > 0.0) || !(MI_K > 0.0)) return 0.0;
 
+  const double valu_cycles = static_cast<double>(kernel_valu_cycles(hardware, config));
+  // Matrix instructions of one wave per K-iteration.
+  const double n_mi = (wave_tile_m / MI_M) * (wave_tile_n / MI_N) * (static_cast<double>(wave.k) / MI_K);
+
+  double valu_insts = 0.0;  // conversion VALU instructions of one wave per K-iteration
+  double cap_clk    = 0.0;  // most of the conversion time that can hide
+  double matrix_clk = 0.0;  // matrix time it can hide under
   if (hardware.is_cdna5()) {
-    using h = heuristic_defaults_t;
-    const double lanes = static_cast<double>(kernel_wavefront_size(hardware, config));
-    const double MI_M  = static_cast<double>(config.mi.m);
-    const double MI_N  = static_cast<double>(config.mi.n);
-    const double MI_K  = static_cast<double>(config.mi.k);
-    if (!(lanes > 0.0) || !(MI_M > 0.0) || !(MI_N > 0.0) || !(MI_K > 0.0)) return 0.0;
-
-    // Every wave converts its own A rows and B columns of the K-iteration, 8 fp32 values per lane
-    // per group.
-    const double values_per_lane = (wave_tile_m + wave_tile_n) * static_cast<double>(wave.k) / lanes;
-    const double groups          = values_per_lane / 8.0;
+    const double groups             = (wave_tile_m + wave_tile_n) * static_cast<double>(wave.k) / lanes / 8.0;
     // The hi/lo register rearrangement (v_swap_b32) exists when an MI tile holds more than 8 fp32
     // values per lane (multiGroupXF32).
     const double mi_values_per_lane = std::max(MI_M, MI_N) * MI_K / lanes;
     const double swap_per_8         = (mi_values_per_lane > 8.0) ? h::GFX1250_XF32_SWAP_PER_8 : 0.0;
-    const double valu_insts         = h::GFX1250_FIT_CVT_SCALE * groups * (h::GFX1250_XF32_CVT_VALU_PER_8 + swap_per_8);
-    const double cvt_clk            = valu_insts * static_cast<double>(kernel_valu_cycles(hardware, config));
-
-    // WMMA time the conversion can hide under: 3 BF16 WMMAs per XF32 MI, issue interval scaled by
-    // the MI volume from the measured 16x16x32.
-    const double n_mi      = (wave_tile_m / MI_M) * (wave_tile_n / MI_N) * wave_tile_k;
-    const double wmma_clk  = wmma_bf16_issue(1.0) * (MI_M * MI_N * MI_K) / (16.0 * 16.0 * 32.0);
-    const double hidden    = h::GFX1250_XF32_CVT_HIDE_FRAC * 3.0 * n_mi * wmma_clk;
-    // Only the VALU instructions TensileLite places between WMMAs can hide under them: about
-    // GFX1250_XF32_CVT_VALU_PER_WMMA_INSPAN per WMMA; the rest runs with no WMMA in flight and is exposed.
-    const double in_span_insts = std::min(valu_insts, h::GFX1250_XF32_CVT_VALU_PER_WMMA_INSPAN * 3.0 * n_mi);
-    const double in_span_clk   = in_span_insts * static_cast<double>(kernel_valu_cycles(hardware, config));
-    const double exposed       = cvt_clk - std::min(in_span_clk, hidden);
-
-    if (runtime_options::get().debug_enabled) {
-      OLOG_DEBUG("xf32_cvt_valu_insts: " << valu_insts);
-      OLOG_DEBUG("xf32_cvt_clk: " << cvt_clk);
-      OLOG_DEBUG("xf32_cvt_hidden_clk: " << hidden);
-      OLOG_DEBUG("xf32_cvt_exposed_clk: " << exposed);
-    }
-    return exposed;
+    valu_insts = h::GFX1250_FIT_CVT_SCALE * groups * (h::GFX1250_XF32_CVT_VALU_PER_8 + swap_per_8);
+    // 3 BF16 WMMAs per XF32 MI, issue interval scaled by the MI volume from the measured 16x16x32.
+    const double wmma_clk = wmma_bf16_issue(1.0) * (MI_M * MI_N * MI_K) / (16.0 * 16.0 * 32.0);
+    matrix_clk            = h::GFX1250_XF32_CVT_HIDE_FRAC * 3.0 * n_mi * wmma_clk;
+    // Only the VALU placed between WMMAs can hide under them; the rest runs with no WMMA in flight.
+    cap_clk = std::min(valu_insts, h::GFX1250_XF32_CVT_VALU_PER_WMMA_INSPAN * 3.0 * n_mi) * valu_cycles;
+  } else {
+    const double cvt_insts =
+        h::XF32_CVT_PER_LANE_VALUE * (wave_tile_m + wave_tile_n) * static_cast<double>(wave.k) / lanes;
+    valu_insts = cvt_insts * (1.0 + h::XF32_SWAP_PER_CVT);
+    // get_mi_latency spreads an MI over the CU's parallel_mi_cu pipes; one wave's MFMAs run on its
+    // own SIMD's pipe, so its MFMA time is the full per-instruction latency.
+    matrix_clk = n_mi *
+                 static_cast<double>(hardware.get_mi_latency(config.mi.m, config.mi.n, config.mi.k, problem.mi_dtype)) *
+                 static_cast<double>(std::max<size_t>(hardware.parallel_mi_cu, 1));
+    cap_clk = h::XF32_CVT_HIDE_FRAC * (valu_insts * valu_cycles);
   }
+  const double valu_clk = valu_insts * valu_cycles;
+  const double hidden   = std::min(cap_clk, matrix_clk);
+  const double exposed  = valu_clk - hidden;
 
-  // MFMA count and cycles
-  const double N_MI = (wave_tile_m / config.mi.m) * (wave_tile_n / config.mi.n) * wave_tile_k;
-
-  // TF32 emu: 3× BF16 MI issue slots
-  const double num_mfma = 3.0 * static_cast<double>(N_MI);
-
-  // Cycle scale per MI (use BF16 MI latency as the basic timing quantum)
-  const double L_MI_bf16 =
-      hardware.get_mi_latency(config.mi.m, config.mi.n, config.mi.k, data_type_t::BFloat16);
-
-  // 2) Bytes (per K-slice), using ceil-div to whole bytes
-  auto a_bytes = data_type_to_bytes(problem.a_dtype);
-  auto b_bytes = data_type_to_bytes(problem.b_dtype);
-
-  const double bytesA = static_cast<double>(wave_tile_m) * wave.k * a_bytes;
-  const double bytesB = static_cast<double>(wave_tile_n) * wave.k * b_bytes;
-
-  // 3) Modeled transfer quanta (LDS->VGPR transfer width)
-  //      dsA = bytesA / (LDS_XFER * MI_M)
-  //      dsB = bytesB / (LDS_XFER * MI_N)
-  constexpr double lds_xfer = static_cast<double>(heuristic_defaults_t::LDS_XFER_BYTES);
-  const double dsA = (bytesA / lds_xfer) / static_cast<double>(config.mi.m);  // LDS->VGPR for A
-  const double dsB = (bytesB / lds_xfer) / static_cast<double>(config.mi.n);  // LDS->VGPR for B
-  const double wg_m = static_cast<double>(std::max(tparams(config).wave_group_m, 1));
-  const double wg_n = static_cast<double>(std::max(tparams(config).wave_group_n, 1));
-  const double GR   = dsA / wg_n + dsB / wg_m; // Global->LDS reads
-  const double LR   = dsA + dsB;  // total DS->VGPR
-
-  // 4) Heuristic weights, scaled to MI latency (calibrated at L_MI_bf16 == 16 to
-  //    A = 13 vector-ALU instructions, B = 8 and C = 4 cycles).
-  // CVT per DS->VGPR read (LR).  Both operands are converted after their DS->VGPR read, so the
-  // conversion work is proportional to LR = dsA + dsB.
-  const double A =
-      (13.0 / 16.0) * L_MI_bf16 * static_cast<double>(kernel_valu_cycles(hardware, config));
-  const double B = (8.0 / 16.0) * L_MI_bf16;    // hidden per spare MFMA slot
-  const double C = (4.0 / 16.0) * L_MI_bf16;    // hidden per (LR+GR) slot
-
-  // 5) Exposed vs hidden CVT
-  const double spare_mfma = std::max(0.0, num_mfma - LR - GR);
-  const double cvt        = A * LR;
-  const double H          = B * spare_mfma + C * (LR + GR);  // hidden cycles
-  const double overhead   = std::max(cvt - H, 0.0);
-
-  return overhead;
+  if (runtime_options::get().debug_enabled) {
+    OLOG_DEBUG("xf32_cvt_valu_insts: " << valu_insts);
+    OLOG_DEBUG("xf32_cvt_clk: " << valu_clk);
+    OLOG_DEBUG("xf32_cvt_matrix_clk: " << matrix_clk);
+    OLOG_DEBUG("xf32_cvt_hidden_clk: " << hidden);
+    OLOG_DEBUG("xf32_cvt_exposed_clk: " << exposed);
+  }
+  return exposed;
 }
 
 // Determine the compute latency per MT_MxMT_NxMT_K Macro Tile (L_MT).
@@ -2952,6 +2924,21 @@ double compute_tile_latency(const problem_t& problem,
     if (hardware.is_cdna5())
       L_tail = (static_cast<double>(config.mt.m) * context.a_bytes + static_cast<double>(config.mt.n) * context.b_bytes) *
                static_cast<double>(MT_K) / heuristic_defaults_t::GFX1250_TAIL_WINDOW_B_PER_CLK;
+
+    // XF32 (3x BF16) conversion in the tail loop.  The conversion sits next to the MFMAs (LDS
+    // read -> hi/lo split -> 3 BF16 MFMAs), so the tail converts once per tail-loop trip, and a
+    // trip is one MI_K step of each LocalSplitU group: ceil(tail_k / (MI_K * LSU)) trips out of
+    // the MT_K / (MI_K * LSU) steps of a full iteration, whose conversion L_cvt prices.
+    // (gfx950 disassembly: MT128x128x32 MI32x32x16 converts 64 per iteration and 32 per tail
+    // trip; MT192x64x64 MI16x16x32 112 / 56; LSU4 MT16x32x128 24 / 24.)
+    if (!hardware.is_cdna5() && problem.mi_dtype == data_type_t::XFloat32 && L_cvt > 0.0) {
+      const double k_step =
+          static_cast<double>(config.mi.k) *
+          static_cast<double>(std::max(tparams(config).local_split_u, 1));
+      const double steps_per_iter = std::max(1.0, static_cast<double>(MT_K) / k_step);
+      const double tail_trips     = std::ceil(static_cast<double>(tail_k) / k_step);
+      L_tail += L_cvt * std::min(tail_trips / steps_per_iter, 1.0) * compute_tile_penalty;
+    }
 
     // (The unamortised remainder of an oversized/partial DepthU window is
     // charged uniformly by depth_waste_ratio in the L_du_waste block below,
