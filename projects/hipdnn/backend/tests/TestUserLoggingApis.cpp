@@ -13,6 +13,7 @@
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <iostream>
 #include <logging/Logging.hpp>
 #include <mutex>
 #include <regex>
@@ -110,6 +111,79 @@ protected:
 
 constexpr auto ASYNC_LOG_TIMEOUT = std::chrono::seconds(10);
 constexpr auto NEGATIVE_ASSERT_TIMEOUT = std::chrono::milliseconds(100);
+
+TEST_F(IntegrationBackendUserLoggingApis, NullMessageWithSyncAndAsyncCallbacks)
+{
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+
+    for(const auto mode : {HIPDNN_LOG_CALLBACK_SYNC, HIPDNN_LOG_CALLBACK_ASYNC})
+    {
+        auto recorder = IsolatedLogRecorder::withCurrentLevel();
+        registerIsolatedCallback(HIPDNN_SEV_INFO, mode);
+
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, nullptr);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "Message after null");
+
+        EXPECT_TRUE(recorder.waitForLogsContaining({"Message after null"}, ASYNC_LOG_TIMEOUT));
+        EXPECT_EQ(recorder.getRecordedLogCount(), 1);
+        EXPECT_EQ(setIsolatedUserCallback(HIPDNN_SEV_OFF, mode), HIPDNN_STATUS_SUCCESS);
+    }
+}
+
+TEST_F(IntegrationBackendUserLoggingApis, NullMessageWithDisabledLevels)
+{
+    auto recorder = IsolatedLogRecorder::withCurrentLevel();
+    registerIsolatedCallback(HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC);
+
+    for(const auto level : {HIPDNN_SEV_OFF, HIPDNN_SEV_ERROR})
+    {
+        ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(level), HIPDNN_STATUS_SUCCESS);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, nullptr);
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "Filtered message");
+    }
+
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "Message after disabled levels");
+
+    EXPECT_TRUE(recorder.hasLogContaining("Message after disabled levels"));
+    EXPECT_FALSE(recorder.hasLogContaining("Filtered message"));
+    EXPECT_EQ(recorder.getRecordedLogCount(), 1);
+}
+
+TEST_F(IntegrationBackendUserLoggingApis, NullMessageDuringReentrantCallback)
+{
+    struct Context
+    {
+        int calls = 0;
+        bool stderrGood = false;
+    } context;
+
+    const auto callback = [](hipdnnUserLogCallbackHandle_t handle, hipdnnSeverity_t, const char*) {
+        auto& state = *static_cast<Context*>(handle);
+        ++state.calls;
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, nullptr);
+        state.stderrGood = std::cerr.good();
+        hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "Reentrant message after null");
+    };
+
+    ASSERT_EQ(hipdnnBackendSetGlobalLogLevel_ext(HIPDNN_SEV_INFO), HIPDNN_STATUS_SUCCESS);
+    ASSERT_EQ(
+        hipdnnSetUserLogCallback_ext(callback, HIPDNN_SEV_INFO, HIPDNN_LOG_CALLBACK_SYNC, &context),
+        HIPDNN_STATUS_SUCCESS);
+
+    const auto originalState = std::cerr.rdstate();
+    testing::internal::CaptureStderr();
+    hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "Trigger reentrant callback");
+    const auto stderrContent = testing::internal::GetCapturedStderr();
+    std::cerr.clear(originalState);
+    EXPECT_EQ(
+        hipdnnSetUserLogCallback_ext(callback, HIPDNN_SEV_OFF, HIPDNN_LOG_CALLBACK_SYNC, &context),
+        HIPDNN_STATUS_SUCCESS);
+
+    EXPECT_EQ(context.calls, 1);
+    EXPECT_TRUE(context.stderrGood);
+    EXPECT_THAT(stderrContent, ::testing::HasSubstr("Reentrant message after null"));
+}
 
 // Test: User callback receives backend logs
 TEST_F(IntegrationBackendUserLoggingApis, UserCallbackReceivesLogs)

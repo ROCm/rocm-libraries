@@ -617,6 +617,48 @@ TEST(TestBackendLoggerFreshProcess, HandleCreationDoesNotTerminate)
 #pragma clang diagnostic pop
 }
 
+TEST(TestBackendLoggerFreshProcess, NullMessageWithFileSink)
+{
+    using hipdnn_data_sdk::utilities::getEnv;
+    using hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter;
+
+    auto logPath = getEnv("HIPDNN_NULL_MESSAGE_TEST_LOG", "");
+    if(logPath.empty())
+    {
+        logPath = (std::filesystem::temp_directory_path()
+                   / ("hipdnn_null_message_"
+                      + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())
+                      + ".log"))
+                      .string();
+    }
+    const ScopedEnvironmentVariableSetter pathGuard("HIPDNN_NULL_MESSAGE_TEST_LOG", logPath);
+    const ScopedEnvironmentVariableSetter fileGuard("HIPDNN_LOG_FILE", logPath);
+    const ScopedEnvironmentVariableSetter levelGuard("HIPDNN_LOG_LEVEL", "info");
+
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wswitch-default"
+    EXPECT_EXIT(
+        {
+            hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "Before null message");
+            hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, nullptr);
+            hipdnnLoggingCallback_ext(HIPDNN_SEV_INFO, "After null message");
+            std::exit(EXIT_SUCCESS);
+        },
+        testing::ExitedWithCode(0),
+        "");
+#pragma clang diagnostic pop
+
+    std::ifstream logFileStream(logPath);
+    EXPECT_TRUE(logFileStream.is_open());
+    const std::string logContent((std::istreambuf_iterator<char>(logFileStream)),
+                                 std::istreambuf_iterator<char>());
+    EXPECT_THAT(logContent, ::testing::HasSubstr("Before null message"));
+    EXPECT_THAT(logContent, ::testing::HasSubstr("After null message"));
+    logFileStream.close();
+    std::remove(logPath.c_str());
+}
+
 // Port of the exploratory test Issue_A2_02_unopenable_log_file_terminates_process, through
 // backendLoggingCallback, the function hipdnnLoggingCallback_ext forwards frontend log calls to.
 TEST_F(TestBackendLogger, FrontendLogCallDoesNotTerminate)
