@@ -162,9 +162,9 @@ stored from the other, spread over the first 4 K steps of tile i. The kernel use
 ![Speedup of the fused kernel over the best two-kernel pair after each optimization step on gfx950, from 0.90x to 2.48x](misc/gemm_permute_step_effect.svg)
 
 The first fused kernel (0.90x) was no faster than the best two-kernel pair; the library kernel
-reaches 1.71x and the A-stationary kernel 2.48x, 2.76x over the first one. The values come
-from different sessions, each the median of 11 interleaved samples, so the ratio is indicative.
-The weight-preshuffle variant is not in the tree.
+reaches 1.71x (1.72x in the results below) and the A-stationary kernel 2.48x, 2.76x over the
+first one. The values come from different sessions, each the median of 11 interleaved samples,
+so the ratio is indicative. The weight-preshuffle variant is not in the tree.
 
 #### Build, run and results
 
@@ -174,9 +174,9 @@ cmake --build . --target tile_example_gemm_permute
 ./bin/tile_example_gemm_permute --benchmark   # also check and time the trace shape
 ```
 
-The driver compares every output bit of both fused paths and both unfused baselines with
-`reference_gemm_gpu` followed by an independent permute, and checks guard regions around every
-output. Inputs are multiples of 0.25 in [-2, 1.75], so FP32 sums are exact in any order. The
+The driver compares every output bit of both fused paths and of the unfused baselines (two on
+gfx950, one on gfx1250) with `reference_gemm_gpu` followed by an independent permute, and checks
+guard regions around every output. Inputs are multiples of 0.25 in [-2, 1.75], so FP32 sums are exact in any order. The
 benchmark times each path with its weight reorder included on every call, as the median of 11
 interleaved, rotated samples of 20 back-to-back launches, against two existing CK-Tile op pairs
 launched back to back: the weight-preshuffle `GemmKernel`
@@ -226,7 +226,8 @@ stores drain during the next tile's K loop. It uses 484 VGPRs, no scratch and al
 (one workgroup per CU). The driver adds T=259 to the checked shapes.
 
 Two runs on gfx1250, each the median of 11 samples; the ratios of the two runs agree within
-0.01x. Speedup is over the two-op pair:
+0.01x. Speedup is over the two-op pair, whose time is mostly the stock `ElementWiseKernel` permute
+(see below):
 
 | Path | Speedup |
 |---|---:|
@@ -242,7 +243,7 @@ A-stationary kernel is 1.20x faster.
 
 #### Limits
 
-- `GemmEPermuteKernel` (v1): row-major E, no D tensors, one A and one B tensor, no split-K, no
+- `GemmEPermuteKernel`: row-major E, no D tensors, one A and one B tensor, no split-K, no
   TDM epilogue. `IsSupportedArgument` rejects views that may overlap themselves (sorted by
   stride, each dimension must start at or past the span of the ones below it), non-positive
   strides, `N1` or the stride of a longer-than-1 `M0`/`M1`/`N0` not a multiple of the vector
@@ -260,8 +261,8 @@ A-stationary kernel is 1.20x faster.
   bit-exact checks pass, but they cannot rule out a stale read from a still-queued DS write.
 - BF16 outputs are converted with `type_convert`, which on gfx950 and gfx1250 (ROCm 7 and later)
   is the native conversion instruction, round to nearest even as in torch.
-- Tests: four gtests run the same 17 cases, 6 on the device with a sentinel over the whole E span
-  (one of them over 5 K tiles) and 11 argument checks: `test_ck_tile_gemm_e_permute` (XDL CompV3,
+- Tests: four gtests run the same 21 cases, 8 on the device with a sentinel over the whole E span
+  (one of them over 5 K tiles) and 13 argument checks: `test_ck_tile_gemm_e_permute` (XDL CompV3,
   gfx950), `test_ck_tile_gemm_e_permute_wmma` (WMMA CompV3, gfx125),
   `test_ck_tile_gemm_e_permute_tdm` (the example's gfx1250 run-ahead pipeline and tile) and
   `test_ck_tile_gemm_e_permute_tdm_v3` (TDM V3, 160x256x64, with `kPadN`, where the ragged-N case
