@@ -161,6 +161,19 @@ def test_a_body_whose_interval_straddles_one_is_neutral(sweep):
     assert verdict["verdict"] == "neutral" and not verdict["flips"]
 
 
+def test_a_median_above_one_does_not_make_a_body_a_win_when_the_interval_reaches_below(
+    sweep,
+):
+    """The adoption rule is the bootstrap interval of the median, not the median: a
+    body whose median ratio is above 1.0 but whose interval reaches below it is
+    neutral. (A rule that read the median alone would call this a win.)"""
+    ratios = [1.05, 1.04, 0.90, 0.90, 1.06]
+    rows = [_row(f"s{i}", ratio=r, lo=0.85, hi=1.10) for i, r in enumerate(ratios)]
+    verdict = sweep.body_verdict(rows, None)
+    assert verdict["median"] > 1.0 and verdict["lo"] <= 1.0
+    assert verdict["verdict"] == "neutral" and not verdict["flips"]
+
+
 def test_a_body_behind_is_a_loss(sweep):
     verdict = sweep.body_verdict(_rows(4, ratio=0.95, lo=0.93, hi=0.97), None)
     assert verdict["verdict"] == "loss" and not verdict["flips"]
@@ -322,6 +335,112 @@ def test_records_that_reuse_an_attempt_number_are_each_checked(sweep):
         sweep.analyze_results([first, second], _BODIES, {})
     # Two same-compiler records with one attempt number are fine.
     sweep.check_compilers([first, {**first, "source": "results_extra/attempt_0.json"}])
+
+
+# ---------------------------------------------------------------------------
+# The guards of the analysis, one fixture each
+# ---------------------------------------------------------------------------
+def _samples(rounds=6, a=2.0, ap=2.0, b=1.0):
+    return [
+        [rnd, half, arm, ms]
+        for rnd in range(rounds)
+        for half in (0, 1)
+        for arm, ms in (("A", a), ("Ap", ap), ("B", b))
+    ]
+
+
+def _record(sh, *, pre_ok=True, post_ok=True, bitwise=True, samples=None):
+    arms = ("A", "Ap", "B")
+    return {
+        "cohort": sh["body"],
+        "body_fine": sh["body_fine"],
+        "group": sh["group"],
+        "stage": sh["stage"],
+        "backend": "llvm",
+        "kernel_A": sh["kernel"],
+        "A_eq_B_bitwise": bitwise,
+        "pre": {k: {"ok": pre_ok} for k in arms},
+        "post": {k: {"ok": post_ok} for k in arms},
+        "samples": samples if samples is not None else _samples(),
+    }
+
+
+def _adopted_shapes(sweep, lists, count=4):
+    """``count`` shapes of one body the table adopts (same fine body)."""
+    by_body = {}
+    for shapes in lists.values():
+        for sh in shapes:
+            problem = sweep.make_problem(au, sh, sweep.NUM_CUS_EXPECTED)
+            if au._gfx942_2d_body(problem, _ARCH) in au._GFX942_2D_EXP2_FAST_BODIES:
+                by_body.setdefault(sh["body_fine"], {})[sh["id"]] = sh
+    shapes = max(by_body.values(), key=len)
+    assert len(shapes) >= count
+    return list(shapes.values())[:count]
+
+
+def _isa_of(shapes, grown=()):
+    def row(scratch_on):
+        return {
+            "A": {"res": {"scratch": 0, "raw": {}}},
+            "B": {"res": {"scratch": scratch_on, "raw": {}}},
+        }
+
+    return {sh["id"]: row(64 if sh["id"] in grown else 0) for sh in shapes}
+
+
+def _analysis(sweep, shapes, isa):
+    attempt = {
+        "attempt": 0,
+        "compiler": _COMPILER,
+        "export_compiler": _COMPILER,
+        "shapes": {sh["id"]: _record(sh) for sh in shapes},
+    }
+    return sweep.analyze_results([attempt], {sh["id"]: sh for sh in shapes}, isa)
+
+
+def test_analyze_flips_a_body_that_wins_and_drops_it_on_spill_growth(sweep, lists):
+    """The spill rule is wired into ``analyze``: the same four shapes that flip a body
+    disqualify it when the knob-on code object of one of them spills."""
+    shapes = _adopted_shapes(sweep, lists)
+    fine = shapes[0]["body_fine"]
+    won = _analysis(sweep, shapes, _isa_of(shapes))
+    assert won["fine"][fine]["verdict"] == "win" and won["fine"][fine]["flips"]
+    assert [entry for entry in won["table"]]
+    grown = _analysis(sweep, shapes, _isa_of(shapes, grown={shapes[1]["id"]}))
+    assert grown["fine"][fine]["verdict"].startswith("disqualified")
+    assert not grown["fine"][fine]["flips"] and grown["table"] == []
+
+
+@pytest.mark.parametrize(
+    "bad", ["pre_ok", "post_ok", "bitwise"], ids=["pre gate", "post gate", "bitwise"]
+)
+def test_one_failed_attempt_fails_its_gate_or_bitwise_aggregate(sweep, lists, bad):
+    """A numeric gate before or after timing, or a knob-on output that is not bitwise
+    equal, fails the shape row if any one of its attempts does."""
+    sh = _adopted_shapes(sweep, lists, 1)[0]
+    flawed = (0, _record(sh, **{bad: False}))
+    good = (1, _record(sh))
+    # The flawed attempt comes first: a later good one must not overwrite it.
+    both = sweep.shape_row(sh["id"], [flawed, good])
+    assert both["gate_ok"] == (bad == "bitwise") and both["bit_eq"] == (
+        bad != "bitwise"
+    )
+    clean = sweep.shape_row(sh["id"], [good, (1, _record(sh))])
+    assert clean["gate_ok"] and clean["bit_eq"]
+
+
+def test_a_round_missing_an_arm_is_refused(sweep):
+    samples = [[0, 0, "A", 2.0], [0, 0, "B", 1.0]]
+    with pytest.raises(AssertionError, match="incomplete round"):
+        sweep.paired({"samples": samples})
+
+
+def test_an_export_or_run_without_a_loaded_compiler_is_refused(sweep, monkeypatch):
+    import rocke.runtime.comgr as comgr
+
+    monkeypatch.setattr(comgr, "loaded_compiler_info", lambda: None)
+    with pytest.raises(SystemExit, match="no COMGR is loaded"):
+        sweep.compiler_record()
 
 
 def test_an_exported_code_object_is_reused_only_for_its_compiler_and_ir(
