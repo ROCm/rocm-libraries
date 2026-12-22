@@ -25,6 +25,16 @@ def _shape(tensor, name: str) -> tuple[int, ...]:
         raise ValueError(f"{name} must expose an integer shape") from exc
 
 
+def _raw_shape(tensor, name: str) -> tuple:
+    """``tensor.shape`` as the tensor reports it, entries uncoerced: the bias layout
+    rule refuses a non-integer extent itself, which ``_shape``'s ``int()`` would
+    round into a valid one (128.5 into 128)."""
+    try:
+        return tuple(tensor.shape)
+    except Exception as exc:
+        raise ValueError(f"{name} must expose a shape") from exc
+
+
 def _dtype_kind(tensor, name: str) -> str:
     value = str(getattr(tensor, "dtype", "")).lower()
     if "float8_e4m3fnuz" in value or value.endswith("fp8e4m3fnuz"):
@@ -544,7 +554,7 @@ def _tuning_additive_bias(request, problem, tensors: Mapping[str, Any]) -> dict:
     if attn_bias is None:
         raise ValueError("an additive bias requires tensors['attn_bias']")
     q = tensors.get("q")
-    shape = _shape(attn_bias, "attn_bias")
+    shape = _raw_shape(attn_bias, "attn_bias")
     bias_strides = tuple(array_info(attn_bias).strides)
     try:
         (batch, head, query), _ = additive_bias_layout_strides(
@@ -1469,7 +1479,7 @@ def _rdna_validate_and_collect(
                 f"{view.bias!r} bias, got {bias_kind}"
             )
         strides, _ = additive_bias_layout_strides(
-            _shape(attn_bias, "attn_bias"),
+            _raw_shape(attn_bias, "attn_bias"),
             tuple(attn_bias.stride()),
             batch=int(request.batch),
             num_query_heads=int(request.nhead_q),

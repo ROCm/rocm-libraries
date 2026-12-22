@@ -414,8 +414,9 @@ def test_a_non_integer_shape_or_stride_is_refused_not_rounded(dims, strides):
         )
 
 
-@pytest.mark.parametrize("dims, strides", _NON_INTEGER_LAYOUTS[:2])
-def test_the_gfx1151_binding_refuses_a_non_integer_stride(dims, strides):
+def _gfx1151_launch(attn_bias):
+    """The gfx1151 request of the 2 x 4 x 128 x 128 problem and its tensors with
+    ``attn_bias`` bound."""
     request = AttentionRequest(
         batch=2,
         nhead_q=4,
@@ -440,9 +441,52 @@ def test_the_gfx1151_binding_refuses_a_non_integer_stride(dims, strides):
             ("lse", lse, "torch.float32"),
         )
     }
-    tensors["attn_bias"] = _FakeTensor(dims, strides, "torch.float32")
+    tensors["attn_bias"] = attn_bias
+    return request, tensors
+
+
+@pytest.mark.parametrize("dims, strides", _NON_INTEGER_LAYOUTS[:2])
+def test_the_gfx1151_binding_refuses_a_non_integer_stride(dims, strides):
+    request, tensors = _gfx1151_launch(_FakeTensor(dims, strides, "torch.float32"))
     with pytest.raises(ValueError, match="attn_bias strides must be integers"):
         _rdna_validate_and_collect(request, _rdna_spec("prefill", "f32"), tensors)
+
+
+# A fraction where int() would round the extent into a valid one: 128.5 into the
+# query extent, 1.5 into a broadcast batch of 1, 128.9 into the key extent.
+_FRACTIONAL_EXTENTS = (
+    [2, 4, 128.5, 128],
+    [1.5, 4, 128, 128],
+    [2, 4, 128, 128.9],
+)
+_PACKED_STRIDES = [65536, 16384, 128, 1]
+
+
+@pytest.mark.parametrize("dims", _FRACTIONAL_EXTENTS)
+def test_the_gfx1151_binding_refuses_a_non_integer_extent(dims):
+    """The binding hands the tensor's own ``shape`` to the layout rule; coercing it
+    with ``int()`` first would read the extent 128.5 as 128 and bind the bias."""
+    request, tensors = _gfx1151_launch(
+        _FakeTensor(dims, _PACKED_STRIDES, "torch.float32")
+    )
+    with pytest.raises(ValueError, match="attn_bias shape must be integers"):
+        _rdna_validate_and_collect(request, _rdna_spec("prefill", "f32"), tensors)
+
+
+@pytest.mark.parametrize("dims", _FRACTIONAL_EXTENTS)
+def test_the_unified_tuning_binding_refuses_a_non_integer_extent(dims):
+    bias = HostArray([2, 4, 128, 128], "fp32", backed_elements=2**62)
+    bias.shape = tuple(dims)  # what a tensor with a fractional extent reports
+    request = SimpleNamespace(batch=2, nhead_q=4, seqlen_q=128, seqlen_k=128)
+    unified = SimpleNamespace(
+        use_additive_bias=True,
+        num_seqs=2,
+        num_query_heads=4,
+        max_seqlen_q=128,
+        max_seqlen_k=128,
+    )
+    with pytest.raises(ValueError, match="attn_bias shape must be integers"):
+        _tuning_additive_bias(request, unified, {"attn_bias": bias})
 
 
 @_needs_cases
