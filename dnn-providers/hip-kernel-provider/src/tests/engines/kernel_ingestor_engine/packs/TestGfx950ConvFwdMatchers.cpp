@@ -166,13 +166,46 @@ TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceServesAsItsBase)
     {
         const auto base = aotKernel(widths);
         auto label = base;
-        label.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+        label.metadata["instance_id"] = implicitLabelOf(base);
         label.metadata["block_q"] = int64_t{3};
         EXPECT_EQ(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label),
                   matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
         label.metadata["block_q"] = int64_t{0};
         EXPECT_FALSE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label));
     }
+}
+
+// A label-carried instance is read from its parsed label, not from substrings of it: a
+// label that does not parse, a tile K other than the descriptor's tile_k, or a split-K
+// degree without the label's own 2stage tag (or the tag without a degree) is refused.
+TEST(TestGfx950ConvFwdAotKernelMatcher, ALabelCarriedInstanceIsReadFromItsParsedLabel)
+{
+    ConvShape shape;
+    shape.groups = 1;
+    shape.c = 64;
+    shape.k = 64;
+    const GraphFixture fixture(buildGraph(convSpec(shape)), gfx950Properties());
+    const auto base = aotKernel({8, 8, 8});
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), base));
+    const auto labelled = [&](const std::string& id, int64_t degree) {
+        auto label = base;
+        label.metadata["instance_id"] = id;
+        label.metadata["block_q"] = int64_t{3};
+        label.metadata["split_c"] = degree;
+        return matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), label);
+    };
+    EXPECT_TRUE(labelled(implicitLabelOf(base), 1));
+    EXPECT_FALSE(labelled("fwd-implicit_gemm-test-label", 1));
+    // t64x64x32 names another tile K than the descriptor's tile_k (64).
+    auto otherTile = base;
+    otherTile.metadata["tile_k"] = int64_t{32};
+    EXPECT_FALSE(labelled(implicitLabelOf(otherTile), 1));
+    // 2stage and the degree come together.
+    EXPECT_FALSE(labelled(implicitLabelOf(base, "-sk2-2stage"), 1));
+    EXPECT_FALSE(labelled(implicitLabelOf(base), 2));
+    EXPECT_TRUE(labelled(implicitLabelOf(base, "-sk2-2stage"), 2));
+    // A tag is a whole token: "x2stage" is not 2stage.
+    EXPECT_FALSE(labelled(implicitLabelOf(base, "-x2stage"), 2));
 }
 
 TEST(TestGfx950ConvFwdAotKernelMatcher, BakedWidthsMustDivideThePerGroupChannelRuns)

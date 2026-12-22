@@ -254,7 +254,7 @@ TEST(TestGfx950ConvFwdAotSelection, ALabelCarriedInstanceTakesNoPartInTheWidthSe
     }
     // A scalar instance (row 15), which the width selection drops on this graph.
     auto label = sampleKernel(aotSample()[15]);
-    label.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+    label.metadata["instance_id"] = implicitLabelOf(label);
     label.metadata["block_q"] = int64_t{3};
     kernels.push_back(label);
     const size_t labelIndex = kernels.size() - 1;
@@ -274,7 +274,9 @@ TEST(TestGfx950ConvFwdAotSelection, ALabelCarriedInstanceTakesNoPartInTheWidthSe
     std::vector<size_t> directSelected;
     EXPECT_EQ(serveAndSelect(depthwise.context(), {direct}, directSelected),
               (std::vector<size_t>{0}));
-    direct.metadata["instance_id"] = std::string("fwd-implicit_gemm-test-label");
+    direct.metadata["instance_id"] = std::string(
+        "fwd-implicit_gemm-fp16-2d-t64x64x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-gfx950-"
+        "llvm24");
     direct.metadata["block_q"] = int64_t{3};
     EXPECT_TRUE(serveAndSelect(depthwise.context(), {direct}, directSelected).empty());
 }

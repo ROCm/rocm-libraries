@@ -811,6 +811,8 @@ std::vector<int64_t> problemKey(const ConvProblem& p)
 // operand in its own layout and, where the engine declines that, in the other; a kernel
 // declined on both climbs to the next rung. Each plan the engine builds must select the
 // kernel (or a sibling with every knob equal) and match the CPU reference with Y poisoned.
+// Coverage is the pinned kernel's own: a run that a sibling served counts for no pack,
+// launch shape or family (it would otherwise hide a pack whose own kernels never serve).
 // The engine judges the channel and spatial rules, so a declined kernel is not a failure;
 // but every pack and every launch shape must run at least once, each multi-launch family
 // (the split-C and split-K reduces, the rr weight format) with operands in both layouts --
@@ -861,6 +863,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
     std::map<std::string, size_t> perPack;
     std::set<std::string> ranShapes;
     std::set<std::string> ranFamilies;
+    std::set<std::string> bySibling;
     size_t executions = 0;
     unsigned int seed = 801;
     for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
@@ -923,16 +926,21 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
                 // executeAndVerifyStorage fills Y with a sentinel before the launch.
                 executeAndVerifyStorage(*graph, variant.dtype, seed++, absoluteTolerance(problem));
                 ++executions;
-                if(covered.insert(selected->id).second)
-                {
-                    ++perPack[selected->packName];
-                }
-                ranShapes.insert(selected->launches);
-                if(!selected->launches.empty())
-                {
-                    ranFamilies.insert(familyKey(*selected, nchw));
-                }
                 ran = true;
+                if(selected->id != kernel->id)
+                {
+                    bySibling.insert(kernel->name);
+                    continue;
+                }
+                if(covered.insert(kernel->id).second)
+                {
+                    ++perPack[kernel->packName];
+                }
+                ranShapes.insert(kernel->launches);
+                if(!kernel->launches.empty())
+                {
+                    ranFamilies.insert(familyKey(*kernel, nchw));
+                }
             }
         }
         pending.erase(std::remove_if(pending.begin(),
@@ -957,14 +965,15 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
             << "no kernel of the multi-launch family (kernel_family, launches) " << family
             << " operands ran";
     }
-    // The pack kernels of a dtype their own graphs ran when last raised: 286 of 356 fp16,
-    // 275 of 378 bf16 (the rest are declined on every rung).
-    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 286 : 275;
+    // The pack kernels of a dtype their own graphs ran when last set: 278 of 348 fp16,
+    // 273 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
+    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran.
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 278 : 273;
     EXPECT_GE(covered.size(), minimumKernelsRun)
         << "fewer pack kernels ran than their graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates
-              << " pack kernels ran, " << executions
-              << " pinned executions checked against the CPU reference\n";
+              << " pack kernels ran, " << bySibling.size() << " pin(s) served by a sibling, "
+              << executions << " pinned executions checked against the CPU reference\n";
 }
 
 #endif // HKP_TEST_GFX950_CONV_FWD_AOT

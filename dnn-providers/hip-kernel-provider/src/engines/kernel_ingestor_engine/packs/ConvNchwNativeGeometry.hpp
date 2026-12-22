@@ -38,6 +38,11 @@ constexpr int64_t OOB_BASE = 0x7F000000;
 /// kernel_family of a native-NCHW instance in the conv AOT KMDs (0 implicit GEMM, 1 NHWC
 /// direct; KERNEL_FAMILY_NATIVE_NCHW in convolution_nchw_native.py).
 constexpr int64_t KERNEL_FAMILY = 2;
+/// kernel_family of the label-carried direct kernels (rocKE KERNEL_FAMILY_FLEX ==
+/// KERNEL_FAMILY_DIRECT_LABEL): one value for the flex instances (layout NCHW,
+/// ConvFlexGeometry.hpp) and the generic label instances (layout NHWC,
+/// ConvDirectLabelGeometry.hpp); the descriptor's layout tells them apart.
+constexpr int64_t KERNEL_FAMILY_DIRECT_LABEL = 3;
 constexpr int64_t ELEMENT_BYTES = 2; // fp16 and bf16
 constexpr int64_t WAVE_SIZE = 64;
 constexpr int64_t ALIGN = 8; // 16-bit elements in 16 bytes
@@ -192,7 +197,13 @@ inline std::optional<Label> parseLabel(std::string_view text)
         {
             return std::nullopt;
         }
-        label.knobs.emplace(std::string(token.substr(0, eq)), std::string(token.substr(eq + 1)));
+        // A knob named twice is malformed: which value the binary was built with is
+        // ambiguous (rocKE's own decode refuses a repeated token).
+        if(!label.knobs.emplace(std::string(token.substr(0, eq)), std::string(token.substr(eq + 1)))
+                .second)
+        {
+            return std::nullopt;
+        }
     }
     return label;
 }
@@ -235,6 +246,28 @@ struct Problem
         return conv_aot::floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, strideW) + 1;
     }
 };
+
+/// @p p, an engine's graph problem (the conv AOT engines' conv::Problem and
+/// dgrad::Problem: totals over the groups, hi / wi the input extents, y / x the filter), as
+/// a Problem.
+template <typename GraphProblem>
+Problem problemOf(const GraphProblem& p)
+{
+    return Problem{p.n,
+                   p.c,
+                   p.k,
+                   p.hi,
+                   p.wi,
+                   p.y,
+                   p.x,
+                   p.strideH,
+                   p.strideW,
+                   p.padH,
+                   p.padW,
+                   p.dilationH,
+                   p.dilationW,
+                   p.groups};
+}
 
 /// One launch: grid and the workgroup size along x.
 struct Launch
@@ -323,6 +356,30 @@ public:
         {
             _ok = false;
         }
+    }
+
+    /// A knob the spec holds as a bool or an int (False / True / 2 / 3): "true" reads as
+    /// 1, "false" as 0, an integer as itself (the caller checks its closed set).
+    void flagOrInteger(const char* name, int64_t& field)
+    {
+        const auto it = _label.knobs.find(name);
+        if(it == _label.knobs.end())
+        {
+            return;
+        }
+        ++_used;
+        if(it->second == "true" || it->second == "false")
+        {
+            field = it->second == "true" ? 1 : 0;
+            return;
+        }
+        const auto value = parseInt(it->second);
+        if(!value)
+        {
+            _ok = false;
+            return;
+        }
+        field = *value;
     }
 
     /// A knob that only shapes the code (LDS layout, scheduling): present or not, its

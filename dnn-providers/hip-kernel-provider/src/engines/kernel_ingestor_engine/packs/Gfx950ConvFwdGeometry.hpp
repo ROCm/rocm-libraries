@@ -352,6 +352,14 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
     {
         return std::nullopt;
     }
+    // The slice width the launch passes (ConvArgs._split_values: K_gemm over the degree,
+    // rounded up to tile_k). A degree whose last slice starts at or past K_gemm leaves
+    // trailing slices empty: refused, as no such launch is meant to run.
+    const auto ks = ceilDiv(kGemm, tileK * degree) * tileK;
+    if((degree - 1) * ks >= kGemm)
+    {
+        return std::nullopt;
+    }
     auto stage1 = base;
     stage1.gridZ = static_cast<unsigned int>(gridZ);
     const auto perBlock = SPLIT_REDUCE_VEC * SPLIT_REDUCE_BLOCK;
@@ -360,7 +368,7 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
                                        1u,
                                        1u,
                                        static_cast<unsigned int>(SPLIT_REDUCE_BLOCK)},
-                        (kGemm + tileK * degree - 1) / (tileK * degree) * tileK,
+                        ks,
                         degree,
                         elems,
                         wsBytes};
@@ -505,20 +513,26 @@ inline std::optional<std::pair<Problem, LaunchGeometry>> patchInstanceLaunch(
 /// tile area that is real output (padding waste costs work), times how well the grid
 /// fills a device of CU_COUNT compute units, with wider vectors breaking ties. A
 /// placeholder until rocKE's dispatcher ranks instances; BenchmarkPlan replaces it.
+/// @p launch is the launch the instance runs (a split-K instance's Stage 1, whose z holds
+/// groups x degree K slices that each cover the whole output tile grid; a patch instance's
+/// grid over the width-folded problem, whose GEMM M and N are the problem's own).
 inline double aotInstanceScore(const Problem& problem,
                                const Geometry& geometry,
                                const AotInstance& instance,
                                const LaunchGeometry& launch)
 {
     constexpr double CU_COUNT = 256.0;
-    // Over every z slice: a merged instance's slice covers groupMerge groups.
+    // Over every z slice: a merged instance's slice covers groupMerge groups. The padding
+    // is the output tile grid's: a split-K launch's K slices tile the same output.
     const int64_t kPerGroup = problem.k / problem.groups;
     const auto kpg = static_cast<double>(kPerGroup);
     const auto useful
         = static_cast<double>(geometry.gemmM) * kpg * static_cast<double>(problem.groups);
+    const auto outputSlices = static_cast<double>(launch.gridZ)
+                              / static_cast<double>(instance.splitK > 1 ? instance.splitK : 1);
     const auto launched = static_cast<double>(launch.gridY) * static_cast<double>(instance.tileM)
                           * static_cast<double>(launch.gridX) * static_cast<double>(instance.tileN)
-                          * static_cast<double>(launch.gridZ);
+                          * outputSlices;
     const auto tiles = static_cast<double>(launch.gridX) * static_cast<double>(launch.gridY)
                        * static_cast<double>(launch.gridZ);
     const auto fill = tiles >= CU_COUNT ? 1.0 : tiles / CU_COUNT;

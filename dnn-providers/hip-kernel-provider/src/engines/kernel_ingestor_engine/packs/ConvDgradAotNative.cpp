@@ -839,20 +839,7 @@ std::optional<dgrad::Plan>
     flexPlan(const MatchedProblem& matched, const conv_flex::Instance& instance, bool prepFlip)
 {
     const auto& p = matched.problem;
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto launch = conv_flex::dgradPlan(instance, problem, prepFlip);
     if(!launch)
     {
@@ -981,20 +968,7 @@ std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
                                            const direct_label::Instance& instance)
 {
     const auto& p = matched.problem;
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto launch = direct_label::dgradPlan(instance, problem);
     if(!launch)
     {
@@ -1058,6 +1032,28 @@ std::set<std::string> flexLaunchNames(const dgrad::Plan& plan)
     return names;
 }
 
+/// Whether @p E registers a handler that dispatches a flex kernel of @p launches: the
+/// engine's own (a single launch), flexRtcDispatchHandler (transpose, conv) or
+/// flexSplitCDispatchHandler (conv, reduce). A split-C kernel without wt (transpose, conv,
+/// reduce) has none.
+template <const Engine& E>
+bool flexLaunchesHandled(const std::set<std::string>& launches)
+{
+    if(launches.empty())
+    {
+        return true;
+    }
+    if(launches == std::set<std::string>{FLEX_TRANSPOSE_LAUNCH, FLEX_CONV_LAUNCH})
+    {
+        return !E.flexRtcDispatchSymbol.empty();
+    }
+    if(launches == std::set<std::string>{FLEX_CONV_LAUNCH, FLEX_REDUCE_LAUNCH})
+    {
+        return !E.flexSplitCDispatchSymbol.empty();
+    }
+    return false;
+}
+
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it: the dtype pinned, then the instance's plan, every helper
 /// the plan launches present in its pack, and a transpose in its engine for every NCHW
@@ -1118,7 +1114,8 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // A flex kernel packages exactly its plan's launches (`sources`, none for a single
     // launch): a kernel whose pack disagrees with its plan (say a prep-flip label packed
     // split-C, which plans as a filter transpose, conv and fold) has no handler that
-    // launches it, so the engine does not offer it.
+    // launches it, so the engine does not offer it; nor a kernel whose launches no handler
+    // of the engine dispatches (transpose, conv and reduce: a split-C kernel without wt).
     if(prepared.flex)
     {
         std::set<std::string> packaged;
@@ -1126,7 +1123,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         {
             packaged.insert(launch.first);
         }
-        if(flexLaunchNames(*plan) != packaged)
+        if(flexLaunchNames(*plan) != packaged || !flexLaunchesHandled<E>(packaged))
         {
             return std::nullopt;
         }
@@ -1219,20 +1216,7 @@ std::optional<NativeStagedPlan> nativeKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     auto plan = native::dgradPlan(*prepared.native, problem);
     // The plan's launches must be the ones the kernel packages: a split-C plan runs its
     // conv and reduce `sources`, a single-launch plan its kernel_source. Declined here, at

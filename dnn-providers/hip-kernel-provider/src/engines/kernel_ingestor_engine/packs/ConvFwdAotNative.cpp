@@ -880,13 +880,15 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::str
     // launches, split_c holds its degree) and a patch label (the width-folded problem).
     if(conv_aot::isLabelCarried(kernel, conv_aot::FWD_LABEL_PREFIX))
     {
-        const auto* id = stringMetadata(kernel, "instance_id");
+        // The label's own tags (a parsed label, not substrings of it), and its tile K is
+        // the tile_k the descriptor states.
+        const auto label = conv_aot::parseImplicitLabel(*stringMetadata(kernel, "instance_id"),
+                                                        conv_aot::FWD_LABEL_PREFIX);
         // split_c holds a split-K label's launch degree (> 1); 1 otherwise.
         const auto degree = intMetadata(kernel, "split_c");
         const auto tileK = intMetadata(kernel, "tile_k");
-        const bool splitLabel = id->find("-2stage-") != std::string::npos;
-        if(!degree || !tileK || *tileK < 1 || (*degree > 1) != splitLabel || *degree < 1
-           || *degree > 256)
+        if(!label || !degree || !tileK || *tileK != label->tileK || (*degree > 1) != label->twoStage
+           || *degree < 1 || *degree > 256)
         {
             return std::nullopt;
         }
@@ -901,7 +903,7 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::str
         {
             return std::nullopt;
         }
-        if(id->find("-patch-") != std::string::npos)
+        if(label->patch)
         {
             auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
             if(gemm == nullptr || gemm->groupMerge != 1 || gemm->grouped || *degree > 1)
@@ -1301,20 +1303,7 @@ std::optional<ConvLaunch> flexLaunch(const MatchedProblem& matched, const flex::
     {
         return std::nullopt;
     }
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto plan = flex::fwdPlan(instance, problem);
     if(!plan)
     {
@@ -1357,20 +1346,7 @@ std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
         return std::nullopt;
     }
     const auto& p = matched.problem;
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto plan = direct_label::fwdPlan(instance, problem);
     if(!plan)
     {
@@ -1420,20 +1396,7 @@ std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
         {
             return std::nullopt;
         }
-        const native::Problem problem{sub.n,
-                                      sub.c,
-                                      sub.k,
-                                      sub.hi,
-                                      sub.wi,
-                                      sub.y,
-                                      sub.x,
-                                      sub.strideH,
-                                      sub.strideW,
-                                      sub.padH,
-                                      sub.padW,
-                                      sub.dilationH,
-                                      sub.dilationW,
-                                      sub.groups};
+        const auto problem = native::problemOf(sub);
         const auto plan = direct_label::fwdPlan(instance, problem);
         if(!plan || !plan->wfmtGrid
            || (first
@@ -1493,20 +1456,7 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     auto plan = native::fwdPlan(instance, problem);
     if(!plan)
     {

@@ -35,8 +35,9 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_direct_label
 {
 
-/// kernel_family of a generic label instance (KERNEL_FAMILY_DIRECT_LABEL).
-constexpr int64_t KERNEL_FAMILY = 3;
+/// kernel_family of a generic label instance (KERNEL_FAMILY_DIRECT_LABEL): the label
+/// family's shared value, layout NHWC.
+constexpr int64_t KERNEL_FAMILY = conv_nchw_native::KERNEL_FAMILY_DIRECT_LABEL;
 constexpr int64_t WAVE_SIZE = 64;
 /// Every family's byte offsets stay below the engines' masked-access bound (OOB_BASE), so no
 /// operand reaches the redirected offset.
@@ -90,8 +91,8 @@ struct Instance
     int64_t outH = 4;
     int64_t outW = 32;
     int64_t tilesPerBlock = 1;
-    /// smallc patch: the stride == filter stem kernel, whose 8-channel (quad: 16) output
-    /// stores need K % 8 (quad: K % 16).
+    /// smallc patch: the stride == filter stem kernel, whose 8-channel output stores need
+    /// K % 8 (quad too: each of its two 16-byte stores is masked on its own).
     bool patch = false;
     bool quad = false;
     // smallk (FwdSmallkMfmaSpec; outH / outW shared, defaults 16 / 16)
@@ -382,39 +383,17 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
     }
     const auto nTiles = s.mfma ? ceilDiv(q.n, s.wFold) : q.n;
     const auto hTiles = ceilDiv(q.h, s.blockH);
-    if(tileW < 1 || nTiles * hTiles > MAX_GRID)
+    // grid y (channel blocks) and z (image x row tiles) under the hardware cap.
+    const auto chTiles = ceilDiv(q.totalC(), blockCh);
+    if(tileW < 1 || nTiles * hTiles > MAX_GRID || chTiles > MAX_GRID)
     {
         return std::nullopt;
     }
-    return std::make_pair(
-        std::array<int64_t, 3>{ceilDiv(q.w, tileW), ceilDiv(q.totalC(), blockCh), nTiles * hTiles},
-        threads);
+    return std::make_pair(std::array<int64_t, 3>{ceilDiv(q.w, tileW), chTiles, nTiles * hTiles},
+                          threads);
 }
 
-/// ConvArgs.from_problem(p, "dgrad").to_launch_values(..)[6:] (dY, dX strides; p is the
-/// forward problem of the dgrad, H / W dX's).
-inline std::array<int32_t, 14> dgradKernargs(const DirectProblem& p)
-{
-    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
-    const auto ho = p.ho();
-    const auto wo = p.wo();
-    const auto c = p.totalC();
-    const auto k = p.totalK();
-    return {i32(p.n),
-            i32(p.h),
-            i32(p.w),
-            i32(ho),
-            i32(wo),
-            i32(p.groups),
-            i32(c),
-            i32(k),
-            i32(ho * wo * k),
-            i32(wo * k),
-            i32(k),
-            i32(p.h * p.w * c),
-            i32(p.w * c),
-            i32(c)};
-}
+using conv_nchw_native::dgradKernargs;
 
 /// The forward plan of a forward family on @p p (its caps already matched).
 inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
@@ -555,10 +534,9 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     case Family::SMALLC:
     {
         // fwd_smallc_mfma_reason: groups 1 (baked caps: square, undilated, one padding);
-        // K % 4, and a patch kernel's K % 8 (quad: K % 16); its other rules read only the
+        // K % 4, and a patch kernel's K % 8 (quad too); its other rules read only the
         // baked caps and the spec.
-        const int64_t patchKAlign = s.quad ? 16 : 8;
-        if(p.groups != 1 || p.kpg % (s.patch ? patchKAlign : 4) != 0)
+        if(p.groups != 1 || p.kpg % (s.patch ? 8 : 4) != 0)
         {
             return std::nullopt;
         }
@@ -698,9 +676,12 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         {
             return std::nullopt;
         }
+        // dY, dX and the filter: the W chunk DMA walks the whole KRSC filter, so its
+        // offsets too stay below the sentinel (rocKE's _OOB check).
         const auto x = 2 * p->n * p->h * p->w * p->totalC();
         const auto y = 2 * p->n * p->ho() * p->wo() * p->totalK();
-        if(std::max(x, y) > OOB_BASE - 2 * p->totalK())
+        const auto w = 2 * p->totalK() * p->kh * p->kw * p->cpg;
+        if(std::max({x, y, w}) > OOB_BASE - 2 * p->totalK())
         {
             return std::nullopt;
         }
@@ -729,24 +710,19 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
     {
         return std::nullopt;
     }
-    const DirectProblem t{p->n,
-                          p->ho(),
-                          p->wo(),
-                          p->groups,
-                          p->kpg,
-                          p->cpg,
-                          p->kh,
-                          p->kw,
-                          p->dilH * (p->kh - 1) - p->padH,
-                          p->dilW * (p->kw - 1) - p->padW,
-                          p->stride,
-                          p->dilH,
-                          p->dilW};
+    // The transposed problem (conv_nchw_native::dgradTransposedProblem): a flipped
+    // padding below 0 is refused for every family.
+    const auto transposed = conv_nchw_native::dgradTransposedProblem(*p);
+    if(!transposed)
+    {
+        return std::nullopt;
+    }
+    const auto& t = *transposed;
     if(s.family == Family::RR)
     {
         // rr: the forward plan of the transposed problem (its caps are the transposed
         // problem's), dense only (the dg weight format reads a dense filter), stride 1.
-        if(p->stride != 1 || p->groups != 1 || t.padH < 0 || t.padW < 0 || t.ho() < 1 || t.wo() < 1
+        if(p->stride != 1 || p->groups != 1 || t.ho() < 1 || t.wo() < 1
            || !detail::capsServe(s.label.caps, t) || !detail::dimsServe(t)
            || !detail::chunkServes(s, t, 4096))
         {
@@ -759,7 +735,7 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         // tap1d: the forward plan of the transposed problem (its caps are the transposed
         // problem's) over dY, reading the filter the engine's NCHW prep launch flips (taps
         // reversed, C and K swapped): 1-D, stride 1, ungrouped, dX's own extent.
-        if(p->stride != 1 || p->groups != 1 || p->kh != 1 || p->h != 1 || t.padH != 0 || t.padW < 0
+        if(p->stride != 1 || p->groups != 1 || p->kh != 1 || p->h != 1 || t.padH != 0
            || t.ho() != p->h || t.wo() != p->w || !detail::capsServe(s.label.caps, t))
         {
             return std::nullopt;

@@ -1391,6 +1391,107 @@ TEST(TestGfx950ConvFwdGeometry, DefaultDirectArmFollowsTheGroupCount)
     EXPECT_FALSE(isDefaultDirectArm(64, DirectVariant::SPATIAL, 0, 1));
 }
 
+TEST(TestGfx950ConvFwdGeometry, AnImplicitLabelIsParsedIntoItsTileAndWholeTokenTags)
+{
+    namespace conv_aot = hip_kernel_provider::kernel_ingestor_engine::conv_aot;
+    const std::string prefix = "fwd-implicit_gemm-";
+    const auto split = conv_aot::parseImplicitLabel(
+        "fwd-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-"
+        "wave64-gfx950-llvm24",
+        prefix);
+    ASSERT_TRUE(split);
+    EXPECT_EQ(split->tileM, 128);
+    EXPECT_EQ(split->tileN, 64);
+    EXPECT_EQ(split->tileK, 32);
+    EXPECT_TRUE(split->twoStage);
+    EXPECT_FALSE(split->patch);
+    const auto patch = conv_aot::parseImplicitLabel(
+        "fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-chip-pgr-"
+        "patch-wave64-gfx950-llvm24",
+        prefix);
+    ASSERT_TRUE(patch);
+    EXPECT_TRUE(patch->patch);
+    EXPECT_FALSE(patch->twoStage);
+    // Another direction's prefix, too few tokens, a malformed tile, a repeated tag.
+    for(const std::string text :
+        {"dgrad-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-"
+         "gfx950-llvm24",
+         "fwd-implicit_gemm-test-2stage-label",
+         "fwd-implicit_gemm-bf16-2d-t128x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-gfx950-"
+         "llvm24",
+         "fwd-implicit_gemm-bf16-2d-t128x64x0-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-gfx950-"
+         "llvm24",
+         "fwd-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-patch-patch-"
+         "wave64-gfx950-llvm24"})
+    {
+        EXPECT_FALSE(conv_aot::parseImplicitLabel(text, prefix)) << text;
+    }
+}
+
+TEST(TestGfx950ConvFwdGeometry, SplitKRefusesADegreeThatLeavesATrailingSliceEmpty)
+{
+    // K_gemm = 3 * 3 * 64 = 576: nine tile_k (64) steps, so a tenth slice would be empty.
+    const Problem problem{1, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1};
+    const auto geometry = deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    const AotInstance instance{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
+    const auto base = aotInstanceLaunch(problem, *geometry, instance);
+    ASSERT_TRUE(base);
+    const auto nine = splitKLaunch(problem, *geometry, 64, 9, *base);
+    ASSERT_TRUE(nine);
+    EXPECT_EQ(nine->ks, 64);
+    EXPECT_EQ(nine->stage1.gridZ, 9U);
+    EXPECT_FALSE(splitKLaunch(problem, *geometry, 64, 10, *base));
+    // A wider tile_k takes fewer steps: 576 / 128 -> five.
+    EXPECT_TRUE(splitKLaunch(problem, *geometry, 128, 5, *base));
+    EXPECT_FALSE(splitKLaunch(problem, *geometry, 128, 6, *base));
+
+    // K_gemm = 1 * 5 * 64 = 320: five tile_k (64) steps, yet degree 4 rounds ks up to 128,
+    // so its slices start at 0, 128, 256 and 384 -- the last one past K_gemm.
+    const Problem row{1, 64, 64, 32, 32, 1, 5, 1, 1, 0, 0, 1, 1};
+    const auto rowGeometry = deriveGeometry(row);
+    ASSERT_TRUE(rowGeometry);
+    const auto rowBase = aotInstanceLaunch(row, *rowGeometry, instance);
+    ASSERT_TRUE(rowBase);
+    EXPECT_FALSE(splitKLaunch(row, *rowGeometry, 64, 4, *rowBase));
+    // Degree 3 (ks 128: 0, 128, 256) and 5 (ks 64) leave no slice empty.
+    EXPECT_TRUE(splitKLaunch(row, *rowGeometry, 64, 3, *rowBase));
+    EXPECT_TRUE(splitKLaunch(row, *rowGeometry, 64, 5, *rowBase));
+}
+
+TEST(TestGfx950ConvFwdGeometry, ASplitKScoreJudgesTheOutputTileGridOnce)
+{
+    // The K slices of a split-K Stage 1 tile the same output: its padding is the base
+    // launch's, and only the device fill gains from the slices.
+    AotInstance base{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
+    auto split = base;
+    split.tileK = 64;
+    split.splitK = 3;
+    // 2048 output tiles fill the device without the split: the scores are equal.
+    const Problem large{8, 64, 256, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1};
+    // 4 output tiles: the split fills the device better, so it scores higher.
+    const Problem small{1, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1};
+    for(const auto& problem : {large, small})
+    {
+        const auto geometry = deriveGeometry(problem);
+        ASSERT_TRUE(geometry);
+        const auto launch = aotInstanceLaunch(problem, *geometry, base);
+        ASSERT_TRUE(launch);
+        const auto stages = splitKLaunch(problem, *geometry, 64, 3, *launch);
+        ASSERT_TRUE(stages);
+        const auto plain = aotInstanceScore(problem, *geometry, base, *launch);
+        const auto sliced = aotInstanceScore(problem, *geometry, split, stages->stage1);
+        if(problem.n == large.n)
+        {
+            EXPECT_DOUBLE_EQ(sliced, plain);
+        }
+        else
+        {
+            EXPECT_GT(sliced, plain);
+        }
+    }
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

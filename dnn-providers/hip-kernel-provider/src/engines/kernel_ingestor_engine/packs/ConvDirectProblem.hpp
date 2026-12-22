@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 
@@ -13,6 +14,9 @@
 /// problem it is built from, and identity_supports_problem's baked-capability check: shared
 /// by the flex (ConvFlexGeometry.hpp) and generic label (ConvDirectLabelGeometry.hpp)
 /// launch plans so the two mirrors of the Python cannot drift apart.
+/// It also holds what both plans' dgrad paths share: the transposed problem a stride-1
+/// dgrad runs as a forward over dY (dgrad_4c_transposed_problem) and the dgrad ABI's
+/// kernarg block.
 /// Pure C++ (no HIP), so the geometry harnesses compile it alone.
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native
 {
@@ -79,6 +83,59 @@ inline std::optional<DirectProblem> directProblem(Problem p)
                          p.strideH,
                          p.dilH,
                          p.dilW};
+}
+
+/// dgrad_4c_transposed_problem: the forward problem a single-kernel dgrad of forward
+/// problem @p p runs over dY (H, W = Ho, Wo; cpg' = kpg, kpg' = cpg; the flipped padding
+/// dil * (KH - 1) - PAD per axis; stride and dilation kept, so the forward rules refuse a
+/// strided or dilated dgrad), or nullopt when a flipped padding is negative (PAD past
+/// dil * (KH - 1), which every forward validator refuses) or dY is empty.
+inline std::optional<DirectProblem> dgradTransposedProblem(const DirectProblem& p)
+{
+    const DirectProblem t{p.n,
+                          p.ho(),
+                          p.wo(),
+                          p.groups,
+                          p.kpg,
+                          p.cpg,
+                          p.kh,
+                          p.kw,
+                          p.dilH * (p.kh - 1) - p.padH,
+                          p.dilW * (p.kw - 1) - p.padW,
+                          p.stride,
+                          p.dilH,
+                          p.dilW};
+    if(t.padH < 0 || t.padW < 0 || t.h < 1 || t.w < 1)
+    {
+        return std::nullopt;
+    }
+    return t;
+}
+
+/// ConvArgs.from_problem(p, "dgrad").to_launch_values(..)[6:]: the dgrad direct-conv ABI's
+/// 14 i32 values after (A*, B*, D*, A_bytes, B_bytes, D_bytes), with dY's NHWK strides
+/// first and dX's NHWC strides last (p is the forward problem of the dgrad, H / W dX's).
+inline std::array<int32_t, 14> dgradKernargs(const DirectProblem& p)
+{
+    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+    const auto ho = p.ho();
+    const auto wo = p.wo();
+    const auto c = p.totalC();
+    const auto k = p.totalK();
+    return {i32(p.n),
+            i32(p.h),
+            i32(p.w),
+            i32(ho),
+            i32(wo),
+            i32(p.groups),
+            i32(c),
+            i32(k),
+            i32(ho * wo * k),
+            i32(wo * k),
+            i32(k),
+            i32(p.h * p.w * c),
+            i32(p.w * c),
+            i32(c)};
 }
 
 /// identity_supports_problem's baked capabilities: filter, padding, stride (one for both

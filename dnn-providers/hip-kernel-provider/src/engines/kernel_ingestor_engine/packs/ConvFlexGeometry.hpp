@@ -31,11 +31,14 @@
 ///  - forward: direct_fwd_flex_mfma (no wt) on the forward problem, forward ABI; split_c > 1
 ///    writes fp32 slabs [split_c, N, Ho, Wo, K] that direct_split_reduce folds into Y
 ///    over the same problem;
-///  - strided dgrad: direct_dgrad_flex_mfma (ds, wt) on the dgrad problem, dgrad ABI, one
-///    launch (split_c 1: _dgrad_flex_plan);
-///  - stride-1 dgrad via forward: direct_fwd_flex_mfma with wt on the dgrad's transposed
-///    problem (dgrad_4c_transposed_problem), forward ABI, reading the dgrad's own KRSC
-///    filter (dgrad_via_fwd_plans, split_c 1).
+///  - strided dgrad: direct_dgrad_flex_mfma (ds) on the dgrad problem, dgrad ABI
+///    (_dgrad_flex_plan): the conv alone with wt; without wt the filter transpose first
+///    (direct_dgrad_transpose_rtc); split_c > 1 writes fp32 slabs that direct_split_reduce
+///    folds into dX last;
+///  - stride-1 dgrad via forward: direct_fwd_flex_mfma on the dgrad's transposed problem
+///    (dgrad_4c_transposed_problem), forward ABI (dgrad_via_fwd_plans): with wt reading the
+///    dgrad's own KRSC filter, without wt the transposed filter (its own transpose launch,
+///    or the engine's merged prep flip).
 ///
 /// An instance's descriptor names the kernel by its rocKE label (instance_id, layout NCHW,
 /// kernel_family KERNEL_FAMILY); the label is parsed by conv_nchw_native::parseLabel.
@@ -46,8 +49,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_flex
 using conv_nchw_native::Label;
 
 /// kernel_family of a flex instance in the conv AOT KMDs (0 implicit GEMM, 1 NHWC direct,
-/// 2 native NCHW; KERNEL_FAMILY_FLEX in convolution_nchw_native.py).
-constexpr int64_t KERNEL_FAMILY = 3;
+/// 2 native NCHW; KERNEL_FAMILY_FLEX in convolution_nchw_native.py): the label family's
+/// shared value, layout NCHW.
+constexpr int64_t KERNEL_FAMILY = conv_nchw_native::KERNEL_FAMILY_DIRECT_LABEL;
 constexpr int64_t WAVE_SIZE = 64;
 /// FwdFlexMfmaSpec.threads_per_block: 8 waves.
 constexpr int64_t THREADS = 8 * WAVE_SIZE;
@@ -77,7 +81,10 @@ struct Instance
     int64_t splitC = 1;
     int64_t bx = 256;
     int64_t cs = 1;
-    bool xcd = false;
+    /// xcd: 0 off, 1 the XCD-local tile walk, 2 contiguous XCD runs, 3 the walk without
+    /// the rotation (FwdFlexMfmaSpec.xcd: False, True, 2 or 3); the item order only, no
+    /// effect on the geometry, the grid or the workspace.
+    int64_t xcd = 0;
     bool kmaj = false;
     bool cTail = false;
     bool wt = false;
@@ -139,7 +146,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.integer("split_c", instance.splitC);
     read.integer("bx", instance.bx);
     read.integer("cs", instance.cs);
-    read.flag("xcd", instance.xcd);
+    read.flagOrInteger("xcd", instance.xcd);
     read.flag("kmaj", instance.kmaj);
     read.flag("c_tail", instance.cTail);
     read.flag("wt", instance.wt);
@@ -169,7 +176,8 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     if(!in(instance.bk, {64, 128, 192, 256}) || !in(instance.bx, {128, 192, 256})
        || (instance.bx == 128 && instance.bk == 64) || !in(instance.cs, {1, 2, 4})
        || instance.splitC < 1 || instance.zl < 0 || instance.pf < 0 || instance.pf > 6
-       || instance.rb < 0 || instance.rb > 3 || instance.coldPf < 0 || instance.coldPf > 2)
+       || instance.rb < 0 || instance.rb > 3 || instance.coldPf < 0 || instance.coldPf > 2
+       || instance.xcd < 0 || instance.xcd > 3)
     {
         return std::nullopt;
     }
@@ -269,7 +277,7 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
             {
                 return false;
             }
-            if(s.zl != 0 && (s.zl < 0 || s.cs != 1 || s.xcd || s.kTail))
+            if(s.zl != 0 && (s.zl < 0 || s.cs != 1 || s.xcd != 0 || s.kTail))
             {
                 return false;
             }
@@ -503,14 +511,21 @@ namespace detail
 {
 
 /// The filter transpose a dgrad instance without wt launches first (direct_dgrad_transpose_rtc
-/// with the tiled knob: 64 x 64 (k, c) tiles of one tap per block of 256).
-inline void addTranspose(Plan& plan, const DirectProblem& p)
+/// with the tiled knob: 64 x 64 (k, c) tiles of one tap per block of 256); false when its
+/// grid y (kpg tiles) or z (cpg tiles) passes the hardware cap.
+inline bool addTranspose(Plan& plan, const DirectProblem& p)
 {
-    plan.transposeGrid
-        = std::array<int64_t, 3>{p.groups * p.kh * p.kw, ceilDiv(p.kpg, 64), ceilDiv(p.cpg, 64)};
+    const std::array<int64_t, 3> grid{
+        p.groups * p.kh * p.kw, ceilDiv(p.kpg, 64), ceilDiv(p.cpg, 64)};
+    if(grid[1] > conv_aot::HIP_GRID_YZ_MAX || grid[2] > conv_aot::HIP_GRID_YZ_MAX)
+    {
+        return false;
+    }
+    plan.transposeGrid = grid;
     plan.transposeBlock = 256;
     plan.transposeArgs = {static_cast<int32_t>(p.cpg), static_cast<int32_t>(p.kpg)};
     plan.transposeBytes = 2 * p.totalC() * p.kh * p.kw * p.kpg;
+    return true;
 }
 
 } // namespace detail
@@ -545,28 +560,11 @@ inline std::optional<Plan>
             blocks += detail::ceilDiv(nxp, ZL_PX);
         }
         plan.grid = {std::min(blocks, PERSIST), 1, 1};
-        const auto ho = p->ho();
-        const auto wo = p->wo();
         const auto c = p->totalC();
-        const auto k = p->totalK();
-        const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
-        plan.kernargs = {i32(p->n),
-                         i32(p->h),
-                         i32(p->w),
-                         i32(ho),
-                         i32(wo),
-                         i32(p->groups),
-                         i32(c),
-                         i32(k),
-                         i32(ho * wo * k),
-                         i32(wo * k),
-                         i32(k),
-                         i32(p->h * p->w * c),
-                         i32(p->w * c),
-                         i32(c)};
-        if(!s.wt)
+        plan.kernargs = conv_nchw_native::dgradKernargs(*p);
+        if(!s.wt && !detail::addTranspose(plan, *p))
         {
-            detail::addTranspose(plan, *p);
+            return std::nullopt;
         }
         if(s.splitC > 1)
         {
@@ -585,25 +583,13 @@ inline std::optional<Plan>
     {
         return std::nullopt;
     }
-    // dgrad_4c_transposed_problem: H = Ho, W = Wo, cpg' = kpg, kpg' = cpg, the flipped
-    // padding dil (KH - 1) - PAD per axis.
-    const DirectProblem t{p->n,
-                          p->ho(),
-                          p->wo(),
-                          p->groups,
-                          p->kpg,
-                          p->cpg,
-                          p->kh,
-                          p->kw,
-                          p->dilH * (p->kh - 1) - p->padH,
-                          p->dilW * (p->kw - 1) - p->padW,
-                          1,
-                          p->dilH,
-                          p->dilW};
-    if(t.padH < 0 || t.padW < 0 || p->ho() < 1 || p->wo() < 1)
+    // dgrad_4c_transposed_problem (conv_nchw_native::dgradTransposedProblem, stride 1 here).
+    const auto transposed = conv_nchw_native::dgradTransposedProblem(*p);
+    if(!transposed)
     {
         return std::nullopt;
     }
+    const auto& t = *transposed;
     // dgrad_via_fwd_plans takes the tiled transpose only on channel counts of 8s (the
     // engine ships no other)
     if(prepFlip && (s.wt || s.splitC != 1 || p->groups != 1))
@@ -615,9 +601,9 @@ inline std::optional<Plan>
         return std::nullopt;
     }
     auto plan = detail::forwardOn(s, t);
-    if(plan && !s.wt && !prepFlip)
+    if(plan && !s.wt && !prepFlip && !detail::addTranspose(*plan, *p))
     {
-        detail::addTranspose(*plan, *p);
+        return std::nullopt;
     }
     return plan;
 }
