@@ -2994,11 +2994,15 @@ def _enable_2d_exp2_fast(
     is at most 65504, so a dropped term ``p * V`` is below 2^-110). For bf16 V
     it drops, per output element, terms below ``2^-126 * |V|``: ``O`` moves by at
     most ``(keys seen) * 2^-126 * max|V|``, which is below 2^-42 for ``|V|`` up
-    to 2^64 and 2^20 keys, far past any activation. The bound is a precondition
-    of the bf16 bodies, not a property of every bf16 input: with ``|V|`` near
-    2^127 and a key more than 126 log2 units below the row max, the guarded form
-    keeps an O(1) term that the knob drops (the large-V numeric test pins the
-    bound on silicon). Dense already runs this way. The knob is on only for the
+    to 2^64 and 2^20 keys, far past any activation. Precondition of the bf16
+    bodies: ``|V| <= 2^64``. It is not a property of every bf16 input: past it
+    the knob drops terms with ``p < 2^-126`` that the guarded form keeps, and at
+    ``|V|`` near 2^127 with a key more than 126 log2 units below the row max that
+    is an O(1) term (the knob gives 0 where the guarded form gives about 1; the
+    large-V numeric test pins both on silicon). A caller whose bf16 V can exceed
+    the bound keeps the guarded form through an explicit tuning spec, which is
+    knob-off unless its knob axis sets the flag. Dense already runs this way. The
+    knob is on only for the
     kernel bodies an A/B on gfx950 silicon (paired and interleaved, a numeric
     gate in every arm) put ahead as a whole cohort. A body is a resolved spec
     family, never a sequence length, so each case below names the resolved body
