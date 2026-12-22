@@ -1336,6 +1336,23 @@ def _main_2d_geometry(problem: "UnifiedAttentionProblem", arch: str) -> Tuple[in
     )
 
 
+def _main_2d_launch_grid(
+    problem: "UnifiedAttentionProblem", arch: str
+) -> Tuple[int, int, int]:
+    """Grid ``(kv heads, q-blocks + per-sequence padding, 1)`` of the main (non-4-warp)
+    tiled-2D builders: the single home of their q-block size and extent, shared by
+    ``_get_2d_launch_meta`` and ``_enable_qblock_reverse``."""
+    num_warps, block_m_per_warp = _main_2d_geometry(problem, arch)
+    block_m = num_warps * block_m_per_warp
+    nqpk = problem.num_queries_per_kv
+    block_q = block_m // nqpk if nqpk <= block_m else 1
+    return (
+        int(problem.num_kv_heads),
+        int(problem.total_q // block_q + problem.num_seqs),
+        1,
+    )
+
+
 # Resident workgroups per CU the grid bound assumes. Most adopted kernels fit two;
 # the gfx942 bf16 D128 small-q geometry fits one, so the bound leaves its grids
 # between one and two waves ascending (a gain given up, never a loss).
@@ -1353,8 +1370,15 @@ def _enable_qblock_reverse(problem: "UnifiedAttentionProblem", arch: str) -> boo
 
     * gfx942 D128 on the main tiled-2D builders (kv-major grid, any head count,
       batched or ragged) and D256 on the 4-warp lean builder;
-    * gfx950 D128 on the main tiled-2D builder. gfx950 D256 bf16 takes the knob
-      through ``_d256_gfx950_spec_overrides``.
+    * gfx950 D128 on the main tiled-2D builder.
+
+    Exception: gfx950 D256 bf16 does not use this predicate. Its tuned default
+    (``_d256_gfx950_spec_overrides``) turns the order on for every problem that
+    selector serves, including non-causal, chunked-prefill and one-wave shapes
+    that were never timed with it; only causal ``q == kv`` D256 was measured.
+    Those shapes only gain the grid over-launch guard (the knob is bitwise
+    neutral on results). Gating that override on the clauses below would change a
+    tuned default and needs its own A/B.
 
     Two bounds, both because the knob can only help where the order matters:
 
@@ -1378,9 +1402,10 @@ def _enable_qblock_reverse(problem: "UnifiedAttentionProblem", arch: str) -> boo
     so a larger block size (fewer, longer tiles) is an extrapolation of the same
     causal imbalance.
 
-    The order is off (ascending) for: other dtypes, fp8, a sliding window, a
-    softcap, sinks, any additive score bias (ALiBi, QQ, additive), a non-causal
-    right bound (``right_bound != 0``), decode-like problems
+    Outside the gfx950 D256 exception above, the order is off (ascending) for:
+    other dtypes, fp8, a sliding window, a softcap, sinks, any additive score bias
+    (ALiBi, QQ, additive), a non-causal right bound (``right_bound != 0``),
+    decode-like problems
     (``max_seqlen_q <= 1``), and the two bounds above.
     """
     if arch not in ("gfx942", "gfx950"):
@@ -1402,18 +1427,12 @@ def _enable_qblock_reverse(problem: "UnifiedAttentionProblem", arch: str) -> boo
         # The lean D256 body: one workgroup per (query head, 128-token q-block).
         if route.cohort != "gfx942_d256_causal" or problem.head_size != 256:
             return False
-        heads, block_q = problem.num_query_heads, route.block_m
+        grid = gfx942_4warp_launch_grid(problem)
     else:
         if problem.head_size != 128:
             return False
-        num_warps, block_m_per_warp = _main_2d_geometry(problem, arch)
-        block_m = num_warps * block_m_per_warp
-        nqpk = problem.num_queries_per_kv
-        heads, block_q = problem.num_kv_heads, (
-            block_m // nqpk if nqpk <= block_m else 1
-        )
-    grid_workgroups = heads * (problem.total_q // block_q + problem.num_seqs)
-    return grid_workgroups > _QREV_WGS_PER_CU * arch_num_cus(arch)
+        grid = _main_2d_launch_grid(problem, arch)
+    return grid[0] * grid[1] > _QREV_WGS_PER_CU * arch_num_cus(arch)
 
 
 def _select_2d_tile_size(problem: UnifiedAttentionProblem, arch: str) -> int:
@@ -6358,14 +6377,7 @@ def _get_2d_launch_meta(
         )
         _2D_LAUNCH_META[meta_key] = meta
         return meta
-    num_warps, block_m_per_warp = _main_2d_geometry(problem, arch)
-    block_m = num_warps * block_m_per_warp
-    block_q = (
-        block_m // problem.num_queries_per_kv
-        if problem.num_queries_per_kv <= block_m
-        else 1
-    )
-    total_num_q_blocks = problem.total_q // block_q + problem.num_seqs
+    num_warps, _ = _main_2d_geometry(problem, arch)
     wave_size = 32 if arch == "gfx1250" else 64
     # The limit comes off the same spec _get_2d_launcher compiles, so a branch
     # of _tiled_spec_from_problem that drops use_i64_kv_addr fails safe.
@@ -6374,7 +6386,7 @@ def _get_2d_launch_meta(
             problem, _tiled_spec_from_problem(problem, arch)
         )
     meta = _Attention2DLaunchMeta(
-        grid=(int(problem.num_kv_heads), int(total_num_q_blocks), 1),
+        grid=_main_2d_launch_grid(problem, arch),
         block=(int(wave_size * num_warps), 1, 1),
         kv_addr_limit=_2D_KV_ADDR_LIMITS[cache_key],
     )

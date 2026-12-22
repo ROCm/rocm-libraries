@@ -254,13 +254,15 @@ def test_order_knob_is_bitwise_identical(cdna3_or_4, route_name, dtype, case):
         control.view(np.uint32), treatment.view(np.uint32)
     ), "the q-block order changed the output bytes"
 
-    if not top_left:
-        # The control also matches the independent fp64 reference: an order that
-        # is bitwise stable but wrong for both arms would otherwise pass.
-        o_ref, _lse = _paged_reference(
-            data, 1.0 / math.sqrt(route.d), 0.0, sliding_window=window
-        )
-        assert_within_tolerance(control, o_ref, attention_tolerance(dtype), context="O")
+    # The control also matches the independent fp64 reference: an order that is
+    # bitwise stable but wrong for both arms would otherwise pass. The reference
+    # masks bottom-right; the top-left case has q == kv, where both masks agree.
+    if top_left:
+        assert q_lens == kv_lens
+    o_ref, _lse = _paged_reference(
+        data, 1.0 / math.sqrt(route.d), 0.0, sliding_window=window
+    )
+    assert_within_tolerance(control, o_ref, attention_tolerance(dtype), context="O")
 
 
 # Rows the launch carries past ``cu_seqlens_q[-1]`` (a padded or over-allocated
@@ -380,8 +382,14 @@ def test_production_default_runs_the_order_and_stays_bitwise_equal(
     assert np.array_equal(on.view(np.uint32), off.view(np.uint32))
 
     rows = _sampled_rows(seqlen)
-    scale = 1.0 / math.sqrt(d)
-    ref = np.concatenate(
+    ref = _sampled_reference(data, rows, seqlen, 1.0 / math.sqrt(d))
+    assert_within_tolerance(on[rows], ref, attention_tolerance(dtype), context="O")
+
+
+def _sampled_reference(data, rows, seqlen, scale):
+    """fp64 O of the global query ``rows`` of a batch of equal ``seqlen`` causal
+    sequences (q == kv)."""
+    return np.concatenate(
         [
             # One query row against its causal prefix: kv_len = row + 1 puts the
             # bottom-right diagonal on the row itself.
@@ -391,7 +399,8 @@ def test_production_default_runs_the_order_and_stays_bitwise_equal(
                         **vars(data),
                         "q": data.q[r : r + 1],
                         "q_lens": [1],
-                        "kv_lens": [r + 1],
+                        "kv_lens": [r % seqlen + 1],
+                        "block_table": data.block_table[r // seqlen : r // seqlen + 1],
                     }
                 ),
                 scale,
@@ -400,4 +409,39 @@ def test_production_default_runs_the_order_and_stays_bitwise_equal(
             for r in rows
         ]
     )
-    assert_within_tolerance(on[rows], ref, attention_tolerance(dtype), context="O")
+
+
+@pytest.mark.gpu
+def test_gfx950_multi_sequence_d128_prefill_runs_the_order_through_hipcc(cdna3_or_4):
+    """The production default of a multi-sequence gfx950 D128 prefill compiles
+    through hipcc (the single-sequence cohorts above select LLVM-direct). Both
+    orders launch a hipcc code object, differ in the ``qrev`` kernel, write the
+    same bytes, and each matches the fp64 oracle on sampled rows of every sequence."""
+    arch, dtype, seqlen, num_seqs = "gfx950", "bf16", 1024, 4
+    if _arch() != arch:
+        pytest.skip(f"needs {arch}")
+    problem, data = _case(
+        [seqlen] * num_seqs, [seqlen] * num_seqs, hq=32, hkv=8, d=128, dtype=dtype
+    )
+    problem = dataclasses.replace(problem, emit_lse=False)
+    assert au._select_2d_compile_backend(problem, arch) == "hipcc"
+    assert au._enable_qblock_reverse(problem, arch), "not a production cohort"
+
+    on, on_binary = _launch(problem, data, None)
+    with mock.patch.object(au, "_enable_qblock_reverse", return_value=False):
+        assert au._select_2d_compile_backend(problem, arch) == "hipcc"
+        off, off_binary = _launch(problem, data, None)
+
+    assert "qrev" in on_binary[1] and "qrev" not in off_binary[1]
+    assert on_binary != off_binary
+    assert not np.isnan(on).any() and not np.isnan(off).any()
+    assert np.array_equal(on.view(np.uint32), off.view(np.uint32))
+
+    rows = sorted(
+        s * seqlen + r for s in range(num_seqs) for r in _sampled_rows(seqlen)
+    )
+    ref = _sampled_reference(data, rows, seqlen, 1.0 / math.sqrt(128))
+    for name, out in (("order on", on), ("order off", off)):
+        assert_within_tolerance(
+            out[rows], ref, attention_tolerance(dtype), context=f"O ({name})"
+        )

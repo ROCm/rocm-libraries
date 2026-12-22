@@ -488,8 +488,10 @@ _PROD_SCHED_BARRIER_MASKS = (0x0, 0x008, 0x108)
 _SWZ_WPID = {"use_kv_lds_swizzle": True, "use_wave_page_id_load": True}
 
 # The longest-first q-block order production ships for some causal prefill
-# problems (``_enable_qblock_reverse``): a stack on each 2D codepath, so every
-# production sweep reaches the shipped kernel. It is not the walk's lead (the
+# problems (``_enable_qblock_reverse``): a ``qrev`` stack on each 2D codepath, which
+# is that codepath's baseline with the order on. It does not stack the order on the
+# other production options (scalar state, mask optimizations), so a sweep need not
+# contain the exact spec production selects for a cohort. It is not the walk's lead (the
 # default spec of a variant stays the ascending order): the hipDNN catalog packs
 # each pinned variant's default spec for every problem size, and the order pays only
 # above one resident wave.

@@ -399,6 +399,19 @@ def test_selection_does_not_read_the_device_cu_count(arch):
             assert au._enable_qblock_reverse(replaced, arch) is expected, case
 
 
+def test_the_arch_and_dtype_gates_refuse_a_production_cohort_problem():
+    """Every other clause of the cohort holds; only the arch (a non-CDNA part, a
+    gfx950 sibling the cohort never named) or the dtype (fp32, which has no
+    q-block order measurement) differs, and the order stays off."""
+    arch, problem, expected = _DEFAULTS["gfx950_bound_above"]
+    assert expected is True and au._enable_qblock_reverse(problem, arch)
+    for other_arch in ("gfx90a", "gfx1100", "gfx1250"):
+        assert au._enable_qblock_reverse(problem, other_arch) is False, other_arch
+    for dtype in ("fp32", "int8"):
+        replaced = dataclasses.replace(problem, dtype=dtype)
+        assert au._enable_qblock_reverse(replaced, arch) is False, dtype
+
+
 # ---------------------------------------------------------------------------
 # The tuning factory reaches the shipped order
 # ---------------------------------------------------------------------------
