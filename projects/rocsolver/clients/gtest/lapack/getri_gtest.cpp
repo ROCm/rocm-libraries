@@ -126,7 +126,7 @@ protected:
         if(arg.peek<rocblas_int>("n") == 0)
             testing_getri_npvt_bad_arg<BATCHED, STRIDED, T>();
 
-        arg.batch_count = (BATCHED || STRIDED ? 3 : 1);
+        arg.batch_count = (BATCHED || STRIDED ? BATCH_COUNT : 1);
         if(arg.singular == 1)
             testing_getri_npvt<BATCHED, STRIDED, T>(arg);
 
@@ -200,18 +200,18 @@ class GETRI_NPVT_OUTOFPLACE : public GETRI_NPVT_OUTOFPLACE_BASE<>
 {
 };
 
-int constexpr BCOUNT = (64 * 1024 + 1);
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
 
-class GETRI_LARGE_BATCH : public GETRI_BASE<BCOUNT>
+class GETRI_LARGE_BATCH : public GETRI_BASE<BATCH_COUNT_LARGE>
 {
 };
-class GETRI_LARGE_BATCH_OUTOFPLACE : public GETRI_OUTOFPLACE_BASE<BCOUNT>
+class GETRI_LARGE_BATCH_OUTOFPLACE : public GETRI_OUTOFPLACE_BASE<BATCH_COUNT_LARGE>
 {
 };
-class GETRI_LARGE_BATCH_NPVT : public GETRI_NPVT_BASE<BCOUNT>
+class GETRI_LARGE_BATCH_NPVT : public GETRI_NPVT_BASE<BATCH_COUNT_LARGE>
 {
 };
-class GETRI_LARGE_BATCH_NPVT_OUTOFPLACE : public GETRI_NPVT_OUTOFPLACE_BASE<BCOUNT>
+class GETRI_LARGE_BATCH_NPVT_OUTOFPLACE : public GETRI_NPVT_OUTOFPLACE_BASE<BATCH_COUNT_LARGE>
 {
 };
 
