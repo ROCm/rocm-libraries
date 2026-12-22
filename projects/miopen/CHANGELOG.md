@@ -35,6 +35,15 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   ignored the group count. The solver is no longer applicable to grouped problems.
 * [Convolution, Pooling] Fixed incorrect results for transposed Winograd convolution and backward pooling with padded channels-last strides.
   Explicit compilation prepares the fallback for padded Winograd before first use, and Find 2.0 saves it when attaching binaries.
+* [Conv] Added a `DET` suffix to the text perf-db key when the deterministic attribute is set, so
+  deterministic tuning no longer overwrites default-mode user perf-db records. Default-mode keys
+  and the SQLite perf-db schema do not change. Untuned deterministic runs no longer load shipped
+  system or default-mode user perf-db configs and fall back to the perf-config picker or solver
+  default until tuned in deterministic mode.
+* [BatchNorm] Fixed spatial `miopenBatchNormBackwardActivation` with an activation other than
+  PASTHRU, RELU, CLIPPEDRELU or CLAMP, which ran the per-activation kernel, wrote `dscale` and
+  `dbias` past their per-channel buffers, ignored the activation and returned success. It now
+  returns `miopenStatusNotImplemented`.
 
 ### Added
 * [DB] Added warnings for user kernel caches and find/performance databases on network filesystems.
@@ -58,6 +67,12 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
 * [hipDNN] hipDNN forwarding now runs grouped, depthwise and transposed convolution. The fused
   `miopenConvolutionBiasActivationForward` still fails for transposed convolution.
 * [Conv] With hipDNN forwarding enabled, convolutions with `MIOPEN_CONVOLUTION_ATTRIB_DETERMINISTIC` set now run on a deterministic hipDNN engine instead of being declined; calls still fail with `miopenStatusUnsupportedOp` when no deterministic engine can serve the problem.
+* [DB] Refreshed the system find-db and perf-db for gfx942, gfx950, gfx1100, gfx1151 and gfx1201
+  from current exhaustive tuning results (gfx950 also takes the `ConvHipConv` v0.5 results). New
+  results are merged per solver over the shipped entries, which are kept where they were recorded
+  faster, where the shipped choice measured faster on hardware, or where DBSync rejects the new
+  perf config. Each database passes DBSync on its architecture with a CI build of MIOpen and CK.
+  Winograd solvers that were recorded under the direct algorithm now carry the Winograd algorithm.
 
 ## MIOpen 3.6.3 for ROCm 10.3.0
 
@@ -85,11 +100,6 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   Find for each problem measures again, and the user waits for it. Deterministic immediate mode no
   longer reads the shipped find-db times. Those times can come from split-K > 1 kernels, so they
   do not apply to deterministic mode.
-* [Conv] Added a `DET` suffix to the text perf-db key when the deterministic attribute is set, so
-  deterministic tuning no longer overwrites default-mode user perf-db records. Default-mode keys
-  and the SQLite perf-db schema do not change. Untuned deterministic runs no longer load shipped
-  system or default-mode user perf-db configs and fall back to the perf-config picker or solver
-  default until tuned in deterministic mode.
 * [Conv] Fixed the 3D grouped backward-weights CK xdlops convolution solver skipping
   `valid_kernels[0]` during exhaustive tuning: the populate branch fell through instead of emitting
   the seeded first config, so GenericSearch began enumeration at `valid_kernels[1]` and the first
@@ -162,10 +172,6 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   workspace `miopenFindSolutions` allocates when no workspace is preallocated, so it can now
   return GEMM solutions for dilated problems. When free memory cannot be read, no dilated GEMM
   workspace is reported.
-* [BatchNorm] Fixed spatial `miopenBatchNormBackwardActivation` with an activation other than
-  PASTHRU, RELU, CLIPPEDRELU or CLAMP, which ran the per-activation kernel, wrote `dscale` and
-  `dbias` past their per-channel buffers, ignored the activation and returned success. It now
-  returns `miopenStatusNotImplemented`.
 * [Conv] Fixed the default kernel pick on gfx950 for FP16 and BF16 3D forward convolutions with
   input depth of at least 3 and input width of at least 256 (for example Wan VAE layers). A
   hard-coded rule in `ConvHipImplicitGemm3DGroupFwdXdlops` returned one fixed CK instance for
@@ -221,12 +227,6 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   [`src/hipconv/CHANGELOG.md`](src/hipconv/CHANGELOG.md) for the full list.
 
 ### Changed
-* [DB] Refreshed the system find-db and perf-db for gfx942, gfx950, gfx1100, gfx1151 and gfx1201
-  from current exhaustive tuning results (gfx950 also takes the `ConvHipConv` v0.5 results). New
-  results are merged per solver over the shipped entries, which are kept where they were recorded
-  faster, where the shipped choice measured faster on hardware, or where DBSync rejects the new
-  perf config. Each database passes DBSync on its architecture with a CI build of MIOpen and CK.
-  Winograd solvers that were recorded under the direct algorithm now carry the Winograd algorithm.
 * [Conv] The gfx942/gfx950 two-tower config-selection heuristic now ranks a shipped precomputed
   config-embedding table instead of running the per-candidate fdeep config tower at run time, then
   checks CK applicability lazily top-down; on a miss (no table, or nothing applicable) selection
