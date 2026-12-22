@@ -306,7 +306,7 @@ TEST(TestGfx950ConvFwdAotNativeNchw, SplitCKernelsRouteToTheSplitCHandler)
 // any NHWC kernel (each image one i32 matrix, the batch addressed in int64), as the dgrad
 // engine's rrBatchSplitPlan does: the kernel is served, its workspace the formatted weights
 // and then the NHWC copies of the whole X, W and Y.
-TEST(TestGfx950ConvFwdAotNativeNchw, AnRrLabelSplitsTheBatchOfAnNchwGraph)
+TEST(TestGfx950ConvFwdAotNativeNchw, AnRrLabelSplitsTheBatchOfAGraph)
 {
     const std::string archive = "test_gfx950_conv_fwd_rr_batch_split.kpack";
     fileTransposes(archive);
@@ -328,7 +328,7 @@ TEST(TestGfx950ConvFwdAotNativeNchw, AnRrLabelSplitsTheBatchOfAnNchwGraph)
     // 4 x 256 x 1024x1024 -> 256, f3x3 s1 p1: X and Y are 2 GiB each, two chunks of 2.
     auto shape = denseShape(256, 256, 1024, 1024);
     shape.n = 4;
-    constexpr size_t WEIGHTS = 2U * 256 * 9 * 256; // K * 3 * 3 * C, C a multiple of 64.
+    constexpr size_t WEIGHTS = size_t{2} * 256 * 9 * 256; // K * 3 * 3 * C, C a multiple of 64.
     constexpr size_t TENSOR = size_t{2} * 4 * 256 * 1024 * 1024;
     for(const auto& layouts : {std::array<bool, 3>{false, false, false}, {true, true, true}})
     {
