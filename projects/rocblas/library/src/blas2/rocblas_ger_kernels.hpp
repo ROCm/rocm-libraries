@@ -183,6 +183,69 @@ rocblas_sger_gfx942_kernel(rocblas_int    m,
 #endif
 }
 
+//optimized kernel for SGER for gfx125x (MI455X/MI430X, Wave32, CDNA5)
+template <rocblas_int DIM_X, rocblas_int RPT, typename T, typename V, typename U, typename W>
+ROCBLAS_KERNEL(DIM_X)
+rocblas_sger_gfx125x_kernel(rocblas_int    m,
+                             rocblas_int    n,
+                             V              alpha_device_host,
+                             rocblas_stride stride_alpha,
+                             const U        xa,
+                             rocblas_stride shiftx,
+                             int64_t        incx,
+                             rocblas_stride stridex,
+                             const U        ya,
+                             rocblas_stride shifty,
+                             int64_t        incy,
+                             rocblas_stride stridey,
+                             W              Aa,
+                             rocblas_stride shifta,
+                             int64_t        lda,
+                             rocblas_stride strideA)
+{
+#if defined(__SPIRV__) || defined(__gfx1250__) || defined(__gfx1251__)
+
+    const rocblas_int tx  = (blockIdx.x * DIM_X + threadIdx.x) * RPT;
+    const rocblas_int col = blockIdx.y;
+
+    auto alpha = load_scalar(alpha_device_host, blockIdx.z, stride_alpha);
+
+    if(!alpha)
+        return;
+
+    const T* __restrict__ x = load_ptr_batch(xa, blockIdx.z, shiftx, stridex);
+    const T* __restrict__ y = load_ptr_batch(ya, blockIdx.z, shifty, stridey);
+
+    T* __restrict__ A = load_ptr_batch(Aa, blockIdx.z, shifta, strideA);
+
+    const T reg_y = y[col * incy] * alpha;
+
+    // Issue all RPT loads of x and A before any compute to maximise ILP
+    T xreg[RPT];
+    T areg[RPT];
+
+#pragma unroll
+    for(int r = 0; r < RPT; r++)
+        xreg[r] = (tx + r < m) ? x[(tx + r) * incx] : T(0);
+
+#pragma unroll
+    for(int r = 0; r < RPT; r++)
+        areg[r] = (tx + r < m) ? A[(tx + r) + col * lda] : T(0);
+
+#pragma unroll
+    for(int r = 0; r < RPT; r++)
+        areg[r] += reg_y * xreg[r];
+
+#pragma unroll
+    for(int r = 0; r < RPT; r++)
+    {
+        if(tx + r < m)
+            A[(tx + r) + col * lda] = areg[r];
+    }
+
+#endif
+}
+
 //optimized kernel for SGER
 template <rocblas_int DIM_X, typename T, typename V, typename U, typename W>
 ROCBLAS_KERNEL(DIM_X)
@@ -390,8 +453,9 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
 
     int batches = handle->getBatchGridDim((int)batch_count);
 
-    bool is_gfx90a = handle->getArch() == 910 ? true : false;
-    bool is_gfx942 = handle->getArch() == 942 ? true : false;
+    bool is_gfx90a  = handle->getArch() == 910 ? true : false;
+    bool is_gfx942  = handle->getArch() == 942 ? true : false;
+    bool is_gfx125x = (handle->getArch() == 1250 || handle->getArch() == 1251);
 
 #define ger_KARGS(alpha_)                                                                  \
     ger_grid, ger_threads, 0, rocblas_stream, m, n, alpha_, stride_alpha, x, shiftx, incx, \
@@ -460,6 +524,25 @@ rocblas_status rocblas_internal_ger_launcher(rocblas_handle handle,
             else
             {
                 ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx942_kernel<DIM_X, T>),
+                                      ger_gfx942_KARGS(*alpha));
+            }
+        }
+        else if(is_gfx125x)
+        {
+            static constexpr int DIM_X   = 128; // Wave32: 4 wavefronts per block
+            static constexpr int RPT     = 2;
+            rocblas_int          blocksX = (m - 1) / (DIM_X * RPT) + 1;
+            dim3                 ger_grid(blocksX, n, batch_count);
+            dim3                 ger_threads(DIM_X);
+
+            if(handle->pointer_mode == rocblas_pointer_mode_device)
+            {
+                ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx125x_kernel<DIM_X, RPT, T>),
+                                      ger_gfx942_KARGS(alpha));
+            }
+            else
+            {
+                ROCBLAS_LAUNCH_KERNEL((rocblas_sger_gfx125x_kernel<DIM_X, RPT, T>),
                                       ger_gfx942_KARGS(*alpha));
             }
         }
