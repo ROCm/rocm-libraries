@@ -59,6 +59,8 @@ def check_shallow_clone(cmake, git, tmp, archive_id):
     repo = os.path.join(tmp, "repo")
     os.makedirs(repo)
 
+    # core.autocrlf=false: Git for Windows sets core.autocrlf=true system-wide, which would check the clone's LF
+    # sources out as CRLF, so the clone would hash other bytes than the archive copy of the same tree.
     def g(*args, cwd=repo):
         subprocess.run(
             [
@@ -69,6 +71,8 @@ def check_shallow_clone(cmake, git, tmp, archive_id):
                 "user.email=t@t",
                 "-c",
                 "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
                 *args,
             ],
             cwd=cwd,
