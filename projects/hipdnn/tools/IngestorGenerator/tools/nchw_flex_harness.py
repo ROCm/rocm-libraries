@@ -21,6 +21,13 @@ forward kernel with ``wt``, the forward plan of ``dgrad_4c_transposed_problem``
 (``dgrad_via_fwd_plans``). A split-C dgrad plan carries the fold last (the ``ds``
 form's ``ws_split`` workspace); only the engine's prep-flip form (a merged prep
 launch) declines split-C.
+
+The "rocKE reference" side is rocKE's plans plus the engine's own policy, which rocKE
+does not decide: the dgrad engine's stride-1 / non-empty-output restriction for a
+forward kernel run as a dgrad, its tiled-only runtime-channel transpose (channel counts
+of 8s) and its refusal of a negative transposed pad are written into ``flex_record``
+below (declines ``D``), so the harness checks the C++ against that policy, not only
+against rocKE. A change to the engine's policy changes this file with it.
 """
 
 from __future__ import annotations
@@ -74,11 +81,13 @@ def flex_record(direction, identity, problem, rocke) -> str:
         if identity.algorithm == "direct_dgrad_flex_mfma":
             abi = "dgrad"
         else:
+            # Engine policy (not rocKE's): stride 1 and a non-empty output only.
             if sh != 1 or p.Ho < 1 or p.Wo < 1:
                 return "D"
             if not knobs.get("wt"):
                 # dgrad_via_fwd_plans: the runtime-channel transpose first, tiled on
                 # channel counts of 8s (the engine ships no untiled one)
+                # (engine policy: rocKE has an untiled one too)
                 if p.cpg % 8 or p.kpg % 8:
                     return "D"
                 tspec = make_direct_spec(
@@ -88,6 +97,7 @@ def flex_record(direction, identity, problem, rocke) -> str:
                 pre = [("T", grid, block[0], (p.cpg, p.kpg))]
                 ws_t = dc.direct_dgrad_workspace_bytes(p)
             p = dc.dgrad_4c_transposed_problem(p)
+            # Engine policy: a negative transposed pad is declined.
             if p.PAD < 0 or p.pad_w < -1:
                 return "D"
     elif knobs.get("wt"):
