@@ -187,7 +187,15 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
                  "emit additive bias");
         return false;
     }
-    /* The same for exp2_fast: this driver emits only the guarded exponential. */
+    /* The same for exp2_fast: this driver emits only the guarded exponential.
+     * The caller that reaches this prologue without
+     * `rocke_attention_tiled_2d_spec_validate` (which refuses use_exp2_fast with
+     * "use_exp2_fast is not implemented on gfx942 yet") is
+     * `rocke_gfx942_attn2d_build_without_spec_checks`, used by the gfx950 fastKV
+     * register-P build; that build refuses use_exp2_fast itself, earlier, with its
+     * own text. So no entry point reaches this check today; it stops a future
+     * caller of the unchecked build from emitting the guarded exponential under an
+     * exp2_fast name. */
     if(spec->use_exp2_fast)
     {
         b->status = ROCKE_ERR_VALUE;
