@@ -75,6 +75,13 @@ Removed macros
 Removed functions and classes
 ==============================
 
+.. note::
+
+   ``hipcub::Equality`` and ``hipcub::Sum`` still compile, with a deprecation warning, when hipCCL is built with ``HIPCCL_USE_LEGACY_API`` set to ``ON``.
+   This is the default, and the ``amdrocm-ccl-dev`` and ``amdrocm-ccl-devel`` packages are built this way.
+   Replace them anyway, because they're deprecated and might be removed in a future release.
+   For details, see :ref:`hipccl:cccl-legacy-apis`.
+
 .. list-table::
    :header-rows: 1
    :widths: 50 50

@@ -61,7 +61,7 @@ See :ref:`hipccl-layout`.
 Legacy APIs that are still available
 ====================================
 
-By default, hipCCL is configured with ``HIPCCL_USE_LEGACY_API`` set to ``ON``. With this setting, the hipCUB and rocPRIM APIs listed here remain available for backward compatibility. They are deprecated and might be removed in a future release. The option doesn't affect rocThrust.
+By default, hipCCL is configured with ``HIPCCL_USE_LEGACY_API`` set to ``ON``, and the ``amdrocm-ccl-dev`` and ``amdrocm-ccl-devel`` packages are built this way. With this setting, the hipCUB and rocPRIM APIs listed here remain available for backward compatibility. They are deprecated and might be removed in a future release. The option doesn't affect rocThrust.
 
 ``hipcub::Sum`` and ``hipcub::Equality`` were removed in CCCL 3.0, so the hipCUB migration page lists them as removed. hipCCL keeps them as deprecated APIs while this option is ``ON``.
 
