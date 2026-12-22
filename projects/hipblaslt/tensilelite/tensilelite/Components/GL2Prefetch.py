@@ -289,8 +289,8 @@ class GL2PrefetchLoad(GL2Prefetch):
 
         Instruction i covers chunks [i * ncPerInst, (i + 1) * ncPerInst) of the cluster's
         block (calculateStartAddr), shared evenly by the cluster's workgroups. A runtime
-        ClusterDim kernel needs the launched clusterDim. It steps by the cluster's thread
-        count (runtimeClusterSlotIdx), and its instructions past what that shape needs
+        ClusterDim kernel needs the launched clusterDim. It steps by tileStep
+        (runtimeClusterSlotIdx), and its instructions past what that shape needs
         prefetch the last chunk again (one chunk per workgroup), or nothing under
         PrefetchGL2PadGuard.
         """
@@ -303,8 +303,9 @@ class GL2PrefetchLoad(GL2Prefetch):
         else:
             g = tp["gl2Shapes"][tuple(clusterDim)]
             numCooperativeWGs = clusterDim[0] * clusterDim[1]
+            tileWGs: int = clusterDim[tp["idx"]]
             nc, nl = g["nc"], g["nl"]
-            ncPerInst = numCooperativeWGs * kernel["NumThreads"]
+            ncPerInst = tileWGs * ceil(nc // tileWGs / nl)
             padding = [0 if kernel["PrefetchGL2PadGuard"] else 1] * (tp["gl2nl"] - nl)
         return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)] + padding
 
