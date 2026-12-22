@@ -672,12 +672,14 @@ def is_valid_direct_nchw_wgrad_spec(
 
 
 def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
+    """The kernel's arguments. ``dW`` is the fp32 KCYX workspace of a ``two_stage``
+    binary (Stage 1 adds every split's partials there; a cast writes the 16-bit dW)."""
     dt = "bf16" if spec.problem.dtype == "bf16" else "f16"
     sig = (
         SignatureBuilder()
         .ptr("dY", dt)
         .ptr("X", dt)
-        .ptr("dW", dt)
+        .ptr("dW", "f32" if spec.two_stage else dt)
         .scalar("dY_bytes", "i32")
         .scalar("X_bytes", "i32")
         .scalar("split", "i32")

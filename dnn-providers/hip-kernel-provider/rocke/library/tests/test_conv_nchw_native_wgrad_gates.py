@@ -226,6 +226,51 @@ def test_two_stage_needs_atomic():
         DirectNchwWgradSpec(problem=p, atomic=False, two_stage=True).validate()
 
 
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+@pytest.mark.parametrize(
+    "knobs",
+    [
+        pytest.param({}, id="dense"),
+        pytest.param({"two_stage": True}, id="two_stage"),
+        pytest.param(
+            # The shipped grouped two-stage tiles (fixtures' wgrad_labels.txt).
+            dict(grouped=True, two_stage=True, groups=4, tile_c=16, tile_m=16)
+            | dict(tile_w=16, waves_c=1, waves_m=1, waves_t=3),
+            id="grouped_two_stage",
+        ),
+        pytest.param({"pp": True, "tile_h": 0}, id="pp"),
+        pytest.param(
+            {"pp": True, "tile_h": 0, "two_stage": True, "tile_m": 32, "waves_m": 1},
+            id="pp_two_stage",
+        ),
+    ],
+)
+def test_the_signature_is_the_built_kernels(dtype, knobs):
+    """direct_nchw_wgrad_signature names and types every argument as the builder
+    declares it: a two_stage binary's dW is the fp32 workspace, not the 16-bit dW."""
+    from kernels.common.conv_direct_nchw_wgrad import (
+        build_direct_conv_nchw_wgrad,
+        direct_nchw_wgrad_signature,
+    )
+    from rocke.runtime.launcher import _kernel_signature
+
+    knobs = dict(knobs)
+    groups = knobs.pop("groups", 1)
+    problem = _pp_problem(
+        dtype=dtype, groups=groups, cpg=64 // groups, kpg=64 // groups
+    )
+    spec = DirectNchwWgradSpec(problem=problem, **knobs)
+    spec.validate()
+
+    def normal(sig):
+        return [(a["name"], a["type"].replace(" ", "")) for a in sig]
+
+    want = normal(_kernel_signature(build_direct_conv_nchw_wgrad(spec)))
+    assert normal(direct_nchw_wgrad_signature(spec)) == want
+    io = "bf16" if dtype == "bf16" else "f16"
+    assert dict(want)["dW"] == f"ptr<{'f32' if spec.two_stage else io},global>"
+
+
 # ---------------------------------------------------------------------------
 # stem_reason
 # ---------------------------------------------------------------------------
