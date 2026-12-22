@@ -199,6 +199,18 @@ std::vector<Rpp32f> make_audio_input(const RpptDesc& d, const std::vector<Rpp32s
     return buf;
 }
 
+// The sentinel everywhere, then signal(n, t, c) within each sample's plane: columns are frames (t)
+// and rows are channels or bins (c), as in NFT.
+template <typename Signal>
+std::vector<Rpp32f> make_audio_plane_input(const RpptDesc& d, const std::vector<AudioPlane>& planes,
+                                           Signal signal) {
+    std::vector<Rpp32f> buf(audio_element_count(d), kAudioSentinel);
+    for_each_audio_plane_element(d, planes, [&](Rpp32u n, Rpp32u row, Rpp32u col, std::size_t idx) {
+        buf[idx] = signal(n, col, row);
+    });
+    return buf;
+}
+
 // Output buffers start as the sentinel, so an element the op never writes cannot pass as zero.
 inline std::vector<Rpp32f> make_audio_output(const RpptDesc& d) {
     return std::vector<Rpp32f>(audio_element_count(d), kAudioSentinel);

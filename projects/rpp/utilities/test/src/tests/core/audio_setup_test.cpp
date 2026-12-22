@@ -27,6 +27,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -114,6 +115,21 @@ TEST(AudioSetupTest, BuffersAndComparators) {
     EXPECT_FALSE(compare_audio_padding(overrun.data(), d, lengths));
 }
 
+// Columns are frames and rows are channels; everything outside a sample's plane is the sentinel.
+TEST(AudioSetupTest, PlaneInput) {
+    const std::vector<AudioPlane> planes{{4, 9}, {2, 5}};
+    const RpptDesc d = make_audio_plane_descriptor(planes, NFT);
+    const std::vector<Rpp32f> input = make_audio_plane_input(d, planes, Noise{});
+
+    std::size_t inside = 0;
+    for_each_audio_plane_element(d, planes, [&](Rpp32u n, Rpp32u row, Rpp32u col, std::size_t i) {
+        EXPECT_EQ(input[i], Noise{}(n, col, row));
+        ++inside;
+    });
+    EXPECT_EQ(std::count(input.begin(), input.end(), kAudioSentinel),
+              static_cast<std::ptrdiff_t>(input.size() - inside));
+}
+
 TEST(AudioSignalTest, BoundedAndDeterministic) {
     const Tones tones;
     const Noise noise{7};
@@ -140,4 +156,18 @@ TEST(AudioSignalTest, SamplesAndChannelsDiffer) {
             EXPECT_NE(stream(Noise{}, a / 3, a % 3), stream(Noise{}, b / 3, b % 3));
         }
     EXPECT_NE(stream(Noise{1}, 0, 0), stream(Noise{2}, 0, 0));
+}
+
+// The last frame of each sample is its strict maximum; every other frame is the base signal.
+TEST(AudioSignalTest, TailPeak) {
+    const std::vector<Rpp32s> lengths{4099, 2051, 1037};
+    const TailPeak<Noise> signal{Noise{}, lengths};
+    for (Rpp32u n = 0; n < lengths.size(); ++n) {
+        const Rpp32u last = static_cast<Rpp32u>(lengths[n] - 1);
+        EXPECT_EQ(signal(n, last, 0), 1.0f);
+        for (Rpp32u t = 0; t < last; ++t) {
+            ASSERT_EQ(signal(n, t, 0), Noise{}(n, t, 0));
+            ASSERT_LT(signal(n, t, 0), signal(n, last, 0));
+        }
+    }
 }

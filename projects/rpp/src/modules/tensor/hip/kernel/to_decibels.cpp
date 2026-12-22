@@ -137,10 +137,11 @@ __global__ void max_reduction_2d_hip_tensor(float* srcPtr, uint2 srcStridesNH,
     partialMaxRowPtr_smem[hipThreadIdx_x] =
         srcPtr[srcIdx];  // initialization of LDS to start value using all 16 x 16 threads
 
-    if ((id_y >= srcDims[id_z].height) || (id_x >= srcDims[id_z].width)) return;
-
-    srcIdx += ((id_y * srcStridesNH.y) + id_x);
-    partialMaxRowPtr_smem[hipThreadIdx_x] = srcPtr[srcIdx];
+    // Out-of-ROI threads keep the start value so every block reaches the barrier and the store.
+    if ((id_y < srcDims[id_z].height) && (id_x < srcDims[id_z].width)) {
+        srcIdx += ((id_y * srcStridesNH.y) + id_x);
+        partialMaxRowPtr_smem[hipThreadIdx_x] = srcPtr[srcIdx];
+    }
     __syncthreads();  // syncthreads
 
     // Reduction of 16 floats on 16 threads per block in x dimension (for every y dimension)
@@ -240,10 +241,10 @@ RppStatus hip_exec_to_decibels_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rp
             HIP_CHECK_LAUNCH_RETURN();
         } else if (numDims == 2) {
             Rpp32s gridDim_x =
-                ceil(static_cast<Rpp32f>((srcDescPtr->strides.hStride) / LOCAL_THREADS_X));
+                ceil(static_cast<Rpp32f>(srcDescPtr->strides.hStride) / LOCAL_THREADS_X);
             Rpp32s gridDim_y = ceil(static_cast<Rpp32f>(srcDescPtr->h) / LOCAL_THREADS_Y);
             Rpp32s gridDim_z = ceil(static_cast<Rpp32f>(globalThreads_z) / LOCAL_THREADS_Z);
-            numBlocksPerSample = gridDim_x * gridDim_y * gridDim_z;
+            numBlocksPerSample = gridDim_x * gridDim_y;
             hipLaunchKernelGGL(max_reduction_2d_hip_tensor, dim3(gridDim_x, gridDim_y, gridDim_z),
                                dim3(LOCAL_THREADS_X, LOCAL_THREADS_Y, LOCAL_THREADS_Z), 0,
                                handle.GetStream(), srcPtr,
