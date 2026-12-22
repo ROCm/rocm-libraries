@@ -358,6 +358,11 @@ namespace TensileLite
             return hasTemporalHint ? (temporalHintD == 1 ? 4 : 0) : NonTemporalD;
         }
 
+        // The largest extent a runtime ClusterDim can launch with on either axis:
+        // the kernel reads the launched shape from TTMP6, which holds each extent
+        // minus 1 in 4 bits.
+        static constexpr int64_t MaxRuntimeClusterExtent = 15;
+
         // The host picks the cluster shape per problem at launch. The picked
         // shape always has more than one workgroup.
         bool hasRuntimeClusterDim() const

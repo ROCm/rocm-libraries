@@ -22,7 +22,7 @@
 #
 ################################################################################
 
-from .ExecutionPolicy import isPersistent, isStreamK, isPersistentDataParallel, normalize_execution_policy
+from .ExecutionPolicy import RUNTIME_CLUSTER_MAX_EXTENT, isPersistent, isRuntimeClusterDim, isStreamK, isPersistentDataParallel, normalize_execution_policy
 
 from typing import Dict, Optional, Sequence
 
@@ -762,6 +762,9 @@ class ProblemPredicate(Properties.Predicate):
         if state.get('PrefetchGL2', 0) > 0 and state.get('PrefetchGL2SAddr', False):
             pt = state['ProblemType']
             clusterDim = state.get('ClusterDim', [1, 1])
+            # A runtime ClusterDim folds up to the largest launchable extent.
+            if isRuntimeClusterDim(clusterDim):
+                clusterDim = [RUNTIME_CLUSTER_MAX_EXTENT] * 2
             metadataIdx = 1 if pt.get('Sparse', 0) == 2 else 0
             metadata = bool(state.get('enableTDMMetadata', False))
             rv += [cls('GL2PrefetchSAddrOffsetLimitCheck', value={

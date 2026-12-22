@@ -96,6 +96,19 @@ def isRuntimeClusterDim(clusterDim):
     return list(clusterDim) == RUNTIME_CLUSTER_DIM
 
 
+# The shapes a runtime ClusterDim can be launched with; isRuntimeClusterShape in
+# ContractionSolution.cpp must agree. TTMP6 holds each extent minus 1 in 4 bits.
+RUNTIME_CLUSTER_MAX_EXTENT = 15
+RUNTIME_CLUSTER_MAX_WGS = 16
+
+
+def runtimeClusterShapes():
+    """Every [x, y] a runtime ClusterDim can be launched with, as (x, y) tuples."""
+    return [(x, y) for y in range(1, RUNTIME_CLUSTER_MAX_EXTENT + 1)
+            for x in range(1, RUNTIME_CLUSTER_MAX_EXTENT + 1)
+            if 2 <= x * y <= RUNTIME_CLUSTER_MAX_WGS]
+
+
 def isStreamKSpatialCluster(state):
     """Whether StreamK source uses spatial cluster workers sharing a K range.
 

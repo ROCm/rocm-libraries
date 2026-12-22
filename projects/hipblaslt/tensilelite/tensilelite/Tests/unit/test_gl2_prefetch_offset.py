@@ -229,6 +229,10 @@ class GL2Config:
     k_start: int = None       # StreamKLocalStart: a StreamK work item's first unroll
                               # iteration within its tile; None leaves the K-start
                               # path off, as for non-StreamK kernels.
+    runtime_cd: bool = False  # compile with ClusterDim [-1, -1] and launch `cluster`.
+                              # The grid is one cluster, so the prologue builds the
+                              # TTMP6 the hardware would report (position and extents
+                              # minus 1) and the kernel reads that sgpr instead.
 
     @property
     def lc(self):
@@ -318,6 +322,12 @@ def tensor_gl2nl(spec, cfg):
     """Loads per thread (gl2nl), matching GL2Prefetch.init."""
     nc = tensor_dims(spec, cfg)[3]
     return max(1, ceil(nc / num_cooperative_threads(cfg, spec.subtc)))
+
+
+def runtime_gl2nl(spec, cfg):
+    """Loads per thread of a runtime ClusterDim kernel: the most any launchable shape needs."""
+    from tensilelite.ExecutionPolicy import runtimeClusterShapes
+    return max(tensor_gl2nl(spec, replace(cfg, cluster=cd)) for cd in runtimeClusterShapes())
 
 
 def free_dim_size(cfg, subtc):
@@ -787,6 +797,8 @@ def _make_kernel(cfg):
         "PrefetchGL2SAddr": cfg.saddr,
         "GlobalSplitU": cfg.gsu,
     }
+    if cfg.runtime_cd:
+        kernel["ClusterDim"] = [-1, -1]
     if m_spec is not None:
         kernel["MacroTileMetadata"] = m_spec.mt
         kernel["_DepthUMetadata"] = cfg.depth_u_metadata
@@ -880,6 +892,8 @@ def build_kernel(cfg, with_prefetch=False):
         shared += ["WGOUT"]   # per-region output shift = linear_wg_id * n_out
     if cfg.saddr:
         shared += ["BaseDelta"]   # GL2PrefetchBase{tc} - Address{tc} (low 32 bits)
+    if cfg.runtime_cd:
+        shared += ["Ttmp6"]
     if "A" in subtcs:
         shared += ["StrideAI", "StrideAL", "SizeI"]
     if "B" in subtcs:
@@ -948,10 +962,16 @@ def build_kernel(cfg, with_prefetch=False):
             tp["swizzleK"] = inner_k * (WAVESIZE // mi)
             tp["swizzlePadK"] = round(HOST_PAD_K_BYTES / t.bpe)
         comp.init(w, kernel, tp)
-        assert tp["gl2nc"] == tensor_dims(t, cfg)[3], \
-            f"{t.tc}: gl2nc {tp['gl2nc']} != expected {tensor_dims(t, cfg)[3]}"
-        assert tp["gl2nl"] == tensor_gl2nl(t, cfg), \
-            f"{t.tc}: gl2nl {tp['gl2nl']} != expected {tensor_gl2nl(t, cfg)}"
+        if cfg.runtime_cd:
+            assert tp["gl2Shapes"][cfg.cluster]["nc"] == tensor_dims(t, cfg)[3], \
+                f"{t.tc}: gl2nc {tp['gl2Shapes'][cfg.cluster]['nc']} != expected {tensor_dims(t, cfg)[3]}"
+            assert tp["gl2nl"] == runtime_gl2nl(t, cfg), \
+                f"{t.tc}: gl2nl {tp['gl2nl']} != expected {runtime_gl2nl(t, cfg)}"
+        else:
+            assert tp["gl2nc"] == tensor_dims(t, cfg)[3], \
+                f"{t.tc}: gl2nc {tp['gl2nc']} != expected {tensor_dims(t, cfg)[3]}"
+            assert tp["gl2nl"] == tensor_gl2nl(t, cfg), \
+                f"{t.tc}: gl2nl {tp['gl2nl']} != expected {tensor_gl2nl(t, cfg)}"
         n_addr = comp.numAddrVgpr(kernel)
         for i in range(tp["gl2nl"]):
             name = f"GL2PrefetchAddr{t.tc}_{i}"
@@ -1052,6 +1072,12 @@ def build_kernel(cfg, with_prefetch=False):
         prologue.add(TextBlock("  s_and_b32 s%d, 0xFFFF, ttmp7\n" % w.sgprs["WorkGroup1"]))
     if cfg.grid_z > 1:
         prologue.add(TextBlock("  s_lshr_b32 s%d, ttmp7, 16\n" % w.sgprs["WorkGroup2"]))
+    if cfg.runtime_cd:
+        # TTMP6 of a [cx, cy] cluster launch: wg_x | wg_y << 4 | (cx - 1) << 12 | (cy - 1) << 16
+        t6 = w.sgprs["Ttmp6"]
+        prologue.add(TextBlock("  s_lshl_b32 s%d, s%d, 4\n" % (t6, w.sgprs["WorkGroup1"])))
+        prologue.add(TextBlock("  s_or_b32 s%d, s%d, s%d\n" % (t6, t6, w.sgprs["WorkGroup0"])))
+        prologue.add(TextBlock("  s_or_b32 s%d, s%d, 0x%x\n" % (t6, t6, ((cx - 1) << 12) | ((cy - 1) << 16))))
     if cfg.gsu_on:
         # NB: production does not get the group index from z. GSUOn.graWorkGroup
         # launches cy*GSU workgroups along *y* and splits them, WorkGroup1 = wg_y /
@@ -1155,7 +1181,11 @@ def build_kernel(cfg, with_prefetch=False):
     epi.add(TextBlock("  s_wait_storecnt 0x0\n"))
     n_out = region
 
-    inner = "\n".join([str(prologue), str(body), str(epi)])
+    bodyText, epiText = str(body), str(epi)
+    if cfg.runtime_cd:
+        import re
+        bodyText, epiText = (re.sub(r"\bttmp6\b", "s%d" % w.sgprs["Ttmp6"], text) for text in (bodyText, epiText))
+    inner = "\n".join([str(prologue), bodyText, epiText])
 
     set_lines = [".set vgprSerial, 0"]
     set_lines += [".set sgpr%s, %d" % (n, i) for n, i in w.sgprs.items()]

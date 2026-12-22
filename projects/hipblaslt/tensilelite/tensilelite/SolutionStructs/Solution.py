@@ -838,27 +838,38 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
   The kernel reads the launched shape from the hardware workgroup id (TTMP), so
   the non-persistent cluster path and the StaticGrid persistent spatial cluster
   (DataParallel or StreamK, power-of-two shapes picked by the host) can follow it.
-  Other persistent traversals, GL2 prefetch and fused A2A fix the shape at
-  compile time, and a handwritten custom kernel
-  declares one fixed shape with its own launch grid.
+  Other persistent traversals and fused A2A fix the shape at compile time, and a
+  handwritten custom kernel declares one fixed shape with its own launch grid.
+
+  GL2 prefetch takes each workgroup's place in the cluster from TTMP6, which
+  matches WorkGroup0/1 only at GSU 1 and without a space-filling walk.
   """
   if not isRuntimeClusterDim(state["ClusterDim"]):
     return True
   isa = tuple(state["ISA"])
-  constraints = (
+  pt = state["ProblemType"]
+  constraints = [
       (not isCustomKernelConfig(state), "a Tensile-generated kernel (not a custom kernel)"),
       (isaInfoMap[isa].archCaps.get("WorkGroupIdFromTTM", False),
        "an ISA that reports the cluster shape in TTMP (WorkGroupIdFromTTM)"),
       (not isPersistent(state) or persistentSpatialCluster(state),
        "TileProcessingStrategy=None or a StaticGrid persistent spatial cluster"),
-      (state["PrefetchGL2"] == 0, "PrefetchGL2=0"),
-      (state["ProblemType"]["FusedA2A"] == "Disabled", "FusedA2A=Disabled"),
-  )
+      (pt["FusedA2A"] == "Disabled", "FusedA2A=Disabled"),
+  ]
+  if state["PrefetchGL2"] > 0:
+    constraints += [
+        (not isPersistent(state), "TileProcessingStrategy=None with PrefetchGL2"),
+        (state["GlobalSplitU"] == 1, "GlobalSplitU=1 with PrefetchGL2"),
+        (not state["SpaceFillingAlgo"], "SpaceFillingAlgo=[] with PrefetchGL2"),
+    ]
   for supported, requirement in constraints:
     if not supported:
       reject(state, printRejectionReason,
              "Runtime ClusterDim %s requires %s" % (RUNTIME_CLUSTER_DIM, requirement))
       return False
+  if state["PrefetchGL2"] > 0:
+    # A GSU request at launch would move WorkGroup1 off the TTMP6 position.
+    state["InternalSupportParams"]["SupportUserGSU"] = False
   return True
 
 
