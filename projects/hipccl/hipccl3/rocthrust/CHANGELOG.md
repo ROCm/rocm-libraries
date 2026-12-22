@@ -14,6 +14,14 @@ Documentation for rocThrust available at
 
 * `thrust::tuple` and `thrust::pair` are now aliases for `hip::std::tuple` and `hip::std::pair`. `thrust::zip_iterator` now takes a `hip::std::tuple` as its iterator tuple. The old rocThrust 4.4.0 fallbacks have been removed, because libhipcxx 3.4 is now required.
 
+### Fixed
+
+* Use `thrust::` when calling `make_zip_iterator` in `thrust/system/hip/detail/extrema.h` to prevent `error: call to 'make_zip_iterator' is ambiguous`.
+
+### Resolved issues
+
+* Fixed `thrust::copy_if` on value types of 512 bytes or more: it launched its scatter kernel on the NULL stream instead of the execution policy's stream, wrote out of bounds once more than 255 elements were selected, and read out of bounds on empty input.
+
 ## rocThrust 5.1.0 for ROCm 10.3.0
 
 ### Added
@@ -22,9 +30,6 @@ Documentation for rocThrust available at
 * Add `thrust::reduce_into`.
 * Add `thrust::shuffle_iterator`.
 * Add `thrust::transform_n` and `thrust::transform_if_n`.
-
-### Fixed
-* Use `thrust::` when calling `make_zip_iterator` in `thrust/system/hip/detail/extrema.h` to prevent `error: call to 'make_zip_iterator' is ambiguous`.
 
 ### Changed
 
@@ -45,7 +50,6 @@ Documentation for rocThrust available at
 ### Resolved issues
 
 * Fixed `BUILD_TEST`, `BUILD_BENCHMARK`, and `BUILD_EXAMPLE` being set to `OFF` in the CMake cache when rocThrust fetches rocPRIM in the same configure.
-* Fixed `thrust::copy_if` on value types of 512 bytes or more: it launched its scatter kernel on the NULL stream instead of the execution policy's stream, wrote out of bounds once more than 255 elements were selected, and read out of bounds on empty input.
 * Fixed build failures when libhipcxx is not on the include path. The OMP and TBB backends included `<cuda/std/...>` headers directly and `thrust/unique_ptr.h` included `<compare>` unconditionally. They now use the standard library fallback, and `<compare>` is only included for C++20 and later.
 
 ### Known issues
