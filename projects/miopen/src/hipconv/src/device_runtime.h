@@ -22,12 +22,51 @@
 namespace hipconv
 {
 
-// The device `stream` runs on; the null stream runs on the current device.
+// The device `stream` runs on; the null, legacy and per-thread streams run on the current device.
+//
+// hipStreamGetDevice faults on hipStreamLegacy (ROCm 10.3).
 inline int stream_device(hipStream_t stream)
 {
     hipDevice_t device = 0;
-    HIP_CHECK(hipStreamGetDevice(stream, &device));
+    bool special       = stream == nullptr || stream == hipStreamPerThread;
+#ifdef hipStreamLegacy
+    special = special || stream == hipStreamLegacy;
+#endif
+    if(special)
+        HIP_CHECK(hipGetDevice(&device));
+    else
+        HIP_CHECK(hipStreamGetDevice(stream, &device));
     return static_cast<int>(device);
+}
+
+// Runs `query` with `device` current, then restores the calling thread's current device.
+//
+// Throws HipError if hipGetDevice or hipSetDevice fails, after clearing the HIP error so that
+// ConvKernel::launch does not read it as a launch error.
+template <class Query>
+decltype(auto) on_device(int device, Query&& query)
+{
+    const auto fail = [](hipError_t err) {
+        (void)hipGetLastError();
+        hip_check(err, __FILE__, __LINE__);
+    };
+    int previous = 0;
+    if(hipError_t err = hipGetDevice(&previous); err != hipSuccess)
+        fail(err);
+    if(previous == device)
+        return std::forward<Query>(query)();
+    if(hipError_t err = hipSetDevice(device); err != hipSuccess)
+        fail(err);
+    struct Restore
+    {
+        int device;
+        ~Restore()
+        {
+            if(hipSetDevice(device) != hipSuccess)
+                (void)hipGetLastError();
+        }
+    } restore{previous};
+    return std::forward<Query>(query)();
 }
 
 // Whether the HIP runtime has a code object for kernel `func` on `device`, or the error of a HIP
@@ -42,29 +81,25 @@ inline Expected<bool, hipError_t> kernel_loads_on(const void* func, int device)
     if(hipError_t err = hipGetDeviceCount(&count); err != hipSuccess)
     {
         (void)hipGetLastError();
-        return std::move(err);
+        return err;
     }
     if(device < 0 || device >= count)
         return false;
-    int previous = 0;
-    if(hipError_t err = hipGetDevice(&previous); err != hipSuccess)
+    try
     {
-        (void)hipGetLastError();
-        return std::move(err);
+        return on_device(device, [func] {
+            hipFuncAttributes attr{};
+            bool loads = hipFuncGetAttributes(&attr, func) == hipSuccess;
+            if(!loads)
+                (void)hipGetLastError();
+            return Expected<bool, hipError_t>(std::move(loads));
+        });
     }
-    if(previous != device)
-        if(hipError_t err = hipSetDevice(device); err != hipSuccess)
-        {
-            (void)hipGetLastError();
-            return std::move(err);
-        }
-    hipFuncAttributes attr{};
-    bool loads = hipFuncGetAttributes(&attr, func) == hipSuccess;
-    if(!loads)
-        (void)hipGetLastError();
-    if(previous != device)
-        (void)hipSetDevice(previous);
-    return std::move(loads);
+    catch(const HipError& e)
+    {
+        hipError_t err = e.code;
+        return err;
+    }
 }
 
 #ifdef HIPCONV_ENABLE_EXPLICIT_GEMM
@@ -82,15 +117,10 @@ inline hipblasLtHandle_t hipblaslt_handle(int device)
     if(const auto found = handles->find(device); found != handles->end())
         return found->second;
 
-    int previous = 0;
-    HIP_CHECK(hipGetDevice(&previous));
-    HIP_CHECK(hipSetDevice(device));
     hipblasLtHandle_t created{};
-    const hipblasStatus_t status = hipblasLtCreate(&created);
+    const hipblasStatus_t status = on_device(device, [&] { return hipblasLtCreate(&created); });
     if(status == HIPBLAS_STATUS_SUCCESS)
         handles->emplace(device, created);
-    // Restore before throwing, so a failure leaves the caller's device current.
-    HIP_CHECK(hipSetDevice(previous));
     if(status != HIPBLAS_STATUS_SUCCESS)
         throw HipError(hipErrorUnknown,
                        "hipblasLtCreate failed: " + std::to_string(static_cast<int>(status)));
