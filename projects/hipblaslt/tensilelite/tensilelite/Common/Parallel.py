@@ -38,6 +38,13 @@ from .Utilities import printWarning, tqdm
 # many processes per available CPU; a single process never uses more than one per CPU.
 OVERSUBSCRIPTION_FACTOR = 2
 
+# Peak memory per kernel-generation pool process: ~270 MB in a 4-config --build-only run (13.1 GB
+# over 49 processes), ~0.3 GiB RSS on the gfx1250-strict CI host (RSS double-counts shared pages).
+# Override: TENSILE_POOL_PROCESS_PEAK_MIB. POOL_MEMORY_FRACTION: share of the cgroup memory limit
+# that all concurrent workers' pools may use.
+POOL_PROCESS_PEAK_BYTES = 300 * 2**20
+POOL_MEMORY_FRACTION = 0.8
+
 
 def joblibParallelSupportsGenerator():
     import joblib
@@ -88,11 +95,101 @@ def concurrentWorkerCount():
         return 1
 
 
-def poolSizeBudget():
+def _poolProcessPeakBytes():
+    """POOL_PROCESS_PEAK_BYTES, or TENSILE_POOL_PROCESS_PEAK_MIB when it is a positive integer."""
+    try:
+        mib = int(os.environ.get("TENSILE_POOL_PROCESS_PEAK_MIB", ""))
+    except ValueError:
+        return POOL_PROCESS_PEAK_BYTES
+    return mib * 2**20 if mib > 0 else POOL_PROCESS_PEAK_BYTES
+
+
+def _cgroupMemoryLimit(root="/sys/fs/cgroup", selfCgroup="/proc/self/cgroup"):
+    """Smallest memory limit (bytes) from this process's cgroup up to ``root``: v2 ``memory.max``,
+    v1 ``memory.limit_in_bytes`` and ``hierarchical_memory_limit``. A parent's limit binds its
+    children (Slurm, systemd scopes), even when a child sets a larger one. None if no level sets a
+    limit, nothing is readable, or on Windows. ``root``, a container's own cgroup, is checked last.
+    Inside a cgroup namespace, v2 ancestors above the container are invisible."""
+    if os.name == "nt":
+        return None
+    files = []  # leaf first
+    try:
+        with open(selfCgroup) as f:
+            for line in f:
+                hierarchy, _, rest = line.rstrip("\n").partition(":")
+                controllers, _, path = rest.partition(":")
+                if hierarchy == "0" and not controllers:
+                    base, name = root, "memory.max"
+                elif "memory" in controllers.split(","):
+                    base, name = os.path.join(root, "memory"), "memory.limit_in_bytes"
+                else:
+                    continue
+                parts = [p for p in path.split("/") if p]
+                files += [os.path.join(base, *parts[:i], name) for i in range(len(parts), -1, -1)]
+    except OSError:
+        pass
+    files += [
+        os.path.join(root, "memory.max"),
+        os.path.join(root, "memory", "memory.limit_in_bytes"),
+    ]
+    limits = []
+    for path in dict.fromkeys(files):
+        try:
+            with open(path) as f:
+                limits.append(int(f.read().strip()))
+        except (OSError, ValueError):
+            pass  # absent, unreadable, or "max": no limit at this level
+        if path.endswith("memory.limit_in_bytes"):
+            # v1 hides a parent's limit outside the container's view; memory.stat's
+            # hierarchical_memory_limit still reports it.
+            try:
+                with open(os.path.join(os.path.dirname(path), "memory.stat")) as f:
+                    for line in f:
+                        key, _, value = line.partition(" ")
+                        if key == "hierarchical_memory_limit":
+                            limits.append(int(value))
+            except (OSError, ValueError):
+                pass
+    # cgroup v1 reports "no limit" as a value near 2**63.
+    limits = [limit for limit in limits if 0 < limit < 2**62]
+    return min(limits) if limits else None
+
+
+def memoryPoolSizeCap(workers=None):
+    """Pool size per process that keeps the pools of all concurrent workers within
+    POOL_MEMORY_FRACTION of the cgroup memory limit, at POOL_PROCESS_PEAK_BYTES per pool process;
+    None without a limit. The CPU budget cannot see other containers sharing the machine's CPUs,
+    while the memory limit is per container."""
+    limit = _cgroupMemoryLimit()
+    if limit is None:
+        return None
+    workers = concurrentWorkerCount() if workers is None else max(1, workers)
+    perWorker = int(limit * POOL_MEMORY_FRACTION) // workers
+    return max(1, perWorker // _poolProcessPeakBytes())
+
+
+def poolSizeBudget(workers=None):
     """Pool size for one process: OVERSUBSCRIPTION_FACTOR x the available CPUs shared among the
-    concurrent workers, at most the available CPUs, at least 1."""
+    concurrent workers, at most the available CPUs and the memory cap, at least 1. ``workers``
+    overrides PYTEST_XDIST_WORKER_COUNT, which the pytest controller lacks."""
+    workers = concurrentWorkerCount() if workers is None else max(1, workers)
     cpus = availableCPUCount()
-    return max(1, min(cpus, (OVERSUBSCRIPTION_FACTOR * cpus) // concurrentWorkerCount()))
+    budget = max(1, min(cpus, (OVERSUBSCRIPTION_FACTOR * cpus) // workers))
+    memoryCap = memoryPoolSizeCap(workers)
+    return budget if memoryCap is None else min(budget, memoryCap)
+
+
+def describePoolSizeBudget(workers=None):
+    """The pool budget and its inputs, as one log line."""
+    workers = concurrentWorkerCount() if workers is None else max(1, workers)
+    limit = _cgroupMemoryLimit()
+    memory = "none" if limit is None else "%.1f GiB" % (limit / 2**30)
+    return (
+        "TensileLite pool budget: %d processes per worker "
+        "(CPUs %d, workers %d, memory limit %s, %d MiB per process)"
+        % (poolSizeBudget(workers), availableCPUCount(), workers, memory,
+           _poolProcessPeakBytes() // 2**20)
+    )
 
 
 def shutdownWorkerPool():
@@ -301,9 +398,17 @@ def ParallelMapReturnAsGenerator(function, objects, message="", enable=True, mul
             yield result.result()
 
 
+def _lengthOrMaterialise(objects):
+    """The task count when the input can state one without being consumed, else None."""
+    try:
+        return len(objects)
+    except TypeError:
+        return None
+
+
 def ParallelMap2(
     function, objects, message="", enable=True, multiArg=True, return_as="list", procs=None,
-    spawn_worker=False,
+    spawn_worker=False, count=None,
 ):
     """
     Generally equivalent to list(map(function, objects)), possibly executing in parallel.
@@ -323,8 +428,12 @@ def ParallelMap2(
     from .GlobalParameters import globalParameters
 
     threadCount = CPUThreadCount(enable)
-    objects = list(objects)
-    threadCount = min(threadCount, max(len(objects), 1))
+    # Only the COUNT is wanted here; materialising costs 949 bytes per task before one has run.
+    objectCount = count if count is not None else _lengthOrMaterialise(objects)
+    if objectCount is None:
+        objects = list(objects)
+        objectCount = len(objects)
+    threadCount = min(threadCount, max(objectCount, 1))
     if procs is not None and procs > 0:
         threadCount = min(threadCount, procs)
     # One task would stay in this process. A worker handoff needs a new
@@ -334,11 +443,12 @@ def ParallelMap2(
 
     if threadCount <= 1 and globalParameters["ShowProgressBar"]:
         # Provide a progress bar for single-threaded operation.
-        return [function(*args) if multiArg else function(args) for args in tqdm(objects, message)]
+        return [function(*args) if multiArg else function(args)
+                for args in tqdm(objects, message, total=objectCount)]
 
     if message != "":
         message += ": "
-    print("{0}Launching {1} threads for {2} tasks...".format(message, threadCount, len(objects)))
+    print("{0}Launching {1} threads for {2} tasks...".format(message, threadCount, objectCount))
     sys.stdout.flush()
     currentTime = time.time()
 

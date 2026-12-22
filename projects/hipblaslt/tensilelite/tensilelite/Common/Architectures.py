@@ -29,6 +29,7 @@ from pathlib import Path
 from subprocess import run, PIPE, DEVNULL
 from typing import List, Optional, Set, Tuple, Union, NamedTuple, Dict
 
+from .Constants import coVersionMap
 from .Types import IsaVersion
 from .Utilities import print1
 from ..GpuArch import detect_gpu_archs, restore_steppings
@@ -78,6 +79,16 @@ architectureMap = {
     "gfx1250-strict": "gfx1250-strict",
     "gfx1250:xnack-": "gfx1250",
     "gfx1250-strict:xnack-": "gfx1250-strict",
+    # Device ASAN names the mode it needs rather than leaving it to the driver,
+    # so the build asks for these by `-a gfx1250` under a sanitizer, or by `all`.
+    # Needed as entries of their own because splitArchsFromPredicates matches the
+    # spec as written: a bare-name lookup would be enough for Tensile.py, which
+    # checks baseArchName, and the build would still fail later where it is not.
+    "gfx1250:xnack+": "gfx1250",
+    "gfx1250-strict:xnack+": "gfx1250-strict",
+    "gfx1251:xnack+": "gfx1251",
+    "gfx1251": "gfx1251",
+    "gfx1251:xnack-": "gfx1251",
 }
 
 
@@ -231,6 +242,7 @@ SUPPORTED_ISA = [
     IsaVersion(12, 0, 0),
     IsaVersion(12, 0, 1),
     IsaVersion(12, 5, 0),
+    IsaVersion(12, 5, 1),
 ]
 
 # Source-of-truth chip IDs used to generate build predicates.
@@ -628,6 +640,32 @@ def gfxToIsa(name: str) -> Optional[IsaVersion]:
     return IsaVersion(major, minor, step)
 
 
+# The lowest code object version the HIP runtime loads on an ISA. CLR may refuse
+# code object v4 on devices with extended dispatch packets (gfx1250 and its
+# steppings), and takes the version from the amdhsa.version metadata, so the
+# assembler flag and the metadata must both be raised.
+MIN_CODE_OBJECT_VERSION: Dict[IsaVersion, str] = {
+    IsaVersion(12, 5, 0): "5",
+}
+
+
+def codeObjectVersionFor(version: str, arch: Union[str, IsaVersion]) -> str:
+    """The code object version to build ``arch`` with when ``version`` is requested.
+
+    Args:
+        version: The requested version, in any spelling coVersionMap accepts.
+        arch: A gfx name (qualifiers and steppings allowed) or an ISA version.
+
+    Returns:
+        ``version`` unchanged, or the architecture's minimum when it is older.
+    """
+    isa = gfxToIsa(arch) if isinstance(arch, str) else tuple(arch)
+    minimum = MIN_CODE_OBJECT_VERSION.get(isa)
+    if minimum is not None and int(coVersionMap[str(version)]) < int(minimum):
+        return minimum
+    return version
+
+
 def gfxToSwCodename(gfxName: str) -> Optional[str]:
     """Retrieves the common name for a given gfx architecture name.
 
@@ -726,9 +764,12 @@ def _detectArchNames(detectionTool) -> List[str]:
     their target from here, so a strict part built and tuned as base, and the
     only sign was the arch in the artifact path.
     """
-    return restore_steppings(_fromEnumerator(detectionTool)) or _supportedArchNames(
-        detect_gpu_archs()
-    )
+    tools = detectionTool if isinstance(detectionTool, (list, tuple)) else (detectionTool,)
+    for tool in tools:
+        archs = restore_steppings(_fromEnumerator(tool))
+        if archs:
+            return archs
+    return _supportedArchNames(detect_gpu_archs())
 
 
 def _fromEnumerator(detectionTool) -> List[str]:
@@ -793,7 +834,7 @@ def _detectGlobalCurrentISA(detectionTool, deviceId: int):
     return gfxToIsa(arch) if isinstance(arch, str) else arch
 
 
-def detectGlobalCurrentArch(deviceId: int, enumerator: str) -> str:
+def detectGlobalCurrentArch(deviceId: int, enumerator: str | tuple[str, ...]) -> str:
     """The architecture name of a given device.
 
     Prefer this over ``detectGlobalCurrentISA`` wherever the answer names an
@@ -813,7 +854,7 @@ def detectGlobalCurrentArch(deviceId: int, enumerator: str) -> str:
     return result
 
 
-def detectGlobalCurrentISA(deviceId: int, enumerator: str):
+def detectGlobalCurrentISA(deviceId: int, enumerator: str | tuple[str, ...]):
     """Returns the ISA version for a given device.
 
     The ISA tuple (X, Y, Z) of the architecture ``detectGlobalCurrentArch``
@@ -837,11 +878,12 @@ def detectHostGfxArchs() -> List[str]:
     """Enumerate the supported GPU architectures physically present on this host.
 
     Asks the same sources in the same order as per-device detection -- the
-    toolchain's enumerator, then amdgpu-arch and rocminfo -- and de-duplicates the
-    answer, which per-device detection must not. Names keep the spelling the tool
-    reported, stripped of target features (``:xnack±``) and checked against the
-    known architectures, so CPU agents (``gfx000``) and unsupported devices are
-    dropped.
+    toolchain's enumerators in fallback order (``offload-arch`` followed by
+    compatibility fallbacks), then amdgpu-arch and rocminfo -- and de-duplicates
+    the answer, which per-device detection must not. Names keep the spelling the
+    tool reported, stripped of target features (``:xnack±``) and checked against
+    the known architectures, so CPU agents (``gfx000``) and unsupported devices
+    are dropped.
 
     The name is not rebuilt from the ISA: gfx1250 and gfx1250-strict share
     (12,5,0), so a round trip through it would report gfx1250 for either and tell
@@ -857,9 +899,12 @@ def detectHostGfxArchs() -> List[str]:
     # Nothing here is worth failing a benchmark-capability question over, so any
     # failure reaching this point is answered the documented way.
     try:
-        from ..Toolchain.Validators import ToolchainDefaults, validateToolchain
+        from ..Toolchain.Validators import deviceEnumeratorCandidates
 
-        archs = _fromEnumerator(validateToolchain(ToolchainDefaults.DEVICE_ENUMERATOR))
+        archs = next(
+            (found for found in map(_fromEnumerator, deviceEnumeratorCandidates()) if found),
+            [],
+        )
     except Exception:
         archs = []
 

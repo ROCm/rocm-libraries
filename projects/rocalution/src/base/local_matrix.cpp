@@ -107,7 +107,40 @@ namespace rocalution
     {
         log_debug(this, "LocalMatrix::Clear()", "");
 
+        this->CancelAsync_();
+
         this->matrix_->Clear();
+    }
+
+    template <typename ValueType>
+    void LocalMatrix<ValueType>::CancelAsync_(void)
+    {
+        if(this->asyncf_ == false)
+        {
+            return;
+        }
+
+        // The transfer still reads or writes the data
+        _rocalution_sync();
+
+        // The destructor frees only the current object
+        if((this->matrix_accel_ != NULL) && (this->matrix_host_ != NULL))
+        {
+            if(this->matrix_ == this->matrix_host_)
+            {
+                delete this->matrix_accel_;
+                this->matrix_accel_ = NULL;
+            }
+            else
+            {
+                delete this->matrix_host_;
+                this->matrix_host_ = NULL;
+            }
+
+            LOG_VERBOSE_INFO(4, "*** info: LocalMatrix::Move*Async() transfer (cancelled)");
+        }
+
+        this->asyncf_ = false;
     }
 
     template <typename ValueType>
@@ -248,7 +281,6 @@ namespace rocalution
 
             Rocalution_Backend_Descriptor backend       = this->local_backend_;
             unsigned int                  matrix_format = this->GetFormat();
-            int                           blockdim      = this->GetBlockDimension();
 
             // init host matrix
             if(this->matrix_ == this->matrix_host_)
@@ -860,10 +892,10 @@ namespace rocalution
         if(this->GetFormat() != BCSR)
         {
             assert(blockdim > 1);
-        }
 
-        //  this->MoveToHost();
-        this->ConvertToBCSR(blockdim);
+            //  this->MoveToHost();
+            this->ConvertToBCSR(blockdim);
+        }
 
         this->matrix_->LeaveDataPtrBCSR(row_offset, col, val, blockdim);
     }
@@ -1506,7 +1538,9 @@ namespace rocalution
         case rocsparseio_format_sparse_gebsx:
         {
             LOG_INFO("ReadFileRSIO: filename=" << filename << "; format=BCSR");
-            this->ConvertToBCSR(blockdim);
+
+            // Any valid block dimension, the file sets it
+            this->ConvertToBCSR(2);
             break;
         }
         case rocsparseio_format_sparse_coo:
@@ -2112,11 +2146,19 @@ namespace rocalution
                || (matrix_format == BCSR) || (matrix_format == COO) || (matrix_format == DIA)
                || (matrix_format == ELL) || (matrix_format == HYB));
 
+        if((matrix_format == BCSR) && (blockdim <= 1) && (this->GetFormat() == BCSR))
+        {
+            blockdim = this->GetBlockDimension();
+        }
+
+        assert((matrix_format != BCSR) || (blockdim > 1));
+
         LOG_VERBOSE_INFO(5,
                          "Converting " << _matrix_format_names[matrix_format] << " <- "
                                        << _matrix_format_names[this->GetFormat()]);
 
-        if(this->GetFormat() != matrix_format)
+        if(this->GetFormat() != matrix_format
+           || (matrix_format == BCSR && this->GetBlockDimension() != blockdim))
         {
             if((this->GetFormat() != CSR) && (matrix_format != CSR))
             {
@@ -5138,10 +5180,12 @@ namespace rocalution
         if(err == false)
         {
             LocalMatrix<ValueType> mat_host;
-            mat_host.ConvertTo(mat.GetFormat(), this->GetBlockDimension());
+            mat_host.ConvertTo(mat.GetFormat(), mat.GetBlockDimension());
             mat_host.CopyFrom(mat);
 
             this->MoveToHost();
+
+            int blockdim = this->GetBlockDimension();
 
             this->ConvertToCSR();
             mat_host.ConvertToCSR();
@@ -5158,7 +5202,7 @@ namespace rocalution
                 LOG_VERBOSE_INFO(
                     2, "*** warning: LocalMatrix::MatrixAdd() is performed in CSR format");
 
-                this->ConvertTo(mat.GetFormat(), this->GetBlockDimension());
+                this->ConvertTo(mat.GetFormat(), blockdim);
             }
 
             if(mat.is_accel_() == true)
@@ -6450,7 +6494,7 @@ namespace rocalution
                 LocalMatrix<ValueType> mat_host;
                 LocalVector<int>       conn_host;
 
-                mat_host.ConvertTo(this->GetFormat());
+                mat_host.ConvertTo(this->GetFormat(), this->GetBlockDimension());
                 mat_host.CopyFrom(*this);
                 conn_host.CopyFrom(connections);
 
@@ -7222,7 +7266,7 @@ namespace rocalution
             if(err == false)
             {
                 LocalMatrix<ValueType> mat_host;
-                mat_host.ConvertTo(this->GetFormat());
+                mat_host.ConvertTo(this->GetFormat(), this->GetBlockDimension());
                 mat_host.CopyFrom(*this);
 
                 // Move to host
@@ -7306,6 +7350,7 @@ namespace rocalution
             // S_ij = { 1   if i != j and -a_ij > eps * max(-a_ik) for k != i }
             //        { 0   otherwise                                         }
             //
+            // where row i is scaled by -1 first if its diagonal is negative.
             // This means, S_ij is 1, only if i strongly depends on j.
             // S has been extended to also work with matrices that do not have
             // fully non-positive off-diagonal entries.

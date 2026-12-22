@@ -28,6 +28,7 @@
 
 // clang-format off
 // Include order needs to be preserved
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -41,6 +42,7 @@
 #include <hiptensor/hiptensor.h>
 #include <hiptensor/hiptensor_types.h>
 
+#include "../backends/common/backend.hpp"
 #include "hip_device.hpp"
 #include "plan_cache.hpp"
 
@@ -60,9 +62,11 @@ struct hiptensorOperationDescriptor
     hiptensorDataType_t mScalarType;
     float               mFlops;
     float               mMovedBytes;
-    uint32_t            mPaddingLeft;
-    uint32_t            mPaddingRighT;
-    void*               mPaddingValue;
+    //! One entry per mode of the output tensor.
+    std::vector<uint32_t> mPaddingLeft;
+    std::vector<uint32_t> mPaddingRight;
+    //! One element of the output tensor's data type.
+    std::vector<uint8_t> mPaddingValue;
 
     hiptensorOperationType_t    mOperationType;
     int32_t                     mContractionOpId;
@@ -131,10 +135,31 @@ struct hiptensorPlan
     std::unique_ptr<hiptensorTensorDescriptor>    mOwnedDescE;
     std::unique_ptr<hiptensorOperationDescriptor> mOwnedOpDesc;
     std::unique_ptr<hiptensorPlanPreference>      mOwnedPref;
+
+    // The backend that serves the plan and its prepared program, set at plan creation.
+    // Declared last so it is released before the descriptors it was prepared from.
+    std::unique_ptr<hiptensor::backend::PlanBackendState> mBackend;
 };
 
 struct hiptensorPlanPreference
 {
+    hiptensorPlanPreference() = default;
+
+    // Each plan owns a copy of the preference it was created from.
+    hiptensorPlanPreference(hiptensorPlanPreference const& other)
+        : mAutotuneMode(other.mAutotuneMode)
+        , mCacheMode(other.mCacheMode)
+        , mIncrementalCount(other.mIncrementalCount)
+        , mKernelRank(other.mKernelRank)
+        , mJit(other.mJit)
+        , mSelectionAlgorithm(other.mSelectionAlgorithm)
+        , mCandidates(other.mCandidates)
+        , mSolution(other.mSolution.load())
+    {
+    }
+
+    hiptensorPlanPreference& operator=(hiptensorPlanPreference const&) = delete;
+
     hiptensorAutotuneMode_t mAutotuneMode;
     hiptensorCacheMode_t    mCacheMode;
     int32_t                 mIncrementalCount;
@@ -144,7 +169,9 @@ struct hiptensorPlanPreference
     hiptensorAlgo_t mSelectionAlgorithm;
     //! A vector of the solver candidates
     std::vector<void*> mCandidates;
-    void*              mSolution;
+    //! The selected solution. Atomic because execution (and plan cache autotuning)
+    //! may update it while other threads execute the same plan.
+    std::atomic<void*> mSolution{nullptr};
 };
 
 //! @brief Structure representing a tensor descriptor
@@ -231,11 +258,20 @@ namespace hiptensor
     template <typename T>
     T readVal(void const* value, hiptensorComputeDescriptor_t id);
 
-    void writeVal(void const* addr, hiptensorComputeDescriptor_t id, ScalarData value);
+    void writeVal(void* addr, hiptensorComputeDescriptor_t id, ScalarData value);
 
     std::string computeTypeToString(hiptensorComputeDescriptor_t computeType);
     std::string hipTypeToString(hiptensorDataType_t hipType);
     std::string opTypeToString(hiptensorOperator_t opType);
+
+    // True for the operators that apply to a single element (HIPTENSOR_OP_IDENTITY to
+    // HIPTENSOR_OP_FLOOR), false for the binary operators and any other value.
+    bool isUnaryOperator(hiptensorOperator_t op);
+
+    // True for the operators that combine two elements (HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL,
+    // HIPTENSOR_OP_MAX and HIPTENSOR_OP_MIN), false for any other value.
+    bool isBinaryOperator(hiptensorOperator_t op);
+
     std::string algoTypeToString(hiptensorAlgo_t algoType);
     std::string logLevelToString(hiptensorLogLevel_t);
     std::string workSizePrefToString(hiptensorWorksizePreference_t workSize);

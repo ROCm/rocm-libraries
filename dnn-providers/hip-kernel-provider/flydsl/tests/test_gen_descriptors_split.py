@@ -28,6 +28,7 @@ from generators import _manifest  # noqa: E402
 from generators._instances import instances_for  # noqa: E402
 from generators._ops import OP_KERNEL_DIRS  # noqa: E402
 from hkp_pack.generic_targets import DEFAULT_TABLE_PATH, GenericTargets  # noqa: E402
+from hkp_pack.agreement import complete_metadata, validate_consumer  # noqa: E402
 
 ARCH = "gfx950"
 SLOT_OPS = ("sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq")
@@ -40,6 +41,13 @@ FORBIDDEN_UED_MEMBERS = (
     "knobs",
     "predict_applicable_kernels",
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # These rows are synthetic, so their fields give engine ids no installed model was
+    # trained against: the models in the real tree must stay out of reach.
+    monkeypatch.setattr(gd, "CONTENT_DIR", tmp_path)
 
 
 def _entry(
@@ -124,13 +132,14 @@ def _rows() -> list[gd.KernelEntry]:
     return rows
 
 
-def _split(rows: list[gd.KernelEntry] | None = None) -> dict:
-    return gd.build_documents(_rows() if rows is None else rows, ARCH)
+def _split(
+    rows: list[gd.KernelEntry] | None = None, content_dir: Path | None = None
+) -> dict:
+    return gd.build_documents(_rows() if rows is None else rows, ARCH, content_dir)
 
 
 def _ued(folders: dict) -> dict:
-    (document,) = folders[Path("sdpa_bwd_split")].values()
-    return document
+    return folders[Path("sdpa_bwd_split")]["flydsl_sdpa_bwd_split.ued.json"]
 
 
 def _kdp(folders: dict, op: str) -> dict:
@@ -191,18 +200,68 @@ def test_the_engine_is_one_ued_and_each_slot_is_its_op() -> None:
 def test_the_ued_is_slotted_1_1_and_carries_no_engine_wide_selection() -> None:
     ued = _ued(_split())
     assert ued["version"] == "1.1"
-    assert ued["sdk_version"] == "1.4.0"
+    assert ued["sdk_version"] == "1.7.0"
     assert ued["shared_workspace"] == "ws.bytes"
     assert ued["graph_match"] == {
         "native": "hipkernel.flydsl_sdpa_bwd_split.graph_match"
     }
     for member in FORBIDDEN_UED_MEMBERS:
         assert member not in ued
-    # A slotted engine's plans cannot be saved, so the serialization note is not authored;
-    # graph capture is its only note.
+    # The runtime computes the serialization note, so it is not authored; graph capture is
+    # the only authored note.
     assert ued["behavior_notes"] == ["supports_graph_capture"]
     # No ranker at all: the runtime orders a slot by priority, then id.
     assert not any("sort_kernel_catalog" in slot for slot in ued["slots"])
+
+
+def _install_estimate(content_dir: Path, role: str, arch: str, model_id: str) -> None:
+    ued_id = gd.split_ued_id(
+        {
+            op: gd._fields_for_op([r for r in _rows() if r.op == op], ARCH)
+            for op in SLOT_OPS
+        }
+    )
+    folder = (
+        content_dir / "sdpa_bwd_split" / "heuristics" / ued_id / role / arch / "tflops"
+    )
+    folder.mkdir(parents=True)
+    (folder / "heuristic.uhd.json").write_text(
+        json.dumps(
+            {
+                "id": model_id,
+                "score": {"metric": "tflops"},
+                "trained_against": {"ued": {"id": ued_id}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_the_engine_estimate_is_engine_level_and_binds_installed_models(
+    tmp_path: Path,
+) -> None:
+    # Every engine carries the estimate's `default` slot; a trained whole-program model
+    # installed for an arch binds under that arch beside it (RFC 0021: engine-level), as the
+    # list `uhd_gen promote` writes for a key a trained model is bound under.
+    folders = _split(content_dir=tmp_path)
+    docs = folders[Path("sdpa_bwd_split")]
+    estimate = docs["flydsl_sdpa_bwd_split_engine_estimate.uhd.json"]
+    assert estimate["score"] == {"metric": "tflops"}
+    assert _ued(folders)["predict_engine"] == {"default": estimate["id"]}
+
+    _install_estimate(tmp_path, "predict_engine", "gfx950", "model-950")
+    ued = _ued(_split(content_dir=tmp_path))
+    assert ued["predict_engine"] == {
+        "default": estimate["id"],
+        "gfx950": ["model-950"],
+    }
+    assert not any("sort_kernel_catalog" in slot for slot in ued["slots"])
+
+
+def test_an_engine_wide_ranker_is_refused_on_the_split_engine(tmp_path: Path) -> None:
+    _install_estimate(tmp_path, "sort_kernel_catalog", "gfx950", "ranker-950")
+    with pytest.raises(gd.HkpPackError, match="ranks per slot"):
+        _split(content_dir=tmp_path)
 
 
 def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
@@ -212,8 +271,8 @@ def test_a_slots_knobs_are_its_own_tuning_fields() -> None:
     # and every slot's schedule fields are knobs.
     assert by_slot == {
         "prep": ["head_dim", "block_m", "waves_per_eu", "vec_tail"],
-        "dkdv": ["head_dim", "block_m", "waves_per_eu"],
-        "dq": ["head_dim", "block_m", "waves_per_eu"],
+        "dkdv": ["head_dim", "block_m", "waves_per_eu", "bwd_policy", "split_q"],
+        "dq": ["head_dim", "block_m", "waves_per_eu", "bwd_policy", "split_kv"],
     }
     for op, slot in zip(SLOT_OPS, SLOTS):
         fields = [
@@ -362,6 +421,85 @@ def test_check_covers_the_descriptor_only_ued_folder(tmp_path: Path) -> None:
     assert any(
         "stale.ued.json: names no object" in p for p in gd._check(tmp_path, folders)
     )
+
+
+def _restored_default_contracts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict:
+    """Restored legacy KDPs beside a shared KMD with a newly added default."""
+    for op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq"):
+        monkeypatch.setitem(gd.KMD_DEFAULTS, op, {"block_threads": 256})
+    folders = _split()
+    gd._write(tmp_path, folders)
+    for op in ("sdpa_bwd_dkdv", "sdpa_bwd_dq"):
+        for name, expected in folders[Path(op) / ARCH].items():
+            if not name.endswith(".kdp.json"):
+                continue
+            restored = json.loads(gd._serialize(expected))
+            (consumer,) = restored["provenance"]["specialization_contract"]["consumers"]
+            consumer["matcher_only_fields"].remove("block_threads")
+            (tmp_path / op / ARCH / name).write_text(
+                gd._serialize(restored), encoding="utf-8"
+            )
+    return folders
+
+
+def test_restored_packs_migrate_shared_defaults_without_changing_kernel_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folders = _restored_default_contracts(tmp_path, monkeypatch)
+    op = "sdpa_bwd_dkdv"
+    path = tmp_path / op / ARCH / f"flydsl_{op}.kdp.json"
+    restored = json.loads(path.read_text(encoding="utf-8"))
+    kmd = folders[Path(op)][f"flydsl_{op}.kmd.json"]
+    (old_consumer,) = restored["provenance"]["specialization_contract"]["consumers"]
+    with pytest.raises(gd.HkpPackError, match="exhaustively partition"):
+        validate_consumer(old_consumer, kmd)
+
+    gd._refresh_default_contracts(tmp_path, folders)
+    migrated = json.loads(path.read_text(encoding="utf-8"))
+    (consumer,) = migrated["provenance"]["specialization_contract"]["consumers"]
+    validate_consumer(consumer, kmd)
+    assert migrated["kernelDescriptors"] == restored["kernelDescriptors"]
+    assert all(
+        complete_metadata(kernel["metadata"], kmd)["block_threads"] == 256
+        for kernel in migrated["kernelDescriptors"]
+    )
+    assert gd._check(tmp_path, folders) == []
+
+
+@pytest.mark.parametrize(
+    "drift", ["metadata", "metadata_type", "mandatory_field", "binding", "missing"]
+)
+def test_default_contract_migration_refuses_other_drift_before_any_write(
+    tmp_path: Path,
+    drift: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folders = _restored_default_contracts(tmp_path, monkeypatch)
+    op = (
+        "sdpa_bwd_dq"  # Sorted after dkdv: its refusal must not partially migrate dkdv.
+    )
+    path = tmp_path / op / ARCH / f"flydsl_{op}.kdp.json"
+    restored = json.loads(path.read_text(encoding="utf-8"))
+    (consumer,) = restored["provenance"]["specialization_contract"]["consumers"]
+    if drift == "metadata":
+        restored["kernelDescriptors"][0]["metadata"]["head_dim"] = 128
+    elif drift == "metadata_type":
+        restored["kernelDescriptors"][0]["metadata"]["head_dim"] = 64.0
+    elif drift == "mandatory_field":
+        consumer["matcher_only_fields"].remove("dtype")
+    elif drift == "binding":
+        consumer["bindings"] = {"dtype": {"field": "dtype"}}
+    if drift == "missing":
+        path.unlink()
+    else:
+        path.write_text(gd._serialize(restored), encoding="utf-8")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.json")}
+    with pytest.raises(gd.HkpPackError, match="drift|migration|missing"):
+        gd._refresh_default_contracts(tmp_path, folders)
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*.json")} == before
 
 
 # ---------------------------------------------------------------------------
@@ -855,7 +993,15 @@ def test_a_u2_dispatch_name_is_the_slot_then_u2_and_no_two_ops_share_a_pack_file
         if op in SLOT_OPS
         for stem in packs.values()
     ]
-    assert sorted(files) == ["dq_u2.kdp.json", "reduce.kdp.json", "u2.kdp.json"]
+    assert sorted(files) == [
+        "c2.kdp.json",
+        "dkdv_split_q.kdp.json",
+        "dq_split_kv.kdp.json",
+        "dq_u2.kdp.json",
+        "reduce.kdp.json",
+        "sink.kdp.json",
+        "u2.kdp.json",
+    ]
     folders = _split()
     for op, slot in (("sdpa_bwd_dq", "dq"), ("sdpa_bwd_dkdv", "dkdv")):
         udd = folders[Path(op)][f"flydsl_{op}_u2.udd.json"]

@@ -29,7 +29,7 @@
 #elif defined(_CCCL_IMPLICIT_SYSTEM_HEADER_MSVC)
 #  pragma system_header
 #endif // no system header
-#include <cstdint>
+#include _THRUST_STD_INCLUDE(cstdint)
 
 // RNGs
 #include <thrust/random/discard_block_engine.h>
@@ -58,7 +58,6 @@ THRUST_NAMESPACE_BEGIN
  */
 namespace random
 {
-
 /*! \addtogroup predefined_random Random Number Engines with Predefined Parameters
  *  \ingroup random
  *  \{
@@ -105,7 +104,6 @@ using default_random_engine = minstd_rand;
 
 /*! \} // end predefined_random
  */
-
 } // namespace random
 
 /*! \} // end random

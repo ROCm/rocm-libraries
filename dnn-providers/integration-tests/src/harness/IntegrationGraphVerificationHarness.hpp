@@ -67,7 +67,7 @@ inline void checkEngineSupportOrSkip(hipdnn_frontend::graph::Graph& graph,
                                      const std::string& testCaseLayout = "")
 {
     std::vector<int64_t> engineIds;
-    auto status = graph.get_ranked_engine_ids(engineIds);
+    const auto status = graph.get_ranked_engine_ids(engineIds);
 
     // Record support information for the support matrix output
     if(SupportMatrixCollector::get().isEnabled())
@@ -301,8 +301,11 @@ protected:
 
                 // One shared decision site for both harnesses: it picks the check and
                 // logs the one it picked.
-                const auto tolerance
-                    = gradingForTensor(testName, label, absoluteTolerance, relativeTolerance);
+                const auto tolerance = gradingForTensor(testName,
+                                                        label,
+                                                        TestConfig::get().testSettings(),
+                                                        absoluteTolerance,
+                                                        relativeTolerance);
 
                 auto selection = bundle::makeValidator(sdkDataType, label, tolerance, site);
                 auto [it, inserted] = _tensorValidationMap.insert(
@@ -613,7 +616,8 @@ public:
             auto& executor = type == ReferenceExecutorType::GPU ? _gpu : _cpu;
             if(executor == nullptr)
             {
-                executor = ReferenceGraphExecutorFactory::create(type);
+                executor = ReferenceGraphExecutorFactory::create(
+                    type, TestConfig::get().getReferenceComputePolicy());
             }
             return *executor;
         }

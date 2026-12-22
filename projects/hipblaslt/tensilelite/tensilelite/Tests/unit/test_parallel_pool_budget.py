@@ -23,6 +23,8 @@ def host(monkeypatch):
     """Sets the mocked host: affinity CPUs, loky cpu_count, environment and CpuThreads."""
     monkeypatch.delenv("KUBE_CPU_REQUEST", raising=False)
     monkeypatch.delenv("PYTEST_XDIST_WORKER_COUNT", raising=False)
+    # No cgroup memory limit: the runner's own limit must not shrink the CPU budget under test.
+    monkeypatch.setattr(P, "_cgroupMemoryLimit", lambda: None)
     monkeypatch.setitem(globalParameters, "CpuThreads", -1)
 
     def setHost(affinity, loky=None, kube=None, workers=None, cpuThreads=-1):
@@ -157,7 +159,6 @@ def test_parallel_map2_takes_procs_up_to_the_budget(
     host, poolSizes, capsys, affinity, workers, cpuThreads, procs, expected
 ):
     host(affinity, workers=workers, cpuThreads=cpuThreads)
-    # At least as many tasks as the largest pool: ParallelMap2 never starts more workers than tasks.
     tasks = [1] * 64
     assert P.ParallelMap2(abs, tasks, multiArg=False, procs=procs) == [None] * len(tasks)
     assert poolSizes == [expected]
@@ -168,3 +169,10 @@ def test_parallel_map2_disabled_ignores_procs(host, poolSizes):
     host(64)
     P.ParallelMap2(abs, [1, 2], multiArg=False, enable=False, procs=4)
     assert poolSizes == [1]
+
+
+def test_explicit_procs_alone_does_not_fix_the_pool_size(host, poolSizes):
+    host(8)
+    for count in (2, 20, 3):
+        P.ParallelMap2(abs, range(count), multiArg=False, procs=6)
+    assert poolSizes == [2, 6, 3]

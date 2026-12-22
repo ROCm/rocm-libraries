@@ -31,13 +31,16 @@
 #include <cassert>
 #include <chrono>
 #include <filesystem>
+#include <iostream>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include <Tensile/Debug.hpp>
 #include <Tensile/ReadMostlyMap.hpp>
+#include <Tensile/SingleSolutionLibrary.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
 #include <Tensile/SolutionLibrary.hpp>
 #include <Tensile/Tensile.hpp>
@@ -119,6 +122,35 @@ namespace TensileLite
     }
 
     /**
+ * Like resolveContextSolution, but wraps the result in a
+ * SingleSolutionLibrary — the lazy (blobCache) or eager (solution map)
+ * form as appropriate.  Returns nullptr when the context is missing or
+ * the index is not found; the caller decides the error message.
+ */
+    template <typename MyProblem, typename MySolution>
+    std::shared_ptr<SingleSolutionLibrary<MyProblem, MySolution>>
+        resolveSSLibrary(LibraryIOContext<MySolution>* ctx, int index)
+    {
+        using SSLib = SingleSolutionLibrary<MyProblem, MySolution>;
+
+        if(ctx == nullptr || (ctx->solutions == nullptr && ctx->blobCache == nullptr))
+            return nullptr;
+
+        if(ctx->blobCache)
+        {
+            if(!ctx->blobCache->contains(index))
+                return nullptr;
+            return std::make_shared<SSLib>(index, ctx->blobCache);
+        }
+
+        auto iter = ctx->solutions->find(index);
+        if(iter == ctx->solutions->end())
+            return nullptr;
+
+        return std::make_shared<SSLib>(iter->second);
+    }
+
+    /**
  * \ingroup SolutionLibrary
  *
  * Root level library object. Contains all individual solutions in a map
@@ -151,9 +183,22 @@ namespace TensileLite
                     type(), " (", count, " solutions, next level: ", library->type(), ")");
         }
 
+        /// NotPresent: no UID map file, as in an older or UID-free library.
+        /// Failed: the file exists but could not be read or decoded.
+        enum class UidMappingStatus
+        {
+            NotPresent,
+            Loaded,
+            Failed
+        };
+
         std::string                   libraryDirectory;
         std::string                   suffix;
         std::map<int, std::string>    libraryMapping;
+        std::string                     uidMappingPath;
+        mutable std::once_flag          uidMappingLoad;
+        mutable std::map<uint64_t, int> uidIndexMapping;
+        mutable UidMappingStatus        uidMappingState = UidMappingStatus::NotPresent;
         mutable std::set<std::string> loadedFiles;
 
         mutable std::map<std::string, std::shared_ptr<SolutionLibrary<MyProblem, MySolution>>>
@@ -228,7 +273,42 @@ namespace TensileLite
                 std::cout << "No library mapping found at " << path.string() << std::endl;
                 return false;
             }
+
+            fs::path uidPath = fs::path(libraryDirectory)
+                               / ("TensileLiteLibrary_lazy_" + arch + "_UidMapping.dat");
+            uidMappingPath = uidPath.string();
             return true;
+        }
+
+        /// Only UID lookups use this map, and it has one entry per solution, so
+        /// it is read on the first lookup instead of during library setup.
+        std::map<uint64_t, int> const& uidMapping() const
+        {
+            std::call_once(uidMappingLoad, [this] {
+                std::error_code ec;
+                if(uidMappingPath.empty()
+                   || (!fs::exists(uidMappingPath, ec)
+                       && !fs::exists(uidMappingPath + ".zlib", ec)))
+                    return;
+                // TensileCreateLibrary writes no file rather than an empty map.
+                uidIndexMapping = LoadUidMapping(uidMappingPath);
+                if(uidIndexMapping.empty())
+                {
+                    uidMappingState = UidMappingStatus::Failed;
+                    std::cerr << "Failed to load SolutionUID mapping from " << uidMappingPath
+                              << std::endl;
+                }
+                else
+                    uidMappingState = UidMappingStatus::Loaded;
+            });
+            return uidIndexMapping;
+        }
+
+        /// Loads the UID map on first use, like uidMapping().
+        UidMappingStatus uidMappingStatus() const
+        {
+            uidMapping();
+            return uidMappingState;
         }
 
         void loadLibrary(const int index) const
@@ -552,6 +632,55 @@ namespace TensileLite
                                                       solution->problemType.gateResidualDataTypeWhiteList);
                 solution->ensureRequiredHostWorkspaceSize(problem, hardware);
             }
+            return solution;
+        }
+
+        /// Finds a solution by SolutionUID: a registered local kernel that kept
+        /// its UID (see LocalKernelLibrary::addSolutions), on the processor it
+        /// is pinned to, or else a shipped solution, through this arch's UID
+        /// map. JIT kernels are in neither, so they are never returned. Returns
+        /// null when the UID is unknown and when the map is absent or failed to
+        /// load; uidMappingStatus() tells those apart. A failed load is not
+        /// retried for the life of the process. A map entry whose solution
+        /// stores another UID, as in a map left from another build, is treated
+        /// as unknown, so it never runs another kernel.
+        std::shared_ptr<MySolution> getSolutionByUid(MyProblem const& problem,
+                                                     Hardware const&  hardware,
+                                                     uint64_t         uid) const
+        {
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            if(const int local = localLibrary ? localLibrary->indexOfUid(uid) : -1; local >= 0)
+                return getSolutionByIndex(problem, hardware, local);
+#endif
+            auto const& mapping = uidMapping();
+            auto        it      = mapping.find(uid);
+            if(it == mapping.end())
+                return {};
+            return solutionWithUid(getSolutionByIndex(problem, hardware, it->second), uid);
+        }
+
+        /// As above, for a caller without a problem, like
+        /// getSolutionByIndex(hardware, index).
+        std::shared_ptr<MySolution> getSolutionByUid(Hardware const& hardware,
+                                                     uint64_t        uid) const
+        {
+#ifdef TENSILELITE_ENABLE_LOCAL_KERNELS
+            if(const int local = localLibrary ? localLibrary->indexOfUid(uid) : -1; local >= 0)
+                return getSolutionByIndex(hardware, local);
+#endif
+            auto const& mapping = uidMapping();
+            auto        it      = mapping.find(uid);
+            if(it == mapping.end())
+                return {};
+            return solutionWithUid(getSolutionByIndex(hardware, it->second), uid);
+        }
+
+        /// The solution the UID map found for `uid`, or null when it stores another UID.
+        static std::shared_ptr<MySolution> solutionWithUid(std::shared_ptr<MySolution> solution,
+                                                           uint64_t                    uid)
+        {
+            if(solution && solution->solutionUid != uid)
+                return {};
             return solution;
         }
 

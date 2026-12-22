@@ -68,6 +68,7 @@ class ORIGAMI_EXPORT hardware_t {
     gfx1152,
     gfx1153,
     gfx1250,
+    gfx1251,
     Count
   };
 
@@ -92,6 +93,7 @@ class ORIGAMI_EXPORT hardware_t {
     if (str == "gfx1152") return architecture_t::gfx1152;
     if (str == "gfx1153") return architecture_t::gfx1153;
     if (str == "gfx1250") return architecture_t::gfx1250;
+    if (str == "gfx1251") return architecture_t::gfx1251;
     return architecture_t::Count;
   }
 
@@ -117,6 +119,7 @@ class ORIGAMI_EXPORT hardware_t {
       case architecture_t::gfx1152: return "gfx1152";
       case architecture_t::gfx1153: return "gfx1153";
       case architecture_t::gfx1250: return "gfx1250";
+      case architecture_t::gfx1251: return "gfx1251";
       default: return "unknown";
     }
   }
@@ -168,6 +171,15 @@ class ORIGAMI_EXPORT hardware_t {
   static constexpr size_t get_simds_per_cu(architecture_t arch) noexcept {
     return get_arch_constants(arch).simds_per_cu;
   }
+
+  /**
+   * @brief SIMDs whose workgroups a kernel's CUOccupancy counts.
+   *
+   * TensileLite's occupancy (and hipModuleOccupancyMaxActiveBlocksPerMultiprocessor) is per
+   * CU on CDNA and per WGP on RDNA: 4 SIMDs and one LDS pool either way.  N_CU counts
+   * physical CUs, and an RDNA WGP is two of them (simds_per_cu() is 2 there).
+   */
+  static constexpr size_t OCCUPANCY_SIMDS = 4;
 
   /**
    * @brief SIMD units per Compute Unit for this hardware instance's architecture.
@@ -275,6 +287,52 @@ class ORIGAMI_EXPORT hardware_t {
   }
 
   /**
+   * @brief Whether a gfx1250 device with @p n_cu WGPs is the 6-XCD part: 192 WGPs, or 96 in a
+   *        DPX partition.  No 8-XCD partition has these counts; 64 and 32 WGPs are ambiguous
+   *        and keep the 8-XCD row.
+   */
+  static constexpr bool gfx1250_wgps_select_6xcd(size_t n_cu) noexcept {
+    return n_cu == 192 || n_cu == 96;
+  }
+
+  /**
+   * @brief gfx1250-only architecture constants, by the device's WGP count (@p n_cu, 0 = the
+   *        8-XCD part).
+   *
+   * 8-XCD part (256 WGPs, 1.9 GHz memory): peak tensor-DMA read bandwidth L2 41.93 TB/s,
+   * sustained DRAM 17.13 TB/s.  6-XCD part (1.65 GHz memory), measured on a 96-WGP DPX/NPS2
+   * partition: L2 14.75 TB/s, DRAM 8.64 TB/s; both scale with the WGPs of the partition
+   * (192 WGPs unmeasured).  The quadratic is the fraction of the DRAM peak reached vs active
+   * WGPs in 256-WGP units (compute_mem_bw_from_occupancy rescales to the part's N_CU).  mem3 is
+   * the DRAM peak scaled by memory/engine clock, and mem_clock_ratio is engine/memory clock.
+   */
+  static constexpr architecture_constants get_gfx1250_arch_constants(size_t n_cu = 0) noexcept {
+    auto c            = get_gfx950_arch_constants(std::nullopt);
+    c.mem2_perf_ratio = NO_MALL_AVAILABLE;
+    c.simds_per_cu    = 4;
+    c.l1_capacity     = 0;  // tensor-DMA loads bypass L1
+    if (gfx1250_wgps_select_6xcd(n_cu)) {
+      const double partition       = static_cast<double>(n_cu) / 96.0;
+      // Refit on the 145-size N-sweep of this part: the fit moved the base model's peaks (L2 41.93,
+      // DRAM 19.725 TB/s) to 41.302 and 18.383 TB/s; applied here as those ratios.
+      c.mem1_perf_ratio            = 14.75 * (41301.81761089743 / 41930.0) * partition;
+      c.mem3_perf_ratio            = 8.637 * (18382.976995668938 / 19725.454545454544) * 1.65 / 2.4 * partition;
+      std::get<0>(c.mem_bw_per_wg_coefficients) = -1.447e-5;
+      std::get<1>(c.mem_bw_per_wg_coefficients) = 7.683e-3;
+      std::get<2>(c.mem_bw_per_wg_coefficients) = -1.314e-3;
+      c.mem_clock_ratio            = 2.4 / 1.65;
+      return c;
+    }
+    c.mem1_perf_ratio            = 41.93;
+    c.mem3_perf_ratio            = 17.13 * 1.9 / 2.4;
+    std::get<0>(c.mem_bw_per_wg_coefficients) = -1.81e-5;
+    std::get<1>(c.mem_bw_per_wg_coefficients) = 8.43e-3;
+    std::get<2>(c.mem_bw_per_wg_coefficients) = -1.42e-3;
+    c.mem_clock_ratio            = 2.4 / 1.9;
+    return c;
+  }
+
+  /**
    * @brief Get architecture-specific constants for a given architecture.
    *
    * Returns the pre-configured constants (memory performance ratios, bandwidth
@@ -285,11 +343,14 @@ class ORIGAMI_EXPORT hardware_t {
    * @param pci_chip_id For gfx950 only: optional PCI chip id; @c std::nullopt selects the
    *                    default id75a0 row; low 16 bits @c 0x75a8 selects the id75a8 row.
    *                    Ignored for all other architectures.
+   * @param n_cu For gfx1250 only: the device's WGP count, which selects the part's row
+   *             (see @ref get_gfx1250_arch_constants); 0 selects the 8-XCD part.
    * @return architecture_constants Constants for the specified architecture
    */
   static constexpr architecture_constants get_arch_constants(
       architecture_t arch,
-      std::optional<int> pci_chip_id = std::nullopt) noexcept {
+      std::optional<int> pci_chip_id = std::nullopt,
+      size_t n_cu = 0) noexcept {
     switch (arch) {
       case architecture_t::gfx90a:
         return {5.5, 1.21875121875121875122 * 1.2, 1.2, 4, std::make_tuple(0, 0.03, 0), 1.5, 4, 16 * 1024};
@@ -302,6 +363,7 @@ class ORIGAMI_EXPORT hardware_t {
       case architecture_t::gfx1201:
         return {5.74, 1.21875121875121875122 * 2.41, 0.464, 2, std::make_tuple(0, 0.17, 0), 1.5, 2, 64 * 1024};
       case architecture_t::gfx1170:
+        return {1.5696, NO_MALL_AVAILABLE, 0.140156, 2, std::make_tuple(0, 0.26025, 0), 1.5, 2, 32 * 1024};
       case architecture_t::gfx1171: {
         // TODO: Double-check gfx117x constants when measured values are available.
         auto c            = get_arch_constants(architecture_t::gfx1201);
@@ -315,7 +377,7 @@ class ORIGAMI_EXPORT hardware_t {
         return {4.86133, 1.21875121875121875122 * 1.28305, 0.420583, 2, std::make_tuple(0, 0.13169, 0), 1.5, 2, 32 * 1024};
       case architecture_t::gfx1150:
         // AMD Strix Point iGPU
-        return {1.497, NO_MALL_AVAILABLE, 0.077, 16, std::make_tuple(0, 0.18, 0), 1.5, 2, 32 * 1024};
+        return {1.497, NO_MALL_AVAILABLE, 0.0300383, 2, std::make_tuple(0, 0.18, 0), 1.5, 2, 32 * 1024};
       case architecture_t::gfx1151:
         // AMD Strix Halo iGPU
         return {2.47, 1.21875121875121875122 * 0.93, 0.215, 2, std::make_tuple(0, 0.22, 0), 1.5, 2, 32 * 1024};
@@ -325,20 +387,13 @@ class ORIGAMI_EXPORT hardware_t {
       case architecture_t::gfx1153:
         // AMD Radeon 820M iGPU
         return {0.240, NO_MALL_AVAILABLE, 0.066, 2, std::make_tuple(0, 0.19, 0), 1.5, 2, 32 * 1024};
-      case architecture_t::gfx1250: {
-        // Measured at a 2.4 GHz engine clock and 1.9 GHz memory clock.  Peak tensor-DMA read
-        // bandwidth: L2 41.93 TB/s, sustained DRAM 17.13 TB/s.  The quadratic is the fraction
-        // of the DRAM peak reached vs active WGPs (fit on 256 WGPs, rescaled to the part's N_CU
-        // by compute_mem_bw_from_occupancy).  mem3 is the DRAM peak scaled by memory/engine
-        // clock, and mem_clock_ratio is engine/memory clock.
+      case architecture_t::gfx1250:
+        return get_gfx1250_arch_constants(n_cu);
+      case architecture_t::gfx1251: {
+        // TODO: Update with real gfx125x constants when available
         auto c                       = get_gfx950_arch_constants(std::nullopt);
-        c.mem1_perf_ratio            = 41.93;
         c.mem2_perf_ratio            = NO_MALL_AVAILABLE;
-        c.mem3_perf_ratio            = 17.13 * 1.9 / 2.4;
-        c.mem_bw_per_wg_coefficients = std::make_tuple(-1.81e-5, 8.43e-3, -1.42e-3);
-        c.mem_clock_ratio            = 2.4 / 1.9;
-        c.simds_per_cu               = 4;
-        c.l1_capacity                = 0;  // tensor-DMA loads bypass L1
+        c.mem_bw_per_wg_coefficients = std::make_tuple(0, 0.016, 0);
         return c;
       }
       default: return {0, 0, 0, 0, std::make_tuple(0, 0, 0), 0, 4, 32 * 1024};
@@ -794,6 +849,87 @@ class ORIGAMI_EXPORT hardware_t {
              {matrix_instruction(16, 16, 32, data_type_t::XFloat32), 8 * 3},
 
              // TODO:
+             // BF6
+             // DOT2
+         }},
+        {architecture_t::gfx1251,
+         {
+             // F64
+             // DGEMM: V_WMMA_F64_16x16x4_F64, 16x4 F64 x 4x16 F64 = 16x16 F64
+             {matrix_instruction(16, 16, 4, data_type_t::Double), 16},
+
+             // F32
+             // SGEMM: V_WMMA_F32_16X16X4_F32, 16x4 F32 x 4x16 F32 = 16x16 F32
+             {matrix_instruction(16, 16, 4, data_type_t::Float), 16},
+
+             // F16
+             // HHS: V_WMMA_F16_16X16X32_F16, 16x32 F16 x 32x16 F16 = 16x16 F16
+             // HSS: V_WMMA_F32_16X16X32_F16, 16x32 F16 x 32x16 F16 = 16x16 F32
+             {matrix_instruction(16, 16, 32, data_type_t::Half), 16},
+
+             // BF16
+             // BBS:   V_WMMA_BF16_16X16X32_BF16,    16x32 BF16 x 32x16 BF16 = 16x16 BF16
+             // BSS:   V_WMMA_F32_16X16X32_BF16,     16x32 BF16 x 32x16 BF16 = 16x16 F32
+             // BBSB?: V_WMMA_BF16F32_16X16X32_BF16, 16x32 BF16 x 32x16 BF16 + 16x16 C F32 = 16x16 D BF16
+             {matrix_instruction(16, 16, 32, data_type_t::BFloat16), 16},
+
+             // F8
+             // F8SS: V_WMMA_F32_16X16X64_FP8_FP8,  16x64  FP8 x 64x16  FP8 = 16x16 F32
+             //       V_WMMA_F32_16X16X128_FP8_FP8, 16x128 FP8 x 128x16 FP8 = 16x16 F32
+             // F8HS: V_WMMA_F16_16X16X64_FP8_FP8,  16x64  FP8 x 64x16  FP8 = 16x16 F16
+             //       V_WMMA_F16_16X16X128_FP8_FP8  16x128 FP8 x 128x16 FP8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::Float8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::Float8), 32},
+
+             // BF8
+             // B8SS: V_WMMA_F32_16X16X64_BF8_BF8,  16x64  BF8 x 64x16  BF8 = 16x16 F32
+             //       V_WMMA_F32_16X16X128_BF8_BF8, 16x128 BF8 x 128x16 BF8 = 16x16 F32
+             // B8HS: V_WMMA_F16_16X16X64_BF8_BF8,  16x64  BF8 x 64x16  BF8 = 16x16 F16
+             //       V_WMMA_F16_16X16X128_BF8_BF8, 16x128 BF8 x 128x16 BF8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::BFloat8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::BFloat8), 32},
+
+             // F8B8
+             // F8B8SS: V_WMMA_F32_16X16X64_FP8_BF8,  16x64  FP8 x 64x16  BF8 = 16x16 F32
+             //         V_WMMA_F32_16X16X128_FP8_BF8, 16x128 FP8 x 128x16 BF8 = 16x16 F32
+             // F8B8HS: V_WMMA_F16_16X16X64_FP8_BF8,  16x64  FP8 x 64x16  BF8 = 16x16 F16
+             //         V_WMMA_F16_16X16X128_FP8_BF8  16x128 FP8 x 128x16 BF8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::Float8BFloat8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::Float8BFloat8), 32},
+
+             // B8F8
+             // B8F8SS: V_WMMA_F32_16X16X64_BF8_FP8, 16x64 BF8 x 64x16 FP8 = 16x16 F32
+             //         V_WMMA_F32_16X16X128_BF8_FP8, 16x128 BF8 x 128x16 FP8 = 16x16 F32
+             // B8F8HS: V_WMMA_F16_16X16X64_BF8_FP8, 16x64 BF8 x 64x16 FP8 = 16x16 F16
+             //         V_WMMA_F16_16X16X128_BF8_FP8, 16x128 BF8 x 128x16 FP8 = 16x16 F16
+             {matrix_instruction(16, 16, 64, data_type_t::BFloat8Float8), 16},
+             {matrix_instruction(16, 16, 128, data_type_t::BFloat8Float8), 32},
+
+             // MXF8  TODO this is same as above?
+             // V_WMMA_F32_16x16x128_F8F6F4,  16x128 FP4/6/8 x 128x16 FP4/6/8 = 16x16 F32
+             // {matrix_instruction(16, 16, 128, data_type_t::Float8), 8},
+
+             // F6
+             // V_WMMA_F32_16x16x128_F8F6F4,  16x128 FP4/6/8 x 128x16 FP4/6/8 = 16x16 F32
+             {matrix_instruction(16, 16, 128, data_type_t::Float6), 32},
+
+             // F4
+             // V_WMMA_F32_16x16x128_F8F6F4,  16x128 FP4/6/8 x 128x16 FP4/6/8 = 16x16 F32
+             // V_WMMA_F32_32x16x128_F4
+             {matrix_instruction(16, 16, 128, data_type_t::Float4), 16},
+             {matrix_instruction(32, 16, 128, data_type_t::Float4), 32},
+
+             // I8
+             // V_WMMA_I32_16X16X64_IU8, 16x64 IU8 x 64x16 IU8 = 16x16 I32
+             {matrix_instruction(16, 16, 64, data_type_t::Int8), 32},
+
+             // XF32
+             // x3 emulation: 3 x V_WMMA_BF16_16X16X32_BF16
+             {matrix_instruction(16, 16, 32, data_type_t::XFloat32), 16 * 3},
+
+             // TODO:
+             // ComplexFloat
+             // ComplexDouble
              // BF6
              // DOT2
          }}};

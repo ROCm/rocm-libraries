@@ -1,4 +1,4 @@
-"""Dense flash-attention prefill kernel for gfx950 (MI355X).
+"""Dense flash-attention prefill kernel for gfx950.
 
 Productized from the ``flash_dense_dualwave_swp`` experiment
 (``kernels/gfx950/experiments/flash_dense_dualwave_swp/``). This is the shippable
@@ -28,8 +28,8 @@ step-1 pipeline with every WINNING lever baked in as always-on (no env gates):
     slab-padded K/V layouts. IGLP-1 owns the wide-path loop schedule and
     K-major PV traversal keeps it at zero spill.
 
-Measured on MI355X (bf16, D=128, causal, 128/8 GQA, Sq=8192, 0 spill, err ~1.46e-3
-vs SDPA). Absolute TFLOPS swing +/-25-30% with auto-clock, so only SAME-SESSION
+Measured on gfx950 (bf16, D=128, causal, 128/8 GQA, Sq=8192, 0 spill, err ~1.46e-3
+vs SDPA). Absolute TFLOPS swing widely with auto-clock, so only SAME-SESSION
 ratios are load-bearing; one representative session, each number pinned to its
 config (grid / decode / V-pad / lazy):
 
@@ -39,9 +39,11 @@ config (grid / decode / V-pad / lazy):
     persistent (SHIPPED)    (hkv-major,       V-pad 32, lazy on) : ~948 TFLOPS
 
 Clock-invariant deltas (the load-bearing part): hkv/qb ~1.04x, V-pad 0->32 ~+5%,
-lazy ~+2%. Shape (batch/seqlen/heads/head_dim) is baked at build time (dense,
-compile-time-sized ABI); query/KV tile geometry, LDS V-row padding, occupancy hint,
-and persistent knobs live on ``Gfx950AttentionDenseSpec``. Lazy online-softmax rescale
+lazy ~+2%. ``head_size``, the mask kind and the dtype are baked at build time; on
+the runtime-shape path batch, both sequence lengths and both head counts are kernel
+arguments (``runtime_param_fields``), and every dense kernel takes the twelve Q/K/V/O
+strides as trailing arguments. Query/KV tile geometry, LDS V-row padding, occupancy
+hint, and persistent knobs live on ``Gfx950AttentionDenseSpec``. Lazy online-softmax rescale
 (skip the O/l rescale when every lane's tile-max is within 8 log2 of the running max)
 is ALWAYS-ON by default
 (``lazy_rescale=True``): parity-identical (1.46e-3) and ~+2%.
@@ -75,9 +77,16 @@ The mask is the cuDNN band ``(left = sliding_window, right = right_bound)`` on t
   0 by default). A row whose band holds no key (``seqlen_q > seqlen_kv + window``)
   outputs zeros. Bottom-right alignment (``causal_bottom_right``) is plain causal only.
 
+Additive bias (``use_additive_bias``, grid body only): an fp32 ``[B|1, Hq|1, Sq|1,
+Skv]`` tensor added to the scaled scores before the mask. With it on, each score is
+moved into the log2 domain (``s * qk_scale + bias / ln2``) right after the QK MFMA,
+and the row max and exp2 use it as is; the bias-off body keeps the raw-score form
+and its IR is unchanged. The spec refuses the bias with fp8 KV storage: the pair
+has no numeric test.
+
 Experimental/negative levers from the sweep (step-2 8-cluster, K-staging, per-nsub
-staging, score truncation, PV V-prefetch) are intentionally NOT carried over — see
-the experiment's ``plan.md`` for their measured results.
+staging, score truncation, PV V-prefetch) are intentionally NOT carried over; their
+measured results are in the experiment's plan, which is not in the tree.
 """
 
 import hashlib
@@ -86,23 +95,30 @@ from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 from typing import Optional, Tuple
 
-from rocke.core.ir import IRBuilder, KernelDef, PtrType, F32, I32, I64, FP8E4M3
+from rocke.core.ir import IRBuilder, KernelDef, PtrType, Value, F32, I32, I64, FP8E4M3
 from rocke.helpers.attention import (
     mfma_32x32x16_for_dtype,
     pv32_v_load_paired,
-    dequant_fp8x8_to_dtype,
 )
+from rocke.helpers.attention_arch_caps import attn_arch_caps
+from rocke.helpers.attention_band import is_band_bound_below_i32_far
 from rocke.helpers.schedule import MFMA, VALU, TRANS, DS_READ
 from rocke.helpers.spec import align_up as _align_up
+from kernels.common._attention_fp8_kv_load import issue_fp8_kv_dequant_tile_load
 from kernels.common.attention_dense_spec import (
     AttentionDenseSpec as _AttentionDenseSpecBase,
+    Fp8KvStorageSpecMixin,
     DENSE_TILE_GEOMETRIES,
+    INT32_LIMIT,
     attention_dense_cache_key,
     check_dense_scale,
     check_dense_spec_preflight,
+    refuse_kv_dtype_the_body_cannot_read,
+    require_fp8_kv_dtype,
     require_fp8_kv_scale,
-    require_ocp_fp8_kv,
+    validate_dense_launch,
 )
+from kernels.common._attention_fp8_kv_load import fp8_kv_chunks_per_thread
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
     PERSIST_DECODES,
@@ -116,7 +132,11 @@ from kernels.common.attention_dense_decode import (
     fastdiv_kernargs,
     make_fastdiv,
 )
-from kernels.gfx950.attention_tiled_2d import _mfma_32x32_c_row, _mfma_32x32_c_col
+from kernels.gfx950.attention_tiled_2d import (
+    _mfma_32x32_c_col,
+    _mfma_32x32_c_row,
+    _mfma_32x32_c_row_elem_offset,
+)
 from kernels.common._attention_dense_paged import (
     declare_paged_params,
     paged_cache_bytes,
@@ -124,7 +144,6 @@ from kernels.common._attention_dense_paged import (
     paged_launch_args,
     paged_seq_setup,
     paged_wave_row_base,
-    validate_paged_launch,
 )
 from kernels.common.attention_dense_kv_split import (
     SEGMENT_PARAMS,
@@ -135,14 +154,33 @@ from kernels.common.attention_dense_kv_split import (
     launch_segment_combine,
     segment_tile_range,
 )
+from kernels.common._attention_additive_bias import (
+    BIAS_FLOOR,
+    BIAS_LIVE_ROW_MIN,
+    add_additive_bias_at,
+    add_additive_bias_x4_at,
+    additive_bias_elem_ptr,
+    additive_bias_launch_values,
+    additive_bias_row,
+    append_additive_bias_signature,
+    check_bias_constants,
+    declare_additive_bias_params,
+    make_bias_floor,
+)
 from kernels.common._lse_store import (
     dense_row_has_key,
     lse_store,
-    validate_dense_lse,
-    validate_varlen_keys,
     zero_keyless_row,
 )
-from kernels.common._spec_checks import require_bool
+from kernels.common._attention_dense_strides import (
+    DENSE_ELEM_BYTES,
+    admit_dense_launch_strides,
+    append_dense_stride_signature,
+    declare_dense_stride_params,
+    dense_slab_bytes,
+    emit_dense_slab_ptr,
+    packed_launch_strides,
+)
 
 LOG2E = 1.4426950408889634
 
@@ -150,6 +188,19 @@ LOG2E = 1.4426950408889634
 GFX950_DENSE_LAYOUTS = MappingProxyType(
     {"default": MappingProxyType({"lds_v_row_pad": 32})}
 )
+# LDS-DMA widths of the K / V feeds, from the attention capability table: the
+# default path issues the narrowest gfx950 width (1 dword), the wide_lds_dma
+# path the widest (4 dwords, dwordx4).
+_DMA_DWORDS = min(attn_arch_caps("gfx950").lds_dma_dwords)
+_WIDE_DMA_DWORDS = attn_arch_caps("gfx950").max_lds_dma_dwords
+# The per-lane addresses below are written for these two widths (2-element lanes
+# on the default path, 8-element lanes on the wide path; see _DmaLanePosition).
+if (_DMA_DWORDS, _WIDE_DMA_DWORDS) != (1, 4):
+    raise RuntimeError(
+        "gfx950 dense attention lane addressing assumes LDS-DMA widths (1, 4); "
+        f"the capability table gives ({_DMA_DWORDS}, {_WIDE_DMA_DWORDS})"
+    )
+
 _DEFAULT_GFX950_LAYOUT = GFX950_DENSE_LAYOUTS["default"]
 
 # Shipped defaults of the performance knobs on Gfx950AttentionDenseSpec.
@@ -160,10 +211,8 @@ _DEFAULT_GFX950_LAYOUT = GFX950_DENSE_LAYOUTS["default"]
 _DEFAULT_LDS_NUM_BUFFERS = 2
 _DEFAULT_LDS_K_ROW_PAD = 8
 
-# KV-cache storage formats this body can dequantize on load. ``None`` keeps the
-# KV at the compute ``dtype`` (2 bytes); ``"fp8e4m3"`` stores K/V as 1-byte
-# float8_e4m3fn in HBM and dequants to bf16/fp16 in the loader.
-_KV_STORAGE_DTYPES = frozenset({"fp8e4m3"})
+# KV-cache storage formats live in KV_STORAGE_DTYPES / Fp8KvStorageSpecMixin
+# (kernels/common/attention_dense_spec.py), shared with gfx942.
 # lds_v_row_pad: bf16 elements of V-row padding for the transposed PV read
 #   (ds_read_b64_tr_b16). The transpose read has a stricter bank pattern than
 #   K's ds_read_b128, so it needs a LARGER pad than the K pad (8): a measured
@@ -209,10 +258,21 @@ _IGLP_OFF = -1
 # scaled before the mask). Real maxima are far above both thresholds.
 _EMPTY_ROW_MAX_GRID = -(2.0**33)
 _EMPTY_ROW_MAX_PERSIST = -1e29
+# The grid body's mask sentinel, written into masked scores (see neg_inf in
+# build_attention_dense for why it is a power of two).
+_MASK_SENTINEL = -(2.0**99)
+# The bias floor and the live-row threshold are shared with the gfx942 dense kernel
+# (see _attention_additive_bias); here they sit between -2**99 and about -2.3e29 in log2
+# units. The order is checked against the sentinel this kernel really uses.
+# _EMPTY_ROW_MAX_GRID (-2**33) cannot serve as the threshold: a real bias of, say, -1e10
+# makes a legitimate row max far smaller than that.
+_BIAS_FLOOR = BIAS_FLOOR
+_BIAS_LIVE_ROW_MIN = BIAS_LIVE_ROW_MIN
+check_bias_constants(_MASK_SENTINEL, LOG2E)
 
 
 @dataclass(frozen=True)
-class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
+class Gfx950AttentionDenseSpec(Fp8KvStorageSpecMixin, _AttentionDenseSpecBase):
     """gfx950 dense-attention spec and architecture-specific codegen policy."""
 
     lds_v_row_pad: int = _DEFAULT_GFX950_LAYOUT["lds_v_row_pad"]
@@ -229,16 +289,17 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     # into this many contiguous chunks, one CTA each, merged by a combine kernel
     # (see kernels.common.attention_dense_kv_split). 1 (default) emits nothing new.
     kv_segments: int = field(default=1, kw_only=True)
+    # fp32 additive bias ``[B|1, Hq|1, Sq|1, Skv]`` added to the scaled scores
+    # (``QK * scale + bias``), indexed by query head. Appends four kernel params
+    # after all others (see ``_attention_additive_bias``). Grid body only.
+    use_additive_bias: bool = field(default=False, kw_only=True)
     # KV-cache storage format. None keeps KV at the compute dtype; "fp8e4m3"
     # reads 1-byte fp8 KV and dequants to dtype in the loader (Q stays dtype).
-    # Lives here, not on the shared spec: only this arch's loader decodes fp8,
-    # and the shared spec is the one the C++ engine mirrors.
+    # Declared HERE, not on Fp8KvStorageSpecMixin, which carries only the
+    # behaviour: attention_dense_cache_key walks dataclasses.fields in order,
+    # so moving this field would move every gfx950 spec_hash, fp8 or not.
+    # gfx950 decodes the fp8 byte as OCP e4m3.
     kv_storage_dtype: str | None = field(default=None, kw_only=True)
-
-    @property
-    def kv_elem_bytes(self) -> int:
-        """1 byte per stored K/V element under fp8 KV, else the shared 2."""
-        return 1 if self.kv_storage_dtype == "fp8e4m3" else 2
 
     def _supports_noncausal_window(self) -> bool:
         return True
@@ -294,6 +355,18 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
     # below 4: narrower fp16 stores change which f32->f16 conversion the backend
     # selects for some elements, moving them by one ulp, so fp16 is fixed at 4.
     o_store_width: int = field(default=4, kw_only=True)
+    # Move the wave-uniform K/V DMA row offset into a per-wave rebased buffer
+    # descriptor (base += soff, num_records = smax(n - soff, 0), soffset 0),
+    # leaving one loop-invariant lane voffset VGPR across all DMA passes while
+    # preserving gfx950 raw MUBUF bounds checking (CDNA4 ISA 9.1.5.1 excludes
+    # soffset from the raw-buffer range test). Default-off. A body that reads the
+    # launch-time strides rebases each (batch, KV head) slab's descriptor the same
+    # way, bounded by the slab.
+    scalar_dma_offset: bool = field(default=False, kw_only=True)
+    # Keep the per-element MFMA row offset on the wave-uniform key side in
+    # do_mask / do_kbound_mask, folding only the per-lane half offset once
+    # into the query threshold. Default-off.
+    scalar_mask_key: bool = field(default=False, kw_only=True)
 
     def resolved_exp_per_pv_step(self) -> int:
         if self.exp_per_pv_step is not None:
@@ -340,15 +413,7 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if (
-            self.kv_storage_dtype is not None
-            and self.kv_storage_dtype not in _KV_STORAGE_DTYPES
-        ):
-            raise ValueError(
-                f"kv_storage_dtype must be None or one of "
-                f"{sorted(_KV_STORAGE_DTYPES)}, got {self.kv_storage_dtype}"
-            )
-        require_bool("emit_lse", self.emit_lse)
+        self.validate_kv_storage_dtype()
         if self.lds_v_row_pad < 0 or self.lds_v_row_pad % 8 != 0:
             raise ValueError(
                 "lds_v_row_pad must be a non-negative multiple of 8 bf16 "
@@ -360,6 +425,17 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 f"right_bound must be >= 0 (causal=False is the unbounded side), "
                 f"got {self.right_bound}"
             )
+        # 2**30 is a safe cap: head_size in {64, 128} and preflight keeps
+        # B*Sq*Hq*D < 2**31, so the max padded query row is < 2**25 + block_m
+        # and q + right_bound < 2**31; seqlen_kv < 2**25, so no legal shape
+        # loses a key to the cap.
+        ok, why = is_band_bound_below_i32_far(
+            "right_bound",
+            self.right_bound,
+            unbounded_hint="causal=False for an unbounded right side",
+        )
+        if not ok:
+            raise ValueError(why)
         if self.right_bound > 0:
             if not self.causal:
                 raise ValueError("right_bound > 0 requires causal=True")
@@ -369,6 +445,31 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
                 )
             if self.paged or self.varlen:
                 raise ValueError("right_bound > 0 is not supported with paged / varlen")
+        if self.use_additive_bias:
+            # The persistent body declares no shape params and runs its own
+            # softmax; only the grid body adds the bias.
+            if self.persistent:
+                raise ValueError(
+                    "use_additive_bias is implemented on the grid body only "
+                    "(persistent=False)"
+                )
+            if self.paged:
+                raise ValueError("use_additive_bias is not supported with paged K/V")
+            # The KV-segment split writes partial rows for a combine kernel, so it
+            # would bypass the bias epilogue's keyless-row handling; refused like
+            # the other features without a segment rule (see check_kv_segments).
+            if self.kv_segments != 1:
+                raise ValueError(
+                    "use_additive_bias is not supported with kv_segments > 1"
+                )
+            # The fp8 loader dequantizes K/V and the epilogue adds the bias. Each
+            # is computed against a reference alone; no test computes the pair, so
+            # it is refused until one does.
+            if self.kv_storage_dtype is not None:
+                raise ValueError(
+                    "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with "
+                    "fp8 KV (no numeric test covers the pair)"
+                )
         if self.kv_storage_dtype == "fp8e4m3":
             # First-cut fp8 KV lands on the default-grid, aligned contiguous builder.
             # The sync-dequant loader uses a plain in-bounds global load, so ragged /
@@ -414,6 +515,23 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
             ):
                 raise ValueError(
                     "wide_lds_dma requires K/V slab padding of 8/32 elements"
+                )
+        if self.scalar_dma_offset:
+            if self.paged:
+                raise ValueError(
+                    "scalar_dma_offset is not supported with paged=True: "
+                    "paged K/V uses per-page indirect block offsets instead of "
+                    "a contiguous wave-rebased buffer descriptor"
+                )
+            if self.wide_lds_dma:
+                raise ValueError(
+                    "scalar_dma_offset is not supported with wide_lds_dma=True: "
+                    "wide LDS DMA uses its own 16-byte contiguous loader"
+                )
+            if self.kv_storage_dtype == "fp8e4m3":
+                raise ValueError(
+                    "scalar_dma_offset is not supported with kv_storage_dtype='fp8e4m3': "
+                    "fp8 KV uses the sync-dequant loader instead of async DMA"
                 )
 
     def _validate_codegen_knobs(self) -> None:
@@ -558,9 +676,6 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
         # claim an hq/kv -- mirrors _shape_name_parts dropping sq/sk.
         return () if self.runtime_shape else super()._head_name_parts()
 
-    def _kv_storage_name_parts(self) -> tuple[str, ...]:
-        return (f"kv{self.kv_storage_dtype}",) if self.kv_storage_dtype else ()
-
     def _algorithm_name_parts(self) -> tuple[str, ...]:
         parts = list(super()._algorithm_name_parts())
         if self.wide_lds_dma:
@@ -576,6 +691,8 @@ class Gfx950AttentionDenseSpec(_AttentionDenseSpecBase):
             parts.append("lse")
         if self.kv_segments != 1:
             parts.append(f"kvs{self.kv_segments}")
+        if self.use_additive_bias:
+            parts.append("addb")
         return tuple(parts)
 
     def _codegen_name_part(self) -> str:
@@ -611,6 +728,8 @@ _CODEGEN_KNOB_DEFAULTS = MappingProxyType(
             "pv_loop_order",
             "causal_diag_split",
             "o_store_width",
+            "scalar_dma_offset",
+            "scalar_mask_key",
         )
     }
 )
@@ -726,7 +845,7 @@ def gfx950_dense_tile_legality(*, head_size: int) -> Tuple[Tuple[int, int], ...]
 def supports_attention_dense(
     spec: AttentionDenseSpec, *, arch: str = "gfx950"
 ) -> Tuple[bool, str]:
-    """Return (ok, reason). The kernel is gfx950-only and dense (no paging/bias)."""
+    """Return (ok, reason). The kernel is gfx950-only and dense."""
     if arch != "gfx950":
         return False, f"attention_dense is gfx950-only (got {arch})"
     if not isinstance(spec, Gfx950AttentionDenseSpec):
@@ -746,6 +865,16 @@ def supports_attention_dense(
     ok, why = check_dense_spec_preflight(spec)
     if not ok:
         return False, why
+    if spec.scalar_dma_offset:
+        kv_row_bytes = spec.num_kv_heads * spec.head_size * spec.kv_elem_bytes
+        kv_bytes = spec.batch * spec.seqlen_kv * kv_row_bytes
+        prefetch_bytes = 2 * spec.block_n * kv_row_bytes
+        if kv_bytes + prefetch_bytes >= INT32_LIMIT:
+            return False, (
+                f"K/V extent + prefetch headroom ({kv_bytes} + "
+                f"{prefetch_bytes} B) reaches the 32-bit "
+                f"scalar_dma_offset soff_bytes limit ({INT32_LIMIT} B)"
+            )
     supported_block_m = {
         int(geometry["block_m"]) for geometry in DENSE_TILE_GEOMETRIES.values()
     }
@@ -781,18 +910,19 @@ def supports_attention_dense(
     if not ok:
         return False, why
     if spec.kv_storage_dtype is not None:
-        # The fp8 loader streams KV in flat groups of 8 elems per thread, so the
-        # tile element count must divide evenly by threads*8. Without this gate
-        # the loader asserts at codegen (BN*D % (THREADS*8)). threads =
-        # num_waves*64.
-        threads = spec.num_waves * 64
-        if (spec.block_n * spec.head_size) % (threads * 8) != 0:
-            return False, (
-                f"fp8 dense requires block_n*head_size="
-                f"{spec.block_n * spec.head_size} divisible by threads*8="
-                f"{threads * 8} (block_n={spec.block_n}, "
-                f"head_size={spec.head_size}, num_waves={spec.num_waves})"
+        # The fp8 loader streams KV in flat groups of FP8_KV_CHUNK_ELEMS per
+        # thread with no tail guard, so the tile element count must divide
+        # evenly. Ask the loader itself rather than restating its arithmetic:
+        # a second copy of the rule here could drift from the loop that runs,
+        # and its ValueError text already names every term.
+        try:
+            fp8_kv_chunks_per_thread(
+                block_n=spec.block_n,
+                head_size=spec.head_size,
+                threads=spec.num_waves * 64,
             )
+        except ValueError as exc:
+            return False, f"fp8 dense: {exc} (num_waves={spec.num_waves})"
         # fp8 KV dequant feeds a bf16 or fp16 MFMA (the base spec already limits
         # dtype to those two). Sinks on dense are a separate ticket, and the fp8
         # loader has no sink path yet, so gate that combination out here rather
@@ -832,6 +962,29 @@ def _dense_lse_output(
                     b.const_f32(1.0),
                     row_has_mass=row_has_key,
                 )
+
+
+def _rebased_num_records(b, num_records, soff_bytes):
+    """Bytes left past ``soff_bytes`` in a ``num_records``-byte buffer, or 0.
+
+    The value feeds a buffer descriptor, so it must stay in SGPRs: the
+    ``select(soff < n, n - soff, 0)`` form is folded to ``usub.sat``, which
+    gfx950 has only as VALU (``v_sub_u32 clamp``). That puts the descriptor in
+    VGPRs and wraps every DMA in a readfirstlane waterfall loop. A signed max
+    lowers to ``s_max_i32`` and is exact here: ``num_records < 2**31`` (the
+    preflight bound) and ``soff_bytes`` overruns it by at most a few tiles, so
+    ``n - soff`` never wraps across the signed range.
+    """
+    return b.smax(b.sub(num_records, soff_bytes), b.const_i32(0))
+
+
+def _rebased_dma_rsrc(b, base_ptr, num_records, soff_bytes):
+    """The buffer resource of one ``scalar_dma_offset`` DMA: ``base_ptr`` moved by
+    the wave-uniform ``soff_bytes`` and bounded by the bytes left past it
+    (:func:`_rebased_num_records`). The move is a plain offset, not an in-bounds
+    one: the over-prefetched tile lies past the end."""
+    rebased_ptr = b.global_ptr_offset(base_ptr, b.zext(soff_bytes, I64))
+    return b.buffer_rsrc(rebased_ptr, _rebased_num_records(b, num_records, soff_bytes))
 
 
 def build_attention_dense(
@@ -882,6 +1035,7 @@ def build_attention_dense(
     LAZY_RESCALE = spec.lazy_rescale
     LAZY_THRESHOLD = float(spec.lazy_rescale_threshold)
     use_sinks = spec.use_sinks
+    USE_BIAS = spec.use_additive_bias
     KV_FP8 = spec.kv_storage_dtype == "fp8e4m3"
     kv_dtype = FP8E4M3 if KV_FP8 else dtype
 
@@ -897,15 +1051,17 @@ def build_attention_dense(
     PV_FENCE_MASK = int(spec.pv_sched_fence_mask)
     PV_PRIORITY = int(spec.pv_priority)
     IGLP = spec.resolved_iglp_mode()
+    SCALAR_DMA_OFFSET = spec.scalar_dma_offset
+    SCALAR_MASK_KEY = spec.scalar_mask_key
     gqa = Hq // Hkv
     stride_q_tok = Hq * D
     stride_k_tok = Hkv * D
-    # DMA row packing: one async_buffer_load_lds instr moves 64 lanes x 2 bf16 =
-    # 128 elems. D==128 => 1 row/instr (the padded fast path, byte-identical).
+    # DMA row packing: one async_buffer_load_lds instr moves 64 lanes x 2 bf16
+    # (_DMA_DWORDS) = 128 elems. D==128 => 1 row/instr (the padded fast path).
     # D<128 => pack 128//D rows/instr into one contiguous LDS group; K places
     # those groups at a padded pitch, V at the plain packed pitch. Reads get the
     # correct pitch from their LDS tensor shape either way.
-    ROWS_PER_INSTR = 128 // D
+    ROWS_PER_INSTR = (64 * _DMA_DWORDS * 2) // D
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = WAVES * 64
@@ -1000,6 +1156,15 @@ def build_attention_dense(
     KVS = spec.kv_segments
     if KVS > 1:
         segment_params = declare_segment_params(b)
+    if USE_BIAS:
+        # After every other param; attention_dense_signature appends the same four.
+        additive_bias = declare_additive_bias_params(b)
+    # The 12 Q/K/V/O element strides, the constant tail of every dense ABI, after the
+    # additive-bias parameters. Only the bodies _reads_dense_strides admits address
+    # through them; the others keep packed [B, S, H, D] addressing and ignore them
+    # (body_serves_strides).
+    stride_args = declare_dense_stride_params(b)
+    STRIDED = _reads_dense_strides(spec)
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
 
     # native v_exp_f32 (softmax arg bounded; see the scale-range note above
@@ -1012,6 +1177,12 @@ def build_attention_dense(
     lane_m = b.mod(lane, b.const_i32(32))
     lane_h = b.div(lane, b.const_i32(32))
     d_base = b.mul(lane_h, b.const_i32(8))
+    # The wave index as an SGPR value, taken here at kernel entry under full EXEC.
+    # The strided K/V LDS-DMA destinations are formed from it (see lds_wave_bytes
+    # below). The bodies that keep packed addressing emit neither: ragged, varlen,
+    # paged and additive bias keep the per-row destination, and the fp8 K/V body
+    # has no DMA.
+    wave_s = b.to_sgpr_u32(wave) if STRIDED else None
     # Mask sentinel, written into RAW (unscaled) scores; it also seeds the running
     # max m (log2 units) when there are no sinks. It is a power of two so
     # sentinel * qk_scale is exact. A row fully masked in its first visited tile
@@ -1021,7 +1192,11 @@ def build_attention_dense(
     # alpha = exp2(m_old - m_new) = 0, which clears it. A non-power-of-two
     # sentinel would instead leave a huge rounding residue whose sign depends on
     # the scale: exp2 of it is 0 when negative and inf (then NaN) when positive.
-    neg_inf = b.const_f32(-(2.0**99))
+    # With bias on, the scores are already scaled (add_bias), so the sentinel goes
+    # in unscaled and m seeds at it: a fully masked first tile gives P = exp2(0) = 1,
+    # cleared by the next real tile the same way. _BIAS_FLOOR keeps every finite biased
+    # score strictly above it; a -inf bias scores -inf, below it.
+    neg_inf = b.const_f32(_MASK_SENTINEL)
     if use_sinks:
         rcp_ln2 = b.const_f32(LOG2E)
         one_f = b.const_f32(1.0)
@@ -1056,7 +1231,19 @@ def build_attention_dense(
     hkv = b.div(hq, _gqa())
     q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
 
-    if varlen:
+    if STRIDED:
+        # Per-tensor slab bases: the batch and head part of every address, one 64-bit
+        # pointer add per workgroup (query head for Q and O, KV head for K and V).
+        # Each tensor has its own token stride: V does not borrow K's, O not Q's.
+        q_slab = emit_dense_slab_ptr(b, stride_args, q, bt, hq, "q")
+        k_slab = emit_dense_slab_ptr(b, stride_args, k, bt, hkv, "k")
+        v_slab = emit_dense_slab_ptr(b, stride_args, v, bt, hkv, "v")
+        o_slab = emit_dense_slab_ptr(b, stride_args, o, bt, hq, "o")
+        s_q = stride_args["stride_q_token"]
+        s_k = stride_args["stride_k_token"]
+        s_v = stride_args["stride_v_token"]
+        s_o = stride_args["stride_o_token"]
+    elif varlen:
         # Per-sequence token bases from cu_seqlens; early-exit q-blocks that fall
         # past this sequence's length (packed [total_tok, H, D] layout).
         q_seq0 = b.global_load_i32(cu_q, bt)
@@ -1078,6 +1265,24 @@ def build_attention_dense(
             b.mul(b.mul(bt, seqlen_kv_p), _stride_k()),
             b.mul(hkv, b.const_i32(D)),
         )
+
+    if USE_BIAS:
+        # This lane's bias row base: the element index of key 0 for its query, which
+        # is the lane's column of the QK output (the S tile is held transposed: keys
+        # along C rows, queries along C columns), in sequence bt and head hq.
+        # Loop-invariant, so it is computed once here. Varlen indexes by the
+        # in-sequence position, so the bias is [B, Hq, max Sq, max Skv].
+        bias_q_row = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+        bias_row = additive_bias_row(
+            b, additive_bias, seq_idx=bt, q_head=hq, q_row=bias_q_row
+        )
+        bias_log2e = b.const_f32(LOG2E)
+        bias_floor = make_bias_floor(b, _BIAS_FLOOR, LOG2E)
+        # The bias load is masked only on the ragged body, the one body that visits
+        # rows and keys past the real extents (the partial last query block and KV
+        # tile). The others visit KV tiles below n_ktiles_val only: the loops stop
+        # at n_upper, and a sliding window's first tile is clamped (see start_tile).
+        bias_row_ok = b.cmp_lt(bias_q_row, b.const_i32(Sq)) if RAGGED else None
 
     # --- LDS allocation: PAD on K (bank-conflict fix), +PAD_V on V (transposed
     #     PV read bank-conflict pad). A per-ROW pad requires 1 row/instr (a
@@ -1114,19 +1319,35 @@ def build_attention_dense(
     # ragged: a bounds-checked buffer load returns 0 for OOB query rows (the
     # partial last block), so padded rows are register-zero (their output is
     # dropped by the guarded store). Aligned: direct global load (unchanged IR).
-    q_rsrc = b.buffer_rsrc(q, b.const_i32(B * Sq * Hq * D * 2)) if RAGGED else None
-    q_tok = b.add(q_tok0, lane_m)
-    q_packs = []
-    for ks in range(K_STEPS):
-        col = b.add(b.const_i32(ks * 16), d_base)
-        addr = b.add(b.add(q_base, b.mul(q_tok, _stride_q())), col)
-        if RAGGED:
-            raw = b.buffer_load_vN(
-                q_rsrc, b.mul(addr, b.const_i32(2)), b.const_i32(0), dtype, 8
+    if STRIDED:
+        # Q from its slab with its own token stride (never ragged): the wave's rows
+        # and the lane's row stay in the lane offset, the query tile start is one
+        # scalar added with a single vector add.
+        q_lane = _dense_row_offset(b, s_q, lane_m, qb=qb, block_m=BLOCK_M, wave=wave)
+        q_packs = [
+            b.global_load_vN(
+                q_slab,
+                b.add(q_lane, b.add(b.const_i32(ks * 16), d_base)),
+                dtype,
+                8,
+                align=16,
             )
-        else:
-            raw = b.global_load_vN(q, addr, dtype, 8, align=16)
-        q_packs.append(raw)
+            for ks in range(K_STEPS)
+        ]
+    else:
+        q_rsrc = b.buffer_rsrc(q, b.const_i32(B * Sq * Hq * D * 2)) if RAGGED else None
+        q_tok = b.add(q_tok0, lane_m)
+        q_packs = []
+        for ks in range(K_STEPS):
+            col = b.add(b.const_i32(ks * 16), d_base)
+            addr = b.add(b.add(q_base, b.mul(q_tok, _stride_q())), col)
+            if RAGGED:
+                raw = b.buffer_load_vN(
+                    q_rsrc, b.mul(addr, b.const_i32(2)), b.const_i32(0), dtype, 8
+                )
+            else:
+                raw = b.global_load_vN(q, addr, dtype, 8, align=16)
+            q_packs.append(raw)
 
     # ragged: ceil so the partial last KV tile is visited (its OOB keys load 0
     # into LDS and are masked out); aligned: exact.
@@ -1154,6 +1375,36 @@ def build_attention_dense(
     zero_soff = b.const_i32(0)
     K_lds_addr = b.smem_addr_of(K_lds)
     V_lds_addr = b.smem_addr_of(V_lds)
+    # Scalar LDS-DMA destination: the byte offset of the wave's first DMA group in a
+    # K / V buffer is one SGPR value, computed once; group ``i`` of the wave sits at
+    # that plus the constant ``i * group_bytes`` (the same offset as
+    # ``(wave * groups_per_wave + i) * group_bytes``). Each DMA's M0 is then a scalar
+    # add: no per-row VGPR and no per-row v_readfirstlane in the KV loop. Only the
+    # strided bodies of this builder (grid and KV-segment, _async_load_strided below)
+    # take this form. The packed-only bodies keep the per-row form, and so does the
+    # non-wide strided persistent body (see its _async_load_strided); the wide-DMA
+    # persistent body keeps its LDS line index in an SGPR of its own.
+    _groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
+    lds_wave_bytes = {}
+    if STRIDED:
+        lds_wave_bytes[K_GROUP_BYTES] = b.mul(
+            wave_s, b.const_i32(_groups_per_wave * K_GROUP_BYTES)
+        )
+        if V_GROUP_BYTES != K_GROUP_BYTES:
+            lds_wave_bytes[V_GROUP_BYTES] = b.mul(
+                wave_s, b.const_i32(_groups_per_wave * V_GROUP_BYTES)
+            )
+
+    def _lds_group_off(buf_off, group_bytes, i):
+        """i64 LDS byte offset of the wave's DMA group ``i`` in the buffer at
+        ``buf_off``. Strided bodies only: the others keep the per-row form."""
+        assert STRIDED, "the scalar LDS-DMA destination is formed only when STRIDED"
+        return b.add(
+            buf_off,
+            b.zext(
+                b.add(lds_wave_bytes[group_bytes], b.const_i32(i * group_bytes)), I64
+            ),
+        )
 
     # Per-(batch, token) K/V byte stride = Hkv*D*2, shared by the packed and
     # contiguous bounds below. Runtime under runtime_shape (one binary serves every
@@ -1177,11 +1428,47 @@ def build_attention_dense(
     # was. Paged stays first among those: the spec rejects paged varlen, and a page
     # cache is addressed through block_tables, never through packed offsets. fp8
     # leads the chain only because the spec rejects it with paged AND varlen, so it
-    # can never contend with either.
+    # can never contend with either; it is also never a strided body
+    # (_reads_dense_strides), so the strided branch follows it.
     if KV_FP8:
         # The fp8 sync-dequant loader reads K/V with plain in-bounds global loads
         # (aligned KV only), so no bounds-checked buffer resource is built here.
         k_rsrc = v_rsrc = None
+    elif STRIDED:
+        # One buffer resource per (batch, KV head) slab, bounded by the contract's
+        # one slab-bound function (the host predicate calls the same one) at the
+        # slab's last valid row. K and V each use their own token stride.
+        k_slab_bytes = dense_slab_bytes(
+            seqlen_kv_p, s_k, head_size=D, elem_bytes=DENSE_ELEM_BYTES, b=b
+        )
+        if SCALAR_DMA_OFFSET:
+            # Each DMA reads through its own rebased descriptor (_async_load_strided).
+            k_rsrc = v_rsrc = None
+            v_slab_bytes = dense_slab_bytes(
+                seqlen_kv_p, s_v, head_size=D, elem_bytes=DENSE_ELEM_BYTES, b=b
+            )
+            # The lanes' voffsets within the wave's rows, computed once per workgroup;
+            # the wave's rows go into each DMA's descriptor.
+            kv_lane_k, kv_lane_v = _dense_kv_lane_voffsets_in_wave(
+                b, s_k, s_v, lane=lane, rows_per_instr=ROWS_PER_INSTR, head_size=D
+            )
+        else:
+            k_rsrc = b.buffer_rsrc(k_slab, k_slab_bytes)
+            v_slab_bytes = dense_slab_bytes(
+                seqlen_kv_p, s_v, head_size=D, elem_bytes=DENSE_ELEM_BYTES, b=b
+            )
+            v_rsrc = b.buffer_rsrc(v_slab, v_slab_bytes)
+            # Lane parts of the K/V tile loads, computed once per workgroup.
+            kv_lane_k, kv_lane_v = _dense_kv_lane_offsets(
+                b,
+                s_k,
+                s_v,
+                lane=lane,
+                wave=wave,
+                rows_per_wave=ROWS_PER_WAVE,
+                rows_per_instr=ROWS_PER_INSTR,
+                head_size=D,
+            )
     elif spec.paged:
         # ``num_kv_blocks`` is not a kernel param, so the cache bound stays baked.
         k_rsrc = b.buffer_rsrc(k, b.const_i32(paged_cache_bytes(spec)))
@@ -1217,12 +1504,10 @@ def build_attention_dense(
         # drop valid reads for a larger one. For the baked sub-modes the product is
         # exactly the B*Skv this used to bake -- run_attention_dense_torch fills the
         # params from the same spec -- so only the emitted IR changes.
-        k_rsrc = b.buffer_rsrc(
-            k, b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
-        )
-        v_rsrc = b.buffer_rsrc(
-            v, b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
-        )
+        k_num_records = b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
+        k_rsrc = b.buffer_rsrc(k, k_num_records)
+        v_num_records = b.mul(b.mul(batch_p, seqlen_kv_p), _kv_elem_bytes_ir())
+        v_rsrc = b.buffer_rsrc(v, v_num_records)
     # Unused, but the lowering keeps dead ops, so dropping it moves every golden.
     b.zext(b.to_sgpr_u32(b.mul(wave, b.const_i32(64 * 16))), I64)
     if spec.paged:
@@ -1234,7 +1519,16 @@ def build_attention_dense(
             b, bt, kv_lens, bt_stride, spec.block_size
         )
 
-    def _async_load(rsrc, lds_base, buf_val, tile_key0, bytes_per_buf, group_bytes):
+    def _async_load(
+        rsrc,
+        lds_base,
+        buf_val,
+        tile_key0,
+        bytes_per_buf,
+        group_bytes,
+        base_ptr=None,
+        num_records=None,
+    ):
         """Async DMA one K/V tile into its LDS layout.
 
         ROWS_PER_INSTR==1 (D==128): one instr per padded row -- 64 lanes x 2 bf16
@@ -1261,99 +1555,249 @@ def build_attention_dense(
                 spec.block_size,
             )
         if ROWS_PER_INSTR == 1:
-            for r in range(ROWS_PER_WAVE):
-                row = b.add(b.mul(wave, b.const_i32(ROWS_PER_WAVE)), b.const_i32(r))
-                row_lds_off = b.add(
-                    buf_off, b.zext(b.mul(row, b.const_i32(group_bytes)), I64)
+            lane_pos = _narrow_dma_lane_position(
+                b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
+            )
+            if SCALAR_DMA_OFFSET:
+                _wave_s = b.to_sgpr_u32(wave)
+                voff_bytes = b.mul(lane_pos.column(), b.const_i32(2))
+                wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                soff_base = b.add(
+                    b.mul(k_base, b.const_i32(2)),
+                    b.mul(b.add(tile_key0, wave_row0), stride_bytes),
                 )
-                row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                gkey = b.add(tile_key0, row)
-                gcol = b.mul(lane, b.const_i32(2))
-                if spec.paged:
-                    kv_row = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
-                else:
-                    kv_row = gkey
-                voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
-                b.async_buffer_load_lds_addr(
-                    rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
+                _rebased_dmas(
+                    b,
+                    n_issue=ROWS_PER_WAVE,
+                    lds_destination_of_issue=_lds_group_destination(
+                        b, lds_base, buf_off, wave_row0, group_bytes
+                    ),
+                    base_ptr=base_ptr,
+                    num_records=num_records,
+                    first_byte=soff_base,
+                    issue_bytes=stride_bytes,
+                    lane_voffset=voff_bytes,
+                    zero_soffset=zero_soff,
+                    dwords=_DMA_DWORDS,
                 )
+            else:
+                for r in range(ROWS_PER_WAVE):
+                    row = b.add(b.mul(wave, b.const_i32(ROWS_PER_WAVE)), b.const_i32(r))
+                    row_lds_off = b.add(
+                        buf_off, b.zext(b.mul(row, b.const_i32(group_bytes)), I64)
+                    )
+                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                    gkey = b.add(tile_key0, row)
+                    gcol = lane_pos.column()
+                    if spec.paged:
+                        kv_row = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
+                    else:
+                        kv_row = gkey
+                    voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
+                    b.async_buffer_load_lds_addr(
+                        rsrc,
+                        row_base,
+                        b.mul(voff, b.const_i32(2)),
+                        zero_soff,
+                        _DMA_DWORDS,
+                    )
         else:
-            lanes_per_row = D // 2
-            sub_row = b.div(lane, b.const_i32(lanes_per_row))
-            col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
+            lane_pos = _narrow_dma_lane_position(
+                b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
+            )
+            sub_row = lane_pos.row()
+            col = lane_pos.column()
             groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
-            for it in range(groups_per_wave):
-                row0 = b.add(
-                    b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
-                    b.const_i32(it * ROWS_PER_INSTR),
+            if SCALAR_DMA_OFFSET:
+                _wave_s = b.to_sgpr_u32(wave)
+                voff_bytes = b.mul(
+                    b.add(b.mul(sub_row, _stride_k()), col), b.const_i32(2)
                 )
-                grp = b.add(b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it))
-                row_lds_off = b.add(
-                    buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                wave_grp0 = b.mul(_wave_s, b.const_i32(groups_per_wave))
+                stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                grp_stride_bytes = b.mul(stride_bytes, b.const_i32(ROWS_PER_INSTR))
+                soff_base = b.add(
+                    b.mul(k_base, b.const_i32(2)),
+                    b.mul(b.add(tile_key0, wave_row0), stride_bytes),
                 )
-                row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                gkey = b.add(b.add(tile_key0, row0), sub_row)
-                if spec.paged:
-                    # A group's rows are a subset of the wave's rows, so they stay
-                    # in the wave's page.
-                    gkey = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
-                voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
-                b.async_buffer_load_lds_addr(
-                    rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
+                _rebased_dmas(
+                    b,
+                    n_issue=groups_per_wave,
+                    lds_destination_of_issue=_lds_group_destination(
+                        b, lds_base, buf_off, wave_grp0, group_bytes
+                    ),
+                    base_ptr=base_ptr,
+                    num_records=num_records,
+                    first_byte=soff_base,
+                    issue_bytes=grp_stride_bytes,
+                    lane_voffset=voff_bytes,
+                    zero_soffset=zero_soff,
+                    dwords=_DMA_DWORDS,
                 )
+            else:
+                for it in range(groups_per_wave):
+                    row0 = b.add(
+                        b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
+                        b.const_i32(it * ROWS_PER_INSTR),
+                    )
+                    grp = b.add(
+                        b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it)
+                    )
+                    row_lds_off = b.add(
+                        buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                    )
+                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                    gkey = b.add(b.add(tile_key0, row0), sub_row)
+                    if spec.paged:
+                        # A group's rows are a subset of the wave's rows, so they stay
+                        # in the wave's page.
+                        gkey = paged_kv_row(b, _wphys_base, gkey, spec.block_size)
+                    voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
+                    b.async_buffer_load_lds_addr(
+                        rsrc,
+                        row_base,
+                        b.mul(voff, b.const_i32(2)),
+                        zero_soff,
+                        _DMA_DWORDS,
+                    )
+
+    def _async_load_strided(
+        rsrc,
+        lds_base,
+        buf_val,
+        tile_key0,
+        bytes_per_buf,
+        group_bytes,
+        s_tok,
+        lane_part,
+        slab,
+        slab_bytes,
+    ):
+        """Strided form of ``_async_load``: the same LDS destinations, with
+        slab-relative global offsets and the tensor's own token stride ``s_tok``.
+        The vector offset is the lane part (the wave's first row included) plus the
+        wave-uniform row term, which goes through a scalar register and steps by
+        one DMA issue's rows per issue. Under ``scalar_dma_offset`` the lane part
+        is the lane's voffset (bytes) within the wave's rows, and the wave-uniform
+        row term rebases each DMA's descriptor over ``slab`` instead
+        (:func:`_strided_rebased_dmas`)."""
+        buf_off = b.mul(b.zext(buf_val, I64), b.const_i64(bytes_per_buf))
+        if ROWS_PER_INSTR == 1:
+            n_issue, step = ROWS_PER_WAVE, 1
+        else:
+            n_issue, step = ROWS_PER_WAVE // ROWS_PER_INSTR, ROWS_PER_INSTR
+        if SCALAR_DMA_OFFSET:
+            _strided_rebased_dmas(
+                b,
+                n_issue=n_issue,
+                lds_destination_of_issue=lambda i: b.smem_ptr_add(
+                    lds_base, _lds_group_off(buf_off, group_bytes, i)
+                ),
+                slab=slab,
+                slab_bytes=slab_bytes,
+                token_stride=s_tok,
+                first_row=b.add(tile_key0, b.mul(wave_s, b.const_i32(ROWS_PER_WAVE))),
+                rows_per_issue=step,
+                lane_voffset=lane_part,
+                zero_soffset=zero_soff,
+                dwords=_DMA_DWORDS,
+            )
+            return
+        row_u = b.to_sgpr_u32(b.mul(tile_key0, s_tok))
+        step_elems = s_tok if step == 1 else b.mul(s_tok, b.const_i32(step))
+        for i in range(n_issue):
+            row_base = b.smem_ptr_add(lds_base, _lds_group_off(buf_off, group_bytes, i))
+            voff = b.add(lane_part, row_u)
+            b.async_buffer_load_lds_addr(
+                rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, _DMA_DWORDS
+            )
+            if i + 1 < n_issue:
+                row_u = b.to_sgpr_u32(b.add(row_u, step_elems))
 
     def async_load_k(lds_base, buf_val, tile_key0):
+        if STRIDED:
+            _async_load_strided(
+                k_rsrc,
+                lds_base,
+                buf_val,
+                tile_key0,
+                K_BYTES_PER_BUF,
+                K_GROUP_BYTES,
+                s_k,
+                kv_lane_k,
+                k_slab,
+                k_slab_bytes,
+            )
+            return
         _async_load(
-            k_rsrc, lds_base, buf_val, tile_key0, K_BYTES_PER_BUF, K_GROUP_BYTES
+            k_rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            K_BYTES_PER_BUF,
+            K_GROUP_BYTES,
+            k,
+            k_num_records if not spec.paged and not KV_FP8 else None,
         )
 
     def async_load_v(lds_base, buf_val, tile_key0):
+        if STRIDED:
+            _async_load_strided(
+                v_rsrc,
+                lds_base,
+                buf_val,
+                tile_key0,
+                V_BYTES_PER_BUF,
+                V_GROUP_BYTES,
+                s_v,
+                kv_lane_v,
+                v_slab,
+                v_slab_bytes,
+            )
+            return
         _async_load(
-            v_rsrc, lds_base, buf_val, tile_key0, V_BYTES_PER_BUF, V_GROUP_BYTES
+            v_rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            V_BYTES_PER_BUF,
+            V_GROUP_BYTES,
+            v,
+            v_num_records if not spec.paged and not KV_FP8 else None,
         )
 
     THREADS = WAVES * 64
 
     def _sync_fp8_load(ptr, lds, buf_val, tile_key0, scale_p, packed_k):
         """Aligned fp8 KV: flat n=8 global load -> unfused-scale dequant -> bf16 LDS
-        store, into the same K_lds/V_lds layout the bf16 path fills. The global
-        load is unbounded, so OOB keys are clamped below (the pipeline
-        over-prefetches one tile past the last consumed KV tile)."""
-        total = BN * D
-        assert total % (THREADS * 8) == 0, (
-            f"fp8 sync loader: BN*D={total} must be divisible by THREADS*8="
-            f"{THREADS * 8}"
+        store, into the same K_lds/V_lds layout the bf16 path fills.
+
+        The loop itself is the shared loader in
+        ``kernels.common._attention_fp8_kv_load``; this closure only binds the
+        tile geometry and the addressing this kernel captures. The OOB clamp,
+        the per-chunk ``_stride_k()`` call (runtime-shape cache-key safety) and
+        the emission order all live with the helper, so the gfx942 dense call
+        site cannot drift from this one."""
+        issue_fp8_kv_dequant_tile_load(
+            b,
+            ptr=ptr,
+            lds=lds,
+            buf_val=buf_val,
+            tile_key0=tile_key0,
+            scale=scale_p,
+            kv_base=k_base,
+            kv_row_stride=_stride_k,
+            seqlen_kv=seqlen_kv_p,
+            tid=tid,
+            threads=THREADS,
+            block_n=BN,
+            head_size=D,
+            kv_dtype=kv_dtype,
+            dtype=dtype,
+            packed_group=K_GROUP if packed_k else 1,
         )
-        for it in range(total // (THREADS * 8)):
-            e0 = b.mul(b.add(b.const_i32(it * THREADS), tid), b.const_i32(8))
-            key = b.div(e0, b.const_i32(D))
-            d0 = b.mod(e0, b.const_i32(D))
-            # The software pipeline prefetches tile j+1 at the end of iter j; on the
-            # last iteration that tile can fall past seqlen_kv (its data is never
-            # consumed). Clamp OOB keys to row 0 so the unbounded global load stays
-            # in-bounds instead of faulting -- the bf16 path gets this for free from
-            # its bounds-checked buffer resource.
-            kv_row = b.add(tile_key0, key)
-            kv_row = b.select(b.cmp_lt(kv_row, seqlen_kv_p), kv_row, b.const_i32(0))
-            # _stride_k(), not the baked constant: on the runtime-shape path the
-            # head counts are kernargs, so two specs differing only in heads share
-            # a cache key and a symbol. Baking Hkv*D here made them lower to
-            # different IR under that one key, and the launcher cache then served
-            # whichever fp8 binary compiled first to both.
-            addr = b.add(
-                b.add(k_base, b.mul(kv_row, _stride_k())),
-                d0,
-            )
-            deq = dequant_fp8x8_to_dtype(
-                b, b.global_load_vN(ptr, addr, kv_dtype, 8), scale_p, dtype
-            )
-            if packed_k:
-                row = b.div(key, b.const_i32(K_GROUP))
-                col = b.add(b.mul(b.mod(key, b.const_i32(K_GROUP)), b.const_i32(D)), d0)
-            else:
-                row = key
-                col = d0
-            b.smem_store_vN(lds, [buf_val, row, col], deq, 8)
 
     def load_tile(buf_val, tile_idx):
         tk0 = b.mul(tile_idx, b.const_i32(BN))
@@ -1406,6 +1850,32 @@ def build_attention_dense(
         query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
         if DIAG_OFF:
             query_tok = b.add(query_tok, b.const_i32(DIAG_OFF))
+        if SCALAR_MASK_KEY:
+            lane_row_off = _mfma_32x32_c_row(b, lane, 0)
+            win_lo = (
+                b.sub(b.sub(query_tok, b.const_i32(W)), lane_row_off) if lower else None
+            )
+            up_tok = (
+                b.sub(
+                    b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok,
+                    lane_row_off,
+                )
+                if (upper and causal)
+                else None
+            )
+            for nsub in range(N_SUB):
+                for i in range(16):
+                    elem_off = _mfma_32x32_c_row_elem_offset(i)
+                    ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                    if upper and causal:
+                        s_reg[nsub][i] = b.select(
+                            b.cmp_le(ktok_s, up_tok), s_reg[nsub][i], neg_inf
+                        )
+                    if lower:
+                        s_reg[nsub][i] = b.select(
+                            b.cmp_gt(ktok_s, win_lo), s_reg[nsub][i], neg_inf
+                        )
+            return
         # lower bound key: q - W + 1  (keep iff ktok > q - W)
         win_lo = b.sub(query_tok, b.const_i32(W)) if lower else None
         # upper bound key: q + RIGHT (the window anchor above stays unshifted)
@@ -1430,6 +1900,16 @@ def build_attention_dense(
         > every real query position, so causal already drops them. seqlen_kv
         is compile-time -> the bound folds to an immediate."""
         tile_key0 = b.mul(tile_idx, b.const_i32(BN))
+        if SCALAR_MASK_KEY:
+            skv_thresh = b.sub(b.const_i32(Skv), _mfma_32x32_c_row(b, lane, 0))
+            for nsub in range(N_SUB):
+                for i in range(16):
+                    elem_off = _mfma_32x32_c_row_elem_offset(i)
+                    ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                    s_reg[nsub][i] = b.select(
+                        b.cmp_lt(ktok_s, skv_thresh), s_reg[nsub][i], neg_inf
+                    )
+            return
         for nsub in range(N_SUB):
             sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
             for i in range(16):
@@ -1438,14 +1918,85 @@ def build_attention_dense(
                     b.cmp_lt(ktok, b.const_i32(Skv)), s_reg[nsub][i], neg_inf
                 )
 
+    def add_bias(s_reg, tile_idx):
+        """Bias on: replace each raw score in-place by its log2-domain biased score
+        ``s * qk_scale + bias * log2e``, before any mask. Same lane->ktok map as
+        do_mask.
+
+        Why the scale moves here: bias off, the row max is taken over raw scores and
+        scaled afterwards (``max * qk_scale``, then ``exp2(s * qk_scale - m)``), which
+        is right only while every element is ``raw * qk_scale``. A per-key bias in
+        natural-log units breaks that: the max has to be over the biased scores, and
+        exp2 needs the bias in log2 units. So each score is scaled and biased once,
+        here, and softmax_max and _p_exp skip the scale on this path."""
+        tile_key0 = b.mul(tile_idx, b.const_i32(BN))
+        # The x4 bias loads lift the D128 LSE kernels past the 256-VGPR budget
+        # (2 waves/SIMD) into a scratch spill; they keep the scalar loads.
+        x4 = not RAGGED and not (spec.emit_lse and D == 128)
+        if x4:
+            # One bias pointer per KV tile, at the lane's first key; the x4 loads
+            # below read at constant element offsets from it, which the backend
+            # folds into their immediates instead of extending and scaling an i32
+            # index per load.
+            c_row_lane = _mfma_32x32_c_row(b, lane, 0)
+            key0 = b.add(tile_key0, c_row_lane)
+            tile_ptr = additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+        for nsub in range(N_SUB):
+            if x4:
+                # C elements i0..i0+3 are keys c_row(i0)..c_row(i0)+3 of the
+                # lane's bias row (_mfma_32x32_c_row: c_row(i) = (i//4)*8 +
+                # (lane//32)*4 + i%4), so one 16-byte load per group replaces
+                # four scalar ones, at nsub*32 + c_row(i0) - c_row(0) =
+                # nsub*32 + (i0//4)*8 keys past the tile pointer. Every key is in
+                # range here, so the scalar path's per-key mask is not needed.
+                for i0 in range(0, 16, 4):
+                    scaled = [b.fmul(s_reg[nsub][i0 + j], qk_scale) for j in range(4)]
+                    s_reg[nsub][i0 : i0 + 4] = add_additive_bias_x4_at(
+                        b,
+                        scaled,
+                        tile_ptr,
+                        offset=nsub * 32 + (i0 // 4) * 8,
+                        rcp_ln2=bias_log2e,
+                        floor=bias_floor,
+                    )
+            else:
+                sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
+                # Scalar loads: masked per key on the ragged body (the last tile
+                # and padded query rows can be out of range), plain otherwise.
+                for i in range(16):
+                    ktok = b.add(sub_base, _mfma_32x32_c_row(b, lane, i))
+                    in_range = None
+                    if RAGGED:
+                        skv_c = b.const_i32(Skv)
+                        key_ok = b.cmp_lt(ktok, skv_c)
+                        in_range = b.land(bias_row_ok, key_ok)
+                    scaled = b.fmul(s_reg[nsub][i], qk_scale)
+                    s_reg[nsub][i] = add_additive_bias_at(
+                        b,
+                        scaled,
+                        additive_bias,
+                        row=bias_row,
+                        col=ktok,
+                        mask=in_range,
+                        rcp_ln2=bias_log2e,
+                        floor=bias_floor,
+                    )
+
+    def _p_exp(s, neg_m):
+        """P = exp2(s * qk_scale - m); bias-on scores already carry the scale."""
+        if USE_BIAS:
+            return _exp2(b.fadd(s, neg_m))
+        return _exp2(b.fma(s, qk_scale, neg_m))
+
     def softmax_max(s_reg, m_i):
         local_max = neg_inf
         for nsub in range(N_SUB):
             for i in range(16):
                 local_max = b.fmax(local_max, s_reg[nsub][i])
         tile_max_raw = b.fmax(local_max, b.warp_shuffle_xor(local_max, 32))
-        # Into the log2 domain the running max, threshold, and sinks use.
-        tile_max = b.fmul(tile_max_raw, qk_scale)
+        # Into the log2 domain the running max, threshold, and sinks use (bias-on
+        # scores are already there).
+        tile_max = tile_max_raw if USE_BIAS else b.fmul(tile_max_raw, qk_scale)
         if LAZY_RESCALE:
             # Each row keeps or moves its max on its own scores only (rows stay
             # independent of the wave's other rows); the wave skips the O/l
@@ -1536,7 +2087,7 @@ def build_attention_dense(
                 if slot is None:
                     break
                 nsub, i = slot
-                p_vals[nsub][i] = _exp2(b.fma(s_reg[nsub][i], qk_scale, neg_m))
+                p_vals[nsub][i] = _p_exp(s_reg[nsub][i], neg_m)
                 n_emit += 1
             if SCHED_GROUP:
                 b.sched_group_barrier(DS_READ, SCHED_GROUP_DS_READ, 0)
@@ -1545,7 +2096,7 @@ def build_attention_dense(
                 b.sched_group_barrier(TRANS, max(1, n_emit), 0)
         for slot in it:
             nsub, i = slot
-            p_vals[nsub][i] = _exp2(b.fma(s_reg[nsub][i], qk_scale, neg_m))
+            p_vals[nsub][i] = _p_exp(s_reg[nsub][i], neg_m)
         l_local = b.const_f32(0.0)
         for nsub in range(N_SUB):
             for i in range(16):
@@ -1601,6 +2152,22 @@ def build_attention_dense(
                 start_tile,
                 b.const_i32(n_ktiles - 1),
             )
+        elif USE_BIAS:
+            # Same clamp wherever EMPTY_ROWS is off (LSE or varlen on). The bias is a
+            # plain global load, so a start tile past the keys would read past the
+            # bias. Pinned to the last real tile (n_ktiles_val, per sequence under
+            # varlen; not below 0). The clamp only bites when q_block_start - W >=
+            # seqlen_kv, so every key of that tile fails the window compare: the rows
+            # stay dead and the epilogue zeroes them, and the loops after the prologue
+            # run zero trips (start_tile + 1 == n_upper). K/V buffer loads are bounded
+            # by batch * seqlen_kv, which is exact only without varlen.
+            last_tile = b.sub(n_ktiles_val, b.const_i32(1))
+            last_tile = b.select(
+                b.cmp_lt(last_tile, b.const_i32(0)), b.const_i32(0), last_tile
+            )
+            start_tile = b.select(
+                b.cmp_lt(start_tile, last_tile), start_tile, last_tile
+            )
     elif KVS > 1:
         # This CTA's segment [start_tile, seg_hi) of [0, n_upper). The prologue
         # always computes start_tile; an empty segment's result is discarded at
@@ -1623,6 +2190,8 @@ def build_attention_dense(
     # the spec, so they cannot see a partial last KV tile.
     RAG_KBOUND = RAGGED and (Skv % BN != 0) and ((not causal) or Sq + RIGHT > Skv)
     s0 = do_qk(start_buf)
+    if USE_BIAS:
+        add_bias(s0, start_tile)
     if W > 0:
         do_mask(s0, start_tile, lower=True, upper=causal)
     else:
@@ -1643,8 +2212,7 @@ def build_attention_dense(
     # tile-0 softmax exp + relayout only; PV lags by one tile (fused into the loop).
     neg_m0 = b.fneg(m0)  # unbounded-score limitation: see above _EMPTY_ROW_MAX_GRID
     p0_vals = [
-        [_exp2(b.fma(s0[nsub][i], qk_scale, neg_m0)) for i in range(16)]
-        for nsub in range(N_SUB)
+        [_p_exp(s0[nsub][i], neg_m0) for i in range(16)] for nsub in range(N_SUB)
     ]
     l0_local = b.const_f32(0.0)
     for nsub in range(N_SUB):
@@ -1682,6 +2250,8 @@ def build_attention_dense(
         b.s_waitcnt(vmcnt=LOOP_VMCNT)
         b.s_barrier_bare()
         s = do_qk(kbuf)
+        if USE_BIAS:
+            add_bias(s, j)
         if mask_lower or mask_upper:
             do_mask(s, j, lower=mask_lower, upper=mask_upper)
         if mask_kbound:
@@ -1698,8 +2268,8 @@ def build_attention_dense(
             _rs_ctr[0] += 1
             tg = _rs_ctr[0]
             trips = b.select(skip, b.const_i32(0), b.const_i32(1))
-            rs_args = [(f"ro{dt}_{tg}", o_acc[dt]) for dt in range(D_TILES)]
-            rs_args.append((f"rl_{tg}", l_i))
+            rs_args = [(f"ro{dt}_rs{tg}", o_acc[dt]) for dt in range(D_TILES)]
+            rs_args.append((f"rl_rs{tg}", l_i))
             rs = b.scf_for_iter(
                 b.const_i32(0), trips, b.const_i32(1), rs_args, iv_name=f"rs{tg}"
             )
@@ -1868,7 +2438,9 @@ def build_attention_dense(
         rcp_l = b.rcp(b.select(positive_l, l_i, b.const_f32(1.0)))
     else:
         rcp_l = b.rcp(l_i)
-    if EMPTY_ROWS and not spec.runtime_shape:
+    # Bias on, the live-row test below replaces this one: _EMPTY_ROW_MAX_GRID is a
+    # threshold on unscaled maxima and would zero rows a large negative bias leaves live.
+    if EMPTY_ROWS and not USE_BIAS and not spec.runtime_shape:
         # A row whose band holds no key never sees a real score, so its running max is
         # still at the mask sentinel and its P is the exp2(0) = 1 of a fully masked tile
         # (the mean of V), not zero. Real maxima are bounded far above the threshold
@@ -1882,15 +2454,38 @@ def build_attention_dense(
             rcp_l,
             b.const_f32(0.0),
         )
-    if varlen:
-        o_base = b.add(b.mul(q_seq0, _stride_q()), b.mul(hq, b.const_i32(D)))
+    if USE_BIAS:
+        # Bias on, a row with no live key (see _BIAS_LIVE_ROW_MIN) stores zeros, and
+        # with LSE on its LSE is -inf. That covers a window row with no key too, the
+        # case the EMPTY_ROWS test handles when bias is off. Without LSE the zeros
+        # come from rcp_l here; with LSE they come from row_has_key, which gains
+        # bias_row_live below and zeroes O in _emit_o_store.
+        bias_row_live = b.fcmp("ogt", m_i, b.const_f32(_BIAS_LIVE_ROW_MIN))
+        # A NaN bias on a visible key makes P and so l NaN, but the max ignores a NaN
+        # score (maxnum), so a row of NaN keys alone keeps the sentinel as its max and
+        # would read as dead: O = 0 and LSE = -inf with LSE on (without it O = NaN * 0
+        # is NaN anyway). A NaN l keeps such a row live, and its output and LSE NaN.
+        bias_row_live = b.lor(bias_row_live, b.fcmp("uno", l_i, l_i))
+        if not spec.emit_lse:
+            rcp_l = b.select(bias_row_live, rcp_l, b.const_f32(0.0))
+    o_ptr = o
+    if STRIDED:
+        # O from its own slab with its own token stride; the row offset is slab
+        # relative (qtok still names the row for the LSE and key predicates).
+        o_row = _mfma_32x32_c_col(b, lane, 0)
+        qtok = b.add(q_tok0, o_row)
+        q_row_byte = _dense_row_offset(b, s_o, o_row, qb=qb, block_m=BLOCK_M, wave=wave)
+        o_ptr = o_slab
     else:
-        o_base = b.add(
-            b.mul(b.mul(bt, seqlen_q_p), _stride_q()),
-            b.mul(hq, b.const_i32(D)),
-        )
-    qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
-    q_row_byte = b.add(o_base, b.mul(qtok, _stride_q()))
+        if varlen:
+            o_base = b.add(b.mul(q_seq0, _stride_q()), b.mul(hq, b.const_i32(D)))
+        else:
+            o_base = b.add(
+                b.mul(b.mul(bt, seqlen_q_p), _stride_q()),
+                b.mul(hq, b.const_i32(D)),
+            )
+        qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+        q_row_byte = b.add(o_base, b.mul(qtok, _stride_q()))
     d_half = b.mul(lane_h, b.const_i32(4))
     # The exact per-row "sees at least one key" predicate. LSE always needs it. A
     # runtime_shape window kernel also needs it for the O store: one binary serves
@@ -1907,6 +2502,8 @@ def build_attention_dense(
             window=W,
             right_bound=RIGHT,
         )
+        if USE_BIAS:
+            row_has_key = b.land(row_has_key, bias_row_live)
     if spec.emit_lse:
         if varlen:
             lse_index = b.add(b.mul(b.add(q_seq0, qtok), _hq_count()), hq)
@@ -1942,7 +2539,7 @@ def build_attention_dense(
     with o_store_ctx:
         _emit_o_store(
             b,
-            o,
+            o_ptr,
             q_row_byte,
             d_half,
             o_acc,
@@ -1981,6 +2578,269 @@ def _emit_o_store(
                 if row_has_key is not None:
                     packed = zero_keyless_row(b, packed, row_has_key, dtype, width)
                 b.global_store_vN(o, addr, packed, width, align=2 * width)
+
+
+# --------------------------------------------------------------------------- #
+# K/V LDS-DMA lane geometry (shared by the packed and strided tile loaders).
+# --------------------------------------------------------------------------- #
+
+# Elements one lane copies per LDS-DMA issue (2-byte elements, 4 bytes a dword).
+_DMA_LANE_ELEMS = _DMA_DWORDS * 2
+_WIDE_DMA_LANE_ELEMS = _WIDE_DMA_DWORDS * 2
+# The wide layout's slab line holds 8 rows of 64 columns, and the tile's 8 lines
+# (block_n 64, the only wide tile) interleave its rows: line ``l`` holds rows ``l``,
+# ``l + 8``, ... So 8 lanes fill one row of a line, and a line's rows sit 8 apart.
+_WIDE_DMA_LINE_COLUMNS = 64
+_WIDE_DMA_LINES = 8
+
+
+@dataclass(frozen=True)
+class _DmaLanePosition:
+    """Where one lane's elements sit within the K/V rows of one LDS-DMA issue.
+
+    Lane ``l`` copies ``elements_per_lane`` consecutive elements starting at column
+    ``(l % lanes_per_row) * elements_per_lane`` of the issue's row
+    ``(l // lanes_per_row) * row_step``. The quotient (``lane_row``) and remainder
+    (``lane_bucket``) are emitted once, by :func:`_dma_lane_position`; :meth:`row`
+    and :meth:`column` emit their scaling multiply on every call, where the loader
+    uses it, so each loader keeps its own op order. ``lane_row`` is None when the
+    issue covers one row: every lane is in that row."""
+
+    b: IRBuilder
+    lane_row: Value | None
+    lane_bucket: Value
+    elements_per_lane: int
+    row_step: int
+
+    def row(self) -> Value:
+        """The lane's row, relative to the issue's first row."""
+        if self.lane_row is None:
+            raise ValueError(
+                "DMA lane row failed - rows in the issue=1, expected more than 1 "
+                "(every lane is in the issue's first row; add no lane row term)"
+            )
+        if self.row_step == 1:
+            return self.lane_row
+        return self.b.mul(self.lane_row, self.b.const_i32(self.row_step))
+
+    def column(self) -> Value:
+        """The lane's first column (elements)."""
+        return self.b.mul(self.lane_bucket, self.b.const_i32(self.elements_per_lane))
+
+
+def _dma_lane_position(
+    b: IRBuilder,
+    lane: Value,
+    *,
+    lanes_per_row: int,
+    elements_per_lane: int,
+    row_step: int,
+) -> _DmaLanePosition:
+    """Split ``lane`` into its row (``lane // lanes_per_row``) and column bucket
+    (``lane % lanes_per_row``) of a DMA issue that covers several rows."""
+    lane_row = b.div(lane, b.const_i32(lanes_per_row))
+    lane_bucket = b.mod(lane, b.const_i32(lanes_per_row))
+    return _DmaLanePosition(b, lane_row, lane_bucket, elements_per_lane, row_step)
+
+
+def _narrow_dma_lane_position(
+    b: IRBuilder, lane: Value, *, head_size: int, rows_per_instr: int
+) -> _DmaLanePosition:
+    """The lane's place in a narrow (``_DMA_DWORDS``) K/V issue of
+    ``rows_per_instr`` adjacent rows: one row at head size 128, where the wave's
+    lanes span the row (no op is emitted: the lane is its own column bucket), and
+    the rows of one LDS group below it."""
+    if rows_per_instr == 1:
+        return _DmaLanePosition(b, None, lane, _DMA_LANE_ELEMS, 1)
+    return _dma_lane_position(
+        b,
+        lane,
+        lanes_per_row=head_size // _DMA_LANE_ELEMS,
+        elements_per_lane=_DMA_LANE_ELEMS,
+        row_step=1,
+    )
+
+
+def _wide_dma_lane_position(b: IRBuilder, lane: Value) -> _DmaLanePosition:
+    """The lane's place in a wide (``_WIDE_DMA_DWORDS``) K/V issue: its row in an
+    8-row slab line (rows ``_WIDE_DMA_LINES`` apart in the tile) and its 8-element
+    column bucket of the line's 64 columns."""
+    return _dma_lane_position(
+        b,
+        lane,
+        lanes_per_row=_WIDE_DMA_LINE_COLUMNS // _WIDE_DMA_LANE_ELEMS,
+        elements_per_lane=_WIDE_DMA_LANE_ELEMS,
+        row_step=_WIDE_DMA_LINES,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Launch-time stride address helpers (shared by the grid and persistent bodies).
+# --------------------------------------------------------------------------- #
+
+
+def _dense_row_offset(b, token_stride, lane_row, *, qb, block_m, wave):
+    """Element offset, within a Q or O slab, of row ``q_tile_start + 32 * wave +
+    lane_row`` (column 0): the wave's rows and the lane's row stay in the per-lane
+    offset, the query tile start (workgroup uniform) goes through a scalar
+    register and is added with one vector add."""
+    lane_part = b.mul(b.add(b.mul(wave, b.const_i32(32)), lane_row), token_stride)
+    tile_u = b.to_sgpr_u32(b.mul(b.mul(qb, b.const_i32(block_m)), token_stride))
+    return b.add(lane_part, tile_u)
+
+
+def _dense_kv_lane_offsets(
+    b,
+    k_token_stride,
+    v_token_stride,
+    *,
+    lane,
+    wave,
+    rows_per_wave,
+    rows_per_instr,
+    head_size,
+):
+    """Per-lane K and V offsets (elements, within the slab) of one workgroup's
+    first DMA issue: the wave's first row and the lane's sub-row times the tensor's
+    own token stride, plus the lane's column. They do not depend on the KV tile, so
+    they are computed once; the tile and the issue number add a uniform row term."""
+    lane_pos = _narrow_dma_lane_position(
+        b, lane, head_size=head_size, rows_per_instr=rows_per_instr
+    )
+    if rows_per_instr == 1:
+        row0 = b.mul(wave, b.const_i32(rows_per_wave))
+        col = lane_pos.column()
+    else:
+        col = lane_pos.column()
+        row0 = b.add(b.mul(wave, b.const_i32(rows_per_wave)), lane_pos.row())
+    return (
+        b.add(b.mul(row0, k_token_stride), col),
+        b.add(b.mul(row0, v_token_stride), col),
+    )
+
+
+def _dense_kv_lane_voffsets_in_wave(
+    b, k_token_stride, v_token_stride, *, lane, rows_per_instr, head_size
+):
+    """Per-lane K and V voffsets (bytes) of a ``scalar_dma_offset`` DMA issue: the
+    lane's sub-row times the tensor's own token stride plus the lane's column,
+    within the rows the issue's rebased descriptor starts at. They depend on
+    neither the wave nor the KV tile, so they are computed once."""
+    lane_pos = _narrow_dma_lane_position(
+        b, lane, head_size=head_size, rows_per_instr=rows_per_instr
+    )
+    col = lane_pos.column()
+    if rows_per_instr == 1:
+        col_bytes = b.mul(col, b.const_i32(DENSE_ELEM_BYTES))
+        return col_bytes, col_bytes
+    row = lane_pos.row()
+    return (
+        b.mul(b.add(b.mul(row, k_token_stride), col), b.const_i32(DENSE_ELEM_BYTES)),
+        b.mul(b.add(b.mul(row, v_token_stride), col), b.const_i32(DENSE_ELEM_BYTES)),
+    )
+
+
+def _rebased_dmas(
+    b,
+    *,
+    n_issue,
+    lds_destination_of_issue,
+    base_ptr,
+    num_records,
+    first_byte,
+    issue_bytes,
+    lane_voffset,
+    zero_soffset,
+    dwords,
+):
+    """The DMA issues of one ``scalar_dma_offset`` K/V tile load: issue ``i`` of
+    ``n_issue`` reads the wave-uniform bytes from ``first_byte + i * issue_bytes`` of
+    ``base_ptr`` (the K or V tensor, or its slab) into LDS at
+    ``lds_destination_of_issue(i)``, through a descriptor rebased to them and bounded
+    by the ``num_records`` left past them (:func:`_rebased_dma_rsrc`). Each lane's
+    voffset is its own loop-invariant ``lane_voffset``; the soffset stays 0, as the
+    raw-buffer range check leaves it out."""
+    for i in range(n_issue):
+        lds_destination = lds_destination_of_issue(i)
+        soff_bytes = (
+            first_byte
+            if i == 0
+            else b.add(first_byte, b.mul(b.const_i32(i), issue_bytes))
+        )
+        b.async_buffer_load_lds_addr(
+            _rebased_dma_rsrc(b, base_ptr, num_records, soff_bytes),
+            lds_destination,
+            lane_voffset,
+            zero_soffset,
+            dwords,
+        )
+
+
+def _strided_rebased_dmas(
+    b,
+    *,
+    n_issue,
+    lds_destination_of_issue,
+    slab,
+    slab_bytes,
+    token_stride,
+    first_row,
+    rows_per_issue,
+    lane_voffset,
+    zero_soffset,
+    dwords,
+):
+    """:func:`_rebased_dmas` over a strided K/V slab: issue ``i`` reads the rows from
+    ``first_row + i * rows_per_issue``, ``token_stride`` elements apart, bounded by the
+    ``slab_bytes`` left past them; ``lane_voffset`` is the lane's place within them
+    (:func:`_dense_kv_lane_voffsets_in_wave`)."""
+    row_bytes = b.mul(token_stride, b.const_i32(DENSE_ELEM_BYTES))
+    issue_bytes = (
+        row_bytes
+        if rows_per_issue == 1
+        else b.mul(row_bytes, b.const_i32(rows_per_issue))
+    )
+    _rebased_dmas(
+        b,
+        n_issue=n_issue,
+        lds_destination_of_issue=lds_destination_of_issue,
+        base_ptr=slab,
+        num_records=slab_bytes,
+        first_byte=b.mul(first_row, row_bytes),
+        issue_bytes=issue_bytes,
+        lane_voffset=lane_voffset,
+        zero_soffset=zero_soffset,
+        dwords=dwords,
+    )
+
+
+def _lds_group_destination(b, lds_base, buf_off, first_group, group_bytes):
+    """``lds_destination_of_issue`` of :func:`_rebased_dmas` when issue ``i`` fills
+    the LDS group ``first_group + i`` (``group_bytes`` each) of the buffer at
+    ``buf_off``."""
+
+    def destination(i):
+        group = b.add(first_group, b.const_i32(i))
+        return b.smem_ptr_add(
+            lds_base,
+            b.add(buf_off, b.zext(b.mul(group, b.const_i32(group_bytes)), I64)),
+        )
+
+    return destination
+
+
+def _dense_kv_lane_offsets_wide(b, k_token_stride, v_token_stride, *, lane, wave_s):
+    """Per-lane K and V offsets (elements, within the slab) of the wide-DMA body's
+    first line pass: the lane's row in its 8-row line plus the wave's line (a scalar)
+    times the tensor's own token stride, plus the lane's 8-element column. Computed
+    once per workgroup; the tile and the pass add a uniform row term."""
+    lane_pos = _wide_dma_lane_position(b, lane)
+    col = lane_pos.column()
+    row0 = b.add(lane_pos.row(), wave_s)
+    return (
+        b.add(b.mul(row0, k_token_stride), col),
+        b.add(b.mul(row0, v_token_stride), col),
+    )
 
 
 def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
@@ -2025,6 +2885,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     PV_FENCE_MASK = int(spec.pv_sched_fence_mask)
     PV_PRIORITY = int(spec.pv_priority)
     IGLP = spec.resolved_iglp_mode()
+    SCALAR_DMA_OFFSET = spec.scalar_dma_offset
+    SCALAR_MASK_KEY = spec.scalar_mask_key
     LAZY_THRESHOLD = float(spec.lazy_rescale_threshold)
     gqa = Hq // Hkv
     stride_q_tok = Hq * D
@@ -2032,7 +2894,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     # DMA row packing (see default builder): 1 row/instr for D==128 (padded fast
     # path), else pack 128//D rows/instr into one contiguous LDS group, with K's
     # groups at a padded pitch and V's at the plain packed pitch.
-    ROWS_PER_INSTR = 128 // D
+    ROWS_PER_INSTR = (64 * _DMA_DWORDS * 2) // D
     RAGGED = spec.ragged
     # ragged: ceil both the KV tiles and the query-block count so the partial
     # last block/tile is covered (padded rows/keys are handled on-chip).
@@ -2129,6 +2991,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             writeonly=True,
             align=4,
         )
+    # The 12 stride params, last (see build_attention_dense). Only the specs
+    # _reads_dense_strides admits address through them (always the runtime-shape body).
+    stride_args = declare_dense_stride_params(b)
+    STRIDED = _reads_dense_strides(spec)
+    assert not STRIDED or RT, "the strided persistent body is the runtime-shape body"
     qk_scale = b.fmul(scale, b.const_f32(LOG2E))
     _exp2 = b.exp2_fast if spec.use_exp2_fast else b.exp2
 
@@ -2214,17 +3081,37 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     zero_soff = b.const_i32(0)
     K_lds_addr = b.smem_addr_of(K_lds)
     V_lds_addr = b.smem_addr_of(V_lds)
-    if RT:
+    if STRIDED:
+        # Each tensor's own token stride. K and V get one buffer resource per (batch,
+        # KV head) slab, rebuilt per work item inside the loop (only its 64-bit base
+        # moves); the bound is the contract's one slab-bound function and does not
+        # depend on the work item, so it is computed once per workgroup.
+        s_q = stride_args["stride_q_token"]
+        s_k = stride_args["stride_k_token"]
+        s_v = stride_args["stride_v_token"]
+        s_o = stride_args["stride_o_token"]
+        k_slab_bytes = dense_slab_bytes(
+            seqlen_kv_p, s_k, head_size=D, elem_bytes=DENSE_ELEM_BYTES, b=b
+        )
+        v_slab_bytes = dense_slab_bytes(
+            seqlen_kv_p, s_v, head_size=D, elem_bytes=DENSE_ELEM_BYTES, b=b
+        )
+        k_rsrc = v_rsrc = None
+    elif RT:
         # num_records must track THIS launch's extent: one binary serves every shape.
-        k_rsrc = b.buffer_rsrc(
-            k, b.mul(b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2)))
+        k_num_records = b.mul(
+            b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2))
         )
-        v_rsrc = b.buffer_rsrc(
-            v, b.mul(b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2)))
+        k_rsrc = b.buffer_rsrc(k, k_num_records)
+        v_num_records = b.mul(
+            b.mul(batch_p, seqlen_kv_p), b.mul(stride_k_p, b.const_i32(2))
         )
+        v_rsrc = b.buffer_rsrc(v, v_num_records)
     else:
-        k_rsrc = b.buffer_rsrc(k, b.const_i32(B * Skv * Hkv * D * 2))
-        v_rsrc = b.buffer_rsrc(v, b.const_i32(B * Skv * Hkv * D * 2))
+        k_num_records = b.const_i32(B * Skv * Hkv * D * 2)
+        k_rsrc = b.buffer_rsrc(k, k_num_records)
+        v_num_records = b.const_i32(B * Skv * Hkv * D * 2)
+        v_rsrc = b.buffer_rsrc(v, v_num_records)
     # ragged: bounds-checked Q load (OOB partial-block rows -> 0 register pad).
     q_rsrc = b.buffer_rsrc(q, b.const_i32(B * Sq * Hq * D * 2)) if RAGGED else None
     # Unused, but the lowering keeps dead ops, so dropping it moves every golden.
@@ -2232,6 +3119,29 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
     # The wide DMA's LDS line index is wave-uniform: keep it in an SGPR so each
     # tile's LDS destination is scalar math instead of VGPR math + readfirstlane.
     wave_s = b.to_sgpr_u32(wave) if WIDE_DMA else None
+    if STRIDED:
+        # Lane parts of the K/V tile loads. They do not depend on the work item or the
+        # KV tile, so they are computed once per workgroup and stay loop-invariant.
+        if WIDE_DMA:
+            kv_lane_k, kv_lane_v = _dense_kv_lane_offsets_wide(
+                b, s_k, s_v, lane=lane, wave_s=wave_s
+            )
+        elif SCALAR_DMA_OFFSET:
+            # Within the wave's rows: the wave's rows go into each DMA's descriptor.
+            kv_lane_k, kv_lane_v = _dense_kv_lane_voffsets_in_wave(
+                b, s_k, s_v, lane=lane, rows_per_instr=ROWS_PER_INSTR, head_size=D
+            )
+        else:
+            kv_lane_k, kv_lane_v = _dense_kv_lane_offsets(
+                b,
+                s_k,
+                s_v,
+                lane=lane,
+                wave=wave,
+                rows_per_wave=ROWS_PER_WAVE,
+                rows_per_instr=ROWS_PER_INSTR,
+                head_size=D,
+            )
 
     if RT:
         # Work count and KV trip count from the params, once per CTA. Ragged is never
@@ -2285,29 +3195,66 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             hkv = work_shape.div(hq, "gqa") if RT else b.div(hq, b.const_i32(gqa))
 
         q_tok0 = b.add(b.mul(qb, b.const_i32(BLOCK_M)), b.mul(wave, b.const_i32(32)))
-        q_base = b.add(
-            b.mul(b.mul(bt, _sq()), _stride_q()),
-            b.mul(hq, b.const_i32(D)),
-        )
-        k_base = b.add(
-            b.mul(b.mul(bt, _skv()), _stride_k()),
-            b.mul(hkv, b.const_i32(D)),
-        )
-
-        q_tok = b.add(q_tok0, lane_m)
-        q_packs = []
-        for ks in range(K_STEPS):
-            col = b.add(b.const_i32(ks * 16), d_base)
-            addr = b.add(b.add(q_base, b.mul(q_tok, _stride_q())), col)
-            if RAGGED:
-                raw = b.buffer_load_vN(
-                    q_rsrc, b.mul(addr, b.const_i32(2)), b.const_i32(0), dtype, 8
+        if STRIDED:
+            # This work item's slabs: Q from its slab with its own token stride, K and V
+            # buffer resources over their slabs (O's slab is rebuilt in the epilogue from
+            # the re-decoded (batch, head), as the packed form does for its O base).
+            q_slab = emit_dense_slab_ptr(b, stride_args, q, bt, hq, "q")
+            k_slab = emit_dense_slab_ptr(b, stride_args, k, bt, hkv, "k")
+            if not SCALAR_DMA_OFFSET:
+                k_rsrc = b.buffer_rsrc(k_slab, k_slab_bytes)
+            v_slab = emit_dense_slab_ptr(b, stride_args, v, bt, hkv, "v")
+            if not SCALAR_DMA_OFFSET:
+                v_rsrc = b.buffer_rsrc(v_slab, v_slab_bytes)
+            # Everything that does not depend on the work item stays in the lane offset
+            # (the loop-invariant part LLVM would otherwise hoist as one VGPR pair per
+            # access); the query tile start is the one scalar term.
+            q_lane = _dense_row_offset(
+                b, s_q, lane_m, qb=qb, block_m=BLOCK_M, wave=wave
+            )
+            q_packs = [
+                b.global_load_vN(
+                    q_slab,
+                    b.add(q_lane, b.add(b.const_i32(ks * 16), d_base)),
+                    dtype,
+                    8,
+                    align=16,
                 )
-            else:
-                raw = b.global_load_vN(q, addr, dtype, 8, align=16)
-            q_packs.append(raw)
+                for ks in range(K_STEPS)
+            ]
+        else:
+            q_base = b.add(
+                b.mul(b.mul(bt, _sq()), _stride_q()),
+                b.mul(hq, b.const_i32(D)),
+            )
+            k_base = b.add(
+                b.mul(b.mul(bt, _skv()), _stride_k()),
+                b.mul(hkv, b.const_i32(D)),
+            )
 
-        def _async_load(rsrc, lds_base, buf_val, tile_key0, bytes_per_buf, group_bytes):
+            q_tok = b.add(q_tok0, lane_m)
+            q_packs = []
+            for ks in range(K_STEPS):
+                col = b.add(b.const_i32(ks * 16), d_base)
+                addr = b.add(b.add(q_base, b.mul(q_tok, _stride_q())), col)
+                if RAGGED:
+                    raw = b.buffer_load_vN(
+                        q_rsrc, b.mul(addr, b.const_i32(2)), b.const_i32(0), dtype, 8
+                    )
+                else:
+                    raw = b.global_load_vN(q, addr, dtype, 8, align=16)
+                q_packs.append(raw)
+
+        def _async_load(
+            rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            bytes_per_buf,
+            group_bytes,
+            base_ptr=None,
+            num_records=None,
+        ):
             """Async DMA one K/V tile (see default builder ``_async_load``).
             ROWS_PER_INSTR==1 (D==128): incremental one-instr-per-padded-row fast
             path (byte-identical), where a group IS a row.
@@ -2316,88 +3263,158 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             V's stride is the plain unpadded ROWS_PER_INSTR*D pitch)."""
             buf_off = b.mul(b.zext(buf_val, I64), b.const_i64(bytes_per_buf))
             if ROWS_PER_INSTR == 1:
-                row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
-                row_lds_off = b.add(
-                    buf_off, b.zext(b.mul(row0, b.const_i32(group_bytes)), I64)
+                lane_pos = _narrow_dma_lane_position(
+                    b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
                 )
-                gcol = b.mul(lane, b.const_i32(2))
-                if RT:
-                    # Runtime stride: the per-row step is no longer an immediate, and
-                    # LLVM would hoist each row's loop-invariant lane offset out of the
-                    # KV loop as its own VGPR, spilling the D128 causal body. So the
-                    # lane part (one VGPR) is kept apart from the wave-uniform row part,
-                    # which goes through readfirstlane to stay opaque to reassociation.
-                    # Exact: k_base (from the work index) and tile_key0 (from the KV
-                    # loop index) are uniform; row0 stays in the lane part.
-                    lane_off = b.add(b.mul(row0, _stride_k()), gcol)
-                    row_u = b.to_sgpr_u32(b.add(k_base, b.mul(tile_key0, _stride_k())))
-                    for r in range(ROWS_PER_WAVE):
-                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                        voff = b.add(lane_off, row_u)
-                        b.async_buffer_load_lds_addr(
-                            rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
-                        )
-                        if r + 1 < ROWS_PER_WAVE:
-                            row_lds_off = b.add(row_lds_off, b.const_i64(group_bytes))
-                            row_u = b.to_sgpr_u32(b.add(row_u, _stride_k()))
-                else:
-                    voff = b.add(
-                        b.add(
-                            k_base,
-                            b.mul(b.add(tile_key0, row0), _stride_k()),
+                if SCALAR_DMA_OFFSET:
+                    _wave_s = b.to_sgpr_u32(wave)
+                    voff_bytes = b.mul(lane_pos.column(), b.const_i32(2))
+                    wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                    stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                    soff_base = b.add(
+                        b.mul(k_base, b.const_i32(2)),
+                        b.mul(b.add(tile_key0, wave_row0), stride_bytes),
+                    )
+                    _rebased_dmas(
+                        b,
+                        n_issue=ROWS_PER_WAVE,
+                        lds_destination_of_issue=_lds_group_destination(
+                            b, lds_base, buf_off, wave_row0, group_bytes
                         ),
-                        gcol,
+                        base_ptr=base_ptr,
+                        num_records=num_records,
+                        first_byte=soff_base,
+                        issue_bytes=stride_bytes,
+                        lane_voffset=voff_bytes,
+                        zero_soffset=zero_soff,
+                        dwords=_DMA_DWORDS,
                     )
-                    for r in range(ROWS_PER_WAVE):
-                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                        b.async_buffer_load_lds_addr(
-                            rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
-                        )
-                        if r + 1 < ROWS_PER_WAVE:
-                            row_lds_off = b.add(row_lds_off, b.const_i64(group_bytes))
-                            voff = b.add(voff, _stride_k())
-            else:
-                lanes_per_row = D // 2
-                sub_row = b.div(lane, b.const_i32(lanes_per_row))
-                col = b.mul(b.mod(lane, b.const_i32(lanes_per_row)), b.const_i32(2))
-                groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
-                for it in range(groups_per_wave):
-                    row0 = b.add(
-                        b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
-                        b.const_i32(it * ROWS_PER_INSTR),
-                    )
-                    grp = b.add(
-                        b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it)
-                    )
+                else:
+                    row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
                     row_lds_off = b.add(
-                        buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                        buf_off, b.zext(b.mul(row0, b.const_i32(group_bytes)), I64)
                     )
-                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
-                    gkey = b.add(b.add(tile_key0, row0), sub_row)
-                    voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
-                    b.async_buffer_load_lds_addr(
-                        rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, 1
+                    gcol = lane_pos.column()
+                    if RT:
+                        # Runtime stride: the per-row step is no longer an immediate, and
+                        # LLVM would hoist each row's loop-invariant lane offset out of the
+                        # KV loop as its own VGPR, spilling the D128 causal body. So the
+                        # lane part (one VGPR) is kept apart from the wave-uniform row part,
+                        # which goes through readfirstlane to stay opaque to reassociation.
+                        # Exact: k_base (from the work index) and tile_key0 (from the KV
+                        # loop index) are uniform; row0 stays in the lane part.
+                        lane_off = b.add(b.mul(row0, _stride_k()), gcol)
+                        row_u = b.to_sgpr_u32(
+                            b.add(k_base, b.mul(tile_key0, _stride_k()))
+                        )
+                        for r in range(ROWS_PER_WAVE):
+                            row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                            voff = b.add(lane_off, row_u)
+                            b.async_buffer_load_lds_addr(
+                                rsrc,
+                                row_base,
+                                b.mul(voff, b.const_i32(2)),
+                                zero_soff,
+                                _DMA_DWORDS,
+                            )
+                            if r + 1 < ROWS_PER_WAVE:
+                                row_lds_off = b.add(
+                                    row_lds_off, b.const_i64(group_bytes)
+                                )
+                                row_u = b.to_sgpr_u32(b.add(row_u, _stride_k()))
+                    else:
+                        voff = b.add(
+                            b.add(
+                                k_base,
+                                b.mul(b.add(tile_key0, row0), _stride_k()),
+                            ),
+                            gcol,
+                        )
+                        for r in range(ROWS_PER_WAVE):
+                            row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                            b.async_buffer_load_lds_addr(
+                                rsrc,
+                                row_base,
+                                b.mul(voff, b.const_i32(2)),
+                                zero_soff,
+                                _DMA_DWORDS,
+                            )
+                            if r + 1 < ROWS_PER_WAVE:
+                                row_lds_off = b.add(
+                                    row_lds_off, b.const_i64(group_bytes)
+                                )
+                                voff = b.add(voff, _stride_k())
+            else:
+                lane_pos = _narrow_dma_lane_position(
+                    b, lane, head_size=D, rows_per_instr=ROWS_PER_INSTR
+                )
+                sub_row = lane_pos.row()
+                col = lane_pos.column()
+                groups_per_wave = ROWS_PER_WAVE // ROWS_PER_INSTR
+                if SCALAR_DMA_OFFSET:
+                    _wave_s = b.to_sgpr_u32(wave)
+                    voff_bytes = b.mul(
+                        b.add(b.mul(sub_row, _stride_k()), col), b.const_i32(2)
                     )
+                    wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                    wave_grp0 = b.mul(_wave_s, b.const_i32(groups_per_wave))
+                    stride_bytes = b.mul(_stride_k(), b.const_i32(2))
+                    grp_stride_bytes = b.mul(stride_bytes, b.const_i32(ROWS_PER_INSTR))
+                    soff_base = b.add(
+                        b.mul(k_base, b.const_i32(2)),
+                        b.mul(b.add(tile_key0, wave_row0), stride_bytes),
+                    )
+                    _rebased_dmas(
+                        b,
+                        n_issue=groups_per_wave,
+                        lds_destination_of_issue=_lds_group_destination(
+                            b, lds_base, buf_off, wave_grp0, group_bytes
+                        ),
+                        base_ptr=base_ptr,
+                        num_records=num_records,
+                        first_byte=soff_base,
+                        issue_bytes=grp_stride_bytes,
+                        lane_voffset=voff_bytes,
+                        zero_soffset=zero_soff,
+                        dwords=_DMA_DWORDS,
+                    )
+                else:
+                    for it in range(groups_per_wave):
+                        row0 = b.add(
+                            b.mul(wave, b.const_i32(ROWS_PER_WAVE)),
+                            b.const_i32(it * ROWS_PER_INSTR),
+                        )
+                        grp = b.add(
+                            b.mul(wave, b.const_i32(groups_per_wave)), b.const_i32(it)
+                        )
+                        row_lds_off = b.add(
+                            buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                        )
+                        row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                        gkey = b.add(b.add(tile_key0, row0), sub_row)
+                        voff = b.add(b.add(k_base, b.mul(gkey, _stride_k())), col)
+                        b.async_buffer_load_lds_addr(
+                            rsrc,
+                            row_base,
+                            b.mul(voff, b.const_i32(2)),
+                            zero_soff,
+                            _DMA_DWORDS,
+                        )
 
-        def _wide_src(row, tile_key0, n_in_wave, line_id, d_bucket):
+        def _wide_src(row, tile_key0, lane_pos, line_id):
             """Element offset of a wide-DMA lane's first K/V element. On the runtime
             path the wave-uniform part goes through readfirstlane, as in
             ``_async_load``, so the lane part stays one VGPR."""
             if RT:
                 lane_part = b.add(
-                    b.mul(
-                        b.add(b.mul(n_in_wave, b.const_i32(8)), line_id), _stride_k()
-                    ),
-                    b.mul(d_bucket, b.const_i32(8)),
+                    b.mul(b.add(lane_pos.row(), line_id), _stride_k()),
+                    lane_pos.column(),
                 )
                 return b.add(
                     lane_part,
                     b.to_sgpr_u32(b.add(k_base, b.mul(tile_key0, _stride_k()))),
                 )
-            return b.add(
-                b.add(k_base, b.mul(row, _stride_k())),
-                b.mul(d_bucket, b.const_i32(8)),
-            )
+            return b.add(b.add(k_base, b.mul(row, _stride_k())), lane_pos.column())
 
         def _async_load_k_wide(lds_base, buf_val, tile_key0):
             """Two 128-bit-per-lane DMAs fill one slab-padded K tile per wave."""
@@ -2405,15 +3422,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 b.zext(buf_val, I64),
                 b.const_i64(K_BYTES_PER_BUF),
             )
-            n_in_wave = b.div(lane, b.const_i32(8))
-            d_bucket = b.mod(lane, b.const_i32(8))
+            lane_pos = _wide_dma_lane_position(b, lane)
             for n_pass in range(WIDE_LINE_PASSES):
                 line_id = b.add(wave_s, b.const_i32(n_pass * WAVES))
-                krow = b.add(
-                    tile_key0,
-                    b.add(b.mul(n_in_wave, b.const_i32(8)), line_id),
-                )
-                src_base = _wide_src(krow, tile_key0, n_in_wave, line_id, d_bucket)
+                krow = b.add(tile_key0, b.add(lane_pos.row(), line_id))
+                src_base = _wide_src(krow, tile_key0, lane_pos, line_id)
                 for d_rpt in range(K_D_RPT):
                     line = b.add(
                         b.mul(line_id, b.const_i32(K_LINE_STRIDE * 2)),
@@ -2429,7 +3442,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                         row_base,
                         b.mul(voff, b.const_i32(2)),
                         zero_soff,
-                        4,
+                        _WIDE_DMA_DWORDS,
                     )
 
         def _async_load_v_wide(lds_base, buf_val, tile_key0):
@@ -2438,15 +3451,11 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 b.zext(buf_val, I64),
                 b.const_i64(V_BYTES_PER_BUF),
             )
-            n_in_wave = b.div(lane, b.const_i32(8))
-            d_bucket = b.mod(lane, b.const_i32(8))
+            lane_pos = _wide_dma_lane_position(b, lane)
             for n_pass in range(WIDE_LINE_PASSES):
                 line_id = b.add(wave_s, b.const_i32(n_pass * WAVES))
-                vrow = b.add(
-                    tile_key0,
-                    b.add(b.mul(n_in_wave, b.const_i32(8)), line_id),
-                )
-                src_base = _wide_src(vrow, tile_key0, n_in_wave, line_id, d_bucket)
+                vrow = b.add(tile_key0, b.add(lane_pos.row(), line_id))
+                src_base = _wide_src(vrow, tile_key0, lane_pos, line_id)
                 for d_rpt in range(V_D_RPT):
                     line = b.add(
                         b.mul(line_id, b.const_i32(V_LINE_STRIDE * 2)),
@@ -2462,11 +3471,170 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                         row_base,
                         b.mul(voff, b.const_i32(2)),
                         zero_soff,
-                        4,
+                        _WIDE_DMA_DWORDS,
+                    )
+
+        def _async_load_strided(
+            rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            bytes_per_buf,
+            group_bytes,
+            s_tok,
+            lane_part,
+            slab,
+            slab_bytes,
+        ):
+            """Strided form of ``_async_load``: the same LDS destinations, slab-relative
+            global offsets with the tensor's own token stride ``s_tok``. The vector
+            offset is the workgroup-invariant lane part (the wave's first row
+            included) plus the wave-uniform row term, which goes through a scalar
+            register and steps by one DMA issue's rows per issue. Under
+            ``scalar_dma_offset`` the lane part is the lane's voffset (bytes) within
+            the wave's rows, and the wave-uniform row term rebases each DMA's descriptor
+            over ``slab`` instead (:func:`_strided_rebased_dmas`).
+
+            Without ``scalar_dma_offset`` the LDS destination keeps the per-row
+            VGPR form of the packed body (a VGPR wave index, so M0 needs a
+            readfirstlane per DMA), not the scalar destination of the grid body's
+            loader. That was a choice of scope when this body learned the strides,
+            not a measured one. How the persistent family (this body and the
+            wide-DMA one) does against the speed bar without it is recorded in the
+            launch-time strides case study, section 7.1, not here. With
+            ``scalar_dma_offset`` it is the scalar destination of the packed
+            scalar-offset loader, built from the SGPR wave index, not timed here."""
+            buf_off = b.mul(b.zext(buf_val, I64), b.const_i64(bytes_per_buf))
+            if ROWS_PER_INSTR == 1:
+                n_issue, step = ROWS_PER_WAVE, 1
+            else:
+                n_issue, step = ROWS_PER_WAVE // ROWS_PER_INSTR, ROWS_PER_INSTR
+            if SCALAR_DMA_OFFSET:
+                # The wave's rows and LDS groups from the SGPR wave index, as the
+                # packed scalar-offset loader forms them: the LDS destination is a
+                # scalar too, so the issues hold no per-row VGPR.
+                _wave_s = b.to_sgpr_u32(wave)
+                wave_row0 = b.mul(_wave_s, b.const_i32(ROWS_PER_WAVE))
+                wave_grp0 = (
+                    wave_row0
+                    if ROWS_PER_INSTR == 1
+                    else b.mul(_wave_s, b.const_i32(n_issue))
+                )
+                _strided_rebased_dmas(
+                    b,
+                    n_issue=n_issue,
+                    lds_destination_of_issue=_lds_group_destination(
+                        b, lds_base, buf_off, wave_grp0, group_bytes
+                    ),
+                    slab=slab,
+                    slab_bytes=slab_bytes,
+                    token_stride=s_tok,
+                    first_row=b.add(tile_key0, wave_row0),
+                    rows_per_issue=step,
+                    lane_voffset=lane_part,
+                    zero_soffset=zero_soff,
+                    dwords=_DMA_DWORDS,
+                )
+                return
+            if ROWS_PER_INSTR == 1:
+                row0 = b.mul(wave, b.const_i32(ROWS_PER_WAVE))
+                row_lds_off = b.add(
+                    buf_off, b.zext(b.mul(row0, b.const_i32(group_bytes)), I64)
+                )
+            row_u = b.to_sgpr_u32(b.mul(tile_key0, s_tok))
+            step_elems = s_tok if step == 1 else b.mul(s_tok, b.const_i32(step))
+            for it in range(n_issue):
+                last = it + 1 == n_issue
+                if ROWS_PER_INSTR == 1:
+                    row_base = b.smem_ptr_add(lds_base, row_lds_off)
+                else:
+                    grp = b.add(b.mul(wave, b.const_i32(n_issue)), b.const_i32(it))
+                    row_base = b.smem_ptr_add(
+                        lds_base,
+                        b.add(
+                            buf_off, b.zext(b.mul(grp, b.const_i32(group_bytes)), I64)
+                        ),
+                    )
+                voff = b.add(lane_part, row_u)
+                b.async_buffer_load_lds_addr(
+                    rsrc, row_base, b.mul(voff, b.const_i32(2)), zero_soff, _DMA_DWORDS
+                )
+                if not last:
+                    row_u = b.to_sgpr_u32(b.add(row_u, step_elems))
+                    if ROWS_PER_INSTR == 1:
+                        row_lds_off = b.add(row_lds_off, b.const_i64(group_bytes))
+
+        def _async_load_wide_strided(
+            rsrc,
+            lds_base,
+            buf_val,
+            tile_key0,
+            bytes_per_buf,
+            line_stride,
+            d_rpt_n,
+            n_rpt,
+            s_tok,
+            lane_part,
+        ):
+            """Strided form of the wide-DMA tile load: the same LDS lines, slab-relative
+            global offsets with the tensor's own token stride. The vector offset is the
+            workgroup-invariant lane part (the lane's row in its 8-row line, the wave's
+            line and the lane's column) plus the tile and pass row term through a
+            scalar register, plus 64 columns per repeat."""
+            buf_off = b.mul(b.zext(buf_val, I64), b.const_i64(bytes_per_buf))
+            for n_pass in range(WIDE_LINE_PASSES):
+                line_id = b.add(wave_s, b.const_i32(n_pass * WAVES))
+                src = b.add(
+                    lane_part,
+                    b.to_sgpr_u32(
+                        b.mul(b.add(tile_key0, b.const_i32(n_pass * WAVES)), s_tok)
+                    ),
+                )
+                for d_rpt in range(d_rpt_n):
+                    line = b.add(
+                        b.mul(line_id, b.const_i32(line_stride * 2)),
+                        b.const_i32(d_rpt * n_rpt * line_stride * 2),
+                    )
+                    row_base = b.smem_ptr_add(
+                        lds_base, b.add(buf_off, b.zext(line, I64))
+                    )
+                    voff = b.add(src, b.const_i32(d_rpt * 64))
+                    b.async_buffer_load_lds_addr(
+                        rsrc,
+                        row_base,
+                        b.mul(voff, b.const_i32(2)),
+                        zero_soff,
+                        _WIDE_DMA_DWORDS,
                     )
 
         def async_load_k(lds_base, buf_val, tile_key0):
-            if WIDE_DMA:
+            if STRIDED and WIDE_DMA:
+                _async_load_wide_strided(
+                    k_rsrc,
+                    lds_base,
+                    buf_val,
+                    tile_key0,
+                    K_BYTES_PER_BUF,
+                    K_LINE_STRIDE,
+                    K_D_RPT,
+                    K_N_RPT,
+                    s_k,
+                    kv_lane_k,
+                )
+            elif STRIDED:
+                _async_load_strided(
+                    k_rsrc,
+                    lds_base,
+                    buf_val,
+                    tile_key0,
+                    K_BYTES_PER_BUF,
+                    K_GROUP_BYTES,
+                    s_k,
+                    kv_lane_k,
+                    k_slab,
+                    k_slab_bytes,
+                )
+            elif WIDE_DMA:
                 _async_load_k_wide(lds_base, buf_val, tile_key0)
             else:
                 _async_load(
@@ -2476,10 +3644,38 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     tile_key0,
                     K_BYTES_PER_BUF,
                     K_GROUP_BYTES,
+                    k,
+                    k_num_records,
                 )
 
         def async_load_v(lds_base, buf_val, tile_key0):
-            if WIDE_DMA:
+            if STRIDED and WIDE_DMA:
+                _async_load_wide_strided(
+                    v_rsrc,
+                    lds_base,
+                    buf_val,
+                    tile_key0,
+                    V_BYTES_PER_BUF,
+                    V_LINE_STRIDE,
+                    V_D_RPT,
+                    V_N_RPT,
+                    s_v,
+                    kv_lane_v,
+                )
+            elif STRIDED:
+                _async_load_strided(
+                    v_rsrc,
+                    lds_base,
+                    buf_val,
+                    tile_key0,
+                    V_BYTES_PER_BUF,
+                    V_GROUP_BYTES,
+                    s_v,
+                    kv_lane_v,
+                    v_slab,
+                    v_slab_bytes,
+                )
+            elif WIDE_DMA:
                 _async_load_v_wide(lds_base, buf_val, tile_key0)
             else:
                 _async_load(
@@ -2489,6 +3685,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                     tile_key0,
                     V_BYTES_PER_BUF,
                     V_GROUP_BYTES,
+                    v,
+                    v_num_records,
                 )
 
         def load_tile(buf_val, tile_idx):
@@ -2549,6 +3747,34 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 return
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
             query_tok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            if SCALAR_MASK_KEY:
+                lane_row_off = _mfma_32x32_c_row(b, lane, 0)
+                win_lo = (
+                    b.sub(b.sub(query_tok, b.const_i32(SW)), lane_row_off)
+                    if lower
+                    else None
+                )
+                up_tok = (
+                    b.sub(
+                        b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok,
+                        lane_row_off,
+                    )
+                    if (upper and causal)
+                    else None
+                )
+                for nsub in range(N_SUB):
+                    for i in range(16):
+                        elem_off = _mfma_32x32_c_row_elem_offset(i)
+                        ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                        if upper and causal:
+                            s_reg[nsub][i] = b.select(
+                                b.cmp_le(ktok_s, up_tok), s_reg[nsub][i], neg_inf
+                            )
+                        if lower:
+                            s_reg[nsub][i] = b.select(
+                                b.cmp_gt(ktok_s, win_lo), s_reg[nsub][i], neg_inf
+                            )
+                return
             win_lo = b.sub(query_tok, b.const_i32(SW)) if lower else None
             up_tok = b.add(query_tok, b.const_i32(RIGHT)) if RIGHT else query_tok
             for nsub in range(N_SUB):
@@ -2569,6 +3795,16 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
             partial last KV tile. Causal drops them for free unless
             seqlen_q > seqlen_kv (top-left)."""
             tile_key0 = b.mul(tile_idx, b.const_i32(BN))
+            if SCALAR_MASK_KEY:
+                skv_thresh = b.sub(b.const_i32(Skv), _mfma_32x32_c_row(b, lane, 0))
+                for nsub in range(N_SUB):
+                    for i in range(16):
+                        elem_off = _mfma_32x32_c_row_elem_offset(i)
+                        ktok_s = b.add(tile_key0, b.const_i32(nsub * 32 + elem_off))
+                        s_reg[nsub][i] = b.select(
+                            b.cmp_lt(ktok_s, skv_thresh), s_reg[nsub][i], neg_inf
+                        )
+                return
             for nsub in range(N_SUB):
                 sub_base = b.add(tile_key0, b.const_i32(nsub * 32))
                 for i in range(16):
@@ -2818,8 +4054,8 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
                 _rs_ctr[0] += 1
                 tg = _rs_ctr[0]
                 trips = b.select(skip, b.const_i32(0), b.const_i32(1))
-                rs_args = [(f"ro{dt}_{tg}", o_acc[dt]) for dt in range(D_TILES)]
-                rs_args.append((f"rl_{tg}", l_i))
+                rs_args = [(f"ro{dt}_rs{tg}", o_acc[dt]) for dt in range(D_TILES)]
+                rs_args.append((f"rl_rs{tg}", l_i))
                 rs = b.scf_for_iter(
                     b.const_i32(0), trips, b.const_i32(1), rs_args, iv_name=f"rs{tg}"
                 )
@@ -3029,12 +4265,23 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         _, hq_e, bt_e, _ = PERSIST_DECODES[spec.resolved_persist_decode].emit_decode(
             _decode_shape(), wi
         )
-        o_base = b.add(
-            b.mul(b.mul(bt_e, _sq()), _stride_q()),
-            b.mul(hq_e, b.const_i32(D)),
-        )
-        qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
-        q_row_byte = b.add(o_base, b.mul(qtok, _stride_q()))
+        o_ptr = o
+        if STRIDED:
+            # O from its own slab (the re-decoded batch and head) with its own token
+            # stride; the row offset is slab relative.
+            o_ptr = emit_dense_slab_ptr(b, stride_args, o, bt_e, hq_e, "o")
+            o_row = _mfma_32x32_c_col(b, lane, 0)
+            qtok = b.add(q_tok0, o_row)
+            q_row_byte = _dense_row_offset(
+                b, s_o, o_row, qb=qb, block_m=BLOCK_M, wave=wave
+            )
+        else:
+            o_base = b.add(
+                b.mul(b.mul(bt_e, _sq()), _stride_q()),
+                b.mul(hq_e, b.const_i32(D)),
+            )
+            qtok = b.add(q_tok0, _mfma_32x32_c_col(b, lane, 0))
+            q_row_byte = b.add(o_base, b.mul(qtok, _stride_q()))
         d_half = b.mul(lane_h, b.const_i32(4))
         # The exact per-row "sees at least one key" predicate. LSE always needs it. A
         # runtime_shape window kernel also needs it for the O store: one binary serves
@@ -3080,7 +4327,7 @@ def _build_attention_dense_persistent(spec: AttentionDenseSpec) -> KernelDef:
         with o_store_ctx:
             _emit_o_store(
                 b,
-                o,
+                o_ptr,
                 q_row_byte,
                 d_half,
                 o_acc,
@@ -3154,20 +4401,27 @@ def attention_dense_runtime_args(spec: AttentionDenseSpec) -> dict[str, int]:
     The single source for the scalar kernargs: :func:`attention_dense_signature`
     declares the same fields and every launcher (``run_attention_dense_torch``, the
     SDPA reference export) merges this into its pointer/scale args rather than
-    listing the fields itself.
+    listing the fields itself. Last come the 12 stride kernargs with the values of
+    packed ``[B, S, H, D]`` tensors in canonical form
+    (:func:`~kernels.common._attention_dense_strides.packed_launch_strides`), the
+    values ``run_attention_dense_torch`` launches packed tensors with.
     """
     fields = (
         spec.runtime_param_fields if spec.runtime_shape else _shape_kernarg_fields(spec)
     )
     args = {f: int(getattr(spec, f)) for f in fields}
     args.update(fastdiv_kernargs(spec, "gfx950"))
+    args.update(packed_launch_strides(spec))
     return args
 
 
 def attention_dense_signature(spec: AttentionDenseSpec):
     """ABI signature for :class:`KernelLauncher`. q/k/v/o pointers + f32 scale,
-    plus optional sink_ptr when ``spec.use_sinks``, and the two ``cu_seqlens``
-    i32 pointers when ``spec.varlen`` (see :func:`build_attention_dense`)."""
+    plus optional sink_ptr when ``spec.use_sinks``, the two ``cu_seqlens``
+    i32 pointers when ``spec.varlen``, and the additive-bias pointer and its three
+    strides when ``spec.use_additive_bias`` (see :func:`build_attention_dense`).
+    Every body ends with the 12 i32 stride scalars of
+    :data:`~kernels.common._attention_dense_strides.DENSE_STRIDE_NAMES`."""
     from rocke.helpers.spec import SignatureBuilder
 
     kv_ptr_dtype = spec.kv_storage_dtype or spec.dtype
@@ -3201,35 +4455,45 @@ def attention_dense_signature(spec: AttentionDenseSpec):
     if getattr(spec, "kv_segments", 1) > 1:
         for name in SEGMENT_PARAMS:
             sig = sig.ptr(name, "f32")
-    return sig.build()
+    if spec.use_additive_bias:
+        append_additive_bias_signature(sig)
+    return append_dense_stride_signature(sig).build()
 
 
-def _check_head_dims(spec: AttentionDenseSpec, *, q, k, v, out) -> None:
-    """Hold the tensors' trailing (heads, head_size) dims to the spec.
+def _reads_dense_strides(spec: AttentionDenseSpec) -> bool:
+    """Whether the body addresses Q, K, V and O through its 12 stride parameters.
 
-    The spec's head counts reach the kernel as strides, the GQA divide and the K/V
-    buffer-resource extent (runtime kernargs on the runtime-shape grid, baked
-    constants elsewhere), and nothing on the device checks them against the
-    allocation. A tensor with other head counts would be read out of range or
-    mis-strided with no error, so reject it here. Every layout this launcher takes
-    (dense, ragged, varlen packed, paged cache) ends in (heads, head_size). A raw
-    device address (an int, as the SDPA replay passes) carries no shape to check.
-    """
-    D = spec.head_size
-    for name, tensor, heads in (
-        ("q", q, spec.num_query_heads),
-        ("out", out, spec.num_query_heads),
-        ("k", k, spec.num_kv_heads),
-        ("v", v, spec.num_kv_heads),
-    ):
-        shape = getattr(tensor, "shape", None)
-        if shape is None:
-            continue
-        got = tuple(shape[-2:])
-        if got != (heads, D):
-            raise ValueError(
-                f"{name} trailing (heads, head_size) {got} != spec ({heads}, {D})"
-            )
+    Every body declares the parameters
+    (:data:`~kernels.common._attention_dense_strides.DENSE_STRIDE_NAMES`), so the
+    kernel ABI is one. The one-workgroup-per-query-block grid body, its KV-segment
+    form, the persistent body in every work order that decodes through the shape
+    parameters, and the wide-DMA persistent body read them (D64 and D128, sinks,
+    sliding window, bottom-right, with or without LSE). The other bodies keep packed
+    ``[B, S, H, D]`` addressing and ignore them: the ``gqa_pair`` work orders (their
+    workgroup count is a formula of the baked shape), ragged, varlen and paged
+    specs, whose K/V extents are bounded by per-sequence offsets, partial tiles or a
+    page cache instead of a dense slab, the fp8 K/V-cache bodies, whose
+    synchronous dequant loader reads K and V through plain packed pointers, and the
+    additive-bias bodies. The additive-bias bodies index the bias read by the
+    bias's own three strides only; the D128 LSE bias body sits at the 256-VGPR
+    budget (it keeps its bias loads scalar because the 4-wide ones spill), so the
+    extra stride arithmetic may not fit. ``scalar_dma_offset`` does not decide it:
+    a strided body rebases its per-wave K/V descriptors per slab."""
+    if spec.kv_storage_dtype is not None:
+        return False
+    if spec.use_additive_bias:
+        return False
+    if spec.persistent:
+        return spec.runtime_shape
+    return not (spec.ragged or spec.varlen or spec.paged)
+
+
+def body_serves_strides(spec: AttentionDenseSpec) -> bool:
+    """Whether the body for ``spec`` reads its 12 stride kernargs
+    (:func:`_reads_dense_strides`). ``run_attention_dense_torch`` admits any stride
+    set the contract accepts for such a body; for the others (False) it admits
+    packed ``[B, S, H, D]`` tensors only."""
+    return _reads_dense_strides(spec)
 
 
 _DENSE_LAUNCHER_CACHE: dict = {}
@@ -3262,35 +4526,63 @@ def run_attention_dense_torch(
     validate_paged: bool = True,
     validate_varlen: bool = True,
     lse=None,
+    workspace_allocator=None,
+    additive_bias=None,
 ):
     """High-level framework entry: compile (cached) + launch the dense prefill
-    kernel on torch tensors. ``q``/``k``/``v``/``out`` are dense contiguous
-    tensors ([B, S, H, D] for q/out, [B, Skv, Hkv, D] for k/v); ``scale`` is the
-    softmax scale (1/sqrt(D)) and is supported in ``[2**-64, 2**4]`` (the
+    kernel on caller-owned device arrays: torch tensors or
+    :class:`rocke.runtime.device_array.DeviceArray`, anything
+    :func:`~rocke.runtime.device_array.array_info` describes (scratch, when the spec
+    needs it, is allocated of the same kind as ``q``). ``q``/``k``/``v``/``out`` are
+    ``[B, S, H, D]`` views for q/out and ``[B, Skv, Hkv, D]`` for k/v, held to the
+    spec's shapes (:func:`kernels.common.attention_dense_spec.validate_dense_launch`),
+    of any storage layout the stride predicate admits (head-dim stride 1); ``scale``
+    is the softmax scale (1/sqrt(D)) and is supported in ``[2**-64, 2**4]`` (the
     ordinary kernel takes the row max on unscaled scores and folds the scale
     into an fma; see the scale-range note above ``_EMPTY_ROW_MAX_GRID``). A NaN
     or infinite scale raises ``ValueError``; a finite scale outside the range
     raises ``NotImplementedError``. Returns ``out``.
-    torch is imported lazily by the launcher — this module stays torch-free at
-    import time.
+    The strides of q/k/v/out reach the kernel as kernargs. They are checked before
+    launch by
+    :func:`~kernels.common._attention_dense_strides.admit_dense_launch_strides`,
+    which raises ``ValueError`` for a layout the contract declines, for a tensor
+    that is not packed when the body does not serve strides
+    (:func:`body_serves_strides`), for an ``out`` whose bytes meet those of
+    ``q``, ``k`` or ``v``, and, on every body, for a base address that is not
+    16-byte aligned, measured on the real address (a view's ``data_ptr()`` or
+    ``ptr()``, or a raw address). A tensor without ``.stride()`` (a raw address,
+    or an object with only ``data_ptr()`` or ``ptr()``) is taken as packed; one
+    whose ``is_contiguous()`` is False is refused.
 
-    ``spec.emit_lse=True`` requires a caller-owned contiguous FP32 ``lse`` tensor
+    ``spec.emit_lse=True`` requires a caller-owned contiguous FP32 ``lse`` array
     on the same GPU, separate from every input and output. Its layout is
     [B, Hq, Sq, 1], or [total_query_tokens, Hq, 1] for packed varlen. The kernel
     writes natural-log softmax normalization while still returning ``out``.
     Fully masked real rows write O=0 and LSE=-inf; with a finite attention sink,
     those rows instead write the sink logit as LSE. Invalid padded rows do not
     write. Supplying ``lse`` with ``emit_lse=False`` is an error.
-    The enabled varlen path checks cumulative offsets on the host (a device
-    sync): Q lengths must be block_m multiples, KV lengths positive block_n
-    multiples, and both must be within their spec maxima.
-    A varlen launch without LSE checks only what this body would get wrong, also on
-    the host: every KV sequence must be nonempty and, with a sliding window, no
-    sequence may leave query rows without a key (this body zeroes such rows only with
-    LSE). Tile alignment and the spec maxima are not checked without LSE, nor are the
-    first and last offsets or their order. This check reads both offset tensors (a
-    device->host sync): pass ``validate_varlen=False`` to skip it on a hot or
-    graph-captured path. It does not apply with LSE, whose checks always run.
+    ``q``/``k``/``v``/``out`` are anything
+    :func:`~rocke.runtime.device_array.array_info` describes, or, for a launch with
+    no additive bias, no sinks, no LSE, no paged cache and no varlen offsets check, a
+    raw device address (taken as packed). ``lse`` and every optional array are
+    anything ``array_info`` describes.
+
+    With ``kv_segments > 1`` the runner allocates the segment workspace of the same
+    kind as ``q`` unless ``workspace_allocator`` is given:
+    ``workspace_allocator(shape)`` returns an FP32 buffer with ``data_ptr()``.
+    A varlen launch checks its cumulative offsets on the host
+    (:func:`kernels.common._attention_dense_varlen.validate_varlen_offsets`): int32
+    ``[batch+1]`` on q's device, each starts at 0, never decreases and ends at its
+    packed tensor's token count; Q lengths are block_m multiples and KV lengths
+    block_n multiples, within their spec maxima (``ValueError``). A sequence with
+    queries and no keys is refused (a ``ValueError`` with LSE, a
+    ``NotImplementedError`` without), and so, without LSE or an additive bias, is a
+    sequence that a sliding window leaves with query rows without a key (only those
+    epilogues zero such a row). A sequence with no queries may have no keys. The
+    check reads both offset tensors (a device->host sync): without LSE and without
+    an additive bias, pass ``validate_varlen=False`` to skip it on a hot or
+    graph-captured path; with either it always runs (the bias is loaded unmasked,
+    by in-sequence position).
 
     Arbitrary (non-256-multiple) sequence lengths are served WITHOUT host
     padding by the in-kernel ragged path: build ``spec`` with ``ragged=True``
@@ -3319,7 +4611,27 @@ def run_attention_dense_torch(
     logits that participate in the softmax denominator but have no value vector.
     Pass ``sinks`` (``spec.dtype`` ``[num_query_heads]``); a ``ValueError`` is
     raised if ``sinks`` is ``None`` when ``spec.use_sinks`` is True, or if
-    ``sinks`` is provided when ``spec.use_sinks`` is False."""
+    ``sinks`` is provided when ``spec.use_sinks`` is False.
+
+    Additive bias (``spec.use_additive_bias``): pass ``additive_bias``, an fp32
+    ``[B|1, Hq|1, Sq|1, Skv]`` tensor (``Sq``/``Skv`` the spec's, i.e. the maxima
+    for varlen, which indexes it by in-sequence position) on q's device,
+    contiguous along ``Skv``. It is added to the scaled scores before the mask,
+    ``softmax(QK * scale + bias)``; a size-1 axis broadcasts. ``-inf`` masks a key.
+    A row left with no unmasked key stores O = 0 and LSE = -inf (the sink logit with
+    ``use_sinks``): the hipDNN reference's answer for a row whose every score is
+    -inf. A finite bias is an ordinary score, with one exception: one below -2**97
+    (about -1.6e29) is raised to that, which keeps it above the kernel's mask
+    sentinel. A row whose every visible key is below it (e.g. ``finfo(float32).min``
+    padding) therefore gets the uniform softmax over them, as in the reference and
+    PyTorch, with an LSE of about -2**97 where the reference's is about the bias
+    itself; keys whose biases differ below it are not told apart. A NaN bias on a
+    visible key makes its row NaN (O and LSE), as in the reference; a NaN on a key
+    the mask removes is ignored. A varlen bias launch always checks its offsets, as
+    above. ``out`` may not overlap the bias or the sinks, and with LSE on the LSE
+    buffer may not overlap the bias either. ``ValueError`` for
+    a missing, unexpected or malformed bias, ``NotImplementedError`` when its
+    largest element index reaches 2**31 (the kernel indexes it in i32)."""
     ok, why = supports_attention_dense(spec, arch=arch)
     if not ok:
         raise NotImplementedError(f"attention_dense unsupported for spec: {why}")
@@ -3328,11 +4640,37 @@ def run_attention_dense_torch(
         # Validate here too, not only in the dispatch binding: direct callers of
         # this runner bypass that guard. Both call the same checker, so the two
         # entry points cannot drift apart.
-        require_ocp_fp8_kv((("k", k), ("v", v)))
+        require_fp8_kv_dtype((("k", k), ("v", v)), arch=arch)
         # Same checker the dispatch binding uses, so a direct caller of this
         # runner gets the identical refusal rather than a second wording.
-        for name, s in (("k_scale", k_scale), ("v_scale", v_scale)):
-            require_fp8_kv_scale(name, s, "fp8 dense")
+        # Keep the converted values, as gfx942 does: the source is read once.
+        k_scale = require_fp8_kv_scale("k_scale", k_scale, "fp8 dense")
+        v_scale = require_fp8_kv_scale("v_scale", v_scale, "fp8 dense")
+    else:
+        # The mirror case: fp8 bytes handed to a body that reads 2-byte KV.
+        # The scale refusal below only sees a caller who passed scales, and one
+        # who thinks the spec is already fp8 does not, so the width is checked
+        # for itself. gfx942 refuses both the same way, through the same
+        # checkers, and skips the same paged launches for the same reason:
+        # there K/V are the paged cache, whose dtype rule belongs to
+        # validate_paged_launch and names the resource bound that assumes its
+        # element size. Keyed on ``spec.paged``, the same condition that
+        # validator returns early on, so the two cannot disagree about who
+        # owns the rule.
+        if not spec.paged:
+            refuse_kv_dtype_the_body_cannot_read((("k", k), ("v", v)), spec)
+        if k_scale is not None or v_scale is not None:
+            # A bf16 spec has no scale kernargs to pack these into, so dropping
+            # them silently would hide the caller's mistake.
+            raise ValueError(
+                "k_scale / v_scale are fp8-KV arguments but spec.kv_storage_dtype "
+                f"is {spec.kv_storage_dtype!r}; the kernel has no scale kernargs "
+                "to pack them into"
+            )
+    # Q and O are checked on EVERY launch, outside the branch above: neither has
+    # a storage knob, so ``spec.dtype`` is the only width either can be whether
+    # or not the KV cache is fp8. gfx942 checks the same pair the same way.
+    refuse_kv_dtype_the_body_cannot_read((("q", q), ("out", out)), spec, kv=False)
     if spec.varlen and (cu_seqlens_q is None or cu_seqlens_kv is None):
         raise ValueError(
             "varlen=True requires cu_seqlens_q and cu_seqlens_kv (int32 [batch+1]); "
@@ -3340,40 +4678,28 @@ def run_attention_dense_torch(
         )
     if not spec.varlen and (cu_seqlens_q is not None or cu_seqlens_kv is not None):
         raise ValueError("cu_seqlens_* provided but spec.varlen is False")
-    validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
-    if not spec.use_sinks and sinks is not None:
-        raise ValueError("sinks provided but spec.use_sinks is False")
-    if spec.use_sinks:
-        if sinks is None:
-            raise ValueError("spec.use_sinks=True requires sinks that are not None")
-        if sinks.shape != (spec.num_query_heads,):
-            raise ValueError(
-                f"sinks must have shape ({spec.num_query_heads},), got {tuple(sinks.shape)}"
-            )
-        if sinks.dtype != q.dtype:
-            raise ValueError(f"sinks dtype {sinks.dtype} must match q dtype {q.dtype}")
-        if not sinks.is_contiguous():
-            raise ValueError("sinks must be contiguous")
-        if not sinks.is_cuda:
-            raise ValueError("sinks must be a CUDA tensor")
-
-    if spec.varlen and not spec.emit_lse and validate_varlen:
-        validate_varlen_keys(spec, cu_seqlens_q, cu_seqlens_kv)
-    validate_dense_lse(
+    bias_strides = validate_dense_launch(
         spec,
-        q,
-        k,
-        v,
-        out,
-        lse,
+        q=q,
+        k=k,
+        v=v,
+        out=out,
+        lse=lse,
         cu_seqlens_q=cu_seqlens_q,
         cu_seqlens_kv=cu_seqlens_kv,
         block_tables=block_tables,
         kv_lens=kv_lens,
         sinks=sinks,
+        additive_bias=additive_bias,
+        validate_paged=validate_paged,
+        validate_varlen=validate_varlen,
     )
-    # After the LSE presence checks, which must fail before any input is touched.
-    _check_head_dims(spec, q=q, k=k, v=v, out=out)
+    # The 12 stride kernargs, read off the views (packed for a tensor without
+    # strides) and admitted before anything launches: a body that does not serve
+    # strides takes packed [B, S, H, D] tensors only.
+    strides = admit_dense_launch_strides(
+        spec, q=q, k=k, v=v, o=out, serves_strides=body_serves_strides(spec)
+    )
 
     from rocke.helpers.compile import compile_kernel
     from rocke.runtime import KernelLauncher, LaunchConfig
@@ -3399,9 +4725,10 @@ def run_attention_dense_torch(
         _DENSE_LAUNCHER_CACHE[key] = launcher
     vals = {"q_ptr": q, "k_ptr": k, "v_ptr": v, "o_ptr": out, "scale": float(scale)}
     if spec.kv_storage_dtype == "fp8e4m3":
-        vals["k_scale"] = float(k_scale)
-        vals["v_scale"] = float(v_scale)
+        vals["k_scale"] = k_scale
+        vals["v_scale"] = v_scale
     vals.update(attention_dense_runtime_args(spec))
+    vals.update(strides)
     if spec.varlen:
         vals["cu_seqlens_q"] = cu_seqlens_q
         vals["cu_seqlens_kv"] = cu_seqlens_kv
@@ -3412,8 +4739,10 @@ def run_attention_dense_torch(
     if spec.emit_lse:
         vals["lse_ptr"] = lse
     if spec.kv_segments > 1:
-        workspace = allocate_segment_workspace(spec, q.device)
+        workspace = allocate_segment_workspace(spec, q, workspace_allocator)
         vals.update(workspace)
+    if spec.use_additive_bias:
+        vals.update(additive_bias_launch_values(additive_bias, bias_strides))
     launcher(
         vals,
         config=LaunchConfig(

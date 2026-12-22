@@ -32,6 +32,8 @@
 #pragma once
 #include "hipblaslt/hipblaslt.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,6 +43,11 @@ namespace hipblaslt_ext
     class GemmInstance;
     class Gemm;
     class GroupedGemm;
+    namespace detail
+    {
+        struct GemmInputsAccess;
+        struct GemmEpilogueAccess;
+    }
 
     using HipBufferDeleter = hipError_t (*)(void*);
     using HipBufferPtr     = std::unique_ptr<void, HipBufferDeleter>;
@@ -57,7 +64,7 @@ namespace hipblaslt_ext
     /*! \ingroup types_module
      *  \brief hipBLASLt extension for the preference for GEMM problems.
      *
-     * \details Currently only supports setting the maximum workspace size.
+     * \details Controls workspace limits and algorithm-selection preferences.
      */
     class GemmPreference
     {
@@ -85,27 +92,32 @@ namespace hipblaslt_ext
          *  tile scheduling for StreamK=5 kernels).
          *
          *  \details
-         *  Exposed via the ``hipblaslt_ext`` namespace because it controls a
-         *  hipBLASLt-internal scheduler with no equivalent in the base
-         *  ``hipblasLt`` C API. The ``mode`` argument is one of
-         *  ``hipblasLtStreamKTileSchedulingMode_t``:
+         *  Controls the Hybrid kernel's static or dynamic tile assignment, like
+         *  ``HIPBLASLT_MATMUL_DESC_STREAMK_TILE_SCHEDULING_EXT`` in the C API.
+         *  The ``mode`` argument is one of ``hipblasLtStreamKTileSchedulingMode_t``:
          *
          *    - ``HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF`` (default) — SK3 static
          *      sub-path; when ``sm_count_target`` > 0 the library heuristic
          *      still runs per launch to pick SK4 when appropriate.
          *    - ``HIPBLASLT_STREAMK_TILE_SCHEDULING_ON``  — always request the SK4 dynamic sub-path when the chosen kernel supports it.
          *    - ``HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO`` — always delegate to the library heuristic per launch.
+         *      Without ``sm_count_target`` > 0 the heuristic assumes other work may share the
+         *      device and judges all CUs.
          *
          *  The mode is tri-state: a caller can use the SK3 static
          *  sub-path by default (``OFF``), force the SK4 dynamic sub-path (``ON``),
          *  or always defer to the library heuristic (``AUTO``)
          *  for the chosen kernel.
          *
+         *  algoGetHeuristic() copies this mode to its GemmInstance for later support
+         *  checks and initialization. For algorithm selection without a heuristic
+         *  query, use GemmInstance::setStreamKTileSchedulingMode().
+         *
          *  See ``hipblasLtSetSmCountTarget`` (non-ext) for the analogous
          *  cuBLAS-compatible hint on the number of compute units to target.
          *
          *  @param[in]
-         *  mode  Tri-state mode selector.
+         *  mode  Tri-state mode selector. Other values select OFF.
          */
         HIPBLASLT_EXPORT void setStreamKTileSchedulingMode(hipblasLtStreamKTileSchedulingMode_t mode);
 
@@ -116,7 +128,10 @@ namespace hipblaslt_ext
          *  The mode is tri-state: a caller can use the uniform summation order (``1``),
          *  disable the uniform summation order (``0``), or inherit the handle request (``-1``).
          *
-         *  See ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``.
+         *  See ``HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT``. When hipBLASLt
+         *  is built without rocRoller, a routed Stream-K kernel is rejected only
+         *  when this request is on and its grid does not divide the output tiles.
+         *  A build with rocRoller honors the request on this API.
          */
         HIPBLASLT_EXPORT void setUniformSummationOrder(int32_t value);
 
@@ -274,6 +289,7 @@ namespace hipblaslt_ext
     private:
         friend Gemm;
         friend GroupedGemm;
+        friend detail::GemmEpilogueAccess; // library-internal read of the fields
         class GemmEpilogueImpl;
         std::unique_ptr<GemmEpilogueImpl> pimpl;
     };
@@ -381,6 +397,7 @@ namespace hipblaslt_ext
     private:
         friend Gemm;
         friend GroupedGemm;
+        friend detail::GemmInputsAccess; // library-internal fields without a public setter
         class GemmInputsImpl;
         std::unique_ptr<GemmInputsImpl> pimpl;
     };
@@ -445,6 +462,23 @@ namespace hipblaslt_ext
         GemmInstance&                  operator=(const GemmInstance& rhs) = delete;
         HIPBLASLT_EXPORT               GemmInstance(GemmInstance&& rhs) noexcept;
         HIPBLASLT_EXPORT GemmInstance& operator=(GemmInstance&& rhs) noexcept;
+
+        /*! \ingroup library_module
+         *  \brief Set the StreamK tile scheduling mode for this GEMM instance.
+         *
+         *  Applies to subsequent isAlgoSupported() and initialize() calls, including
+         *  problems supplied through the sizes-and-strides setProblem() overloads.
+         *  The setting persists across setProblem() calls. An algoGetHeuristic()
+         *  call replaces it with the mode from its GemmPreference.
+         *  Without either setting, the problem retains its descriptor or library default.
+         *  Changing the mode does not change an already initialized launch; check
+         *  support and initialize again before running with the new mode.
+         *
+         *  @param[in] mode OFF, ON, or AUTO from hipblasLtStreamKTileSchedulingMode_t.
+         *  \throws std::invalid_argument for any other value; the setting is unchanged.
+         */
+        HIPBLASLT_EXPORT void
+            setStreamKTileSchedulingMode(hipblasLtStreamKTileSchedulingMode_t mode);
 
         /*! \ingroup library_module
         *  \brief Retrieve the possible algorithms.
@@ -642,8 +676,13 @@ namespace hipblaslt_ext
         std::shared_ptr<void> m_data;
 
         size_t  m_workspace_bytes        = 0;
-        int32_t m_streamk_tile_scheduling_mode = HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF;
+        int32_t m_streamk_tile_scheduling_mode = -1;
         int32_t m_uniform_summation_order = -1;
+        /* Emulation workspace required by fp64EmulatedGemm for this problem.
+         * Set by setProblem(); augmented into algoGetHeuristic / isAlgoSupported
+         * results so callers allocate the right workspace without internal
+         * per-call hipMalloc.                                                  */
+        size_t  m_emul_workspace_bytes   = 0;
     };
 
     /*! \ingroup types_module
@@ -751,6 +790,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If m, n, or k is 2^32 or more, or, for a
+        * batch_count above 1, a batch stride this function derives from them (m * k for A, for
+        * example) is 2^32 elements or more. See \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(int64_t       m,
                                                     int64_t       n,
@@ -791,6 +833,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If m, n, k, or a leading dimension is 2^32
+        * or more, or, for a batch_count above 1, a batch stride is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(int64_t          m,
                                                     int64_t          n,
@@ -840,6 +885,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension in the
+        * layouts, or, for a batch count above 1, a batch stride, is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(hipblasLtMatmulDesc_t   matmul_descr,
                                                     const void*             alpha,
@@ -960,6 +1008,10 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If, in any problem, m, n, or k is 2^32 or
+        * more, or, for a batch_count above 1, a batch stride this function derives from them
+        * (m * k for A, for example) is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(std::vector<int64_t>&      m,
                                                     std::vector<int64_t>&      n,
@@ -1001,6 +1053,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If, in any problem, m, n, k, or a leading
+        * dimension is 2^32 or more, or, for a batch_count above 1, a batch stride is 2^32
+        * elements or more. See \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t setProblem(std::vector<int64_t>&      m,
                                                     std::vector<int64_t>&      n,
@@ -1050,6 +1105,9 @@ namespace hipblaslt_ext
         * conflict, or in an impossible configuration.
         *  \retval HIBLAS_STATUS_NOT_INITIALIZED    If the hipBLASLt handle has not been
         * initialized.
+        *  \retval HIPBLAS_STATUS_INTERNAL_ERROR    If a size or leading dimension in any of the
+        * layouts, or, for a batch count above 1, a batch stride, is 2^32 elements or more. See
+        * \ref hipblasLtMatrixLayoutAttribute_t.
         */
         HIPBLASLT_EXPORT hipblasStatus_t
             setProblem(std::vector<hipblasLtMatmulDesc_t>&   matmul_descr,
@@ -1176,6 +1234,38 @@ namespace hipblaslt_ext
                                                          hipblasLtMatmulAlgo_t& algo);
 
     /*! \ingroup library_module
+     *  \brief Retrieve the solution UID.
+     *
+     *  @param[in]
+     *  handle  Pointer to the allocated hipBLASLt handle for the
+     * hipBLASLt context. See \ref hipblasLtHandle_t .
+     *  @param[in]
+     *  algo    The algorithm.
+     *
+     *  \retval uint64_t The solution UID of a solution in the installed library,
+     * which \ref getAlgosFromUid resolves back to the solution,
+     * or 0 when there is none. The algos that the heuristic, \ref getAllAlgos,
+     * \ref getAlgosFromIndex and \ref getAlgosFromUid return store the UID,
+     * and it is returned without a lookup. For an algo that stores none, such as
+     * one from an earlier build or one built by writing only the solution
+     * index, the UID is looked up from the index, which can load a library
+     * file the first time. For a kernel registered with
+     * hipblasLtLocalKernelRegister, the UID it has now is always looked up,
+     * since it can give up the UID an earlier algo stored (see there).
+     * 0 is returned for a non-TensileLite algorithm,
+     * for prebuilt metadata with no UID, for an index this library does not have,
+     * for a JIT kernel, for a kernel registered with hipblasLtLocalKernelRegister
+     * that kept no UID (see there), and when the Tensile host failed to
+     * initialise; a caller cannot tell these apart. A registered kernel that kept
+     * its payload's UID returns it.
+     * Logic YAML without a persisted UID receives a build-specific UID during
+     * generation. Only UIDs persisted in logic YAML stay stable across rebuilds.
+     * A UID is "0u" followed by base62 digits, for example "0uR2wCMAxx2r".
+     */
+    HIPBLASLT_EXPORT uint64_t getUidFromAlgo(hipblasLtHandle_t            handle,
+                                             const hipblasLtMatmulAlgo_t& algo);
+
+    /*! \ingroup library_module
      *  \brief Retrieve the kernel name
      *
      *  @param[in]
@@ -1224,7 +1314,66 @@ namespace hipblaslt_ext
                           std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults);
 
     /*! \ingroup library_module
+     *  \brief Retrieve the algorithms of the given solution UIDs.
+     *
+     *  \details
+     *  Resolves each SolutionUID, as returned by \ref getUidFromAlgo, to the
+     * solution it names in the installed library. Unlike an index, a UID that
+     * is persisted in the logic YAML names the same solution in every build, so
+     * it can be stored and used across library versions. Use matmulIsAlgoSupported()
+     * to check whether the algorithm supports the problem before executing
+     * hipblasLtMatmul().
+     *
+     *  ``heuristicResults`` is cleared first. One result is appended for each UID
+     * found, in the order of ``algoUid``; a UID the library does not know has no
+     * result, so the results do not line up with ``algoUid`` position by position.
+     * A UID listed more than once gets one result each time.
+     * Zero is never a stored UID. JIT kernels are never returned. A kernel
+     * registered with hipblasLtLocalKernelRegister is returned for the UID it
+     * kept, if any (see there), on devices it can run on. A payload UID it did
+     * not keep resolves to the solution that has it, if any: a shipped one, or
+     * a kernel registered earlier that kept it.
+     *
+     *  No problem is given, so each result has a ``workspaceSize`` and a
+     * ``wavesCount`` of 0, and its algo sets no workspace limit. Use the workspace
+     * size that matmulIsAlgoSupported() returns for the problem. The first call
+     * reads the architecture's UID map, which has one entry per shipped solution,
+     * and each UID found loads the library file that holds its solution if no
+     * earlier call has.
+     *
+     *  @param[in]
+     *  handle                  Pointer to the allocated hipBLASLt handle for the
+     * hipBLASLt context. See \ref hipblasLtHandle_t.
+     *  @param[in]
+     *  algoUid                 The solution UIDs.
+     *  @param[out]
+     *  heuristicResults        The algorithm heuristic vector.
+     *
+     *  \retval HIPBLAS_STATUS_SUCCESS           If every UID was found.
+     *  \retval HIPBLAS_STATUS_INVALID_VALUE     If the UID map is loaded and any UID
+     * is not in it. The results for the UIDs that were found are still returned.
+     *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     If no UID map is loaded, because the
+     * library has none (a library built without lazy loading never has one) or it
+     * failed to load. No UID can be found in this process, so an empty ``algoUid``
+     * checks whether UID lookup is available.
+     *  \retval HIPBLAS_STATUS_ARCH_MISMATCH     If ``handle``'s device has another
+     * architecture than the first device the process initialized. A process loads
+     * one library, for that first device, and its UID map does not name the
+     * solutions of other architectures. No results are returned.
+     *  \retval HIPBLAS_STATUS_NOT_INITIALIZED   If ``handle`` is null.
+     */
+    HIPBLASLT_EXPORT
+    hipblasStatus_t
+        getAlgosFromUid(hipblasLtHandle_t                              handle,
+                        const std::vector<uint64_t>&                   algoUid,
+                        std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults);
+
+    /*! \ingroup library_module
      *  \brief Check whether the algorithm supports the problem for the hipBLASLt API.
+     *
+     *  For ``HIPBLAS_COMPUTE_32F_FAST_TF32``, this check can also accept the algorithm
+     *  using FP32 fallback. It returns the algorithm's required workspace without
+     *  changing the descriptor's compute type.
      *
      *  \details
      *  This function updates the problem saved inside the algorithm if the problem is
@@ -1248,7 +1397,7 @@ namespace hipblaslt_ext
      *
      *  \retval HIPBLAS_STATUS_SUCCESS           If the query was successful. The problem is
      * supported by the algorithm.
-     * results. \retval HIPBLAS_STATUS_INVALID_VALUE     The problem is not supported.
+     *  \retval HIPBLAS_STATUS_INVALID_VALUE     The problem is not supported.
      *  \retval HIPBLAS_STATUS_NOT_SUPPORTED     A, B, C, or D uses ``HIPBLASLT_ORDER_ROW``.
      */
     HIPBLASLT_EXPORT

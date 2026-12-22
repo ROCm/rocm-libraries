@@ -51,7 +51,7 @@
         2,
       ]),
     ]),
-    'len': 746550,
+    'len': 54,
     'starts_with_empty_and_minus_one': list([
       list([
       ]),
@@ -63,12 +63,7 @@
       list([
         16,
         16,
-        128,
-        1,
-        1,
-        32,
-        32,
-        4,
+        64,
         1,
       ]),
       list([
@@ -76,22 +71,12 @@
         16,
         128,
         1,
-        1,
-        32,
-        32,
-        4,
-        2,
       ]),
       list([
-        16,
+        32,
         16,
         128,
         1,
-        1,
-        32,
-        32,
-        4,
-        4,
       ]),
     ]),
   })
@@ -789,44 +774,6 @@
       ]),
       'len': 2,
     }),
-    '_format9': dict({
-      'head': list([
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          1,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          2,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          4,
-        ]),
-      ]),
-      'len': 571392,
-    }),
   })
 # ---
 # name: test_make_valid_smfma
@@ -1199,44 +1146,6 @@
       ]),
       'len': 4,
     }),
-    '_format9': dict({
-      'head': list([
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          1,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          2,
-        ]),
-        list([
-          32,
-          32,
-          16,
-          1,
-          1,
-          1,
-          1,
-          1,
-          4,
-        ]),
-      ]),
-      'len': 175104,
-    }),
   })
 # ---
 # name: test_make_valid_swmmac
@@ -1359,6 +1268,7 @@
 # name: test_valid_parameters_key_roster
   list([
     '1LDSBuffer',
+    'A2APeerGroups',
     'A2ASubRounds',
     'ActivationAlt',
     'ActivationFuncCall',
@@ -1369,24 +1279,32 @@
     'AssertAIGreaterThanEqual',
     'AssertAILessThanEqual',
     'AssertAlphaValue',
+    'AssertAnySizeLessThan',
     'AssertFree0ElementMultiple',
     'AssertFree1ElementMultiple',
+    'AssertMXScalesPreSwizzled',
     'AssertSizeEqual',
     'AssertSizeGreaterThan',
     'AssertSizeLessThan',
     'AssertStrideAEqual',
+    'AssertStrideAMultiple',
     'AssertStrideBEqual',
+    'AssertStrideBMultiple',
     'AssertStrideCEqual',
     'AssertStrideDEqual',
     'AssertSummationElementMultiple',
+    'AssertTensorBytesLessThan',
     'BufferLoad',
     'BufferStore',
     'ClusterAIDMapping',
     'ClusterDim',
     'ClusterLocalRead',
+    'ClusterLocalReadA',
+    'ClusterLocalReadB',
     'CompactLoopStore',
     'ConvertAfterDS',
     'CustomKernel',
+    'DebugDisableInstrMask',
     'DebugPersistentKernelLoopForever',
     'DebugStreamK',
     'DepthU',
@@ -1434,9 +1352,11 @@
     'LocalReadVectorWidthA',
     'LocalReadVectorWidthB',
     'LocalWritePerMfma',
+    'LoopModelAutoSelect',
     'MIArchVgpr',
     'MXLoadInst',
     'MXScaleFormat',
+    'MXScaleVgprInterleaveExtraVgpr',
     'MacroTile',
     'MagicDivAlg',
     'MatrixInstruction',
@@ -1481,6 +1401,8 @@
     'PrefetchGlobalReadA',
     'PrefetchGlobalReadB',
     'PrefetchLocalRead',
+    'PrefetchLocalReadA',
+    'PrefetchLocalReadB',
     'PreloadKernArgs',
     'ReuseAcrossPersistent',
     'SFCWGM',
@@ -1496,6 +1418,7 @@
     'StaggerUStride',
     'StinkyTofuParameters',
     'StinkyTofuRegisterAllocation',
+    'StoreCachelineAlign',
     'StorePriorityOpt',
     'StoreRemapVectorWidth',
     'StoreSyncOpt',
@@ -1515,6 +1438,9 @@
     'TDMLoadWaveSync',
     'TDMPlusLdsBuf',
     'TDMSplit',
+    'TDMSplitA',
+    'TDMSplitB',
+    'TDMStoreInst',
     'TailloopInNll',
     'TemporalHint',
     'TemporalHintA',
@@ -1537,16 +1463,26 @@
     'UseCustomMainLoopSchedule',
     'UseDualFMAC',
     'UseInstOffsetForGRO',
+    'UseLoopModel',
     'UsePLRPack',
     'UseSgprForGRO',
     'UseSubtileImpl',
     'VectorStore',
     'VectorWidthA',
     'VectorWidthB',
+    'VgprAllocA',
+    'VgprAllocB',
+    'VgprGroupA',
+    'VgprGroupB',
     'WaveSeparateGlobalReadA',
     'WaveSeparateGlobalReadB',
     'WaveSplitK',
     'WavefrontSize',
+    'WmmaFactorK',
+    'WmmaFactorM',
+    'WmmaFactorN',
+    'WmmaInnerOrder',
+    'WmmaOuterOrder',
     'WorkAssignment',
     'WorkGroup',
     'WorkGroupMapping',
@@ -1565,6 +1501,15 @@
         1,
       ]),
       'len': 3,
+      'type': 'list',
+    }),
+    'A2APeerGroups': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 8,
       'type': 'list',
     }),
     'A2ASubRounds': dict({
@@ -1638,6 +1583,10 @@
       'len': 1,
       'type': 'list',
     }),
+    'AssertAnySizeLessThan': dict({
+      'type': 'int',
+      'value': -1,
+    }),
     'AssertFree0ElementMultiple': dict({
       'head': list([
         1,
@@ -1656,6 +1605,10 @@
       'len': 9,
       'type': 'list',
     }),
+    'AssertMXScalesPreSwizzled': dict({
+      'type': 'int',
+      'value': -1,
+    }),
     'AssertSizeEqual': dict({
       'type': 'int',
       'value': -1,
@@ -1672,7 +1625,15 @@
       'type': 'int',
       'value': -1,
     }),
+    'AssertStrideAMultiple': dict({
+      'type': 'int',
+      'value': -1,
+    }),
     'AssertStrideBEqual': dict({
+      'type': 'int',
+      'value': -1,
+    }),
+    'AssertStrideBMultiple': dict({
       'type': 'int',
       'value': -1,
     }),
@@ -1692,6 +1653,10 @@
       ]),
       'len': 9,
       'type': 'list',
+    }),
+    'AssertTensorBytesLessThan': dict({
+      'type': 'int',
+      'value': -1,
     }),
     'BufferLoad': dict({
       'head': list([
@@ -1743,6 +1708,24 @@
       'len': 2,
       'type': 'list',
     }),
+    'ClusterLocalReadA': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 3,
+      'type': 'list',
+    }),
+    'ClusterLocalReadB': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 3,
+      'type': 'list',
+    }),
     'CompactLoopStore': dict({
       'head': list([
         False,
@@ -1762,6 +1745,15 @@
     'CustomKernel': dict({
       'type': 'int',
       'value': -1,
+    }),
+    'DebugDisableInstrMask': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 32,
+      'type': 'list',
     }),
     'DebugPersistentKernelLoopForever': dict({
       'head': list([
@@ -1985,7 +1977,7 @@
           patch=0,
         ),
       ]),
-      'len': 25,
+      'len': 26,
       'type': 'list',
     }),
     'InitCIterWmma': dict({
@@ -2036,7 +2028,7 @@
         0,
         1,
       ]),
-      'len': 3,
+      'len': 4,
       'type': 'list',
     }),
     'LDSTrInst': dict({
@@ -2182,6 +2174,15 @@
       'len': 3200,
       'type': 'list',
     }),
+    'LoopModelAutoSelect': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 65,
+      'type': 'list',
+    }),
     'MIArchVgpr': dict({
       'head': list([
         False,
@@ -2206,6 +2207,14 @@
         'HostPreSwizzle',
       ]),
       'len': 5,
+      'type': 'list',
+    }),
+    'MXScaleVgprInterleaveExtraVgpr': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
       'type': 'list',
     }),
     'MacroTile': dict({
@@ -2339,11 +2348,11 @@
     }),
     'NonTemporalGate': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 8,
+      'len': 9,
       'type': 'list',
     }),
     'NonTemporalMXSA': dict({
@@ -2538,7 +2547,7 @@
         1,
         2,
       ]),
-      'len': 3,
+      'len': 5,
       'type': 'list',
     }),
     'PrefetchGL2Inc64Bit': dict({
@@ -2593,6 +2602,24 @@
       'len': 129,
       'type': 'list',
     }),
+    'PrefetchLocalReadA': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 130,
+      'type': 'list',
+    }),
+    'PrefetchLocalReadB': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 130,
+      'type': 'list',
+    }),
     'PreloadKernArgs': dict({
       'head': list([
         False,
@@ -2605,8 +2632,9 @@
       'head': list([
         0,
         1,
+        2,
       ]),
-      'len': 2,
+      'len': 3,
       'type': 'list',
     }),
     'SFCWGM': dict({
@@ -2702,6 +2730,14 @@
     'StinkyTofuRegisterAllocation': dict({
       'type': 'int',
       'value': -1,
+    }),
+    'StoreCachelineAlign': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
     }),
     'StorePriorityOpt': dict({
       'head': list([
@@ -2819,7 +2855,7 @@
         1,
         2,
       ]),
-      'len': 4,
+      'len': 5,
       'type': 'list',
     }),
     'TDMInst': dict({
@@ -2858,6 +2894,32 @@
       'type': 'list',
     }),
     'TDMSplit': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
+    'TDMSplitA': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 4,
+      'type': 'list',
+    }),
+    'TDMSplitB': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 4,
+      'type': 'list',
+    }),
+    'TDMStoreInst': dict({
       'head': list([
         False,
         True,
@@ -3067,6 +3129,14 @@
       'len': 3,
       'type': 'list',
     }),
+    'UseLoopModel': dict({
+      'head': list([
+        False,
+        True,
+      ]),
+      'len': 2,
+      'type': 'list',
+    }),
     'UsePLRPack': dict({
       'head': list([
         0,
@@ -3119,6 +3189,42 @@
       'len': 7,
       'type': 'list',
     }),
+    'VgprAllocA': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 129,
+      'type': 'list',
+    }),
+    'VgprAllocB': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 129,
+      'type': 'list',
+    }),
+    'VgprGroupA': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 9,
+      'type': 'list',
+    }),
+    'VgprGroupB': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 9,
+      'type': 'list',
+    }),
     'WaveSeparateGlobalReadA': dict({
       'head': list([
         0,
@@ -3152,6 +3258,51 @@
         64,
       ]),
       'len': 3,
+      'type': 'list',
+    }),
+    'WmmaFactorK': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 17,
+      'type': 'list',
+    }),
+    'WmmaFactorM': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 17,
+      'type': 'list',
+    }),
+    'WmmaFactorN': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 17,
+      'type': 'list',
+    }),
+    'WmmaInnerOrder': dict({
+      'head': list([
+        -1,
+        1,
+        2,
+      ]),
+      'len': 7,
+      'type': 'list',
+    }),
+    'WmmaOuterOrder': dict({
+      'head': list([
+        -1,
+        0,
+        1,
+      ]),
+      'len': 5,
       'type': 'list',
     }),
     'WorkAssignment': dict({
