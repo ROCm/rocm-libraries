@@ -7,6 +7,7 @@
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_dropout.hpp"
+#include "ck_tile/ops/fmha/block/variants.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_gfx115_sched_primitives.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_gfx115_sched_policy.hpp"
 
@@ -23,8 +24,22 @@ namespace ck_tile {
 //   - D=512: BM=128, BN=64, BK_K=64 (double-buffered padded LDS), BK_V=32 (transposed padded LDS),
 //     16 warps (8M x 2D, 512 threads), 64 KiB unioned LDS (1 WG/WGP = 4 waves/SIMD,
 //     kBlockPerCu=1), single-round 128-bit partial-QK exchange.
-//   - LDS-only barriers (no L0 cache invalidation), overlapped K/V global prefetch, and explicit
-//     sched_group_barrier DS_READ / MFMA interleaving.
+//   - LDS-only barriers via ck_tile::block_sync_lds() (no L0 cache invalidation), overlapped K/V
+//     global prefetch, and explicit sched_group_barrier DS_READ / MFMA interleaving.
+//
+// Assumptions (checked via static_assert where statically observable):
+//   - Wave32 gfx11 target (kWarpSize == 32) with 16x16x16 FP16/BF16 WMMA instructions.
+//   - Homogeneous half_t or bf16_t types (Q == K == V == P == O) with exact head dimension
+//     hdim_q == hdim_v in {256, 512} (!kPadHeadDimQ && !kPadHeadDimV) and 16-byte (8-element)
+//     contiguous row alignment on Q, K, V, and O.
+//   - Row-major V in memory (VLayout == RowMajor), passed as FmhaFwdKernel's !kUseTrLoad
+//     transposed (hdim_v, seqlen_k) tensor view (unit-stride dim 0, stride_v along dim 1).
+//   - StandardAttention variant with identity elementwise functors on Q, K, V, Bias, S_acc, and P.
+//
+// Unsupported features (routed to generic qr / qr_hpad by codegen GFX115_SCHED_CONSTRAINT):
+//   - Head-dim tail padding (hdim not in {256, 512}) or <16-byte row alignment.
+//   - Column-major V, kUseTrLoad, paged KV, split-KV, or merged query head groups.
+//   - Attention bias / ALiBi, logits soft-cap, attention sink, dropout, quant scales, max-logits.
 template <typename Problem_, typename Policy_ = BlockFmhaPipelineQRKSVSGfx115SchedPolicy>
 struct BlockFmhaPipelineQRKSVSGfx115Sched
 {
@@ -52,6 +67,9 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
     static constexpr index_t kWarpSize  = get_warp_size();
     static constexpr index_t kNumWarps  = BlockFmhaShape::NumWarps;
     static constexpr index_t kBlockSize = kNumWarps * kWarpSize;
+#if defined(__HIP_DEVICE_COMPILE__)
+    static_assert(kWarpSize == 32, "qr_gfx115_sched requires Wave32");
+#endif
 
     static constexpr index_t kM0           = BlockFmhaShape::kM0;
     static constexpr index_t kN0           = BlockFmhaShape::kN0;
@@ -85,6 +103,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
     static_assert(!kHasLogitsSoftCap && BiasEnum == BlockAttentionBiasEnum::NO_BIAS &&
                   !kHasDropout && QScaleEnum == BlockAttentionQuantScaleEnum::NO_SCALE &&
                   !kHasSink);
+    static_assert(!Problem::kStoreMaxLogits && !Problem::kMergeNumHeadGroupsSeqLenQ);
 
     static constexpr index_t kBlockPerCu = Problem::kBlockPerCu > 0 ? Problem::kBlockPerCu
                                                                     : (kQKHeaddim == 512 ? 1 : 6);
@@ -148,6 +167,38 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                                         DropoutType& dropout,
                                         const float sink_v = 0.0f) const
     {
+        static_assert(std::is_same_v<QElementFunction, identity> &&
+                          std::is_same_v<KElementFunction, identity> &&
+                          std::is_same_v<VElementFunction, identity> &&
+                          std::is_same_v<BiasElementFunction, identity> &&
+                          std::is_same_v<SAccElementFunction, identity> &&
+                          std::is_same_v<PComputeElementFunction, identity>,
+                      "qr_gfx115_sched requires identity input/score elementwise functors");
+        static_assert(std::is_same_v<AttentionVariant, StandardAttention> ||
+                          std::is_same_v<AttentionVariant, ComposedAttention<0, false>> ||
+                          std::is_same_v<AttentionVariant, ComposedAttention<0, true>>,
+                      "qr_gfx115_sched supports un-capped standard attention variants only");
+        static_assert(is_null_tile_window_v<BiasDramBlockWindowTmp> &&
+                          is_null_tile_window_v<RandValDramBlockWindowTmp>,
+                      "qr_gfx115_sched does not support bias or dropout randval windows");
+        static_assert(QDramBlockWindowTmp::get_num_of_dimension() == 2 &&
+                          KDramBlockWindowTmp::get_num_of_dimension() == 2 &&
+                          VDramBlockWindowTmp::get_num_of_dimension() == 2,
+                      "qr_gfx115_sched expects 2D Q, K, and V tile windows");
+
+        constexpr auto kQSafeVec =
+            QDramBlockWindowTmp::BottomTensorDesc::get_top_dimension_safe_vector_length_strides();
+        constexpr auto kKSafeVec =
+            KDramBlockWindowTmp::BottomTensorDesc::get_top_dimension_safe_vector_length_strides();
+        constexpr auto kVSafeVec =
+            VDramBlockWindowTmp::BottomTensorDesc::get_top_dimension_safe_vector_length_strides();
+        static_assert(kQSafeVec.at(number<1>{})[1] == 1 && kQSafeVec.at(number<0>{})[1] >= 8 &&
+                          kKSafeVec.at(number<1>{})[1] == 1 && kKSafeVec.at(number<0>{})[1] >= 8,
+                      "qr_gfx115_sched requires 16-byte aligned Q/K views with unit-stride dim 1");
+        static_assert(kVSafeVec.at(number<1>{})[0] == 1 && kVSafeVec.at(number<0>{})[0] >= 8,
+                      "qr_gfx115_sched requires transposed (hdim_v, seqlen_k) V view with "
+                      "16-byte aligned unit-stride dim 0");
+
         (void)q_element_func;
         (void)k_element_func;
         (void)v_element_func;
@@ -171,13 +222,12 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
         auto o_tile = make_static_distributed_tensor<OaccDataType>(
             Policy::template MakeOaccTileDistribution<Problem>());
 
-        const auto& q_view = q_dram_block_window_tmp.get_bottom_tensor_view();
-        const auto& k_view = k_dram_block_window_tmp.get_bottom_tensor_view();
-        const auto& v_view = v_dram_block_window_tmp.get_bottom_tensor_view();
-
-        const QDataType* const q_base = q_view.get_buffer_view().p_data_;
-        const KDataType* const k_base = k_view.get_buffer_view().p_data_;
-        const VDataType* const v_base = v_view.get_buffer_view().p_data_;
+        const auto& q_view  = q_dram_block_window_tmp.get_bottom_tensor_view();
+        const auto& k_view  = k_dram_block_window_tmp.get_bottom_tensor_view();
+        const auto& v_view  = v_dram_block_window_tmp.get_bottom_tensor_view();
+        const auto q_origin = q_dram_block_window_tmp.get_window_origin();
+        const auto k_origin = k_dram_block_window_tmp.get_window_origin();
+        const auto v_origin = v_dram_block_window_tmp.get_window_origin();
 
         const int64_t stride_q = static_cast<int64_t>(
             q_view.get_tensor_descriptor().calculate_offset(make_multi_index(1, 0)));
@@ -187,7 +237,15 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
         const int64_t stride_v = static_cast<int64_t>(
             v_view.get_tensor_descriptor().calculate_offset(make_multi_index(0, 1)));
 
-        const index_t i_m0     = q_dram_block_window_tmp.get_window_origin()[number<0>{}];
+        const QDataType* const q_base = q_view.get_buffer_view().p_data_ + q_origin[number<1>{}];
+        const KDataType* const k_base = k_view.get_buffer_view().p_data_ +
+                                        static_cast<int64_t>(k_origin[number<0>{}]) * stride_k +
+                                        k_origin[number<1>{}];
+        const VDataType* const v_base = v_view.get_buffer_view().p_data_ +
+                                        static_cast<int64_t>(v_origin[number<1>{}]) * stride_v +
+                                        v_origin[number<0>{}];
+
+        const index_t i_m0     = q_origin[number<0>{}];
         const index_t seqlen_q = mask.GetYTotal();
         const index_t seqlen_k = mask.GetXTotal();
 
@@ -200,26 +258,42 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
         const int wd       = warp_id & 1;  // 0..1 (half-D split)
         const int other_wd = wd ^ 1;
 
-        const index_t q_row = i_m0 + wm * 16 + l16;
+        const index_t local_m = wm * 16 + l16;
+        const index_t q_row   = i_m0 + local_m;
 
         const auto [x_start, x_end_raw] =
             mask.GetTileRangeAlongX(i_m0, number<kM0>{}, number<kN0>{});
         const index_t kv_start = x_start;
         const index_t kv_end   = min(x_end_raw, seqlen_k);
 
+        auto write_lse_row = [&](float val) {
+            if constexpr(kStoreLSE)
+            {
+                static_assert(LSEDramBlockWindowTmp::get_num_of_dimension() == 1,
+                              "qr_gfx115_sched expects a 1D LSE tile window");
+                if(wd == 0 && half == 0 && q_row < seqlen_q)
+                {
+                    const auto& lse_view     = lse_dram_window_tmp.get_bottom_tensor_view();
+                    const index_t lse_orig   = lse_dram_window_tmp.get_window_origin()[number<0>{}];
+                    const int64_t lse_stride = static_cast<int64_t>(
+                        lse_view.get_tensor_descriptor().calculate_offset(make_multi_index(1)));
+                    LSEDataType* const lse_ptr =
+                        lse_view.get_buffer_view().p_data_ +
+                        static_cast<int64_t>(lse_orig + local_m) * lse_stride;
+                    *lse_ptr = lse_element_func(val);
+                }
+            }
+            else
+            {
+                (void)val;
+            }
+        };
+
         // Early exit for empty KV range (e.g., seqlen_k == 0 or fully masked Q block).
         if(seqlen_q <= 0 || seqlen_k <= 0 || kv_start >= kv_end)
         {
             clear_tile(o_tile);
-            if constexpr(kStoreLSE)
-            {
-                if(wd == 0 && half == 0 && q_row < seqlen_q)
-                {
-                    LSEDataType* const lse_base =
-                        lse_dram_window_tmp.get_bottom_tensor_view().get_buffer_view().p_data_;
-                    lse_base[q_row] = lse_element_func(-numeric<LSEDataType>::infinity());
-                }
-            }
+            write_lse_row(-numeric<LSEDataType>::infinity());
             return tile_elementwise_in(o_acc_element_func, o_tile);
         }
 
@@ -432,7 +506,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                 int16x16_t qa0       = Prim::LoadGlobalInt16x16(q_gptr + 0);
                 const KDataType* kp0 = get_k_row_ptr(kv_pos + k_r0 + 0) + k_d_off;
                 const KDataType* kp1 = get_k_row_ptr(kv_pos + k_r0 + 32) + k_d_off;
-                Prim::BlockSyncLds();
+                block_sync_lds();
 
 #pragma unroll
                 for(int step = 0; step < 4; ++step)
@@ -488,7 +562,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                     {
                         store_k_step(nxt_buf, kr);
                         qa0 = Prim::LoadGlobalInt16x16(q_gptr + (step + 1) * 64 + 0);
-                        Prim::BlockSyncLds();
+                        block_sync_lds();
                     }
                 }
 
@@ -498,7 +572,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                 __builtin_amdgcn_sched_barrier(0);
 #endif
                 // Publish partial QK scores into 64 KiB s_part_lds and sum partner half.
-                Prim::BlockSyncLds();
+                block_sync_lds();
 #pragma unroll
                 for(int nt = 0; nt < 4; ++nt)
                 {
@@ -508,7 +582,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                     s_part_lds[base_idx + 32] =
                         fp32x4_t{s_acc[nt][4], s_acc[nt][5], s_acc[nt][6], s_acc[nt][7]};
                 }
-                Prim::BlockSyncLds();
+                block_sync_lds();
 #pragma unroll
                 for(int nt = 0; nt < 4; ++nt)
                 {
@@ -547,7 +621,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                 // Step 0: Q[0..63] x K[0..63] (wd=0) and Q[128..191] x K[128..191] (wd=1).
                 store_k4_d256(kr);
                 int16x16_t qa0 = Prim::LoadGlobalInt16x16(q_gptr + 0);
-                Prim::BlockSyncLds();
+                block_sync_lds();
 
                 int16x16_t qa1 = Prim::LoadGlobalInt16x16(q_gptr + 16);
                 Prim::template Qk4WmmaSwz16Pipelined<QDataType>(
@@ -563,10 +637,10 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                     s_acc, qa1, k_lds_u4, l16, wd_base | (6 ^ r_swz), wd_base | (7 ^ r_swz));
 
                 // Step 1: Q[64..127] x K[64..127] (wd=0) and Q[192..255] x K[192..255] (wd=1).
-                Prim::BlockSyncLds();
+                block_sync_lds();
                 store_k4_d256(kr);
                 qa0 = Prim::LoadGlobalInt16x16(q_gptr + 64);
-                Prim::BlockSyncLds();
+                block_sync_lds();
 
                 qa1 = Prim::LoadGlobalInt16x16(q_gptr + 80);
                 Prim::template Qk4WmmaSwz16Pipelined<QDataType>(
@@ -588,7 +662,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
 #pragma unroll
                 for(int rnd = 0; rnd < 2; ++rnd)
                 {
-                    Prim::BlockSyncLds();
+                    block_sync_lds();
 #pragma unroll
                     for(int nt = 0; nt < 2; ++nt)
                     {
@@ -599,7 +673,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                         s_part_lds[widx + 32] = fp32x4_t{
                             s_acc[s_idx][4], s_acc[s_idx][5], s_acc[s_idx][6], s_acc[s_idx][7]};
                     }
-                    Prim::BlockSyncLds();
+                    block_sync_lds();
 #pragma unroll
                     for(int nt = 0; nt < 2; ++nt)
                     {
@@ -701,10 +775,10 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
             }
 
             // 3. Stage V0 (rows 0..31) into unioned v_lds, overlap V1 prefetch with sync, run PV0.
-            Prim::BlockSyncLds();
+            block_sync_lds();
             store_v4_lds(vr);
             vr = load_v4(kv_pos, kK1);
-            Prim::BlockSyncLds();
+            block_sync_lds();
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx11__)
             __builtin_amdgcn_sched_barrier(0);
 #endif
@@ -731,7 +805,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
             }
 
             // 4. Stage V1 (rows 32..63) into v_lds, overlap next K0 prefetch with sync, run PV1.
-            Prim::BlockSyncLds();
+            block_sync_lds();
             store_v4_lds(vr);
             const index_t next_kv = kv_pos + kN0;
             if(next_kv < kv_end)
@@ -747,7 +821,7 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
                     kr = load_k4_d256(next_kv, 0);
                 }
             }
-            Prim::BlockSyncLds();
+            block_sync_lds();
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx11__)
             __builtin_amdgcn_sched_barrier(0);
 #endif
@@ -775,21 +849,16 @@ struct BlockFmhaPipelineQRKSVSGfx115Sched
 
             if(next_kv < kv_end)
             {
-                Prim::BlockSyncLds();
+                block_sync_lds();
             }
         }
 
         // Store LSE if requested (only wd==0 writes each row once).
         if constexpr(kStoreLSE)
         {
-            if(wd == 0 && half == 0 && q_row < seqlen_q)
-            {
-                LSEDataType* const lse_base =
-                    lse_dram_window_tmp.get_bottom_tensor_view().get_buffer_view().p_data_;
-                const float lse_val = (l_i > 0.0f) ? (m_i * scale_nat + logf(l_i))
-                                                   : -numeric<LSEDataType>::infinity();
-                lse_base[q_row]     = lse_element_func(lse_val);
-            }
+            const float lse_val =
+                (l_i > 0.0f) ? (m_i * scale_nat + logf(l_i)) : -numeric<LSEDataType>::infinity();
+            write_lse_row(lse_val);
         }
 
         // Normalize and reorder O fragments into contiguous 8-element runs for Default2DEpilogue.

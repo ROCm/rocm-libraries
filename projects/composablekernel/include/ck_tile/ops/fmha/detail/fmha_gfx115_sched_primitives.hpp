@@ -21,20 +21,6 @@ struct FmhaGfx115SchedPrimitives
     static constexpr float kLog2e    = 1.44269504088896340736f;
     static constexpr float kInvLog2e = 0.69314718055994530942f;
 
-    // LDS-only workgroup barrier: omits global L0 cache invalidation so read-only Q/K/V
-    // stay resident in L0 across KV tiles and in-flight VMEM prefetches are not stalled.
-    CK_TILE_DEVICE static void BlockSyncLds()
-    {
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx11__)
-        __builtin_amdgcn_s_waitcnt(0xc07f);
-        __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
-        __builtin_amdgcn_s_barrier();
-        __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
-#else
-        __syncthreads();
-#endif
-    }
-
     CK_TILE_DEVICE static float Exp2Fast(float x)
     {
 #if defined(__HIP_DEVICE_COMPILE__)
@@ -184,18 +170,21 @@ struct FmhaGfx115SchedPrimitives
     CK_TILE_DEVICE static fp32x8_t
     Wmma16x16x16F32(const int16x16_t& a, const int16x16_t& b, const fp32x8_t& c)
     {
+        static_assert(std::is_same_v<DataType, half_t> || std::is_same_v<DataType, bf16_t>,
+                      "qr_gfx115_sched supports half_t and bf16_t only");
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx11__)
-        if constexpr(std::is_same_v<DataType, bf16_t>)
-        {
-            return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
-        }
-        else
-        {
-            static_assert(std::is_same_v<DataType, half_t>,
-                          "qr_gfx115_sched supports half_t and bf16_t only");
-            return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-                bit_cast<fp16x16_t>(a), bit_cast<fp16x16_t>(b), c);
-        }
+        using CompilerTarget = decltype(core::arch::get_compiler_target());
+        using MmaOp          = core::arch::mma::amdgcn_mma<DataType,
+                                                           DataType,
+                                                           fp32_t,
+                                                           16u,
+                                                           16u,
+                                                           16u,
+                                                           CompilerTarget,
+                                                           core::arch::mma::MmaOpFamily::DENSE>;
+        static_assert(!std::is_same_v<typename MmaOp::OpType, core::arch::mma::Unsupported>);
+        return MmaOp::exec(
+            bit_cast<typename MmaOp::AVecType>(a), bit_cast<typename MmaOp::BVecType>(b), c);
 #else
         (void)a;
         (void)b;
