@@ -3017,12 +3017,12 @@ def _enable_2d_exp2_fast(
     large-V numeric test pins both on silicon). A caller whose bf16 V can exceed
     the bound keeps the guarded form through an explicit tuning spec, which is
     knob-off unless its knob axis sets the flag. Dense already runs this way. The
-    knob is on only for the
-    kernel bodies an A/B on gfx950 silicon (paired and interleaved, a numeric
-    gate in every arm) put ahead as a whole cohort. A body is a resolved spec
-    family, never a sequence length, so each case below names the resolved body
-    it is. 64-bit KV addressing is off everywhere (no measured body used it), and
-    a case that names a group size is measured at that group only:
+    knob is on only for the kernel bodies an A/B on gfx950 silicon (paired and
+    interleaved, a numeric gate in every arm) put ahead as a whole cohort. A body
+    is a resolved spec family, never a sequence length, so each case below names
+    the resolved body it is. 64-bit KV addressing is off everywhere (no measured
+    body used it), and a case that names a group size is measured at that group
+    only:
 
       * head size 128, the single-sequence softmax-MFMA interleave body, no
         sinks, at block size 16 or 64, any group size (measured at group sizes
