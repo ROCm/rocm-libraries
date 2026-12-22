@@ -200,6 +200,8 @@ namespace TensileLite
             bool m_enabled;
             FusedA2A m_fusedA2A              = FusedA2A::Disabled;
             bool     m_validateAfterEnqueues = false;
+            /// A, B and alpha are initialized to integers whose GemmRS FP32 sums are exact.
+            bool     m_gemmRSExact           = false;
 
             int  m_elementsToValidate;
             bool m_printValids;

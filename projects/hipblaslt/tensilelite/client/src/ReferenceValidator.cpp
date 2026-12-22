@@ -104,6 +104,13 @@ namespace TensileLite
                          || m_printTensorRef || m_printTensorBias || m_printTensorGate
                          || m_printTensorAmaxD;
 
+            auto const initIs = [&args](char const* name, InitMode mode) {
+                return args.count(name) && args[name].as<InitMode>() == mode;
+            };
+            m_gemmRSExact
+                = initIs("init-a", InitMode::Random) && initIs("init-b", InitMode::Random)
+                  && (initIs("init-alpha", InitMode::One) || initIs("init-alpha", InitMode::Two));
+
             m_enabled = m_elementsToValidate != 0 || m_printAny;
             m_validateAfterEnqueues = args.count("validate-after-enqueues")
                                       && args["validate-after-enqueues"].as<bool>();
@@ -367,7 +374,7 @@ namespace TensileLite
                     if(gemmRS)
                         reference->d = m_gemmRSReduced.at(card).data();
                     rv = validate(*problem, *reference, *result);
-                    if(gemmRS)
+                    if(gemmRS && m_gemmRSExact)
                     {
                         size_t const mismatches = gemmRSOwnSegmentMismatches(*problem,
                                                                              card,
