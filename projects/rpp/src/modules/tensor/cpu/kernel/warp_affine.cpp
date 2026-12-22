@@ -31,8 +31,12 @@ RppStatus warp_affine_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                   RpptInterpolationType interpolationType,
                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                   rpp::Handle& handle) {
-    return rpp::sampler_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr, interpolationType,
-                             roiTensorPtrSrc, roiType, handle, rpp::AffineMaps{affineTensor});
+    return rpp::with_interp<rpp::NearestInterp, rpp::BilinearInterp>(
+        interpolationType, [&](auto interp) {
+            return rpp::sampler_host<rpp::BorderMode::Constant>(
+                interp, srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType, handle,
+                rpp::AffineMaps{affineTensor});
+        });
 }
 
 template RppStatus warp_affine_host_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*,

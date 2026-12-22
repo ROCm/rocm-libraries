@@ -28,8 +28,8 @@ SOFTWARE.
 namespace rpp {
 
 // Read contiguous runs of both coordinate tables, including when mapped from host memory.
-template <>
-struct HipSamplerSchedule<RemapMaps> : HipBlockShape<64, 4> {
+template <typename Interp>
+struct HipSamplerSchedule<RemapMaps, Interp> : HipBlockShape<64, 4> {
     static constexpr int kPixelsPerThread = 8;
 };
 
@@ -54,10 +54,15 @@ RppStatus hip_exec_remap_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 Rpp32f* colRemapTable, RpptDescPtr tableDescPtr,
                                 RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rpp::Handle& handle) {
-    return rpp::sampler_hip(
-        srcPtr, srcDescPtr, dstPtr, dstDescPtr, interpolationType, roiTensorPtrSrc, roiType, handle,
-        rpp::RemapMaps{rowRemapTable, colRemapTable, tableDescPtr->strides.nStride,
-                       tableDescPtr->strides.hStride});
+    return rpp::with_interp<rpp::NearestInterp, rpp::BilinearInterp>(
+        interpolationType, [&](auto interp) {
+            return rpp::sampler_hip<rpp::BorderMode::Constant>(
+                interp, srcPtr, srcDescPtr, dstPtr, dstDescPtr, rpp::RoiExtent{}, roiTensorPtrSrc,
+                roiType, handle,
+                rpp::RemapMaps{rowRemapTable, colRemapTable, tableDescPtr->strides.nStride,
+                               tableDescPtr->strides.hStride},
+                rpp::SameOp<rpp::SampleValue>{});
+        });
 }
 
 template RppStatus hip_exec_remap_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*, Rpp32f*,

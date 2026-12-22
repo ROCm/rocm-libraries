@@ -30,10 +30,13 @@ RppStatus remap_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDe
                             Rpp32f* rowRemapTable, Rpp32f* colRemapTable, RpptDescPtr tableDescPtr,
                             RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                             RpptRoiType roiType, rpp::Handle& handle) {
-    return rpp::sampler_host(
-        srcPtr, srcDescPtr, dstPtr, dstDescPtr, interpolationType, roiTensorPtrSrc, roiType, handle,
-        rpp::RemapMaps{rowRemapTable, colRemapTable, tableDescPtr->strides.nStride,
-                       tableDescPtr->strides.hStride});
+    return rpp::with_interp<rpp::NearestInterp, rpp::BilinearInterp>(
+        interpolationType, [&](auto interp) {
+            return rpp::sampler_host<rpp::BorderMode::Constant>(
+                interp, srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType, handle,
+                rpp::RemapMaps{rowRemapTable, colRemapTable, tableDescPtr->strides.nStride,
+                               tableDescPtr->strides.hStride});
+        });
 }
 
 template RppStatus remap_host_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*, Rpp32f*,

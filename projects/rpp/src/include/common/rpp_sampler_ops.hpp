@@ -26,8 +26,8 @@ SOFTWARE.
  * @file rpp_sampler_ops.hpp
  * @brief Inverse coordinate maps and interpolation rules for HOST and HIP samplers.
  *
- * Maps output pixels to ROI-local source coordinates and defines how nearest-neighbour and
- * bilinear interpolation select and weight samples.
+ * Maps output pixels to ROI-local source coordinates and defines how nearest-neighbour, bilinear
+ * and bicubic interpolation select and weight samples.
  */
 
 #ifndef RPP_SAMPLER_OPS_HPP
@@ -46,10 +46,11 @@ SOFTWARE.
 namespace rpp {
 
 // Interpolation policies: a coordinate s (texel centres at integers) reads kTaps texels from
-// first(s), weighted by weights(s - first(s)). kPad is how far outside the ROI taps may land once
-// the coordinate is clamped, enough that a clamped coordinate reads only the border.
+// first(s), weighted by weights(s - first(s)). kFirst is how far the first tap lies from the texel
+// s falls in.
 struct NearestInterp {
-    static constexpr int kTaps = 1, kPad = 1;
+    static constexpr RpptInterpolationType kType = RpptInterpolationType::NEAREST_NEIGHBOR;
+    static constexpr int kTaps = 1, kFirst = 0;
     template <typename V>
     RPP_HOST_DEVICE static V first(V s) {
         return wfloor(s + 0.5f);
@@ -59,7 +60,8 @@ struct NearestInterp {
 };
 
 struct BilinearInterp {
-    static constexpr int kTaps = 2, kPad = 2;
+    static constexpr RpptInterpolationType kType = RpptInterpolationType::BILINEAR;
+    static constexpr int kTaps = 2, kFirst = 0;
     template <typename V>
     RPP_HOST_DEVICE static V first(V s) {
         return wfloor(s);
@@ -71,33 +73,55 @@ struct BilinearInterp {
     }
 };
 
-// One axis of a sample: the first tap and its weights, for a coordinate s along n texels. Taps
-// land in [-kPad, n + kPad); clamping is what keeps far (or NaN) coordinates there, and it does
-// not change the result since every tap it moves already read the border.
+// Catmull-Rom cubic (a = -0.5).
+struct CubicInterp {
+    static constexpr RpptInterpolationType kType = RpptInterpolationType::BICUBIC;
+    static constexpr int kTaps = 4, kFirst = -1;
+    template <typename V>
+    RPP_HOST_DEVICE static V first(V s) {
+        return wfloor(s) - 1.0f;
+    }
+    template <typename V>
+    RPP_HOST_DEVICE static void weights(V t, V (&w)[4]) {
+        const V f = t - 1.0f, g = 1.0f - f;
+        w[0] = f * g * g * -0.5f;
+        w[1] = f * f * (f * 1.5f - 2.5f) + 1.0f;
+        w[2] = g * g * (g * 1.5f - 2.5f) + 1.0f;
+        w[3] = g * f * f * -0.5f;
+    }
+};
+
+// One axis of a sample: the first tap and its weights, for a coordinate s along n texels. Clamping
+// s keeps the taps of far (or NaN) coordinates within kTaps of the ROI, and does not change the
+// result since every tap it moves already read the border.
 template <typename Interp, BorderMode B, typename V>
 struct AxisTaps {
     V first;
     V w[Interp::kTaps];
     RPP_HOST_DEVICE AxisTaps(V s, int n) {
-        constexpr float kLo = -Interp::kPad, kHi = Interp::kPad - Interp::kTaps;
+        constexpr float kLo = -(Interp::kTaps + Interp::kFirst), kHi = -Interp::kFirst;
         s = wmin(wmax(BorderPolicy<B>::fold(s, n), kLo), static_cast<float>(n) + kHi);
         first = Interp::first(s);
         Interp::weights(s - first, w);
     }
 };
 
-// Calls fn(Interp{}) with the policy for a runtime interpolation type.
-template <typename Fn>
+// Calls fn(Interp{}) with the one of Interps that a runtime interpolation type names. An executor
+// lists the policies its op supports, and only those are compiled for it.
+template <typename... Interps, typename Fn>
 RppStatus with_interp(RpptInterpolationType interp, const Fn& fn) {
-    switch (interp) {
-        case RpptInterpolationType::NEAREST_NEIGHBOR:
-            return fn(NearestInterp{});
-        case RpptInterpolationType::BILINEAR:
-            return fn(BilinearInterp{});
-        default:
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
+    RppStatus status = RPP_ERROR_NOT_IMPLEMENTED;
+    (void)((interp == Interps::kType && (status = fn(Interps{}), true)) || ...);
+    return status;
 }
+
+// The value op of a plain sample: stored clamped to the destination's value range.
+struct SampleValue {
+    template <typename V>
+    RPP_HOST_DEVICE V operator()(V x, int) const {
+        return x;
+    }
+};
 
 // Inverse maps. makeMap(b, roi) gives image b's map; map(x, y, sx, sy) gives the ROI-local source
 // coordinate of the output pixels (x .. x + lanes - 1, y), counted from the dst origin. A map with

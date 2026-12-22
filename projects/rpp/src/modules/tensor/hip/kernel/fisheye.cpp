@@ -29,9 +29,9 @@ template <typename T>
 RppStatus hip_exec_fisheye_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                   RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                                   RpptRoiType roiType, rpp::Handle& handle) {
-    return rpp::sampler_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
-                            RpptInterpolationType::NEAREST_NEIGHBOR, roiTensorPtrSrc, roiType,
-                            handle, rpp::FisheyeMaps{});
+    return rpp::sampler_hip<rpp::BorderMode::Constant>(
+        rpp::NearestInterp{}, srcPtr, srcDescPtr, dstPtr, dstDescPtr, rpp::RoiExtent{},
+        roiTensorPtrSrc, roiType, handle, rpp::FisheyeMaps{}, rpp::SameOp<rpp::SampleValue>{});
 }
 
 template RppStatus hip_exec_fisheye_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, RpptROIPtr,

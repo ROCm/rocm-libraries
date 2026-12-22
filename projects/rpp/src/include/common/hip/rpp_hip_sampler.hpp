@@ -42,7 +42,8 @@ SOFTWARE.
 
 namespace rpp {
 
-template <typename MakeMap>
+// Specialize for an executor's map functor, and for its interpolation policy where that matters.
+template <typename MakeMap, typename Interp>
 struct HipSamplerSchedule : HipBlockShape<> {
     static constexpr int kPixelsPerThread = 1;
 };
@@ -56,53 +57,122 @@ __device__ __forceinline__ void sampler_coordinates(const Map& map, int x, int y
     for (int i = 0; i < P; ++i) map(x + i, y, sx[i], sy[i]);
 }
 
-// Resolve each tap once for all channels. Constant-border taps read black.
-template <typename Interp, BorderMode B, typename T>
-__device__ __forceinline__ void sample_pixel(const T* in, HipPlaneSteps s, T* out, uint channelStep,
-                                             int channels, RoiXywh r, float sx, float sy) {
-    constexpr int K = Interp::kTaps;
-    const AxisTaps<Interp, B, float> ax(sx, r.w), ay(sy, r.h);
-    int ix[K], iy[K];
-    for (int t = 0; t < K; t++) {
-        const int cx = resolve_index<B>(static_cast<int>(ax.first) + t, r.w);
-        const int cy = resolve_index<B>(static_cast<int>(ay.first) + t, r.h);
-        ix[t] = cx < 0 ? -1 : (r.x0 + cx) * s.w;
-        iy[t] = cy < 0 ? -1 : (r.y0 + cy) * s.h;
+// The output size of image b. Warps write as many pixels as their ROI holds.
+struct RoiExtent {
+    __device__ int2 operator()(int, int2 roiSize) const {
+        return roiSize;
     }
-    for (int c = 0; c < channels; c++) {
-        const T* plane = in + c * s.c;
-        const auto texel = [&](int i, int j) {
-            return (ix[i] < 0 || iy[j] < 0) ? 0.0f : to_working1(plane[iy[j] + ix[i]]);
-        };
-        float v;
-        if constexpr (K == 1) {
-            v = texel(0, 0);
-        } else {
-            v = 0.0f;
-            for (int j = 0; j < K; j++) {
-                float row = 0.0f;
-                for (int i = 0; i < K; i++) row += texel(i, j) * ax.w[i];
-                v += row * ay.w[j];
-            }
+};
+
+// Pixels covered by reading K packed pixels of C elements S in whole words.
+template <int K, int C, typename S>
+constexpr int kWordPixels =
+    C == 1 ? K : ((K * C * sizeof(S) + 3) / 4 * 4 + C * sizeof(S) - 1) / (C * sizeof(S));
+
+// Whether every texel load_adjacent reads for the sample at (sx, sy) lies inside the ROI.
+template <typename Interp, BorderMode B, int C, typename S>
+__device__ __forceinline__ bool taps_inside(RoiXywh r, float sx, float sy) {
+    constexpr int K = Interp::kTaps;
+    const int x = static_cast<int>(AxisTaps<Interp, B, float>(sx, r.w).first);
+    const int y = static_cast<int>(AxisTaps<Interp, B, float>(sy, r.h).first);
+    return x >= 0 && x + kWordPixels<K, C, S> <= r.w && y >= 0 && y + K <= r.h;
+}
+
+// Reads C channels of K adjacent pixels at p, packed pixels in whole words. Fixed-size copies let
+// the compiler use word and vector loads whatever the alignment.
+template <bool Pkd, int K, int C, typename S>
+__device__ __forceinline__ void load_adjacent(const S* p, HipPlaneSteps s, S (&t)[K][C]) {
+    if constexpr (Pkd) {
+        constexpr int kBytes = C == 1 ? sizeof(t) : (sizeof(t) + 3) / 4 * 4;
+        char words[kBytes];
+        __builtin_memcpy(words, p, kBytes);
+        __builtin_memcpy(t, words, sizeof(t));
+    } else {
+#pragma unroll
+        for (int c = 0; c < C; c++) {
+            S plane[K];
+            __builtin_memcpy(plane, p + c * s.c, sizeof(plane));
+#pragma unroll
+            for (int i = 0; i < K; i++) t[i][c] = plane[i];
         }
-        out[c * channelStep] = from_working1<T>(v);
     }
 }
 
-// Keep the channel count constant so the compiler can keep the group in registers.
-// Fixed-size copies allow vector stores even for rows without vector alignment.
-template <int C, typename Interp, BorderMode B, typename T, int P>
-__device__ __forceinline__ void sample_group(const T* in, HipPlaneSteps s, T* out, HipPlaneSteps d,
-                                             RoiXywh r, const float (&sx)[P],
-                                             const float (&sy)[P]) {
-    T values[P][C];
+// Samples every channel of one pixel. Inside says that taps_inside holds, so each row of taps is
+// read at once; otherwise each tap goes through the border, and constant-border taps read black.
+template <bool Inside, bool Pkd, int C, typename Interp, BorderMode B, typename S, typename D,
+          typename Value>
+__device__ __forceinline__ void sample_pixel(const S* in, HipPlaneSteps s, D* out, uint channelStep,
+                                             RoiXywh r, float sx, float sy, const Value& value) {
+    constexpr int K = Interp::kTaps;
+    const AxisTaps<Interp, B, float> ax(sx, r.w), ay(sy, r.h);
+    const int firstX = static_cast<int>(ax.first), firstY = static_cast<int>(ay.first);
+    float v[C];
 #pragma unroll
-    for (int i = 0; i < P; ++i) sample_pixel<Interp, B>(in, s, values[i], 1, C, r, sx[i], sy[i]);
+    for (int j = 0; j < K; j++) {
+        S t[K][C];
+        bool read[K];
+        if constexpr (Inside) {
+            load_adjacent<Pkd>(in + (r.y0 + firstY + j) * s.h + (r.x0 + firstX) * s.w, s, t);
+        } else {
+            const int y = resolve_index<B>(firstY + j, r.h);
+#pragma unroll
+            for (int i = 0; i < K; i++) {
+                const int x = resolve_index<B>(firstX + i, r.w);
+                read[i] = x >= 0 && y >= 0;
+                const S* p = in + (r.y0 + y) * s.h + (r.x0 + x) * s.w;
+#pragma unroll
+                for (int c = 0; c < C; c++) t[i][c] = read[i] ? p[c * s.c] : S{};
+            }
+        }
+#pragma unroll
+        for (int c = 0; c < C; c++) {
+            // Sums start from their first term; adding it to zero would cost an operation each.
+            float row = 0.0f;
+#pragma unroll
+            for (int i = 0; i < K; i++) {
+                const float texel = Inside || read[i] ? to_working1(t[i][c]) : 0.0f;
+                if constexpr (K == 1)
+                    row = texel;
+                else
+                    row = i == 0 ? texel * ax.w[0] : row + texel * ax.w[i];
+            }
+            if constexpr (K == 1)
+                v[c] = row;
+            else
+                v[c] = j == 0 ? row * ay.w[0] : v[c] + row * ay.w[j];
+        }
+    }
+#pragma unroll
+    for (int c = 0; c < C; c++)
+        out[c * channelStep] = from_working1<D, !NoClamp<Value>::value>(value(v[c], c));
+}
+
+// Samples P adjacent output pixels and stores them together.
+template <bool Pkd, int C, typename Interp, BorderMode B, typename S, typename D, int P,
+          typename Value>
+__device__ __forceinline__ void sample_group(const S* in, HipPlaneSteps s, D* out, HipPlaneSteps d,
+                                             RoiXywh r, const float (&sx)[P], const float (&sy)[P],
+                                             const Value& value) {
+    D values[P][C];
+    bool inside = true;
+#pragma unroll
+    for (int i = 0; i < P; ++i) inside &= taps_inside<Interp, B, C, S>(r, sx[i], sy[i]);
+    if (inside) {
+#pragma unroll
+        for (int i = 0; i < P; ++i)
+            sample_pixel<true, Pkd, C, Interp, B>(in, s, values[i], 1, r, sx[i], sy[i], value);
+    } else {
+#pragma unroll
+        for (int i = 0; i < P; ++i)
+            sample_pixel<false, Pkd, C, Interp, B>(in, s, values[i], 1, r, sx[i], sy[i], value);
+    }
     if (d.w == C) {
         __builtin_memcpy(out, values, sizeof(values));
     } else {
+#pragma unroll
         for (int c = 0; c < C; ++c) {
-            T plane[P];
+            D plane[P];
 #pragma unroll
             for (int i = 0; i < P; ++i) plane[i] = values[i][c];
             __builtin_memcpy(out + c * d.c, plane, sizeof(plane));
@@ -110,59 +180,69 @@ __device__ __forceinline__ void sample_group(const T* in, HipPlaneSteps s, T* ou
     }
 }
 
-template <typename Interp, BorderMode B, typename T, typename MakeMap>
-__global__ void sampler_hip_kernel(const T* __restrict__ src, HipPlaneSteps s, T* __restrict__ dst,
-                                   HipPlaneSteps d, int channels, const RpptROI* roi,
-                                   RpptRoiType roiType, MakeMap makeMap) {
-    constexpr int P = HipSamplerSchedule<MakeMap>::kPixelsPerThread;
+// Pkd says the source stores a pixel's C channels together. It is a template parameter because a
+// run-time test would put each row of taps behind its own branch and load them one after another.
+template <bool Pkd, int C, typename Interp, BorderMode B, typename S, typename D, typename Extent,
+          typename MakeMap, typename MakeValue>
+__global__ void sampler_hip_kernel(const S* __restrict__ src, HipPlaneSteps s, D* __restrict__ dst,
+                                   HipPlaneSteps d, Extent extent, const RpptROI* roi,
+                                   RpptRoiType roiType, MakeMap makeMap, MakeValue makeValue) {
+    constexpr int P = HipSamplerSchedule<MakeMap, Interp>::kPixelsPerThread;
     const int x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * P;
     const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int z = hipBlockIdx_z;
     const int2 size = roi_size(roi, z, roiType);
-    if (x >= size.x || y >= size.y) return;
+    const int2 end = extent(z, size);
+    if (x >= end.x || y >= end.y || size.x <= 0 || size.y <= 0) return;
     const int2 o = roi_origin(roi, z);
     const RoiXywh r{o.x, o.y, size.x, size.y};
     const auto map = makeMap(z, r);
-    const T* in = src + z * s.n;
-    T* out = dst + z * d.n + y * d.h + x * d.w;
-    if constexpr (P > 1) {
-        if (x + P <= size.x) {
-            float sx[P], sy[P];
-            sampler_coordinates(map, x, y, sx, sy);
-            if (channels == 1)
-                sample_group<1, Interp, B>(in, s, out, d, r, sx, sy);
-            else
-                sample_group<3, Interp, B>(in, s, out, d, r, sx, sy);
-            return;
-        }
+    const auto value = makeValue(z);
+    const S* in = src + z * s.n;
+    D* out = dst + z * d.n + y * d.h + x * d.w;
+    if (x + P <= end.x) {
+        float sx[P], sy[P];
+        sampler_coordinates(map, x, y, sx, sy);
+        sample_group<Pkd, C, Interp, B>(in, s, out, d, r, sx, sy, value);
+        return;
     }
-    for (int i = 0; i < P && x + i < size.x; ++i) {
+    for (int i = 0; x + i < end.x; ++i) {
         float sx, sy;
         map(x + i, y, sx, sy);
-        sample_pixel<Interp, B>(in, s, out + i * d.w, d.c, channels, r, sx, sy);
+        sample_pixel<false, Pkd, C, Interp, B>(in, s, out + i * d.w, d.c, r, sx, sy, value);
     }
 }
 
 // Samples every image b at the ROI-local source coordinates of makeMap(b, roi), with interpolation
-// interp and border B; the ROI-sized result is written at the dst origin. src and dst layouts may
-// differ.
-template <BorderMode B = BorderMode::Constant, typename T, typename MakeMap>
-RppStatus sampler_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
-                      RpptInterpolationType interp, RpptROIPtr roi, RpptRoiType roiType,
-                      Handle& handle, MakeMap makeMap) {
-    return with_interp(interp, [&](auto policy) {
-        using Interp = decltype(policy);
-        using Schedule = HipSamplerSchedule<MakeMap>;
-        constexpr int P = Schedule::kPixelsPerThread;
-        static_assert(P == 1 || P == 2 || P == 4 || P == 8);
-        const dim3 block = Schedule::block();
-        const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, P);
-        sampler_hip_kernel<Interp, B><<<grid, block, 0, handle.GetStream()>>>(
-            src, hip_plane_steps(srcDesc), dst, hip_plane_steps(dstDesc),
-            static_cast<int>(srcDesc->c), roi, roiType, makeMap);
-        HIP_CHECK_LAUNCH_RETURN();
-        return RPP_SUCCESS;
-    });
+// Interp and border B, and passes each channel of the sample, in the source's working range,
+// through makeValue(b). Writes extent(b, roiSize) pixels at the dst origin. src and dst layouts and
+// types may differ.
+template <BorderMode B, typename Interp, typename S, typename D, typename Extent, typename MakeMap,
+          typename MakeValue>
+RppStatus sampler_hip(Interp, S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr dstDesc,
+                      Extent extent, RpptROIPtr roi, RpptRoiType roiType, Handle& handle,
+                      MakeMap makeMap, MakeValue makeValue) {
+    using Schedule = HipSamplerSchedule<MakeMap, Interp>;
+    constexpr int P = Schedule::kPixelsPerThread;
+    static_assert(P == 1 || P == 2 || P == 4 || P == 8);
+    const dim3 block = Schedule::block();
+    const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, P);
+    const HipPlaneSteps ss = hip_plane_steps(srcDesc), ds = hip_plane_steps(dstDesc);
+    const auto launch = [&](auto pkd, auto channels) {
+        sampler_hip_kernel<decltype(pkd)::value, decltype(channels)::value, Interp, B>
+            <<<grid, block, 0, handle.GetStream()>>>(src, ss, dst, ds, extent, roi, roiType,
+                                                     makeMap, makeValue);
+    };
+    using One = std::integral_constant<int, 1>;
+    using Three = std::integral_constant<int, 3>;
+    if (srcDesc->c == 1)
+        launch(std::true_type{}, One{});
+    else if (srcDesc->layout == RpptLayout::NHWC)
+        launch(std::true_type{}, Three{});
+    else
+        launch(std::false_type{}, Three{});
+    HIP_CHECK_LAUNCH_RETURN();
+    return RPP_SUCCESS;
 }
 
 }  // namespace rpp

@@ -80,11 +80,11 @@ RppStatus water_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDe
                             Rpp32f* frequencyXTensor, Rpp32f* frequencyYTensor,
                             Rpp32f* phaseXTensor, Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
                             RpptRoiType roiType, rpp::Handle& handle) {
-    return rpp::sampler_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
-                             RpptInterpolationType::NEAREST_NEIGHBOR, roiTensorPtrSrc, roiType,
-                             handle,
-                             WaterTableMaps{{amplitudeXTensor, amplitudeYTensor, frequencyXTensor,
-                                             frequencyYTensor, phaseXTensor, phaseYTensor}});
+    return rpp::sampler_host<rpp::BorderMode::Constant>(
+        rpp::NearestInterp{}, srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType,
+        handle,
+        WaterTableMaps{{amplitudeXTensor, amplitudeYTensor, frequencyXTensor, frequencyYTensor,
+                        phaseXTensor, phaseYTensor}});
 }
 
 template RppStatus water_host_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*, Rpp32f*,

@@ -31,8 +31,12 @@ RppStatus hip_exec_warp_affine_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstP
                                       RpptInterpolationType interpolationType,
                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                       rpp::Handle& handle) {
-    return rpp::sampler_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, interpolationType,
-                            roiTensorPtrSrc, roiType, handle, rpp::AffineMaps{affineTensor});
+    return rpp::with_interp<rpp::NearestInterp, rpp::BilinearInterp>(
+        interpolationType, [&](auto interp) {
+            return rpp::sampler_hip<rpp::BorderMode::Constant>(
+                interp, srcPtr, srcDescPtr, dstPtr, dstDescPtr, rpp::RoiExtent{}, roiTensorPtrSrc,
+                roiType, handle, rpp::AffineMaps{affineTensor}, rpp::SameOp<rpp::SampleValue>{});
+        });
 }
 
 template RppStatus hip_exec_warp_affine_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*,

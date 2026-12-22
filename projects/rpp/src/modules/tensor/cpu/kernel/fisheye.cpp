@@ -29,9 +29,9 @@ template <typename T>
 RppStatus fisheye_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rpp::Handle& handle) {
-    return rpp::sampler_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
-                             RpptInterpolationType::NEAREST_NEIGHBOR, roiTensorPtrSrc, roiType,
-                             handle, rpp::FisheyeMaps{});
+    return rpp::sampler_host<rpp::BorderMode::Constant>(rpp::NearestInterp{}, srcPtr, srcDescPtr,
+                                                        dstPtr, dstDescPtr, roiTensorPtrSrc,
+                                                        roiType, handle, rpp::FisheyeMaps{});
 }
 
 template RppStatus fisheye_host_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, RpptROIPtr,

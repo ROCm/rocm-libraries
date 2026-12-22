@@ -32,11 +32,12 @@ RppStatus hip_exec_water_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor,
                                 Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rpp::Handle& handle) {
-    return rpp::sampler_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
-                            RpptInterpolationType::NEAREST_NEIGHBOR, roiTensorPtrSrc, roiType,
-                            handle,
-                            rpp::WaterMaps{amplitudeXTensor, amplitudeYTensor, frequencyXTensor,
-                                           frequencyYTensor, phaseXTensor, phaseYTensor});
+    return rpp::sampler_hip<rpp::BorderMode::Constant>(
+        rpp::NearestInterp{}, srcPtr, srcDescPtr, dstPtr, dstDescPtr, rpp::RoiExtent{},
+        roiTensorPtrSrc, roiType, handle,
+        rpp::WaterMaps{amplitudeXTensor, amplitudeYTensor, frequencyXTensor, frequencyYTensor,
+                       phaseXTensor, phaseYTensor},
+        rpp::SameOp<rpp::SampleValue>{});
 }
 
 template RppStatus hip_exec_water_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*, Rpp32f*,
