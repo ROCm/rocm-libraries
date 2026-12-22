@@ -200,11 +200,34 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
                 EXPECT_NE(buffer, wgrad::Buffer::X) << i;
             }
         }
-        // Only plans that add into one zeroed workspace are sliced.
+        // Only plans that add into one zeroed workspace are sliced, and the sliced plan
+        // keeps the slice plan's members: its split-K degree, its zero fills and its
+        // ws-store slabs (none: a ws-store instance is not sliced).
         EXPECT_TRUE(plan->zeroWs && !plan->zeroDw);
+        EXPECT_EQ(plan->splitK, slicePlan->splitK) << entry.text("instance_id");
+        EXPECT_EQ(plan->wsStoreSlabs, 0) << entry.text("instance_id");
+        EXPECT_EQ(plan->zeroWs, slicePlan->zeroWs) << entry.text("instance_id");
+        EXPECT_EQ(plan->workspaceBytes(), slicePlan->workspaceBytes());
+        if(entry.instance->implicit && entry.instance->implicit->twoStage)
+        {
+            EXPECT_GT(plan->splitK, 1) << entry.text("instance_id");
+        }
     }
     EXPECT_GT(sliced, 0U) << "no catalog instance runs as batch slices";
-    EXPECT_GT(packedAtomic, 0U) << "no single-stage split-K instance in the catalog";
+    // The catalog ships no single-stage split-K instance; one a descriptor states is still
+    // never sliced, though it serves a slice-sized batch whole.
+    EXPECT_EQ(packedAtomic, 0U) << "a single-stage split-K instance is back in the catalog";
+    for(const auto& single : catalog::singleStageSplitKEntries("fp16"))
+    {
+        ASSERT_TRUE(single.instance) << single.text("instance_id");
+        if(!wgrad::instancePlan(fits, *single.instance))
+        {
+            continue;
+        }
+        ++packedAtomic;
+        EXPECT_FALSE(wgrad::batchSplitPlan(whole, *single.instance)) << single.text("instance_id");
+    }
+    EXPECT_GT(packedAtomic, 0U) << "no single-stage split-K instance serves a slice";
 }
 
 // batchSliceImages sizes its slices from one image's tensorBytes: every problem past the
@@ -343,11 +366,13 @@ TEST(TestGfx950ConvWgradGeometry, FallbackScoreRanksDirectAboveImplicit)
 
 // The 16-bit atomic opt-out is the atomic_16bit_split_k knob: pinning it to 0 drops exactly
 // the single-stage split_k > 1 instances (usesPacked16BitAtomic) and keeps the two-stage
-// ones, so both kinds must serve golden problems and every instance must state the field as
-// the predicate decides it.
+// ones, so every instance must state the field as the predicate decides it. The catalog
+// ships no single-stage split-K instance (none is marked, and two-stage ones serve golden
+// problems); a hand-built one is marked and still serves one.
 TEST(TestGfx950ConvWgradGeometry, The16BitAtomicKnobMarksOnlySingleStageSplitK)
 {
     size_t atomic = 0;
+    size_t handBuiltAtomic = 0;
     size_t twoStageKept = 0;
     for(const auto& row : vectors::servedMatrix())
     {
@@ -375,8 +400,17 @@ TEST(TestGfx950ConvWgradGeometry, The16BitAtomicKnobMarksOnlySingleStageSplitK)
                 twoStageKept += instance.twoStage ? 1 : 0;
             }
         }
+        for(const auto& single : catalog::singleStageSplitKEntries(row.dtype))
+        {
+            ASSERT_TRUE(single.instance && single.instance->implicit);
+            const auto& instance = *single.instance->implicit;
+            EXPECT_TRUE(wgrad::usesPacked16BitAtomic(instance)) << single.text("instance_id");
+            EXPECT_EQ(single.integer("atomic_16bit_split_k"), 1);
+            handBuiltAtomic += wgrad::implicitAdmits(problem, *geometry, instance) ? 1 : 0;
+        }
     }
-    EXPECT_GT(atomic, 0U) << "no single-stage split-K instance served a golden problem";
+    EXPECT_EQ(atomic, 0U) << "a shipped single-stage split-K instance served a golden problem";
+    EXPECT_GT(handBuiltAtomic, 0U) << "no single-stage split-K instance admits a golden problem";
     EXPECT_GT(twoStageKept, 0U) << "no two-stage instance served a golden problem";
 }
 
@@ -386,10 +420,13 @@ TEST(TestGfx950ConvWgradGeometry, MisstatedAtomic16BitKnobIsRefused)
 {
     for(const bool atomicInstance : {true, false})
     {
-        const auto& implicit = catalog::firstEntry("fp16", [&](const catalog::Entry& e) {
-            return e.integer("kernel_family") == 0
-                   && e.integer("atomic_16bit_split_k") == (atomicInstance ? 1 : 0);
-        });
+        // The catalog ships no packed-atomic instance: that side is a hand-built one.
+        const auto& implicit = atomicInstance
+                                   ? catalog::singleStageSplitKEntry("fp16")
+                                   : catalog::firstEntry("fp16", [&](const catalog::Entry& e) {
+                                         return e.integer("kernel_family") == 0
+                                                && e.integer("atomic_16bit_split_k") == 0;
+                                     });
         ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{implicit.fields}));
         auto fields = implicit.fields;
         fields["atomic_16bit_split_k"] = int64_t{atomicInstance ? 0 : 1};
@@ -580,10 +617,8 @@ TEST(TestGfx950ConvWgradGeometry, CorruptedFieldsAreRefused)
 // time instead of staying in the candidate list and refusing every problem.
 TEST(TestGfx950ConvWgradGeometry, SingleStageSplitKWithoutVectorSizeCIsRefused)
 {
-    const auto& single = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
-        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
-               && e.integer("split_k") > 1;
-    });
+    // The catalog ships no single-stage split-K instance: a hand-built one.
+    const auto& single = catalog::singleStageSplitKEntry("fp16");
     ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{single.fields}));
     auto fields = single.fields;
     fields["vector_size_c"] = int64_t{0};
@@ -617,10 +652,8 @@ TEST(TestGfx950ConvWgradGeometry, DwLaneCountsPastTheBlockSizeAreRefused)
 // scratch atomic masks the off-diagonal group pairs) takes it.
 TEST(TestGfx950ConvWgradGeometry, MergedSingleStageSplitKIsRefused)
 {
-    const auto& single = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
-        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
-               && e.integer("split_k") > 1;
-    });
+    // The catalog ships no single-stage split-K instance: a hand-built one.
+    const auto& single = catalog::singleStageSplitKEntry("fp16");
     const auto& twoStage = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
         return e.integer("kernel_family") == 0 && e.integer("two_stage") == 1;
     });
@@ -667,10 +700,8 @@ TEST(TestGfx950ConvWgradGeometry, KnobFieldsAreTheKmdDefaultedKnobs)
 // resolve it to degree 1); a two-stage one keeps its own epilogue.
 TEST(TestGfx950ConvWgradGeometry, SingleStageSplitKNeedsTheCshuffleEpilogue)
 {
-    const auto& single = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
-        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
-               && e.integer("split_k") > 1;
-    });
+    // The catalog ships no single-stage split-K instance: a hand-built one.
+    const auto& single = catalog::singleStageSplitKEntry("fp16");
     const auto& twoStage = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
         return e.integer("kernel_family") == 0 && e.integer("two_stage") == 1;
     });
@@ -1326,11 +1357,11 @@ TEST(TestGfx950ConvWgradGeometry, LaunchBuffersAreCheckedBeforeAnyLaunch)
         good, bytes, true, std::numeric_limits<uintptr_t>::max() - 31, 2048));
 }
 
-// The degree the split-K resolver runs every shipped single-stage split-K instance (packed
-// 16-bit atomics into dW) at on the shapes of
-// IntegrationGpuGfx950ConvWgrad.PackedAtomicSplitKErrorStaysWithinTheDegreeCap (its
-// longReductionProblem and stride2LongReductionProblem): at or near the cap, so the error
-// that test measures is the one the cap bounds.
+// The degree the split-K resolver runs a single-stage split-K instance (packed 16-bit
+// atomics into dW) at on two long reductions (IntegrationGpuGfx950ConvWgrad's
+// longReductionProblem and stride2LongReductionProblem): at or near the cap,
+// WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, which bounds the error of its one rounding per split. The
+// catalog ships none, so these are the hand-built ones; dW is zeroed before the atomics.
 TEST(TestGfx950ConvWgradGeometry, PackedAtomicDegreeOfTheErrorCases)
 {
     const std::array<wgrad::Problem, 2> shapes{{
@@ -1343,19 +1374,17 @@ TEST(TestGfx950ConvWgradGeometry, PackedAtomicDegreeOfTheErrorCases)
         {
             size_t served = 0;
             size_t atCap = 0;
-            for(const auto& entry : catalog::catalog(dtype))
+            for(const auto& entry : catalog::singleStageSplitKEntries(dtype))
             {
-                if(entry.isHelper() || !entry.instance->implicit
-                   || !wgrad::usesPacked16BitAtomic(*entry.instance->implicit))
-                {
-                    continue;
-                }
+                ASSERT_TRUE(entry.instance && entry.instance->implicit);
+                ASSERT_TRUE(wgrad::usesPacked16BitAtomic(*entry.instance->implicit));
                 const auto plan = wgrad::instancePlan(p, *entry.instance);
                 if(!plan)
                 {
                     continue;
                 }
                 ++served;
+                EXPECT_TRUE(plan->zeroDw) << entry.text("instance_id");
                 EXPECT_GE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K * 3 / 4)
                     << dtype << " " << describe(p) << " " << entry.text("instance_id");
                 EXPECT_LE(plan->splitK, wgrad::WGRAD_ATOMIC_16BIT_MAX_SPLIT_K);
@@ -1364,6 +1393,33 @@ TEST(TestGfx950ConvWgradGeometry, PackedAtomicDegreeOfTheErrorCases)
             EXPECT_GT(served, 0U) << dtype << " " << describe(p);
             EXPECT_GT(atCap * 2, served) << dtype << " " << describe(p);
         }
+    }
+}
+
+// A single-stage split-K instance bakes the atomic epilogue, so even where the resolver runs
+// it at degree 1 (a short reduction into a wide dW) the kernel atomic-adds into dW: the plan
+// zeroes dW first, or the result would be the reference plus dW's stale contents. (The
+// catalog ships no such instance any more; this was the GPU test
+// AtomicEpilogueInstanceAtDegreeOneOverwritesDw.)
+TEST(TestGfx950ConvWgradGeometry, SingleStageSplitKAtDegreeOneStillZeroesDw)
+{
+    const wgrad::Problem wide{2, 14, 14, 256, 256, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    for(const char* dtype : {"fp16", "bf16"})
+    {
+        size_t degreeOne = 0;
+        for(const auto& entry : catalog::singleStageSplitKEntries(dtype))
+        {
+            ASSERT_TRUE(entry.instance);
+            const auto plan = wgrad::instancePlan(wide, *entry.instance);
+            if(!plan || plan->splitK != 1)
+            {
+                continue;
+            }
+            ++degreeOne;
+            EXPECT_TRUE(plan->zeroDw) << dtype << " " << entry.text("instance_id");
+            EXPECT_FALSE(plan->zeroWs) << dtype << " " << entry.text("instance_id");
+        }
+        EXPECT_GT(degreeOne, 0U) << dtype << ": no single-stage split-K plan at degree 1";
     }
 }
 

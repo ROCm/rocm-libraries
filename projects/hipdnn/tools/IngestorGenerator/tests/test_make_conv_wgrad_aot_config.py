@@ -67,8 +67,17 @@ def _is_helper_pack(path) -> bool:
 
 
 def _kdps() -> list:
-    paths = [p for p in sorted(_BUNDLE.glob("*.kdp.json")) if not _is_helper_pack(p)]
-    assert paths, _BUNDLE
+    """The bundle's generated rocKE packs: its DVC output artifacts/
+    (descriptors/README.md); skips the test when they are not pulled."""
+    paths = [
+        p
+        for p in sorted((_BUNDLE / "artifacts").glob("*.kdp.json"))
+        if not _is_helper_pack(p) and not tool.is_supplementary_pack(p.name)
+    ]
+    if not paths:
+        pytest.skip(
+            f"shipped KDPs not in this checkout (dvc pull): {_BUNDLE}/artifacts"
+        )
     return paths
 
 
@@ -102,7 +111,9 @@ def test_the_dvc_pointers_name_the_enumerated_instance_lists(tmp_path):
         pointer = _HERE.parent / "configs" / f"{path.name}.dvc"
         text = pointer.read_text(encoding="utf-8")
         data = path.read_bytes()
-        assert f"md5: {hashlib.md5(data).hexdigest()}" in text, pointer.name
+        assert (
+            f"md5: {hashlib.md5(data, usedforsecurity=False).hexdigest()}" in text
+        ), pointer.name
         assert f"size: {len(data)}" in text, pointer.name
         assert f"path: {path.name}" in text, pointer.name
 
@@ -140,9 +151,9 @@ def test_instance_ids_are_unique_and_every_spec_is_packageable():
         assert seen.setdefault(spec.instance_id, path) == path, spec.instance_id
         ok, why = supports_gfx950_conv_wgrad_aot(spec)
         assert ok, (spec.direct_variant, spec.instance_id, why)
-    # 245 per dtype, less the held-back dw_cols pair and the fold helper only it
+    # 244 per dtype, less the held-back dw_cols pair and the fold helper only it
     # launches (unranked_direct_variants()).
-    assert len(seen) == 2 * 242
+    assert len(seen) == 2 * 241
 
 
 def test_knob_tuples_are_unique_within_every_dtype_family_and_capability():
@@ -242,6 +253,7 @@ def test_every_reduce_helper_is_keyed_by_the_one_shared_rule():
 def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
     """make_conv_wgrad_aot_config -> generate.py -> --stabilize-ids writes the
     committed KDPs byte for byte."""
+    expected = _kdps()
     instances = _instance_lists(tmp_path / "lists")
     config = tmp_path / "wgrad_aot.yaml"
     argv = ["--output", str(config), "--jobs", str(_JOBS), "--instances"]
@@ -264,10 +276,12 @@ def test_the_instance_lists_round_trip_to_the_committed_kdps(tmp_path):
     written = sorted(
         (out / "descriptors/rocKE/gfx950_conv_wgrad_aot").glob("*.kdp.json")
     )
-    assert [p.name for p in written] == [p.name for p in _kdps()]
+    assert [p.name for p in written] == [p.name for p in expected]
     for path in written:
         assert tool.stabilize_ids(path) > 0
-        assert path.read_text() == (_BUNDLE / path.name).read_text(), path.name
+        assert (
+            path.read_text() == (_BUNDLE / "artifacts" / path.name).read_text()
+        ), path.name
 
 
 def test_the_16bit_atomic_knob_marks_exactly_the_packed_atomic_instances():
@@ -295,7 +309,10 @@ def test_the_16bit_atomic_knob_marks_exactly_the_packed_atomic_instances():
         )
         assert metadata[field] == expected, (path.name, kernel["name"])
         marked[(metadata[field], metadata["two_stage"])] += 1
-    assert marked[(1, 0)] > 0 and marked[(0, 1)] > 0, marked
+    # The catalog ships no single-stage split-K implicit-GEMM instance (each one
+    # is a two-stage twin instead), so the knob marks none of them today; the
+    # per-kernel rule above still holds the moment one comes back.
+    assert marked[(1, 0)] == 0 and marked[(0, 1)] > 0, marked
 
 
 def _rankers() -> list:
@@ -410,7 +427,7 @@ def test_the_bound_ranker_model_is_the_recorded_artifact():
     if not model.exists():
         pytest.skip(f"model.bin not pulled (dvc pull): {model}")
     data = model.read_bytes()
-    assert hashlib.md5(data).hexdigest() == recorded["model_md5"]
+    assert hashlib.md5(data, usedforsecurity=False).hexdigest() == recorded["model_md5"]
     assert len(data) == recorded["model_size"]
     uhd = json.loads(path.read_text())
     assert hashlib.sha256(data).hexdigest() == uhd["tree_data"]["hash"]
@@ -530,4 +547,82 @@ def test_the_native_wgrad_replica_and_reduce_constants_mirror_the_python_ones():
         r"effectiveWsReplicas\(int64_t wsReplicas\)\s*\{\s*return wsReplicas != 0 \? "
         r"wsReplicas : DEFAULT_WS_REPLICAS;",
         header,
+    )
+
+
+def test_the_16bit_atomic_predicate_marks_single_stage_split_k_only():
+    """The positive branch of atomic_16bit_split_k(): the catalog ships no
+    single-stage split-K instance, so the per-kernel test above never sees a 1."""
+    from types import SimpleNamespace
+
+    def spec(**kw):
+        base = dict(is_direct=False, split_k=4, two_stage=0, dtype="fp16")
+        return SimpleNamespace(**{**base, **kw})
+
+    assert tool.atomic_16bit_split_k(spec()) == 1
+    assert tool.atomic_16bit_split_k(spec(dtype="bf16")) == 1
+    assert tool.atomic_16bit_split_k(spec(two_stage=1)) == 0
+    assert tool.atomic_16bit_split_k(spec(split_k=1)) == 0
+    assert tool.atomic_16bit_split_k(spec(is_direct=True)) == 0
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("gfx950_conv_wgrad_aot_fp16_implicit_wsst.kdp.json", True),
+        ("gfx950_conv_wgrad_aot_bf16_implicit_wsst.kdp.json", True),
+        ("gfx950_conv_wgrad_aot_ig_fp16.kdp.json", True),
+        ("gfx950_conv_wgrad_aot_fx_bf16.kdp.json", True),
+        ("gfx950_conv_wgrad_aot_c2b_fp16.kdp.json", True),
+        ("gfx950_conv_wgrad_aot_fp16_direct.kdp.json", False),
+        ("gfx950_conv_wgrad_aot_bf16_implicit.kdp.json", False),
+        ("gfx950_conv_wgrad_aot_c2b_fp32.kdp.json", False),
+        ("gfx950_conv_wgrad_aot_ig_fp16.kdp", False),
+        ("gfx950_conv_wgrad_aot_fp16_implicit_wsst.json", False),
+    ],
+)
+def test_is_supplementary_pack(name, expected):
+    assert tool.is_supplementary_pack(name) is expected
+
+
+def _single_stage_split_k_identity() -> dict:
+    """A catalog two-stage implicit-GEMM identity turned into its single-stage
+    split-K original (the shape the catalog's 16-bit-atomic instances had)."""
+    from benchmarks.common.kernel_cache import KernelIdentity
+
+    for raw in enumerate_tool.read_rocke_catalog("wgrad"):
+        ident = KernelIdentity.from_dict(raw)
+        if not ident.is_direct and ident.two_stage and ident.split_k > 1:
+            return dict(raw, two_stage=False)
+    pytest.skip("no two-stage split-K implicit-GEMM identity in rocKE's catalog")
+
+
+def test_a_single_stage_split_k_identity_is_refused_and_twinned():
+    import conv_aot_common
+    from benchmarks.common.kernel_cache import KernelIdentity
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
+
+    single = _single_stage_split_k_identity()
+    spec, why = tool.instance_spec(single)
+    assert spec is None and why == tool.SINGLE_STAGE_SPLIT_K_REASON
+
+    kept, twinned = enumerate_tool.twin_single_stage_split_k([single])
+    assert twinned == [single]
+    (twin,) = kept
+    assert twin == conv_aot_common.two_stage_twin(single)
+    assert twin["two_stage"] and twin["epilogue"] == "default"
+    assert twin["ws_replicas"] == wgrad_ws_replicas(0)
+    twin_spec, why = tool.instance_spec(twin)
+    assert twin_spec is not None, why
+    assert not KernelIdentity.from_dict(twin).stable_hash() == (
+        KernelIdentity.from_dict(single).stable_hash()
+    )
+    # The catalog already lists a two-stage instance of that tile: no second twin.
+    kept, twinned = enumerate_tool.twin_single_stage_split_k([twin, single])
+    assert kept == [twin] and twinned == [single]
+    # A single-stage identity without split-K, and any two-stage one, pass through.
+    plain = dict(single, split_k=1)
+    assert enumerate_tool.twin_single_stage_split_k([plain, twin]) == (
+        [plain, twin],
+        [],
     )

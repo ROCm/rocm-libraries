@@ -483,10 +483,6 @@ const std::vector<NativeFwdGraph>& nativeFwdGraphs()
 }
 // clang-format on
 
-/// Whether @p kernel bakes @p problem's whole geometry (a native kernel bakes its filter,
-/// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
-/// in baked geometry share every knob, so pinning one on a graph it cannot serve would
-/// select its sibling.
 /// The absolute tolerance of @p p's output: 0.001 up to a reduction of 144 terms
 /// (C/G * KH * KW), growing with its square root beyond (0.002 at 576 terms). Outputs that cancel to near zero
 /// over a long reduction keep the fp32 summation-order difference between the device
@@ -499,6 +495,10 @@ float absoluteTolerance(const ConvProblem& p)
     return 0.001F * std::max(1.0F, 2.0F * std::sqrt(terms / 576.0F));
 }
 
+/// Whether @p kernel bakes @p problem's whole geometry (a native kernel bakes its filter,
+/// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
+/// in baked geometry share every knob, so pinning one on a graph it cannot serve would
+/// select its sibling.
 bool bakesGeometryOf(const conv_dgrad_aot_test::CatalogKernel& kernel, const ConvProblem& p)
 {
     const auto cpg = p.c / p.groups;

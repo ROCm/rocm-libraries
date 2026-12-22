@@ -134,6 +134,53 @@ inline const Entry& firstEntry(const std::string& dtype,
     return *it;
 }
 
+/// Hand-built single-stage split-K (packed 16-bit atomic) instances of @p dtype. The gfx950
+/// catalog ships none (they run as two-stage instances), but parseAotInstance, the plan and
+/// the dispatch still serve one a descriptor states, so the tests that pin how they treat
+/// one build it here: every shipped single-stage unsplit implicit-GEMM instance whose
+/// cshuffle epilogue states an even store width (as the packed atomic needs), restated at
+/// split_k 2 with the atomic_16bit_split_k its parser requires.
+inline const std::vector<Entry>& singleStageSplitKEntries(const std::string& dtype)
+{
+    static const auto s_entries = [] {
+        std::map<std::string, std::vector<Entry>> byDtype;
+        for(const auto* each : {"fp16", "bf16"})
+        {
+            auto& entries = byDtype[each];
+            for(const auto& entry : catalog(each))
+            {
+                if(entry.integer("kernel_family") != 0 || entry.integer("two_stage") != 0
+                   || entry.integer("split_k") != 1 || entry.text("epilogue") != "cshuffle"
+                   || entry.integer("group_merge") != 1 || entry.integer("vector_size_c") <= 0
+                   || entry.integer("vector_size_c") % 2 != 0)
+                {
+                    continue;
+                }
+                auto fields = entry.fields;
+                fields["split_k"] = int64_t{2};
+                fields["atomic_16bit_split_k"] = int64_t{1};
+                fields["instance_id"] = entry.text("instance_id") + "_single_stage_split_k2";
+                Entry single{entry.dtype, std::move(fields), std::nullopt};
+                single.instance = wgrad::parseAotInstance(FieldsMetadata{single.fields});
+                entries.push_back(std::move(single));
+            }
+        }
+        return byDtype;
+    }();
+    const auto& entries = s_entries.at(dtype);
+    if(entries.empty())
+    {
+        throw std::runtime_error("no catalog instance to build a single-stage split-K one from");
+    }
+    return entries;
+}
+
+/// The first of singleStageSplitKEntries(@p dtype).
+inline const Entry& singleStageSplitKEntry(const std::string& dtype)
+{
+    return singleStageSplitKEntries(dtype).front();
+}
+
 inline wgrad::Problem toProblem(const vectors::ProblemValues& v)
 {
     return wgrad::Problem{
