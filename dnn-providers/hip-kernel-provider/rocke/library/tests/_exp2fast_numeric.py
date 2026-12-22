@@ -66,9 +66,13 @@ def contract_inputs() -> np.ndarray:
     return np.concatenate([values, np.zeros(pad, np.float32)])
 
 
-def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]:
+def run_exp_pair(
+    values: np.ndarray, arch: str, route: str = "llvm"
+) -> tuple[np.ndarray, np.ndarray]:
     """``(exp2(values), exp2_fast(values))`` from one kernel, so both see the
-    compiler and the denormal mode of the same launch.
+    compiler and the denormal mode of the same launch. ``route`` is the compile
+    route: ``"llvm"`` (COMGR, the LLVM lowering) or ``"hip"`` (the HIP lowering,
+    compiled by the system ``amdclang++``).
 
     The host-to-device copy reads ``nbytes`` from the array's data pointer, so the
     input is made a contiguous f32 array first (a strided or f64 view would copy the
@@ -76,6 +80,7 @@ def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]
     values = np.ascontiguousarray(values, np.float32)
     from rocke.core.ir import F32, IRBuilder, PtrType
     from rocke.helpers import compile_kernel
+    from rocke.helpers.compile import compile_kernel_via_hip
     from rocke.runtime.hip_module import Runtime
     from rocke.runtime.packing import pack_args
 
@@ -103,7 +108,10 @@ def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]
             pointers[name] = rt.alloc(array.nbytes)
             host = (ctypes.c_char * array.nbytes).from_address(array.ctypes.data)
             rt.memcpy_h2d(pointers[name], host, array.nbytes)
-        artifact = compile_kernel(b.kernel, arch=arch, backend="python")
+        if route == "hip":
+            artifact = compile_kernel_via_hip(b.kernel, arch=arch)
+        else:
+            artifact = compile_kernel(b.kernel, arch=arch, backend="python")
         module = rt.load_module(artifact.hsaco)
         signature = [
             {"name": param.name, "type": param.type.name} for param in b.kernel.params
@@ -128,11 +136,12 @@ def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]
     return arrays["guarded"], arrays["fast"]
 
 
-def check_exp2_fast_contract(arch: str) -> None:
+def check_exp2_fast_contract(arch: str, route: str = "llvm") -> None:
     """Bit for bit equal at and above -126 (positives up to the bound included),
-    zero below it, and nothing flushed is a normal f32."""
+    zero below it, and nothing flushed is a normal f32, on the compile route
+    ``route`` (see :func:`run_exp_pair`)."""
     values = contract_inputs()
-    guarded, fast = run_exp_pair(values, arch)
+    guarded, fast = run_exp_pair(values, arch, route)
     assert not np.isnan(guarded).any() and not np.isnan(fast).any()
     at_or_above = values >= -126.0
     assert at_or_above.sum() > 1 << 14

@@ -55,8 +55,16 @@ def _gfx950():
 # ---------------------------------------------------------------------------
 
 
-def test_exp2_fast_contract():
-    check_exp2_fast_contract(_ARCH)
+@pytest.mark.parametrize("route", ["llvm", "hip"])
+def test_exp2_fast_contract(route):
+    """The contract on both compile routes: the default-on head size 64
+    multi-sequence kernels compile through ``amdclang++``, where the guarded
+    ``exp2f`` and ``__builtin_amdgcn_exp2f`` take different lowering paths than in
+    the LLVM lowering. The ``hip`` case compiles with the system ``amdclang++``,
+    not the COMGR the other cases load; it skips where that is absent."""
+    if route == "hip":
+        require_hip_compiler()
+    check_exp2_fast_contract(_ARCH, route)
 
 
 # ---------------------------------------------------------------------------

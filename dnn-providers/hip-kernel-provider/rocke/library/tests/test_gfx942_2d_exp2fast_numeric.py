@@ -24,6 +24,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
+from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
 
 from ._exp2fast_numeric import (
@@ -52,8 +53,15 @@ def _gfx942():
 # ---------------------------------------------------------------------------
 
 
-def test_exp2_fast_contract():
-    check_exp2_fast_contract(_ARCH)
+@pytest.mark.parametrize("route", ["llvm", "hip"])
+def test_exp2_fast_contract(route):
+    """The contract on both compile routes. gfx942 compiles the knob-on bodies
+    through the LLVM lowering; the ``hip`` case runs the same assertions through the
+    HIP lowering (system ``amdclang++``, not the COMGR the other cases load) and
+    skips where that is absent."""
+    if route == "hip":
+        require_hip_compiler()
+    check_exp2_fast_contract(_ARCH, route)
 
 
 def test_the_contract_launch_copies_any_view_of_its_input():
