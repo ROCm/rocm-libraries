@@ -57,6 +57,13 @@ from kernels.common.conv_fwd_small_mfma import (
     build_fwd_smallk_mfma,
 )
 
+#: Configs both engines must reject, with the reason each one pins.
+_EXPECTED_REJECTIONS = {
+    23: r"patch mode needs tiles_k % 2 \(quad: 4\) == 0 and K % 8 \(quad: 16\) == 0",
+    24: r"patch mode needs tiles_k % 2 \(quad: 4\) == 0 and K % 8 \(quad: 16\) == 0",
+    25: r"patch mode needs KH\*KW\*C % 8 == 0 and KW\*C % 4 == 0 \(got 36\)",
+}
+
 
 def _p(*, K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16", H=32, W=40, KW=None, pad_w=-1):
     return DirectConvProblem(
@@ -253,6 +260,23 @@ def _spec(idx: int):
             patch=True,
         ),
         22: C(problem=_p(K=3, PAD=1, S=1, C=3, Kout=64, dtype="bf16"), nt=True),
+        # patch-mode refusals: K % 8, quad K % 16, and the KH*KW*C % 8 run
+        23: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=68, dtype="bf16", H=64, W=72),
+            tiles_k=2,
+            patch=True,
+        ),
+        24: C(
+            problem=_p(K=4, PAD=0, S=4, C=3, Kout=72, dtype="bf16", H=64, W=72),
+            tiles_k=4,
+            patch=True,
+            quad=True,
+        ),
+        25: C(
+            problem=_p(K=3, PAD=0, S=3, C=4, Kout=64, dtype="bf16", H=64, W=72),
+            tiles_k=2,
+            patch=True,
+        ),
     }
     if idx not in cfgs:
         raise SystemExit(f"unknown config index {idx}")
