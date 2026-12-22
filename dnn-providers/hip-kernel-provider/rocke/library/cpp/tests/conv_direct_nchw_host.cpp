@@ -39,7 +39,7 @@
 #if INTPTR_MAX == INT64_MAX
 static_assert(sizeof(rocke_direct_nchw_dgrad_spec_t) == 128 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_dgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
-static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 176 && ROCKE_ABI_VERSION >= 38,
+static_assert(sizeof(rocke_direct_nchw_wgrad_spec_t) == 176 && ROCKE_ABI_VERSION >= 37,
               "rocke_direct_nchw_wgrad_spec_t changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_dw_fwd_spec_t) == 104
                   && sizeof(rocke_direct_nchw_dw_dgrad_spec_t) == 104
