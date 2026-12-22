@@ -8,7 +8,7 @@
 Install rocThrust
 *****************
 
-rocThrust is part of hipCCL, which also includes rocPRIM and hipCUB. Install it with the ROCm Core SDK, or on Linux, install the hipCCL package on its own. For the package, see :ref:`install-base`.
+rocThrust is part of :doc:`hipCCL <hipccl:index>`, which also includes rocPRIM and hipCUB. Install it with the ROCm Core SDK, or on Linux, install the hipCCL package on its own. For the package, see :ref:`install-base`.
 
 Before you begin, verify that your system is supported. For more information,
 see :ref:`ROCm Core SDK components <rocm:release-components>`.
