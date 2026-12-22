@@ -672,6 +672,8 @@ class WgradConvSpec:
     # buffer (ws_ptr) instead of 16-bit-atomic-adding into dW.  The caller
     # must zero the scratch first and launch a Stage 2 cast kernel
     # (conv_wgrad_workspace_reduce) afterwards on the same stream.
+    # (``ws_store`` instead stores per split: no zero fill when the fold reads
+    # only the slabs written.)
     # Scratch size: groups * ws_replicas * wg_M * wg_N * 4 bytes (always f32) --
     # ``ws_replicas`` copies of the per-group dW slab, with no split_k factor
     # since the slices accumulate on top of each other within those copies.
@@ -4644,9 +4646,11 @@ def _emit_wgrad_workspace_store_epilogue(
 
         ws_ptr + group * wg_M * wg_N + c_m * wg_N + c_n
 
-    The scratch has **one slab per conv group**, not one per K-slice: every
-    slice atomic-adds on top of the same slab, so the reduction over ``split_k``
-    is done by the hardware and Stage 2 is a pure dtype cast.
+    The scratch has ``ws_replicas`` slabs per conv group (not one per K-slice):
+    every slice atomic-adds on top of slab ``z % R``, so the reduction over
+    ``split_k`` is done by the hardware and Stage 2 folds the ``R`` slabs.
+    (``ws_store`` specs take :func:`_emit_wgrad_workspace_store_epilogue`'s
+    plain-store branch instead: slice ``s`` stores into slab ``s``.)
 
     This exists because the 16-bit packed atomic that writes ``dW`` directly
     needs an even ``wg_N`` (its ``<2 x dtype>`` pair straddles two dW columns),
@@ -4657,7 +4661,8 @@ def _emit_wgrad_workspace_store_epilogue(
     the 16-bit atomic rounds every partial.
 
     **The caller must zero the scratch before every launch.** These are adds,
-    not stores, so stale content is added to the result.
+    not stores, so stale content is added to the result. (Not with
+    ``ws_store``: each slice overwrites its own slab.)
 
     Out-of-bounds elements are guarded by ``scf_if`` -- an atomic to a sentinel
     offset would compute a real address and fault on AMD GPUs.

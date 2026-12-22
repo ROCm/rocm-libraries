@@ -668,7 +668,19 @@ class Gfx950ConvWgradAotSpec:
     ``instance_id``. ``two_stage`` is carried the same way, purely for
     identity reconstruction: a spec with it set plans a real two-step launch
     (:func:`gfx950_conv_wgrad_aot_plan`'s Stage 1 + Stage 2), not a single
-    kernel.
+    kernel. ``two_stage == 1`` is the atomic Stage 1 (scratch zero-filled,
+    ``ws_replicas`` slabs folded); ``two_stage == 2`` is the ws-store Stage 1
+    (:attr:`WgradConvSpec.ws_store`): K-slice ``s`` plain-stores into slab
+    ``s``, the launch degree is capped at the baked slabs, and the zero fill
+    is skipped when the fold reads only written slabs.
+
+    The plan this adapter builds mirrors the C++ engine's for the
+    implicit-GEMM, ws-store and plain direct instances. Label-carried plans
+    (slab fold, ``cw``, ``nhw_cap``, ``kpad``, ``ndy`` and the other knobs of
+    :data:`convolution_wgrad_label.LABEL_CARRIED`, packaged through
+    :func:`convolution_wgrad_label.build_gfx950_conv_wgrad_aot_c2b`) are
+    C++-only: the Python adapter does not mirror them (the engine's
+    ``applyLabel`` plans them).
 
     A two-stage *implicit-GEMM* instance is the only one; the direct and
     helper families have no two-stage form at all (the catalog never bakes
