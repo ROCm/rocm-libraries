@@ -337,8 +337,12 @@ def main():
         args.tune_c_vector_width,
     )
     out_dtype = _output_dtype(args.dtype)
-    d_strides = [problem_d_strides(p, output_dtype=out_dtype) for p in problems]
-    d_specs = problem_d_specs(problems, d_strides)
+    try:
+        d_strides = [problem_d_strides(p, output_dtype=out_dtype) for p in problems]
+        d_specs = problem_d_specs(problems, d_strides)
+    except ValueError as exc:
+        print(f"  ERROR: {exc}")
+        return 1
     all_configs = []
     for cfg_path in config_paths:
         all_configs.extend(

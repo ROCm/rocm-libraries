@@ -380,14 +380,18 @@ def main():
     # Plain batched problems (no d_tensors) normalize to [] so they match only
     # 0-D kernels even in a mixed problem file.
     out_dtype = _output_dtype(args.dtype)
-    problems = [
-        dict(
-            p,
-            d_strides=problem_d_strides(p, batched=True, output_dtype=out_dtype) or [],
-        )
-        for p in problems
-    ]
-    d_specs = problem_d_specs(problems, [p["d_strides"] for p in problems])
+    try:
+        problems = [
+            dict(
+                p,
+                d_strides=problem_d_strides(p, batched=True, output_dtype=out_dtype) or [],
+            )
+            for p in problems
+        ]
+        d_specs = problem_d_specs(problems, [p["d_strides"] for p in problems], batched=True)
+    except ValueError as exc:
+        print(f"  ERROR: {exc}")
+        return 1
     vfb = VectorFallback(
         problems, args.layout, args.dtype, "batched", args.no_vector_fallback,
         args.tune_c_vector_width,

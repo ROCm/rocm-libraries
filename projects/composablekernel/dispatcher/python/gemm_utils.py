@@ -1945,17 +1945,23 @@ def problem_d_op(problem: Dict[str, Any]) -> str:
     return op
 
 
-def problem_d_specs(problems, strides):
+def problem_d_specs(problems, strides, *, batched=False):
     """Distinct (operation, count) pairs in problem order.
 
     Legacy Multi-D problems default to two packed Ds. Batched callers
     normalize missing strides to [] for a plain GEMM.
     """
-    specs = (
-        (problem_d_op(p), 2 if ds is None else len(ds))
-        for p, ds in zip(problems, strides)
-    )
-    return list(dict.fromkeys(specs))
+    specs = {}
+    for problem, ds in zip(problems, strides):
+        op = problem_d_op(problem)
+        count = 2 if ds is None else len(ds)
+        if not count:
+            if not batched:
+                raise ValueError("Multi-D GEMM requires at least one D tensor")
+            # Plain batched kernels have no D operation.
+            op = "MultiDAdd"
+        specs[op, count] = None
+    return list(specs)
 
 
 def filter_d_tensor_pairs(
@@ -3704,8 +3710,6 @@ def expand_sweep(
         md_masks = _expand_values(mdc.get("d_row_broadcast_mask"), [0])
         if d_specs is None:
             d_specs = [("MultiDAdd", num_d_tensors)]
-        if any(n < 1 for _, n in d_specs):
-            raise ValueError("Multi-D GEMM requires at least one D tensor")
         md_combos = [(op, n, mask) for op, n in d_specs for mask in md_masks]
     else:
         md_combos = [("PassThrough", 0, 0)]

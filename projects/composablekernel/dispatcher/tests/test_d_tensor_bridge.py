@@ -650,7 +650,13 @@ class TestProblemDStrides(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "elementwise_op"):
             gu.problem_d_specs([{"elementwise_op": "unknown"}], [None])
 
-        sweep = _sweep(["comp_tdm"], ["tdm"], TDM_WT)
+        self.assertEqual(
+            gu.problem_d_specs([{}, mul], [[], []], batched=True), [("MultiDAdd", 0)]
+        )
+        masks = {"d_row_broadcast_mask": [0, 1]}
+        sweep = _sweep(
+            ["comp_tdm"], ["tdm"], TDM_WT, multi_d_config=masks, batched_d_config=masks
+        )
         with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
             json.dump(_te_sweep(sweep), f)
             f.flush()
@@ -664,6 +670,11 @@ class TestProblemDStrides(unittest.TestCase):
             )
         self.assertEqual({(c.elementwise_op, c.num_d_tensors) for c in configs}, set(specs))
         self.assertEqual({c.elementwise_op for c in batched}, {"MultiDMultiply"})
+        for kernels in (configs, batched):
+            self.assertEqual(
+                {c.d_row_broadcast_mask for c in kernels if c.elementwise_op == "MultiDMultiply"},
+                {0, 1},
+            )
         pairs, missing = gu.filter_d_tensor_pairs(
             problems, [list(range(len(configs)))] * 4, [(c, None) for c in configs], strides
         )
