@@ -57,6 +57,11 @@ Tests:
 - name: sptrsv_csc_extra
   category: pre_checkin
   function: sptrsv_csc_extra
+  sptrsv_alg: [rocsparse_sptrsv_alg_default]
+
+- name: sptrsv_csc_extra
+  category: pre_checkin
+  function: sptrsv_csc_extra
   sptrsv_alg: [rocsparse_sptrsv_alg_csc_alg2]
   skip_reproducibility: true
 
