@@ -9,12 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <random>
 #include <string>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -467,6 +469,33 @@ struct DwError
 std::string dtypeName(const ::testing::TestParamInfo<DataType>& info)
 {
     return info.param == DataType::BFLOAT16 ? "Bfp16" : "Fp16";
+}
+
+/// The rocKE label (instance_id) of the label-carried (c2b) main instance of @p dtype
+/// ("fp16" / "bf16") that catalog ordinal @p ordinal pins, read off the descriptors the
+/// engine serves; empty when no served kernel carries it.
+std::string c2bLabel(const std::string& dtype, int64_t ordinal)
+{
+    std::string label;
+    detail::forEachServedKernel(ServedEngine{ENGINE_NAME, "gfx950"}, [&](const auto& kernel) {
+        const auto field = [&](const char* name) {
+            const auto it = kernel.metadata.find(name);
+            return it == kernel.metadata.end() ? nullptr : &it->second;
+        };
+        const auto* id = field("instance_id");
+        const auto* kernelDtype = field("dtype");
+        const auto* threads = field(ORDINAL_KNOB);
+        const auto* idText = id == nullptr ? nullptr : std::get_if<std::string>(id);
+        const auto* dtypeText
+            = kernelDtype == nullptr ? nullptr : std::get_if<std::string>(kernelDtype);
+        const auto* threadsValue = threads == nullptr ? nullptr : std::get_if<int64_t>(threads);
+        if(idText != nullptr && idText->rfind("wgrad-direct_wgrad_", 0) == 0 && dtypeText != nullptr
+           && *dtypeText == dtype && threadsValue != nullptr && *threadsValue == ordinal)
+        {
+            label = *idText;
+        }
+    });
+    return label;
 }
 
 } // namespace
@@ -1241,9 +1270,11 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsTheWideDwTiledCastA
 // writes must read zero, so the plan zeroes the workspace. Both run over a poisoned
 // workspace, on an NHWC dW (the reduce helper) and on a KCYX dW (the reduce fused into dW's
 // NCHW tail, which folds exactly the slabs written). The bf16 twins serve strided problems
-// only, so both problems are strided. Pinned at the replica count every twin of the dtype
-// ships with (fp16: 8, bf16: 4); the resolved degrees (rocKE's gfx950_conv_wgrad_aot_plan,
-// mirrored by implicitPlan) are R on the first problem and 2 on the second.
+// only, so both problems are strided. Pinned at one replica count the twins of the dtype
+// ship with (fp16: 8, bf16: 4); the resolved degrees (rocKE's gfx950_conv_wgrad_aot_plan,
+// mirrored by implicitPlan) are R on the first problem and 2 on the second, which
+// TestGfx950ConvWgradLabelPlans.ShippedWsStoreTwinsRunTheDeviceCasesAtTheirDegrees asserts
+// on the host for every such twin.
 TEST_P(IntegrationGpuGfx950ConvWgrad, WsStoreTwoStageMatchesCpuReferenceOverAPoisonedWorkspace)
 {
     const int64_t replicas = dtype() == DataType::BFLOAT16 ? 4 : 8;
@@ -1294,22 +1325,36 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, LabelCarriedTiledInstancesMatchCpuReferenc
         return std::vector<KnobSetting>{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
                                         KnobSetting(ORDINAL_KNOB, ordinal)};
     };
+    // The ordinals are the shipped c2b packs' own: each must still pin a label carrying the
+    // knob the case exercises.
+    const auto carries = [&](int64_t ordinal, std::initializer_list<const char*> tokens) {
+        const auto label = c2bLabel(bf16 ? "bf16" : "fp16", ordinal);
+        ASSERT_FALSE(label.empty()) << "no served c2b kernel has ordinal " << ordinal;
+        for(const auto* token : tokens)
+        {
+            EXPECT_NE(label.find(token), std::string::npos)
+                << "c2b ordinal " << ordinal << " (" << label << ") carries no " << token;
+        }
+    };
     const WgradProblem dense{4, 64, 64, 56, 56, 3, 3, 1, 1, 1, 1, 1, 1, 1};
     unsigned int seed = 90;
     {
         SCOPED_TRACE("slab");
         const int64_t slab = bf16 ? 263 : 23;
+        ASSERT_NO_FATAL_FAILURE(carries(slab, {"-slab=true-"}));
         ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++));
         ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++, {false, false, true}));
     }
     if(bf16)
     {
         SCOPED_TRACE("seg_tail");
+        ASSERT_NO_FATAL_FAILURE(carries(278, {"-seg_tail=true-"}));
         ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(278), seed++));
     }
     else
     {
         SCOPED_TRACE("ndy");
+        ASSERT_NO_FATAL_FAILURE(carries(110, {"-ndy=true-", "-ndyw=8-"}));
         const WgradProblem planes{8, 64, 64, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
         ASSERT_NO_FATAL_FAILURE(verifyPinned(planes, pinned(110), seed++, {true, false, false}));
     }

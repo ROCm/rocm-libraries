@@ -701,6 +701,65 @@ TEST(TestGfx950ConvWgradLabelPlans, EveryShippedEntryParsesAndFindsItsHelpers)
     EXPECT_GT(checked, 0U);
 }
 
+// The problems IntegrationGpuGfx950ConvWgrad.WsStoreTwoStageMatchesCpuReferenceOverAPoisonedWorkspace
+// runs pinned to the ws-store twins of one replica count (fp16 8, bf16 4): every such twin
+// that serves the first launches all R slabs (no zero fill), every one that serves the
+// second launches 2 of them over a zeroed workspace. The device test's poisoned workspace
+// only proves both zero-fill paths if the degrees are these.
+TEST(TestGfx950ConvWgradLabelPlans, ShippedWsStoreTwinsRunTheDeviceCasesAtTheirDegrees)
+{
+    const auto& loaded = shipped::shippedCatalog(
+        "gfx950", "hipkernel:Gfx950ConvWgradAot", "gfx950_conv_wgrad_aot");
+    if(loaded.manager == nullptr)
+    {
+        GTEST_SKIP() << shipped::notStaged("gfx950", "hipkernel:Gfx950ConvWgradAot");
+    }
+    // {n, hi, wi, c, k, y, x, stride, pad}: the device test's everySlab and twoSlabs.
+    const wgrad::Problem everySlab{4, 28, 28, 64, 64, 3, 3, 2, 2, 1, 1, 1, 1, 1};
+    const wgrad::Problem twoSlabs{2, 14, 14, 64, 64, 3, 3, 2, 2, 1, 1, 1, 1, 1};
+    std::map<std::string, size_t> served;
+    for(const auto& kernel : loaded.kernels)
+    {
+        if(kernel.pack.find("_implicit_wsst") == std::string::npos)
+        {
+            continue;
+        }
+        auto values = kernel.metadata;
+        values.insert(loaded.defaults.begin(), loaded.defaults.end());
+        const auto instance = wgrad::parseAotInstance(ShippedMetadata{values});
+        ASSERT_TRUE(instance) << kernel.name;
+        if(instance->isHelper())
+        {
+            continue;
+        }
+        ASSERT_TRUE(instance->implicit && instance->implicit->wsStore) << kernel.name;
+        const int64_t replicas = instance->dtype == "bf16" ? 4 : 8;
+        if(wgrad::effectiveWsReplicas(instance->implicit->wsReplicas) != replicas)
+        {
+            continue; // the device test pins ws_replicas
+        }
+        if(const auto plan = wgrad::instancePlan(everySlab, *instance))
+        {
+            ++served[instance->dtype + " every slab"];
+            EXPECT_EQ(plan->splitK, replicas) << kernel.name;
+            EXPECT_EQ(plan->wsStoreSlabs, replicas) << kernel.name;
+            EXPECT_FALSE(plan->zeroWs) << kernel.name;
+        }
+        if(const auto plan = wgrad::instancePlan(twoSlabs, *instance))
+        {
+            ++served[instance->dtype + " two slabs"];
+            EXPECT_EQ(plan->splitK, 2) << kernel.name;
+            EXPECT_EQ(plan->wsStoreSlabs, 2) << kernel.name;
+            EXPECT_TRUE(plan->zeroWs) << kernel.name;
+        }
+    }
+    for(const auto* key :
+        {"fp16 every slab", "fp16 two slabs", "bf16 every slab", "bf16 two slabs"})
+    {
+        EXPECT_GT(served[key], 0U) << "no shipped ws-store twin serves " << key;
+    }
+}
+
 // Every kernel id the numerics refusal table (ConvWgradNumericsRefusalIds.inc) lists names a
 // kernel of the shipped bundle: an id the catalog no longer holds refuses nothing and hides
 // that its measurement is stale.
