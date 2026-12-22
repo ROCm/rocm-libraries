@@ -173,7 +173,7 @@ def _rmtree(path: Path):
     """Remove a directory tree, handling read-only files on Windows."""
     def _on_error(func, path, _exc):
         # Clears the read-only bit so the file can be deleted on the next line.
-        os.chmod(path, 0o666)  # nosec B103
+        os.chmod(path, 0o600)  # nosec B103
         func(path)
     shutil.rmtree(path, onexc=_on_error)
 
