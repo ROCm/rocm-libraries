@@ -863,7 +863,7 @@ struct CShuffleEpilogue
         // If you add/remove barriers here, update GetBarrierCount() and RunBarrierStub().
         s_wait_tensorcnt_barrier();
 
-        const auto& acc = [&]() -> decltype(auto) {
+        decltype(auto) acc = [&]() -> decltype(auto) {
             if constexpr(kRowBroadcast)
             {
                 static_assert(!has_scales, "CShuffleRowBroadcast does not support scaling");
