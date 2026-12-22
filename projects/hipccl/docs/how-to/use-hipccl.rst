@@ -77,7 +77,7 @@ For details, see :ref:`install-legacy-symlinks` and :doc:`rocThrust troubleshoot
 Migrate from standalone packages
 ================================
 
-1. Remove the standalone ``rocprim``, ``hipcub``, and ``rocthrust`` development packages and install the ``amdrocm-hipccl-dev`` (Debian-based) or ``amdrocm-hipccl-devel`` (RPM-based) package.
+1. Remove the standalone ``rocprim``, ``hipcub``, and ``rocthrust`` development packages and install the ``amdrocm-ccl-dev`` (Debian-based) or ``amdrocm-ccl-devel`` (RPM-based) package.
    See :ref:`install-upgrading`.
 2. Keep your existing ``find_package(rocprim)``, ``find_package(hipcub)``, and ``find_package(rocthrust)`` calls, or replace them with a single ``find_package(hipccl)``.
 3. Remove any hard-coded ``-Iinstall_prefix/include`` that relied on the old flat header locations.

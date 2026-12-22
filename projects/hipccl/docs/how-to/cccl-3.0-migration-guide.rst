@@ -17,7 +17,7 @@ Migrate a project
 =================
 
 1. Replace the standalone packages with hipCCL.
-   Remove the ``rocprim``, ``hipcub``, and ``rocthrust`` development packages, then install ``amdrocm-hipccl-dev`` (Debian-based) or ``amdrocm-hipccl-devel`` (RPM-based).
+   Remove the ``rocprim``, ``hipcub``, and ``rocthrust`` development packages, then install ``amdrocm-ccl-dev`` (Debian-based) or ``amdrocm-ccl-devel`` (RPM-based).
    See :ref:`install-upgrading`.
 
 2. Make sure libhipcxx 3.4 or later is installed.

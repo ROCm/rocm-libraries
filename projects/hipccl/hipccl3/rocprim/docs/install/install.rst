@@ -38,38 +38,19 @@ Install ROCm primitives libraries on Linux
 
 Alternatively, if you want to install rocPRIM as part of the hipCCL package
 (a subset of the ROCm Core SDK ``amdrocm-core-sdk``) without additional ROCm
-libraries and tools, install the ``amdrocm-hipccl`` package.
+libraries and tools, install the ``amdrocm-ccl-dev`` package
+(``amdrocm-ccl-devel`` on RPM-based distributions).
 This includes rocPRIM, hipCUB, and rocThrust.
 
 1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
    install dependencies and configure GPU access permissions.
 
-2. Install the hipCCL package that matches your desired ROCm version,
-   development package needs, and AMD GPU architecture. Package names use the
-   following format:
+2. Install the hipCCL development package for your distribution.
+   Use ``amdrocm-ccl-dev`` on Debian-based distributions, including Ubuntu.
+   Use ``amdrocm-ccl-devel`` on RPM-based distributions, including RHEL and
+   SLES.
 
-   .. code-block:: shell-session
-
-      amdrocm-hipccl<dev/devel><rocm_version>-<llvm_target>
-
-   Where:
-
-   * ``<rocm_version>`` is the ROCm Core SDK version to install. Omit this
-     suffix to install the latest available version.
-
-   * ``<dev/devel>`` specifies whether to install the library files and
-     headers. Omit this suffix to only install runtime packages.
-
-     * ``-dev`` is used on Debian-based distributions, including Ubuntu.
-
-     * ``-devel`` is used on RPM-based distributions, including RHEL and SLES.
-
-   * ``<llvm_target>`` (starting with ``gfx``) is used if you are installing
-     for a single AMD GPU architecture. Omit this suffix to install for all
-     architectures at the cost of disk space.
-
-   For example, to install the latest hipCCL development package release for
-   supported GPU architectures:
+   Run the command for your distribution:
 
    .. tab-set::
 
@@ -77,19 +58,19 @@ This includes rocPRIM, hipCUB, and rocThrust.
 
          .. code-block:: bash
 
-            sudo apt install amdrocm-hipccl-dev
+            sudo apt install amdrocm-ccl-dev
 
       .. tab-item:: RHEL-based distros
 
          .. code-block:: bash
 
-            sudo dnf install amdrocm-hipccl-devel
+            sudo dnf install amdrocm-ccl-devel
 
       .. tab-item:: SLES
 
          .. code-block:: bash
 
-            sudo zypper install amdrocm-hipccl-devel
+            sudo zypper install amdrocm-ccl-devel
 
 .. _install-nightly:
 
