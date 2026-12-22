@@ -23,7 +23,7 @@ Prerequisites
 
 hipCUB has the following prerequisites on Linux:
 
-* `CMake <https://cmake.org/>`_ version 3.18 or higher
+* `CMake <https://cmake.org/>`_ version 3.19 or higher
 * `ROCm <https://rocm.docs.amd.com/projects/install-on-linux/en/latest/index.html>`_
 * `amdclang++ <https://rocm.docs.amd.com/projects/llvm-project/en/latest/index.html>`_
 * `rocPRIM <https://rocm.docs.amd.com/projects/rocPRIM/en/latest/index.html>`_

@@ -42,7 +42,7 @@ The layouts differ as follows.
      - 2.8.2
    * - libhipcxx
      - Required by hipCUB and rocThrust on ROCm, at version 3.4 or later. Can be built with ``HIPCCL_BUILD_LIBHIPCXX``.
-     - Not used
+     - Not required
    * - ``HIPCCL_USE_LEGACY_API``
      - Available
      - Not applicable
@@ -114,4 +114,4 @@ Version compatibility
      - ``hipccl2``
      - 4.7.0
      - 2.8.2
-     - Not used
+     - Not required

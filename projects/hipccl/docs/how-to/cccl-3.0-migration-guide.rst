@@ -50,7 +50,7 @@ The legacy API option covers only a few hipCUB and rocPRIM APIs.
 rocThrust has no equivalent option.
 
 If your code depends on CCCL 2.x APIs that hipCCL 3.x no longer provides, you can build the ``hipccl2`` layout from source.
-It provides rocPRIM, hipCUB, and rocThrust 4.7.0 from before the CCCL 3.x alignment, and doesn't use libhipcxx.
+It provides rocPRIM, hipCUB, and rocThrust 4.7.0 from before the CCCL 3.x alignment, and doesn't require libhipcxx.
 ``hipccl2`` is a frozen, temporary snapshot and will be removed in a future release.
 Use it only to give yourself time to migrate.
 See :ref:`hipccl-layout`.

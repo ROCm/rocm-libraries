@@ -205,7 +205,7 @@ Deprecations with planned removal
 Aliased functions
 ==================
 
-The following Thrust function object types have been made aliases to the equally-named types in ``hip::std``. No change is needed if you are using these in your code.
+The following Thrust function object types are now deprecated aliases of the equally named types in ``hip::std``. Code that uses them still builds, but the compiler reports a deprecation warning, so builds that treat warnings as errors fail. Replace each one with the ``hip::std`` type of the same name, for example ``hip::std::plus`` for ``thrust::plus``. Replace ``thrust::maximum`` and ``thrust::minimum`` with ``hip::maximum`` and ``hip::minimum``.
 
 - ``thrust::plus``
 - ``thrust::minus``
@@ -225,7 +225,6 @@ The following Thrust function object types have been made aliases to the equally
 - ``thrust::bit_and``
 - ``thrust::bit_or``
 - ``thrust::bit_xor``
-- ``thrust::identity``
 - ``thrust::maximum``
 - ``thrust::minimum``
 

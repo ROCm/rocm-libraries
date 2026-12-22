@@ -25,7 +25,7 @@ rocPRIM on Linux requires `ROCm <https://rocm.docs.amd.com/en/latest/>`_. rocPRI
 
 rocPRIM uses `HIPCC <https://rocm.docs.amd.com/projects/HIPCC/en/latest/index.html>`_ to build and run examples, tests, and benchmarks.
 
-`CMake version 3.16 or later <https://cmake.org/>`_ and C++17 are required on both Linux and Windows.
+`CMake version 3.18 or later <https://cmake.org/>`_ and C++17 are required on both Linux and Windows.
 
 The following additional prerequisites are needed on Windows only:
 

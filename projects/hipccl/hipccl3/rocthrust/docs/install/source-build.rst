@@ -25,7 +25,7 @@ On Linux, :doc:`ROCm <rocm:install/rocm>` must be installed before rocThrust is 
 
 rocThrust has the following prerequisites on Linux and Microsoft Windows:
 
-* `CMake <https://cmake.org/>`_ version 3.10.2 or higher
+* `CMake <https://cmake.org/>`_ version 3.18 or higher
 * `hipcc <https://rocm.docs.amd.com/projects/HIPCC/en/latest/index.html>`_
 * `rocPRIM <https://rocm.docs.amd.com/projects/rocPRIM/en/latest/index.html>`_
 * `rocRAND <https://rocm.docs.amd.com/projects/rocRAND/en/latest/index.html>`_
