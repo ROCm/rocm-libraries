@@ -812,10 +812,12 @@ std::vector<int64_t> problemKey(const ConvProblem& p)
 // declined on both climbs to the next rung. Each plan the engine builds must select the
 // kernel (or a sibling with every knob equal) and match the CPU reference with Y poisoned.
 // The engine judges the channel and spatial rules, so a declined kernel is not a failure;
-// but every pack and every launch shape (the named launches of the multi-launch kernels:
-// the split-C reduce, the rr weight format) must run at least once, and at least as many
-// distinct kernels as last raised, so a new engine refusal that drops shipped kernels
-// fails.
+// but every pack and every launch shape must run at least once, each multi-launch family
+// (the split-C and split-K reduces, the rr weight format) with operands in both layouts --
+// on NCHW the engine stages them and folds into the NCHW Y, on NHWC it does neither, so
+// a multi-launch kernel that ran in one layout is also pinned in the other until its
+// family has -- and at least as many distinct kernels as last raised, so a new engine
+// refusal that drops shipped kernels fails.
 TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReference)
 {
     const auto& variant = GetParam();
@@ -825,6 +827,13 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
     std::vector<const conv_dgrad_aot_test::CatalogKernel*> pending;
     std::set<std::string> packs;
     std::set<std::string> shapes;
+    // A multi-launch family: its kernel_family and named launches, and the operand layout
+    // it ran with.
+    const auto familyKey = [](const conv_dgrad_aot_test::CatalogKernel& kernel, bool nchw) {
+        return std::to_string(kernel.family) + " " + kernel.launches
+               + (nchw ? " on NCHW" : " on NHWC");
+    };
+    std::set<std::string> families;
     for(const auto& kernel : catalog.kernels)
     {
         // The NCHW prep, tail and transpose packs (direct_variant nchw_transpose) are the
@@ -836,6 +845,11 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
             pending.push_back(&kernel);
             packs.insert(kernel.packName);
             shapes.insert(kernel.launches);
+            if(!kernel.launches.empty())
+            {
+                families.insert(familyKey(kernel, true));
+                families.insert(familyKey(kernel, false));
+            }
         }
     }
     ASSERT_FALSE(packs.empty()) << "no pack-carried kernel in the shipped forward bundle";
@@ -846,6 +860,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
     std::set<std::string> covered;
     std::map<std::string, size_t> perPack;
     std::set<std::string> ranShapes;
+    std::set<std::string> ranFamilies;
     size_t executions = 0;
     unsigned int seed = 801;
     for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
@@ -861,8 +876,16 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
             }
             SCOPED_TRACE(kernel->name + " rung " + std::to_string(rung));
             const bool own = kernel->layout == "NCHW";
+            bool ran = false;
             for(const bool nchw : {own, !own})
             {
+                // A kernel that ran goes on to the other layout only while its multi-launch
+                // family has not run there.
+                if(ran
+                   && (kernel->launches.empty() || ranFamilies.count(familyKey(*kernel, nchw)) > 0))
+                {
+                    break;
+                }
                 recorder.clearLogs();
                 const auto graph = buildGraph(variant.dtype, problem, {nchw, nchw, nchw});
                 auto knobs = kernel->knobs;
@@ -905,7 +928,11 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
                     ++perPack[selected->packName];
                 }
                 ranShapes.insert(selected->launches);
-                break;
+                if(!selected->launches.empty())
+                {
+                    ranFamilies.insert(familyKey(*selected, nchw));
+                }
+                ran = true;
             }
         }
         pending.erase(std::remove_if(pending.begin(),
@@ -923,6 +950,12 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
     {
         EXPECT_EQ(ranShapes.count(shape), 1U)
             << "no kernel launching '" << (shape.empty() ? "one kernel" : shape) << "' ran";
+    }
+    for(const auto& family : families)
+    {
+        EXPECT_EQ(ranFamilies.count(family), 1U)
+            << "no kernel of the multi-launch family (kernel_family, launches) " << family
+            << " operands ran";
     }
     // The pack kernels of a dtype their own graphs ran when last raised: 286 of 356 fp16,
     // 275 of 378 bf16 (the rest are declined on every rung).

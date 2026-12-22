@@ -1822,11 +1822,13 @@ protected:
     /// must select the kernel (or a sibling with every knob equal) and match the CPU
     /// reference with dX poisoned and guarded. The engine judges the channel and spatial
     /// rules, so a declined kernel is not a failure; but every pack and every launch shape
-    /// (the named launches of the multi-launch kernels) must run at least once, a forward
-    /// kernel serving dgrad on the filter the prep launch flips must run with operands in
-    /// each layout those kernels carry,
-    /// and at least @p minimumKernelsRun distinct kernels must run, so a new engine refusal
-    /// that drops shipped kernels fails.
+    /// (the named launches of the multi-launch kernels) must run at least once, each
+    /// multi-launch family (kernel_family and launches, e.g. the split-C reduce into an
+    /// NCHW or an NHWC dX) with operands in both layouts -- a multi-launch kernel
+    /// that ran in one layout is also pinned in the other until its family has --, a
+    /// forward kernel serving dgrad on the filter the prep launch flips must run with
+    /// operands in each layout those kernels carry, and at least @p minimumKernelsRun
+    /// distinct kernels must run, so a new engine refusal that drops shipped kernels fails.
     void everyPackInstanceServingItsGraphMatchesCpuReference(const DgradVariant& variant,
                                                              size_t minimumKernelsRun)
     {
@@ -1836,6 +1838,13 @@ protected:
         std::set<std::string> packs;
         std::set<std::string> shapes;
         std::set<std::string> flipLayouts;
+        // A multi-launch family: its kernel_family and named launches, and the operand
+        // layout it ran with.
+        const auto familyKey = [](const CatalogKernel& kernel, bool nchw) {
+            return std::to_string(kernel.family) + " " + kernel.launches
+                   + (nchw ? " on NCHW" : " on NHWC");
+        };
+        std::set<std::string> families;
         // A forward kernel of one launch that does not transpose its own filter (no wt)
         // reads the filter the merged ConvNchwPrep launch flips (FLIP_SWAP).
         const auto flips = [](const CatalogKernel& kernel) {
@@ -1852,6 +1861,11 @@ protected:
             pending.push_back(&kernel);
             packs.insert(kernel.packName);
             shapes.insert(kernel.launches);
+            if(!kernel.launches.empty())
+            {
+                families.insert(familyKey(kernel, true));
+                families.insert(familyKey(kernel, false));
+            }
             if(flips(kernel))
             {
                 flipLayouts.insert(kernel.layout);
@@ -1866,6 +1880,7 @@ protected:
         std::map<std::string, size_t> perPack;
         std::set<std::string> ranShapes;
         std::set<std::string> ranFlipLayouts;
+        std::set<std::string> ranFamilies;
         size_t executions = 0;
         unsigned int seed = 701;
         for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
@@ -1890,8 +1905,17 @@ protected:
                 for(const auto* kernel : kernels)
                 {
                     const bool own = kernel->layout == "NCHW";
+                    bool ran = false;
                     for(const bool nchw : {own, !own})
                     {
+                        // A kernel that ran goes on to the other layout only while its
+                        // multi-launch family has not run there.
+                        if(ran
+                           && (kernel->launches.empty()
+                               || ranFamilies.count(familyKey(*kernel, nchw)) > 0))
+                        {
+                            break;
+                        }
                         const NchwOperands operands{nchw, nchw, nchw};
                         recorder.clearLogs();
                         const auto graph = buildGraph(variant.dtype, problem, 16, operands);
@@ -1958,7 +1982,11 @@ protected:
                         {
                             ranFlipLayouts.insert(nchw ? "NCHW" : "NHWC");
                         }
-                        break;
+                        if(!selected->launches.empty())
+                        {
+                            ranFamilies.insert(familyKey(*selected, nchw));
+                        }
+                        ran = true;
                     }
                 }
             }
@@ -1977,6 +2005,12 @@ protected:
         {
             EXPECT_EQ(ranShapes.count(shape), 1U)
                 << "no kernel launching '" << (shape.empty() ? "one kernel" : shape) << "' ran";
+        }
+        for(const auto& family : families)
+        {
+            EXPECT_EQ(ranFamilies.count(family), 1U)
+                << "no kernel of the multi-launch family (kernel_family, launches) " << family
+                << " operands ran";
         }
         for(const auto& layout : flipLayouts)
         {
