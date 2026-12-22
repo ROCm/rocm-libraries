@@ -73,6 +73,8 @@ from gemm_utils import (  # noqa: E402
     expand_sweep,
     filter_d_tensor_pairs,
     parse_streamk_budgets,
+    problem_d_op,
+    problem_d_specs,
     problem_d_strides,
     setup_multiple_gemm_dispatchers,
     with_streamk_budgets,
@@ -579,6 +581,8 @@ def problem_key(prob):
     key = f"{int(prob['M'])}x{int(prob['N'])}x{int(prob['K'])}"
     if prob.get("d_strides") is not None:
         key += ":d=" + ",".join(f"{rs}/{bs}" for rs, bs in prob["d_strides"])
+    if prob.get("elementwise_op", "MultiDAdd") != "MultiDAdd":
+        key += ":op=" + prob["elementwise_op"]
     return key
 
 
@@ -622,7 +626,7 @@ def candidate_pairs(vfb, problems, configs):
         pairs = vfb.pairs(problems, [(c, None) for c in configs])
     if any(getattr(c, "variant", "") == "multi_d" for c in configs):
         pairs = [
-            [i for i in idx if d_tensor_fits(configs[i], p.get("d_strides"))]
+            [i for i in idx if d_tensor_fits(configs[i], p.get("d_strides"), problem_d_op(p))]
             for idx, p in zip(pairs, problems)
         ]
     return pairs
@@ -1238,6 +1242,7 @@ def main():
         return 1
 
     problems = load_problems(args.problems, args.variant)
+    d_specs = None
     d_strides_list = None
     if codegen_variant == "multi_d":
         try:
@@ -1245,6 +1250,7 @@ def main():
                 problem_d_strides(p, output_dtype=_output_dtype(args.dtype))
                 for p in problems
             ]
+            d_specs = problem_d_specs(problems, d_strides_list)
         except ValueError as e:
             print(f"  ERROR: {e}")
             return 1
@@ -1266,6 +1272,7 @@ def main():
                 dtype=args.dtype,
                 layout=sweep_layout,
                 variant=codegen_variant,
+                d_specs=d_specs,
                 mabd_cli_overrides=(mabd_kwargs or None),
                 **vfb.expand_kwargs,
                 **mabd_kwargs,
@@ -1283,7 +1290,10 @@ def main():
         all_configs = [
             c
             for c in all_configs
-            if any(d_tensor_fits(c, ds) for ds in d_strides_list)
+            if any(
+                d_tensor_fits(c, ds, problem_d_op(p))
+                for p, ds in zip(problems, d_strides_list)
+            )
         ]
         if not all_configs:
             print("  ERROR: no expanded config fits the D tensors of any problem")

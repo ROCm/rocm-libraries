@@ -50,7 +50,6 @@ from __future__ import annotations
 from dispatcher_common import unified_framework_flags, arch_feature_defines
 
 import ctypes
-import itertools
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
@@ -903,6 +902,7 @@ def expand_sweep(
     layout: str = "rcr",
     reduction_strategies: Optional[List[str]] = None,
     num_d_tensors: int = 0,
+    elementwise_op: str = "MultiDAdd",
     **vector_kwargs,
 ) -> List[BatchedGemmKernelConfig]:
     """Expand a Tile Engine batched GEMM JSON sweep config into
@@ -917,9 +917,8 @@ def expand_sweep(
     default. ``vector_kwargs`` (``vector_sizes``/``rejects``) is forwarded to
     gemm_utils.expand_sweep for misaligned-problem vector widths.
 
-    ``num_d_tensors`` > 0 makes every kernel fuse that many D tensors, once per
-    element-wise op and row-broadcast mask of the config's optional
-    ``batched_d_config`` block (default MultiDAdd, mask 0)."""
+    The problem supplies the D count and operation. Only the row-broadcast
+    mask is swept in batched_d_config."""
     arch = _resolve_arch(arch)
     # Match Old-TE's validated set EXACTLY (the batched_gemm instance builder's
     # --datatype/--layout choices, kept equal by a unit test) so the bridge never
@@ -943,12 +942,8 @@ def expand_sweep(
             raise ValueError(f"D tensors need a batched config, not {config_path}")
         with open(config_path) as f:
             d_cfg = json.load(f).get("batched_d_config", {})
-        d_combos = list(
-            itertools.product(
-                _gu._expand_values(d_cfg.get("elementwise_ops"), ["MultiDAdd"]),
-                _gu._expand_values(d_cfg.get("d_row_broadcast_mask"), [0]),
-            )
-        )
+        masks = _gu._expand_values(d_cfg.get("d_row_broadcast_mask"), [0])
+        d_combos = [(elementwise_op, mask) for mask in masks]
     base_configs = _gu.expand_sweep(
         config_path,
         arch,

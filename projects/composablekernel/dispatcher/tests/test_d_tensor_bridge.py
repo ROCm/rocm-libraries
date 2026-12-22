@@ -641,6 +641,39 @@ class TestProblemDStrides(unittest.TestCase):
             self.assertLess(gu.d_tensor_max_rel(runner, A, B, Ds, d_strides, out), 1e-6)
         self.assertGreater(gu.d_tensor_max_rel(runner, A, B, Ds, d_strides, ab + bias), 0.05)
 
+    def test_problem_operations_drive_sweeps_and_pairing(self):
+        mul = {"elementwise_op": "MultiDMultiply"}
+        problems = [{}, mul, mul, {}]
+        strides = [[(0, 0)], [(0, 0)], [(0, 0)], None]
+        specs = gu.problem_d_specs(problems, strides)
+        self.assertEqual(specs, [("MultiDAdd", 1), ("MultiDMultiply", 1), ("MultiDAdd", 2)])
+        with self.assertRaisesRegex(ValueError, "elementwise_op"):
+            gu.problem_d_specs([{"elementwise_op": "unknown"}], [None])
+
+        sweep = _sweep(["comp_tdm"], ["tdm"], TDM_WT)
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+            json.dump(_te_sweep(sweep), f)
+            f.flush()
+            configs = gu.expand_sweep(
+                f.name, "gfx1250", dtype="bf16", layout="rcrr",
+                variant="multi_d", d_specs=specs,
+            )
+            batched = bgu.expand_sweep(
+                f.name, "gfx1250", dtype="bf16", layout="rrr",
+                num_d_tensors=1, elementwise_op="MultiDMultiply",
+            )
+        self.assertEqual({(c.elementwise_op, c.num_d_tensors) for c in configs}, set(specs))
+        self.assertEqual({c.elementwise_op for c in batched}, {"MultiDMultiply"})
+        pairs, missing = gu.filter_d_tensor_pairs(
+            problems, [list(range(len(configs)))] * 4, [(c, None) for c in configs], strides
+        )
+        self.assertFalse(missing)
+        for indices, expected in zip(pairs, [specs[0], specs[1], specs[1], specs[2]]):
+            self.assertEqual(
+                {(configs[i].elementwise_op, configs[i].num_d_tensors) for i in indices},
+                {expected},
+            )
+
     def test_d_tensor_fits(self):
         cfg = gu.GemmKernelConfig(
             variant="multi_d", elementwise_op="MultiDAdd", num_d_tensors=2,
@@ -1106,7 +1139,8 @@ class TestDriverDTensorHandling(unittest.TestCase):
             gdrv.problem_key({**base, "d_strides": [(0, 0)]}),
             gdrv.problem_key({**base, "d_strides": [(0, 0), (128, 0)]}),
         }
-        self.assertEqual(len(keys), 3)
+        keys.add(gdrv.problem_key({**base, "d_strides": [(0, 0)], "elementwise_op": "MultiDMultiply"}))
+        self.assertEqual(len(keys), 4)
         self.assertEqual(gdrv.problem_key(base), "128x128x64")
 
     def test_failures_csv_records_unmeasured_d_pair_shape(self):

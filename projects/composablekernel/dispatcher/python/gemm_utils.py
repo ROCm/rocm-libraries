@@ -1938,6 +1938,26 @@ def d_tensor_inputs(
         return out
 
 
+def problem_d_op(problem: Dict[str, Any]) -> str:
+    op = problem.get("elementwise_op", "MultiDAdd")
+    if op not in ("MultiDAdd", "MultiDMultiply"):
+        raise ValueError(f"unsupported D tensor elementwise_op: {op!r}")
+    return op
+
+
+def problem_d_specs(problems, strides):
+    """Distinct (operation, count) pairs in problem order.
+
+    Legacy Multi-D problems default to two packed Ds. Batched callers
+    normalize missing strides to [] for a plain GEMM.
+    """
+    specs = (
+        (problem_d_op(p), 2 if ds is None else len(ds))
+        for p, ds in zip(problems, strides)
+    )
+    return list(dict.fromkeys(specs))
+
+
 def filter_d_tensor_pairs(
     problems: List[Dict[str, Any]],
     pairs: List[List[int]],
@@ -1952,8 +1972,8 @@ def filter_d_tensor_pairs(
     and prints a warning naming each uncovered problem.
     """
     filtered = [
-        [i for i in idx if d_tensor_fits(built_kernels[i][0], ds)]
-        for idx, ds in zip(pairs, d_strides_list)
+        [i for i in idx if d_tensor_fits(built_kernels[i][0], ds, problem_d_op(p))]
+        for p, idx, ds in zip(problems, pairs, d_strides_list)
     ]
     uncovered = [
         i
@@ -1973,20 +1993,18 @@ def filter_d_tensor_pairs(
 
 
 def d_tensor_fits(
-    config: GemmKernelConfig, d_strides: Optional[List[Tuple[int, int]]]
+    config: GemmKernelConfig,
+    d_strides: Optional[List[Tuple[int, int]]],
+    elementwise_op: str = "MultiDAdd",
 ) -> bool:
-    """True when ``config`` runs a problem whose D tensors have ``d_strides``
-    (problem_d_strides): as many D tensors, the problems' element-wise op (Add)
-    and row stride 0 for every D of the row-broadcast mask. A problem without
-    ``d_tensors`` (None) receives packed MxN Ds (row stride N), so it fits only
-    kernels with D tensors and ``d_row_broadcast_mask == 0``; a plain problem
-    ([]) fits only kernels without D tensors."""
+    """Match the problem computation and require a bias for every masked D."""
     mask = config.d_row_broadcast_mask
+    if config.num_d_tensors and config.elementwise_op != elementwise_op:
+        return False
     if d_strides is None:
-        return mask == 0 and config.num_d_tensors > 0
+        return mask == 0 and config.num_d_tensors == 2
     return (
         config.num_d_tensors == len(d_strides)
-        and (not d_strides or config.elementwise_op == "MultiDAdd")
         and all(rs == 0 for i, (rs, _) in enumerate(d_strides) if mask >> i & 1)
     )
 
@@ -3473,6 +3491,7 @@ def expand_sweep(
     rejects: Optional[Dict[str, int]] = None,
     reduction_strategies: Optional[Union[str, List[str]]] = None,
     d_tensors: bool = False,
+    d_specs: Optional[List[Tuple[str, int]]] = None,
 ) -> List[GemmKernelConfig]:
     """Expand a Tile Engine GEMM JSON sweep config into GemmKernelConfig list.
 
@@ -3489,9 +3508,8 @@ def expand_sweep(
     (e.g. ``rcrr``); the tensor counts and per-group element-wise ops are carried
     onto every produced config so they participate in the kernel name. For
     ``variant='multi_d'`` the ``layout`` may be 4-char (4th char = D-tensor
-    layout) and each base config is further expanded over ``multi_d_config``
-    (elementwise_ops x num_d_tensors x d_row_broadcast_mask), mirroring the
-    codegen's multi_d expansion. ``d_tensors`` applies the gfx1250 rules of a
+    layout). Combine each problem's (operation, D count) in d_specs with
+    the configured row-broadcast masks. The d_tensors flag applies the gfx1250 rules of a
     kernel with D tensors to another variant (batched GEMM with D).
 
     ``arch`` may be ``None`` (or omitted): it is resolved once here via
@@ -3683,10 +3701,12 @@ def expand_sweep(
     # below variant-agnostic.
     if variant == "multi_d":
         mdc = cfg.get("multi_d_config", {})
-        md_ops = _expand_values(mdc.get("elementwise_ops"), ["MultiDAdd"])
-        md_nds = _expand_values(mdc.get("num_d_tensors"), [2])
         md_masks = _expand_values(mdc.get("d_row_broadcast_mask"), [0])
-        md_combos = list(itertools.product(md_ops, md_nds, md_masks))
+        if d_specs is None:
+            d_specs = [("MultiDAdd", num_d_tensors)]
+        if any(n < 1 for _, n in d_specs):
+            raise ValueError("Multi-D GEMM requires at least one D tensor")
+        md_combos = [(op, n, mask) for op, n in d_specs for mask in md_masks]
     else:
         md_combos = [("PassThrough", 0, 0)]
 

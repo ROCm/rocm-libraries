@@ -148,7 +148,7 @@ struct BatchedGemmKernel
                   "kernel only)");
 
     /// @brief The D tensors fused in the epilogue, if any (see BatchedGemmMultiDHostArgs).
-    using DsDataType                    = remove_cvref_t<typename EpiloguePipeline::DsDataType>;
+    using DsDataType                    = typename UniversalGemmKernel::DsDataType;
     static constexpr index_t NumDTensor = UniversalGemmKernel::NumDTensor;
 
     // With D tensors, the same pipeline and epilogue rules as GemmKernelMultiD.

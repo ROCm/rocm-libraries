@@ -6,8 +6,7 @@
 Dispatcher GEMM search space runner (all bridged GEMM variants).
 
 Enumerates the GemmKernelConfig search space by calling expand_sweep with the
-variant's tile_engine default_ci_config.json (multi_d and multi_abd have their
-own, carrying the fused-epilogue block) across all (dtype, layout) strata,
+variant's tile_engine default_ci_config.json across all (dtype, layout) strata,
 samples a budget-limited subset with a daily rotating seed, compiles each config
 via the bridge, runs on GPU, and reports correctness + TFLOPS.
 
@@ -42,7 +41,6 @@ import random
 import sys
 import time
 from collections import OrderedDict
-from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Dict, List
@@ -71,12 +69,7 @@ from gemm_utils import (
 _TE_GEMM = _DISPATCHER.parent / "tile_engine/ops/gemm"
 _CI_CONFIG = _TE_GEMM / "configs/default_ci_config.json"
 
-# multi_d and multi_abd have their own CI configs carrying the
-# ``multi_d_config`` / ``multi_abd_config`` blocks that describe the fused
-# epilogue (which element-wise op, how many D tensors). The generic config has
-# neither, so pointing every variant at it left expand_sweep with nothing to
-# enumerate and the fusion untested. gemm_multi_d_full_benchmark.py already
-# reads these same files.
+# Use the drivers' tile configs. Multi-D test cases supply their own operations and counts.
 _VARIANT_CI_CONFIG = {
     "multi_d": _TE_GEMM / "gemm_multi_d/configs/default_ci_config.json",
     "multi_abd": _TE_GEMM / "gemm_multi_abd/configs/default_ci_config.json",
@@ -402,21 +395,14 @@ def run(args) -> int:
     t0 = time.time()
     strata = {}
     ci_config = _ci_config_for(variant)
+    d_specs = None
+    if variant == "multi_d":
+        ops = [args.elementwise_op] if args.elementwise_op else ["MultiDAdd", "MultiDMultiply"]
+        d_specs = [(op, n) for op in ops for n in (1, 2)]
     for dtype in dtypes:
         for layout in layouts:
             configs = expand_sweep(str(ci_config), arch=arch, dtype=dtype,
-                                   layout=layout, variant=variant)
-            if variant == "multi_d" and args.elementwise_op is not None:
-                # Only when explicitly asked for. The config dataclass derives
-                # .name (and the codegen's elementwise_ops list) from this field,
-                # so replacing it is enough to select a different kernel -- which
-                # makes `--elementwise-op PassThrough` a usable A/B experiment.
-                # It is not a usable default: PassThrough takes Ds as an unnamed
-                # parameter pack device-side and _cde_reference returns acc
-                # host-side, so both sides compute A@B and a kernel that never
-                # loads D still passes.
-                configs = [replace(c, elementwise_op=args.elementwise_op)
-                           for c in configs]
+                                   layout=layout, variant=variant, d_specs=d_specs)
             strata[f"{dtype}/{layout}"] = configs
     total = sum(len(v) for v in strata.values())
     print(f"  {total} valid configs across {len(strata)} strata ({time.time()-t0:.1f}s)")
@@ -625,8 +611,8 @@ def main() -> int:
     p.add_argument("--elementwise-op", default=None,
                    choices=("PassThrough", "MultiDAdd", "MultiDMultiply"),
                    help="Pin the epilogue op for --variant multi_d, overriding "
-                        "the sweep (default: sweep MultiDAdd/MultiDMultiply from "
-                        "the config). PassThrough discards the D tensors on both "
+                        "the test cases (default: MultiDAdd and MultiDMultiply). "
+                        "PassThrough discards the D tensors on both "
                         "the device and reference sides, so it verifies plain "
                         "A@B only. Ignored by every other variant.")
     p.add_argument("--budget", type=int, default=500,

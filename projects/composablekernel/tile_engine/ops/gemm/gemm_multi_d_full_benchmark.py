@@ -24,7 +24,8 @@ disposable worker subprocesses pinned with ``HIP_VISIBLE_DEVICES``, so an N-GPU
 box benchmarks roughly N times faster while keeping per-batch fault isolation.
 
 A problem with ``d_tensors`` (shape/stride/dtype per D, e.g. a bias [N]) runs
-only on kernels with as many D tensors, MultiDAdd and a row-broadcast mask that
+only on kernels matching its D count and elementwise_op (MultiDAdd by default
+or MultiDMultiply). Missing d_tensors means two packed Ds. The row-broadcast mask
 covers bias Ds only (gemm_utils.problem_d_strides / d_tensor_fits); kernels no
 problem can run are not built.
 
@@ -62,6 +63,8 @@ from gemm_utils import (  # noqa: E402
     d_tensor_fits,
     expand_sweep,
     filter_d_tensor_pairs,
+    problem_d_op,
+    problem_d_specs,
     problem_d_strides,
     setup_multiple_gemm_dispatchers,
 )
@@ -333,6 +336,9 @@ def main():
         problems, args.layout, args.dtype, "multi_d", args.no_vector_fallback,
         args.tune_c_vector_width,
     )
+    out_dtype = _output_dtype(args.dtype)
+    d_strides = [problem_d_strides(p, output_dtype=out_dtype) for p in problems]
+    d_specs = problem_d_specs(problems, d_strides)
     all_configs = []
     for cfg_path in config_paths:
         all_configs.extend(
@@ -342,16 +348,20 @@ def main():
                 dtype=args.dtype,
                 layout=args.layout,
                 variant="multi_d",
+                d_specs=d_specs,
                 **vfb.expand_kwargs,
             )
         )
     vfb.report_rejects()
 
     # Only kernels that fit some problem's D tensors.
-    out_dtype = _output_dtype(args.dtype)
-    d_strides = [problem_d_strides(p, output_dtype=out_dtype) for p in problems]
     all_configs = [
-        c for c in all_configs if any(d_tensor_fits(c, ds) for ds in d_strides)
+        c
+        for c in all_configs
+        if any(
+            d_tensor_fits(c, ds, problem_d_op(p))
+            for p, ds in zip(problems, d_strides)
+        )
     ]
     all_configs = vfb.limit_base_kernels(all_configs, args.max_kernels)
 

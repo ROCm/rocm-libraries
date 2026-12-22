@@ -104,8 +104,6 @@ def _config(batched, layout, num_d, mask, tdm, arch, tmp):
         for pad in ("pad_m", "pad_n", "pad_k"):
             traits[pad]["values"] = [_TDM["pad"]]
     d_block = {
-        "elementwise_ops": {"values": ["MultiDAdd"]},
-        "num_d_tensors": {"values": [num_d]},
         "d_row_broadcast_mask": {"values": [mask]},
     }
     sweep["batched_d_config" if batched else "multi_d_config"] = d_block
@@ -117,7 +115,8 @@ def _config(batched, layout, num_d, mask, tdm, arch, tmp):
         )
     else:
         configs = gu.expand_sweep(
-            str(path), arch, dtype="bf16", layout=layout + "r", variant="multi_d"
+            str(path), arch, dtype="bf16", layout=layout + "r", variant="multi_d",
+            num_d_tensors=num_d,
         )
     if not configs:
         raise RuntimeError("expand_sweep produced no config")

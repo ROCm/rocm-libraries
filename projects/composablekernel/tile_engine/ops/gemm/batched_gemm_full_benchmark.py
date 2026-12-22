@@ -21,9 +21,9 @@ both kinds can be mixed in one run. Each Stream-K kernel x problem runs once per
 ``--budget-pct`` workgroup budget; the other kernels run once.
 
 D tensors: problems with ``d_tensors`` (e.g. a per-batch bias [B, N]) build
-kernels with as many D tensors (MultiDAdd; ops and row-broadcast masks from an
-optional ``batched_d_config`` block of the sweep config) and run only on the
-kernels that fit them (gemm_utils.problem_d_strides / d_tensor_fits). Stream-K
+kernels matching their D count and elementwise_op (MultiDAdd by default or
+MultiDMultiply). Row-broadcast masks come from the
+optional ``batched_d_config`` block of the sweep config. Stream-K
 configs are skipped for them.
 
 Examples:
@@ -77,6 +77,8 @@ from gemm_utils import (  # noqa: E402
     add_streamk_args,
     d_tensor_fits,
     filter_d_tensor_pairs,
+    problem_d_op,
+    problem_d_specs,
     problem_d_strides,
     streamk_budgets_arg,
     streamk_work_units,
@@ -385,14 +387,14 @@ def main():
         )
         for p in problems
     ]
-    d_counts = sorted({len(p["d_strides"]) for p in problems})
+    d_specs = problem_d_specs(problems, [p["d_strides"] for p in problems])
     vfb = VectorFallback(
         problems, args.layout, args.dtype, "batched", args.no_vector_fallback,
         args.tune_c_vector_width,
     )
 
     all_configs = []
-    for cfg_path, num_d in itertools.product(config_paths, d_counts):
+    for cfg_path, (op, num_d) in itertools.product(config_paths, d_specs):
         streamk = config_variant(cfg_path) == "stream_k"
         if streamk and num_d:
             continue
@@ -408,6 +410,7 @@ def main():
                     else None
                 ),
                 num_d_tensors=num_d,
+                elementwise_op=op,
                 **vfb.expand_kwargs,
             )
         )
@@ -417,7 +420,7 @@ def main():
     all_configs = [
         c
         for c in all_configs
-        if any(d_tensor_fits(c, p["d_strides"]) for p in problems)
+        if any(d_tensor_fits(c, p["d_strides"], problem_d_op(p)) for p in problems)
     ]
 
     # Positional configs can share kernels: dedupe so --max-kernels counts

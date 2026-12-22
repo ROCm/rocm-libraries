@@ -97,17 +97,6 @@
         }
     },
     "multi_d_config": {
-        "elementwise_ops": {
-            "values": [
-                "MultiDAdd"
-            ]
-        },
-        "num_d_tensors": {
-            "values": [
-                1,
-                2
-            ]
-        },
         "d_row_broadcast_mask": {
             "values": [
                 0,
