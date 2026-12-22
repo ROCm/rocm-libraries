@@ -326,10 +326,9 @@ def fusedRSBandBit(module, dst, bandS, rankS):
 def emitFusedRSRecvWait(module, kw):
   """FusedA2A=GemmRS RECV wait, once before a store code tree. A RECV work-group
   (FusedRSDst < 0) loads FusedMyRank, FusedW and FusedRSRecvDelta = peer_<myRank>_bufPtr - AddressD -
-  myRank*segN*M*2 bytes; with W > 1, wave 0 polls this card's flag block (one lane per other source,
-  system scope) until every slot has the bit of the work-group's band, invalidates
-  to system scope and reads the flags again, and every wave passes a barrier. Returns the SGPR pairs
-  (FusedMyRank, FusedW) and FusedRSRecvDelta."""
+  myRank*segN*M*2 bytes; with W > 1, wave 0 invalidates to system scope and polls this card's flag block
+  (one lane per other source, system scope) until every slot has the bit of the work-group's band, and
+  every wave passes a barrier. Returns the SGPR pairs (FusedMyRank, FusedW) and FusedRSRecvDelta."""
   assert kw.states.kernel["WavefrontSize"] == 32, "FusedA2A=GemmRS RECV wait builds a wave32 EXEC mask"
   layout = fusedA2AKernArgLayout()
   fusedBase = kw.states.fusedA2AKernArgBase
@@ -368,16 +367,14 @@ def emitFusedRSRecvWait(module, kw):
   fusedRSBandBit(module, want, fusedRSBand(module, tmp + 1, kw.states.kernel["ClusterDim"][1]), rankW)
   vOff = kw.vgprPool.checkOut(1, tag="fusedRS_recvPollOff")
   vVal = kw.vgprPool.checkOut(1, tag="fusedRS_recvPollVal")
+  # The poll's wait also retires the global_inv.
+  module.add(GlobalInv(scope=CacheScope.SCOPE_SYS, comment="fused-RS RECV: invalidate before the poll"))
   module.add(pollLabel)
   fusedRSFlagPoll(module, flagBase, vOff, vVal, "fused-RS RECV: poll flag[lane]", want)
   module.add(SCBranchVCCZ(labelName=arrivedLabel.getLabelName(), comment="fused-RS: every source arrived"))
   module.add(SSleep(simm16=FUSED_RS_POLL_SLEEP, comment="fused-RS: back off between polls"))
   module.add(SBranch(labelName=pollLabel.getLabelName(), comment="fused-RS: poll again"))
   module.add(arrivedLabel)
-  module.add(GlobalInv(scope=CacheScope.SCOPE_SYS, comment="fused-RS RECV: acquire the receive slots"))
-  # The reload's wait also retires the global_inv.
-  fusedRSFlagPoll(module, flagBase, vOff, vVal, "fused-RS RECV: reload flag[lane] after global_inv", want)
-  module.add(SCBranchVCCNZ(labelName=pollLabel.getLabelName(), comment="fused-RS: a source is still sending"))
   kw.vgprPool.checkIn(vVal)
   kw.vgprPool.checkIn(vOff)
   module.add(SMovB32(dst=EXEC(), src=-1, comment="fused-RS: full exec"))
