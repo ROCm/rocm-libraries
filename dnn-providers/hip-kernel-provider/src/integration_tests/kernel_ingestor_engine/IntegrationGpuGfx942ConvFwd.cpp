@@ -12,7 +12,6 @@
 
 #include <gtest/gtest.h>
 
-#include "IntegrationGpuConvDgradAot.hpp"
 #include "IntegrationGpuConvFwdAot.hpp"
 
 // ---- hipkernel:Gfx942ConvFwdAot: the shipped forward catalog on the GPU ----

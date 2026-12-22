@@ -51,7 +51,7 @@
 
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
-#include "IntegrationGpuConvDgradAot.hpp"
+#include "IntegrationGpuConvAotCommon.hpp"
 
 /// @file IntegrationGpuConvFwdAot.hpp
 /// The GPU suites of the forward AOT-instance engines (hipkernel:Gfx950ConvFwdAot and
@@ -293,7 +293,7 @@ inline const std::set<std::string>& shippedNativeNchwKernelIds(const std::string
     const std::filesystem::path root
         = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
     const std::string prefix = descriptorPrefix + "_nchw_native";
-    const std::string suffix = "_" + conv_dgrad_aot_test::dtypeToken(dtype) + ".kdp.json";
+    const std::string suffix = "_" + conv_aot_common::dtypeToken(dtype) + ".kdp.json";
     std::error_code error;
     if(root.empty() || !std::filesystem::is_directory(root, error))
     {
@@ -608,7 +608,7 @@ protected:
         const auto& ids = shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype);
         return "selected kernel '" + selectedKernel(recorder) + "' is not one of the "
                + std::to_string(ids.size()) + " native NCHW ids of " + _target.descriptorPrefix
-               + "_nchw_native*_" + conv_dgrad_aot_test::dtypeToken(dtype)
+               + "_nchw_native*_" + conv_aot_common::dtypeToken(dtype)
                + ".kdp.json under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
                + hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR") + "'\n";
     }
@@ -1198,10 +1198,10 @@ protected:
     /// without native instances skips.
     void everyNativeNchwInstanceMatchesCpuReference(DataType dtype)
     {
-        const auto& catalog = conv_dgrad_aot_test::readShippedCatalog(_target.descriptorPrefix);
+        const auto& catalog = conv_aot_common::readShippedCatalog(_target.descriptorPrefix);
         ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
-        const auto token = conv_dgrad_aot_test::dtypeToken(dtype);
-        std::vector<const conv_dgrad_aot_test::CatalogKernel*> natives;
+        const auto token = conv_aot_common::dtypeToken(dtype);
+        std::vector<const conv_aot_common::CatalogKernel*> natives;
         for(const auto& kernel : catalog.kernels)
         {
             if(kernel.dtype == token && kernel.name.find("_nchw_native_") != std::string::npos)
@@ -1278,7 +1278,7 @@ protected:
                 // the pin.
                 if(!error.empty())
                 {
-                    if(!conv_dgrad_aot_test::knobsUnsatisfiable(error, recorder)
+                    if(!conv_aot_common::knobsUnsatisfiable(error, recorder)
                        && error.find("No engine configurations available") == std::string::npos
                        && error.find("did not offer") == std::string::npos)
                     {
@@ -1286,7 +1286,7 @@ protected:
                     }
                     continue;
                 }
-                ASSERT_EQ(conv_dgrad_aot_test::selectedKernel(recorder), kernel->id)
+                ASSERT_EQ(conv_aot_common::selectedKernel(recorder), kernel->id)
                     << recorder.getRecordedLogsAsString();
                 ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
                 ran = true;
