@@ -40,8 +40,16 @@ _CPP = {
     "dgrad": _TOOLS / "nchw_native_dgrad_harness.cpp",
 }
 _SPLIT_UDD = {
-    "fwd": "gfx950_conv_fwd_aot_split_c.udd.json",
-    "dgrad": "gfx950_conv_dgrad_aot_nchw_split_c.udd.json",
+    ("gfx950", "fwd"): "gfx950_conv_fwd_aot_split_c.udd.json",
+    ("gfx950", "dgrad"): "gfx950_conv_dgrad_aot_nchw_split_c.udd.json",
+    ("gfx942", "fwd"): "gfx942_conv_fwd_aot_split_c.udd.json",
+    ("gfx942", "dgrad"): "gfx942_conv_dgrad_aot_nchw_split_c.udd.json",
+}
+_LABELS = {
+    ("gfx950", "fwd"): "fwd_labels.txt",
+    ("gfx950", "dgrad"): "dgrad_labels.txt",
+    ("gfx942", "fwd"): "gfx942_fwd_labels.txt",
+    ("gfx942", "dgrad"): "gfx942_dgrad_labels.txt",
 }
 _MIN_PAIRS = 1000
 
@@ -111,14 +119,18 @@ def _run(*argv):
     )
 
 
+@pytest.mark.parametrize("arch", ["gfx950", "gfx942"])
 @pytest.mark.parametrize("direction", ["fwd", "dgrad"])
 def test_cpp_geometry_matches_rocke_on_synthetic_problems(
-    direction, compiler, work, capsys
+    arch, direction, compiler, work, capsys
 ):
-    name = f"gfx950_conv_{direction}_aot"
-    bundle = work / direction / name
+    name = f"{arch}_conv_{direction}_aot"
+    src = _DESCRIPTORS / name
+    if not src.is_dir():
+        pytest.skip(f"no {name} descriptors")
+    bundle = work / arch / direction / name
     bundle.mkdir(parents=True)
-    for path in (_DESCRIPTORS / name).glob("*.json"):
+    for path in src.glob("*.json"):
         shutil.copy(path, bundle / path.name)
     # Regenerate the catalogs from the label list, as the sweeps do.
     status = kdp_tool.main(
@@ -130,10 +142,10 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
             "--direction",
             direction,
             "--labels",
-            str(_FIXTURES / f"{direction}_labels.txt"),
+            str(_FIXTURES / _LABELS[arch, direction]),
             "--mirror",
             "--split-c-udd",
-            str(bundle / _SPLIT_UDD[direction]),
+            str(bundle / _SPLIT_UDD[arch, direction]),
         ]
     )
     assert status == 0
@@ -142,12 +154,15 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
     assert len(kdps) == 4
     # One small graph under the same file name in two directories (both keep their
     # records), plus one whose output dims do not match the convolution (dropped).
-    graph_dirs = [work / direction / "graphs_a", work / direction / "graphs_b"]
+    graph_dirs = [bundle.parent / "graphs_a", bundle.parent / "graphs_b"]
     for graph_dir in graph_dirs:
         graph_dir.mkdir()
         (graph_dir / "g.json").write_text(json.dumps(_graph(direction)))
     (graph_dirs[0] / "bad.json").write_text(json.dumps(_graph(direction, out_w=15)))
-    cases, python_records = work / f"{direction}.cases", work / f"{direction}.py.tsv"
+    cases, python_records = (
+        work / f"{arch}_{direction}.cases",
+        work / f"{arch}_{direction}.py.tsv",
+    )
     emit = [sys.executable, _HARNESS, "emit", "--rocke-root", _ROCKE]
     emit += ["--direction", direction, "--synth"]
     for graph_dir in graph_dirs:
@@ -167,12 +182,12 @@ def test_cpp_geometry_matches_rocke_on_synthetic_problems(
         assert str(graph_dir / "g.json") in records
     assert "bad.json" not in records
 
-    binary = work / f"harness_{direction}"
+    binary = work / f"harness_{arch}_{direction}"
     build = _run(
         *compiler, "-std=c++17", "-O2", f"-I{_SRC}", _CPP[direction], "-o", binary
     )
     assert build.returncode == 0, build.stderr
-    cpp_records = work / f"{direction}.cpp.tsv"
+    cpp_records = work / f"{arch}_{direction}.cpp.tsv"
     with open(cases, "rb") as stdin, open(cpp_records, "wb") as stdout:
         ran = subprocess.run([str(binary)], stdin=stdin, stdout=stdout, check=False)
     assert ran.returncode == 0

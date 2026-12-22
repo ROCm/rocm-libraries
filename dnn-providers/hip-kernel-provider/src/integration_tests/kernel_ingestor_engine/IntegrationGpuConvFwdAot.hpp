@@ -52,6 +52,7 @@
 
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
+#include "IntegrationGpuConvAotCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvColdRefusal.hpp"
 
 /// @file IntegrationGpuConvFwdAot.hpp
@@ -356,6 +357,28 @@ inline const std::map<std::string, int64_t>&
     return families;
 }
 
+/// The kernel ids (canonical, as the selection log prints them) of the shipped native NCHW
+/// instances of @p dtype in the bundle named @p descriptorPrefix
+/// (conv_aot_common::readShippedCatalog). Empty when there are none. Read once per prefix
+/// and dtype.
+inline const std::set<std::string>& shippedNativeNchwKernelIds(const std::string& descriptorPrefix,
+                                                               DataType dtype)
+{
+    static std::map<std::pair<std::string, DataType>, std::set<std::string>> s_ids;
+    const auto [slot, inserted] = s_ids.try_emplace({descriptorPrefix, dtype});
+    auto& ids = slot->second;
+    if(inserted)
+    {
+        // Held by name: the kernels point into it.
+        const auto catalog = conv_aot_common::readShippedCatalog(descriptorPrefix);
+        for(const auto* kernel : conv_aot_common::nativeNchwKernels(catalog, dtype))
+        {
+            ids.insert(kernel->id);
+        }
+    }
+    return ids;
+}
+
 /// FNV-1a, so each graph draws its own fixed sample on every platform.
 inline uint32_t sampleSeed(const std::string& name)
 {
@@ -445,6 +468,58 @@ protected:
         _workspaceSize = workspaceSize;
     }
 
+    /// Builds @p graph's plan for this engine with @p knobs; the error text of the first
+    /// failing stage, empty on success (then _workspaceSize is the plan's).
+    std::string tryBuild(Graph& graph, const std::vector<KnobSetting>& knobs)
+    {
+        auto result = graph.build_operation_graph(_handle);
+        if(result.code != ErrorCode::OK)
+        {
+            return "build_operation_graph: " + result.err_msg;
+        }
+        std::vector<int64_t> engineIds;
+        result = graph.get_ranked_engine_ids(engineIds);
+        if(result.code != ErrorCode::OK)
+        {
+            return "get_ranked_engine_ids: " + result.err_msg;
+        }
+        if(std::find(engineIds.begin(), engineIds.end(), engineId()) == engineIds.end())
+        {
+            return std::string("the plugin did not offer ") + engineName();
+        }
+        // Hard selection: a preferred-engine hint can fall back silently to another
+        // provider.
+        result = graph.create_execution_plan_ext(engineId(), knobs);
+        if(result.code != ErrorCode::OK)
+        {
+            return "create_execution_plan_ext: " + result.err_msg;
+        }
+        result = graph.check_support();
+        if(result.code != ErrorCode::OK)
+        {
+            return "check_support: " + result.err_msg;
+        }
+        result = graph.build_plans();
+        if(result.code != ErrorCode::OK)
+        {
+            return "build_plans: " + result.err_msg;
+        }
+        int64_t selected = 0;
+        result = graph.get_execution_plan_engine_id(selected);
+        if(result.code != ErrorCode::OK || selected != engineId())
+        {
+            return std::string("the plan's engine is not ") + engineName();
+        }
+        int64_t workspaceSize = -1;
+        result = graph.get_workspace_size(workspaceSize);
+        if(result.code != ErrorCode::OK || workspaceSize < 0)
+        {
+            return "get_workspace_size: " + result.err_msg;
+        }
+        _workspaceSize = workspaceSize;
+        return {};
+    }
+
     /// @p absoluteTolerance is the comparison's absolute slack (see below).
     void executeAndVerifyStorage(Graph& graph,
                                  DataType dtype,
@@ -496,28 +571,53 @@ protected:
     /// OperandsMatchCpuReference: NCHW operands (W as KCYX) run through NHWC copies in the
     /// workspace. On the parameter's graph, every operand NCHW and each alone
     /// (nchwOperandCases), served by the unbenchmarked plan's instance and checked against
-    /// the reference.
+    /// the reference. A plan that selects a native NCHW instance (which reads the operands
+    /// as they are) is checked as it is, and the case is then rerun pinned to a copying
+    /// family (copyFamilyKnob), whose plan must copy and so needs a workspace.
     void nchwOperandsMatchCpuReference()
     {
         const auto& variant = GetParam();
         unsigned int seed = 79;
+        // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or NHWC,
+        // so the plan copies nothing for it.
+        const auto& p = variant.problem;
+        const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
+        const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
         for(const auto& nchw : nchwOperandCases())
         {
             SCOPED_TRACE(nchwLabel(nchw));
-            const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
-            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-            // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or
-            // NHWC, so the plan copies nothing for it.
-            const auto& p = variant.problem;
-            const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
-            const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
-            if(nchwNeedsTranspose(
-                   {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
-                   nchw))
+            const bool copies = nchwNeedsTranspose(
+                {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
+                nchw);
+            bool native = false;
             {
-                EXPECT_GT(_workspaceSize, 0);
+                const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
+                const ScopedPluginLogCapture capture(this);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+                native = selectedNativeNchw(capture.recorder(), variant.dtype);
+                if(copies && !native)
+                {
+                    EXPECT_GT(_workspaceSize, 0)
+                        << nativeNchwHint(capture.recorder(), variant.dtype)
+                        << capture.recorder().getRecordedLogsAsString();
+                }
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
             }
-            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+            if(native)
+            {
+                SCOPED_TRACE("pinned to a copying family");
+                const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
+                const ScopedPluginLogCapture capture(this);
+                ASSERT_NO_FATAL_FAILURE(
+                    buildAndCompile(*graph, {copyFamilyKnob(variant), disableBenchmarkingKnob()}));
+                ASSERT_FALSE(selectedNativeNchw(capture.recorder(), variant.dtype))
+                    << capture.recorder().getRecordedLogsAsString();
+                if(copies)
+                {
+                    EXPECT_GT(_workspaceSize, 0) << capture.recorder().getRecordedLogsAsString();
+                }
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+            }
         }
     }
 
@@ -528,9 +628,27 @@ protected:
     void nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace()
     {
         const auto& variant = GetParam();
+        std::vector<KnobSetting> knobs{disableBenchmarkingKnob()};
+        {
+            // A native NCHW instance reads the operands as they are and copies none: the
+            // unbenchmarked plan, if it selects one, must serve the graph as it is. The
+            // workspace checks below then pin a copying family.
+            const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
+            const ScopedPluginLogCapture capture(this);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+            if(selectedNativeNchw(capture.recorder(), variant.dtype))
+            {
+                SCOPED_TRACE("native NCHW instance " + selectedKernel(capture.recorder()));
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 83));
+                knobs.push_back(copyFamilyKnob(variant));
+            }
+        }
         const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
-        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-        ASSERT_GT(_workspaceSize, 0);
+        const ScopedPluginLogCapture capture(this);
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+        ASSERT_FALSE(selectedNativeNchw(capture.recorder(), variant.dtype))
+            << capture.recorder().getRecordedLogsAsString();
+        ASSERT_GT(_workspaceSize, 0) << nativeNchwHint(capture.recorder(), variant.dtype);
         auto [serialized, serializationError] = graph->to_binary();
         ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
         const auto wrapper
@@ -560,6 +678,37 @@ protected:
         const auto served = graph->execute(_handle, buffers, workspace);
         EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
         ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
+    }
+
+    /// Whether the plan build @p recorder captured selected a native NCHW instance of @p dtype
+    /// (shippedNativeNchwKernelIds), which reads NCHW operands as they are and copies none
+    /// (everyNativeNchwInstanceMatchesCpuReference runs each of them).
+    bool selectedNativeNchw(const LogRecorderBase& recorder, DataType dtype) const
+    {
+        return shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype)
+                   .count(selectedKernel(recorder))
+               != 0;
+    }
+
+    /// A kernel_family pin that keeps @p variant's graph off the native NCHW instances (their
+    /// own family): implicit GEMM, or direct where no implicit-GEMM instance serves it. Its
+    /// plan reads NCHW operands through NHWC copies.
+    static KnobSetting copyFamilyKnob(const Variant& variant)
+    {
+        return kernelFamilyKnob(variant.implicitArms > 0 ? IMPLICIT_GEMM_FAMILY
+                                                         : DIRECT_DEPTHWISE_FAMILY);
+    }
+
+    /// Why selectedNativeNchw said no, for a workspace check that then fails: a selected
+    /// native instance missing from an empty or short id set reads as "no workspace".
+    std::string nativeNchwHint(const LogRecorderBase& recorder, DataType dtype) const
+    {
+        const auto& ids = shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype);
+        return "selected kernel '" + selectedKernel(recorder) + "' is not one of the "
+               + std::to_string(ids.size()) + " native NCHW " + conv_aot_common::dtypeToken(dtype)
+               + " ids of the " + _target.descriptorPrefix
+               + " bundle under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
+               + hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR") + "'\n";
     }
 
     /// A split-C instance on an NCHW Y: the fold of its fp32 partial sums, the cast and Y's
@@ -1248,6 +1397,76 @@ protected:
             << " shipped instance(s) never ran";
         std::cout << "[ conv fwd ] " << variant.name << ": " << pinned.size() << " of "
                   << shard.size() << " instances ran against the CPU reference\n";
+    }
+
+    /// Every native NCHW instance of @p dtype (single-launch and split-C) is pinned by its
+    /// knobs on NCHW graphs of its own geometry, X and Y NCHW with W stored KCYX and then
+    /// KYXC, until one serves it: the engine must select exactly that instance and its Y
+    /// must match the reference. Every native instance must serve at least once. A dtype
+    /// without native instances skips.
+    void everyNativeNchwInstanceMatchesCpuReference(DataType dtype)
+    {
+        const auto catalog = conv_aot_common::readShippedCatalog(_target.descriptorPrefix);
+        ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
+        const auto natives = conv_aot_common::nativeNchwKernels(catalog, dtype);
+        if(natives.empty())
+        {
+            GTEST_SKIP() << "no native NCHW instance of " << conv_aot_common::dtypeToken(dtype);
+        }
+
+        // Channel classes (C, K, groups) the native kernels specialise for: dense, grouped and
+        // depthwise, channel counts a multiple of the chunk, of 8 only or of neither, and deep
+        // ones for split-C; input widths a multiple of 8 or not (the forward kernels' W tail).
+        const std::vector<std::array<int64_t, 3>> channels{
+            {64, 64, 1},   {64, 40, 1},   {48, 36, 1},   {32, 24, 1},   {3, 16, 1},  {256, 64, 1},
+            {512, 64, 1},  {64, 256, 1},  {64, 64, 2},   {64, 64, 4},   {48, 48, 2}, {128, 128, 2},
+            {256, 256, 2}, {512, 512, 2}, {128, 128, 1}, {256, 256, 1}, {36, 64, 1}, {20, 64, 1},
+            {12, 32, 1},   {64, 64, 64},  {32, 32, 32}};
+        // The input extent whose output extent is @p out.
+        const auto extent
+            = [](int64_t out, int64_t filter, int64_t stride, int64_t pad, int64_t dilation) {
+                  return (out - 1) * stride + dilation * (filter - 1) + 1 - 2 * pad;
+              };
+        const ScopedPluginLogCapture capture(this);
+        std::shared_ptr<Graph> built;
+        const auto build
+            = [&](const conv_aot_common::CatalogKernel& kernel,
+                  const conv_aot_common::NativeNchwGraph& graph) -> std::optional<std::string> {
+            const ConvProblem problem{
+                2,
+                graph.c,
+                graph.k,
+                extent(12, kernel.filterH, kernel.strideH, kernel.padH, kernel.dilationH),
+                graph.width,
+                kernel.filterH,
+                kernel.filterW,
+                kernel.strideH,
+                kernel.strideW,
+                kernel.padH,
+                kernel.padW,
+                kernel.dilationH,
+                kernel.dilationW,
+                graph.groups};
+            if(problem.hi < 1
+               || problem.wi + 2 * problem.padW < problem.dilationW * (problem.x - 1) + 1)
+            {
+                return std::nullopt;
+            }
+            built = buildGraph(dtype, problem, graph.storage);
+            auto knobs = kernel.knobs;
+            knobs.push_back(disableBenchmarkingKnob());
+            return tryBuild(*built, knobs);
+        };
+        const auto run = [&](unsigned int seed) {
+            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*built, dtype, seed));
+        };
+        conv_aot_common::everyNativeNchwInstanceServes(
+            natives,
+            channels,
+            capture.recorder(),
+            "[ conv fwd ] " + conv_aot_common::dtypeToken(dtype) + ": ",
+            build,
+            run);
     }
 
     hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter _candidateLimit{

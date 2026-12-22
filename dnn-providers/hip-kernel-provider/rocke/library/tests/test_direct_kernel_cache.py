@@ -3446,11 +3446,11 @@ def test_native_nchw_grouped_selection(variant, stride):
             assert not served(problem, plain), (cpg, W)
 
 
-@pytest.mark.parametrize("arch", ["gfx942", "gfx1250", "gfx1201"])
-def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
-    # The native-NCHW families are gfx950 kernels; some of their binaries
-    # would validate elsewhere (32x32x8 c_mask rows, the depthwise VALU and
-    # patch kernels), but the cache builds none of them for another arch.
+@pytest.mark.parametrize("arch", ["gfx1250", "gfx1201"])
+def test_native_nchw_variants_cache_nothing_off_gfx950_gfx942(arch):
+    # The native-NCHW families are gfx950 / gfx942 kernels; some of their
+    # binaries would validate elsewhere (the depthwise VALU and patch kernels),
+    # but the cache builds none of them for another arch.
     from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
     from kernels.conv.direct_variants import variant_layout
 
@@ -3463,6 +3463,90 @@ def test_native_nchw_variants_cache_nothing_off_gfx950(arch):
                 variant,
                 caps,
             )
+
+
+def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
+    # gfx942 caches the forward / dgrad native-NCHW families: the gfx950 grid
+    # with each 16-bit atom at half its reduction depth (no 16x16x32 /
+    # 32x32x16 there) and persistent grids sized for 304 CUs; no wgrad.
+    from kernels.common.conv_direct_nchw_common import ARCH_XCD_CUS, nchw_arch_knobs
+    from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+
+    gfx950_cus = ARCH_XCD_CUS["gfx950"][1]
+
+    ported = {
+        "direct_nchw_fwd",
+        "direct_nchw_dgrad",
+        "direct_nchw_dgrad_fprop",
+        "direct_nchw_dw_fwd",
+        "direct_nchw_dw_dgrad",
+        "direct_nchw_patch_fwd",
+        "direct_nchw_patch_dgrad",
+    }
+    for variant, (_, caps_list) in DIRECT_NCHW_CAPABILITIES.items():
+        for caps in caps_list:
+            got = list(_knob_grid(variant, "gfx942", "fp16", caps))
+            if variant not in ported:
+                assert not got, (variant, caps)
+                continue
+            for knobs in got:
+                assert knobs.get("atom") not in ("16x16x32", "32x32x16"), knobs
+                if knobs.get("persist"):
+                    # 304 CUs unless the gfx950 row names a smaller grid.
+                    assert knobs["num_cus"] != gfx950_cus, knobs
+            want = {
+                json.dumps(nchw_arch_knobs(variant, k, "gfx942"), sort_keys=True)
+                for k in _knob_grid(variant, "gfx950", "fp16", caps)
+            }
+            assert {json.dumps(k, sort_keys=True) for k in got} == want
+    assert nchw_arch_knobs("direct_nchw_fwd", {}, "gfx942") == {"atom": "32x32x8"}
+    assert nchw_arch_knobs("direct_nchw_fwd", {"atom": "16x16x32"}, "gfx942") == {
+        "atom": "16x16x16"
+    }
+    assert nchw_arch_knobs("direct_nchw_dw_fwd", {"planes": 4}, "gfx942") == {
+        "planes": 4
+    }
+    xcds, cus = ARCH_XCD_CUS["gfx942"]
+    assert nchw_arch_knobs("direct_nchw_fwd", {"persist": 1}, "gfx942") == {
+        "atom": "32x32x8",
+        "persist": 1,
+        "num_cus": cus,
+    }
+    # A row naming its own grid size keeps it.
+    assert (
+        nchw_arch_knobs("direct_nchw_fwd", {"persist": 1, "num_cus": 64}, "gfx942")[
+            "num_cus"
+        ]
+        == 64
+    )
+    # A gfx950-sized persistent grid laid out for another XCD count than the
+    # arch's is refused, not kept at gfx950's CU count.
+    with pytest.raises(ValueError, match="XCDs"):
+        nchw_arch_knobs(
+            "direct_nchw_fwd", {"persist": 1, "num_xcds": xcds // 2}, "gfx942"
+        )
+
+
+def test_native_nchw_spec_defaults_are_the_common_constants():
+    # nchw_arch_knobs reads these constants for a row that leaves the field
+    # out: they must be the specs' own defaults, and gfx950's grid size.
+    from dataclasses import fields
+
+    from kernels.common import conv_direct_nchw_common as common
+    from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
+    from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+
+    fwd = {f.name: f.default for f in fields(DirectNchwFwdSpec)}
+    dgrad = {f.name: f.default for f in fields(DirectNchwDgradSpec)}
+    assert fwd["atom"] == dgrad["atom"] == common.NCHW_DEFAULT_ATOM
+    assert (fwd["num_xcds"], fwd["num_cus"]) == (
+        common.NCHW_DEFAULT_NUM_XCDS,
+        common.NCHW_DEFAULT_NUM_CUS,
+    )
+    assert common.ARCH_XCD_CUS["gfx950"] == (
+        common.NCHW_DEFAULT_NUM_XCDS,
+        common.NCHW_DEFAULT_NUM_CUS,
+    )
 
 
 _SWEEP_HELPER_CONSTRUCTORS = (

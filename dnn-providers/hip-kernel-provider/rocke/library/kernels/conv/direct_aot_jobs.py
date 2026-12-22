@@ -3461,6 +3461,18 @@ _NCHW_PATCH_VARIANTS = (
     DIRECT_NCHW_PATCH_DGRAD,
     DIRECT_NCHW_PATCH_WGRAD,
 )
+#: The native-NCHW families an arch of NCHW_ARCH_ATOMS caches: forward and
+#: dgrad. The wgrad families stay gfx950 only (direct_nchw_wgrad hard-codes
+#: gfx950's 16x16x32 atom; the others are not ported).
+_NCHW_ARCH_PORTED = (
+    DIRECT_NCHW_FWD,
+    DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
+    DIRECT_NCHW_DW_FWD,
+    DIRECT_NCHW_DW_DGRAD,
+    DIRECT_NCHW_PATCH_FWD,
+    DIRECT_NCHW_PATCH_DGRAD,
+)
 _PATCH_TILES = (
     dict(tm=2, tn=2, waves_m=2, waves_n=2),
     dict(tm=1, tn=1, waves_m=2, waves_n=2),
@@ -7462,9 +7474,24 @@ def _knob_grid_base(
                 carry=cy,
             )
     elif variant_layout(variant) == "NCHW" and arch != "gfx950":
-        # The native-NCHW families are gfx950 kernels: nothing is cached for
-        # another arch, even where a binary would validate there (the c_mask
-        # 32x32x8 rows, the depthwise VALU kernels, the patch family).
+        # The native-NCHW grids are tuned on gfx950. An arch of
+        # NCHW_ARCH_ATOMS (gfx942) takes the gfx950 forward / dgrad grid with
+        # its MFMA atoms and persistent-grid size (nchw_arch_knobs); the
+        # validator drops what does not fit there (LDS, missing atoms). The
+        # wgrad families stay gfx950 only.
+        from kernels.common.conv_direct_nchw_common import (
+            NCHW_ARCH_ATOMS,
+            nchw_arch_knobs,
+        )
+
+        if arch in NCHW_ARCH_ATOMS and variant in _NCHW_ARCH_PORTED:
+            seen = set()
+            for knobs in _knob_grid_base(variant, "gfx950", dtype, caps):
+                mapped = nchw_arch_knobs(variant, knobs, arch)
+                key = json.dumps(mapped, sort_keys=True)
+                if key not in seen:
+                    seen.add(key)
+                    yield mapped
         return
     elif variant == "direct_depthwise_wgrad_wmma":
         from rocke.core.arch import ArchTarget

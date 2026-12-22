@@ -54,6 +54,16 @@ constexpr PackSymbols GFX950_CONV_DGRAD_AOT{"hipkernel:Gfx950ConvDgradAot",
                                             "gfx950_conv_dgrad.w.uid",
                                             "gfx950_conv_dgrad.dx.uid"};
 /// The symbol gfx950_conv_dgrad_aot_nchw_split_c.udd.json names.
+/// gfx942's dgrad engine, which shares the native decoder.
+constexpr PackSymbols GFX942_CONV_DGRAD_AOT{"hipkernel:Gfx942ConvDgradAot",
+                                            "hipkernel.gfx942_conv_dgrad_aot.graph_match",
+                                            "",
+                                            "hipkernel.gfx942_conv_dgrad_aot.kernel_match",
+                                            "hipkernel.gfx942_conv_dgrad_aot.score",
+                                            "hipkernel.gfx942_conv_dgrad_aot.dispatch",
+                                            "gfx942_conv_dgrad.dy.uid",
+                                            "gfx942_conv_dgrad.w.uid",
+                                            "gfx942_conv_dgrad.dx.uid"};
 constexpr const char* SPLIT_C_DISPATCH = "hipkernel.gfx950_conv_dgrad_aot.nchw_split_c_dispatch";
 
 /// Reads the graph's KCYX filter (w_kcyx): f3x3 s2 p1, K % 32, Wo % 8.
@@ -132,8 +142,10 @@ const IKernelDispatchHandler<Handle>& splitCHandler()
 }
 
 /// @p shape as a graph whose dY, W, dX are NCHW (W KCYX) where @p layouts says so, NHWC
-/// elsewhere.
-GraphFixture fixtureOf(const DgradShape& shape, std::array<bool, 3> layouts = {true, true, true})
+/// elsewhere, on a device of @p arch.
+GraphFixture fixtureOf(const DgradShape& shape,
+                       std::array<bool, 3> layouts = {true, true, true},
+                       const std::string& arch = "gfx950")
 {
     auto spec = graphSpec(shape);
     for(size_t i = 0; i < layouts.size(); ++i)
@@ -144,7 +156,7 @@ GraphFixture fixtureOf(const DgradShape& shape, std::array<bool, 3> layouts = {t
             spec.tensors[i].strides = nchw(dims[0], dims[1], dims[2], dims[3]).strides;
         }
     }
-    return GraphFixture(buildGraph(spec), gfx950Properties());
+    return GraphFixture(buildGraph(spec), gfx950Properties(arch));
 }
 
 /// 2 x 64 x 32x32 dX, 64 dY channels, f3x3 s2 p1 (dY 16x16): the KCYX and CYXK
@@ -202,7 +214,9 @@ TEST(TestGfx950ConvDgradAotNativeNchw, NhwcAndMixedLayoutGraphsAreRefused)
     }
 }
 
-// A label built for another architecture is refused although every other field agrees.
+// A label built for another architecture is refused although every other field agrees, and
+// gfx942's engine (which shares the decoder) refuses a gfx950 native label but admits its
+// own gfx942 one.
 TEST(TestGfx950ConvDgradAotNativeNchw, RefusesALabelOfAnotherArchitecture)
 {
     const std::string archive = "test_gfx950_conv_dgrad_native_arch.kpack";
@@ -213,6 +227,12 @@ TEST(TestGfx950ConvDgradAotNativeNchw, RefusesALabelOfAnotherArchitecture)
     gfx942Label.replace(gfx942Label.find("gfx950"), 6, "gfx942");
     EXPECT_FALSE(matchesKernel(
         GFX950_CONV_DGRAD_AOT, fixture.context(), nativeKernel(gfx942Label, archive)));
+
+    const auto gfx942 = fixtureOf(denseShape(), {true, true, true}, "gfx942");
+    EXPECT_FALSE(
+        matchesKernel(GFX942_CONV_DGRAD_AOT, gfx942.context(), nativeKernel(KCYX, archive)));
+    EXPECT_TRUE(
+        matchesKernel(GFX942_CONV_DGRAD_AOT, gfx942.context(), nativeKernel(gfx942Label, archive)));
 }
 
 // The single-launch handler's workspace: none for a kernel reading the graph's KCYX filter;

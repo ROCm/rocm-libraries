@@ -19,7 +19,6 @@
 
 #include <gtest/gtest.h>
 
-#include "IntegrationGpuConvDgradAot.hpp"
 #include "IntegrationGpuConvFwdAot.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::integration
@@ -427,7 +426,7 @@ TEST_F(IntegrationGpuGfx950ConvFwdAotNchw, AFullWindowConvRunsAsAOneByOneConv)
 // shippedCatalog reads only the <prefix>_<dtype>_*.kdp.json shards, so the suites above
 // never load the native catalogs (<prefix>_nchw_native[_tag][_split_c]_<dtype>.kdp.json),
 // and their NCHW graphs never select a native kernel. This suite reads the whole bundle
-// (conv_dgrad_aot_test::readShippedCatalog: the same KMD/UED knob encoding), pins each
+// (conv_aot_common::readShippedCatalog: the same KMD/UED knob encoding), pins each
 // native kernel of the dtype on every graph below whose baked geometry it has (every
 // operand NCHW), and runs each plan the engine builds: it must select the pinned kernel
 // and match the CPU reference with Y poisoned. That runs the engine's native launch path
@@ -502,7 +501,7 @@ float absoluteTolerance(const ConvProblem& p)
 /// padding, stride and dilation; 0 channel counts are runtime). Kernels that differ only
 /// in baked geometry share every knob, so pinning one on a graph it cannot serve would
 /// select its sibling.
-bool bakesGeometryOf(const conv_dgrad_aot_test::CatalogKernel& kernel, const ConvProblem& p)
+bool bakesGeometryOf(const conv_aot_common::CatalogKernel& kernel, const ConvProblem& p)
 {
     const auto cpg = p.c / p.groups;
     const auto kpg = p.k / p.groups;
@@ -523,63 +522,11 @@ protected:
     }
 
     /// The whole shipped bundle, native catalogs included, read once.
-    static const conv_dgrad_aot_test::DgradCatalog& bundle()
+    static const conv_aot_common::ShippedCatalog& bundle()
     {
         static const auto s_catalog
-            = conv_dgrad_aot_test::readShippedCatalog(GFX950_TARGET.descriptorPrefix);
+            = conv_aot_common::readShippedCatalog(GFX950_TARGET.descriptorPrefix);
         return s_catalog;
-    }
-
-    /// Builds @p graph's plan for this engine with @p knobs; the error text of the first
-    /// failing stage, empty on success (then _workspaceSize is the plan's).
-    std::string tryBuild(Graph& graph, const std::vector<KnobSetting>& knobs)
-    {
-        auto result = graph.build_operation_graph(_handle);
-        if(result.code != ErrorCode::OK)
-        {
-            return "build_operation_graph: " + result.err_msg;
-        }
-        std::vector<int64_t> engineIds;
-        result = graph.get_ranked_engine_ids(engineIds);
-        if(result.code != ErrorCode::OK)
-        {
-            return "get_ranked_engine_ids: " + result.err_msg;
-        }
-        if(std::find(engineIds.begin(), engineIds.end(), engineId()) == engineIds.end())
-        {
-            return std::string("the plugin did not offer ") + engineName();
-        }
-        // Hard selection: a preferred-engine hint can fall back silently to another
-        // provider.
-        result = graph.create_execution_plan_ext(engineId(), knobs);
-        if(result.code != ErrorCode::OK)
-        {
-            return "create_execution_plan_ext: " + result.err_msg;
-        }
-        result = graph.check_support();
-        if(result.code != ErrorCode::OK)
-        {
-            return "check_support: " + result.err_msg;
-        }
-        result = graph.build_plans();
-        if(result.code != ErrorCode::OK)
-        {
-            return "build_plans: " + result.err_msg;
-        }
-        int64_t selected = 0;
-        result = graph.get_execution_plan_engine_id(selected);
-        if(result.code != ErrorCode::OK || selected != engineId())
-        {
-            return std::string("the plan's engine is not ") + engineName();
-        }
-        int64_t workspaceSize = -1;
-        result = graph.get_workspace_size(workspaceSize);
-        if(result.code != ErrorCode::OK || workspaceSize < 0)
-        {
-            return "get_workspace_size: " + result.err_msg;
-        }
-        _workspaceSize = workspaceSize;
-        return {};
     }
 };
 
@@ -600,8 +547,8 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative,
     std::string pinned;
     for(const auto& kernel : catalog.kernels)
     {
-        if(kernel.dtype != conv_dgrad_aot_test::dtypeToken(variant.dtype)
-           || kernel.family != conv_dgrad_aot_test::HELPER_FAMILY || kernel.variant != "none"
+        if(kernel.dtype != conv_aot_common::dtypeToken(variant.dtype)
+           || kernel.family != conv_aot_common::HELPER_FAMILY || kernel.variant != "none"
            || kernel.name.find("_nchw_native_") == std::string::npos
            || !bakesGeometryOf(kernel, problem))
         {
@@ -611,8 +558,8 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative,
         graph = buildGraph(variant.dtype, problem, {true, true, true});
         auto knobs = kernel.knobs;
         knobs.push_back(disableBenchmarkingKnob());
-        if(tryBuild(*graph, knobs).empty()
-           && conv_dgrad_aot_test::selectedKernel(recorder) == kernel.id && _workspaceSize > 0)
+        if(tryBuild(*graph, knobs).empty() && conv_aot_common::selectedKernel(recorder) == kernel.id
+           && _workspaceSize > 0)
         {
             pinned = kernel.name;
             break;
@@ -659,11 +606,11 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
     const auto& variant = GetParam();
     const auto& catalog = bundle();
     ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
-    const auto dtype = conv_dgrad_aot_test::dtypeToken(variant.dtype);
-    std::vector<const conv_dgrad_aot_test::CatalogKernel*> natives;
+    const auto dtype = conv_aot_common::dtypeToken(variant.dtype);
+    std::vector<const conv_aot_common::CatalogKernel*> natives;
     for(const auto& kernel : catalog.kernels)
     {
-        if(kernel.dtype == dtype && kernel.family == conv_dgrad_aot_test::HELPER_FAMILY
+        if(kernel.dtype == dtype && kernel.family == conv_aot_common::HELPER_FAMILY
            && kernel.variant == "none" && kernel.name.find("_nchw_native_") != std::string::npos)
         {
             natives.push_back(&kernel);
@@ -695,14 +642,14 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuRe
             const auto error = tryBuild(*graph, knobs);
             if(!error.empty())
             {
-                EXPECT_TRUE(conv_dgrad_aot_test::knobsUnsatisfiable(error, recorder))
+                EXPECT_TRUE(conv_aot_common::knobsUnsatisfiable(error, recorder))
                     << error << "\n"
                     << recorder.getRecordedLogsAsString();
                 continue;
             }
-            if(conv_dgrad_aot_test::selectedKernel(recorder) != kernel->id)
+            if(conv_aot_common::selectedKernel(recorder) != kernel->id)
             {
-                ADD_FAILURE() << "pinned, but '" << conv_dgrad_aot_test::selectedKernel(recorder)
+                ADD_FAILURE() << "pinned, but '" << conv_aot_common::selectedKernel(recorder)
                               << "' selected: " << recorder.getRecordedLogsAsString();
                 continue;
             }
@@ -756,7 +703,7 @@ constexpr std::array<std::pair<int64_t, int64_t>, 5> PACK_GRAPH_RUNGS{
 /// its filter, stride, padding and dilation (a runtime 0 filter is 3x3 p1, a runtime stride
 /// or dilation 1), the rung's channels each side (grouped 4 ways at baked per-group
 /// channels, depthwise at 1/1), on a batch of 2 at the rung's extent.
-ConvProblem packGraphOf(const conv_dgrad_aot_test::CatalogKernel& kernel, size_t rung)
+ConvProblem packGraphOf(const conv_aot_common::CatalogKernel& kernel, size_t rung)
 {
     const auto [channels, extent] = PACK_GRAPH_RUNGS.at(rung);
     const auto or1 = [](int64_t baked) { return baked > 0 ? baked : int64_t{1}; };
@@ -825,13 +772,13 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
     const auto& variant = GetParam();
     const auto& catalog = bundle();
     ASSERT_FALSE(catalog.kernels.empty()) << "the shipped forward bundle was not found";
-    const auto dtype = conv_dgrad_aot_test::dtypeToken(variant.dtype);
-    std::vector<const conv_dgrad_aot_test::CatalogKernel*> pending;
+    const auto dtype = conv_aot_common::dtypeToken(variant.dtype);
+    std::vector<const conv_aot_common::CatalogKernel*> pending;
     std::set<std::string> packs;
     std::set<std::string> shapes;
     // A multi-launch family: its kernel_family and named launches, and the operand layout
     // it ran with.
-    const auto familyKey = [](const conv_dgrad_aot_test::CatalogKernel& kernel, bool nchw) {
+    const auto familyKey = [](const conv_aot_common::CatalogKernel& kernel, bool nchw) {
         return std::to_string(kernel.family) + " " + kernel.launches
                + (nchw ? " on NCHW" : " on NHWC");
     };
@@ -840,8 +787,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
     {
         // The NCHW prep, tail and transpose packs (direct_variant nchw_transpose) are the
         // helpers other plans launch, not plans of their own.
-        if(kernel.pack && kernel.dtype == dtype
-           && kernel.family != conv_dgrad_aot_test::HELPER_FAMILY
+        if(kernel.pack && kernel.dtype == dtype && kernel.family != conv_aot_common::HELPER_FAMILY
            && kernel.variant != "nchw_transpose")
         {
             pending.push_back(&kernel);
@@ -868,7 +814,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
     unsigned int seed = 801;
     for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
     {
-        std::set<const conv_dgrad_aot_test::CatalogKernel*> served;
+        std::set<const conv_aot_common::CatalogKernel*> served;
         for(const auto* kernel : pending)
         {
             const auto problem = packGraphOf(*kernel, rung);
@@ -896,7 +842,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
                 const auto error = tryBuild(*graph, knobs);
                 if(!error.empty())
                 {
-                    EXPECT_TRUE(conv_dgrad_aot_test::knobsUnsatisfiable(error, recorder))
+                    EXPECT_TRUE(conv_aot_common::knobsUnsatisfiable(error, recorder))
                         << error << "\n"
                         << recorder.getRecordedLogsAsString();
                     continue;
@@ -904,7 +850,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
                 served.insert(kernel);
                 // Kernels that differ only in what no knob names share every knob; the
                 // engine may serve the pin with a sibling.
-                const auto* selected = catalog.find(conv_dgrad_aot_test::selectedKernel(recorder));
+                const auto* selected = catalog.find(conv_aot_common::selectedKernel(recorder));
                 const auto sameKnobs = [&] {
                     return std::equal(selected->knobs.begin(),
                                       selected->knobs.end(),
@@ -917,8 +863,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
                 };
                 if(selected == nullptr || !sameKnobs())
                 {
-                    ADD_FAILURE() << "pinned, but '"
-                                  << conv_dgrad_aot_test::selectedKernel(recorder)
+                    ADD_FAILURE() << "pinned, but '" << conv_aot_common::selectedKernel(recorder)
                                   << "' selected: " << recorder.getRecordedLogsAsString();
                     break;
                 }

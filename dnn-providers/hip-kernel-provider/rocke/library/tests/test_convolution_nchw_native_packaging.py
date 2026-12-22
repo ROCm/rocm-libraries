@@ -9,12 +9,31 @@ label. Host-only (no build)."""
 
 from __future__ import annotations
 
+import importlib
+import re
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
 from builders.common import convolution_nchw_native as cn
 from kernels.conv import direct_aot_jobs as daj
+
+#: The Python / C++ byte-identity emitters of the native-NCHW families an arch
+#: other than gfx950 caches (``_NCHW_ARCH_PORTED`` in direct_aot_jobs.py).
+_PARITY = Path(__file__).resolve().parent / "parity"
+_NATIVE_PARITY_EMITTERS = (
+    "conv_direct_nchw_fwd_emit",
+    "conv_direct_nchw_dgrad_emit",
+    "conv_direct_nchw_dw_emit",
+    "conv_direct_nchw_patch_emit",
+)
+
+#: The C++ side of the native-NCHW packs (hip-kernel-provider's ingestor engine).
+_PACKS = (
+    Path(__file__).resolve().parents[3] / "src/engines/kernel_ingestor_engine/packs"
+)
 
 
 def _first_label(variant: str) -> str:
@@ -82,7 +101,8 @@ def test_label_refused_when_the_spec_does_not_validate(fwd, monkeypatch):
 @pytest.mark.parametrize(
     "fields, arch, reason",
     [
-        ({}, "gfx942", "native-NCHW instances are packaged for gfx950"),
+        ({}, "gfx1250", "native-NCHW instances are packaged for"),
+        ({}, "gfx942", "arch 'gfx950' is not 'gfx942'"),
         (dict(layout="NHWC"), "gfx950", "layout 'NHWC' / kernel_family 2 is not"),
         (dict(kernel_family=1), "gfx950", "layout 'NCHW' / kernel_family 1 is not"),
         (dict(dtype="bf16"), "gfx950", "dtype 'bf16' / wave size 64 disagree"),
@@ -154,3 +174,62 @@ def test_a_split_c_instance_packages_its_reduction(variant):
     reduce = cn.split_reduce_identity(spec)
     assert reduce.algorithm == "direct_split_reduce"
     assert reduce.dtype_a == spec.identity().dtype_a
+
+
+def test_the_cpp_decoders_serve_the_packaged_archs():
+    """conv_nchw_native::ARCHES (ConvNchwNativeGeometry.hpp) lists the archs of
+    ARCHES in the same order: an arch packaged here but missing there ships packs
+    its decoders refuse."""
+    geometry = _PACKS / "ConvNchwNativeGeometry.hpp"
+    if not geometry.is_file():
+        pytest.skip(
+            "hip-kernel-provider's ingestor engine sources are not beside rocKE"
+        )
+    targets = dict(
+        re.findall(
+            r'inline constexpr Target (\w+)\{"(\w+)"',
+            (_PACKS / "ConvAotGeometryCommon.hpp").read_text(),
+        )
+    )
+    match = re.search(
+        r"std::array<std::string_view,\s*\d+>\s*ARCHES\{([^}]*)\}", geometry.read_text()
+    )
+    assert match, "no ARCHES array in ConvNchwNativeGeometry.hpp"
+    names = re.findall(r"conv_aot::(\w+)\.arch", match.group(1))
+    assert names, match.group(1)
+    assert tuple(targets[name] for name in names) == cn.ARCHES
+
+
+@pytest.mark.parametrize("arch", cn.ARCHES)
+def test_every_packaged_arch_caches_native_nchw_grids(arch):
+    """ARCHES is spelled out, not derived from the atom remap table: each arch
+    it packages must still have forward and dgrad native-NCHW grids cached by
+    rocKE's direct grid, or its bundle would ship no native instance."""
+    for variant in ("direct_nchw_fwd", "direct_nchw_dgrad"):
+        _, rows = daj.DIRECT_NCHW_CAPABILITIES[variant]
+        assert any(
+            True for caps in rows for _ in daj._knob_grid(variant, arch, "fp16", caps)
+        ), (arch, variant)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="gfx942 native-NCHW parity / byte-identity configs follow with the "
+    "rocKE C++ mirror of the gfx942 grid (deferred from the gfx942 native-NCHW "
+    "catalog PR; due before rocke-conv-engines-staging lands on develop). "
+    "Drop this mark when they land.",
+)
+@pytest.mark.parametrize("emitter", _NATIVE_PARITY_EMITTERS)
+def test_the_native_nchw_parity_configs_cover_every_packaged_arch(emitter):
+    """Every arch ARCHES packages has byte-identity configs in each native-NCHW
+    parity emitter: today they build gfx950 specs only, so the gfx942 rows rocKE
+    caches are compared against the C++ mirror nowhere. Kept as a strict xfail
+    so the gap shows in every run, and an XPASS once it is closed."""
+    if str(_PARITY) not in sys.path:
+        sys.path.insert(0, str(_PARITY))
+    module = importlib.import_module(emitter)
+    archs = {module._spec(i)[1] for i in range(len(module._CONFIGS))}
+    assert archs, emitter
+    missing = [arch for arch in cn.ARCHES if arch not in archs]
+    assert not missing, f"{emitter}: no parity config for {', '.join(missing)}"

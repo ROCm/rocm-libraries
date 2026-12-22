@@ -84,7 +84,7 @@ _NATIVE_NCHW_PACKS = {
         for dtype in ("bf16", "fp16")
     ],
     "seed": [],
-    "gfx942": [],
+    "gfx942": ["fp16", "split_c_fp16"],
 }
 #: Per bundle, whether its engine ships a trained ranker: its UED binds the model after
 #: the native scorer and its heuristics/ (DVC-tracked as heuristics.dvc) sits beside
