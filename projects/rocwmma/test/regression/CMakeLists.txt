@@ -135,6 +135,8 @@ if(REGRESSION_TEST_SOURCES)
   file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "add_test(\"regression_tests\" \"../../${EXE_NAME}\")\n")
   file(APPEND "${INSTALL_REGRESSION_TEST_FILE}" "set_tests_properties(\"regression_tests\" PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device\")\n")
 
+    # Installed tests run in their CTest file's directory; keep their headers relocatable.
+    file(RELATIVE_PATH TEST_INCLUDE_DIR "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
     foreach(TEST_FILE IN ITEMS "${INSTALL_TEST_FILE}" "${INSTALL_SMOKE_TEST_FILE}" "${INSTALL_REGRESSION_TEST_FILE}")
         if("${TEST_FILE}" STREQUAL "${INSTALL_TEST_FILE}")
             set(TEST_EXE "../${EXE_NAME}")
@@ -145,6 +147,7 @@ if(REGRESSION_TEST_SOURCES)
         file(APPEND "${TEST_FILE}" "set_tests_properties(regression_gfx1251_wmma PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device;requires gfx1251\")\n")
         get_filename_component(TEST_BIN_DIR "${TEST_EXE}" DIRECTORY)
         file(APPEND "${TEST_FILE}" "add_test(regression_half_conversions \"${TEST_BIN_DIR}/rocwmma_half_conversion_tests\")\n")
+        file(APPEND "${TEST_FILE}" "set_tests_properties(regression_half_conversions PROPERTIES ENVIRONMENT \"ROCWMMA_INCLUDE_PATH=${TEST_BIN_DIR}/${TEST_INCLUDE_DIR}\")\n")
     endforeach()
 
     message(STATUS "Regression tests: Enabled (${TEST_TARGET})")

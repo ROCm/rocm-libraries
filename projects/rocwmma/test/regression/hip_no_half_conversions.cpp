@@ -31,8 +31,12 @@
 #include <hip/hip_runtime.h>
 #include <hip/hiprtc.h>
 
+#include <algorithm>
+#include <cctype>
 #include <memory>
+#include <string>
 
+#include "hip_device.hpp"
 #include "reg_common.hpp"
 
 #if !defined(__HIP_NO_HALF_CONVERSIONS__) || !defined(__HIP_NO_HALF_OPERATORS__)
@@ -41,6 +45,30 @@
 
 namespace
 {
+    bool isSupportedDevice(std::string archName, int waveSize)
+    {
+        if(waveSize != 32 && waveSize != 64)
+            return false;
+
+        // HIP may append features such as :sramecc+:xnack- to the target ID.
+        archName = archName.substr(0, archName.find(':'));
+        std::transform(archName.begin(), archName.end(), archName.begin(), [](unsigned char c) {
+            return std::toupper(c);
+        });
+
+        // Reuse the test framework's support list without its static GPU guard.
+#define ROCWMMA_HALF_TEST_ARCH_NAME(ARCH, UNUSED) #ARCH,
+        static constexpr char const* supportedArchs[]
+            = {ROCWMMA_FOR_EACH_TEST_ARCH(ROCWMMA_HALF_TEST_ARCH_NAME, )};
+#undef ROCWMMA_HALF_TEST_ARCH_NAME
+        for(auto const* supportedArch : supportedArchs)
+        {
+            if(archName == supportedArch)
+                return true;
+        }
+        return false;
+    }
+
     template <typename T, unsigned Rank>
     __host__ __device__ bool scalarConstructorWorks(T value)
     {
@@ -166,6 +194,18 @@ TEST(HipNoHalfConversions, HostScalarConstructors)
     EXPECT_TRUE(scalarConstructorsWork());
 }
 
+TEST(HipNoHalfConversions, DeviceSupport)
+{
+    for(auto const* arch : {"gfx908", "gfx90a", "gfx942", "gfx950", "gfx942:sramecc+:xnack-"})
+        EXPECT_TRUE(isSupportedDevice(arch, 64)) << arch;
+    for(auto const* arch : {"gfx1100", "gfx1151", "gfx1170", "gfx1201", "gfx1251", "GFX1201"})
+        EXPECT_TRUE(isSupportedDevice(arch, 32)) << arch;
+    for(auto const* arch : {"", "gfx900", "gfx906", "gfx906:xnack-", "gfx1030", "gfx9420"})
+        EXPECT_FALSE(isSupportedDevice(arch, 64)) << arch;
+    EXPECT_FALSE(isSupportedDevice("gfx942", 16));
+    EXPECT_FALSE(isSupportedDevice("gfx1201", 128));
+}
+
 TEST(HipNoHalfConversions, DeviceConstructorsAndMma)
 {
     int  count  = 0;
@@ -178,9 +218,8 @@ TEST(HipNoHalfConversions, DeviceConstructorsAndMma)
     hipDeviceProp_t props{};
     ASSERT_EQ(hipGetDevice(&device), hipSuccess);
     ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
-    if((props.major != 9 && props.major != 11 && props.major != 12)
-       || (props.warpSize != 32 && props.warpSize != 64))
-        GTEST_SKIP() << "unsupported host device";
+    if(!isSupportedDevice(props.gcnArchName, props.warpSize))
+        GTEST_SKIP() << "unsupported host device: " << props.gcnArchName;
 
     checkHalfMma<rocwmma::float16_t>(props.warpSize);
     checkHalfMma<rocwmma::hfloat16_t>(props.warpSize);
