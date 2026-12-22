@@ -24,11 +24,16 @@ rewrites stable:
 from __future__ import annotations
 
 import collections
-import hashlib
 import json
 import re
 import sys
 from pathlib import Path
+
+_GENERATOR_ROOT = Path(__file__).resolve().parent.parent
+if str(_GENERATOR_ROOT) not in sys.path:
+    sys.path.insert(0, str(_GENERATOR_ROOT))
+
+from codegen.prior_ids import dvc_dir_md5 as dir_md5  # noqa: E402
 
 #: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
 DEFAULT_ROCKE_ROOT = (
@@ -240,21 +245,6 @@ def check_unambiguous(entries, others, ued: dict) -> None:
             f"knob tuples still collide after the ordinal ({len(clash)} tuple(s), "
             "within this run or with another pack of the bundle)"
         )
-
-
-def dir_md5(folder: Path) -> str:
-    """The md5 DVC records for a directory output (``<md5>.dir`` in its ``.dvc`` file): the
-    md5 of the sorted ``{md5, relpath}`` manifest of its files."""
-    entries = [
-        {
-            "md5": hashlib.md5(f.read_bytes()).hexdigest(),  # noqa: S324 - DVC's hash
-            "relpath": f.relative_to(folder).as_posix(),
-        }
-        for f in folder.rglob("*")
-        if f.is_file()
-    ]
-    entries.sort(key=lambda e: e["relpath"])
-    return hashlib.md5(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
 def check_dvc_outputs(bundle: Path) -> None:

@@ -12,7 +12,7 @@ import uuid
 import pytest
 
 from codegen.generator import resolve_ids
-from codegen.prior_ids import dvc_mismatches, unfetched_dvc
+from codegen.prior_ids import dvc_dir_md5, dvc_mismatches, unfetched_dvc
 from tests.helpers import home_and_satellite
 
 
@@ -318,6 +318,14 @@ class TestDvcMismatches:
     def test_matching_directory_is_not_stale(self, tmp_path):
         self._tracked_directory(tmp_path)
         assert dvc_mismatches(tmp_path) == []
+
+    def test_directory_md5_reads_crlf_text_as_lf(self, tmp_path):
+        tree = self._tracked_directory(tmp_path)
+        recorded = dvc_dir_md5(tree)
+        (tree / "a.txt").write_bytes(b"alpha\r\n")
+        assert dvc_dir_md5(tree) == recorded
+        (tree / "a.txt").write_bytes(b"alpha\r\n\0")  # binary: hashed as it is
+        assert dvc_dir_md5(tree) != recorded
 
     def test_modified_file_in_a_tracked_directory_is_stale(self, tmp_path):
         tree = self._tracked_directory(tmp_path)
