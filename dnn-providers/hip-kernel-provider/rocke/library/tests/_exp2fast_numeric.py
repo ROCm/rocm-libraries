@@ -15,8 +15,8 @@ import ctypes
 import dataclasses
 
 import kernels.common.attention_unified as au
-import ml_dtypes
 import numpy as np
+from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.compare import assert_within_tolerance
 
 from ._attention_paged_cases import case_reference, make_inputs, run_case
@@ -221,7 +221,9 @@ def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
 
 
 def _bf16(values):
-    return np.asarray(values, np.float32).astype(ml_dtypes.bfloat16).astype(np.float32)
+    """``values`` rounded to the nearest bf16 (ties to even), as float32."""
+    source = np.asarray(values, np.float32)
+    return bf16_to_f32(f32_to_bf16(source)).reshape(source.shape)
 
 
 def large_v_inputs(scenario, v_big, site):
