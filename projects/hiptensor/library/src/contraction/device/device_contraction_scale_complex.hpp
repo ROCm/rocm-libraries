@@ -43,6 +43,7 @@ namespace ck
             using hiptensor::elementsFromLengths;
             using hiptensor::makeStridedLayoutMap;
             using hiptensor::packedStridesFor;
+            using hiptensor::splitComplex;
             using hiptensor::StridedLayoutMap;
 
             using Bilinear        = ck::tensor_operation::element_wise::Bilinear;
@@ -309,45 +310,8 @@ namespace ck
                     using ScaleDecompArgument    = typename ScaleDecompOp::Argument;
                     using BilinearDecompArgument = typename BilinearDecompOp::Argument;
 
-                    Argument(Argument&& other)
-                        : mScaleArgs(
-                            {std::move(other.mScaleArgs[0]), std::move(other.mScaleArgs[1])})
-                        , mBilinearArgs({std::move(other.mBilinearArgs[0]),
-                                         std::move(other.mBilinearArgs[1])})
-                        , mA_real(std::move(other.mA_real))
-                        , mA_imag(std::move(other.mA_imag))
-                        , mB_real(std::move(other.mB_real))
-                        , mB_imag(std::move(other.mB_imag))
-                        , mE_real(std::move(other.mE_real))
-                        , mE_imag(std::move(other.mE_imag))
-                        , element_op(other.element_op)
-                        , mE_grid(other.mE_grid)
-                        , elementsE(other.elementsE)
-                        , mE_map(other.mE_map)
-                    {
-                    }
-
-                    Argument& operator=(Argument&& other)
-                    {
-                        if(this != &other)
-                        {
-                            mScaleArgs[0]    = std::move(other.mScaleArgs[0]);
-                            mScaleArgs[1]    = std::move(other.mScaleArgs[1]);
-                            mBilinearArgs[0] = std::move(other.mBilinearArgs[0]);
-                            mBilinearArgs[1] = std::move(other.mBilinearArgs[1]);
-                            mA_real          = std::move(other.mA_real);
-                            mA_imag          = std::move(other.mA_imag);
-                            mB_real          = std::move(other.mB_real);
-                            mB_imag          = std::move(other.mB_imag);
-                            mE_real          = std::move(other.mE_real);
-                            mE_imag          = std::move(other.mE_imag);
-                            element_op       = other.element_op;
-                            mE_grid          = other.mE_grid;
-                            elementsE        = other.elementsE;
-                            mE_map           = other.mE_map;
-                        }
-                        return *this;
-                    }
+                    Argument(Argument&& other)            = default;
+                    Argument& operator=(Argument&& other) = default;
 
                     Argument(const void*                                         p_a_grid,
                              const void*                                         p_b_grid,
@@ -393,44 +357,20 @@ namespace ck
                         mE_grid = p_e_grid;
                         mE_map  = makeStridedLayoutMap<NumDimM + NumDimN>(
                             e_ms_ns_lengths, packed_e_strides, e_ms_ns_strides);
-                        auto blockDim = dim3(1024);
-
-                        auto decompGrid = [blockDim]<int32_t Rank>(
-                                              auto&                         out_r,
-                                              auto&                         out_i,
-                                              auto const*                   input_grid,
-                                              uint32_t                      elementCount,
-                                              StridedLayoutMap<Rank> const& map) {
-                            using DecompT = typename std::decay_t<decltype(out_r)>::element_type;
-                            static_assert(std::is_same_v<
-                                              DecompT,
-                                              typename std::decay_t<decltype(out_i)>::element_type>,
-                                          "r and i buffers must be same type");
-
-                            if(input_grid != nullptr && elementCount > 0)
-                            {
-                                out_r = std::move(allocDevice<DecompT>(elementCount));
-                                out_i = std::move(allocDevice<DecompT>(elementCount));
-
-                                auto gridDim = dim3(ceilDiv(elementCount, blockDim.x));
-                                hiptensor::unpack<<<gridDim, blockDim, 0>>>(
-                                    input_grid, out_r.get(), out_i.get(), map, elementCount);
-                            }
-                        };
 
                         // Decompose the incoming data from AOS->SOA
-                        decompGrid(mA_real,
-                                   mA_imag,
-                                   (const ComplexA*)p_a_grid,
-                                   elementsA,
-                                   makeStridedLayoutMap<NumDimM + NumDimK>(
-                                       a_ms_ks_lengths, a_ms_ks_strides, packed_a_strides));
-                        decompGrid(mB_real,
-                                   mB_imag,
-                                   (const ComplexB*)p_b_grid,
-                                   elementsB,
-                                   makeStridedLayoutMap<NumDimN + NumDimK>(
-                                       b_ns_ks_lengths, b_ns_ks_strides, packed_b_strides));
+                        splitComplex(mA_real,
+                                     mA_imag,
+                                     (const ComplexA*)p_a_grid,
+                                     elementsA,
+                                     makeStridedLayoutMap<NumDimM + NumDimK>(
+                                         a_ms_ks_lengths, a_ms_ks_strides, packed_a_strides));
+                        splitComplex(mB_real,
+                                     mB_imag,
+                                     (const ComplexB*)p_b_grid,
+                                     elementsB,
+                                     makeStridedLayoutMap<NumDimN + NumDimK>(
+                                         b_ns_ks_lengths, b_ns_ks_strides, packed_b_strides));
 
                         // E is fully overwritten by the decomposed contractions: allocate only.
                         if(p_e_grid != nullptr && elementsE > 0)

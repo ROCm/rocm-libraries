@@ -264,8 +264,22 @@ INSTANTIATE_TEST_SUITE_P(ContractionPaddedStrides,
 // Complex contractions D[m,n] = alpha * sum_k A[m,k] * B[k,n] (+ beta * C[m,n]), all of
 // rank 2. They decompose every tensor into packed real and imaginary buffers, so non-packed
 // strides must be honored when splitting the inputs and when writing D back.
+//
+// The complex tests skip only a device without complex support (HIPTENSOR_STATUS_ARCH_MISMATCH):
+// a device that runs complex contractions must plan every layout, so a layout for which no
+// kernel remains fails instead of being skipped.
 namespace
 {
+    // HIPTENSOR_ALGO_DEFAULT times every candidate kernel; HIPTENSOR_ALGO_ACTOR_CRITIC picks one
+    // tuned kernel, which must accept the packed strides of the decomposed tensors.
+    constexpr hiptensorAlgo_t cComplexAlgos[]
+        = {HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_ALGO_ACTOR_CRITIC};
+
+    std::string complexAlgoName(hiptensorAlgo_t algo)
+    {
+        return algo == HIPTENSOR_ALGO_ACTOR_CRITIC ? "ActorCritic" : "Default";
+    }
+
     constexpr int64_t cM = 12;
     constexpr int64_t cN = 10;
     constexpr int64_t cK = 8;
@@ -311,12 +325,14 @@ struct ComplexPaddedStridesCase
     ComplexLayout       layout;
     hiptensorDataType_t dataType;
     bool                bilinear;
+    hiptensorAlgo_t     algo;
 };
 
 void PrintTo(ComplexPaddedStridesCase const& tc, std::ostream* os)
 {
     *os << (tc.dataType == HIPTENSOR_C_32F ? "C32F " : "C64F ")
-        << (tc.bilinear ? "bilinear " : "scale ") << tc.layout.name;
+        << (tc.bilinear ? "bilinear " : "scale ") << tc.layout.name << " "
+        << complexAlgoName(tc.algo);
 }
 
 namespace
@@ -412,7 +428,7 @@ namespace
         }};
 
         auto status = hiptensorCreate(&handle);
-        if(isSkipStatus(status))
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "device not supported";
         }
@@ -452,14 +468,13 @@ namespace
                                             descD,
                                             modeD,
                                             computeType);
-        if(isSkipStatus(status))
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "contraction not supported on this device";
         }
         ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
 
-        ASSERT_EQ(hiptensorCreatePlanPreference(
-                      handle, &pref, HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_JIT_MODE_NONE),
+        ASSERT_EQ(hiptensorCreatePlanPreference(handle, &pref, tc.algo, HIPTENSOR_JIT_MODE_NONE),
                   HIPTENSOR_STATUS_SUCCESS);
 
         uint64_t wsSize = 0;
@@ -469,7 +484,7 @@ namespace
 
         // Times every candidate kernel on scratch buffers sized for the padded tensors.
         status = hiptensorCreatePlan(handle, &plan, opDesc, pref, wsSize);
-        if(isSkipStatus(status))
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "no contraction kernel for this problem on this device";
         }
@@ -594,7 +609,10 @@ namespace
                 {
                     if(bilinear || !layout.cOnly)
                     {
-                        cases.push_back({layout, dataType, bilinear});
+                        for(auto algo : cComplexAlgos)
+                        {
+                            cases.push_back({layout, dataType, bilinear, algo});
+                        }
                     }
                 }
             }
@@ -610,7 +628,8 @@ INSTANTIATE_TEST_SUITE_P(ComplexContractionPaddedStrides,
                              return std::string(info.param.dataType == HIPTENSOR_C_32F ? "C32F_"
                                                                                        : "C64F_")
                                     + (info.param.bilinear ? "Bilinear_" : "Scale_")
-                                    + info.param.layout.name;
+                                    + info.param.layout.name + "_"
+                                    + complexAlgoName(info.param.algo);
                          });
 
 // Complex trinary contractions E[m,n] = alpha * sum_{k,l} A[m,k] * B[k,l] * C[l,n]
@@ -660,12 +679,13 @@ struct ComplexTrinaryPaddedStridesCase
     ComplexTrinaryLayout layout;
     hiptensorDataType_t  dataType;
     bool                 hasD;
+    hiptensorAlgo_t      algo;
 };
 
 void PrintTo(ComplexTrinaryPaddedStridesCase const& tc, std::ostream* os)
 {
     *os << (tc.dataType == HIPTENSOR_C_32F ? "C32F " : "C64F ") << (tc.hasD ? "with D " : "no D ")
-        << tc.layout.name;
+        << tc.layout.name << " " << complexAlgoName(tc.algo);
 }
 
 namespace
@@ -765,7 +785,7 @@ namespace
         }};
 
         auto status = hiptensorCreate(&handle);
-        if(isSkipStatus(status))
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "device not supported";
         }
@@ -812,14 +832,13 @@ namespace
                                                    descE,
                                                    modeE,
                                                    computeType);
-        if(isSkipStatus(status))
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "contraction not supported on this device";
         }
         ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
 
-        ASSERT_EQ(hiptensorCreatePlanPreference(
-                      handle, &pref, HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_JIT_MODE_NONE),
+        ASSERT_EQ(hiptensorCreatePlanPreference(handle, &pref, tc.algo, HIPTENSOR_JIT_MODE_NONE),
                   HIPTENSOR_STATUS_SUCCESS);
 
         uint64_t wsSize = 0;
@@ -828,7 +847,7 @@ namespace
                   HIPTENSOR_STATUS_SUCCESS);
 
         status = hiptensorCreatePlan(handle, &plan, opDesc, pref, wsSize);
-        if(isSkipStatus(status))
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
         {
             GTEST_SKIP() << "no contraction kernel for this problem on this device";
         }
@@ -957,7 +976,10 @@ namespace
                 {
                     if(hasD || !layout.dOnly)
                     {
-                        cases.push_back({layout, dataType, hasD});
+                        for(auto algo : cComplexAlgos)
+                        {
+                            cases.push_back({layout, dataType, hasD, algo});
+                        }
                     }
                 }
             }
@@ -972,6 +994,6 @@ INSTANTIATE_TEST_SUITE_P(ComplexTrinaryContractionPaddedStrides,
                          [](::testing::TestParamInfo<ComplexTrinaryPaddedStridesCase> const& info) {
                              return std::string(info.param.dataType == HIPTENSOR_C_32F ? "C32F_"
                                                                                        : "C64F_")
-                                    + (info.param.hasD ? "WithD_" : "NoD_")
-                                    + info.param.layout.name;
+                                    + (info.param.hasD ? "WithD_" : "NoD_") + info.param.layout.name
+                                    + "_" + complexAlgoName(info.param.algo);
                          });
