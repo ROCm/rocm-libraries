@@ -180,7 +180,9 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
         or identity.cpg
         or identity.kpg
     ):
-        return "recipe pw runs a 1x1 stride-1 unpadded kernel of runtime channels"
+        return (
+            f"recipe {recipe} runs a 1x1 stride-1 unpadded kernel of runtime channels"
+        )
     if identity.arch != arch:
         return f"arch {identity.arch!r} is not {arch!r}"
     if identity.algorithm not in NATIVE_ALGORITHMS.get(identity.direction, ()):

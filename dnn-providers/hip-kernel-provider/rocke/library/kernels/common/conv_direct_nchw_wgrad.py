@@ -230,7 +230,8 @@ class DirectNchwWgradSpec(WideHalo):
     # ring of :mod:`kernels.common.conv_direct_wgrad_tiled` with NCHW
     # operands (:mod:`kernels.common.conv_direct_nchw_wgrad_pp`). ``tile_m`` /
     # ``tile_c`` / ``waves_m`` / ``waves_c`` as above, ``tile_w`` the strip
-    # (32), ``tile_h`` the input rows per segment (0: picked at run time);
+    # (32, or 64 with the dY rows kept in LDS), ``tile_h`` the input rows per
+    # segment (0: picked at run time);
     # ``pp_depth`` rows in flight, ``pp_pong`` the two-half ping-pong. The
     # knobs it does not read stay at their defaults (``PP_IGNORED_KNOBS``).
     pp: bool = False

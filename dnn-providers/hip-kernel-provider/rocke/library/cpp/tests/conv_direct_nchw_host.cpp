@@ -28,6 +28,7 @@
 #include "rocke/instance_conv_direct_nchw_fwd.h"
 #include "rocke/instance_conv_direct_nchw_patch.h"
 #include "rocke/instance_conv_direct_nchw_wgrad.h"
+#include "rocke/instance_conv_nchw_phase.h"
 #include "rocke/instance_conv_nchw_stem_wgrad.h"
 
 #define ERR_CAP 1024
@@ -47,6 +48,12 @@ static_assert(sizeof(rocke_direct_nchw_dw_fwd_spec_t) == 104
               "a native-NCHW depthwise spec changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_patch_spec_t) == 104 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_patch_spec_t changed size: bump ROCKE_ABI_VERSION");
+static_assert(sizeof(rocke_nchw_subsample_spec_t) == 16 && sizeof(rocke_nchw_scatter_spec_t) == 16
+                  && ROCKE_ABI_VERSION >= 37,
+              "a native-NCHW phase helper spec changed size: bump ROCKE_ABI_VERSION");
+static_assert(sizeof(rocke_nchw_stem_phase_split_spec_t) == 24
+                  && sizeof(rocke_nchw_stem_gather_spec_t) == 24 && ROCKE_ABI_VERSION >= 37,
+              "a native-NCHW stem helper spec changed size: bump ROCKE_ABI_VERSION");
 /* v35 appended w_kcyx / dot2 / mfma into tail padding, which sizeof cannot see. */
 static_assert(offsetof(rocke_direct_nchw_fwd_spec_t, w_kcyx) == 178
                   && offsetof(rocke_direct_nchw_dgrad_spec_t, w_kcyx) == 121
@@ -1020,9 +1027,9 @@ static void check_name(const char* what, rocke_status_t st, const char* got, con
     }
 }
 
-/* The row-pipelined (pp) wgrad mode and the polyphase stem helpers: names and
- * refusals as Python's kernel_name / is_valid_direct_nchw_wgrad_spec give
- * them. */
+/* The row-pipelined (pp) wgrad mode and the polyphase stem and phase helpers:
+ * names and refusals as Python's kernel_name / is_valid_direct_nchw_wgrad_spec
+ * give them. */
 static void test_pp_and_stem(void)
 {
     char why[ERR_CAP];
@@ -1055,6 +1062,27 @@ static void test_pp_and_stem(void)
                      "pp: C must be even (packed 16-bit dW atomics)");
     }
     {
+        /* Two-stage adds one f32 per tap, unpaired: odd C is served. */
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.problem.cpg = 63;
+        s.two_stage = true;
+        s.tile_m = 32;
+        s.waves_m = 1;
+        check_reason("pp two_stage odd C",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    {
+        rocke_direct_nchw_wgrad_spec_t s = pp;
+        s.pp_depth = 9;
+        s.pp_pong = false;
+        check_reason("pp",
+                     rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "pp_depth must be <= 8");
+    }
+    {
         rocke_direct_nchw_wgrad_spec_t s = pp;
         s.tile_h = 4;
         check_reason("pp",
@@ -1082,6 +1110,30 @@ static void test_pp_and_stem(void)
                    rocke_nchw_stem_phase_split_kernel_name(&s, name, sizeof name),
                    name,
                    "conv_nchw_stem_phase_split_f4_bf16");
+    }
+    {
+        rocke_nchw_subsample_spec_t s = rocke_nchw_subsample_spec_default();
+        check_name("subsample",
+                   rocke_nchw_subsample_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_subsample2");
+        s.dtype = "bf16";
+        check_name("subsample",
+                   rocke_nchw_subsample_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_subsample2_bf16");
+    }
+    {
+        rocke_nchw_scatter_spec_t s = rocke_nchw_scatter_spec_default();
+        check_name("scatter",
+                   rocke_nchw_scatter_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_scatter2");
+        s.dtype = "bf16";
+        check_name("scatter",
+                   rocke_nchw_scatter_kernel_name(&s, name, sizeof name),
+                   name,
+                   "conv_nchw_scatter2_bf16");
     }
     {
         rocke_nchw_stem_gather_spec_t s = rocke_nchw_stem_gather_spec_default();

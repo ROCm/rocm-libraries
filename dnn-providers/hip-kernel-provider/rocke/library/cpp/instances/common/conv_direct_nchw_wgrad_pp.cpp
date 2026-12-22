@@ -38,6 +38,8 @@ namespace
 
 constexpr int kAtom = 16;
 constexpr int kVec = 8; /* 16-bit elements per 16-byte chunk */
+/* PP_MAX_DEPTH: the largest pp_depth (rows in flight). */
+constexpr int kPpMaxDepth = 8;
 constexpr int kWave = 64;
 constexpr int kXcds = 8;
 constexpr int kAk = 32; /* MFMA reduction depth */
@@ -218,6 +220,12 @@ bool validate(const rocke_direct_nchw_wgrad_spec_t* s, char* reason, size_t reas
         rocke_spec_set_reason(reason, reason_cap, "pp_depth must be >= 1");
         return false;
     }
+    if(s->pp_depth > kPpMaxDepth)
+    {
+        /* Before unroll(): its lcm of the ring depths grows with the depth. */
+        rocke_spec_set_reasonf(reason, reason_cap, "pp_depth must be <= %d", kPpMaxDepth);
+        return false;
+    }
     if(s->pp_pong && n_waves(s) % 2 != 0)
     {
         rocke_spec_set_reason(reason, reason_cap, "pp_pong needs an even wave count");
@@ -243,8 +251,9 @@ bool validate(const rocke_direct_nchw_wgrad_spec_t* s, char* reason, size_t reas
         return false;
     }
     long long total_c = rocke_direct_conv_problem_total_c(p);
-    if(total_c % 2 != 0)
+    if(total_c % 2 != 0 && !s->two_stage)
     {
+        /* Two-stage adds one f32 per tap, unpaired (channel edges are masked). */
         rocke_spec_set_reason(reason, reason_cap, "pp: C must be even (packed 16-bit dW atomics)");
         return false;
     }
@@ -426,24 +435,21 @@ struct SegLanes
 
 /* issue_row: DMA row t (ring position pos) into X slot pos % NB, dY slot
  * pos % NBY. */
-void issue_row(Ctx& c, int pos, V t, V h0, V h_end, const SegLanes& lo, V t_end)
+void issue_row(Ctx& c, int pos, V t, V h0, V h_end, const SegLanes& lo)
 {
     const Em& e = c.e;
     int xb = pos % c.NB, yb = pos % c.NBY;
     V hi_1 = e.subi(t, c.T_PRO);
     V hi = e.add(h0, hi_1);
     V ho = e.addi(hi, c.PAD);
-    V live = e.lt(t, t_end);
     V dy_1 = e.ge(ho, c.c0);
     V dy_2 = e.lt(ho, c.Ho);
-    V dy_3 = e.land(dy_1, dy_2);
-    V dy_ok = e.land(live, dy_3);
+    V dy_ok = e.land(dy_1, dy_2);
     V x_1 = e.gei(t, c.T_PRO);
     V x_2 = e.ge(hi, c.c0);
     V x_3 = e.lt(hi, h_end);
     V x_4 = e.land(x_2, x_3);
-    V x_5 = e.land(x_1, x_4);
-    V x_ok = e.land(live, x_5);
+    V x_ok = e.land(x_1, x_4);
     V dy_row = e.mul(ho, c.Wo);
     V x_row = e.mul(hi, c.W);
     for(size_t i = 0; i < lo.dy.size(); ++i)
@@ -894,8 +900,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
     auto segment = [&](std::vector<V> accs, V n0, V q, V h0, V h_end) {
         V q0 = e.muli(q, STRIP);
         SegLanes lane_offs = seg_lane_offsets(n0, q0);
-        V t_end = c.ci(1LL << 30);
-        auto issue = [&](int buf, V t) { issue_row(c, buf, t, h0, h_end, lane_offs, t_end); };
+        auto issue = [&](int buf, V t) { issue_row(c, buf, t, h0, h_end, lane_offs); };
         for(int t = 0; t < c.D; ++t)
         {
             issue(t, c.ci(t));
@@ -988,10 +993,16 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
     /* ---- epilogue: packed 16-bit atomics into KCYX dW ----------------------- */
     /* Lane: k = lane_hi*4 + slot (+ atoms), c = lane % 16 (+ atoms); the run of
      * nine taps starts at (k*C + c)*9, whose parity is c's (C even): even c
-     * adds pairs (0,1)..(6,7),(8,-), odd c (-,0),(1,2)..(7,8). */
+     * adds pairs (0,1)..(6,7),(8,-), odd c (-,0),(1,2)..(7,8). Two-stage: one
+     * f32 atomic per tap into the fp32 workspace, so none of the pairing (nor
+     * the 16-bit values) is built. */
     const int T = c.KH * c.KW;
-    V z2 = rocke_b_zero_vec(b, io, 2);
-    V zero16 = rocke_b_vec_extract(b, z2, 0);
+    V zero16 = NULL;
+    if(!TS)
+    {
+        V z2 = rocke_b_zero_vec(b, io, 2);
+        zero16 = rocke_b_vec_extract(b, z2, 0);
+    }
     auto trunc = [&](V v) {
         return c.bf16 ? rocke_b_trunc_f32_to_bf16(b, v) : rocke_b_trunc_f32_to_f16(b, v);
     };
@@ -1013,8 +1024,12 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
             V cc_k = c.ci(ni * kAtom);
             V cc_2 = e.add(cc_k, lane_lo);
             V cc = e.add(cc_1, cc_2);
-            V od_1 = e.land(cc, c1);
-            V odd = rocke_b_cmp_ne(b, od_1, c0);
+            V odd = NULL;
+            if(!TS)
+            {
+                V od_1 = e.land(cc, c1);
+                odd = rocke_b_cmp_ne(b, od_1, c0);
+            }
             V c_ok = e.lt(cc, C);
             for(int mi = 0; mi < c.WK16; ++mi)
             {
@@ -1029,7 +1044,7 @@ rocke_kernel_def_t* build(rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_s
                     V f_2 = e.add(f_1, cc);
                     V flat0 = e.muli(f_2, T);
                     std::vector<V> vals;
-                    for(int t = 0; t < T; ++t)
+                    for(int t = 0; t < (TS ? 0 : T); ++t)
                     {
                         V x = rocke_b_vec_extract(
                             b, accs[c.acc_index(t / c.KW, t % c.KW, mi, ni)], slot);

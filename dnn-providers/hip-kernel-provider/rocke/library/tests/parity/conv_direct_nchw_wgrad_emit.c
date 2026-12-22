@@ -773,6 +773,58 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->tile_h = 0;
         spec->mfma_order = "ks";
         break;
+    case 96: /* fp16 3x3 s1 p1, pp depth 1 (one row in flight, ping-pong: a 3-row unroll). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->pp_depth = 1;
+        break;
+    case 97: /* bf16 3x3 s1 p1, pp with 4 channel atoms per wave (tile_c = waves_c * 64). */
+        spec->problem = make_problem(3, 3, 1, 1, "bf16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_m = 32;
+        spec->waves_m = 2;
+        spec->tile_c = 64;
+        spec->waves_c = 1;
+        spec->pp_pong = false;
+        break;
+    case 98: /* fp16 3x3 s1 p1, pp with 4 output-channel atoms per wave (tile_m = waves_m * 64). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_m = 64;
+        spec->waves_m = 1;
+        spec->tile_c = 32;
+        break;
+    case 99: /* fp16 3x3 s1 p1 C248 K248 W64: two_stage + lds epilogue + c_tail + waves_t 3. */
+        spec->problem = make_problem_full(1, 64, 64, 1, 248, 248, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->tile_m = 32;
+        spec->tile_c = 32;
+        spec->tile_h = 8;
+        spec->tile_w = 16;
+        spec->waves_m = 1;
+        spec->waves_c = 1;
+        spec->waves_t = 3;
+        spec->c_tail = true;
+        spec->two_stage = true;
+        break;
+    case 100: /* fp16 3x3 s1 p1 C67: pp + two_stage on an odd channel count (f32 atomics,
+               * unpaired; the 16-bit pp refuses it). */
+        spec->problem = make_problem_full(2, 32, 32, 1, 67, 64, 3, 3, 1, 1, "fp16", 1, 1, -1);
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->tile_m = 32;
+        spec->waves_m = 1;
+        spec->two_stage = true;
+        break;
+    case 101: /* rejected by both engines: pp_depth 9 (bounded before the unroll's lcm). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->pp_depth = 9;
+        spec->pp_pong = false;
+        break;
     default:
         return -1;
     }

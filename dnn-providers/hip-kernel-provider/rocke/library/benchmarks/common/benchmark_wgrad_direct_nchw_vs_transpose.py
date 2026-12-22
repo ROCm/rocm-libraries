@@ -257,10 +257,11 @@ def dnat_splits(spec) -> list:
     if not out:
         cands = [d for d in _SPLITS if d <= spec.n_tiles]
         out = [max(cands)] if base_wg * max(cands) < 128 else [min(cands)]
-    if getattr(spec, "pp", False):
+    if getattr(spec, "pp", False) and not getattr(spec, "two_stage", False):
         # Every block of a channel tile adds one 16-bit partial per dW
         # element: past 128 partials the rounding of the running 16-bit sum
-        # leaves the verify tolerance (measured at 256).
+        # leaves the verify tolerance (measured at 256). A two-stage binary
+        # adds fp32 partials, rounded to 16 bits once.
         out = [d for d in out if d <= _PP_MAX_SPLIT] or [
             min(_PP_MAX_SPLIT, max(d for d in _SPLITS if d <= spec.n_tiles))
         ]

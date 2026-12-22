@@ -130,6 +130,8 @@ _PP_REFUSALS = [
         "pp: tile_c must be waves * 16 * (1, 2 or 4)",
     ),
     ("pp_depth", _pp_spec(pp_depth=0), "pp_depth must be >= 1"),
+    # Bounded before pp_unroll (an lcm of the ring depths) is computed.
+    ("pp_depth max", _pp_spec(pp_depth=9, pp_pong=False), "pp_depth must be <= 8"),
     (
         "pong waves",
         _pp_spec(waves_m=1, waves_c=1, tile_m=32, tile_c=32),
@@ -195,6 +197,16 @@ def test_the_pp_baselines_validate():
         spec.validate()
 
 
+def test_a_two_stage_pp_takes_an_odd_channel_count():
+    """Two-stage pp adds one f32 per tap (no packed pair), the channel edge
+    masked: odd C is served there and refused only for the 16-bit atomics."""
+    odd = _pp_problem(cpg=67)
+    _pp_spec(odd, two_stage=True).validate()
+    with pytest.raises(ValueError, match="^pp: C must be even"):
+        _pp_spec(odd).validate()
+    assert _pp_spec(pp_depth=8, pp_pong=False).validate() is None
+
+
 def test_every_ignored_knob_has_a_refusal_case():
     cases = {name for name, _, _ in _PP_REFUSALS}
     assert {f"ignored {k}" for k in PP_IGNORED_KNOBS} <= cases
@@ -252,7 +264,6 @@ def test_the_signature_is_the_built_kernels(dtype, knobs):
         build_direct_conv_nchw_wgrad,
         direct_nchw_wgrad_signature,
     )
-    from rocke.runtime.launcher import _kernel_signature
 
     knobs = dict(knobs)
     groups = knobs.pop("groups", 1)
@@ -262,11 +273,10 @@ def test_the_signature_is_the_built_kernels(dtype, knobs):
     spec = DirectNchwWgradSpec(problem=problem, **knobs)
     spec.validate()
 
-    def normal(sig):
-        return [(a["name"], a["type"].replace(" ", "")) for a in sig]
-
-    want = normal(_kernel_signature(build_direct_conv_nchw_wgrad(spec)))
-    assert normal(direct_nchw_wgrad_signature(spec)) == want
+    kernel = build_direct_conv_nchw_wgrad(spec)
+    want = [(p.name, p.type.name.replace(" ", "")) for p in kernel.params]
+    got = direct_nchw_wgrad_signature(spec)
+    assert [(a["name"], a["type"].replace(" ", "")) for a in got] == want
     io = "bf16" if dtype == "bf16" else "f16"
     assert dict(want)["dW"] == f"ptr<{'f32' if spec.two_stage else io},global>"
 
@@ -377,7 +387,7 @@ _PW_LABEL = (
     "wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=32-"
     "tile_h=8-tile_m=64-tile_w=16-two_stage=true-waves_c=1-wave64-gfx950-llvm24"
 )
-_PW_REASON = "recipe pw runs a 1x1 stride-1 unpadded kernel of runtime channels"
+_PW_REASON = "recipe {} runs a 1x1 stride-1 unpadded kernel of runtime channels"
 
 
 @pytest.mark.parametrize("recipe", ["pw", "pwf"])
@@ -405,7 +415,8 @@ def test_the_pw_baselines_are_packageable(recipe):
 )
 def test_pw_label_refusal(recipe, edit):
     identity = replace(cn.KernelIdentity.from_label(_PW_LABEL), **edit)
-    assert cn.nchw_native_label_reason(f"{recipe}:{identity.label()}") == _PW_REASON
+    reason = cn.nchw_native_label_reason(f"{recipe}:{identity.label()}")
+    assert reason == _PW_REASON.format(recipe)
 
 
 @pytest.mark.parametrize("recipe", ["pw", "pwf", "stem"])
@@ -415,3 +426,54 @@ def test_a_recipe_refuses_another_algorithm(recipe):
     assert why == "recipe %s runs direct_nchw_wgrad, not direct_nchw_dw_wgrad" % (
         recipe
     )
+
+
+# ---------------------------------------------------------------------------
+# stem: label gate (_stem_label_reason, stem_main_spec)
+# ---------------------------------------------------------------------------
+
+#: A shipped stem: phase kernel (the IngestorGenerator wgrad label fixture): the
+#: 2x2 / pad 1 phase filter of the 3x3 stride-2 stem.
+_STEM_LABEL = (
+    "wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-"
+    "epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-"
+    "waves_t=2-wave64-gfx950-llvm24"
+)
+_STEM_REASON = (
+    "recipe stem runs a T x T stride-1 phase kernel padded T // 2 of runtime channels"
+)
+
+
+def test_the_stem_baseline_is_packageable():
+    identity = cn.KernelIdentity.from_label(_STEM_LABEL)
+    assert cn.nchw_native_label_reason(f"stem:{_STEM_LABEL}") is None
+    assert cn.stem_geometry(identity) == (3, 1)
+    spec, why = cn.stem_main_spec(identity)
+    assert why == "ok" and spec.problem.KH == spec.problem.KW == 2
+    assert spec.problem.total_c == 12  # 4 phases x the probe's 3 channels
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(dict(filter_w=3, pad_w=1), id="non_square"),
+        pytest.param(dict(pad_h=0, pad_w=0), id="pad_not_half"),
+        pytest.param(dict(pad_w=0), id="pad_w"),
+        pytest.param(dict(stride_h=2, stride_w=2), id="stride"),
+        pytest.param(dict(dilation_h=2, dilation_w=2), id="dilation"),
+        pytest.param(dict(filter_h=1, filter_w=1, pad_h=0, pad_w=0), id="t_below_2"),
+        pytest.param(dict(cpg=3), id="cpg"),
+        pytest.param(dict(kpg=16), id="kpg"),
+    ],
+)
+def test_stem_label_refusal(edit):
+    identity = replace(cn.KernelIdentity.from_label(_STEM_LABEL), **edit)
+    assert cn.nchw_native_label_reason(f"stem:{identity.label()}") == _STEM_REASON
+
+
+def test_a_stem_label_no_probe_accepts_is_refused():
+    """A phase kernel of the right shape whose knobs no stem probe validates."""
+    label = _STEM_LABEL.replace("waves_t=2", "waves_t=3")  # 3 does not divide 4 taps
+    why = cn.nchw_native_label_reason(f"stem:{label}")
+    assert why is not None and why.startswith("spec does not validate on a stem probe")
+    assert cn.stem_main_spec(cn.KernelIdentity.from_label(label))[0] is None

@@ -40,7 +40,9 @@ kernel then picks, from the runtime shape and ``split``, the row blocking
 whose round count times segment length is smallest (a one-round grid when
 there are enough segments). Partials meet in the caller-zeroed 16-bit KCYX
 dW through packed atomics (the family's numerics), each lane adding its own
-nine-tap runs with the pairing picked by the parity of ``c``.
+nine-tap runs with the pairing picked by the parity of ``c``; with
+``two_stage`` they meet in the caller-zeroed fp32 KCYX workspace instead, one
+f32 atomic per tap (so C may be odd), and a cast launch writes dW.
 """
 
 from __future__ import annotations
@@ -53,6 +55,8 @@ from rocke.helpers.spec import ceil_div
 
 _ATOM = 16
 _VEC = 8  # 16-bit elements per 16-byte chunk
+#: Largest ``pp_depth`` (rows in flight); deeper rings outgrow LDS anyway.
+PP_MAX_DEPTH = 8
 _WAVE = 64
 _XCDS = 8
 _AK = 32  # MFMA reduction depth
@@ -172,6 +176,9 @@ def pp_validate(spec) -> None:
             raise ValueError(f"pp: {n} must be waves * 16 * (1, 2 or 4)")
     if spec.pp_depth < 1:
         raise ValueError("pp_depth must be >= 1")
+    if spec.pp_depth > PP_MAX_DEPTH:
+        # Before pp_unroll: its lcm of the ring depths grows with the depth.
+        raise ValueError(f"pp_depth must be <= {PP_MAX_DEPTH}")
     if spec.pp_pong and pp_n_waves(spec) % 2:
         raise ValueError("pp_pong needs an even wave count")
     if spec.pp_pong and spec.waves_c % 2:
@@ -182,7 +189,8 @@ def pp_validate(spec) -> None:
     u = pp_unroll(spec)
     if spec.tile_h < 0 or spec.tile_h % u:
         raise ValueError(f"pp: tile_h must be 0 or a multiple of {u}")
-    if p.total_c % 2:
+    if p.total_c % 2 and not spec.two_stage:
+        # Two-stage adds one f32 per tap, unpaired (channel edges are masked).
         raise ValueError("pp: C must be even (packed 16-bit dW atomics)")
     big = max(2 * p.N * p.total_c * p.H * p.W, 2 * p.N * p.total_k * p.Ho * p.Wo)
     if big + 64 >= (1 << 31) - 1:
@@ -353,20 +361,16 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
             )
         return dy, xs
 
-    def issue_row(pos: int, t: Value, h0: Value, h_end: Value, lane_offs, t_end):
+    def issue_row(pos: int, t: Value, h0: Value, h_end: Value, lane_offs):
         """DMA row ``t`` (ring position ``pos``) into X slot pos % NB, dY
         slot pos % NBY."""
         xb, yb = pos % NB, pos % NBY
         dy_offs, x_offs = lane_offs
         hi = b.add(h0, b.sub(t, ci(T_PRO)))
         ho = b.add(hi, ci(PAD))
-        live = b.cmp_lt(t, t_end)
-        dy_ok = b.land(live, b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, Ho)))
+        dy_ok = b.land(b.cmp_ge(ho, c0), b.cmp_lt(ho, Ho))
         x_ok = b.land(
-            live,
-            b.land(
-                b.cmp_ge(t, ci(T_PRO)), b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, h_end))
-            ),
+            b.cmp_ge(t, ci(T_PRO)), b.land(b.cmp_ge(hi, c0), b.cmp_lt(hi, h_end))
         )
         dy_row = b.mul(ho, Wo)
         x_row = b.mul(hi, W)
@@ -527,10 +531,9 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
 
     def segment(accs, n0, q, h0, h_end):
         lane_offs = seg_lane_offsets(n0, b.mul(q, ci(STRIP)))
-        t_end = ci(1 << 30)
 
         def issue(buf, t):
-            issue_row(buf, t, h0, h_end, lane_offs, t_end)
+            issue_row(buf, t, h0, h_end, lane_offs)
 
         for t in range(D):
             issue(t, ci(t))
@@ -587,9 +590,11 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     # ---- epilogue: packed 16-bit atomics into KCYX dW -------------------------
     # Lane: k = lane_hi*4 + slot (+ atoms), c = lane % 16 (+ atoms); the run of
     # nine taps starts at (k*C + c)*9, whose parity is c's (C even): even c
-    # adds pairs (0,1)..(6,7),(8,-), odd c (-,0),(1,2)..(7,8).
+    # adds pairs (0,1)..(6,7),(8,-), odd c (-,0),(1,2)..(7,8). Two-stage: one
+    # f32 atomic per tap into the fp32 workspace, so none of the pairing (nor
+    # the 16-bit values) is built.
     T = KH * KW
-    zero16 = b.vec_extract(b.zero_vec(io, 2), 0)
+    zero16 = None if TS else b.vec_extract(b.zero_vec(io, 2), 0)
 
     def _trunc(v: Value) -> Value:
         return b.trunc_f32_to_bf16(v) if p.dtype == "bf16" else b.trunc_f32_to_f16(v)
@@ -603,7 +608,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
     with b.scf_if(b.cmp_lt(z, total_segs)):
         for ni in range(WC16):
             c = b.add(b.add(c_blk0, c_wave0), b.add(ci(ni * _ATOM), lane_lo))
-            odd = b.cmp_ne(b.land(c, c1), c0)
+            odd = None if TS else b.cmp_ne(b.land(c, c1), c0)
             c_ok = b.cmp_lt(c, C)
             for mi in range(WK16):
                 for slot in range(4):
@@ -618,7 +623,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
                                 accs[acc_index(t // KW, t % KW, mi, ni)], slot
                             )
                         )
-                        for t in range(T)
+                        for t in range(0 if TS else T)
                     ]
 
                     def _v(t: int) -> Value:
@@ -647,6 +652,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
 
 __all__ = [
     "PP_IGNORED_KNOBS",
+    "PP_MAX_DEPTH",
     "build_direct_conv_nchw_wgrad_pp",
     "pp_lds_bytes",
     "pp_n_tiles_hw",
