@@ -3203,9 +3203,10 @@ _GFX942_2D_EXP2_FAST_WAVES_PER_EU = 2
 # group sizes (query heads per KV head) they are on at; ``None`` is every group
 # size. A body is keyed as ``_gfx942_2d_body`` resolves it. Each entry is a body an
 # on-silicon A/B on gfx942 put ahead as a whole cohort at the block size named
-# here, with no shape behind; ``exp2_fast_2d_ab.py analyze`` prints the entries
-# from the sweep. Bodies that were measured and did not qualify, and bodies that
-# were not measured, are absent and stay on the guarded exponential.
+# here, with no shape behind; ``benchmarks/gfx942/attention/prefill/exp2_fast_2d_ab.py
+# analyze`` prints the entries from the sweep. Bodies that were measured and did not
+# qualify, and bodies that were not measured, are absent and stay on the guarded
+# exponential.
 _GFX942_2D_EXP2_FAST_BODIES = {
     # bf16, head size 128: narrow register-P bodies.
     ("bf16", 128, 16, 2, 64, 16, True, False, False, ""): None,

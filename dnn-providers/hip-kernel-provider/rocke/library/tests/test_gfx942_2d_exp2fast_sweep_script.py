@@ -12,30 +12,22 @@ compile) so that cannot go unnoticed.
 
 from __future__ import annotations
 
-import importlib.util
+import importlib
 import json
-from pathlib import Path
 
 import kernels.common.attention_unified as au
 import pytest
 
-_SCRIPT = (
-    Path(__file__).resolve().parents[1]
-    / "builders"
-    / "gfx942"
-    / "attention"
-    / "prefill"
-    / "exp2_fast_2d_ab.py"
-)
 _ARCH = "gfx942"
 
 
 @pytest.fixture(scope="module")
 def sweep():
-    spec = importlib.util.spec_from_file_location("exp2_fast_2d_ab", _SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    # A measurement harness: it lives in ``benchmarks`` and is imported like the other
+    # benchmark modules.
+    return importlib.import_module(
+        "benchmarks.gfx942.attention.prefill.exp2_fast_2d_ab"
+    )
 
 
 @pytest.fixture(autouse=True)

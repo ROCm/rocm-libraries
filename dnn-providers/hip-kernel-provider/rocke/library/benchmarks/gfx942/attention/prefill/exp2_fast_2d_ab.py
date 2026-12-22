@@ -42,7 +42,9 @@ group sizes it was measured at.
 ``export`` records the compiler and reuses a cached code object only when it was built
 by the same compiler from the same emitted IR; ``run`` refuses code objects exported
 by another compiler, and ``analyze`` refuses attempts that mix compilers. The
-statistics are the ones of ``benchmarks/common/attention_ab_stats.py``.
+statistics are the ones of ``benchmarks.common.attention_ab_stats``. The script imports
+``benchmarks`` and ``tests`` (the library's test helpers), so run it from the source
+tree with the library installed editable.
 
 The table was decided over three shape lists. ``base`` is the candidate list thinned
 to at most eight shapes per body, ``extra`` adds shapes for the thinly covered
@@ -89,47 +91,54 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
-import importlib.util
 import json
 import math
 import os
 import random
 import re
+import shutil
 import subprocess
-import sys
 import time
 import zlib
 from itertools import accumulate
 from pathlib import Path
 
+# The dense A/B driver reads the same module, so the two share one home for the
+# medians, percentiles, paired ratios and the compiler check.
+from benchmarks.common import attention_ab_stats as STATS
+
 ARCH = "gfx942"
-LIBRARY = Path(__file__).resolve().parents[4]
-BENCH = LIBRARY / "benchmarks" / "gfx942" / "attention"
+# The shape lists of the in-tree gfx942 prefill benchmarks sit beside this script.
+HERE = Path(__file__).resolve().parent
 KNOB = "use_exp2_fast"
 NUM_CUS_EXPECTED = 304
-ROCM_PATH = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
 # Bootstrap resamples: per shape (its paired rounds) and per body (its shapes).
 SHAPE_BOOT = 2000
 BODY_BOOT = 10000
 
 
-def _load_stats():
-    """The A/B statistics of this tree (``benchmarks/common/attention_ab_stats.py``),
-    loaded by path: the dense A/B driver reads the same module, so the two share one
-    home for the medians, percentiles, paired ratios and the compiler check."""
-    name = "attention_ab_stats"
-    mod = sys.modules.get(name)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(
-            name, LIBRARY / "benchmarks" / "common" / "attention_ab_stats.py"
-        )
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[name] = mod
-        spec.loader.exec_module(mod)
-    return mod
+def _llvm_tool(name):
+    """An LLVM tool of the sweep's toolchain: on ``PATH``, else in ``$ROCM_PATH/llvm/bin``
+    when ``ROCM_PATH`` is set, else in ``llvm/bin`` beside the loaded COMGR library
+    (the CI toolchain keeps its tools there). No install location is assumed."""
+    found = shutil.which(name)
+    if found:
+        return found
+    roots = []
+    if os.environ.get("ROCM_PATH"):
+        roots.append(Path(os.environ["ROCM_PATH"]) / "llvm" / "bin")
+    from rocke.runtime.comgr import loaded_compiler_info
 
-
-STATS = _load_stats()
+    info = loaded_compiler_info()
+    if info is not None and info.comgr_path:
+        roots.append(Path(info.comgr_path).resolve().parent / "llvm" / "bin")
+    for root in roots:
+        if (root / name).is_file():
+            return str(root / name)
+    raise SystemExit(
+        f"{name} not found on PATH, in $ROCM_PATH/llvm/bin or beside the loaded COMGR "
+        "library; put the toolchain's llvm/bin on PATH"
+    )
 
 
 def compiler_record():
@@ -173,11 +182,11 @@ def candidates():
     out = []
     dmap = {"torch.bfloat16": "bf16", "torch.float16": "fp16"}
     for f, tag in (
-        ("prefill/aiter_ua_prefill_bench.json", "aiter"),
-        ("prefill/gpt_oss_sink_prefill_shapes.json", "gptoss"),
-        ("prefill/gpt_oss_sink_prefill_batched.json", "gptoss_b"),
+        ("aiter_ua_prefill_bench.json", "aiter"),
+        ("gpt_oss_sink_prefill_shapes.json", "gptoss"),
+        ("gpt_oss_sink_prefill_batched.json", "gptoss_b"),
     ):
-        for line in open(BENCH / f):
+        for line in open(HERE / f):
             if not line.strip():
                 continue
             r = json.loads(line)
@@ -673,7 +682,7 @@ def elf_of(hsaco_path):
     if not out.exists():
         subprocess.run(
             [
-                str(ROCM_PATH / "llvm" / "bin" / "clang-offload-bundler"),
+                _llvm_tool("clang-offload-bundler"),
                 "--unbundle",
                 "--type=o",
                 "--targets=hipv4-amdgcn-amd-amdhsa--gfx942",
@@ -688,7 +697,7 @@ def elf_of(hsaco_path):
 
 def _disasm(hsaco_path):
     hsaco_path = elf_of(hsaco_path)
-    objdump = str(ROCM_PATH / "llvm" / "bin" / "llvm-objdump")
+    objdump = _llvm_tool("llvm-objdump")
     txt = subprocess.run(
         [objdump, "-d", str(hsaco_path)], capture_output=True, text=True, check=True
     ).stdout
@@ -763,8 +772,8 @@ def res_of(hsaco_path):
 
     a = analyze_hsaco(
         elf_of(hsaco_path),
-        objdump=str(ROCM_PATH / "llvm" / "bin" / "llvm-objdump"),
-        readelf=str(ROCM_PATH / "llvm" / "bin" / "llvm-readelf"),
+        objdump=_llvm_tool("llvm-objdump"),
+        readelf=_llvm_tool("llvm-readelf"),
     )
     r = a.resources
     return {
@@ -804,18 +813,6 @@ def cmd_isa(a):
 # ---------------------------------------------------------------------------
 # run (GPU)
 # ---------------------------------------------------------------------------
-def _load_tolerance():
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "_attention_tolerance", LIBRARY / "tests" / "_attention_tolerance.py"
-    )
-    m = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = m
-    spec.loader.exec_module(m)
-    return m.attention_tolerance
-
-
 def make_inputs(sh, seed):
     """Host inputs of one shape: values rounded to the dtype (``*_f32`` keeps them as
     f32 for the reference), the random page order and the sequence tables."""
@@ -924,7 +921,8 @@ def cmd_run(a):
 
     au = _import_au()
     au._RESOLVED_ATTENTION_ARCH = ARCH
-    attention_tolerance = _load_tolerance()
+    from tests._attention_tolerance import attention_tolerance
+
     d = Path(a.cache)
     idx = json.loads((d / "index.json").read_text())
     shapes = {s["id"]: s for s in json.loads(Path(a.shapes).read_text())}
