@@ -169,6 +169,10 @@ endif()
 if(ROCRAND_ENABLE_COVERAGE)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Xarch_host -fprofile-instr-generate -Xarch_host -fcoverage-mapping")
     add_definitions(-DCODE_COVERAGE_ENABLED)
+    # clang links HIP programs against its ROCm profile runtime, which calls
+    # pthread and dl functions that glibc keeps outside libc before 2.34.
+    find_package(Threads REQUIRED)
+    link_libraries(Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 
 if (CMAKE_CXX_STANDARD EQUAL 14)

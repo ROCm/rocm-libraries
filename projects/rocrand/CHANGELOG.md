@@ -21,6 +21,7 @@ Documentation for rocRAND is available at
 ### Resolved Issues
 
 * Fixed a data race in the `poisson` distribution when `rocrand_set_stream` is called while a Poisson table update is still pending on the previous stream.
+* Fixed linking with `ROCRAND_ENABLE_COVERAGE=ON` on systems with glibc older than 2.34. clang's ROCm profile runtime needs `libpthread` and `libdl` there, and coverage builds now link them.
 
 ### Optimized
 
