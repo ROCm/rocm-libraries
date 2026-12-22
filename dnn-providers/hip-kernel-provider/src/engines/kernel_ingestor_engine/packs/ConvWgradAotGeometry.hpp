@@ -102,7 +102,7 @@ constexpr int64_t REDUCE_TILE_N = 64;
 /// [N, Hi, Wi, C] NHWC and dW is [K, Y, X, C / groups] KYXC (A = dY, B = X, D = dW). Unlike
 /// dgrad/fwd, wgrad runs the problem as the graph states it, except that an implicit-GEMM
 /// instance the graph's problem refuses may run a non-overlapping patch problem's patch view
-/// (patchView: the same bytes, plan.launched records it).
+/// (patchView: the same bytes, run as the view's plan).
 struct Problem
 {
     int64_t n;
@@ -326,10 +326,9 @@ struct DirectInstance
     /// directPlan points it at a zeroed fp32 workspace and casts that into dW with
     /// HELPER_REDUCE at TILED_CAST_WS_REPLICAS (castsFp32Dw; the adapter's _direct_plan).
     bool dw16 = false;
-    /// Label-carried (convolution_wgrad_label.py, applyLabel): pk16 adds packed 16-bit pairs
-    /// straight into a zeroed dW; slab stores one fp32 slab per split into the workspace,
-    /// summed into dW by HELPER_SLAB_FOLD.
-    bool pk16 = false;
+    /// Label-carried (convolution_wgrad_label.py, applyLabel): slab stores one fp32 slab per
+    /// split into the workspace, summed into dW by HELPER_SLAB_FOLD. (pk16 labels are
+    /// refused by applyLabel, so no instance carries pk16.)
     bool slab = false;
     /// Label-carried kpad: the tile admits kpg below wave_k (ungrouped, waves_k 1); the MFMA
     /// M side runs padded and the epilogue stores the kpg real rows only.
@@ -407,7 +406,7 @@ struct AotInstance
 /// which directPlan runs into a workspace cast by HELPER_REDUCE (_casts_fp32_dw).
 inline bool castsFp32Dw(const DirectInstance& instance)
 {
-    return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16 && !instance.pk16
+    return instance.variant == DirectVariant::DIRECT_WGRAD_TILED && !instance.dw16
            && !instance.slab;
 }
 
@@ -511,6 +510,9 @@ struct Workspace
 /// zeroDw and/or the workspace when zeroWs, then launch steps in order (Gfx950ConvWgradPlan).
 struct Plan
 {
+    /// The problem the plan's steps were planned on: the graph's own, or its patch view
+    /// (patchView). A batch-sliced plan (batchSplitPlan) records the whole graph problem;
+    /// its compute steps carry one slice's kernargs. Informational: no launch reads it.
     Problem launched;
     Geometry geometry;
     std::vector<Step> steps;
@@ -1948,12 +1950,6 @@ inline std::optional<Plan> directPlan(const Problem& p, const DirectInstance& in
         plan.launched = p;
         plan.geometry = *g;
         plan.steps = {step};
-        if(instance.pk16)
-        {
-            // pk16 adds packed 16-bit pairs into dW atomically: dW starts at zero.
-            plan.zeroDw = true;
-            return plan;
-        }
         // The one unfolded variant served here is dw16 direct_wgrad_tiled, which
         // stores dW whole (a plain store, not an atomic add -- DirectWgradTiledSpec.dw16/
         // one_split), so it needs no pre-zeroing, exactly like the folded families' own fold
@@ -3411,12 +3407,11 @@ inline std::optional<AotInstance>
     {
         return std::nullopt;
     }
-    if((d.pk16 || d.slab || d.kpad) && d.variant != DirectVariant::DIRECT_WGRAD_TILED)
+    if((d.slab || d.kpad) && d.variant != DirectVariant::DIRECT_WGRAD_TILED)
     {
         return std::nullopt;
     }
-    if((d.pk16 && (d.slab || d.oneSplit || d.dw16 || instance.dtype != "fp16"))
-       || (d.slab && (d.oneSplit || d.dw16)))
+    if(d.slab && (d.oneSplit || d.dw16))
     {
         return std::nullopt; // is_valid_wgrad_tiled_spec
     }
