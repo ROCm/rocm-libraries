@@ -60,14 +60,17 @@ TEST(TestConvLabelGeometry, ASmallCPatchKernelServesOnlyAKThatIsAMultipleOfEight
     EXPECT_FALSE(label::fwdPlan(*instance, stem(68)).has_value());
 }
 
-TEST(TestConvLabelGeometry, AQuadPatchKernelServesOnlyAKThatIsAMultipleOfSixteen)
+TEST(TestConvLabelGeometry, AQuadPatchKernelServesAKThatIsAMultipleOfEight)
 {
+    // fwd_smallc_mfma_reason asks K % 8 of quad too (each of its two 16-byte stores is
+    // masked on its own; rocKE ran K = 72 / 88 / 200 on gfx950).
     const auto instance
         = label::parseInstance(replaced(PATCH_LABEL, "patch=true-", "patch=true-quad=true-"));
     ASSERT_TRUE(instance.has_value());
     EXPECT_TRUE(instance->quad);
     EXPECT_TRUE(label::fwdPlan(*instance, stem(64)).has_value());
-    EXPECT_FALSE(label::fwdPlan(*instance, stem(72)).has_value());
+    EXPECT_TRUE(label::fwdPlan(*instance, stem(72)).has_value());
+    EXPECT_FALSE(label::fwdPlan(*instance, stem(68)).has_value());
 }
 
 TEST(TestConvLabelGeometry, NtAndQuadAreRefusedWithoutPatch)
