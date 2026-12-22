@@ -236,6 +236,22 @@ static int make_cfg(int idx,
         c->problem = make_problem(3, 1, 1, 3, 64, "bf16", 32, 40);
         c->nt = true;
         return 0;
+    case 23:
+        c->problem = make_problem(4, 0, 4, 3, 68, "bf16", 64, 72);
+        c->tiles_k = 2;
+        c->patch = true;
+        return 0;
+    case 24:
+        c->problem = make_problem(4, 0, 4, 3, 72, "bf16", 64, 72);
+        c->tiles_k = 4;
+        c->patch = true;
+        c->quad = true;
+        return 0;
+    case 25:
+        c->problem = make_problem(3, 0, 3, 4, 64, "bf16", 64, 72);
+        c->tiles_k = 2;
+        c->patch = true;
+        return 0;
     default:
         return -1;
     }

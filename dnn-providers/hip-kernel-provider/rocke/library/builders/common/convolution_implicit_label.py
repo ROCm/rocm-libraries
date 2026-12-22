@@ -1,3 +1,5 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
 """Label-carried implicit-GEMM instances of the gfx950 forward and backward-data AOT engines.
 
 The forward and backward-data AOT specs carry a fixed set of implicit-GEMM identity fields;
