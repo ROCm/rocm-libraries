@@ -89,11 +89,12 @@
  *  108    the same base at split_k = 1 with vector_size_c = 2: the cshuffle
  *         store epilogue honours the explicit dW width (C = 64 alone would
  *         pick 8). Must match the Python _ATOMIC_VEC_C_BASES.
- *  109-114 ws_store=true (two-stage per-split plain stores): the two-stage
+ *  109-115 ws_store=true (two-stage per-split plain stores): the two-stage
  *         fp16 base (109), the gfx942 two-stage base (110), the odd-wg_N
  *         two-stage base (111), a compv4 K-outer two-stage into bf16 dW (112);
- *         one slab (ws_replicas=1) and stream-K, which both engines must
- *         reject (113, 114). Must match the Python _WS_STORE_BASES.
+ *         one slab (ws_replicas=1), stream-K and split_k above ws_replicas
+ *         (two slices on one slab), which both engines must reject (113,
+ *         114, 115). Must match the Python _WS_STORE_BASES.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -323,10 +324,10 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const 
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 89 && idx <= 105)
         return make_pgr_cfg(idx, spec, arch);
-    if(idx >= 109 && idx <= 114)
+    if(idx >= 109 && idx <= 115)
     {
         /* ws_store on a base config (Python _WS_STORE_BASES). */
-        static const int bases[6] = {15, 16, 19, 15, 15, 24};
+        static const int bases[7] = {15, 16, 19, 15, 15, 24, 15};
         if(make_cfg(bases[idx - 109], spec, arch) != 0)
             return -1;
         spec->ws_store = true;
@@ -338,6 +339,8 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_wgrad_spec_t* spec, const 
         }
         if(idx == 113)
             spec->ws_replicas = 1;
+        if(idx == 115)
+            spec->ws_replicas = 2; /* split_k 4 > 2 slabs */
         return 0;
     }
     if(idx == 108)

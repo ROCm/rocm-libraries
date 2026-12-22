@@ -237,7 +237,12 @@ def build_implicit_gemm_conv_wgrad_two_stage(
             reduction="workspace",
             allow_unsplit=False,
         )
-        spec = dc_replace(spec, split_k=resolved.split_k)
+        degree = resolved.split_k
+        if spec.ws_store:
+            from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_store_split_k
+
+            degree = wgrad_ws_store_split_k(degree, spec.ws_replicas)
+        spec = dc_replace(spec, split_k=degree)
 
     if spec.split_k <= 1:
         raise ValueError(

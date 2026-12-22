@@ -114,12 +114,12 @@
 #   108 -- the same base at split_k = 1 with vector_size_c = 2: the cshuffle
 #         store epilogue must honour the explicit dW width (C = 64 alone
 #         would pick 8) in both engines.
-#   109-114 -- ws_store=True (two-stage per-split plain stores: slice s stores
+#   109-115 -- ws_store=True (two-stage per-split plain stores: slice s stores
 #         into its own slab, no atomics): the two-stage fp16 base (109), the
 #         gfx942 two-stage base (110), the odd-wg_N two-stage base (111) and a
 #         compv4 K-outer two-stage into bf16 dW (112); then one slab
-#         (ws_replicas=1) and stream-K, which both engines must reject (113,
-#         114).
+#         (ws_replicas=1), stream-K and split_k above ws_replicas (two slices
+#         on one slab), which both engines must reject (113, 114, 115).
 #   (NOT YET IMPLEMENTED in the C++ engine: group_merge > 1, the merged-tile wgrad the
 #    shipped gfx950 two-stage depthwise instances use. Python builds it, so there is
 #    no "both engines must reject" config for it: it is a one-sided gap. Its IR is
@@ -141,7 +141,7 @@
 #   207 -- streamk with unroll_k (must raise ValueError)
 #   208 -- streamk atomic reduction into fp16 dW (must raise ValueError)
 # (These illustrate the validator contract. The C emitter defines only cases
-# 0-114, so run_diff.py stops at the shared END before reaching 200+; these
+# 0-115, so run_diff.py stops at the shared END before reaching 200+; these
 # configs are not exercised by the differential gate.)
 from kernels.common.conv_implicit_gemm_wgrad import (
     WgradConvSpec,
@@ -254,6 +254,7 @@ _WS_STORE_BASES = {
     112: (15, {"dtype_d": "bf16", "pipeline": "compv4", "lds_k_outer": True}),
     113: (15, {"ws_replicas": 1}),  # one slab: rejected
     114: (24, {}),  # stream-K workspace: rejected
+    115: (15, {"ws_replicas": 2}),  # split_k 4 > 2 slabs: rejected
 }
 
 
