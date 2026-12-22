@@ -55,6 +55,7 @@ typedef struct rocke_gfx942_attention_dense_spec
     bool has_use_bias_x4;
     bool use_bias_x4;
     bool qk_lookahead; /* false */
+    const char* kv_storage_dtype; /* NULL or "fp8e4m3" */
 } rocke_gfx942_attention_dense_spec_t;
 
 rocke_gfx942_attention_dense_spec_t rocke_gfx942_attention_dense_spec_default(void);
@@ -66,6 +67,7 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                                            const char* arch,
                                            char* reason,
                                            size_t reason_cap);
+int rocke_gfx942_attention_dense_kv_elem_bytes(const rocke_gfx942_attention_dense_spec_t* spec);
 
 /* Policy and layout helpers mirroring library/kernels/gfx942/attention_dense.py. */
 int rocke_gfx942_dense_rows_per_instr(int head_size);

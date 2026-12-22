@@ -269,6 +269,14 @@ static int make_spec(long idx, rocke_gfx942_attention_dense_spec_t* s)
             s->use_additive_bias = true);
         ROW(170, b->num_query_heads = 32; b->num_kv_heads = 8; b->persist_decode = "xcd_local";
             PERSIST);
+        /* 171..174: fp8 KV cache (e4m3fnuz sync-dequant loader). */
+        ROW(171, b->head_size = 64; s->kv_storage_dtype = "fp8e4m3");
+        ROW(172, b->head_size = 64; b->dtype = "fp16"; s->kv_storage_dtype = "fp8e4m3");
+        ROW(173, OPT(use_cfvst, false); s->kv_storage_dtype = "fp8e4m3");
+        ROW(174, b->dtype = "fp16"; b->seqlen_kv = 1024; b->causal_bottom_right = true;
+            OPT(use_cfvst, false);
+            s->emit_lse = true;
+            s->kv_storage_dtype = "fp8e4m3");
     default:
         return -1;
     }

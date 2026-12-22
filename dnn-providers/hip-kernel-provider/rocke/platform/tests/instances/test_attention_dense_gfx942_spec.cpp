@@ -128,7 +128,8 @@ const Field fields[] = {B(batch, Integer),
                         F(kv_segments, Integer),
                         F(use_additive_bias, Boolean),
                         O(use_bias_x4, OptBool),
-                        F(qk_lookahead, Boolean)};
+                        F(qk_lookahead, Boolean),
+                        F(kv_storage_dtype, String)};
 
 bool to_i32(const jd_val_t* v, int* out)
 {

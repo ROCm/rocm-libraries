@@ -430,6 +430,24 @@ _CONFIGS = (
     dict(
         num_query_heads=32, num_kv_heads=8, persist_decode="xcd_local", **_PERSIST
     ),  # 170: golden persist_xcdlocal_d128_bf16_causal
+    # --- 171..174: fp8 KV cache (e4m3fnuz sync-dequant loader) ---
+    dict(
+        head_size=64, kv_storage_dtype="fp8e4m3"
+    ),  # 171: fp8 KV D64 bf16 causal (packed K)
+    dict(
+        head_size=64, dtype="fp16", kv_storage_dtype="fp8e4m3"
+    ),  # 172: fp8 KV D64 fp16 causal (packed K)
+    dict(
+        use_cfvst=False, kv_storage_dtype="fp8e4m3"
+    ),  # 173: fp8 KV D128 bf16 causal (natural V)
+    dict(
+        dtype="fp16",
+        seqlen_kv=1024,
+        causal_bottom_right=True,
+        use_cfvst=False,
+        emit_lse=True,
+        kv_storage_dtype="fp8e4m3",
+    ),  # 174: fp8 KV D128 fp16 bottom-right + LSE
 )
 
 

@@ -1813,6 +1813,46 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             44,
         ),
     ),
+    # The fp8 K/V twins of the two dispatched dense rows above and below. An fp8
+    # cache cannot ride the DMA (it has no register stop for the dequant), so the
+    # sync-dequant loader holds a chunk of each tile live where the bf16 path
+    # holds none, and the fp8 specs inherit their waves_per_eu from the bf16 row
+    # of the same (head_size, dtype) -- a cap picked by a measurement that had no
+    # fp8 in it. These are what that costs on each compiler. Which compiler
+    # spills is the inverse of the bf16 case in each pair, so the counts are keyed
+    # per build rather than shared.
+    *_measured(
+        _ATTENTION_BUILDS,
+        _LLVM_24,
+        "gfx942 dispatched bf16 D64 causal prefill with an fp8 K/V cache (wpe4 "
+        f"inherited from the bf16 row, K padded to 8): {_COMPILER_24} caps VGPR "
+        "at 128 and spills this many bytes (without, with LSE); ROCm 7.1 "
+        "(LLVM 20) compiles both at 111 / 114 VGPR with no scratch",
+        (
+            "rocke_attention_dense_d64_bn64_bf16_kvfp8e4m3_kpad8_causal_lazyrs_npbthkvmin_gfx942_wpe4",
+            28,
+        ),
+        (
+            "rocke_attention_dense_d64_bn64_bf16_kvfp8e4m3_kpad8_causal_lazyrs_npbthkvmin_gfx942_wpe4_lse",
+            32,
+        ),
+    ),
+    *_measured(
+        _ATTENTION_BUILDS,
+        _LLVM_20,
+        "gfx942 dispatched fp16 D128 causal prefill with an fp8 K/V cache (wpe2, "
+        f"non-persistent, V not transposed): {_COMPILER_20} caps VGPR at 256 and "
+        "spills this many bytes (without, with LSE); the LLVM 24 build compiles "
+        "both at 188 VGPR with no scratch",
+        (
+            "rocke_attention_dense_d128_bn64_fp16_kvfp8e4m3_causal_lazyrs_npbthkvmin_gfx942_wpe2_cfvst0",
+            28,
+        ),
+        (
+            "rocke_attention_dense_d128_bn64_fp16_kvfp8e4m3_causal_lazyrs_npbthkvmin_gfx942_wpe2_cfvst0_lse",
+            32,
+        ),
+    ),
     *_measured(
         _GDN_DECODE_FUSED,
         _LLVM_24,

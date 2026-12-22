@@ -131,6 +131,15 @@ int main()
                 ROCKE_ERR_VALUE,
                 "unsupported gfx942 attention_dense spec: kv_segments"))
         return 1;
+    // Opt-in qk_lookahead=True is admitted by spec validation/supports (64 KiB LDS)
+    // and must be refused loudly by the C++ builder until the follow-up builder port lands.
+    Spec qkla = persistent;
+    qkla.base.persist_decode = "xcd_local";
+    qkla.causal_diag_split = true;
+    qkla.lds_row_pad = 0;
+    qkla.qk_lookahead = true;
+    if(!refused(b, &qkla, "gfx942", ROCKE_ERR_NOTIMPL, "NOT_YET_IMPLEMENTED"))
+        return 1;
 
     for(const Spec* seed : {&grid, &persistent})
     {

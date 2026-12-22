@@ -60,13 +60,34 @@ bool use_bias_x4_policy(const rocke_gfx942_attention_dense_spec_t& s)
     return true;
 }
 
+bool fp8_kv(const rocke_gfx942_attention_dense_spec_t& s)
+{
+    return streq(s.kv_storage_dtype, "fp8e4m3");
+}
+
 bool validate_arch(const void* ctx, char* reason, size_t cap)
 {
     const auto* s = static_cast<const rocke_gfx942_attention_dense_spec_t*>(ctx);
     if(s == NULL)
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
+    if(s->kv_storage_dtype != NULL && !fp8_kv(*s))
+        ROCKE_SPEC_FAIL(reason,
+                        cap,
+                        "kv_storage_dtype must be None or one of ['fp8e4m3'], got %s",
+                        s->kv_storage_dtype);
     if(s->has_use_bias_x4 && !s->use_additive_bias)
         ROCKE_SPEC_FAIL(reason, cap, "use_bias_x4 applies only with use_additive_bias=True");
+    if(fp8_kv(*s))
+    {
+        if(s->base.persistent)
+            ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with persistent=True");
+        if(s->base.paged)
+            ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with paged KV");
+        if(s->base.ragged)
+            ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with ragged=True");
+        if(s->base.varlen)
+            ROCKE_SPEC_FAIL(reason, cap, "fp8 KV is not yet supported with varlen=True");
+    }
     clear_reason(reason, cap);
     return true;
 }
@@ -163,6 +184,7 @@ rocke_dense_detail::abi_t abi_of(const rocke_gfx942_attention_dense_spec_t& s)
     abi.base = &s.base;
     abi.arch = "gfx942";
     abi.runtime_shape = rocke_gfx942_attention_dense_runtime_shape(&s);
+    abi.fp8_kv_dtype = fp8_kv(s) ? s.kv_storage_dtype : NULL;
     abi.emit_lse = s.emit_lse;
     abi.kv_segments = s.kv_segments;
     abi.use_additive_bias = s.use_additive_bias;
@@ -188,6 +210,7 @@ rocke_gfx942_attention_dense_spec_t rocke_gfx942_attention_dense_spec_default(vo
     s.kv_segments = 1;
     s.use_additive_bias = false;
     s.qk_lookahead = false;
+    s.kv_storage_dtype = NULL;
     return s;
 }
 
@@ -210,8 +233,15 @@ bool rocke_gfx942_attention_dense_spec_validate(const rocke_gfx942_attention_den
         ROCKE_SPEC_FAIL(reason, cap, "attention dense spec is NULL");
     const auto t = rocke_gfx942_attention_dense_traits();
     return rocke_dense_detail::validate(
-               &s->base, &t, false, rocke_dense_detail::base_kv_elem_bytes, reason, cap)
+               &s->base, &t, false, rocke_gfx942_attention_dense_kv_elem_bytes(s), reason, cap)
            && validate_arch(s, reason, cap);
+}
+
+int rocke_gfx942_attention_dense_kv_elem_bytes(const rocke_gfx942_attention_dense_spec_t* s)
+{
+    if(s == NULL)
+        return 0;
+    return fp8_kv(*s) ? 1 : rocke_dense_detail::base_kv_elem_bytes;
 }
 
 int rocke_gfx942_dense_rows_per_instr(int head_size)
@@ -320,7 +350,7 @@ int64_t rocke_gfx942_dense_v_row_stride(const rocke_gfx942_attention_dense_spec_
 bool rocke_gfx942_dense_reads_strides(const rocke_gfx942_attention_dense_spec_t* s)
 {
     return s != NULL && rocke_gfx942_attention_dense_runtime_shape(s) && !s->use_additive_bias
-           && !uses_pipeline(*s);
+           && s->kv_storage_dtype == NULL && !uses_pipeline(*s);
 }
 
 rocke_status_t rocke_gfx942_dense_lds_bytes(const rocke_gfx942_attention_dense_spec_t* s,
@@ -476,8 +506,8 @@ rocke_status_t rocke_gfx942_attention_dense_kernel_name(
     if(rocke_gfx942_attention_dense_name_parts(s, &parts) != ROCKE_OK)
         return ROCKE_ERR_VALUE;
     char base_name[ROCKE_ATTENTION_DENSE_NAME_CAP];
-    const auto st
-        = rocke_dense_detail::kernel_name(&s->base, &parts, NULL, base_name, sizeof(base_name));
+    const auto st = rocke_dense_detail::kernel_name(
+        &s->base, &parts, fp8_kv(*s) ? "kvfp8e4m3" : NULL, base_name, sizeof(base_name));
     if(st != ROCKE_OK)
         return st;
     std::string full(base_name);
@@ -529,7 +559,7 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
     if(!rocke_dense_detail::preflight(&b,
                                       &traits,
                                       false,
-                                      rocke_dense_detail::base_kv_elem_bytes,
+                                      rocke_gfx942_attention_dense_kv_elem_bytes(s),
                                       validate_arch,
                                       s,
                                       reason,
@@ -806,6 +836,53 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
                         b.head_size,
                         target,
                         static_cast<long long>(capacity));
+
+    if(s->kv_storage_dtype != NULL)
+    {
+        const int threads = waves * 64;
+        const int total = b.block_n * b.head_size;
+        const int stride = threads * 8;
+        if(total % stride != 0)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: fp8 KV sync loader: "
+                            "block_n*head_size=%d must be divisible by threads*8=%d "
+                            "(block_n=%d, head_size=%d, threads=%d); a tail chunk would need a "
+                            "bounds guard the loader does not emit (block_m=%d); the loader emits "
+                            "no tail guard",
+                            total,
+                            stride,
+                            b.block_n,
+                            b.head_size,
+                            threads,
+                            b.block_m);
+        if(cfvst)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: fp8 KV with the "
+                            "conflict-free transposed V path (use_cfvst); the sync-dequant "
+                            "loader fills the natural [token, dim] V_lds, not the V^T layout");
+        if(b.paged)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: fp8 KV with paged=True; "
+                            "the sync-dequant loader reads a contiguous KV range");
+        if(b.persistent)
+            ROCKE_SPEC_FAIL(
+                reason,
+                cap,
+                "NOT_YET_IMPLEMENTED: gfx942 attention_dense: fp8 KV with persistent=True");
+        if(b.use_sinks)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: fp8 KV with attention "
+                            "sinks; the combination emits but is unvalidated");
+        if(s->use_additive_bias)
+            ROCKE_SPEC_FAIL(reason,
+                            cap,
+                            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: fp8 KV with the "
+                            "additive bias; the combination emits but is unvalidated");
+    }
 
     clear_reason(reason, cap);
     return true;

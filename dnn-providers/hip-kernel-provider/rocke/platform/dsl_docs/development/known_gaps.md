@@ -295,21 +295,39 @@ C++ dense selector yet.
 
 | What's missing | Where |
 |---|---|
-| Opt-in gfx942 `qk_lookahead=True` C++ builder body | `library/cpp/instances/gfx942/attention_dense_body.cpp` (spec validation, LDS budget, and tuning tags are mirrored in `platform/cpp/instances/gfx942/attention_dense_spec.cpp`; the C++ builder refuses `qk_lookahead=True` with `NOT_YET_IMPLEMENTED` until ported in a follow-up, while the shared C++ lowerer gates its Python-built IR in `test_attention_ir_cpp_parity.py`) |
+| Opt-in gfx942 `qk_lookahead=True` C++ builder body | `library/cpp/instances/gfx942/attention_dense_body.cpp` (spec validation, LDS budget, and tuning tags are mirrored in `platform/cpp/instances/gfx942/attention_dense_spec.cpp`; the C++ builder refuses `qk_lookahead=True` with `NOT_YET_IMPLEMENTED`, guarded host-only by `rocke_gfx942_attention_dense_builder_host`, while the shared C++ lowerer gates its Python-built IR in `test_attention_ir_cpp_parity.py`) |
 | A C selector / spec builder | `cpp/instances/common/attention_unified_selectors.cpp` covers the unified tiled path only; dense has no selector to mirror into |
 
-**Why deferred:** this change mirrors the dense specs and builders, while the
+**Why deferred (`qk_lookahead=True` C++ builder body):** the opt-in
+`qk_lookahead=True` software-pipelined tile body landed on `develop` in parallel
+with the gfx942 dense mirror (which covers the spec layer and every other gfx942
+dense builder path, including `xcd_local` and fp8 KV). Python dispatch offers
+`qk_lookahead` on `xcd_local`, so this builder gap is live until ported.
+
+**What closes `qk_lookahead=True`:** the C++ builder emits the `_qkla` golden
+cases byte-identically across all `LLVM_FLAVORS` and canonical IR (added as
+`attention_dense_gfx942_emit.{py,c}` rows with `differential_config` remaps in
+`attention_dense_gfx942_ir_sha256.json`), and the `NOT_YET_IMPLEMENTED` refusal
+and its host/parity tests flip to byte identity.
+
+**Owner (`qk_lookahead=True`):** rocKE attention kernel maintainers
+(gfx942 `qk_lookahead` C++ builder follow-up).
+**Scope recorded:** 2026-12-21.
+
+**Why deferred (dense selector):** this change mirrors the dense specs and
+builders (excluding the `qk_lookahead=True` body above), while the
 request-to-candidate policy in `library/dispatch/attention/` remains Python-only.
 The C++ unified selector is not a dense selector, and direct access to the native
 builder does not supply request selection.
 
-**What closes it:** a C++ dense request-to-spec selector wired to the existing
-native builders, with Python/C++ decision parity and an enrolled selector check.
+**What closes the dense selector:** a C++ dense request-to-spec selector wired to
+the existing native builders, with Python/C++ decision parity and an enrolled
+selector check.
 
-**Owner:** rocKE attention dispatch maintainers (dense-selector follow-up).
+**Owner (dense selector):** rocKE attention dispatch maintainers (dense-selector
+follow-up).
 **Scope recorded:** 2026-12-15. Selector sign-off requires the decision parity
 check above; builder parity alone does not close this gap.
-
 **Matched support-extension backlog:** gfx942 varlen and ragged partial tiles,
 gfx942 bottom-right causal with a sliding window, bias with paging or KV splitting
 on either architecture, gfx942 bias with the KDB/VPF pipeline, and forced CFVST on
@@ -399,7 +417,7 @@ header change is a conscious decision when a `ROCKE_ADDR_BUFFER` producer lands.
 The DSA top-k family has **no C++ twin** of its kernel builder, `TopkSpec`,
 `is_valid_spec`, `TopkRequest`, the `DimRelation` or the candidate
 registration. It is built and selected in Python only, following the gfx942
-MLA prefill family (§6) and `attention_dense` (§7). The gap covers the spec and
+MLA prefill family (§6). The gap covers the spec and
 dispatch halves as well as the builder.
 
 **What is gated:** the C++ *lowerer* is family-agnostic, so its byte-identity

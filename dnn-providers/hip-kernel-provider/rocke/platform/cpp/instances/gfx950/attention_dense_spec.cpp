@@ -710,17 +710,27 @@ bool rocke_gfx950_supports_attention_dense(const rocke_gfx950_attention_dense_sp
     {
         /* Preflight established that block_n divides block_m (128 or 256).
          * Each of the wave's 64 threads loads eight flat K/V elements. */
+        const int threads = waves * 64;
         const int tile_elems = b.block_n * b.head_size;
-        const int elems_per_load = waves * 64 * 8;
+        const int elems_per_load = threads * 8;
+        /* Mirrors fp8_kv_chunks_per_thread's ValueError in
+         * library/kernels/common/_attention_fp8_kv_load.py, which the Python
+         * gfx950 supports() wraps as "fp8 dense: {exc} (num_waves=N)". The
+         * loader owns the rule, so both engines quote its wording verbatim;
+         * changing it there means changing it here and re-recording
+         * attention_dense_spec_vectors. */
         if(tile_elems % elems_per_load != 0)
             ROCKE_SPEC_FAIL(reason,
                             cap,
-                            "fp8 dense requires block_n*head_size=%d divisible by threads*8=%d "
-                            "(block_n=%d, head_size=%d, num_waves=%d)",
+                            "fp8 dense: fp8 KV sync loader: block_n*head_size=%d must be "
+                            "divisible by threads*8=%d (block_n=%d, head_size=%d, threads=%d); "
+                            "a tail chunk would need a bounds guard the loader does not emit "
+                            "(num_waves=%d)",
                             tile_elems,
                             elems_per_load,
                             b.block_n,
                             b.head_size,
+                            threads,
                             waves);
         if(b.use_sinks)
             ROCKE_SPEC_FAIL(reason, cap, "fp8 dense does not support attention sinks yet");

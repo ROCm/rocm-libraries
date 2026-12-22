@@ -12,12 +12,14 @@ struct DenseSpec
     rocke_gfx942_attention_dense_spec_t spec = rocke_gfx942_attention_dense_spec_default();
     std::array<py::object, 3> base_strings;
     py::object pv_loop_order_str;
+    py::object kv_storage_dtype_str;
 
     explicit DenseSpec(const py::dict& d)
     {
         rocke_dense_bind::SpecReader r{d, "Gfx942AttentionDenseSpec"};
         r.read_base(spec.base, base_strings);
         pv_loop_order_str = r.text("pv_loop_order", spec.pv_loop_order);
+        kv_storage_dtype_str = r.text("kv_storage_dtype", spec.kv_storage_dtype, /*nullable=*/true);
         r.field("lds_row_pad", spec.lds_row_pad);
         r.field("v_row_pad", spec.v_row_pad, &spec.has_v_row_pad);
         r.field("use_cfvst", spec.use_cfvst, &spec.has_use_cfvst);

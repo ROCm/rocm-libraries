@@ -5,6 +5,7 @@
 #include "attention_dense_internal.hpp"
 
 #include "rocke/helper_helper_rocke.helpers.attention.h"
+#include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/instance_attention_additive_bias_internal.h"
 #include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_lse_store_internal.h"
@@ -95,11 +96,15 @@ struct Body
     bool LDS_BASE_PER_KERNEL = false;
     bool BIAS_X4 = false;
     bool USE_EXP2_FAST = false;
+    bool KV_FP8 = false;
+    Type kv_dtype = {};
+    int KV_ELEM_BYTES = 2;
 
     std::vector<std::pair<int, int>> PV_STEPS;
 
     // Kernel-level IR values
     V q = nullptr, k = nullptr, v = nullptr, o = nullptr;
+    V k_scale_p = nullptr, v_scale_p = nullptr;
     DecodeRuntime rt{};
     V stride_q_p = nullptr, stride_k_p = nullptr;
     V sinks = nullptr;
@@ -166,6 +171,10 @@ struct Body
         , THREADS(WAVES * 64)
         , BIAS_X4(rocke_gfx942_attention_dense_resolved_use_bias_x4(&spec))
         , USE_EXP2_FAST(rocke_gfx942_attention_dense_resolved_use_exp2_fast(&spec))
+        , KV_FP8(spec.kv_storage_dtype != nullptr
+                 && std::strcmp(spec.kv_storage_dtype, "fp8e4m3") == 0)
+        , kv_dtype(KV_FP8 ? rocke_fp8e4m3() : dtype)
+        , KV_ELEM_BYTES(KV_FP8 ? 1 : 2)
     {
         if(std::strcmp(spec.pv_loop_order, "k_major") == 0)
         {
@@ -453,10 +462,15 @@ struct Body
                            rocke_gfx942_attention_dense_resolved_waves_per_eu(&spec));
 
         q = pointer_param(b, "q_ptr", dtype, false, 16);
-        k = pointer_param(b, "k_ptr", dtype, false, 16);
-        v = pointer_param(b, "v_ptr", dtype, false, 16);
+        k = pointer_param(b, "k_ptr", kv_dtype, false, 16);
+        v = pointer_param(b, "v_ptr", kv_dtype, false, 16);
         o = pointer_param(b, "o_ptr", dtype, true, 16);
         V scale = rocke_b_param(b, "scale", rocke_f32(), nullptr);
+        if(KV_FP8)
+        {
+            k_scale_p = rocke_b_param(b, "k_scale", rocke_f32(), nullptr);
+            v_scale_p = rocke_b_param(b, "v_scale", rocke_f32(), nullptr);
+        }
 
         if(runtime_shape)
         {
@@ -528,7 +542,7 @@ struct Body
             V kv_bytes
                 = DENSE_OP(mul,
                            DENSE_OP(mul, DENSE_OP(mul, rt.batch, rt.seqlen_kv), rt.num_kv_heads),
-                           c(D * 2));
+                           c(D * KV_ELEM_BYTES));
             k_rsrc = rocke_b_buffer_rsrc(b, k, kv_bytes);
             v_rsrc = rocke_b_buffer_rsrc(b, v, kv_bytes);
         }
@@ -547,7 +561,7 @@ struct Body
         }
         else
         {
-            const int64_t total_bytes = static_cast<int64_t>(B) * Skv * Hkv * D * 2;
+            const int64_t total_bytes = static_cast<int64_t>(B) * Skv * Hkv * D * KV_ELEM_BYTES;
             k_rsrc = DENSE_OP(buffer_rsrc, k, c(total_bytes));
             v_rsrc = DENSE_OP(buffer_rsrc, v, c(total_bytes));
         }
@@ -700,8 +714,43 @@ struct Body
             }
         };
 
+        auto sync_fp8_load = [&](V ptr, V lds, V scale_p, V tile_key0, int packed_group) {
+            V buf_val = c(0);
+            V seqlen_kv_val = runtime_shape ? rt.seqlen_kv : c(Skv);
+            assert((BN * D) % (THREADS * 8) == 0);
+            const int chunks = (BN * D) / (THREADS * 8);
+            for(int it = 0; it < chunks; ++it)
+            {
+                V e0 = DENSE_OP(mul, DENSE_OP(add, c(it * THREADS), tid), c(8));
+                V key = DENSE_OP(div, e0, c(D));
+                V d0 = DENSE_OP(mod, e0, c(D));
+                V kv_row = rocke_b_add(b, tile_key0, key);
+                kv_row = DENSE_OP(select, DENSE_OP(cmp_lt, kv_row, seqlen_kv_val), kv_row, c(0));
+                V addr
+                    = DENSE_OP(add, DENSE_OP(add, k_base, DENSE_OP(mul, kv_row, stride_k())), d0);
+                V raw = rocke_b_global_load_vN(b, ptr, addr, kv_dtype, 8, 0);
+                V deq = rocke_dequant_fp8x8_to_dtype(b, raw, scale_p, dtype);
+                V row = key, col = d0;
+                if(packed_group > 1)
+                {
+                    row = DENSE_OP(div, key, c(packed_group));
+                    col = DENSE_OP(
+                        add, DENSE_OP(mul, DENSE_OP(mod, key, c(packed_group)), c(D)), d0);
+                }
+                V idx[] = {buf_val, row, col};
+                rocke_b_smem_store_vN(b, lds, idx, 3, deq, 8);
+            }
+        };
+
         auto load_tile = [&](V tile_idx) {
             V tk0 = DENSE_OP(mul, tile_idx, c(BN));
+            if(KV_FP8)
+            {
+                sync_fp8_load(k, K_lds, k_scale_p, tk0, KPAD_D64 ? K_GROUP : 1);
+                sync_fp8_load(v, V_lds, v_scale_p, tk0, 1);
+                rocke_b_s_waitcnt(b, -1, 0, -1);
+                return;
+            }
             WaveLds tile_wave_lds{};
             const WaveLds* wlds = nullptr;
             if(!STRIDED || LDS_ROW_VGPR)
