@@ -28,28 +28,32 @@ SOFTWARE.
 
 namespace {
 
-// Keeps channel c where keep[c] is set and blacks it out otherwise. One-channel images use keep[0].
+// Keeps channel c where keep[c] is set and blacks it out otherwise.
+template <int C>
 struct ChannelDropoutHipOp {
-    bool keep[3];
+    bool keep[C];
     __device__ float4 operator()(float4 x) const {
-        return keep[0] ? x : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        // Lane by lane: a ?: on whole float4s makes the compiler go through scratch memory.
+        const bool k = keep[0];
+        return make_float4(k ? x.x : 0.0f, k ? x.y : 0.0f, k ? x.z : 0.0f, k ? x.w : 0.0f);
     }
-    __device__ void operator()(float4& r, float4& g, float4& b) const {
-        const float4 black = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    template <typename T>
+    __device__ void operator()(T& r, T& g, T& b) const {
+        const T black = rpp::zero_intensity<T>();
         r = keep[0] ? r : black;
         g = keep[1] ? g : black;
         b = keep[2] ? b : black;
     }
 };
 
-// Builds image b's op on the device from the dropout tensor, which has one entry per channel.
+// Builds image b's op on the device from the dropout tensor, which has C entries per image.
+template <int C>
 struct ChannelDropoutHipParams {
     const Rpp8u* dropout;
-    int channels;
-    __device__ ChannelDropoutHipOp operator()(int b) const {
-        const Rpp8u* d = dropout + b * channels;
-        if (channels == 1) return {{d[0] != 0, false, false}};
-        return {{d[0] != 0, d[1] != 0, d[2] != 0}};
+    __device__ ChannelDropoutHipOp<C> operator()(int b) const {
+        ChannelDropoutHipOp<C> op;
+        for (int c = 0; c < C; c++) op.keep[c] = dropout[b * C + c] != 0;
+        return op;
     }
 };
 
@@ -57,19 +61,20 @@ struct ChannelDropoutHipParams {
 
 // Kept channels are copied as they are, including floats outside [0, 1].
 template <>
-struct rpp::NoClamp<ChannelDropoutHipOp> : std::true_type {};
+struct rpp::NoClamp<ChannelDropoutHipOp<1>> : std::true_type {};
+template <>
+struct rpp::HipStoredPixelOp<ChannelDropoutHipOp<3>> : std::true_type {};
 
 template <typename T>
 RppStatus hip_exec_channel_dropout_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                           RpptDescPtr dstDescPtr, Rpp8u* dropoutTensor,
                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                           rpp::Handle& handle) {
-    const ChannelDropoutHipParams params{dropoutTensor, static_cast<int>(srcDescPtr->c)};
     if (srcDescPtr->c == 1)
         return rpp::pointwise_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType,
-                                  handle, params);
+                                  handle, ChannelDropoutHipParams<1>{dropoutTensor});
     return rpp::pixelwise_hip(srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType,
-                              handle, params);
+                              handle, ChannelDropoutHipParams<3>{dropoutTensor});
 }
 
 template RppStatus hip_exec_channel_dropout_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp8u*,

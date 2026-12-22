@@ -30,8 +30,9 @@ namespace {
 // Output channel i takes source channel p[i]; out-of-range entries are clamped to 2.
 struct ChannelPermuteHipOp {
     Rpp32u p[3];
-    __device__ void operator()(float4& r, float4& g, float4& b) const {
-        const float4 c[3] = {r, g, b};
+    template <typename T>
+    __device__ void operator()(T& r, T& g, T& b) const {
+        const T c[3] = {r, g, b};
         r = c[p[0]];
         g = c[p[1]];
         b = c[p[2]];
@@ -48,6 +49,9 @@ struct ChannelPermuteHipParams {
 };
 
 }  // namespace
+
+template <>
+struct rpp::HipStoredPixelOp<ChannelPermuteHipOp> : std::true_type {};
 
 template <typename T>
 RppStatus hip_exec_channel_permute_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,

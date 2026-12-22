@@ -29,7 +29,8 @@ namespace {
 
 // dst = src, used for the PKD3 <-> PLN3 toggle.
 struct CopyHipOp {
-    __device__ void operator()(float4&, float4&, float4&) const {}
+    template <typename T>
+    __device__ void operator()(T&, T&, T&) const {}
 };
 
 struct CopyHipParams {
@@ -39,6 +40,9 @@ struct CopyHipParams {
 };
 
 }  // namespace
+
+template <>
+struct rpp::HipStoredPixelOp<CopyHipOp> : std::true_type {};
 
 template <typename T>
 RppStatus hip_exec_copy_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,

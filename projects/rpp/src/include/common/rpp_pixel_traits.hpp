@@ -87,7 +87,7 @@ constexpr float intensity_scale() {
 // The stored value of 0 intensity: 0, or -128 for I8.
 template <typename T>
 RPP_HOST_DEVICE T zero_intensity() {
-    return static_cast<T>(-PixelTraits<T>::kOffset);
+    return static_cast<T>(0.0f - PixelTraits<T>::kOffset);
 }
 
 template <typename Op>
