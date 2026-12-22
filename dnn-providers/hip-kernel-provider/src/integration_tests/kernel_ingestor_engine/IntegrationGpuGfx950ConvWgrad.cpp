@@ -9,12 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <random>
 #include <string>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -45,8 +47,7 @@
 /// The cases cover each plan shape the engine builds: a single-stage implicit-GEMM kernel
 /// writing dW directly; a two-stage implicit-GEMM pipeline (an f32-atomic-add kernel into
 /// a scratch workspace, then direct_wgrad_reduce folds its replicas and casts into dW); a
-/// grouped implicit-GEMM problem; an atomic-epilogue catalog row the split-K resolver
-/// launches at degree 1, which must zero dW before it accumulates; the folded direct
+/// grouped implicit-GEMM problem; the folded direct
 /// pipelines (a kernel that stores partial slots into a scratch workspace, then
 /// direct_wgrad_fold sums them into dW) for a depthwise shape and, on a grouped shape with
 /// eight channels per group, for the gather and grouped-MFMA families; and
@@ -93,6 +94,12 @@ constexpr const char* WAVE_Q4_KNOB = "wave_q4";
 /// The engine's 16-bit atomic opt-out: 1 only on single-stage split-K instances (the packed
 /// 16-bit atomic into dW); a pin of 0 keeps every other instance, helpers included.
 constexpr const char* ATOMIC_16BIT_KNOB = "atomic_16bit_split_k";
+constexpr const char* WS_REPLICAS_KNOB = "ws_replicas";
+/// A label-carried (c2b) instance's catalog ordinal: pinning it (with the direct family)
+/// pins that one instance.
+constexpr const char* ORDINAL_KNOB = "threads";
+/// two_stage 2: the ws-store twins, whose K-slice s plain-stores into workspace slab s.
+constexpr int64_t TWO_STAGE_WS_STORE = 2;
 constexpr int64_t IMPLICIT_GEMM_FAMILY = 0;
 constexpr int64_t DIRECT_FAMILY = 1;
 
@@ -277,18 +284,8 @@ WgradProblem grouped8Problem()
     return problem;
 }
 
-/// A wide dW (C=K=256) on a short reduction, where the split-K resolver launches the
-/// atomic-epilogue catalog rows at degree 1.
-WgradProblem wideProblem()
-{
-    WgradProblem problem;
-    problem.c = 256;
-    problem.k = 256;
-    return problem;
-}
-
 /// A long N*Ho*Wo reduction into a narrow dW, where the split-K resolver splits an implicit
-/// instance deeply (single-stage at the packed 16-bit atomic, or two-stage).
+/// instance deeply.
 WgradProblem longReductionProblem()
 {
     WgradProblem problem;
@@ -301,8 +298,8 @@ WgradProblem longReductionProblem()
 }
 
 /// longReductionProblem() at stride 2: the same 16 x 16 x 3 x 3 dW over a reduction twice as
-/// long, where each output pixel reads every other input pixel. The split-K resolver runs the
-/// shipped single-stage split-K instances on it at the degree cap
+/// long, where each output pixel reads every other input pixel. The split-K resolver would
+/// run a single-stage split-K instance on it at the degree cap
 /// (TestGfx950ConvWgradGeometry.PackedAtomicDegreeOfTheErrorCases).
 WgradProblem stride2LongReductionProblem()
 {
@@ -472,6 +469,33 @@ struct DwError
 std::string dtypeName(const ::testing::TestParamInfo<DataType>& info)
 {
     return info.param == DataType::BFLOAT16 ? "Bfp16" : "Fp16";
+}
+
+/// The rocKE label (instance_id) of the label-carried (c2b) main instance of @p dtype
+/// ("fp16" / "bf16") that catalog ordinal @p ordinal pins, read off the descriptors the
+/// engine serves; empty when no served kernel carries it.
+std::string c2bLabel(const std::string& dtype, int64_t ordinal)
+{
+    std::string label;
+    detail::forEachServedKernel(ServedEngine{ENGINE_NAME, "gfx950"}, [&](const auto& kernel) {
+        const auto field = [&](const char* name) {
+            const auto it = kernel.metadata.find(name);
+            return it == kernel.metadata.end() ? nullptr : &it->second;
+        };
+        const auto* id = field("instance_id");
+        const auto* kernelDtype = field("dtype");
+        const auto* threads = field(ORDINAL_KNOB);
+        const auto* idText = id == nullptr ? nullptr : std::get_if<std::string>(id);
+        const auto* dtypeText
+            = kernelDtype == nullptr ? nullptr : std::get_if<std::string>(kernelDtype);
+        const auto* threadsValue = threads == nullptr ? nullptr : std::get_if<int64_t>(threads);
+        if(idText != nullptr && idText->rfind("wgrad-direct_wgrad_", 0) == 0 && dtypeText != nullptr
+           && *dtypeText == dtype && threadsValue != nullptr && *threadsValue == ordinal)
+        {
+            label = *idText;
+        }
+    });
+    return label;
 }
 
 } // namespace
@@ -736,7 +760,7 @@ protected:
     /// Runs the built plan once directly (computing the CPU reference), then captures one
     /// execute() into a HIP graph and replays it twice. Before every replay the outputs are
     /// sentinel-filled and the workspace poisoned, so a replay that skips its own zero-fill
-    /// (an atomic epilogue onto dW, a two-stage workspace) or writes outside the captured
+    /// (a two-stage or tiled workspace) or writes outside the captured
     /// stream fails. hipStreamCaptureModeThreadLocal makes execute() fail if it calls a
     /// capture-unsafe API (a blocking copy, an allocation) on this thread.
     void verifyCapturedExecute(Graph& graph, GraphVerificationContext& context, unsigned int seed)
@@ -853,29 +877,15 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, GroupedImplicitGemmMatchesCpuReference)
                  /*seed=*/3);
 }
 
-TEST_P(IntegrationGpuGfx950ConvWgrad, AtomicEpilogueInstanceAtDegreeOneOverwritesDw)
+// The provider's only 16-bit atomic opt-out is an engine-config pin of atomic_16bit_split_k=0,
+// which drops the single-stage split-K instances. The catalog ships none (they run as
+// two-stage instances), so a request pinning one finds no plan whatever the knob says.
+// Positive control first: the same request for a two-stage split-K instance under the pin
+// builds a plan, so the refusal is the catalog's, not a misspelt knob or a request the
+// engine refuses anyway.
+TEST_P(IntegrationGpuGfx950ConvWgrad, CatalogShipsNoSingleStageSplitKInstance)
 {
-    // split_k=2 pins a catalog row compiled with the atomic epilogue. On this shape (a short
-    // N*Ho*Wo reduction into a wide dW) the split-K resolver launches it at degree 1 for
-    // every catalog tile, so the kernel atomic-adds a single pass into dW. dW starts out
-    // holding the harness's random data (or, in the guarded run, the poison pattern), so the
-    // plan must zero it first: without that the result is the reference plus the stale
-    // contents.
-    verifyPinned(wideProblem(),
-                 {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-                  KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
-                  KnobSetting(SPLIT_K_KNOB, int64_t{2})},
-                 /*seed=*/4);
-}
-
-// The provider's only 16-bit atomic opt-out is an engine-config pin of atomic_16bit_split_k=0.
-// Through the SDK's knob filter it leaves no single-stage split-K instance: a pin that asks
-// for one as well finds no plan. Positive control first: the same request pinning the knob
-// to 1 builds a plan, so the refusal is the knob's value, not a misspelt knob or a request
-// the engine refuses anyway.
-TEST_P(IntegrationGpuGfx950ConvWgrad, Atomic16BitPinLeavesNoSingleStageSplitKInstance)
-{
-    const auto plan = [&](int64_t atomic16Bit) {
+    const auto plan = [&](int64_t twoStage, int64_t atomic16Bit) {
         const auto graph = buildWgradGraph(dtype(), longReductionProblem());
         auto result = graph->build_operation_graph(_handle);
         if(result.code != ErrorCode::OK)
@@ -885,7 +895,7 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, Atomic16BitPinLeavesNoSingleStageSplitKIns
         result = graph->create_execution_plan_ext(
             engineId(),
             {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-             KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
+             KnobSetting(TWO_STAGE_KNOB, twoStage),
              KnobSetting(SPLIT_K_KNOB, int64_t{2}),
              KnobSetting(ATOMIC_16BIT_KNOB, atomic16Bit)});
         if(result.code == ErrorCode::OK)
@@ -898,11 +908,12 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, Atomic16BitPinLeavesNoSingleStageSplitKIns
         }
         return result;
     };
-    const auto allowed = plan(1);
-    ASSERT_EQ(allowed.code, ErrorCode::OK)
-        << "control: no single-stage split-K plan even with atomic_16bit_split_k=1: "
-        << allowed.err_msg;
-    EXPECT_NE(plan(0).code, ErrorCode::OK)
+    const auto twoStage = plan(1, 0);
+    ASSERT_EQ(twoStage.code, ErrorCode::OK)
+        << "control: no two-stage split-K plan under atomic_16bit_split_k=0: " << twoStage.err_msg;
+    EXPECT_NE(plan(0, 1).code, ErrorCode::OK)
+        << "a single-stage split-K instance is back in the catalog";
+    EXPECT_NE(plan(0, 0).code, ErrorCode::OK)
         << "a single-stage split-K instance survived atomic_16bit_split_k=0";
 }
 
@@ -958,22 +969,16 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, TiledOneSplitWideDwCastMatchesCpuReference
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, GraphCaptureReplayMatchesCpuReference)
 {
-    // One plan of each shape whose execute() does more than a single launch: a zero-fill
-    // of dW before an atomic epilogue, a two-stage workspace zero-fill plus reduce, a
-    // folded direct pipeline over a workspace, and a wide-dW tiled kernel's workspace
-    // zero-fill plus cast.
+    // One plan of each shape the catalog ships whose execute() does more than a single
+    // launch: a two-stage workspace zero-fill plus reduce, a folded direct pipeline over a
+    // workspace, and a wide-dW tiled kernel's workspace zero-fill plus cast.
     struct Case
     {
         const char* name;
         WgradProblem problem;
         std::vector<KnobSetting> knobs;
     };
-    const std::array<Case, 4> cases{{
-        {"atomic epilogue",
-         wideProblem(),
-         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-          KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
-          KnobSetting(SPLIT_K_KNOB, int64_t{2})}},
+    const std::array<Case, 3> cases{{
         {"two-stage reduce",
          WgradProblem{},
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
@@ -1053,43 +1058,33 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, NchwOperandsMatchCpuReference)
 }
 
 // The numbers behind keeping single-stage split-K (packed 16-bit atomics into dW) off NCHW
-// graphs and batch slices (aotKernelPlan in ConvWgradAotNative.cpp). On both shapes, a
-// stride-1 and a stride-2 long reduction, the split-K resolver runs the shipped instances
-// at or near the degree cap, WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64
-// (TestGfx950ConvWgradGeometry.PackedAtomicDegreeOfTheErrorCases). dW rounds once per
-// split: on positive data, where no element cancels, each rounding adds at most half an ulp
-// of the final value, so the error stays within 64 / 2 ulps, but it passes
-// torch.testing.assert_close's default 16-bit tolerance. A two-stage plan rounds the fp32
+// graphs and batch slices (aotKernelPlan in ConvWgradAotNative.cpp), on the side the catalog
+// still ships. On a stride-1 and a stride-2 long reduction, where the split-K resolver would
+// run a single-stage split-K instance at or near its degree cap,
+// WGRAD_ATOMIC_16BIT_MAX_SPLIT_K = 64 (TestGfx950ConvWgradGeometry.
+// PackedAtomicDegreeOfTheErrorCases), rounding dW once per split and missing
+// torch.testing.assert_close's default 16-bit tolerance, a two-stage plan rounds the fp32
 // sum once: within one ulp and that tolerance, on NHWC and on NCHW (through its exact NHWC
-// copies) alike. Each run prints its largest error, in ulps and against that tolerance.
-TEST_P(IntegrationGpuGfx950ConvWgrad, PackedAtomicSplitKErrorStaysWithinTheDegreeCap)
+// copies) alike. The catalog ships no single-stage split-K instance (they run as two-stage
+// instances), so only this side runs here. Each run prints its largest error, in ulps and
+// against that tolerance.
+TEST_P(IntegrationGpuGfx950ConvWgrad, TwoStageSplitKRoundsDwOnceOnLongReductions)
 {
-    constexpr double DEGREE_CAP = 64.0;
     struct Plan
     {
         const char* name;
         std::vector<KnobSetting> knobs;
         NchwOperands nchw;
-        bool roundsOnce;
     };
-    const std::array<Plan, 3> plans{{
-        {"packed atomic, NHWC",
-         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
-          KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
-          KnobSetting(SPLIT_K_KNOB, int64_t{2}),
-          KnobSetting(ATOMIC_16BIT_KNOB, int64_t{1})},
-         {},
-         false},
+    const std::array<Plan, 2> plans{{
         {"two-stage, NHWC",
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
           KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
-         {},
-         true},
+         {}},
         {"two-stage, NCHW",
          {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
           KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
-         {true, true, true},
-         true},
+         {true, true, true}},
     }};
     const std::array<std::pair<const char*, WgradProblem>, 2> problems{
         {{"stride 1", longReductionProblem()}, {"stride 2", stride2LongReductionProblem()}}};
@@ -1107,15 +1102,8 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, PackedAtomicSplitKErrorStaysWithinTheDegre
                       << ", " << name << " (N*Ho*Wo " << problem.termCount() << "): max "
                       << error.maxUlp << " ulp, " << error.maxOfAssertCloseTolerance
                       << "x the assert_close tolerance\n";
-            if(plan.roundsOnce)
-            {
-                EXPECT_LE(error.maxUlp, 1.0);
-                EXPECT_LE(error.maxOfAssertCloseTolerance, 1.0);
-            }
-            else
-            {
-                EXPECT_LE(error.maxUlp, DEGREE_CAP / 2);
-            }
+            EXPECT_LE(error.maxUlp, 1.0);
+            EXPECT_LE(error.maxOfAssertCloseTolerance, 1.0);
         }
     }
 }
@@ -1274,6 +1262,117 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, ABatchPastTheI32AbiRunsTheWideDwTiledCastA
                       {KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
                        KnobSetting(DW16_KNOB, int64_t{0}),
                        KnobSetting(ONE_SPLIT_KNOB, int64_t{0})});
+}
+
+// The ws-store twins (two_stage 2): K-slice s plain-stores into workspace slab s, so the
+// launch degree is capped at the instance's ws_replicas slabs. At exactly that many slices
+// every slab is written whole and the plan skips the zero fill; below it, the slabs no slice
+// writes must read zero, so the plan zeroes the workspace. Both run over a poisoned
+// workspace, on an NHWC dW (the reduce helper) and on a KCYX dW (the reduce fused into dW's
+// NCHW tail, which folds exactly the slabs written). The bf16 twins serve strided problems
+// only, so both problems are strided. Pinned at one replica count the twins of the dtype
+// ship with (fp16: 8, bf16: 4); the resolved degrees (rocKE's gfx950_conv_wgrad_aot_plan,
+// mirrored by implicitPlan) are R on the first problem and 2 on the second, which
+// TestGfx950ConvWgradLabelPlans.ShippedWsStoreTwinsRunTheDeviceCasesAtTheirDegrees asserts
+// on the host for every such twin.
+TEST_P(IntegrationGpuGfx950ConvWgrad, WsStoreTwoStageMatchesCpuReferenceOverAPoisonedWorkspace)
+{
+    const int64_t replicas = dtype() == DataType::BFLOAT16 ? 4 : 8;
+    const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                         KnobSetting(TWO_STAGE_KNOB, TWO_STAGE_WS_STORE),
+                                         KnobSetting(WS_REPLICAS_KNOB, replicas)};
+    WgradProblem everySlab;
+    everySlab.n = 4;
+    everySlab.c = 64;
+    everySlab.k = 64;
+    everySlab.hi = 28;
+    everySlab.wi = 28;
+    everySlab.strideH = 2;
+    everySlab.strideW = 2;
+    WgradProblem twoSlabs = everySlab;
+    twoSlabs.n = 2;
+    twoSlabs.hi = 14;
+    twoSlabs.wi = 14;
+    struct Case
+    {
+        const char* name;
+        WgradProblem problem;
+        NchwOperands nchw;
+    };
+    const std::array<Case, 5> cases{{
+        {"every slab, NHWC", everySlab, {}},
+        {"every slab, KCYX dW", everySlab, {false, false, true}},
+        {"every slab, all NCHW", everySlab, {true, true, true}},
+        {"two slabs, NHWC", twoSlabs, {}},
+        {"two slabs, KCYX dW", twoSlabs, {false, false, true}},
+    }};
+    unsigned int seed = 80;
+    for(const auto& testCase : cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(testCase.problem, knobs, seed++, testCase.nchw));
+    }
+}
+
+// Label-carried (c2b) direct_wgrad_tiled instances, each pinned by its catalog ordinal: a
+// slab instance (each split stores its own fp32 slab of a poisoned workspace, which the
+// slab-fold helper sums into dW), on NHWC and on a KCYX dW; a seg_tail one (bf16 only) and
+// an ndy one (fp16 only), which reads an NKHW dY in place, its 8-row planes whole (ndyw 8).
+TEST_P(IntegrationGpuGfx950ConvWgrad, LabelCarriedTiledInstancesMatchCpuReference)
+{
+    const bool bf16 = dtype() == DataType::BFLOAT16;
+    const auto pinned = [](int64_t ordinal) {
+        return std::vector<KnobSetting>{KnobSetting(KERNEL_FAMILY_KNOB, DIRECT_FAMILY),
+                                        KnobSetting(ORDINAL_KNOB, ordinal)};
+    };
+    // The ordinals are the shipped c2b packs' own: each must still pin a label carrying the
+    // knob the case exercises.
+    const auto carries = [&](int64_t ordinal, std::initializer_list<const char*> tokens) {
+        const auto label = c2bLabel(bf16 ? "bf16" : "fp16", ordinal);
+        ASSERT_FALSE(label.empty()) << "no served c2b kernel has ordinal " << ordinal;
+        for(const auto* token : tokens)
+        {
+            EXPECT_NE(label.find(token), std::string::npos)
+                << "c2b ordinal " << ordinal << " (" << label << ") carries no " << token;
+        }
+    };
+    const WgradProblem dense{4, 64, 64, 56, 56, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    unsigned int seed = 90;
+    {
+        SCOPED_TRACE("slab");
+        const int64_t slab = bf16 ? 263 : 23;
+        ASSERT_NO_FATAL_FAILURE(carries(slab, {"-slab=true-"}));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(slab), seed++, {false, false, true}));
+    }
+    if(bf16)
+    {
+        SCOPED_TRACE("seg_tail");
+        ASSERT_NO_FATAL_FAILURE(carries(278, {"-seg_tail=true-"}));
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(dense, pinned(278), seed++));
+    }
+    else
+    {
+        SCOPED_TRACE("ndy");
+        ASSERT_NO_FATAL_FAILURE(carries(110, {"-ndy=true-", "-ndyw=8-"}));
+        const WgradProblem planes{8, 64, 64, 8, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+        ASSERT_NO_FATAL_FAILURE(verifyPinned(planes, pinned(110), seed++, {true, false, false}));
+    }
+}
+
+// A non-overlapping patch embedding (filter == stride, unpadded) of a 3-channel image: no
+// implicit-GEMM instance's B vector divides C = 3, so a two-stage (atomic) instance plans it
+// through the patch view (conv_wgrad_aot::patchView): N * Ho images of Y rows, X * C = 24
+// channels per pixel, a Y x 1 filter, over the same bytes. Pinned to that family, then
+// under the engine's own choice.
+TEST_P(IntegrationGpuGfx950ConvWgrad, APatchEmbeddingRunsThroughThePatchView)
+{
+    const WgradProblem patch{2, 3, 64, 32, 32, 8, 8, 8, 8, 0, 0, 1, 1, 1};
+    ASSERT_NO_FATAL_FAILURE(verifyPinned(patch,
+                                         {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                          KnobSetting(TWO_STAGE_KNOB, int64_t{1})},
+                                         /*seed=*/95));
+    ASSERT_NO_FATAL_FAILURE(verifyPinned(patch, {}, /*seed=*/96));
 }
 
 // Each case runs once per packaged dtype, under the Standard prefix, which keeps the device

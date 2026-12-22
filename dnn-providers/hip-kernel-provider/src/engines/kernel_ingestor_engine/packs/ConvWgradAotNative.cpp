@@ -40,6 +40,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWgradAotTail.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
@@ -332,7 +333,16 @@ std::optional<wgrad::AotInstance> aotInstance(const KernelDefinition& kernel)
     {
         return std::nullopt;
     }
-    return wgrad::parseAotInstance(KernelMetadata{kernel});
+    const KernelMetadata metadata{kernel};
+    auto instance = wgrad::parseAotInstance(metadata);
+    const auto* instanceId = metadata.stringField("instance_id");
+    if(!instance || instanceId == nullptr)
+    {
+        return instance;
+    }
+    // Label-carried entries (make_conv_wgrad_label_kdp.py): the label's launch knobs.
+    return wgrad::applyLabel(
+        std::move(*instance), *instanceId, metadata.intField(wgrad::LABEL_ORDINAL_FIELD));
 }
 
 /// Where a helper is looked up: the same pack, the same archive, the instance's dtype, and
@@ -366,8 +376,9 @@ HelperKey helperKey(const KernelDefinition& kernel,
                     const std::string& dtype,
                     const wgrad::DirectInstance& helper)
 {
-    const auto extra = helper.variant == wgrad::DirectVariant::HELPER_FOLD
-                           ? helper.taps
+    const auto extra = helper.variant == wgrad::DirectVariant::HELPER_FOLD ? helper.taps
+                       : helper.variant == wgrad::DirectVariant::HELPER_SLAB_FOLD
+                           ? helper.slabSlices
                            : helper.reduceWsReplicas;
     return HelperKey{archiveOf(kernel), kernel.packId, dtype, helper.variant, extra};
 }
@@ -394,12 +405,23 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
         variant = wgrad::DirectVariant::HELPER_REDUCE;
         extra = reduceWsReplicas;
         break;
+    case wgrad::PlanKernel::HELPER_SLAB_FOLD:
+        // helperExtras carries a slab instance's fold slices in the taps slot.
+        variant = wgrad::DirectVariant::HELPER_SLAB_FOLD;
+        extra = taps;
+        break;
     case wgrad::PlanKernel::SELF:
     default:
         return std::nullopt;
     }
+    if(auto helper
+       = helperRegistry().find(HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra}))
+    {
+        return helper;
+    }
+    // The helper of another pack of the same archive, when exactly one ships it.
     return helperRegistry().find(
-        HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra});
+        HelperKey{archiveOf(kernel), DescriptorId{}, dtype, variant, extra});
 }
 
 struct AotPrepared
@@ -424,7 +446,13 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
         if(instance && instance->isHelper() && instance->direct
            && (instance->dtype == "fp16" || instance->dtype == "bf16"))
         {
-            helperRegistry().add(helperKey(kernel, instance->dtype, *instance->direct), kernel);
+            auto key = helperKey(kernel, instance->dtype, *instance->direct);
+            helperRegistry().add(key, kernel);
+            // Also filed for any pack of the archive (packId unset): an instance packaged
+            // in a pack of its own (make_conv_direct_kdp.py) finds the helper the engine's
+            // catalog already ships instead of a duplicate descriptor.
+            key.packId = DescriptorId{};
+            helperRegistry().add(std::move(key), kernel);
         }
         else if(!instance)
         {
@@ -448,14 +476,21 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
-/// The NHWC copies of @p matched's NCHW operands (dY, X, dW), after @p plan's workspace.
-conv_nchw::Staging stagingOf(const MatchedProblem& matched, const wgrad::Plan& plan)
+/// The NHWC copies of @p matched's NCHW operands (dY, X, dW), after @p plan's workspace;
+/// @p nativeDy: the instance reads dY NCHW (label-carried ndy), which stays unstaged.
+conv_nchw::Staging
+    stagingOf(const MatchedProblem& matched, const wgrad::Plan& plan, bool nativeDy = false)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
     // dW at its native 16-bit width, the graph tensor's own size.
+    auto layouts = matched.layouts;
+    if(nativeDy)
+    {
+        layouts[0] = conv_nchw::Layout::NHWC;
+    }
     return conv_nchw::stageWgrad(plan.workspaceBytes(),
-                                 matched.layouts,
+                                 layouts,
                                  {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
                                  wgrad::tensorBytes(p, g, 2));
 }
@@ -488,8 +523,9 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     // into the 16-bit dW with packed atomics, rounding dW once per split. On a long reduction
     // the split-K resolver runs it at the degree cap (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K), and dW
     // then misses torch.testing.assert_close's default 16-bit tolerance that a plan rounding
-    // the fp32 sum once meets (IntegrationGpuGfx950ConvWgrad.
-    // PackedAtomicSplitKErrorStaysWithinTheDegreeCap measures both on gfx950). The error is
+    // the fp32 sum once meets (TestGfx950ConvWgradGeometry.PackedAtomicDegreeOfTheErrorCases
+    // pins the degree; IntegrationGpuGfx950ConvWgrad.TwoStageSplitKRoundsDwOnceOnLongReductions
+    // measures the two-stage side, the only one the gfx950 catalog ships). The error is
     // that of the arithmetic, not of the layout: an NCHW operand runs through an exact NHWC
     // copy. The paths this engine serves beyond plain NHWC graphs (NCHW operands through
     // their NHWC copies here, batch slices in wgrad::batchSplitPlan) take only the
@@ -534,10 +570,27 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
             return std::nullopt;
         }
     }
-    auto staging = stagingOf(matched, *plan);
+    const bool nativeDy = prepared.instance->direct && prepared.instance->direct->ndy;
+    if(nativeDy && matched.layouts[0] != conv_nchw::Layout::NCHW)
+    {
+        return std::nullopt; // ndy reads an NCHW dY only
+    }
+    auto staging = stagingOf(matched, *plan, nativeDy);
     if(!conv_nchw::stagingVariants(ENGINE_NAME, archiveOf(kernel), staging))
     {
         return std::nullopt;
+    }
+    // A ws-store plan whose reduce runs as dW's NCHW tail: the tail folds exactly the
+    // plan->wsStoreSlabs slabs Stage 1 wrote whole, so the workspace needs no zero fill.
+    // Decided here, with the staging, so the matcher's plan and prepare()'s agree.
+    if(wgrad::wsStoreFoldTail(*plan,
+                              staging,
+                              reduceWsReplicas,
+                              prepared.instance->dtype,
+                              ENGINE_NAME,
+                              archiveOf(kernel)))
+    {
+        plan->zeroWs = false;
     }
     return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
 }
@@ -605,6 +658,7 @@ const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
     static const auto s_direct = buildStepSignature(wgrad::Abi::DIRECT_WGRAD);
     static const auto s_fold = buildStepSignature(wgrad::Abi::FOLD);
     static const auto s_reduce = buildStepSignature(wgrad::Abi::WGRAD_REDUCE);
+    static const auto s_slabFold = buildStepSignature(wgrad::Abi::SLAB_FOLD);
     switch(abi)
     {
     case wgrad::Abi::IMPLICIT:
@@ -615,6 +669,8 @@ const std::vector<KernelArgument>& stepSignature(wgrad::Abi abi)
         return s_direct;
     case wgrad::Abi::FOLD:
         return s_fold;
+    case wgrad::Abi::SLAB_FOLD:
+        return s_slabFold;
     case wgrad::Abi::WGRAD_REDUCE:
     default:
         return s_reduce;
@@ -792,6 +848,31 @@ public:
         const auto bytes = wgrad::tensorBytes(matched->problem, matched->geometry, 2);
         auto transposes = conv_nchw::prepareTransposes(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging);
+        // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
+        // replicas, the cast and dW's transpose as one launch. A ws-store plan's Stage 1 writes
+        // exactly plan->wsStoreSlabs slabs per group whole, so its tail folds only those (slab
+        // stride and group stride unchanged); aotKernelPlan already dropped its zero fill.
+        // (The steps were moved out of the plan above; the tail reads the prepared ones.)
+        std::optional<conv_nchw::PreparedTail> tail;
+        wgrad::Plan tailPlan{};
+        tailPlan.wsStoreSlabs = plan->wsStoreSlabs;
+        if(!steps.empty())
+        {
+            tailPlan.steps = {steps.back().step};
+        }
+        if(const auto source = wgrad::reduceTailSource(
+               tailPlan, staged->staging, reduceWsReplicas, prepared.instance->dtype))
+        {
+            tail = conv_nchw::prepareTail(
+                _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, *source);
+        }
+        // A ws-store plan that launches fewer slabs than the workspace holds and has no tail
+        // (wgrad::wsStoreFoldTail refused it, or the tail kernel left the registry since
+        // matching): the plain reduce folds every slab, so the unwritten ones must read zero.
+        if(!tail && plan->wsStoreSlabs > 0 && plan->wsStoreSlabs < reduceWsReplicas)
+        {
+            plan->zeroWs = true;
+        }
         // The input transposes and the zero fill (dW, or the workspace a two-stage or fp32
         // instance adds into) as one launch.
         std::optional<int64_t> wsBytes;
@@ -806,26 +887,6 @@ public:
             plan->zeroDw, bytes[2], plan->zeroWs && !steps.empty(), wsBytes);
         auto prep = conv_nchw::preparePrep(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
-        // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
-        // replicas, the cast and dW's transpose as one launch.
-        std::optional<conv_nchw::PreparedTail> tail;
-        if(!steps.empty() && steps.back().step.kernel == wgrad::PlanKernel::HELPER_REDUCE
-           && steps.back().step.abi == wgrad::Abi::WGRAD_REDUCE
-           && steps.back().step.values.size() == 5 && reduceWsReplicas > 0)
-        {
-            const auto& values = steps.back().step.values;
-            if(const auto source
-               = conv_nchw::wgradFoldTailSource(staged->staging,
-                                                reduceWsReplicas,
-                                                values[0],
-                                                values[1],
-                                                values[4],
-                                                prepared.instance->dtype == "bf16"))
-            {
-                tail = conv_nchw::prepareTail(
-                    _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, *source);
-            }
-        }
         auto wgradPrepared = std::make_unique<PreparedConvWgrad>(matched->binding,
                                                                  bytes,
                                                                  std::move(steps),
@@ -975,7 +1036,8 @@ public:
             switch(step.abi)
             {
             case wgrad::Abi::FOLD:
-                // (A=ws*, D=dw*, A_bytes, D_bytes) then parts, channels.
+            case wgrad::Abi::SLAB_FOLD:
+                // (A=ws*, D=dw*, A_bytes, D_bytes) then parts, channels (n_elems).
                 params = {static_cast<void*>(pointers.data()),
                           static_cast<void*>(&pointers[2]),
                           static_cast<void*>(sizes.data()),
