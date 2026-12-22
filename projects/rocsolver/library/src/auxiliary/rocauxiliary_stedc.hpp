@@ -546,12 +546,15 @@ ROCSOLVER_KERNEL void __launch_bounds__(STEDC_BDIM)
             __syncthreads();
         }
 
-        // tol should be  8 * eps * (max diagonal or z element participating in merge)
+        // tol should be  8 * eps * (max diagonal or |p| * max z element
+        // participating in merge), for |p| <= 1; use 8 * eps * (max diagonal
+        // or z element participating in merge), for |p| > 1
         maxd = lmaxd[0];
         maxz = lmaxz[0];
 
-        S tolD = 8 * eps * std::max(maxd, maxz);
-        S tolZ = 8 * eps * std::max(maxd, maxz);
+        S rho = std::min(std::abs(p), S(1.));
+        S tolD = 8 * eps * std::max(maxd, rho * maxz);
+        S tolZ = 8 * eps * std::max(maxd, rho * maxz);
         // store tolerances in global memory
         for(int i = hipThreadIdx_x; i < sz; i += hipBlockDim_x)
         {
