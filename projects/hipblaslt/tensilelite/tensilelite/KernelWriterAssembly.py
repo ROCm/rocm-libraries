@@ -13778,6 +13778,30 @@ class KernelWriterAssembly(KernelWriter):
     module.add(skip)
     return module
 
+  def _rotateUnswapBiasSum(self, kernel):
+    module = Module("rotateUnswapBiasSum")
+    pt = kernel["ProblemType"]
+    if not (pt["Gradient"] and pt["UseBias"]):
+      return module
+    if pt["BiasSrc"] == "A" and kernel.get("LDSSegmentARotate"):
+      tc, wt, vw, mid = "A", kernel["MIWaveTile"][0], kernel["VectorWidthA"], segARotateMidGroup(kernel)
+    elif pt["BiasSrc"] == "B" and kernel.get("LDSSegmentBRotate"):
+      tc, wt, vw, mid = "B", kernel["MIWaveTile"][1], kernel["VectorWidthB"], segBRotateMidGroup(kernel)
+    else:
+      return module
+    assert self.states.bias.numVgprValu == wt and (mid or wt % 2 == 0), \
+      "%s-rotate: unexpected bias sum layout" % tc
+    numSwap = mid * vw if mid else wt // 2
+    shift = (mid + 1) * vw if mid else wt // 2
+    skip = Label(self.labels.getUniqueNamePrefix("%sRotate_UnswapBiasSum_End" % tc), "")
+    self._emitTdmWaveParitySCCAuto(module, kernel, "%s-rotate: SIMD pair 1 (odd wave)?" % tc)
+    module.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="pair 0: bias sums already in order"))
+    for i in range(numSwap):
+      module.add(VSwapB32(dst=vgpr("ValuSum+%u" % i), src=vgpr("ValuSum+%u" % (i + shift)), \
+                          comment="%s-rotate: bias sum %u <-> %u" % (tc, i, i + shift)))
+    module.add(skip)
+    return module
+
   def storeBiasSum(self, kernel, tPA, tPB):
     """Store the bias-gradient partial sums (bias source A or B) to LDS and free their VGPRs."""
     module = Module("storeBiasSum")
@@ -13809,6 +13833,7 @@ class KernelWriterAssembly(KernelWriter):
 
     if kernel.get("LDSSegmentBRotate") or kernel.get("LDSSegmentARotate"):
       module.add(self._bRotateUnswapAcc(kernel))
+      module.add(self._rotateUnswapBiasSum(kernel))
 
     if isOptNLL:
       vbegin = self.states.startVgprMisc
