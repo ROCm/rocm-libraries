@@ -200,8 +200,18 @@ TEST(TestGfx950ConvWgradGeometry, ABatchPastTheI32AbiRunsAsBatchSlices)
                 EXPECT_NE(buffer, wgrad::Buffer::X) << i;
             }
         }
-        // Only plans that add into one zeroed workspace are sliced.
+        // Only plans that add into one zeroed workspace are sliced, and the sliced plan
+        // keeps the slice plan's members: its split-K degree, its zero fills and its
+        // ws-store slabs (none: a ws-store instance is not sliced).
         EXPECT_TRUE(plan->zeroWs && !plan->zeroDw);
+        EXPECT_EQ(plan->splitK, slicePlan->splitK) << entry.text("instance_id");
+        EXPECT_EQ(plan->wsStoreSlabs, 0) << entry.text("instance_id");
+        EXPECT_EQ(plan->zeroWs, slicePlan->zeroWs) << entry.text("instance_id");
+        EXPECT_EQ(plan->workspaceBytes(), slicePlan->workspaceBytes());
+        if(entry.instance->implicit && entry.instance->implicit->twoStage)
+        {
+            EXPECT_GT(plan->splitK, 1) << entry.text("instance_id");
+        }
     }
     EXPECT_GT(sliced, 0U) << "no catalog instance runs as batch slices";
     // The catalog ships no single-stage split-K instance; one a descriptor states is still

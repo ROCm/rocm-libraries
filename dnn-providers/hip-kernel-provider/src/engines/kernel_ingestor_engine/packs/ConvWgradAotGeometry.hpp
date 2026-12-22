@@ -77,12 +77,15 @@ constexpr int64_t effectiveWsReplicas(int64_t wsReplicas)
     return wsReplicas != 0 ? wsReplicas : DEFAULT_WS_REPLICAS;
 }
 /// Largest split-K degree a ws-store two-stage instance launches at, itself capped at the replica
-/// slabs its binary was built with (slab bytes S x dW x 4; 4 left W6-class rows under-split).
+/// slabs its binary was built with (slab bytes S x dW x 4). kernels.common.conv_implicit_gemm_wgrad's
+/// WS_STORE_MAX_SPLIT.
 constexpr int64_t WS_STORE_MAX_SPLIT = 16;
-/// WS_STORE_MAX_SPLIT (the one place a plan reads the cap).
-constexpr int64_t wsStoreMaxSplit()
+/// The split-K degree a ws-store instance of @p wsReplicas launches at when the resolver picks
+/// @p resolved: one slab per K-slice, so at most WS_STORE_MAX_SPLIT and at most its R slabs
+/// (kernels.common.conv_implicit_gemm_wgrad's wgrad_ws_store_split_k).
+constexpr int64_t wsStoreSplitK(int64_t resolved, int64_t wsReplicas)
 {
-    return WS_STORE_MAX_SPLIT;
+    return std::min({resolved, WS_STORE_MAX_SPLIT, effectiveWsReplicas(wsReplicas)});
 }
 /// The reduce helper's replica count an fp32-dW direct_wgrad_tiled instance casts its
 /// workspace with (the adapter's TILED_CAST_WS_REPLICAS): one slab, a pure cast.
@@ -408,7 +411,8 @@ inline bool castsFp32Dw(const DirectInstance& instance)
            && !instance.slab;
 }
 
-/// _wgrad_slab_plan: the slab fold's slices for @p parts slabs.
+/// The slab fold's slices for @p parts slabs (benchmarks/common/direct_kernel_sweep.py's
+/// _wgrad_slab_plan, the launch rocKE's AOT cache plans for a slab instance).
 inline int64_t slabFoldSlices(int64_t parts)
 {
     return parts > 8 ? 8 : 2;
@@ -1316,15 +1320,9 @@ inline std::optional<Plan> implicitPlan(const Problem& p, const ImplicitInstance
     }
     // A ws-store binary writes one slab per K-slice: at most WS_STORE_MAX_SPLIT of them, and
     // no more than the R slabs it was built with.
-    const auto splitK = instance.wsStore
-                            ? std::min<int64_t>({*splitKOpt,
-                                                 wsStoreMaxSplit(),
-                                                 instance.wsReplicas != 0 ? instance.wsReplicas
-                                                                          : DEFAULT_WS_REPLICAS})
-                            : *splitKOpt;
-    if(instance.wsStore
-       && (splitK < 2
-           || splitK > (instance.wsReplicas != 0 ? instance.wsReplicas : DEFAULT_WS_REPLICAS)))
+    const auto splitK
+        = instance.wsStore ? wsStoreSplitK(*splitKOpt, instance.wsReplicas) : *splitKOpt;
+    if(instance.wsStore && splitK < 2)
     {
         return std::nullopt;
     }
@@ -1838,7 +1836,8 @@ inline std::optional<Plan>
     return plan;
 }
 
-/// _wgrad_slab_plan: a slab direct_wgrad_tiled instance stores one fp32 slab per split
+/// benchmarks/common/direct_kernel_sweep.py's _wgrad_slab_plan (with
+/// check_wgrad_slab_fold_launch): a slab direct_wgrad_tiled instance stores one fp32 slab per split
 /// (every element, so no zeroing) into a [n_splits][dW] workspace, and HELPER_SLAB_FOLD sums
 /// the slabs into dW (WgradSlabFoldSpec: 256 threads, 4 * 256 / slices elements per block).
 inline std::optional<Plan>
@@ -1850,6 +1849,10 @@ inline std::optional<Plan>
         return std::nullopt; // "one split: no slabs to fold"
     }
     const auto nElems = wideProduct({p.groups, g.kpg, p.y, p.x, g.cpg});
+    if(nElems && *nElems % 4 != 0)
+    {
+        return std::nullopt; // check_wgrad_slab_fold_launch: the fold stores dW in quads
+    }
     const auto wsBytes = nElems ? wideProduct({4, parts, *nElems}) : std::nullopt;
     if(!wsBytes || *wsBytes > I32_MAX)
     {
@@ -2093,6 +2096,7 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
     {
         // The bf16 ws-store twins are the stride-2 dense wgrad cells: on a unit-stride problem
         // they only add candidates the tuner can mis-pick (the shipped cells serve those rows).
+        // Documented with their pack's generator (make_conv_wgrad_supplementary_kdp.py).
         if(instance.implicit->wsStore && instance.dtype == "bf16" && p.strideH == 1
            && p.strideW == 1)
         {
@@ -2102,8 +2106,7 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
         // Only an instance the graph's own problem refuses runs the patch view, and only a
         // two-stage one (not the ws-store twins): every plan the graph's problem admits
         // stays as it was. The single-stage cells are left out: on the N16 patch rows one
-        // samples warm first while it runs cold 1.2-1.3x the two-stage cells (a 32x32
-        // tile: 37.3 us warm, 50.0 us cold, vs 39.7 / 41.5 us).
+        // samples warm first while it runs cold slower than the two-stage cells.
         if(!plan && instance.implicit->twoStage && !instance.implicit->wsStore)
         {
             if(const auto view = patchView(p))
@@ -2210,10 +2213,27 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
     // per split and per slice (usesPacked16BitAtomic): sliced batches are the long
     // reductions where that drifts, so it is not sliced. (A second guard: such a plan
     // zeroes dW and adds into no workspace, so accumulatingWs below refuses it as well.)
+    // A ws-store two-stage instance plain-stores (not adds) each K-slice into its own slab:
+    // a later batch slice would overwrite the earlier ones' slabs, so it is not sliced either.
     if(!images || (instance.direct && instance.direct->oneSplit)
-       || (instance.implicit && usesPacked16BitAtomic(*instance.implicit)))
+       || (instance.implicit
+           && (usesPacked16BitAtomic(*instance.implicit) || instance.implicit->wsStore)))
     {
         return std::nullopt;
+    }
+    // nhw_cap / nhw_floor bound the instance's whole reduction (N * Ho * Wo), not one
+    // slice's: a small-NHW instance must not serve a huge batch slice by slice.
+    if(instance.direct && (instance.direct->nhwCap > 0 || instance.direct->nhwFloor > 0))
+    {
+        auto one = p;
+        one.n = 1;
+        const auto g1 = deriveGeometry(one);
+        const auto nhw = g1 ? wideProduct({p.n, g1->ho, g1->wo}) : std::nullopt;
+        if(!nhw || (instance.direct->nhwCap > 0 && *nhw > instance.direct->nhwCap)
+           || (instance.direct->nhwFloor > 0 && *nhw <= instance.direct->nhwFloor))
+        {
+            return std::nullopt;
+        }
     }
     std::optional<Plan> out;
     size_t helpers = 0;
@@ -2265,9 +2285,12 @@ inline std::optional<Plan> batchSplitPlan(const Problem& p, const AotInstance& i
         }
         if(!out)
         {
-            out = Plan{p, *g, {}, plan->workspaces, plan->zeroDw, plan->zeroWs, plan->splitK};
-            out->steps = plan->steps;
+            // The first slice's plan, member for member (zero fills, split-K degree, ws-store
+            // slabs), relaunched over the whole problem.
             helpers = plan->steps.size() - compute;
+            out = std::move(*plan);
+            out->launched = p;
+            out->geometry = *g;
             continue;
         }
         // The same workspace and helper steps as the first slice's: the slices share one
@@ -2647,13 +2670,27 @@ inline bool directVariantReadsKnob(DirectVariant variant, std::string_view field
     }
 }
 
+/// Whether @p field holds a label-carried pack's catalog ordinal on @p variant
+/// (convolution_wgrad_label.py: "threads", which no tiled / gather / grouped-MFMA variant and
+/// no helper reads; the adapter checks such an entry with threads=0). The ordinal keeps the
+/// entry's metadata tuple apart from its base's; it changes no launch.
+inline bool holdsLabelOrdinal(DirectVariant variant, std::string_view field)
+{
+    return field == "threads"
+           && (variant == DirectVariant::DIRECT_WGRAD_TILED
+               || variant == DirectVariant::DIRECT_WGRAD_GATHER
+               || variant == DirectVariant::DIRECT_WGRAD_GROUPED_MFMA
+               || variant == DirectVariant::HELPER_FOLD || variant == DirectVariant::HELPER_REDUCE);
+}
+
 /// Whether every knob field @p variant does not read is at its default, 0 (_direct_error /
 /// _FAMILY_DEFAULTS): a KDP that states a stray knob describes a kernel the adapter refuses.
+/// A label-carried pack's ordinal (holdsLabelOrdinal) is not a stray knob.
 template <typename Metadata>
 bool unusedKnobsAtDefault(const Metadata& metadata, DirectVariant variant)
 {
     return std::all_of(DIRECT_KNOB_FIELDS.begin(), DIRECT_KNOB_FIELDS.end(), [&](auto field) {
-        return directVariantReadsKnob(variant, field)
+        return directVariantReadsKnob(variant, field) || holdsLabelOrdinal(variant, field)
                || metadata.intField(field) == std::optional<int64_t>(0);
     });
 }
@@ -3123,6 +3160,80 @@ inline int64_t labelInt(std::string_view label, std::string_view knob)
     return (i < label.size() && label[i] == '-') ? v : -1;
 }
 
+/// Whether every "<knob>=<value>" token of the label @p label is a knob this engine knows for
+/// @p variant: the base identity's own knobs (the variant's AOT_WGRAD_DIRECT_KNOBS) or a
+/// label-carried one (convolution_wgrad_label.LABEL_CARRIED). Everything else -- l64, sk,
+/// sk_rev, out_nchw, nchw_dw, or a knob added to rocKE later -- may change the launch, so
+/// the label is refused (an allowlist fails closed).
+inline bool labelKnobsKnown(std::string_view label, DirectVariant variant)
+{
+    static constexpr std::array<std::string_view, 16> CARRIED{"pp_sched",
+                                                              "pk16",
+                                                              "slab",
+                                                              "kpad",
+                                                              "cw",
+                                                              "nhw_cap",
+                                                              "nhw_floor",
+                                                              "acc2",
+                                                              "lds_acc",
+                                                              "sflush",
+                                                              "seg_tail",
+                                                              "ndy",
+                                                              "ndyw",
+                                                              "q2t",
+                                                              "sf_rot",
+                                                              "sf_per"};
+    static constexpr std::array<std::string_view, 16> TILED{"prefetch",
+                                                            "row_unroll",
+                                                            "rows_per_seg",
+                                                            "target_blocks",
+                                                            "unfold_n",
+                                                            "wave_c16",
+                                                            "wave_k16",
+                                                            "waves_c",
+                                                            "waves_k",
+                                                            "pingpong",
+                                                            "pp_tight",
+                                                            "q_groups",
+                                                            "row_tail",
+                                                            "gpack",
+                                                            "one_split",
+                                                            "dw16"};
+    static constexpr std::array<std::string_view, 6> GATHER{
+        "prefetch", "rows_per_seg", "target_blocks", "wave_k16", "waves_k", "gather_grouped"};
+    static constexpr std::array<std::string_view, 5> GROUPED_MFMA{
+        "prefetch", "rows_per_chunk", "target_blocks", "wave_q4", "waves_q"};
+    const auto in = [](const auto& list, std::string_view key) {
+        return std::find(list.begin(), list.end(), key) != list.end();
+    };
+    size_t start = 0;
+    while(start <= label.size())
+    {
+        auto end = label.find('-', start);
+        if(end == std::string_view::npos)
+        {
+            end = label.size();
+        }
+        const auto token = label.substr(start, end - start);
+        const auto eq = token.find('=');
+        if(eq != std::string_view::npos)
+        {
+            const auto key = token.substr(0, eq);
+            const bool known
+                = (variant == DirectVariant::DIRECT_WGRAD_TILED
+                   && (in(TILED, key) || in(CARRIED, key)))
+                  || (variant == DirectVariant::DIRECT_WGRAD_GATHER && in(GATHER, key))
+                  || (variant == DirectVariant::DIRECT_WGRAD_GROUPED_MFMA && in(GROUPED_MFMA, key));
+            if(!known)
+            {
+                return false;
+            }
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
 /// A label-carried entry (convolution_wgrad_label.py): @p instance (parsed from the entry's
 /// fields, which hold the base identity) gains the label's launch-changing knobs; a slab fold
 /// becomes HELPER_SLAB_FOLD keyed by its slices (its taps field). An entry whose instance_id
@@ -3156,16 +3267,18 @@ inline std::optional<AotInstance>
     {
         return std::nullopt;
     }
-    for(const auto knob : {"l64", "sk", "sk_rev", "out_nchw", "nchw_dw"})
+    if(!labelKnobsKnown(instanceId, instance.direct->variant))
     {
-        if(labelFlag(instanceId, knob)
-           || instanceId.find(std::string("-") + knob + "=") != std::string_view::npos)
-        {
-            return std::nullopt; // a launch this engine does not plan
-        }
+        return std::nullopt; // a knob this engine does not know: fail closed
+    }
+    // pk16 sums its splits in fp16 straight into dW: the 16-bit atomic opt-out
+    // (atomic_16bit_split_k), rocKE's _PK16_MAX_SPLITS cap and the NCHW "round once" rule
+    // do not cover it yet, so no pk16 label is launched (none ships).
+    if(labelFlag(instanceId, "pk16"))
+    {
+        return std::nullopt;
     }
     auto& d = *instance.direct;
-    d.pk16 = labelFlag(instanceId, "pk16");
     d.slab = labelFlag(instanceId, "slab");
     d.kpad = labelFlag(instanceId, "kpad");
     d.cw = labelFlag(instanceId, "cw");
@@ -3182,6 +3295,11 @@ inline std::optional<AotInstance>
     if(d.cw && !d.slab)
     {
         return std::nullopt; // is_valid_wgrad_tiled_spec: cw needs slab
+    }
+    if(labelFlag(instanceId, "seg_tail")
+       && (d.variant != DirectVariant::DIRECT_WGRAD_TILED || d.rowsPerSeg == 0 || d.rowTail))
+    {
+        return std::nullopt; // is_valid_wgrad_tiled_spec: seg_tail needs a fixed rows_per_seg
     }
     d.nhwCap = labelInt(instanceId, "nhw_cap");
     d.nhwFloor = labelInt(instanceId, "nhw_floor");
