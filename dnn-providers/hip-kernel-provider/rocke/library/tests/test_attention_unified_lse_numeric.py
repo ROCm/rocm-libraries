@@ -354,8 +354,8 @@ def _run2d_lse_off(problem, data, *, softcap, backend):
     off = dataclasses.replace(problem, emit_lse=False)
     with (
         mock.patch.object(au, "_gfx942_4warp_eligible", lambda problem, arch: False),
-        mock.patch.object(au, "_enable_2d_exp2_fast", lambda *_: False),
-        mock.patch.object(asb, "_enable_2d_exp2_fast", lambda *_: False),
+        mock.patch.object(au, "_enable_2d_exp2_fast", lambda *_, **__: False),
+        mock.patch.object(asb, "_enable_2d_exp2_fast", lambda *_, **__: False),
     ):
         return _run2d(off, data, lse=None, softcap=softcap, backend=backend)
 

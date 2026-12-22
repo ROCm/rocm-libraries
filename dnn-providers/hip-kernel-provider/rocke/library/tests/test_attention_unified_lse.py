@@ -260,8 +260,8 @@ def _pin_exp2_fast_off(monkeypatch):
     it on for the same LSE-off problem; these tests ask what the LSE request itself
     changes, so they hold the knob out (test_gfx950_2d_exp2fast_select pins that an
     LSE spec resolves it off)."""
-    monkeypatch.setattr(au, "_enable_2d_exp2_fast", lambda *_: False)
-    monkeypatch.setattr(asb, "_enable_2d_exp2_fast", lambda *_: False)
+    monkeypatch.setattr(au, "_enable_2d_exp2_fast", lambda *_, **__: False)
+    monkeypatch.setattr(asb, "_enable_2d_exp2_fast", lambda *_, **__: False)
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
