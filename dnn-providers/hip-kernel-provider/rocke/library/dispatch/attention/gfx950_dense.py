@@ -281,14 +281,16 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
                 break
     # Both flags are checked as bools by _request_errors before any candidate is
     # consulted, so they are read here without re-coercing.
-    if req.use_fp8:
-        # gfx950 decodes OCP fp8; reject an FNUZ-encoded request here (it would
-        # otherwise map to the same OCP spec and be decoded ~2x off).
-        from .tuning_specs import validate_explicit_fp8_encoding
+    # gfx950 decodes OCP fp8; reject an FNUZ-encoded request here (it would
+    # otherwise map to the same OCP spec and be decoded ~2x off). Called
+    # unconditionally so the validator's other half, ``fp8_fnuz=True`` without
+    # ``use_fp8``, is reachable rather than silently ignored; gfx942 does the
+    # same.
+    from .tuning_specs import validate_explicit_fp8_encoding
 
-        validate_explicit_fp8_encoding(
-            arch="gfx950", use_fp8=True, fp8_fnuz=req.fp8_fnuz
-        )
+    validate_explicit_fp8_encoding(
+        arch="gfx950", use_fp8=bool(req.use_fp8), fp8_fnuz=bool(req.fp8_fnuz)
+    )
     return Gfx950AttentionDenseSpec(
         batch=int(req.batch),
         seqlen_q=sq,
