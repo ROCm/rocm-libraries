@@ -1443,7 +1443,14 @@ protected:
             {
                 // The table-upload kernel copies int32 words and the NCHW transposes
                 // 16-bit elements whatever the dtype; their fp16 tag only fills the KMD
-                // field, so they are not among the dtype's helpers.
+                // field, so they are not among the dtype's helpers. The native NCHW
+                // kernels are plans of their own (NCHW operands), not helpers of the
+                // NHWC instances this test runs; everyNativeInstanceServingAGraph-
+                // MatchesCpuReference runs them.
+                if(kernel.name.find("_nchw_native_") != std::string::npos)
+                {
+                    continue;
+                }
                 if(kernel.variant != "table_upload" && kernel.variant != "nchw_transpose")
                 {
                     ++helpers;
@@ -1504,6 +1511,172 @@ protected:
         std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
                   << selectable.size() << " instances ran, " << executions
                   << " pinned executions checked against the CPU reference\n";
+    }
+
+    /// The native-NCHW kernels (layout NCHW, kernel_family 2, direct_variant "none"), which
+    /// everyInstanceMatchesCpuReference leaves out: they serve graphs whose operands are
+    /// all NCHW. Each one of the dtype whose baked geometry @p graphs admit is pinned on
+    /// that graph (every operand NCHW), and each plan the engine builds must select it and
+    /// match the CPU reference with dX poisoned and guarded. Every graph must be served by
+    /// at least one native kernel. The engine judges the channel and spatial rules, so a
+    /// kernel it declines for a graph is not a failure; at least @p minimumKernelsRun
+    /// distinct native kernels must run, so a new engine refusal that drops shipped
+    /// kernels does fail.
+    void everyNativeInstanceServingAGraphMatchesCpuReference(const DgradVariant& variant,
+                                                             const std::vector<DgradGraph>& graphs,
+                                                             size_t minimumKernelsRun)
+    {
+        const auto& catalog = shippedCatalog();
+        ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
+        std::vector<const CatalogKernel*> natives;
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(kernel.dtype == dtypeToken(variant.dtype) && kernel.family == HELPER_FAMILY
+               && kernel.variant == "none"
+               && kernel.name.find("_nchw_native_") != std::string::npos)
+            {
+                natives.push_back(&kernel);
+            }
+        }
+        ASSERT_FALSE(natives.empty()) << "no native NCHW kernel in the shipped dgrad bundle";
+
+        const NchwOperands all{true, true, true};
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
+        std::set<std::string> covered;
+        size_t executions = 0;
+        unsigned int seed = 401;
+        for(const auto& graphCase : graphs)
+        {
+            SCOPED_TRACE(graphCase.name);
+            auto reference = makeReference(variant, graphCase.problem, seed++, all);
+            size_t served = 0;
+            // A 1-D row (H == KH == 1, no row padding) runs at its column stride
+            // (foldRowStride in ConvNchwNativeDgradGeometry.hpp): rocKE's problem holds one
+            // stride, so a native kernel bakes the column stride twice.
+            auto baked = graphCase.problem;
+            if(baked.hi == 1 && baked.y == 1 && baked.padH == 0)
+            {
+                baked.strideH = baked.strideW;
+            }
+            for(const auto* kernel : natives)
+            {
+                if(!kernel->capabilityAdmits(baked))
+                {
+                    continue;
+                }
+                recorder.clearLogs();
+                const auto graph = buildGraph(variant.dtype, graphCase.problem, 16, all);
+                auto knobs = kernel->knobs;
+                knobs.push_back(benchmarkingKnob(false));
+                const auto error = tryBuild(*graph, knobs);
+                if(!error.empty())
+                {
+                    EXPECT_TRUE(knobsUnsatisfiable(error, recorder))
+                        << kernel->name << ": " << error << "\n"
+                        << recorder.getRecordedLogsAsString();
+                    continue;
+                }
+                if(selectedKernel(recorder) != kernel->id)
+                {
+                    ADD_FAILURE() << kernel->name << " pinned, but '" << selectedKernel(recorder)
+                                  << "' selected: " << recorder.getRecordedLogsAsString();
+                    continue;
+                }
+                const auto partsBefore = ::testing::UnitTest::GetInstance()
+                                             ->current_test_info()
+                                             ->result()
+                                             ->total_part_count();
+                executeAndVerify(*graph, variant.dtype, reference);
+                const auto* result
+                    = ::testing::UnitTest::GetInstance()->current_test_info()->result();
+                for(int part = partsBefore; part < result->total_part_count(); ++part)
+                {
+                    if(result->GetTestPartResult(part).failed())
+                    {
+                        ADD_FAILURE()
+                            << "wrong dX from " << kernel->name << " (" << kernel->id << ")";
+                        break;
+                    }
+                }
+                ++served;
+                ++executions;
+                covered.insert(kernel->id);
+            }
+            EXPECT_GT(served, 0U) << "no native NCHW kernel served " << graphCase.name;
+            std::cout << "[ dgrad    ] " << variant.name << " " << graphCase.name << ": " << served
+                      << " native NCHW kernel(s) served\n";
+        }
+        std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
+                  << natives.size() << " native NCHW kernels ran, " << executions
+                  << " pinned executions checked against the CPU reference\n";
+        EXPECT_GE(covered.size(), minimumKernelsRun)
+            << "fewer native NCHW kernels ran than the graphs covered before";
+    }
+
+    /// A native NCHW kernel that stages its filter in the workspace, pinned on @p problem
+    /// (every operand NCHW): a missing workspace, one 8 bytes off alignment (launchNative's
+    /// own error text) and one over dY are refused before any kernel runs; the aligned
+    /// workspace then serves the graph. The first native kernel of the
+    /// dtype that the engine plans for @p problem with a workspace is the one checked.
+    void aStagedNativeKernelRefusesAMissingMisalignedOrOverlappingWorkspace(
+        const DgradVariant& variant, const DgradProblem& problem)
+    {
+        const auto& catalog = shippedCatalog();
+        ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
+        const NchwOperands all{true, true, true};
+        const ScopedPluginLogCapture capture(this);
+        auto& recorder = capture.recorder();
+        auto reference = makeReference(variant, problem, 503, all);
+        std::shared_ptr<Graph> graph;
+        int64_t workspaceSize = 0;
+        std::string pinned;
+        for(const auto& kernel : catalog.kernels)
+        {
+            if(kernel.dtype != dtypeToken(variant.dtype) || kernel.family != HELPER_FAMILY
+               || kernel.variant != "none" || kernel.name.find("_nchw_native_") == std::string::npos
+               || !kernel.capabilityAdmits(problem))
+            {
+                continue;
+            }
+            recorder.clearLogs();
+            graph = buildGraph(variant.dtype, problem, 16, all);
+            auto knobs = kernel.knobs;
+            knobs.push_back(benchmarkingKnob(false));
+            if(!tryBuild(*graph, knobs).empty() || selectedKernel(recorder) != kernel.id)
+            {
+                continue;
+            }
+            ASSERT_EQ(graph->get_workspace_size(workspaceSize).code, ErrorCode::OK);
+            if(workspaceSize > 0)
+            {
+                pinned = kernel.name;
+                break;
+            }
+        }
+        ASSERT_FALSE(pinned.empty()) << "no native NCHW kernel stages its filter on this graph";
+        SCOPED_TRACE(pinned);
+        auto buffers = reference.gpu->toDeviceVariantPack();
+        const std::string unaligned = "native NCHW requires a workspace aligned to 16 bytes";
+        const auto missing = graph->execute(_handle, buffers, nullptr);
+        EXPECT_NE(missing.code, ErrorCode::OK) << "a null workspace";
+        void* workspace = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize) + 16), hipSuccess);
+        const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
+        const auto misaligned = graph->execute(_handle, buffers, static_cast<char*>(workspace) + 8);
+        EXPECT_NE(misaligned.code, ErrorCode::OK) << "a workspace 8 bytes off alignment";
+        EXPECT_NE(misaligned.err_msg.find(unaligned), std::string::npos) << misaligned.err_msg;
+        // A workspace over dY: the filter staging would write it before the conv reads it.
+        const auto overlapping = graph->execute(_handle, buffers, buffers.at(DY_UID));
+        EXPECT_NE(overlapping.code, ErrorCode::OK) << "a workspace over dY";
+        EXPECT_NE(overlapping.err_msg.find("requires a workspace that overlaps no gradient, "
+                                           "filter, or input-gradient tensor"),
+                  std::string::npos)
+            << overlapping.err_msg;
+        // The refusals launched nothing; the aligned workspace still serves the graph.
+        const auto served = graph->execute(_handle, buffers, workspace);
+        EXPECT_EQ(served.code, ErrorCode::OK) << served.err_msg;
+        ASSERT_EQ(hipStreamSynchronize(_stream), hipSuccess);
     }
 
     ScopedTestCacheDir _cacheDir{Traits::CACHE_TAG, ScopedTestCacheDir::Scope::TEST};

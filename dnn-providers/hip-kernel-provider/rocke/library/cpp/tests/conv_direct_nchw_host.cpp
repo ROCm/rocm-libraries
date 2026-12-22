@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <stddef.h>
+
 #include "rocke/abi.h"
 #include "rocke/instance_conv_direct_nchw_dgrad.h"
 #include "rocke/instance_conv_direct_nchw_dw.h"
@@ -44,6 +46,17 @@ static_assert(sizeof(rocke_direct_nchw_dw_fwd_spec_t) == 104
               "a native-NCHW depthwise spec changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_patch_spec_t) == 104 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_patch_spec_t changed size: bump ROCKE_ABI_VERSION");
+/* v35 appended w_kcyx / dot2 / mfma into tail padding, which sizeof cannot see. */
+static_assert(offsetof(rocke_direct_nchw_fwd_spec_t, w_kcyx) == 178
+                  && offsetof(rocke_direct_nchw_dgrad_spec_t, w_kcyx) == 121
+                  && ROCKE_ABI_VERSION >= 35,
+              "a native-NCHW spec moved w_kcyx: bump ROCKE_ABI_VERSION");
+static_assert(offsetof(rocke_direct_nchw_dw_fwd_spec_t, dot2) == 100
+                  && offsetof(rocke_direct_nchw_dw_fwd_spec_t, mfma) == 101
+                  && offsetof(rocke_direct_nchw_dw_dgrad_spec_t, dot2) == 100
+                  && offsetof(rocke_direct_nchw_dw_dgrad_spec_t, mfma) == 101
+                  && ROCKE_ABI_VERSION >= 35,
+              "a native-NCHW depthwise spec moved dot2 / mfma: bump ROCKE_ABI_VERSION");
 #endif
 
 static int g_failures = 0;
@@ -123,10 +136,8 @@ static void test_validators(void)
         set_problem(&s.problem, 1, 16, 15, 1, 64, 64, 3, 3, 1, 1);
         s.w_tail = true;
         s.persist = 1;
-        check_reason("fwd",
-                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
-                     why,
-                     "w_tail: persist not supported");
+        check_reason(
+            "fwd", rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why), why, NULL);
     }
     { /* fwd: cpg=40, c_tail=True */
         rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
@@ -220,10 +231,18 @@ static void test_validators(void)
         set_problem(&s.problem, 1, 16, 16, 2, 64, 64, 3, 3, 1, 1);
         s.grouped = true;
         s.split_c = 2;
+        check_reason(
+            "fwd", rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why), why, NULL);
+    }
+    { /* fwd: groups=2, cpg=64, kpg=64, grouped=True, persist=1 */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 2, 64, 64, 3, 3, 1, 1);
+        s.grouped = true;
+        s.persist = 1;
         check_reason("fwd",
                      rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
                      why,
-                     "grouped: persist / split_c not supported");
+                     "grouped: persist not supported");
     }
     { /* fwd: dil_h=2, dil_w=2, PAD=2 */
         rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
@@ -273,6 +292,110 @@ static void test_validators(void)
                      rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
                      why,
                      "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1");
+    }
+    { /* fwd: w_flip, stride=2 */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 2);
+        s.w_flip = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
+                     "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)");
+    }
+    { /* fwd: w_flip, dil_h=2, dil_w=2, PAD=2 */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 2, 1);
+        s.problem.dil_h = 2;
+        s.problem.dil_w = 2;
+        s.w_flip = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
+                     "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)");
+    }
+    { /* fwd: w_flip, smallk */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.w_flip = true;
+        s.smallk = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
+                     "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)");
+    }
+    { /* fwd: w_flip, PAD=-1 */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, -1, 1);
+        s.w_flip = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
+                     "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)");
+    }
+    { /* fwd: w_flip, pad_w=-2 */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.problem.pad_w = -2;
+        s.w_flip = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
+                     "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)");
+    }
+    { /* fwd: w_kcyx, smallk */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        s.smallk = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_kcyx: no smallk");
+    }
+    { /* fwd: w_kcyx, c_mask, w_flip */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        s.c_mask = true;
+        s.w_flip = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_kcyx with c_mask: no w_flip");
+    }
+    { /* fwd: w_kcyx, w_flip, persist=1 */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        s.w_flip = true;
+        s.persist = 1;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_kcyx with w_flip: no persist");
+    }
+    { /* fwd: kpg=1, w_kcyx, w_flip */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 1, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        s.w_flip = true;
+        check_reason("fwd",
+                     rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_kcyx with w_flip: K * KH * KW % 8 (aligned W rows)");
+    }
+    { /* fwd: w_kcyx, w_flip */
+        rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        s.w_flip = true;
+        check_reason(
+            "fwd", rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why), why, NULL);
     }
     { /* dgrad: W=15, w_tail=True */
         rocke_direct_nchw_dgrad_spec_t s = rocke_direct_nchw_dgrad_spec_default();
@@ -391,6 +514,48 @@ static void test_validators(void)
                      rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
                      why,
                      "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1");
+    }
+    { /* dgrad: w_kcyx, c_mask */
+        rocke_direct_nchw_dgrad_spec_t s = rocke_direct_nchw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        s.c_mask = true;
+        check_reason("dgrad",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_kcyx: no c_mask / row_bands, C * KH * KW % 8 == 0");
+    }
+    { /* dgrad: w_kcyx, row_bands, dil_h=12, dil_w=12, PAD=12, tile_i=2, waves_n=2 */
+        rocke_direct_nchw_dgrad_spec_t s = rocke_direct_nchw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 64, 64, 1, 64, 64, 3, 3, 12, 1);
+        s.problem.dil_h = 12;
+        s.problem.dil_w = 12;
+        s.w_kcyx = true;
+        s.row_bands = true;
+        s.tile_i = 2;
+        s.waves_n = 2;
+        check_reason("dgrad",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_kcyx: no c_mask / row_bands, C * KH * KW % 8 == 0");
+    }
+    { /* dgrad: cpg=3, w_kcyx */
+        rocke_direct_nchw_dgrad_spec_t s = rocke_direct_nchw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 3, 64, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        check_reason("dgrad",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "w_kcyx: no c_mask / row_bands, C * KH * KW % 8 == 0");
+    }
+    { /* dgrad: w_kcyx */
+        rocke_direct_nchw_dgrad_spec_t s = rocke_direct_nchw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 16, 16, 1, 64, 64, 3, 3, 1, 1);
+        s.w_kcyx = true;
+        check_reason("dgrad",
+                     rocke_direct_nchw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
     }
     { /* wgrad: W=15, w_tail=True */
         rocke_direct_nchw_wgrad_spec_t s = rocke_direct_nchw_wgrad_spec_default();
@@ -537,6 +702,192 @@ static void test_validators(void)
                      why,
                      "depthwise (1 input and 1 output channel per group) only (cpg 64, kpg 64)");
     }
+    { /* dw_fwd: mfma */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    { /* dw_fwd: mfma, wave_size=32 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        s.wave_size = 32;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "mfma: the 16x16x32 lane mapping assumes wave64");
+    }
+    { /* dw_fwd: mfma, stride=2 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        s.problem.stride = 2;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "mfma: stride 1 only");
+    }
+    { /* dw_fwd: mfma, vec=8 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        s.vec = 8;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "mfma: vec must be 4 (the 4 output columns of a lane)");
+    }
+    { /* dw_fwd: mfma, tile_w=40 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        s.tile_w = 40;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "mfma: tile_w a multiple of 16, tile_h of 16 * rows");
+    }
+    { /* dw_fwd: mfma, KH=1, KW=11, PAD=0, pad_w=1 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        s.problem.KH = 1;
+        s.problem.KW = 11;
+        s.problem.PAD = 0;
+        s.problem.pad_w = 1;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "mfma: a filter row must fit one 32-column chunk run");
+    }
+    { /* dw_fwd: mfma, KH=17, KW=1, PAD=8, pad_w=0 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        s.problem.KH = 17;
+        s.problem.KW = 1;
+        s.problem.PAD = 8;
+        s.problem.pad_w = 0;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "mfma: filter too large");
+    }
+    { /* dw_fwd: mfma on gfx942 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx942", why, sizeof why),
+                     why,
+                     "missing mfma 16x16x32 f16 on gfx942");
+    }
+    { /* dw_fwd: mfma, dot2 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        s.dot2 = true;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "mfma and dot2 are exclusive");
+    }
+    { /* dw_fwd: bf16, vec=8, dot2 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.vec = 8;
+        s.dot2 = true;
+        s.problem.dtype = "bf16";
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    { /* dw_fwd: bf16, vec=8, dot2 on gfx942 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.vec = 8;
+        s.dot2 = true;
+        s.problem.dtype = "bf16";
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx942", why, sizeof why),
+                     why,
+                     "dot2: no bf16 dot2 on gfx942");
+    }
+    { /* dw_fwd: fp16, vec=8, dot2 on gfx942 */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 32;
+        s.tile_w = 64;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.vec = 8;
+        s.dot2 = true;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx942", why, sizeof why),
+                     why,
+                     NULL);
+    }
     { /* dw_dgrad: groups=64, cpg=1, kpg=1, stride=2 */
         rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
         set_problem(&s.problem, 1, 16, 16, 64, 1, 1, 3, 3, 1, 2);
@@ -544,6 +895,76 @@ static void test_validators(void)
                      rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
                      why,
                      "vec / stride must be a multiple of 4 (whole 16-byte LDS reads)");
+    }
+    { /* dw_fwd: dot2, tile_w 12: the origin advances by 12 columns */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 16;
+        s.tile_w = 12;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "dot2: the tile origin must advance by 8 columns");
+    }
+    { /* dw_dgrad: dot2, tile_w 12: the origin advances by 12 columns */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 16;
+        s.tile_w = 12;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "dot2: the tile origin must advance by 8 columns");
+    }
+    { /* dw_dgrad: dot2, stride 2: a thread column step of 2 */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 2);
+        s.tile_h = 8;
+        s.tile_w = 16;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "dot2: thread column step must be a multiple of 4");
+    }
+    { /* dw_dgrad: dot2 */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 8;
+        s.tile_w = 8;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    { /* dw_dgrad: mfma */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 16;
+        s.tile_w = 16;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
     }
     { /* dw_wgrad: groups=64, cpg=1, kpg=1, target_blocks=0 */
         rocke_direct_nchw_dw_wgrad_spec_t s = rocke_direct_nchw_dw_wgrad_spec_default();

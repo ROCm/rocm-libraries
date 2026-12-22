@@ -219,6 +219,29 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
     # Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i
     # rows the filter rows read instead of the whole dilated row span.
     row_bands: bool = False
+    # The stride-1 dgrad through this kernel (variant direct_nchw_dgrad_fprop,
+    # problem = dgrad_4c_transposed_problem): W is the dgrad's CYXK repack
+    # (repack_weights_cyxk, = [K'][KH][KW][C'] of the transposed problem) read
+    # with the taps reversed -- tap (r, s) loads (KH-1-r, KW-1-s), the 180
+    # degree filter rotation -- so no weight pre-pass. Only the W source
+    # offsets change.
+    w_flip: bool = False
+    # Read the weights in the graph's KCYX layout (no per-call KRSC repack): a
+    # staging unit is the FRAG channels of one W fragment over every tap, a
+    # contiguous [c][tap] run of FRAG * KH * KW elements, transposed in
+    # registers into one fragment per tap at commit time; the chunk step is
+    # ck * KH * KW elements. Not with smallk. With c_mask (the small-C stems,
+    # C % 8 != 0) the run is not 16-byte aligned and ends past the filter's
+    # last channel: it is read element by element, the channels at or past C
+    # taking the out-of-bounds offset (zero), so C is zero-padded in
+    # registers instead of in a per-call copy (weight_c_align 1). With w_flip
+    # (the dgrad through this kernel) W is the dgrad's graph filter, KCYX of
+    # the forward problem = [C'][K'][KH][KW] of this pass: a unit is FRAG rows
+    # of the chunk x one 8-element run of the tile's [k' * taps] span,
+    # transposed in registers into the fragments of its 8 (k', tap)
+    # positions. Not with persist; K' * KH * KW % 8 == 0 (16-byte aligned
+    # rows).
+    w_kcyx: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -289,8 +312,9 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
     @property
     def weight_c_align(self) -> int:
         """``C`` multiple the repacked weights are zero-padded to
-        (:func:`repack_weights_krsc`)."""
-        return _ALIGN if self.c_mask else 1
+        (:func:`repack_weights_krsc`); a w_kcyx binary reads the graph's
+        filter as it is (c_mask: zero-padded in registers)."""
+        return _ALIGN if self.c_mask and not self.w_kcyx else 1
 
     @property
     def row_stride(self) -> int:
@@ -470,18 +494,36 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
             "cm" if self.c_mask else "",
             "gr" if self.grouped else "",
             "rb" if self.row_bands else "",
+            "wf" if self.w_flip else "",
+            "wk" if self.w_kcyx else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        if self.w_flip and (
+            self.smallk or self.S != 1 or p.is_dilated or p.PAD < 0 or p.pad_w < -1
+        ):
+            raise ValueError(
+                "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
+                "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)"
+            )
+        if self.w_kcyx and self.smallk:
+            raise ValueError("w_kcyx: no smallk")
+        if self.w_kcyx and self.c_mask and self.w_flip:
+            raise ValueError("w_kcyx with c_mask: no w_flip")
+        if self.w_kcyx and self.w_flip:
+            if self.persist:
+                raise ValueError("w_kcyx with w_flip: no persist")
+            if (p.kpg * p.KH * p.KW) % _ALIGN:
+                raise ValueError("w_kcyx with w_flip: K * KH * KW % 8 (aligned W rows)")
         if self.row_bands and (self.smallk or self.S != 1 or p.KH < 2 or p.dil_h < 2):
             raise ValueError(
                 "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1"
             )
         check_nchw_problem(p, grouped=self.grouped)
-        if self.grouped and (self.persist or self.split_c > 1):
-            raise ValueError("grouped: persist / split_c not supported")
+        if self.grouped and self.persist:
+            raise ValueError("grouped: persist not supported")
         if self.smallk:
             # The small-K kernel's tile / wave geometry is its own
             # (smallk_reason); only positivity is shared.
@@ -559,8 +601,6 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
                 raise ValueError(
                     f"w_tail binaries serve W % {_ALIGN} != 0 only (W {p.W})"
                 )
-            if self.persist:
-                raise ValueError("w_tail: persist not supported")
         elif p.W % _ALIGN:
             raise ValueError(f"W {p.W} must be a multiple of {_ALIGN} (whole X runs)")
         if not (0 <= p.PAD_W <= _MAX_HALO) or self.halo_r > _MAX_HALO:
@@ -683,6 +723,10 @@ def build_direct_conv_nchw_fwd(
     GR = spec.grouped
     RB = spec.row_bands
     N_TAPS = KH * KW
+    WF = spec.w_flip
+    WK = spec.w_kcyx
+    # w_kcyx + w_flip: W rows of this pass's C' channels ([C'][K'][taps]).
+    WK_ROWS = WK and WF
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -826,13 +870,14 @@ def build_direct_conv_nchw_fwd(
             row0=row0,
             xcol0=xcol0,
             g_k0=g_k0,
+            grp=grp if GR else None,
         )
 
     wg0 = b.block_id_x()
     T0 = decode(wg0)
 
     # w_tail: per x unit (in x_units order), W minus its first load column;
-    # element e is kept only when e < that (not persist, so one tile).
+    # element e is kept only when e < that (persist: carried per tile).
     x_rem: List[Value] = []
     # c_tail: channel group of each x unit (in x_units order) and first
     # chunk-relative channel of each W slot; masked against the chunk's
@@ -970,19 +1015,42 @@ def build_direct_conv_nchw_fwd(
                     dsts.append(d)
                 halos.append((off, elems, dsts, hv))
 
-        # ---- W staging metadata: fragment-slot layout, [K][KH][KW][C] source --
+        # ---- W staging metadata: fragment-slot layout, [K][KH][KW][C] source
+        # (w_kcyx: the graph's filter read in place) ---------------------------
         stage.w_meta = []
-        stage.stage_w(
-            k_base,
-            K,
-            C_W,
-            m_row_off=g_k0 if GR else None,
-            red_in=w_cin if CT else None,
-        )
+        if WK_ROWS:
+            # [C'][K'][taps]: the rows of the chunk's C' channels.
+            stage.stage_w_rows(
+                k_base,
+                K,
+                row_off=b.mul(T["grp"], C) if GR else None,
+                red_in=w_cin if CT else None,
+                flip=True,
+            )
+        elif WK:
+            stage.stage_w_runs(
+                k_base,
+                K,
+                C,
+                m_row_off=g_k0 if GR else None,
+                red_in=w_cin if CT else None,
+                c_mask=CM,
+            )
+        else:
+            stage.stage_w(
+                k_base,
+                K,
+                C_W,
+                m_row_off=g_k0 if GR else None,
+                red_in=w_cin if CT else None,
+                flip=WF,
+            )
         w_meta = stage.w_meta
         return body + halos, w_meta
 
     x_units, w_meta = stage_meta(T0)
+    if CM and WK:
+        stage.w_red_in = w_cin
 
     assert not WT or len(x_rem) == len(x_units)
     assert not CT or (len(x_cg) == len(x_units) and len(w_cin) == len(w_meta))
@@ -996,6 +1064,7 @@ def build_direct_conv_nchw_fwd(
             x_offs = [u[0] for u in x_units]
             w_offs = [m[0] for m in w_meta]
         x_keep = None
+        c_left = None
         if CT:
             # Channels left from this chunk's first one; units / fragments at
             # or past it read zero (out-of-bounds offset).
@@ -1036,24 +1105,18 @@ def build_direct_conv_nchw_fwd(
                     return _buf_load_vN(b, dtype, x_rsrc, a, c0, width // 2)
 
                 xs.append(ld)
-        ws = [
-            (
-                lambda off=off: _buf_load_vN(
-                    b, dtype, w_rsrc, b.add(off, cw), c0, FRAG // 2
-                )
-            )
-            for off in w_offs
-        ]
-        return xs, ws
+        return xs, stage.w_thunks(w_offs, cw, c_left)
 
     def issue_loads(cx: Value, cw: Value, x_offs=None, w_offs=None, ch=None):
         xt, wt = load_thunks(cx, cw, x_offs, w_offs, ch)
         return [f() for f in xt], [f() for f in wt]
 
-    def commit(xs, ws):
+    def commit(xs, ws, xr=None):
         i = 0
         if WT:
             zero = b.vec_extract(b.zero_vec(io, 2), 0)
+            if xr is None:
+                xr = x_rem
         for ui, (_off, elems, dsts, _width) in enumerate(x_units):
             runs = xs[i : i + G]
             i += G
@@ -1061,14 +1124,13 @@ def build_direct_conv_nchw_fwd(
                 vals = [b.vec_extract(r, e) for r in runs]
                 if WT:
                     # Column (first load column + e) at or past W: zero.
-                    keep = b.cmp_lt(b.const_i32(e), x_rem[ui])
+                    keep = b.cmp_lt(b.const_i32(e), xr[ui])
                     vals = [b.select(keep, v, zero) for v in vals]
                 if G == 1:
                     b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
                 else:
                     b.smem_store_vN(X_smem, [c0, d], b.vec_pack(vals, io), G)
-        for (_, lds_idx), v in zip(w_meta, ws):
-            b.smem_store_vN(W_smem, [c0, lds_idx], v, FRAG)
+        stage.commit_w(ws, w_meta)
 
     # ---- LDS read bases ---------------------------------------------------
     # Lane (lane_lo, lane_hi) of col block cb reads output column
@@ -1296,10 +1358,29 @@ def build_direct_conv_nchw_fwd(
                     ok = b.land(ok, b.cmp_eq(rem, c0))
                 ok = b.land(ok, tail_in(b, b.sub(ho, T["i0"]), TI))
                 ok = b.land(ok, tail_in(b, b.sub(wo, T["j0"]), TJ))
-                w_el = b.add(
-                    b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), tap), C_W),
-                    b.sub(C, c1),
-                )
+                if WK_ROWS:
+                    # [C'][K'][taps]: row C'-1 of the group, column (k, tap).
+                    c_last = b.sub(C, c1)
+                    if GR:
+                        c_last = b.add(b.mul(T["grp"], C), c_last)
+                    w_el = b.add(
+                        b.mul(b.add(b.mul(c_last, K), k), b.const_i32(N_TAPS)),
+                        b.sub(b.const_i32(N_TAPS - 1), tap),
+                    )
+                elif WK:
+                    # KCYX: row k, channel C-1, column tap.
+                    w_el = b.add(
+                        b.mul(
+                            b.add(b.mul(k_row, C), b.sub(C, c1)), b.const_i32(N_TAPS)
+                        ),
+                        tap,
+                    )
+                else:
+                    w_tap = b.sub(b.const_i32(N_TAPS - 1), tap) if WF else tap
+                    w_el = b.add(
+                        b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), w_tap), C_W),
+                        b.sub(C, c1),
+                    )
                 y_el = b.add(
                     b.add(y_img, b.mul(k_row, y_k_stride)), b.add(b.mul(ho, p_Wo), wo)
                 )
@@ -1385,6 +1466,9 @@ def build_direct_conv_nchw_fwd(
         iter_args += [("ps_ch", c0), ("ps_t", wg0)]
         iter_args += [(f"ps_xo{i}", u[0]) for i, u in enumerate(x_units)]
         iter_args += [(f"ps_wo{i}", m[0]) for i, m in enumerate(w_meta)]
+        # w_tail: the columns-left values of the staged tile (carried per tile).
+        n_xr = len(x_rem) if WT else 0
+        iter_args += [(f"ps_xr{i}", v) for i, v in enumerate(x_rem[:n_xr])]
         loop = b.scf_for_iter(
             c0,
             b.mul(my_tiles, n_chunks),
@@ -1405,8 +1489,10 @@ def build_direct_conv_nchw_fwd(
             xo = list(carried[o : o + n_xo])
             o += n_xo
             wo = list(carried[o : o + n_wo])
+            o += n_wo
+            xr = list(carried[o : o + n_xr]) if WT else None
             b.sync(fence="workgroup")
-            commit(xs, ws)
+            commit(xs, ws, xr)
             b.sync(fence="workgroup")
             if spec.persist_ep:
                 # Epilogue of the previous tile, now that its staging is done.
@@ -1414,7 +1500,10 @@ def build_direct_conv_nchw_fwd(
                 ep = b.scf_if_else(prev, result_types=[zero.type] * n_acc)
                 with ep as (then_ctx, else_ctx):
                     with then_ctx:
-                        epilogue(accs, decode(b.sub(t, GP)))
+                        T_p = decode(b.sub(t, GP))
+                        epilogue(accs, T_p)
+                        if WT:
+                            tail_end_fix(T_p)
                         b.scf_yield(*[b.zero_vec_f32(ACC) for _ in range(n_acc)])
                     with else_ctx:
                         b.scf_yield(*accs)
@@ -1422,15 +1511,19 @@ def build_direct_conv_nchw_fwd(
             last = b.cmp_eq(ch, b.sub(n_chunks, c1))
             # Prefetch target: chunk 0 of the next tile after the last chunk
             # (clamped to a real tile past this workgroup's final one).
-            nb = b.scf_if_else(last, result_types=[c0.type] * (n_xo + n_wo))
+            nb = b.scf_if_else(last, result_types=[c0.type] * (n_xo + n_wo + n_xr))
             with nb as (then_ctx, else_ctx):
                 with then_ctx:
                     t_n = b.smin(b.add(t, GP), b.sub(n_tiles, c1))
+                    r0 = len(x_rem)
                     xu, wm = stage_meta(decode(t_n))
-                    b.scf_yield(*[u[0] for u in xu], *[m[0] for m in wm])
+                    xr_t = x_rem[r0:] if WT else []
+                    b.scf_yield(*[u[0] for u in xu], *[m[0] for m in wm], *xr_t)
                 with else_ctx:
-                    b.scf_yield(*xo, *wo)
-            xo_n, wo_n = list(nb.results[:n_xo]), list(nb.results[n_xo:])
+                    b.scf_yield(*xo, *wo, *(xr or []))
+            xo_n = list(nb.results[:n_xo])
+            wo_n = list(nb.results[n_xo : n_xo + n_wo])
+            xr_n = list(nb.results[n_xo + n_wo :])
             ch_n = b.select(last, c0, b.add(ch, c1))
             xs_n, ws_n = chunk_mfmas(
                 accs,
@@ -1443,16 +1536,22 @@ def build_direct_conv_nchw_fwd(
                 ep = b.scf_if_else(last, result_types=[zero.type] * n_acc)
                 with ep as (then_ctx, else_ctx):
                     with then_ctx:
-                        epilogue(accs, decode(t))
+                        T_c = decode(t)
+                        epilogue(accs, T_c)
+                        if WT:
+                            tail_end_fix(T_c)
                         b.scf_yield(*[b.zero_vec_f32(ACC) for _ in range(n_acc)])
                     with else_ctx:
                         b.scf_yield(*accs)
                 accs = list(ep.results)
             t_n2 = b.select(last, b.add(t, GP), t)
-            b.scf_yield(*accs, *xs_n, *ws_n, ch_n, t_n2, *xo_n, *wo_n)
+            b.scf_yield(*accs, *xs_n, *ws_n, ch_n, t_n2, *xo_n, *wo_n, *xr_n)
         if spec.persist_ep:
             t_end = loop.results[n_acc + n_x + len(ws0) + 1]
-            epilogue(list(loop.results[:n_acc]), decode(b.sub(t_end, GP)))
+            T_e = decode(b.sub(t_end, GP))
+            epilogue(list(loop.results[:n_acc]), T_e)
+            if WT:
+                tail_end_fix(T_e)
         return b.kernel
 
     if SC > 1:
@@ -1506,7 +1605,9 @@ def build_direct_conv_nchw_fwd(
 # atom, tile_i, tile_j, tile_k, ck, waves_m, waves_n, stage_group,
 # waves_per_eu, lds_pad, split_c, chiplet chunk (0 = no chiplet_swizzle),
 # commit_skew, load_spread, flags). Flags: "wh" whole_halo, "cs" col_split,
-# "sk" smallk, "ps<N>" persist N, "pe" persist_ep.
+# "sk" smallk, "ps<N>" persist N, "pe" persist_ep, "wt" w_tail, "ct" c_tail
+# (the last two only in tables of their own, e.g. the dgrad-via-forward
+# picks).
 _AOT_GEOMS = (
     (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 0, 0, 4, "wh"),
     (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh"),
@@ -1810,7 +1911,13 @@ def nchw_fwd_row_knobs(row) -> dict:
     return knobs
 
 
-_AOT_FLAG_KNOBS = {"wh": "whole_halo", "cs": "col_split", "sk": "smallk"}
+_AOT_FLAG_KNOBS = {
+    "wh": "whole_halo",
+    "cs": "col_split",
+    "sk": "smallk",
+    "wt": "w_tail",
+    "ct": "c_tail",
+}
 
 
 def nchw_fwd_knobs(stride: int, kpg: int = 0, rows=_AOT_GEOMS):

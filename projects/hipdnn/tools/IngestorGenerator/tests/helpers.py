@@ -210,3 +210,22 @@ def home_and_satellite(generator, tmp_path, same_tree=False):
         satellite_resolution=resolution,
         satellite_written=written,
     )
+
+
+#: What names a native NCHW pack (make_conv_nchw_native_kdp.py) among a bundle's KDPs.
+NATIVE_NCHW_MARK = "_nchw_native"
+
+
+def is_native_nchw_pack(path: Path) -> bool:
+    """Whether ``path`` is a native NCHW pack rather than an AOT catalog shard."""
+    return NATIVE_NCHW_MARK in Path(path).name
+
+
+def native_nchw_packs(folder: Path) -> list:
+    """The native NCHW packs of the bundle ``folder``. They are DVC content: only its
+    ``artifacts/`` counts, and the test is skipped when DVC has not fetched it."""
+    artifacts = Path(folder) / "artifacts"
+    kdps = sorted(artifacts.glob("*.kdp.json"))
+    if not kdps:
+        pytest.skip(f"KDPs not fetched: dvc pull -r ingestor {folder}/artifacts.dvc")
+    return [path for path in kdps if is_native_nchw_pack(path)]
