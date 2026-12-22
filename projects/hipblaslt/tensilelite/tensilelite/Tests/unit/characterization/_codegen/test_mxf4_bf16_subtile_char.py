@@ -564,7 +564,8 @@ def test_mxf4_bf16_subtile_epilogue_emits_assembly():
         assert "v_mfma" in src, f"{basename}: no MFMA in the emitted body"
 
 
-def test_fused_store_initializes_aliased_d_srd_after_b_advance(tmp_path):
+@pytest.mark.parametrize("prefetch_global_read", [1, 2])
+def test_fused_store_hoist_respects_input_descriptor_lifetime(tmp_path, prefetch_global_read):
     config = yaml.safe_load(Path(_CONFIG).read_text())
     config["BenchmarkProblems"] = [config["BenchmarkProblems"][_EPILOGUE]]
     problem, sizes = config["BenchmarkProblems"][0]
@@ -572,7 +573,7 @@ def test_fused_store_initializes_aliased_d_srd_after_b_advance(tmp_path):
     overrides = {
         "MatrixInstruction": [16, 16, 128, 1, 1, 10, 2, 1, 4],
         "DepthU": 512,
-        "PrefetchGlobalRead": 1,
+        "PrefetchGlobalRead": prefetch_global_read,
         "WorkGroupMapping": 0,
     }
     for parameter in sizes["ForkParameters"]:
@@ -591,10 +592,16 @@ def test_fused_store_initializes_aliased_d_srd_after_b_advance(tmp_path):
     srd_b = re.search(r"^\.set sgprSrdB, (\d+)", assembly, re.M)
     srd_d = re.search(r"^\.set sgprSrdD, (\d+)", fused, re.M)
     assert srd_b and srd_d and srd_b[1] == srd_d[1]
-    advance = fused.rindex("s_add_u32 s[sgprSrdB],")
     initialize = fused.index("s_mov_b64 s[sgprSrdD+0:sgprSrdD+0+1], s[sgprAddressD")
     store = re.search(r"^buffer_store_\w+ .*s\[sgprSrdD", fused, re.M)
-    assert store and advance < initialize < store.start()
+    assert store and initialize < store.start()
+    loop_end = fused.index("/* NLL_C0_FUSED end */")
+    advance = "s_add_u32 s[sgprSrdB],"
+    if prefetch_global_read == 1:
+        assert fused.rindex(advance) < loop_end < initialize
+    else:
+        assert advance not in fused
+        assert initialize < loop_end
 
 
 def test_fused_store_defers_the_runtime_epilogue_pointers():
