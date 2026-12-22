@@ -42,7 +42,6 @@ THRUST_NAMESPACE_BEGIN
  */
 namespace mr
 {
-
 /** \addtogroup memory_resources Memory Resources
  *  \ingroup memory_management
  *  \{
@@ -73,7 +72,7 @@ public:
    *  \throws thrust::bad_alloc when no memory with requested size and alignment can be allocated.
    *  \return A pointer to void to the newly allocated memory.
    */
-  THRUST_NODISCARD pointer allocate(std::size_t bytes, std::size_t alignment = THRUST_MR_DEFAULT_ALIGNMENT)
+  [[nodiscard]] pointer allocate(std::size_t bytes, std::size_t alignment = THRUST_MR_DEFAULT_ALIGNMENT)
   {
     return do_allocate(bytes, alignment);
   }
@@ -145,7 +144,7 @@ public:
 
   virtual ~memory_resource() = default;
 
-  THRUST_NODISCARD pointer allocate(std::size_t bytes, std::size_t alignment = THRUST_MR_DEFAULT_ALIGNMENT)
+  [[nodiscard]] pointer allocate(std::size_t bytes, std::size_t alignment = THRUST_MR_DEFAULT_ALIGNMENT)
   {
     return do_allocate(bytes, alignment);
   }
@@ -214,6 +213,5 @@ THRUST_HOST MR* get_global_resource()
 
 /*! \} // memory_resource
  */
-
 } // namespace mr
 THRUST_NAMESPACE_END

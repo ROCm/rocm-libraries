@@ -47,17 +47,25 @@ def launch_names(op: str, row: dict) -> tuple[str, ...]:
     """The launch names the handlers of @p op expect for @p row, in launch order (``()``: the row has a single ``kernel_source``)."""
     knobs = row["knobs"]
     if op == "sdpa_bwd_dkdv":
-        # A dK-only row launches its dV-only partner beside it; every other dK/dV row has a single ``kernel_source``.
-        return (gd.LAUNCH_NAME[op], gd.DVONLY_ROLE) if knobs["u2_role"] == "dk" else ()
+        if knobs["u2_role"] == "dk":
+            return (gd.LAUNCH_NAME[op], gd.DVONLY_ROLE)
+        if knobs.get("split_q") == 1:
+            return (gd.LAUNCH_NAME[op], gd.SPLIT_REDUCE_ROLE)
+        return ()
+    if op == "sdpa_bwd_prep":
+        # A sink-twin row launches the dSink reduce after the twin; every other prep row has a single ``kernel_source``.
+        return (gd.LAUNCH_NAME[op], gd.DSINK_REDUCE_ROLE) if knobs["sink"] == 1 else ()
     if op not in gd.MAIN_LAUNCH:
         return ()
     # A standalone dBias reduce is a companion of a gfx11 row that stores dB; every other row reduces inside its own object.
     standalone = row.get("standalone_reduce", False) and bool(
         knobs.get("reduce_symbol")
     )
+    split_kv = op == "sdpa_bwd_dq" and knobs.get("split_kv") == 1
     return (
         gd.MAIN_LAUNCH[op],
         *((gd.REDUCE_ROLE,) if standalone else ()),
+        *((gd.SPLIT_REDUCE_ROLE,) if split_kv else ()),
         gd.TAILZERO_ROLE,
     )
 
@@ -182,7 +190,7 @@ def _row(op: str, name: str, standalone_reduce: bool = False, **knobs) -> dict:
     if op == "sdpa_bwd_prep":
         base.update(sink=-1)
     if op == "sdpa_bwd_dkdv":
-        base.update(gqa_pack=-1, block_q=-1, bias_f32=0, u2_role="none")
+        base.update(gqa_pack=-1, block_q=-1, bias_f32=0, u2_role="none", split_q=0)
     if op == "sdpa_bwd_dq":
         base.update(
             store_db=-1,
@@ -191,6 +199,7 @@ def _row(op: str, name: str, standalone_reduce: bool = False, **knobs) -> dict:
             bias_f32=0,
             u2_role="none",
             bias_stage_resolved="na",
+            split_kv=0,
         )
     if op == "sdpa_bwd_merged":
         base.update(gqa_pack=-1, block_q=-1, store_db=-1, reduce_symbol="")
@@ -220,6 +229,7 @@ def synthetic() -> dict[str, list[dict]]:
             rows += [
                 _row(op, "rt64", dform="rt", has_dropout=1),
                 _row(op, "bk64d", has_dropout=1),
+                _row(op, "policy64", bwd_policy=1),
             ]
         if op in ("sdpa_bwd_dkdv", "sdpa_bwd_merged"):
             rows.append(_row(op, "packed64", gqa_pack=1, block_q=64))
@@ -229,6 +239,7 @@ def synthetic() -> dict[str, list[dict]]:
         if op == "sdpa_bwd_dkdv":
             rows.append(_row(op, "f32bias64", has_bias=1, bias_f32=1))
             rows.append(_row(op, "u2dk64", u2_role="dk"))
+            rows.append(_row(op, "splitq64", split_q=1))
         if op in ("sdpa_bwd_dq", "sdpa_bwd_merged"):
             rows.append(_row(op, "nostore", has_bias=1, store_db=0))
             rows.append(_row(op, "store", has_bias=1, reduce_symbol="r"))
@@ -265,6 +276,7 @@ def synthetic() -> dict[str, list[dict]]:
                 ),
                 _row(op, "u2dq64", u2_role="dq"),
             ]
+            rows.append(_row(op, "splitkv64", split_kv=1))
         catalogue[op] = rows
     return catalogue
 
@@ -289,9 +301,25 @@ def test_the_synthetic_rows_launch_their_own_object_then_tailzero(op: str) -> No
     assert {tuple(r["sources"]) for r in rows} <= {
         (gd.MAIN_LAUNCH[op], gd.TAILZERO_ROLE),
         (gd.MAIN_LAUNCH[op], gd.REDUCE_ROLE, gd.TAILZERO_ROLE),
+        (gd.MAIN_LAUNCH[op], gd.SPLIT_REDUCE_ROLE, gd.TAILZERO_ROLE),
     }
     broken = {**rows[0], "sources": {gd.MAIN_LAUNCH[op]: {}}}
     assert wrong_launch_sets(op, [broken]) == [broken["name"]]
+
+
+def test_a_sink_twin_prep_row_launches_prep_then_dsink_reduce_and_no_other_prep_row_does() -> (
+    None
+):
+    twin = _row("sdpa_bwd_prep", "twin", sink=1)
+    assert tuple(twin["sources"]) == ("prep", gd.DSINK_REDUCE_ROLE)
+    assert wrong_launch_sets("sdpa_bwd_prep", [twin]) == []
+    plain = _row("sdpa_bwd_prep", "plain", sink=-1)
+    assert "sources" not in plain
+    # A twin shipped as one launch, or a plain row launching the reduce, is a wrong launch set.
+    assert wrong_launch_sets("sdpa_bwd_prep", [{**twin, "sources": {}}]) == ["twin"]
+    assert wrong_launch_sets(
+        "sdpa_bwd_prep", [{**plain, "sources": {"prep": {}, gd.DSINK_REDUCE_ROLE: {}}}]
+    ) == ["plain"]
 
 
 @pytest.mark.parametrize("op", ["sdpa_bwd_dkdv", "sdpa_bwd_merged"])
@@ -328,9 +356,9 @@ def test_a_feature_field_is_not_an_alternative(monkeypatch: pytest.MonkeyPatch) 
 # ---------------------------------------------------------------------------
 
 
-def _manifest(op: str) -> list[dict]:
+def _manifest(op: str, arch: str = ARCH) -> list[dict]:
     """The kernel rows of @p op's manifest in the KMD's spelling (``gen_descriptors.kmd_knobs``); a dV-only row is no kernel."""
-    path = CONTENT_DIR / op / ARCH / "manifest.json"
+    path = CONTENT_DIR / op / arch / "manifest.json"
     if not path.is_file():
         pytest.skip(f"no {op} content under {CONTENT_DIR}")
     records = [
@@ -351,13 +379,21 @@ def _manifest(op: str) -> list[dict]:
 
 
 @pytest.mark.parametrize(
-    "op", ["sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq", "sdpa_bwd_merged"]
+    ("op", "arch"),
+    [
+        ("sdpa_bwd_prep", "gfx950"),
+        ("sdpa_bwd_dkdv", "gfx950"),
+        ("sdpa_bwd_dq", "gfx950"),
+        ("sdpa_bwd_merged", "gfx950"),
+        ("sdpa_bwd_merged", "gfx942"),
+        ("sdpa_bwd_merged", "gfx90a"),
+    ],
 )
 def test_the_shipped_kernels_that_serve_a_graph_have_distinct_knob_tuples(
-    op: str,
+    op: str, arch: str
 ) -> None:
-    groups = co_applicable(op, _manifest(op))
-    assert groups, f"no probe graph is served by {op}"
+    groups = co_applicable(op, _manifest(op, arch))
+    assert groups, f"no probe graph is served by {op} on {arch}"
     collisions = duplicate_tuples(op, groups)
     assert not collisions, f"{len(collisions)} collisions, first {collisions[:3]}"
 
@@ -366,13 +402,18 @@ def test_the_shipped_kernels_that_serve_a_graph_have_distinct_knob_tuples(
 def test_every_promoted_knob_of_the_shipped_kernels_is_a_real_alternative(
     op: str,
 ) -> None:
-    groups = co_applicable(op, _manifest(op))
-    assert unexercised_alternatives(op, groups) == set(), op
+    arches = (
+        ("gfx950", "gfx942", "gfx90a", "gfx12-generic", "gfx11-generic")
+        if op != "sdpa_bwd_merged"
+        else ("gfx950", "gfx942", "gfx90a")
+    )
+    groups = [g for arch in arches for g in co_applicable(op, _manifest(op, arch))]
+    assert unexercised_alternatives(op, groups) - {gd.BWD_POLICY_FIELD} == set(), op
 
 
-def _kernel_rows(op: str) -> list[dict]:
+def _kernel_rows(op: str, arch: str = ARCH) -> list[dict]:
     """The rows of @p op's KDPs as the model reads them: name, dtype, metadata as knobs and the ``sources`` of a multi-launch row."""
-    folder = CONTENT_DIR / op / ARCH
+    folder = CONTENT_DIR / op / arch
     paths = sorted(folder.glob("*.kdp.json"))
     if not paths:
         pytest.skip(f"no {op} descriptors under {CONTENT_DIR}")
@@ -393,15 +434,27 @@ def _kernel_rows(op: str) -> list[dict]:
 
 
 @pytest.mark.parametrize(
-    "op", ["sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq", "sdpa_bwd_merged"]
+    ("op", "arch"),
+    [
+        ("sdpa_bwd_prep", "gfx950"),
+        ("sdpa_bwd_dkdv", "gfx950"),
+        ("sdpa_bwd_dq", "gfx950"),
+        ("sdpa_bwd_merged", "gfx950"),
+        ("sdpa_bwd_merged", "gfx942"),
+        ("sdpa_bwd_merged", "gfx90a"),
+    ],
 )
-def test_every_shipped_row_launches_its_launch_name_set(op: str) -> None:
-    rows = _kernel_rows(op)
+def test_every_shipped_row_launches_its_launch_name_set(op: str, arch: str) -> None:
+    rows = _kernel_rows(op, arch)
     assert wrong_launch_sets(op, rows) == []
     if op not in gd.MAIN_LAUNCH:
-        # A dK-only row of the value-head split is the one multi-launch row of dK/dV.
+        # dK-only (u2), split_q (dkdv), and sink-twin (prep) rows are the multi-launch rows outside MAIN_LAUNCH.
         assert not any(
-            "sources" in r and r["knobs"].get("u2_role") != "dk" for r in rows
+            "sources" in r
+            and r["knobs"].get("u2_role") != "dk"
+            and r["knobs"].get("split_q") != 1
+            and r["knobs"].get("sink") != 1
+            for r in rows
         )
 
 
@@ -553,7 +606,14 @@ def test_every_promoted_knob_is_a_real_alternative_in_the_gfx950_tables(
     if kind not in model.KERNELS:
         pytest.skip(f"the probe table has no {kind} rows")
     groups = co_applicable(op, _table_rows(op, arch))
-    assert unexercised_alternatives(op, groups) - {"gqa_pack"} == set(), (op, arch)
+    assert (
+        unexercised_alternatives(op, groups)
+        - {"gqa_pack", "split_kv", gd.BWD_POLICY_FIELD}
+        == set()
+    ), (
+        op,
+        arch,
+    )
 
 
 D7_CELLS = [
@@ -730,7 +790,12 @@ def _bias_dq_cells(arch: str):
                                 yield graph, ranked
 
 
-@pytest.mark.parametrize("arch", model.ARCHES)
+# The arches whose dQ rows rank a no-dB twin above its dB-storing twin and break no other tie: gfx950 and gfx11-generic. gfx942 and gfx90a
+# re-rank by rung alone (``_instances._sdpa_bwd_instances``), so the f32-bias twins of a bias dQ row tie there and the kernel id decides.
+RANKED_ARCHES = (model.SDPA_BWD_TARGET, model.SDPA_BWD_GFX11_TARGET)
+
+
+@pytest.mark.parametrize("arch", RANKED_ARCHES)
 def test_a_bias_graph_without_dbias_picks_a_store_db_0_row_wherever_one_ties_the_top_geometry(
     arch: str,
 ) -> None:
@@ -747,7 +812,7 @@ def test_a_bias_graph_without_dbias_picks_a_store_db_0_row_wherever_one_ties_the
     assert picked
 
 
-@pytest.mark.parametrize("arch", model.ARCHES)
+@pytest.mark.parametrize("arch", RANKED_ARCHES)
 def test_every_f32_bias_store_db_0_row_is_the_pick_of_some_graph(arch: str) -> None:
     """The f32-bias no-dB rows that no graph ranked first before the criterion (a lower kernel id broke the tie) are reachable."""
     reachable = {
@@ -764,7 +829,7 @@ def test_every_f32_bias_store_db_0_row_is_the_pick_of_some_graph(arch: str) -> N
     assert not set(exact) - reachable
 
 
-@pytest.mark.parametrize("arch", model.ARCHES)
+@pytest.mark.parametrize("arch", RANKED_ARCHES)
 def test_no_two_16_bit_bias_dq_rows_serving_one_graph_tie(arch: str) -> None:
     """Every row serving a 16-bit bias dQ graph ranks strictly; the fp32 graphs' only ties are the ``block_m`` twins."""
     checked = 0

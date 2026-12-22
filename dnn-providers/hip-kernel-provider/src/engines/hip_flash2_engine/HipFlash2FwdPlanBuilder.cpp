@@ -13,6 +13,8 @@
 
 // Finding 2 fix: include Utils.hpp so HIP_KERNEL_RETURN_FALSE_IF is defined
 #include "core/Utils.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 
 #include "../asm_sdpa_engine/plans/SdpaPlanUtils.hpp"
 #include "Flash2Dispatch.hpp"
@@ -64,6 +66,26 @@ bool HipFlash2FwdPlanBuilder::isApplicable(const Handle& handle,
     HIP_KERNEL_RETURN_FALSE_IF(attrs.dropout_probability().has_value()
                                    && attrs.dropout_probability().value() != 0.f,
                                "dropout not supported");
+    // Operands the kernel never reads: the scale comes from attn_scale_value (1.0 when
+    // unset), and the dropout, block-mask and fp8 quantization tensors have no kernel input.
+    // seed and offset are inert at dropout_probability 0, which is the only value served.
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.scale_tensor_uid(), "scale tensor not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.dropout_mask_tensor_uid(),
+                               "dropout_mask tensor not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.dropout_scale_tensor_uid(),
+                               "dropout_scale tensor not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.rng_dump_tensor_uid(), "rng_dump tensor not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.block_mask_tensor_uid(), "block_mask tensor not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.descale_q_tensor_uid() || attrs.descale_k_tensor_uid()
+                                   || attrs.descale_v_tensor_uid() || attrs.descale_s_tensor_uid(),
+                               "fp8 descale tensors not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.amax_s_tensor_uid() || attrs.amax_o_tensor_uid(),
+                               "fp8 amax tensors not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.scale_s_tensor_uid() || attrs.scale_o_tensor_uid(),
+                               "fp8 scale_s/scale_o tensors not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.max_tensor_uid() || attrs.sum_exp_tensor_uid(),
+                               "max and sum_exp output tensors not supported");
+    HIP_KERNEL_RETURN_FALSE_IF(attrs.max_seq_len_kv().has_value(), "max_seq_len_kv not supported");
     HIP_KERNEL_RETURN_FALSE_IF(attrs.alibi_mask(), "alibi_mask not supported");
     HIP_KERNEL_RETURN_FALSE_IF(attrs.padding_mask(), "padding_mask not supported");
     HIP_KERNEL_RETURN_FALSE_IF(attrs.attn_mask_tensor_uid(), "attn_mask tensor not supported");
@@ -85,6 +107,12 @@ bool HipFlash2FwdPlanBuilder::isApplicable(const Handle& handle,
     auto* kTensor = tensorMap.at(attrs.k_tensor_uid());
     auto* vTensor = tensorMap.at(attrs.v_tensor_uid());
     auto* oTensor = tensorMap.at(attrs.o_tensor_uid());
+
+    // Every buffer is read or written through a device pointer; a virtual tensor has none.
+    HIP_KERNEL_RETURN_FALSE_IF(qTensor->virtual_(), "Q tensor must not be virtual");
+    HIP_KERNEL_RETURN_FALSE_IF(kTensor->virtual_(), "K tensor must not be virtual");
+    HIP_KERNEL_RETURN_FALSE_IF(vTensor->virtual_(), "V tensor must not be virtual");
+    HIP_KERNEL_RETURN_FALSE_IF(oTensor->virtual_(), "O tensor must not be virtual");
 
     HIP_KERNEL_RETURN_FALSE_IF(qTensor->dims()->size() != 4, "Q must be rank-4");
     HIP_KERNEL_RETURN_FALSE_IF(kTensor->dims()->size() != 4, "K must be rank-4");
@@ -240,6 +268,10 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
         throw std::runtime_error(msg);
     }
 
+    // The device the plan is built on and bound to: its module is loaded there, and
+    // execute() refuses a stream from another device.
+    const int deviceOrdinal = hip_kernel_provider::device::launchDeviceOrdinal(handle.getStream());
+
     Flash2FwdParams params = extractParams(handle, opGraph);
     params.archString = archId;
 
@@ -248,11 +280,13 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
     // not installed, so an engine built from an older kernels/ directory keeps
     // exactly its previous behaviour. This makes the dispatcher inert until a
     // matching variant set is shipped -- it cannot regress the current engine.
+    //
+    // The CU count is read from the handle's device, the one the arch came from, rather
+    // than whichever device happens to be current.
     int cuCount = 304; // gfx942 default; overridden from the device below
     {
         hipDeviceProp_t prop{};
-        int dev = 0;
-        if(hipGetDevice(&dev) == hipSuccess && hipGetDeviceProperties(&prop, dev) == hipSuccess
+        if(hipGetDeviceProperties(&prop, deviceOrdinal) == hipSuccess
            && prop.multiProcessorCount > 0)
         {
             cuCount = prop.multiProcessorCount;
@@ -297,14 +331,26 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
         throw std::runtime_error(msg);
     }
 
-    HIPDNN_PLUGIN_LOG_INFO("HipFlash2FwdPlanBuilder::buildPlan -- loading " << coPath
-                                                                            << " fn=" << funcName);
+    HIPDNN_PLUGIN_LOG_INFO("HipFlash2FwdPlanBuilder::buildPlan -- loading "
+                           << coPath << " fn=" << funcName << " on device " << deviceOrdinal);
 
-    auto kernelOpt = loadKernelModule(coPath, funcName);
+    // Held across the load and the geometry check below: hipFuncGetAttribute looks the
+    // function up for the current device, so it must run on the device the module was
+    // loaded on, not on whichever device the caller left current.
+    const hip_kernel_provider::device::ScopedDevice binding(deviceOrdinal);
+    if(!binding.bound())
+    {
+        const std::string msg = "HipFlash2FwdPlanBuilder::buildPlan -- cannot make device "
+                                + std::to_string(deviceOrdinal) + " current to load " + coPath;
+        HIPDNN_PLUGIN_LOG_ERROR(msg);
+        throw std::runtime_error(msg);
+    }
+
+    auto kernelOpt = loadKernelModule(coPath, funcName, deviceOrdinal);
     if(!kernelOpt)
     {
-        const std::string msg
-            = "HipFlash2FwdPlanBuilder::buildPlan -- failed to load kernel from: " + coPath;
+        const std::string msg = "HipFlash2FwdPlanBuilder::buildPlan -- failed to load kernel from: "
+                                + coPath + " on device " + std::to_string(deviceOrdinal);
         HIPDNN_PLUGIN_LOG_ERROR(msg);
         throw std::runtime_error(msg);
     }
@@ -351,8 +397,8 @@ void HipFlash2FwdPlanBuilder::buildPlan(const Handle& handle,
         }
     }
 
-    executionContext.setPlan(
-        std::make_unique<HipFlash2FwdPlan>(std::move(*kernelOpt), std::move(params)));
+    executionContext.setPlan(std::make_unique<HipFlash2FwdPlan>(
+        std::move(*kernelOpt), deviceOrdinal, std::move(params)));
 }
 
 // ---------------------------------------------------------------------------

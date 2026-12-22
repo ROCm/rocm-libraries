@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2019-2024 Advanced Micro Devices, Inc. All rights reserved.
+ * Copyright (C) 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -23,6 +23,7 @@
 #include "../blas1/rocblas_copy.hpp"
 #include "check_numerics_vector.hpp"
 #include "device_macros.hpp"
+#include "index_helpers.hpp"
 #include "rocblas_hpmv.hpp"
 
 /**
@@ -88,9 +89,7 @@ __forceinline__ __device__ void rocblas_hpmv_kernel_calc(bool        is_upper,
             // For lower matrices, index = sigma(n-i) + row
             //                              i=0
 
-            int64_t index = is_upper
-                                ? ((int64_t(ind_y) * (ind_y + 1)) / 2) + ind_x
-                                : ((int64_t(ind_y) * (2 * n - ind_y + 1)) / 2) + (ind_x - ind_y);
+            int64_t index = rocblas_packed_triangle_index(is_upper, n, ind_x, ind_y);
 
             res_A += (ind_x == ind_y ? std::real(AP[index])
                       : CONJ         ? conj(AP[index])
@@ -149,6 +148,7 @@ rocblas_hpmv_kernel(bool           is_upper,
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
+        rocblas_batch_loop_barrier(batch);
         auto AP = cond_load_ptr_batch(alpha, APa, batch, shifta, strideA);
         auto x  = cond_load_ptr_batch(alpha, xa, batch, shiftx, stridex);
 

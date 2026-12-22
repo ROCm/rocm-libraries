@@ -23,7 +23,7 @@ This module records the policy; which (tile, schedule, feature) combinations the
 
 from dataclasses import dataclass, fields, replace
 
-from kernels.attention_bwd_cdna.fmha_f32_common_gfx950 import Family
+from kernels.attention_bwd_cdna.fmha_f32_common_gfx950 import ARCHES, Family
 
 __all__ = [
     "BwdDkDvInputMetadata",
@@ -39,6 +39,9 @@ __all__ = [
 
 # The fp32 ladder: the 16-bit ladder without 384 (hd 257..512 rides t512).
 FP32_LADDER = (32, 64, 96, 128, 160, 192, 224, 256, 512)
+
+# gfx90a has no 64-bit-pointer `global_load_lds`, and the buffer-resource staging of a padded object is bounded by `slab_span`, which an exact object does not have.
+EXACT_REFUSED_GFX90A = "gfx90a stages fp32 tiles through buffer resources only: an exact-head (unpadded) fp32 object is refused, build the padded one"
 
 # Geometry of an unpinned Spec.
 DEFAULT_BLOCK_Q = 32
@@ -79,8 +82,8 @@ def _row(tile, block_q, final, pw_waves, ds_waves, dq_waves):
 # (tile, block_q) -> entry. Columns: final schedule, per-wave rep waves, D-split rep waves, dQ rep waves. Comment: the schedule the occupancy rule gives | the measured pw/ds geomean time ratio (above 1: D-split is faster, and the table assigns it).
 SCHEDULE_TABLE = dict(
     [
-        _row(32, 32, "ds", 2, 2, 2),  # pw | 1.523
-        _row(32, 16, "pw", 2, 4, 4),  # ds | 0.765
+        _row(32, 32, "pw", 2, 2, 2),
+        _row(32, 16, "pw", 2, 4, 2),
         _row(
             64, 32, "pw", 4, 4, 2
         ),  # pw | 0.997 (inside the 3.04 % noise floor of the control: the occupancy rule's assignment stands)
@@ -96,7 +99,7 @@ SCHEDULE_TABLE = dict(
         _row(224, 32, "pw", 4, 4, 4),  # pw | 0.587
         _row(224, 16, "pw", 2, 4, 4),  # ds | 0.884
         _row(256, 32, "pw", 4, 4, 4),  # pw | 0.713
-        _row(256, 16, "pw", 4, 4, 4),  # ds | 0.777
+        _row(256, 16, "ds", 4, 4, 4),  # ds for starved grids; (256, 32) stays pw
         _row(512, 32, "ds", None, 4, 4),  # ds (only qualifier)
         _row(512, 16, "ds", None, 4, 4),  # ds (only qualifier)
     ]
@@ -142,6 +145,9 @@ class BwdDkDvInputMetadata:
 class BwdDkDvKnobs:
     """How to compute it. `None` means "policy decides"; `resolve` fills every field. A pin must equal what the table gives for the (tile, geometry)."""
 
+    arch: str | None = (
+        None  # `fmha_f32_common_gfx950.ARCHES`: the DMA width, LDS cap and half-head tiles of the family; set by `bwd_dkdv_knobs`
+    )
     block_dmodel: int | None = None
     block_dmodel_v: int | None = None
     padded_head: bool | None = None
@@ -226,6 +232,8 @@ class BwdDkDvKnobs:
         padded_head = self.padded_head
         if padded_head is None:
             padded_head = meta.head_dim != block_dmodel or head_dim_v != block_dmodel_v
+        if self._arch() == "gfx90a" and not padded_head:
+            raise ValueError(EXACT_REFUSED_GFX90A)
         # the floor of a pinned tile is 0 unless the Spec names one; the one floor covers the QK and the VO side, and a build promises both head dims above it
         hdim_qk_floor = 0 if self.hdim_qk_floor is None else self.hdim_qk_floor
         if not 0 <= hdim_qk_floor < block_dmodel:
@@ -245,13 +253,20 @@ class BwdDkDvKnobs:
         )
 
     def _with_schedule(self):
-        """Resolve geometry, schedule, waves and the derived set from the table; a pin that disagrees with the table is an error."""
+        """Resolve geometry, schedule, waves and the derived set from the table; `schedule` may pin `"pw"` or `"ds"` when the table carries waves for it."""
         bq = DEFAULT_BLOCK_Q if self.block_q is None else self.block_q
         entry = schedule_entry(self.block_dmodel, bq)
-        waves = entry.waves
+        sched = entry.final if self.schedule is None else self.schedule
+        if sched not in ("pw", "ds"):
+            raise ValueError(f"schedule must be 'pw' or 'ds', got {sched!r}")
+        waves = entry.pw_waves if sched == "pw" else entry.ds_waves
+        if waves is None:
+            raise ValueError(
+                f"schedule={sched!r} is not supported for tile {self.block_dmodel}, block_q {bq}"
+            )
         derived = dict(
             num_waves=waves,
-            block_kv=16 if entry.final == "ds" else 16 * waves,
+            block_kv=16 if sched == "ds" else 16 * waves,
             block_q=bq,
             head_dim_granule=16,
             dkv_shards=1,
@@ -259,7 +274,7 @@ class BwdDkDvKnobs:
             num_stream_buffers=1,
             waves_per_eu=0,
             tight_registers=False,
-            schedule=entry.final,
+            schedule=sched,
         )
         for name, want in derived.items():
             have = getattr(self, name)
@@ -269,6 +284,13 @@ class BwdDkDvKnobs:
                 )
         return replace(self, **derived)
 
+    def _arch(self):
+        if self.arch is None:
+            raise ValueError(
+                "knobs carry no arch: build them with `bwd_dkdv_knobs(arch, ...)`"
+            )
+        return self.arch
+
     def family(self):
         """The layout parameters of the resolved variant (`fmha_f32_common_gfx950.Family`)."""
         if self.schedule is None:
@@ -276,12 +298,17 @@ class BwdDkDvKnobs:
                 "knobs must be resolved: call `bwd_dkdv_knobs(...).resolve(meta)` first"
             )
         return Family(
-            "dkdv", self.block_dmodel, self.block_q, self.schedule, self.num_waves
+            "dkdv",
+            self.block_dmodel,
+            self.block_q,
+            self.schedule,
+            self.num_waves,
+            self._arch(),
         )
 
 
 def bwd_dkdv_knobs(arch="gfx950", **overrides):
     """Knobs for `arch`, with `overrides` pinned. Mirrors `fmha_tuning_bwd_dkdv_gfx950.bwd_dkdv_knobs`."""
-    if arch != "gfx950":
-        raise ValueError(f"this tuning module is gfx950-only, got {arch!r}")
-    return BwdDkDvKnobs(**overrides)
+    if arch not in ARCHES:
+        raise ValueError(f"arch {arch!r} is not one of {ARCHES}")
+    return BwdDkDvKnobs(arch=arch, **overrides)

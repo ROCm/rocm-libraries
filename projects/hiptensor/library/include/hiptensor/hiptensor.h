@@ -53,22 +53,49 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroy(hiptensorHandle_t handle);
 //! @brief Resizes the plan cache associated with a hipTensor handle.
 //! @param[in] handle The hipTensor handle.
 //! @param[in] numEntries Number of entries the cache will support.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise.
+//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
+//! disabled, nothing is resized and `HIPTENSOR_STATUS_SUCCESS` is returned.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `numEntries` is 0.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleResizePlanCache(hiptensorHandle_t handle,
                                                                   const uint32_t    numEntries);
 
 //! @brief Writes the plan cache of a hipTensor handle to a file.
+//! @details The file starts with a header holding a format version, the platform (operating
+//! system and C++ standard library) hipTensor was built for, and the architecture and compute
+//! unit count of the handle's device. hiptensorHandleReadPlanCacheFromFile() reads the file back
+//! only for the same format version, platform, and device architecture and compute unit count.
 //! @param[in] handle The hipTensor handle whose plan cache will be written.
 //! @param[in] fileName The name of the file to write the cache to.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise.
+//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
+//! disabled, nothing is written and `HIPTENSOR_STATUS_SUCCESS` is returned.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` is `NULL`.
+//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be written.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorHandleWritePlanCacheToFile(const hiptensorHandle_t handle, const char fileName[]);
 
 //! @brief Reads a plan cache from a file into a hipTensor handle.
+//! @details The file must have been written by hiptensorHandleWritePlanCacheToFile() with the same
+//! file format version, on the same platform (operating system and C++ standard library), and for
+//! a device with the same architecture and compute unit count as the handle's device. Files
+//! written by hipTensor versions before the file had a header are refused. The lines read replace
+//! the plan cache lines of the handle, and the plan cache takes the maximum number of lines of the
+//! written cache. If the file is refused or cannot be read, the plan cache is left unchanged.
 //! @param[in] handle The hipTensor handle to populate with the plan cache.
 //! @param[in] fileName The name of the file to read the cache from.
 //! @param[out] numCachelinesRead On exit, this variable will hold the number of successfully-read cachelines.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise.
+//! @returns `HIPTENSOR_STATUS_SUCCESS` on success, or an error code otherwise. With the plan cache
+//! disabled, nothing is read, `numCachelinesRead` is set to 0 and `HIPTENSOR_STATUS_SUCCESS` is
+//! returned.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if `handle` is `NULL`.
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if `fileName` or `numCachelinesRead` is `NULL`, or if the
+//! file is not a plan cache file, including a file written by a hipTensor version before the file
+//! had a header.
+//! @retval HIPTENSOR_STATUS_NOT_SUPPORTED if the file was written with another file format version,
+//! on another platform, or for a device with another architecture or compute unit count.
+//! @retval HIPTENSOR_STATUS_IO_ERROR if the file cannot be opened or read, or is damaged (for
+//! instance truncated, or with data after its last line).
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorHandleReadPlanCacheFromFile(
     hiptensorHandle_t handle, const char fileName[], uint32_t* numCachelinesRead);
 
@@ -89,16 +116,17 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorReadKernelCacheFromFile(hiptensorHan
 //! @brief Creates and initializes a tensor descriptor.
 //! @details This function allocates an instance of `hiptensorTensorDescriptor_t`. Call `hiptensorDestroyTensorDescriptor()` to free this instance.
 //! @param[in] handle An opaque handle representing the hipTensor library context.
-//! @param[out] desc A pointer to the `hiptensorTensorDescriptor_t` object to be allocated.
+//! @param[out] desc A pointer to the `hiptensorTensorDescriptor_t` object to be allocated. It is left unchanged when an error is returned.
 //! @param[in] numModes The number of modes (dimensions) for the tensor.
-//! @param[in] lens An array specifying the extent (length) of each mode; all values must be greater than zero.
-//! @param[in] strides An array where `strides[i]` is the displacement between consecutive elements in the i-th mode. If `NULL`, a generalized packed column-major memory layout is assumed (strides increase monotonically from left to right).
+//! @param[in] lens An array specifying the extent (length) of each mode; all values must be greater than zero. May be `NULL` only when `numModes` is zero.
+//! @param[in] strides An array where `strides[i]` is the displacement between consecutive elements in the i-th mode; negative strides are not supported. If `NULL`, a generalized packed column-major memory layout is assumed (strides increase monotonically from left to right).
 //! @param[in] dataType The data type of the tensor elements.
 //! @param[in] alignmentRequirement The memory alignment requirement for the tensor.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` if the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` if the handle is not initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` if the handle is not initialized or `desc` is `NULL`.
 //! @retval `HIPTENSOR_STATUS_ARCH_MISMATCH` if the data type is not supported.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` if any parameters are invalid.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` if any parameters are invalid, for example `lens` is `NULL` with `numModes` greater than zero, or an extent is not positive.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` if a stride is negative.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorCreateTensorDescriptor(const hiptensorHandle_t      handle,
                                     hiptensorTensorDescriptor_t* desc,
@@ -128,12 +156,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] opB Unary operator applied to each element of B.
 //! @param[in] descC Tensor descriptor for C.
 //! @param[in] modeC Array with `nmodeC` entries representing tensor C's modes.
-//! @param[in] opC Unary operator applied to each element of C.
-//! @param[in] descD Tensor descriptor for D (must match `descC`).
-//! @param[in] modeD Array with `nmodeD` entries representing tensor D's modes (must match `modeC`).
+//! @param[in] opC Unary operator applied to each element of C. Not checked when `descC` is NULL.
+//! @param[in] descD Tensor descriptor for D. Its modes and extents must match C's; its strides and mode order may differ, except for complex types.
+//! @param[in] modeD Array with `nmodeD` entries representing tensor D's modes.
 //! @param[in] descCompute Data type used for intermediate computation of \f$T = A * B\f$.
 //! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When data type combinations or operations aren't supported.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When tensor dimensions or modes contain illegal values.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When tensor dimensions or modes contain illegal values, or when `opA`, `opB` or `opC` is not a unary operator.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
 HIPTENSOR_EXPORT hiptensorStatus_t
@@ -159,12 +187,21 @@ HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorDestroyOperationDescriptor(hiptensorOperationDescriptor_t desc);
 
 //! @brief Configures an attribute in a `hiptensorOperationDescriptor_t` object.
+//!
+//! @details `sizeInBytes` must match the attribute: the size of its value for
+//! `HIPTENSOR_OPERATION_DESCRIPTOR_TAG` (`uint32_t`), `SCALAR_TYPE` (`hiptensorDataType_t`),
+//! `FLOPS` and `MOVED_BYTES` (`float`); one `uint32_t` per mode of the output tensor for
+//! `PADDING_LEFT` and `PADDING_RIGHT`; and one element of the output tensor's data type for
+//! `PADDING_VALUE`.
 //! @param[in] handle Opaque handle for the hipTensor library context.
 //! @param[in] desc The `hiptensorOperationDescriptor_t` object being modified.
 //! @param[in] attr The attribute to configure.
 //! @param[in] buf Pointer to the buffer containing the attribute's new value.
 //! @param[in] sizeInBytes Size of the `buf` in bytes.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` when successful, otherwise returns an error code.
+//! @retval `HIPTENSOR_STATUS_SUCCESS` When the attribute is set.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `desc` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorOperationDescriptorSetAttribute(const hiptensorHandle_t                 handle,
                                              hiptensorOperationDescriptor_t          desc,
@@ -173,12 +210,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
                                              size_t                                  sizeInBytes);
 
 //! @brief Extracts an attribute from a `hiptensorOperationDescriptor_t` object.
+//!
+//! @details `sizeInBytes` must match the attribute, as for
+//! `hiptensorOperationDescriptorSetAttribute`. The padding attributes read as zero until they are
+//! set.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in] desc The `hiptensorOperationDescriptor_t` object to examine.
 //! @param[in] attr The attribute to extract.
 //! @param[out] buf Pointer to the buffer where the attribute value will be written.
 //! @param[in] sizeInBytes The buffer size in bytes.
-//! @returns `HIPTENSOR_STATUS_SUCCESS` when successful, otherwise returns an error code.
+//! @retval `HIPTENSOR_STATUS_SUCCESS` When the attribute is read.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `desc` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorOperationDescriptorGetAttribute(const hiptensorHandle_t                 handle,
                                              hiptensorOperationDescriptor_t          desc,
@@ -192,6 +236,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] algo Controls algorithm selection. Use `HIPTENSOR_ALGO_DEFAULT` to let the heuristic choose. Returns `HIPTENSOR_STATUS_NOT_SUPPORTED` if the specified algorithm isn't available.
 //! @param[in] jitMode Controls whether hipTensor can use JIT-compiled kernels.
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When `handle` or `pref` is null.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensorHandle_t    handle,
                                                                  hiptensorPlanPreference_t* pref,
                                                                  hiptensorAlgo_t            algo,
@@ -203,14 +248,16 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlanPreference(const hiptensor
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroyPlanPreference(hiptensorPlanPreference_t pref);
 
 //! @brief Configures an attribute in a `hiptensorPlanPreference_t` object.
+//! @details Plans already created from `pref` keep their own copy of it and aren't affected.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in,out] pref Opaque structure that narrows the search space for viable kernel candidates.
 //! @param[in] attr The attribute to configure.
 //! @param[in] buf Buffer (of size `sizeInBytes`) containing the new value for `attr`.
-//! @param[in] sizeInBytes Size of `buf` in bytes.
+//! @param[in] sizeInBytes Size of `buf` in bytes; must be the size of the attribute's value.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `pref` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorPlanPreferenceSetAttribute(const hiptensorHandle_t            handle,
                                         hiptensorPlanPreference_t          pref,
@@ -223,9 +270,11 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] plan The existing plan (created via `hiptensorCreatePlan` or `hiptensorCreatePlanAutotuned`).
 //! @param[in] attr The attribute to retrieve.
 //! @param[out] buf Buffer that will contain the requested attribute information upon successful return.
-//! @param[in] sizeInBytes Size of `buf` in bytes.
+//! @param[in] sizeInBytes Size of `buf` in bytes; must be the size of the attribute's value (`uint64_t` for `HIPTENSOR_PLAN_REQUIRED_WORKSPACE`).
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle` or `plan` is `NULL`.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When `buf` is `NULL` or `sizeInBytes` doesn't match the attribute.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the attribute is unknown.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHandle_t  handle,
                                                              const hiptensorPlan_t    plan,
                                                              hiptensorPlanAttribute_t attr,
@@ -235,11 +284,11 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPlanGetAttribute(const hiptensorHand
 //! @brief Calculates the workspace size needed for a specific operation.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
 //! @param[in] desc Opaque structure encoding the operation details.
-//! @param[in] planPref Opaque structure limiting the viable candidate space.
+//! @param[in] planPref Opaque structure limiting the viable candidate space. Required for contractions.
 //! @param[in] workspacePref Parameter that affects workspace size calculation.
 //! @param[out] workspaceSizeEstimate The estimated workspace size in bytes needed for the operation.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `desc` or `workspaceSizeEstimate` is null, or `planPref` is null for a contraction.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorEstimateWorkspaceSize(const hiptensorHandle_t              handle,
@@ -265,7 +314,7 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] modeB Array of size descB->numModes containing the mode names of B.
 //! @param[in] descCompute Determines the precision used for this operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
-//! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values, or when opA is not a unary operator
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
 //! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
 HIPTENSOR_EXPORT hiptensorStatus_t
@@ -285,13 +334,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! The resulting plan can be passed to the corresponding `hiptensor*Execute` function to perform the operation.
 //! The plan is created for the currently active HIP device.
 //! @param[in] handle Opaque handle representing the hipTensor library context.
-//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel).
+//! @param[out] plan Pointer to the `hiptensorPlan_t` structure that will contain all execution information (including selected kernel). Written only when the call succeeds: a failed call leaves it unchanged, so a plan it held stays valid.
 //! @param[in] desc Opaque structure encoding the operation details.
-//! @param[in] pref Opaque structure limiting the applicable kernels. May be `nullptr` to use defaults.
+//! @param[in] pref Opaque structure limiting the applicable kernels. The plan keeps its own copy of it, so changing or destroying `pref` after this call doesn't affect the plan.
 //! @param[in] workspaceSizeLimit Maximum workspace size in bytes that the operation may use.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When a viable kernel is found.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When no viable kernel can be found.
-//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When no viable kernel can be found, or when a tensor,
+//! including the intermediate `A * B` of a trinary contraction, is too large for the Composable
+//! Kernel backend (the default; see `HIPTENSOR_BACKEND`) to address: its elements, from the lowest
+//! to the highest addressed by its lengths and strides, span 2^31 bytes or more (for complex
+//! types, per real or imaginary part), or, for an `HIPTENSOR_R_64F` permutation, or elementwise
+//! binary or trinary operation, with an input laid out differently from the output, 2^29 bytes
+//! or more.
+//! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `plan`, `desc` or `pref` is null.
 //! @retval `HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE` When the provided workspace is too small.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorCreatePlan(const hiptensorHandle_t              handle,
@@ -315,12 +370,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroyPlan(hiptensorPlan_t plan);
 //! @param[in] A Pointer to tensor A data in GPU-accessible memory. Must not overlap with elements written to D.
 //! @param[in] B Pointer to tensor B data in GPU-accessible memory. Must not overlap with elements written to D.
 //! @param[in] beta Scaling factor for C. Data type determined by `descCompute`. Pointer to host memory.
-//! @param[in] C Pointer to tensor C data in GPU-accessible memory.
+//! @param[in] C Pointer to tensor C data in GPU-accessible memory. May be D's buffer if every mode longer than 1 has the same stride in C and D, or if beta is zero. Otherwise, must not overlap with elements written to D.
 //! @param[out] D Pointer to tensor D data in GPU-accessible memory.
 //! @param[out] workspace Optional parameter (can be `NULL`). Additional device memory workspace for optimizations.
 //! @param[in] workspaceSize Size of the `workspace` array in bytes.
 //! @param[in] stream HIP stream for all computations.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or when C and D share a buffer but have different strides and beta isn't zero.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
@@ -358,13 +413,13 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorContract(const hiptensorHandle_t han
 //! @param[in] opC Unary operator applied to each element of C.
 //! @param[in] descD Tensor descriptor for D.
 //! @param[in] modeD Array representing tensor D's modes.
-//! @param[in] opD Unary operator applied to each element of D.
-//! @param[in] descE Tensor descriptor for E (output, must match `descD`).
-//! @param[in] modeE Array representing tensor E's modes (must match `modeD`).
+//! @param[in] opD Unary operator applied to each element of D. Not checked when `descD` is NULL.
+//! @param[in] descE Tensor descriptor for E (output). Its modes and extents must match D's; its strides and mode order may differ, except for complex types.
+//! @param[in] modeE Array representing tensor E's modes.
 //! @param[in] descCompute Data type used for intermediate computation.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
-//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When tensor dimensions or modes contain illegal values.
+//! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When tensor dimensions or modes contain illegal values, or when `opA`, `opB`, `opC` or `opD` is not a unary operator.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorCreateContractionTrinary(const hiptensorHandle_t            handle,
                                       hiptensorOperationDescriptor_t*    desc,
@@ -398,13 +453,13 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] B Pointer to tensor B data in GPU-accessible memory.
 //! @param[in] C Pointer to tensor C data in GPU-accessible memory.
 //! @param[in] beta Scaling factor for D. Pointer to host memory.
-//! @param[in] D Pointer to tensor D data in GPU-accessible memory.
+//! @param[in] D Pointer to tensor D data in GPU-accessible memory. May be E's buffer if every mode longer than 1 has the same stride in D and E, or if beta is zero. Otherwise, must not overlap with elements written to E.
 //! @param[out] E Pointer to tensor E data in GPU-accessible memory.
 //! @param[in] workspace Device memory workspace (must hold at least the intermediate tensor).
 //! @param[in] workspaceSize Size of the `workspace` array in bytes.
 //! @param[in] stream HIP stream for all computations.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or when D and E share a buffer but have different strides and beta isn't zero.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
 //! @retval `HIPTENSOR_STATUS_ARCH_MISMATCH` When the plan was created for a different device.
@@ -434,14 +489,15 @@ HIPTENSOR_EXPORT const char* hiptensorGetErrorString(const hiptensorStatus_t err
 //! \f]
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with permutation information.
-//! @param[in] alpha Scaling factor for A (typeScalar type). Pointer to host memory.
-//! @param[in] A Multi-mode tensor (typeA type) with nmodeA modes. Pointer to GPU-accessible memory.
+//! @param[in] alpha Scaling factor for A (typeScalar type). Pointer to host memory. If alpha is zero, A is not read and
+//! \f$\Psi\f$ is not applied, so NaN or Inf in A, or produced by \f$\Psi\f$, does not reach B: B is set to zero.
+//! @param[in] A Multi-mode tensor (typeA type) with nmodeA modes. Pointer to GPU-accessible memory. May be `NULL` if alpha is zero.
 //! @param[in,out] B Multi-mode tensor (typeB type) with nmodeB modes. Pointer to GPU-accessible memory.
 //! @param[in] stream HIP stream for all operations.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including A with a nonzero alpha.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t handle,
                                                     const hiptensorPlan_t   plan,
                                                     const void*             alpha,
@@ -467,10 +523,10 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t hand
 //! @param[in] opC Unary operator applied to each element of C before processing. C's original data remains unchanged.
 //! @param[in] descD Descriptor containing D's data type, modes, and strides. Currently must be identical to descC.
 //! @param[in] modeD Host memory array of size descD->numModes with D's mode names.
-//! @param[in] opAC Element-wise binary operator.
+//! @param[in] opAC Element-wise binary operator: HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN.
 //! @param[in] descCompute Determines the precision for this operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
-//! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values, when opA or opC is not a unary operator, or when opAC is not HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
 //! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
 HIPTENSOR_EXPORT hiptensorStatus_t
@@ -501,18 +557,22 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!   - \f$\Phi_{AC}\f$ is a binary element-wise operator.
 //!   - \f$\Pi^A\f$ and \f$\Pi^C\f$ represent mode permutations.
 //!
+//! An input whose scaling factor is zero is not read and its unary operator is not applied: its term is zero, so NaN or Inf in
+//! that input, or produced by its operator, does not reach D, and the input may be `NULL`. For example, with \f$\alpha = 0\f$,
+//! \f$D = \Phi_{AC}(0, \gamma \Psi_C(C))\f$; with both scaling factors zero, D is set to zero.
+//!
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
 //! @param[in] alpha Scaling factor for A. Host memory pointer.
-//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if alpha is zero.
 //! @param[in] gamma Scaling factor for C. Host memory pointer.
-//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if gamma is zero.
 //! @param[out] D Multi-mode tensor in GPU-accessible memory. C and D may be identical only if descC == descD.
 //! @param[in] stream Stream for performing the operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including an input whose scaling factor is nonzero.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t handle,
                                                                      const hiptensorPlan_t   plan,
                                                                      const void*             alpha,
@@ -543,12 +603,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hipte
 //! @param[in] opC Unary operator applied to each element of C before processing. C's original data remains unchanged.
 //! @param[in] descD Descriptor containing D's data type, modes, and strides. Currently must be identical to descC.
 //! @param[in] modeD Host memory array of size descD->numModes with D's mode names.
-//! @param[in] opAB Element-wise binary operator.
-//! @param[in] opABC Element-wise binary operator.
+//! @param[in] opAB Element-wise binary operator: HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN.
+//! @param[in] opABC Element-wise binary operator: HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN.
 //! @param[in] descCompute Determines the precision for this operation.
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully.
 //! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
-//! @retval HIPTENSOR_STATUS_INVALID_VALUE When input data is invalid (typically user error).
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE When input data is invalid (typically user error), including when opA, opB or opC is not a unary operator, or when opAB or opABC is not HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When an input tensor carries a mode that D doesn't carry.
 //! @retval HIPTENSOR_STATUS_ARCH_MISMATCH When the device isn't ready or the target architecture isn't supported.
 HIPTENSOR_EXPORT hiptensorStatus_t
@@ -579,20 +639,24 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!   - Modes present in \f$A\f$ or \f$B\f$ but absent from \f$D\f$ would imply contraction, which is handled by hiptensorContraction or hiptensorReduction; `hiptensorCreateElementwiseTrinary` rejects such an operation with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
 //!   - Each mode can appear at most once in each tensor.
 //!
+//! An input whose scaling factor is zero is not read and its unary operator is not applied: its term is zero, so NaN or Inf in
+//! that input, or produced by its operator, does not reach D, and the input may be `NULL`. For example, with \f$\beta = 0\f$,
+//! \f$D = \Phi_{ABC}(\Phi_{AB}(\alpha \Psi_A(A), 0), \gamma \Psi_C(C))\f$; with every scaling factor zero, D is set to zero.
+//!
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
 //! @param[in] alpha Scaling factor for A. Host memory pointer.
-//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if alpha is zero.
 //! @param[in] beta Scaling factor for B. Host memory pointer.
-//! @param[in] B Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] B Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if beta is zero.
 //! @param[in] gamma Scaling factor for C. Host memory pointer.
-//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if gamma is zero.
 //! @param[out] D Multi-mode tensor in GPU-accessible memory. C and D may be identical only if descC == descD.
 //! @param[in] stream Stream for performing the operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including an input whose scaling factor is nonzero.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorElementwiseTrinaryExecute(const hiptensorHandle_t handle,
                                        const hiptensorPlan_t   plan,
@@ -607,6 +671,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 
 //! @brief Creates a hiptensorOperatorDescriptor_t object that encodes a tensor reduction of the form \f$ D = alpha * opReduce(opA(A)) + beta * opC(C) \f$.
 //!
+//! @details The modes of A that C doesn't carry are reduced. The following restrictions apply:
+//!   - \f$C\f$ must carry a subset of \f$A\f$'s modes, in any order; a mode of \f$C\f$ missing from \f$A\f$ is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - A mode shared by \f$A\f$ and \f$C\f$ must have the same extent in both, otherwise the operation is rejected with `HIPTENSOR_STATUS_INVALID_VALUE`.
+//!   - Each mode can appear at most once in each tensor, otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - `descD` and `modeD` must match `descC` and `modeC` (data type, extents, strides and modes), otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!
 //! @param[in] handle Opaque handle holding hipTensor's library context.
 //! @param[out] desc This opaque struct gets allocated and filled with the information that encodes the requested tensor reduction operation.
 //! @param[in] descA The descriptor that holds the information about the data type, modes and strides of A.
@@ -617,11 +687,11 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] opC Unary operator that will be applied to each element of C before it is further processed. The original data of this tensor remains unchanged.
 //! @param[in] descD Must be identical to descC for now.
 //! @param[in] modeD Must be identical to modeC for now.
-//! @param[in] opReduce binary operator used to reduce elements of A.
+//! @param[in] opReduce Binary operator used to reduce elements of A: HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN.
 //! @param[in] descCompute All arithmetic is performed using this data type.
 //!
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED if operation is not supported.
-//! @retval HIPTENSOR_STATUS_INVALID_VALUE if some input data is invalid (this typically indicates an user error).
+//! @retval HIPTENSOR_STATUS_INVALID_VALUE if some input data is invalid (this typically indicates an user error), including when opA or opC is not a unary operator, or when opReduce is not HIPTENSOR_OP_ADD, HIPTENSOR_OP_MUL, HIPTENSOR_OP_MAX or HIPTENSOR_OP_MIN.
 //! @retval HIPTENSOR_STATUS_SUCCESS The operation completed successfully.
 //! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if the handle is not initialized.
 HIPTENSOR_EXPORT hiptensorStatus_t
@@ -642,15 +712,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!
 //! @param[in] handle An opaque handle representing the hipTensor library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
-//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D.
-//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
+//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory. If alpha is zero, A is
+//! not read and neither opA nor opReduce is applied, so NaN or Inf in A, or produced by opA, does not reach D: \f$ D = beta * opC(C) \f$.
+//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D. May be `NULL` if alpha is zero.
+//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory. If beta is zero, neither C
+//! nor the previous contents of D are read and opC is not applied, so NaN or Inf in C or D, or produced by opC, does not reach D. If
+//! alpha and beta are both zero, D is set to zero.
+//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory. May be `NULL` if beta is zero.
 //! @param[out] D Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
 //! @param[out] workspace Scratchpad (device) memory of size --at least-- `workspaceSize` bytes.
 //! @param[in] workspaceSize Please use \ref hiptensorEstimateWorkspaceSize() to query the required workspace.
 //! @param[in] stream The stream in which all the computation is performed.
 //! @retval HIPTENSOR_STATUS_SUCCESS The operation completed successfully.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if a required argument is `NULL`, including A with a nonzero alpha or C with a nonzero beta.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                                    const hiptensorPlan_t   plan,
                                                    const void*             alpha,

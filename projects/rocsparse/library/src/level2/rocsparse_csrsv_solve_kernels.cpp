@@ -48,9 +48,8 @@ namespace rocsparse
     template <uint32_t BLOCKSIZE,
               uint32_t WF_SIZE,
               bool     SLEEP,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-              bool A_OP_CONJUGATE,
-#endif
+              bool     CHUNKED,
+              bool     A_OP_CONJUGATE,
               typename I,
               typename J,
               typename T>
@@ -84,39 +83,72 @@ namespace rocsparse
         // one-wavefront-per-row solve on matrices with very short rows.
         const uint32_t batch_index = blockIdx.y;
         ROCSPARSE_DEVICE_HOST_SCALAR_GET(alpha);
-        rocsparse::csrsv_device<BLOCKSIZE,
-                                WF_SIZE,
-                                SLEEP
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-                                ,
-                                A_OP_CONJUGATE
-#endif
-                                >(
-            m,
-            alpha,
-            csr_row_ptr,
-            csr_col_ind,
-            rocsparse::load_pointer(csr_val, batch_index, csr_val_stride),
-            csr_val_inc,
-            rocsparse::load_pointer(x, batch_index, x_stride),
-            x_inc,
-            rocsparse::load_pointer(y, batch_index, y_stride),
-            y_inc,
-            rocsparse::load_pointer(done_array, batch_index, static_cast<int64_t>(m)),
-            map,
-            offset,
-            rocsparse::load_pointer(zero_pivot, batch_index, zero_pivot_stride),
-            idx_base,
-            fill_mode,
-            diag_type);
+
+        // grid.x is clamped, so walk the contiguous chunk of row blocks
+        // grid_x_chunk gives this block. No barrier is needed between row blocks:
+        // diagonal[wid] is only touched by its own wavefront. The two calls are
+        // spelled out because sharing them through a lambda changes the code
+        // generated for complex alpha.
+        if constexpr(CHUNKED)
+        {
+            int64_t first;
+            int64_t last;
+            rocsparse::grid_x_chunk(rocsparse::ceil_div(m, BLOCKSIZE / WF_SIZE),
+                                    hipGridDim_x,
+                                    hipBlockIdx_x,
+                                    first,
+                                    last);
+            for(int64_t block_id = first; block_id < last; ++block_id)
+            {
+                rocsparse::csrsv_device<BLOCKSIZE, WF_SIZE, SLEEP, true, A_OP_CONJUGATE>(
+                    block_id,
+                    m,
+                    alpha,
+                    csr_row_ptr,
+                    csr_col_ind,
+                    rocsparse::load_pointer(csr_val, batch_index, csr_val_stride),
+                    csr_val_inc,
+                    rocsparse::load_pointer(x, batch_index, x_stride),
+                    x_inc,
+                    rocsparse::load_pointer(y, batch_index, y_stride),
+                    y_inc,
+                    rocsparse::load_pointer(done_array, batch_index, static_cast<int64_t>(m)),
+                    map,
+                    offset,
+                    rocsparse::load_pointer(zero_pivot, batch_index, zero_pivot_stride),
+                    idx_base,
+                    fill_mode,
+                    diag_type);
+            }
+        }
+        else
+        {
+            rocsparse::csrsv_device<BLOCKSIZE, WF_SIZE, SLEEP, false, A_OP_CONJUGATE>(
+                hipBlockIdx_x,
+                m,
+                alpha,
+                csr_row_ptr,
+                csr_col_ind,
+                rocsparse::load_pointer(csr_val, batch_index, csr_val_stride),
+                csr_val_inc,
+                rocsparse::load_pointer(x, batch_index, x_stride),
+                x_inc,
+                rocsparse::load_pointer(y, batch_index, y_stride),
+                y_inc,
+                rocsparse::load_pointer(done_array, batch_index, static_cast<int64_t>(m)),
+                map,
+                offset,
+                rocsparse::load_pointer(zero_pivot, batch_index, zero_pivot_stride),
+                idx_base,
+                fill_mode,
+                diag_type);
+        }
     }
 
     template <uint32_t BLOCKSIZE,
               uint32_t WF_SIZE,
               bool     SLEEP,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-              bool A_OP_CONJUGATE,
-#endif
+              bool     A_OP_CONJUGATE,
               typename I,
               typename J,
               typename T>
@@ -151,44 +183,49 @@ namespace rocsparse
         for(int64_t first = 0; first < batch_count;)
         {
             const uint32_t chunk = rocsparse::get_grid_size_y(handle, batch_count - first);
-            dim3           csrsv_blocks((m * handle->wavefront_size - 1) / BLOCKSIZE + 1, chunk);
-            RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
-                (rocsparse::csrsv_kernel<BLOCKSIZE,
-                                         WF_SIZE,
-                                         SLEEP,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-                                         A_OP_CONJUGATE,
-#endif
-                                         I,
-                                         J,
-                                         T>),
-                csrsv_blocks,
-                csrsv_threads,
-                0,
-                handle->stream,
-                static_cast<J>(m),
-                ROCSPARSE_DEVICE_HOST_SCALAR_ARGS(handle, alpha),
-                alpha_stride,
-                reinterpret_cast<const I* __restrict__>(csr_row_ptr),
-                reinterpret_cast<const J* __restrict__>(csr_col_ind),
-                reinterpret_cast<const T* __restrict__>(csr_val) + first * csr_val_stride,
-                csr_val_inc,
-                csr_val_stride,
-                reinterpret_cast<const T* __restrict__>(x) + first * x_stride,
-                x_inc,
-                x_stride,
-                reinterpret_cast<T*>(y) + first * y_stride,
-                y_inc,
-                y_stride,
-                done_array + first * m,
-                reinterpret_cast<const J* __restrict__>(map),
-                0,
-                reinterpret_cast<J*>(zero_pivot) + first * zero_pivot_stride,
-                zero_pivot_stride,
-                idx_base,
-                fill_mode,
-                diag_type,
-                handle->pointer_mode == rocsparse_pointer_mode_host);
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::dispatch_grid_stride_x(
+                handle,
+                rocsparse::ceil_div(m, BLOCKSIZE / WF_SIZE),
+                BLOCKSIZE,
+                [&](auto chunked, uint32_t grid) -> rocsparse_status {
+                    RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
+                        (rocsparse::csrsv_kernel<BLOCKSIZE,
+                                                 WF_SIZE,
+                                                 SLEEP,
+                                                 decltype(chunked)::value,
+                                                 A_OP_CONJUGATE,
+                                                 I,
+                                                 J,
+                                                 T>),
+                        dim3(grid, chunk),
+                        csrsv_threads,
+                        0,
+                        handle->stream,
+                        static_cast<J>(m),
+                        ROCSPARSE_DEVICE_HOST_SCALAR_ARGS(handle, alpha),
+                        alpha_stride,
+                        reinterpret_cast<const I* __restrict__>(csr_row_ptr),
+                        reinterpret_cast<const J* __restrict__>(csr_col_ind),
+                        reinterpret_cast<const T* __restrict__>(csr_val) + first * csr_val_stride,
+                        csr_val_inc,
+                        csr_val_stride,
+                        reinterpret_cast<const T* __restrict__>(x) + first * x_stride,
+                        x_inc,
+                        x_stride,
+                        reinterpret_cast<T*>(y) + first * y_stride,
+                        y_inc,
+                        y_stride,
+                        done_array + first * m,
+                        reinterpret_cast<const J* __restrict__>(map),
+                        0,
+                        reinterpret_cast<J*>(zero_pivot) + first * zero_pivot_stride,
+                        zero_pivot_stride,
+                        idx_base,
+                        fill_mode,
+                        diag_type,
+                        handle->pointer_mode == rocsparse_pointer_mode_host);
+                    return rocsparse_status_success;
+                }));
             first += chunk;
         }
 
@@ -198,9 +235,7 @@ namespace rocsparse
     template <uint32_t BLOCKSIZE,
               uint32_t WF_SIZE,
               bool     SLEEP,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-              bool A_OP_CONJUGATE,
-#endif
+              bool     A_OP_CONJUGATE,
               typename I,
               typename J,
               typename T>
@@ -227,15 +262,7 @@ namespace rocsparse
             const uint32_t chunk = rocsparse::get_grid_size_y(handle, batch_count - first);
             dim3           csrsv_blocks((m * handle->wavefront_size - 1) / BLOCKSIZE + 1, chunk);
             RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
-                (rocsparse::csrsv_kernel<BLOCKSIZE,
-                                         WF_SIZE,
-                                         SLEEP,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-                                         A_OP_CONJUGATE,
-#endif
-                                         I,
-                                         J,
-                                         T>),
+                (rocsparse::csrsv_kernel<BLOCKSIZE, WF_SIZE, SLEEP, A_OP_CONJUGATE, I, J, T>),
                 csrsv_blocks,
                 csrsv_threads,
                 0,
@@ -271,15 +298,12 @@ namespace rocsparse
     using tpl_t = std::tuple<uint32_t,
                              uint32_t,
                              bool,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
                              bool,
-#endif
                              rocsparse_indextype,
                              rocsparse_indextype,
                              rocsparse_datatype>;
 
     // clang-format off
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
 #define CONFIG(A_, B_, C_, D_, I_, J_, T_)				\
   {tpl_t(A_, B_, C_, D_, I_, J_, T_),					\
       launch_csrsv_kernel<A_,						\
@@ -289,16 +313,6 @@ namespace rocsparse
 			  typename rocsparse::indextype_traits<I_>::type_t, \
 			  typename rocsparse::indextype_traits<J_>::type_t, \
 			  typename rocsparse::datatype_traits<T_>::type_t>}
-#else
-#define CONFIG(A_, B_, C_, D_, I_, J_, T_)                                 \
-    {tpl_t(A_, B_, C_, I_, J_, T_),                                       \
-     launch_csrsv_kernel<A_,                                              \
-                         B_,                                             \
-                         C_,                                             \
-                         typename rocsparse::indextype_traits<I_>::type_t, \
-                         typename rocsparse::indextype_traits<J_>::type_t, \
-                         typename rocsparse::datatype_traits<T_>::type_t>}
-#endif
     // clang-format on
 
 #define BLOCKSIZE 1024
@@ -353,7 +367,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_datatype_f32_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -375,7 +388,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_indextype_i32,
                rocsparse_datatype_f32_c),
-#endif
 
         CONFIG(BLOCKSIZE,
                64,
@@ -427,7 +439,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_datatype_f64_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -449,7 +460,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_indextype_i32,
                rocsparse_datatype_f64_c),
-#endif
 
         CONFIG(BLOCKSIZE,
                64,
@@ -501,7 +511,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_datatype_f32_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -523,7 +532,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_indextype_i64,
                rocsparse_datatype_f32_c),
-#endif
 
         CONFIG(BLOCKSIZE,
                64,
@@ -575,7 +583,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_datatype_f64_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -597,7 +604,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_indextype_i64,
                rocsparse_datatype_f64_c),
-#endif
 
         CONFIG(BLOCKSIZE,
                64,
@@ -649,7 +655,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_datatype_f32_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -671,7 +676,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_indextype_i64,
                rocsparse_datatype_f32_c),
-#endif
 
         CONFIG(BLOCKSIZE,
                64,
@@ -723,7 +727,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_datatype_f64_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -745,7 +748,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_indextype_i64,
                rocsparse_datatype_f64_c),
-#endif
 
         CONFIG(BLOCKSIZE,
                64,
@@ -797,7 +799,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_datatype_f32_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -819,7 +820,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_indextype_i32,
                rocsparse_datatype_f32_c),
-#endif
 
         CONFIG(BLOCKSIZE,
                64,
@@ -871,7 +871,6 @@ namespace rocsparse
                rocsparse_indextype_i32,
                rocsparse_datatype_f64_c),
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
         CONFIG(BLOCKSIZE,
                64,
                true,
@@ -893,7 +892,6 @@ namespace rocsparse
                rocsparse_indextype_i64,
                rocsparse_indextype_i32,
                rocsparse_datatype_f64_c)
-#endif
 
     }};
 
@@ -901,22 +899,13 @@ namespace rocsparse
                                               uint32_t                          blocksize,
                                               uint32_t                          wfsize,
                                               bool                              sleep,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-                                              bool conjugate,
-#endif
-                                              rocsparse_indextype i_type_,
-                                              rocsparse_indextype j_type_,
-                                              rocsparse_datatype  a_type_)
+                                              bool                              conjugate,
+                                              rocsparse_indextype               i_type_,
+                                              rocsparse_indextype               j_type_,
+                                              rocsparse_datatype                a_type_)
     {
-        const auto& it = rocsparse::s_kernel_dispatch.find(rocsparse::tpl_t(blocksize,
-                                                                            wfsize,
-                                                                            sleep,
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-                                                                            conjugate,
-#endif
-                                                                            i_type_,
-                                                                            j_type_,
-                                                                            a_type_));
+        const auto& it = rocsparse::s_kernel_dispatch.find(
+            rocsparse::tpl_t(blocksize, wfsize, sleep, conjugate, i_type_, j_type_, a_type_));
 
         if(it != rocsparse::s_kernel_dispatch.end())
         {
@@ -928,9 +917,7 @@ namespace rocsparse
             std::stringstream sstr;
             sstr << "invalid precision configuration: "
                  << ", blocksize: " << blocksize << ", wfsize: " << wfsize << ", sleep: " << sleep
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
                  << ", conjugate: " << conjugate
-#endif
                  << ", i_type: " << rocsparse::enum_utils::to_string(i_type_)
                  << ", j_type: " << rocsparse::enum_utils::to_string(j_type_)
                  << ", a_type: " << rocsparse::enum_utils::to_string(a_type_);

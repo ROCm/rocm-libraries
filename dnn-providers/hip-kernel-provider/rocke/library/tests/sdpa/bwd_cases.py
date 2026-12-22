@@ -47,6 +47,8 @@ import numpy as np
 
 from rocke.numeric.sdpa_reference import sdpa_reference_bwd
 
+from kernels.common.attention_bwd_plan import scale_range_detail
+
 from .cases import _mask, _mk, _pairwise_cover
 from .helpers import (
     CDNA_ARCHS,
@@ -285,6 +287,15 @@ def _gqa_scale_cases():
                 **_mask("tl"),
             )
         )
+    # Edges of the SCALE_RANGE predicate; the forward dense path refuses the
+    # first three, the backward computes them.
+    for tag, sc, tier in (
+        ("zero", 0.0, "smoke"),
+        ("negative", -1.2, "smoke"),
+        ("subnormal", 1e-40, "full"),
+        ("max", 16.0, "full"),
+    ):
+        add(_mkb(f"scale_{tag}", reqs=(4,), tier=tier, scale=sc, s_q=96, **_mask("tl")))
     add(
         _mkb(
             "scale_explicit_equals_default",
@@ -1104,7 +1115,11 @@ def bwd_table_summary():
 
 def validate_bwd_case(case):
     """Forward validity rules plus the backward scope rules."""
-    e = list(validate_case(case))
+    # the backward computes zero and negative scales, the forward refuses them
+    e = list(validate_case(replace(case, scale=None)))
+    why = None if case.scale is None else scale_range_detail(case.scale)
+    if why is not None:
+        e.append(why)
     if not case.id.startswith("bwd_"):
         e.append("backward case ids start with bwd_")
     if "bwd" not in case.tags:
@@ -1242,37 +1257,6 @@ def materialize_bwd(case, seed=None):
         valid_q=vq,
         valid_kv=vk,
     )
-
-
-def to_torch_bwd(inputs, device="cuda"):
-    """Torch tensors for a backward launch (lazy torch import).
-
-    q, k, v, o, do are strided views of device buffers holding the dtype
-    values; dq, dk, dv are zero-filled strided views; ``lse`` is fp32 with
-    :func:`lse_shape`; plus the length tensors / offsets and the scale.
-    """
-    import torch
-
-    case = inputs.case
-    tdt = {"fp16": torch.float16, "bf16": torch.bfloat16}[case.dtype]
-    dev = {
-        n: torch.from_numpy(a).to(device=device, dtype=tdt)
-        for n, a in inputs.buffers.items()
-        if n != "lse"
-    }
-    for n, size in inputs.sizes.items():
-        if n not in dev:
-            dev[n] = torch.zeros(size, dtype=tdt, device=device)
-    out = {}
-    for n in ("q", "k", "v", "o", "do", "dq", "dk", "dv"):
-        dsc = inputs.descs[n]
-        out[n] = torch.as_strided(dev[dsc.buffer], dsc.dims, dsc.strides, dsc.offset)
-    out["lse"] = torch.from_numpy(inputs.buffers["lse"]).to(device)
-    for name in ("seq_len_q", "seq_len_kv", "q_offsets", "kv_offsets"):
-        a = getattr(inputs.fwd, name)
-        out[name] = None if a is None else torch.from_numpy(a).to(device)
-    out["scale"] = inputs.fwd.scale
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1538,6 +1522,5 @@ __all__ = [
     "reference_bwd_for",
     "select_bwd",
     "simulate_lowp_bwd",
-    "to_torch_bwd",
     "validate_bwd_case",
 ]

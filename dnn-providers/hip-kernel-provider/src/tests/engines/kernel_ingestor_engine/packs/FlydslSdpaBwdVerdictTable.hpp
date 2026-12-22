@@ -32,7 +32,7 @@
 
 /**
  * @file FlydslSdpaBwdVerdictTable.hpp
- * @brief The gfx11 verdict table (flydsl/tests/data/sdpa_bwd_gfx11_verdicts.csv) as graphs the
+ * @brief The verdict tables (flydsl/tests/data/sdpa_bwd_{gfx11,gfx90a,gfx942}_verdicts.csv) as graphs the
  *        split SDPA backward engine can be asked about, and the slot-product uniqueness
  *        predicate both of its consumers apply.
  *
@@ -47,8 +47,8 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
 
-/// One row of the verdict table, as written; `hash` columns are the 12-hex spec hashes of the
-/// gfx11-generic manifests.
+/// One row of a verdict table, as written; `hash` columns are the 12-hex spec hashes of the
+/// manifests of the table's content directory.
 struct VerdictRow
 {
     std::string id;
@@ -81,8 +81,8 @@ struct VerdictRow
     std::string rule;
 };
 
-/// The directory staged beside the binary's descriptor trees that holds the verdict table
-/// (`sdpa_bwd_gfx11_verdicts.csv`) and the manifests (`<op>/gfx11-generic/manifest.json`);
+/// The directory staged beside the binary's descriptor trees that holds the verdict tables
+/// (`sdpa_bwd_<arch>_verdicts.csv`) and the manifests (`<op>/<content>/manifest.json`);
 /// resolved from the executable like the descriptor roots, so a relocated tree carries it.
 inline std::filesystem::path verdictDataRoot()
 {
@@ -197,7 +197,6 @@ inline const std::map<std::string, std::string>& ruleCauses()
                                                              {"MW-3", "mask"},
                                                              {"MW-9", "mask"},
                                                              {"MW-10", "mask"},
-                                                             {"MW-13", "mask"},
                                                              {"PV-3", "varlen"},
                                                              {"PV-10", "varlen"},
                                                              {"BI-4", "dbias"},
@@ -357,7 +356,7 @@ inline std::vector<std::string> enrolledKnobs(const std::string& slot)
 {
     if(slot == "prep")
     {
-        return {"head_dim", "padded", "hints", "floor"};
+        return {"head_dim", "padded", "hints", "floor", "vec_tail"};
     }
     if(slot == "dkdv")
     {
@@ -375,7 +374,9 @@ inline std::vector<std::string> enrolledKnobs(const std::string& slot)
                 "num_stream_buffers",
                 "gqa_pack",
                 "block_threads",
-                "block_kv"};
+                "block_kv",
+                "bwd_policy",
+                "split_q"};
     }
     return {"head_dim",
             "padded",
@@ -389,7 +390,9 @@ inline std::vector<std::string> enrolledKnobs(const std::string& slot)
             "waves_per_eu",
             "store_db",
             "bias_stage",
-            "block_threads"};
+            "block_threads",
+            "bwd_policy",
+            "split_kv"};
 }
 
 /// The first pair of @p kernels (a slot's catalog for one graph) whose enrolled knob tuples

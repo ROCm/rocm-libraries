@@ -65,6 +65,7 @@ using sdpa_graph::HEAD_AXIS;
 using sdpa_graph::HEAD_SIZE_AXIS;
 using sdpa_graph::isWellFormedOperand;
 using sdpa_graph::problemFor;
+using sdpa_graph::readProblem;
 using sdpa_graph::sdpaNode;
 using sdpa_graph::SdpaShape;
 using sdpa_graph::SEQ_AXIS;
@@ -607,6 +608,15 @@ inline std::optional<MatchedAttributes>
         HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "mma_core_mode"})
                                << "mma_core_mode " << mmaCoreMode
                                << " is not supported; the kernel runs HALF or BFLOAT16 MFMA");
+        return std::nullopt;
+    }
+    // The kernels accumulate and keep the softmax statistics in FLOAT.
+    if(!sdpa_graph::computesInFloat(context))
+    {
+        HIPDNN_PLUGIN_LOG_INFO((DeclinedBy{engine, "compute_data_type"})
+                               << "compute data type "
+                               << context.graph.getNodeWrapper(0).computeDataType()
+                               << " is not supported; the kernels accumulate in FLOAT");
         return std::nullopt;
     }
     // `implementation` is an execution-strategy hint. AUTO leaves the choice to the provider.

@@ -8,8 +8,11 @@
 #include <functional>
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
+#include <hipdnn_data_sdk/utilities/ShallowRaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpa.hpp>
+#include <hipdnn_test_sdk/utilities/RaggedSdpaTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/detail/GradientCheckUtilities.hpp>
 #include <limits>
@@ -1166,6 +1169,302 @@ TEST(TestCpuFpReferenceSdpaFp64, LseMismatchedBatch)
         std::invalid_argument);
 }
 
+// The mask right-aligns to [B, H, Sq, Skv] = [1, 2, 3, 5]: every dim equals its score dim or is
+// 1, and the rank is 1-4. Anything else is rejected before any row runs.
+TEST(TestCpuFpReferenceSdpaFp64, AttnMaskWrongShapeThrows)
+{
+    Tensor<double> q({1, 2, 3, 4});
+    Tensor<double> k({1, 2, 5, 4});
+    Tensor<double> v({1, 2, 5, 4});
+    Tensor<double> o({1, 2, 3, 4});
+    q.fillWithRandomValues(-1.0, 1.0, 60);
+    k.fillWithRandomValues(-1.0, 1.0, 61);
+    v.fillWithRandomValues(-1.0, 1.0, 62);
+
+    Tensor<float> wrongKv({3, 6}); // Skv + 1
+    Tensor<float> wrongHeads({1, 3, 3, 5}); // H = 3 neither matches 2 nor broadcasts
+    Tensor<float> wrongSq({1, 2, 4, 5}); // Sq + 1, neither 3 nor 1
+    Tensor<float> rankFive({1, 1, 2, 3, 5});
+    for(const auto* mask : {&wrongKv, &wrongHeads, &wrongSq, &rankFive})
+    {
+        try
+        {
+            CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(mask));
+            ADD_FAILURE() << "expected std::invalid_argument";
+        }
+        catch(const std::invalid_argument& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("attnMask"), std::string::npos) << e.what();
+        }
+    }
+
+    Tensor<float> broadcastSq({2, 1, 5}); // [H, 1, Skv]
+    broadcastSq.fillWithValue(0.0f);
+    EXPECT_NO_THROW(
+        CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&broadcastSq)));
+}
+
+// A rank-0 mask has no dim to right-align, so it is rejected like any other bad shape.
+TEST(TestCpuFpReferenceSdpaFp64, AttnMaskRankZeroThrows)
+{
+    Tensor<double> q({1, 2, 3, 4});
+    Tensor<double> k({1, 2, 5, 4});
+    Tensor<double> v({1, 2, 5, 4});
+    Tensor<double> o({1, 2, 3, 4});
+    q.fillWithRandomValues(-1.0, 1.0, 63);
+    k.fillWithRandomValues(-1.0, 1.0, 64);
+    v.fillWithRandomValues(-1.0, 1.0, 65);
+
+    Tensor<float> rankZero(std::vector<int64_t>{});
+    ASSERT_TRUE(rankZero.dims().empty());
+    try
+    {
+        CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&rankZero));
+        ADD_FAILURE() << "expected std::invalid_argument";
+    }
+    catch(const std::invalid_argument& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("attnMask"), std::string::npos) << e.what();
+    }
+}
+
+namespace
+{
+
+// A token-major [B, H, S, D] ragged tensor with every batch at full length S over a backing store
+// it owns, so it differs from a dense operand of the same dims only in being ragged: a reference
+// that misses the ragged check reads it in bounds and fails by not throwing.
+template <typename T>
+class FullLengthRagged
+{
+public:
+    FullLengthRagged(const std::vector<int64_t>& dims, T fill)
+        : _backing(static_cast<size_t>(dims[0] * dims[1] * dims[2] * dims[3]), fill)
+        , _tensor(_backing.data(),
+                  dims,
+                  raggedStrides(dims),
+                  SDPA_SEQ_AXIS,
+                  makeRaggedOffsetAux(
+                      cumTokens(std::vector<int64_t>(static_cast<size_t>(dims[0]), dims[2])),
+                      raggedHeads(dims) * dims[3]))
+    {
+    }
+
+    ShallowRaggedTensor<T>& get()
+    {
+        return _tensor;
+    }
+
+private:
+    std::vector<T> _backing;
+    ShallowRaggedTensor<T> _tensor;
+};
+
+// Expects `run` to throw std::runtime_error naming the ragged operand `name`.
+template <typename Run>
+void expectRaggedRejection(const Run& run, const std::string& name)
+{
+    try
+    {
+        run();
+        ADD_FAILURE() << "expected std::runtime_error for ragged " << name;
+    }
+    catch(const std::runtime_error& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("ragged " + name + " tensor"), std::string::npos)
+            << e.what();
+    }
+    catch(const std::exception& e)
+    {
+        ADD_FAILURE() << "expected std::runtime_error for ragged " << name << ", got: " << e.what();
+    }
+}
+
+// One operand slot of a reference call: `run` calls it with a ragged tensor in slot `name` and
+// every other operand dense and valid.
+struct RaggedSlot
+{
+    std::string name;
+    std::function<void()> run;
+};
+
+void expectEachSlotRejected(const std::vector<RaggedSlot>& slots)
+{
+    for(const auto& slot : slots)
+    {
+        SCOPED_TRACE("ragged slot " + slot.name);
+        expectRaggedRejection(slot.run, slot.name);
+    }
+}
+
+} // namespace
+
+// The dense reference addresses each batch as a full [H, S, D] block, so a ragged tensor in any
+// operand slot, required or optional, is rejected before any other check of that operand.
+TEST(TestCpuFpReferenceSdpa, DenseForwardRejectsRaggedOperandInEverySlot)
+{
+    const std::vector<int64_t> dims{2, 1, 4, 8};
+    const std::vector<int64_t> scoreDims{2, 1, 4, 4};
+    const std::vector<int64_t> statDims{2, 1, 4, 1};
+    const std::vector<int64_t> perBatchDims{2, 1, 1, 1};
+    const std::vector<int64_t> scalarDims{1, 1, 1, 1};
+    Tensor<float> q(dims);
+    Tensor<float> k(dims);
+    Tensor<float> v(dims);
+    Tensor<float> o(dims);
+    for(auto* t : {&q, &k, &v})
+    {
+        t->fillWithValue(0.5f);
+    }
+
+    // Each ragged tensor has the shape its slot takes: seq_len is [B, 1, 1, 1], the block mask
+    // is [B, H, ceil(Sq / 128), ceil(ceil(Skv / 128) / 8)], and the sink, descales and amax are
+    // one element.
+    FullLengthRagged<float> raggedQkvo(dims, 0.5f);
+    FullLengthRagged<float> raggedScores(scoreDims, 1.0f);
+    FullLengthRagged<float> raggedStats(statDims, 0.0f);
+    FullLengthRagged<int32_t> raggedSeqLen(perBatchDims, 4);
+    FullLengthRagged<uint8_t> raggedBlockMask(perBatchDims, 1);
+    FullLengthRagged<float> raggedScalar(scalarDims, 1.0f);
+
+    const auto forward = [&](const SdpaFwdOptions<float>& options) {
+        CpuFpReferenceSdpa::forward(q, k, v, o, options);
+    };
+    expectEachSlotRejected({
+        {"q", [&] { CpuFpReferenceSdpa::forward(raggedQkvo.get(), k, v, o); }},
+        {"k", [&] { CpuFpReferenceSdpa::forward(q, raggedQkvo.get(), v, o); }},
+        {"v", [&] { CpuFpReferenceSdpa::forward(q, k, raggedQkvo.get(), o); }},
+        {"o", [&] { CpuFpReferenceSdpa::forward(q, k, v, raggedQkvo.get()); }},
+        {"attnMask", [&] { forward(SdpaFwdOptions<float>{}.setMask(&raggedScores.get())); }},
+        {"seqLenQ",
+         [&] { forward(SdpaFwdOptions<float>{}.setSeqLens(&raggedSeqLen.get(), nullptr)); }},
+        {"seqLenKv",
+         [&] { forward(SdpaFwdOptions<float>{}.setSeqLens(nullptr, &raggedSeqLen.get())); }},
+        {"sinkToken", [&] { forward(SdpaFwdOptions<float>{}.setSink(&raggedScalar.get())); }},
+        {"dropoutMask",
+         [&] { forward(SdpaFwdOptions<float>{}.setDropout(&raggedScores.get(), 1.0f)); }},
+        {"blockMask",
+         [&] { forward(SdpaFwdOptions<float>{}.setBlockMask(&raggedBlockMask.get())); }},
+        {"lse", [&] { forward(SdpaFwdOptions<float>{}.setLse(&raggedStats.get())); }},
+        {"rowMax",
+         [&] { forward(SdpaFwdOptions<float>{}.setRowStats(&raggedStats.get(), nullptr)); }},
+        {"rowSumExp",
+         [&] { forward(SdpaFwdOptions<float>{}.setRowStats(nullptr, &raggedStats.get())); }},
+        {"descaleQ",
+         [&] {
+             forward(SdpaFwdOptions<float>{}.setDescales(&raggedScalar.get(), nullptr, nullptr));
+         }},
+        {"descaleK",
+         [&] {
+             forward(SdpaFwdOptions<float>{}.setDescales(nullptr, &raggedScalar.get(), nullptr));
+         }},
+        {"descaleV",
+         [&] {
+             forward(SdpaFwdOptions<float>{}.setDescales(nullptr, nullptr, &raggedScalar.get()));
+         }},
+        {"amaxS", [&] { forward(SdpaFwdOptions<float>{}.setAmax(&raggedScalar.get(), nullptr)); }},
+        {"amaxO", [&] { forward(SdpaFwdOptions<float>{}.setAmax(nullptr, &raggedScalar.get())); }},
+    });
+}
+
+TEST(TestCpuFpReferenceSdpa, DenseBackwardRejectsRaggedOperandInEverySlot)
+{
+    const std::vector<int64_t> dims{2, 1, 4, 8};
+    const std::vector<int64_t> scoreDims{2, 1, 4, 4};
+    const std::vector<int64_t> statDims{2, 1, 4, 1};
+    const std::vector<int64_t> perBatchDims{2, 1, 1, 1};
+    const std::vector<int64_t> sinkDims{1, 1, 1, 1};
+    Tensor<float> q(dims);
+    Tensor<float> k(dims);
+    Tensor<float> v(dims);
+    Tensor<float> o(dims);
+    Tensor<float> dO(dims);
+    Tensor<float> dQ(dims);
+    Tensor<float> dK(dims);
+    Tensor<float> dV(dims);
+    for(auto* t : {&q, &k, &v, &o, &dO})
+    {
+        t->fillWithValue(0.5f);
+    }
+    // dBias requires a mask of its shape, and dSink requires a sink.
+    Tensor<float> mask(scoreDims);
+    mask.fillWithValue(0.0f);
+    Tensor<float> sink(sinkDims);
+    sink.fillWithValue(0.0f);
+
+    FullLengthRagged<float> raggedQkvo(dims, 0.5f);
+    FullLengthRagged<float> raggedScores(scoreDims, 1.0f);
+    FullLengthRagged<float> raggedStats(statDims, 0.0f);
+    FullLengthRagged<int32_t> raggedSeqLen(perBatchDims, 4);
+    FullLengthRagged<float> raggedSink(sinkDims, 0.0f);
+
+    const auto backward = [&](const SdpaBwdOptions<float>& options) {
+        CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV, options);
+    };
+    expectEachSlotRejected({
+        {"q", [&] { CpuFpReferenceSdpa::backward(raggedQkvo.get(), k, v, o, dO, dQ, dK, dV); }},
+        {"k", [&] { CpuFpReferenceSdpa::backward(q, raggedQkvo.get(), v, o, dO, dQ, dK, dV); }},
+        {"v", [&] { CpuFpReferenceSdpa::backward(q, k, raggedQkvo.get(), o, dO, dQ, dK, dV); }},
+        {"o", [&] { CpuFpReferenceSdpa::backward(q, k, v, raggedQkvo.get(), dO, dQ, dK, dV); }},
+        {"dO", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, raggedQkvo.get(), dQ, dK, dV); }},
+        {"dQ", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, dO, raggedQkvo.get(), dK, dV); }},
+        {"dK", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, raggedQkvo.get(), dV); }},
+        {"dV", [&] { CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, raggedQkvo.get()); }},
+        {"lse", [&] { backward(SdpaBwdOptions<float>{}.setLse(&raggedStats.get())); }},
+        {"attnMask", [&] { backward(SdpaBwdOptions<float>{}.setMask(&raggedScores.get())); }},
+        {"dBias",
+         [&] { backward(SdpaBwdOptions<float>{}.setMask(&mask).setDBias(&raggedScores.get())); }},
+        {"seqLenQ",
+         [&] { backward(SdpaBwdOptions<float>{}.setSeqLens(&raggedSeqLen.get(), nullptr)); }},
+        {"seqLenKv",
+         [&] { backward(SdpaBwdOptions<float>{}.setSeqLens(nullptr, &raggedSeqLen.get())); }},
+        {"dropoutMask",
+         [&] { backward(SdpaBwdOptions<float>{}.setDropout(&raggedScores.get(), 1.0f, 1.0f)); }},
+        {"sinkToken",
+         [&] { backward(SdpaBwdOptions<float>{}.setSink(&raggedSink.get(), nullptr)); }},
+        {"dSink", [&] { backward(SdpaBwdOptions<float>{}.setSink(&sink, &raggedSink.get())); }},
+    });
+}
+
+// gatherPagedKv addresses the container, the page table and seq_len_kv as dense tensors, so a
+// ragged tensor in any of them is rejected before its contents are read.
+TEST(TestCpuFpReferenceSdpa, PagedGatherRejectsRaggedOperandInEverySlot)
+{
+    // Two blocks of four slots; batch 0 reads five keys and every table entry names block 0.
+    const std::vector<int64_t> containerDims{2, 1, 4, 2};
+    const std::vector<int64_t> pageTableDims{1, 1, 2, 1};
+    const std::vector<int64_t> seqLenDims{1, 1, 1, 1};
+    const int64_t maxSeqKv = 8;
+    Tensor<float> container(containerDims);
+    container.fillWithValue(1.0f);
+    Tensor<int32_t> pageTable(pageTableDims);
+    pageTable.fillWithValue(0);
+    Tensor<int32_t> seqLenKv(seqLenDims);
+    seqLenKv.fillWithValue(5);
+
+    FullLengthRagged<float> raggedContainer(containerDims, 1.0f);
+    FullLengthRagged<int32_t> raggedPageTable(pageTableDims, 0);
+    FullLengthRagged<int32_t> raggedSeqLenKv(seqLenDims, 5);
+
+    expectEachSlotRejected({
+        {"container",
+         [&] {
+             (void)CpuFpReferenceSdpa::gatherPagedKv(
+                 raggedContainer.get(), pageTable, seqLenKv, maxSeqKv);
+         }},
+        {"pageTable",
+         [&] {
+             (void)CpuFpReferenceSdpa::gatherPagedKv(
+                 container, raggedPageTable.get(), seqLenKv, maxSeqKv);
+         }},
+        {"seqLenKv",
+         [&] {
+             (void)CpuFpReferenceSdpa::gatherPagedKv(
+                 container, pageTable, raggedSeqLenKv.get(), maxSeqKv);
+         }},
+    });
+}
+
 TEST(TestCpuFpReferenceSdpaFp64, LseWithGqa)
 {
     // GQA: H=8, HkV=2 (headsPerKvHead = 4)
@@ -1538,7 +1837,7 @@ static void checkGradient(Tensor<float>& input,
 {
     Tensor<float> numericalGrad(shape);
     numericalGradient(input, numericalGrad, eps, fwdLoss);
-    auto result = compareGradients(analyticalGrad, numericalGrad, relTol, absTol);
+    const auto result = compareGradients(analyticalGrad, numericalGrad, relTol, absTol);
     EXPECT_EQ(result.failCount, 0) << label << " grad check failed: maxRelErr=" << result.maxRelErr
                                    << ", maxAbsErr=" << result.maxAbsErr;
 }
@@ -1573,7 +1872,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, MHA)
     Tensor<float> dV({BATCH, HEADS, SEQ_KV, HEAD_DIM_V});
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o);
         return computeDotProductLoss(dO, o);
     };
@@ -1613,7 +1912,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQA)
     Tensor<float> dV({BATCH, HEADS_KV, SEQ_KV, HEAD_DIM_V});
     CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV);
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o);
         return computeDotProductLoss(dO, o);
     };
@@ -1655,7 +1954,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, CausalMask)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q, k, v, o, SdpaFwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
         return computeDotProductLoss(dO, o);
@@ -1697,7 +1996,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, CustomScale)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setScale(customScale));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setScale(customScale));
         return computeDotProductLoss(dO, o);
     };
@@ -1743,7 +2042,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, AdditiveMask)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&mask));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(q, k, v, o, SdpaFwdOptions<float>{}.setMask(&mask));
         return computeDotProductLoss(dO, o);
     };
@@ -1810,7 +2109,7 @@ TEST_P(TestCpuFpReferenceSdpaGradCheckDBias, MatchesFiniteDifferences)
         SdpaBwdOptions<float>{}.setScale(SCALE).setMask(&mask).setDBias(&dBias).setBand(
             -1, 0, false));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2152,7 +2451,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, ExplicitMaskDropout)
                                      .setBand(-1, 0, false)
                                      .setDropout(&keepMask, dropoutScale, KEEP));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         fwd();
         return computeDotProductLoss(dO, o);
     };
@@ -2160,6 +2459,164 @@ TEST(TestCpuFpReferenceSdpaGradCheck, ExplicitMaskDropout)
     checkGradient(k, dK, {BATCH, HEADS_KV, SEQ_KV, HEAD_DIM}, fwdLoss, "dK (dropout)");
     checkGradient(v, dV, {BATCH, HEADS_KV, SEQ_KV, HEAD_DIM}, fwdLoss, "dV (dropout)");
     checkGradient(bias, dBias, {SEQ_Q, SEQ_KV}, fwdLoss, "dBias (dropout)");
+}
+
+namespace
+{
+struct SinkGradCase
+{
+    int64_t headsKv;
+    int64_t leftBound;
+    int64_t rightBound;
+    bool topLeft;
+    // Keep probability of an explicit random keep mask (scale 1 / keep, scale_inv keep), if any.
+    std::optional<float> keep;
+};
+
+// Compares the backward's dQ, dK, dV and dSink with central finite differences of the
+// forward-with-sink loss sum(dO * O). With dropout it also pins that dSink uses the raw
+// D = rowsum(dO * O): D scaled by the dropout scale_inv gives a different, wrong dSink.
+void expectSinkGradientsMatchFiniteDifferences(const SinkGradCase& c)
+{
+    constexpr int64_t BATCH = 2;
+    constexpr int64_t HEADS_Q = 4;
+    constexpr int64_t SEQ_Q = 5;
+    constexpr int64_t SEQ_KV = 5;
+    constexpr int64_t HEAD_DIM = 4;
+    constexpr float SCALE = 0.7F;
+    const auto headsKv = c.headsKv;
+
+    Tensor<float> q({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> k({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> v({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> o({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> dO({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> lse({BATCH, HEADS_Q, SEQ_Q, 1});
+    Tensor<float> sink({1, HEADS_Q, 1, 1});
+    Tensor<float> keepMask({1, HEADS_Q, SEQ_Q, SEQ_KV});
+    q.fillWithRandomValues(-0.5F, 0.5F, 9800);
+    k.fillWithRandomValues(-0.5F, 0.5F, 9801);
+    v.fillWithRandomValues(-0.5F, 0.5F, 9802);
+    sink.fillWithRandomValues(0.2F, 1.2F, 9803);
+    if(c.keep.has_value())
+    {
+        Tensor<float> uniform({1, HEADS_Q, SEQ_Q, SEQ_KV});
+        uniform.fillWithRandomValues(0.0F, 1.0F, 9804);
+        for(size_t i = 0; i < keepMask.elementCount(); ++i)
+        {
+            keepMask.memory().hostData()[i]
+                = uniform.memory().hostData()[i] < c.keep.value() ? 1.0F : 0.0F;
+        }
+    }
+    const auto dropoutScale
+        = c.keep.has_value() ? std::optional<float>(1.0F / c.keep.value()) : std::nullopt;
+    const auto dropoutScaleInv = c.keep;
+    Tensor<float>* keepMaskPtr = c.keep.has_value() ? &keepMask : nullptr;
+
+    const auto fwd = [&]() {
+        CpuFpReferenceSdpa::forward(q,
+                                    k,
+                                    v,
+                                    o,
+                                    SdpaFwdOptions<float>{}
+                                        .setScale(SCALE)
+                                        .setBand(c.leftBound, c.rightBound, c.topLeft)
+                                        .setSink(&sink)
+                                        .setDropout(keepMaskPtr, dropoutScale)
+                                        .setLse(&lse));
+    };
+    fwd();
+    // dO = 2 * O (fixed from here on) so D = dO . O, and with it dSink, is clearly nonzero.
+    for(int64_t b = 0; b < BATCH; ++b)
+    {
+        for(int64_t h = 0; h < HEADS_Q; ++h)
+        {
+            for(int64_t sq = 0; sq < SEQ_Q; ++sq)
+            {
+                for(int64_t d = 0; d < HEAD_DIM; ++d)
+                {
+                    dO.setHostValue(2.0F * o.getHostValue(b, h, sq, d), b, h, sq, d);
+                }
+            }
+        }
+    }
+
+    Tensor<float> dQ({BATCH, HEADS_Q, SEQ_Q, HEAD_DIM});
+    Tensor<float> dK({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> dV({BATCH, headsKv, SEQ_KV, HEAD_DIM});
+    Tensor<float> dSink({1, HEADS_Q, 1, 1});
+    CpuFpReferenceSdpa::backward(q,
+                                 k,
+                                 v,
+                                 o,
+                                 dO,
+                                 dQ,
+                                 dK,
+                                 dV,
+                                 SdpaBwdOptions<float>{}
+                                     .setScale(SCALE)
+                                     .setLse(&lse)
+                                     .setBand(c.leftBound, c.rightBound, c.topLeft)
+                                     .setDropout(keepMaskPtr, dropoutScale, dropoutScaleInv)
+                                     .setSink(&sink, &dSink));
+
+    const auto fwdLoss = [&]() -> double {
+        fwd();
+        return computeDotProductLoss(dO, o);
+    };
+    checkGradient(sink, dSink, {1, HEADS_Q, 1, 1}, fwdLoss, "dSink");
+    checkGradient(q, dQ, {BATCH, HEADS_Q, SEQ_Q, HEAD_DIM}, fwdLoss, "dQ (sink)");
+    checkGradient(k, dK, {BATCH, headsKv, SEQ_KV, HEAD_DIM}, fwdLoss, "dK (sink)");
+    checkGradient(v, dV, {BATCH, headsKv, SEQ_KV, HEAD_DIM}, fwdLoss, "dV (sink)");
+
+    if(c.keep.has_value())
+    {
+        // fwdLoss reran the forward on perturbed inputs; restore o and lse before reading them.
+        fwd();
+        for(int64_t h = 0; h < HEADS_Q; ++h)
+        {
+            double raw = 0.0;
+            for(int64_t b = 0; b < BATCH; ++b)
+            {
+                for(int64_t sq = 0; sq < SEQ_Q; ++sq)
+                {
+                    double dRow = 0.0;
+                    for(int64_t d = 0; d < HEAD_DIM; ++d)
+                    {
+                        dRow += static_cast<double>(dO.getHostValue(b, h, sq, d))
+                                * static_cast<double>(o.getHostValue(b, h, sq, d));
+                    }
+                    raw -= std::exp(static_cast<double>(sink.getHostValue(0, h, 0, 0))
+                                    - static_cast<double>(lse.getHostValue(b, h, sq, 0)))
+                           * dRow;
+                }
+            }
+            const auto actual = static_cast<double>(dSink.getHostValue(0, h, 0, 0));
+            EXPECT_NEAR(actual, raw, 1e-5) << "head " << h;
+            // Scaling D by scale_inv would move dSink by (1 - keep) * raw.
+            EXPECT_GT(std::abs(actual - raw * static_cast<double>(c.keep.value())), 1e-3)
+                << "head " << h;
+        }
+    }
+}
+} // namespace
+
+TEST(TestCpuFpReferenceSdpaGradCheck, SinkDSink)
+{
+    expectSinkGradientsMatchFiniteDifferences({4, -1, -1, true, std::nullopt});
+}
+
+// The sink is never dropped: with an explicit keep mask dSink still equals the gradient of the
+// forward loss, and it is built from the raw D.
+TEST(TestCpuFpReferenceSdpaGradCheck, SinkDSinkWithExplicitMaskDropout)
+{
+    expectSinkGradientsMatchFiniteDifferences({2, -1, 0, false, 0.6F});
+}
+
+// GQA (4 query heads on 2 KV heads) with a diagonal band: dSink is indexed by query head.
+TEST(TestCpuFpReferenceSdpaGradCheck, SinkWithBandAndGqa)
+{
+    expectSinkGradientsMatchFiniteDifferences({2, 2, 1, true, std::nullopt});
 }
 
 // Dropout does not renormalize: O = scale * sum_j P_j * mask_j * V_j, and the LSE is the
@@ -2345,7 +2802,7 @@ TEST_P(TestCpuFpReferenceSdpaScoreModGradCheck, MatchesFiniteDifferences)
                                      .setSoftcap(c.softcap)
                                      .setAlibi(c.alibi));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         fwd();
         return computeDotProductLoss(dO, o);
     };
@@ -2397,7 +2854,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQACausalMask)
     CpuFpReferenceSdpa::backward(
         q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q, k, v, o, SdpaFwdOptions<float>{}.setMask(noMask).setBand(-1, 0, true));
         return computeDotProductLoss(dO, o);
@@ -2566,6 +3023,48 @@ TEST(TestCpuFpReferenceSdpaBwd, BackwardWrongRankDK)
     EXPECT_THROW(CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV), std::invalid_argument);
 }
 
+TEST(TestCpuFpReferenceSdpaBwd, BackwardAttnMaskWrongShapeThrows)
+{
+    const Tensor<float> q({1, 2, 3, 4});
+    const Tensor<float> k({1, 2, 5, 4});
+    const Tensor<float> v({1, 2, 5, 4});
+    const Tensor<float> o({1, 2, 3, 4});
+    const Tensor<float> dO({1, 2, 3, 4});
+    Tensor<float> dQ({1, 2, 3, 4});
+    Tensor<float> dK({1, 2, 5, 4});
+    Tensor<float> dV({1, 2, 5, 4});
+
+    // [Sq, Skv + 1] does not right-align to [B, H, Sq, Skv] = [1, 2, 3, 5]; a dBias of the same
+    // shape passes its own check and still does not make the mask valid.
+    const Tensor<float> wrongKv({3, 6});
+    Tensor<float> dBias({3, 6});
+    EXPECT_THROW(CpuFpReferenceSdpa::backward(
+                     q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&wrongKv)),
+                 std::invalid_argument);
+    EXPECT_THROW(
+        CpuFpReferenceSdpa::backward(
+            q, k, v, o, dO, dQ, dK, dV, SdpaBwdOptions<float>{}.setMask(&wrongKv).setDBias(&dBias)),
+        std::invalid_argument);
+
+    const auto expectAttnMaskThrow = [&](const SdpaBwdOptions<float>& options) {
+        try
+        {
+            CpuFpReferenceSdpa::backward(q, k, v, o, dO, dQ, dK, dV, options);
+            ADD_FAILURE() << "expected std::invalid_argument";
+        }
+        catch(const std::invalid_argument& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("attnMask"), std::string::npos) << e.what();
+        }
+    };
+    const Tensor<float> wrongSq({1, 2, 4, 5}); // Sq + 1, neither 3 nor 1
+    expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&wrongSq));
+    const Tensor<float> rankFive({1, 1, 2, 3, 5});
+    expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&rankFive));
+    const Tensor<float> rankZero(std::vector<int64_t>{});
+    expectAttnMaskThrow(SdpaBwdOptions<float>{}.setMask(&rankZero));
+}
+
 TEST(TestCpuFpReferenceSdpaBwd, BackwardBatchMismatch)
 {
     const Tensor<float> q({2, 1, 4, 8});
@@ -2728,7 +3227,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, BottomRightCausalMask)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2791,7 +3290,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskSymmetricTopLeft)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2854,7 +3353,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskAsymmetricBottomRight)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2917,7 +3416,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, WindowMaskLargerSq)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -2981,7 +3480,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQABottomRightCausalMask)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -3045,7 +3544,7 @@ TEST(TestCpuFpReferenceSdpaGradCheck, GQAWindowMask)
         dV,
         SdpaBwdOptions<float>{}.setMask(noMask).setBand(LEFT_BOUND, RIGHT_BOUND, TOP_ANCHORED));
 
-    auto fwdLoss = [&]() -> double {
+    const auto fwdLoss = [&]() -> double {
         CpuFpReferenceSdpa::forward(
             q,
             k,
@@ -3504,8 +4003,8 @@ TEST(TestCpuFpReferenceSdpaFp8, DescalesComposeWithCausalBand)
 TEST(TestCpuFpReferenceSdpaFp8, RejectsMismatchedRank4DescaleShape)
 {
     // A non-scalar descale must be rank-4 [B, H_kv, 1, 1]; a mismatched rank-4 shape (or a
-    // legacy rank-2 [B, H_kv]) must be rejected up front rather than silently reading the
-    // wrong (or out-of-bounds) element in getDescaleFactor.
+    // legacy rank-2 [B, H_kv]) must be rejected up front rather than letting dequantize() read
+    // the wrong (or out-of-bounds) descale element.
     const int64_t batch = 1;
     const int64_t numHeads = 2;
     const int64_t seqQ = 2;
@@ -3521,7 +4020,7 @@ TEST(TestCpuFpReferenceSdpaFp8, RejectsMismatchedRank4DescaleShape)
     v.fillWithValue(safeTestTypeCast<fp8_e4m3>(0.5f));
 
     const TensorBase<float>* noMask = nullptr;
-    auto runWith = [&](const TensorBase<float>* descaleQ) {
+    const auto runWith = [&](const TensorBase<float>* descaleQ) {
         CpuFpReferenceSdpa::forward<fp8_e4m3, fp8_e4m3, fp8_e4m3, bfloat16, float>(
             q,
             k,
@@ -3570,4 +4069,56 @@ TEST(TestCpuFpReferenceSdpaFp8, InvalidDescaleShapeThrows)
             o,
             SdpaFwdOptions<float>{}.setMask(noMask).setDescales(&descaleBad, nullptr, nullptr))),
         std::invalid_argument);
+}
+
+// dequantize() walks K's and V's own batch while a per-(batch, KV-head) descale is sized by Q's
+// batch, so a K or V batch other than Q's is rejected before any descale is read.
+TEST(TestCpuFpReferenceSdpaFp8, DescaleWithKvBatchMismatchThrows)
+{
+    const int64_t batch = 1;
+    const int64_t numHeads = 2;
+    const int64_t seqQ = 2;
+    const int64_t seqKv = 2;
+    const int64_t headDim = 2;
+    const int64_t headDimV = 2;
+    Tensor<fp8_e4m3> q({batch, numHeads, seqQ, headDim});
+    Tensor<fp8_e4m3> k({batch, numHeads, seqKv, headDim});
+    Tensor<fp8_e4m3> v({batch, numHeads, seqKv, headDimV});
+    Tensor<fp8_e4m3> kWideBatch({batch + 1, numHeads, seqKv, headDim});
+    Tensor<fp8_e4m3> vWideBatch({batch + 1, numHeads, seqKv, headDimV});
+    Tensor<bfloat16> o({batch, numHeads, seqQ, headDimV});
+    for(auto* t : {&q, &k, &v, &kWideBatch, &vWideBatch})
+    {
+        t->fillWithValue(safeTestTypeCast<fp8_e4m3>(0.5f));
+    }
+
+    // Per-(batch, KV-head) [B, H_kv, 1, 1], sized by Q's batch.
+    Tensor<float> descale({batch, numHeads, 1, 1});
+    descale.fillWithValue(1.0f);
+
+    const TensorBase<float>* noMask = nullptr;
+    const auto runWith = [&](const Tensor<fp8_e4m3>& kIn, const Tensor<fp8_e4m3>& vIn) {
+        CpuFpReferenceSdpa::forward<fp8_e4m3, fp8_e4m3, fp8_e4m3, bfloat16, float>(
+            q,
+            kIn,
+            vIn,
+            o,
+            SdpaFwdOptions<float>{}.setMask(noMask).setDescales(&descale, &descale, &descale));
+    };
+    const auto expectBatchThrow = [&](const Tensor<fp8_e4m3>& kIn, const Tensor<fp8_e4m3>& vIn) {
+        try
+        {
+            runWith(kIn, vIn);
+            ADD_FAILURE() << "expected std::invalid_argument";
+        }
+        catch(const std::invalid_argument& e)
+        {
+            EXPECT_NE(std::string(e.what()).find("batch dimension mismatch"), std::string::npos)
+                << e.what();
+        }
+    };
+
+    expectBatchThrow(kWideBatch, v);
+    expectBatchThrow(k, vWideBatch);
+    EXPECT_NO_THROW(runWith(k, v));
 }

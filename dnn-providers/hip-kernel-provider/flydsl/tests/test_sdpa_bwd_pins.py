@@ -30,6 +30,8 @@ from generators._sdpa_bwd_rdna_build import RESOURCE_COLUMNS  # noqa: E402
 from test_sdpa_bwd_compare import _pin_metadata  # noqa: E402,F401
 from test_sdpa_bwd_gate import MERGED, MERGED_CODE, _elf  # noqa: E402
 
+pytestmark = pytest.mark.quick
+
 
 DATA = FLYDSL / "tests" / "data"
 COMBINED = "merged,bf16,64,bias,bk,0,0,tail,0,1"
@@ -52,7 +54,12 @@ def test_the_digest_file_names_exactly_the_pins_the_content_never_holds() -> Non
     """A catalogue installed without its digests (or with stale ones) leaves a pin the gate cannot judge."""
     wanted = {
         row["hash"]: row["spec"]
-        for csv_name in ("sdpa_bwd_reference.csv", "sdpa_bwd_gfx11_reference.csv")
+        for csv_name in (
+            "sdpa_bwd_reference.csv",
+            "sdpa_bwd_gfx11_reference.csv",
+            "sdpa_bwd_gfx942_reference.csv",
+            "sdpa_bwd_gfx90a_reference.csv",
+        )
         for row in _rows(DATA / csv_name)
         if pins.holds_no_shipped_object(Spec.parse(row["spec"]))
     }

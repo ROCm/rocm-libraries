@@ -307,7 +307,7 @@ TEST(TestIngestorGenericPlanBuilder, IsApplicableDeclinesWhenTheDeviceResolverTh
 // error.
 TEST(TestIngestorGenericPlanBuilder, IsApplicableDeclinesWhenTheDeviceArchIsUnresolved)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -1363,7 +1363,7 @@ public:
 /// running.
 TEST(TestIngestorGenericPlanBuilder, FallsBackWhenTheFrontCandidateCannotPrepare)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
 
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
@@ -2656,7 +2656,7 @@ TEST(TestIngestorGenericPlanBuilder,
 /// facts, written through the same deviceFeatureValues() the extractor binds.
 TEST(TestIngestorGenericPlanBuilderBenchmarkRecord, EveryCandidateRowCarriesTheDeviceFacts)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
     const ScopedConstantScore constantScore;
@@ -2766,6 +2766,9 @@ TEST(TestIngestorCandidateEnumeration, SparsePagesEnrollExactlyTheirReportedCand
     // The graph's own id, which corpora and their evaluation slices name the problem by.
     EXPECT_EQ(first.graph_id, hipdnn_flatbuffers_sdk::utilities::formatUuid(makeGraphId(0xDA)));
     EXPECT_EQ(first.device_id, second.device_id);
+    // The revision the problem features were computed at, so catalog rows record it.
+    EXPECT_EQ(first.feature_semantics_revision,
+              hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION);
     EXPECT_EQ(nlohmann::json::parse(first.problem_features).at("test.bound_token"),
               BOUND_TOKEN_VALUE);
     EXPECT_FALSE(nlohmann::json::parse(first.problem_features).contains("q.test.bound_token"));
@@ -2893,7 +2896,7 @@ TEST(TestIngestorCatalogFeatureParity, TheLiveRankerReadsWhatEnumerationAndTheSw
 {
     // A `sort_kernel_catalog` model is fitted on enumeration pages and sweep rows and scored
     // through the live ranker, so all three must bind every name to the same value.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const ScopedSymbols symbols(
         "test.graph", bindEveryTokenShape, "test.kernel", countingFloatKernels);
@@ -3008,6 +3011,8 @@ TEST(TestIngestorCatalogFeatureParity, TheLiveRankerReadsWhatEnumerationAndTheSw
     model.featuresSignature = signature;
     model.categoricalEncoding = encoding;
     model.featuresHash = hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature, encoding);
+    model.trainedAgainstJson = {
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     const auto ranker = UhdKernelHeuristic::tryCreate(
         model, "parity probe", {BLOCK_SIZE, DTYPE}, {BLOCK_SIZE, DTYPE});
     ASSERT_NE(ranker, nullptr);
@@ -3308,6 +3313,49 @@ TEST_F(TestIngestorGenericPlanBuilderShortlistLimit, NarrowsASlottedEnginesSelec
     builder.buildPlan(0, graph, engineConfig, widened);
     EXPECT_EQ(widened.plan().getWorkspaceSize(0), 128U)
         << "with the limit widened to 2, the slot falls through to slot_128";
+}
+
+/// setSlotProgramBenchmark must count the shortlist limit in `narrowed`, as it already does
+/// the knob filter and workspace limit: with benchmarking on and a limit below the slot's
+/// catalog size, a measured record only covers the shortlisted candidates and must not be
+/// saved as if it covered the whole catalog. Reverting the shortlist term out of `narrowed`
+/// makes this fail, since the record would then be written.
+TEST_F(TestIngestorGenericPlanBuilderShortlistLimit, SlottedBenchmarkUnderTheLimitSavesNoRecord)
+{
+    const ScopedSymbols symbols("test.graph", acceptGraph, "test.kernel", countingFloatKernels);
+    const WorkspaceEqualsBlockSizeHandler handler;
+    const ScopedDispatchRegistration<TestHandle> dispatch("test.dispatch", handler);
+    const auto manager = makeOneSlotTwoKernelStateManager();
+    const auto engine = makeEngineWithKnobs({});
+    const TestDeviceResolver resolver;
+    const BenchmarkPlanBuilder builder(engine, *manager, resolver);
+
+    flatbuffers::FlatBufferBuilder fbb;
+    const auto benchmarkConfig
+        = makeIntKnobEngineConfig(fbb, hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, 1);
+    const TestGraph graph(makeGraphId(0xF6));
+    const auto properties = testDeviceProperties();
+    const TestHandle handle;
+
+    setLimit("1");
+    KnobFilterSettings settings;
+    builder.initializeExecutionSettings(handle, graph, benchmarkConfig, settings);
+    ASSERT_TRUE(settings.ingestorSettings.benchmarkingEnabled);
+    ASSERT_EQ(settings.ingestorSettings.shortlistLimit, std::optional<size_t>(1))
+        << "the slot has two candidates; the limit must sit below that";
+
+    BenchmarkContext context;
+    context.setExecutionSettings(settings);
+    builder.buildPlan(handle, graph, benchmarkConfig, context);
+    std::vector<std::byte> workspace(context.plan().getWorkspaceSize(handle));
+    context.plan().execute(handle, nullptr, 0U, workspace.data());
+
+    WinnerKey slotKey = winnerKeyFor(graph, properties);
+    slotKey.slot = "only";
+    EXPECT_FALSE(manager->winnerFor(slotKey).has_value())
+        << "a shortlist-limited measurement must not be saved as the slot's winner record";
+    EXPECT_FALSE(manager->programFor(winnerKeyFor(graph, properties)).has_value())
+        << "a shortlist-limited measurement must not be saved as the program record either";
 }
 
 /// predictConfiguration must name the same kernel buildPlan actually serves under a

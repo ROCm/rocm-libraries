@@ -40,7 +40,9 @@ namespace ck_tile {
 template <typename Problem, typename Policy = GemmPipelineAgBgCrCompTDMProducerConsumerPolicy<>>
 struct GemmPipelineAgBgCrCompTDMProducerConsumer
 {
-    using PipelineImplBase = GemmPipelineAgBgCrImplBase<Problem, Policy>;
+    static constexpr bool kWideA = detail::gemm_wide_a_v<typename Problem::Traits>;
+    static constexpr bool kWideB = detail::gemm_wide_b_v<typename Problem::Traits>;
+    using PipelineImplBase       = GemmPipelineAgBgCrImplBase<Problem, Policy, kWideA, kWideB>;
 
     using AsDataType     = remove_cvref_t<typename Problem::AsDataTypeTuple>;
     using BsDataType     = remove_cvref_t<typename Problem::BsDataTypeTuple>;
@@ -129,6 +131,9 @@ struct GemmPipelineAgBgCrCompTDMProducerConsumer
     static constexpr auto is_a_load_tr_v = bool_constant<PipelineImplBase::is_a_load_tr>{};
     static constexpr auto is_b_load_tr_v = bool_constant<PipelineImplBase::is_b_load_tr>{};
 
+    static_assert(!Problem::LargeTensors,
+                  "TDM pipelines do not take LargeTensors: WideA / WideB do its job, "
+                  "rebasing each tile at a 64-bit row offset past 2^31");
     static_assert(NumWaveGroups == 1, "the producer/consumer split replaces wave groups");
     // NumConsumerWaves counts every BlockWarps wave, but BlockGemm and the epilogue spread the C
     // tile over MWarps x NWarps only and nothing reduces partial sums across K waves, so a K wave
@@ -298,19 +303,6 @@ struct GemmPipelineAgBgCrCompTDMProducerConsumer
     }
 
     private:
-    template <bool IsA>
-    CK_TILE_DEVICE static TDMConfig MakeTdmConfig()
-    {
-        constexpr auto padding = Policy::template GetLdsPaddingConfig<Problem, IsA>();
-
-        TDMConfig config;
-        config.pad_enable              = padding[number<0>{}];
-        config.pad_config.pad_amount   = padding[number<1>{}];
-        config.pad_config.pad_interval = padding[number<2>{}];
-        // workgroup_mask stays 0: a non-zero mask makes the transfer wait for cluster peers.
-        return config;
-    }
-
     // One producer wave: streams operand Operand (0 = A, 1 = B) into the ring, one TDM per step.
     // Producer is the ring ROLE this wave plays; Operand is which matrix it streams. The two
     // coincide while NumProducerWaves == 2, but they are distinct concepts -- see "Producer<P>
@@ -351,7 +343,7 @@ struct GemmPipelineAgBgCrCompTDMProducerConsumer
         constexpr DramStep k_step =
             k_is_outer ? make_array(KPerBlock, 0) : make_array(0, KPerBlock);
 
-        const TDMConfig tdm_config = MakeTdmConfig<IsA>();
+        const TDMConfig tdm_config = Policy::template MakeTdmConfig<Problem, IsA>();
 
         using Ring = typename BarrierPipeline::template ring<0>;
         Ring::template producer<Producer>::template run<PublishLag>(

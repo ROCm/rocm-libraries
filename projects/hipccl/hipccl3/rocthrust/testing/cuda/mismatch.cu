@@ -1,6 +1,6 @@
 /*
  *  Copyright 2008-2013 NVIDIA Corporation
- *  Modifications Copyright© 2019-2025 Advanced Micro Devices, Inc. All rights reserved.
+ *  Modifications Copyright© 2019-2026 Advanced Micro Devices, Inc. All rights reserved.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -17,6 +17,8 @@
 
 #include <thrust/execution_policy.h>
 #include <thrust/mismatch.h>
+
+#include <cuda/std/atomic>
 
 #include <unittest/unittest.h>
 
@@ -35,7 +37,7 @@ void TestMismatchDevice(ExecutionPolicy exec)
   thrust::device_vector<int> b = {1, 2, 4, 3};
 
   using pair_type =
-    thrust::pair<typename thrust::device_vector<int>::iterator, typename thrust::device_vector<int>::iterator>;
+    cuda::std::pair<typename thrust::device_vector<int>::iterator, typename thrust::device_vector<int>::iterator>;
 
   thrust::device_vector<pair_type> d_result(1);
 
@@ -121,7 +123,7 @@ public:
     ++my_count;
   }
 
-  _CCCL_HOST_DEVICE bool operator==(const Wrapper& input) const
+  _CCCL_HOST_DEVICE bool operator==(const Wrapper&) const
   {
     return true;
   }
@@ -132,7 +134,7 @@ public:
   }
 
 private:
-  static std::atomic<size_t> my_count;
+  static cuda::std::atomic<size_t> my_count;
   T dummy;
 };
 

@@ -16,8 +16,14 @@ cannot go stale. The exception is a line marked optional, for a divergence that
 also depends on how MIOpen was built: it is tolerated when it occurs and only
 reported when the two modes agree.
 
-Both runs execute the same binary from the same build, so any divergence is a
-behavioural difference introduced by forwarding.
+"Parity" here means no regression under tolerance, not bit-identical output. The two
+runs' numbers are never compared with each other: each test checks its own result
+against a CPU reference within a tolerance. This script checks that no test passes in
+one run and fails, is skipped, or takes a different path in the other.
+
+Both runs use the same binary from the same build, so a difference not listed in
+--known-divergences comes from forwarding. known_forwarding_divergences.txt holds the
+accepted ones, such as a call that forwarding serves and MIOpen declines, or the reverse.
 """
 
 import argparse
@@ -36,6 +42,9 @@ import xml.etree.ElementTree as ET
 PROPERTY_PREFIX = "parity_"
 
 DEVICE_PROPERTY = "forwarding_parity_device"
+
+# Matches miopen_wrapper_libs.SKIP_RETURN_CODE and CTest SKIP_RETURN_CODE 77.
+SKIP_RETURN_CODE = 77
 
 ALL_ARCHS = "all"
 OPTIONAL = "optional"
@@ -91,7 +100,11 @@ def outcomes(root):
         name = "{}.{}".format(case.get("classname"), case.get("name"))
         if case.find("failure") is not None or case.find("error") is not None:
             status = "failed"
-        elif case.get("status") == "notrun" or case.get("result") == "skipped":
+        elif (
+            case.get("status") == "notrun"
+            or case.get("result") in ("suppressed", "skipped")
+            or case.find("skipped") is not None
+        ):
             status = "skipped"
         else:
             status = "passed"
@@ -173,7 +186,20 @@ def applies(entry, run_device):
 def counts(run):
     """Return (total entries, entries that ran) for one run's outcome map."""
     statuses = [status for entry in run.values() for status in entry]
-    return len(statuses), sum(1 for status in statuses if status != "skipped")
+    return len(statuses), sum(
+        1 for status in statuses if not status.startswith("skipped")
+    )
+
+
+def runtime_skipped_cases(root):
+    """Return Counter of active (non-suppressed) testcases skipped at runtime."""
+    skipped = collections.Counter()
+    for case in root.iter("testcase"):
+        if case.get("status") == "notrun" or case.get("result") == "suppressed":
+            continue
+        if case.get("result") == "skipped" or case.find("skipped") is not None:
+            skipped[f"{case.get('classname', '')}.{case.get('name', '')}"] += 1
+    return skipped
 
 
 def describe(statuses):
@@ -204,7 +230,13 @@ def check_fresh(path, newer_than):
     return None
 
 
-def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
+def main(
+    disabled_xml,
+    enabled_xml,
+    newer_than=None,
+    known_divergences=None,
+    allow_all_skipped=False,
+):
     stale = [
         problem
         for problem in (
@@ -309,11 +341,34 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
             )
 
     # Two runs that skipped everything agree perfectly and prove nothing, exactly
-    # like two runs that reported nothing at all. Both are the same failure --
-    # coverage that looks present and never ran -- so both are rejected here.
+    # like two runs that reported nothing at all. Unsharded runs reject both here.
+    # Sharded runs (--allow-all-skipped) still reject 0-reported runs, but when
+    # every test assigned to this shard was skipped identically in both modes (e.g.
+    # a shard holding only multi-GPU tests on a 1-GPU host), exit SKIP_RETURN_CODE
+    # so CTest marks the shard skipped rather than failing the whole job.
     total_a, ran_a = counts(a)
     total_b, ran_b = counts(b)
-    if not ran_a and not ran_b:
+    runtime_skipped_a = runtime_skipped_cases(disabled_root)
+    runtime_skipped_b = runtime_skipped_cases(enabled_root)
+    if runtime_skipped_a != runtime_skipped_b:
+        for name in sorted(set(runtime_skipped_a) | set(runtime_skipped_b)):
+            if runtime_skipped_a[name] != runtime_skipped_b[name] and a.get(
+                name
+            ) == b.get(name):
+                problems.append(
+                    f"{name}: runtime-skipped {runtime_skipped_a[name]}x in disabled "
+                    f"vs {runtime_skipped_b[name]}x in enabled "
+                    "(suppressed vs runtime-skipped mismatch)"
+                )
+    all_skipped_shard = (
+        allow_all_skipped
+        and not problems
+        and bool(runtime_skipped_a)
+        and runtime_skipped_a == runtime_skipped_b
+        and not ran_a
+        and not ran_b
+    )
+    if not ran_a and not ran_b and not all_skipped_shard:
         problems.append(
             "neither run executed a test ({} reported by the disabled run, {} by the "
             "enabled run, all skipped) -- agreement between two runs that did nothing "
@@ -325,6 +380,15 @@ def main(disabled_xml, enabled_xml, newer_than=None, known_divergences=None):
         for p in problems:
             sys.stderr.write("  {}\n".format(p))
         return 1
+
+    if all_skipped_shard:
+        print(
+            "forwarding parity skipped: all {} active tests assigned to this shard "
+            "were skipped identically under both modes".format(
+                sum(runtime_skipped_a.values())
+            )
+        )
+        return SKIP_RETURN_CODE
 
     # Said out loud, because a tolerated divergence is a gap that is still open. A run
     # carrying one that printed the ordinary success line would read as two modes that
@@ -415,6 +479,12 @@ if __name__ == "__main__":
         help="list of divergences that are known and accepted; without it every "
         "divergence fails the comparison",
     )
+    parser.add_argument(
+        "--allow-all-skipped",
+        action="store_true",
+        help="exit 77 (CTest SKIP_RETURN_CODE) instead of failing when both runs "
+        "report >=1 tests and skip all of them identically (for sharded parity)",
+    )
     args = parser.parse_args()
     sys.exit(
         main(
@@ -422,5 +492,6 @@ if __name__ == "__main__":
             args.enabled_xml,
             args.newer_than,
             args.known_divergences,
+            allow_all_skipped=args.allow_all_skipped,
         )
     )

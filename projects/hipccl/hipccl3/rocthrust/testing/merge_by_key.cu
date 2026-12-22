@@ -61,7 +61,7 @@ template <typename InputIterator1,
           typename InputIterator4,
           typename OutputIterator1,
           typename OutputIterator2>
-thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> merge_by_key(
   my_system& system,
   InputIterator1,
   InputIterator1,
@@ -73,7 +73,7 @@ thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
   OutputIterator2 values_result)
 {
   system.validate_dispatch();
-  return thrust::make_pair(keys_result, values_result);
+  return _THRUST_STD::make_pair(keys_result, values_result);
 }
 
 void TestMergeByKeyDispatchExplicit()
@@ -94,7 +94,7 @@ template <typename InputIterator1,
           typename InputIterator4,
           typename OutputIterator1,
           typename OutputIterator2>
-thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
+_THRUST_STD::pair<OutputIterator1, OutputIterator2> merge_by_key(
   my_tag,
   InputIterator1,
   InputIterator1,
@@ -106,7 +106,7 @@ thrust::pair<OutputIterator1, OutputIterator2> merge_by_key(
   OutputIterator2 values_result)
 {
   *keys_result = 13;
-  return thrust::make_pair(keys_result, values_result);
+  return _THRUST_STD::make_pair(keys_result, values_result);
 }
 
 void TestMergeByKeyDispatchImplicit()
@@ -136,7 +136,7 @@ auto call_merge_by_key(Args&&... args) -> decltype(thrust::merge_by_key(std::for
   else
   {
     // TODO(bgruber): remove next line in C++17 and pass CompareOp{} directly to stable_sort
-    using C = _THRUST_STD::conditional_t<_THRUST_STD::is_void<CompareOp>::value, thrust::less<T>, CompareOp>;
+    using C = _THRUST_STD::conditional_t<_THRUST_STD::is_void<CompareOp>::value, _THRUST_STD::less<T>, CompareOp>;
     return thrust::merge_by_key(std::forward<Args>(args)..., C{});
   }
   __builtin_unreachable();
@@ -169,7 +169,7 @@ void TestMergeByKey(size_t n)
     else
     {
       // TODO(bgruber): remove next line in C++17 and pass CompareOp{} directly to stable_sort
-      using C = _THRUST_STD::conditional_t<_THRUST_STD::is_void<CompareOp>::value, thrust::less<T>, CompareOp>;
+      using C = _THRUST_STD::conditional_t<_THRUST_STD::is_void<CompareOp>::value, _THRUST_STD::less<T>, CompareOp>;
       thrust::stable_sort(h_a_keys.begin(), h_a_keys.end(), C{});
       thrust::stable_sort(h_b_keys.begin(), h_b_keys.end(), C{});
     }
@@ -239,7 +239,7 @@ void TestMergeByKeyToDiscardIterator(size_t n)
   const thrust::device_vector<T> d_a_vals = h_a_vals;
   const thrust::device_vector<T> d_b_vals = h_b_vals;
 
-  using discard_pair = thrust::pair<thrust::discard_iterator<>, thrust::discard_iterator<>>;
+  using discard_pair = _THRUST_STD::pair<thrust::discard_iterator<>, thrust::discard_iterator<>>;
 
   const discard_pair h_result = thrust::merge_by_key(
     h_a_keys.begin(),
@@ -273,7 +273,7 @@ DECLARE_VARIABLE_UNITTEST(TestMergeByKeyToDiscardIterator);
 template <typename T>
 void TestMergeByKeyDescending(size_t n)
 {
-  TestMergeByKey<T, thrust::greater<T>>(n);
+  TestMergeByKey<T, _THRUST_STD::greater<T>>(n);
 }
 DECLARE_VARIABLE_UNITTEST(TestMergeByKeyDescending);
 

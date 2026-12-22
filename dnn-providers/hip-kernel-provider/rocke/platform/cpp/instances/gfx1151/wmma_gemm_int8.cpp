@@ -4,7 +4,7 @@
  * instance_gfx1151_wmma_gemm_int8.c -- C99 port of
  * rocke/instances/gfx1151/wmma_gemm_int8.py.
  *
- * The gfx1151 (RDNA3.5 / Strix Halo) INT8-storage / f16-compute WMMA GEMM
+ * The gfx1151 (RDNA3.5) INT8-storage / f16-compute WMMA GEMM
  * kernel: one wave32 per 16x16 output tile, no LDS, RCR layout (C = A @ B.T).
  * Operands are stored as symmetric per-tensor int8 and dequantized to f16 on
  * chip; the combined scale (scale_a*scale_b) is folded into the epilogue. The
@@ -393,7 +393,7 @@ rocke_kernel_def_t* rocke_build_wmma_gemm_int8(rocke_ir_builder_t* b,
             /* idx = b.add(b.mul(out_row, N), out_col) */
             idx = rocke_b_add(b, rocke_b_mul(b, out_row, Nparam), out_col);
             /* b.global_store(C, idx, h) */
-            rocke_b_global_store(b, C, idx, h, /*align=*/-1);
+            rocke_b_global_store(b, C, idx, h, /*align=*/0);
         }
 
         /* return b.kernel -- no explicit cf.return (added at lowering); matches Python IR. */

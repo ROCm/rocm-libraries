@@ -30,6 +30,7 @@
 #include <Tensile/PredicateDebugger.hpp>
 #include <Tensile/SolutionBlobCache.hpp>
 #include <Tensile/SolutionLibrary.hpp>
+#include <Tensile/Utils.hpp>
 
 #include <tensilelitehost/export.h>
 
@@ -97,6 +98,13 @@ namespace TensileLite
         int solutionIndex() const
         {
             return solution ? solution->index : m_index;
+        }
+
+        /// The blob cache a lazy leaf resolves through, or nullptr for an eager
+        /// or empty leaf.
+        SolutionBlobCache<MySolution> const* blobCache() const
+        {
+            return solution ? nullptr : m_cache.get();
         }
 
         virtual std::shared_ptr<MySolution> getSolutionByIndex(MyProblem const& problem,
@@ -399,4 +407,3 @@ namespace TensileLite
         std::shared_ptr<SolutionBlobCache<MySolution>> m_cache;
     };
 } // namespace TensileLite
-

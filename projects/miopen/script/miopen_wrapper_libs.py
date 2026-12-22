@@ -17,8 +17,72 @@ import sys
 
 ON_WINDOWS = sys.platform == "win32"
 
+# Exit code paired with CTest's SKIP_RETURN_CODE 77 across wrapper checks and parity.
+SKIP_RETURN_CODE = 77
+
 WRAPPER = "MIOpen"
 PRIVATE = "MIOpen_private"
+
+
+def parse_shard_env(env):
+    """Return (shard_index, total_shards) from GTEST_* shard environment vars."""
+    raw_total = env.get("GTEST_TOTAL_SHARDS")
+    raw_index = env.get("GTEST_SHARD_INDEX")
+    has_total = bool(raw_total)
+    has_index = bool(raw_index)
+    if not has_total and not has_index:
+        return 0, 1
+    if has_total != has_index:
+        raise ValueError(
+            f"incomplete gtest shard environment "
+            f"(GTEST_SHARD_INDEX={raw_index!r}, GTEST_TOTAL_SHARDS={raw_total!r}): "
+            "both GTEST_TOTAL_SHARDS and GTEST_SHARD_INDEX must be set together"
+        )
+    try:
+        total_shards = int(raw_total)
+        shard_index = int(raw_index)
+    except ValueError as exc:
+        raise ValueError(
+            f"invalid gtest shard environment "
+            f"(GTEST_SHARD_INDEX={raw_index!r}, GTEST_TOTAL_SHARDS={raw_total!r})"
+        ) from exc
+    if total_shards < 1 or shard_index < 0 or shard_index >= total_shards:
+        raise ValueError(
+            f"out-of-range gtest shard environment "
+            f"(GTEST_SHARD_INDEX={shard_index}, GTEST_TOTAL_SHARDS={total_shards})"
+        )
+    return shard_index, total_shards
+
+
+def parse_gtest_list(text):
+    """Return enabled full test names (`Suite.Test`) from `--gtest_list_tests` output."""
+    tests = []
+    current_suite = None
+    suite_disabled = False
+    for raw_line in text.splitlines():
+        body = raw_line.split("#", 1)[0].rstrip()
+        if not body.strip():
+            continue
+        if not raw_line[0].isspace():
+            token = body.strip()
+            if token.endswith(".") and " " not in token:
+                current_suite = token[:-1]
+                suite_disabled = (
+                    current_suite.startswith("DISABLED_")
+                    or "/DISABLED_" in current_suite
+                )
+            else:
+                current_suite = None
+                suite_disabled = False
+        elif current_suite is not None:
+            test_name = body.strip()
+            if (
+                not suite_disabled
+                and not test_name.startswith("DISABLED_")
+                and "/DISABLED_" not in test_name
+            ):
+                tests.append(f"{current_suite}.{test_name}")
+    return tests
 
 
 def library_pattern(name, windows=ON_WINDOWS):
@@ -101,3 +165,15 @@ def resolve_pair(lib_dirs, windows=ON_WINDOWS):
             ],
         )
     return wrapper_lib, private_lib, []
+
+
+def find_ck_plugins(lib_dir, windows=ON_WINDOWS):
+    """Return the CK grouped-convolution plugins installed beside the libraries.
+
+    Empty when MIOpen was built without CK, when CK is on but no plugin was built
+    or installed beside the libraries, and always on Windows: the ABI check reads
+    ELF plugins only, since a DLL's missing import fails the link.
+    """
+    if windows:
+        return []
+    return sorted(p for p in lib_dir.glob("libMIOpenCKGroupedConv_*.so") if p.is_file())
