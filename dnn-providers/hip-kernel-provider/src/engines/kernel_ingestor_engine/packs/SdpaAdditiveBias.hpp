@@ -14,7 +14,6 @@
 #include <string_view>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
-#include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/SdpaGraphMatch.hpp"
 
