@@ -15,6 +15,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeFwdGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
 
 /// @file ConvNchwNativeWgradGeometry.hpp
 /// Native-NCHW backward-weight (wgrad) instances of hipkernel:Gfx950ConvWgradAot: rocKE's
@@ -247,18 +248,14 @@ constexpr const char* WGRAD_CAST_LAUNCH = "cast";
 
 /// MFMA atom of the dense wgrad (16x16x32).
 constexpr int64_t WGRAD_ATOM = 16;
-/// _STEM_MAX_SPLIT (conv_direct_nchw_stem_wgrad.py).
+/// STEM_MAX_SPLIT (conv_direct_nchw_stem_wgrad.py).
 constexpr int64_t STEM_MAX_SPLIT_FP16 = 1024;
 constexpr int64_t STEM_MAX_SPLIT_BF16 = 128;
-/// direct_wgrad_fold: 64 outputs and 16 waves per block (_FOLD_COLS, _FOLD_SLICES).
-constexpr int64_t FOLD_COLS = 64;
-constexpr int64_t FOLD_THREADS = 16 * WAVE_SIZE;
 /// The stem phase split and gather: 256 threads, 16 input elements per split thread.
 constexpr int64_t STEM_THREADS = 256;
 constexpr int64_t STEM_SPLIT_ELEMENTS = 16;
-/// The cast (WgradReduceSpec defaults): one thread per element, 4 x 64 per block.
-constexpr int64_t CAST_TILE_M = 4;
-constexpr int64_t CAST_TILE_N = 64;
+// The fold (direct_wgrad_fold) and cast (WgradReduceSpec) launch shapes have one home:
+// conv_wgrad_aot::foldGeometry and conv_wgrad_aot::REDUCE_TILE_M / REDUCE_TILE_N.
 /// Bytes of one fp32 workspace element.
 constexpr int64_t F32_BYTES = 4;
 
@@ -661,8 +658,9 @@ inline std::optional<WgradPlan> foldedWgradPlan(const WgradInstance& s, const Pr
     WgradStep fold;
     fold.kernel = WgradKernel::FOLD;
     fold.launchName = WGRAD_FOLD_LAUNCH;
-    fold.launch.grid = {ceilDiv(channels * foldTaps, FOLD_COLS), 1, 1};
-    fold.launch.block = FOLD_THREADS;
+    const auto foldShape = conv_wgrad_aot::foldGeometry(channels, foldTaps);
+    fold.launch.grid = foldShape.grid;
+    fold.launch.block = foldShape.block;
     // Every byte count is an i32 kernarg below the masked-access offset.
     if(!wgradLaunchFits(pass) || !wgradLaunchFits(fold.launch) || wsBytes > OOB_BASE
        || dyBytes > OOB_BASE || xBytes > OOB_BASE || dwBytes > OOB_BASE)
@@ -693,8 +691,10 @@ inline std::optional<WgradStep> castStep(
     WgradStep step;
     step.kernel = WgradKernel::CAST;
     step.launchName = WGRAD_CAST_LAUNCH;
-    step.launch.grid = {ceilDiv(wgN, CAST_TILE_N), ceilDiv(wgM, CAST_TILE_M), 1};
-    step.launch.block = CAST_TILE_M * CAST_TILE_N;
+    using conv_wgrad_aot::REDUCE_TILE_M;
+    using conv_wgrad_aot::REDUCE_TILE_N;
+    step.launch.grid = {ceilDiv(wgN, REDUCE_TILE_N), ceilDiv(wgM, REDUCE_TILE_M), 1};
+    step.launch.block = REDUCE_TILE_M * REDUCE_TILE_N;
     if(!wgradLaunchFits(step.launch) || wsBytes > OOB_BASE || dstBytes > OOB_BASE)
     {
         return std::nullopt;
