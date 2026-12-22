@@ -585,6 +585,42 @@ static void test_xcd_and_cs4_ds_refusals(void)
     expect_refused("cs 4 ds", &s, "gfx950", "ds: no cs 4 (its kernel has no dgrad phases)");
 }
 
+/* The knobs a ds (dgrad) spec may not combine with: each rule tests was_ds, the
+ * forward over dY with ds off, so a ds spec that validates otherwise must hit
+ * it. grp is not reachable here: ds needs groups 1 and grp needs a grouped
+ * problem, so the grouped refusal is pinned by flat in the table above. */
+static rocke_fwd_flex_mfma_spec_t ds_base_spec(void)
+{
+    rocke_fwd_flex_mfma_spec_t s = base_spec();
+    s.ds = true;
+    s.wt = true;
+    s.bk = 128;
+    s.problem.cpg = 128;
+    s.problem.kpg = 128;
+    return s;
+}
+
+static void test_ds_exclusions(void)
+{
+    rocke_fwd_flex_mfma_spec_t s = ds_base_spec();
+    expect_ok("ds base", &s);
+    s.sw = true;
+    expect_refused("ds sw", &s, "gfx950", "sw: cs 1 only, no ds or flat, at least 3 taps");
+    for(int xcd = 2; xcd <= 3; ++xcd)
+    {
+        s = ds_base_spec();
+        s.sw = true;
+        s.xcd = xcd;
+        expect_refused(xcd == 2 ? "ds sw xcd 2" : "ds sw xcd 3",
+                       &s,
+                       "gfx950",
+                       "xcd 2 / 3: sw, cs 1, no ds / zl");
+    }
+    s = ds_base_spec();
+    s.onchw = true;
+    expect_refused("ds onchw", &s, "gfx950", "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail");
+}
+
 /* A tiled dgrad filter transpose spec over a 3x3 problem with the given
  * channels and dtype. */
 static rocke_direct_transpose_weights_dgrad_spec_t
@@ -681,6 +717,7 @@ int main(void)
     test_problem_refusals();
     test_knob_refusals();
     test_xcd_and_cs4_ds_refusals();
+    test_ds_exclusions();
     test_tiled_transpose_refusals();
     if(g_failures != 0)
     {
