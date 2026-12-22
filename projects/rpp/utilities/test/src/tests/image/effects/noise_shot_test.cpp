@@ -64,6 +64,11 @@ struct NoiseShotParams {
 // and seed-determinism invariants rather than a golden.
 constexpr Rpp32f kNontrivialFactor = 0.5f;
 
+// The HOST F32 SIMD loops store the noisy value without clamping it to [0, 1]; the scalar tail and
+// HIP clamp.
+constexpr char kHostF32ClampSkip[] =
+    "shot_noise HOST F32 SIMD loops store noisy values above 1.0 unclamped";
+
 template <typename T>
 void run_noise_shot_identity(const TestConfig& cfg) {
     RpptDesc srcDesc = make_src_descriptor(cfg);  // RPP takes a non-const ptr
@@ -186,11 +191,60 @@ void run_noise_shot_seed_invariant(const TestConfig& cfg) {
         << "different seeds produced bit-identical output";
 }
 
-// The HOST Poisson sampler's rejection threshold overflows to +inf at kNontrivialFactor, so its
-// loop may not terminate. The RNG-active checks skip HOST; HIP uses a different algorithm.
-constexpr char kHostPoissonSkip[] =
-    "shot_noise HOST Poisson sampler's rejection threshold overflows to +inf for ordinary pixel "
-    "values at this factor, making the loop's runtime unbounded in practice";
+// Distribution of the noise: a constant U8 image of value v with factor f gives Poisson(v / f) * f,
+// so mean v and variance v * f. The values keep v + 3 stddevs inside [0, 255], so saturation does
+// not bias either statistic.
+struct NoiseShotStatsParams {
+    Rpp32u value;
+    Rpp32f factor;
+    std::string name() const {
+        return "v" + std::to_string(value) + "_f" + num_token(factor);
+    }
+};
+
+void run_noise_shot_stats(const TestConfig& cfg, const NoiseShotStatsParams& op) {
+    RpptDesc srcDesc = make_src_descriptor(cfg);
+    RpptDesc dstDesc = make_dst_descriptor(cfg);
+    const std::size_t srcBytes = byte_size(srcDesc, cfg.dtype);
+    const std::size_t dstBytes = byte_size(dstDesc, cfg.dtype);
+
+    PinnedArray<Rpp32f> factor(cfg.backend, cfg.size.n);
+    PinnedArray<RpptROI> roi(cfg.backend, cfg.size.n);
+    const std::vector<RpptROI> roiVec = make_roi(srcDesc, cfg.roi);
+    for (Rpp32u i = 0; i < cfg.size.n; ++i) {
+        factor[i] = op.factor;
+        roi[i] = roiVec[i];
+    }
+
+    std::vector<Rpp8u> input(element_count(srcDesc), static_cast<Rpp8u>(op.value));
+    std::vector<Rpp8u> actual(element_count(dstDesc), 0);
+
+    DeviceTensor src(cfg.backend, srcBytes), dst(cfg.backend, dstBytes);
+    src.write(input.data(), srcBytes);
+    dst.write(actual.data(), dstBytes);
+
+    RppHandle handle(cfg.backend, cfg.size.n);
+    ASSERT_EQ(rppt_shot_noise(src.ptr(), &srcDesc, dst.ptr(), &dstDesc, factor.data(),
+                              /*seed=*/42u, roi.data(), XYWH, handle.get(), cfg.backend),
+              RPP_SUCCESS);
+    handle.sync();
+    dst.read(actual.data(), dstBytes);
+
+    double sum = 0, sumSq = 0;
+    std::size_t count = 0;
+    for_each_roi_io(srcDesc, dstDesc, roi.data(), XYWH,
+                    [&](Rpp32u, Rpp32u, Rpp32u, Rpp32u, std::size_t, std::size_t dstIdx) {
+                        const double x = actual[dstIdx];
+                        sum += x;
+                        sumSq += x * x;
+                        ++count;
+                    });
+    const double mean = sum / count;
+    const double variance = sumSq / count - mean * mean;
+    EXPECT_NEAR(mean, op.value, 1.0 + 0.01 * op.value) << "Poisson noise must keep the mean";
+    EXPECT_NEAR(std::sqrt(variance / (op.value * op.factor)), 1.0, 0.1)
+        << "variance off value * factor";
+}
 
 // The RNG-active checks run on a narrower grid: Seed runs three kernel calls per case and
 // ValidRange covers one integer and one float dtype.
@@ -225,9 +279,9 @@ class NoiseShotTest : public SkipListTest<WithParams<NoiseShotParams>> {};
 TEST_P(NoiseShotTest, Correctness) {
     const auto& p = GetParam();
     const TestConfig& cfg = p.cfg;
-    if (p.op.check != Check::Identity && cfg.backend == RPP_HOST_BACKEND)
-        GTEST_SKIP() << kHostPoissonSkip;
-
+    if (p.op.check == Check::ValidRange && cfg.backend == RPP_HOST_BACKEND &&
+        cfg.dtype == DType::F32)
+        GTEST_SKIP() << kHostF32ClampSkip;
     switch (p.op.check) {
         case Check::Identity:
             dispatch_dtype<DType::U8, DType::F16, DType::F32, DType::I8>(
@@ -247,3 +301,24 @@ TEST_P(NoiseShotTest, Correctness) {
 
 INSTANTIATE_TEST_SUITE_P(Image_Effects, NoiseShotTest, ::testing::ValuesIn(noise_shot_configs()),
                          op_config_name<NoiseShotParams>);
+
+// Full name:
+// Image_Effects/NoiseShotStatsTest.Statistics/<Backend>_U8toU8_<Layout>_FullRoi_<Size>_v<V>_f<F>
+class NoiseShotStatsTest : public SkipListTest<WithParams<NoiseShotStatsParams>> {};
+
+TEST_P(NoiseShotStatsTest, Statistics) {
+    const auto& p = GetParam();
+    run_noise_shot_stats(p.cfg, p.op);
+}
+
+// lambda = value / factor: 20 is below the normal-approximation threshold of both backends, the
+// others above it. Sizes cover the vector and the scalar tail of HOST.
+INSTANTIATE_TEST_SUITE_P(Image_Effects, NoiseShotStatsTest,
+                         ::testing::ValuesIn(with_params<NoiseShotStatsParams>(
+                             make_configs({DType::U8}, presets::kLayoutsFullConv, {Roi::Full},
+                                          {{2, 64, 64}, {2, 64, 37}}),
+                             {NoiseShotStatsParams{20, 1.0f}, NoiseShotStatsParams{60, 1.0f},
+                              NoiseShotStatsParams{100, 1.0f}, NoiseShotStatsParams{200, 1.0f},
+                              NoiseShotStatsParams{60, 2.0f}, NoiseShotStatsParams{100, 2.0f},
+                              NoiseShotStatsParams{127, 2.0f}})),
+                         op_config_name<NoiseShotStatsParams>);
