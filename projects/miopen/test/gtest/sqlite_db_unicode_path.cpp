@@ -15,10 +15,12 @@
 
 #if MIOPEN_ENABLE_SQLITE && !MIOPEN_EMBED_DB
 
-#include <miopen/db_disable.hpp>
 #include <miopen/filesystem.hpp>
-#include <miopen/kern_db.hpp>
 #include <miopen/sqlite_db.hpp>
+#if MIOPEN_ENABLE_SQLITE_KERN_CACHE
+#include <miopen/db_disable.hpp>
+#include <miopen/kern_db.hpp>
+#endif
 #include <gtest/gtest.h>
 
 #include <ostream>
@@ -72,14 +74,16 @@ class CPU_SQLiteUnicodePath_NONE : public UnicodeDir
 {
 };
 
+#if MIOPEN_ENABLE_SQLITE_KERN_CACHE
 class CPU_KernDbUnicodePath_NONE : public UnicodeDir
 {
 };
+#endif
 
 const auto kDirNames =
     testing::Values(DirName{"ascii", u8"ascii"},
                     DirName{"U+00E9", u8"Jos\u00e9"},             // in the Windows-1252 code page
-                    DirName{"CJK", u8"\u9648\u9e4f\u5b87"},       // CJK, as in issue #11903
+                    DirName{"CJK", u8"\u9648\u9e4f\u5b87"},       // CJK, outside Windows-1252
                     DirName{"U+674E_1", u8"\u674e1"},             // UTF-8 not valid as GBK
                     DirName{"U+738B_U+4F1F", u8"\u738b \u4f1f"}); // UTF-8 not valid as GBK
 
@@ -104,6 +108,9 @@ TEST_P(CPU_SQLiteUnicodePath_NONE, CreateAndReopen)
     EXPECT_EQ(rows[0].at("v"), "miopen");
 }
 
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_SQLiteUnicodePath_NONE, kDirNames);
+
+#if MIOPEN_ENABLE_SQLITE_KERN_CACHE
 // The kernel cache goes through SQLiteBase (directory creation, error handling) and closes the
 // database through SQLiteCloser, which reads the file name back from SQLite.
 TEST_P(CPU_KernDbUnicodePath_NONE, StoreAndFind)
@@ -128,7 +135,7 @@ TEST_P(CPU_KernDbUnicodePath_NONE, StoreAndFind)
     EXPECT_EQ(blob.value(), cfg.kernel_blob);
 }
 
-INSTANTIATE_TEST_SUITE_P(Smoke, CPU_SQLiteUnicodePath_NONE, kDirNames);
-INSTANTIATE_TEST_SUITE_P(Smoke, CPU_KernDbUnicodePath_NONE, kDirNames);
+INSTANTIATE_TEST_SUITE_P(Quick, CPU_KernDbUnicodePath_NONE, kDirNames);
+#endif // MIOPEN_ENABLE_SQLITE_KERN_CACHE
 
 #endif // MIOPEN_ENABLE_SQLITE && !MIOPEN_EMBED_DB
