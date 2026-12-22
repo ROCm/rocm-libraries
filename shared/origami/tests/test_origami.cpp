@@ -165,6 +165,40 @@ TEST_CASE("Origami: wavefront size and SIMD width are architecture-aware", "[ori
   REQUIRE(make_hardware(1250).wavefront_size() == 32);
 }
 
+TEST_CASE("Origami: accumulation registers are CDNA-only", "[origami][hardware]") {
+  using arch_t = origami::hardware_t::architecture_t;
+
+  // CDNA2/3/4 use separate AccVGPRs that the epilogue drains to VGPRs.
+  for (arch_t arch : {arch_t::gfx90a, arch_t::gfx942, arch_t::gfx950}) {
+    INFO(origami::hardware_t::arch_enum_to_name(arch));
+    REQUIRE(origami::hardware_t::get_has_accumulation_registers(arch));
+    auto hw = make_hardware(950);
+    hw.arch = arch;
+    REQUIRE(hw.has_accumulation_registers());
+  }
+
+  // RDNA3/3.5/4 and gfx125x accumulate WMMA results directly in unified VGPRs.
+  for (arch_t arch : {arch_t::gfx1100,
+                      arch_t::gfx1101,
+                      arch_t::gfx1150,
+                      arch_t::gfx1151,
+                      arch_t::gfx1152,
+                      arch_t::gfx1153,
+                      arch_t::gfx1170,
+                      arch_t::gfx1171,
+                      arch_t::gfx1200,
+                      arch_t::gfx1201,
+                      arch_t::gfx1250,
+                      arch_t::gfx1251,
+                      arch_t::Count}) {
+    INFO(origami::hardware_t::arch_enum_to_name(arch));
+    REQUIRE_FALSE(origami::hardware_t::get_has_accumulation_registers(arch));
+    auto hw = make_hardware(950);
+    hw.arch = arch;
+    REQUIRE_FALSE(hw.has_accumulation_registers());
+  }
+}
+
 TEST_CASE("Origami: a kernel's WavefrontSize overrides the architecture default",
           "[origami][hardware]") {
   using arch_t  = origami::hardware_t::architecture_t;
