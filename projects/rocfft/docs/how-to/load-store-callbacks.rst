@@ -85,7 +85,15 @@ launched to decompose a transform, which means that separate kernels
 might call the load and store callbacks for a transform if both are
 specified.
 
-Callback functions are only supported for transforms that do not use planar format for input or output.
+Planar formats bypass callbacks on the side where they are used, so a callback cannot be combined
+with a planar format on the same side:
+
+* A JIT load callback requires a non-planar input, and a JIT store callback requires a non-planar
+  output. :cpp:func:`rocfft_plan_create` returns ``rocfft_status_invalid_array_type`` otherwise. A
+  planar format on the opposite side is allowed, so a load callback can be used with planar output
+  and a store callback with planar input.
+* Function pointer callbacks, which are deprecated, are not supported at all on transforms that use
+  a planar format for input or output. :cpp:func:`rocfft_execute` fails for those.
 
 .. note::
 
