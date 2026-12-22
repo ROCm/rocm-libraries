@@ -17,7 +17,19 @@ target_link_libraries(hipdnn_corpus_gen INTERFACE hipdnn_plugin_sdk hipdnn_flatb
 
 if(HIPDNN_BUILD_FRONTEND AND HIPDNN_BUILD_BACKEND)
     add_executable(hipdnn_corpus_gen_tool CorpusGen.cpp)
-    set_target_properties(hipdnn_corpus_gen_tool PROPERTIES OUTPUT_NAME hipdnn_corpus_gen)
+    # Prefer adjacent build/install tree libraries ahead of ROCm toolchain paths so installed or
+    # wheel-bundled hipDNN libraries cannot shadow freshly built dependencies.
+    set(_hipdnn_corpus_gen_build_with_install_rpath FALSE)
+    if(CMAKE_INSTALL_RPATH_USE_LINK_PATH AND NOT DEFINED THEROCK_SUBPROJECT_TARGET)
+        set(_hipdnn_corpus_gen_build_with_install_rpath TRUE)
+    endif()
+    set_target_properties(
+        hipdnn_corpus_gen_tool
+        PROPERTIES
+            OUTPUT_NAME hipdnn_corpus_gen
+            INSTALL_RPATH "\$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+            BUILD_WITH_INSTALL_RPATH ${_hipdnn_corpus_gen_build_with_install_rpath}
+    )
     target_compile_options(hipdnn_corpus_gen_tool PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
     target_link_libraries(hipdnn_corpus_gen_tool
         PRIVATE hipdnn_corpus_gen hipdnn_tools_common hipdnn_backend hipdnn_frontend hipdnn_data_sdk)

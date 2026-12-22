@@ -28,7 +28,7 @@ instance list is untouched.
 | aiter_kernels_commit | `8253efc4059516f492df597b80ce5311e9fda8bd` |
 | rocm_version | `10.3.0` |
 | generic_target_shim | `chipset=gfx1100` |
-| inputs_sha256 | `d50e9802f8b9d337b388a4262a18f63bc26b9c3e7f4064a074e4d6ca963f64bd` |
+| inputs_sha256 | `a5954940e8cae0dff86811878933eece039283b662187ce8cb9ba073882e3eb7` |
 
 ## Instances
 
