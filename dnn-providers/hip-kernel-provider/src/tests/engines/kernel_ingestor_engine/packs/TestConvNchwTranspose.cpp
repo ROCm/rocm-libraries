@@ -349,7 +349,7 @@ TEST(TestConvNchwTranspose, APrepPlanFlipsAFilterAsItsOwnTask)
     // 64 * 32 * 9 elements at 8 per thread of a 256-thread block: 9 workgroups after the
     // dY transpose's 8.
     constexpr int64_t PER_BLOCK = int64_t{nchw::prep::BLOCK_THREADS} * 8;
-    const int64_t flipBlocks = (64 * 32 * 9 + PER_BLOCK - 1) / PER_BLOCK;
+    const int64_t flipBlocks = (int64_t{64} * 32 * 9 + PER_BLOCK - 1) / PER_BLOCK;
     EXPECT_EQ(flip.blockEnd, 8 + flipBlocks);
     EXPECT_EQ(plan->blocks, 8 + flipBlocks);
 
@@ -392,7 +392,7 @@ TEST(TestConvNchwTranspose, ASplitFoldIntoAStagedOutputIsATailSource)
                                      {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176},
                                       nchw::Operand{Layout::NHWC, true, 64, 32, 9, 36864},
                                       nchw::Operand{Layout::NCHW, false, 2, 32, 196, 25088}});
-    const int64_t elems = 2 * 32 * 196;
+    const int64_t elems = int64_t{2} * 32 * 196;
     const auto source = nchw::splitFoldTailSource(staging, 4 * elems * 4, true);
     ASSERT_TRUE(source);
     EXPECT_EQ(source->slabs, 4);
