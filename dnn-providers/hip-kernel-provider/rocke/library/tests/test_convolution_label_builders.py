@@ -340,6 +340,19 @@ def test_a_forward_flex_instance_without_wt_has_a_transpose_launch_too():
     ) == (True, "ok")
 
 
+def test_a_flex_transpose_is_refused_off_gfx950():
+    """A flex label is a gfx950 kernel: its transpose launch is refused on gfx942, with
+    the reason of the arch check (and the builder raises)."""
+    spec = _native(_FLEX)
+    assert cn.supports_gfx950_conv_nchw_native_aot_flex_transpose(spec) == (True, "ok")
+    ok, why = cn.supports_gfx950_conv_nchw_native_aot_flex_transpose(
+        spec, arch="gfx942"
+    )
+    assert not ok and "gfx942" in why
+    with pytest.raises(ValueError, match="invalid flex transpose instance"):
+        cn.build_gfx950_conv_nchw_native_aot_flex_transpose(spec, arch="gfx942")
+
+
 def _first_native_dgrad_label() -> str:
     direction, rows = daj.DIRECT_NCHW_CAPABILITIES["direct_nchw_dgrad"]
     _, cell = daj._caps_jobs(
