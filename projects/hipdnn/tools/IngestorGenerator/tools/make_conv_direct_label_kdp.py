@@ -36,8 +36,6 @@ import conv_label_kdp_common as _native
 SOURCE = "builders/common/convolution_direct_label.py"
 BUILDER = "build_gfx950_conv_direct_label_aot"
 FIXED = {
-    "layout": "NHWC",
-    "kernel_family": 3,
     "direct_variant": "none",
     "pipeline": "direct",
     "epilogue": "direct",
@@ -125,7 +123,12 @@ def main(argv=None) -> int:
             dropped[label] = why
             continue
         spec = lab.probe_spec(label)
-        metadata = {**_native.ranking_fields(identity, spec), **FIXED}
+        metadata = {
+            **_native.ranking_fields(identity, spec),
+            **FIXED,
+            "layout": lab.LABEL_LAYOUT,
+            "kernel_family": lab.KERNEL_FAMILY_DIRECT_LABEL,
+        }
         metadata.update(dtype=identity.dtype_a, instance_id=label)
         metadata = _native.complete(
             {k: v for k, v in metadata.items() if k in kmd_names}, kmd
