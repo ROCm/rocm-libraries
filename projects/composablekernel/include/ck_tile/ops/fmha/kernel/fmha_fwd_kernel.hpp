@@ -5,6 +5,7 @@
 
 #include "ck_tile/core.hpp"
 #include "ck_tile/ops/common.hpp"
+#include "ck_tile/ops/epilogue/default_2d_epilogue.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/block/block_fmha_lse_max_logits.hpp"
@@ -2780,6 +2781,37 @@ struct FmhaFwdKernel
                 o_dram,
                 make_tuple(number<FmhaPipeline::kM0>{}, number<FmhaPipeline::kN1>{}),
                 {i_m0, i_n1});
+
+#if defined(__gfx11__) && !defined(__gfx11_generic__)
+#if defined(__gfx115__)
+            // On gfx115, keep M128 on raw stores to avoid regressions on long sequences.
+            using BlockTile = typename FmhaPipeline::BlockFmhaShape::BlockTile;
+            constexpr bool kSameType =
+                std::is_same_v<QDataType, ODataType> && std::is_same_v<KDataType, ODataType> &&
+                std::is_same_v<VDataType, ODataType>;
+            constexpr bool kUseFastStoreTile =
+                kSameType && std::is_same_v<BlockTile, sequence<64, 32, 32, 128, 32, 128>>;
+#else
+            constexpr bool kUseFastStoreTile = FmhaPipeline::kM0 == 128 && FmhaPipeline::kN1 == 128;
+#endif
+            // Keep the original epilogue for custom outputs and head padding.
+            using RawO = Default2DEpilogue<Default2DEpilogueProblem<float, ODataType, true, false>>;
+            if constexpr(kUseFastStoreTile && kPipelineName == "qr" && kPadSeqLenQ &&
+                         !kPadHeadDimV && is_any_of<ODataType, half_t, bf16_t>::value &&
+                         std::is_same_v<EpiloguePipeline, RawO>)
+            {
+                // Invalid rows add 2 GiB to a 32-bit byte offset. Include padding
+                // when checking the span so this addition cannot wrap into O.
+                const auto last_row = static_cast<long_index_t>(i_m0) + FmhaPipeline::kM0 - 1;
+                if(kargs.hdim_v == 128 && kargs.stride_o >= 0 &&
+                   last_row * kargs.stride_o + 128 <= (long_index_t{1} << 30))
+                {
+                    using FastO = Default2DEpilogueProblem<float, ODataType, true, false, false>;
+                    Default2DEpilogue<FastO>{}(o_dram_window, o_acc_tile, nullptr);
+                    return;
+                }
+            }
+#endif
 
             EpiloguePipeline{}(o_dram_window, o_acc_tile, nullptr);
         }
