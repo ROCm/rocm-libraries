@@ -170,6 +170,10 @@ def test_a_bundle_whose_dvc_outputs_are_not_pulled_is_refused(tmp_path):
 @pytest.fixture
 def rocke():
     pytest.importorskip("numpy", reason="the rocKE builders need numpy")
+    import conv_aot_common
+
+    # The tests import rocKE's kernels before any tool binds it.
+    conv_aot_common.bind_rocke(common.DEFAULT_ROCKE_ROOT)
 
 
 def _bundle(name, tmp_path):
@@ -443,11 +447,9 @@ def test_label_tool_drops_a_kernel_an_fx_pack_ships(rocke, tmp_path, capsys):
     """One kernel never ships in two packs: a label whose stable hash an fx pack
     holds (under its hash id) is dropped from the label packs."""
     import make_conv_direct_label_kdp as tool
-    import conv_aot_common
     from kernels.conv.kernel_identity import KernelIdentity
 
     bundle = _bundle(_FWD, tmp_path)
-    conv_aot_common.bind_rocke(common.DEFAULT_ROCKE_ROOT)
     fx_hashes = _shipped_ids(bundle, "_fx_")
     label = next(
         x
@@ -842,7 +844,6 @@ def test_every_tool_keeps_ordinals_and_appends_a_readded_instance(
     readded one comes last, and enrolling a tuple no other instance of the pack does."""
     import importlib
 
-    import conv_aot_common
     from kernels.conv.kernel_identity import KernelIdentity
 
     bundle_name, list_name = _APPEND_RUNS[tool_name]
@@ -854,7 +855,6 @@ def test_every_tool_keeps_ordinals_and_appends_a_readded_instance(
         and r["bundle"] == bundle_name
         and r["labels"] == [list_name]
     )
-    conv_aot_common.bind_rocke(common.DEFAULT_ROCKE_ROOT)
     bundle = _bundle(bundle_name, tmp_path)
     source = _FIXTURES / list_name
     lines = source.read_text().splitlines()
