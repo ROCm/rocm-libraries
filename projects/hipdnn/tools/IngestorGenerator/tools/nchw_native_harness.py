@@ -623,7 +623,7 @@ def _dense_wgrad_step(
     )
     if spec is None:
         return None
-    # dnat_splits / stem_splits / patch_splits: at most one spatial tile per split.
+    # dnat_splits / stem_splits: at most one spatial tile per split.
     if split < 1 or split > spec.n_tiles or (not spec.atomic and split != 1):
         return None
     try:

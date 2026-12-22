@@ -82,6 +82,15 @@ _CASES = {
         ),
         (4, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, "fp16"),
     ),
+    # An odd C: the fp32 workspace takes it, masked per channel.
+    "ts_odd_c": (
+        (
+            "wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-pp=true-tile_c=64-"
+            "tile_h=0-tile_m=64-tile_w=32-two_stage=true-waves_c=2-waves_m=2-wave64-"
+            "gfx950-llvm24@split=8"
+        ),
+        (4, 67, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1, "fp16"),
+    ),
     "ts_grouped_tail": (
         (
             "wgrad-direct_nchw_wgrad-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-c_tail=true-"
@@ -118,6 +127,7 @@ _STEPS = {
     "single": ["nchw_wgrad"],
     "fold": ["direct_wgrad", "fold"],
     "ts": ["nchw_wgrad", "cast"],
+    "ts_odd_c": ["nchw_wgrad", "cast"],
     "ts_grouped_tail": ["nchw_wgrad", "cast"],
     "pwts": ["subsample", "nchw_wgrad", "cast"],
     "pwfts": ["subsample", "nchw_wgrad", "cast"],
