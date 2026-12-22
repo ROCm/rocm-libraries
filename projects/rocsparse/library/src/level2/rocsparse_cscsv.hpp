@@ -66,9 +66,9 @@ namespace rocsparse
     };
 
     // CSC triangular solve. Without transpose and if not reproducible, the system is solved on
-    // the columns of the matrix; otherwise, the transposed CSR system is solved. conj conjugates
-    // the matrix values of the column solve (CSR matrix with conjugate transpose, see
-    // build_csc_from_csr).
+    // the columns of the matrix; otherwise, the transposed CSR system is solved. force_conj
+    // conjugates the matrix values independently of trans, as in csrsv_solve (CSR matrix with
+    // conjugate transpose, see build_csc_from_csr).
     rocsparse_status cscsv_analysis_buffer_size(rocsparse_handle            handle,
                                                 rocsparse_operation         trans,
                                                 rocsparse_const_spmat_descr A,
@@ -110,8 +110,8 @@ namespace rocsparse
                                  rocsparse_cscsv_info        info,
                                  size_t                      buffer_size_in_bytes,
                                  void*                       buffer,
-                                 bool                        reproducible,
-                                 bool                        conj);
+                                 bool                        force_conj,
+                                 bool                        reproducible);
 
     rocsparse_status cscsv_diagonal_solve(rocsparse_handle            handle,
                                           rocsparse_operation         trans,

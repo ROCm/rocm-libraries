@@ -214,8 +214,8 @@ rocsparse_status rocsparse::cscsv_solve(rocsparse_handle            handle,
                                         rocsparse_cscsv_info        info,
                                         size_t                      buffer_size_in_bytes,
                                         void*                       buffer,
-                                        bool                        reproducible,
-                                        bool                        conj)
+                                        bool                        force_conj,
+                                        bool                        reproducible)
 {
     ROCSPARSE_ROUTINE_TRACE;
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_checkarg_matrix_properties(A));
@@ -299,7 +299,7 @@ rocsparse_status rocsparse::cscsv_solve(rocsparse_handle            handle,
                          descr->base,
                          descr->fill_mode,
                          descr->diag_type,
-                         conj));
+                         force_conj));
         return rocsparse_status_success;
     }
 #endif
@@ -309,7 +309,7 @@ rocsparse_status rocsparse::cscsv_solve(rocsparse_handle            handle,
 
     // A conjugate-transpose CSC solve becomes a non-transposed CSR solve with
     // on-the-fly conjugation of the matrix values.
-    const bool force_conj = (trans == rocsparse_operation_conjugate_transpose);
+    const bool force_conj_csr = force_conj || (trans == rocsparse_operation_conjugate_transpose);
 
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_solve(handle,
                                                      rocsparse::cscsv_operation_to_csr(trans),
@@ -322,6 +322,6 @@ rocsparse_status rocsparse::cscsv_solve(rocsparse_handle            handle,
                                                      solve_policy,
                                                      info->get_csrsv_info(),
                                                      buffer,
-                                                     force_conj));
+                                                     force_conj_csr));
     return rocsparse_status_success;
 }

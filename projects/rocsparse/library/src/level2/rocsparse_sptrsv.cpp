@@ -1021,8 +1021,8 @@ namespace rocsparse
                                                                  sptrsv_descr->get_cscsv_info(),
                                                                  buffer_size_in_bytes,
                                                                  buffer,
-                                                                 reproducible,
-                                                                 false));
+                                                                 false,
+                                                                 reproducible));
                 sptrsv_descr->set_stage(rocsparse_sptrsv_stage_compute);
                 return rocsparse_status_success;
             }

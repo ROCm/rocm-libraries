@@ -223,8 +223,8 @@ namespace rocsparse
                                                                  mat->info->get_cscsv_info(),
                                                                  std::numeric_limits<size_t>::max(),
                                                                  temp_buffer,
-                                                                 reproducible,
-                                                                 false));
+                                                                 false,
+                                                                 reproducible));
                 return rocsparse_status_success;
             }
             }

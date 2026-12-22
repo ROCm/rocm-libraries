@@ -81,8 +81,8 @@ rocsparse_status rocsparse::csrsv_solve(rocsparse_handle            handle,
                                    csrsv_info->get_cscsv_info(),
                                    std::numeric_limits<size_t>::max(),
                                    temp_buffer,
-                                   false,
-                                   trans == rocsparse_operation_conjugate_transpose));
+                                   trans == rocsparse_operation_conjugate_transpose,
+                                   false));
         return rocsparse_status_success;
     }
 #endif
