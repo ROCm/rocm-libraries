@@ -286,9 +286,10 @@ spec hash and the defaults fingerprint while it is off, and ids recorded before
 the field existed still replay.
 
 **gfx950 2D `use_exp2_fast`.** The default-off flag is left out of the defaults
-fingerprint and the explicit cache key while False (`DEFAULT_OFF_KERNEL_OPTIONS`
-in `common.py`), so no stored gfx950 2D `tuning_id` or `spec_hash` changes. Do not
-add another defaulted kernel field to that tuple without the same reason. The
+fingerprint and the explicit cache key while False (the arch's entry of
+`DEFAULT_OFF_KERNEL_OPTIONS` in `common.py`), so no stored gfx950 2D `tuning_id` or
+`spec_hash` changes. Do not add another defaulted kernel field to an arch's entry
+without the same reason. The
 spec-selection layer (`_enable_2d_exp2_fast`) turns the flag on for the measured
 kernel bodies only (a grid test holds every knob-on resolution to the list of
 measured bodies, so a change to the tile, combo or register-P selectors it reads
