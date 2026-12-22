@@ -26,6 +26,10 @@
 #include "../../common/utils_data_generation.hpp"
 #include "../../common/utils_device_ptr.hpp"
 
+// including Windows.h from test_utils_memory_check.hpp includes
+// macro definitions max and min which conflict with rocPRIM code.
+#define NOMINMAX
+
 // required test headers
 #include "indirect_iterator.hpp"
 #include "test_seed.hpp"
@@ -35,6 +39,7 @@
 #include "test_utils_custom_test_types.hpp"
 #include "test_utils_data_generation.hpp"
 #include "test_utils_hipgraphs.hpp"
+#include "test_utils_memory_check.hpp"
 #include "test_utils_sort_comparator.hpp"
 #include "test_utils_types.hpp"
 
@@ -45,6 +50,8 @@
 #include <rocprim/device/detail/device_config_helper.hpp>
 #include <rocprim/device/device_partial_sort.hpp>
 #include <rocprim/device/device_partial_sort_config.hpp>
+#include <rocprim/device/device_transform.hpp>
+#include <rocprim/iterator/counting_iterator.hpp>
 #include <rocprim/functional.hpp>
 #include <rocprim/types.hpp>
 
@@ -535,5 +542,144 @@ TYPED_TEST(RocprimDevicePartialSortTests, PartialSortCopy)
                 }
             }
         }
+    }
+}
+
+namespace
+{
+
+struct large_partial_sort_key_op
+{
+    ROCPRIM_HOST_DEVICE
+    uint8_t operator()(const size_t i) const
+    {
+        return static_cast<uint8_t>(255 - (i % 256));
+    }
+};
+
+} // namespace
+
+TEST(RocprimDevicePartialSortLargeTests, LargeIndices)
+{
+    GTEST_SKIP_ASAN();
+    GTEST_SKIP_VALGRIND();
+
+    using key_type = uint8_t;
+
+    const int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    hipStream_t stream            = 0;
+    const bool  debug_synchronous = false;
+
+    // Sizes around the 2^31 and 2^32 boundaries, where 32-bit offsets and prefixes overflow.
+    const std::vector<size_t> sizes = {(size_t{1} << 31) + 257,
+                                       (size_t{1} << 32) + 1031,
+                                       (size_t{1} << 33) + 3};
+
+    for(const size_t size : sizes)
+    {
+        SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+        test_utils::MemCheck memcheck;
+
+        const size_t middle = size / 2;
+        SCOPED_TRACE(testing::Message() << "with middle = " << middle);
+
+        key_type* d_keys;
+        MEMCHECK_OR_BREAK_ALLOC_DEVICE_BYTES(size * sizeof(*d_keys))
+        hipError_t malloc_status = common::hipMallocHelper(&d_keys, size * sizeof(*d_keys));
+        if(malloc_status == hipErrorOutOfMemory)
+        {
+            (void)hipGetLastError(); // reset internally recorded HIP error
+            std::cout << "Out of memory. Skipping size = " << size << std::endl;
+            break;
+        }
+        HIP_CHECK(malloc_status);
+
+        size_t temp_storage_size_bytes;
+        HIP_CHECK(rocprim::partial_sort(nullptr,
+                                        temp_storage_size_bytes,
+                                        d_keys,
+                                        middle,
+                                        size,
+                                        rocprim::less<key_type>(),
+                                        stream,
+                                        debug_synchronous));
+        ASSERT_GT(temp_storage_size_bytes, 0);
+
+        void* d_temp_storage = nullptr;
+        if(!memcheck.alloc_device_bytes(temp_storage_size_bytes))
+        {
+            HIP_CHECK(hipFree(d_keys));
+            break;
+        }
+        malloc_status = common::hipMallocHelper(&d_temp_storage, temp_storage_size_bytes);
+        if(malloc_status == hipErrorOutOfMemory)
+        {
+            (void)hipGetLastError(); // reset internally recorded HIP error
+            std::cout << "Out of memory. Skipping size = " << size << std::endl;
+            HIP_CHECK(hipFree(d_keys));
+            break;
+        }
+        HIP_CHECK(malloc_status);
+
+        HIP_CHECK(rocprim::transform(rocprim::make_counting_iterator<size_t>(0),
+                                     d_keys,
+                                     size,
+                                     large_partial_sort_key_op{},
+                                     stream,
+                                     debug_synchronous));
+
+        HIP_CHECK(rocprim::partial_sort(d_temp_storage,
+                                        temp_storage_size_bytes,
+                                        d_keys,
+                                        middle,
+                                        size,
+                                        rocprim::less<key_type>(),
+                                        stream,
+                                        debug_synchronous));
+        HIP_CHECK(hipDeviceSynchronize());
+        HIP_CHECK(hipFree(d_temp_storage));
+
+        if(!memcheck.alloc_host<key_type>(size))
+        {
+            HIP_CHECK(hipFree(d_keys));
+            break;
+        }
+        std::vector<key_type> output(size);
+        HIP_CHECK(
+            hipMemcpy(output.data(), d_keys, size * sizeof(key_type), hipMemcpyDeviceToHost));
+        HIP_CHECK(hipFree(d_keys));
+
+        // Count of each key value in the input. Value 'v' is generated at indices i with
+        // i % 256 == 255 - v.
+        std::vector<size_t> counts(256);
+        for(size_t value = 0; value < 256; ++value)
+        {
+            counts[value] = size / 256 + ((255 - value) < size % 256 ? 1 : 0);
+        }
+
+        // [0, middle) must hold the 'middle' smallest keys in sorted order, so it must exactly
+        // match the sorted input there.
+        size_t index = 0;
+        for(size_t value = 0; value < 256 && index < middle; ++value)
+        {
+            const size_t value_end = std::min(middle, index + counts[value]);
+            const auto   mismatch  = std::find_if(output.begin() + index,
+                                               output.begin() + value_end,
+                                               [value](key_type k) { return k != value; });
+            ASSERT_TRUE(mismatch == output.begin() + value_end)
+                << "with index = " << (mismatch - output.begin());
+            index = value_end;
+        }
+
+        // The remaining keys must not be smaller than the largest key in [0, middle).
+        const key_type max_sorted = output[middle - 1];
+        const auto     too_small  = std::find_if(output.begin() + middle,
+                                            output.end(),
+                                            [max_sorted](key_type k) { return k < max_sorted; });
+        ASSERT_TRUE(too_small == output.end()) << "with index = " << (too_small - output.begin());
     }
 }
