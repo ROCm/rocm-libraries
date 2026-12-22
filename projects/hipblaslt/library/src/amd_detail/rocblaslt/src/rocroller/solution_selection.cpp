@@ -333,12 +333,20 @@ KernelType genKernelType(const RocblasltContractionProblem& prob)
     return kernelType;
 }
 
-std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
-    const KernelType& kernelType, const RocblasltContractionProblem& prob, int requestedAlgoCount)
+std::vector<SolutionIndexParameters>
+    chooseSolutionIndexParameters(const KernelType&                  kernelType,
+                                  const RocblasltContractionProblem& prob,
+                                  int                                requestedAlgoCount,
+                                  int                                deviceId,
+                                  const hipDeviceProp_t&             deviceProp)
 {
     std::vector<SolutionIndexParameters> params;
     std::vector<SolutionIndexParameters> deferredParams;
     std::vector<SolutionIndexParameters> lastParams;
+
+    // origami throws for an architecture missing from its table.
+    if(!origamiHasHardwareModel(deviceProp.gcnArchName))
+        return params;
 
     std::vector<origami::config_t> origami_config_list = getTileListForKernelType(kernelType);
 
@@ -369,7 +377,8 @@ std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
     size_t elementSizeA_bits = elementBits(kernelType.typeA);
     size_t elementSizeB_bits = elementBits(kernelType.typeB);
 
-    const origami::hardware_t analytical_hardware = origami::hardware_t::get_hardware_for_device(0);
+    const origami::hardware_t analytical_hardware
+        = origami::hardware_t::get_hardware_for_device(deviceId, deviceProp);
 
     origami::problem_t origami_problem = {
         .size        = {prob.m, prob.n, prob.k},
@@ -494,6 +503,11 @@ std::vector<SolutionIndexParameters> chooseSolutionIndexParameters(
         {
             useStreamK = true;
         }
+
+        // rocRoller's StreamK implementation is not USO compliant, so the tile runs
+        // data-parallel instead: one workgroup sums all of K.
+        if(prob.uniform_summation_order != 0)
+            useStreamK = false;
 
         // Heuristics:
         // 64x256 performs poorly for StreamK

@@ -6,11 +6,16 @@
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/RaggedTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceValidation.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
 #include <hipdnn-gpu-ref/GpuReferenceValidationFactory.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
+#include <hipdnn-gpu-ref/detail/GpuRefValidatorHelpers.hpp>
+#include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -30,6 +35,45 @@ using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
 
 namespace
 {
+
+namespace gpu_ref_detail = hipdnn_gpu_ref::detail;
+
+TEST(TestGpuValidatorResult, ClearsPoisonedFlagForMatchingInputs)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const Workspace<> input(sizeof(int32_t));
+    const Workspace<> flag(sizeof(int));
+    ASSERT_EQ(hipSuccess, hipMemsetAsync(input.get(), 0, sizeof(int32_t), nullptr));
+    ASSERT_EQ(hipSuccess, hipMemsetAsync(flag.get(), 0xFF, sizeof(int), nullptr));
+
+    const auto defines = gpu_ref_detail::buildValidatorDefines(
+        gpu_ref_detail::HipRtcTypeName<int32_t>::VALUE, "double");
+    const auto& kernel = gpu_ref_detail::GpuRefKernelCompiler::instance().getOrCompile(
+        "GpuRefValidator.cpp", defines, "validateExact");
+    gpu_ref_detail::ValidatorArgs args{};
+    args.reference = input.get();
+    args.implementation = input.get();
+    args.totalElements = 1;
+    const auto result
+        = gpu_ref_detail::launchKernelWithZeroedResult(kernel.function(),
+                                                       args.totalElements,
+                                                       args,
+                                                       &gpu_ref_detail::ValidatorArgs::failureFlag,
+                                                       static_cast<int*>(flag.get()),
+                                                       gpu_ref_detail::VALIDATOR_BLOCK_SIZE);
+    EXPECT_EQ(0, result);
+
+    args.failureFlag = static_cast<int*>(flag.get());
+    const auto ownedResult
+        = gpu_ref_detail::launchKernelWithZeroedResult(kernel.function(),
+                                                       args.totalElements,
+                                                       args,
+                                                       &gpu_ref_detail::ValidatorArgs::failureFlag,
+                                                       gpu_ref_detail::VALIDATOR_BLOCK_SIZE);
+    EXPECT_EQ(0, ownedResult);
+    EXPECT_EQ(flag.get(), args.failureFlag);
+}
 
 // ============================================================================
 // Floating-point validation tests
@@ -423,7 +467,7 @@ TEST(TestGpuValidatorFactory, FloatValidatorPassesMatchingData)
 {
     SKIP_IF_NO_DEVICES();
 
-    auto validator = createGpuAllCloseValidator(hipdnn_frontend::DataType::FLOAT, 0.0f, 0.0f);
+    const auto validator = createGpuAllCloseValidator(hipdnn_frontend::DataType::FLOAT, 0.0f, 0.0f);
     ASSERT_NE(validator, nullptr);
 
     Tensor<float> ref({4});
@@ -449,7 +493,7 @@ TEST(TestGpuValidatorFactory, Int32ValidatorPassesMatchingData)
 {
     SKIP_IF_NO_DEVICES();
 
-    auto validator = createGpuAllCloseValidator(hipdnn_frontend::DataType::INT32);
+    const auto validator = createGpuAllCloseValidator(hipdnn_frontend::DataType::INT32);
     ASSERT_NE(validator, nullptr);
 
     Tensor<int32_t> ref({4});
@@ -500,7 +544,7 @@ template <typename T>
 RaggedTensor<T> makeRaggedTensor()
 {
     const std::vector<int32_t> offsets = {0, 8, 20};
-    auto offsetTensor = std::make_shared<Tensor<int32_t>>(
+    const auto offsetTensor = std::make_shared<Tensor<int32_t>>(
         std::vector<int64_t>{static_cast<int64_t>(offsets.size()), 1, 1, 1});
     for(size_t i = 0; i < offsets.size(); ++i)
     {
@@ -790,7 +834,7 @@ TYPED_TEST(TestGpuFpStridedValidation, StridedMismatchFails)
     std::vector<int64_t> indices(4, 0);
     for(size_t i = 0; i < ref.elementCount(); ++i)
     {
-        auto val = static_cast<TypeParam>(1.0f);
+        const auto val = static_cast<TypeParam>(1.0f);
         ref(indices) = val;
         impl(indices) = val;
 
@@ -906,7 +950,7 @@ TYPED_TEST(TestGpuIntStridedValidation, StridedExactMatchPasses)
     std::vector<int64_t> indices(4, 0);
     for(size_t i = 0; i < ref.elementCount(); ++i)
     {
-        auto val = static_cast<TypeParam>(i % 10);
+        const auto val = static_cast<TypeParam>(i % 10);
         ref(indices) = val;
         impl(indices) = val;
 
@@ -929,7 +973,7 @@ TYPED_TEST(TestGpuIntStridedValidation, StridedMismatchFails)
     std::vector<int64_t> indices(4, 0);
     for(size_t i = 0; i < ref.elementCount(); ++i)
     {
-        auto val = static_cast<TypeParam>(1);
+        const auto val = static_cast<TypeParam>(1);
         ref(indices) = val;
         impl(indices) = val;
 
@@ -957,7 +1001,7 @@ TYPED_TEST(TestGpuVsCpuValidation, StridedAgreeOnPass)
     std::vector<int64_t> indices(4, 0);
     for(size_t i = 0; i < ref.elementCount(); ++i)
     {
-        auto val = static_cast<TypeParam>(static_cast<float>(i) * 0.01f);
+        const auto val = static_cast<TypeParam>(static_cast<float>(i) * 0.01f);
         ref(indices) = val;
         impl(indices) = static_cast<TypeParam>(static_cast<float>(val) + 1e-7f);
 
@@ -1027,7 +1071,7 @@ TEST(TestGpuFpValidationStrided, HighDimensionStridedPasses)
     std::vector<int64_t> indices(6, 0);
     for(size_t i = 0; i < ref.elementCount(); ++i)
     {
-        auto val = static_cast<float>(i) * 0.1f;
+        const auto val = static_cast<float>(i) * 0.1f;
         ref(indices) = val;
         impl(indices) = val;
 

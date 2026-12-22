@@ -34,44 +34,13 @@
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
+#include "device/LaunchDeviceOrdinal.hpp"
+#include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/CodeObjectTarget.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine
 {
-
-/// The ordinal a launch on @p stream will run on.
-///
-/// Deliberately the same rule HandleDeviceResolver::deviceId applies at plan build: a
-/// concrete stream names its own device, and anything else -- a default token, a query
-/// that fails, a runtime that reports hipSuccess without writing the out-parameter --
-/// falls through to the current device. Resolving a launch by a stricter rule than the
-/// one that built the plan would let a plan build and then refuse every execute.
-///
-/// Seeded to -1 and negatives rejected: at 0 an unwritten out-parameter reads as device
-/// zero and goes unseen on a single-device host.
-inline int launchDeviceOrdinal(hipStream_t stream)
-{
-    int deviceOrdinal = -1;
-    if(!hipdnn_plugin_sdk::isDefaultStream(stream)
-       && hipdnn_plugin_sdk::getDeviceFromStream(stream, &deviceOrdinal) == hipSuccess
-       && deviceOrdinal >= 0)
-    {
-        return deviceOrdinal;
-    }
-
-    deviceOrdinal = -1;
-    const hipError_t status = hipGetDevice(&deviceOrdinal);
-    if(status != hipSuccess || deviceOrdinal < 0)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            "cannot resolve the device to launch on from the handle's stream: "
-                + std::string(hipGetErrorString(status)) + ", ordinal "
-                + std::to_string(deviceOrdinal));
-    }
-    return deviceOrdinal;
-}
 
 /// The kpack module caches each pack's dispatch handler loads through,
 /// process-lifetime. Declared here rather than in IngestorPacks.hpp because they belong
@@ -173,15 +142,17 @@ namespace detail
 ///
 /// KPACK kernels therefore retain what a second resolution needs and memoise per
 /// ordinal. Code restored from a saved plan does the same with its stored bytes. Every
-/// other source kind compiles against an architecture rather than a device and answers
-/// with the one kernel it was built with.
+/// other source kind answers with the one kernel it was built with, without a lookup: that
+/// kernel is bound to the device it was compiled on, launches there and refuses a stream
+/// from another device.
 ///
 /// Movable rather than copyable: built by value and stored in a PreparedDispatch. The
 /// memo lives behind a pointer so moving one does not move a locked mutex.
 class IngestorKernelCode
 {
 public:
-    /// Source kinds whose program is not tied to one device.
+    /// Source kinds that are not resolved per device: @p kernel is bound to the device
+    /// @p program was loaded on, and answers for every stream.
     IngestorKernelCode(std::unique_ptr<compilation::ICompiledProgram> program,
                        std::unique_ptr<compilation::IRunnableKernel> kernel)
         : _memo(std::make_unique<Memo>())
@@ -257,9 +228,10 @@ public:
 
     /// The kernel a dispatch on @p stream must launch. The entry point a pack calls.
     ///
-    /// The device is resolved only when this code is bound to one. A program that runs
-    /// anywhere -- anything but KPACK -- is answered without a HIP query, so that path
-    /// keeps costing what it did and keeps being unable to fail here.
+    /// The device is resolved only for code that is resolved per device. Anything else --
+    /// anything but KPACK and saved code -- is answered without a HIP query, so that path
+    /// keeps costing what it did and keeps being unable to fail here; its kernel checks
+    /// the stream's device when it launches.
     compilation::IRunnableKernel& kernelForStream(hipStream_t stream) const
     {
         {
@@ -362,10 +334,10 @@ protected:
     // loadStoredOnDevice replaces only the load step.
 
     /// Which ordinal @p stream launches on. Overridable alongside the steps below so a
-    /// test can prove this is not consulted for a program that runs anywhere.
+    /// test can prove this is not consulted for code that is not resolved per device.
     virtual int resolveLaunchOrdinal(hipStream_t stream) const
     {
-        return launchDeviceOrdinal(stream);
+        return device::launchDeviceOrdinal(stream);
     }
 
     /// The architecture @p deviceOrdinal reports, undecorated as HIP gives it.
@@ -431,9 +403,9 @@ protected:
         return loadSavedKernelCode(code, label, deviceOrdinal);
     }
 
-    /// A device-bound program must name a real device. ANY_DEVICE is what says "runs
-    /// anywhere", so filing one under it would answer every later ordinal without ever
-    /// reaching the architecture gate.
+    /// A program resolved per device must name a real device. ANY_DEVICE is the key for
+    /// code that is not, so filing one under it would answer every later ordinal without
+    /// ever reaching the architecture gate.
     static void requireRealOrdinal(int deviceOrdinal)
     {
         if(deviceOrdinal < 0)
@@ -454,9 +426,9 @@ protected:
     }
 
 private:
-    /// Key for a program every device can run. Deliberately not -1: that is both
+    /// Key for code that is not resolved per device. Deliberately not -1: that is both
     /// ingestor::NO_DEVICE and Kernel::NO_DEVICE, and a -1 reaching the device-bound
-    /// constructor would file a device-specific program under the runs-anywhere key and
+    /// constructor would file a device-specific program under the not-per-device key and
     /// silently bypass the architecture gate for every later ordinal.
     static constexpr int ANY_DEVICE = std::numeric_limits<int>::min();
 
@@ -504,7 +476,7 @@ private:
     void applyGeometryToResolved() const
     {
         const std::lock_guard<std::mutex> lock(_memo->mutex);
-        for(auto& entry : _memo->byOrdinal)
+        for(const auto& entry : _memo->byOrdinal)
         {
             applyGeometry(*entry.second.kernel);
         }
@@ -534,7 +506,8 @@ private:
     compilation::IRunnableKernel& storeResolved(int deviceOrdinal, Resolved resolved) const
     {
         requireLoaded(deviceOrdinal, resolved);
-        auto& entry = _memo->byOrdinal.emplace(deviceOrdinal, std::move(resolved)).first->second;
+        const auto& entry
+            = _memo->byOrdinal.emplace(deviceOrdinal, std::move(resolved)).first->second;
         return *entry.kernel;
     }
 
@@ -549,8 +522,8 @@ inline compilation::IRunnableKernel& IngestorKernelCode::kernelFor(int deviceOrd
 {
     const std::lock_guard<std::mutex> lock(_memo->mutex);
 
-    // A program that is not tied to a device answers for every ordinal, including one
-    // that could not be resolved at all.
+    // Code that is not resolved per device answers for every ordinal, including one that
+    // could not be resolved at all; its kernel refuses a stream from another device.
     const auto any = _memo->byOrdinal.find(ANY_DEVICE);
     if(any != _memo->byOrdinal.end())
     {
@@ -791,6 +764,24 @@ inline IngestorKernelCode buildForSourceKind(
                     "kernel", kernel.name, kernel.kernelId)
                     + " has source kind 'embedded_source', but its pack supplies no "
                       "source-compilation inputs");
+        }
+
+        // The compiler loads the program on the current device, and the options target the
+        // architecture of the context's device -- the handle's. Make that device current for
+        // the compile, so the plan is built for the device the handle names rather than
+        // whichever device the caller left current. The compiled kernels are bound to the
+        // device they were loaded on. Best effort: if the context's device cannot be made
+        // current, the compile proceeds on the current device as before.
+        std::optional<device::ScopedDevice> binding;
+        if(context.deviceId != hipdnn_plugin_sdk::ingestor::NO_DEVICE)
+        {
+            binding.emplace(context.deviceId);
+            if(!binding->bound())
+            {
+                HIPDNN_PLUGIN_LOG_WARN("cannot make device "
+                                       << context.deviceId << " current to compile "
+                                       << source.sourceFile << "; compiling on the current device");
+            }
         }
         auto program = compiler->compile(source.sourceFile, *options);
         auto runnableKernel = program->getKernel(source.entryPoint);

@@ -654,6 +654,8 @@ HeuristicDescriptor wsReadingRanker()
     ranker.nativeSymbol = CAPTURE_SYMBOL;
     ranker.featuresSignature = signature;
     ranker.featuresHash = hipdnn_plugin_sdk::uhd::FeatureExtractor::computeHash(signature);
+    ranker.trainedAgainstJson = {
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     return ranker;
 }
 
@@ -1069,7 +1071,7 @@ TEST_F(TestSlottedStateManagerDefault,
        AKernelWhoseLaunchNamesDifferFromItsHandlersIsDroppedFromThatSlotOnly)
 {
     const ScopedLaunchDispatches dispatches;
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
     const auto manager
         = makeLaunchManager(twoPrepKernels(),

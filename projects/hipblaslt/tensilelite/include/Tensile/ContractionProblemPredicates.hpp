@@ -2611,6 +2611,10 @@ namespace TensileLite
                 }
             };
 
+            /// Inclusive bounds {M_min, M_max, N_min, N_max, batch_min, batch_max, K_min, K_max};
+            /// -1 leaves that side unbounded.
+            using MeshRegion = std::array<int64_t, 8>;
+
             struct MeshBasedMatching
                 : public Predicate_CRTP<MeshBasedMatching, ContractionProblemGemm>
             {
@@ -2619,24 +2623,64 @@ namespace TensileLite
                     HasIndex = false,
                     HasValue = false
                 };
+                /// Regions where the mesh is active; empty means every problem.
+                std::vector<MeshRegion> regions;
 
                 MeshBasedMatching() = default;
+                MeshBasedMatching(std::vector<MeshRegion> regions)
+                    : regions(std::move(regions))
+                {
+                }
 
                 static std::string Type()
                 {
                     return "MeshBasedMatching";
                 }
 
+                static bool inRegion(MeshRegion const& r, std::array<int64_t, 4> const& p)
+                {
+                    for(size_t d = 0; d < p.size(); ++d)
+                    {
+                        if(r[2 * d] != -1 && p[d] < r[2 * d])
+                            return false;
+                        if(r[2 * d + 1] != -1 && p[d] > r[2 * d + 1])
+                            return false;
+                    }
+                    return true;
+                }
+
                 virtual bool operator()(ContractionProblemGemm const& problem) const override
                 {
-                    return true;
+                    if(!Debug::Instance().useMeshBasedLibrary())
+                        return false;
+
+                    if(regions.empty())
+                        return true;
+
+                    std::array<int64_t, 4> p{static_cast<int64_t>(problem.freeSizeA(0)),
+                                             static_cast<int64_t>(problem.freeSizeB(0)),
+                                             static_cast<int64_t>(problem.batchSize(0)),
+                                             static_cast<int64_t>(problem.boundSize(0))};
+                    for(auto const& r : regions)
+                        if(inRegion(r, p))
+                            return true;
+                    return false;
                 }
 
                 virtual bool debugEval(ContractionProblemGemm const& problem,
                                        std::ostream&                 stream) const override
                 {
                     bool rv = (*this)(problem);
-                    PredicateDebugger::printRow(stream, rv, this->type());
+
+                    std::ostringstream details;
+                    for(auto const& r : regions)
+                    {
+                        details << "[";
+                        streamJoin(details, r, ", ");
+                        details << "]";
+                    }
+                    PredicateDebugger::printRow(
+                        stream, rv, this->type(), regions.empty() ? "all sizes" : details.str());
                     return rv;
                 }
             };
@@ -3491,7 +3535,7 @@ namespace TensileLite
                 }
             };
 
-            // value is the solution's MacroTile0.
+            // value is {MacroTile0, COPY_SUBWIN pitch bits, rect_x bits}.
             struct GemmA2AShape : public Predicate_CRTP<GemmA2AShape, ContractionProblemGemm>
             {
                 enum
@@ -3499,10 +3543,10 @@ namespace TensileLite
                     HasIndex = false,
                     HasValue = true
                 };
-                int64_t value;
+                std::array<int64_t, 3> value;
 
                 GemmA2AShape() = default;
-                GemmA2AShape(int64_t value)
+                GemmA2AShape(std::array<int64_t, 3> value)
                     : value(value)
                 {
                 }
@@ -3518,7 +3562,8 @@ namespace TensileLite
                         return true;
                     const int64_t world = problem.world();
                     const int64_t am    = problem.fusedA2AExtent();
-                    if(value <= 0 || world == 0 || am <= 0)
+                    const int64_t mt0   = value[0];
+                    if(mt0 <= 0 || world == 0 || am <= 0)
                         return false;
                     for(size_t i = 0; i < problem.batchIndices().size(); i++)
                         if(problem.batchSize(i) != 1)
@@ -3529,9 +3574,9 @@ namespace TensileLite
                         return false;
                     const size_t  mStride = d.strides()[problem.freeIndices()[0].d];
                     const size_t  ldd     = d.strides()[problem.freeIndices()[1].d];
-                    return am % (value * world) == 0 && m % value == 0 && am <= m
-                           && ((am / world) >> 3) < (1 << 14) && mStride == 1 && ldd % 8 == 0
-                           && (ldd >> 3) < (1 << 19);
+                    return am % (mt0 * world) == 0 && m % mt0 == 0 && am <= m
+                           && ((am / world) >> 3) < (int64_t(1) << value[2]) && mStride == 1
+                           && ldd % 8 == 0 && (ldd >> 3) < (size_t(1) << value[1]);
                 }
 
                 bool operator()(ContractionProblemGemm const& problem) const override
@@ -3549,15 +3594,16 @@ namespace TensileLite
                         const auto& d = problem.d();
                         details << "world=" << problem.world() << " am=" << problem.fusedA2AExtent()
                                 << " dBytes=" << d.elementBytes() << " m=" << problem.freeSizeA(0)
-                                << " MT0=" << value
+                                << " MT0=" << value[0]
                                 << " mStride=" << d.strides()[problem.freeIndices()[0].d]
                                 << " ldd=" << d.strides()[problem.freeIndices()[1].d];
                         for(size_t i = 0; i < problem.batchIndices().size(); i++)
                             details << " batch=" << problem.batchSize(i);
                         details
                             << " (need dBytes == 2, am % (MT0*world) == 0, m % MT0 == 0, am <= m,"
-                               " (am/world)>>3 < 2^14, mStride == 1, ldd % 8 == 0,"
-                               " ldd>>3 < 2^19, batch == 1)";
+                               " (am/world)>>3 < 2^"
+                            << value[2] << ", mStride == 1, ldd % 8 == 0, ldd>>3 < 2^" << value[1]
+                            << ", batch == 1)";
                     }
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());
                     return rv;
@@ -3598,8 +3644,7 @@ namespace TensileLite
                     auto const&   b        = problem.b();
                     const int64_t rowBytes = (k / world) * (int64_t)b.elementBytes();
                     return problem.fusedA2AExtent() == k && k % (world * value) == 0
-                           && rowBytes / 16 <= (1 << 14)
-                           && ((int64_t)problem.freeSizeB(0) * rowBytes) % 128 == 0
+                           && rowBytes / 16 <= (1 << 14) && rowBytes % 128 == 0
                            && b.strides()[problem.boundIndices()[0].b] == 1
                            && (int64_t)b.strides()[problem.freeIndicesB()[0].i] == k;
                 }
@@ -3624,7 +3669,7 @@ namespace TensileLite
                             << " gsuc=" << problem.getParams().gsuc()
                             << " batchMode=" << problem.batchMode()
                             << " (need world >= 1, extent == K, K % (world*DU*S) == 0,"
-                               " (K/world)*bpeB/16 <= 2^14, N*(K/world)*bpeB % 128 == 0,"
+                               " (K/world)*bpeB/16 <= 2^14, (K/world)*bpeB % 128 == 0,"
                                " strideBK == 1, strideBN == K, batch == 1, gsuc == 0,"
                                " batchMode == 0 (strided))";
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());

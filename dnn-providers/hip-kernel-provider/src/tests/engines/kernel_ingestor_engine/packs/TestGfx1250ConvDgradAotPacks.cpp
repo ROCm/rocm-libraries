@@ -71,15 +71,16 @@ constexpr const char* ARCH_WILDCARD = "*";
 // clang-format off
 
 // "gfx1250"
-constexpr std::array<const char*, 6> ARCH0_PACK_NAMES = {
+constexpr std::array<const char*, 7> ARCH0_PACK_NAMES = {
     "hipkernel:gfx1250_conv_dgrad_aot_bf16_direct",
     "hipkernel:gfx1250_conv_dgrad_aot_bf16_mem",
     "hipkernel:gfx1250_conv_dgrad_aot_bf16_wavelet",
     "hipkernel:gfx1250_conv_dgrad_aot_fp16_direct",
     "hipkernel:gfx1250_conv_dgrad_aot_fp16_mem",
     "hipkernel:gfx1250_conv_dgrad_aot_fp16_wavelet",
+    "hipkernel:gfx1250_conv_dgrad_aot_table_upload",
 };
-constexpr std::array<const char*, 218> ARCH0_KERNEL_NAMES = {
+constexpr std::array<const char*, 219> ARCH0_KERNEL_NAMES = {
     "gfx1250_conv_dgrad_aot_bf16_0922b411d26332cd09c33ee2307f5b5e67f96be4",
     "gfx1250_conv_dgrad_aot_bf16_24ebf91062711acbf54f6161fa99202b29dbe5a5",
     "gfx1250_conv_dgrad_aot_bf16_2d1b0434bbc5056bfb8fb7ba2e1a657fc08af818",
@@ -192,6 +193,7 @@ constexpr std::array<const char*, 218> ARCH0_KERNEL_NAMES = {
     "gfx1250_conv_dgrad_aot_smallc_wmma_fp16_18946c879e801adf66afded3ec39f4945c4b6291",
     "gfx1250_conv_dgrad_aot_smallc_wmma_fp16_28578fad692262127eb11a9585ce0f62b4e7038f",
     "gfx1250_conv_dgrad_aot_smallc_wmma_fp16_5251b9c878b2210b46a2711126277987fe7ad90a",
+    "gfx1250_conv_dgrad_aot_table_upload",
     "gfx1250_conv_dgrad_aot_wmma_bf16_01953f0f6ede2fd7ae4a0ddc5f779f35b8723ba7",
     "gfx1250_conv_dgrad_aot_wmma_bf16_19c19c3b8e12fb6e157333a6394353971924c240",
     "gfx1250_conv_dgrad_aot_wmma_bf16_236b4de8b48be6f21054f972523f990ad471e544",

@@ -289,6 +289,9 @@ bool serializeVisit(const SMEMModifiers& mod, std::ostream& os) {
     os << ", mod.smem = {";
     os << " offset = " << mod.offset << ", glc = " << (mod.glc ? "true" : "false")
        << ", nv = " << (mod.nv ? "true" : "false");
+    if (mod.scope != MUBUFScope::SCOPE_NONE) {
+        os << ", scope = \"" << toString(mod.scope) << "\"";
+    }
     os << " }";
     return true;
 }
@@ -543,7 +546,8 @@ const char* girActionKindName(GirActionKind kind) {
 }
 
 bool serializeVisit(const GirActionData& mod, std::ostream& os) {
-    os << ", mod.gir_action = { action = " << mod.actionId << ", anchor = " << mod.anchorAction
+    os << ", mod.gir_action = { action = " << girExternalActionId(mod.actionId)
+       << ", anchor = " << girExternalActionId(mod.anchorAction)
        << ", kind = " << girActionKindName(mod.kind);
     // Indexed flat fields: the parsed dict merges repeated keys, so a nested list would not
     // round-trip.  `accessN_` is verbose but symmetric and handles any count.
@@ -568,6 +572,12 @@ bool serializeVisit(const LabelData& mod, std::ostream& os) {
     return true;
 }
 
+// NoDsSpreadData: a presence flag; the field keeps the dict non-empty for the parser.
+bool serializeVisit(const NoDsSpreadData& /*mod*/, std::ostream& os) {
+    os << ", mod.no_ds_spread = { set = true }";
+    return true;
+}
+
 // CallTargetData
 bool serializeVisit(const CallTargetData& mod, std::ostream& os) {
     os << ", mod.call_targets = { callees = " << stringVectorToBracketForm(mod.callees) << " }";
@@ -589,7 +599,8 @@ bool ModifierSerializer::serialize(const Modifier& mod, std::ostream& os) {
                           DPPModifiers, VOP3Modifiers, VOP3PModifiers, True16Modifiers, EXEC, VCC,
                           SWaitCntData, SWaitTensorCntData, SWaitAsyncCntData, SWaitStoreCntData,
                           SDelayAluData, SWaitAluData, MFMAModifiers, MatrixFmtModifiers,
-                          MemTokenData, LabelData, CallTargetData, GirActionData>(mod, os);
+                          MemTokenData, LabelData, CallTargetData, GirActionData, NoDsSpreadData>(
+        mod, os);
 }
 
 /*
@@ -636,8 +647,11 @@ void deserializeVisit(StinkyInstruction* inst, const std::string& attrKey,
     } else if (attrKey == "mod.cache_scope") {
         inst->addModifier(CacheScopeModifiers(parseMUBUFScope(getStr(fields, "scope", ""))));
     } else if (attrKey == "mod.smem") {
+        const MUBUFScope scope = parseMUBUFScope(getStr(fields, "scope", ""));
         inst->addModifier(SMEMModifiers(getBool(fields, "glc", false), getBool(fields, "nv", false),
-                                        getInt(fields, "offset", 0)));
+                                        getInt(fields, "offset", 0),
+                                        /*hasSCOPEModifier=*/scope != MUBUFScope::SCOPE_NONE,
+                                        scope));
     } else if (attrKey == "mod.vop3") {
         inst->addModifier(
             VOP3Modifiers(getBool(fields, "neg_src0", false), getBool(fields, "neg_src1", false),
@@ -775,6 +789,8 @@ void deserializeVisit(StinkyInstruction* inst, const std::string& attrKey,
                                     static_cast<uint16_t>(getInt(fields, "alignment", 1))));
     } else if (attrKey == "mod.call_targets") {
         inst->addModifier(CallTargetData(getStrVector(fields, "callees")));
+    } else if (attrKey == "mod.no_ds_spread") {
+        if (getBool(fields, "set", true)) inst->addModifier(NoDsSpreadData{});
     }
     // mod.sdwa, mod.true16: no deserialize support yet
 }

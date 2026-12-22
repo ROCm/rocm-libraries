@@ -326,10 +326,11 @@ TEST(TestIngestorGenericEngine, BrokenEngineModelDoesNotRemoveGraphApplicability
     model.arch = "default";
     // Provenance matches, so only the kernel feature refuses this model.
     model.trainedAgainstSelectorRevision = "selector-test";
-    model.trainedAgainstJson
-        = {{"ued", {{"id", "20112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
-           {"kmd", {{"id", "30112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
-           {"umd", nlohmann::json::array()}};
+    model.trainedAgainstJson = {
+        {"ued", {{"id", "20112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
+        {"kmd", {{"id", "30112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
+        {"umd", nlohmann::json::array()},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     const StubEngine engine(std::move(descriptor),
                             makeStubStateManager(),
                             resolver,
@@ -380,7 +381,9 @@ TEST(TestIngestorGenericEngine, AnEngineModelAnswersOnlyForTheSelectorItWasTrain
         model.trainedAgainstJson
             = {{"ued", {{"id", "20112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
                {"kmd", {{"id", "30112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
-               {"umd", nlohmann::json::array()}};
+               {"umd", nlohmann::json::array()},
+               {"feature_semantics_revision",
+                hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
         if(!trainedAgainst.empty())
         {
             model.trainedAgainstJson["selector_revision"] = trainedAgainst;
@@ -803,7 +806,7 @@ TEST(TestIngestorGenericEngine, AnEvictedRecordStillDecidesBothPlanAndPrediction
         KernelIngestorStateManager<StubHandle>::DEFAULT_CATALOG_CACHE_CAPACITY,
         EngineIdentity{},
         /*winnerCacheCapacity=*/1);
-    auto& manager = *owned;
+    const auto& manager = *owned;
     const StubEngine engine(makeEngineWithKnobs({BLOCK_SIZE}), std::move(owned), resolver);
     StubHandle handle;
     const auto properties = testDeviceProperties();
@@ -1225,7 +1228,9 @@ TEST(TestIngestorGenericEngine, UnslottedGoldenDefaultSelectorRevisionIsTheUedId
             = {{"ued", {{"id", "20112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
                {"kmd", {{"id", "30112233-4455-6677-8899-aabbccddeeff"}, {"revision", "1.0"}}},
                {"umd", nlohmann::json::array()},
-               {"selector_revision", trainedAgainst}};
+               {"selector_revision", trainedAgainst},
+               {"feature_semantics_revision",
+                hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
         const StubEngine engine(makeEngineWithKnobs({BLOCK_SIZE}),
                                 makeStubStateManager(),
                                 resolver,
@@ -1273,8 +1278,10 @@ TEST(TestIngestorGenericEngine, AnEngineModelMeasuredOnOtherCodeObjectsBindsAndW
     model.score = {"tflops", true, "identity"};
     model.trainedAgainstSelectorRevision = "selector-new";
     model.trainedAgainstCodegenRevision = "codegen-old";
-    model.trainedAgainstJson
-        = {{"selector_revision", "selector-new"}, {"codegen_revision", "codegen-old"}};
+    model.trainedAgainstJson = {
+        {"selector_revision", "selector-new"},
+        {"codegen_revision", "codegen-old"},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     // Unique per run, so the once-per-process warning is this test's own under --gtest_repeat.
     static int s_run = 0;
     auto engineDescriptor = makeEngineWithKnobs({BLOCK_SIZE});
@@ -1366,7 +1373,7 @@ TEST(TestIngestorGenericEngine, MakeEngineComparesAModelToTheSetsCodegenRevision
     hipdnn_plugin_sdk::uhd::NativeScorerRegistry::registerSymbol(L1_SYMBOL, firstL1Feature);
     const ScopedTestSymbols symbols;
     ensureNoopDispatchRegistered<StubHandle>("hipdnn.kernel_ingestor.test.dispatch");
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
     const StubDeviceResolver resolver;
     auto set = makeUnslottedGoldenSet(/*withRanker=*/false);
@@ -1388,8 +1395,10 @@ TEST(TestIngestorGenericEngine, MakeEngineComparesAModelToTheSetsCodegenRevision
     model.score = {"tflops", true, "identity"};
     model.trainedAgainstSelectorRevision = engineSelectorRevision(set);
     model.trainedAgainstCodegenRevision = "codegen-old";
-    model.trainedAgainstJson = {{"selector_revision", model.trainedAgainstSelectorRevision},
-                                {"codegen_revision", "codegen-old"}};
+    model.trainedAgainstJson = {
+        {"selector_revision", model.trainedAgainstSelectorRevision},
+        {"codegen_revision", "codegen-old"},
+        {"feature_semantics_revision", hipdnn_plugin_sdk::heuristics::FEATURE_SEMANTICS_REVISION}};
     set.enginePredictionsByMetric = {{"tflops", {{"default", model}}}};
 
     StubHandle handle;
