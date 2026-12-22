@@ -386,9 +386,9 @@ namespace
         const float                beta   = 0.0f;
         const hipsparseOperation_t op     = HIPSPARSE_OPERATION_NON_TRANSPOSE;
         const hipsparseSpMVAlg_t   algs[] = {HIPSPARSE_SPMV_COO_ALG1,
-                                             HIPSPARSE_SPMV_COO_ALG2,
-                                             HIPSPARSE_SPMV_BSR_ALG1,
-                                             HIPSPARSE_SPMV_SELL_ALG1};
+                                            HIPSPARSE_SPMV_COO_ALG2,
+                                            HIPSPARSE_SPMV_BSR_ALG1,
+                                            HIPSPARSE_SPMV_SELL_ALG1};
 
         for(hipsparseSpMVAlg_t alg : algs)
         {
@@ -854,9 +854,9 @@ namespace
         size_t                     buffer_size = 0;
         const hipsparseOperation_t op          = HIPSPARSE_OPERATION_NON_TRANSPOSE;
         const hipsparseSpMVAlg_t   algs[]      = {HIPSPARSE_SPMV_COO_ALG1,
-                                                  HIPSPARSE_SPMV_COO_ALG2,
-                                                  HIPSPARSE_SPMV_BSR_ALG1,
-                                                  HIPSPARSE_SPMV_SELL_ALG1};
+                                                HIPSPARSE_SPMV_COO_ALG2,
+                                                HIPSPARSE_SPMV_BSR_ALG1,
+                                                HIPSPARSE_SPMV_SELL_ALG1};
 
         for(hipsparseSpMVAlg_t alg : algs)
         {

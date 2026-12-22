@@ -203,7 +203,7 @@ namespace hipsparse_simple_test
             reset();
         }
 
-        DeviceBuffer(const DeviceBuffer&)            = delete;
+        DeviceBuffer(const DeviceBuffer&) = delete;
         DeviceBuffer& operator=(const DeviceBuffer&) = delete;
 
         DeviceBuffer(DeviceBuffer&& other) noexcept
@@ -506,7 +506,7 @@ namespace hipsparse_simple_test
             }
         }
 
-        SmallSpMat(const SmallSpMat&)            = delete;
+        SmallSpMat(const SmallSpMat&) = delete;
         SmallSpMat& operator=(const SmallSpMat&) = delete;
 
         operator hipsparseSpMatDescr_t() const
@@ -541,7 +541,7 @@ namespace hipsparse_simple_test
             }
         }
 
-        LocalMatDescr(const LocalMatDescr&)            = delete;
+        LocalMatDescr(const LocalMatDescr&) = delete;
         LocalMatDescr& operator=(const LocalMatDescr&) = delete;
 
         operator hipsparseMatDescr_t() const
