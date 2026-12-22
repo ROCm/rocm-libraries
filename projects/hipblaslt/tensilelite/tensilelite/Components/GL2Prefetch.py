@@ -7,7 +7,7 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
     SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32, SAddI32, SBfeU32, SCmpGeU32, SCmpGtU32, \
-    SCSelectB32, SLShiftRightB64, SOrB32
+    SCSelectB32, SLShiftRightB64, SOrB32, VLShiftRightB64, VSubU32
 from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, EXEC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
@@ -130,6 +130,11 @@ def _runsPlan(axis, byPoint: Mapping) -> tuple:
     return ("runs", axis, byPoint[points[0]], steps)
 
 
+def _literal(v: int):
+    """v as an instruction literal: rocisa prints ints from 2^31 on as floats."""
+    return hex(v) if v >= (1 << 31) else v
+
+
 def emitShapeValuePlan(plan: tuple, dst, uSgpr: tuple, pairSgpr: int, comment: str) -> Module:
     """Compute plan into sgpr dst (an index or a name).
 
@@ -139,7 +144,7 @@ def emitShapeValuePlan(plan: tuple, dst, uSgpr: tuple, pairSgpr: int, comment: s
     mod = Module(f"runtime ClusterDim {comment}")
     kind = plan[0]
     if kind == "const":
-        mod.add(SMovB32(dst=sgpr(dst), src=plan[1], comment=f"{comment}, every cluster shape"))
+        mod.add(SMovB32(dst=sgpr(dst), src=_literal(plan[1]), comment=f"{comment}, every cluster shape"))
         return mod
     axis = plan[1]
     point = sgpr(pairSgpr) if axis == "key" else sgpr(uSgpr[axis])
@@ -179,10 +184,10 @@ def emitShapeValuePlan(plan: tuple, dst, uSgpr: tuple, pairSgpr: int, comment: s
         return mod
     default, steps = plan[2], plan[3]
     what = "shape key" if axis == "key" else "xy"[axis] + " extent - 1"
-    mod.add(SMovB32(dst=sgpr(dst), src=default, comment=f"{comment} below the first step of {what}"))
+    mod.add(SMovB32(dst=sgpr(dst), src=_literal(default), comment=f"{comment} below the first step of {what}"))
     for threshold, value in steps:
         mod.add(SCmpGeU32(src0=point, src1=threshold, comment=f"{what} >= {threshold}?"))
-        mod.add(SCSelectB32(dst=sgpr(dst), src0=value, src1=sgpr(dst), comment=f"{comment} = {value}"))
+        mod.add(SCSelectB32(dst=sgpr(dst), src0=_literal(value), src1=sgpr(dst), comment=f"{comment} = {value}"))
     return mod
 
 
@@ -204,17 +209,18 @@ class GL2PrefetchLoad(GL2Prefetch):
         """Prefetch geometry of every shape a runtime ClusterDim kernel can launch with.
 
         The kernel emits the most prefetch instructions any shape needs (gl2nl); a launch uses
-        the first nl of its shape. Solution validation keeps the coalesced extent independent of
-        the shape, so ncc is a constant and the rest is selected per shape in the prologue.
+        the first nl of its shape. When the coalesced extent follows the tile extent (TLU), ncc
+        varies with the shape (gl2RuntimeNcc), and the lane index is split by the launched ncc
+        with a magic number (runtimeClusterShapeValues); gl2ncc is then the largest ncc. The
+        rest is selected per shape in the prologue.
         """
         tc: str = tp["tensorChar"]
-        assert not tc.startswith("MX") and (not tp["tlu"] or tp.get("isSwizzledTDM")), \
-            f"runtime ClusterDim GL2 prefetch of {tc} needs a coalesced extent independent of the cluster shape"
+        assert not tc.startswith("MX"), f"runtime ClusterDim GL2 prefetch of {tc} has no MX scale path"
         shapes = {cd: self.geometry(writer, kernel, tp, cd) for cd in runtimeClusterShapes()}
         nccs = {g["ncc"] for g in shapes.values()}
-        assert len(nccs) == 1, f"runtime ClusterDim GL2 prefetch of {tc}: ncc varies over cluster shapes"
+        tp["gl2RuntimeNcc"] = len(nccs) > 1
         tp["gl2Shapes"] = shapes
-        tp["gl2ncc"] = nccs.pop()
+        tp["gl2ncc"] = max(nccs)
         tp["gl2nl"] = max(g["nl"] for g in shapes.values())
         tp["gl2nlMin"] = min(g["nl"] for g in shapes.values())
 
@@ -303,9 +309,8 @@ class GL2PrefetchLoad(GL2Prefetch):
         else:
             g = tp["gl2Shapes"][tuple(clusterDim)]
             numCooperativeWGs = clusterDim[0] * clusterDim[1]
-            tileWGs: int = clusterDim[tp["idx"]]
             nc, nl = g["nc"], g["nl"]
-            ncPerInst = tileWGs * ceil(nc // tileWGs / nl)
+            ncPerInst = GL2PrefetchLoad.runtimeStep(tp, clusterDim)
             padding = [0 if kernel["PrefetchGL2PadGuard"] else 1] * (tp["gl2nl"] - nl)
         return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)] + padding
 
@@ -504,14 +509,48 @@ class GL2PrefetchLoad(GL2Prefetch):
         shapes = tp["gl2Shapes"]
         values = {"last": {cd: g["nc"] - 1 for cd, g in shapes.items()}}
         if tp["gl2nl"] > 1:
-            tileExtent = lambda cd: cd[tp["idx"]]
-            assert all(g["nc"] % tileExtent(cd) == 0 for cd, g in shapes.items())
-            values["tileStep"] = {cd: ceil(g["nc"] // tileExtent(cd) / g["nl"]) for cd, g in shapes.items()}
+            if GL2PrefetchLoad.runtimeTileStep(tp):
+                values["tileStep"] = {cd: ceil(g["nc"] // cd[tp["idx"]] / g["nl"]) for cd, g in shapes.items()}
+            else:
+                values["step"] = {cd: ceil(g["nc"] / g["nl"]) for cd, g in shapes.items()}
         if any(g["shiftBits"] for g in shapes.values()):
             values["shiftBits"] = {cd: g["shiftBits"] for cd, g in shapes.items()}
         if GL2PrefetchLoad.runtimeSlotGuard(kernel, tp):
             values["slots"] = {cd: g["nl"] for cd, g in shapes.items()}
+        if tp["gl2RuntimeNcc"]:
+            values["ncc"] = {cd: g["ncc"] for cd, g in shapes.items()}
+            values["nccMagic"] = {cd: GL2PrefetchLoad.nccMagic(g["ncc"], g["nc"]) for cd, g in shapes.items()}
         return values
+
+    NCC_MAGIC_SHIFT = 31
+
+    @staticmethod
+    def nccMagic(ncc: int, nc: int) -> int:
+        """m with (idx * m) >> 31 == idx // ncc for every chunk index idx < nc.
+
+        m = ceil(2^31 / ncc) overshoots 2^31 / ncc by e / ncc with e = m * ncc - 2^31 < ncc; the
+        quotient stays exact while idx * e < 2^31. 31 rather than 32 bits keeps m = 2^31 for
+        ncc = 1 in a register.
+        """
+        s = GL2PrefetchLoad.NCC_MAGIC_SHIFT
+        m = -(-(1 << s) // ncc)
+        assert (nc - 1) * (m * ncc - (1 << s)) < (1 << s), f"ncc magic inexact: ncc {ncc}, nc {nc}"
+        return m
+
+    @staticmethod
+    def runtimeTileStep(tp: Mapping) -> bool:
+        """True if every shape's block splits evenly over its tile extent, so the instructions
+        of a runtime ClusterDim kernel step by tileStep * tileWGs; else by ceil(nc / nl)."""
+        return all(g["nc"] % cd[tp["idx"]] == 0 for cd, g in tp["gl2Shapes"].items())
+
+    @staticmethod
+    def runtimeStep(tp: Mapping, clusterDim) -> int:
+        """Chunks between consecutive instructions of a runtime ClusterDim kernel at clusterDim."""
+        g = tp["gl2Shapes"][tuple(clusterDim)]
+        if GL2PrefetchLoad.runtimeTileStep(tp):
+            tileWGs: int = clusterDim[tp["idx"]]
+            return tileWGs * ceil(g["nc"] // tileWGs / g["nl"])
+        return ceil(g["nc"] / g["nl"])
 
     @staticmethod
     def runtimeSlotGuard(kernel: Mapping, tp: Mapping) -> bool:
@@ -526,9 +565,12 @@ class GL2PrefetchLoad(GL2Prefetch):
         The static path's arithmetic with the shape read from TTMP6, except that instructions
         step by tileWGs * ceil(nc / tileWGs / nl) instead of ceil(nc / nl). nl depends only on
         the share extent, so the second factor is a one-axis value; the step is at most
-        tileWGs - 1 chunks longer and still fits in the cluster's threads. At GSU 1 the workgroup's
+        tileWGs - 1 chunks longer and still fits in the cluster's threads. A block that does not
+        split evenly over the tile extent (TLU with MT * bpe not a multiple of the chunk size)
+        steps by ceil(nc / nl) as is (runtimeTileStep). At GSU 1 the workgroup's
         position in TTMP6 is WorkGroup{0,1} % ClusterDim (ClusterAIDRemap keeps it). Leaves
-        the cluster-local tile index in tmpSgprRes + 3, as the static path does.
+        the cluster-local tile index in tmpSgprRes + 3, as the static path does, and under
+        gl2RuntimeNcc the launched ncc and its magic number in tmpSgprRes + 4 and + 5.
         """
         mod = Module("gl2 prefetch runtime ClusterDim slot index")
         tc: str = tp["tensorChar"]
@@ -566,10 +608,13 @@ class GL2PrefetchLoad(GL2Prefetch):
                 mod.add(VLShiftRightB32(vgpr(vgprAddrName0), sgpr(t2), vgpr(vgprAddrName0), \
                     comment="shift inactive index"))
             if nl > 1:
-                mod.add(emit("tileStep", t0))
-                mod.add(SAddU32(dst=sgpr(t1), src0=sgpr(u[tIdx]), src1=1, comment="tileWGs"))
-                mod.add(SMulI32(dst=sgpr(t0), src0=sgpr(t0), src1=sgpr(t1), \
-                    comment="inst step = tileWGs * ceil(chunks per tile / insts)"))
+                if "tileStep" in plans:
+                    mod.add(emit("tileStep", t0))
+                    mod.add(SAddU32(dst=sgpr(t1), src0=sgpr(u[tIdx]), src1=1, comment="tileWGs"))
+                    mod.add(SMulI32(dst=sgpr(t0), src0=sgpr(t0), src1=sgpr(t1), \
+                        comment="inst step = tileWGs * ceil(chunks per tile / insts)"))
+                else:
+                    mod.add(emit("step", t0))
                 for i in range(1, nl):
                     mod.add(VAddU32(vgpr(f"{vgprAddrBaseName}_{i}"), vgpr(f"{vgprAddrBaseName}_{i-1}"), \
                         sgpr(t0), comment="inst index"))
@@ -580,6 +625,9 @@ class GL2PrefetchLoad(GL2Prefetch):
                 mod.add(VCndMaskB32(addr, addr, sgpr(t1), VCC()))
             if "slots" in plans:
                 mod.add(emit("slots", f"GL2PrefetchSlots{tc}"))
+            if "ncc" in plans:
+                mod.add(emit("ncc", tmpSgprRes.idx + 4))
+                mod.add(emit("nccMagic", tmpSgprRes.idx + 5))
         return mod
 
     def calculateStartAddr(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping, \
@@ -618,6 +666,7 @@ class GL2PrefetchLoad(GL2Prefetch):
         numTileWGs: int = kernel["ClusterDim"][tIdx]
         numShareWGs: int = kernel["ClusterDim"][1 - tIdx]
         ncc: int = tp["gl2ncc"]
+        runtimeNcc: bool = runtimeCD and tp["gl2RuntimeNcc"]
         nl: int = tp["gl2nl"]
         if not runtimeCD:
             numCooperativeThreads: int = numTileWGs * numShareWGs * numThreads
@@ -626,7 +675,8 @@ class GL2PrefetchLoad(GL2Prefetch):
             inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
         assert not (runtimeCD and isMX), "runtime ClusterDim GL2 prefetch has no MX scale path"
         useSAddr: bool = self.useSAddr(kernel)
-        numTmpSgpr = 4
+        # + the launched ncc and its magic number (runtimeClusterSlotIdx)
+        numTmpSgpr = 6 if runtimeNcc else 4
         # TailFolding's K-index clamp: an MX scale keeps its perp stride in idx2, so its clamp limit goes to idx3
         # (the cluster-local tile index, recomputed for the MT offset after the address loop) and its scratch to
         # idx0 (the MT offset, also rebuilt there)
@@ -790,8 +840,20 @@ class GL2PrefetchLoad(GL2Prefetch):
                 vgprAddrNameHi = vgprAddrName + "+1"
                 if ncc > 1:
                     mod.add(VMovB32(vgpr(tmpVgprCoalIdx), vgpr(vgprAddrName)))
-                    mod.add(vectorStaticDivideAndRemainder(vgprAddrName, tmpVgprCoalIdx, tmpVgprCoalIdx, \
-                        ncc, ContinuousRegister(tmpVgprIdx, 2), comment="coal/perp index calc"))
+                    if runtimeNcc:
+                        nccSgpr, magicSgpr = sgpr(tmpSgprRes.idx + 4), sgpr(tmpSgprRes.idx + 5)
+                        mod.add(VMulHIU32(vgpr(tmpVgprIdx + 1), vgpr(vgprAddrName), magicSgpr, \
+                            comment="idx * launched ncc magic"))
+                        mod.add(VMulLOU32(vgpr(tmpVgprIdx), vgpr(vgprAddrName), magicSgpr))
+                        mod.add(VLShiftRightB64(dst=vgpr(tmpVgprIdx, 2), shiftHex=self.NCC_MAGIC_SHIFT, \
+                            src=vgpr(tmpVgprIdx, 2), comment="perp = idx / launched ncc"))
+                        mod.add(VMovB32(vgpr(vgprAddrName), vgpr(tmpVgprIdx)))
+                        mod.add(VMulLOU32(vgpr(tmpVgprIdx), vgpr(vgprAddrName), nccSgpr, comment="perp * ncc"))
+                        mod.add(VSubU32(vgpr(tmpVgprCoalIdx), vgpr(tmpVgprCoalIdx), vgpr(tmpVgprIdx), \
+                            comment="coal = idx % launched ncc"))
+                    else:
+                        mod.add(vectorStaticDivideAndRemainder(vgprAddrName, tmpVgprCoalIdx, tmpVgprCoalIdx, \
+                            ncc, ContinuousRegister(tmpVgprIdx, 2), comment="coal/perp index calc"))
                     # Swizzled addresses are built directly in bytes (no trailing bpe scale).
                     coalScale = globalPrefetchSize if isSwizzledTDM else round(globalPrefetchSize / bpe)
                     mod.add(VMulLOU32(vgpr(tmpVgprCoalIdx), vgpr(tmpVgprCoalIdx), coalScale, \

@@ -657,8 +657,8 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
 
   GL2 prefetch takes each workgroup's place in the cluster from TTMP6, which
   matches WorkGroup0/1 only at GSU 1 and without a space-filling walk. Its
-  runtime address math covers operands whose coalesced extent does not depend on
-  the cluster shape: K-contiguous A/B/metadata and swizzled-TDM A/B.
+  runtime address math covers A/B (K-contiguous, TLU, swizzled TDM) and
+  K-contiguous metadata.
   """
   if not isRuntimeClusterDim(state["ClusterDim"]):
     return True
@@ -672,12 +672,9 @@ def _validateRuntimeClusterDim(state, printRejectionReason, isaInfoMap):
       (pt["FusedA2A"] == "Disabled", "FusedA2A=Disabled"),
   ]
   if state["PrefetchGL2"] > 0:
-    swizzledTDM = lambda tc, bit: bool(pt["SwizzleTensor%s" % tc] and state["TDMInst"] & bit)
     constraints += [
         (state["GlobalSplitU"] == 1, "GlobalSplitU=1 with PrefetchGL2"),
         (not state["SpaceFillingAlgo"], "SpaceFillingAlgo=[] with PrefetchGL2"),
-        (not pt["TLUA"] or swizzledTDM("A", 0x01), "TLUA=False or a swizzled-TDM A with PrefetchGL2"),
-        (not pt["TLUB"] or swizzledTDM("B", 0x02), "TLUB=False or a swizzled-TDM B with PrefetchGL2"),
         (not (pt["MXBlockA"] or pt["MXBlockB"]), "no MX scales with PrefetchGL2"),
         (not (pt["Sparse"] and pt.get("TLUMetadata", False)), "TLUMetadata=False with Sparse and PrefetchGL2"),
     ]

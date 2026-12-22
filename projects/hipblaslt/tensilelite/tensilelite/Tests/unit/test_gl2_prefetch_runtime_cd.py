@@ -64,6 +64,12 @@ CONFIGS = [
               depth_u=256, num_threads=64, gsu=1),
     GL2Config("rt_a_sparse_ntlu_meta", [_A(False, 256), _B(False, 256), _M("A", False, 256)],
               depth_u=256, sparse=1, depth_u_metadata=64, gsu=1),
+    # TLU: ncc follows the tile extent, so the lane index is split row-inner. MT * bpe a
+    # multiple of the chunk (tileStep), and not (A 320 / B 128 bytes per tile row: ceil(nc / nl))
+    GL2Config("rt_ab_tlu", [_A(True, 128, bpe=2), _B(True, 384, bpe=2)], depth_u=128, num_threads=128, gsu=1),
+    GL2Config("rt_ab_tlu_npot", [_A(True, 160, bpe=2), _B(True, 64, bpe=2)], depth_u=128, num_threads=128, gsu=1),
+    GL2Config("rt_ab_tlu_edge", [_A(True, 160, bpe=2), _B(True, 384, bpe=2)], depth_u=128, num_threads=128, gsu=1,
+              size_i=200, size_j=130),
 ]
 
 

@@ -1653,6 +1653,8 @@ def _cover_kwa_gl2_hooks(cfg):
     sw.states.mxsa = SimpleNamespace(numSgprGlobalReadIncs=0)
     sw.states.mxsb = SimpleNamespace(numSgprGlobalReadIncs=0)
     sw.states.m = SimpleNamespace(numSgprGlobalReadIncs=0)
+    for obj in (sw.states.a, sw.states.b, sw.states.mxsa, sw.states.mxsb, sw.states.m):
+        obj.gl2SlotGuard = False
     for name in ("defineSgpr", "defineSgprIdx", "defineVariableSgprs",
                  "setSgprToInUseState", "setSgprToFreeState"):
         setattr(sw, name, types.MethodType(getattr(KWA, name), sw))
