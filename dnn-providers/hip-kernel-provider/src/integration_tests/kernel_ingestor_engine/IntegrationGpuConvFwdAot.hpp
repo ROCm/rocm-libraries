@@ -490,36 +490,53 @@ protected:
     /// OperandsMatchCpuReference: NCHW operands (W as KCYX) run through NHWC copies in the
     /// workspace. On the parameter's graph, every operand NCHW and each alone
     /// (nchwOperandCases), served by the unbenchmarked plan's instance and checked against
-    /// the reference.
+    /// the reference. A plan that selects a native NCHW instance (which reads the operands
+    /// as they are) is checked as it is, and the case is then rerun pinned to a copying
+    /// family (copyFamilyKnob), whose plan must copy and so needs a workspace.
     void nchwOperandsMatchCpuReference()
     {
         const auto& variant = GetParam();
         unsigned int seed = 79;
+        // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or NHWC,
+        // so the plan copies nothing for it.
+        const auto& p = variant.problem;
+        const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
+        const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
         for(const auto& nchw : nchwOperandCases())
         {
             SCOPED_TRACE(nchwLabel(nchw));
-            const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
-            const ScopedPluginLogCapture capture(this);
-            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-            // A depthwise W (one channel per group) or a 1x1 one is the same bytes NCHW or
-            // NHWC, so the plan copies nothing for it.
-            const auto& p = variant.problem;
-            const auto ho = (p.hi + 2 * p.padH - p.dilationH * (p.y - 1) - 1) / p.strideH + 1;
-            const auto wo = (p.wi + 2 * p.padW - p.dilationW * (p.x - 1) - 1) / p.strideW + 1;
-            if(nchwNeedsTranspose(
-                   {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
-                   nchw))
+            const bool copies = nchwNeedsTranspose(
+                {{{p.n, p.c, p.hi, p.wi}, {p.k, p.c / p.groups, p.y, p.x}, {p.n, p.k, ho, wo}}},
+                nchw);
+            bool native = false;
             {
-                // A native NCHW instance (gfx942 catalog) reads the operands as they
-                // are and needs no workspace; any other plan copies them.
-                if(!selectedNativeNchw(capture.recorder(), variant.dtype))
+                const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
+                const ScopedPluginLogCapture capture(this);
+                ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
+                native = selectedNativeNchw(capture.recorder(), variant.dtype);
+                if(copies && !native)
                 {
                     EXPECT_GT(_workspaceSize, 0)
                         << nativeNchwHint(capture.recorder(), variant.dtype)
                         << capture.recorder().getRecordedLogsAsString();
                 }
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
             }
-            ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+            if(native)
+            {
+                SCOPED_TRACE("pinned to a copying family");
+                const auto graph = buildGraph(variant.dtype, variant.problem, nchw);
+                const ScopedPluginLogCapture capture(this);
+                ASSERT_NO_FATAL_FAILURE(
+                    buildAndCompile(*graph, {copyFamilyKnob(variant), disableBenchmarkingKnob()}));
+                ASSERT_FALSE(selectedNativeNchw(capture.recorder(), variant.dtype))
+                    << capture.recorder().getRecordedLogsAsString();
+                if(copies)
+                {
+                    EXPECT_GT(_workspaceSize, 0) << capture.recorder().getRecordedLogsAsString();
+                }
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
+            }
         }
     }
 
@@ -530,13 +547,26 @@ protected:
     void nchwOperandsRefuseAMissingMisalignedOrOverlappingWorkspace()
     {
         const auto& variant = GetParam();
+        std::vector<KnobSetting> knobs{disableBenchmarkingKnob()};
+        {
+            // A native NCHW instance reads the operands as they are and copies none: the
+            // unbenchmarked plan, if it selects one, must serve the graph as it is. The
+            // workspace checks below then pin a copying family.
+            const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
+            const ScopedPluginLogCapture capture(this);
+            ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+            if(selectedNativeNchw(capture.recorder(), variant.dtype))
+            {
+                SCOPED_TRACE("native NCHW instance " + selectedKernel(capture.recorder()));
+                ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, 83));
+                knobs.push_back(copyFamilyKnob(variant));
+            }
+        }
         const auto graph = buildGraph(variant.dtype, variant.problem, {true, true, true});
         const ScopedPluginLogCapture capture(this);
-        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-        if(selectedNativeNchw(capture.recorder(), variant.dtype))
-        {
-            GTEST_SKIP() << "a native NCHW instance serves this plan: no operand copies";
-        }
+        ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
+        ASSERT_FALSE(selectedNativeNchw(capture.recorder(), variant.dtype))
+            << capture.recorder().getRecordedLogsAsString();
         ASSERT_GT(_workspaceSize, 0) << nativeNchwHint(capture.recorder(), variant.dtype);
         auto [serialized, serializationError] = graph->to_binary();
         ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
@@ -577,6 +607,15 @@ protected:
         return shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype)
                    .count(selectedKernel(recorder))
                != 0;
+    }
+
+    /// A kernel_family pin that keeps @p variant's graph off the native NCHW instances (their
+    /// own family): implicit GEMM, or direct where no implicit-GEMM instance serves it. Its
+    /// plan reads NCHW operands through NHWC copies.
+    static KnobSetting copyFamilyKnob(const Variant& variant)
+    {
+        return kernelFamilyKnob(variant.implicitArms > 0 ? IMPLICIT_GEMM_FAMILY
+                                                         : DIRECT_DEPTHWISE_FAMILY);
     }
 
     /// Why selectedNativeNchw said no, for a workspace check that then fails: a selected
