@@ -43,6 +43,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWgradAotTail.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradNumericsRefusal.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
 
@@ -527,17 +528,15 @@ conv_nchw::Staging
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
     // dW at its native 16-bit width, the graph tensor's own size.
-    const auto bytes = wgrad::tensorBytes(p, g, 2);
-    return conv_nchw::stage(
-        plan.workspaceBytes(),
-        {conv_nchw::Operand{nativeDy ? conv_nchw::Layout::NHWC : matched.layouts[0],
-                            true,
-                            p.n,
-                            p.k,
-                            g.ho * g.wo,
-                            bytes[0]},
-         conv_nchw::Operand{matched.layouts[1], true, p.n, p.c, p.hi * p.wi, bytes[1]},
-         conv_nchw::Operand{matched.layouts[2], false, p.k, g.cpg, p.y * p.x, bytes[2]}});
+    auto layouts = matched.layouts;
+    if(nativeDy)
+    {
+        layouts[0] = conv_nchw::Layout::NHWC;
+    }
+    return conv_nchw::stageWgrad(plan.workspaceBytes(),
+                                 layouts,
+                                 {p.n, p.c, p.k, g.cpg, g.ho * g.wo, p.hi * p.wi, p.y * p.x},
+                                 wgrad::tensorBytes(p, g, 2));
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -624,6 +623,18 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     if(!conv_nchw::stagingVariants(ENGINE_NAME, archiveOf(kernel), staging))
     {
         return std::nullopt;
+    }
+    // A ws-store plan whose reduce runs as dW's NCHW tail: the tail folds exactly the
+    // plan->wsStoreSlabs slabs Stage 1 wrote whole, so the workspace needs no zero fill.
+    // Decided here, with the staging, so the matcher's plan and prepare()'s agree.
+    if(wgrad::wsStoreFoldTail(*plan,
+                              staging,
+                              reduceWsReplicas,
+                              prepared.instance->dtype,
+                              ENGINE_NAME,
+                              archiveOf(kernel)))
+    {
+        plan->zeroWs = false;
     }
     return StagedPlan{std::move(*plan), std::move(staging), taps, reduceWsReplicas};
 }
@@ -937,54 +948,40 @@ public:
         // A plan that ends in the reduce helper on a staged dW: its fold of the workspace's
         // replicas, the cast and dW's transpose as one launch. A ws-store plan's Stage 1 writes
         // exactly plan->wsStoreSlabs slabs per group whole, so its tail folds only those (slab
-        // stride and group stride unchanged) and the workspace needs no zero fill.
+        // stride and group stride unchanged); aotKernelPlan already dropped its zero fill.
+        // (The steps were moved out of the plan above; the tail reads the prepared ones.)
         std::optional<conv_nchw::PreparedTail> tail;
-        if(!steps.empty() && steps.back().step.kernel == wgrad::PlanKernel::HELPER_REDUCE
-           && steps.back().step.abi == wgrad::Abi::WGRAD_REDUCE
-           && steps.back().step.values.size() == 5 && reduceWsReplicas > 0)
+        wgrad::Plan tailPlan{};
+        tailPlan.wsStoreSlabs = plan->wsStoreSlabs;
+        if(!steps.empty())
         {
-            const auto& values = steps.back().step.values;
-            const int64_t wgM = values[0];
-            const int64_t wgN = values[1];
-            const int64_t groups = values[4];
-            const auto* dwStaged = staged->staging.find(2);
-            if(dwStaged != nullptr && !dwStaged->input && wgM > 0 && groups > 0
-               && dwStaged->transpose.batch == wgM * groups
-               && dwStaged->transpose.rows * dwStaged->transpose.cols == wgN)
-            {
-                const int64_t slabs
-                    = plan->wsStoreSlabs > 0 ? plan->wsStoreSlabs : reduceWsReplicas;
-                tail = conv_nchw::prepareTail(_loader,
-                                              context,
-                                              ENGINE_NAME,
-                                              archiveOf(kernel),
-                                              staged->staging,
-                                              {slabs,
-                                               wgM * wgN,
-                                               wgM,
-                                               reduceWsReplicas * wgM * wgN,
-                                               wgN,
-                                               prepared.instance->dtype == "bf16"});
-            }
+            tailPlan.steps = {steps.back().step};
         }
-        const bool wsStoreTail = tail.has_value() && plan->wsStoreSlabs > 0;
-        if(wsStoreTail)
+        if(const auto source = wgrad::reduceTailSource(
+               tailPlan, staged->staging, reduceWsReplicas, prepared.instance->dtype))
         {
-            plan->zeroWs = false;
+            tail = conv_nchw::prepareTail(
+                _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, *source);
+        }
+        // A ws-store plan that launches fewer slabs than the workspace holds and has no tail
+        // (wgrad::wsStoreFoldTail refused it, or the tail kernel left the registry since
+        // matching): the plain reduce folds every slab, so the unwritten ones must read zero.
+        if(!tail && plan->wsStoreSlabs > 0 && plan->wsStoreSlabs < reduceWsReplicas)
+        {
+            plan->zeroWs = true;
         }
         // The input transposes and the zero fill (dW, or the workspace a two-stage or fp32
         // instance adds into) as one launch.
-        int64_t zeroBytes = plan->zeroDw ? bytes[2] : 0;
-        if(plan->zeroWs && !steps.empty())
+        std::optional<int64_t> wsBytes;
+        for(const auto& entry : plan->workspaces)
         {
-            for(const auto& entry : plan->workspaces)
+            if(entry.name == wgrad::Buffer::WS)
             {
-                if(entry.name == wgrad::Buffer::WS)
-                {
-                    zeroBytes = entry.bytes;
-                }
+                wsBytes = entry.bytes;
             }
         }
+        const auto zeroBytes = conv_nchw::wgradZeroBytes(
+            plan->zeroDw, bytes[2], plan->zeroWs && !steps.empty(), wsBytes);
         auto prep = conv_nchw::preparePrep(
             _loader, context, ENGINE_NAME, archiveOf(kernel), staged->staging, zeroBytes, {});
         auto wgradPrepared = std::make_unique<PreparedConvWgrad>(matched->binding,

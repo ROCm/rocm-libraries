@@ -20,7 +20,8 @@ identities are valid for that flavor only). Edit it with
 reads that list, adds the helper each instance launches (the fold of a folded direct
 family, the Stage 2 reduce of a two-stage or cast-through-workspace instance) and writes
 `configs/gfx950_conv_wgrad_aot_{fp16,bf16}.instances.json`. The KDPs are generated from
-those lists by `make_conv_wgrad_aot_config.py` (see its docstring for the flow). The
+those lists by `make_conv_wgrad_aot_config.py` (see its docstring for the flow) and live
+in the bundle's DVC output `artifacts/` (`dvc add artifacts` after regenerating them). The
 shipped KDPs are not 1:1 with the registered list, by design: rocKE's
 `PROVIDER_HELD_DIRECT_VARIANTS` (`direct_wgrad_dw_cols` and the fold helper only it
 needs) is kept out of the KDPs until a ranker trained on a shape it serves codes it, while

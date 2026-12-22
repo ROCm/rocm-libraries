@@ -455,6 +455,22 @@ def wgrad_ws_replicas(ws_replicas: int) -> int:
     return ws_replicas or _DEFAULT_WS_REPLICAS
 
 
+#: Largest split-K degree a ws-store two-stage binary launches at (one scratch
+#: slab per K-slice), itself capped at the ``ws_replicas`` slabs the binary was
+#: built with. The provider's C++ mirror is ``WS_STORE_MAX_SPLIT``
+#: (``ConvWgradAotGeometry.hpp``).
+WS_STORE_MAX_SPLIT = 16
+
+
+def wgrad_ws_store_split_k(degree: int, ws_replicas: int) -> int:
+    """The split-K degree a ws-store (:attr:`WgradConvSpec.ws_store`) binary of
+    recorded ``ws_replicas`` runs at when the resolver picks ``degree``: slice
+    ``s`` plain-stores into slab ``s``, so ``ks_count`` may not exceed the
+    slabs (two slices on one slab would race) nor :data:`WS_STORE_MAX_SPLIT`.
+    The C++ mirror is ``wsStoreSplitK``."""
+    return min(degree, WS_STORE_MAX_SPLIT, wgrad_ws_replicas(ws_replicas))
+
+
 def wgrad_launch_grid(
     gx: int, gy: int, groups: int, group_merge: int, split_k: int
 ) -> tuple[int, int, int]:
@@ -656,6 +672,8 @@ class WgradConvSpec:
     # buffer (ws_ptr) instead of 16-bit-atomic-adding into dW.  The caller
     # must zero the scratch first and launch a Stage 2 cast kernel
     # (conv_wgrad_workspace_reduce) afterwards on the same stream.
+    # (``ws_store`` instead stores per split: no zero fill when the fold reads
+    # only the slabs written.)
     # Scratch size: groups * ws_replicas * wg_M * wg_N * 4 bytes (always f32) --
     # ``ws_replicas`` copies of the per-group dW slab, with no split_k factor
     # since the slices accumulate on top of each other within those copies.
@@ -926,6 +944,11 @@ class WgradConvSpec:
             self.two_stage and self.split_k != 1 and self.ws_replicas > 1
         ):
             raise ValueError("ws_store=True requires the two-stage split-K path")
+        if self.ws_store and self.split_k > self.ws_replicas:
+            raise ValueError(
+                f"ws_store=True needs split_k <= ws_replicas (slice s stores into "
+                f"slab s); got split_k={self.split_k}, ws_replicas={self.ws_replicas}"
+            )
         if self.ws_store and self.streamk != "off":
             raise ValueError(
                 "ws_store=True is a classic split-K epilogue (streamk='off')"
@@ -2536,7 +2559,10 @@ def build_implicit_gemm_conv_wgrad(
             # A two-stage spec is a split-K kernel: degree 1 would not validate.
             allow_unsplit=not spec.two_stage,
         )
-        spec = dc_replace(spec, split_k=resolved.split_k)
+        degree = resolved.split_k
+        if spec.ws_store:
+            degree = wgrad_ws_store_split_k(degree, spec.ws_replicas)
+        spec = dc_replace(spec, split_k=degree)
 
     spec.validate()
     ok, why = is_valid_wgrad_spec(spec, arch=arch)
@@ -4620,9 +4646,11 @@ def _emit_wgrad_workspace_store_epilogue(
 
         ws_ptr + group * wg_M * wg_N + c_m * wg_N + c_n
 
-    The scratch has **one slab per conv group**, not one per K-slice: every
-    slice atomic-adds on top of the same slab, so the reduction over ``split_k``
-    is done by the hardware and Stage 2 is a pure dtype cast.
+    The scratch has ``ws_replicas`` slabs per conv group (not one per K-slice):
+    every slice atomic-adds on top of slab ``z % R``, so the reduction over
+    ``split_k`` is done by the hardware and Stage 2 folds the ``R`` slabs.
+    (``ws_store`` specs take :func:`_emit_wgrad_workspace_store_epilogue`'s
+    plain-store branch instead: slice ``s`` stores into slab ``s``.)
 
     This exists because the 16-bit packed atomic that writes ``dW`` directly
     needs an even ``wg_N`` (its ``<2 x dtype>`` pair straddles two dW columns),
@@ -4633,7 +4661,8 @@ def _emit_wgrad_workspace_store_epilogue(
     the 16-bit atomic rounds every partial.
 
     **The caller must zero the scratch before every launch.** These are adds,
-    not stores, so stale content is added to the result.
+    not stores, so stale content is added to the result. (Not with
+    ``ws_store``: each slice overwrites its own slab.)
 
     Out-of-bounds elements are guarded by ``scf_if`` -- an atomic to a sentinel
     offset would compute a real address and fault on AMD GPUs.

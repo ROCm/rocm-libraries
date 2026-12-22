@@ -36,6 +36,10 @@ written by ``tools/enumerate_conv_wgrad_aot_instances.py``::
     python generate.py --config "$WORK"/wgrad_aot.yaml --output-dir "$GENERATED" --force
     python tools/make_conv_wgrad_aot_config.py --stabilize-ids "$GENERATED"/<...>/*.kdp.json
 
+The stabilized KDPs go into the bundle's DVC output ``artifacts/`` (not beside its
+small descriptors); run ``dvc add artifacts`` in the bundle and push it (see
+``descriptors/README.md``).
+
 The catalog is split into packs (:data:`SHARDINGS`): by default one per dtype and
 implicit-GEMM pipeline, plus one per dtype for the direct and helper kernels.
 """

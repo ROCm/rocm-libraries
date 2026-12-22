@@ -481,7 +481,7 @@ struct NchwStage
     std::vector<V> x_rem, x_grp, w_red_in;
     /* W source form (stage_w / stage_w_rows / stage_w_runs); w_dsts holds,
      * per W unit of the w_kcyx forms, the LDS slots it commits to. */
-    int w_mode = kWFrag;
+    WMode w_mode = kWFrag;
     std::vector<std::vector<V>> w_dsts;
     std::vector<V> w_row_step;
 
@@ -867,7 +867,7 @@ struct NchwStage
                 }
             }
             break;
-        default:
+        case kWRunsCm:
             for(size_t ui = 0; ui < w_offs.size(); ++ui)
             {
                 for(int c = 0; c < g.frag; ++c)
@@ -918,7 +918,7 @@ struct NchwStage
             }
             return rocke_dconv_buf_load_vN(b, bf16, w_rsrc, a, c0, g.frag / 2);
         }
-        default:
+        case kWRunsCm:
         {
             V a = e.add(ld.off, cw);
             if(ld.i)
@@ -929,6 +929,7 @@ struct NchwStage
                         : rocke_b_buffer_load_f16(b, w_rsrc, a, c0);
         }
         }
+        return nullptr; /* unreachable: the switch covers every WMode */
     }
 
     /* commit_w: store one chunk's W loads to LDS (w_meta_first: the slots of

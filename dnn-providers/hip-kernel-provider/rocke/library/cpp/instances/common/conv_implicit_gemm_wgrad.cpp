@@ -1033,6 +1033,17 @@ bool rocke_implicit_gemm_conv_wgrad_is_valid_spec(const rocke_implicit_gemm_conv
             snprintf(reason, reason_cap, "ws_store=True requires the two-stage split-K path");
         return false;
     }
+    if(s->ws_store && sk > s->ws_replicas)
+    {
+        if(reason && reason_cap)
+            snprintf(reason,
+                     reason_cap,
+                     "ws_store=True needs split_k <= ws_replicas (slice s stores into slab s); "
+                     "got split_k=%d, ws_replicas=%d",
+                     sk,
+                     s->ws_replicas);
+        return false;
+    }
     if(s->ws_store && wgrad_streamk_on(s))
     {
         if(reason && reason_cap)

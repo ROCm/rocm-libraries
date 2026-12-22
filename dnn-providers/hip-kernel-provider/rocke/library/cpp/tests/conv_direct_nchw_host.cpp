@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <stddef.h>
+
 #include "rocke/abi.h"
 #include "rocke/instance_conv_direct_nchw_dgrad.h"
 #include "rocke/instance_conv_direct_nchw_dw.h"
@@ -45,6 +47,17 @@ static_assert(sizeof(rocke_direct_nchw_dw_fwd_spec_t) == 104
               "a native-NCHW depthwise spec changed size: bump ROCKE_ABI_VERSION");
 static_assert(sizeof(rocke_direct_nchw_patch_spec_t) == 104 && ROCKE_ABI_VERSION >= 22,
               "rocke_direct_nchw_patch_spec_t changed size: bump ROCKE_ABI_VERSION");
+/* v35 appended w_kcyx / dot2 / mfma into tail padding, which sizeof cannot see. */
+static_assert(offsetof(rocke_direct_nchw_fwd_spec_t, w_kcyx) == 178
+                  && offsetof(rocke_direct_nchw_dgrad_spec_t, w_kcyx) == 121
+                  && ROCKE_ABI_VERSION >= 35,
+              "a native-NCHW spec moved w_kcyx: bump ROCKE_ABI_VERSION");
+static_assert(offsetof(rocke_direct_nchw_dw_fwd_spec_t, dot2) == 100
+                  && offsetof(rocke_direct_nchw_dw_fwd_spec_t, mfma) == 101
+                  && offsetof(rocke_direct_nchw_dw_dgrad_spec_t, dot2) == 100
+                  && offsetof(rocke_direct_nchw_dw_dgrad_spec_t, mfma) == 101
+                  && ROCKE_ABI_VERSION >= 35,
+              "a native-NCHW depthwise spec moved dot2 / mfma: bump ROCKE_ABI_VERSION");
 #endif
 
 static int g_failures = 0;
@@ -883,6 +896,76 @@ static void test_validators(void)
                      rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
                      why,
                      "vec / stride must be a multiple of 4 (whole 16-byte LDS reads)");
+    }
+    { /* dw_fwd: dot2, tile_w 12: the origin advances by 12 columns */
+        rocke_direct_nchw_dw_fwd_spec_t s = rocke_direct_nchw_dw_fwd_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 16;
+        s.tile_w = 12;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_fwd",
+                     rocke_direct_nchw_dw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "dot2: the tile origin must advance by 8 columns");
+    }
+    { /* dw_dgrad: dot2, tile_w 12: the origin advances by 12 columns */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 16;
+        s.tile_w = 12;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "dot2: the tile origin must advance by 8 columns");
+    }
+    { /* dw_dgrad: dot2, stride 2: a thread column step of 2 */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 2);
+        s.tile_h = 8;
+        s.tile_w = 16;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     "dot2: thread column step must be a multiple of 4");
+    }
+    { /* dw_dgrad: dot2 */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 8;
+        s.tile_w = 8;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.dot2 = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
+    }
+    { /* dw_dgrad: mfma */
+        rocke_direct_nchw_dw_dgrad_spec_t s = rocke_direct_nchw_dw_dgrad_spec_default();
+        set_problem(&s.problem, 1, 56, 56, 8, 1, 1, 3, 3, 1, 1);
+        s.tile_h = 16;
+        s.tile_w = 16;
+        s.rows = 1;
+        s.vec = 4;
+        s.planes = 4;
+        s.mfma = true;
+        check_reason("dw_dgrad",
+                     rocke_direct_nchw_dw_dgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                     why,
+                     NULL);
     }
     { /* dw_wgrad: groups=64, cpg=1, kpg=1, target_blocks=0 */
         rocke_direct_nchw_dw_wgrad_spec_t s = rocke_direct_nchw_dw_wgrad_spec_default();

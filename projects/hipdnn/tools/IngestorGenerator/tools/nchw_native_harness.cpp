@@ -196,6 +196,11 @@ int main()
         std::string dtype;
         values >> p.n >> p.c >> p.k >> p.h >> p.w >> p.kh >> p.kw >> p.strideH >> p.strideW
             >> p.padH >> p.padW >> p.dilH >> p.dilW >> p.groups >> dtype;
+        if(!values || label.empty())
+        {
+            std::cerr << "malformed case line: " << line << '\n';
+            return 1;
+        }
         if(isWgradLabel(label))
         {
             const auto [instanceId, split] = wgradEntry(label);

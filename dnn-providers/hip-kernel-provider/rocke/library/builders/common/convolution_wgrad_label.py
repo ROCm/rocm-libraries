@@ -2,11 +2,14 @@
 
 The wgrad AOT spec (:class:`Gfx950ConvWgradAotSpec`) carries the knobs of
 ``direct_wgrad_tiled`` / ``direct_wgrad_gather`` / ``direct_wgrad_grouped_mfma``
-of its own catalog. rocKE's tiled wgrad has thirteen more:
+of its own catalog. rocKE's tiled wgrad has sixteen more
+(:data:`LABEL_CARRIED`):
 
 * ``pp_sched`` selects code only (scheduling fences): launched as its base;
-* ``pk16`` adds packed 16-bit pairs straight into dW: one launch bound to dW,
-  which the engine zeroes first (no fp32 workspace, no cast);
+* ``pk16`` adds packed 16-bit pairs straight into dW. The engine does not
+  launch it (``applyLabel`` refuses it, and so does this module's packaging
+  predicate): the 16-bit atomic opt-out, the split cap and the NCHW
+  round-once rule do not cover it yet;
 * ``slab`` stores one fp32 slab per split into a ``[n_splits][dW]`` scratch,
   which ``direct_wgrad_slab_fold`` sums into dW (no zeroing);
 * ``kpad`` launches as its base, admitted only where kpg is below the wave
@@ -14,17 +17,22 @@ of its own catalog. rocKE's tiled wgrad has thirteen more:
 * ``cw`` (with ``slab``) plans the split count from the runtime shape, so the
   (channel tile, split) cells fill whole rounds of the device's block slots;
 * ``nhw_cap`` / ``nhw_floor`` launch as their base, admitted only where
-  N * Ho * Wo is at most the cap and above the floor (0: no bound).
+  N * Ho * Wo is at most the cap and above the floor (0: no bound);
 * ``acc2`` / ``lds_acc`` / ``sflush`` select code only (two-level
   accumulation in registers / in LDS / in the slab, numerics knobs):
-  launched as their base.
-* q2t selects code only (the tight q_groups 2 ping-pong schedule):
-  launched as its base.
-* sf_rot (with slab) selects code only (a rotating partial flush of the
-  accumulators into the block's own slab, a numerics knob): launched as its
-  base.
-* sf_per (with sf_rot) selects code only (the flush runs on every sf_per-th
-  row-loop iteration): launched as its base.
+  launched as their base;
+* ``seg_tail`` (with a fixed ``rows_per_seg``, not ``row_tail``) selects code
+  only (the last segment of a strip runs the remainder rows): launched as its
+  base;
+* ``ndy`` reads dY in its NCHW layout in place (an NCHW graph's dY only, Wo a
+  multiple of 8, ``unfold_n`` at most 4); ``ndyw`` (with ``ndy``) holds the
+  segment's dY planes whole, at most ``ndyw`` rows;
+* ``q2t`` selects code only (the tight q_groups 2 ping-pong schedule):
+  launched as its base;
+* ``sf_rot`` (with ``slab``) selects code only (a rotating partial flush of
+  the accumulators into the block's own slab, a numerics knob): launched as
+  its base; ``sf_per`` (with ``sf_rot``) runs the flush on every
+  ``sf_per``-th row-loop iteration.
 
 A label-carried instance is the engine's own spec of the *base* identity (the
 label with those knobs removed), except that
@@ -36,13 +44,16 @@ label with those knobs removed), except that
   the pack carry an ordinal too (the engine drops a pack whose metadata tuple
   repeats one of another pack).
 
-The engine reads the label's ``pk16`` / ``slab`` / ``cw`` / ``nhw_cap`` /
-``nhw_floor`` tokens for the launch plan (``ConvWgradAotGeometry.hpp``). A slab-fold helper is packaged as a fold helper
-whose ``instance_id`` is its rocKE label (``taps`` = its slices); the engine
-files it as the slab fold, never as a tap fold.
+The engine (``ConvWgradAotGeometry.hpp``'s ``applyLabel``) accepts only the
+knobs it knows -- the base variant's own and :data:`LABEL_CARRIED` -- and
+reads ``slab`` / ``kpad`` / ``cw`` / ``nhw_cap`` / ``nhw_floor`` / ``ndy`` /
+``ndyw`` / ``seg_tail`` for the launch plan and its admission checks. A
+slab-fold helper is packaged as a fold helper whose ``instance_id`` is its
+rocKE label (``taps`` = its slices); the engine files it as the slab fold,
+never as a tap fold.
 
-Helpers the pack's main instances need (the tap fold, the fp32 cast) are his
-own specs, rebuilt with a pack-unique kernel symbol.
+Helpers the pack's main instances need (the tap fold, the fp32 cast) are the
+engine's own specs, rebuilt with a pack-unique kernel symbol.
 """
 
 from __future__ import annotations
@@ -110,25 +121,37 @@ def label_identities(label: str):
     base = dataclasses.replace(
         full, knobs=json.dumps(base_knobs, sort_keys=True) if base_knobs else ""
     )
-    if base.label().split("-wave")[0] != _strip(label).split("-wave")[0]:
-        # The knobs JSON spelling must round-trip (kernel_label encodes sorted keys).
-        base = _identity(_strip(label))
     return full, base
 
 
-def _strip(label: str) -> str:
-    """``label`` without its label-carried knob tokens."""
-    return "-".join(t for t in label.split("-") if t.split("=")[0] not in LABEL_CARRIED)
-
-
 def carried(label: str) -> dict:
-    """The label-carried knobs ``label`` sets (true values only)."""
+    """The label-carried knobs ``label`` sets to something other than their
+    off value: flags as ``True``, integer knobs (``nhw_cap``, ``nhw_floor``,
+    ``ndyw``, ``sf_rot``, ``sf_per``) as their value."""
     out = {}
     for t in label.split("-"):
         k, _, v = t.partition("=")
-        if k in LABEL_CARRIED and v == "true":
-            out[k] = True
+        if k not in LABEL_CARRIED:
+            continue
+        if isinstance(LABEL_CARRIED[k], bool):
+            if v == "true":
+                out[k] = True
+        elif v.isdigit() and int(v) != LABEL_CARRIED[k]:
+            out[k] = int(v)
     return out
+
+
+def casts_fp32_dw(spec: _cbf.Gfx950ConvWgradAotSpec) -> bool:
+    """Whether the engine casts ``spec``'s fp32 dW workspace into dW with the
+    one-replica reduce helper: a tiled instance that is not dw16, pk16 or slab
+    (the C++ ``castsFp32Dw``)."""
+    c = carried(spec.instance_id) if _is_label(spec) else {}
+    return (
+        spec.direct_variant == _cbf.DIRECT_VARIANT_WGRAD_TILED
+        and not spec.dw16
+        and not c.get("pk16")
+        and not c.get("slab")
+    )
 
 
 def base_spec(label: str, dtype: str | None = None) -> _cbf.Gfx950ConvWgradAotSpec:
@@ -163,7 +186,8 @@ def kernel_symbol(spec: _cbf.Gfx950ConvWgradAotSpec) -> str:
     """A kernel symbol unique per pack entry."""
     key = f"{spec.instance_id}|{spec.dtype}|{spec.direct_variant}|{spec.taps}|{spec.reduce_ws_replicas}"
     return (
-        "hkp_conv_wgrad_aot_gfx950_c2b_" + hashlib.sha1(key.encode()).hexdigest()[:24]
+        "hkp_conv_wgrad_aot_gfx950_c2b_"
+        + hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest()[:24]
     )
 
 
@@ -199,9 +223,17 @@ def _label_reason(spec, arch: str) -> str:
     ok, why = _cbf.supports_gfx950_conv_wgrad_aot(expect, arch=arch)
     if not ok:
         return f"base: {why}"
-    c = carried(spec.instance_id)
-    if c.get("pk16") and spec.dtype != "fp16":
-        return "pk16 is fp16 only"
+    if carried(spec.instance_id).get("pk16"):
+        return "pk16 is not launched by the engine (applyLabel refuses it)"
+    # The base check above sees only the base knobs: the carried ones (cw or
+    # sflush without slab, ...) are validated on the full label's job, which
+    # builds the spec the AOT cache builds and refuses what its validator does.
+    from kernels.conv.direct_aot_jobs import direct_job_for_identity
+
+    try:
+        direct_job_for_identity(_identity(spec.instance_id))
+    except (ValueError, LookupError) as e:
+        return f"label: {e}"
     return ""
 
 

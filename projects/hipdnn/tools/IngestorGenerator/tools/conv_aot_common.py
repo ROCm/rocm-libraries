@@ -170,7 +170,9 @@ def two_stage_twin(identity: dict) -> dict:
     16-bit atomic reduction of the single-stage original."""
     twin = dict(identity)
     twin["two_stage"] = True
-    twin["ws_replicas"] = 8
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_ws_replicas
+
+    twin["ws_replicas"] = wgrad_ws_replicas(0)  # rocKE's default replica count
     twin["epilogue"] = "default"
     twin["vector_size_c"] = 1
     return twin

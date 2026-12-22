@@ -30,6 +30,7 @@ alone would not reach (widths, channel counts, batch sizes off the corpus).
 from __future__ import annotations
 
 import argparse
+import collections
 import dataclasses
 import functools
 import glob
@@ -92,22 +93,13 @@ def graph_problem(graph: dict, direction: str):
     k, cpg, kh, kw = w["dims"]
     if c % cpg:
         return None
-    groups = c // cpg
+    (sh, sw), (ph, pw), (dh, dw) = par["stride"], par["pre_padding"], par["dilation"]
+    ho = (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1
+    wo = (wi + 2 * pw - dw * (kw - 1) - 1) // sw + 1
+    if y["dims"] != [n, k, ho, wo]:
+        return None
     dtype = "fp16" if x["data_type"] == "half" else "bf16"
-    return (
-        n,
-        c,
-        k,
-        h,
-        wi,
-        kh,
-        kw,
-        *par["stride"],
-        *par["pre_padding"],
-        *par["dilation"],
-        groups,
-        dtype,
-    )
+    return (n, c, k, h, wi, kh, kw, sh, sw, ph, pw, dh, dw, c // cpg, dtype)
 
 
 @functools.lru_cache(maxsize=None)
@@ -581,6 +573,11 @@ def wgrad_graph_problem(graph):
     k, cpg, kh, kw = dw["dims"]
     if cpg <= 0 or c % cpg:
         return None
+    (sh, sw), (ph, pw), (dh, dl) = par["stride"], par["pre_padding"], par["dilation"]
+    ho = (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1
+    wo = (wi + 2 * pw - dl * (kw - 1) - 1) // sw + 1
+    if dy["dims"] != [n, k, ho, wo]:  # dY must be the convolution's output
+        return None
     groups = c // cpg
     dtype = "fp16" if x["data_type"] == "half" else "bf16"
     return (
@@ -980,6 +977,9 @@ def emit(args) -> int:
             ):
                 keep.add(cols[0])
     problems = []
+    # A record is keyed by its graph's file name; a name two --graphs directories share
+    # keys by its whole path instead, so neither record overwrites the other.
+    names = collections.Counter(os.path.basename(f) for f in files)
     for f in files:
         if keep is not None and os.path.basename(f) not in keep:
             continue
@@ -988,10 +988,11 @@ def emit(args) -> int:
         )
         if prob is None:
             continue
-        problems.append((os.path.basename(f), prob))
+        name = os.path.basename(f) if names[os.path.basename(f)] == 1 else str(f)
+        problems.append((name, prob))
         if args.perturb:
             for i, q in enumerate(perturbations(prob)):
-                problems.append((f"{os.path.basename(f)}~{i}", q))
+                problems.append((f"{name}~{i}", q))
     labels = labels_of(args.kdp)
     identities = [
         KernelIdentity.from_label(
