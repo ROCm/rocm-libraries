@@ -117,8 +117,7 @@ namespace rocalution
     {
         if(this->build_ == true)
         {
-            LOG_INFO("DiagJacobiSaddlePointPrecond preconditioner with "
-                     << " ; S solver:");
+            LOG_INFO("DiagJacobiSaddlePointPrecond preconditioner with " << " ; S solver:");
 
             this->S_solver_->Print();
 

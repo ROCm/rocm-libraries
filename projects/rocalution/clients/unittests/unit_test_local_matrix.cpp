@@ -2938,8 +2938,8 @@ TEST_P(local_matrix_formats, zero_block_permutation_moves_zero_diagonals_last)
 
         // MCSR needs every diagonal stored. Elsewhere omit two of the four zeros
         // so BCSR padding can fill them back in without changing the permutation.
-        Csr<T> ref = transformed(
-            pentadiagonal<T>(), [](int i, int j, T v) { return i == j && i % 3 == 1 ? T(0) : v; });
+        Csr<T> ref = transformed(pentadiagonal<T>(),
+                                 [](int i, int j, T v) { return i == j && i % 3 == 1 ? T(0) : v; });
         if(!is(MCSR))
         {
             ref = filtered(ref, [](int i, int j, T) { return i != j || (i != 1 && i != 7); });
