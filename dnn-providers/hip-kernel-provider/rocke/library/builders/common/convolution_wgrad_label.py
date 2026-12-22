@@ -121,15 +121,7 @@ def label_identities(label: str):
     base = dataclasses.replace(
         full, knobs=json.dumps(base_knobs, sort_keys=True) if base_knobs else ""
     )
-    if base.label().split("-wave")[0] != _strip(label).split("-wave")[0]:
-        # The knobs JSON spelling must round-trip (kernel_label encodes sorted keys).
-        base = _identity(_strip(label))
     return full, base
-
-
-def _strip(label: str) -> str:
-    """``label`` without its label-carried knob tokens."""
-    return "-".join(t for t in label.split("-") if t.split("=")[0] not in LABEL_CARRIED)
 
 
 def carried(label: str) -> dict:
@@ -233,6 +225,15 @@ def _label_reason(spec, arch: str) -> str:
         return f"base: {why}"
     if carried(spec.instance_id).get("pk16"):
         return "pk16 is not launched by the engine (applyLabel refuses it)"
+    # The base check above sees only the base knobs: the carried ones (cw or
+    # sflush without slab, ...) are validated on the full label's job, which
+    # builds the spec the AOT cache builds and refuses what its validator does.
+    from kernels.conv.direct_aot_jobs import direct_job_for_identity
+
+    try:
+        direct_job_for_identity(_identity(spec.instance_id))
+    except (ValueError, LookupError) as e:
+        return f"label: {e}"
     return ""
 
 
