@@ -1576,3 +1576,103 @@ def test_the_autoselect_test_searches_once_per_tier_0_input(tmp_path, capfd):
   assert all(len(set(kept)) == 2 for kept in chosen.values())
   for depthU in (64, 128):
     assert chosen[(depthU, 1)] == chosen[(depthU, 8)]
+
+
+def test_evaluate_exact_refusal_stages_and_params(tuned, monkeypatch):
+  caps = _asm_caps()
+  costs = hw.GFX1250
+
+  ev_ok = evaluate.exact(tuned, _TUNED_ORDER, _TUNED, costs, caps)
+  assert ev_ok.feasible
+  merged = ev_ok.params()
+  assert merged["WmmaInnerOrder"] == _TUNED_ORDER.inner
+  assert merged["VgprAllocA"] == _TUNED.a.va
+
+  bad_order = space.OrderChoice(inner=99, outer=3, factorM=2, factorN=2, factorK=1)
+  assert evaluate.applyOrder(tuned, bad_order)[0] is None
+  ev_order = evaluate.exact(tuned, bad_order, _TUNED, costs, caps)
+  assert ev_order.stage == "order" and ev_order.reason
+
+  with monkeypatch.context() as mp:
+    mp.setattr(evaluate, "assignRegisters", lambda _k: (_ for _ in ()).throw(ValueError("bad reg")))
+    ev_reg = evaluate.exact(tuned, _TUNED_ORDER, _TUNED, costs, caps)
+    assert ev_reg.stage == "registers" and "bad reg" in ev_reg.reason
+
+  with monkeypatch.context() as mp:
+    mp.setattr(evaluate, "localReadPrefetchRejections", lambda _k, _v3: [("bad plr", True)])
+    ev_plr = evaluate.exact(tuned, _TUNED_ORDER, _TUNED, costs, caps)
+    assert ev_plr.stage == "local-read-prefetch" and ev_plr.reason == "bad plr"
+
+  with monkeypatch.context() as mp:
+    mp.setattr(evaluate, "buildTheta", lambda _k, _c: (_ for _ in ()).throw(ZeroDivisionError("z")))
+    ev_theta = evaluate.exact(tuned, _TUNED_ORDER, _TUNED, costs, caps)
+    assert ev_theta.stage == "theta" and "ZeroDivisionError" in ev_theta.reason
+
+  with monkeypatch.context() as mp:
+    class _FakeQT:
+      def __init__(self, _t, _s):
+        pass
+      def refusals(self):
+        return ["pref-fail"]
+    mp.setattr(evaluate, "QuantityTable", _FakeQT)
+    ev_pref = evaluate.exact(tuned, _TUNED_ORDER, _TUNED, costs, caps)
+    assert ev_pref.stage == "prefetch" and ev_pref.reason == "pref-fail"
+
+  with monkeypatch.context() as mp:
+    mp.setattr(evaluate, "gprCount", lambda *_a: (_ for _ in ()).throw(RuntimeError("gpr boom")))
+    ev_gpr = evaluate.exact(tuned, _TUNED_ORDER, _TUNED, costs, caps)
+    assert ev_gpr.stage == "registers" and "gpr boom" in ev_gpr.reason
+
+
+def test_loopmodel_autoselect_cli_rank_and_main(tmp_path, monkeypatch, capsys):
+  import json
+  import yaml
+  from tensilelite import LibraryIO
+  from tensilelite.Utilities import loopmodel_autoselect as cli
+
+  with pytest.raises(SystemExit, match="unknown architecture"):
+    cli._toolchain("not_a_gpu")
+
+  # Make a small free-parameter config from _AUTOSELECT_TEST's BF16 group (1 fork).
+  config = LibraryIO.read(_AUTOSELECT_TEST)
+  problem = config["BenchmarkProblems"][0]
+  problem[1]["ForkParameters"] = [
+      {"DepthU": [64]} if "DepthU" in entry
+      else {"WorkGroupMapping": [1]} if "WorkGroupMapping" in entry
+      else entry
+      for entry in problem[1]["ForkParameters"]
+      if "LoopModelAutoSelect" not in entry
+  ]
+  config["BenchmarkProblems"] = [problem]
+  in_yaml = tmp_path / "in.yaml"
+  out_yaml = tmp_path / "out.yaml"
+  in_yaml.write_text(yaml.safe_dump(config, default_flow_style=None))
+
+  # Exercise rank() and main() end-to-end, including --include (both valid and refused).
+  include_valid = {"WmmaInnerOrder": 1, "WmmaOuterOrder": 2, "WmmaFactorM": 1, "WmmaFactorN": 1}
+  cli.main([
+      str(in_yaml), "--out", str(out_yaml), "--top-k", "2", "--arch", _ARCH,
+      "--include", json.dumps(include_valid),
+      "--include", json.dumps({"WmmaInnerOrder": 99}),
+  ])
+  captured = capsys.readouterr()
+  assert "wrote %s" % out_yaml in captured.out
+  assert "Solution refuses it" in captured.err
+  written = LibraryIO.read(str(out_yaml))
+  groups = [entry["Groups"] for entry in written["BenchmarkProblems"][0][1]["ForkParameters"]
+            if isinstance(entry, dict) and "Groups" in entry]
+  assert len(groups) == 1 and len(groups[0][0]) >= 2
+
+  # Fork with no free parameters is skipped by rank().
+  fixed_cfg = LibraryIO.read(_CONFIG)
+  fixed_cfg["BenchmarkProblems"][0][1]["ForkParameters"].append({"WmmaFactorK": [1]})
+  fixed_yaml = tmp_path / "fixed.yaml"
+  fixed_yaml.write_text(yaml.safe_dump(fixed_cfg, default_flow_style=None))
+  _cfg, ranked_fixed, _inc = cli.rank(str(fixed_yaml), topK=2, arch=_ARCH)
+  assert ranked_fixed == []
+
+  # main() exits when no fork has a buildable candidate and no --include is given.
+  monkeypatch.setattr(cli, "rank", lambda *_a, **_kw: (config, [], []))
+  with pytest.raises(SystemExit, match="no fork has a buildable candidate"):
+    cli.main([str(in_yaml), "--out", str(tmp_path / "empty.yaml")])
+
