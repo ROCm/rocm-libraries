@@ -545,25 +545,8 @@ inline std::optional<Plan>
             blocks += detail::ceilDiv(nxp, ZL_PX);
         }
         plan.grid = {std::min(blocks, PERSIST), 1, 1};
-        const auto ho = p->ho();
-        const auto wo = p->wo();
         const auto c = p->totalC();
-        const auto k = p->totalK();
-        const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
-        plan.kernargs = {i32(p->n),
-                         i32(p->h),
-                         i32(p->w),
-                         i32(ho),
-                         i32(wo),
-                         i32(p->groups),
-                         i32(c),
-                         i32(k),
-                         i32(ho * wo * k),
-                         i32(wo * k),
-                         i32(k),
-                         i32(p->h * p->w * c),
-                         i32(p->w * c),
-                         i32(c)};
+        plan.kernargs = conv_nchw_native::dgradKernargs(*p);
         if(!s.wt)
         {
             detail::addTranspose(plan, *p);
@@ -585,25 +568,13 @@ inline std::optional<Plan>
     {
         return std::nullopt;
     }
-    // dgrad_4c_transposed_problem: H = Ho, W = Wo, cpg' = kpg, kpg' = cpg, the flipped
-    // padding dil (KH - 1) - PAD per axis.
-    const DirectProblem t{p->n,
-                          p->ho(),
-                          p->wo(),
-                          p->groups,
-                          p->kpg,
-                          p->cpg,
-                          p->kh,
-                          p->kw,
-                          p->dilH * (p->kh - 1) - p->padH,
-                          p->dilW * (p->kw - 1) - p->padW,
-                          1,
-                          p->dilH,
-                          p->dilW};
-    if(t.padH < 0 || t.padW < 0 || p->ho() < 1 || p->wo() < 1)
+    // dgrad_4c_transposed_problem (conv_nchw_native::dgradTransposedProblem, stride 1 here).
+    const auto transposed = conv_nchw_native::dgradTransposedProblem(*p);
+    if(!transposed)
     {
         return std::nullopt;
     }
+    const auto& t = *transposed;
     // dgrad_via_fwd_plans takes the tiled transpose only on channel counts of 8s (the
     // engine ships no other)
     if(prepFlip && (s.wt || s.splitC != 1 || p->groups != 1))

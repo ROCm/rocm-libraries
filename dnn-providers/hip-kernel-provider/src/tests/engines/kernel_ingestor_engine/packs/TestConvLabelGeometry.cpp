@@ -192,4 +192,57 @@ TEST(TestConvLabelGeometry, AGraphProblemIsReadFieldByField)
     }
 }
 
+TEST(TestConvLabelGeometry, BothDgradPlansShareTheTransposedProblemAndItsRefusals)
+{
+    // f3x3 p1 s1 d1 over 2 x 16 x 10x12, 24 output channels: dY is 10x12, the flipped
+    // padding 1, C and K swapped.
+    const native::DirectProblem p{2, 10, 12, 1, 16, 24, 3, 3, 1, 1, 1, 1, 1};
+    const auto t = native::dgradTransposedProblem(p);
+    ASSERT_TRUE(t.has_value());
+    EXPECT_EQ(t->h, 10);
+    EXPECT_EQ(t->w, 12);
+    EXPECT_EQ(t->cpg, 24);
+    EXPECT_EQ(t->kpg, 16);
+    EXPECT_EQ(t->padH, 1);
+    EXPECT_EQ(t->padW, 1);
+    EXPECT_EQ(t->stride, 1);
+    EXPECT_EQ(t->ho(), p.h);
+    EXPECT_EQ(t->wo(), p.w);
+    // Stride and dilation are kept (the forward rules refuse them), dilation in the flip.
+    auto dilated = p;
+    dilated.dilH = 2;
+    dilated.stride = 2;
+    ASSERT_TRUE(native::dgradTransposedProblem(dilated).has_value());
+    EXPECT_EQ(native::dgradTransposedProblem(dilated)->padH, 3);
+    EXPECT_EQ(native::dgradTransposedProblem(dilated)->stride, 2);
+    // A padding past dil * (KH - 1) flips below 0.
+    auto padded = p;
+    padded.padW = 3;
+    EXPECT_FALSE(native::dgradTransposedProblem(padded).has_value());
+
+    // The dgrad ABI's block: dY's NHWK strides, then dX's NHWC strides.
+    const auto args = native::dgradKernargs(p);
+    const std::array<int32_t, 14> expected{
+        2, 10, 12, 10, 12, 1, 16, 24, 10 * 12 * 24, 12 * 24, 24, 10 * 12 * 16, 12 * 16, 16};
+    EXPECT_EQ(args, expected);
+}
+
+TEST(TestConvLabelGeometry, ADgradPpPlanRefusesAPaddingThatFlipsBelowZero)
+{
+    // A pp dgrad label baking PAD 3 on a 3x3 filter: the transposed problem's padding is
+    // 2 - 3 = -1 (its output is still dX's extent), which pp_mfma_reason refuses.
+    const auto same = label::parseInstance("dgrad-direct_dgrad_pp_mfma-fp16-2d-f3x3-p1x1-s1x1-"
+                                           "d1x1-c0k0-block_k=64-wave64-gfx950-llvm24");
+    const auto past = label::parseInstance("dgrad-direct_dgrad_pp_mfma-fp16-2d-f3x3-p3x3-s1x1-"
+                                           "d1x1-c0k0-block_k=64-wave64-gfx950-llvm24");
+    ASSERT_TRUE(same.has_value());
+    ASSERT_TRUE(past.has_value());
+    EXPECT_TRUE(
+        label::dgradPlan(*same, native::Problem{1, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1})
+            .has_value());
+    EXPECT_FALSE(
+        label::dgradPlan(*past, native::Problem{1, 64, 64, 32, 32, 3, 3, 1, 1, 3, 3, 1, 1, 1})
+            .has_value());
+}
+
 #endif
