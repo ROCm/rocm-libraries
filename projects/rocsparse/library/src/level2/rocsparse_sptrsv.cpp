@@ -758,7 +758,8 @@ namespace rocsparse
                                                                      rocsparse_solve_policy_auto,
                                                                      &csrsv_info,
                                                                      buffer,
-                                                                     reproducible)));
+                                                                     reproducible,
+                                                                     buffer_size_in_bytes)));
                 sptrsv_descr->set_stage(rocsparse_sptrsv_stage_analysis);
                 switch(analysis_policy)
                 {
@@ -985,7 +986,8 @@ namespace rocsparse
                                                                  sptrsv_descr->get_csrsv_info(),
                                                                  buffer,
                                                                  false,
-                                                                 reproducible));
+                                                                 reproducible,
+                                                                 buffer_size_in_bytes));
                 sptrsv_descr->set_stage(rocsparse_sptrsv_stage_compute);
                 return rocsparse_status_success;
             }

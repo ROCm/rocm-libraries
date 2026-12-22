@@ -81,7 +81,9 @@ namespace rocsparse
                                     rocsparse_solve_policy      solve_policy,
                                     rocsparse_csrsv_info*       p_csrsv_info,
                                     void*                       temp_buffer,
-                                    bool                        reproducible = true);
+                                    bool                        reproducible = true,
+                                    size_t                      buffer_size_in_bytes
+                                    = std::numeric_limits<size_t>::max());
 
     rocsparse_status csrsv_solve(rocsparse_handle            handle,
                                  rocsparse_operation         trans,
@@ -95,7 +97,8 @@ namespace rocsparse
                                  rocsparse_csrsv_info        csrsv_info,
                                  void*                       temp_buffer,
                                  bool                        force_conj   = false,
-                                 bool                        reproducible = true);
+                                 bool                        reproducible = true,
+                                 size_t buffer_size_in_bytes = std::numeric_limits<size_t>::max());
 
     inline rocsparse_status csrsv_solve(rocsparse_handle            handle,
                                         rocsparse_operation         trans,

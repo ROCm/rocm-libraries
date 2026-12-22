@@ -222,6 +222,11 @@ rocsparse_status rocsparse::cscsv_analysis(rocsparse_handle            handle,
         const rocsparse_mat_descr descr  = A->descr;
         const int64_t             m      = A->cols;
 
+        // The arrays of the previous analysis of this fill mode are replaced below, so a failed
+        // analysis leaves the fill mode without analysis.
+        delete info->get(rocsparse_operation_none, descr->fill_mode);
+        info->set(rocsparse_operation_none, descr->fill_mode, nullptr);
+
         // Column pointers and row indices
         const rocsparse_indextype I_type   = A->col_type;
         const rocsparse_indextype J_type   = A->row_type;
@@ -297,8 +302,6 @@ rocsparse_status rocsparse::cscsv_analysis(rocsparse_handle            handle,
                 info->allocate_tasks(descr->fill_mode, 0, num_lanes, sizeof_J, sizeof_I, stream));
         }
 
-        // Replaces the previous analysis of this fill mode, if any.
-        delete info->get(rocsparse_operation_none, descr->fill_mode);
         info->set(rocsparse_operation_none, descr->fill_mode, trm_info.release());
         return rocsparse_status_success;
     }

@@ -44,7 +44,8 @@ rocsparse_status rocsparse::csrsv_solve(rocsparse_handle            handle,
                                         rocsparse_csrsv_info        csrsv_info,
                                         void*                       temp_buffer,
                                         bool                        force_conj,
-                                        bool                        reproducible)
+                                        bool                        reproducible,
+                                        size_t                      buffer_size_in_bytes)
 {
     ROCSPARSE_ROUTINE_TRACE;
 
@@ -79,7 +80,7 @@ rocsparse_status rocsparse::csrsv_solve(rocsparse_handle            handle,
                                    y,
                                    policy,
                                    csrsv_info->get_cscsv_info(),
-                                   std::numeric_limits<size_t>::max(),
+                                   buffer_size_in_bytes,
                                    temp_buffer,
                                    trans == rocsparse_operation_conjugate_transpose,
                                    false));

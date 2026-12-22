@@ -453,9 +453,8 @@ bool rocsparse::csrsv_is_analyzed(rocsparse_csrsv_info        info,
     if(!reproducible && trans != rocsparse_operation_none)
     {
         return info->get_cscsv_info() != nullptr
-               && info->get_cscsv_info()->get(
-                      rocsparse_operation_none,
-                      rocsparse::transposed_fill_mode(A->descr->fill_mode))
+               && info->get_cscsv_info()->get(rocsparse_operation_none,
+                                              rocsparse::transposed_fill_mode(A->descr->fill_mode))
                       != nullptr;
     }
 #endif
@@ -469,7 +468,8 @@ rocsparse_status rocsparse::csrsv_analysis(rocsparse_handle            handle,
                                            rocsparse_solve_policy      solve_policy,
                                            rocsparse_csrsv_info*       p_csrsv_info,
                                            void*                       temp_buffer,
-                                           bool                        reproducible)
+                                           bool                        reproducible,
+                                           size_t                      buffer_size_in_bytes)
 {
     ROCSPARSE_ROUTINE_TRACE;
     // Quick return if possible
@@ -496,24 +496,46 @@ rocsparse_status rocsparse::csrsv_analysis(rocsparse_handle            handle,
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
     if(!reproducible && trans != rocsparse_operation_none)
     {
+        if(analysis_policy == rocsparse_analysis_policy_reuse && csrsv_info != nullptr
+           && rocsparse::csrsv_is_analyzed(csrsv_info, trans, A, false))
+        {
+            return rocsparse_status_success;
+        }
+
+        // The infos are attached only after a successful analysis, so that a failed analysis
+        // neither leaks them nor looks complete.
+        std::unique_ptr<_rocsparse_csrsv_info> new_csrsv_info;
         if(csrsv_info == nullptr)
         {
-            csrsv_info      = new _rocsparse_csrsv_info();
-            p_csrsv_info[0] = csrsv_info;
+            new_csrsv_info = std::make_unique<_rocsparse_csrsv_info>();
+            csrsv_info     = new_csrsv_info.get();
         }
+        std::shared_ptr<_rocsparse_cscsv_info> cscsv_info
+            = (csrsv_info->get_cscsv_info() != nullptr) ? nullptr
+                                                        : std::make_shared<_rocsparse_cscsv_info>();
 
         _rocsparse_mat_descr   descr_csc;
         _rocsparse_spmat_descr mat_csc;
         rocsparse::build_csc_from_csr(*A, mat_csc, descr_csc);
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_analysis(handle,
-                                                            rocsparse_operation_none,
-                                                            &mat_csc,
-                                                            analysis_policy,
-                                                            solve_policy,
-                                                            csrsv_info->create_cscsv_info(),
-                                                            std::numeric_limits<size_t>::max(),
-                                                            temp_buffer,
-                                                            false));
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_analysis(
+            handle,
+            rocsparse_operation_none,
+            &mat_csc,
+            analysis_policy,
+            solve_policy,
+            (cscsv_info != nullptr) ? cscsv_info.get() : csrsv_info->get_cscsv_info(),
+            buffer_size_in_bytes,
+            temp_buffer,
+            false));
+
+        if(cscsv_info != nullptr)
+        {
+            csrsv_info->set_cscsv_info(std::move(cscsv_info));
+        }
+        if(new_csrsv_info != nullptr)
+        {
+            p_csrsv_info[0] = new_csrsv_info.release();
+        }
         return rocsparse_status_success;
     }
 #endif

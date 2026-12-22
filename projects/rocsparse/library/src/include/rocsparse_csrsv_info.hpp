@@ -64,6 +64,11 @@ public:
     // Creates the column analysis if it does not exist yet.
     _rocsparse_cscsv_info* create_cscsv_info();
 
+    void set_cscsv_info(std::shared_ptr<_rocsparse_cscsv_info> value)
+    {
+        this->m_cscsv_info = std::move(value);
+    }
+
     // Pivots of the analysis used by a solve with this operation, column or not.
     rocsparse::pivot_info_t*    get_symbolic_pivot(rocsparse_operation trans, bool reproducible);
     rocsparse::singular_info_t* get_exact_pivot(rocsparse_operation trans, bool reproducible);
