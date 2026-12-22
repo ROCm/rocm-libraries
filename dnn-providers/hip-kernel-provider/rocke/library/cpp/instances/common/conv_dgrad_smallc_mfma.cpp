@@ -198,15 +198,26 @@ extern "C" bool rocke_dgrad_smallc_mfma_is_valid_spec(const rocke_dgrad_smallc_m
         rocke_spec_set_reason(reason, reason_cap, why);
         return false;
     };
-    if(strcmp(arch, "gfx950") != 0 || target->wave_size != 64 || s->wave_size != 64)
-    {
-        return fail("dgrad_smallc_mfma is a gfx950 wave64 kernel");
-    }
     const char* dtype = rocke_direct_conv_problem_dtype(p);
     if(strcmp(dtype, "fp16") != 0 && strcmp(dtype, "bf16") != 0)
     {
         snprintf(msg, sizeof msg, "unsupported dtype '%s'", dtype);
         return fail(msg);
+    }
+    if(rocke_direct_lds_dma_mfma_caps_reason(target,
+                                             arch,
+                                             "dgrad_smallc_mfma",
+                                             s->wave_size,
+                                             false,
+                                             rocke_direct_conv_problem_is_bf16(p),
+                                             reason,
+                                             reason_cap))
+    {
+        return false;
+    }
+    if(rocke_direct_problem_dims_reason(p, reason, reason_cap))
+    {
+        return false;
     }
     char dil[256];
     if(p->groups != 1 || rocke_direct_dilation_reason(p, dil, sizeof dil))

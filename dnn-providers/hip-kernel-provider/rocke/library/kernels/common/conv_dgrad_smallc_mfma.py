@@ -51,8 +51,10 @@ from kernels.common.conv_direct_grouped import (
     _io_type,
     _mfma,
     _trunc_f32,
+    direct_lds_dma_mfma_caps_reason,
     emit_direct_params,
     one_padding_reason,
+    problem_dims_reason,
 )
 
 WAVE = 64
@@ -171,10 +173,20 @@ def dgrad_smallc_mfma_reason(
     except KeyError as e:
         return str(e)
     p = spec.problem
-    if arch != "gfx950" or target.wave_size != 64 or spec.wave_size != 64:
-        return "dgrad_smallc_mfma is a gfx950 wave64 kernel"
     if p.dtype not in ("fp16", "bf16"):
         return f"unsupported dtype {p.dtype!r}"
+    why = direct_lds_dma_mfma_caps_reason(
+        target,
+        arch,
+        family="dgrad_smallc_mfma",
+        bf16=p.dtype == "bf16",
+        wave_size=spec.wave_size,
+    )
+    if why is not None:
+        return why
+    why = problem_dims_reason(p)
+    if why is not None:
+        return why
     if p.groups != 1 or p.is_dilated:
         return "ungrouped, undilated convolutions only"
     if p.stride != 1:

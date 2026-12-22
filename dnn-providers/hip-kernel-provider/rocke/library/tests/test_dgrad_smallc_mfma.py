@@ -56,8 +56,11 @@ class TestDgradSmallcMfmaSpecs(unittest.TestCase):
     def test_rejects(self):
         ok = DgradSmallcMfmaSpec(problem=_problem())
         self.assertIsNone(dgrad_smallc_mfma_reason(ok))
-        self.assertIn("gfx950", dgrad_smallc_mfma_reason(ok, "gfx942"))
+        self.assertIn("gfx942", dgrad_smallc_mfma_reason(ok, "gfx942"))
         for problem, knobs, needle in (
+            (_problem(N=0), {}, "N must be >= 1 (got 0)"),
+            (_problem(H=0), {}, "H must be >= 1 (got 0)"),
+            (_problem(W=-3), {}, "W must be >= 1 (got -3)"),
             (_problem(S=2), {}, "stride 1"),
             (_problem(C=8, K=128, groups=2), {}, "ungrouped"),
             (_problem(), dict(waves=3), "waves 2 / 4 / 8"),
@@ -115,6 +118,9 @@ class TestDgradSmallcMfmaSpecs(unittest.TestCase):
             DgradSmallcMfmaSpec(problem=_problem(**pkw), **knobs)
             for pkw, knobs in _CASES
             + (
+                (dict(N=0), {}),
+                (dict(H=0), {}),
+                (dict(W=-3), {}),
                 (dict(S=2), {}),
                 (dict(C=3), {}),
                 (dict(K=96), {}),
