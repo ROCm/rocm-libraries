@@ -1301,20 +1301,7 @@ std::optional<ConvLaunch> flexLaunch(const MatchedProblem& matched, const flex::
     {
         return std::nullopt;
     }
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto plan = flex::fwdPlan(instance, problem);
     if(!plan)
     {
@@ -1357,20 +1344,7 @@ std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
         return std::nullopt;
     }
     const auto& p = matched.problem;
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto plan = direct_label::fwdPlan(instance, problem);
     if(!plan)
     {
@@ -1420,20 +1394,7 @@ std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
         {
             return std::nullopt;
         }
-        const native::Problem problem{sub.n,
-                                      sub.c,
-                                      sub.k,
-                                      sub.hi,
-                                      sub.wi,
-                                      sub.y,
-                                      sub.x,
-                                      sub.strideH,
-                                      sub.strideW,
-                                      sub.padH,
-                                      sub.padW,
-                                      sub.dilationH,
-                                      sub.dilationW,
-                                      sub.groups};
+        const auto problem = native::problemOf(sub);
         const auto plan = direct_label::fwdPlan(instance, problem);
         if(!plan || !plan->wfmtGrid
            || (first
@@ -1493,20 +1454,7 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     auto plan = native::fwdPlan(instance, problem);
     if(!plan)
     {

@@ -236,6 +236,28 @@ struct Problem
     }
 };
 
+/// @p p, an engine's graph problem (the conv AOT engines' conv::Problem and
+/// dgrad::Problem: totals over the groups, hi / wi the input extents, y / x the filter), as
+/// a Problem.
+template <typename GraphProblem>
+Problem problemOf(const GraphProblem& p)
+{
+    return Problem{p.n,
+                   p.c,
+                   p.k,
+                   p.hi,
+                   p.wi,
+                   p.y,
+                   p.x,
+                   p.strideH,
+                   p.strideW,
+                   p.padH,
+                   p.padW,
+                   p.dilationH,
+                   p.dilationW,
+                   p.groups};
+}
+
 /// One launch: grid and the workgroup size along x.
 struct Launch
 {

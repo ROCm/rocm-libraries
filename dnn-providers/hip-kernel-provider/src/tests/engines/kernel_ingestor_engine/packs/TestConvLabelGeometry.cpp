@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -148,6 +149,47 @@ TEST(TestConvLabelGeometry, AForwardFlexPlanKeepsHoTimesWoBelowTheRuntimeDivisor
     EXPECT_FALSE(
         flex::fwdPlan(*flat, native::Problem{1, 8, 8, 4096, 4096, 3, 3, 1, 1, 1, 1, 1, 1, 1})
             .has_value());
+}
+
+TEST(TestConvLabelGeometry, AGraphProblemIsReadFieldByField)
+{
+    // native::problemOf over the engines' problems (hi / wi, y / x, dilationH / W names).
+    struct GraphProblem
+    {
+        int64_t n = 1;
+        int64_t c = 2;
+        int64_t k = 3;
+        int64_t hi = 4;
+        int64_t wi = 5;
+        int64_t y = 6;
+        int64_t x = 7;
+        int64_t strideH = 8;
+        int64_t strideW = 9;
+        int64_t padH = 10;
+        int64_t padW = 11;
+        int64_t dilationH = 12;
+        int64_t dilationW = 13;
+        int64_t groups = 14;
+    };
+    const auto p = native::problemOf(GraphProblem{});
+    const std::array<int64_t, 14> fields{p.n,
+                                         p.c,
+                                         p.k,
+                                         p.h,
+                                         p.w,
+                                         p.kh,
+                                         p.kw,
+                                         p.strideH,
+                                         p.strideW,
+                                         p.padH,
+                                         p.padW,
+                                         p.dilH,
+                                         p.dilW,
+                                         p.groups};
+    for(size_t i = 0; i < fields.size(); ++i)
+    {
+        EXPECT_EQ(fields[i], static_cast<int64_t>(i) + 1) << i;
+    }
 }
 
 #endif

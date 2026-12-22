@@ -839,20 +839,7 @@ std::optional<dgrad::Plan>
     flexPlan(const MatchedProblem& matched, const conv_flex::Instance& instance, bool prepFlip)
 {
     const auto& p = matched.problem;
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto launch = conv_flex::dgradPlan(instance, problem, prepFlip);
     if(!launch)
     {
@@ -981,20 +968,7 @@ std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
                                            const direct_label::Instance& instance)
 {
     const auto& p = matched.problem;
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     const auto launch = direct_label::dgradPlan(instance, problem);
     if(!launch)
     {
@@ -1219,20 +1193,7 @@ std::optional<NativeStagedPlan> nativeKernelPlan(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
-    const native::Problem problem{p.n,
-                                  p.c,
-                                  p.k,
-                                  p.hi,
-                                  p.wi,
-                                  p.y,
-                                  p.x,
-                                  p.strideH,
-                                  p.strideW,
-                                  p.padH,
-                                  p.padW,
-                                  p.dilationH,
-                                  p.dilationW,
-                                  p.groups};
+    const auto problem = native::problemOf(p);
     auto plan = native::dgradPlan(*prepared.native, problem);
     // The plan's launches must be the ones the kernel packages: a split-C plan runs its
     // conv and reduce `sources`, a single-launch plan its kernel_source. Declined here, at
