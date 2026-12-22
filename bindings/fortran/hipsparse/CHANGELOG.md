@@ -4,14 +4,19 @@
 
 ### Added
 
-* Generated Fortran bindings, as a single `hipsparse` module: `use hipsparse`, link
-  `roc::hipsparse_fortran`. Controlled by `BUILD_FORTRAN_BINDINGS` (ON on Linux, OFF on Windows),
-  `BUILD_FORTRAN_CLIENTS` (the binding tests in `test/`) and `FORTRAN_ARRAY_INTERFACES`
-  (`assumed-shape` by default; `none` or `assumed-rank`). Found with `find_package(hipsparse-fortran)`; the archive and `.mod` files
-  install per compiler under `<libdir>/fortran/<compiler>` and `<includedir>/fortran/<compiler>`.
-  Pointer-mode-dependent scalars (`alpha`, `beta`, `nnzTotalDevHostPtr`, dot results) are
-  `type(c_ptr), value`, so pass `c_loc(x)`; one interface covers both pointer modes.
-  The archive has one section per procedure: link with `-Wl,--gc-sections` to keep only the wrappers
-  you call.
-  The package sets `hipsparse_Fortran_LIBRARIES`, the target to link (`roc::hipsparse_fortran`), and
-  `hipsparse_Fortran_INCLUDE_DIRS`, the directory of its `.mod` files.
+* Fortran binding for hipSPARSE in the `hipsparse` module. Use `use hipsparse` and link
+  `roc::hipsparse_fortran`.
+* `BUILD_FORTRAN_BINDINGS` builds the binding. It is `ON` on Linux and `OFF` on Windows.
+* `BUILD_FORTRAN_CLIENTS` builds the tests in `test/`.
+* `FORTRAN_ARRAY_INTERFACES` selects the array overloads. It is `assumed-shape` by default and
+  can be `none` or `assumed-rank`.
+* `find_package(hipsparse-fortran)` finds the binding. The package sets
+  `hipsparse_Fortran_LIBRARIES` to the target to link and `hipsparse_Fortran_INCLUDE_DIRS` to the
+  directory of the `.mod` files.
+* The archive installs under `<libdir>/fortran/<compiler>` and the `.mod` files under
+  `<includedir>/fortran/<compiler>`.
+* The scalars that follow the pointer mode are `type(c_ptr), value`. This applies to `alpha` and
+  `beta` as well as `nnzTotalDevHostPtr` and the dot results. Pass `c_loc(x)`. One interface
+  covers both pointer modes.
+* The archive has one section per procedure. Link with `-Wl,--gc-sections` to keep only the
+  wrappers you call.
