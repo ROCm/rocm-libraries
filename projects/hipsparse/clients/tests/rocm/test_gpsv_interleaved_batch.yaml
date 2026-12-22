@@ -26,11 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: gpsv_interleaved_batch_bad_arg
-  category: pre_checkin
-  function: gpsv_interleaved_batch_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gpsv_interleaved_batch
   category: quick
   function: gpsv_interleaved_batch

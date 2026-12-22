@@ -27,15 +27,6 @@
 #include "testing_dense2csx.hpp"
 
 template <typename T>
-void testing_dense2csc_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)
-    static constexpr hipsparseDirection_t DIRA = HIPSPARSE_DIRECTION_COLUMN;
-    testing_dense2csx_bad_arg<DIRA, T>(hipsparseXdense2csc<T>);
-#endif
-}
-
-template <typename T>
 void testing_dense2csc(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 12000)

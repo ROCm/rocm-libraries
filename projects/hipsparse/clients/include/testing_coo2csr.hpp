@@ -43,36 +43,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_coo2csr_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int                  m         = 100;
-    int                  nnz       = 100;
-    int                  safe_size = 100;
-    hipsparseIndexBase_t idx_base  = HIPSPARSE_INDEX_BASE_ZERO;
-
-    hipsparseLocalHandle_t handle;
-
-    auto coo_row_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csr_row_ptr_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-
-    int* coo_row_ind = (int*)coo_row_ind_managed.get();
-    int* csr_row_ptr = (int*)csr_row_ptr_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoo2csr(handle, (int*)nullptr, nnz, m, csr_row_ptr, idx_base),
-        "Error: coo_row_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXcoo2csr(handle, coo_row_ind, nnz, m, (int*)nullptr, idx_base),
-        "Error: csr_row_ptr is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXcoo2csr((hipsparseHandle_t) nullptr, coo_row_ind, nnz, m, csr_row_ptr, idx_base));
-#endif
-}
-
-template <typename T>
 void testing_coo2csr(Arguments argus)
 {
     int                  m        = argus.M;

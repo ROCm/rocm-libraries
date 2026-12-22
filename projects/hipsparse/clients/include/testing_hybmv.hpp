@@ -42,58 +42,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_hybmv_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int                  safe_size = 100;
-    T                    alpha     = make_DataType<T>(0.6);
-    T                    beta      = make_DataType<T>(0.2);
-    hipsparseOperation_t transA    = HIPSPARSE_OPERATION_NON_TRANSPOSE;
-
-    hipsparseLocalHandle_t handle;
-
-    std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
-    hipsparseMatDescr_t           descr = unique_ptr_descr->descr;
-
-    std::unique_ptr<hyb_struct> unique_ptr_hyb(new hyb_struct);
-    hipsparseHybMat_t           hyb = unique_ptr_hyb->hyb;
-
-    testhyb* dhyb = (testhyb*)hyb;
-    dhyb->m       = safe_size;
-    dhyb->n       = safe_size;
-    dhyb->ell_nnz = safe_size;
-    dhyb->coo_nnz = safe_size;
-
-    auto dx_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dy_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-
-    T* dx = (T*)dx_managed.get();
-    T* dy = (T*)dy_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, hyb, (T*)nullptr, &beta, dy),
-        "Error: dx is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, hyb, dx, &beta, (T*)nullptr),
-        "Error: dy is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, (T*)nullptr, descr, hyb, dx, &beta, dy),
-        "Error: alpha is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, hyb, dx, (T*)nullptr, dy),
-        "Error: beta is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, descr, (hipsparseHybMat_t) nullptr, dx, &beta, dy),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhybmv(handle, transA, &alpha, (hipsparseMatDescr_t) nullptr, hyb, dx, &beta, dy),
-        "Error: descr is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXhybmv((hipsparseHandle_t) nullptr, transA, &alpha, descr, hyb, dx, &beta, dy));
-#endif
-}
-
-template <typename T>
 void testing_hybmv(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)

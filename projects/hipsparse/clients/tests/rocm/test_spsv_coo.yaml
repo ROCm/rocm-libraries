@@ -26,12 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: spsv_coo_bad_arg
-  category: pre_checkin
-  function: spsv_coo_bad_arg
-  indextype: *i32_i64
-  precision: *single_double_precisions_complex_real
-
 - name: spsv_coo
   category: quick
   function: spsv_coo

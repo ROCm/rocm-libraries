@@ -41,42 +41,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_doti_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int                  nnz       = 100;
-    int                  safe_size = 100;
-    hipsparseIndexBase_t idx_base  = HIPSPARSE_INDEX_BASE_ZERO;
-
-    hipsparseLocalHandle_t handle;
-
-    auto dx_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-    auto dx_ind_managed = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto dy_managed     = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-
-    T*   dx_val = (T*)dx_val_managed.get();
-    int* dx_ind = (int*)dx_ind_managed.get();
-    T*   dy     = (T*)dy_managed.get();
-
-    T result;
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXdoti(handle, nnz, (T*)nullptr, dx_ind, dy, &result, idx_base),
-        "Error: x_val is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXdoti(handle, nnz, dx_val, (int*)nullptr, dy, &result, idx_base),
-        "Error: x_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXdoti(handle, nnz, dx_val, dx_ind, (T*)nullptr, &result, idx_base),
-        "Error: y is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXdoti(handle, nnz, dx_val, dx_ind, dy, (T*)nullptr, idx_base),
-        "Error: result is nullptr");
-    verify_hipsparse_status_invalid_handle(
-        hipsparseXdoti((hipsparseHandle_t) nullptr, nnz, dx_val, dx_ind, dy, &result, idx_base));
-#endif
-}
-
-template <typename T>
 void testing_doti(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)

@@ -34,11 +34,6 @@
     struct temp::hipsparse_test_call<hipsparse_test_enum::ROUTINE> \
     {                                                              \
         template <typename... P>                                   \
-        static void testing_bad_arg(const Arguments& arg)          \
-        {                                                          \
-            testing_##ROUTINE##_bad_arg<P...>(arg);                \
-        }                                                          \
-        template <typename... P>                                   \
         static void testing(const Arguments& arg)                  \
         {                                                          \
             testing_##ROUTINE<P...>(arg);                          \

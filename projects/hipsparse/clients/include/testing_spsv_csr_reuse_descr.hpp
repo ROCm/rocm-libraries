@@ -61,11 +61,6 @@ static double spsv_reuse_descr_atol()
     return -1.0;
 }
 
-template <typename I, typename J, typename T>
-void testing_spsv_csr_reuse_descr_bad_arg(const Arguments& argus)
-{
-}
-
 // Exercises the per-call bufferSize / per-call buffer-allocation pattern for a
 // single (operation, fill mode, diagonal type, algorithm) configuration: set
 // the fill-mode / diagonal-type attributes on the shared sparse-matrix

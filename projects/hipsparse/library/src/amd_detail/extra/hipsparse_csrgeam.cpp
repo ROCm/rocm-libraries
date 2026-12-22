@@ -251,6 +251,12 @@ hipsparseStatus_t hipsparseScsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
+    if(handle == nullptr || pBufferSizeInBytes == nullptr || m < 0 || n < 0 || nnzA < 0 || nnzB < 0
+       || descrA == nullptr || descrB == nullptr || descrC == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     *pBufferSizeInBytes = 4;
 
     return HIPSPARSE_STATUS_SUCCESS;
@@ -277,6 +283,12 @@ hipsparseStatus_t hipsparseDcsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
+    if(handle == nullptr || pBufferSizeInBytes == nullptr || m < 0 || n < 0 || nnzA < 0 || nnzB < 0
+       || descrA == nullptr || descrB == nullptr || descrC == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     *pBufferSizeInBytes = 4;
 
     return HIPSPARSE_STATUS_SUCCESS;
@@ -303,6 +315,12 @@ hipsparseStatus_t hipsparseCcsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
+    if(handle == nullptr || pBufferSizeInBytes == nullptr || m < 0 || n < 0 || nnzA < 0 || nnzB < 0
+       || descrA == nullptr || descrB == nullptr || descrC == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     *pBufferSizeInBytes = 4;
 
     return HIPSPARSE_STATUS_SUCCESS;
@@ -329,6 +347,12 @@ hipsparseStatus_t hipsparseZcsrgeam2_bufferSizeExt(hipsparseHandle_t         han
                                                    const int*                csrSortedColIndC,
                                                    size_t*                   pBufferSizeInBytes)
 {
+    if(handle == nullptr || pBufferSizeInBytes == nullptr || m < 0 || n < 0 || nnzA < 0 || nnzB < 0
+       || descrA == nullptr || descrB == nullptr || descrC == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     *pBufferSizeInBytes = 4;
 
     return HIPSPARSE_STATUS_SUCCESS;

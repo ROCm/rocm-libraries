@@ -43,59 +43,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 template <typename T>
-void testing_hyb2csr_bad_arg(const Arguments& argus)
-{
-#if(!defined(CUDART_VERSION))
-    int safe_size = 100;
-
-    hipsparseLocalHandle_t handle;
-
-    std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
-    hipsparseMatDescr_t           descr = unique_ptr_descr->descr;
-
-    std::unique_ptr<hyb_struct> unique_ptr_hyb(new hyb_struct);
-    hipsparseHybMat_t           hyb = unique_ptr_hyb->hyb;
-
-    testhyb* dhyb = (testhyb*)hyb;
-
-    dhyb->m       = safe_size;
-    dhyb->n       = safe_size;
-    dhyb->ell_nnz = safe_size;
-    dhyb->coo_nnz = safe_size;
-
-    auto csr_row_ptr_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csr_col_ind_managed
-        = hipsparse_unique_ptr{device_malloc(sizeof(int) * safe_size), device_free};
-    auto csr_val_managed = hipsparse_unique_ptr{device_malloc(sizeof(T) * safe_size), device_free};
-
-    int* csr_row_ptr = (int*)csr_row_ptr_managed.get();
-    int* csr_col_ind = (int*)csr_col_ind_managed.get();
-    T*   csr_val     = (T*)csr_val_managed.get();
-
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhyb2csr(handle, descr, hyb, csr_val, (int*)nullptr, csr_col_ind),
-        "Error: csr_row_ptr is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhyb2csr(handle, descr, hyb, csr_val, csr_row_ptr, (int*)nullptr),
-        "Error: csr_col_ind is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhyb2csr(handle, descr, hyb, (T*)nullptr, csr_row_ptr, csr_col_ind),
-        "Error: csr_val is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhyb2csr(
-            handle, (hipsparseMatDescr_t) nullptr, hyb, csr_val, csr_row_ptr, csr_col_ind),
-        "Error: csr_val is nullptr");
-    verify_hipsparse_status_invalid_pointer(
-        hipsparseXhyb2csr(
-            handle, descr, (hipsparseHybMat_t) nullptr, csr_val, csr_row_ptr, csr_col_ind),
-        "Error: csr_val is nullptr");
-    verify_hipsparse_status_invalid_handle(hipsparseXhyb2csr(
-        (hipsparseHandle_t) nullptr, descr, hyb, csr_val, csr_row_ptr, csr_col_ind));
-#endif
-}
-
-template <typename T>
 void testing_hyb2csr(Arguments argus)
 {
 #if(!defined(CUDART_VERSION) || CUDART_VERSION < 11000)

@@ -43,65 +43,6 @@ using namespace hipsparse;
 using namespace hipsparse_test;
 
 #include <iostream>
-template <hipsparseDirection_t DIRA, typename T, typename FUNC>
-void testing_csx2dense_bad_arg(FUNC& csx2dense)
-{
-#if(!defined(CUDART_VERSION))
-    static constexpr int          M  = 1;
-    static constexpr int          N  = 1;
-    static constexpr int          LD = M;
-    hipsparseLocalHandle_t        handle;
-    std::unique_ptr<descr_struct> unique_ptr_descr(new descr_struct);
-    hipsparseMatDescr_t           descr = unique_ptr_descr->descr;
-
-    auto m_csx_val         = hipsparse_unique_ptr{device_malloc(sizeof(T) * 1), device_free};
-    auto m_dense_val       = hipsparse_unique_ptr{device_malloc(sizeof(T) * 1), device_free};
-    auto m_nnzPerRowColumn = hipsparse_unique_ptr{device_malloc(sizeof(int) * 1), device_free};
-
-    auto m_csx_ptr = hipsparse_unique_ptr{device_malloc(sizeof(int) * (1 + 1)), device_free};
-    auto m_csx_ind = hipsparse_unique_ptr{device_malloc(sizeof(int) * 1), device_free};
-
-    int* d_csx_row
-        = (HIPSPARSE_DIRECTION_ROW == DIRA) ? ((int*)m_csx_ptr.get()) : ((int*)m_csx_ind.get());
-    int* d_csx_col
-        = (HIPSPARSE_DIRECTION_ROW == DIRA) ? ((int*)m_csx_ind.get()) : ((int*)m_csx_ptr.get());
-    T* d_dense_val = (T*)m_dense_val.get();
-    T* d_csx_val   = (T*)m_csx_val.get();
-
-    int local_ptr[2] = {0, 1};
-    CHECK_HIP_ERROR(
-        hipMemcpy(m_csx_ptr.get(), local_ptr, sizeof(int) * (1 + 1), hipMemcpyHostToDevice));
-
-    verify_hipsparse_status_invalid_handle(
-        csx2dense(nullptr, 0, 0, nullptr, (const T*)nullptr, nullptr, nullptr, (T*)nullptr, 0));
-    verify_hipsparse_status_invalid_pointer(
-        csx2dense(handle, M, N, nullptr, d_csx_val, d_csx_row, d_csx_col, d_dense_val, LD),
-        "Error: an invalid pointer must be detected.");
-    verify_hipsparse_status_invalid_pointer(
-        csx2dense(handle, M, N, descr, (const T*)nullptr, d_csx_row, d_csx_col, d_dense_val, LD),
-        "Error: an invalid pointer must be detected.");
-    verify_hipsparse_status_invalid_pointer(
-        csx2dense(handle, M, N, descr, d_csx_val, nullptr, d_csx_col, d_dense_val, LD),
-        "Error: an invalid pointer must be detected.");
-    verify_hipsparse_status_invalid_pointer(
-        csx2dense(handle, M, N, descr, d_csx_val, d_csx_row, nullptr, d_dense_val, LD),
-        "Error: an invalid pointer must be detected.");
-    verify_hipsparse_status_invalid_pointer(
-        csx2dense(handle, M, N, descr, d_csx_val, d_csx_row, d_csx_col, (T*)nullptr, LD),
-        "Error: an invalid pointer must be detected.");
-
-    verify_hipsparse_status_invalid_size(
-        csx2dense(handle, -1, N, descr, d_csx_val, d_csx_row, d_csx_col, d_dense_val, LD),
-        "Error: invalid size for m detected.");
-    verify_hipsparse_status_invalid_size(
-        csx2dense(handle, M, -1, descr, d_csx_val, d_csx_row, d_csx_col, d_dense_val, LD),
-        "Error: invalid size for n detected.");
-    verify_hipsparse_status_invalid_size(
-        csx2dense(handle, M, N, descr, d_csx_val, d_csx_row, d_csx_col, d_dense_val, M - 1),
-        "Error: invalid size for LD detected.");
-#endif
-}
-
 template <hipsparseDirection_t DIRA, typename T, typename FUNC1, typename FUNC2>
 void testing_csx2dense(const Arguments& argus, FUNC1& csx2dense, FUNC2& dense2csx)
 {

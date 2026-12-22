@@ -41,11 +41,6 @@ Tests:
   baseC: [HIPSPARSE_INDEX_BASE_ZERO]
 
 # Pre-checkin
-- name: csrgemm_bad_arg
-  category: pre_checkin
-  function: csrgemm_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: csrgemm
   category: pre_checkin
   function: csrgemm

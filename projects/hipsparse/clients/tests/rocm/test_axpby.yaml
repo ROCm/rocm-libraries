@@ -26,12 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: axpby_bad_arg
-  category: pre_checkin
-  function: axpby_bad_arg
-  indextype: *i32_i64
-  precision: *axpby_all_precisions
-
 - name: axpby
   category: quick
   function: axpby

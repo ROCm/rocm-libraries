@@ -30,8 +30,6 @@ namespace temp
     struct hipsparse_test_call
     {
         template <typename...>
-        static void testing_bad_arg(const Arguments& arg);
-        template <typename...>
         static void testing(const Arguments& arg);
     };
 }

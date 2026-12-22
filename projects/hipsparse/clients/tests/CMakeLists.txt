@@ -42,17 +42,72 @@ endif()
 # calls in them are guarded to match the public headers.
 set(_hipsparse_test_sources
     "${CMAKE_CURRENT_SOURCE_DIR}/hipsparse_gtest_main.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/test_device_malloc.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/test_check_error.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/test_get_version.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_device_malloc.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_check_error.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_get_version.cpp")
 
 # These standalone pre_checkin tests check the status codes of the rocSPARSE
 # backend, so only the HIP build compiles them.
 if(HIPSPARSE_ENABLE_HIP)
   list(APPEND _hipsparse_test_sources
-      "${CMAKE_CURRENT_SOURCE_DIR}/test_status_handling.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/test_datatype_validation.cpp"
-      "${CMAKE_CURRENT_SOURCE_DIR}/test_enum_validation.cpp")
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_status_handling.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_datatype_validation.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/test_enum_validation.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spmv_csr_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_axpby_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gather_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_rot_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_scatter_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spvv_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_dense2sparse_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_sparse2dense_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_sddmm_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spmm_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spsv_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spsm_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spgemm_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spgemm_reuse_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_spgeam_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_axpyi_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_doti_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_dotci_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gthr_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gthrz_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_roti_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_sctr_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrmv_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsrmv_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsrxmv_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_hybmv_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gemvi_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrsv2_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsrsv2_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrmm_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsrmm_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gemmi_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrsm2_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsrsm2_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrgeam_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrgemm_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrcolor_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csrilu02_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csric02_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsrilu02_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsric02_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gtsv2_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gtsv2_nopivot_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gtsv2_strided_batch_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gtsv_interleaved_batch_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_gpsv_interleaved_batch_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_nnz_dense_sparse_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csr_coo_csc_hyb_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_csr2csc_ex2_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_bsr_gebsr_conversion_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_sort_permute_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_compress_prune_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_handle_auxiliary_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_legacy_descr_bad_arg.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../unittests/bad_args/test_generic_descr_bad_arg.cpp")
 endif()
 foreach(_src IN LISTS HIPSPARSE_TEST_SOURCES)
   list(APPEND _hipsparse_test_sources "${CMAKE_CURRENT_SOURCE_DIR}/${_src}")

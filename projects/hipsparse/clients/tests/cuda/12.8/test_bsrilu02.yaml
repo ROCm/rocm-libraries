@@ -26,11 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: bsrilu02_bad_arg
-  category: pre_checkin
-  function: bsric02_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: bsrilu02
   category: quick
   function: bsrilu02

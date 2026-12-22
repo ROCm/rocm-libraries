@@ -26,11 +26,6 @@ include: hipsparse_common.yaml
 
 
 Tests:
-- name: gtsv2_bad_arg
-  category: pre_checkin
-  function: gtsv_bad_arg
-  precision: *single_double_precisions_complex_real
-
 - name: gtsv2
   category: quick
   function: gtsv2

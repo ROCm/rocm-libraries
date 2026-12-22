@@ -37,6 +37,11 @@ struct hipsparseSpSMDescr
 
 hipsparseStatus_t hipsparseSpSM_createDescr(hipsparseSpSMDescr_t* descr)
 {
+    if(descr == nullptr)
+    {
+        return HIPSPARSE_STATUS_INVALID_VALUE;
+    }
+
     *descr = new hipsparseSpSMDescr;
     return HIPSPARSE_STATUS_SUCCESS;
 }
@@ -170,7 +175,7 @@ hipsparseStatus_t hipsparseSpSM_solve(hipsparseHandle_t           handle,
     rocsparse_spsm_alg_ backend_alg{};
     RETURN_IF_HIPSPARSE_ERROR(hipsparse::hipSpSMAlgToHCCSpSMAlg(alg, &backend_alg));
 
-    if(spsmDescr == nullptr)
+    if(spsmDescr == nullptr || externalBuffer == nullptr)
     {
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
@@ -218,6 +223,19 @@ hipsparseStatus_t hipsparseSpSM_solve_ex(hipsparseHandle_t           handle,
         return HIPSPARSE_STATUS_INVALID_VALUE;
     }
 
-    return hipsparseSpSM_solve(
-        handle, opA, opB, alpha, matA, matB, matC, computeType, alg, spsmDescr, nullptr);
+    // Uses the buffer that was passed to hipsparseSpSM_analysis. This does not forward to
+    // hipsparseSpSM_solve because that routine rejects a null external buffer.
+    return hipsparse::rocSPARSEStatusToHIPStatus(
+        rocsparse_spsm((rocsparse_handle)handle,
+                       backend_opA,
+                       backend_opB,
+                       alpha,
+                       to_rocsparse_const_spmat_descr(matA),
+                       (rocsparse_const_dnmat_descr)matB,
+                       (const rocsparse_dnmat_descr)matC,
+                       backend_data_type,
+                       backend_alg,
+                       rocsparse_spsm_stage_compute,
+                       nullptr,
+                       spsmDescr->externalBuffer));
 }
