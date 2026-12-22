@@ -418,58 +418,27 @@ static std::string HipConvKernelLabel(const HipConvPlugin& plugin, hipconv::Conv
     return label;
 }
 
-// Time one hipconv launch and file it under `label` in the performance log.
+// Run one hipconv launch and, when profiling, add its time to the kernel time and performance log.
 //
-// hipconv launches through the HIP runtime instead of MIOpen's HIPOCKernel, so the
-// AddKernelToJsonAccumulator call in HIPOCKernelInvoke::run never fires for it. Without
-// this the JSON record carries an empty kernels[] and falls back to naming the config
-// after the solver, so the log says ConvHipConv ran but not which hipconv kernel or
-// tuning config produced the time, which is exactly what a heuristic keys on.
-//
-// Engaged only when performance logging is on and the handle is profiling, matching
-// HIPOCKernelInvoke::run, which logs MIOpen's own kernels from the event pair it records
-// under the same two conditions. A production run pays one env-var read and a branch,
-// and a non-profiling run keeps its asynchronous launches free of an added sync.
-//
-// Scoped tightly around the hipconv launch so that the NCHW transposes, which MIOpen
-// logs as their own kernels, are not folded into the hipconv kernel's time.
-class ScopedHipConvKernelLog
+// Times the launch alone, as the CK solvers do: a profiled transpose synchronizes, so one timer
+// around all of an NCHW layer's launches would include the idle time between them.
+template <class Launch>
+static void RunProfiled(const Handle& handle, const std::string& label, Launch&& launch)
 {
-public:
-    // `label` must outlive the scope; callers pass an invoker-captured string.
-    ScopedHipConvKernelLog(const Handle& handle, const std::string& label)
-        : stream(handle.GetStream()),
-          name(label),
-          engaged(IsLoggingKernel() && handle.IsProfilingEnabled() && !label.empty())
+    if(!handle.IsProfilingEnabled())
     {
-        if(!engaged)
-            return;
-        start = make_hip_event();
-        stop  = make_hip_event();
-        (void)hipEventRecord(start.get(), stream);
+        launch();
+        return;
     }
-
-    ~ScopedHipConvKernelLog()
+    const float previous = handle.GetKernelTime();
     {
-        if(!engaged)
-            return;
-        (void)hipEventRecord(stop.get(), stream);
-        (void)hipEventSynchronize(stop.get());
-        float elapsed_ms = 0.0f;
-        (void)hipEventElapsedTime(&elapsed_ms, start.get(), stop.get());
-        AddKernelToJsonAccumulator(name, elapsed_ms, false);
+        const HipEventProfiler profiler(handle);
+        launch();
     }
-
-    ScopedHipConvKernelLog(const ScopedHipConvKernelLog&)            = delete;
-    ScopedHipConvKernelLog& operator=(const ScopedHipConvKernelLog&) = delete;
-
-private:
-    hipStream_t stream;
-    const std::string& name;
-    HipEventPtr start;
-    HipEventPtr stop;
-    bool engaged;
-};
+    if(!label.empty())
+        AddKernelToJsonAccumulator(label, handle.GetKernelTime(), false);
+    handle.AccumKernelTime(previous);
+}
 
 // ===================== PerformanceConfigConvHipConv =====================
 
@@ -682,8 +651,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
 
     MIOPEN_LOG_I(plugin->Name(kernel) << ": " << plugin->DescribeConfig(kernel));
 
-    // Name the kernel for MIOPEN_PERFORMANCE_LOGS. Empty unless logging is on, which
-    // leaves ScopedHipConvKernelLog inert; each invoker below captures it by copy.
+    // Name the kernel for MIOPEN_PERFORMANCE_LOGS.
     const std::string kernel_label =
         IsPerformanceLoggingEnabled() ? HipConvKernelLabel(*plugin, kernel) : std::string{};
 
@@ -736,11 +704,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                    (workSpace == nullptr || wrw_ctx.workSpaceSize < workspace_sz))
                     MIOPEN_THROW("ConvHipConv: not enough workspace for wgrad.");
 
-                // Whole-scope event timing, so the transposes are billed to
-                // this solver too. It overrides the running total TransposeInstance keeps
-                // (HipEventProfiler's destructor resets before accumulating), so the two
-                // do not double count.
-                const HipEventProfiler profiler(handle);
+                handle.ResetKernelTime();
 
                 for(auto& t : trans)
                     if(t.has_value())
@@ -756,8 +720,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                         ? handle.CreateSubBuffer(workSpace, hipconv_ws_off, hipconv_ws_sz)
                         : shared<Data_t>{};
 
-                {
-                    const ScopedHipConvKernelLog kernel_log(handle, kernel_label);
+                RunProfiled(handle, kernel_label, [&] {
                     if(const auto status = plugin->Launch(
                            kernel,
                            device,
@@ -770,7 +733,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                        status != hipSuccess)
                         MIOPEN_THROW_HIP_STATUS(
                             status, "ConvHipConv: wgrad launch failed: " + plugin->LastError());
-                }
+                });
 
                 // hipconv wrote dw as NHWC; hand MIOpen back the NCHW it asked for.
                 if(trans[2].has_value())
@@ -791,8 +754,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                    (workSpace == nullptr || data_ctx.workSpaceSize < workspace_sz))
                     MIOPEN_THROW("ConvHipConv: not enough workspace for direct kernel.");
 
-                // See the wgrad invoker: this subsumes TransposeInstance's own timing.
-                const HipEventProfiler profiler(handle);
+                handle.ResetKernelTime();
 
                 for(auto& t : trans)
                     if(t.has_value())
@@ -808,8 +770,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                         ? handle.CreateSubBuffer(workSpace, hipconv_ws_off, hipconv_ws_sz)
                         : shared<Data_t>{};
 
-                {
-                    const ScopedHipConvKernelLog kernel_log(handle, kernel_label);
+                RunProfiled(handle, kernel_label, [&] {
                     if(const auto status = plugin->Launch(
                            kernel,
                            device,
@@ -822,7 +783,7 @@ static ConvSolution MakeSolution(const ExecutionContext& ctx,
                        status != hipSuccess)
                         MIOPEN_THROW_HIP_STATUS(
                             status, "ConvHipConv: direct launch failed: " + plugin->LastError());
-                }
+                });
 
                 if(trans[2].has_value())
                     trans[2]->ConvertTo(handle, kernels, tensors.out);
