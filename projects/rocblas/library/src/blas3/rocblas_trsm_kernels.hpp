@@ -2292,7 +2292,8 @@ rocblas_trsm_small_right_device(rocblas_fill      uplo,
     {
         auto A = load_ptr_batch(Aa, batch, offset_A, stride_A);
         auto B = load_ptr_batch(Ba, batch, offset_B, stride_B);
-        rocblas_trsm_small_right_device_calc<T, NB>(uplo, transA, diag, m, n, alpha, A, lda, B, ldb);
+        rocblas_trsm_small_right_device_calc<T, NB>(
+            uplo, transA, diag, m, n, alpha, A, lda, B, ldb);
     }
 }
 
@@ -2456,8 +2457,8 @@ __device__ void rocblas_trsm_small_left_device_calc(rocblas_operation transA,
     const int tx = threadIdx.x;
     const int bx = blockIdx.x;
 
-    int           maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
-    const int     maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+    int       maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
+    const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
 
     constexpr int num_step_sizes = 3;
     constexpr int step_size_1    = STEP_SIZE;
@@ -2484,8 +2485,7 @@ __device__ void rocblas_trsm_small_left_device_calc(rocblas_operation transA,
             sA[tx * NB + tx] = T(1.0);
         else
             sA[tx * NB + tx]
-                = T(1.0)
-                  / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
+                = T(1.0) / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
     }
     __syncthreads();
 
@@ -2676,8 +2676,8 @@ __device__ void rocblas_trsm_small_left_device_sharedB_calc(rocblas_operation tr
     const int tx = threadIdx.x;
     const int bx = blockIdx.x;
 
-    int           maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
-    const int     maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
+    int       maxColA = NB - 1 > m - 1 ? m - 1 : NB - 1;
+    const int maxColB = (bx < gridDim.x - 1) ? NB : n - bx * NB;
 
     constexpr int num_step_sizes = 3;
     constexpr int step_size_1    = STEP_SIZE;
@@ -2705,8 +2705,7 @@ __device__ void rocblas_trsm_small_left_device_sharedB_calc(rocblas_operation tr
             sA[tx * NB + tx] = T(1.0);
         else
             sA[tx * NB + tx]
-                = T(1.0)
-                  / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
+                = T(1.0) / sA[tx * NB + tx]; // invert diagonal here so just have to multiply later
     }
 
     // Load B into sB and multiply by alpha, transpose for better mem. access
@@ -2969,8 +2968,7 @@ __device__ void rocblas_trsm_small_64_left_device_calc(rocblas_fill      uplo,
             }
             sB[tx * NB + i] = temp_reg_B;
             if(diag != rocblas_diagonal_unit)
-                sB[tx * NB + i]
-                    /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
+                sB[tx * NB + i] /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
         }
     }
     else if(!LOWER)
@@ -2985,8 +2983,7 @@ __device__ void rocblas_trsm_small_64_left_device_calc(rocblas_fill      uplo,
             }
             sB[tx * NB + i] = temp_reg_B;
             if(diag != rocblas_diagonal_unit)
-                sB[tx * NB + i]
-                    /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
+                sB[tx * NB + i] /= (CONJ) ? conj(A[i * size_t(lda) + i]) : A[i * size_t(lda) + i];
         }
     }
 
