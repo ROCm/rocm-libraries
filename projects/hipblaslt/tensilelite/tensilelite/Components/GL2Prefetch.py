@@ -209,13 +209,11 @@ class GL2PrefetchLoad(GL2Prefetch):
         """Prefetch geometry of every shape a runtime ClusterDim kernel can launch with.
 
         The kernel emits the most prefetch instructions any shape needs (gl2nl); a launch uses
-        the first nl of its shape. When the coalesced extent follows the tile extent (TLU), ncc
-        varies with the shape (gl2RuntimeNcc), and the lane index is split by the launched ncc
-        with a magic number (runtimeClusterShapeValues); gl2ncc is then the largest ncc. The
-        rest is selected per shape in the prologue.
+        the first nl of its shape. When the coalesced extent follows the tile extent (TLU, MX
+        scales), ncc varies with the shape (gl2RuntimeNcc), and the lane index is split by the
+        launched ncc with a magic number (runtimeClusterShapeValues); gl2ncc is then the largest
+        ncc. The rest is selected per shape in the prologue.
         """
-        tc: str = tp["tensorChar"]
-        assert not tc.startswith("MX"), f"runtime ClusterDim GL2 prefetch of {tc} has no MX scale path"
         shapes = {cd: self.geometry(writer, kernel, tp, cd) for cd in runtimeClusterShapes()}
         nccs = {g["ncc"] for g in shapes.values()}
         tp["gl2RuntimeNcc"] = len(nccs) > 1
@@ -673,7 +671,6 @@ class GL2PrefetchLoad(GL2Prefetch):
             nc: int = tp["gl2nc"]
             ncPerInst: int = ceil(nc / nl)
             inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
-        assert not (runtimeCD and isMX), "runtime ClusterDim GL2 prefetch has no MX scale path"
         useSAddr: bool = self.useSAddr(kernel)
         # + the launched ncc and its magic number (runtimeClusterSlotIdx)
         numTmpSgpr = 6 if runtimeNcc else 4
@@ -892,7 +889,12 @@ class GL2PrefetchLoad(GL2Prefetch):
             # resolving a pointer-array base below needs all four of them. SAddr
             # parks it in the scalar base, which the base is added to at the end.
             if isMX:
-                if foldKClampMX:
+                if foldKClampMX and runtimeCD:
+                    # the K-index clamp limit took idx3: reread the cluster-local tile index
+                    mod.add(SMovB32(dst=sgpr(tmpSgprIdx3), src="ttmp6", comment="launched cluster shape"))
+                    mod.add(SBfeU32(dst=sgpr(tmpSgprIdx3), src0=sgpr(tmpSgprIdx3), \
+                        src1=((4 << 16) | TTMP6_POS_OFFSET[tIdx]), comment="cluster-local tile idx"))
+                elif foldKClampMX:
                     # the K-index clamp limit took idx3: recompute the cluster-local tile index
                     mod.add(scalarStaticRemainder(tmpSgprIdx0, tmpSgprIdx3, sgprTileWgName, numTileWGs, \
                         tmpSgprRes, comment="cluster-local tile idx"))

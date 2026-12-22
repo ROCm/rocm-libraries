@@ -219,12 +219,12 @@ def _gl2State(**overrides):
     ({"SpaceFillingAlgo": [1, 1]}, "SpaceFillingAlgo=[]"),
     ({"ProblemType": {"TLUA": True}}, None),
     ({"ProblemType": {"TLUB": True, "SwizzleTensorB": True}, "TDMInst": 1}, None),
-    ({"ProblemType": {"MXBlockB": 32}}, "no MX scales"),
+    ({"ProblemType": {"MXBlockB": 32}}, None),
     ({"ProblemType": {"Sparse": 2, "TLUMetadata": True}}, "TLUMetadata=False"),
 ], ids=["nt", "swizzled-tdm-a", "swizzled-tdm-b", "sparse", "gsu", "sfc", "tlua", "tlub-no-tdm",
         "mx", "tlu-metadata"])
 def test_gl2_prefetch_runtime_cluster_layouts(rejections, overrides, requirement):
-    """The runtime prefetch math covers A/B in every layout; MX scales and TLU metadata not yet."""
+    """The runtime prefetch math covers A/B in every layout and MX scales; TLU metadata not yet."""
     from types import SimpleNamespace
     solutionModule = importlib.import_module("tensilelite.SolutionStructs.Solution")
     state = _gl2State(**overrides)

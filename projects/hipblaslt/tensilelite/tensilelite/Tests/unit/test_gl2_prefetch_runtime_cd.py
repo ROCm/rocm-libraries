@@ -40,7 +40,7 @@ from tensilelite.ExecutionPolicy import (  # noqa: E402
 )
 
 import test_gl2_prefetch_offset as harness  # noqa: E402
-from test_gl2_prefetch_offset import GL2Config, _A, _B, _M  # noqa: E402
+from test_gl2_prefetch_offset import GL2Config, _A, _B, _M, _MXSA, _MXSB  # noqa: E402
 
 SHAPES = runtimeClusterShapes()
 
@@ -70,6 +70,13 @@ CONFIGS = [
     GL2Config("rt_ab_tlu_npot", [_A(True, 160, bpe=2), _B(True, 64, bpe=2)], depth_u=128, num_threads=128, gsu=1),
     GL2Config("rt_ab_tlu_edge", [_A(True, 160, bpe=2), _B(True, 384, bpe=2)], depth_u=128, num_threads=128, gsu=1,
               size_i=200, size_j=130),
+    # MX scales: ncc follows the tile extent like TLU (1xK, edge sizes, and a 2D 128x128 block)
+    GL2Config("rt_abmx", [_A(True, 192), _B(True, 192), _MXSA(192), _MXSB(192)],
+              depth_u=256, mx_block=32, gsu=1),
+    GL2Config("rt_mx_edge", [_MXSA(128), _MXSB(64)], depth_u=1024, num_threads=32, mx_block=32, gsu=1,
+              size_i=150, size_j=80),
+    GL2Config("rt_mx128x128", [_A(True, 128), _B(True, 128), _MXSA(128), _MXSB(128)],
+              depth_u=256, mx_block=128, mx_block_free=128, gsu=1, size_i=264, size_j=200),
 ]
 
 
