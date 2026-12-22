@@ -15,6 +15,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -134,18 +135,17 @@ def failed_test_files(tl_root: Path) -> list[str]:
 
 
 def preflight_env(tl_root: Path) -> tuple[bool, str]:
-    """Check the uv virtualenv can import pytest and pytest-xdist before running.
+    """Check the uv virtualenv for pytest and the plugins used by the hook.
 
     Returns ``(ok, output)``. When ``ok`` is False, ``output`` is uv's combined
     stdout+stderr, used to diagnose *why* the environment is unusable. This runs
     the same ``uv run --no-sync`` path the real test command uses, so it surfaces
     a broken/unwritable .venv as an environment problem instead of letting the
-    failure masquerade as a test failure. ``xdist`` is probed because the suite
-    runs with ``-n 8``; a missing pytest-xdist would otherwise fail as a usage
-    error rather than an environment problem.
+    failure masquerade as a test failure. The plugins provide ``-n 8`` and
+    ``--snapshot-warn-unused``.
     """
     probe = subprocess.run(
-        ["uv", "run", "--no-sync", "python", "-c", "import pytest, xdist"],
+        ["uv", "run", "--no-sync", "python", "-c", "import pytest, xdist, syrupy"],
         cwd=tl_root,
         capture_output=True,
         text=True,
@@ -254,6 +254,17 @@ def select_tests(changed_sources: list[Path], index: dict[Path, set[str]]):
     return selected, escalations
 
 
+def snapshot_update_command(tl_root: Path, test_env: dict[str, str], targets: list[str]) -> str:
+    env = ["env"]
+    if "ROCM_PATH" in test_env:
+        env.append(f"ROCM_PATH={test_env['ROCM_PATH']}")
+    else:
+        env += ["-u", "ROCM_PATH"]
+    env.append(f"TENSILELITE_CLIENT={test_env['TENSILELITE_CLIENT']}")
+    argv = [*env, "uv", "run", "--no-sync", "pytest", "--snapshot-update", "--", *targets]
+    return f"(cd {shlex.quote(str(tl_root))} && {shlex.join(argv)})"
+
+
 def main() -> int:
     root = repo_root()
     tl_root = root / TL_REL
@@ -330,10 +341,34 @@ def main() -> int:
         log(bar)
         return 1
 
+    test_env = os.environ.copy()
+    # Keep normal runtime precedence; an unconfigured source checkout can
+    # fall back to its local build without changing the saved client binding.
+    client = subprocess.run(
+        [
+            "uv", "run", "--no-sync", "python", "-c",
+            "from _tensilelite_client_binding import built_client_path; "
+            "from tensilelite._runtime import client_executable; "
+            "print(client_executable(fallback=built_client_path('build_tmp')))",
+        ],
+        cwd=tl_root,
+        env=test_env,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    if client.returncode:
+        log("[tensilelite-tests] ERROR: failed to select a usable TensileLite client.")
+        log("    Run: uv run --no-sync invoke build-client --gpu-targets <gfx target>")
+        return client.returncode
+    test_env["TENSILELITE_CLIENT"] = client.stdout.rstrip("\r\n")
+
     # --no-sync: use the provisioned .venv without rewriting uv.lock mid-commit.
     # -n 8: fixed; -n auto = os.cpu_count() over-subscribes large CI/dev hosts.
-    argv = ["uv", "run", "--no-sync", "pytest", "-q", "-ra", "-n", "8", *nodes]
-    result = subprocess.run(argv, cwd=tl_root)
+    argv = [
+        "uv", "run", "--no-sync", "pytest", "--snapshot-warn-unused",
+        "-q", "-ra", "-n", "8", *nodes,
+    ]
+    result = subprocess.run(argv, cwd=tl_root, env=test_env)
     rc = result.returncode
     if rc == 5:  # pytest: no tests collected
         log("[tensilelite-tests] no tests collected (treated as pass)")
@@ -344,7 +379,7 @@ def main() -> int:
 
     bar = "=" * 64
     update_targets = failed_test_files(tl_root) or nodes
-    update_cmd = "uv run --no-sync pytest --snapshot-update " + " ".join(update_targets)
+    update_cmd = snapshot_update_command(tl_root, test_env, update_targets)
     log("")
     log(bar)
     log("  X  TENSILELITE TESTS FAILED (rc=%d) -- COMMIT BLOCKED" % rc)

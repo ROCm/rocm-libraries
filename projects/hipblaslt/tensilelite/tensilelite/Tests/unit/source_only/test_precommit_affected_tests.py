@@ -10,6 +10,9 @@ run on any host without a ROCm container.
 import importlib.util
 import json
 import pathlib
+import shlex
+import subprocess
+import sys
 
 import pytest
 
@@ -152,6 +155,8 @@ def test_diagnose_env_failure_permission(tmp_path):
     joined = "\n".join(lines)
     assert "owned by another user" in joined
     assert "uv sync" in joined
+    assert "uv sync)" in joined
+    assert "TENSILELITE_ROCM_VERSION" not in joined
     assert "rm -rf" in joined
 
 
@@ -161,6 +166,8 @@ def test_diagnose_env_failure_stale_interpreter(tmp_path):
     joined = "\n".join(lines)
     assert "no longer exists" in joined
     assert "uv sync" in joined
+    assert "uv sync)" in joined
+    assert "TENSILELITE_ROCM_VERSION" not in joined
 
 
 def test_diagnose_env_failure_missing_dependency(tmp_path):
@@ -169,6 +176,8 @@ def test_diagnose_env_failure_missing_dependency(tmp_path):
     joined = "\n".join(lines)
     assert "missing required packages" in joined
     assert "uv sync" in joined
+    assert "uv sync)" in joined
+    assert "TENSILELITE_ROCM_VERSION" not in joined
 
 
 def test_diagnose_env_failure_missing_xdist(tmp_path):
@@ -184,3 +193,66 @@ def test_diagnose_env_failure_generic(tmp_path):
     joined = "\n".join(lines)
     assert "could not prepare the test environment" in joined
     assert "uv sync" in joined
+    assert "uv sync)" in joined
+    assert "TENSILELITE_ROCM_VERSION" not in joined
+
+
+def test_preflight_reports_missing_snapshot_plugin(tmp_path, monkeypatch):
+    for package in ("pytest", "xdist"):
+        (tmp_path / f"{package}.py").touch()
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    run = subprocess.run
+    monkeypatch.setattr(
+        hook.subprocess, "run",
+        lambda argv, **kwargs: run([sys.executable, "-S", *argv[4:]], **kwargs),
+    )
+
+    ready, output = hook.preflight_env(tmp_path)
+    assert not ready
+    assert "No module named 'syrupy'" in output
+
+
+@pytest.mark.parametrize("explicit_override", [False, True])
+def test_main_pins_runtime_client_without_changing_caller_environment(
+    tmp_path, monkeypatch, capsys, explicit_override
+):
+    project = tmp_path / "rocm libraries" / TL
+    test = hook.TESTS_REL / "test_with spaces.py"
+    (project / test).parent.mkdir(parents=True)
+    (project / test).touch()
+    resolved = tmp_path / "custom client's executable"
+    monkeypatch.delenv("TENSILELITE_CLIENT", raising=False)
+    monkeypatch.delenv("ROCM_PATH", raising=False)
+    rocm = str(tmp_path / "ROCm SDK")
+    if explicit_override:
+        monkeypatch.setenv("TENSILELITE_CLIENT", str(resolved))
+        monkeypatch.setenv("ROCM_PATH", rocm)
+    monkeypatch.setattr(hook, "repo_root", lambda: tmp_path / "rocm libraries")
+    monkeypatch.setattr(hook, "staged_files", lambda _: [TL / test])
+    monkeypatch.setattr(hook.shutil, "which", lambda _: "uv")
+    monkeypatch.setattr(hook, "preflight_env", lambda _: (True, ""))
+    calls = []
+
+    def run(argv, *, cwd, env, **kwargs):
+        assert cwd == project
+        assert env.get("ROCM_PATH") == (rocm if explicit_override else None)
+        calls.append(argv)
+        if argv[3] == "python":
+            expected = str(resolved) if explicit_override else None
+            assert env.get("TENSILELITE_CLIENT") == expected
+            assert "client_executable(fallback=built_client_path('build_tmp'))" in argv[-1]
+            return subprocess.CompletedProcess(argv, 0, stdout=str(resolved) + "\n")
+        assert env["TENSILELITE_CLIENT"] == str(resolved)
+        assert argv[-1] == str(test)
+        return subprocess.CompletedProcess(argv, 1)
+
+    monkeypatch.setattr(hook.subprocess, "run", run)
+    assert hook.main() == 1
+    assert [argv[3] for argv in calls] == ["python", "pytest"]
+    assert hook.os.environ.get("TENSILELITE_CLIENT") == (str(resolved) if explicit_override else None)
+    command = next(line.strip() for line in capsys.readouterr().err.splitlines() if "(cd " in line)
+    env = [f"ROCM_PATH={rocm}"] if explicit_override else ["-u", "ROCM_PATH"]
+    assert shlex.split(command[1:-1]) == [
+        "cd", str(project), "&&", "env", *env, f"TENSILELITE_CLIENT={resolved}",
+        "uv", "run", "--no-sync", "pytest", "--snapshot-update", "--", str(test),
+    ]

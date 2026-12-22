@@ -10,6 +10,7 @@ import warnings
 
 from _tensilelite_client_binding import (
     ClientBindingError,
+    ClientCandidate,
     current_installation,
     default_client_candidate,
     selected_client,
@@ -43,27 +44,39 @@ def initialize() -> None:
     _installation = validate_distribution("tensilelite", __version__)
 
 
-def client_executable() -> Path:
-    """Return the validated client selected by this installation on first use."""
+def client_executable(*, fallback: Path | None = None) -> Path:
+    """Return the validated client, optionally falling back to a local build."""
     global _client
 
     if _client is not None:
         return _client
-    if _installation is None:
+    rocm = _installation
+    if rocm is None:
         raise TensileLiteRuntimeError("TensileLite runtime has not been initialized.")
 
+    automatic = False
     candidate = None
+
+    def find_default() -> ClientCandidate:
+        nonlocal automatic
+        automatic = True
+        return default_client_candidate(package, rocm.executable_search_paths, rocm.source)
+
+    def check(candidate: ClientCandidate) -> Path:
+        build_rocm = validate_client(candidate.path, package)
+        check_client_build_rocm(build_rocm, rocm, candidate.path)
+        return candidate.path
+
     try:
         package = current_installation()
-        candidate = selected_client(
-            lambda: default_client_candidate(
-                package,
-                _installation.executable_search_paths,
-                _installation.source,
-            ),
-            package,
-        )
-        build_rocm = validate_client(candidate.path, package)
+        try:
+            candidate = selected_client(find_default, package)
+            _client = check(candidate)
+        except (ClientBindingError, TensileLiteRuntimeError):
+            if not automatic or fallback is None or not fallback.is_file():
+                raise
+            candidate = ClientCandidate(fallback, "local TensileLite build")
+            _client = check(candidate)
     except ClientBindingError as exc:
         selected = (
             f"  selected client: {candidate.path}\n"
@@ -75,8 +88,6 @@ def client_executable() -> Path:
             f"{exc}\n"
             f"{selected}"
         ) from exc
-    check_client_build_rocm(build_rocm, _installation, candidate.path)
-    _client = candidate.path
     return _client
 
 
