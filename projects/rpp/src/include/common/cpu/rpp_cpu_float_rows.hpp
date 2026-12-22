@@ -85,8 +85,9 @@ void load_row_planes(const T* in, PlaneSteps s, int channels, int w, float* f,
         for (int c = 0; c < channels; c++) f[c * fStride + x] = IO::to_float(in[x * s.w + c * s.c]);
 }
 
-// Writes w pixels from float planes f + c * fStride to the row at out, rounded and clamped.
-template <typename T>
+// Writes w pixels from float planes f + c * fStride to the row at out. Integer types round and
+// saturate; floats clamp to [0, 1] unless Clamp is false.
+template <typename T, bool Clamp = true>
 void store_row_planes(const float* f, std::ptrdiff_t fStride, int channels, int w, T* out,
                       PlaneSteps d) {
     using IO = HostPixelIO<T>;
@@ -98,7 +99,7 @@ void store_row_planes(const float* f, std::ptrdiff_t fStride, int channels, int 
             for (int c = 0; c < 3; c++)
                 for (int j = 0; j < kRegs; j++)
                     v[c * kRegs + j] = _mm256_loadu_ps(f + c * fStride + x + 8 * j);
-            IO::store_pkd3(out + 3 * x, v);
+            IO::template store_pkd3<Clamp>(out + 3 * x, v);
         }
     } else if (d.w == 1) {
         for (int c = 0; c < channels; c++) {
@@ -108,15 +109,23 @@ void store_row_planes(const float* f, std::ptrdiff_t fStride, int channels, int 
             for (; xc + IO::kStep <= w; xc += IO::kStep) {
                 __m256 v[IO::kStep / 8];
                 for (int j = 0; j < IO::kStep / 8; j++) v[j] = _mm256_loadu_ps(fc + xc + 8 * j);
-                IO::store(oc + xc, v);
+                IO::template store<Clamp>(oc + xc, v);
             }
-            for (; xc < w; xc++) oc[xc] = IO::from_float(fc[xc]);
+            for (; xc < w; xc++) oc[xc] = IO::template from_float<Clamp>(fc[xc]);
         }
         return;
     }
     for (; x < w; x++)
         for (int c = 0; c < channels; c++)
-            out[x * d.w + c * d.c] = IO::from_float(f[c * fStride + x]);
+            out[x * d.w + c * d.c] = IO::template from_float<Clamp>(f[c * fStride + x]);
+}
+
+// Calls fn(y0, y1) over contiguous bands of [0, height), one band per thread.
+template <typename Fn>
+void for_each_band(int height, Rpp32u threads, const Fn& fn) {
+    const int n = std::max(1, std::min(static_cast<int>(threads), height));
+#pragma omp parallel for if (n > 1) num_threads(n)
+    for (int t = 0; t < n; t++) fn(height * t / n, height * (t + 1) / n);
 }
 
 // for_each_row with a per-thread scratch row of rowFloats floats: fn(y, buffer).

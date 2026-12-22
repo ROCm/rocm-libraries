@@ -176,14 +176,6 @@ template <typename T, typename Op>
 using StencilRows = std::conditional_t<sizeof(T) == 1 && HostStencilSchedule<Op, T>::kByteRows,
                                        ByteRows<T>, FloatRows<T>>;
 
-// Calls fn(y0, y1) over contiguous bands of [0, height), one band per thread.
-template <typename Fn>
-void for_each_band(int height, Rpp32u threads, const Fn& fn) {
-    const int n = std::max(1, std::min(static_cast<int>(threads), height));
-#pragma omp parallel for if (n > 1) num_threads(n)
-    for (int t = 0; t < n; t++) fn(height * t / n, height * (t + 1) / n);
-}
-
 // A ring of rows of planes, one slot per ROI-local row y modulo the slot count; each slot holds
 // `channels` planes of `pitch` elements.
 template <typename E>
