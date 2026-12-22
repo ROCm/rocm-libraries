@@ -11,6 +11,9 @@ Full documentation for hipBLASLt is available at [rocm.docs.amd.com/projects/hip
   and `samples/31_hipblaslt_gemm_partitioned_ext`.
 * Fused Swish/SiLU GEMM with auxiliary pre-activation output, with or without bias, enabled by `HIPBLASLT_EPILOGUE_SWISH_AUX_EXT` and `HIPBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT`.
 * Added `GemmInstance::setStreamKTileSchedulingMode()` to select Hybrid scheduling.
+* `hipblaslt-bench --skip_faulting_solutions` for problems on which a solution faults: when the
+  bench times more than one solution, it runs them in child processes, reports each solution that
+  ends one by index and kernel name, skips it, and picks the winner from the solutions that ran.
 * Device scalar alpha on gfx1250 through
   `HIPBLASLT_POINTER_MODE_ALPHA_DEVICE_SCALAR_BETA_HOST_EXT`, Extension API
   `GemmInputs::setScaleAlphaScalar()` / `getScaleAlphaScalar()`, and

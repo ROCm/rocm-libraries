@@ -6,8 +6,12 @@
  *******************************************************************************/
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
 struct Arguments;
 
@@ -50,6 +54,25 @@ struct Arguments;
 // device, before the first GEMM. 0 leaves the environment as it is, and takes a valid value
 // already there into icache_rotate, so the run reports the copies the library uses. A positive
 // icache_rotate adds an icache_rotate column to the results.
+//
+// skip_faulting_solutions times the solutions of a problem in child hipblaslt-bench processes,
+// since a solution that faults, for example with a GPU memory access fault, ends the process that
+// runs it. search_in_children is the parent's side. It starts one child at a time through
+// run_child, which sets the given "NAME=value" variables in the child's environment and returns
+// how the child ended. The variables are the search_*_env ones: the solutions to leave out
+// (search_skip), the position to continue at (search_start) and the fastest solution measured so
+// far (search_keep_index), which apply_search_child_environment reads in the child.
+//
+// The child writes its progress, one record per line, to the file in search_progress_env: "list"
+// and the solution indices left after search_skip, "start", the index and kernel name of each
+// solution before it is prepared, "result", the index and median microseconds of each solution
+// measured, and "end" once every solution has run. begin_search writes the list and returns the
+// positions the child times: position 0, search_keep_index, and those from search_start on. A
+// child that stops after a "start" without an "end" ended on that solution: the parent reports it,
+// adds it to search_skip, and starts the next child at next_solution_start. The child that reaches
+// "end" picks the winner among every solution that ran. search_in_children returns the exit code
+// of the last child, or 128 plus the number of the signal that ended it.
+// search_test_fault_env lists solution indices at which a child aborts, for testing.
 namespace hipblaslt_bench_options
 {
     // Same limit as the library's for HIPBLASLT_ICACHE_ROTATE_COPIES.
@@ -76,4 +99,45 @@ namespace hipblaslt_bench_options
     // hipblaslt_bench_options.cpp without the headers required by Arguments.
     void         apply_to(Arguments& arg);
     int32_t&     post_bench_verify_iters();
+
+    inline constexpr char search_progress_env[]   = "HIPBLASLT_BENCH_SEARCH_PROGRESS";
+    inline constexpr char search_skip_env[]       = "HIPBLASLT_BENCH_SEARCH_SKIP";
+    inline constexpr char search_start_env[]      = "HIPBLASLT_BENCH_SEARCH_START";
+    inline constexpr char search_keep_env[]       = "HIPBLASLT_BENCH_SEARCH_KEEP";
+    inline constexpr char search_test_fault_env[] = "HIPBLASLT_BENCH_SEARCH_TEST_FAULT";
+
+    struct SearchProgress
+    {
+        std::vector<int32_t>                    list;
+        int32_t                                 started = -1;
+        std::string                             started_kernel;
+        bool                                    finished = false;
+        std::vector<std::pair<int32_t, double>> results;
+    };
+
+    // How a child ended: with an exit code or, when signaled, by the signal with that number.
+    struct SearchChildExit
+    {
+        bool signaled = false;
+        int  code     = 0;
+    };
+    using SearchChildRunner = std::function<SearchChildExit(std::vector<std::string> const&)>;
+
+    bool&                 skip_faulting_solutions();
+    std::vector<int32_t>  parse_solution_indices(std::string const& list);
+    std::vector<int32_t>& search_skip();
+    bool                  is_skipped_solution(int32_t index);
+    int32_t&              search_start();
+    int32_t&              search_keep_index();
+    const char*           search_progress_path();
+    void                  apply_search_child_environment();
+    std::vector<size_t>   begin_search(std::vector<int32_t> const& indices);
+    void                  record_search_start(int32_t index, std::string const& kernel);
+    void                  record_search_result(int32_t index, double median_us);
+    void                  record_search_end();
+    SearchProgress        parse_search_progress(std::string const& text);
+    int32_t next_solution_start(std::vector<int32_t> const& list, int32_t start, int32_t faulted);
+    int     search_in_children(std::string const&                             progress_path,
+                               SearchChildRunner const&                       run_child,
+                               std::function<void(std::string const&)> const& print_line);
 }

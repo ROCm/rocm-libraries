@@ -67,6 +67,13 @@ Verification computes a CPU reference for each problem and copies and compares D
 
 To catch a solution that is wrong only on some launches, add ``--post_bench_verify_iters N``. After timing each solution, the bench relaunches it N more times, untimed and without host synchronization between relaunches, and compares each relaunch's D bit for bit with the first launch's D on the GPU. The timed launches themselves are not checked. The option implies ``--verify``, so it also computes the CPU reference. When a relaunch differs, the bench prints how many relaunches differed and the first element that changed, with its old and new values, for the solution named by library index and kernel. A difference counts as a failed check for ``--verify_strict``, but the solution stays in the ranking and in the ``HIPBLASLT_TUNING_FILE`` output, so read stderr before using a tuning result. The comparison is bitwise, so it fits solutions that give the same bits on every launch; a solution whose summation order changes from launch to launch (some split-K kernels, for example) can differ slightly and still be right, and it will be reported. If the first launch already failed the CPU check, the relaunches still run and are compared with that D. Timings from a run with this option may not be comparable with timings from a run without it.
 
+Some solutions fault on some problems, for example with a GPU memory access fault. When the bench times more than one solution for a problem (``--requested_solution`` greater than 1, ``--requested_solution -1`` for all of them, or ``--algo_method all``), it runs them one after another in one process, so the first solution that faults ends the process: the solutions after it are not timed, and no winner or ``HIPBLASLT_TUNING_FILE`` entry is written. ``--skip_faulting_solutions`` times the solutions in child hipblaslt-bench processes instead (Linux only). When a solution ends a child, the bench prints its solution index and kernel name, leaves it out, and starts a new child at the solution that followed it. Each new child times the heuristic's top solution and the fastest solution measured so far again, so the child that times the last solution picks the winner, and writes the ``HIPBLASLT_TUNING_FILE`` entry, from every solution that ran. The last lines list the skipped solutions with their kernel names. A solution that hangs is not detected, and the option does not support ``--yaml``, ``--data``, or ``--algo_method index``.
+
+.. code-block:: bash
+
+   ./hipblaslt-bench -m 204800 -n 106496 -k 4096 --transA T --transB N --c_equal_d \
+       --requested_solution -1 --skip_slow_solution_ratio 0.8 --skip_faulting_solutions
+
 For more information, run the command with the ``--help`` option. The output of this command is shown below.
 
 .. code-block:: bash
@@ -142,6 +149,7 @@ For more information, run the command with the ``--help`` option. The output of 
    --rotating <value>                 Use rotating memory blocks for each iteration, size in MB.                          (Default value is: 0)
    --use_gpu_timer                    Use hipEventElapsedTime to profile elapsed time.
    --skip_slow_solution_ratio <value> Specifies a ratio to skip slow solution when warm up stage. Skip condition: (current solution's warm up time * ratio) > best solution's warm up time. Ratio range: 0 ~ 1. 0 means no skip.  (Default value is: 0)
+   --skip_faulting_solutions          Time the solutions in child hipblaslt-bench processes (Linux only). When a solution ends a child, for example with a GPU memory access fault, report its index and kernel name, skip it, and time the remaining solutions, so the winner is picked from the solutions that ran.
    --splitk <value>                   [Tuning parameter] Set split K for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
    --wgm <value>                      [Tuning parameter] Set workgroup mapping for a solution, 0 is use solution's default value. (Only support GEMM + api_method mix or cpp)
    --flush                            Flush icache, only works for gemm.
