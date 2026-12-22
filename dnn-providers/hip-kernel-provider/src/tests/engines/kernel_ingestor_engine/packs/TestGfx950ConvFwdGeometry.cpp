@@ -1391,6 +1391,43 @@ TEST(TestGfx950ConvFwdGeometry, DefaultDirectArmFollowsTheGroupCount)
     EXPECT_FALSE(isDefaultDirectArm(64, DirectVariant::SPATIAL, 0, 1));
 }
 
+TEST(TestGfx950ConvFwdGeometry, AnImplicitLabelIsParsedIntoItsTileAndWholeTokenTags)
+{
+    namespace conv_aot = hip_kernel_provider::kernel_ingestor_engine::conv_aot;
+    const std::string prefix = "fwd-implicit_gemm-";
+    const auto split = conv_aot::parseImplicitLabel(
+        "fwd-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-grp-sk2-2stage-"
+        "wave64-gfx950-llvm24",
+        prefix);
+    ASSERT_TRUE(split);
+    EXPECT_EQ(split->tileM, 128);
+    EXPECT_EQ(split->tileN, 64);
+    EXPECT_EQ(split->tileK, 32);
+    EXPECT_TRUE(split->twoStage);
+    EXPECT_FALSE(split->patch);
+    const auto patch = conv_aot::parseImplicitLabel(
+        "fwd-implicit_gemm-bf16-2d-t128x128x64-w2x2-a16x16x32-v8x8x8-compv4-cshuffle-chip-pgr-"
+        "patch-wave64-gfx950-llvm24",
+        prefix);
+    ASSERT_TRUE(patch);
+    EXPECT_TRUE(patch->patch);
+    EXPECT_FALSE(patch->twoStage);
+    // Another direction's prefix, too few tokens, a malformed tile, a repeated tag.
+    for(const std::string text :
+        {"dgrad-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-"
+         "gfx950-llvm24",
+         "fwd-implicit_gemm-test-2stage-label",
+         "fwd-implicit_gemm-bf16-2d-t128x64-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-gfx950-"
+         "llvm24",
+         "fwd-implicit_gemm-bf16-2d-t128x64x0-w2x2-a32x32x16-v8x8x8-mem-cshuffle-wave64-gfx950-"
+         "llvm24",
+         "fwd-implicit_gemm-bf16-2d-t128x64x32-w2x2-a32x32x16-v8x8x8-mem-cshuffle-patch-patch-"
+         "wave64-gfx950-llvm24"})
+    {
+        EXPECT_FALSE(conv_aot::parseImplicitLabel(text, prefix)) << text;
+    }
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR

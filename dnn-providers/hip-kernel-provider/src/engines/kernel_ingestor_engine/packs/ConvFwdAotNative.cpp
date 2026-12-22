@@ -880,13 +880,15 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::str
     // launches, split_c holds its degree) and a patch label (the width-folded problem).
     if(conv_aot::isLabelCarried(kernel, conv_aot::FWD_LABEL_PREFIX))
     {
-        const auto* id = stringMetadata(kernel, "instance_id");
+        // The label's own tags (a parsed label, not substrings of it), and its tile K is
+        // the tile_k the descriptor states.
+        const auto label = conv_aot::parseImplicitLabel(*stringMetadata(kernel, "instance_id"),
+                                                        conv_aot::FWD_LABEL_PREFIX);
         // split_c holds a split-K label's launch degree (> 1); 1 otherwise.
         const auto degree = intMetadata(kernel, "split_c");
         const auto tileK = intMetadata(kernel, "tile_k");
-        const bool splitLabel = id->find("-2stage-") != std::string::npos;
-        if(!degree || !tileK || *tileK < 1 || (*degree > 1) != splitLabel || *degree < 1
-           || *degree > 256)
+        if(!label || !degree || !tileK || *tileK != label->tileK || (*degree > 1) != label->twoStage
+           || *degree < 1 || *degree > 256)
         {
             return std::nullopt;
         }
@@ -901,7 +903,7 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::str
         {
             return std::nullopt;
         }
-        if(id->find("-patch-") != std::string::npos)
+        if(label->patch)
         {
             auto* gemm = std::get_if<conv::AotInstance>(&*decoded);
             if(gemm == nullptr || gemm->groupMerge != 1 || gemm->grouped || *degree > 1)

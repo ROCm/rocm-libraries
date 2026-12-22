@@ -4,12 +4,14 @@
 #pragma once
 
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -423,6 +425,90 @@ inline std::optional<int64_t>
         return std::nullopt;
     }
     return (padded - effectiveFilter) / stride + 1;
+}
+
+/// What the engines read from an implicit-GEMM rocKE label (kernels/conv/kernel_label.py):
+/// the block tile of its head and the tags that change how it launches.
+struct ImplicitLabel
+{
+    int64_t tileM = 0;
+    int64_t tileN = 0;
+    int64_t tileK = 0;
+    /// "2stage" (two_stage): the split-K Stage 1 into fp32 slabs, then the fold.
+    bool twoStage = false;
+    /// "patch": the forward patch-embedding GEMM on the width-folded problem.
+    bool patch = false;
+};
+
+/// @p text as an implicit-GEMM label starting with @p prefix
+/// (<direction>-implicit_gemm-<dtype>-<2d|3d>-t<M>x<N>x<K>-w..-a..-v..-<pipeline>-
+/// <epilogue>-<tags...>-wave<N>-<arch>-<flavor>), or nullopt for any other form (too few
+/// tokens, a malformed tile, a repeated tag, as kernel_label.decode refuses them). Tags
+/// are whole tokens: a tag is never read out of another token.
+inline std::optional<ImplicitLabel> parseImplicitLabel(std::string_view text,
+                                                       std::string_view prefix)
+{
+    if(text.rfind(prefix, 0) != 0)
+    {
+        return std::nullopt;
+    }
+    std::vector<std::string_view> tokens;
+    size_t start = 0;
+    while(true)
+    {
+        const auto dash = text.find('-', start);
+        tokens.push_back(text.substr(
+            start, dash == std::string_view::npos ? text.size() - start : dash - start));
+        if(dash == std::string_view::npos)
+        {
+            break;
+        }
+        start = dash + 1;
+    }
+    // direction, algorithm, dtype, dims; the six head tokens; wave, arch, flavor.
+    constexpr size_t HEAD = 4;
+    constexpr size_t HEAD_TOKENS = 6;
+    constexpr size_t TAIL = 3;
+    if(tokens.size() < HEAD + HEAD_TOKENS + TAIL || (tokens[3] != "2d" && tokens[3] != "3d")
+       || tokens[tokens.size() - TAIL].rfind("wave", 0) != 0)
+    {
+        return std::nullopt;
+    }
+    ImplicitLabel label;
+    // t<M>x<N>x<K>
+    auto tile = tokens[HEAD];
+    if(tile.size() < 6 || tile.front() != 't')
+    {
+        return std::nullopt;
+    }
+    tile.remove_prefix(1);
+    std::array<int64_t*, 3> fields{&label.tileM, &label.tileN, &label.tileK};
+    for(size_t i = 0; i < fields.size(); ++i)
+    {
+        const auto x = i + 1 < fields.size() ? tile.find('x') : tile.size();
+        if(x == std::string_view::npos || x == 0)
+        {
+            return std::nullopt;
+        }
+        const auto* const begin = tile.data();
+        const auto result = std::from_chars(begin, begin + x, *fields[i]);
+        if(result.ec != std::errc() || result.ptr != begin + x || *fields[i] < 1)
+        {
+            return std::nullopt;
+        }
+        tile.remove_prefix(i + 1 < fields.size() ? x + 1 : x);
+    }
+    std::set<std::string_view> seen;
+    for(size_t i = HEAD + HEAD_TOKENS; i + TAIL < tokens.size(); ++i)
+    {
+        if(!seen.insert(tokens[i]).second)
+        {
+            return std::nullopt;
+        }
+        label.twoStage = label.twoStage || tokens[i] == "2stage";
+        label.patch = label.patch || tokens[i] == "patch";
+    }
+    return label;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_aot
