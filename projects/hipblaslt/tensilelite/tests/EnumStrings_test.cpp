@@ -62,8 +62,16 @@ TEST(EnumStringsTest, CustomWorkspaceTypeRoundTrips)
         static_cast<int>(CustomWorkspaceType::CustomWorkspaceType_Count));
 }
 
+TEST(EnumStringsTest, TileProcessingStrategyRoundTrips)
+{
+    verifyRoundTrip<TileProcessingStrategy>(static_cast<int>(TileProcessingStrategy::Count));
+}
+
 TEST(EnumStringsTest, NamesAreTheEnumeratorSpelling)
 {
+    EXPECT_EQ(toString(TileProcessingStrategy::None), "None");
+    EXPECT_EQ(toString(TileProcessingStrategy::DataParallel), "DataParallel");
+    EXPECT_EQ(toString(TileProcessingStrategy::StreamK), "StreamK");
     EXPECT_EQ(toString(CustomArgSemantic::MagicShiftItersPerTile), "MagicShiftItersPerTile");
     EXPECT_EQ(toString(CustomGridSize::StreamKWithBatch), "StreamKWithBatch");
     EXPECT_EQ(toString(CustomWorkspaceType::StreamKWithReduction), "StreamKWithReduction");
@@ -83,6 +91,8 @@ TEST(EnumStringsTest, UnknownNamesThrowWithTheTypeName)
 
     EXPECT_THROW(enumFromString<CustomArgSemantic>("NotASemantic"), std::runtime_error);
     EXPECT_THROW(enumFromString<CustomWorkspaceType>(""), std::runtime_error);
+    EXPECT_THROW(enumFromString<TileProcessingStrategy>("Count"), std::runtime_error);
+    EXPECT_THROW(enumFromString<TileProcessingStrategy>("streamk"), std::runtime_error);
 
     std::istringstream in("NotAGridSize");
     CustomGridSize     value{};
@@ -105,6 +115,8 @@ TEST(EnumStringsTest, OutOfRangeValuesThrow)
     EXPECT_THROW(toString(static_cast<CustomGridSize>(-1)), std::runtime_error);
     EXPECT_THROW(toString(CustomWorkspaceType::CustomWorkspaceType_Count), std::runtime_error);
     EXPECT_THROW(toString(CustomArgSemantic::COUNT), std::runtime_error);
+    EXPECT_THROW(toString(TileProcessingStrategy::Count), std::runtime_error);
+    EXPECT_THROW(toString(static_cast<TileProcessingStrategy>(-1)), std::runtime_error);
 }
 
 TEST(EnumStringsTest, CustomArgDefinitionParsesItsSemantic)

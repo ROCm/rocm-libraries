@@ -6,6 +6,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_gtest_main.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/client_handle_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/handle_lifecycle_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/hip_buffer_transfer_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/device_vector_guard_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/caching_library_gtest.cpp
@@ -43,6 +44,7 @@ target_sources(hipblaslt-test
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental_api_off_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_partitioned_gemm_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_deferred_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk5_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_multistream_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/streamk_null_stream_test.cpp
@@ -88,11 +90,17 @@ set_source_files_properties(
         "${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/include;${PROJECT_SOURCE_DIR}/library/src/amd_detail/rocblaslt/src/fp_emulation/include"
 )
 
+# Only a lazy-loading library ships a SolutionUID map; any other build must have one.
+if(HIPBLASLT_ENABLE_DEVICE AND DEFINED HIPBLASLT_ENABLE_LAZY_LOAD AND NOT HIPBLASLT_ENABLE_LAZY_LOAD)
+    target_compile_definitions(hipblaslt-test PRIVATE HIPBLASLT_TEST_NO_UID_MAP)
+endif()
+
 if(NOT WIN32)
     target_sources(hipblaslt-test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/multi_gpu_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/cotenant_gtest.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/fused_a2a_gtest.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/debug_env_matmul_gtest.cpp
     )
     # A filtered or custom device library may leave out the fused kernels.
     if(HIPBLASLT_ENABLE_DEVICE AND NOT TENSILELITE_LOGIC_FILTER AND NOT HIPBLASLT_LIBLOGIC_PATH)
@@ -102,6 +110,7 @@ if(NOT WIN32)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         set_source_files_properties(
             ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_gtest.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/experimental/contract_gemm_a2a_deferred_gtest.cpp
             TARGET_DIRECTORY hipblaslt-test
             PROPERTIES COMPILE_OPTIONS
                 "-Xarch_host;-fsanitize=enum;-Xarch_host;-fsanitize-trap=enum"
