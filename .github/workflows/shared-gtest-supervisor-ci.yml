@@ -1,0 +1,66 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+name: Shared GTest Supervisor CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths: &supervisor_paths
+      - 'shared/gtest-supervisor/**'
+      - '.github/workflows/shared-gtest-supervisor-ci.yml'
+  push:
+    branches: [develop]
+    paths: *supervisor_paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  supervisor-tests:
+    name: GTest Supervisor Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: shared/gtest-supervisor
+          persist-credentials: false
+
+      - name: Install test dependencies
+        run: |
+          apt=(apt-get)
+          if (( EUID != 0 )); then
+            apt=(sudo apt-get)
+          fi
+          "${apt[@]}" update
+          # Ubuntu 24.04 ships GoogleTest 1.14.
+          "${apt[@]}" install -y --no-install-recommends cmake g++ libgtest-dev ninja-build python3
+          dpkg-query -W libgtest-dev
+
+      - name: Build fixture
+        run: |
+          cmake -S shared/gtest-supervisor/tests -B build/gtest-supervisor -G Ninja
+          cmake --build build/gtest-supervisor
+
+      - name: Test fixture
+        run: ctest --test-dir build/gtest-supervisor --output-on-failure --no-tests=error
+
+      - name: Build fixture with AddressSanitizer
+        run: |
+          # A non-PIE executable avoids GCC ASan shadow mapping collisions with ASLR.
+          cmake -S shared/gtest-supervisor/tests -B build/gtest-supervisor-asan -G Ninja \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer -fno-pie" \
+            -DCMAKE_EXE_LINKER_FLAGS=-no-pie
+          cmake --build build/gtest-supervisor-asan
+
+      - name: Test fixture with AddressSanitizer
+        run: ctest --test-dir build/gtest-supervisor-asan --output-on-failure --no-tests=error
