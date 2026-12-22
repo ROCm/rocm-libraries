@@ -184,6 +184,7 @@ jobs:
           submodules: recursive
           sparse-checkout: |
             projects/hipblaslt
+            shared/gtest-supervisor
             shared/origami
             shared/mxdatagenerator
             shared/stinkytofu

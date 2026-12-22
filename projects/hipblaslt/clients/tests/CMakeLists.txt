@@ -1,13 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-set(gtest_supervisor_dir "${ROCM_LIBRARIES_ROOT}/cmake/gtest-supervisor")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${gtest_supervisor_dir}/gtest_supervisor.cpp")
-    target_sources(hipblaslt-test PRIVATE "${gtest_supervisor_dir}/gtest_supervisor.cpp")
-    target_include_directories(hipblaslt-test PRIVATE "${gtest_supervisor_dir}")
-    target_compile_definitions(hipblaslt-test PRIVATE ROCM_GTEST_SUPERVISOR)
+set(gtest_supervisor_module "${ROCM_LIBRARIES_ROOT}/shared/gtest-supervisor/gtest_supervisor.cmake")
+if(EXISTS "${gtest_supervisor_module}")
+    include("${gtest_supervisor_module}")
+    rocm_gtest_supervisor_enable(hipblaslt-test)
 else()
-    message(STATUS "hipblaslt-test: GTest supervision requires Linux and sources in ${gtest_supervisor_dir}")
+    message(STATUS "hipblaslt-test: GTest supervision requires Linux and sources in ${ROCM_LIBRARIES_ROOT}/shared/gtest-supervisor")
 endif()
 
 add_subdirectory(src)

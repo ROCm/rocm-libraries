@@ -21,13 +21,12 @@ set(TEST_SOURCES
 
 add_executable(hipsparselt-test ${TEST_SOURCES})
 
-set(gtest_supervisor_dir "${ROCM_LIBRARIES_ROOT}/cmake/gtest-supervisor")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${gtest_supervisor_dir}/gtest_supervisor.cpp")
-    target_sources(hipsparselt-test PRIVATE "${gtest_supervisor_dir}/gtest_supervisor.cpp")
-    target_include_directories(hipsparselt-test PRIVATE "${gtest_supervisor_dir}")
-    target_compile_definitions(hipsparselt-test PRIVATE ROCM_GTEST_SUPERVISOR)
+set(gtest_supervisor_module "${ROCM_LIBRARIES_ROOT}/shared/gtest-supervisor/gtest_supervisor.cmake")
+if(EXISTS "${gtest_supervisor_module}")
+    include("${gtest_supervisor_module}")
+    rocm_gtest_supervisor_enable(hipsparselt-test)
 else()
-    message(STATUS "hipsparselt-test: GTest supervision requires Linux and sources in ${gtest_supervisor_dir}")
+    message(STATUS "hipsparselt-test: GTest supervision requires Linux and sources in ${ROCM_LIBRARIES_ROOT}/shared/gtest-supervisor")
 endif()
 
 target_compile_features(hipsparselt-test PRIVATE cxx_std_17)
