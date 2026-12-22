@@ -353,7 +353,6 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
     constexpr int64_t MFMA_CH = 8; // DW_DGRAD_MFMA_CH
     constexpr int64_t DENSE_CH = 16; // DW_WIN_DENSE_CH
     constexpr int64_t MAX_TENSOR = (int64_t{1} << 30) - 1; // DW_DGRAD_WIN_MAX_TENSOR_BYTES
-    constexpr int64_t MAX_GRID = 65535; // DIRECT_MAX_GRID_DIM
     if(q.padH < 0 || q.ho() <= 0 || q.wo() <= 0)
     {
         return std::nullopt;
@@ -385,7 +384,8 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
     const auto hTiles = ceilDiv(q.h, s.blockH);
     // grid y (channel blocks) and z (image x row tiles) under the hardware cap.
     const auto chTiles = ceilDiv(q.totalC(), blockCh);
-    if(tileW < 1 || nTiles * hTiles > MAX_GRID || chTiles > MAX_GRID)
+    if(tileW < 1 || nTiles * hTiles > conv_aot::HIP_GRID_YZ_MAX
+       || chTiles > conv_aot::HIP_GRID_YZ_MAX)
     {
         return std::nullopt;
     }
@@ -668,7 +668,6 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         // The small-C dgrad on the dgrad problem itself (dgrad ABI): dgrad_smallc_mfma_reason
         // on the problem (ungrouped, stride 1, K % ck, the i32 offsets past a K row) and the
         // tile efficiency >= 0.5 gate; grid (column tiles, row tiles, images).
-        constexpr int64_t MAX_GRID = 65535;
         const auto p = detail::directProblem(problem);
         if(!p || !detail::capsServe(s.label.caps, *p) || !detail::dimsServe(*p) || p->groups != 1
            || p->stride != 1 || p->dilH != 1 || p->dilW != 1 || p->padH != p->padW || s.ck < 32
@@ -687,8 +686,8 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         }
         const auto tilesW = detail::ceilDiv(p->w, s.outW);
         const auto tilesH = detail::ceilDiv(p->h, s.outH);
-        if(!detail::halfReal(p->h * p->w, tilesH * s.outH * tilesW * s.outW) || tilesH > MAX_GRID
-           || p->n > MAX_GRID)
+        if(!detail::halfReal(p->h * p->w, tilesH * s.outH * tilesW * s.outW)
+           || tilesH > conv_aot::HIP_GRID_YZ_MAX || p->n > conv_aot::HIP_GRID_YZ_MAX)
         {
             return std::nullopt;
         }

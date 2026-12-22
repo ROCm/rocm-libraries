@@ -439,6 +439,17 @@ inline std::optional<LaunchGeometry> mergedInstanceLaunch(const Problem& problem
                           static_cast<unsigned int>(instance.warpM * instance.warpN * 64)};
 }
 
+/// Whether @p instance's async chunks fit a contiguous run of @p runElements (C / groups,
+/// or the folded C of a patch): both async loaders' chunks are positive and divide it, as
+/// the chunk would otherwise read across filter positions. True without asyncDma.
+inline bool asyncChunksServe(const AotInstance& instance, int64_t runElements)
+{
+    return !instance.asyncDma
+           || (instance.asyncChunkA > 0 && instance.asyncChunkB > 0
+               && runElements % instance.asyncChunkA == 0
+               && runElements % instance.asyncChunkB == 0);
+}
+
 /// The launch of @p instance on @p problem, or std::nullopt when the binary cannot
 /// compute it. Mirrors conv_fwd_aot_serves in convolution_forward.py, the forward
 /// subset of rocKE's KernelCache.supports_problem: implicitGemmServes, on the width-folded
@@ -467,9 +478,7 @@ inline std::optional<LaunchGeometry>
         return std::nullopt;
     }
     const auto cpg = launched.c / launched.groups;
-    if(instance.asyncDma
-       && (instance.asyncChunkA <= 0 || instance.asyncChunkB <= 0 || cpg % instance.asyncChunkA != 0
-           || cpg % instance.asyncChunkB != 0))
+    if(!asyncChunksServe(instance, cpg))
     {
         return std::nullopt;
     }
@@ -493,9 +502,7 @@ inline std::optional<std::pair<Problem, LaunchGeometry>> patchInstanceLaunch(
     {
         return std::nullopt;
     }
-    if(instance.asyncDma
-       && (instance.asyncChunkA <= 0 || instance.asyncChunkB <= 0
-           || folded->c % instance.asyncChunkA != 0 || folded->c % instance.asyncChunkB != 0))
+    if(!asyncChunksServe(instance, folded->c))
     {
         return std::nullopt;
     }
