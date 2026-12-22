@@ -451,9 +451,10 @@ endmacro()
 # _hkp_jitkc_stage_test_data()
 #   The files the jitkc test cases read, copied into jitkc/ of the provider's test descriptor tree, which the
 #   provider installs beside the test binary: jitkc's test kernels rownorm and vadd as test_kernels/<kernel>, from
-#   the package (JITKC_TEST_KERNELS_DIR), and each engine's kernels/ directory as engines/<engine>/kernels. The
-#   tests find them from their own binary (HKP_JITKC_TEST_DATA_RELDIR), so they read the same files in the build
-#   tree and in an install, where no source tree is beside the binary. Adds the target hkp_jitkc_test_data.
+#   the package (JITKC_TEST_KERNELS_DIR), and each engine's kernels/ directory, where it has one, as
+#   engines/<engine>/kernels. The tests find them from their own binary (HKP_JITKC_TEST_DATA_RELDIR), so they read
+#   the same files in the build tree and in an install, where no source tree is beside the binary. Adds the target
+#   hkp_jitkc_test_data.
 function(_hkp_jitkc_stage_test_data)
     set(_data "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/jitkc")
     set(_copies "")
@@ -468,7 +469,12 @@ function(_hkp_jitkc_stage_test_data)
              "${_data}/test_kernels/${_kernel}")
     endforeach()
     foreach(_name IN LISTS HKP_JITKC_ENGINES)
+        # Engines whose sources live elsewhere (several engines registered from one family directory) have no
+        # kernels/ of their own; a test that reads an engine's kernels fails on the missing data.
         set(_kernels "${HKP_JITKC_ENGINE_DIR_${_name}}/kernels")
+        if(NOT IS_DIRECTORY "${_kernels}")
+            continue()
+        endif()
         file(GLOB_RECURSE _files CONFIGURE_DEPENDS "${_kernels}/*")
         list(APPEND _inputs ${_files})
         list(APPEND _copies COMMAND "${CMAKE_COMMAND}" -E copy_directory "${_kernels}" "${_data}/engines/${_name}/kernels")
