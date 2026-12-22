@@ -42,6 +42,13 @@ void inheritNoDsSpread(const StinkyInstruction* from, StinkyInstruction* to) {
     if (from->getModifier<NoDsSpreadData>() && !to->getModifier<NoDsSpreadData>())
         to->addModifier<NoDsSpreadData>(NoDsSpreadData{});
 }
+
+// Each half of a split LDS access touches what the original did: keep its GirActionData, otherwise
+// the half is invisible to GIR, which then places no fence or wait for it.
+void inheritGirAction(const StinkyInstruction* from, StinkyInstruction* to) {
+    const auto* action = from->getModifier<GirActionData>();
+    if (action && !to->getModifier<GirActionData>()) to->addModifier<GirActionData>(*action);
+}
 }  // namespace
 
 Legalized legalizeVNop(StinkyInstruction* inst, AsmIRBuilder& irBuilder, GfxArchID archId) {
@@ -415,6 +422,8 @@ Legalized legalizeDSLoadB192(StinkyInstruction* inst, AsmIRBuilder& irBuilder, G
 
     inheritNoDsSpread(inst, load1);
     inheritNoDsSpread(inst, load2);
+    inheritGirAction(inst, load1);
+    inheritGirAction(inst, load2);
 
     // Remove the original ds_load_b192 instruction
     inst->erase();
@@ -507,6 +516,8 @@ Legalized legalizeDSStoreB192(StinkyInstruction* inst, AsmIRBuilder& irBuilder, 
 
     inheritNoDsSpread(inst, store1);
     inheritNoDsSpread(inst, store2);
+    inheritGirAction(inst, store1);
+    inheritGirAction(inst, store2);
 
     // Remove the original ds_store_b192 instruction
     inst->erase();
@@ -599,6 +610,8 @@ Legalized legalizeDSStoreB256(StinkyInstruction* inst, AsmIRBuilder& irBuilder, 
 
     inheritNoDsSpread(inst, store1);
     inheritNoDsSpread(inst, store2);
+    inheritGirAction(inst, store1);
+    inheritGirAction(inst, store2);
 
     // Remove the original ds_store_b256 instruction
     inst->erase();
