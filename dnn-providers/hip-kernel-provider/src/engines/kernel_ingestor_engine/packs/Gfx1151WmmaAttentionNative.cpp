@@ -1657,10 +1657,23 @@ Binding bindingFor(const BoundTokens& bound)
     binding.bias.kind = static_cast<BiasKind>(readBound(bound, BIAS_TOKEN));
     if(binding.bias.kind != BiasKind::NONE)
     {
+        // The graph match binds strides in [0, MAX_BIAS_INDEX]; re-checked so a wrapped
+        // kernarg cannot reach the kernel from a binding the match did not produce.
+        const auto readStride = [&bound](std::string_view token) {
+            const int64_t value = readBound(bound, token);
+            if(value < 0 || value > I32_MAX)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                    "gfx1151 WMMA attention bound token '" + std::string(token)
+                        + "' is outside [0, 2^31)");
+            }
+            return static_cast<int32_t>(value);
+        };
         binding.bias.uid = readBound(bound, BIAS_UID_TOKEN);
-        binding.bias.strides = {static_cast<int32_t>(readBound(bound, BIAS_STRIDE_BATCH_TOKEN)),
-                                static_cast<int32_t>(readBound(bound, BIAS_STRIDE_HEAD_TOKEN)),
-                                static_cast<int32_t>(readBound(bound, BIAS_STRIDE_QUERY_TOKEN))};
+        binding.bias.strides = {readStride(BIAS_STRIDE_BATCH_TOKEN),
+                                readStride(BIAS_STRIDE_HEAD_TOKEN),
+                                readStride(BIAS_STRIDE_QUERY_TOKEN)};
     }
     binding.layout = static_cast<GraphLayout>(readBound(bound, LAYOUT_TOKEN));
     if(binding.layout != GraphLayout::DENSE)
@@ -2268,6 +2281,35 @@ struct RuntimeArguments
     int32_t numPages;
 };
 
+/// Refuses a bound bias whose strides reach past what the kernel can address over this
+/// problem, for a binding that did not come from the graph match (which may pair any strides
+/// with any shape). The kernel scales a 32-bit element offset into a 32-bit byte offset, so
+/// the largest element index it reads is at most maxBiasIndexForByteOffsets of the bias
+/// element size; the keys are the paged graph's max_seq_len_kv, as biasFor bounded them.
+void requireBoundBiasReach(const Problem& problem,
+                           const Binding& binding,
+                           const ObjectTraits& traits)
+{
+    if(traits.bias == BiasKind::NONE)
+    {
+        return;
+    }
+    const bool paged = binding.layout != GraphLayout::DENSE;
+    const int64_t keys = paged ? binding.paged.maxSeqLenKv : problem.seqLenK;
+    const auto largest = sdpa_graph::largestAdditiveBiasIndex(
+        {problem.batch, problem.queryHeads, problem.seqLenQ, keys},
+        {binding.bias.strides[0], binding.bias.strides[1], binding.bias.strides[2]});
+    const int64_t limit = sdpa_graph::maxBiasIndexForByteOffsets(biasElementBytes(traits.bias));
+    if(!largest.has_value() || *largest > limit)
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "gfx1151 WMMA attention: the bound bias strides reach past element "
+                + std::to_string(limit)
+                + "; the kernel scales a 32-bit element offset into a 32-bit byte offset");
+    }
+}
+
 RuntimeArguments runtimeArguments(const data_objects::TensorAttributes& q,
                                   const data_objects::TensorAttributes& k,
                                   const data_objects::TensorAttributes& v,
@@ -2468,6 +2510,7 @@ public:
                     + " was compiled for another Q / K / V layout or sink use than the graph's");
         }
         const auto problem = problemFor(*q, *k, *v);
+        requireBoundBiasReach(problem, binding, traits);
         const auto arguments = runtimeArguments(*q, *k, *v, *o, *lse, problem, binding, traits);
         requireLaunchRange(traits.blockSize, 1024, "block size");
 
