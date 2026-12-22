@@ -145,7 +145,7 @@ class HETRD_LARGE_BATCH : public SYTXX_HETXX<true, BATCH_COUNT_LARGE>
 {
 };
 
-int constexpr BATCH_COUNT_MEDIUM = (6 * 1024 + 1);
+int constexpr BATCH_COUNT_MEDIUM = (4 * 1024 + 1);
 class SYTD2_MEDIUM_BATCH : public SYTXX_HETXX<false, BATCH_COUNT_MEDIUM>
 {
 };
