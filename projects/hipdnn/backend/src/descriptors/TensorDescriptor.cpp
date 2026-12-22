@@ -7,12 +7,77 @@
 #include "DescriptorAttributeUtils.hpp"
 #include "HipdnnBackendDescriptorType.h"
 #include "HipdnnException.hpp"
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
+#include <limits>
 
 namespace hipdnn_backend
 {
+
+namespace
+{
+
+int64_t maxTensorElementSpan(hipdnn_flatbuffers_sdk::data_objects::DataType dataType)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    constexpr auto MAX_SIZE = std::numeric_limits<int64_t>::max();
+
+    switch(dataType)
+    {
+    case DataType::FP8_E8M0:
+    case DataType::FP4_E2M1:
+    case DataType::INT4:
+    case DataType::FP6_E2M3:
+    case DataType::FP6_E3M2:
+        return MAX_SIZE;
+    default:
+        return MAX_SIZE / getDataTypeByteSize(dataType);
+    }
+}
+
+void validateTensorLayout(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT& data)
+{
+    const bool empty = std::find(data.dims.begin(), data.dims.end(), 0) != data.dims.end();
+    const auto maxSpan = maxTensorElementSpan(data.data_type);
+    constexpr auto MAX_COUNT = std::numeric_limits<int64_t>::max();
+    int64_t elementCount = 1;
+    int64_t elementSpan = 1;
+
+    for(std::size_t i = 0; i < data.dims.size(); ++i)
+    {
+        const auto dim = data.dims[i];
+        const auto stride = data.strides[i];
+        THROW_IF_TRUE(dim < 0,
+                      HIPDNN_STATUS_BAD_PARAM,
+                      "TensorDescriptor::finalize() failed: negative dimension");
+        THROW_IF_TRUE(stride < 0,
+                      HIPDNN_STATUS_BAD_PARAM,
+                      "TensorDescriptor::finalize() failed: negative stride");
+        if(empty)
+        {
+            continue;
+        }
+
+        THROW_IF_TRUE(elementCount > MAX_COUNT / dim,
+                      HIPDNN_STATUS_BAD_PARAM,
+                      "TensorDescriptor::finalize() failed: element count overflow");
+        elementCount *= dim;
+
+        const auto lastIndex = dim - 1;
+        if(lastIndex > 0)
+        {
+            THROW_IF_TRUE(stride > (maxSpan - elementSpan) / lastIndex,
+                          HIPDNN_STATUS_BAD_PARAM,
+                          "TensorDescriptor::finalize() failed: tensor storage span overflow");
+            elementSpan += lastIndex * stride;
+        }
+    }
+}
+
+}
 
 void TensorDescriptor::finalize()
 {
@@ -29,6 +94,14 @@ void TensorDescriptor::finalize()
     THROW_IF_TRUE(_data.data_type == hipdnn_flatbuffers_sdk::data_objects::DataType::UNSET,
                   HIPDNN_STATUS_BAD_PARAM,
                   "TensorDescriptor::finalize() failed: data type not set");
+
+    validateTensorLayout(_data);
+
+    const auto alignment = _data.alignment;
+    THROW_IF_TRUE(
+        alignment <= 0 || (alignment & (alignment - 1)) != 0,
+        HIPDNN_STATUS_BAD_PARAM,
+        "TensorDescriptor::finalize() failed: byte alignment must be a positive power of two");
 
     THROW_IF_TRUE(_data.ragged_offset_multiplier < 1,
                   HIPDNN_STATUS_BAD_PARAM,
@@ -188,12 +261,21 @@ void TensorDescriptor::setAttribute(hipdnnBackendAttributeName_t attributeName,
         setName(attributeType, elementCount, arrayOfElements);
         break;
     case HIPDNN_ATTR_TENSOR_DATA_TYPE:
-        setDataType(_data.data_type,
+    {
+        using hipdnn_flatbuffers_sdk::data_objects::TensorValue;
+        auto dataType = _data.data_type;
+        setDataType(dataType,
                     attributeType,
                     elementCount,
                     arrayOfElements,
                     "TensorDescriptor::setAttribute()");
+        THROW_IF_TRUE(dataType != _data.data_type && _data.value.type != TensorValue::NONE,
+                      HIPDNN_STATUS_BAD_PARAM,
+                      "TensorDescriptor::setAttribute() failed: cannot change data type of a "
+                      "stored tensor value");
+        _data.data_type = dataType;
         break;
+    }
     case HIPDNN_ATTR_TENSOR_DIMENSIONS:
         setScalarVector<int64_t>(_data.dims,
                                  HIPDNN_TYPE_INT64,
