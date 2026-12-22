@@ -276,4 +276,54 @@ TEST(TestConvLabelGeometry, AFlexFilterTransposeKeepsItsGridUnderTheHardwareCap)
     EXPECT_FALSE(flex::dgradPlan(*flex, pointwise(int64_t{64} * 65536)).has_value());
 }
 
+TEST(TestConvLabelGeometry, AFlexLabelTakesEveryXcdValueOfItsSpec)
+{
+    // FwdFlexMfmaSpec.xcd is False, True, 2 or 3; the walk changes the item order only, so
+    // every value plans as xcd off does.
+    const std::string base = "fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=128-"
+                             "split_c=1-sw=true-wave64-gfx950-llvm24";
+    const auto problem = native::Problem{1, 64, 128, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto plain = flex::parseInstance(base);
+    ASSERT_TRUE(plain.has_value());
+    const auto plan = flex::fwdPlan(*plain, problem);
+    ASSERT_TRUE(plan.has_value());
+    for(const auto& [text, value] : {std::pair<std::string, int64_t>{"xcd=true", 1},
+                                     {"xcd=false", 0},
+                                     {"xcd=2", 2},
+                                     {"xcd=3", 3}})
+    {
+        const auto instance
+            = flex::parseInstance(replaced(base, "split_c=1-", "split_c=1-" + text + "-"));
+        ASSERT_TRUE(instance.has_value()) << text;
+        EXPECT_EQ(instance->xcd, value) << text;
+        const auto other = flex::fwdPlan(*instance, problem);
+        ASSERT_TRUE(other.has_value()) << text;
+        EXPECT_EQ(other->grid, plan->grid) << text;
+        EXPECT_EQ(other->kernargs, plan->kernargs) << text;
+    }
+    for(const std::string text : {"xcd=4", "xcd=-1", "xcd=yes"})
+    {
+        EXPECT_FALSE(flex::parseInstance(replaced(base, "split_c=1-", "split_c=1-" + text + "-"))
+                         .has_value())
+            << text;
+    }
+}
+
+TEST(TestConvLabelGeometry, ALabelNamingAKnobTwiceIsRefused)
+{
+    // Which value the binary was built with is ambiguous: every label form refuses it
+    // rather than reading the first.
+    EXPECT_FALSE(native::parseLabel("fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-"
+                                    "bk=64-split_c=1-bk=256-wave64-gfx950-llvm24")
+                     .has_value());
+    EXPECT_FALSE(flex::parseInstance("fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-"
+                                     "bk=64-split_c=1-bk=64-wave64-gfx950-llvm24")
+                     .has_value());
+    EXPECT_FALSE(
+        label::parseInstance(replaced(PATCH_LABEL, "out_h=2-", "out_h=2-out_h=4-")).has_value());
+    EXPECT_TRUE(native::parseLabel("fwd-direct_fwd_flex_mfma-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-"
+                                   "bk=64-split_c=1-wave64-gfx950-llvm24")
+                    .has_value());
+}
+
 #endif

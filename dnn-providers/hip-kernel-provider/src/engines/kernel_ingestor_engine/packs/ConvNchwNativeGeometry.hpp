@@ -192,7 +192,13 @@ inline std::optional<Label> parseLabel(std::string_view text)
         {
             return std::nullopt;
         }
-        label.knobs.emplace(std::string(token.substr(0, eq)), std::string(token.substr(eq + 1)));
+        // A knob named twice is malformed: which value the binary was built with is
+        // ambiguous (rocKE's own decode refuses a repeated token).
+        if(!label.knobs.emplace(std::string(token.substr(0, eq)), std::string(token.substr(eq + 1)))
+                .second)
+        {
+            return std::nullopt;
+        }
     }
     return label;
 }
@@ -345,6 +351,30 @@ public:
         {
             _ok = false;
         }
+    }
+
+    /// A knob the spec holds as a bool or an int (False / True / 2 / 3): "true" reads as
+    /// 1, "false" as 0, an integer as itself (the caller checks its closed set).
+    void flagOrInteger(const char* name, int64_t& field)
+    {
+        const auto it = _label.knobs.find(name);
+        if(it == _label.knobs.end())
+        {
+            return;
+        }
+        ++_used;
+        if(it->second == "true" || it->second == "false")
+        {
+            field = it->second == "true" ? 1 : 0;
+            return;
+        }
+        const auto value = parseInt(it->second);
+        if(!value)
+        {
+            _ok = false;
+            return;
+        }
+        field = *value;
     }
 
     /// A knob that only shapes the code (LDS layout, scheduling): present or not, its

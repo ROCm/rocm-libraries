@@ -80,7 +80,10 @@ struct Instance
     int64_t splitC = 1;
     int64_t bx = 256;
     int64_t cs = 1;
-    bool xcd = false;
+    /// xcd: 0 off, 1 the XCD-local tile walk, 2 contiguous XCD runs, 3 the walk without
+    /// the rotation (FwdFlexMfmaSpec.xcd: False, True, 2 or 3); the item order only, no
+    /// effect on the geometry, the grid or the workspace.
+    int64_t xcd = 0;
     bool kmaj = false;
     bool cTail = false;
     bool wt = false;
@@ -142,7 +145,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.integer("split_c", instance.splitC);
     read.integer("bx", instance.bx);
     read.integer("cs", instance.cs);
-    read.flag("xcd", instance.xcd);
+    read.flagOrInteger("xcd", instance.xcd);
     read.flag("kmaj", instance.kmaj);
     read.flag("c_tail", instance.cTail);
     read.flag("wt", instance.wt);
@@ -172,7 +175,8 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     if(!in(instance.bk, {64, 128, 192, 256}) || !in(instance.bx, {128, 192, 256})
        || (instance.bx == 128 && instance.bk == 64) || !in(instance.cs, {1, 2, 4})
        || instance.splitC < 1 || instance.zl < 0 || instance.pf < 0 || instance.pf > 6
-       || instance.rb < 0 || instance.rb > 3 || instance.coldPf < 0 || instance.coldPf > 2)
+       || instance.rb < 0 || instance.rb > 3 || instance.coldPf < 0 || instance.coldPf > 2
+       || instance.xcd < 0 || instance.xcd > 3)
     {
         return std::nullopt;
     }
@@ -272,7 +276,7 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
             {
                 return false;
             }
-            if(s.zl != 0 && (s.zl < 0 || s.cs != 1 || s.xcd || s.kTail))
+            if(s.zl != 0 && (s.zl < 0 || s.cs != 1 || s.xcd != 0 || s.kTail))
             {
                 return false;
             }
