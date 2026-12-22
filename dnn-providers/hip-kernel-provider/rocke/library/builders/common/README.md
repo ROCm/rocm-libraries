@@ -206,8 +206,9 @@ it is below 2^-110, and for bf16 V the output moves by at most
 That bound is a precondition of the bf16 bodies, not a property of every bf16
 input: with `|V|` near 2^127 and a key more than 126 log2 units below the row
 max, the guarded `exp2` keeps an O(1) term that the knob drops, at the P sites
-and at the alpha site alike.  The large-V case of
-`test_gfx950_2d_exp2fast_numeric.py` pins the bound on silicon.  The softcap
+and at the alpha site alike.  The large-V cases of
+`test_gfx950_2d_exp2fast_numeric.py` and `test_gfx942_2d_exp2fast_numeric.py` pin
+the bound on silicon.  The softcap
 helper's own exponential pair stays guarded.  The spec-selection layer
 (`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`, mirrored by the
 native `rocke_unified_attn_enable_2d_exp2_fast`) owns the list of kernel bodies
@@ -235,10 +236,15 @@ sinks, window and how the wide transposed body stages K), never by sequence leng
 or batch size.  The
 table lists the narrow and wide bodies of head sizes 64, 128 and 256 whose paired A/B
 on a gfx942 part put the whole body ahead, with no shape behind and no scratch or
-VGPR spill growth.  The sweep was decided on LLVM 22 and every body was re-timed on
-the compiler pinned in CI (LLVM 24); the one body that fell behind there was dropped.
+VGPR spill growth, judged at the compilers the sweep ran with.  The sweep was decided
+on LLVM 22 and every body was re-timed on the compiler pinned in CI (LLVM 24); the one
+body that fell behind there was dropped.  LLVM 20 (a ROCm 7.1 JIT) was never timed: the
+knob-on fp16 head size 128 block size 64 K/V ring body, on at every group size, uses
+64 bytes of scratch there against 44 with the knob off (the LLVM 20 allowance in
+`pending_lanes.py`), so the spill rule does not hold at that compiler for that body.
 Five adopted bodies do spill more SGPRs to VGPR lanes with the knob on at LLVM 24;
-that costs no scratch and no VGPR, so the sweep rule does not count it.
+that costs no scratch, and the lane register is counted in the VGPR total, which the
+silicon A/B covers, so the sweep rule does not count it separately.
 Bodies that were measured and did not qualify (the block size 64 bf16 head size 128
 wide body and register-P body with one wave, the block size 16 bf16 head size 128
 register-P body with one wave, the head size 64 fp16 sinks plus window
