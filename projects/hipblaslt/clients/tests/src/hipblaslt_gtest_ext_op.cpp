@@ -18,6 +18,7 @@
 
 #include "../include/hipblaslt_random.hpp"
 #include "../include/unit.hpp"
+#include "device_vector.hpp"
 #include "hipblaslt_arguments.hpp"
 
 namespace
@@ -213,6 +214,8 @@ TEST_P(ExtOpLayerNormTest, layernormSuccess)
     err = hipMemcpyHtoD(gpuInput, input.data(), m * n * sizeof(float));
     err = hipMemcpyHtoD(gpuGamma, gamma.data(), n * sizeof(float));
     err = hipMemcpyHtoD(gpuBeta, beta.data(), n * sizeof(float));
+    // A skipped row must fail even if the allocator reuses a previous result.
+    ASSERT_EQ(hipMemset(gpuInvvar, 0, m * sizeof(float)), hipSuccess);
 
     auto hipblasltErr = hipblasltExtLayerNorm(HIP_R_32F,
                                               gpuOutput,
@@ -354,6 +357,17 @@ TEST(ExtOpTest, layernormFailureInvalidValue)
     EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_INVALID_VALUE);
 }
 
+TEST(ExtOpTest, layernormFailureRowByteSizeOverflow)
+{
+    device_vector<float> buffer(1);
+    ASSERT_EQ(buffer.memcheck(), hipSuccess);
+
+    constexpr uint32_t n      = 1u << 30;
+    auto               status = hipblasltExtLayerNorm(
+        HIP_R_32F, buffer, buffer, buffer, buffer, 1, n, 1e-05, nullptr, nullptr, nullptr);
+    EXPECT_EQ(status, HIPBLAS_STATUS_INVALID_VALUE);
+}
+
 TEST_P(ExtOpAMaxUnsupportedDatatypeTest, amaxFailureUnsupportedDatatype)
 {
     auto hipblasltErr = hipblasltExtAMax(GetParam(), GetParam(), nullptr, nullptr, 0, 0, nullptr);
@@ -373,7 +387,7 @@ INSTANTIATE_TEST_SUITE_P(ExtOpTest,
 
 INSTANTIATE_TEST_SUITE_P(ExtOpTest,
                          ExtOpLayerNormTest,
-                         testing::Values<uint32_t>(1, 16, 1335, 6666));
+                         testing::Values<uint32_t>(1, 16, 1335, 6666, 65537));
 INSTANTIATE_TEST_SUITE_P(ExtOpTest,
                          ExtOpLayerNormUnsupportedDatatypeTest,
                          testing::Values<hipDataType>(HIP_R_16F, HIP_R_16BF));
