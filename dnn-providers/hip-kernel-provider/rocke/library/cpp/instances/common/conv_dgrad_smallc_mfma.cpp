@@ -209,7 +209,7 @@ extern "C" bool rocke_dgrad_smallc_mfma_is_valid_spec(const rocke_dgrad_smallc_m
                                              arch,
                                              "dgrad_smallc_mfma",
                                              s->wave_size,
-                                             false,
+                                             true,
                                              rocke_direct_conv_problem_is_bf16(p),
                                              reason,
                                              reason_cap))

@@ -191,6 +191,7 @@ def dgrad_smallc_mfma_reason(
         family="dgrad_smallc_mfma",
         bf16=p.dtype == "bf16",
         wave_size=spec.wave_size,
+        needs_ds_read_tr=True,
     )
     if why is not None:
         return why
