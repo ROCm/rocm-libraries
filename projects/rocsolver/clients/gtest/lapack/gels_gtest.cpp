@@ -211,17 +211,9 @@ class GELS_LARGE_BATCH : public GELS_BASE<BATCH_COUNT_LARGE>
 {
 };
 
-class GELS_LARGE_BATCH_OUTOFPLACE : public GELS_OUTOFPLACE_BASE<BATCH_COUNT_LARGE>
-{
-};
-
 int constexpr BATCH_COUNT_MEDIUM = (8 * 1024 + 1);
 
 class GELS_MEDIUM_BATCH : public GELS_BASE<BATCH_COUNT_MEDIUM>
-{
-};
-
-class GELS_MEDIUM_BATCH_OUTOFPLACE : public GELS_OUTOFPLACE_BASE<BATCH_COUNT_MEDIUM>
 {
 };
 
@@ -351,6 +343,48 @@ TEST_P(GELS_LARGE_BATCH, strided_batched__float_complex)
 }
 
 TEST_P(GELS_LARGE_BATCH, strided_batched__double_complex)
+{
+    run_tests<false, true, rocblas_double_complex>();
+}
+
+// medium batch
+
+TEST_P(GELS_MEDIUM_BATCH, batched__float)
+{
+    run_tests<true, true, float>();
+}
+
+TEST_P(GELS_MEDIUM_BATCH, batched__double)
+{
+    run_tests<true, true, double>();
+}
+
+TEST_P(GELS_MEDIUM_BATCH, batched__float_complex)
+{
+    run_tests<true, true, rocblas_float_complex>();
+}
+
+TEST_P(GELS_MEDIUM_BATCH, batched__double_complex)
+{
+    run_tests<true, true, rocblas_double_complex>();
+}
+
+TEST_P(GELS_MEDIUM_BATCH, strided_batched__float)
+{
+    run_tests<false, true, float>();
+}
+
+TEST_P(GELS_MEDIUM_BATCH, strided_batched__double)
+{
+    run_tests<false, true, double>();
+}
+
+TEST_P(GELS_MEDIUM_BATCH, strided_batched__float_complex)
+{
+    run_tests<false, true, rocblas_float_complex>();
+}
+
+TEST_P(GELS_MEDIUM_BATCH, strided_batched__double_complex)
 {
     run_tests<false, true, rocblas_double_complex>();
 }
