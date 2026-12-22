@@ -37,6 +37,11 @@ add_executable(
 )
 
 target_compile_options(hipblaslt_plugin_tests PRIVATE ${HIPDNN_WARNING_COMPILE_OPTIONS})
+get_target_property(HIPBLASLT_PLUGIN_PRIVATE_TYPE hipblaslt_plugin_private TYPE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HIPBLASLT_PLUGIN_PRIVATE_TYPE STREQUAL "STATIC_LIBRARY")
+    target_compile_definitions(hipblaslt_plugin_tests PRIVATE HIPBLASLT_TEST_WRAP_LAYOUT_SET_ATTRIBUTE)
+    target_link_options(hipblaslt_plugin_tests PRIVATE "-Wl,--wrap=hipblasLtMatrixLayoutSetAttribute")
+endif()
 
 target_link_libraries(
     hipblaslt_plugin_tests PUBLIC GTest::gtest GTest::gmock hip::host

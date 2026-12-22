@@ -27,7 +27,15 @@ inline int64_t getBatchCount(const std::vector<int64_t>& dims)
     PLUGIN_THROW_IF_TRUE(dims.size() < 2,
                          HIPDNN_PLUGIN_STATUS_BAD_PARAM,
                          "Failed to calculate batch count:expected at least 2 dimensions");
-    return std::accumulate(dims.begin(), dims.end() - 2, int64_t{1}, std::multiplies<>());
+    int64_t count = 1;
+    for(auto it = dims.begin(); it != dims.end() - 2; ++it)
+    {
+        PLUGIN_THROW_IF_TRUE(*it <= 0 || *it > std::numeric_limits<int32_t>::max() / count,
+                             HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                             "Matmul batch count must be between 1 and INT32_MAX");
+        count *= *it;
+    }
+    return count;
 }
 
 // hipBLASLt flattens all batch dimensions into one count and takes a single batch

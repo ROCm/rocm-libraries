@@ -7,6 +7,7 @@
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -356,6 +357,66 @@ TEST(TestMatmulParams, AcceptsSingleColumnOutputWithNonCanonicalStride)
     ASSERT_NE(attrs, nullptr);
 
     EXPECT_NO_THROW(MatmulParams(*attrs, graph.getTensorMap()));
+}
+
+TEST(TestMatmulParams, BatchCountBoundaries)
+{
+    const int64_t maxCount = std::numeric_limits<int32_t>::max();
+    for(const int64_t count : {int64_t{1}, int64_t{2}, maxCount})
+    {
+        const std::vector<int64_t> dims = {count, 1, 1};
+        const std::vector<int64_t> strides = {1, 1, 1};
+        const auto builder = createValidMatmulGraph(dims, strides, dims, strides, dims, strides);
+        const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+        const auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
+        ASSERT_NE(attrs, nullptr);
+        EXPECT_NO_THROW(MatmulParams(*attrs, graph.getTensorMap())) << count;
+    }
+}
+
+TEST(TestMatmulParams, RejectsInvalidBatchCounts)
+{
+    const int64_t maxCount = std::numeric_limits<int32_t>::max();
+    const std::vector<std::vector<int64_t>> invalidDims = {
+        {0, 1, 1, 1},
+        {-1, 1, 1, 1},
+        {maxCount + 1, 1, 1, 1},
+        {(int64_t{1} << 32) + 1, 1, 1, 1},
+        {maxCount, maxCount, 1, 1},
+        {int64_t{1} << 32, int64_t{1} << 32, 1, 1},
+    };
+    const std::vector<int64_t> dims = {1, 1, 1, 1};
+    const std::vector<int64_t> strides = {1, 1, 1, 1};
+    for(const auto& invalid : invalidDims)
+    {
+        for(const auto* const name : {"A", "B", "C"})
+        {
+            const auto builder
+                = mutateGraph(createValidMatmulGraph(dims, strides, dims, strides, dims, strides),
+                              [&](auto& graph) {
+                                  for(const auto& tensor : graph.tensors)
+                                  {
+                                      if(tensor->name == name)
+                                      {
+                                          tensor->dims = invalid;
+                                      }
+                                  }
+                              });
+            const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+            const auto* attrs = graph.getNode(0).attributes_as_MatmulAttributes();
+            ASSERT_NE(attrs, nullptr);
+            try
+            {
+                const MatmulParams params(*attrs, graph.getTensorMap());
+                FAIL() << "Accepted invalid batch dimensions for " << name;
+            }
+            catch(const HipdnnPluginException& error)
+            {
+                EXPECT_EQ(error.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+                EXPECT_NE(error.getMessage().find("Matmul batch count"), std::string::npos);
+            }
+        }
+    }
 }
 
 TEST(TestMatmulParams, BatchBroadcastWithABatchOne)
