@@ -25,6 +25,8 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -137,6 +139,65 @@ void run_gaussian_noise_voxel_negative(const VoxelConfig& cfg,
         << ", stdDev " << op.stdDev << ")";
 }
 
+// Distribution of the noise itself: a zero input makes dst the noise, N(mean, stdDev). The RNG
+// stream is not specified, so only the statistics are checked, against what the request implies.
+struct GaussianNoiseVoxelStatsParams {
+    float mean;
+    float stdDev;
+    std::string name() const {
+        return "m" + num_token(mean) + "_s" + num_token(stdDev);
+    }
+};
+
+void run_gaussian_noise_voxel_stats(const VoxelConfig& cfg,
+                                    const GaussianNoiseVoxelStatsParams& op) {
+    GenericDescriptor desc(cfg.backend, voxel_dims(cfg.size, cfg.layout), cfg.dtype,
+                           to_rpp_layout_3d(cfg.layout));
+    const std::size_t count = generic_element_count(*desc);
+    const std::size_t bytes = generic_byte_size(*desc, cfg.dtype);
+
+    std::vector<Rpp32f> input(count, 0.0f), actual(count, nd_slack_poison<Rpp32f>(cfg.dtype));
+
+    PinnedArray<Rpp32f> mean(cfg.backend, cfg.size.n), stdDev(cfg.backend, cfg.size.n);
+    for (Rpp32u i = 0; i < cfg.size.n; ++i) {
+        mean[i] = op.mean;
+        stdDev[i] = op.stdDev;
+    }
+    const std::vector<RpptROI3D> roiHost = make_voxel_roi(cfg.size, cfg.roi, cfg.roiType);
+    PinnedArray<RpptROI3D> roi(cfg.backend, cfg.size.n);
+    for (Rpp32u i = 0; i < cfg.size.n; ++i) roi[i] = roiHost[i];
+
+    DeviceTensor src(cfg.backend, bytes), dst(cfg.backend, bytes);
+    src.write(input.data(), bytes);
+    dst.write(actual.data(), bytes);
+
+    RppHandle handle(cfg.backend, cfg.size.n);
+    ASSERT_EQ(rppt_gaussian_noise_voxel(src.ptr(), desc.get(), dst.ptr(), desc.get(), mean.data(),
+                                        stdDev.data(), kSeed, roi.data(),
+                                        to_rpp_roi3d_type(cfg.roiType), handle.get(), cfg.backend),
+              RPP_SUCCESS);
+    handle.sync();
+    dst.read(actual.data(), bytes);
+
+    // The ROI is the whole dense tensor.
+    double sum = 0, sumSq = 0;
+    std::size_t beyond1 = 0, beyond2 = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double z = (actual[i] - op.mean) / op.stdDev;
+        sum += z;
+        sumSq += z * z;
+        beyond1 += std::fabs(z) > 1.0;
+        beyond2 += std::fabs(z) > 2.0;
+    }
+    const double n = static_cast<double>(count);
+    // Normal: 31.7% beyond 1 stddev, 4.55% beyond 2. Bounds are about 4 standard errors wide at the
+    // smallest effective sample count.
+    EXPECT_NEAR(sum / n, 0.0, 0.1) << "mean off the requested mean";
+    EXPECT_NEAR(std::sqrt(sumSq / n), 1.0, 0.05) << "stddev off the requested stddev";
+    EXPECT_NEAR(beyond1 / n, 0.317, 0.035) << "share beyond 1 stddev";
+    EXPECT_NEAR(beyond2 / n, 0.0455, 0.012) << "share beyond 2 stddev";
+}
+
 }  // namespace
 
 // Full name:
@@ -177,3 +238,39 @@ INSTANTIATE_TEST_SUITE_P(Voxel_Effects, GaussianNoiseVoxelNegativeTest,
                              {GaussianNoiseVoxelNegativeParams{-0.5f, 1.0f},
                               GaussianNoiseVoxelNegativeParams{0.5f, -1.0f}})),
                          voxel_op_config_name<GaussianNoiseVoxelNegativeParams>);
+
+// Full name:
+// Voxel_Effects/GaussianNoiseVoxelStatsTest.Statistics/<Backend>_..._m<M>_s<S>
+class GaussianNoiseVoxelStatsTest
+    : public SkipListTest<VoxelWithParams<GaussianNoiseVoxelStatsParams>> {};
+
+TEST_P(GaussianNoiseVoxelStatsTest, Statistics) {
+    const auto& p = GetParam();
+    run_gaussian_noise_voxel_stats(p.cfg, p.op);
+}
+
+namespace {
+
+// HOST leaves part of a 3-channel volume without noise in both layouts, so only HIP covers those.
+std::vector<VoxelConfig> gaussian_noise_voxel_stats_configs() {
+    std::vector<VoxelConfig> configs = make_voxel_configs(
+        {DType::F32}, {VoxelLayout::NCDHW1, VoxelLayout::NCDHW3, VoxelLayout::NDHWC3}, {Roi::Full},
+        {Roi3D::XYZWHD}, {{2, 16, 64, 64}});
+    configs.erase(std::remove_if(configs.begin(), configs.end(),
+                                 [](const VoxelConfig& c) {
+                                     return c.backend == RPP_HOST_BACKEND &&
+                                            c.layout != VoxelLayout::NCDHW1;
+                                 }),
+                  configs.end());
+    return configs;
+}
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(Voxel_Effects, GaussianNoiseVoxelStatsTest,
+                         ::testing::ValuesIn(voxel_with_params<GaussianNoiseVoxelStatsParams>(
+                             gaussian_noise_voxel_stats_configs(),
+                             {GaussianNoiseVoxelStatsParams{0.0f, 0.5f},
+                              GaussianNoiseVoxelStatsParams{0.0f, 2.0f},
+                              GaussianNoiseVoxelStatsParams{1.0f, 2.0f}})),
+                         voxel_op_config_name<GaussianNoiseVoxelStatsParams>);
