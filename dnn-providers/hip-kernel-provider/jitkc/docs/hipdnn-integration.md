@@ -64,8 +64,9 @@ that ships no prebuilt object still gets its descriptor files from the build, ne
    and the descriptor's applicability for the graph's problem and the device, through the C API, without
    compiling.
 2. **Prepare.** It compiles the knob vector, plus a fusion request if the engine fused pointwise operations, for
-   the instance's target: the target the entry declares, which is the device's processor or a generic target
-   (such as `gfx11-generic`) that contains it. An instance is never retargeted. The compile runs in `jitkc-worker`, a supervised process beside the provider library,
+   the instance's target: the UKD's `jitkc_target` when it carries one (a generic target such as `gfx11-generic`
+   that contains the device's processor), else the device's processor. An instance is never retargeted, and a
+   `jitkc_target` the device cannot run declines the UKD. The compile runs in `jitkc-worker`, a supervised process beside the provider library,
    so a compiler crash or hang cannot take down the application. Compiled artifacts are kept in memory by
    descriptor, knobs, target and fusion request.
 3. **Launch.** It packs the kernel arguments from the artifact's layout, evaluates the grid and workgroup size,
@@ -106,7 +107,17 @@ the object's SHA-256 and its argument signature. The UKD's metadata is unchanged
 | `jitkc_artifact` | The artifact's launch metadata: argument layout, grid, workgroup, symbol, target, content key and the full knob vector the object was compiled from. Build paths are removed |
 | `jitkc_descriptor` | The bundled jitKC descriptor, relative to the KDP |
 
-With them the provider launches the prebuilt object without starting `jitkc-worker`, after checking that the
+**A third KMD field names a JIT UKD's generic target.** When a listed target is generic, `jitkc hipdnn` declares
+`jitkc_target`, a string with the default `""` that, like the two above, is matcher-only and never a knob. A generic
+target's JIT UKDs are in a KDP of their own, `<kernel>.<generic>.jit.kdp.json`, whose `arch` lists the generic
+target's members, as its prebuilt KDP's does; each UKD carries `jitkc_target`, the generic target, which the
+provider compiles it for on every member. A JIT UKD without it compiles for the device's processor.
+
+| Field | Holds |
+|---|---|
+| `jitkc_target` | A JIT UKD's compile target, a generic target. Empty or absent: the device's processor |
+
+With the two prebuilt fields the provider launches the prebuilt object without starting `jitkc-worker`, after checking that the
 artifact's symbol and target match the UKD and the device and that its argument layout matches the object's. A
 fused graph compiles the artifact's knob vector from `jitkc_descriptor` at plan build, as JIT does. Knob vectors
 the build does not compile (`--aot-select defaults`) ship as `jitkc` UKDs in `<kernel>.kdp.json`, beside the

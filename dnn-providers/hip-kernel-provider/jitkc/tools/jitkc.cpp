@@ -22,6 +22,8 @@
 //                   {knob: value | [values]} entries) limits the UKDs to the knob vectors
 //                   that match at least one entry; without it every valid vector ships. Two UKDs
 //                   of one KDP with the same metadata tuple fail the run before anything is written.
+//                   A generic target's JIT UKDs go to `<name>.<generic>.jit.kdp.json`, whose `arch` lists
+//                   the members and whose UKDs carry the KMD string field jitkc_target (the generic target).
 //                --aot: compile for each listed arch; one `<name>.<arch>.kdp.json` per arch of `hsaco` UKDs naming
 //                   content-keyed .co files. --aot-select all (default) compiles the whole shipped set;
 //                   defaults compiles the vectors whose tuning knobs are at their defaults and ships the rest
@@ -633,6 +635,39 @@ std::vector<std::string>
     return bad;
 }
 
+// The processors a generic target's object runs on: an hsaco UKD and the generic target's JIT KDP list each, so a
+// host's packer or stager can place the entry in each member's pack. A JIT entry names its generic target in
+// jitkc_target (see jitkc hipdnn).
+json targetMembers(const std::string& arch)
+{
+    if(arch == "gfx11-generic")
+    {
+        return {
+            "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"};
+    }
+    if(arch == "gfx12-generic")
+    {
+        return {"gfx1200", "gfx1201"};
+    }
+    if(arch == "gfx9-4-generic")
+    {
+        return {"gfx942", "gfx950"};
+    }
+    return {arch};
+}
+
+// Whether `arch` is a generic target, one whose objects run on other processors (targetMembers).
+bool isGenericTarget(const std::string& arch)
+{
+    return targetMembers(arch) != json::array({arch});
+}
+
+// The JIT KDP of the generic target `arch`: its UKDs carry jitkc_target, its `arch` lists the members.
+std::string genericJitKdpFile(const std::string& name, const std::string& arch)
+{
+    return name + "." + arch + ".jit.kdp.json";
+}
+
 // What --verify and --verify-only read back.
 struct AotLayout
 {
@@ -660,7 +695,10 @@ struct AotLayout
 //       bundled, and every module digests.json lists is present;
 //   (f) no two UKDs of one KDP carry the same metadata tuple (duplicateTuples), over `<kernel>.kmd.json`;
 //   (g) a JIT UKD's kernel_source is exactly {"kind": "jitkc", "descriptor": <the bundled descriptor>}: the
-//       plugin SDK refuses any other key (a `knobs` key among them).
+//       plugin SDK refuses any other key (a `knobs` key among them);
+//   (h) the JIT KDP `<kernel>.kdp.json` names processors only and its UKDs carry no jitkc_target; each generic
+//       target's JIT KDP `<kernel>.<generic>.jit.kdp.json` lists the generic target's members, and each of its
+//       UKDs carries jitkc_target, the generic target.
 std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                                    const jitkcKernel_t* source,
                                    const AotLayout& l,
@@ -926,24 +964,60 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
         }
     }
 
-    if(const fs::path jit = l.out / (l.name + ".kdp.json"); fs::is_regular_file(jit, ec))
+    // The JIT KDPs: the processors' one, then one per generic target. `generic` is empty for the processors'.
+    std::vector<std::pair<std::string, std::string>> jitKdps = {{l.name + ".kdp.json", ""}};
+    for(const std::string& arch : l.archs)
+    {
+        if(isGenericTarget(arch))
+        {
+            jitKdps.emplace_back(genericJitKdpFile(l.name, arch), arch);
+        }
+    }
+    for(const auto& [jitFile, generic] : jitKdps)
     {
         json kdp;
-        if(readJson(jit, kdp))
+        if(!fs::is_regular_file(l.out / jitFile, ec) || !readJson(l.out / jitFile, kdp))
         {
-            checkTuples(l.name + ".kdp.json", kdp); // (f)
-            for(const json& ukd : kdp.value("kernelDescriptors", json::array()))
+            continue;
+        }
+        checkTuples(jitFile, kdp); // (f)
+        const json arch = kdp.value("arch", json::array());
+        if(!generic.empty() && arch != targetMembers(generic)) // (h)
+        {
+            bad.push_back(
+                cat({jitFile, ": arch ", arch.dump(), " is not ", generic, "'s members"}));
+        }
+        for(const json& a : arch)
+        {
+            if(generic.empty() && a.is_string() && isGenericTarget(a.get<std::string>())) // (h)
             {
-                const json ks = ukd.value("kernel_source", json::object());
-                const std::string where = l.name + ".kdp.json " + ukd.value("name", std::string());
-                if(ks != json{{"kind", "jitkc"}, {"descriptor", l.descFile}}) // (g)
-                {
-                    bad.push_back(where
-                                  + R"(: kernel_source is not {"kind": "jitkc", "descriptor": ")"
-                                  + l.descFile + "\"}");
-                }
-                referencesBundle = true;
+                bad.push_back(cat({jitFile,
+                                   ": arch names the generic target ",
+                                   a.get<std::string>(),
+                                   "; its JIT UKDs belong in ",
+                                   genericJitKdpFile(l.name, a.get<std::string>())}));
             }
+        }
+        for(const json& ukd : kdp.value("kernelDescriptors", json::array()))
+        {
+            const json ks = ukd.value("kernel_source", json::object());
+            const std::string where = jitFile + " " + ukd.value("name", std::string());
+            if(ks != json{{"kind", "jitkc"}, {"descriptor", l.descFile}}) // (g)
+            {
+                bad.push_back(where + R"(: kernel_source is not {"kind": "jitkc", "descriptor": ")"
+                              + l.descFile + "\"}");
+            }
+            const json meta = ukd.value("metadata", json::object());
+            const json target = meta.contains("jitkc_target") ? meta.at("jitkc_target") : json();
+            if(generic.empty() ? !target.is_null() : target != generic) // (h)
+            {
+                bad.push_back(cat({where,
+                                   ": jitkc_target ",
+                                   target.dump(),
+                                   ", expected ",
+                                   generic.empty() ? std::string("none") : generic}));
+            }
+            referencesBundle = true;
         }
     }
 
@@ -1019,26 +1093,6 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
         }
     }
     return bad;
-}
-
-// The processors a generic target's object runs on: an hsaco UKD lists each, so a host's packer can place the
-// object in each member's pack. JIT entries name the target itself (see jitkc hipdnn).
-json targetMembers(const std::string& arch)
-{
-    if(arch == "gfx11-generic")
-    {
-        return {
-            "gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"};
-    }
-    if(arch == "gfx12-generic")
-    {
-        return {"gfx1200", "gfx1201"};
-    }
-    if(arch == "gfx9-4-generic")
-    {
-        return {"gfx942", "gfx950"};
-    }
-    return {arch};
 }
 
 // jitkc hipdnn: the hipDNN descriptor set of a jitkc descriptor (docs/cli.md, docs/hipdnn-integration.md).
@@ -1430,8 +1484,8 @@ int runHipdnn(const Args& a,
         if(kj["name"].get<std::string>().starts_with("jitkc_"))
         {
             return fail("knob '" + kj["name"].get<std::string>()
-                        + "': the jitkc_ prefix is reserved for the KMD fields jitkc_artifact and "
-                          "jitkc_descriptor");
+                        + "': the jitkc_ prefix is reserved for the KMD fields jitkc_artifact, "
+                          "jitkc_descriptor, jitkc_target and jitkc_auxiliaries");
         }
     }
     // An AOT UKD then carries part of its vector; the provider's fused fallback compiles artifact.knobs,
@@ -1502,6 +1556,13 @@ int runHipdnn(const Args& a,
             fields.push_back({{"name", f}, {"type", "string"}, {"default_value", ""}});
             matcherOnly.push_back(f);
         }
+    }
+    // The compile target of a JIT UKD for a generic target: a matcher-only string, never a knob. Declared when an
+    // --arch target is generic; a UKD without it compiles for the device's processor.
+    if(std::ranges::any_of(archs, isGenericTarget))
+    {
+        fields.push_back({{"name", "jitkc_target"}, {"type", "string"}, {"default_value", ""}});
+        matcherOnly.push_back("jitkc_target");
     }
     std::vector<HipdnnAuxiliary> auxiliaries;
     json auxPaths = json::object();
@@ -1948,13 +2009,19 @@ int runHipdnn(const Args& a,
         }
         return meta;
     };
-    // A JIT UKD: the provider compiles the bundled descriptor with its metadata as the knob vector.
-    const auto jitUkd = [&](const Variant& v, const std::string& id) {
+    // A JIT UKD: the provider compiles the bundled descriptor with its metadata as the knob vector, for the device's
+    // processor, or for `target` when it is a generic target (its jitkc_target).
+    const auto jitUkd = [&](const Variant& v, const std::string& id, const std::string& target) {
+        json meta = metaOf(v);
+        if(isGenericTarget(target))
+        {
+            meta["jitkc_target"] = target;
+        }
         return json{{"version", "1.0"},
                     {"id", id},
                     {"name", v.name},
                     {"kernel_source", {{"kind", "jitkc"}, {"descriptor", descFile}}},
-                    {"metadata", metaOf(v)},
+                    {"metadata", std::move(meta)},
                     {"priority", v.priority}};
     };
     const auto kdpOf = [&](const std::string& id, const std::string& kdpName, json ukds) {
@@ -2052,6 +2119,10 @@ int runHipdnn(const Args& a,
         for(const std::string& arch : archs)
         {
             planned.push_back(cat({name, ".", arch, ".kdp.json"}));
+            if(isGenericTarget(arch))
+            {
+                planned.push_back(genericJitKdpFile(name, arch));
+            }
         }
         const char* mj = nullptr;
         jitkcDiag_t* d = nullptr;
@@ -2088,6 +2159,95 @@ int runHipdnn(const Args& a,
     const auto put = [&](const std::string& f, const json& j) {
         writeIfChanged(fs::path(a.out) / f, j.dump(2) + "\n");
         written.push_back(f);
+    };
+    // The JIT KDPs of the shipped vectors `jit(index)` admits, one per compile target class:
+    //  - `<name>.kdp.json`, the processors': one UKD per vector shipped on a listed processor, without
+    //    jitkc_target, so a host compiles it for the device's processor. Its `arch` lists those processors.
+    //  - `<name>.<generic>.jit.kdp.json` per generic target: one UKD per vector shipped on it, its jitkc_target
+    //    the generic target, so a host compiles it for the generic target. Its `arch` lists the members, as the
+    //    generic target's AOT KDP does: a host stages it for each member and stamps no pack with a generic name.
+    // A KDP lists only what it ships, except that `always` writes the processors' KDP when no JIT KDP would be.
+    // Returns the number of UKDs written.
+    const auto putJitKdps = [&](const auto& jit, bool always, const json* kdpProvenance) {
+        size_t n = 0;
+        const auto shippedOn = [&](size_t i, size_t idx) {
+            return std::binary_search(shipped[i].begin(), shipped[i].end(), idx);
+        };
+        const auto putKdp = [&](const std::string& file, json kdp, json arch) {
+            kdp["arch"] = std::move(arch);
+            if(kdpProvenance != nullptr)
+            {
+                kdp["provenance"] = *kdpProvenance;
+            }
+            put(file, kdp);
+        };
+        std::set<std::string> generics;
+        for(const std::string& arch : archs)
+        {
+            if(!isGenericTarget(arch) || !generics.insert(arch).second)
+            {
+                continue;
+            }
+            const size_t i = static_cast<size_t>(std::ranges::find(archs, arch) - archs.begin());
+            json ukds = json::array();
+            for(size_t idx = 0; idx < variants.size(); ++idx)
+            {
+                if(jit(idx) && shippedOn(i, idx))
+                {
+                    ukds.push_back(
+                        jitUkd(variants[idx],
+                               idFor(cat({engine, "/jit/", arch, "/", variants[idx].tag})),
+                               arch));
+                }
+            }
+            if(!ukds.empty())
+            {
+                n += ukds.size();
+                putKdp(genericJitKdpFile(name, arch),
+                       kdpOf(idFor(cat({engine, "/jit-kdp/", arch})),
+                             cat({engine, " (", arch, ", JIT)"}),
+                             std::move(ukds)),
+                       targetMembers(arch));
+            }
+        }
+        json ukds = json::array();
+        std::vector<bool> archUsed(archs.size(), false);
+        for(size_t idx = 0; idx < variants.size(); ++idx)
+        {
+            if(!jit(idx))
+            {
+                continue;
+            }
+            bool any = false;
+            for(size_t i = 0; i < archs.size(); ++i)
+            {
+                if(!isGenericTarget(archs[i]) && shippedOn(i, idx))
+                {
+                    archUsed[i] = true;
+                    any = true;
+                }
+            }
+            if(any)
+            {
+                ukds.push_back(jitUkd(variants[idx], idFor(engine + "/" + variants[idx].tag), ""));
+            }
+        }
+        json kdpArch = json::array();
+        for(size_t i = 0; i < archs.size(); ++i)
+        {
+            if(archUsed[i] && std::ranges::find(kdpArch, json(archs[i])) == kdpArch.end())
+            {
+                kdpArch.push_back(archs[i]);
+            }
+        }
+        if(!ukds.empty() || (always && n == 0))
+        {
+            n += ukds.size();
+            putKdp(name + ".kdp.json",
+                   kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds)),
+                   std::move(kdpArch));
+        }
+        return n;
     };
     json objectDigests = json::object(); // <name>-<key>.co -> sha256
     size_t nUkd = 0;
@@ -2176,53 +2336,14 @@ int runHipdnn(const Args& a,
             kdp["provenance"] = provenance;
             put(cat({name, ".", arch, ".kdp.json"}), kdp);
         }
-        // The JIT remainder: the shipped vectors outside the AOT selection, in one arch-free list. The
-        // selection depends on the knobs only, so no vector is both AOT on one arch and JIT on another.
+        // The JIT remainder: the shipped vectors outside the AOT selection (putJitKdps). The selection depends
+        // on the knobs only, so no vector is both AOT on one arch and JIT on another.
         if(catalog.is_null())
         {
-            json ukds = json::array();
-            json kdpArch = json::array();
-            std::vector<bool> archUsed(archs.size(), false);
-            for(size_t idx = 0; idx < variants.size(); ++idx)
-            {
-                if(selected(variants[idx]))
-                {
-                    continue;
-                }
-                bool any = false;
-                for(size_t i = 0; i < archs.size(); ++i)
-                {
-                    if(std::binary_search(shipped[i].begin(), shipped[i].end(), idx))
-                    {
-                        archUsed[i] = true;
-                        any = true;
-                    }
-                }
-                if(!any)
-                {
-                    continue;
-                }
-                ukds.push_back(jitUkd(variants[idx], idFor(engine + "/" + variants[idx].tag)));
-                ++nUkd;
-                ++nJit;
-            }
-            // The targets themselves, a generic one as its name: the host compiles each entry for the
-            // target it was declared for, never for the device's processor in place of a generic.
-            for(size_t i = 0; i < archs.size(); ++i)
-            {
-                if(archUsed[i] && std::ranges::find(kdpArch, json(archs[i])) == kdpArch.end())
-                {
-                    kdpArch.push_back(archs[i]);
-                }
-            }
-            if(!ukds.empty())
-            {
-                json kdp = kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds));
-                kdp["arch"] = std::move(kdpArch);
-                kdp["provenance"] = provenance;
-                put(name + ".kdp.json", kdp);
-                jitKdp = true;
-            }
+            nJit = putJitKdps(
+                [&](size_t idx) { return !selected(variants[idx]); }, false, &provenance);
+            nUkd += nJit;
+            jitKdp = nJit > 0;
         }
     }
     else if(!catalog.is_null())
@@ -2234,54 +2355,23 @@ int runHipdnn(const Args& a,
             for(const size_t idx : shipped[i])
             {
                 json ukd = jitUkd(variants[idx],
-                                  idFor(engine + "/" + archs[i] + "/" + variants[idx].name));
-                ukd["arch"] = json::array({archs[i]});
+                                  idFor(engine + "/" + archs[i] + "/" + variants[idx].name),
+                                  archs[i]);
+                ukd["arch"] = targetMembers(archs[i]);
                 ukds.push_back(std::move(ukd));
                 ++nUkd;
             }
             json kdp = kdpOf(idFor(engine + "/kdp/" + archs[i]),
                              engine + " (" + archs[i] + ")",
                              std::move(ukds));
-            kdp["arch"] = json::array({archs[i]});
+            kdp["arch"] = targetMembers(archs[i]);
             put(name + "." + archs[i] + ".kdp.json", kdp);
         }
     }
     else
     {
-        // JIT: one KDP, one UKD per vector valid on at least one listed arch. Its `arch` lists the targets
-        // with a shipped vector, a generic one as its name, as the JIT KDP of --aot does: a host stages the KDP
-        // for those targets and compiles each entry for the target it names.
-        json ukds = json::array();
-        std::vector<bool> archUsed(archs.size(), false);
-        for(size_t idx = 0; idx < variants.size(); ++idx)
-        {
-            bool any = false;
-            for(size_t i = 0; i < archs.size(); ++i)
-            {
-                if(std::binary_search(shipped[i].begin(), shipped[i].end(), idx))
-                {
-                    archUsed[i] = true;
-                    any = true;
-                }
-            }
-            if(!any)
-            {
-                continue;
-            }
-            ukds.push_back(jitUkd(variants[idx], idFor(engine + "/" + variants[idx].tag)));
-            ++nUkd;
-        }
-        json kdpArch = json::array();
-        for(size_t i = 0; i < archs.size(); ++i)
-        {
-            if(archUsed[i] && std::ranges::find(kdpArch, json(archs[i])) == kdpArch.end())
-            {
-                kdpArch.push_back(archs[i]);
-            }
-        }
-        json kdp = kdpOf(idFor(engine + "/kdp"), engine, std::move(ukds));
-        kdp["arch"] = std::move(kdpArch);
-        put(name + ".kdp.json", kdp);
+        // JIT: every vector valid on at least one listed arch, as the JIT remainder of --aot (putJitKdps).
+        nUkd += putJitKdps([](size_t) { return true; }, true, nullptr);
     }
     // The generic descriptors: every run writes them, whatever the variants. They carry the manifest's mtime
     // (see where it is written).
@@ -2442,9 +2532,12 @@ int runHipdnn(const Args& a,
             }
             const std::string rest = f.substr(name.size());
             const bool co = !objectKey(name, f).empty();
-            const bool kdp = rest == ".kdp.json"
-                             || (rest.size() > 10 && rest[0] == '.' && rest.ends_with(".kdp.json")
-                                 && rest.find('.', 1) == rest.size() - 9);
+            const bool kdp
+                = rest == ".kdp.json"
+                  || (rest.size() > 10 && rest[0] == '.' && rest.ends_with(".kdp.json")
+                      && rest.find('.', 1) == rest.size() - 9)
+                  || (rest.size() > 14 && rest[0] == '.' && rest.ends_with(".jit.kdp.json")
+                      && rest.find('.', 1) == rest.size() - 13);
             if(co || kdp)
             {
                 stale.push_back(e.path());

@@ -22,7 +22,8 @@
  * @brief The jitkc kernel adapter. A UKD serves a jitkc engine in one of two shapes:
  *   - a `jitkc` source: it names a jitkc descriptor and optionally the knob vector (its
  *     `knobs`; without them the UKD's metadata is the knob vector), and the kernel is
- *     compiled for the plan's device at plan build (JIT);
+ *     compiled at plan build (JIT) for the target its metadata's `jitkc_target` names (a
+ *     generic target with the device's processor as a member), else for the device's processor;
  *   - a `kpack` source whose metadata carries `jitkc_descriptor` (the descriptor, relative
  *     to the UKD's directory) and `jitkc_artifact` (the launch metadata of the shipped
  *     object, schema jitkc.artifact/v0): an object compiled ahead of time for one target.
@@ -102,11 +103,12 @@ bool isJitkcShippedFor(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                        const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 
 /// The target the UKD's instance is compiled for on this device, as declared, never retargeted:
-/// a shipped object's artifact target (the processor or a generic target); otherwise the
-/// device's processor when the UKD's `arch` (its own, else its pack's) names it or is empty,
-/// else the generic target in it that admits the device. JIT and fused compiles, compile keys
-/// and argument checks all use it.
-/// @throws HipdnnPluginException INVALID_VALUE when the UKD is not a jitkc kernel.
+/// a shipped object's artifact target (the processor or a generic target); otherwise the UKD's
+/// `jitkc_target` metadata when it carries one; otherwise the device's processor. JIT and fused
+/// compiles, compile keys, compile-failure keys and argument checks all use it.
+/// @throws HipdnnPluginException INVALID_VALUE when the UKD is not a jitkc kernel, and
+///         NOT_APPLICABLE when its `jitkc_target` is neither the device's processor nor a
+///         generic target containing it (checkJitkcMatch() declines such an entry).
 std::string jitkcInstanceTarget(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                                 const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel);
 

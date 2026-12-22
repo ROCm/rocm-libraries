@@ -14,10 +14,12 @@ catalog is split:
    overwritten.
 3. The JIT KDPs (every UKD `jitkc`) and the descriptor bundle (*.jitkcd.json, the kernel files, jitkc_modules/**
    and each auxiliary's jitkc_aux/<name>/**) are copied beside the packed KDPs, where the adapter resolves them.
-   A JIT KDP goes to each shard its `arch` admits: one naming the shard's processor, or a generic target
-   (--generic-targets-json, the table the packer reads) that has the processor as a member. Its `arch` is narrowed
-   to the entries that admit the shard, so a generic instance keeps its generic target there: the adapter compiles
-   it for that target, never for the processor.
+   A JIT KDP goes to each shard whose processor its `arch` names, with its `arch` (and any UKD's own) narrowed to
+   that processor, as the packer narrows a prebuilt KDP. A generic target's JIT KDP lists the members, and its
+   UKDs carry `jitkc_target` (the generic target), which staging leaves as it is: the adapter compiles each entry
+   for its `jitkc_target`, else for the device's processor. A JIT KDP whose `arch` names a generic target
+   (--generic-targets-json, the table the packer reads) is an error, so no pack in a shard is stamped with a
+   generic target's name.
 4. A shard the pack wrote nothing for (no AOT KDP reaches it: an AOT_SELECT none catalog, or an arch with no AOT
    variant) still gets the engine's descriptors (UED, UDD, UMD, KMD, UHD) when a JIT KDP reaches it. The packer
    copies those unchanged, so they are copied here as they are.
@@ -85,26 +87,29 @@ def read_generics(path):
     return {name: set(members) for name, members in generics.items()}
 
 
-def admitting(arch, shard, generics):
-    """The entries of an `arch` list that admit the processor `shard`: the processor itself, or a generic target
-    with it as a member."""
-    return [e for e in arch if e == shard or shard in generics.get(e, ())]
+def generic_stamps(doc, generics):
+    """The generic target names a JIT KDP's `arch` or a UKD's own `arch` carries."""
+    lists = [doc.get("arch", [])] + [
+        ukd["arch"]
+        for ukd in doc.get("kernelDescriptors", [])
+        if isinstance(ukd, dict) and isinstance(ukd.get("arch"), list)
+    ]
+    return sorted({e for arch in lists for e in arch if e in generics})
 
 
-def narrowed_jit_kdp(doc, shard, generics):
-    """The JIT KDP `doc` as staged into `shard`, or None when nothing in it reaches the shard. The KDP's `arch`
-    and any UKD's own `arch` keep only their entries that admit the shard."""
-    arch = admitting(doc["arch"], shard, generics)
-    if not arch:
+def narrowed_jit_kdp(doc, shard):
+    """The JIT KDP `doc` as staged into `shard`, or None when its `arch` does not name the shard. The KDP's `arch`
+    and any UKD's own `arch` become [shard]; a UKD whose own `arch` does not name the shard is left out. Every
+    other field, `jitkc_target` among them, stays as it is."""
+    if shard not in doc["arch"]:
         return None
-    out = dict(doc, arch=arch)
+    out = dict(doc, arch=[shard])
     ukds = []
     for ukd in doc.get("kernelDescriptors", []):
         if isinstance(ukd, dict) and isinstance(ukd.get("arch"), list) and ukd["arch"]:
-            own = admitting(ukd["arch"], shard, generics)
-            if not own:
+            if shard not in ukd["arch"]:
                 continue
-            ukd = dict(ukd, arch=own)
+            ukd = dict(ukd, arch=[shard])
         ukds.append(ukd)
     out["kernelDescriptors"] = ukds
     return out
@@ -161,6 +166,13 @@ def stage(a):
                     "%s has no `arch` list; a JIT KDP ships only to the shards it names"
                     % path
                 )
+            stamps = generic_stamps(doc, generics)
+            if stamps:
+                raise StageError(
+                    "%s names the generic target(s) %s in `arch`; a JIT KDP lists processors, and a"
+                    " generic target's entries name it in jitkc_target"
+                    % (path, ", ".join(stamps))
+                )
             jit_kdps.append((path, doc))
             continue
         if path.name.endswith(".kdp.json"):
@@ -204,8 +216,7 @@ def stage(a):
             staged = [
                 (path, doc)
                 for path, doc in (
-                    (path, narrowed_jit_kdp(doc, arch, generics))
-                    for path, doc in jit_kdps
+                    (path, narrowed_jit_kdp(doc, arch)) for path, doc in jit_kdps
                 )
                 if doc is not None
             ]
@@ -269,7 +280,7 @@ def main():
     ap.add_argument(
         "--arches",
         required=True,
-        help="comma-separated processors to stage (the catalog's generic targets stand for their members)",
+        help="comma-separated processors to stage",
     )
     ap.add_argument(
         "--work", required=True, type=Path, help="a private work directory (wiped)"

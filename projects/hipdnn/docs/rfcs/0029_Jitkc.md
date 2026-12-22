@@ -176,6 +176,12 @@ function of HKP.
   `gfx11-generic`. A processor-specific instance is a catalog entry of its own. HKP compiles an RDNA processor that
   is a member of a plugin SDK generic target for that generic target when the engine's `ARCHS` admits it; CDNA
   compiles per processor. Develop's packer copies a generic object into each member's shard (accepted for now).
+  - A JIT entry's compile target is its `jitkc_target`, a matcher-only KMD string field of jitKC's catalog format
+    that `jitkc hipdnn` writes on a generic target's JIT UKDs. Absent, the entry compiles for the device's
+    processor. The adapter declines an entry whose `jitkc_target` is neither the device's processor nor a generic
+    target containing it.
+  - Pack `arch` names processors only: a generic target's JIT KDP lists the members, as its prebuilt KDP does, and
+    staging narrows it to the shard's processor. No pack in a shard carries a generic target's name.
 - **Staging.** `<hkp>/src/engines/jitkc/tools/hkp_jitkc_stage.py` packs each catalog's prebuilt objects with
   develop's packer, in an archive group of their own, after the product pack, and copies the JIT KDPs and the
   descriptor bundle beside them in the product content root.

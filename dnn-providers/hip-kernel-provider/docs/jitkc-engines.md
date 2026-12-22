@@ -66,15 +66,24 @@ The build stages each catalog into the provider's product architecture content r
 (`src/engines/jitkc/tools/hkp_jitkc_stage.py`). The descriptor packer packs the prebuilt objects into an archive
 group of their own, `jitkc_<NAME>`; it places a generic target's objects in each member's shard. The JIT entries and
 the descriptor bundle, with each auxiliary kernel's own bundle (`jitkc_aux/<name>/`), sit beside them. A JIT
-descriptor pack goes to each architecture its `arch` names directly or through a generic target, and keeps the
-generic target there, so the adapter compiles its entries for that target. An architecture no prebuilt object
+descriptor pack goes to each architecture its `arch` names, narrowed to that architecture as the packer narrows a
+prebuilt pack. A generic target's JIT entries are a pack of their own whose `arch` lists the members, and each
+carries the generic target in its `jitkc_target` metadata, which staging leaves as it is. No pack in an
+architecture's shard is stamped with a generic target's name. An architecture no prebuilt object
 reaches (every architecture of an `AOT_SELECT none` catalog) gets the engine's descriptors copied as the catalog
 wrote them. The staging stamp and the record of the staged files live outside the content root.
 
-An instance compiles for exactly the target it declares, and the adapter never retargets it: a `gfx11-generic`
-object runs prebuilt on every member, a fused plan of it compiles for `gfx11-generic`, and a `gfx11-generic` JIT
-entry compiles for `gfx11-generic` on whichever member it runs (`jitkcInstanceTarget`). A processor-specific
-instance is a catalog entry of its own.
+An instance compiles for exactly the target it declares, and the adapter never retargets it
+(`jitkcInstanceTarget`):
+
+1. A prebuilt object for the device (its processor's, or a generic target's that contains it) runs as shipped. A
+   fused plan of a `gfx11-generic` object compiles for `gfx11-generic`.
+2. Otherwise a JIT entry with `jitkc_target` compiles for that target on whichever member it runs, so the members
+   share one compiled object per knob vector. An entry whose `jitkc_target` is neither the device's processor nor
+   a generic target containing it is declined, never compiled.
+3. Otherwise the entry compiles for the device's processor.
+
+A processor-specific instance is a catalog entry of its own.
 
 `hkp_jitkc_pack()` builds host code into the plugin. One of `SOURCES` (absolute, or relative to the
 `hkp_engine.cmake`) defines, inside namespace `hip_kernel_provider::kernel_ingestor_engine` and on a line of its own,

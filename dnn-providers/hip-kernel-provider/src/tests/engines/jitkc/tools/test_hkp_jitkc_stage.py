@@ -6,8 +6,9 @@ the product arch content root.
 
 The packer is replaced by a stub that copies the private source root into a shard for every arch an AOT KDP's
 `arch` lists, as the real packer narrows KDPs, and records its command line. So these cases test the staging logic
-only: which shards a JIT KDP reaches and with which `arch`, what a shard no AOT KDP reaches gets, and which bundle
-files are copied.
+only: which shards a JIT KDP reaches and with which `arch` (always the shard's processor, never a generic target's
+name), that a generic target's entries keep their jitkc_target, what a shard no AOT KDP reaches gets, and which
+bundle files are copied.
 
   test_hkp_jitkc_stage.py [--script PATH]    PATH: the staging script (default: found from this file)
 """
@@ -87,7 +88,10 @@ def write(path, content):
     path.write_text(content, encoding="utf-8")
 
 
-def jit_kdp(arch):
+def jit_kdp(arch, target=None):
+    """A JIT KDP as `jitkc hipdnn` writes one: the processors' (`arch` the processors), or a generic target's
+    (`arch` its members, every UKD's jitkc_target the generic target)."""
+    meta = {"jitkc_target": target} if target else {}
     return {
         "name": "jitkc:e",
         "arch": arch,
@@ -95,7 +99,7 @@ def jit_kdp(arch):
             {
                 "name": "e.v%d" % i,
                 "kernel_source": {"kind": "jitkc", "descriptor": "e.jitkcd.json"},
-                "metadata": {"block": 64 * (i + 1)},
+                "metadata": dict(meta, block=64 * (i + 1)),
             }
             for i in range(2)
         ],
@@ -117,12 +121,19 @@ def aot_kdp(arch):
     }
 
 
-def catalog(root, jit_arch, aot=None, auxiliary=True):
-    """A catalog as `jitkc hipdnn` writes one: the descriptors, the JIT KDP, the AOT KDPs `aot` names
-    ({file: arch list}), the bundle and an auxiliary's bundle."""
+def catalog(root, jit_arch, aot=None, auxiliary=True, generic_jit=()):
+    """A catalog as `jitkc hipdnn` writes one: the descriptors, the processors' JIT KDP (none when `jit_arch` is
+    None), a JIT KDP per generic target of `generic_jit`, the AOT KDPs `aot` names ({file: arch list}), the bundle
+    and an auxiliary's bundle."""
     for name in DESCRIPTORS:
         write(root / name, {"name": name})
-    write(root / "e.kdp.json", jit_kdp(jit_arch))
+    if jit_arch is not None:
+        write(root / "e.kdp.json", jit_kdp(jit_arch))
+    for generic in generic_jit:
+        write(
+            root / ("e.%s.jit.kdp.json" % generic),
+            jit_kdp(GENERICS["generics"][generic], generic),
+        )
     for file, arch in (aot or {}).items():
         write(root / file, aot_kdp(arch))
         write(root / "e-0.co", "object")
@@ -191,42 +202,101 @@ class StageTest(unittest.TestCase):
     def assert_ok(self, run):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
-    def test_a_generic_jit_kdp_reaches_each_member_shard_with_its_generic_target(self):
+    def generic_jit(self, arch, generic):
+        path = self.staged(arch, "e.%s.jit.kdp.json" % generic)
+        self.assertTrue(path.is_file(), "no %s JIT KDP staged for %s" % (generic, arch))
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def assert_no_generic_stamp(self):
+        """No KDP in the content root, nor any UKD in one, is stamped with a generic target's name."""
+        for path in self.content.rglob("*.kdp.json"):
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            stamps = list(doc["arch"]) + [
+                e for u in doc["kernelDescriptors"] for e in u.get("arch", [])
+            ]
+            self.assertFalse(
+                [e for e in stamps if e in GENERICS["generics"]],
+                "%s is stamped %s" % (path, stamps),
+            )
+
+    def test_a_generic_jit_kdp_reaches_each_member_shard_stamped_for_the_processor(
+        self,
+    ):
         catalog(
             self.catalog,
-            ["gfx942", "gfx11-generic"],
+            ["gfx942"],
             {"e.gfx942.kdp.json": ["gfx942"], "e.gfx11-generic.kdp.json": GFX11},
+            generic_jit=["gfx11-generic"],
         )
         self.assert_ok(self.stage(["gfx942", "gfx1101", "gfx1151"]))
         self.assertEqual(self.jit_arch("gfx942"), ["gfx942"])
-        # Narrowed to the generic target, not to the processor: the adapter compiles the entry for it.
-        self.assertEqual(self.jit_arch("gfx1101"), ["gfx11-generic"])
-        self.assertEqual(self.jit_arch("gfx1151"), ["gfx11-generic"])
-        ukds = json.loads(self.staged("gfx1101", "e.kdp.json").read_text())[
-            "kernelDescriptors"
-        ]
-        self.assertEqual(len(ukds), 2)
+        self.assertFalse(self.staged("gfx942", "e.gfx11-generic.jit.kdp.json").exists())
+        for arch in ("gfx1101", "gfx1151"):
+            # Narrowed to the processor, as the packer narrows the prebuilt KDP; the entries keep their
+            # jitkc_target, the generic target the adapter compiles them for.
+            doc = self.generic_jit(arch, "gfx11-generic")
+            self.assertEqual(doc["arch"], [arch])
+            ukds = doc["kernelDescriptors"]
+            self.assertEqual(len(ukds), 2)
+            for ukd in ukds:
+                self.assertEqual(ukd["metadata"]["jitkc_target"], "gfx11-generic")
+                self.assertNotIn("arch", ukd)
+            self.assertFalse(self.staged(arch, "e.kdp.json").exists())
+        self.assert_no_generic_stamp()
         argv = json.loads((self.work / "stage" / "stub-argv.json").read_text())
         self.assertEqual(
             argv[argv.index("--generic-targets-json") + 1], str(self.generics)
         )
 
+    def test_a_jit_kdp_stamped_with_a_generic_target_is_refused(self):
+        catalog(
+            self.catalog,
+            ["gfx942", "gfx11-generic"],
+            {"e.gfx942.kdp.json": ["gfx942"], "e.gfx11-generic.kdp.json": GFX11},
+        )
+        run = self.stage(["gfx942", "gfx1101"])
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("gfx11-generic", run.stderr)
+        self.assertIn("jitkc_target", run.stderr)
+        self.assertFalse((self.work / "stamp").exists())
+
+    def test_a_ukd_stamped_with_a_generic_target_is_refused(self):
+        catalog(self.catalog, ["gfx942", "gfx1101"], {"e.gfx942.kdp.json": ["gfx942"]})
+        doc = json.loads((self.catalog / "e.kdp.json").read_text())
+        doc["kernelDescriptors"][0]["arch"] = ["gfx12-generic"]
+        write(self.catalog / "e.kdp.json", doc)
+        run = self.stage(["gfx942", "gfx1101"])
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("gfx12-generic", run.stderr)
+
     def test_a_processor_and_its_generic_target_both_stay(self):
         catalog(
             self.catalog,
-            ["gfx1101", "gfx11-generic"],
+            ["gfx1101"],
             {"e.gfx11-generic.kdp.json": GFX11},
+            generic_jit=["gfx11-generic"],
         )
         self.assert_ok(self.stage(["gfx1101", "gfx1100"]))
-        self.assertEqual(self.jit_arch("gfx1101"), ["gfx1101", "gfx11-generic"])
-        self.assertEqual(self.jit_arch("gfx1100"), ["gfx11-generic"])
+        self.assertEqual(self.jit_arch("gfx1101"), ["gfx1101"])
+        self.assertNotIn(
+            "jitkc_target",
+            json.loads(self.staged("gfx1101", "e.kdp.json").read_text())[
+                "kernelDescriptors"
+            ][0]["metadata"],
+        )
+        self.assertEqual(
+            self.generic_jit("gfx1101", "gfx11-generic")["arch"], ["gfx1101"]
+        )
+        self.assertEqual(
+            self.generic_jit("gfx1100", "gfx11-generic")["arch"], ["gfx1100"]
+        )
+        self.assertFalse(self.staged("gfx1100", "e.kdp.json").exists())
+        self.assert_no_generic_stamp()
 
     def test_a_ukds_own_arch_is_narrowed_like_its_kdps(self):
-        catalog(
-            self.catalog, ["gfx942", "gfx11-generic"], {"e.gfx942.kdp.json": ["gfx942"]}
-        )
+        catalog(self.catalog, ["gfx942", "gfx1101"], {"e.gfx942.kdp.json": ["gfx942"]})
         doc = json.loads((self.catalog / "e.kdp.json").read_text())
-        doc["kernelDescriptors"][0]["arch"] = ["gfx942", "gfx11-generic"]
+        doc["kernelDescriptors"][0]["arch"] = ["gfx942", "gfx1101"]
         doc["kernelDescriptors"][1]["arch"] = ["gfx942"]
         write(self.catalog / "e.kdp.json", doc)
         self.assert_ok(self.stage(["gfx942", "gfx1101"]))
@@ -234,12 +304,15 @@ class StageTest(unittest.TestCase):
             "kernelDescriptors"
         ]
         self.assertEqual(
-            [(u["name"], u["arch"]) for u in ukds], [("e.v0", ["gfx11-generic"])]
+            [(u["name"], u["arch"]) for u in ukds], [("e.v0", ["gfx1101"])]
         )
 
     def test_every_shard_gets_each_auxiliarys_own_modules(self):
         catalog(
-            self.catalog, ["gfx942", "gfx12-generic"], {"e.gfx942.kdp.json": ["gfx942"]}
+            self.catalog,
+            ["gfx942"],
+            {"e.gfx942.kdp.json": ["gfx942"]},
+            generic_jit=["gfx12-generic"],
         )
         self.assert_ok(self.stage(["gfx942", "gfx1201"]))
         for arch in ("gfx942", "gfx1201"):
@@ -259,17 +332,17 @@ class StageTest(unittest.TestCase):
     def test_an_all_jit_catalog_stages_into_every_shard_it_names(self):
         # AOT_SELECT none: no AOT KDP, so there is nothing to pack, and every shard gets the descriptors as the
         # catalog wrote them.
-        catalog(self.catalog, ["gfx942", "gfx12-generic"])
+        catalog(self.catalog, ["gfx942"], generic_jit=["gfx12-generic"])
         self.assert_ok(self.stage(["gfx942", "gfx1200", "gfx1201"]))
         self.assertFalse(
             (self.work / "stage" / "stub-argv.json").exists(), "the packer ran"
         )
-        for arch, expected in (
-            ("gfx942", ["gfx942"]),
-            ("gfx1200", ["gfx12-generic"]),
-            ("gfx1201", ["gfx12-generic"]),
-        ):
-            self.assertEqual(self.jit_arch(arch), expected)
+        self.assertEqual(self.jit_arch("gfx942"), ["gfx942"])
+        for arch in ("gfx942", "gfx1200", "gfx1201"):
+            if arch != "gfx942":
+                self.assertEqual(
+                    self.generic_jit(arch, "gfx12-generic")["arch"], [arch]
+                )
             for name in DESCRIPTORS:
                 staged = self.staged(arch, name)
                 self.assertTrue(staged.is_file(), "%s: %s not staged" % (arch, name))
@@ -284,9 +357,15 @@ class StageTest(unittest.TestCase):
             self.assertFalse(self.staged(arch, "e.manifest.json").exists())
         record = (self.work / "staged.txt").read_text().splitlines()
         self.assertIn("gfx1201/jitkc/e/e.ued.json", record)
+        self.assert_no_generic_stamp()
 
     def test_a_shard_nothing_reaches_is_an_error(self):
-        catalog(self.catalog, ["gfx11-generic"], {"e.gfx11-generic.kdp.json": GFX11})
+        catalog(
+            self.catalog,
+            None,
+            {"e.gfx11-generic.kdp.json": GFX11},
+            generic_jit=["gfx11-generic"],
+        )
         run = self.stage(["gfx1101", "gfx1201"])
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("gfx1201", run.stderr)

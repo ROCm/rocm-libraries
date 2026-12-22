@@ -16,8 +16,10 @@
   object unchanged, a bundled module removed, and two UKDs of one KDP with the same metadata tuple;
 - a JIT UKD's kernel_source is exactly {"kind": "jitkc", "descriptor": ...} (the plugin SDK has no `knobs`
   field), --emit-knobs is not an option, and --verify-only fails on a JIT UKD that carries kernel_source.knobs;
-- a generic target with artifact fields: its objects and artifacts name the generic target, its hsaco UKDs list
-  the members, the JIT KDP names the generic target, and the output verifies;
+- a generic target: its objects and artifacts name the generic target, its hsaco UKDs list the members, its JIT
+  UKDs are in a JIT KDP of their own whose `arch` lists the members and whose UKDs carry jitkc_target (the generic
+  target), the KMD declares jitkc_target (matcher-only) only then, the output verifies, and --verify-only refuses a
+  generic JIT UKD without jitkc_target;
 - the CLI rejections: hipdnn.metadata_knobs with artifact fields, a
   jitkc_* knob, --aot-select defaults on a catalog descriptor whose catalog is not all defaults, two catalog
   variants that differ only in a knob left out of hipdnn.metadata_knobs (AOT and JIT), --manifest inside -o,
@@ -194,6 +196,11 @@ def check_rownorm(build, K, W):
             "jitkc_descriptor",
         } <= set(consumer["matcher_only_fields"]):
             fail("rownorm %s: specialization contract %s" % (arch, consumer))
+        if (
+            "jitkc_target" in fields
+            or "jitkc_target" in consumer["matcher_only_fields"]
+        ):
+            fail("rownorm %s: jitkc_target declared with no generic target" % arch)
         ukds = kdp["kernelDescriptors"]
         # 3 dtypes x 5 blocks x 4 vecs, less f32 at vec 8.
         if len(ukds) != 55:
@@ -276,8 +283,15 @@ def check_vadd(build, W):
     vd = os.path.join(build, "aot", "vadd")
     man = load(os.path.join(build, "stamps", "vadd.manifest.json"))
     kmd = load(os.path.join(vd, "vadd.kmd.json"))
-    if any(f["name"].startswith("jitkc_") for f in kmd["fields"]):
-        fail("vadd: --no-artifact-fields KMD has jitkc_* fields")
+    # A generic target among the targets: the KMD declares jitkc_target, matcher-only, and no other jitkc_* field.
+    jitkc_fields = [f for f in kmd["fields"] if f["name"].startswith("jitkc_")]
+    if jitkc_fields != [
+        {"name": "jitkc_target", "type": "string", "default_value": ""}
+    ]:
+        fail("vadd: --no-artifact-fields KMD jitkc_* fields %s" % jitkc_fields)
+    ued = load(os.path.join(vd, "vadd.ued.json"))
+    if any(k.startswith("jitkc_") for k in ued["knobs"]):
+        fail("vadd: UED knobs list a jitkc_* field")
     aot = set()
     for arch, members in (("gfx1151", ["gfx1151"]), ("gfx11-generic", GFX11_GENERIC)):
         kdp = load(os.path.join(vd, "vadd.%s.kdp.json" % arch))
@@ -299,30 +313,45 @@ def check_vadd(build, W):
             ):
                 fail("vadd %s %s: manifest sha256 mismatch" % (arch, u["name"]))
             aot.add(u["name"])
-    jit = load(os.path.join(vd, "vadd.kdp.json"))
-    # The targets themselves, the generic one by its name: a host compiles each entry for the target it names.
-    if jit["arch"] != ["gfx1151", "gfx11-generic"]:
-        fail("vadd: JIT KDP arch %s" % jit["arch"])
-    if jit["name"] != "jitkc:vadd" or "provenance" not in jit:
-        fail("vadd: JIT KDP name/provenance %s" % jit["name"])
-    ukds = jit["kernelDescriptors"]
-    if len(ukds) != 9:
-        fail(
-            "vadd: %d JIT UKDs, expected 9 (3 dtypes x 3 non-default blocks)"
-            % len(ukds)
-        )
-    for u in ukds:
-        if (
-            u["kernel_source"] != {"kind": "jitkc", "descriptor": "vadd.jitkcd.json"}
-            or "arch" in u
-        ):
-            fail("vadd JIT %s: %s" % (u["name"], u))
-        if (
-            u["metadata"]["block"] == 256
-            or any(k.startswith("jitkc_") for k in u["metadata"])
-            or u["name"] in aot
-        ):
-            fail("vadd JIT %s: metadata %s" % (u["name"], u["metadata"]))
+    # The processor's JIT KDP: no jitkc_target, so a host compiles each entry for the device's processor. The
+    # generic target's: its members as `arch`, every entry's jitkc_target the generic target, which a host compiles
+    # it for. No JIT KDP names a generic target in `arch`.
+    for jit_file, arch, target in (
+        ("vadd.kdp.json", ["gfx1151"], None),
+        ("vadd.gfx11-generic.jit.kdp.json", GFX11_GENERIC, "gfx11-generic"),
+    ):
+        jit = load(os.path.join(vd, jit_file))
+        if jit["arch"] != arch:
+            fail("vadd: %s arch %s" % (jit_file, jit["arch"]))
+        if not jit["name"].startswith("jitkc:vadd") or "provenance" not in jit:
+            fail("vadd: %s name/provenance %s" % (jit_file, jit["name"]))
+        consumer = jit["provenance"]["specialization_contract"]["consumers"][0]
+        if "jitkc_target" not in consumer["matcher_only_fields"]:
+            fail(
+                "vadd: %s: jitkc_target is not matcher-only: %s" % (jit_file, consumer)
+            )
+        ukds = jit["kernelDescriptors"]
+        if len(ukds) != 9:
+            fail(
+                "vadd: %s: %d JIT UKDs, expected 9 (3 dtypes x 3 non-default blocks)"
+                % (jit_file, len(ukds))
+            )
+        for u in ukds:
+            if (
+                u["kernel_source"]
+                != {"kind": "jitkc", "descriptor": "vadd.jitkcd.json"}
+                or "arch" in u
+            ):
+                fail("vadd JIT %s: %s" % (u["name"], u))
+            jitkc_meta = {
+                k: v for k, v in u["metadata"].items() if k.startswith("jitkc_")
+            }
+            if (
+                u["metadata"]["block"] == 256
+                or jitkc_meta != ({"jitkc_target": target} if target else {})
+                or u["name"] in aot
+            ):
+                fail("vadd JIT %s: metadata %s" % (u["name"], u["metadata"]))
     for f in ("vadd.jitkcd.json", "vadd.jitkc"):
         if not os.path.isfile(os.path.join(vd, f)):
             fail("vadd: JIT KDP written without the bundled %s" % f)
@@ -697,8 +726,33 @@ def check_generic_artifact_fields(jitkc, K, W):
                 % (u["name"], u["metadata"])
             )
     jit = load(os.path.join(out, "vadd.kdp.json"))
-    if jit["arch"] != ["gfx1151", "gfx11-generic"]:
+    if jit["arch"] != ["gfx1151"] or any(
+        "jitkc_target" in u["metadata"] for u in jit["kernelDescriptors"]
+    ):
         fail("generic artifact fields: JIT KDP arch %s" % jit["arch"])
+    jit = load(os.path.join(out, "vadd.gfx11-generic.jit.kdp.json"))
+    if jit["arch"] != GFX11_GENERIC or any(
+        u["metadata"].get("jitkc_target") != "gfx11-generic"
+        for u in jit["kernelDescriptors"]
+    ):
+        fail("generic artifact fields: generic JIT KDP %s" % json.dumps(jit)[:600])
+    fields = [f["name"] for f in load(os.path.join(out, "vadd.kmd.json"))["fields"]]
+    if fields[-3:] != ["jitkc_artifact", "jitkc_descriptor", "jitkc_target"]:
+        fail("generic artifact fields: KMD fields %s" % fields)
+    # --verify-only refuses a generic JIT UKD without its jitkc_target.
+    tampered = os.path.join(root, "tampered")
+    shutil.copytree(out, tampered)
+    kp = os.path.join(tampered, "vadd.gfx11-generic.jit.kdp.json")
+    kdp = load(kp)
+    del kdp["kernelDescriptors"][0]["metadata"]["jitkc_target"]
+    with open(kp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(kdp, f, indent=2)
+    rc, j = jitkc_json(jitkc, "hipdnn", desc, "-o", tampered, *layout, "--verify-only")
+    if rc == 0 or "jitkc_target" not in json.dumps(j):
+        fail(
+            "generic artifact fields: --verify-only passed a generic JIT UKD without jitkc_target: %s"
+            % json.dumps(j)[:600]
+        )
     rc, j = jitkc_json(jitkc, "hipdnn", desc, "-o", out, *layout, "--verify-only")
     if rc != 0 or j.get("verified") is not True:
         fail("generic artifact fields: --verify-only %s" % json.dumps(j)[:600])

@@ -354,7 +354,8 @@ TEST(TestJitkcInstanceRanking, AProcessorSpecificEntryRanksBeforeAGenericTargetO
     const RegisteredTestEngine registered;
     const Context context("gfx1101");
     auto genericJit = jitEntry(directory, 0x01, 2, 0, "generic_jit");
-    genericJit.arch = {"gfx11-generic"};
+    genericJit.arch = {"gfx1101"};
+    genericJit.metadata["jitkc_target"] = std::string("gfx11-generic");
     auto processorJit = jitEntry(directory, 0x04, 2, 0, "processor_jit");
     processorJit.arch = {"gfx1101"};
     const std::vector<KernelDefinition> entries{

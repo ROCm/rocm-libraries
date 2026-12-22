@@ -47,6 +47,9 @@ namespace
 /// The KMD fields `jitkc hipdnn --artifact-fields` adds to an engine. Neither is a knob.
 constexpr const char* ARTIFACT_FIELD = "jitkc_artifact";
 constexpr const char* DESCRIPTOR_FIELD = "jitkc_descriptor";
+/// The KMD field `jitkc hipdnn` adds when a target is generic: a JIT UKD's compile target, the
+/// generic target. Not a knob; absent or empty, the entry compiles for the device's processor.
+constexpr const char* TARGET_FIELD = "jitkc_target";
 /// No descriptor knob may carry this prefix, so metadata under it is never a knob.
 constexpr std::string_view RESERVED_PREFIX = "jitkc_";
 /// The fusion component of an unfused compile's key.
@@ -556,11 +559,14 @@ bool isPrebuiltEligible(const JitkcEntry& entry, const std::string& processor)
 /// The target the entry's instance was declared for, on @p context's device: every compile,
 /// compile key and argument check of the entry uses it, so an instance is compiled for exactly
 /// the target it declares.
-/// - A prebuilt-eligible entry: its artifact's target (the processor, or the generic target
-///   its object was compiled for).
-/// - Otherwise the entry's `arch` (its own, else its pack's): the device's processor when an
-///   entry names it (or the list is empty), else the generic target that admits the device
-///   (hipdnn_plugin_sdk::entryTier GENERIC).
+/// 1. A prebuilt-eligible entry: its artifact's target (the processor, or the generic target
+///    its object was compiled for).
+/// 2. Otherwise a UKD with `jitkc_target`: that target, when it is the device's processor or a
+///    generic target with it as a member.
+/// 3. Otherwise the device's processor.
+/// @throws HipdnnPluginException NOT_APPLICABLE when the UKD's `jitkc_target` is neither the
+///         device's processor nor a generic target containing it: the device cannot run what it
+///         names, so the entry is declined, never compiled.
 std::string instanceTarget(const JitkcEntry& entry,
                            const KernelDefinition& kernel,
                            const MatchContext& context)
@@ -570,21 +576,19 @@ std::string instanceTarget(const JitkcEntry& entry,
     {
         return entry.artifact->target;
     }
-    const std::string& deviceArch = context.deviceProperties.gcnArchName;
-    const std::string* generic = nullptr;
-    for(const auto& declared : kernel.arch)
+    if(const std::string* declared = nonEmptyString(kernel, TARGET_FIELD))
     {
-        const auto tier = hipdnn_plugin_sdk::entryTier(declared, deviceArch);
-        if(tier == hipdnn_plugin_sdk::ArchTier::EXPLICIT)
+        if(*declared != processor
+           && !hipdnn_plugin_sdk::genericTargetContains(*declared, processor))
         {
-            return processor;
+            throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                                        label(kernel) + ": its " + TARGET_FIELD + " '" + *declared
+                                            + "' is neither this device's processor '" + processor
+                                            + "' nor a generic target containing it");
         }
-        if(tier == hipdnn_plugin_sdk::ArchTier::GENERIC && generic == nullptr)
-        {
-            generic = &declared;
-        }
+        return *declared;
     }
-    return generic != nullptr ? *generic : processor;
+    return processor;
 }
 
 std::string compileKey(const JitkcEntry& entry, const std::string& target, const char* fusionJson)
@@ -1019,7 +1023,15 @@ std::string checkJitkcMatch(const MatchContext& context,
 {
     const JitkcEntry entry = resolveEntry(kernel);
     const bool prebuilt = isPrebuiltEligible(entry, deviceJitkcTarget(context));
-    const std::string target = instanceTarget(entry, kernel, context);
+    std::string target;
+    try
+    {
+        target = instanceTarget(entry, kernel, context);
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        return e.what();
+    }
     const bool needsJit = requiresJit || !prebuilt;
     if(!requiresJit && !prebuilt)
     {

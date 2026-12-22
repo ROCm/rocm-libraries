@@ -699,16 +699,18 @@ TEST(TestJitkcPrebuilt, AGenericObjectRunsPrebuiltOnAMemberWithoutCompiling)
     }
 }
 
-// A JIT entry whose `arch` is gfx11-generic, on gfx1101: its instance target, its compile key and
-// the compile itself are gfx11-generic. The compile is made to fail (a fusion jitkc refuses) so
-// no code loads; its diagnostic names the target the worker was asked to compile for.
+// A JIT entry whose `jitkc_target` is gfx11-generic, staged into the gfx1101 shard (its `arch`
+// the processor), on gfx1101: its instance target, its compile key and the compile itself are
+// gfx11-generic. The compile is made to fail (a fusion jitkc refuses) so no code loads; its
+// diagnostic names the target the worker was asked to compile for.
 TEST(TestJitkcPrebuilt, AGenericJitEntryCompilesForTheGenericTarget)
 {
     const auto directory = rownormSourceDirectory();
     REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx1101");
     auto jit = jitDefinition(directory, 0x31);
-    jit.arch = {"gfx11-generic"};
+    jit.arch = {"gfx1101"};
+    jit.metadata["jitkc_target"] = std::string("gfx11-generic");
 
     const std::string target = jitkcInstanceTarget(context.get(), jit);
     EXPECT_EQ(target, "gfx11-generic");
@@ -716,12 +718,46 @@ TEST(TestJitkcPrebuilt, AGenericJitEntryCompilesForTheGenericTarget)
     const std::string key = computeJitkcCompileKey(jit, target, nullptr);
     EXPECT_NE(key.find("|gfx11-generic|"), std::string::npos) << key;
     EXPECT_EQ(key.find("gfx1101"), std::string::npos) << key;
+    EXPECT_EQ(key.find("jitkc_target"), std::string::npos) << key;
     EXPECT_EQ(checkJitkcMatch(context.get(), jit, *rownormProblem()), "");
 
     const std::string why
         = exceptionText([&] { loadJitkcKernel(context.get(), jit, FAILING_FUSION); });
     EXPECT_NE(why.find(" on gfx11-generic"), std::string::npos) << why;
     EXPECT_EQ(why.find("gfx1101"), std::string::npos) << why;
+
+    // Another member compiles for the same target, so the members share one compile key and object.
+    const Context other("gfx1151:xnack-");
+    EXPECT_EQ(jitkcInstanceTarget(other.get(), jit), "gfx11-generic");
+}
+
+// A JIT entry whose `jitkc_target` the device cannot run (another family's generic target,
+// another processor, an unknown target) is declined with the reason, and never compiled.
+TEST(TestJitkcPrebuilt, AJitTargetNotContainingTheDeviceIsDeclined)
+{
+    const auto directory = rownormSourceDirectory();
+    REQUIRE_ROWNORM_SOURCE(directory);
+    const Context context("gfx1101");
+    for(const char* declared : {"gfx12-generic", "gfx1100", "gfx942", "gfx9999"})
+    {
+        SCOPED_TRACE(declared);
+        auto jit = jitDefinition(directory, 0x35);
+        jit.metadata["jitkc_target"] = std::string(declared);
+        const std::string why = checkJitkcMatch(context.get(), jit, *rownormProblem());
+        EXPECT_NE(why.find("jitkc_target '" + std::string(declared) + "'"), std::string::npos)
+            << why;
+        EXPECT_NE(why.find("'gfx1101'"), std::string::npos) << why;
+        try
+        {
+            loadJitkcKernel(context.get(), jit, nullptr);
+            ADD_FAILURE() << "loadJitkcKernel compiled an entry for " << declared;
+        }
+        catch(const HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+            EXPECT_NE(std::string(e.what()).find("jitkc_target"), std::string::npos) << e.what();
+        }
+    }
 }
 
 // A fused plan of a prebuilt gfx11-generic entry compiles for gfx11-generic too.
@@ -737,19 +773,32 @@ TEST(TestJitkcPrebuilt, AFusedGenericObjectCompilesForTheGenericTarget)
     EXPECT_EQ(why.find("gfx1101"), std::string::npos) << why;
 }
 
-// An `arch` that names the processor beside its generic target picks the processor (the SDK's
-// EXPLICIT tier before GENERIC); an empty `arch` (any device) is the processor too.
-TEST(TestJitkcPrebuilt, AJitEntryNamingTheProcessorCompilesForTheProcessor)
+// A JIT entry without `jitkc_target` (or with it empty, the KMD default) compiles for the
+// device's processor, whatever its `arch` names: the compile target is never taken from `arch`.
+// A `jitkc_target` naming the processor is the processor too.
+TEST(TestJitkcPrebuilt, AJitEntryWithoutAJitkcTargetCompilesForTheProcessor)
 {
     const auto directory = rownormSourceDirectory();
     REQUIRE_ROWNORM_SOURCE(directory);
     const Context context("gfx1101");
-    auto both = jitDefinition(directory, 0x33);
-    both.arch = {"gfx11-generic", "gfx1101"};
-    EXPECT_EQ(jitkcInstanceTarget(context.get(), both), "gfx1101");
-    EXPECT_TRUE(isJitkcProcessorSpecificFor(context.get(), both));
-    const auto any = jitDefinition(directory, 0x34);
-    EXPECT_EQ(jitkcInstanceTarget(context.get(), any), "gfx1101");
+    auto generic = jitDefinition(directory, 0x33);
+    generic.arch = {"gfx11-generic"};
+    EXPECT_EQ(jitkcInstanceTarget(context.get(), generic), "gfx1101");
+    EXPECT_TRUE(isJitkcProcessorSpecificFor(context.get(), generic));
+    const std::string key = computeJitkcCompileKey(generic, "gfx1101", nullptr);
+    EXPECT_NE(key.find("|gfx1101|"), std::string::npos) << key;
+    const std::string why
+        = exceptionText([&] { loadJitkcKernel(context.get(), generic, FAILING_FUSION); });
+    EXPECT_NE(why.find(" on gfx1101"), std::string::npos) << why;
+    EXPECT_EQ(why.find("gfx11-generic"), std::string::npos) << why;
+
+    auto empty = jitDefinition(directory, 0x34);
+    empty.metadata["jitkc_target"] = std::string();
+    EXPECT_EQ(jitkcInstanceTarget(context.get(), empty), "gfx1101");
+    auto processor = jitDefinition(directory, 0x36);
+    processor.metadata["jitkc_target"] = std::string("gfx1101");
+    EXPECT_EQ(jitkcInstanceTarget(context.get(), processor), "gfx1101");
+    EXPECT_TRUE(isJitkcProcessorSpecificFor(context.get(), processor));
 }
 
 #endif // HKP_JITKC_TEST_DATA_RELDIR

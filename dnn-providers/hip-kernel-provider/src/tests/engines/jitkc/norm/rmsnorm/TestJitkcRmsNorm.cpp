@@ -591,22 +591,46 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogShipsTheDefaultsPrebuiltAndTheRestAsJitEn
                                HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR)
                            / arch;
         // Each instance keeps the target it was compiled for: on an RDNA member the generic
-        // target's object runs as shipped, and the JIT entries compile for the generic target.
+        // target's object runs as shipped, and the JIT entries, staged from the generic target's
+        // JIT KDP, compile for the generic target their `jitkc_target` names. Every pack in the
+        // shard is stamped for the processor, never with a generic target's name.
         const std::string target = catalogTarget(arch);
+        const bool generic = target != arch;
+        const std::string jitKdpFile
+            = generic ? "rmsnorm." + target + ".jit.kdp.json" : std::string("rmsnorm.kdp.json");
         KernelDefinition prebuiltEntry;
         ASSERT_NO_FATAL_FAILURE(hip_kernel_provider::testing::readPackedKernelDefinition(
             shard, "rmsnorm." + target + ".kdp.json", prebuiltEntry));
         ASSERT_EQ(prebuiltEntry.source.kind, KernelSourceKind::KPACK);
         KernelDefinition jitEntry;
-        ASSERT_NO_FATAL_FAILURE(hip_kernel_provider::testing::readPackedKernelDefinition(
-            shard, "rmsnorm.kdp.json", jitEntry));
+        ASSERT_NO_FATAL_FAILURE(
+            hip_kernel_provider::testing::readPackedKernelDefinition(shard, jitKdpFile, jitEntry));
         ASSERT_EQ(jitEntry.source.kind, KernelSourceKind::JITKC);
         // A JIT UKD has no `arch` of its own; the loader gives it its pack's.
         ASSERT_TRUE(jitEntry.arch.empty());
-        const nlohmann::json jitKdp = nlohmann::json::parse(
-            std::ifstream(shard / "jitkc" / "rmsnorm" / "rmsnorm.kdp.json"));
-        EXPECT_EQ(jitKdp.at("arch"), nlohmann::json::array({target}));
+        for(const auto& file : std::filesystem::directory_iterator(shard / "jitkc" / "rmsnorm"))
+        {
+            const std::string name = file.path().filename().string();
+            if(name.size() > 9 && name.compare(name.size() - 9, 9, ".kdp.json") == 0)
+            {
+                EXPECT_EQ(nlohmann::json::parse(std::ifstream(file.path())).at("arch"),
+                          nlohmann::json::array({arch}))
+                    << name;
+            }
+        }
+        const nlohmann::json jitKdp
+            = nlohmann::json::parse(std::ifstream(shard / "jitkc" / "rmsnorm" / jitKdpFile));
         jitEntry.arch = jitKdp.at("arch").get<std::vector<std::string>>();
+        const auto declared = jitEntry.metadata.find("jitkc_target");
+        if(generic)
+        {
+            ASSERT_NE(declared, jitEntry.metadata.end());
+            EXPECT_EQ(std::get<std::string>(declared->second), target);
+        }
+        else
+        {
+            EXPECT_EQ(declared, jitEntry.metadata.end());
+        }
         const Context context(arch);
         const auto problem = rmsnormProblem();
         EXPECT_TRUE(isJitkcShippedFor(context.get(), prebuiltEntry));
