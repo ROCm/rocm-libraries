@@ -21,7 +21,11 @@ from rocke.numeric.compare import assert_within_tolerance
 
 from ._attention_paged_cases import case_reference, make_inputs, run_case
 from ._attention_tolerance import attention_tolerance
-from ._exp2fast_ulp import ulp_distance
+from ._exp2fast_ulp import (
+    dropped_mass_bound,
+    ulp_distance,
+    within_one_ulp_or_bound,
+)
 
 # The smallest normal f32: exp2_fast flushes every result below it to zero.
 MIN_NORMAL = np.float32(2.0**-126)
@@ -218,12 +222,10 @@ def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
     # The neighbouring representable value of the output dtype at most, whatever
     # the size (signed zeros are one value).
     distance = ulp_distance(on, off, scenario.dtype)
-    dropped = (
-        max(kv for _, kv in scenario.seq_lens)
-        * 2.0**-126
-        * float(np.abs(inputs.value_pages).max())
+    dropped = dropped_mass_bound(
+        max(kv for _, kv in scenario.seq_lens), np.abs(inputs.value_pages).max()
     )
-    within = (distance <= 1) | (np.abs(on.astype(np.float64) - off) <= dropped)
+    within = within_one_ulp_or_bound(on, off, scenario.dtype, dropped)
     assert within.all(), (
         f"{scenario.name}: knob on differs from off by {int(distance.max())} "
         f"{scenario.dtype} ULPs, max abs {float(np.abs(on - off).max()):.3e}, over the "
@@ -324,7 +326,7 @@ def check_large_v_within_bound(monkeypatch, scenario, v_big, site, arch):
     )
     difference = np.abs(on - off)
     slack = 2.0**-7 * np.maximum(np.abs(on), np.abs(off))
-    mass_bound = 2.0**-126 * v_big
+    mass_bound = dropped_mass_bound(1, v_big)  # one key carries V
     assert (difference <= mass_bound + slack).all(), (
         f"{scenario.name}/{site}: knob on differs from off by "
         f"{float(difference.max()):.3e}, over the dropped-mass bound {mass_bound:.3e}"
