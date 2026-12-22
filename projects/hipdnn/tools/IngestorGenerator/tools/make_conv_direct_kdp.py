@@ -86,30 +86,6 @@ ORDINAL_USERS = (
 )
 
 
-def read_labels(paths):
-    out = []
-    for p in paths:
-        for line in Path(p).read_text().splitlines():
-            line = line.split("#")[0].strip()
-            if line and line.split()[0] not in out:
-                out.append(line.split()[0])
-    return out
-
-
-def mirror_label(label: str) -> str:
-    for a, b in (("-fp16-", "-bf16-"), ("-bf16-", "-fp16-")):
-        if a in label:
-            return label.replace(a, b, 1)
-    return label
-
-
-def bundle_kdps(bundle: Path):
-    for f in sorted(bundle.rglob("*.kdp.json")):
-        if "_fx_" in f.name:
-            continue
-        yield f, json.loads(f.read_text())
-
-
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--rocke-root", type=Path, default=DEFAULT_ROCKE_ROOT)
@@ -142,6 +118,7 @@ def main(argv=None) -> int:
 
     _native.check_dvc_outputs(args.bundle)
     _common.bind_rocke(args.rocke_root)
+    from builders.common.convolution_nchw_native import mirror_label
     from kernels.conv.kernel_identity import KernelIdentity
 
     d = args.direction
@@ -164,20 +141,21 @@ def main(argv=None) -> int:
 
     bundle = args.bundle
     name = bundle.name
-    shipped, keys_of = set(), {}
-    ued = list(json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"])
-    kmd_default = {
-        f["name"]: f.get("default_value")
-        for f in json.loads(next(bundle.glob("*.kmd.json")).read_text())["fields"]
-    }
-    tuples = set()
+    keys_of = {}
+    kmd = json.loads(next(bundle.glob("*.kmd.json")).read_text())
+    ued = json.loads(next(bundle.glob("*.ued.json")).read_text())
+    kmd_default = {f["name"]: f.get("default_value") for f in kmd["fields"]}
+    # Every pack but this tool's own (the fx ones): the hashes and enrolled tuples taken.
+    skip = lambda pack: "_fx_" in pack  # noqa: E731
+    shipped = set(_native.shipped_hashes(bundle, KernelIdentity, skip))
+    tuples = set(_native.bundle_tuples(bundle, kmd, ued, "block_q", skip)[1])
     same_spec = set()
 
     def enrolled(meta):
         """The enrolled knob tuple, with the baked capabilities: two kernels whose
         capabilities differ never serve one graph, so only equal ones can be ambiguous.
         """
-        names = ["dtype", *ued, *CAPS]
+        names = ["dtype", *ued["knobs"], *CAPS]
         return tuple(meta.get(n, kmd_default.get(n)) for n in names)
 
     def spec_key(meta):
@@ -191,12 +169,11 @@ def main(argv=None) -> int:
             )
         )
 
-    for f, kdp in bundle_kdps(bundle):
-        for k in kdp.get("kernelDescriptors", []):
+    for path in sorted(bundle.rglob("*.kdp.json")):
+        if skip(path.name):
+            continue
+        for k in json.loads(path.read_text()).get("kernelDescriptors", []):
             meta = k["metadata"]
-            # Hashes: the catalog and label packs name instances differently.
-            shipped.add(_native.instance_hash(meta.get("instance_id"), KernelIdentity))
-            tuples.add(enrolled(meta))
             same_spec.add(spec_key(meta))
             src = k.get("kernel_source") or next(
                 iter(k.get("sources", {}).values()), None
@@ -221,7 +198,7 @@ def main(argv=None) -> int:
     kept = _native.Kept(own, "block_q", renumber=args.renumber)
     used_ordinals = set(kept.ordinals.values())
 
-    labels = read_labels(args.labels)
+    labels = _native.read_labels(args.labels)
     if args.mirror:
         labels = list(
             dict.fromkeys(x for lab in labels for x in (lab, mirror_label(lab)))

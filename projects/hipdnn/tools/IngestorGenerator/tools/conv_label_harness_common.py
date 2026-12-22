@@ -9,20 +9,16 @@ the cases file both C++ halves read (its first line names the direction).
 
 from __future__ import annotations
 
-from pathlib import Path
 
-DEFAULT_ROCKE_ROOT = (
-    Path(__file__).resolve().parents[5]
-    / "dnn-providers"
-    / "hip-kernel-provider"
-    / "rocke"
+# The pieces the native-NCHW harness already holds, shared as they are: the packed-NCHW
+# test, the forward and dgrad node types, the perturbations and the dgrad graph reader.
+from nchw_native_harness import (  # noqa: E402,F401
+    DEFAULT_ROCKE_ROOT,
+    NODE_TYPE,
+    _packed_nchw,
+    dgrad_graph_problem,
+    perturbations,
 )
-NODE_TYPE = {"fwd": "ConvolutionFwdAttributes", "dgrad": "ConvolutionBwdAttributes"}
-
-
-def _packed_nchw(t) -> bool:
-    d, s = t["dims"], t["strides"]
-    return len(d) == 4 and s == [d[1] * d[2] * d[3], d[2] * d[3], d[3], 1]
 
 
 def graph_problem(graph: dict, direction: str):
@@ -63,42 +59,6 @@ def graph_problem(graph: dict, direction: str):
         groups,
         dtype,
     )
-
-
-def perturbations(problem):
-    """Problems near ``problem``: other widths (W % 8, odd), channel counts and batches."""
-    n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
-    out = []
-    for dn, dc, dk, dhh, dww in (
-        (0, 0, 0, 0, 1),
-        (0, 0, 0, 0, 3),
-        (0, 0, 0, 1, 7),
-        (0, g * 4, 0, 0, 0),
-        (0, g * 8, g * 16, 0, 0),
-        (0, 0, g * 1, 0, 0),
-        (n * 7, 0, 0, 0, 0),
-        (n * 63, 0, 0, 0, 0),
-    ):
-        out.append(
-            (
-                n + dn,
-                c + dc,
-                k + dk,
-                h + dhh,
-                w + dww,
-                kh,
-                kw,
-                sh,
-                sw,
-                ph,
-                pw,
-                dh,
-                dw,
-                g,
-                dt,
-            )
-        )
-    return out
 
 
 def synthetic_problems(identity):
@@ -142,37 +102,6 @@ def synthetic_problems(identity):
         w = max(1, (wo - 1) * sw + dw * (kw - 1) + 1 - 2 * pw)
         out.append((1, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, 1, dt))
     return out
-
-
-def dgrad_graph_problem(graph: dict):
-    """The forward problem (N, C, K, H, W, ...) of an NCHW 16-bit dgrad graph: dX's dims,
-    W's, and dY's dims equal to the forward output, as the engine's matcher reads it."""
-    nodes = graph.get("nodes", [])
-    if len(nodes) != 1 or nodes[0].get("type") != NODE_TYPE["dgrad"]:
-        return None
-    node = nodes[0]
-    tensors = {t["uid"]: t for t in graph["tensors"]}
-    dy = tensors[node["inputs"]["dy_tensor_uid"]]
-    w = tensors[node["inputs"]["w_tensor_uid"]]
-    dx = tensors[node["outputs"]["dx_tensor_uid"]]
-    if any(t["data_type"] not in ("half", "bfloat16") for t in (dy, w, dx)):
-        return None
-    if not (_packed_nchw(dy) and _packed_nchw(w) and _packed_nchw(dx)):
-        return None
-    par = node["parameters"]
-    if par["pre_padding"] != par["post_padding"] or len(par["stride"]) != 2:
-        return None
-    n, c, h, wi = dx["dims"]
-    k, cpg, kh, kw = w["dims"]
-    if c % cpg:
-        return None
-    (sh, sw), (ph, pw), (dh, dw) = par["stride"], par["pre_padding"], par["dilation"]
-    ho = (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1
-    wo = (wi + 2 * pw - dw * (kw - 1) - 1) // sw + 1
-    if dy["dims"] != [n, k, ho, wo]:
-        return None
-    dtype = "fp16" if dx["data_type"] == "half" else "bf16"
-    return (n, c, k, h, wi, kh, kw, sh, sw, ph, pw, dh, dw, c // cpg, dtype)
 
 
 def _packed(t) -> bool:
