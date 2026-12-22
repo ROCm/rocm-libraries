@@ -188,11 +188,12 @@ def check_on_equals_off(monkeypatch, scenario, arch):
 
 def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
     """Knob on and off both meet the repo tolerance on an input that drives
-    exponent arguments below -126, and differ by at most one ULP of the output
-    dtype, or by no more than the mass the flush drops (``keys * 2^-126 * max|V|``,
-    the documented bound): an output that is itself below 2^-126 is made of terms
-    the knob flushes, so it is compared by that absolute bound, not by ULPs of a
-    subnormal."""
+    exponent arguments below -126, and every element of the two outputs is within one
+    ULP of the output dtype, or within the mass the flush drops (``keys * 2^-126 *
+    max|V|``, the documented bound), whichever is looser. The absolute bound decides
+    for any element it covers, not only for an output below 2^-126; where it exceeds
+    that output's ULP, the documented bound is the whole contract (an output made of
+    terms the knob flushes is not comparable by the ULPs of a subnormal)."""
     inputs = make_inputs(scenario)
     # A power of two scale keeps the query exact in the output dtype.
     inputs = dataclasses.replace(inputs, query=inputs.query * np.float32(query_scale))
