@@ -809,13 +809,14 @@ flatbuffers::FlatBufferBuilder fusedRmsNormReluGraph(DataType dataType,
 {
     const auto xStrides = flydslPackedStrides(xDims);
     const std::vector<int64_t> scaleDims{xDims.back()};
+    const auto scaleStrides = flydslPackedStrides(scaleDims);
     const std::vector<int64_t> scalar{1};
     flatbuffers::FlatBufferBuilder builder;
     std::vector<flatbuffers::Offset<data_objects::TensorAttributes>> tensors;
     tensors.push_back(data_objects::CreateTensorAttributesDirect(
         builder, FLYDSL_X_UID, "x", dataType, &xStrides, &xDims));
     tensors.push_back(data_objects::CreateTensorAttributesDirect(
-        builder, FLYDSL_SCALE_UID, "scale", dataType, &scaleDims, &scaleDims));
+        builder, FLYDSL_SCALE_UID, "scale", dataType, &scaleStrides, &scaleDims));
     const data_objects::Float32Value epsilon(FLYDSL_TEST_EPSILON);
     tensors.push_back(
         data_objects::CreateTensorAttributesDirect(builder,
@@ -867,6 +868,25 @@ flatbuffers::FlatBufferBuilder fusedRmsNormReluGraph(DataType dataType,
     graphBuilder.add_nodes(nodesVector);
     builder.Finish(graphBuilder.Finish());
     return builder;
+}
+
+// The fused graph the device case plans is one the engine serves: graph_match binds it (a packed
+// gamma among the checks) and the staged entries match it for a JIT compile, on every installed
+// catalog arch, without a GPU.
+TEST(TestJitkcRmsNorm, ItsStagedCatalogServesTheFusedGraph)
+{
+    std::vector<std::string> archs;
+    REQUIRE_INSTALLED_CATALOG_ARCHS(archs);
+    ASSERT_NO_FATAL_FAILURE(requireJit());
+    for(const auto& arch : archs)
+    {
+        SCOPED_TRACE(arch);
+        const auto validated = loadStagedSet(arch);
+        ASSERT_TRUE(validated.has_value()) << "no staged jitkc:rmsnorm set for " << arch;
+        const GraphFixture fused(fusedRmsNormReluGraph(DataType::HALF, {8, 4096}), deviceFor(arch));
+        EXPECT_TRUE(validated->stateManager->isApplicable(fused.context()));
+        EXPECT_FALSE(validated->stateManager->sortedDefinitions(fused.context()).empty());
+    }
 }
 
 /// x, gamma and the output on the device for a rows x cols problem in element type T. The output
