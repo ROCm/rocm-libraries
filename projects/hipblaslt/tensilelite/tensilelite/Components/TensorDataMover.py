@@ -388,6 +388,8 @@ class TensorDataMoverLoad(TensorDataMover):
 
     def issueLoad(self, group0: int | str, group1: int | str, group2: Optional[int | str], group3: Optional[int | str],
                   tensor: Optional[TENSORModifiers] = None) -> Module:
+        assert self._tagLoad is not None, \
+            "name the load's tokens with recorderOf(writer).tdmIssue() before issuing"
         mod = Module("tensor load")
         if len(self.mem_token) > 1:
             comment = f"sync LDS {self.mem_token}"
@@ -403,8 +405,7 @@ class TensorDataMoverLoad(TensorDataMover):
             tensorLoadToLds = TensorLoadToLds(sgpr(group0, self.GROUP0_NUM_SGPR), sgpr(group1, self.GROUP1_NUM_SGPR),\
                                               None, None, comment=comment, tensor=tensor)
 
-        if self._tagLoad is not None:
-            self._tagLoad(tensorLoadToLds)
+        self._tagLoad(tensorLoadToLds)
 
         # logical-IR migration (Phase 3 Slice: global-read): the TDM
         # tensor_load_to_lds IS the gfx1250 global-read instruction. Lower it to a
@@ -836,8 +837,6 @@ class TensorDataMoverStore:
         return mod
 
     def _syncComment(self) -> str:
-        assert self.mem_token is not None, \
-            "name the staged tile's tokens with recorderOf(writer).tdmStore() before issuing"
         return "sync LDS%u" % self.mem_token[0] if len(self.mem_token) == 1 else f"sync LDS {self.mem_token}"
 
     def issueStore(self, group0: int | str, group1: int | str,

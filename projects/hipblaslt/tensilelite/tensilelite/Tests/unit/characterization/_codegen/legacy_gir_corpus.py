@@ -16,9 +16,9 @@ frame recorder has to cover although the token code never did. `--logic DIR` run
 production logic. That tree is retuned all the time, so it is named on the command line only: no
 characterization source builds a path into it. `--config PATH` digests every problem of another
 config instead, such as the UseLoopModel ones, for `--arch` (gfx1250 by default), and
-`--set KEY=VALUE` overrides a global parameter for every emit, such as the GIR frame mode. Every
-emit runs with the GIR frame recorder's storage check on, unless `TENSILELITE_GIR_FRAME_CHECK`
-is set to something other than 1.
+`--set KEY=VALUE` overrides a global parameter for every emit, such as a `StinkyTofu*` option.
+Every emit runs with the GIR frame recorder's storage check on, unless
+`TENSILELITE_GIR_FRAME_CHECK` is set to something other than 1.
 
 Digests are compared on one machine, before and after a change. None is committed: another
 toolchain emits other assembly.
