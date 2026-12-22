@@ -938,8 +938,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
 
         # ds_read_b64_tr_b8 reads an 8-by-8 byte tile. Each pair of lanes supplies
         # the two aligned 8-byte halves of one 16-element row.
-        tr8bit = enableLDSTr and writer.states.asmCaps["HasLDSReadTrB64B8"] and tP["bpeDS"] == 1
-        lanesPerRow = 2 if tr8bit else 4
+        lanesPerRow = 2 if tP["bpeDS"] == 1 else 4
 
         # strider for each type of index
         umlds            = kernel["UnrollMajorLDS%s" % tc]
@@ -958,7 +957,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
            else:
               strideTile = kernel["_DepthU%s"%tc] + LdsPad if umlds else 1
         elif enableLDSTr:
-           strideTile = 8 if tr8bit else 4
+           strideTile = 8 if tP["bpeDS"] == 1 else 4
         else:
            strideTile = rowElems if umlds else 1
         if isDTVAB:
@@ -966,7 +965,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
 
         strideK = inputPerThread if umlds else rowElems * inputPerThread
         if enableLDSTr:
-           if tr8bit:
+           if tP["bpeDS"] == 1:
               # Each 16-lane group owns 16 data bytes or one metadata dword.
               kGroup = 4 if tP["isM"] else 16
               # perpPerm takes a K index; its caller applies the LDS row stride afterwards.
@@ -1149,7 +1148,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     if enableLDSTr:
                         # SMFMAC consumes four metadata bytes. Reuse those rows
                         # in the unused high dword to stay within the metadata tile.
-                        rowLanes = 8 if tr8bit and tP["isM"] else 16
+                        rowLanes = 8 if tP["isM"] else 16
                         module.add(vectorStaticRemainder(dummy, mReg, kReg, rowLanes, tmpVgprRes, tmpSgprInfo, \
                                                         "5.1 thread id in wave: mtid = wtid %% %u" % rowLanes))
                         module.add(vectorStaticDivide(mReg, mReg, lanesPerRow, tmpVgprRes, \

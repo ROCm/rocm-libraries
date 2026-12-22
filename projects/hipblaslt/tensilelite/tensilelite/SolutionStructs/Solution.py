@@ -4485,9 +4485,6 @@ class Solution(collections.abc.Mapping):
           clampOk = clampA or tc == "B" or (tc == "Metadata" and pt["Sparse"] == 2)
           state[f"enableLDSTr{tc}"] = bool(state[f"enableLDSTr{tc}"] and supported and not dtlMetadata and clampOk
                                            and (pad == -1 or pad % 8 == 0))
-      if state["enableLDSTrMetadata"]:
-        transposeM = state["TransposeLDSMetadata"]
-        state["enableLDSTrMetadata"] = transposeM == 0 or (transposeM == -1 and bool(pt["TLUMetadata"]))
 
     # This reject kernels in 950 logic yaml, temporarily comment it out.
     # finalLDSTrInst = state["enableLDSTrA"] or state["enableLDSTrB"]

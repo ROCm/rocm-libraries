@@ -1333,60 +1333,97 @@ class LocalReadMFMA(LocalRead):
                 else:
                     assert False, f"Unhandled bpeDS: {tP['bpeDS']}"
             else:
-                tr8bit = writer.states.asmCaps["HasLDSReadTrB64B8"] and tP["bpeDS"] == 1
-                numOffsetsPerLoad = ceil(MIInputPerThUnroll / 8) if tr8bit else 2 * blocksPerTGroupSMFMA
-                numberMTilesPerWave = kernel["MIWaveTile"][tile01]
-                highBits = 0
-                totalLoads = numberMTilesPerWave * numOffsetsPerLoad
-                for tIdx in range(0, numberMTilesPerWave):
-                    valuiIdx = int(valufIdx)
-                    LocalReadX = instruction.getInst(highBits)
-
-                    tileOffset = (tP["localReadOffset"] + mTileOffset(tIdx)) * tP["bpeDS"]
-                    offset_val = tileOffset + tP["localReadSwapByteOffset"]
-
-                    def applyPad(offset_val):
-                        if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
-                            offset_val = offset_val + (offset_val // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"]
-                        return offset_val
-
-                    for oIdx in range(0,numOffsetsPerLoad):
-                        if tr8bit:
-                            # Each lane group supplies 16 K bytes before any group supplies its next pair.
-                            kPairStride = 16 * (kernel["WavefrontSize"] // kernel["MatrixInstM"])
-                            k = (oIdx // 2) * kPairStride + (oIdx % 2) * 8
-                            if perpStride > 1:
-                                # DirectToLds permutes K rows; read the same physical rows as perpPerm.
-                                permBlock = abmatrixinfo.gNLCPermBlock
-                                block, row = divmod(k, permBlock)
-                                group, rowInGroup = divmod(row, perpStride)
-                                k = block * permBlock + rowInGroup * (permBlock // perpStride) + group
-                            offset_val = tileOffset + k * UnrollStride
-                        elif blocksPerTGroupSMFMA > 1 and oIdx % blocksPerTGroupSMFMA == 0:
-                            offset_val += (kernel["MacroTile%s"%tc] * blockOffsetSMFMA) * tP["bpeDS"] * (oIdx // blocksPerTGroupSMFMA)
-
-                        offset = int(applyPad(offset_val))
-                        if tr8bit:
-                            offset += tP["localReadSwapByteOffset"]
-                        offset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset)
-                        ds = DSModifiers(na=1, offset=offset)
-                        destVgpr = vgpr("Valu%s_X%u_I%u+%u+%u"%(tc,bufferIdx,iui, 2*tIdx*numOffsetsPerLoad, oIdx * 2), 2)
-                        localReadCode = Module("LocalRead%s Valu%u"%(tc,valuiIdx))
-                        self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
-                        if perpStride == 1:
-                            inputPerThread = kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"] if not writer.states.inTailLoop else MIInputPerThUnroll
-                            offset_val += (UnrollStride*inputPerThread) // (blocksPerTGroupSMFMA if writer.states.inTailLoop else 1)
+                if tP["bpeDS"] == 1:
+                    LocalReadX = instruction.getInst(0)
+                    wtRegStride = MIInputPerThUnroll * tP["bpeDS"] // bpr
+                    # A lane's 16-byte K blocks are one block per lane group apart.
+                    numUnrolledIncrements = 16 * (kernel["WavefrontSize"] // kernel["MatrixInstM"])
+                    vwTrLoad = 8
+                    totalLoads = numberMTilesPerWave * MIInputPerThUnroll // vwTrLoad
+                    splitPoint = max(totalLoads // numSubTiles, 1) if numSubTiles > 1 else totalLoads
+                    for tIdx in range(numberMTilesPerWave):
+                        offset = int((tP["localReadOffset"] + mTileOffset(tIdx)) * tP["bpeDS"])
+                        if tP["isM"]:
+                            numLoadTrPerMetadata = max(MIInputPerThUnroll // vwTrLoad, 1)
+                            for v in range(numLoadTrPerMetadata):
+                                incrementBytes = int((v * vwTrLoad ) * tP["bpeDS"] * UnrollStride)
+                                paddedOffset = offset + incrementBytes
+                                if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
+                                    paddedOffset += int((paddedOffset // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
+                                paddedOffset += tP["localReadSwapByteOffset"]
+                                addrIdx = paddedOffset // 65536
+                                srcAddr=vgpr("LocalReadAddr%s+%u"%(tc, addrIdx))
+                                paddedOffset -= addrIdx * 65536
+                                ds = DSModifiers(na=1, offset=paddedOffset)
+                                wtRegStride = 2 if wtRegStride < 2 else wtRegStride # wtRegStride at least need to be 2.
+                                destVgpr = vgpr("Valu%s_X%u_I%u+%u+%u"%(tc, bufferIdx, iui, wtRegStride*tIdx, 2*v), blockWidth)
+                                localReadCode: Module = imod.add(Module("LocalRead%s Valu%u"%(tc, int(valufIdx))))
+                                self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
                         else:
-                            permBlock = kernel["MatrixInstK"]
-                            perpStrideInv = permBlock // perpStride
-                            inv4K = perpStrideInv * (4 % perpStride) + 4 // perpStride
-                            offset_val += inv4K * kernel["MacroTile%s"%tc] * tP["bpeDS"]
-                        splitPoint = max(totalLoads // numSubTiles, 1) if numSubTiles > 1 else totalLoads
-                        if ((subTileIdx == 0 and subIterLoadCount < splitPoint) \
-                            or (subTileIdx == 1 and subIterLoadCount >= splitPoint) \
-                            or numSubTiles == 1) or writer.states.inTailLoop:
-                            imod.add(localReadCode)
-                        subIterLoadCount += 1
+                            for i in range(MIInputPerThUnroll // 16):
+                                for v in range(16 // vwTrLoad):
+                                    k = v * vwTrLoad + i * numUnrolledIncrements
+                                    if perpStride > 1:
+                                        # DirectToLds permutes K rows, as perpPerm does.
+                                        permBlock = abmatrixinfo.gNLCPermBlock
+                                        k = k // permBlock * permBlock + k % perpStride * (permBlock // perpStride) + k % permBlock // perpStride
+                                    incrementBytes = int(k * tP["bpeDS"] * UnrollStride)
+                                    paddedOffset = offset + incrementBytes
+                                    if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
+                                        paddedOffset += int((paddedOffset // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"])
+                                    # The swap offset is already padded.
+                                    paddedOffset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, paddedOffset + tP["localReadSwapByteOffset"])
+                                    ds = DSModifiers(na=1, offset=paddedOffset)
+                                    destVgpr = vgpr("Valu%s_X%u_I%u+%u+%u"%(tc, bufferIdx, iui, wtRegStride*tIdx, 2*v+4*i), blockWidth)
+                                    localReadCode = Module("LocalRead%s Valu%u"%(tc, int(valufIdx)))
+                                    self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
+                                    if ((subTileIdx == 0 and subIterLoadCount < splitPoint) \
+                                        or (subTileIdx == 1 and subIterLoadCount >= splitPoint) \
+                                        or numSubTiles == 1) or writer.states.inTailLoop:
+                                        imod.add(localReadCode)
+                                    subIterLoadCount += 1
+                elif tP["bpeDS"] == 2:
+                    numOffsetsPerLoad = 2 * blocksPerTGroupSMFMA
+                    numberMTilesPerWave = kernel["MIWaveTile"][tile01]
+                    highBits = 0
+                    totalLoads = numberMTilesPerWave * numOffsetsPerLoad
+                    for tIdx in range(0, numberMTilesPerWave):
+                        valuiIdx = int(valufIdx)
+                        LocalReadX = instruction.getInst(highBits)
+
+                        offset_val = (tP["localReadOffset"]+mTileOffset(tIdx)) * tP["bpeDS"] + tP["localReadSwapByteOffset"]
+
+                        def applyPad(offset_val):
+                            if (kernel["LdsBlockSizePerPad%s"%tc] != 0) and (kernel["LdsPad%s"%tc] != 0):
+                                offset_val = offset_val + (offset_val // kernel["LdsBlockSizePerPad%s"%tc]) * kernel["LdsPad%s"%tc] * tP["bpeDS"]
+                            return offset_val
+
+                        for oIdx in range(0,numOffsetsPerLoad):
+                            if blocksPerTGroupSMFMA > 1 and oIdx % blocksPerTGroupSMFMA == 0:
+                                offset_val += (kernel["MacroTile%s"%tc] * blockOffsetSMFMA) * tP["bpeDS"] * (oIdx // blocksPerTGroupSMFMA)
+
+                            offset = int(applyPad(offset_val))
+                            offset, srcAddr = self.cal_offset_srcAddr(maxLDSConstOffset, tc, offset)
+                            ds = DSModifiers(na=1, offset=offset)
+                            destVgpr = vgpr("Valu%s_X%u_I%u+%u+%u"%(tc,bufferIdx,iui, 4*tIdx*blocksPerTGroupSMFMA, oIdx * 2), 2)
+                            localReadCode = Module("LocalRead%s Valu%u"%(tc,valuiIdx))
+                            self._emitLdsRead(writer, kernel, tP, LocalReadX, dst=destVgpr, src=srcAddr, ds=ds, module=localReadCode, comment="LDS Transpose")
+                            if perpStride == 1:
+                                inputPerThread = kernel[f"LocalReadVectorWidth{tc if('MXS' not in tc) else 'MXS'}"] if not writer.states.inTailLoop else MIInputPerThUnroll
+                                offset_val += (UnrollStride*inputPerThread) // (blocksPerTGroupSMFMA if writer.states.inTailLoop else 1)
+                            else:
+                                permBlock = kernel["MatrixInstK"]
+                                perpStrideInv = permBlock // perpStride
+                                inv4K = perpStrideInv * (4 % perpStride) + 4 // perpStride
+                                offset_val += inv4K * kernel["MacroTile%s"%tc] * tP["bpeDS"]
+                            splitPoint = max(totalLoads // numSubTiles, 1) if numSubTiles > 1 else totalLoads
+                            if ((subTileIdx == 0 and subIterLoadCount < splitPoint) \
+                                or (subTileIdx == 1 and subIterLoadCount >= splitPoint) \
+                                or numSubTiles == 1) or writer.states.inTailLoop:
+                                imod.add(localReadCode)
+                            subIterLoadCount += 1
+                else:
+                    assert False, f"Unhandled bpeDS: {tP['bpeDS']}"
         # Without enableLDSTr
         else:
             totalLoads = numVectorsPerTile * numReadsPerVector * numReadsPerUnroll
