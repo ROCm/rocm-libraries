@@ -14110,6 +14110,10 @@ class KernelWriterAssembly(KernelWriter):
 
     # calculate vgprBufferA_new ( or B) and offset for DirectToVgpr. Use u instead of m (number of local prefetch buffer does not matter)
     m_or_u = u if kernel["DirectToVgpr%s"%tc] else m
+    # ForceUnrollSubIter requires DepthU == MatrixInstK: the DTV registers hold that single K step and u
+    # only walks the sub-tiles, so u must not select a DTV buffer.
+    if kernel["DirectToVgpr%s"%tc] and kernel["ForceUnrollSubIter"]:
+      m_or_u = 0
     vgprBuffer_new = (m_or_u//numIterPerCoalescedRead)*numIterPerCoalescedRead
     vgprBuffer_new_offset = m_or_u%numIterPerCoalescedRead*innerUnroll*vgprPerInput
     # DirectToVgpr + pack special case
@@ -26844,6 +26848,9 @@ class KernelWriterAssembly(KernelWriter):
       numRegsIn1set = (numGlobalReadDTV * numReadsIterCoalesced) // kernel["LoopIters"]
       numSet = (u + numReadsIterCoalesced) // numReadsIterCoalesced
       numSetMod = (u + numReadsIterCoalesced) % numReadsIterCoalesced
+      if kernel["ForceUnrollSubIter"]:
+        # sub-tile iterations of a single K step: the first one waits for the whole DTV set
+        numRegsIn1set, numSet, numSetMod = numGlobalReadDTV, 1, 0
       if (not beforeBarrier) and numSetMod > 0:
         # if mod > 0, wait is already done by mod == 0 case and no need to wait for same set of global read
         return module
