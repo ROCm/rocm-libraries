@@ -10,6 +10,8 @@ one module that puts a token on an instruction. Outside it, no package module ma
   `MemTokenData`, under any name;
 - write an instruction's `memToken` field, which rocisa binds read-write, by assignment, `del` or
   `setattr`;
+- write a TDM component's `mem_token`, which `girTagTensorLoads` also reads, or the tagger
+  callbacks `_tagLoad` and `_tagStore` that `tdmIssue` and `tdmStore` bind with it;
 - write `ldsTokens` or anything reached through it, by assignment, augmented assignment, `del`,
   `setattr` or a mutating method, also through a local name bound to it;
 - import or call the recorder's token helpers `_attachTokens` and `_stamp`, or `dropTokens`
@@ -29,6 +31,7 @@ _PACKAGE_DIR = Path(__file__).resolve().parents[3]
 _RECORDER = "Components/GirFrame/Recorder.py"
 _DROP_CALLERS = frozenset({"GirContract.py", "Lowering/gir_to_rocisa.py"})
 _PRIVATE_HELPERS = frozenset({"_attachTokens", "_stamp"})
+_TDM_TOKEN_FIELDS = frozenset({"mem_token", "_tagLoad", "_tagStore"})
 _MUTATORS = frozenset({"append", "extend", "insert", "pop", "popitem", "remove", "clear", "update",
                        "setdefault", "sort", "reverse"})
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -85,9 +88,11 @@ def _targets(node):
 
 
 def _writes(target, aliases):
-    """What writing `target` writes: "memToken", "ldsTokens" or None."""
+    """What writing `target` writes: "memToken", a TDM token field, "ldsTokens" or None."""
     if isinstance(target, ast.Attribute) and target.attr == "memToken":
         return "memToken"
+    if isinstance(target, ast.Attribute) and target.attr in _TDM_TOKEN_FIELDS:
+        return target.attr
     if isinstance(target, ast.Attribute) and target.attr == "ldsTokens":
         return "ldsTokens"
     if isinstance(target, (ast.Attribute, ast.Subscript)) and _reachesTokens(target.value, aliases):
@@ -152,6 +157,8 @@ def _find_token_writes(source: str, rel: str = "module.py") -> list[tuple[int, s
             elif isinstance(func, ast.Name) and func.id in ("setattr", "delattr") and len(args) >= 2:
                 if _constant(args[1], "memToken"):
                     findings.append((node.lineno, "memToken", func.id))
+                elif isinstance(args[1], ast.Constant) and args[1].value in _TDM_TOKEN_FIELDS:
+                    findings.append((node.lineno, args[1].value, func.id))
                 elif _constant(args[1], "ldsTokens") or _reachesTokens(args[0], aliases):
                     findings.append((node.lineno, "ldsTokens", func.id))
             elif isinstance(func, ast.Attribute) and func.attr in _MUTATORS \
@@ -170,6 +177,10 @@ def _find_token_writes(source: str, rel: str = "module.py") -> list[tuple[int, s
     ("inst.memToken = other.memToken", "memToken"),
     ("del inst.memToken", "memToken"),
     ("setattr(inst, 'memToken', token)", "memToken"),
+    ("comp.mem_token = [0]", "mem_token"),
+    ("store._tagStore = tag", "_tagStore"),
+    ("del comp._tagLoad", "_tagLoad"),
+    ("setattr(comp, 'mem_token', [0])", "mem_token"),
     ("writer.states.ldsTokens.readIdx = 1", "ldsTokens"),
     ("states.ldsTokens = LdsTokenState()", "ldsTokens"),
     ("states.ldsTokens.split[0][1] = 3", "ldsTokens"),
@@ -192,6 +203,8 @@ def test_detects_token_writes(snippet, kind):
     ("# inst.setMemToken(MemTokenData([0]))\n", "KernelWriter.py"),
     ("memToken = inst.getMemToken()\n", "KernelWriter.py"),
     ("render(memToken=inst.getMemToken())\n", "KernelWriter.py"),
+    ("class Load:\n    mem_token = None\n    _tagLoad = None\n", "Components/TensorDataMover.py"),
+    ("girTagTensorLoads(writer, load, tiles, comp.mem_token)\n", "KernelWriterAssembly.py"),
     ("def f(states):\n    t = states.ldsTokens\n    return t.split[t.readIdx]\n", "Component.py"),
     ("def f(writer):\n    t = writer.thing\n    t.readIdx = 1\n", "Component.py"),
     ("def f(states):\n    t = states.ldsTokens\ndef g(t):\n    t.readIdx = 1\n", "Component.py"),
