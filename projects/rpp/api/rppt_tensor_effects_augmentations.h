@@ -532,18 +532,16 @@ RppStatus rppt_rain(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
  * destination tensor in HIP memory (for HIP backend) or HOST memory (for HOST backend) \param [in]
  * dstDescPtr destination tensor descriptor (Restrictions - numDims = 4, offsetInBytes >= 0,
  * dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = same as that of srcDescPtr) \param [in]
- * intermediateScratchBufferPtr intermediate scratch buffer in HIP memory (for HIP backend) or HOST
- * memory (for HOST backend) (Minimum size = srcDescPtr->n * srcDescPtr->strides.nStride *
- * sizeof(Rpp32f)) \param [in] pixelationPercentage 'pixelationPercentage' variable controls how
- * much pixelation is applied to images.(pixelationPercentage value ranges from 0 to 100) \param
- * [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for HOST backend),
- * for each image in source tensor (2D tensor of size batchSize * 4, in either format - XYWH(xy.x,
- * xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used
- * (RpptRoiType::XYWH or RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with
- * <tt>\ref rppCreate()</tt> \param [in] executionBackend backend for execution
- * (RppBackend::RPP_HOST_BACKEND or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt>
- * enumeration. \retval RPP_SUCCESS Successful completion. \retval RPP_ERROR* Unsuccessful
- * completion.
+ * intermediateScratchBufferPtr unused, kept for compatibility; may be null \param [in]
+ * pixelationPercentage 'pixelationPercentage' variable controls how much pixelation is applied to
+ * images.(pixelationPercentage value ranges from 0 to 100) \param [in] roiTensorPtrSrc ROI data in
+ * HIP memory (for HIP backend) or HOST memory (for HOST backend), for each image in source tensor
+ * (2D tensor of size batchSize * 4, in either format - XYWH(xy.x, xy.y, roiWidth, roiHeight) or
+ * LTRB(lt.x, lt.y, rb.x, rb.y)) \param [in] roiType ROI type used (RpptRoiType::XYWH or
+ * RpptRoiType::LTRB) \param [in] rppHandle RPP HIP/HOST handle created with <tt>\ref
+ * rppCreate()</tt> \param [in] executionBackend backend for execution (RppBackend::RPP_HOST_BACKEND
+ * or RppBackend::RPP_HIP_BACKEND) \return A <tt> \ref RppStatus</tt> enumeration. \retval
+ * RPP_SUCCESS Successful completion. \retval RPP_ERROR* Unsuccessful completion.
  */
 RppStatus rppt_pixelate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                         RpptDescPtr dstDescPtr, RppPtr_t intermediateScratchBufferPtr,

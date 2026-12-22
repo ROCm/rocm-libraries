@@ -10,6 +10,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - An in-house CPU FFT for the audio spectrogram. This replaces the FFTS dependency.
 - Support for gfx1251
 - HIP support for `rppt_color_jitter`. It previously returned `RPP_ERROR_NOT_IMPLEMENTED` on the HIP backend.
+- Every `RpptInterpolationType` for `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` on both backends. They previously returned `RPP_ERROR_NOT_IMPLEMENTED` for anything but bilinear.
 
 ### Changed
 
@@ -34,6 +35,9 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_grid_dropout` no longer uses `maxHoleW` and `maxHoleH`; each box is a whole hole on both backends. Previously HIP cut holes larger than `maxHoleW` x `maxHoleH`.
 - HIP `rppt_erase`, `rppt_cutout_dropout`, `rppt_coarse_dropout`, `rppt_grid_dropout` and `rppt_random_erase` copy the source in the same kernel that writes the boxes, and no longer block the host. They copy their box, colour, count, noise and ROI tensors to the GPU on the handle's stream when these are in host memory. With `numBoxesTensor` in device memory, `rppt_erase` and `rppt_cutout_dropout` wait for the stream to read the counts.
 - HIP `rppt_ricap` reads `permutationTensor` in place when it is in device memory.
+- HIP `rppt_resize`, `rppt_resize_crop_mirror`, `rppt_resize_mirror_normalize` and `rppt_pixelate` now process exactly `n` images. Previously they launched work for the handle's full batch size.
+- HIP `rppt_resize_mirror_normalize` no longer clamps F16 and F32 output to the image range, like HOST.
+- `rppt_pixelate` no longer uses `intermediateScratchBufferPtr`, which may now be null, and no longer blocks the host on HIP.
 
 ### Resolved issues
 
@@ -62,6 +66,10 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_crop`, `rppt_crop_mirror_normalize` and `rppt_flip` no longer convert the caller's ROI buffer to LTRB in place, and no longer write past the ROI width at the end of each row.
 - HOST ops that read 3-channel NHWC rows into vector registers no longer read up to 5 elements past the end of the source on the last row.
 - `rppt_erase`, `rppt_cutout_dropout`, `rppt_coarse_dropout`, `rppt_grid_dropout` and `rppt_random_erase` now apply their boxes under a partial ROI. Previously HOST copied the ROI without the boxes, or put them in the wrong place, and HIP left the ROI unwritten. HIP no longer converts the caller's LTRB ROI buffer to XYWH in place.
+- `rppt_resize`, `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` with bilinear interpolation now reach the last row and column of the ROI. Previously they stopped one texel short, so pixels at the right and bottom edges were wrong.
+- `rppt_resize` with nearest-neighbor interpolation now picks the exact texel at every resize ratio. Previously rounding error could pick its neighbour.
+- HIP `rppt_resize`, `rppt_resize_crop_mirror`, `rppt_resize_mirror_normalize` and `rppt_pixelate` no longer convert the caller's ROI buffer in place, and HIP `rppt_resize` no longer reads outside a partial ROI with the bicubic, Lanczos, Gaussian and triangular filters.
+- `rppt_pixelate` now pixelates the ROI correctly when it is partial or given as LTRB.
 
 ### Removed
 
