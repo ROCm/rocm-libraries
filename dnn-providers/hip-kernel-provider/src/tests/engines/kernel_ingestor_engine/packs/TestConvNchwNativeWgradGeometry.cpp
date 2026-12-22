@@ -167,6 +167,54 @@ TEST(TestConvNchwNativeWgradGeometry, PpTakesOddChannelsOnlyTwoStageAndBoundsIts
     EXPECT_FALSE(native::parseWgradInstance(depth(0), 8));
 }
 
+TEST(TestConvNchwNativeWgradGeometry, TwoStageZeroesItsWorkspaceAndCastsIntoDw)
+{
+    // nchw_native_harness's record: the fp32 accumulator at workspace 0, zeroed, then
+    // cast into dW.
+    const auto plan = native::wgradPlan(parsed(PP_TS, 8), problem(4, 64, 64, 32, 3, 1, 1, 1));
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_FALSE(plan->zeroDw);
+    EXPECT_EQ(plan->workspaceBytes, 147456);
+    EXPECT_EQ(plan->zeroWsOffset, 0);
+    EXPECT_EQ(plan->zeroWsBytes, 147456);
+    ASSERT_EQ(plan->steps.size(), 2U);
+    EXPECT_EQ(plan->steps[0].launchName, "conv");
+    EXPECT_EQ(plan->steps[0].launch.grid, (std::array<int64_t, 3>{8, 1, 1}));
+    EXPECT_EQ(plan->steps[0].pointers[2].buffer, native::WgradBuffer::WORKSPACE);
+    EXPECT_EQ(plan->steps[1].launchName, "cast");
+    EXPECT_EQ(plan->steps[1].launch.grid, (std::array<int64_t, 3>{9, 16, 1}));
+    EXPECT_EQ(plan->steps[1].pointers[0].buffer, native::WgradBuffer::WORKSPACE);
+    EXPECT_EQ(plan->steps[1].pointers[1].buffer, native::WgradBuffer::DW);
+    EXPECT_EQ(plan->steps[1].args, (std::vector<int32_t>{64, 576, 147456, 73728, 1}));
+}
+
+TEST(TestConvNchwNativeWgradGeometry, TwoStageStemCastsIntoThePhaseDwBeforeTheGather)
+{
+    const std::string stemTs
+        = "stem:wgrad-direct_nchw_wgrad-fp16-2d-f2x2-p1x1-s1x1-d1x1-c0k0-c_mask=true-"
+          "epilogue=lds-tile_c=16-tile_h=4-tile_m=16-two_stage=true-waves_c=1-waves_m=1-"
+          "waves_t=2"
+          + TAIL;
+    const auto plan = native::wgradPlan(parsed(stemTs, 128), problem(32, 3, 16, 32, 3, 2, 1, 1));
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_EQ(plan->workspaceBytes, 201216);
+    EXPECT_EQ(plan->zeroWsOffset, 198144);
+    EXPECT_EQ(plan->zeroWsBytes, 3072);
+    ASSERT_EQ(plan->steps.size(), 4U);
+    // The phase conv accumulates at the zeroed region; the cast writes the phase dW'
+    // (workspace 196608) that the gather then reads into dW.
+    EXPECT_EQ(plan->steps[1].pointers[2].offset, 198144);
+    EXPECT_EQ(plan->steps[2].launchName, "cast");
+    EXPECT_EQ(plan->steps[2].launch.grid, (std::array<int64_t, 3>{1, 4, 1}));
+    EXPECT_EQ(plan->steps[2].pointers[0].offset, 198144);
+    EXPECT_EQ(plan->steps[2].pointers[1].buffer, native::WgradBuffer::WORKSPACE);
+    EXPECT_EQ(plan->steps[2].pointers[1].offset, 196608);
+    EXPECT_EQ(plan->steps[2].args, (std::vector<int32_t>{16, 48, 3072, 1536, 1}));
+    EXPECT_EQ(plan->steps[3].launchName, "gather");
+    EXPECT_EQ(plan->steps[3].pointers[0].offset, 196608);
+    EXPECT_EQ(plan->steps[3].pointers[1].buffer, native::WgradBuffer::DW);
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR
