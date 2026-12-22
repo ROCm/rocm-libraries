@@ -469,7 +469,7 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->onchw = true;
         s->split_c = 2;
         return 0;
-    case 66: /* rejected by both engines: cold_pf 2 on sw (LDS) */
+    case 66: /* rejected by both engines: cold_pf 2 on sw (ds only) */
         s->problem = make_problem("bf16");
         s->cold_pf = 2;
         s->sw = true;
@@ -541,6 +541,34 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->xcd = 1;
         s->kmaj = true;
         s->bx = 128;
+        s->bk = 128;
+        return 0;
+    case 76: /* rejected by both engines: cold_pf INT_MAX under ds (before the LDS sum) */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->cold_pf = 2147483647;
+        return 0;
+    case 77: /* rejected by both engines: pf 1 under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->pf = 1;
+        return 0;
+    case 78: /* rejected by both engines: bx 192 under ds */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->bx = 192;
         s->bk = 128;
         return 0;
     default:

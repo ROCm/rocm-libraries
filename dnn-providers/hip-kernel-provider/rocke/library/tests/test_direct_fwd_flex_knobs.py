@@ -495,6 +495,86 @@ def test_knob_class_reasons():
         build_fwd_flex_mfma(FwdFlexMfmaSpec(problem=base, bk=96), arch="gfx950")
 
 
+_PF_RULE = "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx"
+_BX192_RULE = "bx 192: cs 1 and bk 128 / 256 only, no ds, grp or zl"
+_STRIDED = dict(C=256, K=128, stride=2)
+
+# (id, problem kwargs, knobs, the exact reason): the rules of rb, cold_pf, hcw,
+# pf and bx 192, each on the spec that reaches it first. ds rows (ds=True) also
+# pin the was_ds half of a rule: the ds branch validates the forward over dY
+# with ds off. The C++ mirror pins the same texts
+# (conv_direct_fwd_flex_mfma_host.cpp, test_stage_knob_refusals).
+_STAGE_KNOB_REFUSALS = [
+    ("rb 4", dict(), dict(rb=4), "rb: 0..3"),
+    ("rb -1", dict(), dict(rb=-1), "rb: 0..3"),
+    ("rb 2 cs 2", dict(), dict(rb=2, cs=2, bx=128), "rb 2: cs 1 only"),
+    ("cold_pf 3", dict(), dict(cold_pf=3), "cold_pf: 0, 1 or 2"),
+    ("cold_pf -1", dict(), dict(cold_pf=-1), "cold_pf: 0, 1 or 2"),
+    # (checked before the LDS sum, which already reads cold_pf)
+    ("cold_pf 3 ds", _STRIDED, dict(ds=True, wt=True, cold_pf=3), "cold_pf: 0, 1 or 2"),
+    ("cold_pf 2 sw", dict(), dict(cold_pf=2, sw=True, bk=128), "cold_pf 2: ds only"),
+    ("cold_pf 2 bk 256", dict(), dict(cold_pf=2), "cold_pf 2: ds only"),
+    (
+        "cold_pf 1 ds without wt",
+        _STRIDED,
+        dict(ds=True, cold_pf=1, bx=128, bk=128),
+        "cold_pf with ds: wt, cs 1, no zf / h1",
+    ),
+    (
+        "cold_pf 1 without sw",
+        dict(),
+        dict(cold_pf=1, bk=128),
+        "cold_pf: sw with bk 128 only, no grp",
+    ),
+    (
+        "cold_pf 1 sw bk 256",
+        dict(),
+        dict(cold_pf=1, sw=True, bx=128),
+        "cold_pf: sw with bk 128 only, no grp",
+    ),
+    ("hcw cs 1", dict(), dict(hcw=True), "hcw: cs 2 only"),
+    ("hcw cs 4", dict(C=256), dict(hcw=True, cs=4, bx=128, bk=128), "hcw: cs 2 only"),
+    ("pf 7", dict(), dict(pf=7), _PF_RULE),
+    ("pf -1", dict(), dict(pf=-1), _PF_RULE),
+    ("pf 7 ds", _STRIDED, dict(ds=True, wt=True, pf=7), _PF_RULE),
+    ("pf 1 ds", _STRIDED, dict(ds=True, wt=True, pf=1), _PF_RULE),
+    ("pf 1 flat", dict(C=200), dict(pf=1, flat=True, bk=128), _PF_RULE),
+    ("pf 1 spx", dict(C=256), dict(pf=1, split_c=2, spx=True), _PF_RULE),
+    ("bx 192 cs 2", dict(), dict(bx=192, cs=2, bk=256), _BX192_RULE),
+    ("bx 192 bk 64", dict(), dict(bx=192, bk=64), _BX192_RULE),
+    ("bx 192 ds", _STRIDED, dict(ds=True, wt=True, bx=192, bk=128), _BX192_RULE),
+]
+
+
+@pytest.mark.parametrize(
+    "pkw,knobs,want",
+    [r[1:] for r in _STAGE_KNOB_REFUSALS],
+    ids=[r[0] for r in _STAGE_KNOB_REFUSALS],
+)
+def test_stage_knob_reasons(pkw, knobs, want):
+    spec = FwdFlexMfmaSpec(problem=_problem(**pkw), **knobs)
+    assert fwd_flex_mfma_reason(spec) == want
+
+
+def test_cpp_mirror_pins_the_step_schedule_constants():
+    """The C++ mirror implements EPI_CONC and K2_DMIX at their Python values
+    only (named constants plus a static_assert there): keep the pair equal."""
+    import re
+    from pathlib import Path
+
+    import kernels.common.conv_direct_fwd_flex_mfma as flex
+
+    cpp = (
+        Path(__file__).resolve().parents[1]
+        / "cpp/instances/common/conv_direct_fwd_flex_mfma.cpp"
+    ).read_text()
+    conc = re.search(r"constexpr bool kEpiConc = (true|false);", cpp)
+    dmix = re.search(r"constexpr int kK2Dmix = (\d+);", cpp)
+    assert conc and dmix
+    assert flex.EPI_CONC is (conc.group(1) == "true")
+    assert flex.K2_DMIX == int(dmix.group(1))
+
+
 def test_geometry_of_the_tile_classes():
     """Items per class: pixel tiles x K tiles x groups x split_c; ds adds
     phases; zl adds store-only units to the grid."""
