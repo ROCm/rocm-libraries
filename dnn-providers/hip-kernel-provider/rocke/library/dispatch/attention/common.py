@@ -55,7 +55,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, is_dataclass, replace
 from enum import IntEnum
 from operator import index
-from typing import Any, Tuple
+from typing import Any, Mapping, Tuple
 
 from rocke.helpers.attention_band import I32_FAR, is_sliding_window_below_i32_far
 from rocke.helpers.spec import require_annotated_bool_fields
@@ -98,10 +98,15 @@ QUERY_SIDE_OPTIONS = ("dense_q", "seqused_q")
 # Default-off split-KV reduce flags omitted from tuning cache keys and defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
 DEFAULT_OFF_REDUCE_OPTIONS = ("use_scalar_reduce",)
-# Default-off kernel flags of the gfx942 and gfx950 tiled 2D specs, omitted the same way:
-# a kernel that has not opted in keeps the config_key, tuning_id and spec_hash it had
-# before the flag existed.
-DEFAULT_OFF_KERNEL_OPTIONS = ("use_exp2_fast",)
+# The same for kernel-spec flags added after an arch's tuning ids were stored: per
+# arch, the flags left out of the cache key and the defaults fingerprint while
+# False, so a kernel that has not opted in keeps the config_key, tuning_id and
+# spec_hash it had before the flag existed. (gfx950's ``use_qblock_reverse``
+# predates this and is part of its keys.)
+DEFAULT_OFF_KERNEL_OPTIONS: Mapping[str, Tuple[str, ...]] = {
+    "gfx942": ("use_exp2_fast",),
+    "gfx950": ("use_exp2_fast",),
+}
 # The additive bias dtypes an ``AttentionRequest`` names: fp32, or the Q dtype.
 ATTN_BIAS_DTYPES = ("f32", "q")
 
@@ -1148,8 +1153,8 @@ class AttentionTuningSpec:
             # ones stored before the fields existed. The RDNA WMMA prefill
             # ``dense_q`` / ``seqused_q`` layout options (from the request's fields
             # of the same names) and the opt-in gfx950 split-KV reduce flag
-            # ``use_scalar_reduce`` are left out the same way while they are off, and
-            # so are the default-off kernel flags (``use_exp2_fast``).
+            # ``use_scalar_reduce`` are left out the same way while they are off, as
+            # are the arch's ``DEFAULT_OFF_KERNEL_OPTIONS``.
             return tuple(
                 (f.name, repr(getattr(spec, f.name)))
                 for f in fields(spec)
@@ -1158,7 +1163,7 @@ class AttentionTuningSpec:
                     in (
                         "emit_lse",
                         *DEFAULT_OFF_REDUCE_OPTIONS,
-                        *DEFAULT_OFF_KERNEL_OPTIONS,
+                        *DEFAULT_OFF_KERNEL_OPTIONS.get(self.arch, ()),
                         *QUERY_SIDE_OPTIONS,
                     )
                     and not getattr(spec, f.name)

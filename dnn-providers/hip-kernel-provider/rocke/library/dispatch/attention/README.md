@@ -434,7 +434,7 @@ publishing them and remove the old ids from the external tuning store. The
 refusal reports the stored id and the newly canonicalized id; it never adopts
 the replacement silently. A change to the payload or the canonicalization
 rules bumps `TUNING_ID_VERSION` in `rocke.dispatch.tuning.identity`. The default-off
-kernel flags listed in `DEFAULT_OFF_KERNEL_OPTIONS` (gfx942 and gfx950 2D
+kernel flags listed per arch in `DEFAULT_OFF_KERNEL_OPTIONS` (gfx942 and gfx950 2D
 `use_exp2_fast`) are the exception: they stay out of the defaults fingerprint and
 the explicit cache key while False, so every id and spec hash of a kernel that has
 not opted in is the one stored before the flag existed; turned on, the flag is a
