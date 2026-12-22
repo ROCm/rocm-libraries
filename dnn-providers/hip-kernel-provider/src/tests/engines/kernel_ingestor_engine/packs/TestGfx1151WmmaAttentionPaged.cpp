@@ -1622,6 +1622,62 @@ TEST(TestGfx1151WmmaAttentionPaged, PrepareMarshalsTheBiasAfterThePageLookup)
     }
 }
 
+// The reach prepare() bounds a bound bias by is over max_seq_len_kv, as biasFor bounded it,
+// not over the K page length or the page table's keys: here 100 keys, against a page of 16
+// and a table of 128. The largest batch or head stride whose reach fits is accepted (prepare()
+// goes on to the loader, which fails for want of the archive); one more is refused for its
+// reach. Counting the page length or the table's keys instead moves that boundary, so the
+// accepted and the refused stride would each be misjudged.
+TEST(TestGfx1151WmmaAttentionPaged, PrepareBoundsABoundBiasByMaxSeqLenKv)
+{
+    constexpr std::array<std::string_view, 3> STRIDE_TOKENS{
+        BIAS_STRIDE_BATCH_TOKEN, BIAS_STRIDE_HEAD_TOKEN, BIAS_STRIDE_QUERY_TOKEN};
+    constexpr const char* REACH_MARKER = "the bound bias strides reach past element";
+    constexpr const char* LOADER_MARKER = ", symbol 'wmma_fmha_fwd_v2':";
+
+    PagedSpec spec = withBias(PagedSpec{});
+    spec.maxSeqLenKv = 100;
+    spec.biasDims = std::vector<int64_t>{spec.batch, spec.queryHeads, spec.queryLength, 100};
+    const auto fixture = fixtureFor(spec);
+    const auto bound = fixture.bound();
+    ASSERT_TRUE(bound.has_value());
+    ASSERT_EQ(boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN), 100);
+    const auto kernel = kpackDescriptor(biasObject(pagedObject(128, 16, 1, 1), "f32"),
+                                        rockePagedAbi(1, false, true));
+    const auto own = gfx1151_wmma_attention::prepareFailure(fixture, *bound, kernel);
+    EXPECT_NE(own.find(LOADER_MARKER), std::string::npos) << "the graph's own binding: " << own;
+
+    const std::array<int64_t, 3> extents{spec.batch, spec.queryHeads, spec.queryLength};
+    // A FLOAT bias: the largest element index is maxBiasIndexForByteOffsets(4 bytes).
+    const int64_t limit = sdpa_graph::maxBiasIndexForByteOffsets(int64_t{sizeof(float)});
+    // The query axis has one row here, so it steps nowhere; the batch and head axes do.
+    for(const size_t axis : {size_t{0}, size_t{1}})
+    {
+        const std::string token(STRIDE_TOKENS[axis]);
+        int64_t reachWithoutAxis = boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN) - 1;
+        for(size_t other = 0; other < STRIDE_TOKENS.size(); ++other)
+        {
+            if(other != axis)
+            {
+                reachWithoutAxis += (extents[other] - 1) * boundInt(*bound, STRIDE_TOKENS[other]);
+            }
+        }
+        const int64_t largest = (limit - reachWithoutAxis) / (extents[axis] - 1);
+        SCOPED_TRACE(token + " = " + std::to_string(largest));
+
+        BoundTokens fits = *bound;
+        fits[token] = largest;
+        const auto accepted = gfx1151_wmma_attention::prepareFailure(fixture, fits, kernel);
+        EXPECT_EQ(accepted.find(REACH_MARKER), std::string::npos) << accepted;
+        EXPECT_NE(accepted.find(LOADER_MARKER), std::string::npos) << accepted;
+
+        BoundTokens tooFar = *bound;
+        tooFar[token] = largest + 1;
+        const auto refused = gfx1151_wmma_attention::prepareFailure(fixture, tooFar, kernel);
+        EXPECT_NE(refused.find(REACH_MARKER), std::string::npos) << refused;
+    }
+}
+
 // Through hipDNN, EnginePluginResourceManager checks pointers against declared alignments
 // before the engine runs. Calling the dispatch handler's launch() directly exercises the
 // engine's own element-alignment guards on attn_mask, sink_token and the INT32 operands.
