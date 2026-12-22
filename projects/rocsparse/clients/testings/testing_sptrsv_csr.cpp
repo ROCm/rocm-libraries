@@ -498,6 +498,41 @@ template <typename I, typename J, typename T>
 void testing_sptrsv_csr_bad_arg(const Arguments& arg)
 {
     testing_sptrsv_bad_arg<I, J, T>(arg);
+
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    // The CSC algorithms do not apply to CSR matrices.
+    rocsparse_local_handle   handle;
+    const J                  m     = 100;
+    const I                  nnz   = 100;
+    const rocsparse_datatype ttype = get_datatype<T>();
+    rocsparse_local_dnvec    x(m, (void*)0x4, ttype);
+    rocsparse_local_dnvec    y(m, (void*)0x4, ttype);
+    rocsparse_local_spmat    A(m,
+                            m,
+                            nnz,
+                            (void*)0x4,
+                            (void*)0x4,
+                            (void*)0x4,
+                            get_indextype<I>(),
+                            get_indextype<J>(),
+                            rocsparse_index_base_zero,
+                            ttype,
+                            false);
+    for(const rocsparse_sptrsv_alg alg :
+        {rocsparse_sptrsv_alg_csc_alg1, rocsparse_sptrsv_alg_csc_alg2})
+    {
+        rocsparse_sptrsv_descr descr;
+        CHECK_ROCSPARSE_ERROR(rocsparse_create_sptrsv_descr(&descr));
+        CHECK_ROCSPARSE_ERROR(rocsparse_sptrsv_set_input(
+            handle, descr, rocsparse_sptrsv_input_alg, &alg, sizeof(alg), nullptr));
+        size_t buffer_size{};
+        EXPECT_ROCSPARSE_STATUS(
+            rocsparse_sptrsv_buffer_size(
+                handle, descr, A, x, y, rocsparse_sptrsv_stage_analysis, &buffer_size, nullptr),
+            rocsparse_status_invalid_value);
+        CHECK_ROCSPARSE_ERROR(rocsparse_destroy_sptrsv_descr(descr));
+    }
+#endif
 }
 
 template <typename I, typename J, typename T>
@@ -884,13 +919,14 @@ void testing_sptrsv_csr_extra(const Arguments& arg)
         }
 
         int64_t position = -1;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_sptrsv_get_output(handle,
-                                                            descr,
-                                                            rocsparse_sptrsv_output_zero_pivot_position,
-                                                            &position,
-                                                            sizeof(position),
-                                                            nullptr),
-                                rocsparse_status_zero_pivot);
+        EXPECT_ROCSPARSE_STATUS(
+            rocsparse_sptrsv_get_output(handle,
+                                        descr,
+                                        rocsparse_sptrsv_output_zero_pivot_position,
+                                        &position,
+                                        sizeof(position),
+                                        nullptr),
+            rocsparse_status_zero_pivot);
         unit_check_scalar<int64_t>(1, position);
     }
 
@@ -932,36 +968,27 @@ void testing_sptrsv_csr_extra(const Arguments& arg)
                                      rocsparse_datatype_f64_r,
                                      rocsparse_datatype_f64_r,
                                      rocsparse_analysis_policy_force);
-        EXPECT_ROCSPARSE_STATUS(rocsparse_sptrsv(handle,
-                                                 descr,
-                                                 A,
-                                                 x,
-                                                 y,
-                                                 rocsparse_sptrsv_stage_analysis,
-                                                 0,
-                                                 nullptr,
-                                                 nullptr),
-                                rocsparse_status_invalid_size);
+        EXPECT_ROCSPARSE_STATUS(
+            rocsparse_sptrsv(
+                handle, descr, A, x, y, rocsparse_sptrsv_stage_analysis, 0, nullptr, nullptr),
+            rocsparse_status_invalid_size);
 
-        CHECK_ROCSPARSE_ERROR(rocsparse_sptrsv_set_input(handle,
-                                                         descr,
-                                                         rocsparse_sptrsv_input_alg,
-                                                         &retry_alg,
-                                                         sizeof(retry_alg),
-                                                         nullptr));
+        CHECK_ROCSPARSE_ERROR(rocsparse_sptrsv_set_input(
+            handle, descr, rocsparse_sptrsv_input_alg, &retry_alg, sizeof(retry_alg), nullptr));
         rocsparse_clients::sptrsv_analysis(handle, descr, A, x, y, nullptr);
         const double alpha = 1.0;
         rocsparse_clients::sptrsv_compute(
             handle, descr, A, x, y, rocsparse_pointer_mode_host, &alpha, nullptr);
 
         int64_t position = -1;
-        EXPECT_ROCSPARSE_STATUS(rocsparse_sptrsv_get_output(handle,
-                                                            descr,
-                                                            rocsparse_sptrsv_output_zero_pivot_position,
-                                                            &position,
-                                                            sizeof(position),
-                                                            nullptr),
-                                rocsparse_status_zero_pivot);
+        EXPECT_ROCSPARSE_STATUS(
+            rocsparse_sptrsv_get_output(handle,
+                                        descr,
+                                        rocsparse_sptrsv_output_zero_pivot_position,
+                                        &position,
+                                        sizeof(position),
+                                        nullptr),
+            rocsparse_status_zero_pivot);
         unit_check_scalar<int64_t>(1, position);
     }
 
