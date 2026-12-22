@@ -85,6 +85,81 @@ void expect_same(const complex_t<T>& y, const complex_t<T>& expected, std::size_
         << ", " << expected.imag << ")";
 }
 
+// A tensor inside a larger buffer.
+struct Layout
+{
+    const char* name;
+    std::array<index_t, 2> lengths, in_strides, out_strides;
+};
+
+// How many numbers of a buffer lie from the first to the last element of the tensor.
+std::size_t span(const std::array<index_t, 2>& lengths, const std::array<index_t, 2>& strides)
+{
+    return 1 +
+           static_cast<std::size_t>((lengths[0] - 1) * strides[0] + (lengths[1] - 1) * strides[1]);
+}
+
+// A store outside the tensor must show up. So each buffer has kGuard numbers before and after
+// the tensor, and every number of the output buffer is compared with a host loop: the guards
+// and the padding between the elements keep their values. The input buffer must not change.
+constexpr std::size_t kGuard = 32;
+
+template <typename T, typename Op>
+void expect_layout(const Layout& l, Op op, const char* op_name)
+{
+    using C = complex_t<T>;
+    std::vector<C> x(span(l.lengths, l.in_strides) + 2 * kGuard);
+    std::vector<C> y(span(l.lengths, l.out_strides) + 2 * kGuard);
+    for(std::size_t k = 0; k < x.size(); ++k)
+    {
+        x[k] = C{static_cast<T>(k) / T{3}, static_cast<T>(k) / T{-7}};
+    }
+    for(std::size_t k = 0; k < y.size(); ++k)
+    {
+        y[k] = C{T{-1000} - static_cast<T>(k), static_cast<T>(k)};
+    }
+    ck::DeviceMem x_dev(sizeof(C) * x.size()), y_dev(sizeof(C) * y.size());
+    x_dev.ToDevice(x.data());
+    y_dev.ToDevice(y.data());
+
+    Unary<T, Op> device_op;
+    auto arg = device_op.MakeArgumentPointer(l.lengths,
+                                             {l.in_strides},
+                                             {l.out_strides},
+                                             {static_cast<C*>(x_dev.GetDeviceBuffer()) + kGuard},
+                                             {static_cast<C*>(y_dev.GetDeviceBuffer()) + kGuard},
+                                             op);
+    ASSERT_TRUE(device_op.IsSupportedArgument(arg.get())) << op_name << ", " << l.name;
+    device_op.MakeInvokerPointer()->Run(arg.get(), StreamConfig{nullptr, false});
+
+    std::vector<C> expected = y;
+    for(index_t i = 0; i < l.lengths[0]; ++i)
+    {
+        for(index_t j = 0; j < l.lengths[1]; ++j)
+        {
+            const auto in  = static_cast<std::size_t>(i * l.in_strides[0] + j * l.in_strides[1]);
+            const auto out = static_cast<std::size_t>(i * l.out_strides[0] + j * l.out_strides[1]);
+            op(expected[kGuard + out], x[kGuard + in]);
+        }
+    }
+    std::vector<C> y_after(y.size()), x_after(x.size());
+    y_dev.FromDevice(y_after.data());
+    x_dev.FromDevice(x_after.data());
+    long wrong = 0, input_changed = 0;
+    for(std::size_t k = 0; k < y.size(); ++k)
+    {
+        const bool same = ck_complex_test::same_part(y_after[k].real, expected[k].real) &&
+                          ck_complex_test::same_part(y_after[k].imag, expected[k].imag);
+        wrong += same ? 0 : 1;
+    }
+    for(std::size_t k = 0; k < x.size(); ++k)
+    {
+        input_changed += ck_complex_test::same_bits(x_after[k], x[k]) ? 0 : 1;
+    }
+    EXPECT_EQ(wrong, 0) << op_name << ", " << l.name << ": of " << y.size() << " numbers";
+    EXPECT_EQ(input_changed, 0) << op_name << ", " << l.name;
+}
+
 // An infinity in the sense of C (Annex G): one part is infinite, whatever the other part is.
 template <typename T>
 bool is_infinity(const complex_t<T>& z)
@@ -161,6 +236,27 @@ TYPED_TEST(ComplexElementwise, RealFactorMultipliesEachPart)
             const TypeParam s = scale;
             expect_same(y[i], complex_t<TypeParam>{s * x[i].real, s * x[i].imag}, i);
         }
+    }
+}
+
+// The tests above use packed tensors of 13 x 13 numbers, which fit into one block of the
+// kernel (64 x 64). Here the tensor takes several blocks, rows are padded and the output is
+// transposed, so the blocked stores at the edge of the tensor land inside the buffer.
+TYPED_TEST(ComplexElementwise, LayoutsAndSeveralBlocks)
+{
+    using T                           = TypeParam;
+    using C                           = complex_t<T>;
+    const std::vector<Layout> layouts = {
+        {"packed, 70 x 70", {70, 70}, {70, 1}, {70, 1}},
+        {"padded rows, 13 x 13", {13, 13}, {16, 1}, {17, 1}},
+        {"output transposed, 70 x 70", {70, 70}, {70, 1}, {1, 70}},
+        {"padded and transposed, 129 x 65", {129, 65}, {67, 1}, {1, 131}},
+    };
+    for(const Layout& l : layouts)
+    {
+        expect_layout<T>(l, ComplexScale<T>{C{T{1} / T{3}, T{-1} / T{7}}}, "ComplexScale");
+        expect_layout<T>(l, ComplexConjugate{}, "ComplexConjugate");
+        expect_layout<T>(l, Scale{-0.75f}, "Scale");
     }
 }
 
