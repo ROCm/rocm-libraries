@@ -305,6 +305,20 @@ def b_rotate_mid_group(state):
     nV = wt // vw
     return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
 
+
+def b_rotate_tile_swap(state):
+    """The wave tiles along N that the rotated B reads of a wave of odd wave id exchange, as (n, d): its
+    accumulator tiles j < n hold the columns of tile j + d, tiles j + d hold those of tile j, and any other tile
+    holds its own. Half the MIWaveTile[1] tiles each way for an even vIdx count (MIWaveTile[1] / VectorWidthB);
+    for an odd count >= 3 (b_rotate_mid_group) the vIdx groups below the middle one and those above it, the
+    middle group in place."""
+    mid = b_rotate_mid_group(state)
+    if mid:
+        vw = state["VectorWidthB"]
+        return mid * vw, (mid + 1) * vw
+    half = state["MIWaveTile"][1] // 2
+    return half, half
+
 def b_rotate_col_bytes(state, cols):
     bpe = _bpe(state, "B")
     blk, pad = state["LdsBlockSizePerPadB"], state["LdsPadB"]
