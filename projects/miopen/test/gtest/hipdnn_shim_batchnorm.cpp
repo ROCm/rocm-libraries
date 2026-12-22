@@ -563,8 +563,9 @@ struct HashBwdOutputs : Base
 
 } // namespace
 
-// The derived suites below use the Smoke prefix, like hipdnn_shim_conv*.cpp. The
-// HipdnnShim in the suite name is what puts them on the shim surface.
+// The derived suites below use the Standard prefix so wrapper_test_categories.yaml
+// runs them in standard/comprehensive/full parity tiers. HipdnnShim in the suite
+// name is what puts them on the shim surface.
 
 // ---------------------------------------------------------------------------
 // Forward training
@@ -622,7 +623,7 @@ std::vector<BN3DTestCase> ShimNetwork3D()
 } // namespace
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNFwdTrain_FP32,
     testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                      testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -632,7 +633,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestNameGenerator<BN2DTestCase>());
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNFwdTrain_FP16,
     testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                      testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -642,7 +643,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestNameGenerator<BN2DTestCase>());
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNFwdTrain_BFP16,
     testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                      testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -652,7 +653,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestNameGenerator<BN2DTestCase>());
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNFwdTrain3D_FP32,
     testing::Combine(testing::ValuesIn(ShimNetwork3D()),
                      testing::ValuesIn({miopenTensorNCDHW, miopenTensorNDHWC}),
@@ -661,7 +662,7 @@ INSTANTIATE_TEST_SUITE_P(
                      testing::ValuesIn({miopenActivationPASTHRU})),
     TestNameGenerator<BN3DTestCase>());
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_HipdnnShimBNFwdTrainRelu_FP32,
                          testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                                           testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -710,7 +711,7 @@ TEST_P(GPU_HipdnnShimBNInfer3D_FP32, MatchesCpuReference) {}
 TEST_P(GPU_HipdnnShimBNInferRelu_FP32, MatchesCpuReference) {}
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNInfer_FP32,
     testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                      testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -720,7 +721,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestNameGenerator<BN2DTestCase>());
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNInfer_FP16,
     testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                      testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -730,7 +731,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestNameGenerator<BN2DTestCase>());
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNInfer_BFP16,
     testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                      testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -740,7 +741,7 @@ INSTANTIATE_TEST_SUITE_P(
     TestNameGenerator<BN2DTestCase>());
 
 INSTANTIATE_TEST_SUITE_P(
-    Full,
+    Standard,
     GPU_HipdnnShimBNInfer3D_FP32,
     testing::Combine(testing::ValuesIn(ShimNetwork3D()),
                      testing::ValuesIn({miopenTensorNCDHW, miopenTensorNDHWC}),
@@ -767,7 +768,7 @@ std::vector<BN2DTestCase> ReluNetwork2D()
 
 } // namespace
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_HipdnnShimBNInferRelu_FP32,
                          testing::Combine(testing::ValuesIn(ReluNetwork2D()),
                                           testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -817,7 +818,7 @@ TEST_P(GPU_HipdnnShimBNBwd_BFP16, MatchesCpuReference) {}
 TEST_P(GPU_HipdnnShimBNBwd3D_FP32, MatchesCpuReference) {}
 TEST_P(GPU_HipdnnShimBNBwdRelu_FP32, MatchesCpuReference) {}
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_HipdnnShimBNBwd_FP32,
                          testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                                           testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -826,7 +827,7 @@ INSTANTIATE_TEST_SUITE_P(Full,
                                           testing::ValuesIn({miopenActivationPASTHRU})),
                          TestNameGenerator<BN2DTestCase>());
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_HipdnnShimBNBwd_FP16,
                          testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                                           testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -835,7 +836,7 @@ INSTANTIATE_TEST_SUITE_P(Full,
                                           testing::ValuesIn({miopenActivationPASTHRU})),
                          TestNameGenerator<BN2DTestCase>());
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_HipdnnShimBNBwd_BFP16,
                          testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                                           testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),
@@ -844,7 +845,7 @@ INSTANTIATE_TEST_SUITE_P(Full,
                                           testing::ValuesIn({miopenActivationPASTHRU})),
                          TestNameGenerator<BN2DTestCase>());
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_HipdnnShimBNBwd3D_FP32,
                          testing::Combine(testing::ValuesIn(ShimNetwork3D()),
                                           testing::ValuesIn({miopenTensorNCDHW, miopenTensorNDHWC}),
@@ -853,7 +854,7 @@ INSTANTIATE_TEST_SUITE_P(Full,
                                           testing::ValuesIn({miopenActivationPASTHRU})),
                          TestNameGenerator<BN3DTestCase>());
 
-INSTANTIATE_TEST_SUITE_P(Full,
+INSTANTIATE_TEST_SUITE_P(Standard,
                          GPU_HipdnnShimBNBwdRelu_FP32,
                          testing::Combine(testing::ValuesIn(Network2DSmall<BN2DTestCase>()),
                                           testing::ValuesIn({miopenTensorNCHW, miopenTensorNHWC}),

@@ -157,8 +157,8 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] descC Tensor descriptor for C.
 //! @param[in] modeC Array with `nmodeC` entries representing tensor C's modes.
 //! @param[in] opC Unary operator applied to each element of C. Not checked when `descC` is NULL.
-//! @param[in] descD Tensor descriptor for D (must match `descC`).
-//! @param[in] modeD Array with `nmodeD` entries representing tensor D's modes (must match `modeC`).
+//! @param[in] descD Tensor descriptor for D. Its modes and extents must match C's; its strides and mode order may differ, except for complex types.
+//! @param[in] modeD Array with `nmodeD` entries representing tensor D's modes.
 //! @param[in] descCompute Data type used for intermediate computation of \f$T = A * B\f$.
 //! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When data type combinations or operations aren't supported.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When tensor dimensions or modes contain illegal values, or when `opA`, `opB` or `opC` is not a unary operator.
@@ -370,12 +370,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorDestroyPlan(hiptensorPlan_t plan);
 //! @param[in] A Pointer to tensor A data in GPU-accessible memory. Must not overlap with elements written to D.
 //! @param[in] B Pointer to tensor B data in GPU-accessible memory. Must not overlap with elements written to D.
 //! @param[in] beta Scaling factor for C. Data type determined by `descCompute`. Pointer to host memory.
-//! @param[in] C Pointer to tensor C data in GPU-accessible memory.
+//! @param[in] C Pointer to tensor C data in GPU-accessible memory. May be D's buffer if every mode longer than 1 has the same stride in C and D, or if beta is zero. Otherwise, must not overlap with elements written to D.
 //! @param[out] D Pointer to tensor D data in GPU-accessible memory.
 //! @param[out] workspace Optional parameter (can be `NULL`). Additional device memory workspace for optimizations.
 //! @param[in] workspaceSize Size of the `workspace` array in bytes.
 //! @param[in] stream HIP stream for all computations.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or when C and D share a buffer but have different strides and beta isn't zero.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
@@ -414,8 +414,8 @@ HIPTENSOR_EXPORT hiptensorStatus_t hiptensorContract(const hiptensorHandle_t han
 //! @param[in] descD Tensor descriptor for D.
 //! @param[in] modeD Array representing tensor D's modes.
 //! @param[in] opD Unary operator applied to each element of D. Not checked when `descD` is NULL.
-//! @param[in] descE Tensor descriptor for E (output, must match `descD`).
-//! @param[in] modeE Array representing tensor E's modes (must match `modeD`).
+//! @param[in] descE Tensor descriptor for E (output). Its modes and extents must match D's; its strides and mode order may differ, except for complex types.
+//! @param[in] modeE Array representing tensor E's modes.
 //! @param[in] descCompute Data type used for intermediate computation.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
@@ -453,13 +453,13 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! @param[in] B Pointer to tensor B data in GPU-accessible memory.
 //! @param[in] C Pointer to tensor C data in GPU-accessible memory.
 //! @param[in] beta Scaling factor for D. Pointer to host memory.
-//! @param[in] D Pointer to tensor D data in GPU-accessible memory.
+//! @param[in] D Pointer to tensor D data in GPU-accessible memory. May be E's buffer if every mode longer than 1 has the same stride in D and E, or if beta is zero. Otherwise, must not overlap with elements written to E.
 //! @param[out] E Pointer to tensor E data in GPU-accessible memory.
 //! @param[in] workspace Device memory workspace (must hold at least the intermediate tensor).
 //! @param[in] workspaceSize Size of the `workspace` array in bytes.
 //! @param[in] stream HIP stream for all computations.
 //! @retval `HIPTENSOR_STATUS_SUCCESS` When the operation completes successfully.
-//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported.
+//! @retval `HIPTENSOR_STATUS_NOT_SUPPORTED` When the operation isn't supported, or when D and E share a buffer but have different strides and beta isn't zero.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When the handle isn't initialized.
 //! @retval `HIPTENSOR_STATUS_ARCH_MISMATCH` When the plan was created for a different device.
@@ -489,14 +489,15 @@ HIPTENSOR_EXPORT const char* hiptensorGetErrorString(const hiptensorStatus_t err
 //! \f]
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with permutation information.
-//! @param[in] alpha Scaling factor for A (typeScalar type). Pointer to host memory.
-//! @param[in] A Multi-mode tensor (typeA type) with nmodeA modes. Pointer to GPU-accessible memory.
+//! @param[in] alpha Scaling factor for A (typeScalar type). Pointer to host memory. If alpha is zero, A is not read and
+//! \f$\Psi\f$ is not applied, so NaN or Inf in A, or produced by \f$\Psi\f$, does not reach B: B is set to zero.
+//! @param[in] A Multi-mode tensor (typeA type) with nmodeA modes. Pointer to GPU-accessible memory. May be `NULL` if alpha is zero.
 //! @param[in,out] B Multi-mode tensor (typeB type) with nmodeB modes. Pointer to GPU-accessible memory.
 //! @param[in] stream HIP stream for all operations.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including A with a nonzero alpha.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorPermute(const hiptensorHandle_t handle,
                                                     const hiptensorPlan_t   plan,
                                                     const void*             alpha,
@@ -556,18 +557,22 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!   - \f$\Phi_{AC}\f$ is a binary element-wise operator.
 //!   - \f$\Pi^A\f$ and \f$\Pi^C\f$ represent mode permutations.
 //!
+//! An input whose scaling factor is zero is not read and its unary operator is not applied: its term is zero, so NaN or Inf in
+//! that input, or produced by its operator, does not reach D, and the input may be `NULL`. For example, with \f$\alpha = 0\f$,
+//! \f$D = \Phi_{AC}(0, \gamma \Psi_C(C))\f$; with both scaling factors zero, D is set to zero.
+//!
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
 //! @param[in] alpha Scaling factor for A. Host memory pointer.
-//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if alpha is zero.
 //! @param[in] gamma Scaling factor for C. Host memory pointer.
-//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if gamma is zero.
 //! @param[out] D Multi-mode tensor in GPU-accessible memory. C and D may be identical only if descC == descD.
 //! @param[in] stream Stream for performing the operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including an input whose scaling factor is nonzero.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorElementwiseBinaryExecute(const hiptensorHandle_t handle,
                                                                      const hiptensorPlan_t   plan,
                                                                      const void*             alpha,
@@ -634,20 +639,24 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!   - Modes present in \f$A\f$ or \f$B\f$ but absent from \f$D\f$ would imply contraction, which is handled by hiptensorContraction or hiptensorReduction; `hiptensorCreateElementwiseTrinary` rejects such an operation with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
 //!   - Each mode can appear at most once in each tensor.
 //!
+//! An input whose scaling factor is zero is not read and its unary operator is not applied: its term is zero, so NaN or Inf in
+//! that input, or produced by its operator, does not reach D, and the input may be `NULL`. For example, with \f$\beta = 0\f$,
+//! \f$D = \Phi_{ABC}(\Phi_{AB}(\alpha \Psi_A(A), 0), \gamma \Psi_C(C))\f$; with every scaling factor zero, D is set to zero.
+//!
 //! @param[in] handle Opaque handle containing hipTensor's library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
 //! @param[in] alpha Scaling factor for A. Host memory pointer.
-//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] A Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if alpha is zero.
 //! @param[in] beta Scaling factor for B. Host memory pointer.
-//! @param[in] B Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] B Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if beta is zero.
 //! @param[in] gamma Scaling factor for C. Host memory pointer.
-//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D.
+//! @param[in] C Multi-mode tensor in GPU-accessible memory. Must not overlap with elements written to D. May be `NULL` if gamma is zero.
 //! @param[out] D Multi-mode tensor in GPU-accessible memory. C and D may be identical only if descC == descD.
 //! @param[in] stream Stream for performing the operation.
 //! @retval HIPTENSOR_STATUS_NOT_SUPPORTED When data type combinations or operations aren't supported
 //! @retval HIPTENSOR_STATUS_INVALID_VALUE When tensor dimensions or modes contain illegal values
 //! @retval HIPTENSOR_STATUS_SUCCESS When the operation completes successfully
-//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED When the handle isn't initialized, or a required argument is `NULL`, including an input whose scaling factor is nonzero.
 HIPTENSOR_EXPORT hiptensorStatus_t
     hiptensorElementwiseTrinaryExecute(const hiptensorHandle_t handle,
                                        const hiptensorPlan_t   plan,
@@ -703,15 +712,19 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //!
 //! @param[in] handle An opaque handle representing the hipTensor library context.
 //! @param[in] plan Opaque handle with elementwise operation information.
-//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D.
-//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory.
-//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
+//! @param[in] alpha Scaling for A. Its data type is determined by 'descCompute'. Pointer to the host memory. If alpha is zero, A is
+//! not read and neither opA nor opReduce is applied, so NaN or Inf in A, or produced by opA, does not reach D: \f$ D = beta * opC(C) \f$.
+//! @param[in] A Pointer to the data corresponding to A in device memory. Pointer to the GPU-accessible memory. The data accessed via this pointer must not overlap with the elements written to D. May be `NULL` if alpha is zero.
+//! @param[in] beta Scaling for C. Its data type is determined by 'descCompute'. Pointer to the host memory. If beta is zero, neither C
+//! nor the previous contents of D are read and opC is not applied, so NaN or Inf in C or D, or produced by opC, does not reach D. If
+//! alpha and beta are both zero, D is set to zero.
+//! @param[in] C Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory. May be `NULL` if beta is zero.
 //! @param[out] D Pointer to the data corresponding to C in device memory. Pointer to the GPU-accessible memory.
 //! @param[out] workspace Scratchpad (device) memory of size --at least-- `workspaceSize` bytes.
 //! @param[in] workspaceSize Please use \ref hiptensorEstimateWorkspaceSize() to query the required workspace.
 //! @param[in] stream The stream in which all the computation is performed.
 //! @retval HIPTENSOR_STATUS_SUCCESS The operation completed successfully.
+//! @retval HIPTENSOR_STATUS_NOT_INITIALIZED if a required argument is `NULL`, including A with a nonzero alpha or C with a nonzero beta.
 HIPTENSOR_EXPORT hiptensorStatus_t hiptensorReduce(const hiptensorHandle_t handle,
                                                    const hiptensorPlan_t   plan,
                                                    const void*             alpha,
