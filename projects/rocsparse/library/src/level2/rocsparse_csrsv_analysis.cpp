@@ -452,12 +452,11 @@ bool rocsparse::csrsv_is_analyzed(rocsparse_csrsv_info        info,
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
     if(!reproducible && trans != rocsparse_operation_none)
     {
-        // The column analysis is stored under the flipped fill mode of the CSC matrix.
-        const rocsparse_fill_mode fill_mode = (A->descr->fill_mode == rocsparse_fill_mode_lower)
-                                                  ? rocsparse_fill_mode_upper
-                                                  : rocsparse_fill_mode_lower;
         return info->get_cscsv_info() != nullptr
-               && info->get_cscsv_info()->get(rocsparse_operation_none, fill_mode) != nullptr;
+               && info->get_cscsv_info()->get(
+                      rocsparse_operation_none,
+                      rocsparse::transposed_fill_mode(A->descr->fill_mode))
+                      != nullptr;
     }
 #endif
     return info->get(trans, A->descr->fill_mode) != nullptr;

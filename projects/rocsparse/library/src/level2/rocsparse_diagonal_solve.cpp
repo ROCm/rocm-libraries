@@ -310,8 +310,9 @@ rocsparse_status rocsparse::build_spdiag_view(rocsparse_const_spmat_descr A,
     {
     case rocsparse_format_csr:
     {
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
         // The column analysis indexes the diagonal directly in the values of the CSC matrix
-        // that shares the arrays, which has the flipped fill mode.
+        // that shares the arrays.
         if(!reproducible && trans != rocsparse_operation_none)
         {
             RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
@@ -319,14 +320,11 @@ rocsparse_status rocsparse::build_spdiag_view(rocsparse_const_spmat_descr A,
                                                     : rocsparse_status_success,
                 "the analysis without the transposed matrix was not performed");
             trm = info->get_cscsv_info()->get(rocsparse_operation_none,
-                                              (A->descr->fill_mode == rocsparse_fill_mode_lower)
-                                                  ? rocsparse_fill_mode_upper
-                                                  : rocsparse_fill_mode_lower);
+                                              rocsparse::transposed_fill_mode(A->descr->fill_mode));
+            break;
         }
-        else
-        {
-            trm = info->get(trans, A->descr->fill_mode);
-        }
+#endif
+        trm = info->get(trans, A->descr->fill_mode);
         break;
     }
     case rocsparse_format_csc:
@@ -390,6 +388,7 @@ namespace rocsparse
         hipStream_t stream = handle->stream;
 
         rocsparse::singular_info_t* numeric_exact{};
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
         if(!reproducible && trans != rocsparse_operation_none)
         {
             RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_seed_zero_pivot(
@@ -397,6 +396,7 @@ namespace rocsparse
             numeric_exact = info->get_cscsv_info()->get_singularity_numeric_exact();
         }
         else
+#endif
         {
             info->create_singularity_numeric_exact(batch_count, pivot_indextype, stream);
             numeric_exact = info->get_singularity_numeric_exact();

@@ -30,6 +30,19 @@
 namespace rocsparse
 {
     //
+    // \brief Fill mode of the transpose of a triangular matrix (lower <-> upper).
+    //
+    // A CSC matrix and the CSR matrix that shares its arrays are transposes of each other, so
+    // the view of one as the other has the flipped fill mode. Analyses stored for the view are
+    // looked up with this fill mode.
+    //
+    static inline rocsparse_fill_mode transposed_fill_mode(rocsparse_fill_mode fill_mode)
+    {
+        return (fill_mode == rocsparse_fill_mode_lower) ? rocsparse_fill_mode_upper
+                                                        : rocsparse_fill_mode_lower;
+    }
+
+    //
     // \brief Build a CSR matrix descriptor from a CSC one for triangular solve.
     //
     // CSR is the transpose of the CSC matrix that shares the same arrays, so the
@@ -45,16 +58,8 @@ namespace rocsparse
     static inline void build_csr_descr_from_csc(const _rocsparse_mat_descr& csc_descr,
                                                 _rocsparse_mat_descr&       csr_descr)
     {
-        csr_descr = csc_descr;
-        switch(csc_descr.fill_mode)
-        {
-        case rocsparse_fill_mode_lower:
-            csr_descr.fill_mode = rocsparse_fill_mode_upper;
-            break;
-        case rocsparse_fill_mode_upper:
-            csr_descr.fill_mode = rocsparse_fill_mode_lower;
-            break;
-        }
+        csr_descr           = csc_descr;
+        csr_descr.fill_mode = rocsparse::transposed_fill_mode(csc_descr.fill_mode);
     }
 
     //
