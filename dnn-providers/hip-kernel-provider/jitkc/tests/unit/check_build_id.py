@@ -7,7 +7,8 @@
 - an edit outside the hashed files (docs) leaves it;
 - -DBUILD_ID wins;
 - a directory with no jitkc sources fails, naming -DJITKC_BUILD_ID;
-- in this checkout (when git is present) the id is a commit, never "src-" or "unknown".
+- in this checkout (when git is present) the id is a commit, never "src-" or "unknown"; when this checkout is
+  itself a shallow clone (CI's depth-1 checkout), it is the source hash.
 
   check_build_id.py [cmake]
 """
@@ -138,7 +139,21 @@ def main():
             ).stdout.strip()
             == "true"
         )
-        if inside:
+        shallow = (
+            inside
+            and subprocess.run(
+                [git, "-C", B, "rev-parse", "--is-shallow-repository"],
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            == "true"
+        )
+        if shallow:
+            # CI checks out at depth 1: this checkout is a shallow clone, which hashes its sources, as an
+            # archive of this tree does.
+            idg = build_id(cmake, B)[1]
+            check(idg == ida, "this shallow checkout gets the source hash (%s)" % idg)
+        elif inside:
             idg = build_id(cmake, B)[1]
             check(
                 idg is not None and re.fullmatch(r"[0-9a-f]{12}(-dirty)?", idg),
