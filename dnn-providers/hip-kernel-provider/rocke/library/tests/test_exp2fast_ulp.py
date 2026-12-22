@@ -14,7 +14,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from ._exp2fast_ulp import ordered_encoding, ulp_distance
+from ._exp2fast_ulp import (
+    dropped_mass_bound,
+    ordered_encoding,
+    ulp_distance,
+    within_one_ulp_or_bound,
+)
 
 
 def _distance(a, b, dtype):
@@ -55,6 +60,41 @@ def test_the_step_across_zero_counts_the_subnormals_on_both_sides():
     smallest = float(np.finfo(np.float16).smallest_subnormal)
     assert _distance(-smallest, smallest, "fp16") == 2
     assert _distance(0.0, smallest, "fp16") == 1
+
+
+def test_the_dropped_mass_bound_is_keys_times_the_flush_threshold_times_max_v():
+    assert dropped_mass_bound(512, 4.0) == 2.0**-115
+    assert dropped_mass_bound(1, 2.0**127) == 2.0
+    assert dropped_mass_bound(0, 4.0) == 0.0
+
+
+def _accepted(on, off, dtype, bound):
+    return bool(
+        within_one_ulp_or_bound(np.float32([on]), np.float32([off]), dtype, bound)[0]
+    )
+
+
+def test_the_neighbouring_value_is_accepted_whatever_the_bound():
+    assert _accepted(1.0, 1.0 + 2.0**-7, "bf16", 0.0)
+    assert not _accepted(1.0, 1.0 + 2.0**-6, "bf16", 0.0)
+
+
+def test_the_bound_decides_for_a_small_normal_output_not_only_a_subnormal_one():
+    """The rule is "within one ULP, or within the bound, whichever is looser": with 512
+    keys and max|V| = 4 the bound is 2^-115, so a bf16 output near 2^-120 (ULP 2^-127)
+    passes at hundreds of ULPs of difference, though it is a normal value."""
+    on = 2.0**-120
+    off = on + 2.0**-115
+    assert ulp_distance(np.float32([on]), np.float32([off]), "bf16")[0] > 100
+    bound = dropped_mass_bound(512, 4.0)
+    assert _accepted(on, off, "bf16", bound)
+    # Just over the bound, and not within one ULP: rejected.
+    assert not _accepted(on, on + 2.0 * 2.0**-115, "bf16", bound)
+
+
+def test_a_difference_over_the_bound_is_rejected_even_at_a_tiny_output():
+    # 2^-30 against 0 is far over a 2^-115 bound and thousands of ULPs apart.
+    assert not _accepted(0.0, 2.0**-30, "bf16", dropped_mass_bound(512, 4.0))
 
 
 def test_the_encoding_grows_with_the_value():

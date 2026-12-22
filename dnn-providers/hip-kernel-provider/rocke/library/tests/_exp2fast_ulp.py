@@ -46,3 +46,23 @@ def ordered_encoding(values: np.ndarray, dtype: str) -> np.ndarray:
 def ulp_distance(a: np.ndarray, b: np.ndarray, dtype: str) -> np.ndarray:
     """How many representable ``dtype`` values apart ``a`` and ``b`` are."""
     return np.abs(ordered_encoding(a, dtype) - ordered_encoding(b, dtype))
+
+
+def dropped_mass_bound(keys: int, v_max: float) -> float:
+    """What the ``exp2_fast`` flush can remove from one output element: each key
+    whose weight is below 2^-126 drops a term of at most ``2^-126 * max|V|``, so
+    ``keys`` such keys drop ``keys * 2^-126 * max|V|``. The one place this formula
+    is written."""
+    return float(keys) * 2.0**-126 * float(v_max)
+
+
+def within_one_ulp_or_bound(
+    on: np.ndarray, off: np.ndarray, dtype: str, bound: float
+) -> np.ndarray:
+    """Per element: ``on`` and ``off`` are within one ULP of ``dtype``, or differ by
+    at most ``bound`` (``dropped_mass_bound``), whichever is looser. The absolute
+    bound decides for every element it covers, not only for outputs below 2^-126."""
+    distance = ulp_distance(on, off, dtype)
+    return (distance <= 1) | (
+        np.abs(np.asarray(on, np.float64) - np.asarray(off, np.float64)) <= bound
+    )
