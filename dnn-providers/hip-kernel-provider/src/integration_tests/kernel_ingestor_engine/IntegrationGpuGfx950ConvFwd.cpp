@@ -695,9 +695,12 @@ namespace
 // ungrouped) and the input's extent. 64 serves most; split-C needs 64 channels per slab,
 // the rr kernels an even (128, 256) or odd (192) count of 64-channel chunks, and the rr
 // chunk kernels at least 256 channels over 16384 output pixels, at a width its 8-column
-// slots pad less than a 32-column tile.
-constexpr std::array<std::pair<int64_t, int64_t>, 5> PACK_GRAPH_RUNGS{
-    {{64, 16}, {256, 16}, {128, 16}, {192, 16}, {256, 100}}};
+// slots pad less than a 32-column tile. The split-K kernels launch at degree 4 to 32 and
+// the engine refuses a degree that leaves a trailing K slice empty ((degree - 1) * ks >=
+// K_gemm, ks = ceilDiv(K_gemm, tile_k * degree) * tile_k): 224 channels under the runtime
+// 3x3 filter (K_gemm 2016) leave every slice non-empty at each of them for tile_k 64.
+constexpr std::array<std::pair<int64_t, int64_t>, 6> PACK_GRAPH_RUNGS{
+    {{64, 16}, {256, 16}, {128, 16}, {192, 16}, {256, 100}, {224, 16}}};
 
 /// The graph a pack-carried kernel's baked capability names at @p rung of PACK_GRAPH_RUNGS:
 /// its filter, stride, padding and dilation (a runtime 0 filter is 3x3 p1, a runtime stride
@@ -910,10 +913,12 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
             << "no kernel of the multi-launch family (kernel_family, launches) " << family
             << " operands ran";
     }
-    // The pack kernels of a dtype their own graphs ran when last set: 278 of 348 fp16,
-    // 273 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
-    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran.
-    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 278 : 273;
+    // The pack kernels of a dtype their own graphs ran when last set: 285 of 348 fp16,
+    // 278 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
+    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran;
+    // the 224-channel rung brought back the degree 16 / 32 split-K kernels (15 per dtype)
+    // the empty-slice refusal had left without a graph, and 7 fp16 / 5 bf16 more.
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 285 : 278;
     EXPECT_GE(covered.size(), minimumKernelsRun)
         << "fewer pack kernels ran than their graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates
