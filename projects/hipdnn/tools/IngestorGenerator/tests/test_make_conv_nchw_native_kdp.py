@@ -544,6 +544,18 @@ def test_the_arch_is_the_bundle_prefix():
         tool.target_arch(bundle, "gfx950")
 
 
+def test_the_arch_is_the_bundle_path_not_a_symlink_target(tmp_path, monkeypatch):
+    """A bundle reached through a symlink is named by the link, as load_bundle
+    names its files, given as an absolute or a relative path."""
+    target = tmp_path / "gfx950_conv_fwd_aot"
+    target.mkdir()
+    link = tmp_path / "gfx942_conv_fwd_aot"
+    link.symlink_to(target, target_is_directory=True)
+    assert tool.target_arch(link) == "gfx942"
+    monkeypatch.chdir(tmp_path)
+    assert tool.target_arch(Path("gfx942_conv_fwd_aot")) == "gfx942"
+
+
 def test_the_cpp_decoders_serve_the_packaged_archs():
     """conv_nchw_native::ARCHES (ConvNchwNativeGeometry.hpp) names the archs of
     the rocKE builder's ARCHES in the same order. rocKE's own copy of this check

@@ -193,8 +193,9 @@ def target_arch(bundle: Path, requested=None, supported=None) -> str:
     of its name, which must be one of ``supported`` (when given: the archs
     native-NCHW instances are packaged for). ``requested`` (``--arch``) only
     asserts that arch, it never overrides it: a pack built for another arch
-    would be served by this engine."""
-    arch = Path(bundle).resolve().name.split("_", 1)[0]
+    would be served by this engine. The name is the bundle path's own, not a
+    symlink target's: load_bundle names the bundle's files after it too."""
+    arch = Path(bundle).absolute().name.split("_", 1)[0]
     if supported is not None and arch not in supported:
         raise ValueError(
             f"bundle {Path(bundle).name}: native-NCHW instances are packaged for "
