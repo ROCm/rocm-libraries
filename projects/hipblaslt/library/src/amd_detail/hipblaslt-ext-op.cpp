@@ -29,7 +29,6 @@
 #include <Tensile/hip/HipHardware.hpp>
 #include <Tensile/hip/HipSolutionAdapter.hpp>
 #include <Tensile/msgpack/MessagePack.hpp>
-#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -206,12 +205,6 @@ namespace
         return (m / tileM) + !!(m % tileM);
     }
 
-    inline uint32_t getSoftmaxBestKernelTileN(uint32_t n)
-    {
-        const uint32_t exponent = std::ceil(std::log2(n));
-        return 1 << exponent;
-    }
-
     inline uint32_t getSoftmaxKernelTileM(uint32_t tileM)
     {
         return WORKGROUP_SIZE / tileM;
@@ -293,10 +286,12 @@ hipblasStatus_t hipblasltSoftmaxRun(hipDataType datatype,
         return HIPBLAS_STATUS_NOT_SUPPORTED;
     }
 
-    const auto tileN = getSoftmaxBestKernelTileN(n);
-    const auto tileM = getSoftmaxKernelTileM(tileN);
+    if(output == nullptr || input == nullptr || m == 0 || n == 0)
+    {
+        return HIPBLAS_STATUS_INVALID_VALUE;
+    }
 
-    if(tileN > SUPPORTED_MAX_N)
+    if(n > SUPPORTED_MAX_N)
     {
         return HIPBLAS_STATUS_INVALID_VALUE;
     }
@@ -321,6 +316,8 @@ hipblasStatus_t hipblasltSoftmaxRun(hipDataType datatype,
     kArgs.append("output", output);
     kArgs.append("m", m);
     kArgs.append("n", n);
+    const auto                    tileN         = sol->getTileN();
+    const auto                    tileM         = getSoftmaxKernelTileM(tileN);
     const auto                    numWorkgroups = getSoftmaxNumWorkgroups(m, tileM);
     TensileLite::KernelInvocation invocation{kernelName,
                                              sol->getCodeObjectPath(),

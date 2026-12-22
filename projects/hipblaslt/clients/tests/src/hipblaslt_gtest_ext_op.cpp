@@ -111,6 +111,37 @@ namespace
         out[0] = To(m);
     }
 
+    void runSoftmaxSuccess(uint32_t m, uint32_t n)
+    {
+        std::vector<float> input(m * n, 0.f);
+        std::vector<float> output(m * n, -7.f);
+        hipblaslt_uniform_int_1_10_run_float(input.data(), input.size());
+        float* gpuInput{};
+        float* gpuOutput{};
+
+        ASSERT_EQ(hipMalloc(&gpuInput, m * n * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMalloc(&gpuOutput, m * n * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMemcpyHtoD(gpuInput, input.data(), m * n * sizeof(float)), hipSuccess);
+        ASSERT_EQ(hipMemset(gpuOutput, 0xC1, m * n * sizeof(float)), hipSuccess);
+
+        auto hipblasltErr = hipblasltExtSoftmax(HIP_R_32F, m, n, 1, gpuOutput, gpuInput, nullptr);
+        EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        std::vector<float> cpuRef(m * n, 0.f);
+        cpuSoftmax(cpuRef.data(), input.data(), m, n);
+        ASSERT_EQ(hipMemcpyDtoH(output.data(), gpuOutput, m * n * sizeof(float)), hipSuccess);
+
+        for(std::size_t i = 0; i < m * n; ++i)
+        {
+            EXPECT_NEAR(output[i], cpuRef[i], 1e-5) << "m=" << m << " n=" << n
+                                                    << " index=" << i;
+        }
+
+        EXPECT_EQ(hipFree(gpuInput), hipSuccess);
+        EXPECT_EQ(hipFree(gpuOutput), hipSuccess);
+    }
+
 }
 
 enum class amaxInitMethod
@@ -154,30 +185,15 @@ TEST_P(ExtOpSoftmaxTest, softmaxSuccess)
 {
     uint32_t           m = GetParam();
     uint32_t           n = 16;
-    std::vector<float> input(m * n, 0.f);
-    std::vector<float> output(m * n, 0.f);
-    hipblaslt_uniform_int_1_10_run_float(input.data(), input.size());
-    float* gpuInput{};
-    float* gpuOutput{};
+    runSoftmaxSuccess(m, n);
+}
 
-    auto err          = hipMalloc(&gpuInput, m * n * sizeof(float));
-    err               = hipMalloc(&gpuOutput, m * n * sizeof(float));
-    err               = hipMemcpyHtoD(gpuInput, input.data(), m * n * sizeof(float));
-    auto hipblasltErr = hipblasltExtSoftmax(HIP_R_32F, m, n, 1, gpuOutput, gpuInput, nullptr);
-    EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_SUCCESS);
-    err = hipDeviceSynchronize();
-    ASSERT_EQ(err, hipSuccess);
-    std::vector<float> cpuRef(m * n, 0.f);
-    cpuSoftmax(cpuRef.data(), input.data(), m, n);
-    err = hipMemcpyDtoH(output.data(), gpuOutput, m * n * sizeof(float));
-
-    for(std::size_t i = 0; i < m * n; ++i)
+TEST(ExtOpTest, softmaxSuccessSmallN)
+{
+    for(auto n : {1u, 2u, 4u, 8u})
     {
-        EXPECT_NEAR(output[i], cpuRef[i], 1e-5);
+        runSoftmaxSuccess(64, n);
     }
-
-    err = hipFree(gpuInput);
-    err = hipFree(gpuOutput);
 }
 
 TEST_P(ExtOpLayerNormTest, layernormSuccess)
@@ -338,6 +354,37 @@ TEST(ExtOpTest, softmaxFailureUnsupportedShapeOrReductionDim)
     EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_INVALID_VALUE);
     hipblasltErr = hipblasltExtSoftmax(HIP_R_32F, 16, 16, 0, nullptr, nullptr, nullptr);
     EXPECT_EQ(hipblasltErr, HIPBLAS_STATUS_NOT_SUPPORTED);
+}
+
+TEST(ExtOpTest, softmaxFailureInvalidValue)
+{
+    constexpr auto m = 16u;
+    constexpr auto n = 16u;
+    float*         gpuInput{};
+    float*         gpuOutput{};
+
+    ASSERT_EQ(hipMalloc(&gpuInput, m * n * sizeof(float)), hipSuccess);
+    ASSERT_EQ(hipMalloc(&gpuOutput, m * n * sizeof(float)), hipSuccess);
+
+    (void)hipGetLastError();
+    EXPECT_EQ(hipblasltExtSoftmax(HIP_R_32F, m, n, 1, nullptr, gpuInput, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
+
+    EXPECT_EQ(hipblasltExtSoftmax(HIP_R_32F, m, n, 1, gpuOutput, nullptr, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
+
+    EXPECT_EQ(hipblasltExtSoftmax(HIP_R_32F, 0, n, 1, gpuOutput, gpuInput, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
+
+    EXPECT_EQ(hipblasltExtSoftmax(HIP_R_32F, m, 0, 1, gpuOutput, gpuInput, nullptr),
+              HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_EQ(hipGetLastError(), hipSuccess);
+
+    EXPECT_EQ(hipFree(gpuInput), hipSuccess);
+    EXPECT_EQ(hipFree(gpuOutput), hipSuccess);
 }
 
 TEST_P(ExtOpLayerNormUnsupportedDatatypeTest, layernormFailureUnsupportedDatatype)
