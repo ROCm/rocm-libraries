@@ -26,6 +26,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace hipdnn_backend;
@@ -926,6 +927,146 @@ static std::unique_ptr<HipdnnBackendDescriptor>
     desc->setAttribute(HIPDNN_ATTR_KNOB_CHOICE_KNOB_VALUE, HIPDNN_TYPE_INT64, 1, &value);
     desc->finalize();
     return wrapper;
+}
+
+static std::vector<std::pair<std::string, int64_t>>
+    getKnobValues(const EngineConfigDescriptor& config)
+{
+    const auto snapshot = config.getEngineConfigForPrediction(1, nullptr);
+    std::vector<std::pair<std::string, int64_t>> values;
+    for(const auto& knob : snapshot.knobs)
+    {
+        values.emplace_back(knob->knob_id, knob->value.AsIntValue()->value);
+    }
+    return values;
+}
+
+TEST_F(TestEngineConfigDescriptor, FailedDescriptorKnobChoicesPreserveExistingKnobs)
+{
+    const auto config = getEngineConfigDescriptor();
+    const auto existing = createFinalizedKnobSettingDescriptor("existing", 1);
+    const auto first = createFinalizedKnobSettingDescriptor("first", 2);
+    const auto second = createFinalizedKnobSettingDescriptor("second", 3);
+    const auto unfinalized = createDescriptor<KnobSettingDescriptor>();
+    const auto wrongType = createDescriptor<EngineConfigDescriptor>();
+    const std::array<HipdnnBackendDescriptor*, 1> initial{existing.get()};
+    config->setAttribute(
+        HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 1, initial.data());
+    const auto before = getKnobValues(*config);
+
+    const std::array<HipdnnBackendDescriptor*, 2> nullEntry{first.get(), nullptr};
+    ASSERT_THROW_HIPDNN_STATUS(config->setAttribute(HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES,
+                                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                                    2,
+                                                    nullEntry.data()),
+                               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+    EXPECT_EQ(getKnobValues(*config), before);
+
+    const std::array<HipdnnBackendDescriptor*, 2> unfinalizedEntry{first.get(), unfinalized.get()};
+    ASSERT_THROW_HIPDNN_STATUS(config->setAttribute(HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES,
+                                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                                    2,
+                                                    unfinalizedEntry.data()),
+                               HIPDNN_STATUS_BAD_PARAM_NOT_FINALIZED);
+    EXPECT_EQ(getKnobValues(*config), before);
+
+    const std::array<HipdnnBackendDescriptor*, 2> wrongEntry{first.get(), wrongType.get()};
+    ASSERT_THROW_HIPDNN_STATUS(config->setAttribute(HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES,
+                                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                                    2,
+                                                    wrongEntry.data()),
+                               HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(getKnobValues(*config), before);
+
+    const std::array<HipdnnBackendDescriptor*, 3> duplicateThenNull{
+        first.get(), first.get(), nullptr};
+    ASSERT_THROW_HIPDNN_STATUS(config->setAttribute(HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES,
+                                                    HIPDNN_TYPE_BACKEND_DESCRIPTOR,
+                                                    3,
+                                                    duplicateThenNull.data()),
+                               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+    EXPECT_EQ(getKnobValues(*config), before);
+
+    const std::array<HipdnnBackendDescriptor*, 2> valid{first.get(), second.get()};
+    config->setAttribute(
+        HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 2, valid.data());
+    const std::vector<std::pair<std::string, int64_t>> expected{
+        {"existing", 1}, {"first", 2}, {"second", 3}};
+    EXPECT_EQ(getKnobValues(*config), expected);
+}
+
+TEST_F(TestEngineConfigDescriptor, FailedSerializedKnobChoicesPreserveExistingKnobs)
+{
+    const auto config = getEngineConfigDescriptor();
+    const auto existing = createSerializedKnobSetting("existing", 1);
+    const auto first = createSerializedKnobSetting("first", 2);
+    const auto second = createSerializedKnobSetting("second", 3);
+    const hipdnnBackendFlatbufferData_t initial{existing.data(), existing.size()};
+    config->setAttribute(HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE,
+                         HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
+                         1,
+                         &initial);
+    const auto before = getKnobValues(*config);
+
+    const std::array<hipdnnBackendFlatbufferData_t, 2> nullEntry{
+        {{first.data(), first.size()}, {nullptr, 1}}};
+    ASSERT_THROW_HIPDNN_STATUS(config->setAttribute(HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE,
+                                                    HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
+                                                    2,
+                                                    nullEntry.data()),
+                               HIPDNN_STATUS_BAD_PARAM_NULL_POINTER);
+    EXPECT_EQ(getKnobValues(*config), before);
+
+    const std::array<hipdnnBackendFlatbufferData_t, 2> emptyEntry{
+        {{first.data(), first.size()}, {second.data(), 0}}};
+    ASSERT_THROW_HIPDNN_STATUS(config->setAttribute(HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE,
+                                                    HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
+                                                    2,
+                                                    emptyEntry.data()),
+                               HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(getKnobValues(*config), before);
+
+    const std::array<uint8_t, 8> invalidBytes{};
+    const std::array<hipdnnBackendFlatbufferData_t, 3> invalidEntry{
+        {{first.data(), first.size()},
+         {first.data(), first.size()},
+         {invalidBytes.data(), invalidBytes.size()}}};
+    ASSERT_THROW_HIPDNN_STATUS(config->setAttribute(HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE,
+                                                    HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
+                                                    3,
+                                                    invalidEntry.data()),
+                               HIPDNN_STATUS_BAD_PARAM);
+    EXPECT_EQ(getKnobValues(*config), before);
+
+    const std::array<hipdnnBackendFlatbufferData_t, 2> valid{
+        {{first.data(), first.size()}, {second.data(), second.size()}}};
+    config->setAttribute(HIPDNN_ATTR_KNOB_CHOICE_SERIALIZED_VALUE,
+                         HIPDNN_TYPE_FLATBUFFER_DATA_STRUCT_EXT,
+                         2,
+                         valid.data());
+    const std::vector<std::pair<std::string, int64_t>> expected{
+        {"existing", 1}, {"first", 2}, {"second", 3}};
+    EXPECT_EQ(getKnobValues(*config), expected);
+}
+
+TEST_F(TestEngineConfigDescriptor, DuplicateKnobChoicesStillAppend)
+{
+    namespace fb = hipdnn_flatbuffers_sdk::data_objects;
+    EXPECT_CALL(*getMockEngine(), getEngineId()).WillRepeatedly(Return(1));
+    setEngine();
+    const auto config = getEngineConfigDescriptor();
+    const auto knob = createFinalizedKnobSettingDescriptor("duplicate", 7);
+    const std::array<HipdnnBackendDescriptor*, 2> choices{knob.get(), knob.get()};
+    config->setAttribute(
+        HIPDNN_ATTR_ENGINECFG_KNOB_CHOICES, HIPDNN_TYPE_BACKEND_DESCRIPTOR, 2, choices.data());
+    const auto serialized = config->getSerializedEngineConfig();
+    const auto* result = fb::GetEngineConfig(serialized.ptr);
+    ASSERT_NE(result->knobs(), nullptr);
+    ASSERT_EQ(result->knobs()->size(), 2u);
+    EXPECT_EQ(result->knobs()->Get(0)->knob_id()->str(), "duplicate");
+    EXPECT_EQ(result->knobs()->Get(0)->value_as_IntValue()->value(), 7);
+    EXPECT_EQ(result->knobs()->Get(1)->knob_id()->str(), "duplicate");
+    EXPECT_EQ(result->knobs()->Get(1)->value_as_IntValue()->value(), 7);
 }
 
 TEST_F(TestEngineConfigDescriptor, SetKnobChoiceViaDescriptorSuccess)
