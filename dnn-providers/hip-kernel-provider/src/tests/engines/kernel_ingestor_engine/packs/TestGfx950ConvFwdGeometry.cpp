@@ -590,6 +590,47 @@ TEST(TestGfx950ConvFwdGeometry, AotInstanceLaunchRefusesWhatTheBinaryCannotCompu
         aotInstanceLaunch(tall, *tallGeometry, {256, 16, 4, 1, 8, 8, 8, false, 0, 0, true}));
 }
 
+// A patch kernel runs the width-folded problem, so its widths and async chunks are judged
+// on the folded C (identity_supports_problem's patch extents and async runs): a 4x4
+// stride-4 stem on C = 3 folds to C = 12, which 4-element chunks divide and 8-element
+// ones would read across filter rows of.
+TEST(TestGfx950ConvFwdGeometry, PatchInstanceLaunchJudgesTheFoldedProblem)
+{
+    const Problem stem{2, 3, 64, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1, 1};
+    const auto geometry = deriveGeometry(stem);
+    ASSERT_TRUE(geometry);
+    AotInstance base{64, 64, 2, 2, 4, 4, 4, false, 0, 0, false};
+    base.patch = true;
+    const auto launched = patchInstanceLaunch(stem, *geometry, base);
+    ASSERT_TRUE(launched);
+    EXPECT_EQ(launched->first.c, 12);
+    EXPECT_EQ(launched->first.wi, 8);
+    EXPECT_EQ(launched->first.x, 1);
+    const auto launches = [&](const AotInstance& instance) {
+        return patchInstanceLaunch(stem, *geometry, instance).has_value();
+    };
+    auto changed = base;
+    changed.vectorA = 8;
+    EXPECT_FALSE(launches(changed)); // 8 does not divide the folded C = 12.
+    changed = base;
+    changed.asyncDma = true;
+    changed.asyncChunkA = changed.asyncChunkB = 4;
+    EXPECT_TRUE(launches(changed));
+    changed.asyncChunkA = 8;
+    EXPECT_FALSE(launches(changed)); // An A chunk would straddle a filter row.
+    changed.asyncChunkA = 4;
+    changed.asyncChunkB = 8;
+    EXPECT_FALSE(launches(changed)); // So would a B chunk.
+    changed.asyncChunkA = changed.asyncChunkB = 0;
+    EXPECT_FALSE(launches(changed)); // An async binary must record its chunks.
+    // Not a patch embedding once padded: nothing to fold onto a one-column filter.
+    auto padded = stem;
+    padded.padH = padded.padW = 1;
+    const auto paddedGeometry = deriveGeometry(padded);
+    ASSERT_TRUE(paddedGeometry);
+    EXPECT_FALSE(patchInstanceLaunch(padded, *paddedGeometry, base));
+}
+
 TEST(TestGfx950ConvFwdGeometry, DirectStdGridTilesOutputColumnsChannelsAndImages)
 {
     // ceil(Wo / block_w) x ceil(G / (64 * block_waves)) x N, 64 * block_waves threads.

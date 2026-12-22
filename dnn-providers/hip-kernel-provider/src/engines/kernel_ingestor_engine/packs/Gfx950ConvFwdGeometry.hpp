@@ -10,6 +10,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
@@ -466,6 +467,37 @@ inline std::optional<LaunchGeometry>
     }
     return launchGeometry(
         problem, geometry, instance.tileM, instance.tileN, instance.warpM, instance.warpN, 64);
+}
+
+/// The launch of a patch @p instance (AotInstance::patch) on @p problem: the width-folded
+/// problem it runs (patchFoldedProblem) and its grid, or std::nullopt when the binary
+/// cannot compute it. Mirrors the patch rules of rocKE's identity_supports_problem: A
+/// loads along C, B along Y * C and D stores along K, and an async chunk divides the
+/// folded C, the contiguous run of both async loaders (it would otherwise read across
+/// filter rows).
+inline std::optional<std::pair<Problem, LaunchGeometry>> patchInstanceLaunch(
+    const Problem& problem, const Geometry& geometry, const AotInstance& instance)
+{
+    const auto folded = patchFoldedProblem(problem);
+    if(!folded || instance.vectorA <= 0 || instance.vectorB <= 0 || instance.vectorC <= 0
+       || folded->c % instance.vectorA != 0 || (folded->y * folded->c) % instance.vectorB != 0
+       || folded->k % instance.vectorC != 0)
+    {
+        return std::nullopt;
+    }
+    if(instance.asyncDma
+       && (instance.asyncChunkA <= 0 || instance.asyncChunkB <= 0
+           || folded->c % instance.asyncChunkA != 0 || folded->c % instance.asyncChunkB != 0))
+    {
+        return std::nullopt;
+    }
+    const auto launch = launchGeometry(
+        *folded, geometry, instance.tileM, instance.tileN, instance.warpM, instance.warpN, 64);
+    if(!launch)
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(*folded, *launch);
 }
 
 /// Deterministic order among the AOT instances that serve one problem, used only when

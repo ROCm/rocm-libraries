@@ -1602,23 +1602,16 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     if(gemm.patch)
     {
         // A patch kernel runs the width-folded problem; A runs along C, B along Y * C.
-        const auto folded = conv::patchFoldedProblem(matched.problem);
-        if(!folded || gemm.vectorA <= 0 || gemm.vectorB <= 0 || gemm.vectorC <= 0
-           || folded->c % gemm.vectorA != 0 || (folded->y * folded->c) % gemm.vectorB != 0
-           || folded->k % gemm.vectorC != 0)
-        {
-            return std::nullopt;
-        }
-        const auto patchLaunch = conv::launchGeometry(
-            *folded, matched.geometry, gemm.tileM, gemm.tileN, gemm.warpM, gemm.warpN, 64);
-        const auto patchArgs
-            = patchLaunch ? conv::implicitGemmKernargs(*folded, matched.geometry, *patchLaunch)
-                          : std::nullopt;
+        const auto patchLaunch = conv::patchInstanceLaunch(matched.problem, matched.geometry, gemm);
+        const auto patchArgs = patchLaunch ? conv::implicitGemmKernargs(patchLaunch->first,
+                                                                        matched.geometry,
+                                                                        patchLaunch->second)
+                                           : std::nullopt;
         if(!patchArgs)
         {
             return std::nullopt;
         }
-        return ConvLaunch{*patchLaunch, *patchArgs};
+        return ConvLaunch{patchLaunch->second, *patchArgs};
     }
     const auto launch = conv::aotInstanceLaunch(matched.problem, matched.geometry, gemm);
     const auto kernargs
