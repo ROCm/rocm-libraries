@@ -949,7 +949,8 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # listed arch the product pack ships it for: the shape of the gfx950 attention entries
     # above -- routed into the arch's shard, GTEST_FILTER and ENVIRONMENT kept out of the
     # categorization-only argument list.
-    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
+    foreach(_arch IN ITEMS gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036
+                           gfx1100 gfx1151 gfx1201)
         set(_hkp_conv_fwd_fma_igemm FALSE)
         if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             hkp_product_ships_engine_for_arch(_hkp_conv_fwd_fma_igemm
@@ -993,7 +994,8 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # sweeps (ConvolutionFwdPointwise/Default and /Variant2), one entry per listed arch the
     # product pack ships it for, in the shape of the hipkernel:ConvFwdFmaIgemm entry
     # above.
-    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
+    foreach(_arch IN ITEMS gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036
+                           gfx1100 gfx1151 gfx1201)
         set(_hkp_conv_fwd_bias_act_fma_igemm FALSE)
         if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             hkp_product_ships_engine_for_arch(_hkp_conv_fwd_bias_act_fma_igemm
@@ -1037,7 +1039,8 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # (ConvolutionFwdPointwise/Variant4, /Variant5 and /Variant6, quick and standard tiers), one
     # entry per listed arch the product pack ships it for, in the shape of the
     # hipkernel:ConvFwdFmaIgemm entry above.
-    foreach(_arch IN ITEMS gfx1100 gfx1151 gfx1201)
+    foreach(_arch IN ITEMS gfx1030 gfx1031 gfx1032 gfx1033 gfx1034 gfx1035 gfx1036
+                           gfx1100 gfx1151 gfx1201)
         set(_hkp_conv_fwd_residual_fma_igemm FALSE)
         if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             hkp_product_ships_engine_for_arch(_hkp_conv_fwd_residual_fma_igemm

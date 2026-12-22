@@ -389,8 +389,14 @@ static void test_gfx942_4warp_launch_grid(void)
 
 static void test_tiled_attention_arch(void)
 {
-    static const char* const rejected[]
-        = {"gfx11-generic", "gfx1151", "gfx12-generic", "gfx1201", "gfx1250", "gfx90a"};
+    static const char* const rejected[] = {"gfx10-3-generic",
+                                           "gfx1031",
+                                           "gfx11-generic",
+                                           "gfx1151",
+                                           "gfx12-generic",
+                                           "gfx1201",
+                                           "gfx1250",
+                                           "gfx90a"};
     char reason[512];
     char want[512];
 
@@ -410,7 +416,9 @@ static void test_tiled_attention_arch(void)
         CHECK_EQ_STR(reason, want);
     }
     static const char* const k_unknown
-        = "\"unknown gfx target 'gfx9999'; known: ['gfx11-generic', 'gfx1100', 'gfx1101', "
+        = "\"unknown gfx target 'gfx9999'; known: ['gfx10-3-generic', 'gfx1030', 'gfx1031', "
+          "'gfx1032', 'gfx1033', 'gfx1034', 'gfx1035', 'gfx1036', "
+          "'gfx11-generic', 'gfx1100', 'gfx1101', "
           "'gfx1102', 'gfx1103', 'gfx1150', 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1154', "
           "'gfx12-generic', 'gfx1200', 'gfx1201', 'gfx1250', 'gfx908', 'gfx90a', 'gfx942', "
           "'gfx950']. Add a row to arch_specs.json.\"";

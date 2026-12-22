@@ -31,7 +31,7 @@ channels-first layout and a fused bias, activation and residual.
 WHAT DISPATCH DECIDES
 ---------------------
 Whether the family runs a request, and the tile. The capability declares the
-architectures (the wave32 gfx11 and gfx12 targets), element types and layouts;
+architectures (the wave32 gfx103x, gfx11 and gfx12 targets), element types and layouts;
 the kernel's own predicate (:func:`supports_conv_fwd_fma_igemm`) decides the
 fused-tail flags; :func:`_refusal` holds the limits that depend on the shape.
 A result carries the launch grid, block and signature;
@@ -95,8 +95,8 @@ CONV_FWD_FMA_IGEMM_ABI_VERSION = "hipkg-conv-fwd-fma-igemm/v1"
 FITTED_TILE_ALGORITHM = "fma_igemm"
 PINNED_TILE_ALGORITHM = "fma_igemm_pinned_tile"
 
-# The generic targets cover every wave32 gfx11 and gfx12 processor.
-_ARCHES = ("gfx11-generic", "gfx12-generic")
+# The generic targets cover the supported wave32 processors.
+_ARCHES = ("gfx10-3-generic", "gfx11-generic", "gfx12-generic")
 _DTYPES = ("fp32", "fp16", "bf16")
 # "NHWC" stands for channels last (N[D]HWC input, K[Z]YXC filter) and "NCHW"
 # for channels first (NC[D]HW, KC[Z]YX), at every rank.
