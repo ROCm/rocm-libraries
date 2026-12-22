@@ -18,7 +18,7 @@ where the two disagree the LLVM 24 section is the record.
   objects were exported at the commit that added the knob, its selection seam, tests and
   docs. The commits between that export and the flip touch tests and the native engine
   only; the Python builders are unchanged. The harness and the raw per-attempt data are
-  not in the repository; they are attached to AICK-2732.
+  not in the repository.
 - Step 0 (the existing mask options `use_transposed_mask_once`, `use_transposed_invariant_hoist`
   and `use_transposed_mask_limit`, enumerated per representative shape): the only
   combination that was legal, off in the default and cheaper in static KV-loop VALU
@@ -173,15 +173,18 @@ compiler: AMD clang 24.0.0git, amd-staging snapshot, comgr libamd_comgr.so (LLVM
   and VGPR spill); SGPR lanes spilled into VGPR lanes no longer disqualify a body there.
   The D128 sinks bodies stay off at LLVM 24 under either wording of the rule (the occupancy
   gate and the bf16 timing decide), so only the pre-registered text above differs.
-- Per-arm timings (milliseconds, arm A to arm B, as the harness reports them) for the
-  adopted cells' highest-weight shapes, to read the ratios against: bf16 D64 block 16
-  q8192 1.2536 to 1.2049, fp16 D64 block 32 q8192 2.2321 to 2.1444, fp16 D128 group 4
-  q8192 2.5025 to 2.4190, fp16 D128 group 1 q8192 3.5672 to 3.5008, fp16 D256 group 1
-  wide q8192 7.0437 to 6.7643, fp16 D256 group 1 narrow q4096 0.3459 to 0.3321. The
-  knob-off arm's spread over attempts is 0.1 to 3.5 percent on these shapes.
+- Ratios t_off / t_on of the adopted cells' highest-weight shapes: bf16 D64 block 16
+  q8192 1.040, fp16 D64 block 32 q8192 1.041, fp16 D128 group 4 q8192 1.035, fp16 D128
+  group 1 q8192 1.019, fp16 D256 group 1 wide q8192 1.041, fp16 D256 group 1 narrow
+  q4096 1.042. The knob-off arm's spread over attempts is 0.1 to 3.5 percent on these
+  shapes. Absolute per-arm times stay with the raw samples, not in this record.
 
 ## Not covered
 
+- Pure-decode batches (`max_seqlen_q == 1`): every shape timed here is a prefill shape,
+  and a decode problem resolves the same bodies (the windowed fp16 D256 group 1 body
+  among them) with one valid row per q-block, where the per-tile branch cost against
+  the saved mask work was not measured. The knob is off for them in both engines.
 - Waves-per-EU pins other than the measured value, an explicit hipcc backend, and the
   feature variants (ALiBi, softcap, QQ bias, additive bias, FP8 K/V, LSE output, a
   non-default mask, 64-bit KV addressing) were not timed and stay off.
