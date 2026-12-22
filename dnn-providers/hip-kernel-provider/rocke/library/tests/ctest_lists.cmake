@@ -177,6 +177,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_wgrad_group_merge_gate.py"
     "test_conv_wgrad_identity_split_k.py"
     "test_conv_wgrad_aot_zero_dw.py"
+    "test_conv_wgrad_aot_ws_store.py"
     "test_conv_wgrad_grid_reason.py"
     "test_direct_depthwise_col_validate.py"
     "test_direct_wgrad_small_k.py"

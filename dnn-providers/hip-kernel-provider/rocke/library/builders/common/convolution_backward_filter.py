@@ -1585,6 +1585,11 @@ class Gfx950ConvWgradPlan:
     #: result) -- the caller zeroes the whole ``ws`` region, not ``dW``,
     #: which Stage 2 writes whole.
     zero_ws: bool = False
+    #: A ws-store two-stage plan (``two_stage ==`` :data:`TWO_STAGE_WS_STORE`):
+    #: the workspace slabs per group its Stage 1 writes whole (``split_k``);
+    #: 0 otherwise. A fused NCHW tail folds exactly these. Not serialized
+    #: (the C++ ``Plan::wsStoreSlabs``).
+    ws_store_slabs: int = 0
     #: The resolved split-K degree (a runtime value, never baked into an
     #: instance's binary identity, so it rides on the plan/step rather than
     #: the spec -- see :func:`gfx950_conv_wgrad_aot_split_k`). 1 everywhere a
@@ -1813,6 +1818,11 @@ def _implicit_two_stage_plan(
     if split_k <= 1:
         return None, "two-stage wgrad needs split_k > 1 after resolution"
     ws_replicas = _wgrad.wgrad_ws_replicas(spec.ws_replicas)
+    ws_store = spec.two_stage == TWO_STAGE_WS_STORE
+    if ws_store and split_k > ws_replicas:
+        # The resolver clamps a ws-store degree to its slabs
+        # (wgrad_ws_store_split_k); two slices on one slab would race.
+        return None, "a ws-store launch needs split_k <= ws_replicas"
     ws_bytes = wgrad_workspace_nbytes(p, ws_replicas)
     s1_values = _two_stage_launch_values(
         args, problem.tensor_bytes(dw_bytes=2), ws_bytes=ws_bytes, split_k=split_k
@@ -1837,7 +1847,11 @@ def _implicit_two_stage_plan(
             steps=(s1_step, s2_step),
             workspaces=((BUFFER_WS, 0, ws_bytes),),
             zero_dw=False,
-            zero_ws=True,
+            # A ws-store launch at exactly its R slabs writes every slab whole
+            # and Stage 2 folds exactly those: no zero fill. Fewer slices
+            # leave slabs Stage 2 would read stale (C++ implicitTwoStagePlan).
+            zero_ws=not (ws_store and split_k == ws_replicas),
+            ws_store_slabs=split_k if ws_store else 0,
             split_k=split_k,
         ),
         "ok",
@@ -2100,6 +2114,16 @@ def gfx950_conv_wgrad_aot_plan(
     try:
         if spec.is_direct:
             return _direct_plan(spec, problem)
+        if (
+            spec.two_stage == TWO_STAGE_WS_STORE
+            and spec.dtype == "bf16"
+            and problem.sH == 1
+            and problem.sW == 1
+        ):
+            # The bf16 ws-store twins are the stride-2 dense wgrad cells: on a
+            # unit-stride problem they only add candidates the tuner can
+            # mis-pick (the C++ instancePlan refuses them the same way).
+            return None, "bf16 ws-store instances serve strided problems only"
         plan, why = _implicit_plan(
             spec, problem, allow_16bit_atomic_split_k=allow_16bit_atomic_split_k
         )
