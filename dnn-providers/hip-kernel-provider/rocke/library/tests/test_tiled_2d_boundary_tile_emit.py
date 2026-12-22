@@ -278,7 +278,7 @@ class _Dataflow:
             return name  # a leaf: argument, loop variable or carry
         op, pos, attrs, operands = self.defs[name]
         text = f"{op}/{pos}{attrs}(" + ",".join(self.hash(o) for o in operands) + ")"
-        self.memo[name] = hashlib.sha1(text.encode()).hexdigest()
+        self.memo[name] = hashlib.sha256(text.encode()).hexdigest()
         return self.memo[name]
 
 
