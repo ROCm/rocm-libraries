@@ -21,7 +21,7 @@ from geko.config_generator.load_input_config import (
     get_gemm_problem,
     validate_input_config,
 )
-from geko.config_generator.mi_designer import MIDesign
+from geko.config_generator.mi_designer import MFMA, MIDesign
 from geko.config_generator.shared_utils import ForkParameter
 
 
@@ -471,27 +471,31 @@ def _gfx1250_bbs_tn_designer(tmp_path: Path, size: tuple, mi_filter: int = 2) ->
 
 
 @pytest.mark.cg_components
-@pytest.mark.parametrize("size", [(2560, 32, 1, 16), (2560, 32, 1, 64)])
-def test_level2_keeps_lsu1_when_small_k(tmp_path: Path, size: tuple) -> None:
-    """Small K: LSU=4 candidates (K < MI_K * LSU) must not prune every LSU=1 MI.
-
-    Their inflated granularity used to be the level-2 reference, which left a
-    single LSU=4 MI and made sampling hit MaxIterationsReached.
-    """
+@pytest.mark.parametrize(("k", "keep_unsplit"), [(64, True), (128, False)])
+def test_level2_uses_only_splits_with_enough_k_as_reference(tmp_path: Path, k: int, keep_unsplit: bool) -> None:
+    size = (64, 64, 1, k)
     d = _gfx1250_bbs_tn_designer(tmp_path, size)
-    cands, _ = d._find_mi_for_size(d._valid_mfmas, d._smallest_M, d._smallest_N, size)
+    d.config.update(CUs=8, StreamK=False)
+    unsplit = MFMA.from_list([16, 16, 32, 1, 1, 2, 2, 2, 2])
+    better_fill = MFMA.from_list([16, 16, 32, 1, 1, 2, 2, 1, 1])
 
-    lsus = {c.LSU for c in cands}
-    assert 1 in lsus, f"LSU=1 MIs pruned for {size}: LSUs kept = {sorted(lsus)}"
-    assert len(cands) > 1
+    kept, _ = d._find_mi_for_size([unsplit, better_fill], 16, 16, size, wavefront_size=32)
+
+    assert any(c.mfma == unsplit and c.LSU == 1 for c in kept) == keep_unsplit
 
 
 @pytest.mark.cg_components
-def test_level2_large_k_unchanged(tmp_path: Path) -> None:
-    """K large enough for every LSU: the useful reference equals the global one (LSU=1 only survives)."""
-    size = (4096, 64, 1, 512)
+def test_level2_relaxes_low_cu_fill_only_for_local_split(tmp_path: Path) -> None:
+    size = (64, 64, 1, 128)
     d = _gfx1250_bbs_tn_designer(tmp_path, size)
-    cands, _ = d._find_mi_for_size(d._valid_mfmas, d._smallest_M, d._smallest_N, size)
+    d.config.update(CUs=4, StreamK=False)
+    full_round = MFMA.from_list([16, 16, 32, 1, 1, 1, 1, 2, 2])
+    local_split = MFMA.from_list([16, 16, 32, 1, 1, 4, 4, 1, 1])
+    poorly_filled = MFMA.from_list([16, 16, 32, 1, 1, 2, 2, 2, 2])
+    candidates = [full_round, local_split, poorly_filled]
 
-    assert cands
-    assert {c.LSU for c in cands} == {1}
+    kept, _ = d._find_mi_for_size(candidates, 16, 16, size, wavefront_size=32)
+
+    split = next(c for c in kept if c.mfma == local_split and c.LSU == 4)
+    assert split.TilesPerCU == 0.25
+    assert all(c.mfma != poorly_filled for c in kept)

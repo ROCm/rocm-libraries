@@ -40,6 +40,16 @@ def test_calculate_granularities_and_mfma_parameters() -> None:
     assert params.MT0 > 0 and params.MT1 > 0
 
 
+def test_local_split_preserves_physical_workgroup_count() -> None:
+    tile_and_problem = (64, 64, 128, 128, 3, 64)
+    unsplit = mid.MIDesign.calculate_granularities(*tile_and_problem, LSU=1, GSU=2, wave=(1, 1))
+    local_split = mid.MIDesign.calculate_granularities(*tile_and_problem, LSU=4, GSU=2, wave=(1, 1))
+
+    assert local_split.TotalTiles == unsplit.TotalTiles == 24
+    assert local_split.TilesPerCU == unsplit.TilesPerCU == 24 / 64
+    assert local_split.waveGranularity > unsplit.waveGranularity
+
+
 def test_generate_all_mfmas_uses_override(tmp_path: Path) -> None:
     cfg = _config()
     cfg["MFMA"] = [16, 16, 16, 1]
@@ -104,7 +114,7 @@ def test_find_mi_for_size_refine_filter_level2(monkeypatch, tmp_path: Path) -> N
     def _calc_gran(
         MT0, MT1, M, N, batch_count, CUs, LSU, GSU, wave
     ):
-        total_tiles = max(1, (M // max(MT0, 1)) * (N // max(MT1, 1)) * batch_count * GSU * LSU)
+        total_tiles = max(1, (M // max(MT0, 1)) * (N // max(MT1, 1)) * batch_count * GSU)
         tiles_per_cu = total_tiles / CUs
         gran = 1.0 if (MT0, MT1) == (64, 64) else 0.35
         return mid.GranularityMetrics(
