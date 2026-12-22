@@ -192,7 +192,7 @@ def test_the_cpp_decoders_serve_the_packaged_archs():
         )
     )
     match = re.search(
-        r"std::array<std::string_view, \d+> ARCHES\{([^}]*)\}", geometry.read_text()
+        r"std::array<std::string_view,\s*\d+>\s*ARCHES\{([^}]*)\}", geometry.read_text()
     )
     assert match, "no ARCHES array in ConvNchwNativeGeometry.hpp"
     names = re.findall(r"conv_aot::(\w+)\.arch", match.group(1))

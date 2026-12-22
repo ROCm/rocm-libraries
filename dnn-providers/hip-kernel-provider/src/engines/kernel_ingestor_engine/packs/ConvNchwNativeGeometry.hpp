@@ -42,7 +42,12 @@ constexpr int64_t WAVE_SIZE = 64;
 /// The archs whose conv AOT engines serve native-NCHW instances (ARCHES in
 /// convolution_nchw_native.py, in the same order; test_convolution_nchw_native_packaging.py
 /// pins the two lists together).
+// Keep this declaration on one line, in this form: test_the_cpp_decoders_serve_the_packaged_archs
+// (rocKE's test_convolution_nchw_native_packaging.py and IngestorGenerator's
+// test_make_conv_nchw_native_kdp.py) parses it.
+// clang-format off
 constexpr std::array<std::string_view, 2> ARCHES{conv_aot::GFX950.arch, conv_aot::GFX942.arch};
+// clang-format on
 
 /// Whether the conv AOT engine of @p arch serves native-NCHW instances; the label's own
 /// arch must still be @p arch.
