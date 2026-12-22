@@ -91,17 +91,29 @@ const vector<gels_params_B> large_matrix_sizeB_range = {
     {1000, 'N'},
 };
 
-// for weekly_lapack tests
+// for weekly tests
 // each A_range tuple is a {M, N, lda, ldb, singular};
 // each B_range tuple is a {nrhs, trans};
+//
+// note when singular == 1, the test will be run with both singular = 1
+// and singular = 0. The cases where singular = 0 are therefore redundant
 const vector<gels_params_A> large_batch_sizeA_range = {
-    {19, 5, 19, 19, 0},
-    {5, 19, 5, 19, 0},
     {19, 5, 19, 19, 1},
     {5, 19, 5, 19, 1},
 
 };
 const vector<gels_params_B> large_batch_sizeB_range = {
+    {9, 'N'},
+    {9, 'T'},
+    {9, 'C'},
+};
+
+const vector<gels_params_A> medium_batch_sizeA_range = {
+    {129, 259, 129, 259, 1},
+    {259, 129, 259, 129, 1},
+
+};
+const vector<gels_params_B> medium_batch_sizeB_range = {
     {9, 'N'},
     {9, 'T'},
     {9, 'C'},
@@ -185,22 +197,31 @@ protected:
     }
 };
 
-int constexpr BCOUNT = 64 * 1024 + 1;
-int constexpr BCOUNT_SMALL = 3;
+int constexpr BATCH_COUNT_LARGE = (64 * 1024 + 1);
 
-class GELS : public GELS_BASE<BCOUNT_SMALL>
+class GELS : public GELS_BASE<>
 {
 };
 
-class GELS_OUTOFPLACE : public GELS_OUTOFPLACE_BASE<BCOUNT_SMALL>
+class GELS_OUTOFPLACE : public GELS_OUTOFPLACE_BASE<>
 {
 };
 
-class GELS_LARGE_BATCH : public GELS_BASE<BCOUNT>
+class GELS_LARGE_BATCH : public GELS_BASE<BATCH_COUNT_LARGE>
 {
 };
 
-class GELS_LARGE_BATCH_OUTOFPLACE : public GELS_OUTOFPLACE_BASE<BCOUNT>
+class GELS_LARGE_BATCH_OUTOFPLACE : public GELS_OUTOFPLACE_BASE<BATCH_COUNT_LARGE>
+{
+};
+
+int constexpr BATCH_COUNT_MEDIUM = (8 * 1024 + 1);
+
+class GELS_MEDIUM_BATCH : public GELS_BASE<BATCH_COUNT_MEDIUM>
+{
+};
+
+class GELS_MEDIUM_BATCH_OUTOFPLACE : public GELS_OUTOFPLACE_BASE<BATCH_COUNT_MEDIUM>
 {
 };
 
@@ -352,9 +373,14 @@ INSTANTIATE_TEST_SUITE_P(checkin_lapack,
                          GELS_OUTOFPLACE,
                          Combine(ValuesIn(matrix_sizeA_range), ValuesIn(matrix_sizeB_range)));
 
-// weekly_lapack
+// weekly tests
 
-INSTANTIATE_TEST_SUITE_P(weekly_lapack,
+INSTANTIATE_TEST_SUITE_P(weekly_large_batch,
                          GELS_LARGE_BATCH,
                          Combine(ValuesIn(large_batch_sizeA_range),
                                  ValuesIn(large_batch_sizeB_range)));
+
+INSTANTIATE_TEST_SUITE_P(weekly_medium_batch,
+                         GELS_MEDIUM_BATCH,
+                         Combine(ValuesIn(medium_batch_sizeA_range),
+                                 ValuesIn(medium_batch_sizeB_range)));
