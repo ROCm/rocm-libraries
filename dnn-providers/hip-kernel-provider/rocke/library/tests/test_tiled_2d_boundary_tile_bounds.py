@@ -237,9 +237,9 @@ def test_window_kernarg_never_wraps_the_lower_bound(right):
 
     A window of INT32_MIN made ``diag - window + 1`` wrap negative, ``lo`` collapse
     to 0, and every tile below ``hi`` skip a mask that drops all of them. The range
-    must stay exact for negative windows too: with an upper-unbounded or
-    right-banded body a window of ``-w`` still shows the keys beyond ``diag + w``,
-    so clamping the window to 0 instead of to the prefix bound is wrong there.
+    must stay exact for negative windows too: an upper-unbounded body (``right < 0``,
+    gfx950) with a window of ``-w`` still shows the keys beyond ``diag + w``, so
+    clamping the window to 0 instead of to the prefix bound is wrong there.
     """
     wrapped_boundary = negative_interior = 0
     for q_len, seq_len, tile, block_q, top_left in itertools.product(
@@ -285,6 +285,7 @@ def test_window_kernarg_never_wraps_the_lower_bound(right):
                 if window == _INT32_MIN and n_tiles:
                     wrapped_boundary += int((~want).sum())
     # Both halves are exercised: the wrapped case has tiles to get wrong, and the
-    # unbounded-above bodies keep interior tiles under a negative window.
+    # unbounded-above bodies keep interior tiles under a negative window (a banded
+    # body has none: its first row's last key is within the band of the diagonal).
     assert wrapped_boundary > 0
-    assert (negative_interior > 0) == (right != 0)
+    assert (negative_interior > 0) == (right < 0)
