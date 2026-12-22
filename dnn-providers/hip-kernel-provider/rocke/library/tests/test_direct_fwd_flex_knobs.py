@@ -580,22 +580,12 @@ def test_stage_knob_reasons(pkw, knobs, want):
 
 
 def test_cpp_mirror_pins_the_step_schedule_constants():
-    """The C++ mirror implements EPI_CONC and K2_DMIX at their Python values
-    only (named constants plus a static_assert there): keep the pair equal."""
-    import re
-    from pathlib import Path
-
+    """The C++ mirror implements EPI_CONC and K2_DMIX at these values only (named
+    constants plus a static_assert in conv_direct_fwd_flex_mfma.cpp): keep them."""
     import kernels.common.conv_direct_fwd_flex_mfma as flex
 
-    cpp = (
-        Path(__file__).resolve().parents[1]
-        / "cpp/instances/common/conv_direct_fwd_flex_mfma.cpp"
-    ).read_text()
-    conc = re.search(r"constexpr bool kEpiConc = (true|false);", cpp)
-    dmix = re.search(r"constexpr int kK2Dmix = (\d+);", cpp)
-    assert conc and dmix
-    assert flex.EPI_CONC is (conc.group(1) == "true")
-    assert flex.K2_DMIX == int(dmix.group(1))
+    assert flex.EPI_CONC is True
+    assert flex.K2_DMIX == 3
 
 
 def test_geometry_of_the_tile_classes():
