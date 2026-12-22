@@ -199,15 +199,15 @@ would be optimal based on the convolution configuration parameters.
 Limitations of immediate mode
 -----------------------------------------------------------------------------------------------
 
-System FindDb has only been populated for these architectures:
+System FindDb files are shipped for supported architectures (including ``gfx900``, ``gfx906``,
+``gfx908``, ``gfx90a``, ``gfx942``, ``gfx950``, ``gfx1030``, ``gfx1100``, ``gfx1101``, ``gfx1102``,
+``gfx1150``, ``gfx1151``, ``gfx1200``, ``gfx1201``, and ``gfx1250``); the exact set installed
+depends on your distribution or build configuration (``MIOPEN_INSTALL_GPU_DATABASES``).
 
-* gfx906 with 64 CUs
-* gfx906 with 60 CUs
-* gfx900 with 64 CUs
-* gfx900 with 56 CUs
-
-If your architecture isn't listed, you must run the find API on your system (once per application)
-to take advantage of immediate mode's more efficient behavior.
+A shipped System FindDb does not guarantee a stored entry for every convolution configuration. If
+your architecture has no shipped System FindDb, or if a specific configuration misses in FindDb,
+immediate mode uses its fallback path unless you run the find API on your system (once per
+application) to populate User FindDb.
 
 .. _find_modes:
 
@@ -222,12 +222,12 @@ modes by using the ``MIOPEN_FIND_MODE`` environment variable with one of these v
 * ``FAST``/``2`` (fast find): Checks :doc:`FindDb <../conceptual/finddb>` for an entry. If there's a FindDb
   hit, it uses that entry. If there's a miss, it uses the immediate mode fallback. This mode offers fast start-up times
   at the cost of GPU performance.
-* ``HYBRID``/``3`` or unset ``MIOPEN_FIND_MODE`` (hybrid find): Checks
+* ``HYBRID``/``3`` (hybrid find): Checks
   :doc:`FindDb <../conceptual/finddb>` for an entry. If there's a FindDb hit, it uses that entry. If there's a
   miss, it uses the existing find machinery. This mode offers slower start-up times than fast find without the GPU
   performance drop.
 * ``4``: This value is reserved and should not be used.
-* ``DYNAMIC_HYBRID``/``5`` (dynamic hybrid find): Checks :doc:`FindDb <../conceptual/finddb>` for an
+* ``DYNAMIC_HYBRID``/``5`` or unset ``MIOPEN_FIND_MODE`` (dynamic hybrid find, default): Checks :doc:`FindDb <../conceptual/finddb>` for an
   entry. If there's a FindDb hit, it uses that entry. If there's a miss, it uses the existing find machinery,
   skipping non-dynamic kernels. It offers faster start-up times than hybrid find, but GPU performance
   might decrease.
