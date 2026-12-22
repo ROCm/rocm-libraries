@@ -225,6 +225,42 @@ TEST_F(TestHeuristicPluginResourceManager, SetHeuristicPluginPathsSucceeds)
         paths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
 }
 
+TEST_F(TestHeuristicPluginResourceManager, SetPluginPathsWhileManagerOutlivesHandleNamesLiveObjects)
+{
+    const std::vector<std::filesystem::path> noPaths;
+    HeuristicPluginResourceManager::setHeuristicPluginPaths(noPaths,
+                                                            HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+
+    // Stands in for an engine heuristic descriptor that keeps its manager after the handle
+    // that created it is gone.
+    auto rm = HeuristicPluginResourceManager::create();
+    ASSERT_NE(rm, nullptr);
+
+    const std::vector<std::filesystem::path> otherPaths
+        = {std::filesystem::temp_directory_path() / "rocm_36840_plugins"};
+    try
+    {
+        HeuristicPluginResourceManager::setHeuristicPluginPaths(otherPaths,
+                                                                HIPDNN_PLUGIN_LOADING_ABSOLUTE);
+        FAIL() << "Expected setting paths to fail while plugins are loaded";
+    }
+    catch(const HipdnnException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_STATUS_NOT_SUPPORTED);
+        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("live object"));
+        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("execution plan"));
+        EXPECT_THAT(e.getMessage(), ::testing::HasSubstr("engine heuristic descriptor"));
+    }
+    EXPECT_EQ(HeuristicPluginResourceManager::getHeuristicPluginPaths(),
+              std::set<std::filesystem::path>{});
+
+    rm.reset();
+    EXPECT_NO_THROW(HeuristicPluginResourceManager::setHeuristicPluginPaths(
+        otherPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
+    EXPECT_NO_THROW(HeuristicPluginResourceManager::setHeuristicPluginPaths(
+        noPaths, HIPDNN_PLUGIN_LOADING_ABSOLUTE));
+}
+
 TEST_F(TestHeuristicPluginResourceManager, GetHeuristicPluginPathsReturnsConfiguredPaths)
 {
     const std::vector<std::filesystem::path> paths
