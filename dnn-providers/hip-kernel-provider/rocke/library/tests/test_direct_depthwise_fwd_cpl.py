@@ -381,12 +381,12 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
 
     def test_indices_below_the_reserved_block_resolve_and_the_block_is_refused(self):
         """Every index from the small-K wgrad block to the dot2 block and of the
-        pp_sched block resolves; every unassigned index (467..496, 506..526) is
-        a ValueError, never the "unknown config" exit that ends the family.
+        pp_sched and tiled wgrad knob blocks (497..526) resolves; every
+        unassigned index (467..496) is a ValueError, never the "unknown config" exit that ends the family.
         """
         emit = self._emitter()
         live = list(range(emit._WGRAD_SK_CFG_BASE, emit._RESERVED_END_CFG_BASE))
-        live += list(range(emit._WGRAD_PPS_CFG_BASE, emit._WGRAD_PPS_END))
+        live += list(range(emit._WGRAD_PPS_CFG_BASE, emit._FLEX_HELPER_CFG_BASE))
         for idx in live:
             with self.subTest(idx=idx):
                 kind, _spec, _arch = emit._spec(idx)
@@ -396,7 +396,7 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
             for idx in range(emit._RESERVED_END_CFG_BASE, emit._FLEX_HELPER_CFG_BASE)
             if idx not in live
         ]
-        self.assertEqual(len(unassigned), 30 + 21)
+        self.assertEqual(len(unassigned), 30)
         for idx in unassigned:
             with self.subTest(idx=idx):
                 with self.assertRaisesRegex(ValueError, "reserved"):
@@ -418,7 +418,7 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
             ("SPATIAL_DOT2_CFG_BASE", emit._SPATIAL_DOT2_CFG_BASE),
             ("DW_ADIR_CFG_BASE", emit._DW_ADIR_CFG_BASE),
             ("WGRAD_PPS_CFG_BASE", emit._WGRAD_PPS_CFG_BASE),
-            ("WGRAD_PPS_END", emit._WGRAD_PPS_END),
+            ("WGRAD_KNOB_CFG_BASE", emit._WGRAD_KNOB_CFG_BASE),
             ("FLEX_HELPER_CFG_BASE", emit._FLEX_HELPER_CFG_BASE),
         ):
             m = re.search(rf"#define {name} (\d+)", src)

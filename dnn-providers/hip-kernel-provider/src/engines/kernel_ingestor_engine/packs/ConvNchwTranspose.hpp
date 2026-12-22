@@ -1008,8 +1008,26 @@ inline const std::vector<KernelArgument>& tailSignature()
     return s_signature;
 }
 
-/// The prepared ConvNchwTail launch of planTail(@p staging, @p source), when @p engine
-/// ships ConvNchwTail in @p archive and planTail takes the output; nullopt otherwise.
+/// The ConvNchwTail kernel @p engine ships in @p archive and its launch planTail(@p staging,
+/// @p source), when both exist; nullopt otherwise. The one check prepareTail runs, for a
+/// caller that must know before preparing whether the tail will run (a plan that drops a
+/// zero fill because the tail folds only the slabs it wrote).
+inline std::optional<std::pair<KernelDefinition, TailPlan>> findTail(std::string_view engine,
+                                                                     const std::string& archive,
+                                                                     const Staging& staging,
+                                                                     const TailSource& source)
+{
+    auto kernel = tailRegistry().find(BundleKey{std::string(engine), archive});
+    auto plan = kernel ? planTail(staging, source) : std::nullopt;
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(std::move(*kernel), *plan);
+}
+
+/// The prepared ConvNchwTail launch of findTail(@p engine, @p archive, @p staging,
+/// @p source); nullopt when findTail finds none.
 inline std::optional<PreparedTail> prepareTail(const compilation::KpackKernelLoader& loader,
                                                const MatchContext& context,
                                                std::string_view engine,
@@ -1017,18 +1035,18 @@ inline std::optional<PreparedTail> prepareTail(const compilation::KpackKernelLoa
                                                const Staging& staging,
                                                const TailSource& source)
 {
-    const auto kernel = tailRegistry().find(BundleKey{std::string(engine), archive});
-    auto plan = kernel ? planTail(staging, source) : std::nullopt;
-    if(!plan)
+    const auto found = findTail(engine, archive, staging, source);
+    if(!found)
     {
         return std::nullopt;
     }
-    auto code = buildIngestorKernelCode(loader, context, *kernel, tailSignature());
+    const auto& [kernel, plan] = *found;
+    auto code = buildIngestorKernelCode(loader, context, kernel, tailSignature());
     code.setBlockSize(static_cast<unsigned int>(tail::BLOCK_THREADS), 1, 1);
-    code.setGridSize(static_cast<unsigned int>(plan->blocks), 1, 1);
+    code.setGridSize(static_cast<unsigned int>(plan.blocks), 1, 1);
     // The tile stages through statically allocated LDS.
     code.setSharedMemBytes(0);
-    return PreparedTail{std::move(code), *plan};
+    return PreparedTail{std::move(code), plan};
 }
 
 /// Launches @p prepared on @p stream: the partial sums at @p partials folded into the

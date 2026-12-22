@@ -48,6 +48,10 @@ struct ShippedKernel
     std::string dispatchSymbol;
     hipdnn_plugin_sdk::ingestor::MetadataValues metadata;
     std::set<std::string> launches;
+    /// The name of the pack it was loaded from.
+    std::string pack;
+    /// Its kernel id, as the refusal tables spell it.
+    std::string id;
 };
 
 struct ShippedCatalog
@@ -58,6 +62,9 @@ struct ShippedCatalog
     std::vector<std::string> dispatchSymbols;
     /// Every kernel of the bundle's packs.
     std::vector<ShippedKernel> kernels;
+    /// The KMD's default value of each field that declares one (a kernel's metadata omits
+    /// them; the state manager completes it).
+    hipdnn_plugin_sdk::ingestor::MetadataValues defaults;
 };
 
 /// The @p arch shard of the production tree this build packed, when it holds the bundle
@@ -107,6 +114,13 @@ inline const ShippedCatalog& shippedCatalog(const std::string& arch,
                                      + std::string(engineName));
         }
         loaded.knobs = set->engine.knobs;
+        for(const auto& field : set->schema.fields)
+        {
+            if(field.defaultValue)
+            {
+                loaded.defaults.emplace(field.name, *field.defaultValue);
+            }
+        }
         for(const auto& dispatch : set->dispatches)
         {
             loaded.dispatchSymbols.push_back(dispatch.dispatchSymbol);
@@ -123,7 +137,9 @@ inline const ShippedCatalog& shippedCatalog(const std::string& arch,
                                       dispatch == set->dispatches.end() ? std::string()
                                                                         : dispatch->dispatchSymbol,
                                       kernel.metadata,
-                                      {}};
+                                      {},
+                                      pack.name,
+                                      hipdnn_plugin_sdk::ingestor::toString(kernel.id)};
                 for(const auto& launch : kernel.sources)
                 {
                     shipped.launches.insert(launch.first);

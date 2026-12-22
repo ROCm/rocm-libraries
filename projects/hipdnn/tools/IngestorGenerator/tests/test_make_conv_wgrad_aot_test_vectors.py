@@ -17,11 +17,13 @@ from pathlib import Path
 # The rocKE builders need numpy, a prerequisite of every lane that runs these
 # tests: imported outright, so a lane without it fails rather than skips.
 import numpy  # noqa: F401
+import pytest
 
 _TOOLS = Path(__file__).resolve().parent.parent / "tools"
 sys.path.insert(0, str(_TOOLS))
 
 import launch_surface  # noqa: E402
+import make_conv_wgrad_aot_config as _cfg  # noqa: E402
 import make_conv_wgrad_aot_test_vectors as tool  # noqa: E402
 
 _REPO = launch_surface.find_repo_root(_TOOLS)
@@ -34,16 +36,24 @@ _HEADER = (
 _BUNDLE = (
     _PROVIDER / "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_wgrad_aot"
 )
+#: The bundle's catalog KDPs: its DVC output (descriptors/README.md).
+_ARTIFACTS = _BUNDLE / "artifacts"
 _JOBS = min(16, os.cpu_count() or 1)
 
 
 def test_the_vectors_hold_exactly_the_shipped_instances():
+    if not any(_ARTIFACTS.glob("*.kdp.json")):
+        pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {_ARTIFACTS}")
     header = _HEADER.read_text(encoding="utf-8")
     in_vectors = re.findall(r"instance_id=([0-9a-f]{40})", header)
     assert len(in_vectors) == len(set(in_vectors))
     shipped = {
         kernel["kernel_source"]["spec"]["instance_id"]
-        for path in _BUNDLE.glob("*.kdp.json")
+        for path in _ARTIFACTS.glob("*.kdp.json")
+        # The ws-store twins and extra / label-carried packs are not catalog packs
+        # (make_conv_wgrad_aot_config.is_supplementary_pack); the vectors cover the
+        # catalog.
+        if not _cfg.is_supplementary_pack(path.name)
         for kernel in json.loads(path.read_text())["kernelDescriptors"]
         # The bundle's own HIP helpers (the NCHW transposes) are no rocKE instances.
         if kernel["kernel_source"]["kind"] != "hip"
