@@ -248,14 +248,18 @@ public:
         }
 
         // Clear persistent pointer first to allow lazy mode check to work correctly.
-        // If only persistentPtr is keeping plugins alive (no active handles),
-        // then weakPtr will expire after this reset.
+        // If only persistentPtr is keeping plugins alive (no handle and no object that
+        // outlives its handle, such as an execution plan), then weakPtr will expire after
+        // this reset.
         Derived::getPersistentPtr().reset();
 
         THROW_IF_FALSE(Derived::getWeakPtr().expired(),
                        HIPDNN_STATUS_NOT_SUPPORTED,
                        std::string("Cannot set ") + Derived::getPluginTypeName()
-                           + " plugin paths with an active handle.");
+                           + " plugin paths while " + Derived::getPluginTypeName()
+                           + " plugins are loaded by an active handle or by a live object "
+                             "created from one, such as an execution plan or engine "
+                             "heuristic descriptor.");
 
         config.mode = loadingMode;
 
