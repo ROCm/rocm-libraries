@@ -345,8 +345,8 @@ def test_knob_on_and_off_resolve_to_different_names_and_cache_keys(monkeypatch):
         assert on_spec.use_exp2_fast is True
 
         with monkeypatch.context() as m:
-            m.setattr(au, "_enable_2d_exp2_fast", lambda *_: False)
-            m.setattr(asb, "_enable_2d_exp2_fast", lambda *_: False)
+            m.setattr(au, "_enable_2d_exp2_fast", lambda *_, **__: False)
+            m.setattr(asb, "_enable_2d_exp2_fast", lambda *_, **__: False)
             off_key = au._tiled_cache_key(problem, _ARCH)
             off_spec = au._tiled_spec_from_problem(problem, _ARCH)
 

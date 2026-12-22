@@ -2952,6 +2952,25 @@ def _enable_register_pv(problem: UnifiedAttentionProblem, arch: str) -> bool:
     return True
 
 
+def _exp2_fast_excluded(
+    problem: UnifiedAttentionProblem, i64_kv_addr: Optional[bool] = None
+) -> bool:
+    """A feature no ``exp2_fast`` cohort of any arch was measured with: softcap,
+    ALiBi, QQ bias or additive bias (``_has_score_bias``), FP8 K/V storage, an LSE
+    output, a non-default mask and 64-bit KV addressing. ``i64_kv_addr`` is the
+    caller's resolution of ``_enable_i64_kv_addr`` when it has one."""
+    if i64_kv_addr is None:
+        i64_kv_addr = _enable_i64_kv_addr(problem)
+    return bool(
+        problem.softcap > 0
+        or _has_score_bias(problem)
+        or problem.use_fp8
+        or problem.emit_lse
+        or not problem.default_mask
+        or i64_kv_addr
+    )
+
+
 def _enable_2d_exp2_fast(
     problem: UnifiedAttentionProblem,
     arch: str,
@@ -3017,16 +3036,7 @@ def _enable_2d_exp2_fast(
         return False
     # The keyword arguments are selector outputs a caller already resolved (the
     # per-launch cache key does); each is computed here only when it is not given.
-    if i64_kv_addr is None:
-        i64_kv_addr = _enable_i64_kv_addr(problem)
-    if (
-        problem.softcap > 0
-        or _has_score_bias(problem)
-        or problem.use_fp8
-        or problem.emit_lse
-        or not problem.default_mask
-        or i64_kv_addr
-    ):
+    if _exp2_fast_excluded(problem, i64_kv_addr):
         return False
     bf16 = problem.dtype == "bf16"
     head_size = problem.head_size
@@ -3248,13 +3258,7 @@ def _enable_gfx942_2d_exp2_fast(problem: UnifiedAttentionProblem) -> bool:
     """
     arch = "gfx942"
     if (
-        problem.softcap > 0
-        or _has_score_bias(problem)
-        or problem.use_fp8
-        or _kv_storage_dtype(problem) is not None
-        or problem.emit_lse
-        or not problem.default_mask
-        or _enable_i64_kv_addr(problem)
+        _exp2_fast_excluded(problem)
         or _gfx942_4warp_fast(problem, arch)
         or _select_2d_waves_per_eu(problem, arch) != _GFX942_2D_EXP2_FAST_WAVES_PER_EU
         or _select_2d_compile_backend(problem, arch) != "llvm"
