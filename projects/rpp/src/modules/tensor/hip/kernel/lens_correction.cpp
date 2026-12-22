@@ -24,6 +24,7 @@ SOFTWARE.
 
 #include "hip_tensor_executors.hpp"
 #include "rpp_hip_math.hpp"
+#include "rpp_hip_pixel_io.hpp"
 
 // -------------------- Set 0 - lens_correction device helpers --------------------
 
@@ -73,15 +74,13 @@ __global__ void compute_remap_tables_hip_tensor(float* rowRemapTable, float* col
                                                 d_float9* cameraMatrixTensor,
                                                 d_float9* inverseMatrixTensor,
                                                 d_float8* distortionCoeffsTensor,
-                                                uint2 remapTableStridesNH,
-                                                RpptROIPtr roiTensorPtrSrc) {
+                                                uint2 remapTableStridesNH, rpp::RoiTensor rois) {
     int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
 
-    if ((id_y >= roiTensorPtrSrc[id_z].xywhROI.roiHeight) ||
-        (id_x >= roiTensorPtrSrc[id_z].xywhROI.roiWidth))
-        return;
+    const int2 size = rois.size(id_z);
+    if (id_y >= size.y || id_x >= size.x) return;
 
     d_float9 cameraMatrix_f9 = cameraMatrixTensor[id_z];
     d_float9 inverseMatrix_f9 = inverseMatrixTensor[id_z];
@@ -197,7 +196,7 @@ __global__ void compute_remap_tables_hip_tensor(float* rowRemapTable, float* col
         cameraMatrix_f16.f4[3];
 
     // The last chunk of a row stops at the ROI width rather than spill into the next row.
-    const int valid = min(8, roiTensorPtrSrc[id_z].xywhROI.roiWidth - id_x);
+    const int valid = min(8, size.x - id_x);
     if (valid == 8) {
         rpp_hip_pack_float8_and_store8(colRemapTable + dstIdx, &colLoc_f8);
         rpp_hip_pack_float8_and_store8(rowRemapTable + dstIdx, &rowLoc_f8);
@@ -214,14 +213,11 @@ __global__ void compute_remap_tables_hip_tensor(float* rowRemapTable, float* col
 
 // -------------------- Set 2 - Kernel Executors --------------------
 
-RppStatus hip_exec_lens_correction_tensor(RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                          Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                          Rpp32f* cameraMatrix, Rpp32f* distanceCoeffs,
-                                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                          rpp::Handle& handle) {
-    if (roiType == RpptRoiType::LTRB)
-        RPP_RETURN_IF_ERROR(hip_exec_roi_conversion_ltrb_to_xywh(roiTensorPtrSrc, handle));
-
+RppStatus hip_exec_lens_correction_tensor(RpptDescPtr srcDescPtr, RpptDescPtr dstDescPtr,
+                                          Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
+                                          RpptDescPtr remapTableDescPtr, Rpp32f* cameraMatrix,
+                                          Rpp32f* distanceCoeffs, RpptROIPtr roiTensorPtrSrc,
+                                          RpptRoiType roiType, rpp::Handle& handle) {
     int globalThreads_x = (dstDescPtr->w + 7) >> 3;
     int globalThreads_y = dstDescPtr->h;
     int globalThreads_z = dstDescPtr->n;
@@ -242,7 +238,7 @@ RppStatus hip_exec_lens_correction_tensor(RpptDescPtr dstDescPtr, Rpp32f* rowRem
         rowRemapTable, colRemapTable, reinterpret_cast<d_float9*>(cameraMatrix),
         reinterpret_cast<d_float9*>(inverseMatrix), reinterpret_cast<d_float8*>(distanceCoeffs),
         make_uint2(remapTableDescPtr->strides.nStride, remapTableDescPtr->strides.hStride),
-        roiTensorPtrSrc);
+        rpp::roi_tensor(roiTensorPtrSrc, roiType, srcDescPtr));
     HIP_CHECK_LAUNCH_RETURN();
 
     return RPP_SUCCESS;

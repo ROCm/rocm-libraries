@@ -78,14 +78,14 @@ __device__ __forceinline__ void apply_op8(const Op& op, d_float8* a, const d_flo
 // One thread handles 8 consecutive elements of one row (id_x) of one image (id_z), from each of
 // the N sources.
 template <typename S, typename D, int N, typename MakeOp>
-__global__ void pointwise_pkd3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uint2 dstNH,
-                                   const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
+__global__ void pointwise_pkd3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uint2 dstNH, RoiTensor rois,
+                                   MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const int2 size = roi_size(roi, id_z, roiType);
+    const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x * 3) return;
-    const int2 o = roi_origin(roi, id_z);
+    const int2 o = rois.origin(id_z);
 
     const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + id_x + o.x * 3;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x;
@@ -104,13 +104,13 @@ struct HipPointwiseSchedule : HipBlockShape<> {
 
 template <bool UnrollPlanes, typename S, typename D, int N, typename MakeOp>
 __global__ void pointwise_pln_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint3 dstNCH, int planes,
-                                  const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
+                                  RoiTensor rois, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const int2 size = roi_size(roi, id_z, roiType);
+    const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
-    const int2 o = roi_origin(roi, id_z);
+    const int2 o = rois.origin(id_z);
 
     uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
@@ -138,13 +138,13 @@ __global__ void pointwise_pln_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint3 ds
 
 template <typename S, typename D, int N, typename MakeOp>
 __global__ void pointwise_pkd3_pln3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uint3 dstNCH,
-                                        const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
+                                        RoiTensor rois, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const int2 size = roi_size(roi, id_z, roiType);
+    const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
-    const int2 o = roi_origin(roi, id_z);
+    const int2 o = rois.origin(id_z);
 
     const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + (id_x + o.x) * 3;
     const uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
@@ -158,13 +158,13 @@ __global__ void pointwise_pkd3_pln3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uin
 
 template <typename S, typename D, int N, typename MakeOp>
 __global__ void pointwise_pln3_pkd3_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint2 dstNH,
-                                        const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
+                                        RoiTensor rois, MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const int2 size = roi_size(roi, id_z, roiType);
+    const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
-    const int2 o = roi_origin(roi, id_z);
+    const int2 o = rois.origin(id_z);
 
     const uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x * 3;
@@ -192,20 +192,21 @@ RppStatus pointwise_hip_launch(Srcs<S, N> src, RpptDescPtr srcDesc, D* dst, Rppt
         make_uint3(srcDesc->strides.nStride, srcDesc->strides.cStride, srcDesc->strides.hStride);
     const uint3 dstNCH =
         make_uint3(dstDesc->strides.nStride, dstDesc->strides.cStride, dstDesc->strides.hStride);
+    const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     hipStream_t stream = handle.GetStream();
 
     if (srcPkd3 && dstPkd3)
         pointwise_pkd3_hip<S, D, N>
-            <<<grid, block, 0, stream>>>(src, srcNH, dst, dstNH, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNH, dst, dstNH, rois, makeOp);
     else if (srcPkd3)
         pointwise_pkd3_pln3_hip<S, D, N>
-            <<<grid, block, 0, stream>>>(src, srcNH, dst, dstNCH, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNH, dst, dstNCH, rois, makeOp);
     else if (dstPkd3)
         pointwise_pln3_pkd3_hip<S, D, N>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNH, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNH, rois, makeOp);
     else
         pointwise_pln_hip<Schedule::kUnrollPlanes><<<grid, block, 0, stream>>>(
-            src, srcNCH, dst, dstNCH, static_cast<int>(srcDesc->c), roi, roiType, makeOp);
+            src, srcNCH, dst, dstNCH, static_cast<int>(srcDesc->c), rois, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
 }

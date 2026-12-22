@@ -170,15 +170,15 @@ __device__ void store_stencil_pixels(T* o, HipPlaneSteps d, int n, const uint32_
 // Builds makeOp(z) once per block into LDS. Returns false, for the whole block, when the tile lies
 // outside the ROI.
 template <typename S, typename T, typename MakeOp, typename Op>
-__device__ bool begin_stencil_block(const T* src, HipPlaneSteps s, const RpptROI* roi,
-                                    RpptRoiType roiType, const MakeOp& makeOp, int& z, int2& size,
-                                    int2& out, const T*& img, Op& op) {
+__device__ bool begin_stencil_block(const T* src, HipPlaneSteps s, RoiTensor rois,
+                                    const MakeOp& makeOp, int& z, int2& size, int2& out,
+                                    const T*& img, Op& op) {
     z = hipBlockIdx_z;
-    size = roi_size(roi, z, roiType);
+    size = rois.size(z);
     out = {static_cast<int>(hipBlockIdx_x) * StencilTile<S, T>::kOutW,
            static_cast<int>(hipBlockIdx_y) * StencilTile<S, T>::kOutH};
     if (out.x >= size.x || out.y >= size.y) return false;
-    const int2 o = roi_origin(roi, z);
+    const int2 o = rois.origin(z);
     img = src + z * s.n + o.y * s.h + o.x * s.w;
     if (hipThreadIdx_x == 0 && hipThreadIdx_y == 0) op = makeOp(z);
     return true;
@@ -189,8 +189,7 @@ __device__ bool begin_stencil_block(const T* src, HipPlaneSteps s, const RpptROI
 template <typename S, int C, typename T, typename MakeOp>
 __global__ void stencil_separable_hip_kernel(const T* __restrict__ src, HipPlaneSteps s,
                                              T* __restrict__ dst, HipPlaneSteps d, int k,
-                                             const RpptROI* roi, RpptRoiType roiType,
-                                             MakeOp makeOp) {
+                                             RoiTensor rois, MakeOp makeOp) {
     using Op = std::decay_t<decltype(makeOp(0))>;
     using Tile = StencilTile<S, T>;
     constexpr int P = kStencilPx<T>, TW = Tile::kOutW;
@@ -199,7 +198,7 @@ __global__ void stencil_separable_hip_kernel(const T* __restrict__ src, HipPlane
     int z;
     int2 size, out;
     const T* img;
-    if (!begin_stencil_block<S>(src, s, roi, roiType, makeOp, z, size, out, img, op)) return;
+    if (!begin_stencil_block<S>(src, s, rois, makeOp, z, size, out, img, op)) return;
     const Tile g(k);
     T* in = reinterpret_cast<T*>(lds);
     float* h = reinterpret_cast<float*>(lds + C * g.plane() / P);
@@ -292,8 +291,8 @@ __device__ __forceinline__ void window_from_lds(const T* p, const Op& op, uint32
 
 template <typename S, int K, int C, typename T, typename MakeOp>
 __global__ void stencil_window_hip_kernel(const T* __restrict__ src, HipPlaneSteps s,
-                                          T* __restrict__ dst, HipPlaneSteps d, const RpptROI* roi,
-                                          RpptRoiType roiType, MakeOp makeOp) {
+                                          T* __restrict__ dst, HipPlaneSteps d, RoiTensor rois,
+                                          MakeOp makeOp) {
     using Op = std::decay_t<decltype(makeOp(0))>;
     using Tile = StencilTile<S, T>;
     constexpr int P = kStencilPx<T>;
@@ -305,7 +304,7 @@ __global__ void stencil_window_hip_kernel(const T* __restrict__ src, HipPlaneSte
     int z;
     int2 size, out;
     const T* img;
-    if (!begin_stencil_block<S>(src, s, roi, roiType, makeOp, z, size, out, img, op)) return;
+    if (!begin_stencil_block<S>(src, s, rois, makeOp, z, size, out, img, op)) return;
     T* tile = reinterpret_cast<T*>(tileWords);
     load_stencil_tile<C>(img, s, size, int2{out.x - K / 2, out.y - K / 2}, Tile(K), tile);
     __syncthreads();
@@ -339,6 +338,7 @@ RppStatus stencil_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, 
     const dim3 grid((dstDesc->w + Tile::kOutW - 1) / Tile::kOutW,
                     (dstDesc->h + Tile::kOutH - 1) / Tile::kOutH, dstDesc->n);
     const HipPlaneSteps s = hip_plane_steps(srcDesc), d = hip_plane_steps(dstDesc);
+    const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     auto launch = [&](auto channelCount) {
         constexpr int C = decltype(channelCount)::value;
         if constexpr (is_separable<Op>::value) {
@@ -347,11 +347,11 @@ RppStatus stencil_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, 
             if (lds + sizeof(Op) > handle.GetDeviceInfo().ldsPerBlock)
                 return RPP_ERROR_NOT_IMPLEMENTED;
             stencil_separable_hip_kernel<S, C>
-                <<<grid, block, lds, handle.GetStream()>>>(src, s, dst, d, k, roi, roiType, makeOp);
+                <<<grid, block, lds, handle.GetStream()>>>(src, s, dst, d, k, rois, makeOp);
         } else {
             with_kernel_size(k, [&](auto K) {
                 stencil_window_hip_kernel<S, K, C>
-                    <<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, roi, roiType, makeOp);
+                    <<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, rois, makeOp);
                 return 0;
             });
         }

@@ -43,17 +43,30 @@ SOFTWARE.
 
 namespace rpp {
 
-// Image n's ROI {width, height}; kernels read the origin only after the bounds check.
-__device__ __forceinline__ int2 roi_size(const RpptROI* roi, int n, RpptRoiType type) {
-    const RpptROI& r = roi[n];
-    if (type == RpptRoiType::LTRB)
-        return {r.ltrbROI.rb.x - r.ltrbROI.lt.x + 1, r.ltrbROI.rb.y - r.ltrbROI.lt.y + 1};
-    return {r.xywhROI.roiWidth, r.xywhROI.roiHeight};
-}
+// The batch's ROIs as kernels read them. A null tensor means the full image.
+struct RoiTensor {
+    const RpptROI* rois;
+    RpptRoiType type;
+    int w, h;
 
-// Image n's ROI origin; ltrbROI.lt and xywhROI.xy share storage.
-__device__ __forceinline__ int2 roi_origin(const RpptROI* roi, int n) {
-    return {roi[n].xywhROI.xy.x, roi[n].xywhROI.xy.y};
+    // Image b's ROI {width, height}.
+    RPP_HOST_DEVICE int2 size(int b) const {
+        if (!rois) return make_int2(w, h);
+        const RpptROI& r = rois[b];
+        if (type == RpptRoiType::LTRB)
+            return make_int2(r.ltrbROI.rb.x - r.ltrbROI.lt.x + 1,
+                             r.ltrbROI.rb.y - r.ltrbROI.lt.y + 1);
+        return make_int2(r.xywhROI.roiWidth, r.xywhROI.roiHeight);
+    }
+    // Image b's ROI origin; ltrbROI.lt and xywhROI.xy share storage. Read it after the bounds
+    // check.
+    RPP_HOST_DEVICE int2 origin(int b) const {
+        return rois ? make_int2(rois[b].xywhROI.xy.x, rois[b].xywhROI.xy.y) : make_int2(0, 0);
+    }
+};
+
+inline RoiTensor roi_tensor(const RpptROI* rois, RpptRoiType type, RpptDescPtr srcDesc) {
+    return {rois, type, static_cast<int>(srcDesc->w), static_cast<int>(srcDesc->h)};
 }
 
 // Clamps a working-range result to T's range (unless Clamp is false) and shifts it back to T's

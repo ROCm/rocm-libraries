@@ -39,6 +39,7 @@ struct RicapSpec {
     static RppStatus check(const DescView* d, RpptDescPtr srcDescPtr, const Rpp32u* permutation,
                            RpptROIPtr cropRegions, RpptRoiType roiType) {
         if (d[0].n == 1) return RPP_ERROR;
+        if (!cropRegions) return RPP_ERROR_INVALID_ARGUMENTS;
         for (Rpp32u i = 0; i < 4 * d[0].n; i++)
             if (permutation[i] >= d[0].n) return RPP_ERROR_INVALID_ARGUMENTS;
         for (int i = 0; i < 4; i++)

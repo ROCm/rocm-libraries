@@ -89,7 +89,8 @@ RppStatus rppt_crop_and_patch(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr sr
                               rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::CropAndPatchSpec>(views, handle.GetBatchSize()));
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::CropAndPatchSpec>(views, handle.GetBatchSize(), patchRoi));
     return rpp::dispatch_dtypes<rpp::CropAndPatchSpec>(views, [&](auto s, auto d) {
         auto* src1 = rpp::tensor_ptr(srcPtr1, srcDescPtr, s);
         auto* src2 = rpp::tensor_ptr(srcPtr2, srcDescPtr, s);
@@ -471,17 +472,17 @@ RppStatus rppt_lens_correction(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                compute_lens_correction_remap_tables_host_tensor(
+                RPP_RETURN_IF_ERROR(compute_lens_correction_remap_tables_host_tensor(
                     srcDescPtr, rowRemapTable, colRemapTable, tableDescPtr, cameraMatrixTensor,
-                    distortionCoeffsTensor, roiTensorPtrSrc, handle);
+                    distortionCoeffsTensor, roiTensorPtrSrc, roiType, handle));
                 return remap_host_tensor(
                     src, srcDescPtr, dst, dstDescPtr, rowRemapTable, colRemapTable, tableDescPtr,
                     RpptInterpolationType::BILINEAR, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 RppStatus status = RPP_HIP_CALL(hip_exec_lens_correction_tensor(
-                    dstDescPtr, rowRemapTable, colRemapTable, tableDescPtr, cameraMatrixTensor,
-                    distortionCoeffsTensor, roiTensorPtrSrc, roiType, handle));
+                    srcDescPtr, dstDescPtr, rowRemapTable, colRemapTable, tableDescPtr,
+                    cameraMatrixTensor, distortionCoeffsTensor, roiTensorPtrSrc, roiType, handle));
                 if (status != RPP_SUCCESS) return status;
                 return RPP_HIP_CALL(hip_exec_remap_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, rowRemapTable,

@@ -33,6 +33,11 @@ struct CropAndPatchSpec {
     static constexpr auto supported =
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
+
+    // The other ROIs default to the full image; the patch needs a position.
+    static RppStatus check(const DescView*, const RpptROI* patchRoi) {
+        return patchRoi ? RPP_SUCCESS : RPP_ERROR_INVALID_ARGUMENTS;
+    }
 };
 
 }  // namespace rpp

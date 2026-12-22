@@ -29,7 +29,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` with F16 or F32 data now merge partial sums in double precision on both backends, so results on large images are more accurate.
 - `rppt_crop_mirror_normalize` with F16 or F32 data now applies `offsetTensor` in [0, 255] units, like U8 and I8, so the same offset gives the same result for every data type. Previously F16 and F32 added it unscaled to values in [0, 1].
 - `rppt_ricap` returns `RPP_ERROR_INVALID_ARGUMENTS` when a `permutationTensor` entry is not smaller than the batch size. HIP `rppt_ricap` copies the permutation on the handle's stream instead of calling the synchronous `hipMemcpy`.
-- `rppt_crop`, `rppt_flip` and `rppt_crop_mirror_normalize` treat a null ROI tensor as the full image on both backends.
+- A null ROI tensor means the full image on both backends for the brightness, color, blend, bitwise, filter, morphological, reduction, warp, resize, crop, flip and box-erase image functions. Previously many of them faulted on HIP. `rppt_crop_and_patch` returns `RPP_ERROR_INVALID_ARGUMENTS` for a null `patchRoi`, and `rppt_ricap` for null crop regions.
 - HIP `rppt_crop`, `rppt_crop_and_patch`, `rppt_crop_mirror_normalize`, `rppt_flip` and `rppt_ricap` now process exactly `n` images. Previously they launched work for the handle's full batch size.
 - HIP `rppt_erase` and `rppt_cutout_dropout` now find each image's boxes and colours at a stride of `max(numBoxesTensor)`, like HOST and the `rppt_cutout_dropout` documentation. Previously HIP used each image's own count as the stride, so batches with different counts per image read the wrong boxes.
 - `rppt_grid_dropout` no longer uses `maxHoleW` and `maxHoleH`; each box is a whole hole on both backends. Previously HIP cut holes larger than `maxHoleW` x `maxHoleH`.
@@ -69,6 +69,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_resize`, `rppt_resize_crop_mirror` and `rppt_resize_mirror_normalize` with bilinear interpolation now reach the last row and column of the ROI. Previously they stopped one texel short, so pixels at the right and bottom edges were wrong.
 - `rppt_resize` with nearest-neighbor interpolation now picks the exact texel at every resize ratio. Previously rounding error could pick its neighbour.
 - HIP `rppt_resize`, `rppt_resize_crop_mirror`, `rppt_resize_mirror_normalize` and `rppt_pixelate` no longer convert the caller's ROI buffer in place, and HIP `rppt_resize` no longer reads outside a partial ROI with the bicubic, Lanczos, Gaussian and triangular filters.
+- `rppt_lens_correction` no longer converts the caller's LTRB ROI buffer to XYWH in place on HIP, and HOST now computes its remap tables for the whole ROI when it is given as LTRB.
 - `rppt_pixelate` now pixelates the ROI correctly when it is partial or given as LTRB.
 
 ### Removed

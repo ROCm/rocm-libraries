@@ -42,16 +42,16 @@ template <typename MakeOp>
 struct HipPixelwiseSchedule : HipBlockShape<> {};
 
 // One thread handles 8 consecutive RGB pixels of one row (id_x) of one image (id_z). Strides are
-// {n, c, h}; c is unused for a packed side. A null roi means the full src extent.
+// {n, c, h}; c is unused for a packed side.
 template <typename T, bool SrcPkd3, bool DstPkd3, typename MakeOp>
-__global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, int2 full,
-                                     const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp) {
+__global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH, RoiTensor rois,
+                                     MakeOp makeOp) {
     const int id_x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int id_y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
-    const int2 size = roi ? roi_size(roi, id_z, roiType) : full;
+    const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
-    const int2 o = roi ? roi_origin(roi, id_z) : make_int2(0, 0);
+    const int2 o = rois.origin(id_z);
 
     const uint srcIdx =
         id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + (id_x + o.x) * (SrcPkd3 ? 3 : 1);
@@ -90,23 +90,23 @@ RppStatus pixelwise_hip(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc
         make_uint3(srcDesc->strides.nStride, srcDesc->strides.cStride, srcDesc->strides.hStride);
     const uint3 dstNCH =
         make_uint3(dstDesc->strides.nStride, dstDesc->strides.cStride, dstDesc->strides.hStride);
-    const int2 full = make_int2(srcDesc->w, srcDesc->h);
+    const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     hipStream_t stream = handle.GetStream();
     const bool srcPkd3 = srcDesc->layout == RpptLayout::NHWC;
     const bool dstPkd3 = dstDesc->layout == RpptLayout::NHWC;
 
     if (srcPkd3 && dstPkd3)
         pixelwise_hip_kernel<T, true, true>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, rois, makeOp);
     else if (srcPkd3)
         pixelwise_hip_kernel<T, true, false>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, rois, makeOp);
     else if (dstPkd3)
         pixelwise_hip_kernel<T, false, true>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, rois, makeOp);
     else
         pixelwise_hip_kernel<T, false, false>
-            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, full, roi, roiType, makeOp);
+            <<<grid, block, 0, stream>>>(src, srcNCH, dst, dstNCH, rois, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
 }

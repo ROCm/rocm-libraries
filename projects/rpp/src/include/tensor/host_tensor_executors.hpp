@@ -903,10 +903,10 @@ RppStatus resize_mirror_normalize_host_tensor(S* srcPtr, RpptDescPtr srcDescPtr,
 
 // -------------------- lens_correction --------------------
 
-void compute_lens_correction_remap_tables_host_tensor(
+RppStatus compute_lens_correction_remap_tables_host_tensor(
     RpptDescPtr srcDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable, RpptDescPtr tableDescPtr,
     Rpp32f* cameraMatrixTensor, Rpp32f* distortionCoeffsTensor, RpptROIPtr roiTensorPtrSrc,
-    rpp::Handle& handle);
+    RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- phase --------------------
 

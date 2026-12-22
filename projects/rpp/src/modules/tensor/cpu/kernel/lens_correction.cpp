@@ -23,6 +23,7 @@ SOFTWARE.
 */
 
 #include "host_tensor_executors.hpp"
+#include "rpp_cpu_iteration.hpp"
 
 // Compute Inverse matrix (3x3)
 inline void get_inverse(float* mat, float* invMat) {
@@ -179,27 +180,16 @@ inline void compute_lens_correction_remap_tables_host_impl(Rpp32f* rowRemapTable
     }
 }
 
-void compute_lens_correction_remap_tables_host_tensor(
+RppStatus compute_lens_correction_remap_tables_host_tensor(
     RpptDescPtr srcDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable, RpptDescPtr tableDescPtr,
     Rpp32f* cameraMatrixTensor, Rpp32f* distortionCoeffsTensor, RpptROIPtr roiTensorPtrSrc,
-    rpp::Handle& handle) {
-    omp_set_dynamic(0);
-#pragma omp parallel for if (srcDescPtr->n > 1) num_threads(handle.GetNumThreads())
-    for (int batchCount = 0; batchCount < srcDescPtr->n; batchCount++) {
-        Rpp32f* rowRemapTableImage = rowRemapTable + batchCount * tableDescPtr->strides.nStride;
-        Rpp32f* colRemapTableImage = colRemapTable + batchCount * tableDescPtr->strides.nStride;
-
-        // cameraMatrix is a 3x3 matrix thus increment by 9 to iterate from one tensor in a batch
-        // to another
-        Rpp32f* cameraMatrix = cameraMatrixTensor + batchCount * 9;
-        Rpp32f* distortionCoeffs = distortionCoeffsTensor + batchCount * 8;
-        Rpp32s height = roiTensorPtrSrc[batchCount].xywhROI.roiHeight;
-        Rpp32s width = roiTensorPtrSrc[batchCount].xywhROI.roiWidth;
-
-        Rpp32u intraThreads = get_intra_image_threads(handle, srcDescPtr->n, height);
-
-        compute_lens_correction_remap_tables_host_impl(rowRemapTableImage, colRemapTableImage,
-                                                       tableDescPtr, cameraMatrix, distortionCoeffs,
-                                                       height, width, intraThreads);
-    }
+    RpptRoiType roiType, rpp::Handle& handle) {
+    return rpp::for_each_image(handle, srcDescPtr, srcDescPtr, roiTensorPtrSrc, roiType,
+                               [&](int b, const RpptROI& roi, Rpp32u intraThreads) {
+                                   const Rpp32u table = b * tableDescPtr->strides.nStride;
+                                   compute_lens_correction_remap_tables_host_impl(
+                                       rowRemapTable + table, colRemapTable + table, tableDescPtr,
+                                       cameraMatrixTensor + b * 9, distortionCoeffsTensor + b * 8,
+                                       roi.xywhROI.roiHeight, roi.xywhROI.roiWidth, intraThreads);
+                               });
 }

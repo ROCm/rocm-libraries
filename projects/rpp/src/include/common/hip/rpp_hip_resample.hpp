@@ -83,14 +83,13 @@ struct ResampleImage {
     bool empty;
 
     __device__ static ResampleImage make(int z, const SizeExtent& extent, const Rpp32u* mirror,
-                                         ScaledFilter filter, const RpptROI* roi,
-                                         RpptRoiType roiType) {
-        const int2 size = roi_size(roi, z, roiType), out = extent(z, size);
+                                         ScaledFilter filter, RoiTensor rois) {
+        const int2 size = rois.size(z), out = extent(z, size);
         ResampleImage image{};
         image.empty = size.x <= 0 || size.y <= 0 || out.x <= 0 || out.y <= 0;
         if (image.empty) return image;
         image.out = out;
-        image.origin = roi_origin(roi, z);
+        image.origin = rois.origin(z);
         image.x = FilterAxis::make(filter, size.x, out.x, mirror && mirror[z]);
         image.y = FilterAxis::make(filter, size.y, out.y, false);
         return image;
@@ -109,8 +108,8 @@ __device__ __forceinline__ void store_channels(D* out, HipPlaneSteps d, const fl
 template <int C, typename Schedule, typename S, typename D, typename MakeValue>
 __global__ void resample_tile_kernel(const S* __restrict__ src, HipPlaneSteps s,
                                      D* __restrict__ dst, HipPlaneSteps d, ScaledFilter filter,
-                                     SizeExtent extent, const Rpp32u* mirror, const RpptROI* roi,
-                                     RpptRoiType roiType, MakeValue makeValue) {
+                                     SizeExtent extent, const Rpp32u* mirror, RoiTensor rois,
+                                     MakeValue makeValue) {
     constexpr int TX = Schedule::kBlockX;
     constexpr int kRows = Schedule::kMaxRows, kTaps = Schedule::kMaxTaps;
     __shared__ float weightX[kTaps][TX];
@@ -120,7 +119,7 @@ __global__ void resample_tile_kernel(const S* __restrict__ src, HipPlaneSteps s,
     const int TY = hipBlockDim_y, threads = TX * TY;
     const int tx = hipThreadIdx_x, ty = hipThreadIdx_y, id = ty * TX + tx, z = hipBlockIdx_z;
     const int x0 = hipBlockIdx_x * TX, y0 = hipBlockIdx_y * TY;
-    const ResampleImage image = ResampleImage::make(z, extent, mirror, filter, roi, roiType);
+    const ResampleImage image = ResampleImage::make(z, extent, mirror, filter, rois);
     if (image.empty || x0 >= image.out.x || y0 >= image.out.y) return;
     const FilterAxis &ax = image.x, &ay = image.y;
     const int x = x0 + tx, y = y0 + ty, yLast = min(y0 + TY, image.out.y) - 1;
@@ -170,12 +169,12 @@ __global__ void resample_tile_kernel(const S* __restrict__ src, HipPlaneSteps s,
 template <int C, typename S, typename D, typename MakeValue>
 __global__ void resample_direct_kernel(const S* __restrict__ src, HipPlaneSteps s,
                                        D* __restrict__ dst, HipPlaneSteps d, ScaledFilter filter,
-                                       SizeExtent extent, const Rpp32u* mirror, const RpptROI* roi,
-                                       RpptRoiType roiType, MakeValue makeValue) {
+                                       SizeExtent extent, const Rpp32u* mirror, RoiTensor rois,
+                                       MakeValue makeValue) {
     const int x = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
     const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int z = hipBlockIdx_z;
-    const ResampleImage image = ResampleImage::make(z, extent, mirror, filter, roi, roiType);
+    const ResampleImage image = ResampleImage::make(z, extent, mirror, filter, rois);
     if (image.empty || x >= image.out.x || y >= image.out.y) return;
     const FilterAxis &ax = image.x, &ay = image.y;
     const S* in = src + z * s.n + image.origin.y * s.h + image.origin.x * s.w;
@@ -200,18 +199,13 @@ __global__ void resample_direct_kernel(const S* __restrict__ src, HipPlaneSteps 
 
 // The tallest block, a power of two up to maxHeight, whose source rows fit maxRows for every image
 // of the batch; 0 for the direct form.
-inline int resample_block_height(ScaledFilter filter, SizeExtent extent, const RpptROI* roi,
-                                 RpptRoiType roiType, int batch, int maxHeight, int maxRows,
-                                 int maxTaps, int directTaps) {
+inline int resample_block_height(ScaledFilter filter, SizeExtent extent, RoiTensor rois, int batch,
+                                 int maxHeight, int maxRows, int maxTaps, int directTaps) {
     float ratioY = 1.0f, ratioX = 1.0f;
     for (int b = 0; b < batch; b++) {
-        const bool ltrb = roiType == RpptRoiType::LTRB;
-        const int w =
-            ltrb ? roi[b].ltrbROI.rb.x - roi[b].ltrbROI.lt.x + 1 : roi[b].xywhROI.roiWidth;
-        const int h =
-            ltrb ? roi[b].ltrbROI.rb.y - roi[b].ltrbROI.lt.y + 1 : roi[b].xywhROI.roiHeight;
-        if (extent.w(b) > 0) ratioX = std::max(ratioX, static_cast<float>(w) / extent.w(b));
-        if (extent.h(b) > 0) ratioY = std::max(ratioY, static_cast<float>(h) / extent.h(b));
+        const int2 size = rois.size(b);
+        if (extent.w(b) > 0) ratioX = std::max(ratioX, static_cast<float>(size.x) / extent.w(b));
+        if (extent.h(b) > 0) ratioY = std::max(ratioY, static_cast<float>(size.y) / extent.h(b));
     }
     const int tapsX = FilterWindow::make(filter, ratioX).taps;
     const int tapsY = FilterWindow::make(filter, ratioY).taps;
@@ -232,26 +226,31 @@ RppStatus resample_hip(ScaledFilter filter, S* src, RpptDescPtr srcDesc, D* dst,
                        RpptRoiType roiType, Handle& handle, MakeValue makeValue) {
     using Schedule = HipResampleSchedule<MakeValue>;
     const int batch = static_cast<int>(dstDesc->n);
+    const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     std::vector<RpptROI> hostRoi;
     std::vector<RpptImagePatch> hostSizes;
-    RPP_RETURN_IF_ERROR(read_on_host(handle, roi, batch, hostRoi));
+    RoiTensor hostRois = rois;
+    if (roi) {
+        RPP_RETURN_IF_ERROR(read_on_host(handle, roi, batch, hostRoi));
+        hostRois.rois = hostRoi.data();
+    }
     RPP_RETURN_IF_ERROR(read_on_host(handle, extent.sizes, batch, hostSizes));
-    const int height = resample_block_height(
-        filter, {hostSizes.data(), extent.maxW, extent.maxH}, hostRoi.data(), roiType, batch,
-        Schedule::kBlockY, Schedule::kMaxRows, Schedule::kMaxTaps, Schedule::kDirectTaps);
+    const int height = resample_block_height(filter, {hostSizes.data(), extent.maxW, extent.maxH},
+                                             hostRois, batch, Schedule::kBlockY, Schedule::kMaxRows,
+                                             Schedule::kMaxTaps, Schedule::kDirectTaps);
     const HipPlaneSteps s = hip_plane_steps(srcDesc), d = hip_plane_steps(dstDesc);
     const auto launch = [&](auto channels) {
         constexpr int C = decltype(channels)::value;
         if (height == 0) {
             const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, batch, 1);
             resample_direct_kernel<C><<<grid, Schedule::block(), 0, handle.GetStream()>>>(
-                src, s, dst, d, filter, extent, mirror, roi, roiType, makeValue);
+                src, s, dst, d, filter, extent, mirror, rois, makeValue);
         } else {
             constexpr int kX = Schedule::kBlockX;
             const dim3 block(kX, height);
             const dim3 grid((dstDesc->w + kX - 1) / kX, (dstDesc->h + height - 1) / height, batch);
             resample_tile_kernel<C, Schedule><<<grid, block, 0, handle.GetStream()>>>(
-                src, s, dst, d, filter, extent, mirror, roi, roiType, makeValue);
+                src, s, dst, d, filter, extent, mirror, rois, makeValue);
         }
         HIP_CHECK_LAUNCH_RETURN();
         return RPP_SUCCESS;

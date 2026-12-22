@@ -69,8 +69,7 @@ __device__ void block_reduce(V (&v)[N][kReduceThreads], int tid) {
 // batch.
 template <typename T, int C, bool Pkd3, typename MakeOp>
 __global__ void __launch_bounds__(kReduceThreads)
-    reduce_tiles_hip(T* src, uint3 srcNCH, const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp,
-                     float* partials) {
+    reduce_tiles_hip(T* src, uint3 srcNCH, RoiTensor rois, MakeOp makeOp, float* partials) {
     using Op = decltype(makeOp(0));
     using Schedule = HipReduceSchedule<Op>;
     constexpr int K = Op::kTerms, CK = C * K;
@@ -82,9 +81,9 @@ __global__ void __launch_bounds__(kReduceThreads)
 
     float acc[CK];
     for (float& a : acc) a = reduce_identity<kC>();
-    const int2 size = roi_size(roi, b, roiType);
+    const int2 size = rois.size(b);
     const Op op = makeOp(b);
-    const int2 o = roi_origin(roi, b);
+    const int2 o = rois.origin(b);
     for (int y = hipBlockIdx_y * Schedule::kBlockY + hipThreadIdx_y; x < size.x && y < size.y;
          y += yStep) {
         T* row = src + b * srcNCH.x + (y + o.y) * srcNCH.z;
@@ -119,8 +118,7 @@ __global__ void __launch_bounds__(kReduceThreads)
 // Stage 2: one block per image merges its tiles in double and writes the op's results.
 template <int C, typename MakeOp, typename Out>
 __global__ void __launch_bounds__(kReduceThreads)
-    reduce_finish_hip(const float* partials, int tiles, const RpptROI* roi, RpptRoiType roiType,
-                      MakeOp makeOp, Out* dst) {
+    reduce_finish_hip(const float* partials, int tiles, RoiTensor rois, MakeOp makeOp, Out* dst) {
     using Op = decltype(makeOp(0));
     constexpr int CK = C * Op::kTerms;
     constexpr ReduceCombine kC = Op::kCombine;
@@ -139,7 +137,7 @@ __global__ void __launch_bounds__(kReduceThreads)
     block_reduce<kC>(s, tid);
     if (tid == 0) {
         for (int j = 0; j < CK; j++) acc[j] = s[j][0];
-        const int2 size = roi_size(roi, b, roiType);
+        const int2 size = rois.size(b);
         makeOp(b).template finish<C>(acc, static_cast<double>(size.x) * size.y,
                                      dst + b * reduce_results_per_image(C));
     }
@@ -167,17 +165,18 @@ RppStatus reduce_hip_channels(T* src, RpptDescPtr srcDesc, Out* dst, RpptROIPtr 
     const uint3 srcNCH =
         make_uint3(srcDesc->strides.nStride, srcDesc->strides.cStride, srcDesc->strides.hStride);
     float* partials = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
+    const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     hipStream_t stream = handle.GetStream();
 
     if (C == 3 && srcDesc->layout == RpptLayout::NHWC)
         reduce_tiles_hip<T, C, true>
-            <<<grid, block, 0, stream>>>(src, srcNCH, roi, roiType, makeOp, partials);
+            <<<grid, block, 0, stream>>>(src, srcNCH, rois, makeOp, partials);
     else
         reduce_tiles_hip<T, C, false>
-            <<<grid, block, 0, stream>>>(src, srcNCH, roi, roiType, makeOp, partials);
+            <<<grid, block, 0, stream>>>(src, srcNCH, rois, makeOp, partials);
     HIP_CHECK_LAUNCH_RETURN();
     reduce_finish_hip<C>
-        <<<srcDesc->n, kReduceThreads, 0, stream>>>(partials, tiles, roi, roiType, makeOp, dst);
+        <<<srcDesc->n, kReduceThreads, 0, stream>>>(partials, tiles, rois, makeOp, dst);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
 }

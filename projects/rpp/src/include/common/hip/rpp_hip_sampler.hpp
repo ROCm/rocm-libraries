@@ -185,16 +185,16 @@ __device__ __forceinline__ void sample_group(const S* in, HipPlaneSteps s, D* ou
 template <bool Pkd, int C, typename Interp, BorderMode B, typename S, typename D, typename Extent,
           typename MakeMap, typename MakeValue>
 __global__ void sampler_hip_kernel(const S* __restrict__ src, HipPlaneSteps s, D* __restrict__ dst,
-                                   HipPlaneSteps d, Extent extent, const RpptROI* roi,
-                                   RpptRoiType roiType, MakeMap makeMap, MakeValue makeValue) {
+                                   HipPlaneSteps d, Extent extent, RoiTensor rois, MakeMap makeMap,
+                                   MakeValue makeValue) {
     constexpr int P = HipSamplerSchedule<MakeMap, Interp>::kPixelsPerThread;
     const int x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * P;
     const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int z = hipBlockIdx_z;
-    const int2 size = roi_size(roi, z, roiType);
+    const int2 size = rois.size(z);
     const int2 end = extent(z, size);
     if (x >= end.x || y >= end.y || size.x <= 0 || size.y <= 0) return;
-    const int2 o = roi_origin(roi, z);
+    const int2 o = rois.origin(z);
     const RoiXywh r{o.x, o.y, size.x, size.y};
     const auto map = makeMap(z, r);
     const auto value = makeValue(z);
@@ -228,10 +228,11 @@ RppStatus sampler_hip(Interp, S* src, RpptDescPtr srcDesc, D* dst, RpptDescPtr d
     const dim3 block = Schedule::block();
     const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, P);
     const HipPlaneSteps ss = hip_plane_steps(srcDesc), ds = hip_plane_steps(dstDesc);
+    const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     const auto launch = [&](auto pkd, auto channels) {
         sampler_hip_kernel<decltype(pkd)::value, decltype(channels)::value, Interp, B>
-            <<<grid, block, 0, handle.GetStream()>>>(src, ss, dst, ds, extent, roi, roiType,
-                                                     makeMap, makeValue);
+            <<<grid, block, 0, handle.GetStream()>>>(src, ss, dst, ds, extent, rois, makeMap,
+                                                     makeValue);
     };
     using One = std::integral_constant<int, 1>;
     using Three = std::integral_constant<int, 3>;

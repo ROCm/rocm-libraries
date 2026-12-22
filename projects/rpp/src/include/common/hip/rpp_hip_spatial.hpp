@@ -45,14 +45,13 @@ struct HipSpatialSchedule : HipBlockShape<> {};
 // A partial block reads and writes only the pixels inside the ROI.
 template <int C, typename T, int N, typename MakeOp>
 __global__ void spatial_hip_kernel(Srcs<T, N> src, HipPlaneSteps s, T* dst, HipPlaneSteps d,
-                                   int2 full, const RpptROI* roi, RpptRoiType roiType,
-                                   MakeOp makeOp) {
+                                   RoiTensor rois, MakeOp makeOp) {
     const int x = (hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x) * 8;
     const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
     const int b = hipBlockIdx_z;
-    const int2 size = roi ? roi_size(roi, b, roiType) : full;
+    const int2 size = rois.size(b);
     if (x >= size.x || y >= size.y) return;
-    const int2 o = roi ? roi_origin(roi, b) : make_int2(0, 0);
+    const int2 o = rois.origin(b);
     const auto in = src + (b * s.n + (y + o.y) * s.h + (x + o.x) * s.w);
     T* out = dst + b * d.n + y * d.h + x * d.w;
     const auto op = makeOp(b, size.x, size.y);
@@ -113,13 +112,11 @@ RppStatus spatial_hip(Srcs<T, N> src, RpptDescPtr srcDesc, T* dst, RpptDescPtr d
     const dim3 block = Schedule::block();
     const dim3 grid = Schedule::grid(dstDesc->w, dstDesc->h, dstDesc->n, 8);
     const auto s = hip_plane_steps(srcDesc), d = hip_plane_steps(dstDesc);
-    const int2 full = make_int2(srcDesc->w, srcDesc->h);
+    const RoiTensor rois = roi_tensor(roi, roiType, srcDesc);
     if (srcDesc->c == 1)
-        spatial_hip_kernel<1>
-            <<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, full, roi, roiType, makeOp);
+        spatial_hip_kernel<1><<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, rois, makeOp);
     else
-        spatial_hip_kernel<3>
-            <<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, full, roi, roiType, makeOp);
+        spatial_hip_kernel<3><<<grid, block, 0, handle.GetStream()>>>(src, s, dst, d, rois, makeOp);
     HIP_CHECK_LAUNCH_RETURN();
     return RPP_SUCCESS;
 }

@@ -702,11 +702,11 @@ RppStatus hip_exec_resize_mirror_normalize_tensor(S* srcPtr, RpptDescPtr srcDesc
 
 // -------------------- lens_correction --------------------
 
-RppStatus hip_exec_lens_correction_tensor(RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                          Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                          Rpp32f* cameraMatrix, Rpp32f* distanceCoeffs,
-                                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                          rpp::Handle& handle);
+RppStatus hip_exec_lens_correction_tensor(RpptDescPtr srcDescPtr, RpptDescPtr dstDescPtr,
+                                          Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
+                                          RpptDescPtr remapTableDescPtr, Rpp32f* cameraMatrix,
+                                          Rpp32f* distanceCoeffs, RpptROIPtr roiTensorPtrSrc,
+                                          RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- phase --------------------
 
