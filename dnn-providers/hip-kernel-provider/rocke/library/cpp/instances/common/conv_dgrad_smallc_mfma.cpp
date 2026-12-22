@@ -25,6 +25,7 @@
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, build_new */
 #include "rocke/ir_internal.h" /* rocke_i_set_err_msg */
+#include "rocke/launch_limits.h" /* ROCKE_HIP_GRID_YZ_MAX */
 #include "rocke/lower_llvm.h"
 
 using namespace rocke_dwg;
@@ -283,6 +284,8 @@ extern "C" bool rocke_dgrad_smallc_mfma_is_valid_spec(const rocke_dgrad_smallc_m
         snprintf(msg, sizeof msg, "~%lld VGPRs of accumulators and fragments", vgprs);
         return fail(msg);
     }
+    /* every buffer offset is an i32 below the _OOB sentinel: dY, dX and the
+     * filter (the W chunk DMA walks the whole KRSC filter, c * CHB + 16 u) */
     const long long tk = rocke_direct_conv_problem_total_k(p);
     const long long tc = rocke_direct_conv_problem_total_c(p);
     const long long t0
@@ -293,6 +296,21 @@ extern "C" bool rocke_dgrad_smallc_mfma_is_valid_spec(const rocke_dgrad_smallc_m
     if(tmax > kSmallcOob - 2 * tk)
     {
         snprintf(msg, sizeof msg, "tensors of %lld B exceed the i32 byte offsets", tmax);
+        return fail(msg);
+    }
+    /* grid (column tiles, row tiles, images): HIP caps gridDim.y / .z */
+    const long long gx = cdiv(p->W, s->out_w);
+    const long long gy = cdiv(p->H, s->out_h);
+    const long long gz = p->N;
+    if(std::max(gy, gz) > ROCKE_HIP_GRID_YZ_MAX)
+    {
+        snprintf(msg,
+                 sizeof msg,
+                 "grid %lldx%lldx%lld: y / z above %d",
+                 gx,
+                 gy,
+                 gz,
+                 ROCKE_HIP_GRID_YZ_MAX);
         return fail(msg);
     }
     rocke_spec_set_reason(reason, reason_cap, "ok");

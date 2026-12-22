@@ -68,9 +68,81 @@ static const row_t k_rows[] = {
 };
 #define N_ROWS ((int)(sizeof k_rows / sizeof k_rows[0]))
 
+/* Configs 16..28: refusals, each row 0 with one change (the Python emitter's
+ * table). */
+static int make_refusal_cfg(int idx, rocke_dgrad_smallc_mfma_spec_t* s)
+{
+    *s = rocke_dgrad_smallc_mfma_spec_default();
+    s->problem = make_problem(3, 1, 4, "fp16", 1, 128);
+    rocke_direct_conv_problem_t* p = &s->problem;
+    switch(idx)
+    {
+    case 16: /* dilation 2 */
+        p->dil_h = 2;
+        p->dil_w = 2;
+        return 0;
+    case 17: /* a 3x5 filter */
+        p->KW = 5;
+        return 0;
+    case 18: /* a 1x1 filter */
+        p->KH = 1;
+        p->KW = 1;
+        p->PAD = 0;
+        return 0;
+    case 19: /* an 8x8 filter */
+        p->KH = 8;
+        p->KW = 8;
+        return 0;
+    case 20: /* PAD 3 on 3x3 */
+        p->PAD = 3;
+        return 0;
+    case 21: /* PAD 1, pad_w 0 */
+        p->pad_w = 0;
+        return 0;
+    case 22: /* ck 16 */
+        s->ck = 16;
+        return 0;
+    case 23: /* out tile 0x16 */
+        s->out_h = 0;
+        return 0;
+    case 24: /* dX past the i32 offsets */
+        p->cpg = 16;
+        p->N = 1;
+        p->H = 8192;
+        p->W = 8192;
+        return 0;
+    case 25: /* the filter past the i32 offsets */
+        p->kpg = 1 << 25;
+        p->N = 1;
+        p->H = 1;
+        p->W = 1;
+        return 0;
+    case 26: /* fp32 */
+        p->dtype = "fp32";
+        return 0;
+    case 27: /* 65536 images (grid z) */
+        p->N = 65536;
+        p->H = 4;
+        p->W = 4;
+        return 0;
+    case 28: /* 65537 row tiles (grid y) */
+        p->N = 1;
+        p->H = 4 * 65536 + 1;
+        p->W = 4;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 static int make_cfg(int idx, rocke_dgrad_smallc_mfma_spec_t* s, const char** arch)
 {
-    if(idx < 0 || idx >= N_ROWS)
+    *arch = "gfx950";
+    if(idx >= N_ROWS)
+    {
+        return make_refusal_cfg(idx, s);
+    }
+    if(idx < 0)
     {
         return -1;
     }
