@@ -682,6 +682,39 @@ TEST(TestResampleFwdNode, InferStrideFromX)
     EXPECT_EQ(indexTensor->get_stride(), (std::vector<int64_t>{768, 256, 16, 1}));
 }
 
+TEST(TestResampleFwdNode, PreValidateRejectsYRankAboveX)
+{
+    auto attr = makeX8x8Attributes();
+    attr.get_y()->set_dim({1, 3, 4, 4, 1});
+    EXPECT_EQ(preValidate(std::move(attr)).code, ErrorCode::INVALID_VALUE);
+}
+
+TEST(TestResampleFwdNode, PreValidateRejectsYRankBelowX)
+{
+    auto attr = makeX8x8Attributes();
+    attr.get_y()->set_dim({1, 3, 4});
+    EXPECT_EQ(preValidate(std::move(attr)).code, ErrorCode::INVALID_VALUE);
+}
+
+TEST(TestResampleFwdNode, InferRejectsYRankAboveXInsteadOfThrowing)
+{
+    ResampleFwdAttributes attr;
+    const auto xTensor = std::make_shared<TensorAttributes>();
+    xTensor->set_dim({1, 3, 32, 32}).set_stride({3072, 1024, 32, 1});
+    attr.set_x(xTensor);
+
+    const auto yTensor = std::make_shared<TensorAttributes>();
+    yTensor->set_dim({1, 3, 16, 16, 1});
+    attr.set_y(yTensor);
+
+    const GraphAttributes graphAttributes;
+    ResampleFwdNode node(std::move(attr), graphAttributes);
+    Error error;
+    EXPECT_NO_THROW(error = node.infer_properties_node());
+    EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE);
+    EXPECT_TRUE(yTensor->get_stride().empty());
+}
+
 TEST(TestResampleFwdNode, GetNodeTypeReturnsResampleFwd)
 {
     const GraphAttributes graphAttrs;

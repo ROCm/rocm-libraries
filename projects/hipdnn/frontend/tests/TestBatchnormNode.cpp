@@ -398,6 +398,53 @@ TEST(TestBatchnormNode, InferPropertiesNodeWithStats)
     EXPECT_EQ(nextRunningVarianceTensor->get_dim(), (std::vector<int64_t>{1, 2, 1, 1}));
 }
 
+TEST(TestBatchnormNode, InferPropertiesRejectsStatsRankAboveXInsteadOfThrowing)
+{
+    for(const bool rankedRunningMean : {false, true})
+    {
+        BatchnormAttributes batchnormAttributes;
+        const auto xTensor = std::make_shared<TensorAttributes>();
+        xTensor->set_dim({1, 2, 3, 4}).set_stride({24, 12, 4, 1});
+        batchnormAttributes.set_x(xTensor);
+        batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_mean(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_prev_running_mean(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_prev_running_variance(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_next_running_mean(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_next_running_variance(std::make_shared<TensorAttributes>());
+
+        const auto highRankTensor = rankedRunningMean ? batchnormAttributes.get_next_running_mean()
+                                                      : batchnormAttributes.get_mean();
+        highRankTensor->set_dim({1, 2, 1, 1, 1});
+
+        const GraphAttributes graphAttributes;
+        BatchnormNode node(std::move(batchnormAttributes), graphAttributes);
+
+        Error error;
+        EXPECT_NO_THROW(error = node.infer_properties_node());
+        EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE) << "running mean: " << rankedRunningMean;
+        EXPECT_TRUE(highRankTensor->get_stride().empty());
+    }
+}
+
+TEST(TestBatchnormNode, InferPropertiesAcceptsStatsRankBelowX)
+{
+    BatchnormAttributes batchnormAttributes;
+    const auto xTensor = std::make_shared<TensorAttributes>();
+    xTensor->set_dim({1, 2, 3, 4}).set_stride({24, 12, 4, 1});
+    batchnormAttributes.set_x(xTensor);
+    batchnormAttributes.set_y(std::make_shared<TensorAttributes>());
+    const auto meanTensor = std::make_shared<TensorAttributes>();
+    meanTensor->set_dim({1, 2});
+    batchnormAttributes.set_mean(meanTensor);
+
+    const GraphAttributes graphAttributes;
+    BatchnormNode node(std::move(batchnormAttributes), graphAttributes);
+
+    EXPECT_EQ(node.infer_properties_node().code, ErrorCode::OK);
+    EXPECT_EQ(meanTensor->get_stride().size(), 2u);
+}
+
 TEST(TestBatchnormNode, GatherHipdnnTensors)
 {
     BatchnormAttributes batchnormAttributes;

@@ -147,6 +147,33 @@ TEST(TestBatchnormBackwardNode, InferPropertiesNode)
               (std::vector<int64_t>{2, 1, 1, 1})); // Inherits NCHW layout
 }
 
+TEST(TestBatchnormBackwardNode, InferPropertiesRejectsGradientRankAboveXInsteadOfThrowing)
+{
+    for(const bool rankedDbias : {false, true})
+    {
+        BatchnormBackwardAttributes batchnormAttributes;
+        batchnormAttributes.set_dy(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_x(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_scale(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_dx(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_dscale(std::make_shared<TensorAttributes>());
+        batchnormAttributes.set_dbias(std::make_shared<TensorAttributes>());
+
+        batchnormAttributes.get_x()->set_dim({1, 2, 3, 4}).set_stride({24, 12, 4, 1});
+        const auto highRankTensor
+            = rankedDbias ? batchnormAttributes.get_dbias() : batchnormAttributes.get_dscale();
+        highRankTensor->set_dim({1, 2, 1, 1, 1});
+
+        const GraphAttributes graphAttributes;
+        BatchnormBackwardNode node(std::move(batchnormAttributes), graphAttributes);
+
+        Error error;
+        EXPECT_NO_THROW(error = node.infer_properties_node());
+        EXPECT_EQ(error.code, ErrorCode::INVALID_VALUE) << "dbias: " << rankedDbias;
+        EXPECT_TRUE(highRankTensor->get_stride().empty());
+    }
+}
+
 TEST(TestBatchnormBackwardNode, GatherHipdnnTensors)
 {
     BatchnormBackwardAttributes batchnormAttributes;

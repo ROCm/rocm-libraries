@@ -71,6 +71,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -2681,12 +2682,27 @@ public:
      * passes validate().
      *
      * @return Error with ErrorCode::INVALID_VALUE or ErrorCode::ATTRIBUTE_NOT_SET
-     *         on failure. Call get_message() for the specific failure reason.
+     *         on failure. Call get_message() for the specific failure reason. A
+     *         std::logic_error raised while checking or inferring tensor properties
+     *         is returned as ErrorCode::INVALID_VALUE instead of propagating.
      */
     Error validate()
     {
         HIPDNN_FE_LOG_INFO("Validating graph " << graph_attributes.get_name());
 
+        try
+        {
+            return validateGraph();
+        }
+        catch(const std::logic_error& e)
+        {
+            return {ErrorCode::INVALID_VALUE, std::string("Graph validation failed: ") + e.what()};
+        }
+    }
+
+private:
+    Error validateGraph()
+    {
         const auto inputTensors = getGraphInputTensorAttributesAndRemainder().first;
 
         detail::OrderedTensorSet allTensors;
@@ -2716,6 +2732,7 @@ public:
         return {ErrorCode::OK, ""};
     }
 
+public:
     /**
      * @brief Verify that no two tensors in the graph share the same UID
      * @return ErrorCode::OK if all UIDs are unique, or ErrorCode::INVALID_VALUE
