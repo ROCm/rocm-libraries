@@ -1897,9 +1897,11 @@ TEST(TestGfx1151WmmaAttentionSignature, PrefillMarshalsTheRockeAbi)
 // The graph match binds every bias stride in [0, 2^31) and bounds the reach they give over
 // the graph's extents (the kernel scales a 32-bit element offset into a 32-bit byte offset).
 // prepare() checks both again, so a binding the match did not produce cannot wrap a kernarg
-// or read past the bias: each stride token at -1 or 2^31 is refused by name; the largest
-// stride whose reach still fits is accepted (prepare() goes on to the loader, which fails for
-// want of the archive); one more is refused for its reach.
+// or overflow the kernel's 32-bit byte offsets (it does not see the bias allocation, so a
+// stride inside that limit is accepted whatever the bias holds): each stride token at -1 or
+// 2^31 is refused by name; the largest stride whose reach still fits is accepted (prepare()
+// goes on to the loader, which fails for want of the archive); one more is refused for its
+// reach.
 TEST(TestGfx1151WmmaAttentionSignature, RefusesToPrepareABoundBiasOutsideItsRangeOrPastItsReach)
 {
     constexpr std::array<const char*, 3> STRIDE_TOKENS{"gfx1151_wmma_attention.bias.stride_batch",
