@@ -604,9 +604,9 @@ DEF_T(SAddkCoI32Inst, "s_addk_co_i32", .format = SOPK, .flags = {ImplicitWriteSC
 DEF_T(SMulkI32Inst, "s_mulk_i32", .format = SOPK,
     .operand_fields = { {D0, sdst, sdst, 32, RW}, {S0, simm16, simm16, 16} })
 DEF_T(SBitset0B32Inst, "s_bitset0_b32", .format = SOPK, .flags = {ImplicitWriteSCC},
-    .operand_fields = { {D0, sdst, sdst, 32}, {S0, simm16, simm5, 5} })
+    .operand_fields = { {D0, sdst, sdst, 32, RW}, {S0, simm16, simm5, 5} })
 DEF_T(SBitset1B32Inst, "s_bitset1_b32", .format = SOPK, .flags = {ImplicitWriteSCC},
-    .operand_fields = { {D0, sdst, sdst, 32}, {S0, simm16, simm5, 5} })
+    .operand_fields = { {D0, sdst, sdst, 32, RW}, {S0, simm16, simm5, 5} })
 
 DEF_BATCH(.format = SMRD_LOAD,
     SLoadB32Inst, "s_load_b32", .logical = "SLoadB32",
