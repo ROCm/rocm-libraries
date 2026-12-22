@@ -26,7 +26,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <new>
+#include <numeric>
+#include <vector>
 
 #include "data_types.hpp"
 #include "util.hpp"
@@ -35,10 +38,127 @@
 namespace hiptensor
 {
     /**
-     * \brief This function performs multiply-accumulate of the form E = accum * alpha + D * beta
+     * \brief Maps the linear index of an element to its offsets in two layouts of the same
+     *        tensor: a source and a destination layout, given by their strides. The linear
+     *        index enumerates the elements with the first mode fastest.
      *
+     *        The complex contractions decompose each tensor into packed real and imaginary
+     *        buffers: the map converts between the (possibly padded) user layout and the
+     *        packed layout of those buffers.
      */
-    template <typename DataType>
+    template <int32_t Rank>
+    struct StridedLayoutMap
+    {
+        int32_t mLengths[Rank];
+        int64_t mSrcStrides[Rank];
+        int64_t mDstStrides[Rank];
+
+        // Both layouts are the same packed layout: the offsets equal the linear index.
+        bool mIdentity;
+
+        __device__ void offsets(int32_t idx, int64_t& srcOffset, int64_t& dstOffset) const
+        {
+            if(mIdentity)
+            {
+                srcOffset = dstOffset = idx;
+                return;
+            }
+
+            srcOffset = dstOffset = 0;
+            for(int32_t d = 0; d < Rank; d++)
+            {
+                auto i = idx % mLengths[d];
+                idx /= mLengths[d];
+                srcOffset += i * mSrcStrides[d];
+                dstOffset += i * mDstStrides[d];
+            }
+        }
+    };
+
+    /**
+     * \brief Returns true when the strides address every element of the tensor exactly once
+     *        and nothing else, i.e. the tensor occupies [0, elements) in some mode order.
+     */
+    inline bool isPackedLayout(std::vector<int32_t> const& lengths,
+                               std::vector<int32_t> const& strides)
+    {
+        // Unit-length modes never contribute to an offset, so their strides are free.
+        std::vector<std::size_t> order;
+        for(std::size_t d = 0; d < lengths.size(); d++)
+        {
+            if(lengths[d] != 1)
+            {
+                order.push_back(d);
+            }
+        }
+        std::stable_sort(order.begin(), order.end(), [&strides](auto a, auto b) {
+            return strides[a] < strides[b];
+        });
+
+        int64_t packedStride = 1;
+        for(auto d : order)
+        {
+            if(strides[d] != packedStride)
+            {
+                return false;
+            }
+            packedStride *= lengths[d];
+        }
+        return true;
+    }
+
+    /**
+     * \brief Returns packed strides for a tensor with the given lengths and strides. A packed
+     *        layout is returned unchanged; otherwise the modes are packed in increasing order
+     *        of their strides, which keeps the fastest mode of the original layout.
+     */
+    inline std::vector<int32_t> packedStridesFor(std::vector<int32_t> const& lengths,
+                                                 std::vector<int32_t> const& strides)
+    {
+        if(isPackedLayout(lengths, strides))
+        {
+            return strides;
+        }
+
+        std::vector<std::size_t> order(lengths.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&strides](auto a, auto b) {
+            return strides[a] < strides[b];
+        });
+
+        std::vector<int32_t> packed(lengths.size());
+        int32_t              packedStride = 1;
+        for(auto d : order)
+        {
+            packed[d] = packedStride;
+            packedStride *= lengths[d];
+        }
+        return packed;
+    }
+
+    template <int32_t Rank>
+    StridedLayoutMap<Rank> makeStridedLayoutMap(std::vector<int32_t> const& lengths,
+                                                std::vector<int32_t> const& srcStrides,
+                                                std::vector<int32_t> const& dstStrides)
+    {
+        StridedLayoutMap<Rank> map{};
+        for(int32_t d = 0; d < Rank; d++)
+        {
+            map.mLengths[d]    = lengths[d];
+            map.mSrcStrides[d] = srcStrides[d];
+            map.mDstStrides[d] = dstStrides[d];
+        }
+        // The destination is always packed, so equal strides mean the identity map.
+        map.mIdentity = (srcStrides == dstStrides);
+        return map;
+    }
+
+    /**
+     * \brief This function performs multiply-accumulate of the form E = accum * alpha + D * beta.
+     *        The accumulator and D are read at the source offsets of the map (the packed
+     *        layout), and E is written at its destination offsets (the user layout).
+     */
+    template <typename DataType, int32_t Rank>
     __global__ void mfma(DataType*                     mE_real,
                          DataType*                     mE_imag,
                          DataType*                     mD_real,
@@ -46,76 +166,93 @@ namespace hiptensor
                          HIP_vector_type<DataType, 2>* mE_grid,
                          HIP_vector_type<double, 2>    alpha,
                          HIP_vector_type<double, 2>    beta,
+                         StridedLayoutMap<Rank>        map,
                          int                           length)
     {
         int idx = threadIdx.x + blockIdx.x * blockDim.x;
 
         if(idx < length)
         {
+            int64_t src, dst;
+            map.offsets(idx, src, dst);
+
             if constexpr(std::is_same_v<DataType, float>)
             {
-                mE_grid[idx] = hipCaddf(hipCmulf(make_hipFloatComplex(mE_real[idx], mE_imag[idx]),
+                mE_grid[dst] = hipCaddf(hipCmulf(make_hipFloatComplex(mE_real[src], mE_imag[src]),
                                                  hipComplexDoubleToFloat(alpha)),
-                                        hipCmulf(make_hipFloatComplex(mD_real[idx], mD_imag[idx]),
+                                        hipCmulf(make_hipFloatComplex(mD_real[src], mD_imag[src]),
                                                  hipComplexDoubleToFloat(beta)));
             }
             else if constexpr(std::is_same_v<DataType, double>)
             {
-                mE_grid[idx]
-                    = hipCadd(hipCmul(make_hipDoubleComplex(mE_real[idx], mE_imag[idx]), alpha),
-                              hipCmul(make_hipDoubleComplex(mD_real[idx], mD_imag[idx]), beta));
+                mE_grid[dst]
+                    = hipCadd(hipCmul(make_hipDoubleComplex(mE_real[src], mE_imag[src]), alpha),
+                              hipCmul(make_hipDoubleComplex(mD_real[src], mD_imag[src]), beta));
             }
         }
     }
 
     /**
-     * \brief This function performs multiply of the form C = accum * alpha
-     *
+     * \brief This function performs multiply of the form C = accum * alpha.
+     *        The accumulator is read at the source offsets of the map (the packed layout),
+     *        and E is written at its destination offsets (the user layout).
      */
-    template <typename DataType>
+    template <typename DataType, int32_t Rank>
     __global__ void multiply(DataType*                     mE_real,
                              DataType*                     mE_imag,
                              HIP_vector_type<DataType, 2>* mE_grid,
                              HIP_vector_type<double, 2>    alpha,
+                             StridedLayoutMap<Rank>        map,
                              int                           length)
     {
         int idx = threadIdx.x + blockIdx.x * blockDim.x;
 
         if(idx < length)
         {
+            int64_t src, dst;
+            map.offsets(idx, src, dst);
+
             if constexpr(std::is_same_v<DataType, float>)
             {
-                mE_grid[idx] = hipCmulf(make_hipFloatComplex(mE_real[idx], mE_imag[idx]),
+                mE_grid[dst] = hipCmulf(make_hipFloatComplex(mE_real[src], mE_imag[src]),
                                         hipComplexDoubleToFloat(alpha));
             }
             else if constexpr(std::is_same_v<DataType, double>)
             {
-                mE_grid[idx] = hipCmul(make_hipDoubleComplex(mE_real[idx], mE_imag[idx]), alpha);
+                mE_grid[dst] = hipCmul(make_hipDoubleComplex(mE_real[src], mE_imag[src]), alpha);
             }
         }
     }
 
     /**
      * \brief This function unpacks structured data (hipFloatComplex / hipDoubleComplex)
-     *        into non-structured data (float / double).
+     *        into non-structured data (float / double). The input is read at the source
+     *        offsets of the map (the user layout), and the outputs are written at its
+     *        destination offsets (the packed layout).
      */
-    template <typename InputType, typename OutputType>
-    __global__ void
-        unpack(const InputType* in, OutputType* out_real, OutputType* out_img, int length)
+    template <typename InputType, typename OutputType, int32_t Rank>
+    __global__ void unpack(const InputType*       in,
+                           OutputType*            out_real,
+                           OutputType*            out_img,
+                           StridedLayoutMap<Rank> map,
+                           int                    length)
     {
         int idx = threadIdx.x + blockIdx.x * blockDim.x;
 
         if(idx < length)
         {
+            int64_t src, dst;
+            map.offsets(idx, src, dst);
+
             if constexpr(std::is_same_v<InputType, hipFloatComplex>)
             {
-                out_real[idx] = hipCrealf(in[idx]);
-                out_img[idx]  = hipCimagf(in[idx]);
+                out_real[dst] = hipCrealf(in[src]);
+                out_img[dst]  = hipCimagf(in[src]);
             }
             else if constexpr(std::is_same_v<InputType, hipDoubleComplex>)
             {
-                out_real[idx] = hipCreal(in[idx]);
-                out_img[idx]  = hipCimag(in[idx]);
+                out_real[dst] = hipCreal(in[src]);
+                out_img[dst]  = hipCimag(in[src]);
             }
         }
     }
