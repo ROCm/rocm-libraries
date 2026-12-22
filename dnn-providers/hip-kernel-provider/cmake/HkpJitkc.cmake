@@ -460,6 +460,9 @@ endmacro()
 function(_hkp_jitkc_add_tests)
     set(_tests "${HIPKERNELPROVIDER_SOURCE_DIR}/src/tests/engines/jitkc")
     file(GLOB_RECURSE _sources CONFIGURE_DEPENDS "${_tests}/Test*.cpp" "${_tests}/JitkcTestEnvironment.cpp")
+    # Globbing ignores case on Windows, where Test*.cpp also finds the kernel trees' test_*.cpp programs
+    # (jitkc_add_kernel_tests builds those); the regex keeps the case-sensitive match on every platform.
+    list(FILTER _sources INCLUDE REGEX "/(Test[^/]*|JitkcTestEnvironment)\\.cpp$")
     list(SORT _sources)
     target_sources(hip_kernel_provider_tests PRIVATE ${_sources})
     _hkp_jitkc_engine_test_definitions(hip_kernel_provider_tests)
