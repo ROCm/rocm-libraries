@@ -75,21 +75,33 @@ class _Counter:
     def wait(self, keep):
         del self.queue[:max(0, len(self.queue) - keep)]
 
-    def done(self, tag):
-        return tag in self.issued and tag not in self.queue
+    def done(self, tag, total):
+        """Whether all `total` operations of `tag` have issued and retired."""
+        return self.issued.get(tag, 0) == total and tag not in self.queue
 
 
 def checkLoopSync(events: Sequence[Event], numCopies: int, reps: int = 4):
     """Replay the loop body `reps` times.
 
     Iteration of an event = rep * numCopies + copy.  A consumer of iteration
-    i depending on (producer, d) needs the producer's instance i + d.
-    Returns (errors, stats): the hazards left uncovered, and how many were
-    checked and how many named a producer the loop never issues (one from
-    outside the loop, e.g. the preloop's).
+    i depending on (producer, d) needs the producer's instance i + d: every
+    load or read of it issued and retired.  An instance the loop body issues
+    but has not by then is a hazard; a producer the body never issues raises.
+    Returns (errors, stats).
     """
-    stats = {"checked": 0, "outside": 0}
+    stats = {"checked": 0}
     vm, lgkm = _Counter(), _Counter()
+    # Loads or reads each producer issues per unroll copy.
+    totals: Dict[Tuple[Hashable, int], int] = {}
+    for ev in events:
+        if ev.kind in (LOAD, READ):
+            tag = (ev.owner, ev.copy % numCopies)
+            totals[tag] = totals.get(tag, 0) + 1
+    inLoop = {owner for owner, _ in totals}
+
+    def total(tag):
+        return totals.get((tag[0], tag[1] % numCopies), 0)
+
     published_loads, published_reads = set(), set()
     errors = []
     checkFrom = 2 * numCopies
@@ -104,16 +116,15 @@ def checkLoopSync(events: Sequence[Event], numCopies: int, reps: int = 4):
                     lgkm.wait(ev.lgkmcnt)
                 continue
             if ev.kind == BARRIER:
-                published_loads.update(t for t in vm.issued if vm.done(t))
-                published_reads.update(t for t in lgkm.issued if lgkm.done(t))
+                published_loads.update(t for t in vm.issued if vm.done(t, total(t)))
+                published_reads.update(t for t in lgkm.issued if lgkm.done(t, total(t)))
                 continue
             if ev.deps and it >= checkFrom:
                 for producer, d in ev.deps:
                     need = (producer, it + d)
-                    counter = vm if ev.kind == READ else lgkm
-                    if need not in counter.issued:
-                        stats["outside"] += 1
-                        continue
+                    if producer not in inLoop:
+                        raise RuntimeError("SyncCheck: %s depends on %s, which the loop never issues"
+                                           % (ev.text or ev.owner, producer))
                     stats["checked"] += 1
                     if ev.kind == READ:
                         ok, what = need in published_loads, "GR -> LR"
