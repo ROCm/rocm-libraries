@@ -29,7 +29,9 @@
 // six M (or N) modes then six K modes, padded with modes of extent 1 that copy the stride of the
 // mode before them.
 
+#include <algorithm>
 #include <cstdint>
+#include <set>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -38,7 +40,6 @@
 
 namespace
 {
-    using hiptensor::isPackedLayout;
     using hiptensor::makeStridedLayoutMap;
     using hiptensor::packedStridesFor;
 
@@ -74,20 +75,6 @@ namespace
         return strides[11];
     }
 } // namespace
-
-TEST(ContractionPackUtilTest, PackedLayoutsAreDetected)
-{
-    // Column-major and row-major packed tensors, and a packed tensor whose padding modes carry
-    // arbitrary strides (they move no element).
-    EXPECT_TRUE(isPackedLayout(normalizedLengths(12, 8), normalizedStrides(1, 12)));
-    EXPECT_TRUE(isPackedLayout(normalizedLengths(12, 8), normalizedStrides(8, 1)));
-    EXPECT_TRUE(isPackedLayout({12, 1, 8}, {1, 999, 12}));
-
-    // Padded, non-unit inner stride, and overlapping modes.
-    EXPECT_FALSE(isPackedLayout(normalizedLengths(12, 8), normalizedStrides(1, 15)));
-    EXPECT_FALSE(isPackedLayout(normalizedLengths(12, 8), normalizedStrides(2, 29)));
-    EXPECT_FALSE(isPackedLayout({2, 2, 2}, {1, 1, 5}));
-}
 
 TEST(ContractionPackUtilTest, PackedStridesAreKept)
 {
@@ -163,4 +150,84 @@ TEST(ContractionPackUtilTest, LayoutMapEnumeratesByDestinationStride)
     EXPECT_EQ(map.mLengths[1], 64);
     EXPECT_EQ(map.mSrcStrides[1], 1032);
     EXPECT_EQ(map.mDstStrides[1], 1024);
+}
+
+// The offsets of a map visit every element of both layouts exactly once, and an element's source
+// offset is its offset in the source layout given the indices of its modes: here a rank-4
+// tensor with two modes of extent greater than 1 in each group, padding between them, and modes
+// of extent 1 between them.
+TEST(ContractionPackUtilTest, LayoutMapOffsetsVisitEveryElementOnce)
+{
+    std::vector<int32_t> const lengths = {3, 1, 5, 1, 1, 1, 4, 2, 1, 1, 1, 1};
+    std::vector<int32_t> const user    = {7, 7, 1, 1, 1, 1, 160, 23, 23, 23, 23, 23};
+    auto const                 packed  = packedStridesFor(lengths, user);
+    auto const                 map     = makeStridedLayoutMap<12>(lengths, user, packed);
+    ASSERT_FALSE(map.mIdentity);
+    ASSERT_EQ(map.mRank, 4);
+
+    // The user offset of every element, from the indices of its four modes of extent above 1.
+    std::set<int64_t> userOffsets;
+    for(int64_t i0 = 0; i0 < 3; i0++)
+        for(int64_t i2 = 0; i2 < 5; i2++)
+            for(int64_t i6 = 0; i6 < 4; i6++)
+                for(int64_t i7 = 0; i7 < 2; i7++)
+                    userOffsets.insert(i0 * 7 + i2 * 1 + i6 * 160 + i7 * 23);
+    ASSERT_EQ(userOffsets.size(), 120u);
+
+    std::set<int64_t> srcSeen, dstSeen;
+    for(int32_t idx = 0; idx < 120; idx++)
+    {
+        int64_t src = -1, dst = -1;
+        map.offsets(idx, src, dst);
+        EXPECT_TRUE(userOffsets.count(src)) << "index " << idx << " reads offset " << src;
+        EXPECT_TRUE(srcSeen.insert(src).second) << "offset " << src << " read twice";
+        EXPECT_TRUE(dstSeen.insert(dst).second) << "offset " << dst << " written twice";
+    }
+    // The packed layout fills [0, 120) exactly.
+    ASSERT_EQ(dstSeen.size(), 120u);
+    EXPECT_EQ(*dstSeen.begin(), 0);
+    EXPECT_EQ(*dstSeen.rbegin(), 119);
+
+    // Adjacent indices write adjacent elements (the map enumerates by destination stride).
+    for(int32_t idx = 0; idx + 1 < 120; idx++)
+    {
+        int64_t src0, dst0, src1, dst1;
+        map.offsets(idx, src0, dst0);
+        map.offsets(idx + 1, src1, dst1);
+        EXPECT_EQ(dst1, dst0 + 1) << "index " << idx;
+    }
+
+    // An element keeps its indices: the packed offset of the element at a user offset is that
+    // of the same mode indices in the packed layout.
+    for(int32_t idx = 0; idx < 120; idx++)
+    {
+        int64_t src, dst;
+        map.offsets(idx, src, dst);
+        // Recover the indices from the user offset: each user stride (1, 7, 23, 160) exceeds
+        // the span of the modes with smaller strides, so the remainders peel them off in turn.
+        int64_t const i6 = src / 160;
+        int64_t const r7 = src % 160;
+        int64_t const i7 = r7 / 23;
+        int64_t const r0 = r7 % 23;
+        int64_t const i0 = r0 / 7;
+        int64_t const i2 = r0 % 7;
+        EXPECT_EQ(dst, i0 * packed[0] + i2 * packed[2] + i6 * packed[6] + i7 * packed[7])
+            << "index " << idx;
+    }
+}
+
+// The identity map gives both offsets equal to the linear index.
+TEST(ContractionPackUtilTest, IdentityMapOffsetsAreTheIndex)
+{
+    auto const lengths = normalizedLengths(12, 8);
+    auto const packed  = normalizedStrides(1, 12);
+    auto const map     = makeStridedLayoutMap<12>(lengths, packed, packed);
+    ASSERT_TRUE(map.mIdentity);
+    for(int32_t idx = 0; idx < 96; idx++)
+    {
+        int64_t src, dst;
+        map.offsets(idx, src, dst);
+        EXPECT_EQ(src, idx);
+        EXPECT_EQ(dst, idx);
+    }
 }

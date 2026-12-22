@@ -60,7 +60,7 @@ namespace hiptensor
         // Both layouts are the same packed layout: the offsets equal the linear index.
         bool mIdentity;
 
-        __device__ void offsets(int32_t idx, int64_t& srcOffset, int64_t& dstOffset) const
+        __host__ __device__ void offsets(int32_t idx, int64_t& srcOffset, int64_t& dstOffset) const
         {
             if(mIdentity)
             {
@@ -80,38 +80,6 @@ namespace hiptensor
     };
 
     /**
-     * \brief Returns true when the strides address every element of the tensor exactly once
-     *        and nothing else, i.e. the tensor occupies [0, elements) in some mode order.
-     */
-    inline bool isPackedLayout(std::vector<int32_t> const& lengths,
-                               std::vector<int32_t> const& strides)
-    {
-        // Unit-length modes never contribute to an offset, so their strides are free.
-        std::vector<std::size_t> order;
-        for(std::size_t d = 0; d < lengths.size(); d++)
-        {
-            if(lengths[d] != 1)
-            {
-                order.push_back(d);
-            }
-        }
-        std::stable_sort(order.begin(), order.end(), [&strides](auto a, auto b) {
-            return strides[a] < strides[b];
-        });
-
-        int64_t packedStride = 1;
-        for(auto d : order)
-        {
-            if(strides[d] != packedStride)
-            {
-                return false;
-            }
-            packedStride *= lengths[d];
-        }
-        return true;
-    }
-
-    /**
      * \brief Returns packed strides for a tensor with the given lengths and strides. A packed
      *        layout is returned unchanged; otherwise the modes of extent greater than 1 are
      *        packed in increasing order of their strides, which keeps the fastest mode of the
@@ -126,7 +94,7 @@ namespace hiptensor
     inline std::vector<int32_t> packedStridesFor(std::vector<int32_t> const& lengths,
                                                  std::vector<int32_t> const& strides)
     {
-        if(isPackedLayout(lengths, strides))
+        if(elementsAreContiguous(lengths, strides))
         {
             return strides;
         }
@@ -167,8 +135,10 @@ namespace hiptensor
     {
         assert(lengths.size() == Rank && srcStrides.size() == Rank && dstStrides.size() == Rank);
 
-        // The packed layout keeps the stride order of the user layout, so enumerating the modes
-        // by destination stride also reads the source in its own order.
+        // The destination is written in memory order. A packed layout keeps the stride order of
+        // its user layout, so the source of A, B and the output is read in its own order too.
+        // The additive input is gathered into the output's packed layout, so its source is read
+        // out of order when it is laid out in another mode order than the output.
         std::vector<int32_t> order;
         for(int32_t d = 0; d < Rank; d++)
         {
