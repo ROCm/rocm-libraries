@@ -8,6 +8,7 @@ the reduction text is rendered in a native-rocisa worker.
 """
 
 import os
+import re
 import sys
 
 import pytest
@@ -23,7 +24,11 @@ from gpu_test_helpers import init_rocisa  # noqa: E402
 from tensilelite.Common.Architectures import gfxToIsa  # noqa: E402
 from tensilelite.Common.DataType import DataType  # noqa: E402
 
-from tensilelite._extops import amax_generator, layer_norm_generator  # noqa: E402
+from tensilelite._extops import (  # noqa: E402
+    amax_generator,
+    layer_norm_generator,
+    softmax_generator,
+)
 
 
 def _amax_generator():
@@ -69,6 +74,21 @@ def _inter_wave_reduction_text(make_generator):
     return str(make_generator().inter_wave_reduction())
 
 
+def _softmax_kernel_text(target, wavefront_size):
+    isa = gfxToIsa(target)
+    init_rocisa(target=target, wavesize=wavefront_size)
+    generator = softmax_generator.SoftmaxKernelGenerator(
+        io_type=DataType("S"),
+        num_cols=256,
+        num_rows=1,
+        num_workitems=256,
+        wavefront_size=wavefront_size,
+        arch=target,
+        isa=isa,
+    )
+    return str(generator.softmax_kernel_body())
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("make_generator", [_amax_generator, _layer_norm_generator])
 def test_inter_wave_reduction_synchronizes_before_lds_reuse(make_generator):
@@ -94,3 +114,22 @@ def test_inter_wave_reduction_synchronizes_before_lds_reuse(make_generator):
     assert "s_branch label_inter_sync" in lower
 
     assert "s_branch label_inter" in sync
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("target, wavefront_size", [("gfx90a", 64), ("gfx1201", 32)])
+def test_softmax_reads_row_max_before_lds_reuse(target, wavefront_size):
+    # A 256-column row spans several waves. Each wave reads the row maximum from the
+    # row's first LDS element, which the wave holding column 0 then overwrites.
+    text = run_where_backend_matches_isa(
+        gfxToIsa(target), _softmax_kernel_text, target, wavefront_size
+    )
+
+    read_max = text.split("label_get_row_head_", 1)[1].split("label_local_write_", 1)[0]
+    loads = [m.start() for m in re.finditer(r"\bds_(?:read|load)_b32\b", read_max)]
+    # gfx12 splits a barrier into s_barrier_signal and s_barrier_wait.
+    barriers = [m.start() for m in re.finditer(r"\bs_barrier(?:_signal)?\b", read_max)]
+
+    assert len(loads) == 1
+    assert len(barriers) == 1
+    assert loads[0] < barriers[0]
