@@ -56,7 +56,7 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
 
 | Dispatcher cohort (resolved body) | Shapes | Median ratio | 95% interval | Shapes win / neutral / loss | Default |
 |---|---|---|---|---|---|
-| Head size 128, single-sequence prefill, softmax-MFMA interleave body at block size 16 and 64, no sinks, bf16 and fp16 (fp16 at block size 64 only) | 100 | 1.051 | 1.047 to 1.055 | 100 / 0 / 0 | on |
+| Head size 128, single-sequence prefill, softmax-MFMA interleave body at block size 16 and 64, no sinks, bf16 and fp16 (fp16 at block size 64 only); the 100 shapes are 98 without a window (20 bf16 at block size 16, 40 bf16 and 38 fp16 at block size 64) plus the two-shape bf16 sliding-window pair, which this row pools | 100 | 1.051 | 1.047 to 1.055 | 100 / 0 / 0 | on |
 | Head size 128, same body, fp16 only (all measured at block size 64) | 38 | 1.044 | 1.041 to 1.056 | 38 / 0 / 0 | on |
 | Head size 64 prefill, bf16, group size 8: block size 32 combo (with and without the fast K/V descriptor), single-sequence block size 16 sink combo with and without a window; LLVM-direct and hipcc routes | 36 | 1.178 | 1.138 to 1.225 | 36 / 0 / 0 | on |
 | Head size 64, hipcc route only | 13 | 1.299 | 1.281 to 1.342 | 13 / 0 / 0 | on |
@@ -71,8 +71,9 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
 - **Head size 256 prefill** stays off although its timing is ahead: the treatment output was
   not bitwise equal to the baseline on ordinary random inputs (one bf16 ulp on a handful of
   elements, identical in every attempt), which fails the contract below.
-- **Head size 128 sliding window** is a separate two-shape bf16 measurement (block size 16,
-  window 4096, group size 4) that met the rule on its own, so the sliding-window case of the
+- **Head size 128 sliding window** is a two-shape bf16 measurement (block size 16,
+  window 4096, group size 4) that met the rule on its own and is also pooled into the first
+  row above, so the sliding-window case of the
   interleave body is on for bf16 at block size 16 and group size 4 only. fp16 with a window,
   and a window at block size 64 or another group size, were not measured and stay off. fp16
   at block size 16 was not measured either.
@@ -93,6 +94,14 @@ by body. Ratio is baseline time over treatment time (above 1.0: the knob is fast
 - **Contract.** `exp2_fast` equals `exp2` bit for bit for every argument at or above -126, and
   returns zero where `exp2` would return a value below 2^-126. The online softmax only ever
   gives `exp2_fast` arguments that are `<= 0` or `-inf`.
+- **bf16 V bound.** The flush drops terms `p * V` with `p < 2^-126`, so knob-on `O` differs from
+  knob-off by at most `(keys seen) * 2^-126 * max|V|` per element, below 2^-42 for `|V|` up
+  to 2^64 and 2^20 keys; an fp16 V (at most 65504) cannot move an output at all. The bf16
+  bodies rely on that bound as a precondition, not as a property of every bf16 input: with
+  `|V|` near 2^127 and a key 127 log2 units below the row max, the guarded `exp2` keeps an
+  O(1) term and the knob drops it, at the P sites and at the alpha site alike. The numeric
+  test file checks the bound on silicon for a head size 64 combo, a head size 128 interleave
+  and a one-token decode body, at `|V|` = 2^64 and 2^127.
 - **Bitwise.** With the knob on, the output matched the knob-off output bit for bit on every
   measured shape except the three head size 256 prefill shapes.
 - **Stress.** Inputs that drive exponent arguments below -126 (ALiBi over a long range,
@@ -117,21 +126,6 @@ prefill shapes of each prefill cohort; the counters cover only those six shapes 
 head size 128, head size 64 AITER-row, sliding-window or head size 256 shape), and no
 register-P decode shape was profiled.
 
-## Against the ROCm flash backend, same session
-
-Rows: single-sequence, equal query and key lengths, no sinks, no window (107 shapes). The
-reference is the torch scaled-dot-product-attention flash backend (AOTriton on ROCm) on
-contiguous dense tensors built from the same data, so layouts differ and the comparison is
-indicative. FlyDSL and AITER were not available on the node.
-
-| Group | Shapes | Share of shapes where rocKE is faster, before | after |
-|---|---|---|---|
-| all | 107 | 0.32 | 0.47 |
-| GQA | 83 | 0.33 | 0.47 |
-| MHA | 24 | 0.29 | 0.46 |
-
-The share stays below the 0.75 bar for every group; the residual gap is outside this change.
-
 ## Limits and caveats
 
 - Clocks were not pinned; the paired, mirrored design and the noise control are the mitigation.
@@ -141,7 +135,7 @@ The share stays below the 0.75 bar for every group; the residual gap is outside 
 - FP8 K/V, ALiBi, softcap, QQ-bias, additive-bias and LSE timing, fp16 outside the head size
   128 interleave body, and fp16 decode were not measured.
 - Raw per-attempt data and the harness are kept in an approved internal record, not in this
-  repository. This file carries the cohort table and the ISA, counter and AOTriton summaries
-  as a result record; the ticket asked for sweep tables and ISA diffs on the ticket
-  instead, and the repository copy is a recorded deviation (the harness is not in the
-  repository either).
+  repository. This file carries the cohort table and the ISA and counter summaries as a
+  result record; the ticket asked for sweep tables and ISA diffs on the ticket instead, and
+  the repository copy is a recorded deviation (the harness is not in the repository either).
+- No comparison against another attention implementation is recorded here.

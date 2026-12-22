@@ -198,26 +198,23 @@ Every exponent argument is `s - m_new` or `m_old - m_new` with `m_new` the
 running max, so it is `<= 0` or `-inf`; `exp2_fast` equals `exp2` bit for bit
 down to -126 and returns zero below it.  The running sum is at least 1 once a
 key is seen, so the flush cannot move it, and the fp16 and fp8 P operands are
-unchanged; only bf16 P in the denormal range and `acc * alpha` with a denormal
-alpha can differ, by far less than an output ULP.  The softcap helper's own
-exponential pair stays guarded.  The spec-selection layer
+unchanged.  What the flush drops is a term `p * V` with `p < 2^-126`: for fp16 V
+it is below 2^-110, and for bf16 V the output moves by at most
+`(keys seen) * 2^-126 * max|V|`, below 2^-42 for `|V| <= 2^64` and 2^20 keys.
+That bound is a precondition of the bf16 bodies, not a property of every bf16
+input: with `|V|` near 2^127 and a key more than 126 log2 units below the row
+max, the guarded `exp2` keeps an O(1) term that the knob drops, at the P sites
+and at the alpha site alike.  The large-V case of
+`test_gfx950_2d_exp2fast_numeric.py` pins the bound on silicon.  The softcap
+helper's own exponential pair stays guarded.  The spec-selection layer
 (`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`, mirrored by the
-native `spec_gfx950_generic`) turns it on only for the kernel bodies a paired A/B on
-gfx950 silicon measured and put ahead, by resolved spec body and never by sequence
-length: the single-sequence softmax-MFMA interleave body at head size 128 (block
-size 16 or 64, no sinks, any group size; without a window bf16 at either block
-size and fp16 at block size 64, with a window bf16 at block size 16 and group
-size 4 only); at head size 64, bf16, group size 8, the no-window no-sinks block
-size 32 combo and the single-sequence block size 16 sink combo (tile 64 without a
-window, tile 128 with one); and the register-P body for one-token queries (head
-size 64 at block size 16 and group size 8, head size 128 at block size 64 and
-group size 4, head size 256 at block size 64 and group size 8).  64-bit KV
-addressing keeps it off.  It stays off for every other body (including the 16x16
-P-through-LDS bodies, multi-sequence sink bodies and register-P prefill), for head
-size 128 multi-sequence prefill, head size 256 prefill, and for every spec with
-softcap, ALiBi, QQ bias, additive bias, FP8 K/V storage, an LSE output or a
-non-default mask.  A grid test holds every knob-on resolution to the list of
-measured bodies.  The decision is part of `_tiled_cache_key`.  Explicit
+native `rocke_unified_attn_enable_2d_exp2_fast`) owns the list of kernel bodies
+the knob is on for: the ones a paired A/B on gfx950 silicon measured and put
+ahead, chosen by resolved spec body and never by sequence length.  It stays off
+for every other body, for 64-bit KV addressing, and for every spec with softcap,
+ALiBi, QQ bias, additive bias, FP8 K/V storage, an LSE output or a non-default
+mask.  A grid test holds every knob-on resolution to the list of measured
+bodies.  The decision is part of `_tiled_cache_key`.  Explicit
 tuning variants name the knob themselves (`tuning_spec_with_knobs`), and while it
 is False it stays out of the tuning cache key and the config defaults
 fingerprint, so stored ids do not move.  Both engines carry the field; the fastKV
