@@ -427,6 +427,23 @@ inline Error validateChannelOnlyShapeIfSet(const std::shared_ptr<graph::TensorAt
     return validateChannelOnlyTensorShape(tensor, expectedChannels, fallbackName);
 }
 
+inline Error
+    validateBatchnormOutputShapeIfSet(const std::shared_ptr<graph::TensorAttributes>& tensor,
+                                      const std::vector<int64_t>& xDims,
+                                      const std::string& fallbackName)
+{
+    if(!areTensorDimensionsSet(tensor))
+    {
+        return {};
+    }
+
+    HIPDNN_RETURN_IF_TRUE(tensor->get_dim().size() > xDims.size(),
+                          ErrorCode::INVALID_VALUE,
+                          getTensorNameForError(tensor, fallbackName)
+                              + " rank must not exceed input X rank");
+    return validateChannelOnlyTensorShape(tensor, xDims[1], fallbackName);
+}
+
 // Validates normalization statistics tensor shape (e.g., inv_rms) against input and scale tensors.
 // Where scale has a non-1 dim (normalized axis), stats must be 1;
 // where scale has dim 1 (non-normalized axis), stats must match input.
