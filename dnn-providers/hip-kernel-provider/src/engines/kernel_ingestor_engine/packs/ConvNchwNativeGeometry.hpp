@@ -38,6 +38,11 @@ constexpr int64_t OOB_BASE = 0x7F000000;
 /// kernel_family of a native-NCHW instance in the conv AOT KMDs (0 implicit GEMM, 1 NHWC
 /// direct; KERNEL_FAMILY_NATIVE_NCHW in convolution_nchw_native.py).
 constexpr int64_t KERNEL_FAMILY = 2;
+/// kernel_family of the label-carried direct kernels (rocKE KERNEL_FAMILY_FLEX ==
+/// KERNEL_FAMILY_DIRECT_LABEL): one value for the flex instances (layout NCHW,
+/// ConvFlexGeometry.hpp) and the generic label instances (layout NHWC,
+/// ConvDirectLabelGeometry.hpp); the descriptor's layout tells them apart.
+constexpr int64_t KERNEL_FAMILY_DIRECT_LABEL = 3;
 constexpr int64_t ELEMENT_BYTES = 2; // fp16 and bf16
 constexpr int64_t WAVE_SIZE = 64;
 constexpr int64_t ALIGN = 8; // 16-bit elements in 16 bytes

@@ -195,6 +195,15 @@ TEST(TestConvLabelGeometry, AGraphProblemIsReadFieldByField)
     }
 }
 
+TEST(TestConvLabelGeometry, FlexAndGenericLabelInstancesShareOneKernelFamily)
+{
+    // rocKE: KERNEL_FAMILY_DIRECT_LABEL = KERNEL_FAMILY_FLEX = 3; layout tells them apart.
+    static_assert(flex::KERNEL_FAMILY == native::KERNEL_FAMILY_DIRECT_LABEL);
+    static_assert(label::KERNEL_FAMILY == native::KERNEL_FAMILY_DIRECT_LABEL);
+    EXPECT_EQ(native::KERNEL_FAMILY_DIRECT_LABEL, 3);
+    EXPECT_NE(native::KERNEL_FAMILY, native::KERNEL_FAMILY_DIRECT_LABEL);
+}
+
 TEST(TestConvLabelGeometry, ASmallCDgradPlanKeepsTheFilterBelowTheMaskedAccessBound)
 {
     // dgrad_smallc_mfma's W chunk DMA walks the whole KRSC filter, so its bytes

@@ -35,8 +35,9 @@
 namespace hip_kernel_provider::kernel_ingestor_engine::conv_direct_label
 {
 
-/// kernel_family of a generic label instance (KERNEL_FAMILY_DIRECT_LABEL).
-constexpr int64_t KERNEL_FAMILY = 3;
+/// kernel_family of a generic label instance (KERNEL_FAMILY_DIRECT_LABEL): the label
+/// family's shared value, layout NHWC.
+constexpr int64_t KERNEL_FAMILY = conv_nchw_native::KERNEL_FAMILY_DIRECT_LABEL;
 constexpr int64_t WAVE_SIZE = 64;
 /// Every family's byte offsets stay below the engines' masked-access bound (OOB_BASE), so no
 /// operand reaches the redirected offset.

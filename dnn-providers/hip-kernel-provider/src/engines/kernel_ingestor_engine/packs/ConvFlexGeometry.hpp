@@ -49,8 +49,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_flex
 using conv_nchw_native::Label;
 
 /// kernel_family of a flex instance in the conv AOT KMDs (0 implicit GEMM, 1 NHWC direct,
-/// 2 native NCHW; KERNEL_FAMILY_FLEX in convolution_nchw_native.py).
-constexpr int64_t KERNEL_FAMILY = 3;
+/// 2 native NCHW; KERNEL_FAMILY_FLEX in convolution_nchw_native.py): the label family's
+/// shared value, layout NCHW.
+constexpr int64_t KERNEL_FAMILY = conv_nchw_native::KERNEL_FAMILY_DIRECT_LABEL;
 constexpr int64_t WAVE_SIZE = 64;
 /// FwdFlexMfmaSpec.threads_per_block: 8 waves.
 constexpr int64_t THREADS = 8 * WAVE_SIZE;
