@@ -40,14 +40,17 @@ from rocke.core.ir import KernelDef
 
 from builders.common import convolution_backward_data as _dgrad
 from builders.common import convolution_forward as _fwd
+from builders.common.convolution_nchw_native import KERNEL_FAMILY_FLEX
 
 _ARCH = "gfx950"
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 
 #: ``kernel_family`` of a generic label instance (layout NHWC). 0 implicit GEMM,
-#: 1 the engines' NHWC direct variants, 2 native NCHW, 4 Winograd.
-KERNEL_FAMILY_DIRECT_LABEL = 3
+#: 1 the engines' NHWC direct variants, 2 native NCHW, 3 this family and the flex
+#: family (``convolution_nchw_native.KERNEL_FAMILY_FLEX``, layout NCHW): one value
+#: the two share, told apart by ``layout``; 4 Winograd.
+KERNEL_FAMILY_DIRECT_LABEL = KERNEL_FAMILY_FLEX
 LABEL_LAYOUT = "NHWC"
 
 #: Algorithms of the generic family, by the engine direction that runs them. The
@@ -103,10 +106,13 @@ _ORDINAL_USERS = {
 
 
 def _untagged(spec, direction: str):
+    """The untagged spec of an ordinal-tagged instance (block_q reset to 0), or
+    (None, why). The ordinal is 1..n: an untagged instance (block_q 0) is built by
+    the engine's own builder, never by these."""
     if spec.direct_variant in _ORDINAL_USERS[direction]:
         return None, f"direct variant {spec.direct_variant!r} reads block_q"
-    if spec.block_q < 0:
-        return None, "block_q must be an ordinal >= 0"
+    if type(spec.block_q) is not int or spec.block_q < 1:
+        return None, "block_q must be an ordinal >= 1"
     return replace(spec, block_q=0), ""
 
 
@@ -202,12 +208,22 @@ def label_engine_direction(identity: KernelIdentity) -> str | None:
 
 
 def label_engines(identity: KernelIdentity) -> tuple:
-    """Every engine direction whose packs take ``identity``'s algorithm."""
-    return tuple(
+    """Every engine direction whose packs take ``identity``'s algorithm. An rr
+    label with ``wt8`` (the dgrad-only weight format of the dgrad's own filter)
+    runs in the dgrad engine only: the forward engine's plan refuses it, so a
+    forward pack would carry a dead binary."""
+    engines = tuple(
         d
         for d, algorithms in LABEL_ALGORITHMS.items()
         if identity.algorithm in algorithms
     )
+    if identity.algorithm == RR_ALGORITHM and _knobs(identity).get("wt8"):
+        engines = tuple(d for d in engines if d != "fwd")
+    return engines
+
+
+def _knobs(identity: KernelIdentity) -> dict:
+    return json.loads(identity.knobs) if identity.knobs else {}
 
 
 def direct_label_reason(label: str, arch: str = _ARCH) -> str | None:

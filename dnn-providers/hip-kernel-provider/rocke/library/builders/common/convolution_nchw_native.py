@@ -66,7 +66,9 @@ KERNEL_FAMILY_NATIVE_NCHW = 2
 NATIVE_LAYOUT = "NCHW"
 #: The ``kernel_family`` value of a flex instance (layout NCHW too): rocKE's NHWC
 #: flattened-pixel MFMA kernel, run by the engines between their NCHW transposes
-#: (``ConvFlexGeometry.hpp``).
+#: (``ConvFlexGeometry.hpp``). The generic direct label family shares the value
+#: (``convolution_direct_label.KERNEL_FAMILY_DIRECT_LABEL``, layout NHWC): the engines
+#: tell the two apart by ``layout``.
 KERNEL_FAMILY_FLEX = 3
 #: Packaged flex algorithms, by the cache direction of their identity (the dgrad
 #: engine also runs a forward one with ``wt``: the stride-1 dgrad as a forward
@@ -378,7 +380,13 @@ def supports_gfx950_conv_nchw_native_aot_flex_transpose(
 ) -> tuple[bool, str]:
     """hkp_pack's predicate for
     :func:`build_gfx950_conv_nchw_native_aot_flex_transpose`: a flex instance
-    that reads the transposed filter (no ``wt``)."""
+    that reads the transposed filter (no ``wt``).
+
+    It accepts a forward flex label too: whether the transpose runs depends on
+    the engine, not the instance. The dgrad engine runs a forward flex label
+    without ``wt`` as the stride-1 dgrad over dY after the transpose; the forward
+    engine reads the forward filter and its packs list no transpose launch
+    (``make_conv_flex_kdp.py`` adds one for ``--direction dgrad`` only)."""
     why = _spec_reason(spec, arch)
     if why:
         return False, why
