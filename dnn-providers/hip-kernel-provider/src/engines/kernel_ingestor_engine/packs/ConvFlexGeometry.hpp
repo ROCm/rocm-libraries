@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDirectProblem.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 
@@ -54,7 +55,7 @@ constexpr int64_t THREADS = 8 * WAVE_SIZE;
 constexpr int64_t PERSIST = 256;
 /// _CK: channels per reduction chunk.
 constexpr int64_t CHUNK = 64;
-constexpr int64_t I32_MAX = 2147483647;
+using conv_aot::I32_MAX;
 /// Python DIV_MAX: the kernel's runtime divisors (Ho * Wo, Wo) are exact below 2^24 only.
 constexpr int64_t DIV_MAX = int64_t{1} << 24;
 /// ZF_BITS: the zf epilogue's dX pixel index bits.
@@ -182,10 +183,7 @@ using conv_nchw_native::directProblem;
 namespace detail
 {
 
-inline int64_t ceilDiv(int64_t a, int64_t b)
-{
-    return (a + b - 1) / b;
-}
+using conv_aot::ceilDiv;
 
 /// One axis of ds_phases: per output phase a < st, (taps t, input offset pa).
 inline std::vector<std::pair<int64_t, int64_t>> axisPhases(int64_t n, int64_t pad, int64_t st)

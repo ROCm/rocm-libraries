@@ -55,6 +55,13 @@ inline int64_t ceilDiv(int64_t a, int64_t b)
     return a == 0 ? 0 : 1 + (a - 1) / b;
 }
 
+/// floor(a / b) for b != 0, Python's // (rounds toward negative infinity).
+inline int64_t floorDiv(int64_t a, int64_t b)
+{
+    const auto q = a / b;
+    return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
+}
+
 /// Where each per-call workspace copy of the conv AOT engines starts, past the regions
 /// before it: the NHWC copies of NCHW operands (ConvNchwTranspose.hpp) and the native
 /// NCHW kernels' filter staging (ConvNchwNativeFwdGeometry.hpp,

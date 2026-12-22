@@ -38,9 +38,9 @@ namespace hip_kernel_provider::kernel_ingestor_engine::conv_direct_label
 /// kernel_family of a generic label instance (KERNEL_FAMILY_DIRECT_LABEL).
 constexpr int64_t KERNEL_FAMILY = 3;
 constexpr int64_t WAVE_SIZE = 64;
-/// The i32 buffer range of every family's byte offsets (rocKE I32_MAX), lowered to the
-/// engines' masked-access bound so no operand reaches the redirected offset.
-constexpr int64_t MAX_TENSOR_BYTES = 0x7F000000;
+/// Every family's byte offsets stay below the engines' masked-access bound (OOB_BASE), so no
+/// operand reaches the redirected offset.
+using conv_nchw_native::OOB_BASE;
 
 enum class Family
 {
@@ -127,6 +127,7 @@ struct Instance
 namespace detail
 {
 
+using conv_aot::I32_MAX;
 using conv_nchw_native::detail::ceilDiv;
 
 using conv_nchw_native::detail::KnobReader;
@@ -323,7 +324,7 @@ inline bool dimsServe(const DirectProblem& p)
     const auto x = 2 * p.n * p.h * p.w * p.totalC();
     const auto y = 2 * p.n * p.ho() * p.wo() * p.totalK();
     const auto w = 2 * p.totalK() * p.kh * p.kw * p.cpg;
-    return std::max({x, y, w}) <= MAX_TENSOR_BYTES;
+    return std::max({x, y, w}) <= OOB_BASE;
 }
 
 /// The *_tile_efficiency >= 0.5 gate: real work at least half the padded tile grid.
@@ -430,7 +431,6 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
         constexpr int64_t CK = 64;
         constexpr int64_t TQ = 32;
         constexpr int64_t PERSIST = 256;
-        constexpr int64_t I32_MAX = 0x7FFFFFFF;
         const auto nwk = s.k4w ? 4 : 2;
         const auto tk = int64_t{16} * nwk * s.kw16;
         const auto tp = s.k4w ? 8 : 16;
@@ -700,7 +700,7 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
         }
         const auto x = 2 * p->n * p->h * p->w * p->totalC();
         const auto y = 2 * p->n * p->ho() * p->wo() * p->totalK();
-        if(std::max(x, y) > MAX_TENSOR_BYTES - 2 * p->totalK())
+        if(std::max(x, y) > OOB_BASE - 2 * p->totalK())
         {
             return std::nullopt;
         }

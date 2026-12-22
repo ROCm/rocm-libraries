@@ -44,16 +44,11 @@ struct DirectProblem
     }
     int64_t ho() const
     {
-        return floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, stride) + 1;
+        return conv_aot::floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, stride) + 1;
     }
     int64_t wo() const
     {
-        return floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, stride) + 1;
-    }
-    static int64_t floorDiv(int64_t a, int64_t b)
-    {
-        const auto q = a / b;
-        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
+        return conv_aot::floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, stride) + 1;
     }
 };
 

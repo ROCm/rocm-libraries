@@ -228,18 +228,11 @@ struct Problem
     /// padded input gives an extent below 1 (which every family refuses).
     int64_t ho() const
     {
-        return floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, strideH) + 1;
+        return conv_aot::floorDiv(h + 2 * padH - (kh - 1) * dilH - 1, strideH) + 1;
     }
     int64_t wo() const
     {
-        return floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, strideW) + 1;
-    }
-
-private:
-    static int64_t floorDiv(int64_t a, int64_t b)
-    {
-        const auto q = a / b;
-        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
+        return conv_aot::floorDiv(w + 2 * padW - (kw - 1) * dilW - 1, strideW) + 1;
     }
 };
 

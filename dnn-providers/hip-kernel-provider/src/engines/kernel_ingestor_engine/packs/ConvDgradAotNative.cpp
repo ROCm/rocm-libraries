@@ -910,7 +910,7 @@ std::optional<dgrad::Plan>
 }
 
 /// An rr label kernel on a batch whose dY or dX passes its i32 tensor bound
-/// (direct_label::MAX_TENSOR_BYTES): the weight format once, then one conv launch per
+/// (direct_label::OOB_BASE): the weight format once, then one conv launch per
 /// batch slice, each over its images as a problem of its own through views of dY and dX
 /// (the images are independent, so the slices compute exactly what one launch would).
 std::optional<dgrad::Plan> rrBatchSplitPlan(const MatchedProblem& matched,
@@ -919,13 +919,13 @@ std::optional<dgrad::Plan> rrBatchSplitPlan(const MatchedProblem& matched,
 {
     const auto& g = matched.geometry;
     const auto perImage = std::max(g.dyImageBytes, g.dxImageBytes);
-    if(problem.n < 2 || perImage <= 0 || perImage > direct_label::MAX_TENSOR_BYTES
-       || perImage * problem.n <= direct_label::MAX_TENSOR_BYTES)
+    if(problem.n < 2 || perImage <= 0 || perImage > direct_label::OOB_BASE
+       || perImage * problem.n <= direct_label::OOB_BASE)
     {
         return std::nullopt;
     }
-    const auto slices = (problem.n + direct_label::MAX_TENSOR_BYTES / perImage - 1)
-                        / (direct_label::MAX_TENSOR_BYTES / perImage);
+    const auto slices
+        = (problem.n + direct_label::OOB_BASE / perImage - 1) / (direct_label::OOB_BASE / perImage);
     const auto perSlice = (problem.n + slices - 1) / slices;
     dgrad::Plan plan;
     plan.launched = matched.problem;
