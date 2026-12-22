@@ -4,12 +4,13 @@
 
 The stress tests hold knob-on output to within one output-dtype ULP of knob-off.
 These cases pin that the distance counts representable values: a fixed float32
-floor passes values that are thousands of bf16 steps apart.
+floor passes values that are thousands of bf16 steps apart. The helper needs only
+numpy; ``ml_dtypes`` (an optional test dependency) is the independent oracle of
+the next-representable-value case, which skips without it.
 """
 
 from __future__ import annotations
 
-import ml_dtypes
 import numpy as np
 import pytest
 
@@ -44,7 +45,7 @@ def test_signed_zeros_are_the_same_value(dtype):
     ],
 )
 def test_the_next_representable_value_is_one_step_away_at_every_size(dtype, value):
-    fmt = ml_dtypes.bfloat16 if dtype == "bf16" else np.float16
+    fmt = pytest.importorskip("ml_dtypes").bfloat16 if dtype == "bf16" else np.float16
     below = np.float32([value]).astype(fmt)
     above = np.nextafter(below, np.array([np.inf], fmt))
     assert _distance(float(below[0]), float(above[0]), dtype) == 1

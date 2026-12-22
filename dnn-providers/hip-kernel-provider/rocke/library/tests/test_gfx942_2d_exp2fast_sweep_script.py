@@ -13,30 +13,22 @@ compile) so that cannot go unnoticed.
 from __future__ import annotations
 
 import dataclasses
-import importlib.util
+import importlib
 import json
-from pathlib import Path
 
 import kernels.common.attention_unified as au
 import pytest
 
-_SCRIPT = (
-    Path(__file__).resolve().parents[1]
-    / "builders"
-    / "gfx942"
-    / "attention"
-    / "prefill"
-    / "exp2_fast_2d_ab.py"
-)
 _ARCH = "gfx942"
 
 
 @pytest.fixture(scope="module")
 def sweep():
-    spec = importlib.util.spec_from_file_location("exp2_fast_2d_ab", _SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    # A measurement harness: it lives in ``benchmarks`` and is imported like the other
+    # benchmark modules.
+    return importlib.import_module(
+        "benchmarks.gfx942.attention.prefill.exp2_fast_2d_ab"
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -310,6 +302,33 @@ def test_attempts_from_different_compilers_are_refused(sweep):
             sweep.check_compilers([same, {**same, "attempt": 1, key: other}])
     with pytest.raises(ValueError, match="no compiler is recorded"):
         sweep.check_compilers([{**same, "compiler": None}])
+
+
+def test_records_that_reuse_an_attempt_number_are_each_checked(sweep):
+    """Result directories of different lists (or compilers) both start at attempt 0:
+    the second record must not overwrite the first before the compilers are
+    compared."""
+    other = {**_COMPILER, "comgr_path": "/host/lib/libamd_comgr.so"}
+    first = {
+        "attempt": 0,
+        "compiler": _COMPILER,
+        "export_compiler": _COMPILER,
+        "source": "results_base/attempt_0.json",
+        "shapes": {},
+    }
+    second = {
+        **first,
+        "compiler": other,
+        "export_compiler": other,
+        "source": "results_extra/attempt_0.json",
+    }
+    assert sweep.record_label(0, first) != sweep.record_label(1, second)
+    with pytest.raises(ValueError, match="compiled with"):
+        sweep.check_compilers([first, second])
+    with pytest.raises(ValueError, match="compiled with"):
+        sweep.analyze_results([first, second], _BODIES, {})
+    # Two same-compiler records with one attempt number are fine.
+    sweep.check_compilers([first, {**first, "source": "results_extra/attempt_0.json"}])
 
 
 def test_an_exported_code_object_is_reused_only_for_its_compiler_and_ir(

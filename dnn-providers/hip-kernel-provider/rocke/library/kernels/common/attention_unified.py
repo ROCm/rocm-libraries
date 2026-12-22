@@ -3009,11 +3009,15 @@ def _enable_2d_exp2_fast(
     is at most 65504, so a dropped term ``p * V`` is below 2^-110). For bf16 V
     it drops, per output element, terms below ``2^-126 * |V|``: ``O`` moves by at
     most ``(keys seen) * 2^-126 * max|V|``, which is below 2^-42 for ``|V|`` up
-    to 2^64 and 2^20 keys, far past any activation. The bound is a precondition
-    of the bf16 bodies, not a property of every bf16 input: with ``|V|`` near
-    2^127 and a key more than 126 log2 units below the row max, the guarded form
-    keeps an O(1) term that the knob drops (the large-V numeric test pins the
-    bound on silicon). Dense already runs this way. The knob is on only for the
+    to 2^64 and 2^20 keys, far past any activation. Precondition of the bf16
+    bodies: ``|V| <= 2^64``. It is not a property of every bf16 input: past it
+    the knob drops terms with ``p < 2^-126`` that the guarded form keeps, and at
+    ``|V|`` near 2^127 with a key more than 126 log2 units below the row max that
+    is an O(1) term (the knob gives 0 where the guarded form gives about 1; the
+    large-V numeric test pins both on silicon). A caller whose bf16 V can exceed
+    the bound keeps the guarded form through an explicit tuning spec, which is
+    knob-off unless its knob axis sets the flag. Dense already runs this way. The
+    knob is on only for the
     kernel bodies an A/B on gfx950 silicon (paired and interleaved, a numeric
     gate in every arm) put ahead as a whole cohort. A body is a resolved spec
     family, never a sequence length, so each case below names the resolved body
@@ -3218,9 +3222,10 @@ _GFX942_2D_EXP2_FAST_WAVES_PER_EU = 2
 # group sizes (query heads per KV head) they are on at; ``None`` is every group
 # size. A body is keyed as ``_gfx942_2d_body`` resolves it. Each entry is a body an
 # on-silicon A/B on gfx942 put ahead as a whole cohort at the block size named
-# here, with no shape behind; ``exp2_fast_2d_ab.py analyze`` prints the entries
-# from the sweep. Bodies that were measured and did not qualify, and bodies that
-# were not measured, are absent and stay on the guarded exponential.
+# here, with no shape behind; ``benchmarks/gfx942/attention/prefill/exp2_fast_2d_ab.py
+# analyze`` prints the entries from the sweep. Bodies that were measured and did not
+# qualify, and bodies that were not measured, are absent and stay on the guarded
+# exponential.
 _GFX942_2D_EXP2_FAST_BODIES = {
     # bf16, head size 128: narrow register-P bodies.
     ("bf16", 128, 16, 2, 64, 16, True, False, False, ""): None,
@@ -3269,7 +3274,16 @@ def _enable_gfx942_2d_exp2_fast(problem: UnifiedAttentionProblem) -> bool:
     the measured value, for an explicit ``hipcc`` backend (every measured shape ran
     the LLVM backend), and for every cohort the 4-wave GQA builder takes: that
     builder shares the main spec's kernel name and emits ``exp2_fast`` on its own,
-    so a knob-on spec there would rename a kernel that does not change.
+    so a knob-on spec there would rename a kernel that does not change (the builder
+    refuses such a spec in both engines).
+
+    The bf16 rows (13 of the 27) carry the same precondition as the gfx950 bodies
+    (see ``_enable_2d_exp2_fast``): bf16 ``|V| <= 2^64``, past which the knob drops
+    terms ``p * V`` with ``p < 2^-126``, an O(1) term at ``|V|`` near 2^127 (the knob
+    gives 0 where the guarded form gives about 1). The selector does not guard it (a
+    guard would drop most measured bodies); a caller whose V can exceed the bound
+    launches an explicit tuning spec, which keeps the guarded form. The fp16 rows are
+    unaffected.
     """
     arch = "gfx942"
     if (

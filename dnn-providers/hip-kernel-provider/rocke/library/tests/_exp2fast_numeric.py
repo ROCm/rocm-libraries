@@ -15,8 +15,8 @@ import ctypes
 import dataclasses
 
 import kernels.common.attention_unified as au
-import ml_dtypes
 import numpy as np
+from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.compare import assert_within_tolerance
 
 from ._attention_paged_cases import case_reference, make_inputs, run_case
@@ -30,9 +30,11 @@ POSITIVE_MARGIN = 8.0
 
 # ``exp2_fast`` drops the terms ``p * V`` with ``p < 2^-126``, so knob-on O differs
 # from knob-off by at most ``keys * 2^-126 * max|V|`` (plus the rounding of the
-# output). The bf16 bodies rely on that being negligible: it is below 2^-42 for
-# ``|V| <= 2^64``. At ``|V| = 2^127`` and a key 127 log2 units below the row max
-# the dropped term is O(1) (the guarded form keeps it); the bound still holds.
+# output); with one key carrying V, as here, by at most ``2^-126 * |V|``. The bf16
+# bodies rely on that being negligible: it is below 2^-42 for ``|V| <= 2^64``. At
+# ``|V| = 2^127`` and a key 127 log2 units below the row max the dropped term is
+# O(1): the guarded form keeps it and the knob-on form flushes it to zero, which is
+# the documented precondition (``|V| <= 2^64``), pinned here on the rows it hits.
 V_BOUND = 2.0**64
 V_AT_BF16_MAX = 2.0**127
 
@@ -66,11 +68,21 @@ def contract_inputs() -> np.ndarray:
     return np.concatenate([values, np.zeros(pad, np.float32)])
 
 
-def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]:
+def run_exp_pair(
+    values: np.ndarray, arch: str, route: str = "llvm"
+) -> tuple[np.ndarray, np.ndarray]:
     """``(exp2(values), exp2_fast(values))`` from one kernel, so both see the
-    compiler and the denormal mode of the same launch."""
+    compiler and the denormal mode of the same launch. ``route`` is the compile
+    route: ``"llvm"`` (COMGR, the LLVM lowering) or ``"hip"`` (the HIP lowering,
+    compiled by the system ``amdclang++``).
+
+    The host-to-device copy reads ``nbytes`` from the array's data pointer, so the
+    input is made a contiguous f32 array first (a strided or f64 view would copy the
+    wrong bytes)."""
+    values = np.ascontiguousarray(values, np.float32)
     from rocke.core.ir import F32, IRBuilder, PtrType
     from rocke.helpers import compile_kernel
+    from rocke.helpers.compile import compile_kernel_via_hip
     from rocke.runtime.hip_module import Runtime
     from rocke.runtime.packing import pack_args
 
@@ -98,7 +110,10 @@ def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]
             pointers[name] = rt.alloc(array.nbytes)
             host = (ctypes.c_char * array.nbytes).from_address(array.ctypes.data)
             rt.memcpy_h2d(pointers[name], host, array.nbytes)
-        artifact = compile_kernel(b.kernel, arch=arch, backend="python")
+        if route == "hip":
+            artifact = compile_kernel_via_hip(b.kernel, arch=arch)
+        else:
+            artifact = compile_kernel(b.kernel, arch=arch, backend="python")
         module = rt.load_module(artifact.hsaco)
         signature = [
             {"name": param.name, "type": param.type.name} for param in b.kernel.params
@@ -123,11 +138,12 @@ def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]
     return arrays["guarded"], arrays["fast"]
 
 
-def check_exp2_fast_contract(arch: str) -> None:
+def check_exp2_fast_contract(arch: str, route: str = "llvm") -> None:
     """Bit for bit equal at and above -126 (positives up to the bound included),
-    zero below it, and nothing flushed is a normal f32."""
+    zero below it, and nothing flushed is a normal f32, on the compile route
+    ``route`` (see :func:`run_exp_pair`)."""
     values = contract_inputs()
-    guarded, fast = run_exp_pair(values, arch)
+    guarded, fast = run_exp_pair(values, arch, route)
     assert not np.isnan(guarded).any() and not np.isnan(fast).any()
     at_or_above = values >= -126.0
     assert at_or_above.sum() > 1 << 14
@@ -183,11 +199,12 @@ def check_on_equals_off(monkeypatch, scenario, arch):
 
 def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
     """Knob on and off both meet the repo tolerance on an input that drives
-    exponent arguments below -126, and differ by at most one ULP of the output
-    dtype, or by no more than the mass the flush drops (``keys * 2^-126 * max|V|``,
-    the documented bound): an output that is itself below 2^-126 is made of terms
-    the knob flushes, so it is compared by that absolute bound, not by ULPs of a
-    subnormal."""
+    exponent arguments below -126, and every element of the two outputs is within one
+    ULP of the output dtype, or within the mass the flush drops (``keys * 2^-126 *
+    max|V|``, the documented bound), whichever is looser. The absolute bound decides
+    for any element it covers, not only for an output below 2^-126; where it exceeds
+    that output's ULP, the documented bound is the whole contract (an output made of
+    terms the knob flushes is not comparable by the ULPs of a subnormal)."""
     inputs = make_inputs(scenario)
     # A power of two scale keeps the query exact in the output dtype.
     inputs = dataclasses.replace(inputs, query=inputs.query * np.float32(query_scale))
@@ -215,17 +232,37 @@ def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
 
 
 def _bf16(values):
-    return np.asarray(values, np.float32).astype(ml_dtypes.bfloat16).astype(np.float32)
+    """``values`` rounded to the nearest bf16 (ties to even), as float32."""
+    source = np.asarray(values, np.float32)
+    return bf16_to_f32(f32_to_bf16(source)).reshape(source.shape)
+
+
+def heavy_key(scenario, site):
+    """The key ``large_v_inputs`` gives the larger logit: the last one for
+    ``site="alpha"``, key 1 for ``site="p"``."""
+    return scenario.seq_lens[0][1] - 1 if site == "alpha" else 1
+
+
+def stressed_rows(scenario, site):
+    """The output rows (query tokens) whose visible keys include the heavy key.
+    Those are the only rows whose weights are rescaled by ``2^-127``, so the only
+    rows the flush can change: with the bottom-right causal mask, query ``i`` sees
+    the keys up to ``i + kv_len - q_len``. For ``site="alpha"`` of a causal square
+    prefill that is the last row, for ``site="p"`` every row but the first; the
+    one-token decode row is stressed at both sites."""
+    q_len, kv_len = scenario.seq_lens[0]
+    last_visible_key = np.arange(q_len) + (kv_len - q_len)
+    return np.flatnonzero(last_visible_key >= heavy_key(scenario, site))
 
 
 def large_v_inputs(scenario, v_big, site):
     """A softmax row whose first key has ``V = v_big`` at logit 0 and whose other
-    keys have ``V = 0``, with one key 127 log2 units above it: ``site="alpha"``
-    puts that key in the last KV tile (the running max moves there, so the
-    accumulator is rescaled by ``alpha = 2^-127``), ``site="p"`` in the first tile
-    next to the large-V key (its probability is ``2^-127``)."""
+    keys have ``V = 0``, with one key (``heavy_key``) 127 log2 units above it:
+    ``site="alpha"`` puts that key in the last KV tile (the running max moves
+    there, so the accumulator is rescaled by ``alpha = 2^-127``), ``site="p"`` in
+    the first tile next to the large-V key (its probability is ``2^-127``)."""
     inputs = make_inputs(scenario)
-    _, kv_len = scenario.seq_lens[0]
+    kv_len = scenario.seq_lens[0][1]
     d, block = scenario.head_size, scenario.block_size
     # The logit gap of 88 (natural log) is 127 log2 units: the query's first
     # component is 1, so a key's logit is its first component over sqrt(d).
@@ -242,7 +279,7 @@ def large_v_inputs(scenario, v_big, site):
     for key in range(kv_len):
         put(key, -gap, 0.0)
     put(0, 0.0, v_big)
-    put(kv_len - 1 if site == "alpha" else 1, gap, 0.0)
+    put(heavy_key(scenario, site), gap, 0.0)
     query = np.zeros_like(inputs.query)
     query[..., 0] = 1.0
     return dataclasses.replace(
@@ -254,19 +291,40 @@ def large_v_inputs(scenario, v_big, site):
 
 
 def check_large_v_within_bound(monkeypatch, scenario, v_big, site, arch):
-    """Knob on differs from knob off by at most the dropped mass
-    ``keys * 2^-126 * v_big`` (plus one bf16 ULP of rounding), and by less than
+    """The flush on the rows it hits, and nowhere else. The guarded arm meets the
+    FP64 reference on every row; on the stressed rows (``stressed_rows``) its output
+    is nonzero and the knob-on output is exactly zero (the documented flush of a
+    weight below 2^-126), every other row is bitwise equal, and the difference stays
+    within ``2^-126 * v_big`` (one key carries V) plus the output rounding, and below
     2^-42 inside the precondition ``|V| <= 2^64``."""
     inputs = large_v_inputs(scenario, v_big, site)
     off = launch_arm(monkeypatch, scenario, inputs, False, arch)
     on = launch_arm(monkeypatch, scenario, inputs, True, arch)
     assert np.isfinite(off).all() and np.isfinite(on).all()
-    kv_len = scenario.seq_lens[0][1]
-    # The guarded arm keeps the large-V key's term.
-    assert float(np.abs(off).max()) > 0.0, "the guarded arm lost the large-V term"
+    # The guarded arm keeps the large-V key's term on every row, stressed or not:
+    # it meets the FP64 reference, not only the knob-on arm.
+    ref = case_reference(scenario, inputs)
+    assert_within_tolerance(
+        off, ref, attention_tolerance(scenario.dtype), context="O knob off"
+    )
+    stressed = stressed_rows(scenario, site)
+    assert stressed.size, "no row is stressed"
+    unstressed = np.setdiff1d(np.arange(off.shape[0]), stressed)
+    # The kept term is V times a weight of 2^-127: nonzero on every stressed row of
+    # the guarded arm.
+    assert (off[stressed] != 0.0).all(), "the guarded arm lost the large-V term"
+    # The flush: exp2_fast turns that weight (below 2^-126) into zero, so the
+    # knob-on stressed rows are exactly zero; every other row is untouched.
+    assert (on[stressed] == 0.0).all(), (
+        f"{scenario.name}/{site}: knob-on rows {stressed[:4].tolist()}... are not "
+        f"flushed, max {float(np.abs(on[stressed]).max()):.3e}"
+    )
+    np.testing.assert_array_equal(
+        on[unstressed], off[unstressed], err_msg="the knob moved an unstressed row"
+    )
     difference = np.abs(on - off)
     slack = 2.0**-7 * np.maximum(np.abs(on), np.abs(off))
-    mass_bound = kv_len * 2.0**-126 * v_big
+    mass_bound = 2.0**-126 * v_big
     assert (difference <= mass_bound + slack).all(), (
         f"{scenario.name}/{site}: knob on differs from off by "
         f"{float(difference.max()):.3e}, over the dropped-mass bound {mass_bound:.3e}"

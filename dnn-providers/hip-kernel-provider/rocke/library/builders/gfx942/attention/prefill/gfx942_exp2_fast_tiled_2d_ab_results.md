@@ -2,8 +2,9 @@
 
 This is the sweep behind `_GFX942_2D_EXP2_FAST_BODIES` in
 `library/kernels/common/attention_unified.py` and its native twin
-`k_gfx942_2d_exp2_fast_bodies`. `exp2_fast_2d_ab.py` in this directory regenerates the
-table from measurements; its docstring has the steps and the decision rule.
+`k_gfx942_2d_exp2_fast_bodies`. `library/benchmarks/gfx942/attention/prefill/exp2_fast_2d_ab.py`
+regenerates the table from measurements; its docstring has the steps and the decision
+rule.
 
 ## Provenance
 

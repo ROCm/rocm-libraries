@@ -156,6 +156,10 @@ def _reject_cases():
             _ARCH,
             replace(d256, use_boundary_tile_mask=True),
         ),
+        # The builders choose their exponential themselves; a knob-on spec would
+        # carry the "e2f" name token on a kernel the knob does not change.
+        ("exp2_fast", d128, _ARCH, replace(d128, use_exp2_fast=True)),
+        ("exp2_fast_lean", d256, _ARCH, replace(d256, use_exp2_fast=True)),
         ("arch", d128, "gfx90a", d128),
     ]
 
@@ -219,12 +223,13 @@ def test_spec_wrappers_match_python(engine, arch):
 
 
 @pytest.mark.parametrize("arch", [_ARCH, "gfx90a"])
-def test_spec_wrappers_judge_the_boundary_tile_mask_like_python(engine, arch):
+@pytest.mark.parametrize("knob", ("use_boundary_tile_mask", "use_exp2_fast"))
+def test_spec_wrappers_judge_the_name_only_knobs_like_python(engine, arch, knob):
     """The 4-wave predicate refuses a knob-on spec in both engines with Python's text,
     where the 2D predicate does not read the knob and still admits it."""
     compared = 0
     for spec in _routed_specs():
-        on = replace(spec, use_boundary_tile_mask=True)
+        on = replace(spec, **{knob: True})
         d = asdict(on)
         assert tuple(
             engine.gfx942_attention_4warp_gqa_supports_spec(d, arch)
@@ -233,12 +238,25 @@ def test_spec_wrappers_judge_the_boundary_tile_mask_like_python(engine, arch):
             engine.gfx942_attention_tiled_2d_supports_spec(d, arch)
         ) == supports_tiled_2d_spec(on, arch=arch), (arch, on)
         ok, why = supports_gfx942_4warp_gqa_spec(on, arch=arch)
-        assert not ok and "use_boundary_tile_mask" in why
+        assert not ok and knob in why
         assert supports_tiled_2d_spec(on, arch=arch) == supports_tiled_2d_spec(
             spec, arch=arch
         )
         compared += 1
     assert compared
+
+
+def test_no_routed_problem_resolves_the_knob_in_either_engine(engine):
+    """Dispatch never hands the 4-wave builders a knob-on spec: both engines'
+    selectors keep the knob off for every routed problem."""
+    routed = 0
+    for p in _prefill_problems():
+        if not _gfx942_4warp_fast(p, _ARCH):
+            continue
+        got = engine.unified_attention_tiled_2d_selectors(asdict(p), _ARCH)
+        assert got["enable_2d_exp2_fast"] is False, p
+        routed += 1
+    assert routed
 
 
 def test_spec_wrappers_see_spec_fields(engine):

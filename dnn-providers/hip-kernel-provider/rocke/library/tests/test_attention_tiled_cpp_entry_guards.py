@@ -23,6 +23,9 @@ the same reason, instead of crashing.
   the Python text rather than build the spec, for every rule whose fields
   the entry's binding passes. The gfx942 entry refuses grouped-KV2
   and the fp8 K/V cache outright, as the gfx942 spec does.
+* ``use_exp2_fast`` where it is refused: the fastKV register-P builder (Python and
+  C++, one text, checked after the additive-bias refusal in both). The gfx942 2D
+  body implements the knob, so its entry no longer refuses it.
 * A spec flag the Python spec refuses unless it is a bool: every entry that
   reads one (the tiled 2D/3D entries, the scalar unified entry and the C++
   selector's problem, the FMHA common flags, the VSA sparse entry, the gfx1151
@@ -890,6 +893,67 @@ def test_gfx942_2d_entry_refuses_grouped_kv2_and_fp8_kv_on_every_arch(
     _assert_both_engines_refuse(
         rocke_engine, Gfx942Spec2D, _PROBLEM_64_8, entry_point, arch, refusal
     )
+
+
+# use_exp2_fast is refused where the body emits only the guarded exponential.
+_FASTKV_EXP2_REFUSAL = "fastKV register-P experiment does not support use_exp2_fast"
+_FASTKV_BIAS_REFUSAL = "fastKV register-P experiment does not support additive bias"
+# The fastKV builder's accepted spec with a bias site (no grouped-KV2, which has
+# none), the spec of test_fastkv_register_p_rejects_additive_bias.
+_FASTKV_BIAS_SITE = {
+    **_PROBLEM_64_8,
+    "head_size": 64,
+    "block_size": 32,
+    "num_warps": 4,
+    "waves_per_eu": 2,
+    "tile_size": 64,
+    "block_m_per_warp": 32,
+    "use_mfma_32x32": True,
+    "use_transposed_qk_32x32": True,
+    "use_transposed_scalar_state": True,
+    "use_fast_paged_kv_desc": True,
+}
+
+
+@pytest.mark.parametrize("entry_point", _ENTRY_POINTS)
+@pytest.mark.parametrize(
+    "accepted, change, reason",
+    [
+        pytest.param(
+            _FASTKV_GKV2,
+            {"use_exp2_fast": True},
+            _FASTKV_EXP2_REFUSAL,
+            id="exp2_fast",
+        ),
+        # Both refusals apply: the bias one comes first in Python and in C++.
+        pytest.param(
+            _FASTKV_BIAS_SITE,
+            {"use_additive_bias": True, "use_exp2_fast": True},
+            _FASTKV_BIAS_REFUSAL,
+            id="additive bias before exp2_fast",
+        ),
+    ],
+)
+def test_fastkv_register_p_refuses_use_exp2_fast_with_one_text_in_both_engines(
+    rocke_engine, entry_point, accepted, change, reason
+):
+    """The fastKV register-P body emits the guarded exponential only. Python
+    raises ValueError and the C++ entry refuses with the same text, and where a
+    spec trips two refusals both name the same one, so a reordered check cannot
+    make the engines diverge. The same spec without the change builds in both."""
+    spec = Gfx950Spec2D(**accepted)
+    build_unified_attention_2d_fastkv_register_p(spec, arch="gfx950")
+    entry = getattr(
+        rocke_engine, f"gfx950_attention_tiled_2d_fastkv_regp_{entry_point}"
+    )
+    entry(dataclasses.asdict(spec), "gfx950")
+    refused = dataclasses.replace(spec, **change)
+    with pytest.raises(ValueError) as py_err:
+        build_unified_attention_2d_fastkv_register_p(refused, arch="gfx950")
+    assert str(py_err.value) == reason
+    # The binding prefixes the C++ text with the entry's "build failed:" context.
+    with pytest.raises(RuntimeError, match=re.escape(reason)):
+        entry(dataclasses.asdict(refused), "gfx950")
 
 
 @pytest.mark.parametrize(
