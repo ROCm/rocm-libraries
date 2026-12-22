@@ -24,7 +24,9 @@ import numpy as np
 import copy
 import math
 import logging
+import re
 
+from collections import Counter
 from pathlib import Path
 from typing import Sequence, List, Tuple, Optional
 
@@ -166,6 +168,38 @@ def dump(data: dict, log_file: str | Path) -> None:
         yaml.dump(data, f, default_flow_style=None, sort_keys=False, width=5000)
 
 
+def _solution_groups_match(latency_file: str | Path, expected: list, actual: list) -> bool:
+    """Check one complete hipblaslt-bench solution search per input GEMM."""
+    # parse_benchmark_output keeps all [i]: rows, including the repeated
+    # winner, but discards the supported count and Winner: marker. A partial
+    # search can therefore parse successfully even with just its first row.
+    groups = re.split(r"(?m)^\s*Is supported (\d+) / Total solutions: \d+", Path(latency_file).read_text())
+    if len(groups) != 1 + 2 * len(expected) or "]:" in groups[0]:
+        return False
+
+    offset = 0
+    found = []
+    for count, block in zip(groups[1::2], groups[2::2]):
+        supported = int(count)
+        candidates, marker, winner = block.partition("Winner:")
+        measured = candidates.count("]:")
+        if not measured or measured + candidates.count("Skip solution:") != supported:
+            return False
+        # The client only emits a winner for searches with >1 supported solution.
+        winner_rows = winner.count("]:")
+        if supported > 1:
+            if winner_rows != 1 or "Winner:" in winner:
+                return False
+        elif marker:
+            return False
+        end = offset + measured + winner_rows
+        if end > len(actual) or any(key != actual[offset] for key in actual[offset:end]):
+            return False
+        found.append(actual[offset])
+        offset = end
+    return offset == len(actual) and Counter(found) == Counter(expected)
+
+
 def verify_output(latency_file: str | Path, bench_file: str | Path) -> bool:
     """
     Verifies benchmark output correctness and that benchmark input and output match.
@@ -179,23 +213,23 @@ def verify_output(latency_file: str | Path, bench_file: str | Path) -> bool:
     """
 
     try:
-        dfr = bench.utils.parse_benchmark_output(latency_file)
-        dfr["compute_type"] = dfr["compute_type"].apply(update_compute_type)
-
-        dfl = parse(bench_file, as_df=True).rename({"M": "m", "N": "n", "K": "k"}, axis=1)
-
-        if len(dfl) != len(dfr):
+        if bench.incomplete_file(latency_file).is_file():
             return False
-
-        dfr = dfr[list(GEMM_FIELDS)].drop_duplicates()
-        dfl = dfl[list(GEMM_FIELDS)].drop_duplicates()
-
-        if len(dfl.merge(dfr, on=GEMM_FIELDS, how="inner")) == len(dfl):
-            return True
-    except:
-        pass
-
-    return False
+        df = bench.utils.parse_benchmark_output(latency_file)
+        # parse() aggregates repeated rows and drops requested_solution_num.
+        rows = parse(bench_file) if Path(bench_file).suffix.lower() == ".csv" else read(bench_file)
+        inputs, results, key = _matching_frames(rows, df)
+        expected = list(inputs[key].itertuples(index=False, name=None))
+        actual = list(results[key].itertuples(index=False, name=None))
+        if all(row.get("requested_solution_num") == -1 for row in rows):
+            # Pruning indexes the library by this field; an empty or truncated
+            # index is not usable even if the timing row itself was complete.
+            if any(row.get("print_kernel_info") for row in rows) and (df["solutionIdx"].astype(int) < 0).any():
+                return False
+            return _solution_groups_match(latency_file, expected, actual)
+        return Counter(expected) == Counter(actual)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
+        return False
 
 
 # Extra fields (beyond GEMM_LOG_FIELDS) that hipblaslt-bench echoes back in its
@@ -218,7 +252,39 @@ _EXTRA_MATCH_FIELDS = (
     "scale_type",
     "bias_type",
     "aux_type",
+    "activation_type",
+    "lda",
+    "ldb",
+    "ldc",
+    "ldd",
+    "stride_a",
+    "stride_b",
+    "stride_c",
+    "stride_d",
 )
+
+
+def _matching_frames(rows: List[dict], df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame, list]:
+    """Normalize both sides and add shared fields only when they distinguish inputs."""
+    names = {"m": "M", "n": "N", "k": "K"}
+    inputs = pd.DataFrame(rows).rename(columns=names)
+    results = df.rename(columns=names)
+    for frame in (inputs, results):
+        frame["compute_type"] = frame["compute_type"].apply(update_compute_type)
+        ensure_scale_columns(frame)
+
+    key = list(GEMM_LOG_FIELDS)
+    duplicates = inputs.duplicated(subset=key).sum()
+    for extra in _EXTRA_MATCH_FIELDS:
+        if not duplicates:
+            break
+        if extra not in inputs or extra not in results:
+            continue
+        remaining = inputs.duplicated(subset=key + [extra]).sum()
+        if remaining < duplicates:
+            key.append(extra)
+            duplicates = remaining
+    return inputs, results, key
 
 
 def realign_rows(rows: List[dict], df: pd.DataFrame) -> pd.DataFrame:
@@ -242,26 +308,8 @@ def realign_rows(rows: List[dict], df: pd.DataFrame) -> pd.DataFrame:
         ValueError: If rows cannot be uniquely matched even after using all
             available disambiguating fields.
     """
-    df = df.rename(columns={"m": "M", "n": "N", "k": "K"})
-    df["compute_type"] = df["compute_type"].apply(update_compute_type)
-    ensure_scale_columns(df)
-    df_rows = pd.DataFrame(rows)
-    ensure_scale_columns(df_rows)
-
-    key = list(GEMM_LOG_FIELDS)
-    ambiguous = df_rows.duplicated(subset=key, keep=False)
-    for extra in _EXTRA_MATCH_FIELDS:
-        if not ambiguous.any():
-            break
-        if extra not in df_rows.columns or extra not in df.columns:
-            continue
-        candidate_key = key + [extra]
-        candidate_ambiguous = df_rows.duplicated(subset=candidate_key, keep=False)
-        if candidate_ambiguous.sum() < ambiguous.sum():
-            key = candidate_key
-            ambiguous = candidate_ambiguous
-
-    if ambiguous.any():
+    df_rows, df, key = _matching_frames(rows, df)
+    if df_rows.duplicated(subset=key).any():
         raise ValueError(
             f"Bench rows contain duplicate GEMM shapes/types that cannot be "
             f"disambiguated even using {key}; cannot uniquely realign probe "
@@ -713,7 +761,15 @@ def summarize(
         match_table_path = Path(hipblaslt_path / "build/release/device-library/MatchTable.yaml")
         summary_df = update_lib_source(summary_df, match_table_path)
 
-        summary_df["call_count"] = pd.DataFrame(data)["call_count"] if "call_count" in data[0] else 1
+        # Join only the counts in result order. Keep the raw benchmark columns
+        # (including lowercase m/n/k and unsuffixed alpha/beta) in the summary.
+        inputs, results, key = _matching_frames(data, summary_df)
+        if "call_count" not in inputs:
+            inputs["call_count"] = 1
+        counts = results[key].merge(inputs[key + ["call_count"]], on=key, how="left", validate="one_to_one")
+        if len(counts) != len(inputs) or counts["call_count"].isna().any():
+            raise RuntimeError(f"Benchmark results do not match the workload in '{log_file}'")
+        summary_df["call_count"] = counts["call_count"].to_numpy()
         summary_df["total (us)"] = summary_df["call_count"] * summary_df["us"]
         summary_df["% of total"] = 100 * summary_df["total (us)"] / summary_df["total (us)"].sum()
         summary_df = summary_df.sort_values("total (us)", ascending=False, ignore_index=True)

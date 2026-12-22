@@ -542,7 +542,8 @@ def run_optimize(
 
     Raises:
         FileNotFoundError: hipBLASLt, workdir, optimizations/, or state file missing.
-        ValueError: configure not completed, no GEMM configs, or none completed after run.
+        ValueError: configure not completed, no GEMM configs, no completed
+            configs, or unfinished configs that have not been retired.
         ImportError: If ``tensilelite`` is not installed. Checked before optim.run.
     """
     hipblaslt_path = Path(hipblaslt_path)
@@ -630,6 +631,27 @@ def run_optimize(
 
     if n_completed == 0:
         raise ValueError(f"No GEMMs completed out of {n_gemms} in {input_dir}")
+
+    # Count only *unfinished* retired configs. A successful build may still
+    # carry a .failcount from a previous run with a different limit.
+    n_retired = 0
+    if n_completed < n_gemms and max_shape_failures:
+        for config in optim.utils.list_optimization_configs(input_dir):
+            build = input_dir / f"build_{Path(config).stem}"
+            if (
+                optim.utils.shape_failure_count(build) >= max_shape_failures
+                and optim.utils.get_build_state(build) != "completed"
+            ):
+                n_retired += 1
+        if n_retired:
+            logger.warning("Excluding %d retired config(s) from tuning results", n_retired)
+
+    if n_completed + n_retired < n_gemms:
+        raise ValueError(
+            f"Tuning incomplete: {n_completed} of {n_gemms} configs completed, "
+            f"{n_retired} retired. Refusing to merge partial results. "
+            f"Check the logs in '{input_dir}' and rerun with the same workdir to resume."
+        )
 
     optim.process_duplicates(hipblaslt_path, input_dir, devices)
 

@@ -203,11 +203,10 @@ def min_assigment(
     bench.log.dump(bench_data, bench_file)
 
     log_file = cluster_dir / "latency.out"
-    try:
+    # A matching group count alone misses stale sizes and truncated searches.
+    if bench.log.verify_output(log_file, bench_file):
         df = bench.utils.parse_benchmark_output(log_file)
-        if len(df.groupby(list(GEMM_FIELDS))) != len(bench_data):
-            raise ValueError()
-    except (FileNotFoundError, ValueError):
+    else:
         df = bench.run(
             hipblaslt_path,
             bench_file,

@@ -151,7 +151,7 @@ class TestStallDetection:
         )
         assert stalled is True, "no sibling activity means the stall is genuine"
         assert proc.poll() is not None
-        assert stale_devices.is_stale("dev0")
+        assert not stale_devices.is_stale("dev0"), "one stall is not proof of a wedged GPU"
 
 
 def _script(body: str) -> list[str]:
@@ -234,7 +234,8 @@ class TestRunMonitored:
         pid_file = tmp_path / "grandchild.pid"
         body = (
             "import subprocess, sys, time\n"
-            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "p = subprocess.Popen([sys.executable, '-c', "
+            "'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])\n"
             f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
             "time.sleep(120)\n"
         )
@@ -592,7 +593,7 @@ class _HangOnDeviceWorker(Worker):
         pass
 
     def run(self):
-        body = "import time; time.sleep(120)" if self.item == "hang" else "print('ok')"
+        body = "import time; time.sleep(120)" if self.item.startswith("hang") else "print('ok')"
         return run_monitored(
             _script(body), type(self).workdir / f"{self.item}.out",
             stall_timeout=0.5, poll_interval=0.05, terminate_timeout=5, device=self.device,
@@ -613,14 +614,35 @@ class TestStaleDevices:
         stale_devices.clear()
         assert stale_devices.healthy([0, 1]) == [0, 1]
 
-    def test_a_stall_marks_the_device_stale(self, tmp_path):
+    def test_a_stall_leaves_the_device_available(self, tmp_path):
         result = run_monitored(
             _script("import time; time.sleep(120)"), tmp_path / "job.out",
             stall_timeout=0.5, stop_event=threading.Event(),
             poll_interval=0.05, terminate_timeout=5, device=3,
         )
         assert result.stalled is True
+        assert stale_devices.available(3)
+        stale_devices.strike(3, time.monotonic(), frozenset(["other"]), "other job")
         assert stale_devices.is_stale(3)
+
+    def test_only_new_independent_work_can_confirm_or_clear_a_stall(self):
+        start = time.monotonic()
+        with stale_devices.cleaning(0):
+            assert not stale_devices.available(0)
+            stale_devices.strike(0, start, frozenset(["a", "b"]), "chunk")
+        stale_devices.strike(0, start, frozenset(["sibling"]), "same GPU lock")
+        assert stale_devices.available(0)
+        stale_devices.strike(0, time.monotonic(), frozenset(["a"]), "retry")
+        assert stale_devices.available(0)
+        stale_devices.success(0, start)  # A sibling already in flight.
+        stale_devices.strike(0, time.monotonic(), frozenset(["b"]), "different GEMM")
+        assert stale_devices.is_stale(0)
+
+    def test_real_success_clears_first_strike(self, tmp_path):
+        stale_devices.strike(0, time.monotonic(), frozenset(["a"]), "first")
+        assert run_monitored(_script("print('ok')"), tmp_path / "done.out", device=0).ok
+        stale_devices.strike(0, time.monotonic(), frozenset(["b"]), "later")
+        assert stale_devices.available(0)
 
     def test_a_stall_without_a_device_marks_nothing(self, tmp_path):
         result = run_monitored(
@@ -712,28 +734,27 @@ class TestRunnerStaleDevices:
         assert self._runner(["a"], devices=[0], n_poison=0)(tmp_path, silent=True) == ["a"]
         assert not (tmp_path / "incomplete_jobs.log").exists()
 
-    def test_a_real_hang_takes_its_device_out_of_the_run(self, tmp_path):
-        """Single device: the job behind the hung one has nowhere to go."""
+    def test_two_real_hangs_take_the_device_out_of_the_run(self, tmp_path):
         _HangOnDeviceWorker.workdir = tmp_path
         with joblib.parallel_config(backend="sequential"):
-            runner = Runner(["hang", "a"], _HangOnDeviceWorker, devices=[0])
+            runner = Runner(["hang1", "hang2", "a"], _HangOnDeviceWorker, devices=[0])
         t0 = time.monotonic()
         completed = runner(tmp_path, silent=True)
         assert time.monotonic() - t0 < 60
         assert completed == []
         assert stale_devices.is_stale(0)
         assert runner.not_run == ["a"]
-        assert (tmp_path / "failed_jobs.log").read_text() == "hang"
+        assert (tmp_path / "failed_jobs.log").read_text().splitlines() == ["hang1", "hang2"]
         assert not (tmp_path / "a.out").exists(), "the queued job must not be started on the stale device"
 
-    def test_a_real_hang_moves_the_queue_to_the_other_device(self, tmp_path):
+    def test_one_real_hang_does_not_retire_a_device(self, tmp_path):
         _HangOnDeviceWorker.workdir = tmp_path
         items = ["hang", "a", "b", "c"]
         with joblib.parallel_config(backend="sequential"):
             runner = Runner(items, _HangOnDeviceWorker, devices=[0, 1])
         completed = runner(tmp_path, silent=True)
         assert sorted(completed) == ["a", "b", "c"]
-        assert stale_devices.reasons().keys() == {0}
+        assert stale_devices.reasons() == {}
         assert runner.not_run == []
 
 
@@ -835,6 +856,16 @@ class TestConsecutiveFailureAbort:
         _FailingWorker.started = 0
         with joblib.parallel_config(backend="sequential"):
             return Runner(list(range(12)), _FailingWorker, devices=[0], **kwargs)
+
+    @pytest.mark.parametrize("parent_cancelled", [True, False])
+    def test_nested_abort_only_propagates_downward(self, tmp_path, parent_cancelled):
+        parent = threading.Event()
+        if parent_cancelled:
+            parent.set()
+        with bind_stop_event(parent), pytest.raises(SystemExit):
+            self._runner(abort_after_consecutive_failures=1)(tmp_path, silent=True)
+        assert parent.is_set() == parent_cancelled
+        assert _FailingWorker.started == (0 if parent_cancelled else 1)
 
     def test_off_by_default_so_every_job_runs(self, tmp_path):
         # Benchmarking and search build their own Runner and must not stop early.

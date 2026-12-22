@@ -115,7 +115,7 @@ def test_run_single_device_sets_custom_lib_env_and_calls_subprocess(
 
     seen = {}
 
-    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None, **kwargs):
         seen["cmd"] = cmd
         seen["env"] = env
         seen["stall_timeout"] = stall_timeout
@@ -155,7 +155,7 @@ def _single_device_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, result=N
 
     seen = {}
 
-    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None, **kwargs):
         seen["stall_timeout"] = stall_timeout
         return result or MonitoredResult(returncode=0, stalled=False, stopped=False)
 
@@ -247,7 +247,7 @@ def test_run_multi_device_chunk_path_aggregates_outputs(monkeypatch: pytest.Monk
     monkeypatch.setattr(bcore, "Runner", _FakeRunner)
     monkeypatch.setattr(bcore, "verify_output", lambda *_a, **_k: True)
 
-    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None, **kwargs):
         Path(log_file).write_text("bench output\n")
         return MonitoredResult(returncode=0, stalled=False, stopped=False)
 
@@ -277,7 +277,7 @@ def test_run_multi_device_kills_hung_chunk_and_keeps_the_others(
     # Called as: hipblaslt-bench --yaml FILE --device N
     fake_bench.write_text(
         "#!/bin/sh\n"
-        'if [ "$4" = "1" ]; then sleep 120; fi\n'
+        'if [ "$4" = "1" ]; then echo partial; exec sleep 120; fi\n'
         'echo "bench output from device $4"\n'
     )
     fake_bench.chmod(0o755)
@@ -296,32 +296,66 @@ def test_run_multi_device_kills_hung_chunk_and_keeps_the_others(
 
     assert elapsed < 60, "the hung chunk must be killed at the stall timeout, not waited for"
 
-    # The hung device is marked stale.
-    assert stale_devices.reasons().keys() == {1}
+    assert stale_devices.healthy([0, 1]) == [0, 1]
 
     # The hung chunk's GEMMs were automatically retried on device 0, so the
     # merged output includes results from both the original chunk and the retry.
-    assert "bench output from device 0" in out["text"].iloc[0]
+    assert out["text"].iloc[0].splitlines().count("bench output from device 0") == 2
+    assert "partial" not in out["text"].iloc[0]
     retry_file = bcore.incomplete_file(out_file)
     assert not retry_file.exists(), "auto-retry should have resolved all GEMMs"
 
-    # A rerun still uses only the healthy device.
+    # A different chunk hanging on device 1 retires it.
+    yaml.safe_dump([_bench_row(m=16), _bench_row(m=64)], bench_file.open("w"), sort_keys=False)
     with joblib.parallel_config(backend="sequential"):
         out = bcore.run(hip, bench_file, out_file, devices=[0, 1], silent=True, stall_timeout=1.0)
-    assert out["text"].iloc[0].strip() == "bench output from device 0"
+    assert stale_devices.is_stale(1)
+    assert out["text"].iloc[0].splitlines().count("bench output from device 0") == 2
     assert not retry_file.exists()
 
     with pytest.raises(ValueError, match="every requested device .* stale"):
         bcore.run(hip, bench_file, out_file, devices=[1], silent=True, stall_timeout=1.0)
 
 
-def test_run_single_device_hang_marks_the_device_stale(
+@pytest.mark.parametrize("failed", [{32}, {16, 32, 64, 128}, set()])
+def test_only_verified_results_survive_chunk_retries(monkeypatch, tmp_path, failed):
+    bench_file, output = tmp_path / "bench.yaml", tmp_path / "bench.out"
+    sizes = [16, 32, 64, 128]
+    bench_file.write_text(yaml.safe_dump([_log_row(M=m) for m in sizes]))
+    marker = bcore.incomplete_file(output)
+    marker.write_text("[]")
+
+    def launch(cmd, log_file, **kwargs):
+        rows = yaml.safe_load(Path(cmd[2]).read_text())
+        size = rows[0]["M"]
+        # Both chunks produce a valid prefix but fail verification. A
+        # failed single-GEMM attempt can also leave a parseable row.
+        Path(log_file).write_text(str(size))
+        return MonitoredResult(1 if len(rows) == 1 and size in failed else 0, False, False)
+
+    def parse(path):
+        values = Path(path).read_text().split()
+        assert values, "empty output should not reach the parser"
+        return pd.DataFrame({"m": list(map(int, values))})
+
+    monkeypatch.setattr(bcore, "run_monitored", launch)
+    monkeypatch.setattr(bcore, "verify_output", lambda out, cfg: len(yaml.safe_load(cfg.read_text())) == 1)
+    monkeypatch.setattr(bcore, "parse_benchmark_output", parse)
+    with joblib.parallel_config(backend="sequential"):
+        df = bcore.run(tmp_path, bench_file, output, devices=[0, 1])
+    assert sorted(df.get("m", [])) == sorted(set(sizes) - failed)
+    assert marker.exists() == bool(failed)
+    if failed:
+        assert sorted(row["M"] for row in yaml.safe_load(marker.read_text())) == sorted(failed)
+
+
+def test_run_single_device_passes_device_to_monitor(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """bench.run passes its device to run_monitored, which is what records the hang."""
     seen = {}
 
-    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None):
+    def _run_monitored(cmd, log_file, env=None, stall_timeout=None, name=None, device=None, **kwargs):
         seen["device"] = device
         return MonitoredResult(returncode=0, stalled=False, stopped=False)
 
@@ -463,6 +497,19 @@ def test_standard_benchmark_non_adaptive_strips_adaptive_fields(
     for rows in seen:
         for key in bcore.log.ADAPTIVE_ROW_KEYS:
             assert key not in rows[0]
+
+
+@pytest.mark.parametrize("adaptive", [True, False])
+def test_standard_benchmark_preserves_all_unstarted_rows(tmp_path, adaptive):
+    bench_file = tmp_path / "input.yaml"
+    rows = [_log_row(), _log_row(M=32)]
+    bench_file.write_text(yaml.safe_dump(rows))
+    output = tmp_path / "result.out"
+    for device in [0, 1]:
+        stale_devices.mark(device, "unavailable")
+    result = bcore.standard_benchmark(tmp_path, bench_file, output, devices=[0, 1], adaptive=adaptive)
+    assert result.empty
+    assert [row["M"] for row in yaml.safe_load(bcore.incomplete_file(output).read_text())] == [16, 32]
 
 
 def test_standard_benchmark_probe_mismatch_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -90,8 +90,7 @@ class Worker(ABC, Generic[ItemT]):
             except Exception as e:
                 logger.error(f"Worker encountered an error with item={self.item}: {e}")
             except SystemExit:
-                # A nested Runner ends this way when a stop is requested. The
-                # owning runner sees the same stop event and ends the workflow.
+                # A nested Runner can be interrupted or hit its local failure limit.
                 logger.debug(f"Worker stopped with item={self.item}")
             finally:
                 try:
@@ -108,7 +107,7 @@ class Runner(Generic[ItemT]):
     currently least-loaded device with a free slot. Progress is driven by worker
     completions reported through a queue.
 
-    A device recorded in stale_devices (one where a job hung) gets no further
+    A device recorded in stale_devices gets no further
     jobs: the job that hung is reported as failed and the queue carries on with
     the healthy devices. If no healthy device is left, the jobs still queued
     are not started; they are kept in `not_run` and listed in
@@ -124,6 +123,7 @@ class Runner(Generic[ItemT]):
         estimate_workload_fn: Callable[[ItemT], float] = lambda _item: 0.0,
         job_logger_fn: Callable[[], None] = lambda: None,
         abort_after_consecutive_failures: int = 0,
+        avoid_device_fn: Callable[[ItemT], int | None] | None = None,
     ) -> None:
         """Build a runner for a collection of items.
 
@@ -138,6 +138,8 @@ class Runner(Generic[ItemT]):
                 consecutive failed jobs across all devices; 0 disables. Jobs
                 whose worker reports `had_prior_failure=True` (already known-bad
                 from before this run) don't count toward this streak.
+            avoid_device_fn: For retries, identify the original device so a
+                different free device is preferred when possible.
         """
         estimate_workload_fn = estimate_workload_fn or (lambda _item: 0.0)
         def _estimate_wkld(item: ItemT) -> tuple[ItemT, float]:
@@ -160,7 +162,7 @@ class Runner(Generic[ItemT]):
             skipped = [d for d in requested_devices if d not in devices]
             logger.warning(f"Not scheduling on stale devices {skipped}; using {devices}")
 
-        if len(jobs) < len(devices):
+        if avoid_device_fn is None and len(jobs) < len(devices):
             devices = devices[: len(jobs)]
         logger.debug(f"Using devices for load balancing: {devices}")
 
@@ -170,6 +172,7 @@ class Runner(Generic[ItemT]):
         self.requested_devices = requested_devices
         self.n_slots = n_slots
         self.job_logger_fn = job_logger_fn
+        self.avoid_device_fn = avoid_device_fn
         self.abort_after_consecutive_failures = abort_after_consecutive_failures
         # Items that were never started because no healthy device was left.
         self.not_run: list[ItemT] = []
@@ -205,10 +208,10 @@ class Runner(Generic[ItemT]):
         jobs = list(self.jobs)
         not_run: list[ItemT] = []
 
-        # A Runner started from inside a worker cannot install signal handlers
-        # (it is off the main thread), so it shares the worker's stop event and
-        # a stop request reaches every level.
-        _stop_event = current_stop_event() or Event()
+        # An inner failure limit must not set the parent's stop event. In
+        # that case propagate cancellation downwards in the scheduler loop.
+        parent_stop = current_stop_event()
+        _stop_event = Event() if self.abort_after_consecutive_failures else (parent_stop or Event())
         output_queue: Queue[tuple[bool, ItemT]] = Queue()
 
         def _runner() -> None:
@@ -227,6 +230,8 @@ class Runner(Generic[ItemT]):
             assigned_workloads: dict[tuple[int, int], float] = {}
 
             while len(jobs) > 0 or len(active_threads) > 0:
+                if parent_stop is not None and parent_stop.is_set():
+                    _stop_event.set()
                 # Reap finished workers and release their slots.
                 finished = [k for k, thr in active_threads.items() if not thr.is_alive()]
                 for key in finished:
@@ -275,18 +280,19 @@ class Runner(Generic[ItemT]):
                 while len(jobs) > 0 and not _stop_event.is_set():
                     eligible_devices = [
                         d for d, st in device_states.items()
-                        if st.free_slots > 0 and not stale_devices.is_stale(d)
+                        if st.free_slots > 0 and stale_devices.available(d)
                     ]
                     if len(eligible_devices) == 0:
                         break
 
-                    device = min(eligible_devices, key=lambda d: device_states[d].workload)
+                    item, workload = jobs.pop(0)
+                    avoid = self.avoid_device_fn(item) if self.avoid_device_fn else None
+                    device = min(eligible_devices, key=lambda d: (d == avoid, device_states[d].workload))
 
                     slot_id = next((s for s in range(self.n_slots) if (device, s) not in active_threads), None)
                     if slot_id is None:
                         break
 
-                    item, workload = jobs.pop(0)
                     device_states[device].workload += workload
                     device_states[device].free_slots -= 1
 
@@ -304,7 +310,7 @@ class Runner(Generic[ItemT]):
                     assigned_workloads[(device, slot_id)] = workload
                     assigned_any = True
 
-                if not assigned_any and len(active_threads) > 0:
+                if not assigned_any and (active_threads or jobs):
                     time.sleep(0.2)
                 
                 if self.job_logger_fn is not None:

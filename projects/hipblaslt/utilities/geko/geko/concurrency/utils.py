@@ -102,21 +102,55 @@ def resolve_stall_timeout(stall_timeout: float | None = None) -> float:
 
 
 class StaleDevices:
-    """Devices that hung during this process and are not given any more work.
+    """Process-wide GPU health. Two independent stalls retire a device.
 
-    When a monitored subprocess is killed for stalling, the device it ran on
-    is recorded here. Every Runner and bench.run in the process skips recorded
-    devices from then on, so a wedged GPU costs one stall timeout rather than
-    one per job, and the remaining work goes to the healthy devices.
-
-    The record lasts for the lifetime of the process: a device is not probed
-    or brought back. A hang caused by the job rather than by the device still
-    takes the device out of the run.
+    Only jobs started after the first stall was handled can confirm or
+    clear it. Siblings waiting for the same GPU lock are not independent.
     """
 
     def __init__(self) -> None:
         self._lock = Lock()
         self._reasons: dict[Hashable, str] = {}
+        self._strikes: dict[Hashable, frozenset[Hashable]] = {}
+        self._last_stall: dict[Hashable, float] = {}
+        self._cleaning: dict[Hashable, int] = {}
+
+    def available(self, device: Hashable) -> bool:
+        """Temporarily pause scheduling while a stalled process is torn down."""
+        with self._lock:
+            return device not in self._reasons and device not in self._cleaning
+
+    @contextmanager
+    def cleaning(self, device: Hashable) -> Iterator[None]:
+        with self._lock:
+            self._cleaning[device] = self._cleaning.get(device, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._cleaning[device] -= 1
+                if not self._cleaning[device]:
+                    del self._cleaning[device]
+
+    def success(self, device: Hashable, started: float) -> None:
+        with self._lock:
+            if started > self._last_stall.get(device, -1):
+                self._strikes.pop(device, None)
+
+    def strike(self, device: Hashable, started: float, workloads: frozenset[Hashable], reason: str) -> None:
+        """A failed chunk and a retry of one of its GEMMs may be the same hang."""
+        with self._lock:
+            if device in self._reasons or started <= self._last_stall.get(device, -1):
+                return
+            self._last_stall[device] = time.monotonic()
+            previous = self._strikes.get(device)
+            if previous is None or not previous.isdisjoint(workloads):
+                # A single-GEMM retry narrows the suspect set of a failed chunk.
+                self._strikes[device] = workloads if previous is None else previous & workloads
+                logger.warning("Device %s has one stall strike: %s", device, reason)
+                return
+            self._reasons[device] = f"two consecutive independent stalls: {reason}"
+        logger.warning("Device %s marked stale after two independent stalls: %s", device, reason)
 
     def mark(self, device: Hashable, reason: str) -> bool:
         """Record device as stale. Returns True if it was not already recorded."""
@@ -149,6 +183,8 @@ class StaleDevices:
         """Forget every stale device."""
         with self._lock:
             self._reasons.clear()
+            self._strikes.clear()
+            self._last_stall.clear()
 
 
 # Shared by every Runner and bench.run in the process.
@@ -211,56 +247,82 @@ def parallel_for(fn: Callable[[T], R], seq: Sequence[T], n_jobs: int = 64) -> Li
     return joblib.Parallel(n_jobs=max_workers)(joblib.delayed(fn)(el) for el in seq)
 
 
-def _terminate_process_tree_windows(proc: subprocess.Popen, terminate_timeout: float) -> None:
-    # On Windows, taskkill /T reliably tears down the full child tree.
-    subprocess.run(
-        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+def _wait_for_exit(proc: subprocess.Popen, timeout: float) -> bool:
     try:
-        proc.wait(timeout=terminate_timeout)
+        proc.wait(timeout=timeout)
+        return True
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+        return False
 
 
-def _terminate_process_tree_posix(proc: subprocess.Popen, proc_name: str, terminate_timeout: float) -> None:
+def _terminate_process_tree_windows(proc: subprocess.Popen, terminate_timeout: float) -> bool:
+    # On Windows, taskkill /T reliably tears down the full child tree.
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=terminate_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("taskkill timed out for PID %s", proc.pid)
+    if _wait_for_exit(proc, terminate_timeout):
+        return True
+    proc.kill()
+    return _wait_for_exit(proc, terminate_timeout)
+
+
+def _group_exited(pgid: int, deadline: float) -> bool:
+    """A Tensile client can remain stuck even after its Python parent exits."""
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(remaining, 0.1))
+
+
+def _terminate_process_tree_posix(proc: subprocess.Popen, proc_name: str, terminate_timeout: float) -> bool:
     # On POSIX, kill the process group if the child is its group leader.
     try:
         pgid = os.getpgid(proc.pid)
     except ProcessLookupError:
-        return
+        return _wait_for_exit(proc, terminate_timeout)
 
     if pgid == proc.pid:
         try:
             os.killpg(pgid, signal.SIGTERM)
-            proc.wait(timeout=terminate_timeout)
-            return
-        except subprocess.TimeoutExpired:
-            logger.warning(
-                f"Config={proc_name} did not exit after SIGTERM; sending SIGKILL to process group"
-            )
+            if not _wait_for_exit(proc, terminate_timeout):
+                logger.warning("Config=%s did not exit after SIGTERM; sending SIGKILL", proc_name)
+            # wait() only observes the leader. A child may ignore SIGTERM.
             os.killpg(pgid, signal.SIGKILL)
-            proc.wait()
-            return
+        except ProcessLookupError:
+            return _wait_for_exit(proc, terminate_timeout)
+        # Even SIGKILL cannot wake an uninterruptible kernel wait.
+        deadline = time.monotonic() + terminate_timeout
+        return _wait_for_exit(proc, terminate_timeout) and _group_exited(pgid, deadline)
 
     # Fallback when child was not started in a dedicated process group.
     proc.terminate()
-    try:
-        proc.wait(timeout=terminate_timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    if _wait_for_exit(proc, terminate_timeout):
+        return True
+    proc.kill()
+    return _wait_for_exit(proc, terminate_timeout)
 
 
-def _terminate_process_tree(proc: subprocess.Popen, proc_name: str, terminate_timeout: float) -> None:
-    """Terminate proc and its children, using the mechanism for this OS."""
+def _terminate_process_tree(proc: subprocess.Popen, proc_name: str, terminate_timeout: float) -> bool:
+    """Attempt tree cleanup without waiting indefinitely on a wedged driver."""
     if os.name == "nt":
-        _terminate_process_tree_windows(proc, terminate_timeout)
+        exited = _terminate_process_tree_windows(proc, terminate_timeout)
     else:
-        _terminate_process_tree_posix(proc, proc_name, terminate_timeout)
+        exited = _terminate_process_tree_posix(proc, proc_name, terminate_timeout)
+    if not exited:
+        logger.error("Config=%s process tree (PID %s) survived forced termination", proc_name, proc.pid)
+    return exited
 
 
 def wait_process_or_stop(
@@ -273,6 +335,7 @@ def wait_process_or_stop(
     stall_timeout: float = 0.0,
     device_activity: DeviceActivityTracker | None = None,
     device: Hashable | None = None,
+    workload_ids: frozenset[Hashable] | None = None,
 ) -> bool:
     """Wait for process completion, a stop request, or a progress stall.
 
@@ -291,13 +354,12 @@ def wait_process_or_stop(
             stalled is only killed if the device as a whole has also been idle
             for stall_timeout, which avoids killing a worker that is merely
             queued behind a sibling holding the device's GPU execution lock.
-        device: Device identifier this worker is running on, used as the key
-            into `device_activity`. When the worker is killed for stalling,
-            this device is also recorded in `stale_devices`, so no further
-            jobs are assigned to it.
+        device: Device identifier for sibling activity and stall tracking.
+        workload_ids: Stable identities across chunking and retry. Defaults
+            to the config name for a single tuning job.
 
     Returns:
-        True if the worker was killed for stalling, False otherwise.
+        True if the worker stalled, even if forced termination timed out.
 
     Detection is mtime-based rather than a wall-clock budget per shape: shapes
     legitimately differ by an order of magnitude in runtime, but a healthy worker
@@ -309,7 +371,7 @@ def wait_process_or_stop(
     look identical to a stall. If stalls get reported on otherwise-healthy runs,
     check whether that flag is enabled before assuming the detector is broken.
     """
-    last_progress = time.monotonic()
+    started = last_progress = time.monotonic()
     last_mtime = None
 
     while proc.poll() is None:
@@ -351,19 +413,27 @@ def wait_process_or_stop(
                 )
                 continue
 
+        if proc.poll() is not None:
+            break  # It finished during the final polling interval.
         logger.warning(
             f"Config={proc_name} made no progress for {stalled_for:.0f}s "
             f"(stall_timeout={stall_timeout:.0f}s); terminating to free the GPU slot"
         )
-        # Recorded before the teardown, which can take terminate_timeout, so
-        # the scheduler stops using the device straight away.
-        if device is not None:
-            stale_devices.mark(
-                device, f"config={proc_name} made no progress for {stall_timeout:.0f}s"
-            )
-        _terminate_process_tree(proc, proc_name, terminate_timeout)
+        if device is None:
+            _terminate_process_tree(proc, proc_name, terminate_timeout)
+        else:
+            with stale_devices.cleaning(device):
+                if not _terminate_process_tree(proc, proc_name, terminate_timeout):
+                    stale_devices.mark(device, f"{proc_name} survived forced termination")
+                elif not stop_event.is_set():
+                    stale_devices.strike(
+                        device, started, workload_ids or frozenset([proc_name]),
+                        f"config={proc_name} made no progress for {stall_timeout:.0f}s",
+                    )
         return True
 
+    if device is not None and proc.returncode == 0 and not stop_event.is_set():
+        stale_devices.success(device, started)
     return False
 
 
@@ -398,6 +468,7 @@ def run_monitored(
     poll_interval: float = 0.2,
     terminate_timeout: float = 30.0,
     device: Hashable | None = None,
+    workload_ids: frozenset[Hashable] | None = None,
 ) -> MonitoredResult:
     """Run a subprocess that writes to log_file, with hang detection and graceful stop.
 
@@ -423,8 +494,8 @@ def run_monitored(
         name: Label used in log messages. Defaults to the log file name.
         poll_interval: Seconds between checks while the subprocess runs.
         terminate_timeout: Seconds to wait after SIGTERM before SIGKILL.
-        device: Device the subprocess runs on. If it stalls, the device is
-            recorded in stale_devices and gets no further jobs.
+        device: Device the subprocess runs on, for stall tracking.
+        workload_ids: Identities of workloads in this invocation, stable on retry.
 
     Returns:
         MonitoredResult with the exit code and whether the subprocess stalled
@@ -470,6 +541,7 @@ def run_monitored(
                 progress_path=log_file,
                 stall_timeout=stall_timeout,
                 device=device,
+                workload_ids=workload_ids,
             )
     except BaseException:
         # The subprocess is in its own session, so it would outlive this one.

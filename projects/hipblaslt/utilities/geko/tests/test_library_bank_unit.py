@@ -90,9 +90,11 @@ def test_scale_tol_keeps_or_increases_with_cap() -> None:
     assert scaled <= 0.05
 
 
-def test_min_assignment_uses_cached_output(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("cache", ["complete", "retry_file", "wrong_size", "truncated"])
+def test_min_assignment_uses_only_complete_cached_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache: str
+) -> None:
     bench_file = tmp_path / "bench.yaml"
-    bench_file.write_text("[]\n", encoding="utf-8")
     lib = _FakeLib(
         solutions=[
             {"SolutionIndex": 0, "MacroTile0": 64, "MacroTile1": 64, "DepthU": 16},
@@ -105,36 +107,33 @@ def test_min_assignment_uses_cached_output(monkeypatch: pytest.MonkeyPatch, tmp_
         bench_file=bench_file,
     )
 
-    bench_data = [
-        {
-            "M": 16,
-            "N": 16,
-            "K": 16,
-            "batch_count": 1,
-        },
-        {
-            "M": 32,
-            "N": 32,
-            "K": 32,
-            "batch_count": 1,
-        },
-    ]
-    monkeypatch.setattr(_bank.bench.log, "parse", lambda _p: bench_data)
-    monkeypatch.setattr(_bank.bench.log, "update", lambda data, **_k: (data,))
-    monkeypatch.setattr(_bank.bench.log, "dump", lambda *_a, **_k: None)
-    monkeypatch.setattr(
-        _bank.bench.utils,
-        "parse_benchmark_output",
-        lambda _p: pd.DataFrame(_bench_rows()),
-    )
+    log_file = tmp_path / "latency.out"
+    rows = pd.DataFrame(_bench_rows())[list(GEMM_FIELDS)].drop_duplicates()
+    inputs = rows.rename(columns={"m": "M", "n": "N", "k": "K"})
+    _bank.bench.log.dump(inputs.to_dict(orient="records"), bench_file)
+    if cache == "wrong_size":
+        rows.loc[rows["m"] == 32, "m"] = 64
+    if cache == "retry_file":
+        _bank.bench.incomplete_file(log_file).write_text("[]\n")
+
+    # Every cache has two parseable GEMM groups, even the incomplete ones.
+    with log_file.open("w") as output:
+        for row in rows.to_dict(orient="records"):
+            supported = 2 if cache == "truncated" else 1
+            print(f"Is supported {supported} / Total solutions: 2", file=output)
+            print(f"[0]:{','.join(row)},hipblaslt-Gflops,hipblaslt-GB/s,us", file=output)
+            print(f"{','.join(map(str, row.values()))},100,1,1", file=output)
+            print("--Solution index: 0", file=output)
 
     called = {"run": False}
 
-    def _no_run(*_a, **_k):
+    def _run(*_a, **kwargs):
+        assert kwargs["cache"] is False
         called["run"] = True
+        _bank.bench.incomplete_file(log_file).unlink(missing_ok=True)
         return pd.DataFrame(_bench_rows())
 
-    monkeypatch.setattr(_bank.bench, "run", _no_run)
+    monkeypatch.setattr(_bank.bench, "run", _run)
 
     new_sols, new_sizes = _bank.min_assigment(
         hipblaslt_path=tmp_path,
@@ -145,7 +144,7 @@ def test_min_assignment_uses_cached_output(monkeypatch: pytest.MonkeyPatch, tmp_
         tol=0.2,
         scale_tol=False,
     )
-    assert called["run"] is False
+    assert called["run"] == (cache != "complete")
     assert len(new_sols) == 1
     assert len(new_sizes) == 2
     assert all(s[1][0] == 0 for s in new_sizes)
@@ -314,6 +313,7 @@ def test_min_assignment_infeasible_returns_original(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(_bank.bench.log, "parse", lambda _p: [{"M": 16, "N": 16, "K": 16, "batch_count": 1}])
     monkeypatch.setattr(_bank.bench.log, "update", lambda data, **_k: (data,))
     monkeypatch.setattr(_bank.bench.log, "dump", lambda *_a, **_k: None)
+    monkeypatch.setattr(_bank.bench.log, "verify_output", lambda *_a: True)
     monkeypatch.setattr(_bank.bench.utils, "parse_benchmark_output", lambda _p: pd.DataFrame(_bench_rows()[:1]))
     monkeypatch.setattr(_bank, "solve_set_cover", lambda *_a, **_k: None)
 

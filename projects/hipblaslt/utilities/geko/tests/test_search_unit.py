@@ -835,7 +835,7 @@ def test_run_two_stage_retries_single_config_after_stage_a_failure(
     monkeypatch.setattr(search.bench.utils, "parse_benchmark_output", _fake_parse)
 
     class _PassRunner:
-        def __init__(self, items, worker_impl, devices, n_slots=1):
+        def __init__(self, items, worker_impl, devices, n_slots=1, avoid_device_fn=None):
             self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
@@ -964,7 +964,7 @@ def test_run_two_stage_retries_single_config_after_stage_b_failure(
     monkeypatch.setattr(search.bench.utils, "parse_benchmark_output", _fake_parse)
 
     class _PassRunner:
-        def __init__(self, items, worker_impl, devices, n_slots=1):
+        def __init__(self, items, worker_impl, devices, n_slots=1, avoid_device_fn=None):
             self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
@@ -1023,7 +1023,7 @@ def test_run_emits_failed_gemms_after_retry_failure(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(search.bench, "run", _fake_bench_run)
 
     class _FailRunner:
-        def __init__(self, items, worker_impl, devices, n_slots=1):
+        def __init__(self, items, worker_impl, devices, n_slots=1, avoid_device_fn=None):
             self.not_run = []
             self._items = items
             self._worker_impl = worker_impl
@@ -1042,6 +1042,21 @@ def test_run_emits_failed_gemms_after_retry_failure(monkeypatch: pytest.MonkeyPa
     out = search.run(hip, [cfg], outdir, devices=[0])
     assert out.empty
     assert (outdir / "failed_gemms.yaml").is_file()
+
+
+def test_search_retries_once_on_a_different_available_device(monkeypatch, tmp_path):
+    attempts = []
+
+    def fail(*args, devices, **kwargs):
+        attempts.extend(devices)
+        raise ValueError("stalled")
+
+    monkeypatch.setattr(search.bench, "run", fail)
+    with joblib.parallel_config(backend="sequential"):
+        out = search.run(tmp_path, [_gemm_config()], tmp_path / "out", devices=[0, 1])
+    assert out.empty
+    assert attempts == [0, 1]
+    assert len(yaml.safe_load((tmp_path / "out/failed_gemms.yaml").read_text())) == 1
 
 
 def test_run_saves_gemms_that_no_healthy_device_could_run(
@@ -1245,7 +1260,7 @@ class _InlineRunner:
     """
 
     def __init__(
-        self, items: list, worker_impl: type, devices: list[int], n_slots: int = 1
+        self, items: list, worker_impl: type, devices: list[int], n_slots: int = 1, avoid_device_fn=None
     ) -> None:
         """Store the runner inputs needed to execute workers inline.
 
