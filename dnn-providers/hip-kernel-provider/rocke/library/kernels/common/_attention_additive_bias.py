@@ -354,15 +354,17 @@ def _check_index_limit(
 
 def _exact_ints(values: Sequence[Any], name: str, what: str) -> tuple[int, ...]:
     """``values`` as ints, exactly: ``ValueError`` for an entry that is not an
-    integer (``operator.index``), never a rounded or truncated one. The layout
-    comes from the caller's array description, and a fractional stride would
-    launch with different addressing than the array has."""
+    integer (``operator.index``) or is a ``bool``, never a rounded, truncated or
+    reinterpreted one. The layout comes from the caller's array description, and a
+    fractional stride would launch with different addressing than the array has;
+    ``True`` is an ``int`` to Python but never a dimension or a stride."""
+    refused = f"{name} {what} must be integers, got {tuple(values)!r}"
+    if any(isinstance(value, bool) for value in values):
+        raise ValueError(refused)
     try:
         return tuple(operator.index(value) for value in values)
     except TypeError as exc:
-        raise ValueError(
-            f"{name} {what} must be integers, got {tuple(values)!r}"
-        ) from exc
+        raise ValueError(refused) from exc
 
 
 def additive_bias_layout_strides(

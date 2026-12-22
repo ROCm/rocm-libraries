@@ -337,13 +337,15 @@ class _DescribedBias(HostArray):
 
 
 # (dims, strides): a fraction where int() would round it into a valid layout, one
-# that it would truncate to zero, an integral float, a string and None.
+# that it would truncate to zero, an integral float, a string, None and a bool
+# (an ``int`` to Python, but never a stride).
 _NON_INTEGER_LAYOUTS = (
     ([2, 4, 128, 128], [32768, 16384, 128, 1.5]),
     ([2, 4, 128, 128], [32768, -0.5, 128, 1]),
     ([2, 4, 128, 128], [32768.0, 16384, 128, 1]),
     ([2, 4, 128, 128], [32768, 16384, 128, "1"]),
     ([2, 4, 128, 128], [32768, 16384, None, 1]),
+    ([2, 4, 128, 128], [32768, 16384, 128, True]),
 )
 
 
@@ -352,6 +354,17 @@ def test_a_non_integer_extent_is_refused_not_rounded():
     with pytest.raises(ValueError, match="shape must be integers"):
         additive_bias_layout_strides(
             [2, 4, 127.5, 128], [32768, 16384, 128, 1], **problem
+        )
+
+
+def test_a_bool_extent_is_refused_not_read_as_one():
+    """``True`` would read as a broadcast extent of 1 (batch 2 accepts it). The case
+    list cannot carry a bool, so the Python rule is pinned here; the C++ rules take
+    their dims as integers only."""
+    problem = dict(batch=2, num_query_heads=4, seqlen_q=128, seqlen_kv=128)
+    with pytest.raises(ValueError, match="shape must be integers"):
+        additive_bias_layout_strides(
+            (True, 4, 128, 128), [32768, 16384, 128, 1], **problem
         )
 
 
