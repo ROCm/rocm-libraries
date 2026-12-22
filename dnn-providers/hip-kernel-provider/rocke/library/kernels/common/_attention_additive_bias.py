@@ -401,6 +401,17 @@ def additive_bias_layout_strides(
     strides = _exact_ints(strides, name, "strides")
     if len(shape) != 4 or len(strides) != 4:
         raise ValueError(f"{name} must be rank-4 [B|1, Hq|1, Sq|1, Skv], got {shape}")
+    # The key axis first, as the hipDNN packs' readAdditiveBiasLayout does, so a bias
+    # wrong on two axes is refused with the same reason by every copy of the rule.
+    if shape[3] != seqlen_kv:
+        raise ValueError(
+            f"{name} key dim must equal seqlen_kv={seqlen_kv}, got {shape[3]}"
+        )
+    # A single-key axis is never stepped along, so its stride is meaningless.
+    if seqlen_kv > 1 and strides[3] != 1:
+        raise ValueError(
+            f"{name} must be contiguous along Skv (stride(3) == 1), got strides {strides}"
+        )
     launched = [0, 0, 0]
     for axis, (full, label) in enumerate(
         (
@@ -421,15 +432,6 @@ def additive_bias_layout_strides(
                 f"{name} dim {axis} ({label}) stride must be >= 0, got {strides[axis]}"
             )
         launched[axis] = strides[axis]
-    if shape[3] != seqlen_kv:
-        raise ValueError(
-            f"{name} key dim must equal seqlen_kv={seqlen_kv}, got {shape[3]}"
-        )
-    # A single-key axis is never stepped along, so its stride is meaningless.
-    if seqlen_kv > 1 and strides[3] != 1:
-        raise ValueError(
-            f"{name} must be contiguous along Skv (stride(3) == 1), got strides {strides}"
-        )
     max_idx = (seqlen_kv - 1) + sum(
         (shape[axis] - 1) * launched[axis] for axis in range(3)
     )

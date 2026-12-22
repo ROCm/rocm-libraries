@@ -357,6 +357,25 @@ def test_a_non_integer_extent_is_refused_not_rounded():
         )
 
 
+@pytest.mark.parametrize(
+    "dims, strides, reason",
+    (
+        ([3, 4, 128, 100], [12800, 3200, 100, 1], "key dim must equal"),
+        ([3, 4, 128, 128], [65536, 16384, 128, 2], "contiguous along Skv"),
+    ),
+)
+def test_a_bias_wrong_on_two_axes_is_refused_for_the_key_axis_first(
+    dims, strides, reason
+):
+    """The hipDNN packs read the key axis before the leading ones
+    (``readAdditiveBiasLayout``); a bias with a bad batch extent and a bad key axis
+    gets the key axis's reason from every copy of the rule. The case list only
+    carries the refusal kind, so the order is pinned here."""
+    problem = dict(batch=2, num_query_heads=4, seqlen_q=128, seqlen_kv=128)
+    with pytest.raises(ValueError, match=reason):
+        additive_bias_layout_strides(dims, strides, **problem)
+
+
 def test_a_bool_extent_is_refused_not_read_as_one():
     """``True`` would read as a broadcast extent of 1 (batch 2 accepts it). The case
     list cannot carry a bool, so the Python rule is pinned here; the C++ rules take
