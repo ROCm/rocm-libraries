@@ -965,9 +965,10 @@ TEST_P(IntegrationGpuGfx950ConvFwdAotNative, EveryPackInstanceMatchesCpuReferenc
             << "no kernel of the multi-launch family (kernel_family, launches) " << family
             << " operands ran";
     }
-    // The pack kernels of a dtype their own graphs ran when last raised: 286 of 356 fp16,
-    // 275 of 378 bf16 (the rest are declined on every rung).
-    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 286 : 275;
+    // The pack kernels of a dtype their own graphs ran when last set: 278 of 348 fp16,
+    // 273 of 376 bf16 (the rest are declined on every rung). The fwd artifacts bump that
+    // kept the depthwise labels in the fx packs only took 8 fp16 / 2 bf16 kernels that ran.
+    const size_t minimumKernelsRun = variant.dtype == DataType::HALF ? 278 : 273;
     EXPECT_GE(covered.size(), minimumKernelsRun)
         << "fewer pack kernels ran than their graphs covered before";
     std::cout << "[ conv fwd ] " << variant.name << ": " << covered.size() << " of " << candidates
