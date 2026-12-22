@@ -4638,14 +4638,22 @@ class Solution(collections.abc.Mapping):
       # Such a layout could still pair up by spending one whole VGPR per iteration and
       # wasting the rest, but that is a different read mapping than the one implemented here.
       #
-      # This equality is the whole architecture test. gfx950 has the same ds_load_tr_b64_b8
-      # and lands here with 4 bytes for 8-bit inputs, which is the same shape as gfx1250's
-      # 16-bit case, and with 2 bytes for 16-bit inputs, which the equality turns away. What
-      # it does not check is the lane mapping: the shift in LraTileAssignmentTransposedMFMAB8
-      # assumes multiplyBy == 2 leaves the high VGPR a bit-for-bit duplicate of the low one,
-      # which is read off the wave32 transpose and uses WavefrontSize directly. Validate that
-      # on wave64 hardware before trusting the result there.
-      state["widerLDSTrMetadata"] = 1 if state["MIInputPerThreadMetadata"] == bpr else 0
+      # The equality covers the data layout; HasWMMA_V3 covers the lane mapping, which it
+      # cannot see. The shift in LraTileAssignmentTransposedMFMAB8 assumes multiplyBy == 2
+      # leaves the high VGPR a bit-for-bit duplicate of the low one -- that is read off the
+      # wave32 transpose and uses WavefrontSize directly, so it is a SWMMAC fact, not a
+      # property of ds_load_tr_b64_b8.
+      #
+      # gfx950 has the instruction and would satisfy the equality with its 4 bytes for 8-bit
+      # inputs, but it runs SMFMAC over wave64, where that assumption is unverified. It does
+      # not reach here today for an unrelated reason -- the HasLDSTrB64B8 probe assembles
+      # "ds_load_tr8_b64", the gfx1250 spelling, while gfx9 calls the same instruction
+      # "ds_read_b64_tr_b8", so the cap reads false and enableLDSTrMetadata never turns on.
+      # Correcting that probe is a reasonable change for someone to make knowing nothing of
+      # this gate, and it would otherwise hand wider to wave64 silently. Drop HasWMMA_V3 once
+      # the lane mapping has been derived and validated there.
+      state["widerLDSTrMetadata"] = 1 if (state["MIInputPerThreadMetadata"] == bpr
+                                          and isaInfoMap[isa].asmCaps["HasWMMA_V3"]) else 0
       state["VectorWidthMetadata"] = 1
       # The metadata read and the sparse operand's read used to be required to share a
       # VectorWidth, which forced VectorWidthA=1 for Sparse==1 and VectorWidthB=1 for
