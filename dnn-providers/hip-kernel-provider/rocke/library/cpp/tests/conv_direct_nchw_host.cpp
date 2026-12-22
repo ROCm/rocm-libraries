@@ -1090,6 +1090,35 @@ static void test_pp_and_stem(void)
                      why,
                      "pp: tile_h must be 0 or a multiple of 12");
     }
+    { /* PP_IGNORED_KNOBS: each non-default ignored knob is refused by name */
+        const struct
+        {
+            const char* knob;
+            void (*set)(rocke_direct_nchw_wgrad_spec_t*);
+        } ignored[] = {
+            {"stage_group", [](rocke_direct_nchw_wgrad_spec_t* s) { s->stage_group = 8; }},
+            {"lds_pad", [](rocke_direct_nchw_wgrad_spec_t* s) { s->lds_pad = 0; }},
+            {"waves_per_eu", [](rocke_direct_nchw_wgrad_spec_t* s) { s->waves_per_eu = 2; }},
+            {"mfma_order", [](rocke_direct_nchw_wgrad_spec_t* s) { s->mfma_order = "col"; }},
+            {"prefetch", [](rocke_direct_nchw_wgrad_spec_t* s) { s->prefetch = false; }},
+            {"xcd_remap", [](rocke_direct_nchw_wgrad_spec_t* s) { s->xcd_remap = false; }},
+            {"epilogue", [](rocke_direct_nchw_wgrad_spec_t* s) { s->epilogue = "direct"; }},
+            {"kmap", [](rocke_direct_nchw_wgrad_spec_t* s) { s->kmap = "col"; }},
+            {"lds_wpad", [](rocke_direct_nchw_wgrad_spec_t* s) { s->lds_wpad = 4; }},
+            {"lds_buffers", [](rocke_direct_nchw_wgrad_spec_t* s) { s->lds_buffers = 2; }},
+        };
+        for(const auto& k : ignored)
+        {
+            rocke_direct_nchw_wgrad_spec_t s = pp;
+            k.set(&s);
+            char want[96];
+            snprintf(want, sizeof want, "pp: ignores %s (leave it at the default)", k.knob);
+            check_reason("pp ignored knob",
+                         rocke_direct_nchw_wgrad_is_valid_spec(&s, "gfx950", why, sizeof why),
+                         why,
+                         want);
+        }
+    }
     {
         rocke_direct_nchw_wgrad_spec_t s = pp;
         s.waves_t = 3;

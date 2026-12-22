@@ -167,23 +167,27 @@ bool validate(const rocke_direct_nchw_wgrad_spec_t* s, char* reason, size_t reas
         return false;
     }
     /* PP_IGNORED_KNOBS: the non-pp knobs the pp builder does not read must stay
-     * at their defaults (the kernel name spells them). */
-    auto str_is = [](const char* v, const char* d) { return v != NULL && strcmp(v, d) == 0; };
+     * at their defaults (the kernel name spells them); the defaults are the
+     * spec's own (rocke_direct_nchw_wgrad_spec_default), as in Python. */
+    const rocke_direct_nchw_wgrad_spec_t d = rocke_direct_nchw_wgrad_spec_default();
+    auto str_is = [](const char* v, const char* w) {
+        return v == w || (v != NULL && w != NULL && strcmp(v, w) == 0);
+    };
     struct
     {
         const char* n;
         bool is_default;
     } ignored[] = {
-        {"stage_group", s->stage_group == 4},
-        {"lds_pad", s->lds_pad == 8},
-        {"waves_per_eu", s->waves_per_eu == 0},
-        {"mfma_order", str_is(s->mfma_order, "row")},
-        {"prefetch", s->prefetch},
-        {"xcd_remap", s->xcd_remap},
-        {"epilogue", str_is(s->epilogue, "lds")},
-        {"kmap", str_is(s->kmap, "row")},
-        {"lds_wpad", s->lds_wpad == 0},
-        {"lds_buffers", s->lds_buffers == 1},
+        {"stage_group", s->stage_group == d.stage_group},
+        {"lds_pad", s->lds_pad == d.lds_pad},
+        {"waves_per_eu", s->waves_per_eu == d.waves_per_eu},
+        {"mfma_order", str_is(s->mfma_order, d.mfma_order)},
+        {"prefetch", s->prefetch == d.prefetch},
+        {"xcd_remap", s->xcd_remap == d.xcd_remap},
+        {"epilogue", str_is(s->epilogue, d.epilogue)},
+        {"kmap", str_is(s->kmap, d.kmap)},
+        {"lds_wpad", s->lds_wpad == d.lds_wpad},
+        {"lds_buffers", s->lds_buffers == d.lds_buffers},
     };
     for(const auto& k : ignored)
     {
