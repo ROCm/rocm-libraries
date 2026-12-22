@@ -25,42 +25,7 @@ if(MIOPEN_BACKEND_HIP)
   list(APPEND SOURCES main_hip.cpp)
 endif()
 
-# Add files to SKIP_TESTS when ASAN packaging is enabled.  These are temporary until a fix is found for
-# the hang that occurs with CK kernels.
 if(THEROCK_SANITIZER STREQUAL "ASAN")
-    # Disable tests that currently hang or crash under ASAN with CK kernels.
-    list(APPEND SKIP_TESTS
-        group_conv_tf32_reuse_test.cpp
-        group_conv3d_bwd.cpp
-        group_conv3d_fwd.cpp
-        group_conv3d_wrw.cpp
-        miopendriver_conv2d_trans.cpp
-        miopendriver_conv_immed.cpp
-        miopendriver_regression_half_gfx9.cpp
-        unit_conv_solver_ConvCkGroupedConvFwd.cpp
-        unit_conv_solver_ConvDepthwiseBwdData2D_test.cpp
-        unit_conv_solver_ConvHipImplicitGemm3DGroupBwdXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemm3DGroupFwdXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemm3DGroupWrwXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmGroupBwdXdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmGroupWrwXdlops.cpp
-    )
-    # Disable tests that are inert on gfx942 configuration (unsupported arch or
-    # test_drive<> framework disabled).  These did not actually launch CK kernels
-    # during gfx942 testing but are kept skipped pending more extensive testing.
-    list(APPEND SKIP_TESTS
-        conv_hip_igemm_xdlops.cpp
-        conv_igemm_mlir_xdlops_bwd_wrw.cpp
-        conv_igemm_mlir_xdlops_fwd.cpp
-        smoke_solver_ConvAsmImplicitGemmGTCDynamicXdlopsNHWC_bf16.cpp
-        smoke_solver_ConvAsmImplicitGemmGTCDynamicXdlopsNHWC_fp32_fp16.cpp
-        unit_conv_solver_ConvHipImplicitGemmBwdDataV4R1Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmForwardV4R4Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmForwardV4R4Xdlops_Padded_Gemm.cpp
-        unit_conv_solver_ConvHipImplicitGemmForwardV4R5Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmWrwV4R4Xdlops.cpp
-        unit_conv_solver_ConvHipImplicitGemmWrwV4R4Xdlops_Padded_Gemm.cpp
-    )
     # temporarily disable due to test failures
     list(APPEND SKIP_TESTS unit_conv_solver_ConvWinoRageRxS.cpp)
     # temporarily disable: LeakSanitizer reports a memory leak at exit
@@ -75,18 +40,26 @@ if(THEROCK_SANITIZER STREQUAL "ASAN")
     )
 endif()
 
-# Tests added for the hipDNN wrapper work build only with the flag on, so a flag-off build
-# registers exactly the tests it did before that work.
-if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER)
-    list(APPEND SKIP_TESTS
-        hipdnn_erase_outside_lock.cpp
-        hipdnn_lru_cache.cpp
-        hipdnn_reentry.cpp
-        hipdnn_shim_conv.cpp
-        hipdnn_shim_conv_gaps.cpp
-        hipdnn_shim_conv_translation.cpp
-        version_api.cpp
-    )
+# Tests for the hipDNN forwarding wrapper. Auto-collect hipdnn_*.cpp so concurrent PRs
+# adding wrapper/shim tests do not merge-conflict or silently land in miopen_gtest; keep
+# non-hipdnn_ wrapper tests explicit. Built into their own lightweight binary
+# (miopen_wrapper_gtest) in combined builds (MIOPEN_TEST_DISCRETE=OFF) and as discrete
+# binaries in discrete builds, only when MIOPEN_ENABLE_HIPDNN_WRAPPER=ON.
+file(GLOB MIOPEN_WRAPPER_HIPDNN_TESTS
+    RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "hipdnn_*.cpp"
+)
+list(SORT MIOPEN_WRAPPER_HIPDNN_TESTS)
+set(MIOPEN_WRAPPER_TESTS
+    ${MIOPEN_WRAPPER_HIPDNN_TESTS}
+    version_api.cpp
+    wrapper_routing.cpp
+)
+
+# Exclude wrapper tests from the main TESTS list when the wrapper is off, and in combined
+# builds where miopen_wrapper_gtest compiles them instead of miopen_gtest.
+if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER OR NOT MIOPEN_TEST_DISCRETE)
+    list(APPEND SKIP_TESTS ${MIOPEN_WRAPPER_TESTS})
 endif()
 
 # Append a pattern to the accumulated gtest negative (exclusion) filter.
@@ -103,8 +76,9 @@ function(add_gtest_negative_filter NEGATIVE_FILTER_TO_ADD)
     set (MIOPEN_GTEST_FILTER_NEGATIVE ${TMP_FILTER} PARENT_SCOPE)
 endfunction()
 
-# Build a gtest executable and register its (optionally sharded) ctest entries.
-function(add_gtest TEST_NAME TEST_CPP)
+# Configure a gtest executable with the compile definitions, includes and link libraries
+# shared by miopen_gtest, discrete test binaries and miopen_wrapper_gtest.
+function(miopen_configure_gtest_target TEST_NAME TEST_CPP)
   # cmake-lint: disable=R0912,R0915
   message("Adding Test: " ${TEST_NAME} " : " ${TEST_CPP})
   add_executable(${TEST_NAME} ${TEST_CPP})
@@ -179,6 +153,24 @@ function(add_gtest TEST_NAME TEST_CPP)
     miopen_apply_ck_compile_definitions(${TEST_NAME})
   endif()
 
+  target_link_libraries(${TEST_NAME} BZip2::BZip2)
+  if(WIN32)
+    # Refer to https://en.cppreference.com/w/cpp/language/types for details.
+    target_compile_options(${TEST_NAME} PRIVATE $<BUILD_INTERFACE:$<$<CXX_COMPILER_ID:Clang>:-U__LP64__>>)
+  endif()
+  if(HAS_LIB_STD_FILESYSTEM)
+    target_link_libraries(${TEST_NAME} stdc++fs)
+  endif()
+endfunction()
+
+# Build a gtest executable and register its (optionally sharded) ctest entries.
+function(add_gtest TEST_NAME TEST_CPP)
+  # cmake-lint: disable=R0912,R0915
+  miopen_configure_gtest_target(${TEST_NAME} "${TEST_CPP}")
+  if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND MIOPEN_TEST_DISCRETE AND TEST_CPP IN_LIST MIOPEN_WRAPPER_TESTS)
+    target_link_libraries(${TEST_NAME} miopen_wrapper_gtest_common)
+  endif()
+
   if(MIOPEN_TEST_DISCRETE)
     string(CONCAT TEST_ENVIRONMENT_VARIABLES
     "ENVIRONMENT;MIOPEN_USER_DB_PATH=${CMAKE_CURRENT_BINARY_DIR};"
@@ -190,7 +182,15 @@ function(add_gtest TEST_NAME TEST_CPP)
     if (MIOPEN_TEST_ALL)
       set(MIOPEN_GTEST_PREFIX "")
     else()
-      set(MIOPEN_GTEST_PREFIX "Smoke")
+      set(MIOPEN_GTEST_PREFIX "Quick")
+    endif()
+
+    # The hipDNN wrapper's host-only unit tests are plain TEST()s with no instantiation prefix,
+    # so a Smoke prefix would leave these binaries with no tests.
+    if("${TEST_NAME}" STREQUAL "test_hipdnn_lru_cache"
+       OR "${TEST_NAME}" STREQUAL "test_hipdnn_output_hash"
+       OR "${TEST_NAME}" STREQUAL "test_wrapper_routing")
+      set(MIOPEN_GTEST_PREFIX "")
     endif()
 
     if (NOT MIOPEN_TEST_DBSYNC)
@@ -237,7 +237,7 @@ function(add_gtest TEST_NAME TEST_CPP)
     if (MIOPEN_TEST_ALL)
       set(MIOPEN_GTEST_PREFIX "")
     else()
-      set(MIOPEN_GTEST_PREFIX "Smoke")
+      set(MIOPEN_GTEST_PREFIX "Quick")
     endif()
 
     if (NOT MIOPEN_TEST_DBSYNC)
@@ -257,8 +257,8 @@ function(add_gtest TEST_NAME TEST_CPP)
     endif()
 
     if(MIOPEN_TEST_GFX115X)
-        add_gtest_negative_filter("Full/GPU_BNFWDTrainLargeFusedActivation2D_FP32.BnV2LargeFWD_TrainCKfp32Activation/NCHW_BNSpatial_testBNAPIV1_Dim_2_test_id_32") # Temporarily disabled until gfx1151 CI nodes have fw 31 or higher installed
-        add_gtest_negative_filter("Full/GPU_BNFWDTrainLarge2D_FP32.BnV2LargeFWD_TrainCKfp32/NCHW_BNSpatial_testBNAPIV2_Dim_2_test_id_64") # Temporarily disabled until gfx1151 CI nodes have fw 31 or higher installed
+        add_gtest_negative_filter("Comprehensive/GPU_BNFWDTrainLargeFusedActivation2D_FP32.BnV2LargeFWD_TrainCKfp32Activation/NCHW_BNSpatial_testBNAPIV1_Dim_2_test_id_32") # Temporarily disabled until gfx1151 CI nodes have fw 31 or higher installed
+        add_gtest_negative_filter("Comprehensive/GPU_BNFWDTrainLarge2D_FP32.BnV2LargeFWD_TrainCKfp32/NCHW_BNSpatial_testBNAPIV2_Dim_2_test_id_64") # Temporarily disabled until gfx1151 CI nodes have fw 31 or higher installed
         add_gtest_negative_filter("*SerialRun3D*") # These FP32 SerialRun3D tests use so much memory that they have a risk of timing out the machine during tests
     endif()
 
@@ -306,19 +306,12 @@ function(add_gtest TEST_NAME TEST_CPP)
 
   endif()
 
-  # Among discrete binaries only the hipdnn_shim_conv*.cpp files have shim tests; any other
-  # would replay nothing, which the comparison rejects. No GPU: the shim tests are all GPU tests.
-  if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_NO_GPU AND (NOT MIOPEN_TEST_DISCRETE OR TEST_CPP MATCHES "^hipdnn_shim_conv"))
-    miopen_forwarding_parity_entries(BUILD ${TEST_NAME})
-  endif()
-
-  target_link_libraries(${TEST_NAME} BZip2::BZip2)
-  if(WIN32)
-    # Refer to https://en.cppreference.com/w/cpp/language/types for details.
-    target_compile_options(${TEST_NAME} PRIVATE $<BUILD_INTERFACE:$<$<CXX_COMPILER_ID:Clang>:-U__LP64__>>)
-  endif()
-  if(HAS_LIB_STD_FILESYSTEM)
-    target_link_libraries(${TEST_NAME} stdc++fs)
+  # Among discrete binaries only the hipdnn_shim_*.cpp files have shim tests; any other
+  # would replay nothing, which the comparison rejects. Combined builds register parity
+  # suites against miopen_wrapper_gtest via wrapper_test_categories.yaml below.
+  if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_NO_GPU AND MIOPEN_TEST_DISCRETE AND TEST_CPP MATCHES "^hipdnn_shim_")
+    miopen_forwarding_parity_entry(BUILD ${TEST_NAME}
+      "${TEST_NAME}_forwarding_parity" "forwarding_parity;${MIOPEN_FORWARDING_PARITY_TIER_LABELS}")
   endif()
 endfunction()
 
@@ -332,53 +325,69 @@ foreach(SOURCE ${SKIP_TESTS})
     list(REMOVE_ITEM TESTS ${CMAKE_CURRENT_SOURCE_DIR}/${SOURCE})
 endforeach()
 
+if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER OR NOT MIOPEN_TEST_DISCRETE)
+    foreach(TEST_PATH ${TESTS})
+        get_filename_component(TEST_FILE "${TEST_PATH}" NAME)
+        if(TEST_FILE MATCHES "^hipdnn_.*\\.cpp$")
+            message(FATAL_ERROR
+                "Wrapper test ${TEST_FILE} remained in TESTS instead of MIOPEN_WRAPPER_TESTS")
+        endif()
+    endforeach()
+endif()
+
 # Common static library speeds up test assembly.
 # Otherwise, all files in ${SOURCES} are rebuilt for each test.
 add_library(miopen_gtest_common STATIC ${SOURCES})
 target_include_directories(miopen_gtest_common PRIVATE ../ ../../src/kernels)
 target_link_libraries(miopen_gtest_common PRIVATE GTest::gtest GTest::gmock MIOpen)
 
-# libMIOpen.so does not export the routing seam's symbols, so a test cannot link
-# against them. Compile the source in here instead.
-#
-# Each test executable therefore carries its own copy of the seam, with its own
-# GetForwardingMode() cache. These tests cover the seam's logic, not whether the
-# wrapper stubs actually consult it.
-#
-# No include directory is needed: routing.cpp includes its own header by relative
-# path, and adding src/private here would expose miopen_private_rename.h to every
-# test-common source.
-#
-# hipdnn_graph.cpp (with the hipdnn_types.cpp it uses) comes along because
-# routing.cpp asks it whether hipDNN is available before reporting a route. The
-# test binary's copy answers that question and serves the last-error unit tests
-# in wrapper_routing.cpp. The forwarding the shim tests exercise happens inside
-# libMIOpen.so, against its own copy.
-if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
-  if(NOT TARGET hipdnn_frontend_dynamic)
-    find_package(hipdnn_frontend REQUIRED)
-  endif()
-  target_sources(miopen_gtest_common PRIVATE
-    ${PROJECT_SOURCE_DIR}/src/private/routing.cpp
-    ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
-    ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
-  target_link_libraries(miopen_gtest_common PRIVATE hipdnn_frontend_dynamic)
-endif()
 if(WIN32)
   # Refer to https://en.cppreference.com/w/cpp/language/types for details.
   target_compile_options(miopen_gtest_common PRIVATE $<BUILD_INTERFACE:$<$<CXX_COMPILER_ID:Clang>:-U__LP64__>>)
 endif()
 
-# Registers one forwarding parity entry. MODE is BUILD for the build tree or INSTALL for the
-# packaged test list; the two differ only inside the branches below.
-function(miopen_forwarding_parity_entry MODE TEST_NAME ENTRY_NAME LABELS)
-  # Shard variables pinned: a sharded CI run exports them, and a replay honouring them would
-  # compare only one shard's slice of the shim surface.
+# libMIOpen.so does not export the routing seam's symbols, so wrapper tests cannot link
+# against them. Compile the seam into a wrapper-only static library instead, keeping
+# miopen_gtest free of hipdnn_frontend_dynamic and private wrapper sources.
+#
+# Each wrapper test executable therefore carries its own copy of the seam, with its own
+# GetForwardingMode() cache. These tests cover the seam's logic, not whether the wrapper
+# stubs actually consult it.
+#
+# No include directory is needed: routing.cpp includes its own header by relative path,
+# and adding src/private here would expose miopen_private_rename.h to test sources.
+#
+# hipdnn_graph.cpp (with the hipdnn_types.cpp it uses) comes along because routing.cpp
+# asks it whether hipDNN is available before reporting a route. The test binary's copy
+# answers that question and serves the last-error unit tests in wrapper_routing.cpp. The
+# forwarding the shim tests exercise happens inside libMIOpen.so, against its own copy.
+if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
+  if(NOT TARGET hipdnn_frontend_dynamic)
+    find_package(hipdnn_frontend REQUIRED)
+  endif()
+  add_library(miopen_wrapper_gtest_common STATIC
+    ${PROJECT_SOURCE_DIR}/src/private/routing.cpp
+    ${PROJECT_SOURCE_DIR}/src/private/hipdnn_graph.cpp
+    ${PROJECT_SOURCE_DIR}/src/private/hipdnn_types.cpp)
+  target_link_libraries(miopen_wrapper_gtest_common PUBLIC hipdnn_frontend_dynamic)
+  target_link_libraries(miopen_wrapper_gtest_common PRIVATE MIOpen)
+  if(WIN32)
+    # Refer to https://en.cppreference.com/w/cpp/language/types for details.
+    target_compile_options(miopen_wrapper_gtest_common PRIVATE $<BUILD_INTERFACE:$<$<CXX_COMPILER_ID:Clang>:-U__LP64__>>)
+  endif()
+endif()
+
+# Registers one forwarding parity entry. MODE is BUILD for non-tiered build-tree entries
+# (`miopen-check` and discrete `test_hipdnn_shim_*`) or INSTALL for the temporary legacy
+# bridge in bin/MIOpen/CTestTestfile.cmake.
+function(miopen_forwarding_parity_entry MODE BINARY_NAME ENTRY_NAME LABELS)
+  # Shard variables pinned: a sharded CI run exports them, and a legacy bridge replay
+  # honouring them would compare only one shard's slice of the shim surface.
   set(PARITY_ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0")
   if(MODE STREQUAL "BUILD")
     add_test(NAME ${ENTRY_NAME}
       COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/script/run_forwarding_parity.py
-        --gtest $<TARGET_FILE:${TEST_NAME}>
+        --gtest $<TARGET_FILE:${BINARY_NAME}>
         --filter ${MIOPEN_FORWARDING_PARITY_FILTER}
         --output-dir ${PROJECT_BINARY_DIR}/test_results
         --lib-dir $<TARGET_FILE_DIR:MIOpen>
@@ -388,16 +397,18 @@ function(miopen_forwarding_parity_entry MODE TEST_NAME ENTRY_NAME LABELS)
     # RUN_SERIAL: unlike the shard entries, nothing else keeps this one off a busy GPU.
     set_tests_properties(${ENTRY_NAME} PROPERTIES
       RUN_SERIAL TRUE
-      LABELS "${LABELS}"
       TIMEOUT ${MIOPEN_FORWARDING_PARITY_TIMEOUT}
       ENVIRONMENT "${PARITY_ENVIRONMENT}"
     )
+    if(LABELS)
+      set_tests_properties(${ENTRY_NAME} PROPERTIES LABELS "${LABELS}")
+    endif()
   elseif(MODE STREQUAL "INSTALL")
     # No --output-dir, --lib-dir or --known-divergences: the script's defaults fit the
     # installed layout. A bare interpreter name: the configure machine's path may not exist
     # where the package is tested.
     file(APPEND "${INSTALL_TEST_FILE}"
-"add_test(${ENTRY_NAME} ${MIOPEN_INSTALLED_TEST_PYTHON} \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/run_forwarding_parity.py\" \"--gtest\" \"../${TEST_NAME}${CMAKE_EXECUTABLE_SUFFIX}\" \"--filter\" \"${MIOPEN_FORWARDING_PARITY_FILTER}\")
+"add_test(${ENTRY_NAME} ${MIOPEN_INSTALLED_TEST_PYTHON} \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/run_forwarding_parity.py\" \"--gtest\" \"../${BINARY_NAME}${CMAKE_EXECUTABLE_SUFFIX}\" \"--filter\" \"${MIOPEN_FORWARDING_PARITY_FILTER}\")
 set_tests_properties(${ENTRY_NAME} PROPERTIES RUN_SERIAL TRUE TIMEOUT ${MIOPEN_FORWARDING_PARITY_TIMEOUT} LABELS \"${LABELS}\" ENVIRONMENT \"${PARITY_ENVIRONMENT}\")
 
 ")
@@ -406,28 +417,26 @@ set_tests_properties(${ENTRY_NAME} PROPERTIES RUN_SERIAL TRUE TIMEOUT ${MIOPEN_F
   endif()
 endfunction()
 
-# A bare entry plus one per ex_gpu_* label, because no single entry survives both forms of
-# the runner's architecture filter (`-L ^ex_gpu_<arch>$` and `-LE ex_gpu`). `forwarding_parity`
-# goes on the bare entry only, so selecting by it replays the shim surface once.
-function(miopen_forwarding_parity_entries MODE TEST_NAME)
-  miopen_forwarding_parity_entry(${MODE} ${TEST_NAME}
-    "${TEST_NAME}_forwarding_parity" "forwarding_parity;${MIOPEN_FORWARDING_PARITY_TIER_LABELS}")
+# Temporary blackout-free rollout bridge helper: registers one bare entry plus one per
+# ex_gpu_* label from test_categories.yaml in bin/MIOpen/CTestTestfile.cmake, pointing
+# at miopen_wrapper_gtest while TheRock's miopen job still owns wrapper coverage.
+function(miopen_legacy_forwarding_parity_entries BINARY_NAME ENTRY_PREFIX)
+  miopen_forwarding_parity_entry(INSTALL ${BINARY_NAME}
+    "${ENTRY_PREFIX}_forwarding_parity" "forwarding_parity;${MIOPEN_FORWARDING_PARITY_TIER_LABELS}")
   foreach(PARITY_GPU_LABEL ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
-    miopen_forwarding_parity_entry(${MODE} ${TEST_NAME}
-      "${TEST_NAME}_forwarding_parity_${PARITY_GPU_LABEL}"
+    miopen_forwarding_parity_entry(INSTALL ${BINARY_NAME}
+      "${ENTRY_PREFIX}_forwarding_parity_${PARITY_GPU_LABEL}"
       "${MIOPEN_FORWARDING_PARITY_TIER_LABELS};${PARITY_GPU_LABEL}")
   endforeach()
 endfunction()
 
-# Same split as the parity entries, for checks that need no GPU. On an architecture that
-# test_categories.yaml declares, the runner selects `-L ^<tier>$ -L ^ex_gpu_<arch>$`, which a
-# tier-only entry does not match; elsewhere it selects `-LE ex_gpu`, which only the bare entry
-# matches. The bare entry also keeps the name other tooling selects by.
+# Registers a fast wrapper check in the build tree (bare, plus one entry per ex_gpu_*
+# label in GPU_LABELS when the wrapper YAML declares architecture exclusions).
 function(miopen_add_wrapper_check NAME)
-  cmake_parse_arguments(CHECK "" "" "COMMAND;ENVIRONMENT;ENVIRONMENT_MODIFICATION;PROPERTIES" ${ARGN})
-  foreach(CHECK_GPU_LABEL "" ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
+  cmake_parse_arguments(CHECK "" "" "GPU_LABELS;COMMAND;ENVIRONMENT;ENVIRONMENT_MODIFICATION;PROPERTIES" ${ARGN})
+  foreach(CHECK_GPU_LABEL "" ${CHECK_GPU_LABELS})
     set(CHECK_ENTRY_NAME ${NAME})
-    set(CHECK_LABELS ${MIOPEN_FORWARDING_PARITY_TIER_LABELS})
+    set(CHECK_LABELS ${MIOPEN_WRAPPER_CHECK_TIER_LABELS})
     if(CHECK_GPU_LABEL)
       string(APPEND CHECK_ENTRY_NAME "_${CHECK_GPU_LABEL}")
       list(APPEND CHECK_LABELS ${CHECK_GPU_LABEL})
@@ -447,22 +456,23 @@ function(miopen_add_wrapper_check NAME)
   endforeach()
 endfunction()
 
-# The packaged counterpart of miopen_add_wrapper_check. COMMAND_TEXT and EXTRA_PROPERTIES are
-# written into the test list as given, so they carry their own quoting. The program is the
-# Python interpreter unless a fourth argument names another one.
-function(miopen_append_installed_wrapper_check NAME COMMAND_TEXT EXTRA_PROPERTIES)
+# Appends a fast wrapper check to TARGET_INSTALL_FILE, bare plus one entry per label in
+# GPU_LABELS, carrying BASE_LABELS (plus the arch label). COMMAND_TEXT and EXTRA_PROPERTIES
+# carry their own quoting. The program is the Python interpreter unless a seventh argument
+# names another one.
+function(miopen_append_installed_wrapper_check TARGET_INSTALL_FILE GPU_LABELS BASE_LABELS NAME COMMAND_TEXT EXTRA_PROPERTIES)
   set(CHECK_PROGRAM ${MIOPEN_INSTALLED_TEST_PYTHON})
-  if(ARGC GREATER 3)
-    set(CHECK_PROGRAM "${ARGV3}")
+  if(ARGC GREATER 6)
+    set(CHECK_PROGRAM "${ARGV6}")
   endif()
-  foreach(CHECK_GPU_LABEL "" ${MIOPEN_FORWARDING_PARITY_GPU_LABELS})
+  foreach(CHECK_GPU_LABEL "" ${GPU_LABELS})
     set(CHECK_ENTRY_NAME ${NAME})
-    set(CHECK_LABELS ${MIOPEN_FORWARDING_PARITY_TIER_LABELS})
+    set(CHECK_LABELS ${BASE_LABELS})
     if(CHECK_GPU_LABEL)
       string(APPEND CHECK_ENTRY_NAME "_${CHECK_GPU_LABEL}")
       list(APPEND CHECK_LABELS ${CHECK_GPU_LABEL})
     endif()
-    file(APPEND "${INSTALL_TEST_FILE}"
+    file(APPEND "${TARGET_INSTALL_FILE}"
 "add_test(${CHECK_ENTRY_NAME} ${CHECK_PROGRAM} ${COMMAND_TEXT})
 set_tests_properties(${CHECK_ENTRY_NAME} PROPERTIES TIMEOUT 300 LABELS \"${CHECK_LABELS}\"${EXTRA_PROPERTIES})
 
@@ -489,17 +499,26 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   set(MIOPEN_WRAPPER_TESTS_SUBDIR miopen_wrapper_tests)
 
   set(MIOPEN_FORWARDING_PARITY_FILTER "*HipdnnShim*" CACHE STRING
-    "gtest filter selecting the tests the forwarding parity harness replays")
+    "gtest filter for non-tiered parity entries (miopen-check, discrete test_hipdnn_shim_*, and legacy bridge); tiered *_suite entries use wrapper_test_categories.yaml")
   set(MIOPEN_FORWARDING_PARITY_TIMEOUT 3600 CACHE STRING
-    "Timeout in seconds for one forwarding parity entry: two replays and a comparison")
+    "Timeout in seconds for non-tiered parity entries (miopen-check, discrete test_hipdnn_shim_*, and legacy bridge); tiered *_suite entries use wrapper_test_categories.yaml")
   mark_as_advanced(MIOPEN_FORWARDING_PARITY_FILTER MIOPEN_FORWARDING_PARITY_TIMEOUT)
 
   # The tiers of TIER_ORDER in shared/ctest/parse_ctest_categories.py. Not ffm-quick/ffm-full,
   # which run a fixed list of patterns on a tight time budget.
   set(MIOPEN_FORWARDING_PARITY_TIER_LABELS "quick;standard;comprehensive;full")
+  set(MIOPEN_WRAPPER_CHECK_TIER_LABELS "${MIOPEN_FORWARDING_PARITY_TIER_LABELS};wrapper")
 
-  set(MIOPEN_TEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories.yaml")
   set(MIOPEN_TEST_CATEGORIES_PARSER "${ROCM_LIBRARIES_ROOT}/shared/ctest/parse_test_categories.py")
+  set(MIOPEN_WRAPPER_TEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/wrapper_test_categories.yaml")
+  set(MIOPEN_TEST_CATEGORIES_YAML "${MIOPEN_WRAPPER_TEST_CATEGORIES_YAML}")
+  include(${CMAKE_CURRENT_SOURCE_DIR}/ForwardingParityGpuLabels.cmake)
+  set(MIOPEN_WRAPPER_GPU_LABELS "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}")
+
+  # Temporary blackout-free rollout bridge: read ex_gpu_* labels from test_categories.yaml
+  # for the legacy entries kept in bin/MIOpen/CTestTestfile.cmake until TheRock's
+  # miopen-wrapper job is live.
+  set(MIOPEN_TEST_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/test_categories.yaml")
   include(${CMAKE_CURRENT_SOURCE_DIR}/ForwardingParityGpuLabels.cmake)
 
   # ENVIRONMENT_MODIFICATION rather than ENVIRONMENT, so each directory is joined with the
@@ -535,6 +554,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   endif()
 
   miopen_add_wrapper_check(wrapper_abi_check
+    GPU_LABELS ${MIOPEN_WRAPPER_GPU_LABELS}
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/script/check_wrapper_abi.py
       --lib-dir $<TARGET_FILE_DIR:MIOpen>
       ${MIOPEN_WRAPPER_ABI_CHECK_PLUGIN_ARGS}
@@ -547,6 +567,7 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   # and fails if the wrapper lacks a baseline symbol. SKIP_RETURN_CODE: the script
   # exits 77 where it cannot apply (Windows).
   miopen_add_wrapper_check(wrapper_bare_link_check
+    GPU_LABELS ${MIOPEN_WRAPPER_GPU_LABELS}
     COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/script/check_bare_link.py
       --lib-dir $<TARGET_FILE_DIR:MIOpen>
       --baseline ${PROJECT_SOURCE_DIR}/test/public_abi/public_symbols.baseline
@@ -568,6 +589,20 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   add_dependencies(miopen-tests fake_hipdnn_backend)
   add_dependencies(miopen-check fake_hipdnn_backend)
 
+  # A backend hipDNN accepts whose hipdnnDestroy calls miopenDestroy. MODULE, with its import
+  # library in its own directory, for the same reasons as the fake above. It needs no install
+  # RPATH: its one library dependency is MIOpen (hipdnn_frontend_dynamic is header-only), and
+  # only the probe loads it, after MIOpen is already in the process. TheRock's RPATH pass
+  # skips MODULE targets, so THEROCK_INSTALL_RPATH_ORIGIN would not be read here anyway.
+  add_library(reentrant_hipdnn_backend MODULE forwarding_failure/reentrant_hipdnn_backend.cpp)
+  target_link_libraries(reentrant_hipdnn_backend PRIVATE MIOpen hipdnn_frontend_dynamic)
+  set_target_properties(reentrant_hipdnn_backend PROPERTIES
+    OUTPUT_NAME hipdnn_backend
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/reentrant_hipdnn_backend"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/reentrant_hipdnn_backend")
+  add_dependencies(miopen-tests reentrant_hipdnn_backend)
+  add_dependencies(miopen-check reentrant_hipdnn_backend)
+
   add_executable(forwarding_failure_probe forwarding_failure/forwarding_failure_probe.cpp)
   target_link_libraries(forwarding_failure_probe PRIVATE MIOpen)
   # TheRock sets an executable's install RPATH as if it were in bin/. This one is a folder
@@ -578,9 +613,10 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   add_dependencies(miopen-check forwarding_failure_probe)
 
   miopen_add_wrapper_check(forwarding_failure_modes
+    GPU_LABELS ${MIOPEN_WRAPPER_GPU_LABELS}
     COMMAND ${Python3_EXECUTABLE} -m unittest -v test_forwarding_failure_modes
     ENVIRONMENT
-      "PYTHONDONTWRITEBYTECODE=1;MIOPEN_FAILURE_PROBE=$<TARGET_FILE:forwarding_failure_probe>;MIOPEN_FAKE_HIPDNN_BACKEND=${CMAKE_CURRENT_BINARY_DIR}/fake_hipdnn_backend"
+      "PYTHONDONTWRITEBYTECODE=1;MIOPEN_FAILURE_PROBE=$<TARGET_FILE:forwarding_failure_probe>;MIOPEN_FAKE_HIPDNN_BACKEND=${CMAKE_CURRENT_BINARY_DIR}/fake_hipdnn_backend;MIOPEN_REENTRANT_HIPDNN_BACKEND=${CMAKE_CURRENT_BINARY_DIR}/reentrant_hipdnn_backend"
     ENVIRONMENT_MODIFICATION
       "PYTHONPATH=path_list_prepend:${PROJECT_SOURCE_DIR}/script")
 
@@ -591,11 +627,12 @@ if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
   if(MIOPEN_TEST_DISCRETE)
     set(MIOPEN_WRAPPER_ROUTING_TEST test_wrapper_routing)
   else()
-    set(MIOPEN_WRAPPER_ROUTING_TEST miopen_gtest)
+    set(MIOPEN_WRAPPER_ROUTING_TEST miopen_wrapper_gtest)
   endif()
   miopen_add_wrapper_check(wrapper_reentry_macro
-    COMMAND $<TARGET_FILE:${MIOPEN_WRAPPER_ROUTING_TEST}> --gtest_filter=CPU_WrapperRoutingReentryMacro_NONE.*
-    ENVIRONMENT "MIOPEN_HIPDNN_FORWARDING=1"
+    GPU_LABELS ${MIOPEN_WRAPPER_GPU_LABELS}
+    COMMAND $<TARGET_FILE:${MIOPEN_WRAPPER_ROUTING_TEST}> --gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*
+    ENVIRONMENT "MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0"
     ENVIRONMENT_MODIFICATION "MIOPEN_DISABLE_HIPDNN_FOR=unset:"
     PROPERTIES FAIL_REGULAR_EXPRESSION "\\[  SKIPPED \\]|Running 0 tests")
 endif()
@@ -631,11 +668,47 @@ else()
     COMMENT "Checking gtest test names"
   )
 
+  if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
+    miopen_configure_gtest_target(miopen_wrapper_gtest "${MIOPEN_WRAPPER_TESTS}")
+    target_link_libraries(miopen_wrapper_gtest miopen_wrapper_gtest_common)
+
+    add_custom_command(
+      OUTPUT wrapper_test_list
+      COMMAND miopen_wrapper_gtest --gtest_list_tests > wrapper_test_list
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_names.py --list wrapper_test_list
+      DEPENDS miopen_wrapper_gtest ${CMAKE_CURRENT_SOURCE_DIR}/check_names.py
+      COMMENT "Checking wrapper gtest test names"
+      VERBATIM
+    )
+
+    add_custom_target(
+      miopen_wrapper_gtest_check
+      DEPENDS wrapper_test_list
+      COMMENT "Checking wrapper gtest test names"
+    )
+
+    # Host/CPU unit tests compiled into miopen_wrapper_gtest (kept out of miopen_gtest).
+    # Excludes CPU_WrapperRoutingReentryMacro_NONE, which wrapper_reentry_macro runs with
+    # MIOPEN_HIPDNN_FORWARDING=1.
+    miopen_add_wrapper_check(wrapper_unit_tests
+      GPU_LABELS ${MIOPEN_WRAPPER_GPU_LABELS}
+      COMMAND $<TARGET_FILE:miopen_wrapper_gtest>
+        "--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*"
+      ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0"
+      PROPERTIES FAIL_REGULAR_EXPRESSION "\\[  SKIPPED \\]|Running 0 tests")
+  endif()
+
   if( NOT ENABLE_ASAN_PACKAGING )
     install(TARGETS miopen_gtest
         PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         COMPONENT clients)
+    if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
+      install(TARGETS miopen_wrapper_gtest
+          PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
+          DESTINATION ${CMAKE_INSTALL_BINDIR}
+          COMPONENT clients)
+    endif()
     # GPU-free dbsync (StaticFDBSync) rocjitsu runner. Ships in the MIOpen dist so TheRock's
     # `miopen-dbsync` test component can invoke it from share/miopen/bin/ (pulled via the --miopen
     # artifact) and run dbsync GPU-free on a CPU runner. See the script header for the mechanism.
@@ -643,6 +716,16 @@ else()
         PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE
         DESTINATION ${DATA_INSTALL_DIR}/bin
         COMPONENT clients)
+    # Golden-vector fixtures read by CPU_LgbmForest_NONE and CPU_LgbmPcfgForest_NONE through
+    # GetSystemDbPath(). The installed tests look in <prefix>/share/miopen/db, next to the model
+    # assets, and fail when a fixture is missing, so they ship with miopen_gtest.
+    if(MIOPEN_ENABLE_AI_IMMED_MODE_FALLBACK)
+      install(FILES
+          ${PROJECT_SOURCE_DIR}/src/kernels/lgbm_rank_golden.json
+          ${PROJECT_SOURCE_DIR}/src/kernels/lgbm_pcfg_golden.json
+          DESTINATION ${DATABASE_INSTALL_DIR}
+          COMPONENT clients)
+    endif()
   endif()
 endif()
 
@@ -667,44 +750,204 @@ else()
         message(STATUS "No test categorization (YAML missing)")
 endif()
 
-# The packaged test list gets none of the add_test() calls above, so the harness entries are
-# written into it here. No MIOPEN_NO_GPU condition: that describes the build machine, and
-# packages are often built without a GPU and tested elsewhere.
+# Dedicated installed test list for TheRock's miopen-wrapper job (bin/MIOpenWrapper/).
+# Populated from wrapper_test_categories.yaml (4-tier forwarding parity against
+# miopen_wrapper_gtest) plus the 5 fast wrapper checks. No MIOPEN_NO_GPU condition for the
+# install file: packages are often built without a GPU and tested elsewhere.
 if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
-  miopen_forwarding_parity_entries(INSTALL miopen_gtest)
+  set(INSTALL_WRAPPER_TEST_FILE "${CMAKE_CURRENT_BINARY_DIR}/install_wrapper_CTestTestfile.cmake")
+  file(WRITE "${INSTALL_WRAPPER_TEST_FILE}"
+[=[
+# This is a test file generated by MIOpen for install time (hipDNN wrapper tests).
+# Tests are defined with relative paths to work in the installed location.
+]=]
+  )
+
+  set(MIOPEN_WRAPPER_PARITY_BUILD_ARGS
+    "${PROJECT_SOURCE_DIR}/script/run_forwarding_parity.py"
+    "--gtest" "$<TARGET_FILE:miopen_wrapper_gtest>"
+    "--output-dir" "${PROJECT_BINARY_DIR}/test_results"
+    "--lib-dir" "$<TARGET_FILE_DIR:MIOpen>"
+    "--known-divergences" "${CMAKE_CURRENT_SOURCE_DIR}/known_forwarding_divergences.txt"
+  )
+  set(MIOPEN_WRAPPER_PARITY_INSTALL_ARGS
+    "../${MIOPEN_WRAPPER_TESTS_SUBDIR}/run_forwarding_parity.py"
+    "--gtest" "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}"
+  )
+
+  if(NOT MIOPEN_NO_GPU)
+    apply_test_category_labels(
+      Python3::Interpreter
+      "${MIOPEN_WRAPPER_TEST_CATEGORIES_YAML}"
+      "${KERNELS_BINARY_DIR}"
+      INSTALL_TEST_FILE "${INSTALL_WRAPPER_TEST_FILE}"
+      TEST_NAME_PREFIX "miopen_wrapper_gtest_forwarding_parity"
+      INSTALL_EXECUTABLE "${MIOPEN_INSTALLED_TEST_PYTHON}"
+      COMMAND_ARGS ${MIOPEN_WRAPPER_PARITY_BUILD_ARGS}
+      INSTALL_COMMAND_ARGS ${MIOPEN_WRAPPER_PARITY_INSTALL_ARGS}
+      ENVIRONMENT "MIOPEN_INVOKED_FROM_CTEST=1"
+    )
+    # Build-tree-only non-_suite parity entry so `miopen-check` (which excludes `.*_suite`)
+    # still exercises forwarding parity and honors MIOPEN_FORWARDING_PARITY_FILTER/TIMEOUT.
+    # Unlabelled so `ctest -L <tier>` and `ctest -L forwarding_parity` select only the
+    # tiered `*_suite` entry.
+    miopen_forwarding_parity_entry(BUILD miopen_wrapper_gtest
+      "miopen_wrapper_gtest_forwarding_parity" "")
+  else()
+    # Build machine has no GPU, so register no GPU parity entries in the build tree, but
+    # still generate the packaged bin/MIOpenWrapper/CTestTestfile.cmake for GPU test runners.
+    execute_process(
+      COMMAND ${Python3_EXECUTABLE} "${MIOPEN_TEST_CATEGORIES_PARSER}"
+        --test-name-prefix miopen_wrapper_gtest_forwarding_parity
+        --install-executable "${MIOPEN_INSTALLED_TEST_PYTHON}"
+        --install-command-arg=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/run_forwarding_parity.py
+        --install-command-arg=--gtest
+        --install-command-arg=../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}
+        --environment MIOPEN_INVOKED_FROM_CTEST=1
+        "${MIOPEN_WRAPPER_TEST_CATEGORIES_YAML}"
+        Python3::Interpreter
+        "${KERNELS_BINARY_DIR}"
+        "${INSTALL_WRAPPER_TEST_FILE}"
+      OUTPUT_QUIET
+      ERROR_VARIABLE MIOPEN_WRAPPER_CAT_PARSE_ERROR
+      RESULT_VARIABLE MIOPEN_WRAPPER_CAT_PARSE_RESULT
+    )
+    if(NOT MIOPEN_WRAPPER_CAT_PARSE_RESULT EQUAL 0)
+      message(FATAL_ERROR
+        "Failed to parse ${MIOPEN_WRAPPER_TEST_CATEGORIES_YAML}: ${MIOPEN_WRAPPER_CAT_PARSE_ERROR}")
+    endif()
+    unset(MIOPEN_WRAPPER_CAT_PARSE_ERROR)
+    unset(MIOPEN_WRAPPER_CAT_PARSE_RESULT)
+  endif()
+
+  # For any ex_gpu_<arch> declared in wrapper_test_categories.yaml that only targets a
+  # subset of tiers (e.g. standard only), emit fallback per-arch parity entries for the
+  # unaffected tiers so TheRock's `-L ^<tier>$ -L ^ex_gpu_<arch>$` always runs parity
+  # alongside the five fast checks.
+  if(MIOPEN_WRAPPER_GPU_LABELS)
+    set(MIOPEN_WRAPPER_PARITY_PREFIX "miopen_wrapper_gtest_forwarding_parity")
+    set(MIOPEN_WRAPPER_FALLBACK_BUILD_IN "${CMAKE_CURRENT_BINARY_DIR}/test_categories.cmake")
+    set(MIOPEN_WRAPPER_FALLBACK_BUILD_OUT "${CMAKE_CURRENT_BINARY_DIR}/wrapper_parity_fallbacks.cmake")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/WrapperParityFallbacks.cmake)
+    if(NOT MIOPEN_NO_GPU)
+      include("${MIOPEN_WRAPPER_FALLBACK_BUILD_OUT}")
+    endif()
+    unset(MIOPEN_WRAPPER_PARITY_PREFIX)
+    unset(MIOPEN_WRAPPER_FALLBACK_BUILD_IN)
+    unset(MIOPEN_WRAPPER_FALLBACK_BUILD_OUT)
+  endif()
+
+  # Mark every generated parity suite RUN_SERIAL (exclusive GPU access) and SKIP_RETURN_CODE 77
+  # (clean skip on an excess or all-skipped shard when sharded). Attach `forwarding_parity`
+  # only to the bare full suite (not YAML full.labels) so future `exclude_gpu` suites cannot
+  # inherit it and `ctest -L forwarding_parity` always replays the full surface once.
+  file(READ "${INSTALL_WRAPPER_TEST_FILE}" _wrapper_install_ctest_text)
+  string(REGEX MATCHALL "add_test\\(miopen_wrapper_gtest_forwarding_parity_[^ \r\n]+"
+    _wrapper_parity_matches "${_wrapper_install_ctest_text}")
+  foreach(_match IN LISTS _wrapper_parity_matches)
+    string(REGEX REPLACE "^add_test\\(" "" _parity_test_name "${_match}")
+    if(NOT MIOPEN_NO_GPU)
+      set_tests_properties(${_parity_test_name} PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
+    endif()
+    file(APPEND "${INSTALL_WRAPPER_TEST_FILE}"
+      "set_tests_properties(${_parity_test_name} PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77)\n\n")
+  endforeach()
+  if(NOT MIOPEN_NO_GPU)
+    set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite PROPERTIES
+      LABELS "full;weekly;all;wrapper;forwarding_parity")
+  endif()
+  file(APPEND "${INSTALL_WRAPPER_TEST_FILE}"
+    "set_tests_properties(miopen_wrapper_gtest_forwarding_parity_full_suite PROPERTIES LABELS \"full;weekly;all;wrapper;forwarding_parity\")\n\n")
+  unset(_wrapper_install_ctest_text)
+  unset(_wrapper_parity_matches)
+  unset(_match)
+  unset(_parity_test_name)
+
+  # Append the 5 fast wrapper checks to bin/MIOpenWrapper/CTestTestfile.cmake.
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
+    wrapper_unit_tests
+    "\"--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*\""
+    " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
+    wrapper_abi_check
+    "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_wrapper_abi.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\" \"--wrapper-only\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/wrapper_only_symbols.txt\""
+    "")
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
+    wrapper_bare_link_check
+    "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_bare_link.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\""
+    " SKIP_RETURN_CODE 77")
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
+    forwarding_failure_modes
+    "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/test_forwarding_failure_modes.py\" \"-v\""
+    " ENVIRONMENT \"PYTHONDONTWRITEBYTECODE=1;MIOPEN_FAILURE_PROBE=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/forwarding_failure_probe${CMAKE_EXECUTABLE_SUFFIX};MIOPEN_FAKE_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/fake_hipdnn_backend;MIOPEN_REENTRANT_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/reentrant_hipdnn_backend\"")
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_WRAPPER_TEST_FILE}" "${MIOPEN_WRAPPER_GPU_LABELS}"
+    "${MIOPEN_WRAPPER_CHECK_TIER_LABELS}"
+    wrapper_reentry_macro
+    "\"--gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*\""
+    " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
 endif()
 
-# No MIOPEN_TEST_DISCRETE condition needed: a discrete build adds this directory
-# EXCLUDE_FROM_ALL and installs nothing from it. No --public-header: it checks two source
-# files, which the build-tree entry already covers.
+# Temporary blackout-free rollout bridge: keep legacy wrapper entries in
+# bin/MIOpen/CTestTestfile.cmake pointing at ../miopen_wrapper_gtest until TheRock's
+# miopen-wrapper job is live, then remove this block and ForwardingParityGpuLabels.cmake
+# in the cleanup PR.
+if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
+  miopen_legacy_forwarding_parity_entries(miopen_wrapper_gtest miopen_gtest)
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
+    wrapper_unit_tests
+    "\"--gtest_filter=Quick/CPU_*:-*WrapperRoutingReentryMacro*\""
+    " ENVIRONMENT \"MIOPEN_INVOKED_FROM_CTEST=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
+endif()
+
 if(MIOPEN_ENABLE_HIPDNN_WRAPPER)
-  miopen_append_installed_wrapper_check(wrapper_abi_check
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
+    wrapper_abi_check
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_wrapper_abi.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\" \"--wrapper-only\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/wrapper_only_symbols.txt\""
     "")
   # No --compiler: the package has none to name, so the script looks for one and skips
   # (exit 77) where there is none.
-  miopen_append_installed_wrapper_check(wrapper_bare_link_check
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
+    wrapper_bare_link_check
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/check_bare_link.py\" \"--baseline\" \"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/public_symbols.baseline\""
     " SKIP_RETURN_CODE 77")
 endif()
 
 if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
-  miopen_append_installed_wrapper_check(forwarding_failure_modes
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
+    forwarding_failure_modes
     "\"../${MIOPEN_WRAPPER_TESTS_SUBDIR}/test_forwarding_failure_modes.py\" \"-v\""
-    " ENVIRONMENT \"PYTHONDONTWRITEBYTECODE=1;MIOPEN_FAILURE_PROBE=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/forwarding_failure_probe${CMAKE_EXECUTABLE_SUFFIX};MIOPEN_FAKE_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/fake_hipdnn_backend\"")
+    " ENVIRONMENT \"PYTHONDONTWRITEBYTECODE=1;MIOPEN_FAILURE_PROBE=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/forwarding_failure_probe${CMAKE_EXECUTABLE_SUFFIX};MIOPEN_FAKE_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/fake_hipdnn_backend;MIOPEN_REENTRANT_HIPDNN_BACKEND=../${MIOPEN_WRAPPER_TESTS_SUBDIR}/reentrant_hipdnn_backend\"")
+  miopen_append_installed_wrapper_check(
+    "${INSTALL_TEST_FILE}" "${MIOPEN_FORWARDING_PARITY_GPU_LABELS}"
+    "${MIOPEN_FORWARDING_PARITY_TIER_LABELS}"
+    wrapper_reentry_macro
+    "\"--gtest_filter=Quick/CPU_WrapperRoutingReentryMacro_NONE.*\""
+    " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1;GTEST_TOTAL_SHARDS=1;GTEST_SHARD_INDEX=0\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
+    "../miopen_wrapper_gtest${CMAKE_EXECUTABLE_SUFFIX}")
 endif()
 
-# The dispatch macro's re-entry tests, with the settings wrapper_reentry_macro gives them in the
-# build tree. They need a visible device: miopen_gtest's startup fails every test without one.
-# A missing hipDNN does not skip them.
-if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
-  miopen_append_installed_wrapper_check(wrapper_reentry_macro
-    "\"--gtest_filter=CPU_WrapperRoutingReentryMacro_NONE.*\""
-    " ENVIRONMENT \"MIOPEN_HIPDNN_FORWARDING=1\" ENVIRONMENT_MODIFICATION \"MIOPEN_DISABLE_HIPDNN_FOR=unset:\" FAIL_REGULAR_EXPRESSION \"\\\\[  SKIPPED \\\\]|Running 0 tests\""
-    "../miopen_gtest${CMAKE_EXECUTABLE_SUFFIX}")
-endif()
-
-# Install CTestTestfile.cmake to bin/MIOpen/ subdirectory for TheRock distribution
+# Install CTestTestfile.cmake to bin/MIOpen/ subdirectory (and bin/MIOpenWrapper/ when the
+# wrapper is on) for TheRock distribution.
 if( NOT ENABLE_ASAN_PACKAGING )
   install(
       FILES "${INSTALL_TEST_FILE}"
@@ -712,6 +955,14 @@ if( NOT ENABLE_ASAN_PACKAGING )
       COMPONENT tests
       RENAME "CTestTestfile.cmake"
   )
+  if(MIOPEN_ENABLE_HIPDNN_WRAPPER AND NOT MIOPEN_TEST_DISCRETE)
+    install(
+        FILES "${INSTALL_WRAPPER_TEST_FILE}"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/MIOpenWrapper"
+        COMPONENT tests
+        RENAME "CTestTestfile.cmake"
+    )
+  endif()
 
   # NOT MIOPEN_TEST_DISCRETE is for the parity scripts; a discrete build installs nothing
   # from this directory anyway, so it does not take the ABI check's files away.
@@ -743,6 +994,10 @@ if( NOT ENABLE_ASAN_PACKAGING )
     )
     install(TARGETS fake_hipdnn_backend
         LIBRARY DESTINATION ${MIOPEN_WRAPPER_TESTS_INSTALL_DIR}/fake_hipdnn_backend
+        COMPONENT tests
+    )
+    install(TARGETS reentrant_hipdnn_backend
+        LIBRARY DESTINATION ${MIOPEN_WRAPPER_TESTS_INSTALL_DIR}/reentrant_hipdnn_backend
         COMPONENT tests
     )
   endif()

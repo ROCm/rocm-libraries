@@ -8,6 +8,8 @@
 #include <memory>
 #include <unordered_map>
 
+#include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
+
 #include "IReferenceGraphExecutor.hpp"
 #include "ReferenceCapabilityError.hpp"
 
@@ -21,8 +23,12 @@ namespace hipdnn_integration_tests
 class CpuReferenceGraphExecutorAdapter : public IReferenceGraphExecutor
 {
 public:
-    CpuReferenceGraphExecutorAdapter();
+    explicit CpuReferenceGraphExecutorAdapter(
+        hipdnn_test_sdk::utilities::ReferenceComputePolicy policy
+        = hipdnn_test_sdk::utilities::ReferenceComputePolicy::AT_LEAST_FLOAT);
     ~CpuReferenceGraphExecutorAdapter() override;
+
+    hipdnn_test_sdk::utilities::ReferenceComputePolicy policy() const;
 
     CpuReferenceGraphExecutorAdapter(const CpuReferenceGraphExecutorAdapter&) = delete;
     CpuReferenceGraphExecutorAdapter& operator=(const CpuReferenceGraphExecutorAdapter&) = delete;

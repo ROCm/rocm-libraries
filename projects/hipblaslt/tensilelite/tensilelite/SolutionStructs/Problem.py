@@ -34,6 +34,7 @@ from ..Common.Constants import INDEX_CHARS
 from ..Common.DataType import DataType
 from ..Common.ScaleAlphaVec import VALID_SCALE_ALPHA_VEC_MODES, scaleAlphaVectorMode
 from ..Common.Utilities import assignParameterWithDefault, printWarning, print2, printExit
+from ..Components.FusedA2ALayout import FUSED_A2A_MAX_RANKS
 
 
 class ProblemSizeRange:
@@ -270,7 +271,6 @@ class ExactDict(Problem):
                 % (self.sizes, problemType["TotalIndices"], len(self.sizes)))
 
     if problemType and isFusedA2A(problemType):
-      from ..Components.Signature import FUSED_A2A_MAX_RANKS
       mode = problemType["FusedA2A"]
       if self.world is None:
         raise RuntimeError("FusedA2A=%s problem %s must set 'world'" % (mode, list(self.sizes)))
@@ -441,6 +441,16 @@ def getRealDataTypeB(dataType):
     else:
         return dataType
 
+def _isFloatWithAtMostBits(dataType, nBits):
+    """Return True if dataType is a floating-point type with at most nBits bits.
+
+    For example, with nBits=8 it returns True for FP8, BF8, FP6, BF6 and FP4,
+    and False for FP16 and INT8.
+    """
+    isInt = dataType.isInt8() or dataType.isInt8x4() or dataType.isInt32() \
+        or dataType.isInt64() or dataType.isInt4()
+    return not isInt and dataType.numBytes() * 8 <= nBits
+
 _INT4_ENCODING_CHAR = {"Signed": "", "UnsignedBias8": "U8"}
 
 ################################################################################
@@ -603,6 +613,10 @@ _validGEMMTypes = [
     ("D", "D", "D", "D"),
     ("C", "C", "C", "C"),
     ("Z", "Z", "Z", "Z"),
+    ("CH", "CH", "CH", "C"),
+    ("CH", "CH", "C", "C"),
+    ("CBF", "CBF", "CBF", "C"),
+    ("CBF", "CBF", "C", "C"),
     ("H", "H", "H", "S"),
     ("H", "H", "S", "S"),
     ("B", "B", "B", "S"),
@@ -701,6 +715,34 @@ _validGEMMTypes = [
     ("B6", "F6", "B", "S"),
     ("B6", "F6", "F8", "S"),
     ("B6", "F6", "B8", "S"),
+    ("F8", "F6", "B", "S"),
+    ("F8", "F6", "H", "S"),
+    ("F8", "B6", "B", "S"),
+    ("F8", "B6", "H", "S"),
+    ("F8", "F4", "H", "S"),
+    ("B8", "F6", "B", "S"),
+    ("B8", "F6", "H", "S"),
+    ("B8", "B6", "S", "S"),
+    ("B8", "B6", "B", "S"),
+    ("B8", "B6", "H", "S"),
+    ("B8", "F4", "B", "S"),
+    ("B8", "F4", "H", "S"),
+    ("F6", "F8", "B", "S"),
+    ("F6", "F8", "H", "S"),
+    ("F6", "B8", "B", "S"),
+    ("F6", "B8", "H", "S"),
+    ("F6", "F4", "H", "S"),
+    ("B6", "F8", "B", "S"),
+    ("B6", "F8", "H", "S"),
+    ("B6", "B8", "S", "S"),
+    ("B6", "B8", "B", "S"),
+    ("B6", "B8", "H", "S"),
+    ("B6", "F4", "H", "S"),
+    ("F4", "F8", "H", "S"),
+    ("F4", "B8", "B", "S"),
+    ("F4", "B8", "H", "S"),
+    ("F4", "F6", "H", "S"),
+    ("F4", "B6", "H", "S"),
 ]
 
 
@@ -708,6 +750,10 @@ _validGEMMTypes = [
 # *_TiToTc_BH*.yaml where Ti, To, and Tc are the data types of A/B, C/D, and computation, respectively.
 # The name of the library logic files for non-HPA (HPA=F) types is: *_TiB*.yaml.
 _HPATypes = [
+    ("CH", "CH", "CH", "C"),
+    ("CH", "CH", "C", "C"),
+    ("CBF", "CBF", "CBF", "C"),
+    ("CBF", "CBF", "C", "C"),
     ("H", "H", "S", "S"),
     ("H", "H", "H", "S"),
     ("B", "B", "B", "S"),
@@ -796,6 +842,34 @@ _HPATypes = [
     ("B6", "F6", "B", "S"),
     ("B6", "F6", "F8", "S"),
     ("B6", "F6", "B8", "S"),
+    ("F8", "F6", "B", "S"),
+    ("F8", "F6", "H", "S"),
+    ("F8", "B6", "B", "S"),
+    ("F8", "B6", "H", "S"),
+    ("F8", "F4", "H", "S"),
+    ("B8", "F6", "B", "S"),
+    ("B8", "F6", "H", "S"),
+    ("B8", "B6", "S", "S"),
+    ("B8", "B6", "B", "S"),
+    ("B8", "B6", "H", "S"),
+    ("B8", "F4", "B", "S"),
+    ("B8", "F4", "H", "S"),
+    ("F6", "F8", "B", "S"),
+    ("F6", "F8", "H", "S"),
+    ("F6", "B8", "B", "S"),
+    ("F6", "B8", "H", "S"),
+    ("F6", "F4", "H", "S"),
+    ("B6", "F8", "B", "S"),
+    ("B6", "F8", "H", "S"),
+    ("B6", "B8", "S", "S"),
+    ("B6", "B8", "B", "S"),
+    ("B6", "B8", "H", "S"),
+    ("B6", "F4", "H", "S"),
+    ("F4", "F8", "H", "S"),
+    ("F4", "B8", "B", "S"),
+    ("F4", "B8", "H", "S"),
+    ("F4", "F6", "H", "S"),
+    ("F4", "B6", "H", "S"),
 ]
 
 def problemTypeToEnum(problemType):
@@ -1001,6 +1075,17 @@ class ProblemType(Mapping):
     else:
       self["DataTypeB"] = self["MacDataTypeB"]
     self["DataTypeB"] = getRealDataTypeB(self["DataTypeB"])
+
+    # Kernels cannot convert between two floats of 8 bits or fewer, so an operand stored in
+    # one is also its MAC type (e.g. DataType F4 with DataTypeB F8 is an F4 x F8 MFMA).
+    for tc in ("A", "B"):
+      dataType, macDataType = self["DataType%s"%tc], self["MacDataType%s"%tc]
+      if dataType != macDataType and _isFloatWithAtMostBits(dataType, 8) \
+          and _isFloatWithAtMostBits(macDataType, 8):
+        if "MacDataType%s"%tc in config:
+          raise Exception("Unsupported input conversion DataType%s (%s) -> MacDataType%s (%s)" \
+                          % (tc, dataType.toChar(), tc, macDataType.toChar()))
+        self["MacDataType%s"%tc] = dataType
 
     if "DestDataType" in config:
       self["DestDataType"] = DataType(config["DestDataType"])

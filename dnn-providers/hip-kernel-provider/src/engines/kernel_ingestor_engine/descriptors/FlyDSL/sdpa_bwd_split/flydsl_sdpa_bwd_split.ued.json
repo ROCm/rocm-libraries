@@ -1,8 +1,8 @@
 {
   "version": "1.1",
-  "id": "cbb5415b-5d0d-5ee0-997c-f7b13ab7898f",
+  "id": "437b907a-6fb7-5ecd-8949-a4aab90c12ea",
   "name": "hipkernel:flydsl_sdpa_bwd_split",
-  "sdk_version": "1.4.0",
+  "sdk_version": "1.7.0",
   "graph_match": {
     "native": "hipkernel.flydsl_sdpa_bwd_split.graph_match"
   },
@@ -10,25 +10,28 @@
   "predict_engine": {
     "default": "cce91ef0-6b53-5888-ab97-18aa6f8cec29",
     "gfx1100": [
-      "66758ad0-552d-4e37-8035-af5c0cc648b9"
+      "fcc3882e-e33a-4684-b0ce-28212252b332"
     ],
     "gfx1101": [
-      "072c8fc3-3a65-4b28-be0f-65dc3c6be83c"
+      "67e425f5-9c60-469c-8a36-10b9b191bf04"
     ],
     "gfx1150": [
-      "037147ec-b28e-49cc-86b6-8131f39e6371"
+      "dedd3218-6ffd-4c04-9a30-1f5c7a7f2f8d"
     ],
     "gfx1151": [
-      "664345cc-eb3e-45eb-a5d2-16b553dd17f1"
+      "675b9fa0-16e5-48ab-b8e8-10d33c9dd623"
+    ],
+    "gfx1201": [
+      "f6c9f992-8d39-496f-ab58-d984db841118"
     ],
     "gfx90a": [
-      "f19435c1-43c6-4e84-a50a-a946ce8b5da6"
+      "2789acf5-26bd-4c08-9e80-ef47c7633177"
     ],
     "gfx942": [
-      "01ade74b-8b1f-4ac1-8577-35cefdfacf09"
+      "52039e43-6ae6-4d14-af52-33638813e8eb"
     ],
     "gfx950": [
-      "0da21986-9b1f-418f-ab1f-d5f0e1b15f26"
+      "42e6f796-a4df-465a-8287-79c9205285ab"
     ]
   },
   "slots": [
@@ -61,7 +64,9 @@
         "num_stream_buffers",
         "gqa_pack",
         "block_threads",
-        "block_kv"
+        "block_kv",
+        "bwd_policy",
+        "split_q"
       ]
     },
     {
@@ -80,11 +85,14 @@
         "waves_per_eu",
         "store_db",
         "bias_stage",
-        "block_threads"
+        "block_threads",
+        "bwd_policy",
+        "split_kv"
       ]
     }
   ],
   "behavior_notes": [
     "supports_graph_capture"
-  ]
+  ],
+  "numerical_notes": []
 }

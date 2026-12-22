@@ -154,7 +154,8 @@ const std::multimap<Gpu, DevDescription>& GetAllKnownDevices()
         {Gpu::gfx117X, {"gfx1171", 16, 32}},
         {Gpu::gfx120X, {"gfx1201", 32, 32}},
         {Gpu::gfx120X, {"gfx1201", 28, 32}},
-        {Gpu::gfx125X, {"gfx1250", 32, 32}} // TODO: update when public
+        {Gpu::gfx125X, {"gfx1250", 32, 32}}, // TODO: update when public
+        {Gpu::gfx125X, {"gfx1251", 32, 32}}, // Representative CU count for applicability tests
         // clang-format on
     };
     return known_devs;
@@ -167,4 +168,12 @@ bool IsTestSupportedByDevice(Gpu supported_devs)
         return true;
     }
     return false;
+}
+
+bool IsHipConvSupportedByDevice(Gpu supported_devs)
+{
+    const auto device_name = get_handle().GetDeviceName();
+    const auto arch        = GetBaseDeviceName(device_name);
+    return (arch == "gfx950" || arch == "gfx1250" || arch == "gfx1250-strict") &&
+           IsTestSupportedByDevice(supported_devs);
 }

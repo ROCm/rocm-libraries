@@ -30,6 +30,8 @@ import yaml
 from pathlib import Path
 from typing import List, Sequence, Tuple
 
+from geko.library.operations import load_collection
+
 logger = logging.getLogger("GEKO")
 
 
@@ -103,7 +105,12 @@ def get_build_state(build_dir: str | Path) -> str:
 
     lib_dir = build_dir / "3_LibraryLogic"
     if lib_dir.is_dir() and len(list(lib_dir.iterdir())) > 0:
-        return "completed"
+        try:
+            load_collection(lib_dir)
+            return "completed"
+        except ValueError:
+            shutil.rmtree(lib_dir, ignore_errors=True)
+            return "running"
 
     checkpoint = get_checkpoint_file(build_dir)
     if checkpoint is not None:

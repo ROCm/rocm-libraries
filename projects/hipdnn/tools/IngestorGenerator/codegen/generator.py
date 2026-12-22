@@ -502,6 +502,9 @@ def build_ued(config: IngestorConfig, ids: dict) -> dict:
         ued["knobs"] = list(config.engine.knobs)
     if config.engine.behavior_notes:
         ued["behavior_notes"] = list(config.engine.behavior_notes)
+    # `is not None`, never truthiness: an explicit `[]` is a claim and is emitted.
+    if config.engine.numerical_notes is not None:
+        ued["numerical_notes"] = list(config.engine.numerical_notes)
     # `promote` appends a new role at the end of the document.
     for role, arches in bindings.items():
         if role != "sort_kernel_catalog":
@@ -525,8 +528,10 @@ def _build_slotted_ued(config: IngestorConfig, ids: dict) -> dict:
     for slot in config.slots:
         entry = {"name": slot.name, "metadata": ids[_slot_key("kmd", config, slot)]}
         if slot.ranker:
+            # Arch entries follow `default`, where `uhd_gen promote` inserts them.
             entry["sort_kernel_catalog"] = {
-                "default": ids[_slot_key("uhd", config, slot)]
+                "default": ids[_slot_key("uhd", config, slot)],
+                **slot.heuristics.get("sort_kernel_catalog", {}),
             }
         if slot.knobs:
             entry["knobs"] = list(slot.knobs)
@@ -534,6 +539,9 @@ def _build_slotted_ued(config: IngestorConfig, ids: dict) -> dict:
     ued["slots"] = slots
     if config.engine.behavior_notes:
         ued["behavior_notes"] = list(config.engine.behavior_notes)
+    # `is not None`, never truthiness: an explicit `[]` is a claim and is emitted.
+    if config.engine.numerical_notes is not None:
+        ued["numerical_notes"] = list(config.engine.numerical_notes)
     return ued
 
 
@@ -1068,10 +1076,11 @@ def build_kdp(
         kdp["provenance"]["generated_from"] = dict(generated_from)
     if pack.arch:
         kdp["arch"] = list(pack.arch)
-    elif config.is_packaged:
+    else:
         # hkp_pack requires arch on a KDP (_validate_kdp) where the runtime
-        # loader treats absence as a wildcard. The config loader rejects this
-        # earlier, so keep the key present and empty.
+        # loader treats absence as a wildcard. It packs direct-load bundles too
+        # (passing their descriptors through), so keep the key present and empty
+        # for both dialects: an empty list claims every architecture.
         kdp["arch"] = []
     return kdp
 

@@ -24,10 +24,12 @@ import os
 import unittest
 from unittest.mock import patch
 
+from rocke.core.native_engine import BINARY_ABI, check_binary_abi
 from rocke.portable_ir.examples import recipe_toy
 from rocke.portable_ir.src import abi
 from rocke.portable_ir.src.recipe_bundle import cbor_encode
 from rocke.portable_ir.utils.recipe_expand import ExpandError, expand_recipe
+from rocke.tests.lanes import skip_until_shared_engine
 
 ARCHS = ("gfx942", "gfx950")
 
@@ -85,12 +87,10 @@ class TestBinaryAbiRefusal(unittest.TestCase):
     """
 
     def _adopt(self, reports):
-        from rocke.portable_ir.src import online
-
-        online._check_abi(_StubLibrary(reports), "/stub/librocke.so")
+        check_binary_abi(_StubLibrary(reports), "/stub/librocke.so")
 
     def test_a_library_built_for_this_abi_is_accepted(self):
-        self._adopt(abi.BINARY_ABI)
+        self._adopt(BINARY_ABI)
 
     def test_a_newer_library_is_refused(self):
         """Old bindings meeting a new library: the case a struct growing makes real.
@@ -100,27 +100,39 @@ class TestBinaryAbiRefusal(unittest.TestCase):
         next element -- which still passes every check the client makes unless
         this one refuses first."""
         with self.assertRaises(RuntimeError) as cm:
-            self._adopt(abi.BINARY_ABI + 1)
-        self.assertIn(f"binary ABI v{abi.BINARY_ABI + 1}", str(cm.exception))
+            self._adopt(BINARY_ABI + 1)
+        self.assertIn(f"binary ABI v{BINARY_ABI + 1}", str(cm.exception))
 
     def test_an_older_library_is_refused(self):
         with self.assertRaises(RuntimeError) as cm:
-            self._adopt(abi.BINARY_ABI - 1)
-        self.assertIn(f"binary ABI v{abi.BINARY_ABI - 1}", str(cm.exception))
+            self._adopt(BINARY_ABI - 1)
+        self.assertIn(f"binary ABI v{BINARY_ABI - 1}", str(cm.exception))
 
     def test_previous_native_layout_is_refused_before_binding(self):
-        """ABI11 tags cover incompatible layouts, not the combined native ABI."""
-        from rocke.portable_ir.src import online
+        """Every earlier native layout from ABI 8 on is refused by the one
+        loader before any binding is attached, and is not kept."""
+        from rocke.core import native_engine
 
-        for reports in (8, 9, 10, 11):
-            with (
-                self.subTest(reports=reports),
-                patch.object(online, "_check_source_freshness"),
-                patch.object(online, "_bind") as bind,
-            ):
-                with self.assertRaisesRegex(RuntimeError, f"binary ABI v{reports}"):
-                    online._adopt(_StubLibrary(reports), "/stub/librocke.so")
-                bind.assert_not_called()
+        loaded = (native_engine._engine, native_engine._engine_path)
+        native_engine._engine, native_engine._engine_path = None, None
+        try:
+            for reports in range(8, BINARY_ABI):
+                with (
+                    self.subTest(reports=reports),
+                    patch.object(
+                        native_engine.ctypes,
+                        "CDLL",
+                        return_value=_StubLibrary(reports),
+                    ),
+                    patch.object(native_engine, "check_build_id"),
+                    patch.object(native_engine, "_bind") as bind,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, f"binary ABI v{reports}"):
+                        native_engine.load_shared_engine("/stub/librocke.so")
+                    bind.assert_not_called()
+                    self.assertIsNone(native_engine.loaded_shared_engine_path())
+        finally:
+            native_engine._engine, native_engine._engine_path = loaded
 
     def test_pre_indexed_mma_library_is_refused(self):
         """ABI 5 lacks the indexed MMA layout even with buffer-capable views."""
@@ -180,14 +192,24 @@ class TestMinReaderDerivation(unittest.TestCase):
         self.assertEqual(abi.recipe_min_reader(r), 2)
         self.assertEqual(abi.stamp(r, engine="test")["abi"]["min_reader"], 2)
 
-    def test_scalar_kernel_attrs_stay_level_one(self):
+    def test_integer_kernel_attrs_stay_level_one(self):
         r = recipe_toy.make_recipe()
-        r["attrs"] = dict(
-            r.get("attrs") or {},
-            agpr_alloc={"t": "s", "v": "0,0"},
-            uniform_wg={"t": "b", "v": True},
-        )
+        r["attrs"] = dict(r.get("attrs") or {}, waves_per_eu={"t": "i", "v": 2})
         self.assertEqual(abi.recipe_min_reader(r), 1)
+
+    def test_bool_float_and_string_kernel_attrs_need_level_five(self):
+        """An engine below level 5 drops a bool-, float- or string-tagged
+        kernel attr without complaint, so a kernel with lds_alias_scopes would
+        replay without its LDS alias scopes there."""
+        for name, value in (
+            ("lds_alias_scopes", {"t": "b", "v": True}),
+            ("denormal_scale", {"t": "f", "v": 0.5}),
+            ("agpr_alloc", {"t": "s", "v": "0,0"}),
+        ):
+            with self.subTest(attr=name):
+                r = recipe_toy.make_recipe()
+                r["attrs"] = dict(r.get("attrs") or {}, **{name: value})
+                self.assertEqual(abi.recipe_min_reader(r), 5)
 
     def test_exact_workgroup_size_needs_level_four(self):
         """A lowerer older than workgroup_size ignores it and sizes the kernel
@@ -309,7 +331,6 @@ def _online_lib():
     return online.resolve_library_path(build=False)
 
 
-@unittest.skipIf(_online_lib() is None, "no shared librocke; run online.build_lib()")
 class TestCEngineAgrees(unittest.TestCase):
     """The C engine has to make the same admission decisions as the Python one.
 
@@ -318,18 +339,21 @@ class TestCEngineAgrees(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        os.environ["ROCKE_ONLINE_LIB"] = _online_lib()
+        library = _online_lib()
+        if library is None:
+            skip_until_shared_engine("no shared librocke; run online.build_lib()")
+        os.environ["ROCKE_ONLINE_LIB"] = library
         from rocke.portable_ir.src import online
 
         cls.online = online
         cls.lib = online.load()
 
     def test_levels_match_the_python_mirror(self):
-        """src/abi.py hard-codes both numbers; cpp/include/rocke/abi.h defines
-        them. Nothing but this test stops the two from drifting apart, and a
-        Python generator that thought it was newer than the engine would stamp
-        artifacts the engine then refuses."""
-        self.assertEqual(self.lib.rocke_abi_version(), abi.BINARY_ABI)
+        """src/abi.py and rocke.core.native_engine hard-code the two numbers;
+        cpp/include/rocke/abi.h defines them. Nothing but this test stops the
+        two from drifting apart, and a Python generator that thought it was
+        newer than the engine would stamp artifacts the engine then refuses."""
+        self.assertEqual(self.lib.rocke_abi_version(), BINARY_ABI)
         self.assertEqual(self.lib.rocke_recipe_abi_level(), abi.RECIPE_ABI)
 
     def test_non_int_returns_have_an_explicit_restype(self):
@@ -379,6 +403,57 @@ class TestCEngineAgrees(unittest.TestCase):
                 cbor_encode(future), ints={"D": 4}, strs={"dtype": "f32"}
             )
         self.assertIn("recipe reader >=", str(cm.exception))
+
+    def test_c_vm_refuses_a_kernel_attr_it_cannot_read(self):
+        """A kernel attr whose value does not match its tag is refused, not
+        dropped: a dropped attr builds a different kernel."""
+        r = recipe_toy.make_recipe()
+        r["attrs"] = dict(r.get("attrs") or {}, lds_alias_scopes={"t": "b", "v": 3})
+        with self.assertRaises(RuntimeError) as cm:
+            self.online.recipe_cbor_to_llvm(
+                cbor_encode(r), ints={"D": 4}, strs={"dtype": "f32"}
+            )
+        self.assertIn(
+            "kernel attr 'lds_alias_scopes' failed - tag=\"b\", expected a bool value",
+            str(cm.exception),
+        )
+        r["attrs"]["lds_alias_scopes"] = {"t": "q", "v": True}
+        with self.assertRaises(RuntimeError) as cm:
+            self.online.recipe_cbor_to_llvm(
+                cbor_encode(r), ints={"D": 4}, strs={"dtype": "f32"}
+            )
+        self.assertIn(
+            "kernel attr 'lds_alias_scopes' failed - tag=\"q\", expected one of",
+            str(cm.exception),
+        )
+
+    def test_c_importer_refuses_a_kernel_attr_it_cannot_read(self):
+        """The IR JSON importer refuses the same kernel attrs: one whose value
+        does not match its tag, one with an unknown tag and one without a
+        value, where it used to drop them."""
+        import json
+
+        from rocke.core import ir_export
+        from rocke.core.ir import F32, IRBuilder, PtrType
+
+        b = IRBuilder("attr_probe")
+        x = b.param("X", PtrType(F32, "global"))
+        b.global_store(x, b.thread_id_x(), b.const_f32(0.0), align=4)
+        b.ret()
+        for value, message in (
+            ({"t": "b", "v": 3}, 'tag="b", expected a bool value'),
+            ({"t": "q", "v": True}, 'tag="q", expected one of'),
+            ({"t": "b"}, "missing t/v, expected both"),
+        ):
+            with self.subTest(value=value):
+                exported = json.loads(ir_export.export_kernel_ir_json(b.kernel))
+                exported["kernel"]["attrs"]["lds_alias_scopes"] = value
+                with self.assertRaises(RuntimeError) as cm:
+                    self.online.ir_json_to_llvm(json.dumps(exported), arch="gfx942")
+                self.assertIn(
+                    f"kernel attr 'lds_alias_scopes' failed - {message}",
+                    str(cm.exception),
+                )
 
     def test_c_vm_accepts_a_stamped_current_recipe(self):
         """Stamping must be free: the block is metadata, so an artifact that

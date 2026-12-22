@@ -12,10 +12,12 @@
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceBatchnorm.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
+#include <hipdnn_test_sdk/utilities/reference_rules/BatchnormRules.hpp>
 
 namespace hipdnn_test_sdk::detail
 {
@@ -30,7 +32,9 @@ struct BatchnormFwdInferenceWithVarianceParams
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& biasAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& meanAttributes,
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& varianceAttributes,
-        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& epsilonAttributes)
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& epsilonAttributes,
+        const hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
         : xTensor(unpackTensorAttributes(xAttributes))
         , yTensor(unpackTensorAttributes(yAttributes))
         , scaleTensor(unpackTensorAttributes(scaleAttributes))
@@ -38,6 +42,7 @@ struct BatchnormFwdInferenceWithVarianceParams
         , meanTensor(unpackTensorAttributes(meanAttributes))
         , varianceTensor(unpackTensorAttributes(varianceAttributes))
         , epsilonTensor(unpackTensorAttributes(epsilonAttributes))
+        , computeType(computeDataType)
     {
     }
 
@@ -48,17 +53,16 @@ struct BatchnormFwdInferenceWithVarianceParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT meanTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT varianceTensor;
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT epsilonTensor;
+    hipdnn_flatbuffers_sdk::data_objects::DataType computeType
+        = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
 
-template <typename XDataType,
-          typename ScaleBiasDataType,
-          typename MeanVarianceDataType,
-          typename OutputDataType,
-          typename ComputeDataType>
+// The tensor data types are read at run time: every operand is loaded into a compute-type copy,
+// the inference runs on those, and y is stored back in its own type.
 class BatchnormFwdInferenceWithVariancePlan : public IGraphNodePlanExecutor
 {
 public:
-    BatchnormFwdInferenceWithVariancePlan(BatchnormFwdInferenceWithVarianceParams&& params)
+    explicit BatchnormFwdInferenceWithVariancePlan(BatchnormFwdInferenceWithVarianceParams&& params)
         : _params(std::move(params))
     {
     }
@@ -70,71 +74,52 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        auto shallowXTensor
-            = createShallowTensor<XDataType>(_params.xTensor, variantPack.at(_params.xTensor.uid));
-
-        auto shallowYTensor = createShallowTensor<OutputDataType>(
-            _params.yTensor, variantPack.at(_params.yTensor.uid));
-
-        auto shallowScaleTensor = createShallowTensor<ScaleBiasDataType>(
-            _params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
-
-        auto shallowBiasTensor = createShallowTensor<ScaleBiasDataType>(
-            _params.biasTensor, variantPack.at(_params.biasTensor.uid));
-
-        auto shallowMeanTensor = createShallowTensor<MeanVarianceDataType>(
-            _params.meanTensor, variantPack.at(_params.meanTensor.uid));
-
-        auto shallowVarianceTensor = createShallowTensor<MeanVarianceDataType>(
-            _params.varianceTensor, variantPack.at(_params.varianceTensor.uid));
-
         const double epsilonVal
             = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
                 _params.epsilonTensor, variantPack, "Epsilon");
 
-        utilities::CpuFpReferenceBatchnorm::fwdInferenceWithVariance<XDataType,
-                                                                     ScaleBiasDataType,
-                                                                     MeanVarianceDataType,
-                                                                     OutputDataType,
-                                                                     ComputeDataType>(
-            *shallowXTensor,
-            *shallowScaleTensor,
-            *shallowBiasTensor,
-            *shallowMeanTensor,
-            *shallowVarianceTensor,
-            *shallowYTensor,
-            epsilonVal);
+        visitComputeType(_params.computeType, [&](auto computeTag) {
+            using ComputeType = decltype(computeTag);
+            using Tensor = ComputeTypeTensor<ComputeType>;
+
+            auto x = Tensor::load(_params.xTensor, variantPack.at(_params.xTensor.uid));
+            auto scale = Tensor::load(_params.scaleTensor, variantPack.at(_params.scaleTensor.uid));
+            auto bias = Tensor::load(_params.biasTensor, variantPack.at(_params.biasTensor.uid));
+            auto mean = Tensor::load(_params.meanTensor, variantPack.at(_params.meanTensor.uid));
+            auto variance
+                = Tensor::load(_params.varianceTensor, variantPack.at(_params.varianceTensor.uid));
+            auto y = Tensor::output(_params.yTensor, variantPack.at(_params.yTensor.uid));
+
+            utilities::CpuFpReferenceBatchnorm::fwdInferenceWithVariance<ComputeType,
+                                                                         ComputeType,
+                                                                         ComputeType,
+                                                                         ComputeType,
+                                                                         ComputeType>(
+                x.tensor(),
+                scale.tensor(),
+                bias.tensor(),
+                mean.tensor(),
+                variance.tensor(),
+                y.tensor(),
+                epsilonVal);
+
+            y.store(_params.yTensor, variantPack.at(_params.yTensor.uid));
+        });
     }
 
 private:
     BatchnormFwdInferenceWithVarianceParams _params;
 };
 
-template <hipdnn_flatbuffers_sdk::data_objects::DataType XDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ScaleBiasDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType MeanVarianceDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType OutputDataTypeEnum,
-          hipdnn_flatbuffers_sdk::data_objects::DataType ComputeDataTypeEnum>
 class BatchnormFwdInferenceWithVariancePlanBuilder : public IGraphNodePlanBuilder
 {
 public:
-    using XDataType = utilities::DataTypeToNative<XDataTypeEnum>;
-    using ScaleBiasDataType = utilities::DataTypeToNative<ScaleBiasDataTypeEnum>;
-    using MeanVarianceDataType = utilities::DataTypeToNative<MeanVarianceDataTypeEnum>;
-    using OutputDataType = utilities::DataTypeToNative<OutputDataTypeEnum>;
-    using ComputeDataType = utilities::DataTypeToNative<ComputeDataTypeEnum>;
-
     bool isApplicable(
         const hipdnn_flatbuffers_sdk::data_objects::Node& node,
         const std::unordered_map<int64_t,
                                  const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes*>&
             tensorMap) const override
     {
-        if(node.compute_data_type() != ComputeDataTypeEnum)
-        {
-            return false;
-        }
-
         const auto* nodeAttributes = node.attributes_as_BatchnormInferenceAttributesVarianceExt();
         if(nodeAttributes == nullptr)
         {
@@ -149,13 +134,11 @@ public:
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->variance_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->epsilon_tensor_uid());
 
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->x_tensor_uid(), XDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->y_tensor_uid(), OutputDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->scale_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->bias_tensor_uid(), ScaleBiasDataTypeEnum);
-        CHECK_TENSOR_TYPE(tensorMap, nodeAttributes->mean_tensor_uid(), MeanVarianceDataTypeEnum);
-        CHECK_TENSOR_TYPE(
-            tensorMap, nodeAttributes->variance_tensor_uid(), MeanVarianceDataTypeEnum);
+        if(!utilities::reference_rules::acceptsBatchnormInferenceVariance(
+               utilities::reference_rules::batchnormInferenceVarianceDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
@@ -181,14 +164,10 @@ public:
             *tensorMap.at(nodeAttributes->bias_tensor_uid()),
             *tensorMap.at(nodeAttributes->mean_tensor_uid()),
             *tensorMap.at(nodeAttributes->variance_tensor_uid()),
-            *tensorMap.at(nodeAttributes->epsilon_tensor_uid()));
+            *tensorMap.at(nodeAttributes->epsilon_tensor_uid()),
+            node.compute_data_type());
 
-        return std::make_unique<BatchnormFwdInferenceWithVariancePlan<XDataType,
-                                                                      ScaleBiasDataType,
-                                                                      MeanVarianceDataType,
-                                                                      OutputDataType,
-                                                                      ComputeDataType>>(
-            std::move(params));
+        return std::make_unique<BatchnormFwdInferenceWithVariancePlan>(std::move(params));
     }
 };
 } // namespace hipdnn_test_sdk::detail

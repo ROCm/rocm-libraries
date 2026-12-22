@@ -23,8 +23,8 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
-#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNoSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
 /**
@@ -60,21 +60,36 @@ using namespace hip_kernel_provider::kernel_ingestor_engine::testing;
 constexpr const char* ENGINE_NAME = "hipkernel:flydsl_sdpa_bwd_merged";
 constexpr const char* GRAPH_MATCHER = "hipkernel.flydsl_sdpa_bwd_merged.graph_match";
 constexpr const char* REDUCE_SYMBOL = "fmha_bwd_dbias_reduce_gfx950_kernel_1";
-constexpr const char* TAILZERO_SYMBOL = "fmha_bwd_tailzero_gfx950_kernel_0";
 constexpr const char* MERGED_LAUNCH = "merged";
 constexpr const char* REDUCE_LAUNCH = "dbias_reduce";
 constexpr const char* TAILZERO_LAUNCH = "tailzero";
 
-constexpr size_t MERGED_ROWS = 325;
-constexpr size_t BIAS_ROWS = 136;
-constexpr size_t REDUCE_ROWS = 60;
+struct MergedContent
+{
+    size_t packCount;
+    size_t mergedRows;
+    size_t biasRows;
+    size_t reduceRows;
+    const char* tailzeroSymbol;
+    std::set<int64_t> gqaPackValues;
+};
+
+const MergedContent& mergedContentForExpectedArch()
+{
+    static const MergedContent s_gfx950{
+        2U, 334U, 136U, 60U, "fmha_bwd_tailzero_gfx950_kernel_0", {-1, 1}};
+    static const MergedContent s_mfma16{1U, 48U, 0U, 0U, "fmha_bwd_tailzero_gfx11_kernel_0", {0}};
+    const auto arch = hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_EXPECTED_ARCH");
+    return (arch == "gfx942" || arch == "gfx90a") ? s_mfma16 : s_gfx950;
+}
 
 TEST(TestFlydslSdpaBwdPacks, IsOnePackWithAGraphMatchAndOneKernelScopedMatcher)
 {
     const auto& set = loadedSet(ENGINE_NAME);
+    const auto& expected = mergedContentForExpectedArch();
 
-    // One engine, two KDPs: the rows that launch the dBias reduce share a launch set, so they are a pack of their own.
-    EXPECT_EQ(distinctPackIdCount(set), 2U);
+    // One engine: two KDPs on gfx950 (plain/causal + bias-reduce), one KDP on gfx942 (plain/causal).
+    EXPECT_EQ(distinctPackIdCount(set), expected.packCount);
     EXPECT_EQ(set.engine.graphMatchNativeSymbol, GRAPH_MATCHER);
     size_t graphScoped = 0;
     size_t kernelScoped = 0;
@@ -89,7 +104,7 @@ TEST(TestFlydslSdpaBwdPacks, IsOnePackWithAGraphMatchAndOneKernelScopedMatcher)
 TEST(TestFlydslSdpaBwdPacks, ShipsEveryMergedRowOnce)
 {
     const auto& set = loadedSet(ENGINE_NAME);
-
+    const auto& expected = mergedContentForExpectedArch();
     const std::set<int64_t> tiles{32, 64, 96, 128, 160, 192, 224, 256, 384, 512};
     const std::set<std::string> dtypes{"f16", "bf16"};
     const std::set<std::string> dforms{"rt", "bk"};
@@ -136,7 +151,7 @@ TEST(TestFlydslSdpaBwdPacks, ShipsEveryMergedRowOnce)
             std::string tailzeroSha;
             if(const auto zero = kernel.sources.find(TAILZERO_LAUNCH); zero != kernel.sources.end())
             {
-                EXPECT_EQ(zero->second.symbol, TAILZERO_SYMBOL) << kernel.name;
+                EXPECT_EQ(zero->second.symbol, expected.tailzeroSymbol) << kernel.name;
                 tailzeroSha = zero->second.sha256;
             }
 
@@ -165,7 +180,7 @@ TEST(TestFlydslSdpaBwdPacks, ShipsEveryMergedRowOnce)
             const auto storeDb = integer("store_db");
             EXPECT_TRUE(storeDb == -1 || storeDb == 0) << kernel.name;
             const auto gqaPack = integer("gqa_pack");
-            EXPECT_TRUE(gqaPack == -1 || gqaPack == 1) << kernel.name;
+            EXPECT_EQ(expected.gqaPackValues.count(gqaPack), 1U) << kernel.name;
             // A packed row records the resolved tile the pack bound applies to (C2).
             const auto blockQ = integer("block_q");
             EXPECT_TRUE(gqaPack != 1
@@ -188,10 +203,10 @@ TEST(TestFlydslSdpaBwdPacks, ShipsEveryMergedRowOnce)
         }
     }
 
-    EXPECT_EQ(kernels, MERGED_ROWS);
-    EXPECT_EQ(names.size(), MERGED_ROWS) << "a name is shipped twice";
-    EXPECT_EQ(biasRows, BIAS_ROWS);
-    EXPECT_EQ(reduceRows, REDUCE_ROWS);
+    EXPECT_EQ(kernels, expected.mergedRows);
+    EXPECT_EQ(names.size(), expected.mergedRows) << "a name is shipped twice";
+    EXPECT_EQ(biasRows, expected.biasRows);
+    EXPECT_EQ(reduceRows, expected.reduceRows);
     EXPECT_EQ(tailzeroByDtype.size(), dtypes.size()) << "one tail-zero entry per row dtype";
     for(const auto& [dtype, objects] : tailzeroByDtype)
     {
@@ -290,18 +305,17 @@ TEST(TestFlydslSdpaBwdPacks, EveryKernelDeclaresTheMergedSignature)
                          tailzeroLayout);
         }
     }
-    EXPECT_EQ(kernels, MERGED_ROWS);
+    EXPECT_EQ(kernels, mergedContentForExpectedArch().mergedRows);
 }
 
 // The ingestor declines a graph whose schema floor is above the engine's `sdk_version` before
 // the matcher runs. The matcher serves ragged tensors, non-default alignment and ragged offset
-// multipliers, so the engine declares the schema that introduced the last of them: an SDK that
-// raises the multiplier floor again fails here until the matcher has been reviewed for it.
+// multipliers, so the engine must declare at least the schema that introduced multipliers.
 TEST(TestFlydslSdpaBwdPacks, DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor)
 {
     const auto& set = loadedSet(ENGINE_NAME);
     const auto& floor = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
-        false, false, false, false, true, false);
+        false, false, false, false, true, false, false);
     EXPECT_FALSE(set.engine.sdkVersion < floor) << set.engine.sdkVersion.str();
 }
 
@@ -329,11 +343,21 @@ TEST(TestFlydslSdpaBwdPacks, ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMat
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-// Pins that neither engine advertises or performs plan saving. Remove or invert when RFC 0021
-// slot-program saving lands (split) or the merged dispatch handler implements save/restore.
-TEST(TestFlydslSdpaBwdPacks, RefusesPlanSerialization)
+// The engine computes the plan serialization note: every handler of its packs saves and
+// restores every launch.
+TEST(TestFlydslSdpaBwdPacks, ReportsThePlanSerializationNote)
 {
-    expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+    expectEngineReportsPlanSerialization(loadedSet(ENGINE_NAME));
+}
+
+// The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
+// run-to-run deterministic. An absent key states nothing, so a lost key fails here.
+TEST(TestFlydslSdpaBwdPacks, DeclaresItsNumericalNotes)
+{
+    const auto& set = loadedSet(ENGINE_NAME);
+
+    ASSERT_TRUE(set.engine.numericalNotes.has_value());
+    EXPECT_TRUE(set.engine.numericalNotes->empty());
 }
 
 } // namespace

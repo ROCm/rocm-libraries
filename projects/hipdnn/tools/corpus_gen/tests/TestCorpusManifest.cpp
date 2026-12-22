@@ -303,7 +303,7 @@ INSTANTIATE_TEST_SUITE_P(SdpaDeclarations,
 TEST(TestCorpusManifest, AnOriginCarryingACommaDoesNotShiftTheRow)
 {
     // `origin` is free text, so it is the column an unquoted writer would break.
-    auto entry = sdpaEntry("a", 1, 4096, "kernel", "pack.kdp.json, 6 kernels", "decode_long");
+    const auto entry = sdpaEntry("a", 1, 4096, "kernel", "pack.kdp.json, 6 kernels", "decode_long");
     const auto rows = parseCsv(corpusManifestCsv({entry}));
 
     ASSERT_EQ(rows.size(), 2u);
@@ -317,6 +317,7 @@ TEST(TestCorpusManifest, TheTotalsReportWhatWasEmittedAndWhatWasAskedForSeparate
     // Shortfall is reported, never filled (RFC 0019.13).
     auto context = sdpaContext();
     context.requested = 4;
+    context.toolVersion = "0.6.0.0123abcd";
 
     const auto manifest
         = corpusManifest({sdpaEntry("a", 1, 4096, "kernel", "pack", "decode_long"),
@@ -329,6 +330,7 @@ TEST(TestCorpusManifest, TheTotalsReportWhatWasEmittedAndWhatWasAskedForSeparate
     EXPECT_EQ(manifest["mix"]["sweep"], 1);
     EXPECT_EQ(manifest["regimes"]["decode_long"], 1);
     EXPECT_EQ(manifest["tool"], "corpus_gen");
+    EXPECT_EQ(manifest["tool_version"], "0.6.0.0123abcd");
     ASSERT_EQ(manifest["operations"].size(), 1u);
     EXPECT_EQ(manifest["operations"][0], "sdpa_fwd");
     EXPECT_EQ(manifest["seed"], 7);
