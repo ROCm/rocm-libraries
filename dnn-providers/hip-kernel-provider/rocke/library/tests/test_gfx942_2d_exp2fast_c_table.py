@@ -1,10 +1,12 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""The native table of gfx942 tiled 2D ``use_exp2_fast`` bodies is the Python table.
+"""The native tables of gfx942 tiled 2D default-on bodies are the Python tables.
 
-``_GFX942_2D_EXP2_FAST_BODIES`` (``kernels/common/attention_unified.py``) and its
-native twin ``k_gfx942_2d_exp2_fast_bodies`` (``attention_unified_selectors.cpp``) are
-two copies of one decision, copied by hand from the sweep's output. The selector parity
+``_GFX942_2D_EXP2_FAST_BODIES`` and ``_GFX942_2D_BOUNDARY_TILE_MASK_BODIES``
+(``kernels/common/attention_unified.py``) and their native twins
+``k_gfx942_2d_exp2_fast_bodies`` and ``k_gfx942_2d_boundary_tile_mask_bodies``
+(``attention_unified_selectors.cpp``) are two copies of one decision, copied by hand
+from the sweep's output. The selector parity
 test compares what they resolve, but only where the native engine is built; this test
 reads the C table's text and compares it to the Python table row by row, so a row that
 drifts is caught on a host without an engine. Host only.
@@ -16,6 +18,7 @@ import re
 from pathlib import Path
 
 import kernels.common.attention_unified as au
+import pytest
 from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 _ROCKE = Path(__file__).resolve().parents[2]
@@ -39,9 +42,9 @@ _ROW = re.compile(
 _INSTALLED = "the native selector source is not installed; this is an installed tree"
 
 
-def _c_table() -> list[tuple[tuple, tuple | None]]:
+def _c_table(symbol: str) -> list[tuple[tuple, tuple | None]]:
     text = _SELECTORS.read_text()
-    start = text.index("k_gfx942_2d_exp2_fast_bodies[] = {")
+    start = text.index(f"{symbol}[] = {{")
     body = text[start : text.index("};", start)]
     rows = []
     for m in _ROW.finditer(body):
@@ -71,22 +74,45 @@ def _skip_in_installed_tree():
     assert _SELECTORS.is_file(), _SELECTORS
 
 
-def test_c_table_rows_are_the_python_table_rows():
+@pytest.mark.parametrize(
+    "symbol, table",
+    [
+        ("k_gfx942_2d_exp2_fast_bodies", "_GFX942_2D_EXP2_FAST_BODIES"),
+        (
+            "k_gfx942_2d_boundary_tile_mask_bodies",
+            "_GFX942_2D_BOUNDARY_TILE_MASK_BODIES",
+        ),
+    ],
+)
+def test_c_table_rows_are_the_python_table_rows(symbol, table):
     _skip_in_installed_tree()
-    rows = _c_table()
+    python = getattr(au, table)
+    rows = _c_table(symbol)
     keys = [key for key, _ in rows]
     assert len(set(keys)) == len(keys), "a body is listed twice in the C table"
-    assert len(rows) == len(au._GFX942_2D_EXP2_FAST_BODIES), (
+    assert len(rows) == len(python), (
         "the parser read a different number of rows than the Python table holds "
-        f"({len(rows)} vs {len(au._GFX942_2D_EXP2_FAST_BODIES)})"
+        f"({len(rows)} vs {len(python)})"
     )
-    assert dict(rows) == dict(au._GFX942_2D_EXP2_FAST_BODIES)
+    assert dict(rows) == dict(python)
 
 
-def test_c_waves_per_eu_is_the_python_one():
+@pytest.mark.parametrize(
+    "macro, constant",
+    [
+        ("G942_EXP2_FAST_WAVES_PER_EU", "_GFX942_2D_EXP2_FAST_WAVES_PER_EU"),
+        (
+            "G942_BTM_NARROW_WINDOW_MAX",
+            "_GFX942_2D_BOUNDARY_TILE_MASK_NARROW_WINDOW_MAX",
+        ),
+        (
+            "G942_BTM_WIDE_WINDOW_MIN",
+            "_GFX942_2D_BOUNDARY_TILE_MASK_WIDE_WINDOW_MIN",
+        ),
+    ],
+)
+def test_c_constants_are_the_python_ones(macro, constant):
     _skip_in_installed_tree()
-    match = re.search(
-        r"#define\s+G942_EXP2_FAST_WAVES_PER_EU\s+(\d+)", _SELECTORS.read_text()
-    )
-    assert match, "G942_EXP2_FAST_WAVES_PER_EU not found"
-    assert int(match.group(1)) == au._GFX942_2D_EXP2_FAST_WAVES_PER_EU
+    match = re.search(rf"#define\s+{macro}\s+(\d+)", _SELECTORS.read_text())
+    assert match, f"{macro} not found"
+    assert int(match.group(1)) == getattr(au, constant)

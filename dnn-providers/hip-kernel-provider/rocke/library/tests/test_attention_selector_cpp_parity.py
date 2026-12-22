@@ -778,6 +778,81 @@ def test_boundary_tile_mask_wpe_pin_matches_python(engine, pin):
     assert seen_on == (4 if pin in (None, 2) else 0)
 
 
+# One problem per adopted body of each knob (single sequence, no window unless the body
+# is windowed), for the clauses the big grids hold fixed.
+_ADOPTED_FOR_CLAUSES = (
+    # (knob, dtype, head size, block size, heads, q, window, batch)
+    ("exp2_fast", "bf16", 128, 64, (32, 8), 512, 0, 1),
+    ("exp2_fast", "fp16", 64, 16, (32, 4), 1024, 0, 1),
+    ("boundary_tile_mask", "bf16", 64, 16, (32, 4), 1024, 0, 1),
+    ("boundary_tile_mask", "fp16", 64, 32, (64, 8), 1024, 0, 1),
+    ("boundary_tile_mask", "fp16", 128, 16, (32, 8), 1024, 0, 4),
+    ("boundary_tile_mask", "fp16", 256, 16, (16, 16), 4096, 1024, 1),
+)
+
+
+def _adopted_problem(row, **kw):
+    knob, dtype, hs, bs, heads, q, sw, ns = row
+    return knob, _problem(
+        dtype=dtype,
+        head_size=hs,
+        block_size=bs,
+        num_query_heads=heads[0],
+        num_kv_heads=heads[1],
+        num_seqs=ns,
+        total_q=q * ns,
+        max_seqlen_q=q,
+        max_seqlen_k=q,
+        sliding_window=sw,
+        num_cus=304,
+        num_kv_blocks=ns * -(-q // bs) + 8,
+        **kw,
+    )
+
+
+def _python_and_native(engine, knob, p, arch="gfx942"):
+    want = getattr(au, f"_enable_2d_{knob}")(p, arch)
+    got = engine.unified_attention_tiled_2d_selectors(asdict(p), arch)[
+        f"enable_2d_{knob}"
+    ]
+    return want, got
+
+
+@pytest.mark.parametrize("row", _ADOPTED_FOR_CLAUSES, ids=lambda r: f"{r[0]}-{r[2]}")
+@pytest.mark.parametrize("backend", (None, "llvm", "hipcc"))
+def test_adopted_bodies_follow_the_compile_backend_in_both_engines(
+    engine, row, backend
+):
+    """An explicit hipcc pin turns either knob off in both engines' selectors; llvm and
+    no pin leave the adopted body on."""
+    knob, p = _adopted_problem(row, compile_backend=backend)
+    want, got = _python_and_native(engine, knob, p)
+    assert got == want, p
+    assert want == (backend != "hipcc"), p
+
+
+@pytest.mark.parametrize("row", _ADOPTED_FOR_CLAUSES, ids=lambda r: f"{r[0]}-{r[2]}")
+@pytest.mark.parametrize("emit_lse", (False, True))
+def test_adopted_bodies_follow_emit_lse_in_both_engines(engine, row, emit_lse):
+    """An LSE output turns either knob off in both engines' selectors."""
+    knob, p = _adopted_problem(row, emit_lse=emit_lse)
+    want, got = _python_and_native(engine, knob, p)
+    assert got == want, p
+    assert want == (not emit_lse), p
+
+
+@pytest.mark.parametrize("row", _ADOPTED_FOR_CLAUSES, ids=lambda r: f"{r[0]}-{r[2]}")
+def test_pure_decode_batches_follow_the_knob_rules_in_both_engines(engine, row):
+    """A one-token batch of an adopted body: the boundary-tile-mask knob is off in both
+    engines (the A/B measured prefill only); exp2_fast is unaffected by decode."""
+    knob, p = _adopted_problem(row)
+    decode = replace(p, max_seqlen_q=1, total_q=p.num_seqs)
+    want, got = _python_and_native(engine, knob, decode)
+    assert got == want, decode
+    if knob == "boundary_tile_mask":
+        assert want is False, decode
+
+
 def test_gfx942_spec_matches_python_on_boundary_tile_mask_bodies(engine):
     """The native spec builder sets the knob exactly as Python's does, and every other
     spec field agrees, on every grid cell that resolves a 2D spec."""
