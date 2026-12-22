@@ -6,6 +6,8 @@ from __future__ import annotations
 import datetime
 from pathlib import Path
 
+import pytest
+
 from geko.config_generator import mi_candidates
 from geko.config_generator import mi_designer as mid
 from geko.config_generator.constants import library_logic_architecture
@@ -43,16 +45,13 @@ def test_calculate_granularities_and_mfma_parameters() -> None:
     assert params.MT0 > 0 and params.MT1 > 0
 
 
-def _write_list(cfg: dict, mis: list, depthu: dict = None, generated: datetime.date = None) -> None:
-    """A buildable-MI list for cfg's GEMM type; ``depthu`` maps an MI to the DepthUs it builds at."""
-    depthu = depthu or {}
+def _write_list(cfg: dict, mis: list, generated: datetime.date = None) -> None:
     path = mi_candidates.buildable_list_path(cfg["ARCH"], cfg["GemmProblem"].name)
     path.parent.mkdir(parents=True, exist_ok=True)
-    rows = "".join(f"  - {{MatrixInstruction: {list(m)}" + (f", DepthU: {depthu[m]}" if m in depthu else "") + "}\n"
-                   for m in mis)
+    rows = "".join(f"  - {list(m)}\n" for m in mis)
     header = f"Architecture: {library_logic_architecture(cfg['ARCH'])}\nGemmType: {cfg['GemmProblem'].name}\n"
     source = f"Source: rocm-libraries 0123456789, {generated.isoformat()}\n" if generated else ""
-    path.write_text(f"{header}{source}DepthU: [32, 64, 128, 256, 512]\nMatrixInstructions:\n{rows}")
+    path.write_text(f"{header}{source}MatrixInstructions:\n{rows}")
 
 
 def _mi9(m: mid.MFMA) -> tuple:
@@ -71,10 +70,12 @@ def test_load_candidate_mfmas_uses_override(tmp_path: Path) -> None:
 def test_load_candidate_mfmas_reads_buildable_list(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
     cfg = dict(_config(), BUILDABLE_MIS=True)
-    listed = [(32, 32, 16, 1, 1, 1, 1, 4, 1), (16, 16, 32, 1, 1, 2, 3, 2, 2)]
-    _write_list(cfg, listed)
+    candidates = mi_candidates.enumerate_candidate_mis("gfx950", "H")
+    first, second = candidates[1], candidates[9]
+    outside_pool = (*first[:5], 1000, *first[6:])
+    _write_list(cfg, [second, outside_pool, first, first])
     valid, _, _ = mid.MIDesign(tmp_path, cfg).load_candidate_mfmas()
-    assert [_mi9(m) for m in valid] == listed
+    assert [_mi9(m) for m in valid] == [first, second]
 
 
 def test_load_candidate_mfmas_enumerates_without_opt_in_or_list(monkeypatch, tmp_path: Path, caplog) -> None:
@@ -93,23 +94,11 @@ def test_load_candidate_mfmas_enumerates_without_opt_in_or_list(monkeypatch, tmp
     assert "generate_buildable_mis.py" in caplog.text
 
 
-def test_buildable_list_restricts_each_mi_to_its_depthus(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
-    cfg = dict(_config(), BUILDABLE_MIS=True, MI_FILTER=0)
-    a, b, c = (16, 16, 32, 1, 1, 1, 1, 4, 1), (32, 32, 16, 1, 1, 1, 1, 4, 1), (16, 16, 32, 1, 1, 2, 1, 4, 1)
-    _write_list(cfg, [a, b, c], depthu={a: [64, 128], b: [512]})
-    groups = mid.MIDesign(tmp_path, cfg).generate_for_size((4096, 4096, 1, 4096), depthu_values=[16, 64, 256])
-    pairs = {(tuple(g["MatrixInstruction"].values), g["DepthU"].values[0]) for g in groups}
-    # 16 was never searched, so it stays allowed; c has no recorded DepthUs, so it keeps every offered one.
-    assert pairs == {(a, 16), (a, 64), (b, 16), (c, 16), (c, 64), (c, 256)}
-
-
 def test_list_whose_headers_name_another_gemm_type_is_not_used(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
     cfg = dict(_config(), BUILDABLE_MIS=True)
     path = mi_candidates.buildable_list_path(cfg["ARCH"], cfg["GemmProblem"].name)
     every = mi_candidates.enumerate_candidate_mis("gfx950", "H", None)
-    # A list copied to the wrong GEMM type or ARCH: its headers name the one it was generated for.
     for right, wrong in (("GemmType: HHS_NN", "GemmType: HHS_TN"), ("Architecture: gfx950", "Architecture: gfx942")):
         _write_list(cfg, [(16, 16, 32, 1, 1, 1, 1, 4, 1)])
         path.write_text(path.read_text().replace(right, wrong))
@@ -117,39 +106,55 @@ def test_list_whose_headers_name_another_gemm_type_is_not_used(monkeypatch, tmp_
         assert [_mi9(m) for m in valid] == every, wrong
 
 
+@pytest.mark.parametrize("list_contents", ["MatrixInstructions: [", "MatrixInstructions: []"])
+def test_unusable_list_keeps_ordinary_candidates(monkeypatch, tmp_path: Path, list_contents: str) -> None:
+    monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
+    cfg = _config()
+    expected, _, _ = mid.MIDesign(tmp_path, cfg).load_candidate_mfmas()
+    path = mi_candidates.buildable_list_path(cfg["ARCH"], cfg["GemmProblem"].name)
+    path.parent.mkdir(parents=True)
+    path.write_text(f"Architecture: gfx950\nGemmType: HHS_NN\n{list_contents}\n")
+
+    actual, _, _ = mid.MIDesign(tmp_path, dict(cfg, BUILDABLE_MIS=True)).load_candidate_mfmas()
+    assert actual == expected
+
+
+def test_list_with_no_mi_for_override_keeps_override_candidates(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(mi_candidates, "MI_LISTS_DIR", tmp_path / "lists")
+    cfg = dict(_config(), MFMA=[16, 16, 32, 1])
+    expected, _, _ = mid.MIDesign(tmp_path, cfg).load_candidate_mfmas()
+    _write_list(cfg, [(32, 32, 16, 1, 1, 1, 1, 4, 1)])
+
+    assert expected
+    actual, _, _ = mid.MIDesign(tmp_path, dict(cfg, BUILDABLE_MIS=True)).load_candidate_mfmas()
+    assert actual == expected
+
+
 def test_generated_lists_read_back_even_when_no_mi_builds(tmp_path: Path) -> None:
-    from geko.config_generator import buildability as B  # the generator's writer must match the loader above
+    from geko.config_generator import mi_grid
 
     mi = (16, 16, 4, 1, 1, 1, 1, 4, 1)
-    built = B.Verdict(mi, True, "preset", 1, depthu=[64, 128])
-    rejected = B.Verdict((16, 16, 4, 1, 1, 1, 2, 4, 1), False, "", 9, overflow=0.1, reason="too many vgprs")
-    for verdicts, listed in (([built, rejected], [mi]), ([rejected], [])):
+    rejected = (16, 16, 4, 1, 1, 1, 2, 4, 1)
+    for verdicts, listed in (({mi: "built", rejected: "excluded"}, [mi]), ({rejected: "excluded"}, [])):
         path = tmp_path / "SSS_NN.yaml"
-        B.write_buildable_list(path, verdicts, arch="gfx950", gemm_name="SSS_NN",
-                               source="rocm-libraries 0123456789, 2026-11-02", depthu=[32, 64, 128])
+        result = mi_grid.Classification("gfx950", "SSS_NN", verdicts, 1, 1)
+        mi_grid.write_mi_list(path, result, source="rocm-libraries 0123456789, 2026-12-18")
         bl = mi_candidates.load_buildable_list(path)
-        assert bl.mis == listed and bl.searched_depthu == [32, 64, 128]
-        assert bl.depthu == ({mi: [64, 128]} if listed else {})
-        assert bl.generated == datetime.date(2026, 11, 2)
+        assert bl.mis == listed
+        assert bl.generated == datetime.date(2026, 12, 18)
 
 
-def test_mi_refused_without_a_measured_kernel_stays_listed_at_every_depthu(tmp_path: Path) -> None:
-    from geko.config_generator import buildability as B
+def test_mi_refused_without_a_measured_kernel_stays_listed(tmp_path: Path) -> None:
+    from geko.config_generator import mi_grid
 
     built, refused, over = (16, 16, 4, 1, 1, 1, 1, 4, 1), (16, 16, 4, 1, 1, 1, 2, 4, 1), (16, 16, 4, 1, 1, 1, 3, 4, 1)
-    verdicts = [
-        B.Verdict(refused, False, "", 0, reason="TDMFuse=1 needs more than one wave: use TDMFuse=0"),  # nothing measured
-        B.Verdict(built, True, "preset", 1, depthu=[64]),
-        B.Verdict(over, False, "", 9, overflow=0.1, reason="too many vgprs"),
-    ]
+    result = mi_grid.Classification(
+        "gfx950", "SSS_NN", {refused: "uncertain", built: "built", over: "excluded"}, 1, 1,
+    )
     path = tmp_path / "SSS_NN.yaml"
-    B.write_buildable_list(path, verdicts, arch="gfx950", gemm_name="SSS_NN",
-                           source="rocm-libraries 0123456789, 2026-11-02", depthu=[32, 64, 128])
+    mi_grid.write_mi_list(path, result, source="rocm-libraries 0123456789, 2026-12-18")
     bl = mi_candidates.load_buildable_list(path)
-    assert bl.mis == [refused, built]  # enumeration order; the MI measured over a limit is excluded
-    assert bl.allowed_depthu(refused, [32, 64, 128]) == [32, 64, 128]
-    assert bl.allowed_depthu(built, [32, 64, 128]) == [64]
-
+    assert bl.mis == [refused, built]
 
 def test_sort_and_remove_gsu_duplicates_and_log_path(tmp_path: Path) -> None:
     d = mid.MIDesign(tmp_path, _config())

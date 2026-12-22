@@ -9,12 +9,11 @@ Two sources, both independent of the problem size:
   data type (MFMA allowlist x MIBlockM x wave layout x wave tile, within the
   macro-tile bounds). Whether TensileLite can build a kernel for an MI is not
   checked here.
-* Buildable-MI lists (``mi_lists/<arch>/<GEMM name>.yaml``): the subset of those
-  candidates for which TensileLite code generation builds at least one kernel
-  within the generic (GA) search space's fork-parameter ranges, each with the
-  DepthUs it builds at. Produced by ``scripts/generate_buildable_mis.py``; MI
-  Designer reads them instead of enumerating when one exists for the active GEMM
-  type (except for the subtile search space, whose kernels the lists do not cover).
+* Buildable-MI lists (``mi_lists/<arch>/<GEMM name>.yaml``): candidates kept
+  by a bounded TensileLite source-generation probe of the generic (GA) space.
+  Produced by ``scripts/generate_buildable_mis.py``; MI Designer intersects a
+  list with its current candidates when ``BUILDABLE_MIS`` is enabled (except
+  for subtile kernels, which the lists do not cover).
 """
 
 from __future__ import annotations
@@ -22,9 +21,9 @@ from __future__ import annotations
 import datetime
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 import yaml
 
@@ -149,44 +148,31 @@ def buildable_list_path(arch: str, gemm_name: str) -> Path:
 
 @dataclass
 class BuildableList:
-    """A buildable-MI list: the buildable MIs in list order, the DepthUs each builds at (when recorded), the
-    DepthUs the search tried, the date it was generated, and the ARCH and GEMM type its header names."""
+    """A buildable-MI list: included MIs, generation date, and ARCH / GEMM headers."""
 
     mis: List[MI]
-    depthu: Dict[MI, List[int]] = field(default_factory=dict)
-    searched_depthu: List[int] = field(default_factory=list)
     generated: Optional[datetime.date] = None
     arch: Optional[str] = None
     gemm_name: Optional[str] = None
 
-    def allowed_depthu(self, mi: Sequence[int], offered: Sequence[Any]) -> List[Any]:
-        """The offered DepthUs ``mi`` may build at: those the list records for it, and any the search did not
-        try (a heuristic space can offer DepthUs the generic one lacks). All of them when none are recorded."""
-        built = self.depthu.get(tuple(mi))
-        if built is None:
-            return list(offered)
-        return [d for d in offered if d in built or d not in self.searched_depthu]
-
 
 def load_buildable_list(path: Path) -> BuildableList:
-    """Read a buildable-MI list: ``DepthU`` (the DepthUs searched), ``MatrixInstructions``, each entry
-    ``{MatrixInstruction: <9 ints>, DepthU: <DepthUs it builds at>}``, the date in ``Source``
+    """Read an MI-only buildable list: ``MatrixInstructions`` (list of 9-int MIs), the date in ``Source``
     (``rocm-libraries <commit>, YYYY-MM-DD``), and the ``Architecture`` and ``GemmType`` headers."""
-    with open(path) as f:
+    with path.open(encoding="utf-8") as f:
         data = yaml.safe_load(f)
     entries = data.get("MatrixInstructions") if isinstance(data, dict) else None
     if not isinstance(entries, list) or not all(
-        isinstance(e, dict) and isinstance(e.get("MatrixInstruction"), list) and len(e["MatrixInstruction"]) == 9
+        isinstance(e, list) and len(e) == 9 and all(type(x) is int for x in e)
         for e in entries
     ):
-        raise ValueError(f"{path}: not a buildable-MI list (MatrixInstructions entries need a 9-element "
-                         "MatrixInstruction; regenerate lists written in the older format)")
-    mis = [tuple(e["MatrixInstruction"]) for e in entries]
+        raise ValueError(
+            f"{path}: not a buildable-MI list (MatrixInstructions must be a list of 9-element int lists)"
+        )
+    mis = [tuple(e) for e in entries]
     date = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", str(data.get("Source", "")))
     return BuildableList(
         mis,
-        {tuple(e["MatrixInstruction"]): list(e["DepthU"]) for e in entries if "DepthU" in e},
-        list(data.get("DepthU") or []),
         datetime.date.fromisoformat(date.group(1)) if date else None,
         data.get("Architecture"),
         data.get("GemmType"),
@@ -201,25 +187,32 @@ def get_candidate_mis(
     buildable_mis: bool,
     subtile_enabled: bool,
     gemm_config: Any,
-) -> Tuple[List[MI], Optional[BuildableList]]:
-    """MI Designer's candidate MIs, and the buildable-MI list they came from (None when enumerated).
+) -> List[MI]:
+    """MI Designer's candidate MIs.
 
-    With ``buildable_mis`` (the BUILDABLE_MIS option) on, outside the subtile search space (the lists do not
-    cover subtile kernels), the candidates are the MIs of the list for this ARCH and GEMM type
-    (``gemm_config``, a GemmConfig) that use an allowed MFMA. Otherwise, or when no list applies (each case
-    is logged), every MI geko's tiling rules allow (enumerate_candidate_mis), buildable or not.
+    Outside subtile kernels, BUILDABLE_MIS restricts the current candidate pool
+    to listed MIs without changing enumeration order. If no usable list applies,
+    retain the current candidate pool.
     """
-    if buildable_mis and not subtile_enabled:
-        listed = _listed_mis(arch, data_type, override, gemm_config)
-        if listed is not None:
-            return listed
-    return enumerate_candidate_mis(arch, data_type, search_space, override), None
+    listed = _listed_mis(arch, gemm_config) if buildable_mis and not subtile_enabled else None
+    candidates = enumerate_candidate_mis(arch, data_type, search_space, override)
+    if listed is None:
+        return candidates
+
+    included = set(listed)
+    kept = [mi for mi in candidates if mi in included]
+    if not kept:
+        logger.warning(
+            " Buildable-MI list for %s on %s matches no current candidate MI: using every candidate MI.",
+            gemm_config.name, arch,
+        )
+        return candidates
+    logger.info(" Buildable MatrixInstructions for %s on %s: %s", gemm_config.name, arch, len(kept))
+    return kept
 
 
-def _listed_mis(
-    arch: str, data_type: str, override: Optional[Sequence[int]], gemm_config: Any
-) -> Optional[Tuple[List[MI], BuildableList]]:
-    """The listed MIs with an allowed MFMA and their list, or None (reason logged) when no list applies."""
+def _listed_mis(arch: str, gemm_config: Any) -> Optional[List[MI]]:
+    """The listed MIs, or None (reason logged) when no list applies."""
     gemm_name, gt = gemm_config.name, gemm_config.gemm_type
     target = library_logic_architecture(arch)
     path = buildable_list_path(arch, gemm_name)
@@ -231,15 +224,18 @@ def _listed_mis(
                        "GEMM's name adds more (e.g. an MX format): using every candidate MI.",
                        gemm_name, arch, gt.gemm_name)
         return None
-    if not path.exists():
+    try:
+        buildable = load_buildable_list(path)
+    except FileNotFoundError:
         logger.warning(" No buildable-MI list for %s on %s: using every candidate MI, including ones "
                        "TensileLite cannot build. Generate it (CPU only) with: %s", gemm_name, arch, generate)
         return None
-    if override is not None and list(override) not in allowable_mfmas(arch, data_type):
-        logger.info(" MFMA override %s is outside the ARCH allowlist, so %s does not cover it: "
-                    "using every candidate MI.", override, path.name)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        logger.warning(
+            " Cannot read buildable-MI list %s (%s): using every candidate MI. Regenerate it (CPU only) with: %s",
+            path, error, generate,
+        )
         return None
-    buildable = load_buildable_list(path)
     if (buildable.arch, buildable.gemm_name) != (target, gemm_name):
         logger.warning(" Buildable-MI list %s names Architecture %s and GemmType %s, not %s and %s: using every "
                        "candidate MI. Regenerate it (CPU only) with: %s",
@@ -255,7 +251,4 @@ def _listed_mis(
         logger.warning(" Buildable-MI list %s was generated on %s, more than %d days from today: TensileLite or "
                        "geko may have changed since. Regenerate it (CPU only) with: %s",
                        path, buildable.generated, BUILDABLE_LIST_MAX_AGE_DAYS, generate)
-    allowable = allowable_mfmas(arch, data_type, override)
-    mis = [mi for mi in buildable.mis if list(mi[:4]) in allowable]
-    logger.info(" Buildable MatrixInstructions from %s: %s", path, len(mis))
-    return mis, buildable
+    return buildable.mis

@@ -13,16 +13,24 @@ from __future__ import annotations
 
 import logging
 import math
-import os
 import sys
 
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from geko.config_generator.constants import *
-from geko.config_generator.shared_utils import ForkParameter, GroupDimension
+from geko.config_generator.constants import (
+    GRANTHRESHOLD,
+    MAX_GSU_WORKSPACE_SIZE,
+    ROUND1,
+    ROUND2,
+    ROUND3,
+    MinKGSU,
+    computeDataTypeSize,
+)
 from geko.config_generator.mi_candidates import allowable_mfmas, get_candidate_mis, smallest_mfma_dims
+from geko.config_generator.shared_utils import ForkParameter, GroupDimension
+
 
 
 logger = logging.getLogger("GEKO")
@@ -149,10 +157,8 @@ class MIDesign:
       return MFMAParameters(MT0, MT1, TT0, TT1, WG0, WG1, MI.MIBlockM)
 
   def load_candidate_mfmas(self) -> Tuple[List[MFMA], int, int]:
-      """Candidate MatrixInstructions for the active GEMM type and ARCH (mi_candidates.get_candidate_mis): with
-      BUILDABLE_MIS on and a list for this GEMM type, the MIs TensileLite can build within the generic (GA)
-      ranges, else every MI geko's tiling rules allow. Sets ``self._buildable`` to the list in use (its DepthUs
-      restrict the MI groups, _create_mi_groups), or None.
+      """Candidate MatrixInstructions for the active GEMM type and ARCH: with BUILDABLE_MIS on,
+      restrict the ordinary candidate pool to the buildable-MI list when one applies.
 
       Returns:
           (candidate_mfmas, smallest_M_in_MFMA, smallest_N_in_MFMA). The smallest
@@ -163,9 +169,15 @@ class MIDesign:
       data_type = self._gt.data_type
       override = self.config.get("MFMA")
       smallest_M_in_MFMA, smallest_N_in_MFMA = smallest_mfma_dims(allowable_mfmas(arch, data_type, override))
-      mis, self._buildable = get_candidate_mis(
-          arch, data_type, self.config.get("search_space"), override, self.config.get("BUILDABLE_MIS", False),
-          self._subtile_enabled, self.config.get("GemmProblem"))
+      mis = get_candidate_mis(
+          arch,
+          data_type,
+          self.config.get("search_space"),
+          override,
+          self.config.get("BUILDABLE_MIS", False),
+          self._subtile_enabled,
+          self.config.get("GemmProblem"),
+      )
 
       candidate_mfmas = [MFMA.from_list(mi) for mi in mis]
       logger.info(" Total number of candidate MatrixInstructions: %s", len(candidate_mfmas))
@@ -538,10 +550,6 @@ class MIDesign:
         if mx_or_subtile:
             valid_depthu_list = _get_valid_depthu_for_mfma(mfma_cand)
             depthu_to_emit = valid_depthu_list if valid_depthu_list else []
-        elif self._buildable is not None and depthu_values:
-            # One group per DepthU the buildable-MI list allows for this MI, so the GA never pairs it with a
-            # DepthU TensileLite cannot build (the post-processor then drops the DepthU fork axis).
-            depthu_to_emit = self._buildable.allowed_depthu(base_mfma_dict["MatrixInstruction"], depthu_values)
         else:
             depthu_to_emit = [None]
 
@@ -570,8 +578,6 @@ class MIDesign:
                 }
                 if depthu is not None:
                     meta["DepthU"] = depthu
-                    if not mx_or_subtile:
-                        meta["ListDepthU"] = True  # one of the MI's DepthU variants (sampling offsets)
                 metadata.append(meta)
 
     with open(mi_log_path,'w') as out:
