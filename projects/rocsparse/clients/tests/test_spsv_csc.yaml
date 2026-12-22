@@ -59,6 +59,8 @@ Tests:
 - name: spsv_csc_extra
   category: pre_checkin
   function: spsv_csc_extra
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
+  skip_reproducibility: true
 
 - name: spsv_csc
   category: pre_checkin
@@ -72,7 +74,54 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_zero]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+
+- name: spsv_csc
+  category: pre_checkin
+  function: spsv_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *single_double_precisions_complex_real
+  M_N: *M_N_range_checkin
+  alpha_alphai: *alpha_range_checkin
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+
+
+- name: spsv_csc
+  category: pre_checkin
+  function: spsv_csc
+  indextype: *i32
+  precision: *double_only_precisions_complex_real
+  M_N: *M_N_range_checkin
+  alpha_alphai: *alpha_range_checkin
+  transA: [rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+
+
+- name: spsv_csc
+  category: pre_checkin
+  function: spsv_csc
+  indextype: *i32
+  precision: *double_only_precisions_complex_real
+  M_N: *M_N_range_checkin
+  alpha_alphai: *alpha_range_checkin
+  transA: [rocsparse_operation_none, rocsparse_operation_transpose, rocsparse_operation_conjugate_transpose]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg1]
   matrix: [rocsparse_matrix_random]
   matrix_type: [rocsparse_matrix_type_general]
 
@@ -90,6 +139,27 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_zero]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_file_rocalution]
+  matrix_type: [rocsparse_matrix_type_general, rocsparse_matrix_type_triangular]
+  filename: [rma10,
+             nos1,
+             nos3,
+             nos5,
+             nos7]
+
+- name: spsv_csc_file
+  category: pre_checkin
+  function: spsv_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *single_double_precisions
+  M: 1
+  N: 1
+  alpha_alphai: *alpha_range_checkin
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_file_rocalution]
   matrix_type: [rocsparse_matrix_type_general, rocsparse_matrix_type_triangular]
@@ -130,6 +200,21 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_zero]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+
+- name: spsv_csc
+  category: quick
+  function: spsv_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *single_double_precisions_complex_real
+  M_N: *M_N_range_quick
+  alpha_alphai: *alpha_range_quick
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_random]
   matrix_type: [rocsparse_matrix_type_general]
@@ -148,6 +233,24 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_one]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_file_rocalution]
+  matrix_type: [rocsparse_matrix_type_general]
+  filename: [mac_econ_fwd500,
+             nos2]
+
+- name: spsv_csc_file
+  category: quick
+  function: spsv_csc
+  indextype: *i32
+  precision: *single_double_precisions
+  M: 1
+  N: 1
+  alpha_alphai: *alpha_range_quick
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_one]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_file_rocalution]
   matrix_type: [rocsparse_matrix_type_general]
@@ -183,6 +286,21 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_zero]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+
+- name: spsv_csc
+  category: nightly
+  function: spsv_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *single_double_precisions_complex_real
+  M_N: *M_N_range_nightly
+  alpha_alphai: *alpha_range_nightly
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_random]
   matrix_type: [rocsparse_matrix_type_general]
@@ -199,6 +317,21 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_zero]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general, rocsparse_matrix_type_triangular]
+
+- name: spsv_csc
+  category: nightly
+  function: spsv_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *single_double_precisions
+  M_N: *M_N_range_nightly
+  alpha_alphai: *alpha_range_nightly
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_random]
   matrix_type: [rocsparse_matrix_type_general, rocsparse_matrix_type_triangular]
@@ -237,6 +370,23 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_zero]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_file_rocalution]
+  matrix_type: [rocsparse_matrix_type_general]
+  filename: [Chevron4]
+
+- name: spsv_csc_file
+  category: nightly
+  function: spsv_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *single_double_precisions_complex
+  M: 1
+  N: 1
+  alpha_alphai: *alpha_range_nightly
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_file_rocalution]
   matrix_type: [rocsparse_matrix_type_general]
@@ -254,6 +404,22 @@ Tests:
   uplo: [rocsparse_fill_mode_lower]
   baseA: [rocsparse_index_base_zero]
   spsv_alg: [rocsparse_spsv_alg_default]
+  matrix: [rocsparse_matrix_random]
+  matrix_type: [rocsparse_matrix_type_general]
+  graph_test: true
+
+- name: spsv_csc_graph_test
+  category: pre_checkin
+  function: spsv_csc
+  indextype: *i32i32_i64i32_i64i64
+  precision: *single_double_precisions_complex_real
+  M_N: *M_N_range_quick
+  alpha_alphai: *alpha_range_quick
+  transA: [rocsparse_operation_none]
+  diag: [rocsparse_diag_type_non_unit]
+  uplo: [rocsparse_fill_mode_lower]
+  baseA: [rocsparse_index_base_zero]
+  spsv_alg: [rocsparse_spsv_alg_csc_alg2]
   skip_reproducibility: true
   matrix: [rocsparse_matrix_random]
   matrix_type: [rocsparse_matrix_type_general]

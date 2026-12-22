@@ -65,24 +65,28 @@ namespace rocsparse
         size_t m_sum_size{};
     };
 
-    // CSC triangular solve. Without transpose, the system is solved on the columns of the matrix
-    // (when rocSPARSE is built with BUILD_WITH_SPTRSV_CSC); the other operations solve the
-    // transposed CSR system.
+    // CSC triangular solve. Without transpose and if not reproducible, the system is solved on
+    // the columns of the matrix; otherwise, the transposed CSR system is solved. conj conjugates
+    // the matrix values of the column solve (CSR matrix with conjugate transpose, see
+    // build_csc_from_csr).
     rocsparse_status cscsv_analysis_buffer_size(rocsparse_handle            handle,
                                                 rocsparse_operation         trans,
                                                 rocsparse_const_spmat_descr A,
-                                                size_t*                     buffer_size_in_bytes);
+                                                size_t*                     buffer_size_in_bytes,
+                                                bool                        reproducible);
 
     bool cscsv_is_analyzed(rocsparse_cscsv_info        info,
                            rocsparse_operation         trans,
-                           rocsparse_const_spmat_descr A);
+                           rocsparse_const_spmat_descr A,
+                           bool                        reproducible);
 
     rocsparse_status cscsv_solve_buffer_size(rocsparse_handle            handle,
                                              rocsparse_operation         trans,
                                              rocsparse_const_spmat_descr A,
                                              rocsparse_const_dnvec_descr x,
                                              rocsparse_const_dnvec_descr y,
-                                             size_t*                     buffer_size_in_bytes);
+                                             size_t*                     buffer_size_in_bytes,
+                                             bool                        reproducible);
 
     rocsparse_status cscsv_analysis(rocsparse_handle            handle,
                                     rocsparse_operation         trans,
@@ -91,7 +95,8 @@ namespace rocsparse
                                     rocsparse_solve_policy      solve_policy,
                                     rocsparse_cscsv_info        info,
                                     size_t                      buffer_size_in_bytes,
-                                    void*                       buffer);
+                                    void*                       buffer,
+                                    bool                        reproducible);
 
     rocsparse_status cscsv_solve(rocsparse_handle            handle,
                                  rocsparse_operation         trans,
@@ -104,7 +109,9 @@ namespace rocsparse
                                  rocsparse_solve_policy      solve_policy,
                                  rocsparse_cscsv_info        info,
                                  size_t                      buffer_size_in_bytes,
-                                 void*                       buffer);
+                                 void*                       buffer,
+                                 bool                        reproducible,
+                                 bool                        conj);
 
     rocsparse_status cscsv_diagonal_solve(rocsparse_handle            handle,
                                           rocsparse_operation         trans,
@@ -113,7 +120,8 @@ namespace rocsparse
                                           rocsparse_const_spmat_descr A,
                                           rocsparse_const_dnvec_descr x,
                                           rocsparse_dnvec_descr       y,
-                                          rocsparse_cscsv_info        info);
+                                          rocsparse_cscsv_info        info,
+                                          bool                        reproducible);
 
     // Each batch instance starts from the structural zero pivot of the analysis, or from
     // no pivot if the diagonal is unit.

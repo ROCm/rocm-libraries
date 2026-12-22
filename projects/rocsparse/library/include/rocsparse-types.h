@@ -893,6 +893,16 @@ typedef enum rocsparse_spmv_alg_
 typedef enum rocsparse_spsv_alg_
 {
     rocsparse_spsv_alg_default = 0, /**< Default SpSV algorithm for the given format. */
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    rocsparse_spsv_alg_csr_alg1
+    = 1, /**< SpSV algorithm 1 for CSR matrices, same as the default algorithm. Deterministic. */
+    rocsparse_spsv_alg_csr_alg2
+    = 2, /**< SpSV algorithm 2 for CSR matrices. With transpose or conjugate transpose, the transposed matrix is not built. Not bitwise reproducible. */
+    rocsparse_spsv_alg_csc_alg1
+    = 3, /**< SpSV algorithm 1 for CSC matrices, same as the default algorithm. Deterministic. */
+    rocsparse_spsv_alg_csc_alg2
+    = 4, /**< SpSV algorithm 2 for CSC matrices. Without transpose, the transposed matrix is not built. Not bitwise reproducible. */
+#endif
 } rocsparse_spsv_alg;
 
 /*! \ingroup types_module
@@ -1089,6 +1099,16 @@ typedef enum rocsparse_singularity_
 typedef enum rocsparse_sptrsv_alg_
 {
     rocsparse_sptrsv_alg_default = 0, /**< Default SpTRSV algorithm for the given format. */
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    rocsparse_sptrsv_alg_csr_alg1
+    = 1, /**< SpTRSV algorithm 1 for CSR matrices, same as the default algorithm. Deterministic. */
+    rocsparse_sptrsv_alg_csr_alg2
+    = 2, /**< SpTRSV algorithm 2 for CSR matrices. With transpose or conjugate transpose, the transposed matrix is not built. Not bitwise reproducible. */
+    rocsparse_sptrsv_alg_csc_alg1
+    = 3, /**< SpTRSV algorithm 1 for CSC matrices, same as the default algorithm. Deterministic. */
+    rocsparse_sptrsv_alg_csc_alg2
+    = 4, /**< SpTRSV algorithm 2 for CSC matrices. Without transpose, the transposed matrix is not built. Not bitwise reproducible. */
+#endif
 } rocsparse_sptrsv_alg;
 
 /*! \ingroup types_module

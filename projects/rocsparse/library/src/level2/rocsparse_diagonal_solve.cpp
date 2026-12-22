@@ -296,6 +296,7 @@ rocsparse_status rocsparse::diagonal_solve(rocsparse_handle              handle,
 rocsparse_status rocsparse::build_spdiag_view(rocsparse_const_spmat_descr A,
                                               rocsparse_operation         trans,
                                               rocsparse_csrsv_info        info,
+                                              bool                        reproducible,
                                               rocsparse::spdiag_view*     view)
 {
     ROCSPARSE_ROUTINE_TRACE;
@@ -309,7 +310,23 @@ rocsparse_status rocsparse::build_spdiag_view(rocsparse_const_spmat_descr A,
     {
     case rocsparse_format_csr:
     {
-        trm = info->get(trans, A->descr->fill_mode);
+        // The column analysis indexes the diagonal directly in the values of the CSC matrix
+        // that shares the arrays, which has the flipped fill mode.
+        if(!reproducible && trans != rocsparse_operation_none)
+        {
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR(
+                (info->get_cscsv_info() == nullptr) ? rocsparse_status_invalid_pointer
+                                                    : rocsparse_status_success,
+                "the analysis without the transposed matrix was not performed");
+            trm = info->get_cscsv_info()->get(rocsparse_operation_none,
+                                              (A->descr->fill_mode == rocsparse_fill_mode_lower)
+                                                  ? rocsparse_fill_mode_upper
+                                                  : rocsparse_fill_mode_lower);
+        }
+        else
+        {
+            trm = info->get(trans, A->descr->fill_mode);
+        }
         break;
     }
     case rocsparse_format_csc:
@@ -361,32 +378,44 @@ namespace rocsparse
                                                      int64_t                     y_col_stride,
                                                      int64_t                     y_batch_stride,
                                                      int64_t                     batch_count,
-                                                     bool                        conj_x)
+                                                     bool                        conj_x,
+                                                     bool                        reproducible)
     {
         ROCSPARSE_ROUTINE_TRACE;
 
         rocsparse::spdiag_view diag{};
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::build_spdiag_view(A, trans, info, &diag));
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::build_spdiag_view(A, trans, info, reproducible, &diag));
 
         hipStream_t stream = handle->stream;
 
-        info->create_singularity_numeric_exact(batch_count, pivot_indextype, stream);
-        auto numeric_exact = info->get_singularity_numeric_exact();
-        if(pivot_indextype == rocsparse_indextype_i32)
+        rocsparse::singular_info_t* numeric_exact{};
+        if(!reproducible && trans != rocsparse_operation_none)
         {
-            RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::assign_device_async<int32_t>(batch_count,
-                                                        (int32_t*)numeric_exact->get_position(),
-                                                        (const int32_t*)info->get_position(),
-                                                        stream));
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_seed_zero_pivot(
+                handle, pivot_indextype, A->descr->diag_type, batch_count, info->get_cscsv_info()));
+            numeric_exact = info->get_cscsv_info()->get_singularity_numeric_exact();
         }
         else
         {
-            RETURN_IF_ROCSPARSE_ERROR(
-                rocsparse::assign_device_async<int64_t>(batch_count,
-                                                        (int64_t*)numeric_exact->get_position(),
-                                                        (const int64_t*)info->get_position(),
-                                                        stream));
+            info->create_singularity_numeric_exact(batch_count, pivot_indextype, stream);
+            numeric_exact = info->get_singularity_numeric_exact();
+            if(pivot_indextype == rocsparse_indextype_i32)
+            {
+                RETURN_IF_ROCSPARSE_ERROR(
+                    rocsparse::assign_device_async<int32_t>(batch_count,
+                                                            (int32_t*)numeric_exact->get_position(),
+                                                            (const int32_t*)info->get_position(),
+                                                            stream));
+            }
+            else
+            {
+                RETURN_IF_ROCSPARSE_ERROR(
+                    rocsparse::assign_device_async<int64_t>(batch_count,
+                                                            (int64_t*)numeric_exact->get_position(),
+                                                            (const int64_t*)info->get_position(),
+                                                            stream));
+            }
         }
 
         RETURN_IF_ROCSPARSE_ERROR(
@@ -431,7 +460,8 @@ rocsparse_status rocsparse::diagonal_solve_csr(rocsparse_handle            handl
                                                int64_t                     y_col_stride,
                                                int64_t                     y_batch_stride,
                                                int64_t                     batch_count,
-                                               bool                        conj_x)
+                                               bool                        conj_x,
+                                               bool                        reproducible)
 {
     ROCSPARSE_ROUTINE_TRACE;
 
@@ -453,7 +483,8 @@ rocsparse_status rocsparse::diagonal_solve_csr(rocsparse_handle            handl
                                                y_col_stride,
                                                y_batch_stride,
                                                batch_count,
-                                               conj_x);
+                                               conj_x,
+                                               reproducible);
 }
 
 rocsparse_status rocsparse::diagonal_solve_csc(rocsparse_handle            handle,
@@ -495,5 +526,6 @@ rocsparse_status rocsparse::diagonal_solve_csc(rocsparse_handle            handl
                                                y_col_stride,
                                                y_batch_stride,
                                                batch_count,
-                                               conj_x);
+                                               conj_x,
+                                               true);
 }

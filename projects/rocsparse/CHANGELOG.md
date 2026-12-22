@@ -5,9 +5,11 @@ Documentation for rocSPARSE is available at
 
 ## (Unreleased) rocSPARSE 5.4.0
 
+### Added
+* Added the `rocsparse_sptrsv_alg_csr_alg1`, `rocsparse_sptrsv_alg_csr_alg2`, `rocsparse_sptrsv_alg_csc_alg1`, and `rocsparse_sptrsv_alg_csc_alg2` algorithms, and the same `rocsparse_spsv_alg` values. Algorithm 1 is the default algorithm of the format. Algorithm 2 avoids building the transposed structure during analysis and gathering the matrix values at every solve for a CSR matrix with transpose or conjugate transpose and for a CSC matrix without transpose, and is the same as algorithm 1 otherwise. Its analysis requires a single pass over the matrix and uses much less memory, but its results are not bitwise reproducible because the solve uses atomic additions. An algorithm for another format than the one of the matrix returns `rocsparse_status_invalid_value`.
+
 ### Changed
 * The `rocsparse_error* p_error` arguments are now documented as reserved for future use. No routine writes an error descriptor so far, but the previous documentation said that one was created when the returned status was not `rocsparse_status_success`, and that is now corrected.
-* `rocsparse_sptrsv` and `rocsparse_spsv` now solve a CSC matrix without transpose directly on its columns, instead of building the transposed structure during analysis and gathering the matrix values at every solve. Analysis requires a single pass over the matrix and uses much less memory. Results are not bitwise reproducible because the solve uses atomic additions. With `rocsparse_sptrsv`, the analysis is kept in the SpTRSV descriptor instead of being shared through the matrix info with `rocsparse_analysis_policy_reuse`.
 
 ### Resolved issues
 * Fixed `rocsparse_Xcsrilu0`, `rocsparse_Xbsrilu0`, and `rocsparse_spilu0` not reporting a zero pivot when numeric boost is enabled and the diagonal entry is zero after the boost, for example with a boost value of zero. The zero-pivot check ran only when numeric boost was disabled, so the factorization returned a zero diagonal while `rocsparse_csrilu0_zero_pivot` and `rocsparse_bsrilu0_zero_pivot` returned `rocsparse_status_success` and position -1, `rocsparse_csrilu0_singular_pivot` returned position -1, and `rocsparse_spilu0_get_output` reported `rocsparse_singularity_none`. A diagonal entry that is exactly zero after the optional boost is now reported as a zero pivot, whatever its value before the boost. `rocsparse_csrilu0_singular_pivot` now returns its position as well, and `rocsparse_spilu0` reports it as `rocsparse_singularity_numeric_exact`.

@@ -58,6 +58,12 @@ inline bool rocsparse::enum_utils::is_invalid(rocsparse_sptrsv_alg value)
     switch(value)
     {
     case rocsparse_sptrsv_alg_default:
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    case rocsparse_sptrsv_alg_csr_alg1:
+    case rocsparse_sptrsv_alg_csr_alg2:
+    case rocsparse_sptrsv_alg_csc_alg1:
+    case rocsparse_sptrsv_alg_csc_alg2:
+#endif
     {
         return false;
     }
@@ -253,6 +259,48 @@ catch(...)
 }
 // LCOV_EXCL_STOP
 
+namespace rocsparse
+{
+    // The CSR and CSC algorithms apply to the matrices of their format only. Algorithm 2 is not
+    // bitwise reproducible.
+    static rocsparse_status sptrsv_check_alg([[maybe_unused]] rocsparse_sptrsv_alg alg,
+                                             [[maybe_unused]] rocsparse_format     format,
+                                             bool*                                 reproducible)
+    {
+        *reproducible = true;
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+        switch(alg)
+        {
+        case rocsparse_sptrsv_alg_default:
+        {
+            return rocsparse_status_success;
+        }
+        case rocsparse_sptrsv_alg_csr_alg1:
+        case rocsparse_sptrsv_alg_csr_alg2:
+        {
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR((format != rocsparse_format_csr)
+                                                       ? rocsparse_status_invalid_value
+                                                       : rocsparse_status_success,
+                                                   "the algorithm applies to CSR matrices only");
+            *reproducible = (alg == rocsparse_sptrsv_alg_csr_alg1);
+            return rocsparse_status_success;
+        }
+        case rocsparse_sptrsv_alg_csc_alg1:
+        case rocsparse_sptrsv_alg_csc_alg2:
+        {
+            RETURN_WITH_MESSAGE_IF_ROCSPARSE_ERROR((format != rocsparse_format_csc)
+                                                       ? rocsparse_status_invalid_value
+                                                       : rocsparse_status_success,
+                                                   "the algorithm applies to CSC matrices only");
+            *reproducible = (alg == rocsparse_sptrsv_alg_csc_alg1);
+            return rocsparse_status_success;
+        }
+        }
+#endif
+        return rocsparse_status_success;
+    }
+}
+
 extern "C" rocsparse_status rocsparse_sptrsv_get_output(rocsparse_handle        handle,
                                                         rocsparse_sptrsv_descr  sptrsv_descr,
                                                         rocsparse_sptrsv_output output,
@@ -303,8 +351,13 @@ try
             auto csrsv_info = sptrsv_descr->get_csrsv_info();
             if(csrsv_info != nullptr)
             {
-                symbolic_pivot = static_cast<rocsparse::pivot_info_t*>(csrsv_info);
-                exact_pivot    = csrsv_info->get_singularity_numeric_exact();
+                bool reproducible{};
+                RETURN_IF_ROCSPARSE_ERROR(
+                    rocsparse::sptrsv_check_alg(sptrsv_descr->get_alg(), format, &reproducible));
+                symbolic_pivot
+                    = csrsv_info->get_symbolic_pivot(sptrsv_descr->get_operation(), reproducible);
+                exact_pivot
+                    = csrsv_info->get_exact_pivot(sptrsv_descr->get_operation(), reproducible);
             }
             break;
         }
@@ -400,6 +453,18 @@ try
             break;
         }
         case rocsparse_format_csr:
+        {
+            bool reproducible{};
+            RETURN_IF_ROCSPARSE_ERROR(rocsparse::sptrsv_check_alg(
+                sptrsv_descr->get_alg(), rocsparse_format_csr, &reproducible));
+            status = rocsparse::csrsv_zero_pivot(handle,
+                                                 sptrsv_descr->get_csrsv_info(),
+                                                 rocsparse_indextype_i64,
+                                                 data,
+                                                 sptrsv_descr->get_operation(),
+                                                 reproducible);
+            break;
+        }
         case rocsparse_format_coo:
         {
             auto csrsv_info = sptrsv_descr->get_csrsv_info();
@@ -454,6 +519,9 @@ namespace rocsparse
         ROCSPARSE_ROUTINE_TRACE;
         const rocsparse_format    format    = A->format;
         const rocsparse_operation operation = sptrsv_descr->get_operation();
+        bool                      reproducible{};
+        RETURN_IF_ROCSPARSE_ERROR(
+            rocsparse::sptrsv_check_alg(sptrsv_descr->get_alg(), format, &reproducible));
         switch(sptrsv_stage)
         {
         case rocsparse_sptrsv_stage_analysis:
@@ -463,7 +531,7 @@ namespace rocsparse
             case rocsparse_format_csr:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_analysis_buffer_size(
-                    handle, operation, A, buffer_size_in_bytes));
+                    handle, operation, A, buffer_size_in_bytes, reproducible));
                 return rocsparse_status_success;
             }
 
@@ -477,7 +545,7 @@ namespace rocsparse
             case rocsparse_format_csc:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_analysis_buffer_size(
-                    handle, operation, A, buffer_size_in_bytes));
+                    handle, operation, A, buffer_size_in_bytes, reproducible));
                 return rocsparse_status_success;
             }
 
@@ -508,7 +576,7 @@ namespace rocsparse
             case rocsparse_format_csr:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::csrsv_solve_buffer_size(
-                    handle, operation, A, x, y, buffer_size_in_bytes));
+                    handle, operation, A, x, y, buffer_size_in_bytes, reproducible));
                 return rocsparse_status_success;
             }
 
@@ -522,7 +590,7 @@ namespace rocsparse
             case rocsparse_format_csc:
             {
                 RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_solve_buffer_size(
-                    handle, operation, A, x, y, buffer_size_in_bytes));
+                    handle, operation, A, x, y, buffer_size_in_bytes, reproducible));
                 return rocsparse_status_success;
             }
 
@@ -617,6 +685,8 @@ namespace rocsparse
                            sptrsv_descr,
                            rocsparse::enum_utils::is_invalid(alg),
                            rocsparse_status_invalid_value);
+        bool reproducible{};
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::sptrsv_check_alg(alg, format, &reproducible));
 
         switch(sptrsv_stage)
         {
@@ -687,7 +757,8 @@ namespace rocsparse
                                                                      analysis_policy,
                                                                      rocsparse_solve_policy_auto,
                                                                      &csrsv_info,
-                                                                     buffer)));
+                                                                     buffer,
+                                                                     reproducible)));
                 sptrsv_descr->set_stage(rocsparse_sptrsv_stage_analysis);
                 switch(analysis_policy)
                 {
@@ -758,7 +829,8 @@ namespace rocsparse
                                                                     rocsparse_solve_policy_auto,
                                                                     sptrsv_descr->get_cscsv_info(),
                                                                     buffer_size_in_bytes,
-                                                                    buffer));
+                                                                    buffer,
+                                                                    reproducible));
                 sptrsv_descr->set_stage(rocsparse_sptrsv_stage_analysis);
                 return rocsparse_status_success;
             }
@@ -863,7 +935,8 @@ namespace rocsparse
                                                       static_cast<int64_t>(0),
                                                       dnvec_descr_y->batch_stride,
                                                       batch_count,
-                                                      false));
+                                                      false,
+                                                      reproducible));
                     sptrsv_descr->set_stage(rocsparse_sptrsv_stage_compute);
                     return rocsparse_status_success;
                 }
@@ -877,7 +950,8 @@ namespace rocsparse
                                                         A,
                                                         dnvec_descr_x,
                                                         dnvec_descr_y,
-                                                        sptrsv_descr->get_cscsv_info()));
+                                                        sptrsv_descr->get_cscsv_info(),
+                                                        reproducible));
                     sptrsv_descr->set_stage(rocsparse_sptrsv_stage_compute);
                     return rocsparse_status_success;
                 }
@@ -909,7 +983,9 @@ namespace rocsparse
                                                                  dnvec_descr_y,
                                                                  rocsparse_solve_policy_auto,
                                                                  sptrsv_descr->get_csrsv_info(),
-                                                                 buffer));
+                                                                 buffer,
+                                                                 false,
+                                                                 reproducible));
                 sptrsv_descr->set_stage(rocsparse_sptrsv_stage_compute);
                 return rocsparse_status_success;
             }
@@ -944,7 +1020,9 @@ namespace rocsparse
                                                                  rocsparse_solve_policy_auto,
                                                                  sptrsv_descr->get_cscsv_info(),
                                                                  buffer_size_in_bytes,
-                                                                 buffer));
+                                                                 buffer,
+                                                                 reproducible,
+                                                                 false));
                 sptrsv_descr->set_stage(rocsparse_sptrsv_stage_compute);
                 return rocsparse_status_success;
             }

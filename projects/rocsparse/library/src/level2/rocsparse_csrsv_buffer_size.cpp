@@ -23,6 +23,7 @@
  * ************************************************************************ */
 
 #include "rocsparse_control.hpp"
+#include "rocsparse_cscsv.hpp"
 #include "rocsparse_csrsv.hpp"
 #include "rocsparse_primitives.hpp"
 #include "rocsparse_utility.hpp"
@@ -30,7 +31,8 @@
 rocsparse_status rocsparse::csrsv_analysis_buffer_size(rocsparse_handle            handle,
                                                        rocsparse_operation         trans,
                                                        rocsparse_const_spmat_descr A,
-                                                       size_t*                     buffer_size)
+                                                       size_t*                     buffer_size,
+                                                       bool                        reproducible)
 {
     ROCSPARSE_CHECKARG(2, A, A->descr == nullptr, rocsparse_status_invalid_pointer);
     ROCSPARSE_CHECKARG(2,
@@ -49,6 +51,18 @@ rocsparse_status rocsparse::csrsv_analysis_buffer_size(rocsparse_handle         
         *buffer_size = 0;
         return rocsparse_status_success;
     }
+
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    if(!reproducible && trans != rocsparse_operation_none)
+    {
+        _rocsparse_mat_descr   descr_csc;
+        _rocsparse_spmat_descr mat_csc;
+        rocsparse::build_csc_from_csr(*A, mat_csc, descr_csc);
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_analysis_buffer_size(
+            handle, rocsparse_operation_none, &mat_csc, buffer_size, false));
+        return rocsparse_status_success;
+    }
+#endif
 
     const size_t sizeof_I = rocsparse::indextype_sizeof(A->row_type);
     const size_t sizeof_J = rocsparse::indextype_sizeof(A->col_type);
@@ -105,7 +119,8 @@ rocsparse_status rocsparse::csrsv_solve_buffer_size(rocsparse_handle            
                                                     rocsparse_const_spmat_descr A,
                                                     rocsparse_const_dnvec_descr x,
                                                     rocsparse_const_dnvec_descr y,
-                                                    size_t*                     buffer_size)
+                                                    size_t*                     buffer_size,
+                                                    bool                        reproducible)
 {
     ROCSPARSE_CHECKARG(2, A, A->descr == nullptr, rocsparse_status_invalid_pointer);
     ROCSPARSE_CHECKARG(2,
@@ -124,6 +139,18 @@ rocsparse_status rocsparse::csrsv_solve_buffer_size(rocsparse_handle            
         buffer_size[0] = 0;
         return rocsparse_status_success;
     }
+
+#if defined(ROCSPARSE_WITH_SPTRSV_CSC)
+    if(!reproducible && op != rocsparse_operation_none)
+    {
+        _rocsparse_mat_descr   descr_csc;
+        _rocsparse_spmat_descr mat_csc;
+        rocsparse::build_csc_from_csr(*A, mat_csc, descr_csc);
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_solve_buffer_size(
+            handle, rocsparse_operation_none, &mat_csc, x, y, buffer_size, false));
+        return rocsparse_status_success;
+    }
+#endif
 
     // rocsparse_int max_nnz
     buffer_size[0] = 256;

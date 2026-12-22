@@ -33,12 +33,13 @@ rocsparse_status rocsparse::cscsv_diagonal_solve(rocsparse_handle            han
                                                  rocsparse_const_spmat_descr A,
                                                  rocsparse_const_dnvec_descr x,
                                                  rocsparse_dnvec_descr       y,
-                                                 rocsparse_cscsv_info        info)
+                                                 rocsparse_cscsv_info        info,
+                                                 bool                        reproducible)
 {
     ROCSPARSE_ROUTINE_TRACE;
     RETURN_IF_ROCSPARSE_ERROR(rocsparse::cscsv_checkarg_matrix_properties(A));
 #if defined(ROCSPARSE_WITH_SPTRSV_CSC)
-    if(trans == rocsparse_operation_none)
+    if(!reproducible && trans == rocsparse_operation_none)
     {
         const int64_t batch_count = y->batch_count;
 
