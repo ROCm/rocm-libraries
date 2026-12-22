@@ -515,6 +515,7 @@ set(_HIPTENSOR_HOST_TESTS
   contraction_workspace_estimate_test
   contraction_mode_test
   contraction_mode_validation_test
+  contraction_pack_util_test
   elementwise_cpu_test
   elementwise_instance_selection_test
   elementwise_mode_test

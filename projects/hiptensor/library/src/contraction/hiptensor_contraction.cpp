@@ -1382,9 +1382,8 @@ static hiptensorStatus_t checkCkContractionStep(char const*                 apiF
 
 // Checks, when a contraction plan is created (or its workspace estimated) on the CK backend,
 // the limits of the CK contraction kernels, which other backends need not share: the M, N and K
-// modes each step addresses (see checkCkContractionStep), and, for a complex contraction, an
-// additive input laid out like the output, since the complex kernels read it with the output's
-// strides. The create functions have already checked the modes and extents.
+// modes each step addresses (see checkCkContractionStep). The create functions have already
+// checked the modes and extents.
 hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc,
                                        char const*                          apiFuncName)
 {
@@ -1392,15 +1391,6 @@ hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc
     {
         return HIPTENSOR_STATUS_NOT_INITIALIZED;
     }
-
-    bool const isComplex = desc->mDescCompute == HIPTENSOR_COMPUTE_DESC_C32F
-                           || desc->mDescCompute == HIPTENSOR_COMPUTE_DESC_C64F;
-
-    hiptensorTensorDescriptor_t bias       = nullptr;
-    hiptensorTensorDescriptor_t output     = nullptr;
-    std::vector<int32_t> const* modeBias   = nullptr;
-    std::vector<int32_t> const* modeOutput = nullptr;
-    char const*                 layoutMsg  = nullptr;
 
     if(desc->mOperationType == HIPTENSOR_CONTRACTION_TRINARY)
     {
@@ -1412,41 +1402,11 @@ hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc
         {
             return status;
         }
-        if(auto status = checkCkContractionStep(
-               apiFuncName, "step (A * B) * C", modeT, desc->mModeC, desc->mModeE);
-           status != HIPTENSOR_STATUS_SUCCESS)
-        {
-            return status;
-        }
-        bias       = desc->mDescD;
-        modeBias   = &desc->mModeD;
-        output     = desc->mDescE;
-        modeOutput = &desc->mModeE;
-        layoutMsg  = "Complex contraction requires tensor D to have the same layout as tensor E";
-    }
-    else
-    {
-        if(auto status
-           = checkCkContractionStep(apiFuncName, "A * B", desc->mModeA, desc->mModeB, desc->mModeD);
-           status != HIPTENSOR_STATUS_SUCCESS)
-        {
-            return status;
-        }
-        bias       = desc->mDescC;
-        modeBias   = &desc->mModeC;
-        output     = desc->mDescD;
-        modeOutput = &desc->mModeD;
-        layoutMsg  = "Complex contraction requires tensor C to have the same layout as tensor D";
+        return checkCkContractionStep(
+            apiFuncName, "step (A * B) * C", modeT, desc->mModeC, desc->mModeE);
     }
 
-    if(isComplex && bias != nullptr && output != nullptr
-       && !hiptensor::hasSameLayout(
-           *modeBias, bias->mStrides, *modeOutput, output->mLengths, output->mStrides))
-    {
-        hiptensor::Logger::instance()->logError(apiFuncName, layoutMsg);
-        return HIPTENSOR_STATUS_NOT_SUPPORTED;
-    }
-    return HIPTENSOR_STATUS_SUCCESS;
+    return checkCkContractionStep(apiFuncName, "A * B", desc->mModeA, desc->mModeB, desc->mModeD);
 }
 
 // Create the operation descriptor for a trinary contraction.
