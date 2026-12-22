@@ -4,13 +4,13 @@
 version: 2
 
 sphinx:
-   configuration: projects/rocthrust/docs/conf.py
+   configuration: projects/hipccl/hipccl3/rocthrust/docs/conf.py
 
 formats: [htmlzip, pdf, epub]
 
 python:
    install:
-   - requirements: projects/rocthrust/docs/sphinx/requirements.txt
+   - requirements: projects/hipccl/hipccl3/rocthrust/docs/sphinx/requirements.txt
 
 build:
    os: ubuntu-22.04
@@ -18,4 +18,4 @@ build:
       python: "mambaforge-22.9"
 
 conda:
-   environment: projects/rocthrust/docs/environment.yml
+   environment: projects/hipccl/hipccl3/rocthrust/docs/environment.yml

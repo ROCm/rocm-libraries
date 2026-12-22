@@ -42,7 +42,7 @@ hipCUB has the following prerequisites on Microsoft Windows:
 Get the hipCUB source code
 ==========================
 
-The hipCUB source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipcub>`_.
+The hipCUB source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipccl/hipccl3/hipcub>`_.
 Use sparse checkout when cloning the hipCUB project:
 
 .. code-block:: shell
@@ -50,7 +50,7 @@ Use sparse checkout when cloning the hipCUB project:
   git clone --no-checkout --filter=blob:none https://github.com/ROCm/rocm-libraries.git
   cd rocm-libraries
   git sparse-checkout init --cone
-  git sparse-checkout set projects/hipcub
+  git sparse-checkout set projects/hipccl/hipccl3/hipcub
 
 Then use ``git checkout`` to check out the branch you need.
 

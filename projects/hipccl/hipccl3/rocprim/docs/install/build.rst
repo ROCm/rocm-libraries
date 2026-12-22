@@ -38,7 +38,7 @@ The following additional prerequisites are needed on Windows only:
 Get the rocPRIM source code
 ============================
 
-The rocPRIM source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/rocprim>`_.
+The rocPRIM source code is available from the `ROCm libraries GitHub repository <https://github.com/ROCm/rocm-libraries/tree/develop/projects/hipccl/hipccl3/rocprim>`_.
 Use sparse checkout when cloning the rocPRIM project:
 
 .. code-block:: shell
@@ -46,7 +46,7 @@ Use sparse checkout when cloning the rocPRIM project:
   git clone --no-checkout --filter=blob:none https://github.com/ROCm/rocm-libraries.git
   cd rocm-libraries
   git sparse-checkout init --cone
-  git sparse-checkout set projects/rocprim
+  git sparse-checkout set projects/hipccl/hipccl3/rocprim
 
 Then use ``git checkout`` to check out the branch you need.
 
