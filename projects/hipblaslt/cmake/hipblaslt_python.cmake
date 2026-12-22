@@ -49,14 +49,24 @@ function(hipblaslt_resolve_build_rocm_root output)
 endfunction()
 
 # Sets ${output} to the ROCm identity stamped into the tensilelite wheel, or to
-# an empty string for a development build (version +g<commit>). Only TheRock
-# builds pass one: THEROCK_PACKAGE_VERSION, when it is set and is not the
-# local-build placeholder "git" or the HOST_ASAN placeholder "ADHOCBUILD".
+# an empty string for a development build (version +g<commit>).
+#
+# TheRock builds must pass THEROCK_PACKAGE_VERSION: a real version is stamped
+# (+rocm/+devrocm) and checked strictly. Both "git" (local TheRock) and
+# "ADHOCBUILD" (HOST_ASAN) give a development build. A missing value is an
+# error so a lost version cannot produce an unchecked development wheel.
+#
 # Standalone builds never stamp an identity; the ROCm the client is compiled
 # against is recorded on the client instead (tensilelite-client --build-rocm).
 function(hipblaslt_resolve_build_rocm_version output)
     set(_version "")
-    if(HIPBLASLT_ENABLE_THEROCK AND THEROCK_PACKAGE_VERSION)
+    if(HIPBLASLT_ENABLE_THEROCK)
+        if(NOT THEROCK_PACKAGE_VERSION)
+            message(FATAL_ERROR
+                "HIPBLASLT_ENABLE_THEROCK requires THEROCK_PACKAGE_VERSION: TheRock did "
+                "not pass a package version. Pass the build's version, or \"git\" for a "
+                "local development build.")
+        endif()
         if(THEROCK_PACKAGE_VERSION STREQUAL "ADHOCBUILD")
             message(WARNING
                 "THEROCK_PACKAGE_VERSION=ADHOCBUILD is a HOST_ASAN placeholder, "
