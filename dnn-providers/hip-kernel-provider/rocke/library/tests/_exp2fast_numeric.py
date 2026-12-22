@@ -184,7 +184,10 @@ def check_on_equals_off(monkeypatch, scenario, arch):
 def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
     """Knob on and off both meet the repo tolerance on an input that drives
     exponent arguments below -126, and differ by at most one ULP of the output
-    dtype."""
+    dtype, or by no more than the mass the flush drops (``keys * 2^-126 * max|V|``,
+    the documented bound): an output that is itself below 2^-126 is made of terms
+    the knob flushes, so it is compared by that absolute bound, not by ULPs of a
+    subnormal."""
     inputs = make_inputs(scenario)
     # A power of two scale keeps the query exact in the output dtype.
     inputs = dataclasses.replace(inputs, query=inputs.query * np.float32(query_scale))
@@ -198,9 +201,16 @@ def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
     # The neighbouring representable value of the output dtype at most, whatever
     # the size (signed zeros are one value).
     distance = ulp_distance(on, off, scenario.dtype)
-    assert (distance <= 1).all(), (
+    dropped = (
+        max(kv for _, kv in scenario.seq_lens)
+        * 2.0**-126
+        * float(np.abs(inputs.value_pages).max())
+    )
+    within = (distance <= 1) | (np.abs(on.astype(np.float64) - off) <= dropped)
+    assert within.all(), (
         f"{scenario.name}: knob on differs from off by {int(distance.max())} "
-        f"{scenario.dtype} ULPs, max abs {float(np.abs(on - off).max()):.3e}"
+        f"{scenario.dtype} ULPs, max abs {float(np.abs(on - off).max()):.3e}, over the "
+        f"dropped-mass bound {dropped:.3e}"
     )
 
 
