@@ -23,190 +23,83 @@ SOFTWARE.
 */
 
 #include "host_tensor_executors.hpp"
+#include "rpp_cpu_pixelwise.hpp"
+#include "rpp_cpu_pointwise.hpp"
+
+namespace {
+
+// Keeps channel c where keep[c] is set and blacks it out otherwise. One-channel images use keep[0].
+template <typename T>
+struct ChannelDropoutOp {
+    bool keep[3];
+    template <typename V>
+    V operator()(V x) const {
+        return keep[0] ? x : V{};
+    }
+    template <typename V>
+    void operator()(V& r, V& g, V& b) const {
+        r = keep[0] ? r : V{};
+        g = keep[1] ? g : V{};
+        b = keep[2] ? b : V{};
+    }
+};
+
+template <typename T>
+__m256i keep_bytes(__m256i x, bool keep) {
+    return keep ? x : _mm256_set1_epi8(static_cast<char>(rpp::zero_intensity<T>()));
+}
+
+}  // namespace
+
+namespace rpp {
+
+// Kept channels are copied as they are, including floats outside [0, 1].
+template <typename T>
+struct NoClamp<ChannelDropoutOp<T>> : std::true_type {};
+
+// Dropping a channel is exact on raw bytes, so U8 and I8 skip the f32 widening.
+template <typename T>
+struct HostByteOp<ChannelDropoutOp<T>> {
+    static constexpr bool enabled = sizeof(T) == 1;
+    static __m256i apply(const ChannelDropoutOp<T>& op, __m256i x) {
+        return keep_bytes<T>(x, op.keep[0]);
+    }
+};
+template <typename T>
+struct HostBytePixelOp<ChannelDropoutOp<T>> {
+    static constexpr bool enabled = sizeof(T) == 1;
+    static void apply(const ChannelDropoutOp<T>& op, __m256i& r, __m256i& g, __m256i& b) {
+        r = keep_bytes<T>(r, op.keep[0]);
+        g = keep_bytes<T>(g, op.keep[1]);
+        b = keep_bytes<T>(b, op.keep[2]);
+    }
+};
+
+}  // namespace rpp
 
 template <typename T>
 RppStatus channel_dropout_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                       RpptDescPtr dstDescPtr, Rpp8u* dropoutTensor,
                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams layoutParams, rpp::Handle& handle) {
-    RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-    omp_set_dynamic(0);
-    omp_set_num_threads(handle.GetNumThreads());
-#pragma omp parallel for
-    for (int batchCount = 0; batchCount < dstDescPtr->n; batchCount++) {
-        RpptROI roi;
-        RpptROIPtr roiPtrInput = &roiTensorPtrSrc[batchCount];
-        compute_roi_validation_host(roiPtrInput, &roi, &roiDefault, roiType);
-
-        T *srcPtrImage, *dstPtrImage;
-        srcPtrImage = srcPtr + batchCount * srcDescPtr->strides.nStride;
-        dstPtrImage = dstPtr + batchCount * dstDescPtr->strides.nStride;
-
-        Rpp8u* channelMask = dropoutTensor + batchCount * srcDescPtr->c;
-
-        T *srcPtrChannel, *dstPtrChannel;
-        srcPtrChannel = srcPtrImage + (roi.xywhROI.xy.y * srcDescPtr->strides.hStride) +
-                        (roi.xywhROI.xy.x * layoutParams.bufferMultiplier);
-        dstPtrChannel = dstPtrImage;
-
-        // Channel Dropout with fused output-layout toggle (NHWC -> NCHW)
-        if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NHWC) &&
-            (dstDescPtr->layout == RpptLayout::NCHW)) {
-            T *srcPtrRow, *dstPtrRowR, *dstPtrRowG, *dstPtrRowB;
-            srcPtrRow = srcPtrChannel;
-            dstPtrRowR = dstPtrChannel;
-            dstPtrRowG = dstPtrRowR + dstDescPtr->strides.cStride;
-            dstPtrRowB = dstPtrRowG + dstDescPtr->strides.cStride;
-
-            for (int i = 0; i < roi.xywhROI.roiHeight; i++) {
-                T *srcPtrTemp, *dstPtrTempR, *dstPtrTempG, *dstPtrTempB;
-                srcPtrTemp = srcPtrRow;
-                dstPtrTempR = dstPtrRowR;
-                dstPtrTempG = dstPtrRowG;
-                dstPtrTempB = dstPtrRowB;
-
-                for (int j = 0; j < roi.xywhROI.roiWidth; j++) {
-                    if constexpr (std::is_same<T, Rpp8s>::value) {
-                        *dstPtrTempR = channelMask[0] ? srcPtrTemp[0] : -128;
-                        *dstPtrTempG = channelMask[1] ? srcPtrTemp[1] : -128;
-                        *dstPtrTempB = channelMask[2] ? srcPtrTemp[2] : -128;
-                    } else {
-                        *dstPtrTempR = channelMask[0] * srcPtrTemp[0];
-                        *dstPtrTempG = channelMask[1] * srcPtrTemp[1];
-                        *dstPtrTempB = channelMask[2] * srcPtrTemp[2];
-                    }
-
-                    srcPtrTemp += 3;
-                    dstPtrTempR++;
-                    dstPtrTempG++;
-                    dstPtrTempB++;
-                }
-
-                srcPtrRow += srcDescPtr->strides.hStride;
-                dstPtrRowR += dstDescPtr->strides.hStride;
-                dstPtrRowG += dstDescPtr->strides.hStride;
-                dstPtrRowB += dstDescPtr->strides.hStride;
-            }
-        }
-
-        // Channel Dropout with fused output-layout toggle (NCHW -> NHWC)
-        else if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NCHW) &&
-                 (dstDescPtr->layout == RpptLayout::NHWC)) {
-            T *srcPtrRowR, *srcPtrRowG, *srcPtrRowB, *dstPtrRow;
-            srcPtrRowR = srcPtrChannel;
-            srcPtrRowG = srcPtrRowR + srcDescPtr->strides.cStride;
-            srcPtrRowB = srcPtrRowG + srcDescPtr->strides.cStride;
-            dstPtrRow = dstPtrChannel;
-
-            for (int i = 0; i < roi.xywhROI.roiHeight; i++) {
-                T *srcPtrTempR, *srcPtrTempG, *srcPtrTempB, *dstPtrTemp;
-                srcPtrTempR = srcPtrRowR;
-                srcPtrTempG = srcPtrRowG;
-                srcPtrTempB = srcPtrRowB;
-                dstPtrTemp = dstPtrRow;
-
-                for (int j = 0; j < roi.xywhROI.roiWidth; j++) {
-                    if constexpr (std::is_same<T, Rpp8s>::value) {
-                        dstPtrTemp[0] = channelMask[0] ? *srcPtrTempR : -128;
-                        dstPtrTemp[1] = channelMask[1] ? *srcPtrTempG : -128;
-                        dstPtrTemp[2] = channelMask[2] ? *srcPtrTempB : -128;
-                    } else {
-                        dstPtrTemp[0] = channelMask[0] * *srcPtrTempR;
-                        dstPtrTemp[1] = channelMask[1] * *srcPtrTempG;
-                        dstPtrTemp[2] = channelMask[2] * *srcPtrTempB;
-                    }
-
-                    srcPtrTempR++;
-                    srcPtrTempG++;
-                    srcPtrTempB++;
-                    dstPtrTemp += 3;
-                }
-
-                srcPtrRowR += srcDescPtr->strides.hStride;
-                srcPtrRowG += srcDescPtr->strides.hStride;
-                srcPtrRowB += srcDescPtr->strides.hStride;
-                dstPtrRow += dstDescPtr->strides.hStride;
-            }
-        }
-
-        // Channel Dropout with fused output-layout toggle (NHWC -> NHWC)
-        else if ((srcDescPtr->c == 3) && (srcDescPtr->layout == RpptLayout::NHWC) &&
-                 (dstDescPtr->layout == RpptLayout::NHWC)) {
-            T *srcPtrRow, *dstPtrRow;
-            srcPtrRow = srcPtrChannel;
-            dstPtrRow = dstPtrChannel;
-
-            // for better performance Raw C implementation is optimized
-            for (int i = 0; i < roi.xywhROI.roiHeight; i++) {
-                T *srcPtrTemp, *dstPtrTemp;
-                srcPtrTemp = srcPtrRow;
-                dstPtrTemp = dstPtrRow;
-
-                for (int j = 0; j < roi.xywhROI.roiWidth; j++) {
-                    if constexpr (std::is_same<T, Rpp8s>::value) {
-                        dstPtrTemp[0] = channelMask[0] ? srcPtrTemp[0] : -128;
-                        dstPtrTemp[1] = channelMask[1] ? srcPtrTemp[1] : -128;
-                        dstPtrTemp[2] = channelMask[2] ? srcPtrTemp[2] : -128;
-                    } else {
-                        dstPtrTemp[0] = channelMask[0] * srcPtrTemp[0];
-                        dstPtrTemp[1] = channelMask[1] * srcPtrTemp[1];
-                        dstPtrTemp[2] = channelMask[2] * srcPtrTemp[2];
-                    }
-
-                    srcPtrTemp += 3;
-                    dstPtrTemp += 3;
-                }
-
-                srcPtrRow += srcDescPtr->strides.hStride;
-                dstPtrRow += dstDescPtr->strides.hStride;
-            }
-        }
-
-        // Channel Dropout without fused output-layout toggle (NCHW -> NCHW)
-        else {
-            for (int c = 0; c < layoutParams.channelParam; c++) {
-                T *srcPtrRow, *dstPtrRow;
-                srcPtrRow = srcPtrChannel;
-                dstPtrRow = dstPtrChannel;
-
-                for (int i = 0; i < roi.xywhROI.roiHeight; i++) {
-                    T *srcPtrTemp, *dstPtrTemp;
-                    srcPtrTemp = srcPtrRow;
-                    dstPtrTemp = dstPtrRow;
-
-                    for (int j = 0; j < roi.xywhROI.roiWidth; j++) {
-                        if constexpr (std::is_same<T, Rpp8s>::value)
-                            *dstPtrTemp = channelMask[c] ? *srcPtrTemp : -128;
-                        else
-                            *dstPtrTemp = channelMask[c] * *srcPtrTemp;
-
-                        srcPtrTemp++;
-                        dstPtrTemp++;
-                    }
-                    srcPtrRow += srcDescPtr->strides.hStride;
-                    dstPtrRow += dstDescPtr->strides.hStride;
-                }
-                srcPtrChannel += srcDescPtr->strides.cStride;
-                dstPtrChannel += dstDescPtr->strides.cStride;
-            }
-        }
-    }
-
-    return RPP_SUCCESS;
+                                      rpp::Handle& handle) {
+    const Rpp32u channels = srcDescPtr->c;
+    auto makeOp = [&](Rpp32u b) {
+        ChannelDropoutOp<T> op{};
+        for (Rpp32u c = 0; c < channels; c++) op.keep[c] = dropoutTensor[b * channels + c] != 0;
+        return op;
+    };
+    if (channels == 1)
+        return rpp::pointwise_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType,
+                                   handle, makeOp);
+    return rpp::pixelwise_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr, roiTensorPtrSrc, roiType,
+                               handle, makeOp);
 }
 
-template RppStatus channel_dropout_host_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr,
-                                                      Rpp8u*, RpptROIPtr, RpptRoiType,
-                                                      RppLayoutParams, rpp::Handle&);
-
-template RppStatus channel_dropout_host_tensor<Rpp32f>(Rpp32f*, RpptDescPtr, Rpp32f*, RpptDescPtr,
-                                                       Rpp8u*, RpptROIPtr, RpptRoiType,
-                                                       RppLayoutParams, rpp::Handle&);
-
-template RppStatus channel_dropout_host_tensor<Rpp16f>(Rpp16f*, RpptDescPtr, Rpp16f*, RpptDescPtr,
-                                                       Rpp8u*, RpptROIPtr, RpptRoiType,
-                                                       RppLayoutParams, rpp::Handle&);
-
-template RppStatus channel_dropout_host_tensor<Rpp8s>(Rpp8s*, RpptDescPtr, Rpp8s*, RpptDescPtr,
-                                                      Rpp8u*, RpptROIPtr, RpptRoiType,
-                                                      RppLayoutParams, rpp::Handle&);
+template RppStatus channel_dropout_host_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp8u*,
+                                               RpptROIPtr, RpptRoiType, rpp::Handle&);
+template RppStatus channel_dropout_host_tensor(Rpp16f*, RpptDescPtr, Rpp16f*, RpptDescPtr, Rpp8u*,
+                                               RpptROIPtr, RpptRoiType, rpp::Handle&);
+template RppStatus channel_dropout_host_tensor(Rpp32f*, RpptDescPtr, Rpp32f*, RpptDescPtr, Rpp8u*,
+                                               RpptROIPtr, RpptRoiType, rpp::Handle&);
+template RppStatus channel_dropout_host_tensor(Rpp8s*, RpptDescPtr, Rpp8s*, RpptDescPtr, Rpp8u*,
+                                               RpptROIPtr, RpptRoiType, rpp::Handle&);

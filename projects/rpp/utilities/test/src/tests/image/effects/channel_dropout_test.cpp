@@ -73,6 +73,9 @@ void run_channel_dropout(const TestConfig& cfg, const ChannelDropoutParams& op) 
     // equals the input, so a src-seeded dst would let a kernel that wrote nothing pass.
     std::vector<T> input(count), dstInit(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
+    // Kept channels are copied unclamped, so give the float types values in [-1, 2].
+    if (cfg.dtype == DType::F16 || cfg.dtype == DType::F32)
+        for (T& v : input) v = from_double<T>(to_double(v) * 3.0 - 1.0);
     fill_input<T>(dstInit.data(), count, cfg.dtype, /*salt=*/1);
     golden = dstInit;
     channel_dropout_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, cfg.dtype,

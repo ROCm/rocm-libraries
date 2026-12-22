@@ -719,7 +719,7 @@ template <typename T>
 RppStatus channel_dropout_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                       RpptDescPtr dstDescPtr, Rpp8u* dropoutTensor,
                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams layoutParams, rpp::Handle& handle);
+                                      rpp::Handle& handle);
 
 // -------------------- coarse_dropout --------------------
 

@@ -797,9 +797,8 @@ RppStatus rppt_channel_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return channel_dropout_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, dropoutTensor, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return channel_dropout_host_tensor(src, srcDescPtr, dst, dstDescPtr, dropoutTensor,
+                                                   roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_channel_dropout_tensor(

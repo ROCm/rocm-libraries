@@ -63,13 +63,14 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
         rpp_hip_load24_pln3_and_unpack_to_float24_pln3(src + srcIdx, srcNCH.y, &v);
     const auto op = makeOp(id_z);
     constexpr float kOffset = PixelTraits<T>::kOffset;
+    constexpr bool kClamp = !NoClamp<std::decay_t<decltype(op)>>::value;
     for (int k = 0; k < 2; k++) {
         float4 r = v.f8[0].f4[k] + kOffset, g = v.f8[1].f4[k] + kOffset,
                b = v.f8[2].f4[k] + kOffset;
         op(r, g, b);
-        v.f8[0].f4[k] = from_working<T>(r);
-        v.f8[1].f4[k] = from_working<T>(g);
-        v.f8[2].f4[k] = from_working<T>(b);
+        v.f8[0].f4[k] = from_working<T, kClamp>(r);
+        v.f8[1].f4[k] = from_working<T, kClamp>(g);
+        v.f8[2].f4[k] = from_working<T, kClamp>(b);
     }
     if constexpr (DstPkd3)
         rpp_hip_pack_float24_pln3_and_store24_pkd3(dst + dstIdx, &v);
