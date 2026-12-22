@@ -698,8 +698,9 @@ protected:
     /// problem the kernels compute. On NCHW X, W and Y, dense and grouped, at stride 1 and 2
     /// (the view sets the stride to 1), on C * H * W = 147 (only width-1 loads) and on
     /// C * H * W = 50176: Y checked against the reference, and the plan checked to be the view's,
-    /// with the kernel and workspace (no NHWC copies) of the explicit 1x1 graph.
-    void aFullWindowConvRunsAsAOneByOneConv()
+    /// with the kernel (when @p pinKernel) and workspace (no NHWC copies) of the explicit 1x1
+    /// graph.
+    void aFullWindowConvRunsAsAOneByOneConv(bool pinKernel = true)
     {
         struct Case
         {
@@ -737,8 +738,11 @@ protected:
                 recorder.clearLogs();
                 const auto graph = buildGraph(dtype, p, {true, true, true});
                 ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, {disableBenchmarkingKnob()}));
-                EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
-                    << recorder.getRecordedLogsAsString();
+                if(pinKernel)
+                {
+                    EXPECT_EQ(selectedKernel(recorder), pointwiseKernel)
+                        << recorder.getRecordedLogsAsString();
+                }
                 EXPECT_EQ(_workspaceSize, pointwiseWorkspace);
                 ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, dtype, seed++));
             }
