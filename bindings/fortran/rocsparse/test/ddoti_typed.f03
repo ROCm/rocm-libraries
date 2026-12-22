@@ -48,11 +48,11 @@ program rocsparse_ddoti_test_typed
 
     type(c_ptr) :: handle
 
-    write(*,"(a)",advance="no") "-- Running test 'ddoti typed' (Fortran 2003 interfaces) - "
+    write(*,"(a)",advance="no") "-- Running test 'ddoti_typed' (Fortran 2003 interfaces) - "
 
 !   Input data
 
-!   Number of rows
+!   Size of the dense vector y
     M = 9
 
 !   Number of non-zero entries

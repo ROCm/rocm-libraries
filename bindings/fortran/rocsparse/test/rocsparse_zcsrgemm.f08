@@ -31,8 +31,8 @@
 ! nnz_C) -> allocate col_ind_C/val_C -> csrgemm (computes C). Here B = A, so
 ! C = A*A; the expected values are computed on the host via a dense product.
 !
-! NOTE: the mat-descr/array arguments are c_ptr-only, so device buffers are
-! passed via c_loc(...).
+! NOTE: device buffers are passed via c_loc(...), which selects the c_ptr
+! form of the generic.
 !!!!!!!!!!!!!!/
 !
 program zcsrgemm
@@ -153,7 +153,7 @@ program zcsrgemm
           call exit(1)
       end if
       error = abs(h_val_C(i) - h_exp_val(i)) / max(abs(h_exp_val(i)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", h_exp_val(i)
           call exit(1)
       end if

@@ -49,7 +49,7 @@ program rocsparse_ddoti_test
 
 !   Input data
 
-!   Number of rows
+!   Size of the dense vector y
     M = 9
 
 !   Number of non-zero entries

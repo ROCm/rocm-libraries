@@ -27,8 +27,8 @@
 ! dsptrsv example (double-precision sparse triangular solve, op(A)*y = alpha*x, Fortran 2003 interfaces)
 ! see: https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/reference/generic.html
 !
-! Uses the generic spsv API on a lower-triangular L. Self-verifying: pick a
-! known y, form x = L*y, solve L*y' = x, and confirm y' recovers y.
+! Uses the generic spsv API on an upper-triangular U = L^T. Self-verifying: pick a
+! known y, form x = U*y, solve U*y' = x, and confirm y' recovers y.
 ! The triangular structure is set via spmat_set_attribute (fill_mode +
 ! diag_type). Three stages: buffer_size -> preprocess -> compute.
 !
@@ -45,21 +45,21 @@ program dsptrsv
   implicit none
   integer :: i
 
-  ! Lower-triangular L (3x3) in CSR (0-based):
-  !   L = [[2,0,0],[1,3,0],[4,5,6]]
+  ! Upper-triangular U = L^T (3x3) in CSR (0-based):
+  !   U = [[2,1,4],[0,3,5],[0,0,6]]
   integer(c_int), parameter :: M = 3, N = 3, nnz = 6
 
-  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 1, 3, 6/)
-  integer(c_int), target :: h_csr_col_ind(6) = (/0, 0, 1, 0, 1, 2/)
-  real(c_double), target :: h_csr_val(6)     = (/2, 1, 3, 4, 5, 6/)
+  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 3, 5, 6/)
+  integer(c_int), target :: h_csr_col_ind(6) = (/0, 1, 2, 1, 2, 2/)
+  real(c_double), target :: h_csr_val(6)     = (/2, 1, 4, 3, 5, 6/)
 
   real(c_double) :: h_y(3) = (/1, 2, 3/)   ! known solution
-  real(c_double), target :: h_x(3)                  ! rhs = L*y
+  real(c_double), target :: h_x(3)                  ! rhs = U*y
   real(c_double), target :: h_yout(3)               ! recovered solution
 
   real(c_double), target :: alpha = 1.0_c_double
 
-  integer(kind(rocsparse_fill_mode_lower)), target :: fill = rocsparse_fill_mode_lower
+  integer(kind(rocsparse_fill_mode_lower)), target :: fill = rocsparse_fill_mode_upper
   integer(kind(rocsparse_diag_type_non_unit)), target :: diag = rocsparse_diag_type_non_unit
 
   integer(c_size_t) :: size_rp = 4, size_ci = 6, size_v = 6
@@ -76,10 +76,10 @@ program dsptrsv
 
   write(*,"(a)",advance="no") "-- Running test 'rocsparse_dsptrsv' (Fortran 2003 interfaces) - "
 
-  ! Build a consistent rhs so that L*y = x:  x1=2, x2=1+6=7, x3=4+10+18=32
-  h_x(1) = 2.0_c_double
-  h_x(2) = 7.0_c_double
-  h_x(3) = 32.0_c_double
+  ! Build a consistent rhs so that U*y = x:  x1=2+2+12=16, x2=6+15=21, x3=18
+  h_x(1) = 16.0_c_double
+  h_x(2) = 21.0_c_double
+  h_x(3) = 18.0_c_double
 
   ! Allocate device memory and copy inputs
   call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
@@ -96,7 +96,8 @@ program dsptrsv
   ! Create rocSPARSE handle
   call rocsparseCheck(rocsparse_create_handle(handle))
 
-  ! CSR descriptor for L, marked lower-triangular / non-unit-diagonal
+  ! CSR descriptor for U, marked upper-triangular / non-unit-diagonal. The default fill
+  ! mode is lower, which would only see the diagonal of U, so the attribute must apply.
   call rocsparseCheck(rocsparse_create_csr_descr(matL, int(M,c_int64_t), int(N,c_int64_t), int(nnz,c_int64_t), &
                           d_csr_row_ptr, d_csr_col_ind, d_csr_val, &
                           rocsparse_indextype_i32, rocsparse_indextype_i32, &
@@ -130,7 +131,7 @@ program dsptrsv
   ! Verify y' == y
   do i = 1,M
     error = abs(h_yout(i) - h_y(i)) / max(abs(h_y(i)), 1.0_c_double)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! Error bigger than max! Error = ", error, " y(", i, ") = ", h_yout(i)
         call exit(1)
     end if

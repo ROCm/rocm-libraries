@@ -46,8 +46,9 @@
 ! rocsparse_dcheck_matrix_csr_buffer_size); both must report
 ! rocsparse_data_status_success.
 !
-! The "get" routines return their outputs through Fortran scalars, passed
-! directly rather than through c_loc.
+! All of the "get" routines return their scalar outputs through real
+! Fortran scalars, so the variables are passed directly and never wrapped in
+! c_loc.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host
 ! data is moved with hipMemcpy + c_loc.
@@ -72,7 +73,7 @@ program rocsparse_descr_get
 
   integer(c_int64_t) :: g_rows, g_cols, g_nnz
   integer(c_int64_t) :: s_rows, s_cols, s_nnz
-  integer(c_int64_t) :: g_size
+  integer(c_int64_t), target :: g_size
   type(c_ptr) :: g_a, g_b, g_c
   integer(kind(rocsparse_indextype_i32)) :: g_rpt, g_cit, g_it
   integer(kind(rocsparse_index_base_zero)) :: g_base

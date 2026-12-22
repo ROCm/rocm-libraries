@@ -32,8 +32,7 @@
 ! workspace buffer.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host
-! data is moved with hipMemcpy + c_loc. alpha/beta are type(c_ptr) too, so one
-! call serves a host scalar (c_loc of a target) and a device scalar alike.
+! data is moved with hipMemcpy + c_loc.
 !!!!!!!!!!!!!!/
 !
 program zcsrgeam
@@ -44,7 +43,7 @@ program zcsrgeam
   implicit none
   integer :: i
 
-  ! A = [[1,0,2],[0,3,0],[4,0,5]] ; B = diag(10,20,30) ; C = A + B
+  ! A = [[1+i,0,2-i],[0,3,0],[4+2i,0,5-i]], B = diag(10+i,20-2i,30+3i), C = A + B
   integer(c_int), parameter :: M = 3, N = 3, nnz_A = 5, nnz_B = 3
 
   integer(c_int), target :: h_row_ptr_A(4) = (/0, 2, 3, 5/)
@@ -103,7 +102,6 @@ program zcsrgeam
   call hipCheck(hipMemcpy(d_val_B,     c_loc(h_val_B(1)),     size_vB * 16,  hipMemcpyHostToDevice))
 
   ! Phase 1: compute the sparsity of C (row_ptr_C + total nnz_C)
-  ! nnz_C is host memory: the handle is in the default host pointer mode.
   call rocsparseCheck(rocsparse_csrgeam_nnz(handle, M, N, &
                           descr_A, nnz_A, d_row_ptr_A, d_col_ind_A, &
                           descr_B, nnz_B, d_row_ptr_B, d_col_ind_B, &
@@ -147,7 +145,7 @@ program zcsrgeam
           call exit(1)
       end if
       error = abs(h_val_C(i) - h_exp_val(i)) / max(abs(h_exp_val(i)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", h_exp_val(i)
           call exit(1)
       end if

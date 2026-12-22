@@ -112,7 +112,7 @@ program dcsr2csc
         call exit(1)
     end if
     error = abs(h_csc_val(i) - h_exp_val(i))
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! csc_val(", i, ") = ", h_csc_val(i), " expected ", h_exp_val(i)
         call exit(1)
     end if

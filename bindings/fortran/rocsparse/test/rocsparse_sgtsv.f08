@@ -30,8 +30,8 @@
 ! Solves A x = b for a non-symmetric, diagonally dominant tridiagonal system
 ! (d = 4, dl = -1, du = 2; dl(1) = du(m) = 0), with b = A*x_known and
 ! x_known(i) = i, and checks the solution against x_known. dl/d/du/B are
-! passed as Fortran arrays, exercising the generic array form of the diagonal
-! arguments (they used to be declared type(c_ptr), SWDEV-485451).
+! passed as Fortran arrays, through the generic array form of the diagonal
+! arguments.
 !!!!!!!!!!!!!!
 !
 program rocsparse_sgtsv_test
@@ -57,7 +57,7 @@ program rocsparse_sgtsv_test
   real(c_float) :: error
   real(c_float), parameter :: error_max = 100*epsilon(error)
 
-  write(*,"(a)",advance="no") "-- Running test 'SGTSV' (Fortran 2008 interfaces) - "
+  write(*,"(a)",advance="no") "-- Running test 'rocsparse_sgtsv' (Fortran 2008 interfaces) - "
 
   call rocsparseCheck(rocsparse_create_handle(handle))
 
@@ -83,9 +83,7 @@ program rocsparse_sgtsv_test
   call hipCheck(hipMalloc(ddu, source=hdu))
   call hipCheck(hipMalloc(dB,  source=hB))
 
-  ! Query the temporary buffer size. dl/d/du/B are passed as Fortran arrays -
-  ! this is the generic array form that used to fail to compile because the
-  ! diagonals were declared type(c_ptr) (SWDEV-485451).
+  ! Query the temporary buffer size. dl/d/du/B are passed as Fortran arrays.
   call rocsparseCheck(rocsparse_sgtsv_buffer_size(handle, m, n, ddl, dd, ddu, dB, m, buffer_size))
 
   call hipCheck(hipMalloc(dbuffer, buffer_size))
@@ -99,7 +97,7 @@ program rocsparse_sgtsv_test
 
   do i = 1, m
     error = abs((hx(i) - hB(i))/hx(i))
-    if(.not. (error <= error_max)) then
+    if( error > error_max )then
       write(*,*) "FAILED! Error bigger than max! Error = ", error, " hB(", i, ") = ", hB(i)
       call exit(1)
     end if

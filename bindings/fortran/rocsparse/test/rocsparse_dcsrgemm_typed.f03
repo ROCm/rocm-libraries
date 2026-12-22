@@ -29,8 +29,8 @@
 !
 ! Two-phase flow: csrgemm_buffer_size -> csrgemm_nnz (fills row_ptr_C and
 ! nnz_C) -> allocate col_ind_C/val_C -> csrgemm (computes C). Here B = A, so
-! C = A*A, checked against the known product. The optional D term is unused
-! (descr_D / arrays passed as null, beta = 0).
+! C = alpha*A*A (alpha = 2), checked against the known product. The optional D
+! term is unused (descr_D / arrays passed as null, beta = 0).
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count and
 ! passed directly; host data is moved with hipMemcpy + c_loc.
@@ -80,7 +80,7 @@ program dcsrgemm_typed
   real(c_double) :: error
   real(c_double), parameter :: error_max = 10 * epsilon(error_max)
 
-  write(*,"(a)",advance="no") "-- Running test 'rocsparse_dcsrgemm typed' (Fortran 2003 interfaces) - "
+  write(*,"(a)",advance="no") "-- Running test 'rocsparse_dcsrgemm_typed' (Fortran 2003 interfaces) - "
 
   ! Create handle, matrix descriptors and the csrgemm info object
   call rocsparseCheck(rocsparse_create_handle(handle))
@@ -152,7 +152,7 @@ program dcsrgemm_typed
           call exit(1)
       end if
       error = abs(h_val_C(i) - alpha*h_exp_val(i)) / max(abs(alpha*h_exp_val(i)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", alpha*h_exp_val(i)
           call exit(1)
       end if

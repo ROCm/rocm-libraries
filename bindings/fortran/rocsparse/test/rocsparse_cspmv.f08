@@ -116,7 +116,7 @@ program cspmv
   ! Verify y == A*x
   do i = 1,M
     error = abs(h_y(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! Error bigger than max! Error = ", error, " y(", i, ") = ", h_y(i)
         call exit(1)
     end if

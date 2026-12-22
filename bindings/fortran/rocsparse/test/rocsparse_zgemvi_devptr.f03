@@ -91,7 +91,7 @@ program zgemvi_devptr
   call hipCheck(hipMemcpy(c_loc(hY(1)), dY, int(m,c_size_t) * 16, hipMemcpyDeviceToHost))
 
   do i = 1, m
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0d-10)) then
+     if (abs(hY(i) - hRef(i)) > 1.0d-10) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

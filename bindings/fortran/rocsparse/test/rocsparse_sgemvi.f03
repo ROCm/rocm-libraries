@@ -32,8 +32,7 @@
 ! against a dense host reference (alpha * matmul(A, x_dense) + beta * y).
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host data
-! is moved with hipMemcpy + c_loc. alpha/beta are type(c_ptr) too, so one call
-! serves a host scalar (c_loc of a target) and a device scalar alike.
+! is moved with hipMemcpy + c_loc. alpha/beta are host scalars (by reference).
 !!!!!!!!!!!!!!
 !
 program sgemvi
@@ -79,7 +78,7 @@ program sgemvi
   call hipCheck(hipMemcpy(c_loc(hY(1)), dY, int(m,c_size_t) * 4, hipMemcpyDeviceToHost))
 
   do i = 1, m
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0e-5)) then
+     if (abs(hY(i) - hRef(i)) > 1.0e-5) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

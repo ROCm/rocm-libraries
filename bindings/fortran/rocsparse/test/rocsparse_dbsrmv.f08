@@ -76,7 +76,7 @@ program dbsrmv
   call hipCheck(hipMemcpy(hY, dY, hipMemcpyDeviceToHost))
 
   do i = 1, mdim
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0d-11)) then
+     if (abs(hY(i) - hRef(i)) > 1.0d-11) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

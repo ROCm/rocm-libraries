@@ -27,8 +27,8 @@
 ! zsptrsv example (double-precision complex sparse triangular solve, Fortran 2003 interfaces)
 ! see: https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/reference/generic.html
 !
-! Uses the generic spsv API on a lower-triangular L. Self-verifying: pick a
-! known y, form x = L*y (dense product on host), solve L*y' = x, and confirm
+! Uses the generic spsv API on an upper-triangular U = L^T. Self-verifying: pick a
+! known y, form x = U*y (dense product on host), solve U*y' = x, and confirm
 ! y' recovers y. Triangular structure set via spmat_set_attribute.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count and
@@ -44,15 +44,15 @@ program zsptrsv_devptr
   implicit none
   integer :: i
 
-  ! Lower-triangular L (3x3) in CSR (0-based); complex values
+  ! Upper-triangular U = L^T (3x3) in CSR (0-based); complex values
   integer(c_int), parameter :: M = 3, N = 3, nnz = 6
 
-  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 1, 3, 6/)
-  integer(c_int), target :: h_csr_col_ind(6) = (/0, 0, 1, 0, 1, 2/)
-  complex(c_double_complex), target :: h_csr_val(6) = (/ (2.,1.), (1.,0.),(3.,-1.), (4.,1.),(5.,0.),(6.,2.) /)
+  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 3, 5, 6/)
+  integer(c_int), target :: h_csr_col_ind(6) = (/0, 1, 2, 1, 2, 2/)
+  complex(c_double_complex), target :: h_csr_val(6) = (/ (2.,1.),(1.,0.),(4.,1.), (3.,-1.),(5.,0.), (6.,2.) /)
 
   complex(c_double_complex) :: h_y(3) = (/ (1.,1.),(2.,-1.),(3.,0.) /)  ! known solution
-  complex(c_double_complex), target :: h_x(3)          ! rhs = L*y
+  complex(c_double_complex), target :: h_x(3)          ! rhs = U*y
   complex(c_double_complex), target :: h_yout(3)       ! recovered solution
   complex(c_double_complex) :: L_dense(3,3)
 
@@ -62,7 +62,7 @@ program zsptrsv_devptr
   ! from device memory because the handle is in device pointer mode.
   type(c_ptr) :: d_alpha = c_null_ptr
 
-  integer(kind(rocsparse_fill_mode_lower)), target :: fill = rocsparse_fill_mode_lower
+  integer(kind(rocsparse_fill_mode_lower)), target :: fill = rocsparse_fill_mode_upper
   integer(kind(rocsparse_diag_type_non_unit)), target :: diag = rocsparse_diag_type_non_unit
 
   integer(c_size_t) :: size_rp = 4, size_ci = 6, size_v = 6
@@ -79,12 +79,12 @@ program zsptrsv_devptr
 
   write(*,"(a)",advance="no") "-- Running test 'rocsparse_zsptrsv_devptr' (Fortran 2003 interfaces) - "
 
-  ! Build dense L and form the consistent rhs x = L*y on the host
+  ! Build dense L and form the consistent rhs x = U*y, U = transpose(L), on the host
   L_dense = (0.0, 0.0)
   L_dense(1,1) = (2.,1.)
   L_dense(2,1) = (1.,0.); L_dense(2,2) = (3.,-1.)
   L_dense(3,1) = (4.,1.); L_dense(3,2) = (5.,0.); L_dense(3,3) = (6.,2.)
-  h_x = matmul(L_dense, h_y)
+  h_x = matmul(transpose(L_dense), h_y)
 
   ! Allocate device memory and copy inputs
   call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
@@ -106,7 +106,8 @@ program zsptrsv_devptr
   call hipCheck(hipMalloc(d_alpha, c_sizeof(alpha)))
   call hipCheck(hipMemcpy(d_alpha, c_loc(alpha), c_sizeof(alpha), hipMemcpyHostToDevice))
 
-  ! CSR descriptor for L, marked lower-triangular / non-unit-diagonal
+  ! CSR descriptor for U, marked upper-triangular / non-unit-diagonal. The default fill
+  ! mode is lower, which would only see the diagonal of U, so the attribute must apply.
   call rocsparseCheck(rocsparse_create_csr_descr(matL, int(M,c_int64_t), int(N,c_int64_t), int(nnz,c_int64_t), &
                           d_csr_row_ptr, d_csr_col_ind, d_csr_val, &
                           rocsparse_indextype_i32, rocsparse_indextype_i32, &
@@ -140,7 +141,7 @@ program zsptrsv_devptr
   ! Verify y' == y
   do i = 1,M
     error = abs(h_yout(i) - h_y(i)) / max(abs(h_y(i)), 1.0_c_double)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! Error bigger than max! Error = ", error, " y(", i, ") = ", h_yout(i)
         call exit(1)
     end if

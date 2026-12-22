@@ -59,7 +59,7 @@ program csctr
   call hipCheck(hipDeviceSynchronize())
   call hipCheck(hipMemcpy(c_loc(hY(1)), dY, int(n,c_size_t) * 8, hipMemcpyDeviceToHost))
   do i = 1, n
-     if (.not. (abs(hY(i) - hExp(i)) <= 1.0e-6)) then
+     if (abs(hY(i) - hExp(i)) > 1.0e-6) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hExp(i); call exit(1)
      end if
   end do

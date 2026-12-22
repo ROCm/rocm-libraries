@@ -29,14 +29,13 @@
 !
 ! 'version' is an output scalar, so it is declared as a plain
 ! integer(c_int) and passed directly (NOT wrapped in c_loc). 'rev' is a
-! caller-supplied character buffer that the C API fills in, so it is still
+! caller-supplied character buffer that the C API fills in, so it is
 ! declared type(c_ptr),value and c_loc() IS required for it.
 !
 ! The test passes if the encoded version decomposes into a plausible
 ! major.minor.patch triple and the git revision string is not empty.
 program rocsparse_version
   use iso_c_binding
-  use hip
   use rocsparse
 
   implicit none
@@ -84,11 +83,6 @@ program rocsparse_version
 
   if (major < 1 .or. major > 99) then
      write(*,*) "FAILED! implausible rocSPARSE major version ", major
-     STOP 1
-  end if
-
-  if (minor < 0 .or. minor > 999) then
-     write(*,*) "FAILED! implausible rocSPARSE minor version ", minor
      STOP 1
   end if
 

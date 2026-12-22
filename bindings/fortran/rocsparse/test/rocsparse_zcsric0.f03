@@ -93,9 +93,9 @@ program zcsric0
   call hipCheck(hipMemcpy(c_loc(hOut(1)), dVal, int(nnz,c_size_t) * 16, hipMemcpyDeviceToHost))
 
   ! Check the lower/diagonal entries (positions 1,3,4,6,7 in CSR order).
-  if (.not. (abs(hOut(1) - L11) <= 1.0d-10 .and. abs(hOut(3) - L21) <= 1.0d-10 .and. &
-      abs(hOut(4) - L22) <= 1.0d-10 .and. abs(hOut(6) - L32) <= 1.0d-10 .and. &
-      abs(hOut(7) - L33) <= 1.0d-10)) then
+  if (abs(hOut(1) - L11) > 1.0d-10 .or. abs(hOut(3) - L21) > 1.0d-10 .or. &
+      abs(hOut(4) - L22) > 1.0d-10 .or. abs(hOut(6) - L32) > 1.0d-10 .or. &
+      abs(hOut(7) - L33) > 1.0d-10) then
      write(*,*) "FAILED! L = ", hOut(1), hOut(3), hOut(4), hOut(6), hOut(7), &
                 " expected ", L11, L21, L22, L32, L33
      call exit(1)

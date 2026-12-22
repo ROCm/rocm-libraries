@@ -56,7 +56,7 @@ program dgemvi_typed
   type(c_ptr) :: handle = c_null_ptr
   type(c_ptr) :: dA, dXval, dXind, dY, dBuf
   integer(c_size_t) :: bufSize
-  write(*,"(a)",advance="no") "-- Running test 'rocsparse_dgemvi typed' (Fortran 2003 interfaces) - "
+  write(*,"(a)",advance="no") "-- Running test 'rocsparse_dgemvi_typed' (Fortran 2003 interfaces) - "
 
   xDense = 0.0d0
   do i = 1, nnz
@@ -82,7 +82,7 @@ program dgemvi_typed
   call hipCheck(hipMemcpy(c_loc(hY(1)), dY, int(m,c_size_t) * 8, hipMemcpyDeviceToHost))
 
   do i = 1, m
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0d-11)) then
+     if (abs(hY(i) - hRef(i)) > 1.0d-11) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

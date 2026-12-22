@@ -96,6 +96,18 @@ endfunction()
 set(ROCSPARSE_FORTRAN_TESTS
     ddoti
     ddoti_typed
+    rocsparse_algo_descr_create_destroy
+    rocsparse_aux_test
+    rocsparse_blocked_accessors_test
+    rocsparse_bsr_conversion_variants
+    rocsparse_bsrgeam_variants
+    rocsparse_bsrgemm_variants
+    rocsparse_bsric0_variants
+    rocsparse_bsrilu0_variants
+    rocsparse_bsrpad_value_variants
+    rocsparse_bsrsm_variants
+    rocsparse_bsrsv_variants
+    rocsparse_bsrxmv_variants
     rocsparse_cbsrmv
     rocsparse_cbsrmv_devptr
     rocsparse_ccsr2csc
@@ -110,7 +122,11 @@ set(ROCSPARSE_FORTRAN_TESTS
     rocsparse_cgemvi
     rocsparse_cgemvi_devptr
     rocsparse_cgthr
+    rocsparse_check_matrix_block_variants
+    rocsparse_check_matrix_variants
+    rocsparse_compress_variants
     rocsparse_coo2csr
+    rocsparse_coo_ell_hyb_mv_variants
     rocsparse_csctr
     rocsparse_csddmm
     rocsparse_csddmm_devptr
@@ -123,6 +139,15 @@ set(ROCSPARSE_FORTRAN_TESTS
     rocsparse_csptrsv
     rocsparse_csptrsv_devptr
     rocsparse_csr2coo
+    rocsparse_csrcolor_variants
+    rocsparse_csrgemm_stages_variants
+    rocsparse_csric0_csrilu0_aux_test
+    rocsparse_csrilu0_boost_variants
+    rocsparse_csritilu0_variants
+    rocsparse_csritsv_variants
+    rocsparse_csrmv_variants
+    rocsparse_csrsm_variants
+    rocsparse_csrsv_variants
     rocsparse_dbsrmv
     rocsparse_dbsrmv_devptr
     rocsparse_dcsr2csc
@@ -133,6 +158,11 @@ set(ROCSPARSE_FORTRAN_TESTS
     rocsparse_dcsrgemm_typed
     rocsparse_dcsric0
     rocsparse_dcsrilu0
+    rocsparse_dcsrilu0_numeric_boost_opt
+    rocsparse_ddense_to_sparse_buffer_size_opt
+    rocsparse_debug_toggles
+    rocsparse_dense_accessors_test
+    rocsparse_dense_conversion_variants
     rocsparse_descr_get
     rocsparse_dgebsrmv
     rocsparse_dgebsrmv_devptr
@@ -140,19 +170,31 @@ set(ROCSPARSE_FORTRAN_TESTS
     rocsparse_dgemvi_devptr
     rocsparse_dgemvi_typed
     rocsparse_dgthr
+    rocsparse_dnmat_copy_transpose
     rocsparse_dsctr
     rocsparse_dsddmm
     rocsparse_dsddmm_devptr
     rocsparse_dspmm
     rocsparse_dspmm_devptr
     rocsparse_dspmv
+    rocsparse_dspmv_buffer_size_opt
     rocsparse_dspmv_devptr
     rocsparse_dsptrsm
     rocsparse_dsptrsm_devptr
     rocsparse_dsptrsv
     rocsparse_dsptrsv_devptr
+    rocsparse_ell_hyb_conversion_variants
+    rocsparse_gebsr_conversion_variants
+    rocsparse_generic_conversion_test
+    rocsparse_generic_level1_test
+    rocsparse_gpsv_variants
+    rocsparse_gtsv_batch_variants
+    rocsparse_gtsv_variants
     rocsparse_handle_create
+    rocsparse_level1_variants
+    rocsparse_mm_variants
     rocsparse_pointer_mode
+    rocsparse_prune_variants
     rocsparse_sbsrmv
     rocsparse_sbsrmv_devptr
     rocsparse_scsr2csc
@@ -167,7 +209,17 @@ set(ROCSPARSE_FORTRAN_TESTS
     rocsparse_sgemvi
     rocsparse_sgemvi_devptr
     rocsparse_sgthr
+    rocsparse_sort_test
+    rocsparse_spgeam_test
+    rocsparse_spgemm_test
+    rocsparse_spic0_spilu0_test
     rocsparse_spildlt0
+    rocsparse_spitsv_test
+    rocsparse_spmat_accessors_test
+    rocsparse_spmat_create_destroy
+    rocsparse_spmv_set_extra_test
+    rocsparse_spsort
+    rocsparse_sptrsv_sptrsm_stage_test
     rocsparse_ssctr
     rocsparse_ssddmm
     rocsparse_ssddmm_devptr
@@ -179,6 +231,8 @@ set(ROCSPARSE_FORTRAN_TESTS
     rocsparse_ssptrsm_devptr
     rocsparse_ssptrsv
     rocsparse_ssptrsv_devptr
+    rocsparse_status_stream
+    rocsparse_v2_spmv_test
     rocsparse_version
     rocsparse_zbsrmv
     rocsparse_zbsrmv_devptr
@@ -228,11 +282,13 @@ set(ROCSPARSE_FORTRAN_F2008_TESTS
     rocsparse_csr2coo
     rocsparse_dbsrmv
     rocsparse_dcsr2csc
+    rocsparse_dcsrcolor_reordering_devptr
     rocsparse_dcsrgeam
     rocsparse_dcsrgemm
     rocsparse_dcsric0
     rocsparse_dcsrilu0
     rocsparse_descr_get
+    rocsparse_dgebsr2gebsc_buffer_size_host
     rocsparse_dgebsrmv
     rocsparse_dgemvi
     rocsparse_dgthr
@@ -254,6 +310,7 @@ set(ROCSPARSE_FORTRAN_F2008_TESTS
     rocsparse_sgthr
     rocsparse_sgtsv
     rocsparse_spildlt0
+    rocsparse_spmat_get_size_getter
     rocsparse_ssctr
     rocsparse_ssddmm
     rocsparse_sspmm

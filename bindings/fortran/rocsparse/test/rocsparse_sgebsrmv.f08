@@ -27,12 +27,14 @@
 ! rocsparse sgebsrmv example (general block-sparse matrix-vector multiply, single)
 ! see: https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/
 !
-! Computes y = alpha * A * x + beta * y for a BSR matrix A. Here A is
-! block-diagonal with mb=nb=2 blocks of block_dim=2 (a 4x4 dense equivalent):
-!   A = [ B1  0  ]   B1 = [1 2]   B2 = [5 6]
-!       [ 0   B2 ]        [3 4]        [7 8]
-! Blocks are stored row-major (rocsparse_direction_row). The result is checked
-! against the dense reference y = A_dense * x.
+! Computes y = alpha * A * x + beta * y for a general BSR matrix A with
+! rectangular 2x3 blocks (row_block_dim=2 /= col_block_dim=3), so swapping the
+! two block dimensions cannot go unnoticed. mb=2 block rows, nb=2 block columns,
+! nnzb=3 blocks with the block pattern (a 4x6 dense equivalent)
+!   A = [ B1  B2 ]
+!       [ 0   B3 ]
+! Blocks are stored row-major (rocsparse_direction_row); hVal(i) = i, x(i) = i.
+! The result is checked against the dense reference y = A_dense * x.
 !!!!!!!!!!!!!!
 !
 program sgebsrmv
@@ -40,26 +42,41 @@ program sgebsrmv
   use hip
   use rocsparse
   implicit none
-  integer :: i
-  integer(c_int), parameter :: mb = 2, nb = 2, nnzb = 2, block_dim = 2
-  integer(c_int), parameter :: mdim = mb * block_dim
-  real(c_float) :: hVal(8) = (/1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0/)
-  integer(c_int) :: hRowPtr(3) = (/0, 1, 2/)
-  integer(c_int) :: hColInd(2) = (/0, 1/)
-  real(c_float) :: hX(4) = (/1.0, 2.0, 3.0, 4.0/)
-  real(c_float) :: hY(4) = (/0.0, 0.0, 0.0, 0.0/)
-  real(c_float) :: hRef(4)
-  real(c_float), target :: alpha = 1.0, beta = 0.0
+  integer :: i, ib, k, r, jc
+  integer(c_int), parameter :: mb = 2, nb = 2, nnzb = 3, rbd = 2, cbd = 3
+  integer(c_int), parameter :: mdim = mb * rbd, ndim = nb * cbd   ! 4 x 6
+  integer(c_int), parameter :: nval = nnzb * rbd * cbd           ! 18
+  integer(c_int) :: hRowPtr(mb+1) = (/0, 2, 3/)
+  integer(c_int) :: hColInd(nnzb) = (/0, 1, 1/)
+  real(c_float) :: hVal(nval), hX(ndim), hY(mdim)
+  real(c_float) :: hRef(mdim), hA(mdim, ndim)
+  real(c_float), target :: alpha = 1.0_c_float, beta = 0.0_c_float
   type(c_ptr) :: handle = c_null_ptr
   type(c_ptr) :: descr = c_null_ptr
   real(c_float), pointer :: dVal(:), dX(:), dY(:)
   integer(c_int), pointer :: dRowPtr(:), dColInd(:)
   write(*,"(a)",advance="no") "-- Running test 'rocsparse_sgebsrmv' (Fortran 2008 interfaces) - "
 
-  hRef(1) = 1.0*hX(1) + 2.0*hX(2)
-  hRef(2) = 3.0*hX(1) + 4.0*hX(2)
-  hRef(3) = 5.0*hX(3) + 6.0*hX(4)
-  hRef(4) = 7.0*hX(3) + 8.0*hX(4)
+  do i = 1, nval
+     hVal(i) = real(i, c_float)
+  end do
+  do i = 1, ndim
+     hX(i) = real(i, c_float)
+  end do
+  hY = 0.0_c_float
+
+  ! Dense reference: expand the rbd x cbd blocks (row-major inside a block), then y = A * x.
+  hA = 0.0_c_float
+  do ib = 1, mb
+     do k = hRowPtr(ib) + 1, hRowPtr(ib+1)
+        do r = 1, rbd
+           do jc = 1, cbd
+              hA((ib-1)*rbd + r, hColInd(k)*cbd + jc) = hVal((k-1)*rbd*cbd + (r-1)*cbd + jc)
+           end do
+        end do
+     end do
+  end do
+  hRef = alpha * matmul(hA, hX) + beta * hY
 
   call hipCheck(hipMalloc(dVal,    source=hVal))
   call hipCheck(hipMalloc(dRowPtr, source=hRowPtr))
@@ -70,12 +87,12 @@ program sgebsrmv
   call rocsparseCheck(rocsparse_create_handle(handle))
   call rocsparseCheck(rocsparse_create_mat_descr(descr))
   call rocsparseCheck(rocsparse_sgebsrmv(handle, rocsparse_direction_row, rocsparse_operation_none, &
-       mb, nb, nnzb, alpha, descr, dVal, dRowPtr, dColInd, block_dim, block_dim, dX, beta, dY))
+       mb, nb, nnzb, alpha, descr, dVal, dRowPtr, dColInd, rbd, cbd, dX, beta, dY))
   call hipCheck(hipDeviceSynchronize())
   call hipCheck(hipMemcpy(hY, dY, hipMemcpyDeviceToHost))
 
   do i = 1, mdim
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0e-5)) then
+     if (abs(hY(i) - hRef(i)) > 1.0e-4 * max(abs(hRef(i)), 1.0)) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

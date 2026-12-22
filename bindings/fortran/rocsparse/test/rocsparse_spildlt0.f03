@@ -31,8 +31,11 @@
 ! descriptor, set inputs (algorithm, compute datatype, analysis policy), then run
 ! the analysis and compute stages (each with its own workspace queried by
 ! spildlt0_buffer_size). The matrix to factorize (A) is also passed as the
-! preconditioner (P), as required. Success is verified by the post-compute
-! singularity output being rocsparse_singularity_none.
+! preconditioner (P), as required. The post-compute singularity output must be
+! rocsparse_singularity_none, and the values of P (= A), which are overwritten
+! with L + D - I (strict lower part = unit lower L, diagonal = D), are checked
+! against the exact LDL^T factors: the matrix is tridiagonal, so there is no
+! fill-in and ILDLT(0) is exact (D = 4, 7, 55/7, 192/55; L = 1/2, 1/7, 14/55).
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host data
 ! is moved with hipMemcpy + c_loc.
@@ -55,10 +58,19 @@ program spildlt0
   integer(kind(rocsparse_datatype_f64_r)), target :: cdt = rocsparse_datatype_f64_r
   integer(kind(rocsparse_singularity_none)), target :: sing
   integer(c_size_t) :: bufSize
-  ! The trailing p_error argument is optional and omitted throughout: an absent
-  ! optional argument reaches C as NULL, which asks for no error descriptor.
-
+  real(c_double), target :: h_out(7)
+  real(c_double) :: h_exp(7), l
+  integer :: i
   write(*,"(a)",advance="no") "-- Running test 'rocsparse_spildlt0' (Fortran 2003 interfaces) - "
+
+  ! Host reference: LDL^T of the tridiagonal SPD A, stored as L + D - I in CSR
+  ! order (row i holds L(i,i-1) at position 2i-2 and D(i) at position 2i-1).
+  h_exp(1) = h_val(1)
+  do i = 2, m
+     l = h_val(2*i-2) / h_exp(2*i-3)
+     h_exp(2*i-2) = l
+     h_exp(2*i-1) = h_val(2*i-1) - l * l * h_exp(2*i-3)
+  end do
 
   call hipCheck(hipMalloc(d_row_ptr, int(m+1,c_size_t) * 4))
   call hipCheck(hipMalloc(d_col_ind, int(nnz,c_size_t) * 4))
@@ -71,40 +83,47 @@ program spildlt0
   call rocsparseCheck(rocsparse_create_csr_descr(matA, int(m,c_int64_t), int(m,c_int64_t), int(nnz,c_int64_t), &
        d_row_ptr, d_col_ind, d_val, &
        rocsparse_indextype_i32, rocsparse_indextype_i32, rocsparse_index_base_zero, rocsparse_datatype_f64_r))
-  call rocsparseCheck(rocsparse_spildlt0_descr_create(handle, descr))
+  call rocsparseCheck(rocsparse_spildlt0_descr_create(handle, descr, c_null_ptr))
 
   call rocsparseCheck(rocsparse_spildlt0_set_input(handle, descr, rocsparse_spildlt0_input_alg, &
-       c_loc(alg), int(c_sizeof(alg),c_size_t)))
+       c_loc(alg), int(c_sizeof(alg),c_size_t), c_null_ptr))
   call rocsparseCheck(rocsparse_spildlt0_set_input(handle, descr, rocsparse_spildlt0_input_compute_datatype, &
-       c_loc(cdt), int(c_sizeof(cdt),c_size_t)))
+       c_loc(cdt), int(c_sizeof(cdt),c_size_t), c_null_ptr))
   call rocsparseCheck(rocsparse_spildlt0_set_input(handle, descr, rocsparse_spildlt0_input_analysis_policy, &
-       c_loc(apol), int(c_sizeof(apol),c_size_t)))
+       c_loc(apol), int(c_sizeof(apol),c_size_t), c_null_ptr))
 
   call rocsparseCheck(rocsparse_spildlt0_buffer_size(handle, descr, matA, matA, &
-       rocsparse_spildlt0_stage_analysis, bufSize))
+       rocsparse_spildlt0_stage_analysis, bufSize, c_null_ptr))
   call hipCheck(hipMalloc(dBuf, max(bufSize, 1_c_size_t)))
   call rocsparseCheck(rocsparse_spildlt0(handle, descr, matA, matA, &
-       rocsparse_spildlt0_stage_analysis, bufSize, dBuf))
+       rocsparse_spildlt0_stage_analysis, bufSize, dBuf, c_null_ptr))
   call hipCheck(hipFree(dBuf))
 
   call rocsparseCheck(rocsparse_spildlt0_buffer_size(handle, descr, matA, matA, &
-       rocsparse_spildlt0_stage_compute, bufSize))
+       rocsparse_spildlt0_stage_compute, bufSize, c_null_ptr))
   call hipCheck(hipMalloc(dBuf, max(bufSize, 1_c_size_t)))
   call rocsparseCheck(rocsparse_spildlt0(handle, descr, matA, matA, &
-       rocsparse_spildlt0_stage_compute, bufSize, dBuf))
+       rocsparse_spildlt0_stage_compute, bufSize, dBuf, c_null_ptr))
   call hipCheck(hipDeviceSynchronize())
 
   call rocsparseCheck(rocsparse_set_pointer_mode(handle, rocsparse_pointer_mode_host))
-  ! Not a singularity value, so a getter that writes nothing fails the check.
-  sing = -1
+  sing = -1   ! sentinel: must be overwritten with rocsparse_singularity_none
   call rocsparseCheck(rocsparse_spildlt0_get_output(handle, descr, rocsparse_spildlt0_output_singularity, &
-       c_loc(sing), int(c_sizeof(sing),c_size_t)))
+       c_loc(sing), int(c_sizeof(sing),c_size_t), c_null_ptr))
 
   if (sing /= rocsparse_singularity_none) then
      write(*,*) "FAILED! singularity = ", sing, " (expected none=0)"; call exit(1)
   end if
 
-  call rocsparseCheck(rocsparse_spildlt0_descr_destroy(handle, descr))
+  ! The factor overwrote the values of A: compare L + D - I with the host reference.
+  call hipCheck(hipMemcpy(c_loc(h_out(1)), d_val, int(nnz,c_size_t) * 8, hipMemcpyDeviceToHost))
+  do i = 1, nnz
+     if (abs(h_out(i) - h_exp(i)) > 1.0d-12 * max(abs(h_exp(i)), 1.0d0)) then
+        write(*,*) "FAILED! val(", i, ") = ", h_out(i), " expected ", h_exp(i); call exit(1)
+     end if
+  end do
+
+  call rocsparseCheck(rocsparse_spildlt0_descr_destroy(handle, descr, c_null_ptr))
   call rocsparseCheck(rocsparse_destroy_spmat_descr(matA))
   call rocsparseCheck(rocsparse_destroy_handle(handle))
   call hipCheck(hipFree(d_row_ptr)); call hipCheck(hipFree(d_col_ind)); call hipCheck(hipFree(d_val))

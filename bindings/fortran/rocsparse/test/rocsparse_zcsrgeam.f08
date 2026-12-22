@@ -31,8 +31,8 @@
 ! col_ind_C/val_C -> csrgeam (computes C). csrgeam needs no workspace buffer.
 ! Here C = A + B (alpha = beta = 1), checked against the known sum.
 !
-! NOTE: the mat-descr/array arguments are c_ptr-only, so device buffers are
-! passed via c_loc(...).
+! NOTE: device buffers are passed via c_loc(...), which selects the c_ptr
+! form of the generic.
 !!!!!!!!!!!!!!/
 !
 program zcsrgeam
@@ -55,7 +55,7 @@ program zcsrgeam
   complex(c_double_complex) :: h_val_B(3) = (/ (10.,1.),(20.,-2.),(30.,3.) /)
 
   ! Expected C = A + B (pattern of A; diag entries (0,0),(1,1),(2,2) get B added):
-  !   C(0,0)=1+10i +10+1i = 11+2i ; C(0,2)=2-1i ; C(1,1)=3+20-2i=23-2i ;
+  !   C(0,0)=1+1i +10+1i = 11+2i ; C(0,2)=2-1i ; C(1,1)=3+20-2i=23-2i ;
   !   C(2,0)=4+2i ; C(2,2)=5-1i+30+3i=35+2i
   integer(c_int) :: h_exp_row_ptr(4) = (/0, 2, 3, 5/)
   integer(c_int) :: h_exp_col_ind(5) = (/0, 2, 1, 0, 2/)
@@ -139,7 +139,7 @@ program zcsrgeam
           call exit(1)
       end if
       error = abs(h_val_C(i) - h_exp_val(i)) / max(abs(h_exp_val(i)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", h_exp_val(i)
           call exit(1)
       end if

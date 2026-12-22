@@ -46,7 +46,7 @@
 ! rocsparse_dcheck_matrix_csr_buffer_size); both must report
 ! rocsparse_data_status_success.
 !
-! All of the "get" routines now return their scalar outputs through real
+! All of the "get" routines return their scalar outputs through real
 ! Fortran scalars, so the variables are passed directly and never wrapped in
 ! c_loc.
 !

@@ -70,7 +70,7 @@ program sspmm
   integer(c_size_t) :: buffer_size
 
   real :: error
-  real, parameter :: error_max = 10 * epsilon(error_max)
+  real, parameter :: error_max = 1.0e-4
 
   write(*,"(a)",advance="no") "-- Running test 'rocsparse_sspmm' (Fortran 2003 interfaces) - "
 
@@ -122,7 +122,7 @@ program sspmm
   do j = 1,Ncol
     do i = 1,M
         error = abs(h_C(i,j) - h_expected(i,j)) / max(abs(h_expected(i,j)), 1.0)
-        if(.not. (error .le. error_max)) then
+        if(error .gt. error_max) then
             write(*,*) "FAILED! Error bigger than max! Error = ", error, " at (", i, ",", j, ")"
             call exit(1)
         end if

@@ -29,14 +29,13 @@
 !
 ! Computes y = alpha * A * x + beta * y for a BSR matrix A. Here A is
 ! block-diagonal with mb=nb=2 blocks of block_dim=2 (a 4x4 dense equivalent):
-!   A = [ B1  0  ]   B1 = [1 2]   B2 = [5 6]
-!       [ 0   B2 ]        [3 4]        [7 8]
+!   A = [ B1  0  ]   B1 = [1+i     2-i ]   B2 = [5+2i  6-0.5i]
+!       [ 0   B2 ]        [3+0.5i  4-2i]        [7+i   8-3i  ]
 ! Blocks are stored row-major (rocsparse_direction_row). The result is checked
 ! against the dense reference y = A_dense * x.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host data
-! is moved with hipMemcpy + c_loc. alpha/beta are type(c_ptr) too, so one call
-! serves a host scalar (c_loc of a target) and a device scalar alike.
+! is moved with hipMemcpy + c_loc. alpha/beta are host scalars (by reference).
 !!!!!!!!!!!!!!
 !
 program cbsrmv
@@ -90,13 +89,12 @@ program cbsrmv
   call rocsparseCheck(rocsparse_create_mat_descr(descr))
   call rocsparseCheck(rocsparse_create_mat_info(info))
   call rocsparseCheck(rocsparse_cbsrmv(handle, rocsparse_direction_row, rocsparse_operation_none, &
-       mb, nb, nnzb, c_loc(alpha), descr, dVal, dRowPtr, dColInd, block_dim, info, dX, &
-       c_loc(beta), dY))
+       mb, nb, nnzb, c_loc(alpha), descr, dVal, dRowPtr, dColInd, block_dim, info, dX, c_loc(beta), dY))
   call hipCheck(hipDeviceSynchronize())
   call hipCheck(hipMemcpy(c_loc(hY(1)), dY, int(mdim,c_size_t) * 8, hipMemcpyDeviceToHost))
 
   do i = 1, mdim
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0e-4)) then
+     if (abs(hY(i) - hRef(i)) > 1.0e-4) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

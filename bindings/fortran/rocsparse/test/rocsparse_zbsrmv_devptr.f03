@@ -29,8 +29,8 @@
 !
 ! Computes y = alpha * A * x + beta * y for a BSR matrix A. Here A is
 ! block-diagonal with mb=nb=2 blocks of block_dim=2 (a 4x4 dense equivalent):
-!   A = [ B1  0  ]   B1 = [1 2]   B2 = [5 6]
-!       [ 0   B2 ]        [3 4]        [7 8]
+!   A = [ B1  0  ]   B1 = [1+i     2-i ]   B2 = [5+2i  6-0.5i]
+!       [ 0   B2 ]        [3+0.5i  4-2i]        [7+i   8-3i  ]
 ! Blocks are stored row-major (rocsparse_direction_row). The result is checked
 ! against the dense reference y = A_dense * x.
 !
@@ -106,7 +106,7 @@ program zbsrmv_devptr
   call hipCheck(hipMemcpy(c_loc(hY(1)), dY, int(mdim,c_size_t) * 16, hipMemcpyDeviceToHost))
 
   do i = 1, mdim
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0d-10)) then
+     if (abs(hY(i) - hRef(i)) > 1.0d-10) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

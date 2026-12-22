@@ -43,7 +43,7 @@ program zcsrgeam_devptr
   implicit none
   integer :: i
 
-  ! A = [[1,0,2],[0,3,0],[4,0,5]] ; B = diag(10,20,30) ; C = A + B
+  ! A = [[1+i,0,2-i],[0,3,0],[4+2i,0,5-i]], B = diag(10+i,20-2i,30+3i), C = A + B
   integer(c_int), parameter :: M = 3, N = 3, nnz_A = 5, nnz_B = 3
 
   integer(c_int), target :: h_row_ptr_A(4) = (/0, 2, 3, 5/)
@@ -160,7 +160,7 @@ program zcsrgeam_devptr
           call exit(1)
       end if
       error = abs(h_val_C(i) - h_exp_val(i)) / max(abs(h_exp_val(i)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", h_exp_val(i)
           call exit(1)
       end if

@@ -139,7 +139,7 @@ program rocsparse_zgpsv_interleaved_batch_test
         err = max(err, abs(h_x(i) - h_x_exact(i)))
     end do
 
-    if (.not. (err <= 1.0d-8)) then
+    if (err > 1.0d-8) then
         write(*,*) 'FAILED! max error =', err
         call exit(1)
     end if

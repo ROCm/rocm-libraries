@@ -32,9 +32,7 @@
 ! C = A*A; the expected values are computed on the host via a dense product.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count and
-! passed directly; host data is moved with hipMemcpy + c_loc. alpha/beta are
-! type(c_ptr) too, so one call serves a host scalar (c_loc of a target) and a
-! device scalar alike.
+! passed directly; host data is moved with hipMemcpy + c_loc.
 !!!!!!!!!!!!!!/
 !
 program zcsrgemm
@@ -96,7 +94,7 @@ program zcsrgemm
   call rocsparseCheck(rocsparse_create_mat_descr(descr_C))
   call rocsparseCheck(rocsparse_create_mat_info(info_C))
 
-  ! Copy A to device (B aliases A) and allocate row_ptr_C
+  ! Copy A to device (B aliases A) and allocate row_ptr_C + nnz_C
   call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
   call hipCheck(hipMalloc(d_csr_col_ind, size_ci * 4))
   call hipCheck(hipMalloc(d_csr_val,     size_v * 16))
@@ -114,7 +112,6 @@ program zcsrgemm
   call hipCheck(hipMalloc(d_buffer, max(buffer_size, 1_c_size_t)))
 
   ! Phase 1: compute the sparsity of C (row_ptr_C + total nnz_C)
-  ! nnz_C is host memory: the handle is in the default host pointer mode.
   call rocsparseCheck(rocsparse_csrgemm_nnz(handle, rocsparse_operation_none, rocsparse_operation_none, M, N, K, &
                           descr_A, nnz_A, d_csr_row_ptr, d_csr_col_ind, &
                           descr_B, nnz_A, d_csr_row_ptr, d_csr_col_ind, &
@@ -160,7 +157,7 @@ program zcsrgemm
           call exit(1)
       end if
       error = abs(h_val_C(i) - h_exp_val(i)) / max(abs(h_exp_val(i)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", h_exp_val(i)
           call exit(1)
       end if

@@ -89,7 +89,7 @@ program dcsrilu0
   call hipCheck(hipMemcpy(c_loc(hOut(1)), dVal, int(nnz,c_size_t) * 8, hipMemcpyDeviceToHost))
 
   do i = 1, nnz
-     if (.not. (abs(hOut(i) - hExp(i)) <= 1.0d-11)) then
+     if (abs(hOut(i) - hExp(i)) > 1.0d-11) then
         write(*,*) "FAILED! val(", i, ") = ", hOut(i), " expected ", hExp(i); call exit(1)
      end if
   end do

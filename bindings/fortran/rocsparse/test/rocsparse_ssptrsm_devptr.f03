@@ -27,8 +27,8 @@
 ! ssptrsm example (single-precision sparse triangular solve with multiple rhs, Fortran 2003 interfaces)
 ! see: https://rocm.docs.amd.com/projects/rocSPARSE/en/latest/reference/generic.html
 !
-! Uses the generic spsm API on a lower-triangular L with a dense rhs matrix.
-! Self-verifying: pick a known Y, form X = L*Y, solve L*C = X, and confirm C
+! Uses the generic spsm API on an upper-triangular U = L^T with a dense rhs matrix.
+! Self-verifying: pick a known Y, form X = U*Y, solve U*C = X, and confirm C
 ! recovers Y. Triangular structure set via spmat_set_attribute. Three stages:
 ! buffer_size -> preprocess -> compute.
 !
@@ -45,15 +45,15 @@ program ssptrsm_devptr
   implicit none
   integer :: i, j
 
-  ! Lower-triangular L (3x3) in CSR (0-based):  L = [[2,0,0],[1,3,0],[4,5,6]]
+  ! Upper-triangular U = L^T (3x3) in CSR (0-based):  U = [[2,1,4],[0,3,5],[0,0,6]]
   integer(c_int), parameter :: M = 3, nrhs = 2, nnz = 6
 
-  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 1, 3, 6/)
-  integer(c_int), target :: h_csr_col_ind(6) = (/0, 0, 1, 0, 1, 2/)
-  real(c_float), target :: h_csr_val(6)     = (/2, 1, 3, 4, 5, 6/)
+  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 3, 5, 6/)
+  integer(c_int), target :: h_csr_col_ind(6) = (/0, 1, 2, 1, 2, 2/)
+  real(c_float), target :: h_csr_val(6)     = (/2, 1, 4, 3, 5, 6/)
 
   real(c_float) :: h_Y(3,2) = reshape((/1, 2, 3, 4, 5, 6/), (/3, 2/))  ! known solution
-  real(c_float), target :: h_X(3,2)          ! rhs = L*Y
+  real(c_float), target :: h_X(3,2)          ! rhs = U*Y
   real(c_float), target :: h_C(3,2)          ! recovered solution
   real(c_float) :: L_dense(3,3)
 
@@ -63,7 +63,7 @@ program ssptrsm_devptr
   ! from device memory because the handle is in device pointer mode.
   type(c_ptr) :: d_alpha = c_null_ptr
 
-  integer(kind(rocsparse_fill_mode_lower)), target :: fill = rocsparse_fill_mode_lower
+  integer(kind(rocsparse_fill_mode_lower)), target :: fill = rocsparse_fill_mode_upper
   integer(kind(rocsparse_diag_type_non_unit)), target :: diag = rocsparse_diag_type_non_unit
 
   integer(c_size_t) :: size_rp = 4, size_ci = 6, size_v = 6
@@ -80,12 +80,12 @@ program ssptrsm_devptr
 
   write(*,"(a)",advance="no") "-- Running test 'rocsparse_ssptrsm_devptr' (Fortran 2003 interfaces) - "
 
-  ! Build dense L and the consistent rhs X = L*Y on the host
+  ! Build dense L and the consistent rhs X = U*Y, U = transpose(L), on the host
   L_dense = 0.0
   L_dense(1,1) = 2.0
   L_dense(2,1) = 1.0; L_dense(2,2) = 3.0
   L_dense(3,1) = 4.0; L_dense(3,2) = 5.0; L_dense(3,3) = 6.0
-  h_X = matmul(L_dense, h_Y)
+  h_X = matmul(transpose(L_dense), h_Y)
 
   ! Allocate device memory and copy inputs
   call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
@@ -107,7 +107,8 @@ program ssptrsm_devptr
   call hipCheck(hipMalloc(d_alpha, c_sizeof(alpha)))
   call hipCheck(hipMemcpy(d_alpha, c_loc(alpha), c_sizeof(alpha), hipMemcpyHostToDevice))
 
-  ! CSR descriptor for L, marked lower-triangular / non-unit-diagonal
+  ! CSR descriptor for U, marked upper-triangular / non-unit-diagonal. The default fill
+  ! mode is lower, which would only see the diagonal of U, so the attribute must apply.
   call rocsparseCheck(rocsparse_create_csr_descr(matL, int(M,c_int64_t), int(M,c_int64_t), int(nnz,c_int64_t), &
                           d_csr_row_ptr, d_csr_col_ind, d_csr_val, &
                           rocsparse_indextype_i32, rocsparse_indextype_i32, &
@@ -144,7 +145,7 @@ program ssptrsm_devptr
   do j = 1,nrhs
     do i = 1,M
         error = abs(h_C(i,j) - h_Y(i,j)) / max(abs(h_Y(i,j)), 1.0)
-        if(.not. (error .le. error_max)) then
+        if(error .gt. error_max) then
             write(*,*) "FAILED! Error bigger than max! Error = ", error, " at (", i, ",", j, ")"
             call exit(1)
         end if

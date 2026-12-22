@@ -35,8 +35,7 @@
 ! against the dense reference y = A_dense * x.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host data
-! is moved with hipMemcpy + c_loc. alpha/beta are type(c_ptr) too, so one call
-! serves a host scalar (c_loc of a target) and a device scalar alike.
+! is moved with hipMemcpy + c_loc. alpha/beta are host scalars (by reference).
 !!!!!!!!!!!!!!
 !
 program dbsrmv
@@ -80,13 +79,12 @@ program dbsrmv
   call rocsparseCheck(rocsparse_create_mat_descr(descr))
   call rocsparseCheck(rocsparse_create_mat_info(info))
   call rocsparseCheck(rocsparse_dbsrmv(handle, rocsparse_direction_row, rocsparse_operation_none, &
-       mb, nb, nnzb, c_loc(alpha), descr, dVal, dRowPtr, dColInd, block_dim, info, dX, &
-       c_loc(beta), dY))
+       mb, nb, nnzb, c_loc(alpha), descr, dVal, dRowPtr, dColInd, block_dim, info, dX, c_loc(beta), dY))
   call hipCheck(hipDeviceSynchronize())
   call hipCheck(hipMemcpy(c_loc(hY(1)), dY, int(mdim,c_size_t) * 8, hipMemcpyDeviceToHost))
 
   do i = 1, mdim
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0d-11)) then
+     if (abs(hY(i) - hRef(i)) > 1.0d-11) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

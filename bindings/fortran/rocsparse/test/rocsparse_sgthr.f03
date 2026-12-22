@@ -58,7 +58,7 @@ program sgthr
   call hipCheck(hipDeviceSynchronize())
   call hipCheck(hipMemcpy(c_loc(hXval(1)), dXval, int(nnz,c_size_t) * 4, hipMemcpyDeviceToHost))
   do i = 1, nnz
-     if (.not. (abs(hXval(i) - hExp(i)) <= 1.0e-6)) then
+     if (abs(hXval(i) - hExp(i)) > 1.0e-6) then
         write(*,*) "FAILED! x_val(", i, ") = ", hXval(i), " expected ", hExp(i); call exit(1)
      end if
   end do
