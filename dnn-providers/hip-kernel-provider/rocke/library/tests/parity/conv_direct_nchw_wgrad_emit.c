@@ -761,6 +761,18 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->waves_c = 1;
         spec->pp_pong = false;
         break;
+    case 94: /* rejected by both engines: pp with xcd_remap=False (pp always remaps). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->xcd_remap = false;
+        break;
+    case 95: /* rejected by both engines: pp with mfma_order "ks" (a knob pp ignores). */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->pp = true;
+        spec->tile_h = 0;
+        spec->mfma_order = "ks";
+        break;
     default:
         return -1;
     }

@@ -127,7 +127,8 @@ typedef struct rocke_direct_nchw_wgrad_spec
      * kernels/common/conv_direct_nchw_wgrad_pp.py): the LDS-DMA row ring of
      * the NHWC tiled wgrad with NCHW operands. tile_w is the strip (32 or 64),
      * tile_h the input rows per segment (0: picked at run time), pp_depth the
-     * rows in flight, pp_pong the two-half ping-pong. Kernel name flag
+     * rows in flight, pp_pong the two-half ping-pong; the knobs it does not
+     * read (PP_IGNORED_KNOBS) must stay at their defaults. Kernel name flag
      * f"pp{pp_depth}" (+ "h" with pp_pong). */
     bool pp; /* default false */
     bool pp_pong; /* default true */

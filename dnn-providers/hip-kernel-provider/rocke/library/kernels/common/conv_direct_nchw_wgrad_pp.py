@@ -45,6 +45,7 @@ nine-tap runs with the pairing picked by the parity of ``c``.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from rocke.core.ir import BF16, F16, F32, I32, I64, IRBuilder, KernelDef, PtrType, Value
 from rocke.core.ir import VectorType
@@ -114,6 +115,26 @@ def pp_n_tiles_hw(spec):
     return ceil_div(p.H, rows), ceil_div(p.W, spec.tile_w)
 
 
+#: The ``DirectNchwWgradSpec`` knobs of the non-pp kernel that the pp builder
+#: does not read (it always remaps the 1-D grid onto the XCDs, has no
+#: register prefetch, staging groups or LDS epilogue of its own). The kernel
+#: name still spells them, so :func:`pp_validate` refuses any but the default:
+#: a pp binary named for a knob it ignores (``noxcd`` on a kernel that remaps,
+#: whose 3-D launch grid it would not decode) is never built.
+PP_IGNORED_KNOBS = (
+    "stage_group",
+    "lds_pad",
+    "waves_per_eu",
+    "mfma_order",
+    "prefetch",
+    "xcd_remap",
+    "epilogue",
+    "kmap",
+    "lds_wpad",
+    "lds_buffers",
+)
+
+
 def pp_validate(spec) -> None:
     p = spec.problem
     if p.dtype not in ("fp16", "bf16"):
@@ -134,6 +155,10 @@ def pp_validate(spec) -> None:
         raise ValueError("pp: tile_w must be 32 or 64")
     if spec.waves_t != 1 or spec.y_groups != 1:
         raise ValueError("pp: waves_t and y_groups must be 1")
+    defaults = {f.name: f.default for f in dataclasses.fields(spec)}
+    for knob in PP_IGNORED_KNOBS:
+        if getattr(spec, knob) != defaults[knob]:
+            raise ValueError(f"pp: ignores {knob} (leave it at the default)")
     for n, t, w in (
         ("tile_m", spec.tile_m, spec.waves_m),
         ("tile_c", spec.tile_c, spec.waves_c),
@@ -621,6 +646,7 @@ def build_direct_conv_nchw_wgrad_pp(spec, arch: str = "gfx950") -> KernelDef:
 
 
 __all__ = [
+    "PP_IGNORED_KNOBS",
     "build_direct_conv_nchw_wgrad_pp",
     "pp_lds_bytes",
     "pp_n_tiles_hw",

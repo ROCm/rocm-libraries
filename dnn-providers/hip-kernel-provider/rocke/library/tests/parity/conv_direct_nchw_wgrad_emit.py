@@ -1473,6 +1473,10 @@ _CONFIGS = [
         waves_c=1,
         pp_pong=False,
     ),
+    # 94: rejected by both engines: pp with xcd_remap=False (pp always remaps).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True, tile_h=0, xcd_remap=False),
+    # 95: rejected by both engines: pp with mfma_order "ks" (a knob pp ignores).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", pp=True, tile_h=0, mfma_order="ks"),
 ]
 
 
