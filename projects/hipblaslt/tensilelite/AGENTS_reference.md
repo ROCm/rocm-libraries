@@ -14,6 +14,7 @@ tox -e unit -- tensilelite/Tests/unit
 # Run a specific test category
 tox -e py3 -- tensilelite/Tests -m gemm
 
+
 # Run a single test directly after building and binding the client
 invoke configure-client --build-dir build_tmp
 python -m tensilelite run tensilelite/Tests/common/exception/<test>.yaml tensile-out
@@ -22,13 +23,17 @@ python -m tensilelite run tensilelite/Tests/common/exception/<test>.yaml tensile
 ## Custom CMake Build
 
 ```bash
+
+# Client-only builds use the selected SDK and do not create a private venv.
 cmake --preset tensilelite -S .. -B my-custom-build
 cmake --build my-custom-build --parallel
+
 
 # Run a test with a custom client path
 python -m tensilelite_configure_client \
     --client "$PWD/my-custom-build/tensilelite/client/tensilelite-client"
-python -m tensilelite run tensilelite/Tests/common/<test>.yaml tensile-out
+ROCM_PATH=/opt/rocm python -m tensilelite run \
+    tensilelite/Tests/common/<test>.yaml tensile-out
 
 # Build with custom args (e.g., Debug + specific GPU)
 TENSILELITE_CLIENT_ARGS="--build-type Debug --gpu-targets gfx90a --clean" tox -e py3 -- tensilelite/Tests -m common
@@ -91,6 +96,7 @@ clock so the helper-kernel compile is cold in both runs.
 | `TENSILELITE_ENABLE_HOST` | ON | Build C++ runtime library |
 | `TENSILELITE_ENABLE_CLIENT` | ON | Build benchmark client |
 | `TENSILELITE_BUILD_TESTING` | OFF | Build C++ host library tests |
+| `ROCISA_BUILD_PYTHON` | OFF | Build only the in-tree rocisa extension without device libraries |
 | `GPU_TARGETS` | (detected) | Semicolon-separated list of gfx targets |
 
 ## Supported Targets
