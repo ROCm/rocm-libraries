@@ -77,6 +77,13 @@ CONFIGS = [
               size_i=150, size_j=80),
     GL2Config("rt_mx128x128", [_A(True, 128), _B(True, 128), _MXSA(128), _MXSB(128)],
               depth_u=256, mx_block=128, mx_block_free=128, gsu=1, size_i=264, size_j=200),
+    # TLU metadata (MetadataLayout=1): ncc follows the tile extent like TLU A/B
+    GL2Config("rt_a_sparse_tlu_meta", [_A(True, 256), _B(True, 256), _M("A", True, 256)],
+              depth_u=256, sparse=1, depth_u_metadata=64, gsu=1),
+    GL2Config("rt_b_sparse_tlu_meta_npot", [_A(False, 384), _B(False, 384), _M("B", True, 384)],
+              depth_u=256, sparse=2, depth_u_metadata=96, gsu=1),
+    GL2Config("rt_a_sparse_tlu_meta_edge", [_A(True, 256), _B(True, 256), _M("A", True, 256)],
+              depth_u=256, num_threads=32, sparse=1, depth_u_metadata=256, gsu=1, size_i=300, size_j=130),
 ]
 
 
