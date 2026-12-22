@@ -72,7 +72,11 @@ try
     // extra requirements for calling GEQL2 and LARFB
     size_t size_diag_tmptr;
 
-    I const nsweep = ceildiv(batch_count_arg, MAX_BATCH_COUNT);
+    I constexpr MEDIUM_BATCH_COUNT = (8 * 1024);
+    I const small_size = GEQxF_GEQx2_SWITCHSIZE;
+    bool const is_small = (m <= small_size) || (n <= small_size);
+    I const max_batch_count = (!is_small) ? MEDIUM_BATCH_COUNT : MAX_BATCH_COUNT;
+    I const nsweep = ceildiv(batch_count_arg, max_batch_count);
     I const bid_inc = (nsweep == 0) ? 0 : ceildiv(batch_count_arg, nsweep);
 
     {
