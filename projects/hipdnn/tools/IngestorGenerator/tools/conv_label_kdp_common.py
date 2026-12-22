@@ -23,8 +23,11 @@ rewrites stable:
 
 from __future__ import annotations
 
+import collections
+import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 
 #: rocKE in this checkout (tools/ -> repository root -> dnn-providers).
@@ -84,8 +87,8 @@ def instance_hash(instance_id, identity_cls) -> str:
     and ig packs). Packs keyed differently still compare like with like."""
     try:
         return identity_cls.from_label(instance_id).stable_hash()
-    except Exception:  # noqa: BLE001 - not a label: already a hash
-        return instance_id
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return instance_id  # not a label: already a hash
 
 
 def shipped_hashes(bundle: Path, identity_cls, skip) -> dict:
@@ -114,9 +117,16 @@ def read_labels(paths) -> list:
 
 def load_bundle(bundle: Path) -> dict:
     name = bundle.name
-    read = lambda suffix: json.loads(
-        (bundle / f"{name}{suffix}").read_text()
-    )  # noqa: E731
+
+    def read(suffix):
+        path = bundle / f"{name}{suffix}"
+        if not path.is_file():
+            raise SystemExit(
+                f"{path} not found: the bundle folder must be named after its "
+                f"descriptors ({name}{suffix}); was it renamed?"
+            )
+        return json.loads(path.read_text())
+
     out = {
         "name": name,
         "kmd": read(".kmd.json"),
@@ -171,6 +181,80 @@ def contract(engine_id: str, kmd: dict) -> dict:
 
 #: The bundle's DVC output the tools write their packs into.
 ARTIFACTS = "artifacts"
+#: The capabilities a direct instance bakes (a graph matches them exactly): two kernels
+#: whose capabilities differ never serve one graph, so only equal ones can be ambiguous.
+CAPS = (
+    "filter_h",
+    "filter_w",
+    "stride_h",
+    "stride_w",
+    "pad_h",
+    "pad_w",
+    "dilation_h",
+    "dilation_w",
+    "cpg",
+    "kpg",
+)
+
+
+def knob_names(ued: dict, ordinal_field: str):
+    """``(dtype, the UED's knobs but the ordinal)``: the tuple an ordinal disambiguates."""
+    return ("dtype", *[k for k in ued["knobs"] if k != ordinal_field])
+
+
+def bundle_tuples(bundle: Path, kmd: dict, ued: dict, ordinal_field: str, skip):
+    """What the bundle's packs but those whose file name ``skip`` accepts enroll.
+
+    ``taken``: ``{knob tuple (the ordinal aside): ordinals in use}`` and ``full``: a
+    Counter of the whole enrolled tuple, capabilities included. Every pack counts (the
+    flex runs of the other suffixes, the label, fx and ig packs, the catalog): two
+    runs into one bundle must not number the same tuple alike. A missing field takes the
+    KMD default."""
+    default = {f["name"]: f.get("default_value") for f in kmd["fields"]}
+    base_names = knob_names(ued, ordinal_field)
+    full_names = ("dtype", *ued["knobs"], *CAPS)
+    taken, full = {}, collections.Counter()
+    for path in sorted(Path(bundle).rglob("*.kdp.json")):
+        if skip(path.name):
+            continue
+        for desc in json.loads(path.read_text()).get("kernelDescriptors", []):
+            meta = desc["metadata"]
+            get = lambda n: meta.get(n, default.get(n))  # noqa: E731
+            ordinal = get(ordinal_field)
+            taken.setdefault(tuple(get(n) for n in base_names), set()).add(
+                ordinal if isinstance(ordinal, int) else 0
+            )
+            full[tuple(get(n) for n in full_names)] += 1
+    return taken, full
+
+
+def check_unambiguous(entries, others, ued: dict) -> None:
+    """Refuse entries (metadata dicts) whose whole enrolled tuple, capabilities included,
+    another entry of the run or of ``others`` (``bundle_tuples``' ``full``) also holds.
+    """
+    names = ("dtype", *ued["knobs"], *CAPS)
+    mine = collections.Counter(tuple(m.get(n) for n in names) for m in entries)
+    clash = [t for t, n in mine.items() if n + others.get(t, 0) > 1]
+    if clash:
+        raise SystemExit(
+            f"knob tuples still collide after the ordinal ({len(clash)} tuple(s), "
+            "within this run or with another pack of the bundle)"
+        )
+
+
+def dir_md5(folder: Path) -> str:
+    """The md5 DVC records for a directory output (``<md5>.dir`` in its ``.dvc`` file): the
+    md5 of the sorted ``{md5, relpath}`` manifest of its files."""
+    entries = [
+        {
+            "md5": hashlib.md5(f.read_bytes()).hexdigest(),  # noqa: S324 - DVC's hash
+            "relpath": f.relative_to(folder).as_posix(),
+        }
+        for f in folder.rglob("*")
+        if f.is_file()
+    ]
+    entries.sort(key=lambda e: e["relpath"])
+    return hashlib.md5(json.dumps(entries, sort_keys=True).encode()).hexdigest()
 
 
 def check_dvc_outputs(bundle: Path) -> None:
@@ -178,11 +262,15 @@ def check_dvc_outputs(bundle: Path) -> None:
 
     Without a ``dvc pull`` the directories are missing or partial: the checks against
     the bundle's catalog and its ranker vocabulary would see nothing, and a following
-    ``dvc add artifacts`` would drop the committed catalogs."""
+    ``dvc add artifacts`` would drop the committed catalogs. A directory with every
+    file but other content (a stale pull) is refused when it is not a tool output
+    (heuristics/); ``artifacts/`` is what the tools write, so there it only warns (an
+    earlier run's packs are expected until ``dvc add artifacts``)."""
     for meta in sorted(Path(bundle).glob("*.dvc")):
         text = meta.read_text()
         path = re.search(r"^\s*path:\s*(\S+)\s*$", text, re.M)
         nfiles = re.search(r"^\s*nfiles:\s*(\d+)\s*$", text, re.M)
+        md5 = re.search(r"^[\s-]*md5:\s*([0-9a-f]+)\.dir\s*$", text, re.M)
         if path is None or nfiles is None:
             continue  # a single-file output
         out = Path(bundle) / path.group(1)
@@ -192,6 +280,18 @@ def check_dvc_outputs(bundle: Path) -> None:
                 f"{out} is not pulled ({meta.name} records {nfiles.group(1)} files, "
                 f"found {max(found, 0)}): run `dvc pull -r ingestor` first"
             )
+        if md5 is not None and dir_md5(out) != md5.group(1):
+            if path.group(1) == ARTIFACTS:
+                print(
+                    f"warning: {out} differs from {meta.name} (a stale pull, or packs "
+                    "an earlier run wrote: check `dvc status`)",
+                    file=sys.stderr,
+                )
+            else:
+                raise SystemExit(
+                    f"{out} differs from {meta.name} (a stale or edited pull): run "
+                    "`dvc checkout` / `dvc pull -r ingestor` first"
+                )
 
 
 def pack_path(bundle: Path, file_name: str, out_dir: Path | None = None) -> Path:
@@ -219,34 +319,66 @@ class Kept:
         self.key = key or (lambda desc: desc["metadata"].get("instance_id"))
         self.ordinals = {}
         self.order = {}
-        if renumber:
-            return
+        #: the instances each existing pack holds now (kept even with ``renumber``)
+        self.before = {}
         for path in paths:
             path = Path(path)
             if not path.exists():
                 continue
             descs = json.loads(path.read_text()).get("kernelDescriptors", [])
+            self.before[path.name] = [self.key(d) for d in descs]
+            if renumber:
+                continue
             self.order[path.name] = {self.key(d): i for i, d in enumerate(descs)}
             for d in descs:
                 value = d["metadata"].get(ordinal_field)
                 if value is not None:
                     self.ordinals.setdefault(self.key(d), value)
 
-    def number(self, groups, metadata, key, fresh_ordinal=None):
+    def check_lost(self, new: dict, strict: bool = False) -> list:
+        """The instances the packs this run rewrites hold now and the run no longer
+        writes (``new``: ``{pack file name: keys}``; a pack missing from it is removed).
+        They are reported on stderr; with ``strict`` the run stops (call this before
+        writing anything)."""
+        now = {name: set(keys) for name, keys in new.items()}
+        lost = [
+            f"{name}: {key}"
+            for name, keys in self.before.items()
+            for key in keys
+            if key not in now.get(name, ())
+        ]
+        if lost:
+            shown = "\n  ".join(lost[:20]) + (
+                f"\n  ... {len(lost) - 20} more" if len(lost) > 20 else ""
+            )
+            message = (
+                f"{len(lost)} shipped instance(s) disappear from their pack:\n  {shown}"
+            )
+            if strict:
+                raise SystemExit(message)
+            print("warning: " + message, file=sys.stderr)
+        return lost
+
+    def number(self, groups, metadata, key, taken=None):
         """Set the ordinal of every entry of each group of entries that share a knob
         tuple (the ordinal field aside): a kept entry takes its old ordinal; a fresh
         entry alone in its tuple keeps the KMD default; any other fresh entry takes the
         next ordinal past every one its tuple uses. ``metadata(entry)`` is the dict
-        holding the field, ``key(entry)`` the entry's key."""
-        for group in groups:
-            used = set()
+        holding the field, ``key(entry)`` the entry's key. ``groups`` is a list of
+        groups, or a dict of them by tuple; ``taken`` maps such a tuple to the ordinals
+        the bundle's other packs already use for it (``bundle_tuples``): they count as
+        in use, and a fresh entry whose tuple another pack holds is not alone."""
+        items = groups.items() if isinstance(groups, dict) else enumerate(groups)
+        for tup, group in items:
+            elsewhere = set((taken or {}).get(tup, ())) if taken else set()
+            used = set(elsewhere)
             for entry in group:
                 ordinal = self.ordinals.get(key(entry))
                 if ordinal is not None:
                     metadata(entry)[self.ordinal_field] = ordinal
                     used.add(ordinal)
             fresh = [e for e in group if key(e) not in self.ordinals]
-            if len(group) == 1 and fresh:
+            if len(group) == 1 and fresh and not elsewhere:
                 continue
             for entry in fresh:
                 ordinal = max(used | {0}) + 1

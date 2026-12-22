@@ -123,6 +123,16 @@ def test_the_lists_alone_give_the_shipped_instances(run, tmp_path, capsys):
             "kernelDescriptors"
         ]
         assert sorted(d["id"] for d in fresh) == sorted(d["id"] for d in shipped)
+        # and the fresh numbering leaves no two instances of a pack on one enrolled tuple
+        # (dtype, every UED knob, the baked capabilities)
+        ued = json.loads((bundle_dir / f"{run['bundle']}.ued.json").read_text())[
+            "knobs"
+        ]
+        names = ("dtype", *ued, *common.CAPS)
+        tuples = [tuple(d["metadata"].get(n) for n in names) for d in fresh]
+        assert len(set(tuples)) == len(
+            tuples
+        ), f"{name}: two instances enroll one tuple"
 
 
 def test_every_shipped_label_pack_has_a_run():

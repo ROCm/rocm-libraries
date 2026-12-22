@@ -66,6 +66,12 @@ def main(argv=None) -> int:
         default=None,
         help="write the packs here (default: the bundle's artifacts/)",
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="refuse a run that drops an instance a pack it rewrites holds now (it is "
+        "otherwise only reported on stderr)",
+    )
     parser.add_argument("--report", type=Path, default=None)
     parser.add_argument(
         "--rr-udd",
@@ -75,11 +81,11 @@ def main(argv=None) -> int:
     )
     args = parser.parse_args(argv)
 
+    _native.check_dvc_outputs(args.bundle)
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_direct_label as lab
     from kernels.conv.kernel_identity import KernelIdentity
 
-    _native.check_dvc_outputs(args.bundle)
     bundle = _native.load_bundle(args.bundle)
     kmd, ued = bundle["kmd"], bundle["ued"]
     kmd_names = {f["name"] for f in kmd["fields"]}
@@ -155,17 +161,32 @@ def main(argv=None) -> int:
     for e in entries:
         # The engine's candidates share the graph's dtype: a tuple collides within one.
         tuples[
-            (e["metadata"]["dtype"],)
-            + tuple(e["metadata"][k] for k in ued["knobs"] if k != args.ordinal_field)
+            tuple(e["metadata"][k] for k in _native.knob_names(ued, args.ordinal_field))
         ].append(e)
-    kept_packs.number(tuples.values(), lambda e: e["metadata"], entry_key)
-    final = collections.Counter(
-        (e["metadata"]["dtype"],) + tuple(e["metadata"][k] for k in ued["knobs"])
-        for e in entries
+    # Every other pack of the bundle (flex runs, fx, ig, the catalog) counts: flex
+    # metadata leaves most label knobs at their defaults, so two runs numbering alone
+    # would hand out the same ordinals.
+    own_names = {
+        file_name(rr, dtype) for rr in (False, True) for dtype in ("fp16", "bf16")
+    }
+    taken, others = _native.bundle_tuples(
+        args.bundle, kmd, ued, args.ordinal_field, lambda name: name in own_names
     )
-    if any(n > 1 for n in final.values()):
-        raise SystemExit("knob tuples still collide after the ordinal")
+    kept_packs.number(tuples, lambda e: e["metadata"], entry_key, taken)
+    _native.check_unambiguous([e["metadata"] for e in entries], others, ued)
 
+    kept_packs.check_lost(
+        {
+            file_name(rr, dtype): [
+                entry_key(e)
+                for e in entries
+                if e["metadata"]["dtype"] == dtype and e["rr"] == rr
+            ]
+            for rr in (False, True)
+            for dtype in ("fp16", "bf16")
+        },
+        args.strict,
+    )
     written = {}
     if any(e["rr"] for e in entries) and args.rr_udd is None:
         parser.error("rr labels need --rr-udd")

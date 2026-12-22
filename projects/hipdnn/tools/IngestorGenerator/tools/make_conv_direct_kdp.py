@@ -71,19 +71,7 @@ BUILDERS = {
 }
 
 
-#: The capabilities a direct instance bakes (a graph matches them exactly).
-CAPS = (
-    "filter_h",
-    "filter_w",
-    "stride_h",
-    "stride_w",
-    "pad_h",
-    "pad_w",
-    "dilation_h",
-    "dilation_w",
-    "cpg",
-    "kpg",
-)
+CAPS = _native.CAPS
 #: Direct variants whose launch reads block_q (fwd grouped; dgrad MFMA / fused / 4c).
 ORDINAL_USERS = (
     "grouped",
@@ -143,9 +131,16 @@ def main(argv=None) -> int:
         help="number every instance afresh instead of keeping the ordinals and order "
         "of the packs this run rewrites",
     )
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="refuse a run that drops an instance a pack it rewrites holds now (it is "
+        "otherwise only reported on stderr)",
+    )
     ap.add_argument("--report", type=Path, default=None)
     args = ap.parse_args(argv)
 
+    _native.check_dvc_outputs(args.bundle)
     _common.bind_rocke(args.rocke_root)
     from kernels.conv.kernel_identity import KernelIdentity
 
@@ -169,7 +164,6 @@ def main(argv=None) -> int:
 
     bundle = args.bundle
     name = bundle.name
-    _native.check_dvc_outputs(bundle)
     shipped, keys_of = set(), {}
     ued = list(json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"])
     kmd_default = {
@@ -242,10 +236,10 @@ def main(argv=None) -> int:
 
     # Which of two instances that enroll one knob tuple is tagged depends on the order:
     # the instances the packs hold go first, in their order there.
-    order = {}
+    rank = {}
     for path in own:
         for position, key in enumerate(kept.order.get(path.name, {})):
-            order.setdefault(key, (len(order), position))
+            rank.setdefault(key, (len(rank), position))
     resolved = []
     for index, ident in enumerate(identities):
         label = KernelIdentity.from_dict(ident).label()
@@ -253,7 +247,7 @@ def main(argv=None) -> int:
         if spec is None:
             dropped.append((label, why[:200]))
             continue
-        resolved.append((order.get(spec.instance_id, (len(order), index)), ident, spec))
+        resolved.append((rank.get(spec.instance_id, (len(rank), index)), ident, spec))
     resolved.sort(key=lambda entry: entry[0])
 
     packs = collections.defaultdict(list)
@@ -310,16 +304,33 @@ def main(argv=None) -> int:
                 ):
                     dropped.append((label, "enrolled knob tuple taken"))
                     continue
-                ordinal = kept.ordinals.get(spec.instance_id) or (
-                    max(used_ordinals | {0}) + 1
-                )
+                ordinal = kept.ordinals.get(spec.instance_id)
+                if not ordinal:
+                    ordinal = max(used_ordinals | {0}) + 1
+                    # past every ordinal in use, and not onto a tuple the bundle's
+                    # other packs (or this run) already enroll
+                    while enrolled({**spec_out, "block_q": ordinal}) in tuples:
+                        ordinal += 1
                 used_ordinals.add(ordinal)
                 spec_out["block_q"] = ordinal
                 tup = enrolled(spec_out)
+                if tup in tuples:
+                    dropped.append((label, "enrolled knob tuple taken (tagged)"))
+                    continue
             tuples.add(tup)
         packs[(spec.dtype, split)].append((label, spec_out, is_helper))
 
     report = {"dropped": dropped, "kdps": {}}
+    kept.check_lost(
+        {
+            file_name(dtype, split): [
+                spec_out["instance_id"] for _, spec_out, _ in entries
+            ]
+            for (dtype, split), entries in packs.items()
+            if not all(h for _, _, h in entries)
+        },
+        args.strict,
+    )
     for dtype in ("fp16", "bf16"):
         for split in (False, True):
             path = _native.pack_path(bundle, file_name(dtype, split), args.out_dir)

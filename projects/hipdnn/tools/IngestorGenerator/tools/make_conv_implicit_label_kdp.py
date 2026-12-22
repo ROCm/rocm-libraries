@@ -34,10 +34,11 @@ from pathlib import Path
 import conv_aot_common as _common
 import conv_label_kdp_common as _native
 
+#: The bundle's own implicit KDP the header is copied from, by the bundle's name.
 ENGINE_KDP = {
-    "fwd": "artifacts/gfx950_conv_fwd_aot_fp16_compv3_plain.kdp.json",
-    "dgrad": "artifacts/gfx950_conv_dgrad_aot_fp16_mem.kdp.json",
-    "wgrad": "gfx950_conv_wgrad_aot_fp16_implicit.kdp.json",
+    "fwd": "artifacts/{name}_fp16_compv3_plain.kdp.json",
+    "dgrad": "artifacts/{name}_fp16_mem.kdp.json",
+    "wgrad": "{name}_fp16_implicit.kdp.json",
 }
 SOURCE = {
     "fwd": (
@@ -56,7 +57,8 @@ SOURCE = {
 
 
 def read_labels(paths):
-    """Entries ``label`` or ``label @split_k=N`` (a split-K forward label at degree N)."""
+    """Entries ``label`` or ``label @split_k=N`` (a split-K forward label at degree N).
+    Raises ``ValueError`` on a degree that is no integer."""
     out = []  # (label, degree)
     for p in paths:
         for line in Path(p).read_text().splitlines():
@@ -67,7 +69,12 @@ def read_labels(paths):
             degree = 1
             for t in tok[1:]:
                 if t.lstrip("@").startswith("split_k="):
-                    degree = int(t.lstrip("@").split("=")[1])
+                    value = t.lstrip("@").split("=", 1)[1]
+                    if not value.isdigit() or int(value) < 1:
+                        raise ValueError(
+                            f"{tok[0]}: @split_k={value} is no degree >= 1"
+                        )
+                    degree = int(value)
             if (tok[0], degree) not in out:
                 out.append((tok[0], degree))
     return out
@@ -117,12 +124,19 @@ def main(argv=None) -> int:
         help="number every label afresh instead of keeping the ordinals and order of "
         "the packs this run rewrites",
     )
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="refuse a run that drops an instance a pack it rewrites holds now (it is "
+        "otherwise only reported on stderr)",
+    )
     ap.add_argument("--report", help="json report")
     ap.add_argument(
         "--split-udd",
         help="the split-C UDD of the bundle (dispatch of the split-K KDP)",
     )
     a = ap.parse_args(argv)
+    _native.check_dvc_outputs(Path(a.bundle))
     _common.bind_rocke(a.rocke)
     from kernels.conv.kernel_identity import KernelIdentity
     import builders.common.convolution_implicit_label as lab
@@ -132,8 +146,10 @@ def main(argv=None) -> int:
 
     d = a.direction
     bundle = Path(a.bundle)
-    _native.check_dvc_outputs(bundle)
-    entries = read_labels(a.labels)
+    try:
+        entries = read_labels(a.labels)
+    except ValueError as exc:
+        ap.error(str(exc))
     if d != "fwd":
         split = [label for label, degree in entries if degree > 1]
         if split:
@@ -143,7 +159,12 @@ def main(argv=None) -> int:
             )
     if any(degree > 1 for _, degree in entries) and not a.split_udd:
         ap.error("split-K labels need --split-udd")
-    head = json.loads((bundle / ENGINE_KDP[d]).read_text())
+    head_path = bundle / ENGINE_KDP[d].format(name=bundle.name)
+    if not head_path.is_file():
+        sys.exit(
+            f"{head_path} not found: the bundle's own implicit KDP gives the packs' header"
+        )
+    head = json.loads(head_path.read_text())
     keys = list(head["kernelDescriptors"][0]["kernel_source"]["spec"])
     bindings = head["provenance"]["specialization_contract"]["consumers"][0]["bindings"]
     if d != "wgrad" and "block_q" not in bindings:
@@ -171,6 +192,12 @@ def main(argv=None) -> int:
         [path, sk_path], "block_q", renumber=a.renumber or d == "wgrad", key=kernel_key
     )
     used = set(kept.ordinals.values())
+    if d != "wgrad":
+        # Another pack's tagged instance (a label, fx or flex pack) may share the rest of
+        # the knob tuple: take an ordinal past every one the bundle uses.
+        used |= {k["metadata"].get("block_q") or 0 for k in bundle_kernels(bundle)} | {
+            0
+        }
 
     kernels, split_kernels, dropped = [], [], []
     for label, degree in entries:
@@ -193,7 +220,11 @@ def main(argv=None) -> int:
             kw.update(dtype=ident.dtype_a, instance_id=ident.stable_hash())
             if ident.split_k > 1:
                 kw["split_k"] = 2
-            spec = cbf.Gfx950ConvWgradAotSpec(**kw)
+            try:
+                spec = cbf.Gfx950ConvWgradAotSpec(**kw)
+            except (TypeError, ValueError) as e:
+                dropped.append((label, f"spec: {e}"[:160]))
+                continue
             ok, why = cbf.supports_gfx950_conv_wgrad_aot(spec)
             if not ok or spec.to_identity() != ident:
                 dropped.append((label, why if not ok else "spec does not round-trip"))
@@ -227,9 +258,13 @@ def main(argv=None) -> int:
                 if base_spec is None:
                     dropped.append((label, why))
                     continue
-                spec = dataclasses.replace(
-                    base_spec, instance_id=label, block_q=ordinal, split_c=degree
-                )
+                try:
+                    spec = dataclasses.replace(
+                        base_spec, instance_id=label, block_q=ordinal, split_c=degree
+                    )
+                except (TypeError, ValueError) as e:
+                    dropped.append((label, f"spec: {e}"[:160]))
+                    continue
                 ok, why = lab.supports_gfx950_conv_fwd_aot_label(spec)
             else:
                 try:
@@ -247,7 +282,11 @@ def main(argv=None) -> int:
                 }
                 kw = {k: v for k, v in ints(kw).items() if v is not None}
                 kw.update(dtype=base.dtype_a, instance_id=label, block_q=ordinal)
-                spec = cbd.Gfx950ConvDgradAotSpec(**kw)
+                try:
+                    spec = cbd.Gfx950ConvDgradAotSpec(**kw)
+                except (TypeError, ValueError) as e:
+                    dropped.append((label, f"spec: {e}"[:160]))
+                    continue
                 base_spec, why = lab.gfx950_conv_dgrad_aot_label_base(spec)
                 ok, why = lab.supports_gfx950_conv_dgrad_aot_label(spec)
             if not ok:
@@ -270,7 +309,7 @@ def main(argv=None) -> int:
                         "id": str(
                             uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "ig:" + key)
                         ),
-                        "name": f"gfx950_conv_{d}_aot_{dtype}_ig_sk_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, key).hex[:20]}",
+                        "name": f"{bundle.name}_{dtype}_ig_sk_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, key).hex[:20]}",
                         "sources": {
                             "conv": {
                                 "kind": "rocke",
@@ -290,7 +329,7 @@ def main(argv=None) -> int:
                     }
                 )
                 continue
-        name = f"gfx950_conv_{d}_aot_{dtype}_ig_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label).hex[:20]}"
+        name = f"{bundle.name}_{dtype}_ig_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label).hex[:20]}"
         src, builder = SOURCE[d]
         kernels.append(
             {
@@ -311,6 +350,13 @@ def main(argv=None) -> int:
         sys.exit(f"no label was kept ({len(dropped)} dropped): nothing to write")
     kernels = kept.sorted(path.name, kernels, kernel_key)
     split_kernels = kept.sorted(sk_path.name, split_kernels, kernel_key)
+    kept.check_lost(
+        {
+            path.name: [kernel_key(k) for k in kernels],
+            sk_path.name: [kernel_key(k) for k in split_kernels],
+        },
+        a.strict,
+    )
 
     def pack(file_path, descriptors, dispatch=None):
         name = f"hipkernel:{file_path.name.removesuffix('.kdp.json')}"

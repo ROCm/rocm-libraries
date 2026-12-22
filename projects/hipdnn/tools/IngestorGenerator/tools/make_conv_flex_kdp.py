@@ -14,12 +14,17 @@ helpers of ``conv_label_kdp_common.py``:
   the engine's main UDD;
 * ``<bundle>_nchw_flex_split_c_<dtype>.kdp.json``: split-C forward instances
   (``sources`` ``conv`` and ``reduce``), dispatched by ``--split-c-udd``;
-* ``<bundle>_nchw_flex_rtc[_split_c]_<dtype>.kdp.json`` (dgrad): instances that read the
-  transposed filter (``sources`` ``transpose``, ``conv`` [, ``reduce``]).
+* ``<bundle>_nchw_flex_rtc_<dtype>.kdp.json`` (dgrad): instances that read the
+  transposed filter (``sources`` ``transpose``, ``conv``), dispatched by ``--udd rtc=``.
+  The dgrad engine has no handler for a split-C launch after the transpose
+  (``rtc_split_c``): such labels are dropped.
 
 The packs go to the bundle's ``artifacts/`` (DVC content: run ``dvc add artifacts``
 after), and a rerun keeps the ordinals and the order of the instances
 those packs already hold (``conv_label_kdp_common.Kept``; ``--renumber`` opts out).
+A new instance's ordinal and the "still collide" check consider every pack of the bundle
+(the other ``--suffix`` runs, the label, fx and ig packs, the catalog), capabilities
+included; a kernel another pack ships is dropped, as in the label tool.
 
 Each kernel's ``instance_id`` is its rocKE label, ``layout`` ``NCHW`` and
 ``kernel_family`` 3 (``KERNEL_FAMILY_FLEX``). The dgrad engine takes
@@ -57,6 +62,8 @@ FIXED = {
 }
 #: The pack kinds of one run, by file-name infix: single launch, then multi-launch.
 KINDS = ("", "rtc", "split_c", "rtc_split_c")
+#: The kinds of pack a --udd dispatches (the dgrad engine has no rtc_split_c handler).
+UDD_KINDS = ("rtc", "split_c")
 
 
 def main(argv=None) -> int:
@@ -80,7 +87,7 @@ def main(argv=None) -> int:
         action="append",
         default=[],
         metavar="KIND=UDD",
-        help="dispatch of a multi-launch pack: split_c, rtc (transpose, conv) or rtc_split_c",
+        help="dispatch of a multi-launch pack: split_c or rtc (transpose, conv)",
     )
     parser.add_argument("--ordinal-field", default="block_q")
     parser.add_argument(
@@ -98,16 +105,23 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--suffix",
         default="_nchw_flex",
-        help="file / name suffix of the written packs (a pack of NHWC-graph flex instances uses _nhwc_flex)",
+        help="file / name suffix of the written packs, one per run into a bundle (every flex "
+        "instance is written with layout NCHW, whatever the suffix names)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="refuse a run that drops an instance a pack it rewrites holds now (it is "
+        "otherwise only reported on stderr)",
     )
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
 
+    _native.check_dvc_outputs(args.bundle)
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_nchw_native as native
     from kernels.conv.kernel_identity import KernelIdentity
 
-    _native.check_dvc_outputs(args.bundle)
     bundle = _native.load_bundle(args.bundle)
     kmd, ued = bundle["kmd"], bundle["ued"]
     kmd_names = {f["name"] for f in kmd["fields"]}
@@ -123,6 +137,20 @@ def main(argv=None) -> int:
     if len(umd) != 1:
         parser.error("the bundle must hold exactly one kernel-scope UMD")
 
+    def file_name(kind, dtype):
+        return f"{bundle['name']}{args.suffix}{'_' + kind if kind else ''}_{dtype}.kdp.json"
+
+    own = [
+        _native.pack_path(args.bundle, file_name(kind, dtype), args.out_dir)
+        for kind in KINDS
+        for dtype in ("fp16", "bf16")
+    ]
+    own_names = {p.name for p in own}
+    # A kernel another pack ships (a label, fx or ig pack, another suffix) is served
+    # there: one kernel never ships in two packs.
+    elsewhere = _native.shipped_hashes(
+        args.bundle, KernelIdentity, lambda name: name in own_names
+    )
     requested = _native.read_labels(args.labels)
     prep_flip = (
         set(_native.read_labels(args.prep_flip_labels))
@@ -152,6 +180,8 @@ def main(argv=None) -> int:
                     why = "the forward engine takes direct_fwd_flex_mfma without wt or onchw"
             elif identity.direction not in ("direct_dgrad", "direct_fwd"):
                 why = "the dgrad engine takes dgrad flex and forward flex kernels"
+        if why is None and identity.stable_hash() in elsewhere:
+            why = f"shipped already in {elsewhere[identity.stable_hash()]}"
         if why is None:
             kept.append((label, identity))
         else:
@@ -199,6 +229,11 @@ def main(argv=None) -> int:
         kind = "_".join(
             x for x in (("rtc" if rtc else ""), ("split_c" if is_split else "")) if x
         )
+        if kind == "rtc_split_c":
+            dropped[label] = (
+                "the dgrad engine has no handler for a split-C launch after the transpose"
+            )
+            continue
         # a forward label in the dgrad bundle (via forward) is also a kernel of the forward
         # bundle: its id must differ there
         key = (
@@ -217,32 +252,25 @@ def main(argv=None) -> int:
         (split if kind else single).append(entry)
         # The engine's candidates share the graph's dtype: a tuple collides within one.
         tuples[
-            (metadata["dtype"],)
-            + tuple(metadata[k] for k in ued["knobs"] if k != args.ordinal_field)
+            tuple(metadata[k] for k in _native.knob_names(ued, args.ordinal_field))
         ].append(entry)
 
-    def file_name(kind, dtype):
-        return f"{bundle['name']}{args.suffix}{'_' + kind if kind else ''}_{dtype}.kdp.json"
-
-    own = [
-        _native.pack_path(args.bundle, file_name(kind, dtype), args.out_dir)
-        for kind in KINDS
-        for dtype in ("fp16", "bf16")
-    ]
     kept_packs = _native.Kept(own, args.ordinal_field, renumber=args.renumber)
     entry_key = lambda e: e["metadata"]["instance_id"]  # noqa: E731
-    kept_packs.number(tuples.values(), lambda e: e["metadata"], entry_key)
-    every = single + split
-    final = collections.Counter(
-        (e["metadata"]["dtype"],) + tuple(e["metadata"][k] for k in ued["knobs"])
-        for e in every
+    taken, others = _native.bundle_tuples(
+        args.bundle, kmd, ued, args.ordinal_field, lambda name: name in own_names
     )
-    if any(n > 1 for n in final.values()):
-        raise SystemExit("knob tuples still collide after the ordinal")
+    kept_packs.number(tuples, lambda e: e["metadata"], entry_key, taken)
+    every = single + split
+    _native.check_unambiguous([e["metadata"] for e in every], others, ued)
     engine_id = ued["id"]
     udds = {}
     for item in args.udd:
-        name, _, path = item.partition("=")
+        name, eq, path = item.partition("=")
+        if not eq or name not in UDD_KINDS or not Path(path).is_file():
+            parser.error(
+                f"--udd {item}: expected KIND=<udd file>, KIND one of {', '.join(UDD_KINDS)}"
+            )
         udds[name] = json.loads(Path(path).read_text())
     if args.split_c_udd is not None:
         udds.setdefault("split_c", json.loads(args.split_c_udd.read_text()))
@@ -284,6 +312,18 @@ def main(argv=None) -> int:
         return body
 
     written = {}
+    kept_packs.check_lost(
+        {
+            file_name(kind, dtype): [
+                entry_key(e)
+                for e in every
+                if e["kind"] == kind and e["metadata"]["dtype"] == dtype
+            ]
+            for kind in KINDS
+            for dtype in ("fp16", "bf16")
+        },
+        args.strict,
+    )
 
     def write(kind, dtype, entries, dispatch_id):
         path = _native.pack_path(args.bundle, file_name(kind, dtype), args.out_dir)
@@ -329,7 +369,7 @@ def main(argv=None) -> int:
             )
         ),
         "dropped": dropped,
-        "ordinals": sum(1 for g in tuples.values() if len(g) > 1),
+        "ordinals": sum(1 for t, g in tuples.items() if len(g) > 1 or t in taken),
     }
     text = json.dumps(report, indent=2)
     if args.report:
