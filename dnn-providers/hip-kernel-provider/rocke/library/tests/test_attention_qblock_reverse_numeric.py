@@ -26,11 +26,11 @@ from kernels.common import attention_unified as au
 from kernels.common.attention_unified import run_unified_attention_torch
 from rocke.numeric import storage
 from rocke.numeric.compare import assert_within_tolerance
+from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
 
 from ._attention_tolerance import attention_tolerance
 from .test_attention_unified_lse_numeric import (
-    _arch,
     _case,
     _device_inputs,
     _forbid_split_kv,
@@ -220,8 +220,7 @@ def _launch(problem, data, spec):
 @pytest.mark.parametrize("route_name,dtype,case", list(_params()))
 def test_order_knob_is_bitwise_identical(cdna3_or_4, route_name, dtype, case):
     route = _ROUTES[route_name]
-    if route.arch != _arch():
-        pytest.skip(f"{route_name} needs {route.arch}")
+    current_device_arch_in((route.arch,), route_name)
     q_lens, kv_lens, window, top_left = _CASES[case]
     problem, data = _case(
         q_lens,
@@ -293,8 +292,7 @@ def test_over_launched_grid_leaves_the_padding_rows_alone(
     cdna3_or_4, route_name, dtype, case
 ):
     route = _ROUTES[route_name]
-    if route.arch != _arch():
-        pytest.skip(f"{route_name} needs {route.arch}")
+    current_device_arch_in((route.arch,), route_name)
     q_lens, kv_lens, window, _top_left = _CASES[case]
     problem, data = _case(
         q_lens,
@@ -363,8 +361,7 @@ def test_production_default_runs_the_order_and_stays_bitwise_equal(
     """End to end through the production selection (no tuning spec): the default
     launches the ``qrev`` kernel, the order switched off launches another one, the
     two write the same bytes, and sampled rows match the fp64 oracle."""
-    if arch != _arch():
-        pytest.skip(f"needs {arch}")
+    current_device_arch_in((arch,), f"the {arch} production cohort")
     problem, data = _case([seqlen], [seqlen], hq=hq, hkv=hkv, d=d, dtype=dtype)
     problem = dataclasses.replace(problem, emit_lse=False)
     assert au._enable_qblock_reverse(problem, arch), "not a production cohort"
@@ -418,8 +415,8 @@ def test_gfx950_multi_sequence_d128_prefill_runs_the_order_through_hipcc(cdna3_o
     orders launch a hipcc code object, differ in the ``qrev`` kernel, write the
     same bytes, and each matches the fp64 oracle on sampled rows of every sequence."""
     arch, dtype, seqlen, num_seqs = "gfx950", "bf16", 1024, 4
-    if _arch() != arch:
-        pytest.skip(f"needs {arch}")
+    current_device_arch_in((arch,), "the hipcc production cohort")
+    require_hip_compiler()
     problem, data = _case(
         [seqlen] * num_seqs, [seqlen] * num_seqs, hq=32, hkv=8, d=128, dtype=dtype
     )
