@@ -1352,6 +1352,7 @@
     'LocalReadVectorWidthA',
     'LocalReadVectorWidthB',
     'LocalWritePerMfma',
+    'LoopModelAutoSelect',
     'MIArchVgpr',
     'MXLoadInst',
     'MXScaleFormat',
@@ -1976,7 +1977,7 @@
           patch=0,
         ),
       ]),
-      'len': 25,
+      'len': 26,
       'type': 'list',
     }),
     'InitCIterWmma': dict({
@@ -2027,7 +2028,7 @@
         0,
         1,
       ]),
-      'len': 3,
+      'len': 4,
       'type': 'list',
     }),
     'LDSTrInst': dict({
@@ -2171,6 +2172,15 @@
         0.03,
       ]),
       'len': 3200,
+      'type': 'list',
+    }),
+    'LoopModelAutoSelect': dict({
+      'head': list([
+        0,
+        1,
+        2,
+      ]),
+      'len': 65,
       'type': 'list',
     }),
     'MIArchVgpr': dict({
@@ -2893,20 +2903,20 @@
     }),
     'TDMSplitA': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 3,
+      'len': 4,
       'type': 'list',
     }),
     'TDMSplitB': dict({
       'head': list([
+        -1,
         0,
         1,
-        2,
       ]),
-      'len': 3,
+      'len': 4,
       'type': 'list',
     }),
     'TDMStoreInst': dict({

@@ -55,78 +55,7 @@ namespace TensileLite
 {
     namespace Client
     {
-        template <typename K, typename T, std::size_t MaxNumEntries = 128>
-        class LRUCache
-        {
-            using Entries    = std::list<K>;
-            using EntryTrack = std::pair<T, typename Entries::iterator>;
-            using EntryMap   = std::map<K, EntryTrack>;
-
-        public:
-            template <typename... Args>
-            std::pair<typename EntryMap::iterator, bool> emplace(const K& key, Args&&... args)
-            {
-                if(!entryMap.count(key))
-                {
-                    entries.push_back(key);
-                    auto&& ret = entryMap.emplace(
-                        key, std::make_pair(T(std::forward<Args>(args)...), --entries.end()));
-                    while(entries.size() > MaxNumEntries)
-                    {
-                        auto& front = entries.front();
-                        entryMap.erase(front);
-                        entries.pop_front();
-                    }
-                    return ret;
-                }
-                else
-                {
-                    auto& track = entryMap.at(key);
-                    track.first = T(std::forward<Args>(args)...);
-                    entries.splice(entries.end(), entries, track.second);
-                }
-                return {entryMap.find(key), true};
-            }
-
-            size_t count(const K& key) const
-            {
-                return entryMap.count(key);
-            }
-
-            const T& at(const K& key) const
-            {
-                auto& track = entryMap.at(key);
-                entries.splice(entries.end(), entries, track.second);
-                return track.first;
-            }
-
-            T& at(const K& key)
-            {
-                auto& track = entryMap.at(key);
-                entries.splice(entries.end(), entries, track.second);
-                return track.first;
-            }
-
-            const K& back() const
-            {
-                return entries.back();
-            }
-
-        private:
-            EntryMap entryMap;
-            Entries  entries;
-        };
-
-        using BitWidth        = uint8_t;
-        using Size            = uint64_t;
-        // Key includes the tensor index so A and B (which can share dtype+sizes on a square
-        // problem) get distinct swizzle entries instead of aliasing each other's data, plus the
-        // batch count, batch stride and leading dimension that shape the staged buffer, and the K padding
-        // unit (the selected kernel decides it: see swizzledKPadsTo64Bytes).
-        using SwizzleCacheKey = std::tuple<size_t, BitWidth, Size, Size, Size, Size, Size, Size>;
-        using SwizzleCacheVal = ::Tensor::Manipulation::Tensor;
-        using SwizzleCache    = LRUCache<SwizzleCacheKey, SwizzleCacheVal>;
-        static thread_local SwizzleCache g_swizzleCache;
+        using BitWidth = uint8_t;
 
         // Each rotating copy starts on a 256-byte boundary.
         static size_t rotatingBytes(size_t bytes)
@@ -3046,6 +2975,8 @@ namespace TensileLite
                         prop.value = getValue<E8>(prop.init, prop.freeValue);
                         break;
                     case rocisa::DataType::Int4:
+                    case rocisa::DataType::ComplexHalf:
+                    case rocisa::DataType::ComplexBFloat16:
                     case rocisa::DataType::E5M3:
                     case rocisa::DataType::Int64:
                     case rocisa::DataType::XFloat32:
@@ -3473,34 +3404,33 @@ namespace TensileLite
                         = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtileSwizzle);
                     const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
 
-                    auto swizzleKey = std::make_tuple(i,
-                                                      toBitWidth(desc.dataType()),
-                                                      geom.unrolledSize,
-                                                      geom.tiledSize,
-                                                      Size(geom.numBatch),
-                                                      Size(geom.batchStride),
-                                                      Size(geom.srcLd),
-                                                      Size(geom.padUnitK));
+                    // Per-instance cache keyed by (tensor, epoch, geometry). A hit
+                    // means the staging was built from the current source data and
+                    // the same layout — safe to re-upload without restaging.
+                    SwizzleCacheKey swizzleKey{i,
+                                               m_inputEpoch,
+                                               toBitWidth(desc.dataType()),
+                                               geom.unrolledSize,
+                                               geom.tiledSize,
+                                               geom.numBatch,
+                                               geom.batchStride,
+                                               geom.srcLd,
+                                               geom.padUnitK};
 
-                    if(g_swizzleCache.count(swizzleKey))
+                    auto cacheIt = m_swizzleCache.find(swizzleKey);
+                    if(cacheIt != m_swizzleCache.end())
                     {
-                        if(swizzleKey != g_swizzleCache.back())
-                        {
-                            Tensor& staged = g_swizzleCache.at(swizzleKey);
-                            invalidateGPUValid(p);
-                            ptr            = copyInputBuffers(desc,
-                                                   p.gpuInput.valid.get(),
-                                                   staged.as<void>(),
-                                                   geom.totalNative,
-                                                   hipMemcpyHostToDevice);
-                        }
-                        else
-                        {
-                            ptr = p.gpuInput.valid.get();
-                        }
+                        // Cache hit: re-upload the existing staging.
+                        invalidateGPUValid(p);
+                        ptr = copyInputBuffers(desc,
+                                               p.gpuInput.valid.get(),
+                                               cacheIt->second.as<void>(),
+                                               geom.totalNative,
+                                               hipMemcpyHostToDevice);
                     }
                     else
                     {
+                        // Cache miss: stage from current CPU data, upload, and cache.
                         Tensor staged
                             = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
                         invalidateGPUValid(p);
@@ -3509,7 +3439,7 @@ namespace TensileLite
                                                staged.as<void>(),
                                                geom.totalNative,
                                                hipMemcpyHostToDevice);
-                        g_swizzleCache.emplace(swizzleKey, std::move(staged));
+                        m_swizzleCache.emplace(swizzleKey, std::move(staged));
                     }
                 }
                 else if(needMXSwizzle)
@@ -3816,6 +3746,12 @@ namespace TensileLite
                                          isGPU,
                                          inputs);
                 }
+                // A problem built without a bias or scaleAlphaVec tensor gets a null pointer even
+                // when another problem in the run allocated that buffer.
+                if(problem.tensors()[ContractionProblemGemm::TENSOR::BIAS].empty())
+                    inputs->bias = nullptr;
+                if(problem.tensors()[ContractionProblemGemm::TENSOR::SCALEALPHAVEC].empty())
+                    inputs->scaleAlphaVec = nullptr;
                 result = static_pointer_cast<ProblemInputs>(
                     std::shared_ptr<ContractionInputs>(inputs));
             }
@@ -3992,7 +3928,10 @@ namespace TensileLite
             std::vector<std::shared_ptr<ProblemInputs>> inputArr;
             inputArr.push_back(inputs);
             if(m_rotatingBuffer == 0)
+            {
+                m_activeRotatingSlots = inputArr.size();
                 return inputArr;
+            }
 
             if(auto gemmProblem = dynamic_cast<ContractionProblemGemm const*>(problem))
             {
@@ -4050,8 +3989,9 @@ namespace TensileLite
                         newInputs.c                 = mem[i + 1][2].data.get();
                         newInputs.d                 = mem[i + 1][3].data.get();
                         newInputs.e                 = mem[i + 1][4].data.get();
-                        newInputs.bias              = mem[i + 1][5].data.get();
-                        newInputs.scaleAlphaVec     = mem[i + 1][6].data.get();
+                        newInputs.bias = castInputs->bias ? mem[i + 1][5].data.get() : nullptr;
+                        newInputs.scaleAlphaVec
+                            = castInputs->scaleAlphaVec ? mem[i + 1][6].data.get() : nullptr;
                         newInputs.metadata          = (unsigned char*)mem[i + 1][7].data.get();
                         inputArr.push_back(static_pointer_cast<ProblemInputs>(
                             std::make_shared<ContractionInputs>(newInputs)));
@@ -4136,6 +4076,7 @@ namespace TensileLite
                         std::make_shared<ContractionGroupedInputs>(newInputs)));
                 }
             }
+            m_activeRotatingSlots = inputArr.size();
             return inputArr;
         }
 

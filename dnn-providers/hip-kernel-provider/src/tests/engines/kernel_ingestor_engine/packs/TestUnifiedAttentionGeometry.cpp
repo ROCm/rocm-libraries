@@ -14,6 +14,7 @@
 #include "engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified2DGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950AttentionUnified3DGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/UnifiedAttentionGeometry.hpp"
+#include "tests/engines/kernel_ingestor_engine/helpers/UnifiedAttentionWorkspaceImageOracle.hpp"
 
 /**
  * @file TestUnifiedAttentionGeometry.cpp
