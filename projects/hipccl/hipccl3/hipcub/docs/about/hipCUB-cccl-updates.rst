@@ -1,12 +1,16 @@
 .. meta::
-   :description: hipCUB updates for CCCL 3.0.3
+   :description: hipCUB migration to CCCL 3.0.3
    :keywords: hipCUB, ROCm, migration, CCCL 3.0.3
 
-*****************************
-hipCUB CCCL 3.0.3 updates
-*****************************
+.. _hipcub-cccl-updates:
+
+******************************
+hipCUB migration to CCCL 3.0.3
+******************************
 
 Changes have been made to hipCUB to achieve parity with CCCL 3.0.3, establish a hard dependency on libhipcxx, and align with the changes made in CUB.
+
+Use this page to fix build errors after you update to this version of hipCUB. Build your project, then search this page for each API or macro named in a compiler error or warning. The tables give the replacement where one exists.
 
 
 hipCUB traits

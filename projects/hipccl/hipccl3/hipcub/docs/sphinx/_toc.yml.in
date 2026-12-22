@@ -3,15 +3,16 @@
 root: index
 subtrees:
 
-  - entries:
-    - file: about/hipCUB-cccl-updates
-      title: hipCUB CCCL 3.0.3 updates
   - caption: Install
     entries:
     - file: install/install
       title: Install hipCUB
     - file: install/build
       title: Build from source
+  - caption: Migration
+    entries:
+    - file: about/hipCUB-cccl-updates
+      title: hipCUB migration to CCCL 3.0.3
   - caption: Reference
     entries:
     - url: https://rocm.docs.amd.com/projects/primbench/en/latest

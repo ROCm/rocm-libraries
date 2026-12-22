@@ -8,6 +8,8 @@
 Install hipCUB
 **************
 
+hipCUB is part of hipCCL, which also includes rocPRIM and rocThrust. Install it with the ROCm Core SDK, or on Linux, install the hipCCL package on its own. For the package, see :ref:`install-base`.
+
 Before you begin, verify that your system is supported. For more information,
 see :ref:`ROCm Core SDK components <rocm:release-components>`.
 
@@ -32,9 +34,9 @@ environment.
 Install ROCm primitives libraries on Linux
 ==========================================
 
-Alternatively, if you want to install hipCUB as part of the ROCm
-CCL package (a subset of the ROCm Core SDK ``amdrocm-core-sdk``) without
-additional ROCm libraries and tools, install the ``amdrocm-hipccl`` package.
+Alternatively, if you want to install hipCUB as part of the hipCCL package
+(a subset of the ROCm Core SDK ``amdrocm-core-sdk``) without additional ROCm
+libraries and tools, install the ``amdrocm-hipccl`` package.
 This includes hipCUB, rocPRIM, and rocThrust.
 
 1. Complete the :doc:`ROCm installation prerequisites <rocm:install/rocm>` to
@@ -53,7 +55,7 @@ This includes hipCUB, rocPRIM, and rocThrust.
    * ``<rocm_version>`` is the ROCm Core SDK version to install. Omit this
      suffix to install the latest available version.
 
-   * ``<dev/devel>`` specifies whether to the install library files and
+   * ``<dev/devel>`` specifies whether to install the library files and
      headers. Omit this suffix to only install runtime packages.
 
      * ``-dev`` is used on Debian-based distributions, including Ubuntu.
@@ -61,10 +63,10 @@ This includes hipCUB, rocPRIM, and rocThrust.
      * ``-devel`` is used on RPM-based distributions, including RHEL and SLES.
 
    * ``<llvm_target>`` (starting with ``gfx``) is used if you are installing
-     for a single AMD GPU architecture. Omit this to install for all
+     for a single AMD GPU architecture. Omit this suffix to install for all
      architectures at the cost of disk space.
 
-   For example, to install the latest ROCm solver development package release for
+   For example, to install the latest hipCCL development package release for
    supported GPU architectures:
 
    .. tab-set::

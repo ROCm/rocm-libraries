@@ -58,8 +58,6 @@ The develop branch is the default branch. The develop branch is intended for use
 
 If you don't intend to contribute to the hipCUB code base and won't be previewing features, use a branch that matches the version of ROCm installed on your system.
 
-For build instructions, see :doc:`./build`.
-
 .. _build-with-cmake:
 
 Build with CMake
