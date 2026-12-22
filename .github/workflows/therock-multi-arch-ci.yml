@@ -255,7 +255,7 @@ jobs:
           "pr_number": ${{ github.event.pull_request.number || 'null' }},
           "event_name": "${{ github.event_name }}",
           "skip_ci_config": ".github/skip-ci-config.toml",
-          "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }}
+          "family_overrides": ${{ needs.ci_overrides.outputs.family_overrides || '{}' }}, "extra_cmake_options": "-DTHEROCK_FLAG_HIPKERNELPROVIDER_ENABLE_JITKC=ON"
         }
 
   linux_build_and_test:
