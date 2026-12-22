@@ -61,7 +61,7 @@ SOFTWARE.
 RppStatus rppt_crop(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                     RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                     rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::CropSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::CropSpec>(views, [&](auto s, auto d) {
@@ -87,7 +87,7 @@ RppStatus rppt_crop_and_patch(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr sr
                               RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrDst,
                               RpptROIPtr cropRoi, RpptROIPtr patchRoi, RpptRoiType roiType,
                               rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::CropAndPatchSpec>(views, handle.GetBatchSize(), patchRoi));
@@ -117,7 +117,7 @@ RppStatus rppt_crop_mirror_normalize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, Rp
                                      Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                      rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::CropMirrorNormalizeSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::CropMirrorNormalizeSpec>(views, [&](auto s, auto d) {
@@ -145,7 +145,7 @@ RppStatus rppt_warp_affine(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                            RpptRoiType roiType, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::WarpAffineSpec>(views, handle.GetBatchSize(), interpolationType));
@@ -172,7 +172,7 @@ RppStatus rppt_flip(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                     RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                     RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::FlipSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::FlipSpec>(views, [&](auto s, auto d) {
@@ -198,7 +198,7 @@ RppStatus rppt_resize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSizes,
                       RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                       RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ResizeSpec>(views, handle.GetBatchSize(), interpolationType));
@@ -227,7 +227,7 @@ RppStatus rppt_resize_mirror_normalize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, 
                                        Rpp32f* stdDevTensor, Rpp32u* mirrorTensor,
                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                        rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ResizeMirrorNormalizeSpec>(views, handle.GetBatchSize(),
                                                                       interpolationType));
@@ -258,7 +258,7 @@ RppStatus rppt_resize_crop_mirror(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPt
                                   RpptInterpolationType interpolationType, Rpp32u* mirrorTensor,
                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                   rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ResizeCropMirrorSpec>(views, handle.GetBatchSize(), interpolationType));
@@ -297,7 +297,7 @@ RppStatus rppt_rotate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptDescPtr dstDescPtr, Rpp32f* angle,
                       RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                       RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::RotateSpec>(views, handle.GetBatchSize(), interpolationType));
@@ -328,7 +328,7 @@ RppStatus rppt_rotate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
 RppStatus rppt_phase(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                      RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                      rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::PhaseSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::PhaseSpec>(views, [&](auto s, auto d) {
@@ -355,7 +355,7 @@ RppStatus rppt_slice(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppP
                      RpptGenericDescPtr dstGenericDescPtr, Rpp32s* anchorTensor,
                      Rpp32s* shapeTensor, RppPtr_t fillValue, bool enablePadding, Rpp32u* roiTensor,
                      rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::SliceSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::SliceSpec>(views, [&](auto s, auto d) {
@@ -399,7 +399,7 @@ RppStatus rppt_flip_voxel(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr,
                           Rpp32u* verticalTensor, Rpp32u* depthTensor,
                           RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
                           rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::FlipVoxelSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::FlipVoxelSpec>(views, [&](auto s, auto d) {
@@ -432,7 +432,7 @@ RppStatus rppt_remap(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                      RpptDescPtr tableDescPtr, RpptInterpolationType interpolationType,
                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                      RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::RemapSpec>(views, handle.GetBatchSize(), interpolationType));
@@ -463,7 +463,7 @@ RppStatus rppt_lens_correction(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
                                Rpp32f* distortionCoeffsTensor, RpptROIPtr roiTensorPtrSrc,
                                RpptRoiType roiType, rppHandle_t rppHandle,
                                RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::LensCorrectionSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::LensCorrectionSpec>(views, [&](auto s, auto d) {
@@ -497,7 +497,7 @@ RppStatus rppt_lens_correction(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
 RppStatus rppt_transpose(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppPtr_t dstPtr,
                          RpptGenericDescPtr dstGenericDescPtr, Rpp32u* permTensor,
                          Rpp32u* roiTensor, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::TransposeSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::TransposeSpec>(views, [&](auto s, auto d) {
@@ -530,7 +530,7 @@ RppStatus rppt_warp_perspective(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_
                                 RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rppHandle_t rppHandle,
                                 RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::WarpPerspectiveSpec>(views, handle.GetBatchSize(), interpolationType));
@@ -558,7 +558,7 @@ RppStatus rppt_jpeg_compression_distortion(RppPtr_t srcPtr, RpptDescPtr srcDescP
                                            RpptDescPtr dstDescPtr, Rpp32s* qualityTensor,
                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                            rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::JpegCompressionDistortionSpec>(views, handle.GetBatchSize()));
@@ -586,7 +586,7 @@ RppStatus rppt_concat(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptGenericDescPtr src
                       RpptGenericDescPtr srcPtr2GenericDescPtr, RppPtr_t dstPtr,
                       RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask, Rpp32u* roiTensorSrc1,
                       Rpp32u* roiTensorSrc2, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcPtr1GenericDescPtr),
                                    rpp::view(srcPtr2GenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ConcatSpec>(
@@ -638,7 +638,7 @@ RppStatus rppt_concat(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptGenericDescPtr src
 RppStatus rppt_fisheye(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                        RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                        rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::FisheyeSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::FisheyeSpec>(views, [&](auto s, auto d) {

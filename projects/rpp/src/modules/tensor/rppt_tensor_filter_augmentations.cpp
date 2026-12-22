@@ -46,7 +46,7 @@ RppStatus rppt_box_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
                           RpptDescPtr dstDescPtr, Rpp32u kernelSize, RpptImageBorderType borderType,
                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                           RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::BoxFilterSpec>(views, handle.GetBatchSize(), kernelSize, borderType));
@@ -74,7 +74,7 @@ RppStatus rppt_median_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t d
                              RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                              RpptRoiType roiType, rppHandle_t rppHandle,
                              RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::MedianFilterSpec>(views, handle.GetBatchSize(), kernelSize, borderType));
@@ -102,7 +102,7 @@ RppStatus rppt_gaussian_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
                                RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                                RpptRoiType roiType, rppHandle_t rppHandle,
                                RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianFilterSpec>(views, handle.GetBatchSize(),
                                                                kernelSize, borderType));
@@ -166,7 +166,7 @@ RppStatus rppt_sobel_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
                             RpptDescPtr dstDescPtr, Rpp32u sobelType, Rpp32u kernelSize,
                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                             RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::SobelFilterSpec>(views, handle.GetBatchSize(), sobelType, kernelSize));
@@ -203,7 +203,7 @@ RppStatus rppt_emboss(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptDescPtr dstDescPtr, Rpp32f* strength, Rpp32u kernelSize,
                       RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                       RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::EmbossSpec>(views, handle.GetBatchSize(), kernelSize, borderType));
@@ -232,7 +232,7 @@ RppStatus rppt_bilateral_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_
                                 RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rppHandle_t rppHandle,
                                 RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::BilateralFilterSpec>(views, handle.GetBatchSize(), kernelSize,
@@ -262,7 +262,7 @@ RppStatus rppt_prewitt_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
                               RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                               RpptRoiType roiType, rppHandle_t rppHandle,
                               RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::PrewittFilterSpec>(views, handle.GetBatchSize(),
                                                               prewittType, borderType));

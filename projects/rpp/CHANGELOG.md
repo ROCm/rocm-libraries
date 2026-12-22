@@ -41,6 +41,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 
 ### Resolved issues
 
+- `rppt_*` functions return `RPP_ERROR_INVALID_ARGUMENTS` when the handle or a tensor descriptor is null. Previously a null handle threw a C++ exception and a null descriptor crashed.
 - HIP `rppt_non_silent_region_detection` could return a wrong or all-silent begin/length, varying from run to run, because results were read before every wavefront in the block had finished its search.
 - HIP `rppt_audio_tensor_add_tensor` no longer reads and writes up to 7 values past a sample's length when the length is not a multiple of 8.
 - HIP `rppt_bitwise_and`, `rppt_bitwise_not`, `rppt_bitwise_or`, `rppt_bitwise_xor`, `rppt_blend`, `rppt_brightness`, `rppt_color_cast`, `rppt_color_temperature`, `rppt_color_twist`, `rppt_contrast`, `rppt_exposure`, `rppt_gamma_correction`, `rppt_hue`, `rppt_lut`, `rppt_magnitude`, `rppt_phase`, `rppt_posterize`, `rppt_saturation`, `rppt_solarize` and `rppt_threshold` no longer convert the caller's LTRB ROI buffer to XYWH in place.

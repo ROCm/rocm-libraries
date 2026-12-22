@@ -198,9 +198,17 @@ struct DescView {
     Rpp32u c;
     Rpp32u numDims;
     Rpp32u n;
+    bool isNull = false;  // the caller passed no descriptor; the other fields are meaningless
 };
 
+inline DescView null_view() {
+    DescView v{};
+    v.isNull = true;
+    return v;
+}
+
 inline DescView view(RpptDescPtr d) {
+    if (!d) return null_view();
     const RpptLayout pair =
         (d->c == 1 && d->layout == RpptLayout::NHWC) ? RpptLayout::NCHW : d->layout;
     return {d->dataType, d->layout, pair, d->c, static_cast<Rpp32u>(d->numDims), d->n};
@@ -208,6 +216,7 @@ inline DescView view(RpptDescPtr d) {
 
 // c is the channel dim of an image or voxel layout, else 0.
 inline DescView view(RpptGenericDescPtr d) {
+    if (!d) return null_view();
     const auto nd = static_cast<Rpp32u>(d->numDims);
     Rpp32u c = 0;
     if ((d->layout == RpptLayout::NCHW && nd == 4) || (d->layout == RpptLayout::NCDHW && nd == 5))
@@ -277,12 +286,16 @@ struct has_check<std::void_t<decltype(Spec::check(std::declval<const DescView*>(
                                                   std::declval<const Args&>()...))>,
                  Spec, Args...> : std::true_type {};
 
-// Checks descriptors against Spec::supported, then the batch rule, then Spec::check(d, args...)
-// if the spec has one. Returns the first failing rule's status; the order is part of the contract.
+// Rejects null descriptors, then checks the rest against Spec::supported, then the batch rule, then
+// Spec::check(d, args...) if the spec has one. Returns the first failing rule's status; the order
+// is part of the contract.
 template <typename Spec, std::size_t R, typename... Args>
 RppStatus validate(const DescView (&d)[R], Rpp32u handleBatchSize, const Args&... args) {
     using S = std::decay_t<decltype(Spec::supported)>;
     static_assert(R == S::kRoles, "descriptor count does not match the spec's roles");
+    for (const DescView& v : d)
+        if (v.isNull) return RPP_ERROR_INVALID_ARGUMENTS;
+
     std::uint32_t alive = S::kCount == 32 ? ~std::uint32_t{0} : (std::uint32_t{1} << S::kCount) - 1;
 
     RppStatus s = narrow<&RoleSpec::dtype, &DescView::dtype, &DescView::dtype>(

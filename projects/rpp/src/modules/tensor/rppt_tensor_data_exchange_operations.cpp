@@ -42,7 +42,7 @@ SOFTWARE.
 
 RppStatus rppt_copy(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                     RpptDescPtr dstDescPtr, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::CopySpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::CopySpec>(views, [&](auto s, auto d) {
@@ -63,7 +63,7 @@ RppStatus rppt_copy(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
 RppStatus rppt_channel_permute(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                                RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,
                                rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ChannelPermuteSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ChannelPermuteSpec>(views, [&](auto s, auto d) {
@@ -88,7 +88,7 @@ RppStatus rppt_channel_permute(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
 RppStatus rppt_color_to_greyscale(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                                   RpptDescPtr dstDescPtr, RpptSubpixelLayout srcSubpixelLayout,
                                   rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ColorToGreyscaleSpec>(views, handle.GetBatchSize()));
 
@@ -129,7 +129,7 @@ RppStatus rppt_yuv_to_rgb(RppPtr_t srcYPtr, RppPtr_t srcUVPtr, RpptDescPtr srcDe
                           Rpp32u src_uv_pitch, Rpp32u dst_pitch, Rpp32u width, Rpp32u height,
                           RpptColorStandard col_standard, RpptColorRange color_range,
                           rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::YuvToRgbSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::YuvToRgbSpec>(views, [&](auto s, auto d) {
@@ -154,7 +154,7 @@ RppStatus rppt_yuv_to_rgb_cubic_v(RppPtr_t srcYPtr, RppPtr_t srcUVPtr, RpptDescP
                                   Rpp32u height, RpptColorStandard col_standard,
                                   RpptColorRange color_range, rppHandle_t rppHandle,
                                   RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::YuvToRgbVerticalSpec>(views, handle.GetBatchSize(), width, height));
@@ -180,7 +180,7 @@ RppStatus rppt_yuv_to_rgb_linear_v(RppPtr_t srcYPtr, RppPtr_t srcUVPtr, RpptDesc
                                    Rpp32u height, RpptColorStandard col_standard,
                                    RpptColorRange color_range, rppHandle_t rppHandle,
                                    RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::YuvToRgbVerticalSpec>(views, handle.GetBatchSize(), width, height));
@@ -205,7 +205,7 @@ RppStatus rppt_bayer_to_rgb(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
                             RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                             RpptRoiType roiType, rppHandle_t rppHandle,
                             RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::BayerToRgbSpec>(views, handle.GetBatchSize(), bayerPattern, borderType));

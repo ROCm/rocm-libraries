@@ -42,7 +42,7 @@ RppStatus bitwise_binary(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDesc
                          RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptBitwiseOp op,
                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                          RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::BitwiseBinarySpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::BitwiseBinarySpec>(views, [&](auto s, auto d) {
@@ -71,7 +71,7 @@ RppStatus tensor_bitwise(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                          RpptBroadcastMode broadcastMode, Rpp32u* roiTensorSrc1,
                          Rpp32u* roiTensorSrc2, rppHandle_t rppHandle,
                          RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcPtr1GenericDescPtr),
                                    rpp::view(srcPtr2GenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::TensorBitwiseSpec>(
@@ -133,7 +133,7 @@ RppStatus rppt_bitwise_or(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDes
 RppStatus rppt_bitwise_not(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                            RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                            rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::BitwiseNotSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::BitwiseNotSpec>(views, [&](auto s, auto d) {

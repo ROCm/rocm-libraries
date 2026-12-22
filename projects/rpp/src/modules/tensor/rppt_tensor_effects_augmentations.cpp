@@ -102,7 +102,7 @@ RppStatus rppt_gridmask(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         Rpp32f gridAngle, RpptUintVector2D translateVector,
                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                         RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::GridmaskSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::GridmaskSpec>(views, [&](auto s, auto d) {
@@ -137,7 +137,7 @@ RppStatus rppt_gridmask(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
 RppStatus rppt_spatter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                        RpptDescPtr dstDescPtr, RpptRGB spatterColor, RpptROIPtr roiTensorPtrSrc,
                        RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::SpatterSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::SpatterSpec>(views, [&](auto s, auto d) {
@@ -197,7 +197,7 @@ RppStatus rppt_salt_and_pepper_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, Rp
                                      Rpp32f* pepperValueTensor, Rpp32u seed,
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                      rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::SaltAndPepperNoiseSpec>(
         views, handle.GetBatchSize(), noiseProbabilityTensor, saltProbabilityTensor,
@@ -237,7 +237,7 @@ RppStatus rppt_shot_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
                           RpptDescPtr dstDescPtr, Rpp32f* shotNoiseFactorTensor, Rpp32u seed,
                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                           RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ShotNoiseSpec>(views, handle.GetBatchSize(), shotNoiseFactorTensor));
@@ -276,7 +276,7 @@ RppStatus rppt_gaussian_noise(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
                               RpptDescPtr dstDescPtr, Rpp32f* meanTensor, Rpp32f* stdDevTensor,
                               Rpp32u seed, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianNoiseSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::GaussianNoiseSpec>(views, [&](auto s, auto d) {
@@ -312,7 +312,7 @@ RppStatus rppt_gaussian_noise_voxel(RppPtr_t srcPtr, RpptGenericDescPtr srcGener
                                     Rpp32f* meanTensor, Rpp32f* stdDevTensor, Rpp32u seed,
                                     RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
                                     rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianNoiseVoxelSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::GaussianNoiseVoxelSpec>(views, [&](auto s, auto d) {
@@ -349,7 +349,7 @@ RppStatus rppt_non_linear_blend(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr 
                                 RppPtr_t dstPtr, RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                 rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::NonLinearBlendSpec>(views, handle.GetBatchSize(), stdDevTensor));
@@ -378,7 +378,7 @@ RppStatus rppt_water(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                      Rpp32f* frequencyXTensor, Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor,
                      Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                      rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::WaterSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::WaterSpec>(views, [&](auto s, auto d) {
@@ -407,7 +407,7 @@ RppStatus rppt_vignette(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         RpptDescPtr dstDescPtr, Rpp32f* vignetteIntensityTensor,
                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                         RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::VignetteSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::VignetteSpec>(views, [&](auto s, auto d) {
@@ -434,7 +434,7 @@ RppStatus rppt_erase(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                      RpptDescPtr dstDescPtr, RpptRoiLtrb* anchorBoxInfoTensor,
                      RppPtr_t colorsTensor, Rpp32u* numBoxesTensor, RpptROIPtr roiTensorPtrSrc,
                      RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::EraseSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::EraseSpec>(views, [&](auto s, auto d) {
@@ -463,7 +463,7 @@ RppStatus rppt_ricap(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                      RpptDescPtr dstDescPtr, Rpp32u* permutationTensor,
                      RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType, rppHandle_t rppHandle,
                      RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::RicapSpec>(views, handle.GetBatchSize(), srcDescPtr,
                                                       permutationTensor, roiPtrInputCropRegion,
@@ -491,7 +491,7 @@ RppStatus rppt_glitch(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptDescPtr dstDescPtr, RpptChannelOffsets* rgbOffsets,
                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                       RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::GlitchSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::GlitchSpec>(views, [&](auto s, auto d) {
@@ -518,7 +518,7 @@ RppStatus rppt_jitter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptDescPtr dstDescPtr, Rpp32u* kernelSizeTensor, Rpp32u seed,
                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                       RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::JitterSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::JitterSpec>(views, [&](auto s, auto d) {
@@ -555,7 +555,7 @@ RppStatus rppt_pixelate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         RpptDescPtr dstDescPtr, RppPtr_t, Rpp32f pixelationPercentage,
                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                         RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::PixelateSpec>(views, handle.GetBatchSize(), pixelationPercentage));
@@ -581,7 +581,7 @@ RppStatus rppt_pixelate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
 RppStatus rppt_fog(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr, RpptDescPtr dstDescPtr,
                    Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
                    RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::FogSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::FogSpec>(views, [&](auto s, auto d) {
@@ -677,7 +677,7 @@ RppStatus rppt_rain(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                     RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
                     Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alpha, RpptROIPtr roiTensorPtrSrc,
                     RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::RainSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::RainSpec>(views, [&](auto s, auto d) {
@@ -705,7 +705,7 @@ RppStatus rppt_posterize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPt
                          RpptDescPtr dstDescPtr, Rpp8u* posterizeLevelBits,
                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                          RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::PosterizeSpec>(views, handle.GetBatchSize(), posterizeLevelBits));
@@ -731,7 +731,7 @@ RppStatus rppt_posterize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPt
 RppStatus rppt_solarize(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                         RpptDescPtr dstDescPtr, Rpp32f* thresholdTensor, RpptROIPtr roiTensorPtrSrc,
                         RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::SolarizeSpec>(views, handle.GetBatchSize(), thresholdTensor));
@@ -758,7 +758,7 @@ RppStatus rppt_snow(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                     RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficient, Rpp32f* snowThreshold,
                     Rpp32s* darkMode, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                     rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::SnowSpec>(
         views, handle.GetBatchSize(), brightnessCoefficient, snowThreshold, darkMode));
@@ -788,7 +788,7 @@ RppStatus rppt_channel_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
                                RpptDescPtr dstDescPtr, Rpp8u* dropoutTensor,
                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ChannelDropoutSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ChannelDropoutSpec>(views, [&](auto s, auto d) {
@@ -816,7 +816,7 @@ RppStatus rppt_cutout_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
                               RppPtr_t colorsTensor, Rpp32u* numBoxesTensor,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::CutoutDropoutSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::CutoutDropoutSpec>(views, [&](auto s, auto d) {
@@ -846,7 +846,7 @@ RppStatus rppt_grid_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
                             Rpp32u boxesInEachImage, Rpp32u maxHoleW, Rpp32u maxHoleH,
                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                             RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::GridDropoutSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::GridDropoutSpec>(views, [&](auto s, auto d) {
@@ -874,7 +874,7 @@ RppStatus rppt_random_erase(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
                             RpptDescPtr dstDescPtr, RpptRoiLtrb* anchorBoxInfoTensor,
                             RppPtr_t noiseBuffer, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                             rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::RandomEraseSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::RandomEraseSpec>(views, [&](auto s, auto d) {
@@ -904,7 +904,7 @@ RppStatus rppt_coarse_dropout(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
                               Rpp32u* numBoxesTensor, Rpp32u maxBoxesPerImage,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                               rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::CoarseDropoutSpec>(views, handle.GetBatchSize(), maxBoxesPerImage));

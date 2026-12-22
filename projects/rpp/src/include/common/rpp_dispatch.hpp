@@ -160,6 +160,12 @@ hip_type_t<T>* hip_ptr(T* p) {
 
 }  // namespace rpp
 
+// Declares `handle` as the rpp::Handle behind an rppHandle_t, or returns from the entry point if it
+// is null.
+#define RPP_GET_HANDLE(handle, rppHandle)                           \
+    if ((rppHandle) == nullptr) return RPP_ERROR_INVALID_ARGUMENTS; \
+    rpp::Handle& handle = rpp::deref(rppHandle)
+
 // Wraps a call to a HIP executor so the enclosing lambda still compiles in a CPU-only build.
 #ifdef GPU_SUPPORT
 #define RPP_HIP_CALL(...) (__VA_ARGS__)

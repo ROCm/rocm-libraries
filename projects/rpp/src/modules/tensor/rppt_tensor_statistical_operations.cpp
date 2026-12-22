@@ -43,7 +43,7 @@ SOFTWARE.
 RppStatus rppt_tensor_sum(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t tensorSumArr,
                           Rpp32u tensorSumArrLength, RpptROIPtr roiTensorPtrSrc,
                           RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), tensorSumArrLength));
@@ -71,7 +71,7 @@ RppStatus rppt_tensor_sum(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t tens
 RppStatus rppt_tensor_min(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t minArr,
                           Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                           rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), minArrLength));
@@ -95,7 +95,7 @@ RppStatus rppt_tensor_min(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t minA
 RppStatus rppt_tensor_max(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t maxArr,
                           Rpp32u maxArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                           rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), maxArrLength));
@@ -120,7 +120,7 @@ RppStatus rppt_normalize(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, 
                          RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask, Rpp32f* meanTensor,
                          Rpp32f* stdDevTensor, Rpp8u computeMeanStddev, Rpp32f scale, Rpp32f shift,
                          Rpp32u* roiTensor, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::NormalizeSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::NormalizeSpec>(views, [&](auto s, auto d) {
@@ -178,7 +178,7 @@ RppStatus rppt_tensor_mean(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ten
                            Rpp32u tensorMeanArrLength, RpptROIPtr roiTensorPtrSrc,
                            RpptRoiType roiType, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), tensorMeanArrLength));
@@ -203,7 +203,7 @@ RppStatus rppt_tensor_stddev(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t t
                              Rpp32u tensorStddevArrLength, Rpp32f* meanTensor,
                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                              RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ReductionSpec>(views, handle.GetBatchSize(), tensorStddevArrLength));
@@ -230,7 +230,7 @@ RppStatus rppt_threshold(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPt
                          RpptDescPtr dstDescPtr, Rpp32f* minTensor, Rpp32f* maxTensor,
                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                          RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ThresholdSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ThresholdSpec>(views, [&](auto s, auto d) {

@@ -51,7 +51,7 @@ RppStatus rppt_non_silent_region_detection(RppPtr_t srcPtr, RpptDescPtr srcDescP
                                            Rpp32s windowLength, Rpp32f referencePower,
                                            Rpp32s resetInterval, rppHandle_t rppHandle,
                                            RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::NonSilentRegionDetectionSpec>(views, handle.GetBatchSize()));
@@ -79,7 +79,7 @@ RppStatus rppt_to_decibels(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            RpptDescPtr dstDescPtr, RpptImagePatchPtr srcDims, Rpp32f cutOffDB,
                            Rpp32f multiplier, Rpp32f referenceMagnitude, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::ToDecibelsSpec>(views, handle.GetBatchSize(), multiplier));
@@ -108,7 +108,7 @@ RppStatus rppt_pre_emphasis_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppP
                                    RpptDescPtr dstDescPtr, Rpp32s* srcLengthTensor,
                                    Rpp32f* coeffTensor, RpptAudioBorderType borderType,
                                    rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::PreEmphasisFilterSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::PreEmphasisFilterSpec>(views, [&](auto s, auto d) {
@@ -135,7 +135,7 @@ RppStatus rppt_pre_emphasis_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppP
 RppStatus rppt_down_mixing(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                            RpptDescPtr dstDescPtr, Rpp32s* srcDimsTensor, bool normalizeWeights,
                            rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::DownMixingSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::DownMixingSpec>(views, [&](auto s, auto d) {
@@ -163,7 +163,7 @@ RppStatus rppt_spectrogram(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            bool reflectPadding, Rpp32f* windowFunction, Rpp32s nfft, Rpp32s power,
                            Rpp32s windowLength, Rpp32s windowStep, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::SpectrogramSpec>(views, handle.GetBatchSize(), nfft,
                                                             power, windowLength, windowStep));
@@ -194,7 +194,7 @@ RppStatus rppt_mel_filter_bank(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
                                Rpp32f minFreq, RpptMelScaleFormula melFormula, Rpp32s numFilter,
                                Rpp32f sampleRate, bool normalize, rppHandle_t rppHandle,
                                RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::MelFilterBankSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::MelFilterBankSpec>(views, [&](auto s, auto d) {
@@ -224,7 +224,7 @@ RppStatus rppt_resample(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         RpptDescPtr dstDescPtr, Rpp32f* inRateTensor, Rpp32f* outRateTensor,
                         Rpp32s* srcDimsTensor, RpptResamplingWindow& window, rppHandle_t rppHandle,
                         RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ResampleSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ResampleSpec>(views, [&](auto s, auto d) {
@@ -252,7 +252,7 @@ RppStatus rppt_audio_tensor_add_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptD
                                        RppPtr_t dstPtr, RpptDescPtr dstDescPtr,
                                        Rpp32s* srcLengthTensor, rppHandle_t rppHandle,
                                        RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::AudioTensorAddTensorSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::AudioTensorAddTensorSpec>(views, [&](auto s, auto d) {
@@ -278,7 +278,7 @@ RppStatus rppt_audio_tensor_mul_scalar(RppPtr_t srcPtr, Rpp32f scalarValue, Rppt
                                        RppPtr_t dstPtr, RpptDescPtr dstDescPtr,
                                        Rpp32s* srcLengthTensor, rppHandle_t rppHandle,
                                        RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::AudioTensorMulScalarSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::AudioTensorMulScalarSpec>(views, [&](auto s, auto d) {

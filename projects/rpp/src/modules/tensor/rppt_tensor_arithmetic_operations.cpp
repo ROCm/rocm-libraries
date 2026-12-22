@@ -57,7 +57,7 @@ RppStatus tensor_arithmetic(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                             RpptBroadcastMode broadcastMode, Rpp32u* roiTensorSrc1,
                             Rpp32u* roiTensorSrc2, rppHandle_t rppHandle,
                             RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcPtr1GenericDescPtr),
                                    rpp::view(srcPtr2GenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<Spec>(views, handle.GetBatchSize()));
@@ -94,7 +94,7 @@ RppStatus rppt_fused_multiply_add_scalar(RppPtr_t srcPtr, RpptGenericDescPtr src
                                          Rpp32f* mulTensor, Rpp32f* addTensor,
                                          RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
                                          rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
@@ -121,7 +121,7 @@ RppStatus rppt_add_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr,
                           RpptGenericDescPtr dstGenericDescPtr, Rpp32f* addTensor,
                           RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
                           rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
@@ -149,7 +149,7 @@ RppStatus rppt_subtract_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDes
                                Rpp32f* subtractTensor, RpptROI3DPtr roiGenericPtrSrc,
                                RpptRoi3DType roiType, rppHandle_t rppHandle,
                                RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
@@ -177,7 +177,7 @@ RppStatus rppt_multiply_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDes
                                Rpp32f* mulTensor, RpptROI3DPtr roiGenericPtrSrc,
                                RpptRoi3DType roiType, rppHandle_t rppHandle,
                                RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ArithmeticScalarSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::ArithmeticScalarSpec>(views, [&](auto s, auto d) {
@@ -203,7 +203,7 @@ RppStatus rppt_multiply_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDes
 RppStatus rppt_magnitude(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDescPtr,
                          RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                          RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::MagnitudeSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::MagnitudeSpec>(views, [&](auto s, auto d) {
@@ -229,7 +229,7 @@ RppStatus rppt_magnitude(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDesc
 RppStatus rppt_log(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppPtr_t dstPtr,
                    RpptGenericDescPtr dstGenericDescPtr, Rpp32u* roiTensor, rppHandle_t rppHandle,
                    RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::LogSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::LogSpec>(views, [&](auto s, auto d) {
@@ -254,7 +254,7 @@ RppStatus rppt_log(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppPtr
 RppStatus rppt_log1p(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppPtr_t dstPtr,
                      RpptGenericDescPtr dstGenericDescPtr, Rpp32u* roiTensor, rppHandle_t rppHandle,
                      RppBackend executionBackend) {
-    rpp::Handle& handle = rpp::deref(rppHandle);
+    RPP_GET_HANDLE(handle, rppHandle);
     const rpp::DescView views[] = {rpp::view(srcGenericDescPtr), rpp::view(dstGenericDescPtr)};
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::Log1pSpec>(views, handle.GetBatchSize()));
     return rpp::dispatch_dtypes<rpp::Log1pSpec>(views, [&](auto s, auto d) {
