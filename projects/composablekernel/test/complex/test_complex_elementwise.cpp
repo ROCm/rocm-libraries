@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include <array>
+#include <cmath>
+#include <limits>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -83,6 +85,20 @@ void expect_same(const complex_t<T>& y, const complex_t<T>& expected, std::size_
         << ", " << expected.imag << ")";
 }
 
+// An infinity in the sense of C (Annex G): one part is infinite, whatever the other part is.
+template <typename T>
+bool is_infinity(const complex_t<T>& z)
+{
+    return std::isinf(z.real) || std::isinf(z.imag);
+}
+
+template <typename T>
+bool is_finite_and_not_zero(const complex_t<T>& z)
+{
+    return std::isfinite(z.real) && std::isfinite(z.imag) &&
+           (std::fpclassify(z.real) != FP_ZERO || std::fpclassify(z.imag) != FP_ZERO);
+}
+
 template <typename T>
 class ComplexElementwise : public ::testing::Test
 {
@@ -130,11 +146,14 @@ TYPED_TEST(ComplexElementwise, ScaleKeepsThePrecisionOfTheFactor)
     }
 }
 
-// A real factor multiplies each part: 2 * (inf + 1i) is (inf, 2), not (inf, NaN).
+// A real factor multiplies each part: 2 * (inf + 1i) is (inf, 2), not (inf, NaN). The same
+// holds for an infinite or NaN factor.
 TYPED_TEST(ComplexElementwise, RealFactorMultipliesEachPart)
 {
-    const auto x = special_pairs<TypeParam>();
-    for(const float scale : {2.f, 0.f, -0.75f})
+    const auto x    = special_pairs<TypeParam>();
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for(const float scale : {2.f, 0.f, -0.75f, inf, -inf, nan})
     {
         const auto y = run(x, Scale{scale});
         for(std::size_t i = 0; i < x.size(); ++i)
@@ -143,6 +162,49 @@ TYPED_TEST(ComplexElementwise, RealFactorMultipliesEachPart)
             expect_same(y[i], complex_t<TypeParam>{s * x[i].real, s * x[i].imag}, i);
         }
     }
+}
+
+// The kernel of the elementwise operation is not the kernel the multiplication of complex_t
+// is tested in, so the special values go through it too: every special number as the factor,
+// times every special number. 69 of the 169 factors have an infinite or NaN part.
+//
+// Two checks. The device gives the host's product in every part. And one rule of C (Annex G)
+// holds without the host's product as the reference: an infinity times an infinity, or times
+// a finite number other than zero, is an infinity. The textbook formula breaks this rule: for
+// (inf + NaN i) * (1 + 0i) it returns (NaN, NaN).
+TYPED_TEST(ComplexElementwise, ScaleBySpecialFactors)
+{
+    using C      = complex_t<TypeParam>;
+    const auto x = special_pairs<TypeParam>();
+    long differ = 0, lost_infinity = 0, must_be_infinity = 0;
+    for(const C& scale : special_pairs<TypeParam>())
+    {
+        const auto y = run(x, ComplexScale<TypeParam>{scale});
+        for(std::size_t i = 0; i < x.size(); ++i)
+        {
+            const C host    = scale * x[i];
+            const bool same = ck_complex_test::same_part(y[i].real, host.real) &&
+                              ck_complex_test::same_part(y[i].imag, host.imag);
+            const bool rule =
+                (is_infinity(scale) && (is_infinity(x[i]) || is_finite_and_not_zero(x[i]))) ||
+                (is_infinity(x[i]) && is_finite_and_not_zero(scale));
+            const bool lost = rule && !is_infinity(y[i]);
+            if((!same || lost) && differ + lost_infinity < 5)
+            {
+                ADD_FAILURE() << "(" << scale.real << ", " << scale.imag << ") * (" << x[i].real
+                              << ", " << x[i].imag << "): device (" << y[i].real << ", "
+                              << y[i].imag << "), host (" << host.real << ", " << host.imag << ")"
+                              << (lost ? ", must be an infinity" : "");
+            }
+            differ += same ? 0 : 1;
+            lost_infinity += lost ? 1 : 0;
+            must_be_infinity += rule ? 1 : 0;
+        }
+    }
+    EXPECT_EQ(differ, 0);
+    EXPECT_EQ(lost_infinity, 0);
+    // Of the 169 special numbers 48 are infinities and 96 are finite and not zero.
+    EXPECT_EQ(must_be_infinity, 48 * 48 + 2 * 48 * 96);
 }
 
 } // namespace
