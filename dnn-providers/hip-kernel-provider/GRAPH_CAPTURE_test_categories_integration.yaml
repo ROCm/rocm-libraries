@@ -11,10 +11,11 @@
 # The patterns name a few quick bundle suites that each claiming engine serves: the
 # resample, batchnorm, layernorm, RMSNorm and PReLU suites of the HIP MLOps engines
 # (hipkernel:ResampleFwd, ResampleBwd, LayernormFwd, LayernormBwd, RmsNormFwd, RmsNormBwd,
-# BatchnormInference, BatchnormTraining, BatchnormBackward and PRelu), the FlyDSL RMSNorm forward
-# and backward suites, and the SDPA forward and backward suites of the attention
-# engines. A pinned engine declines the suites it does not serve, and an unclaimed
-# decline skips, so one list serves every lane.
+# BatchnormInference, BatchnormTraining, BatchnormBackward and PRelu), the standalone
+# pointwise engine (hipkernel:StandalonePointwise), the FlyDSL RMSNorm forward and
+# backward suites, and the SDPA forward and backward suites of the attention engines. A
+# pinned engine declines the suites it does not serve, and an unclaimed decline skips, so
+# one list serves every lane.
 #
 # The standard, comprehensive and full tiers run the same short list. The lane stays out of
 # quick and ffm-quick: pull requests run standard, nightly runs comprehensive. Keep the
@@ -34,6 +35,7 @@ _graph_capture_patterns: &graph_capture_patterns
   - "quick_RMSNorm_Variant3.*"
   - "quick_RMSNormBackward_Variant2.*"
   - "quick_PRelu_ForwardBackward.*"
+  - "quick_StandalonePointwise_*.*"
   - "quick_SdpaFwd_*.*"
   - "quick_SdpaBackward_*.*"
 
