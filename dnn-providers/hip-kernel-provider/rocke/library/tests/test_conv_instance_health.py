@@ -457,3 +457,34 @@ def test_progress_lines_only_on_a_terminal_or_when_asked(monkeypatch, capsys):
     monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
     collect._progress(400, 400)
     assert capsys.readouterr().err == "conv_health: 400/400\n"
+
+
+def test_the_base_tree_export_refuses_a_member_outside_its_folder(tmp_path):
+    import io
+    import tarfile
+
+    from benchmarks.common.conv_health import changed
+
+    def archive(*members):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as tar:
+            for name, kind in members:
+                info = tarfile.TarInfo(name)
+                if kind == "link":
+                    info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
+                    tar.addfile(info)
+                else:
+                    info.size = 2
+                    tar.addfile(info, io.BytesIO(b"ok"))
+        data.seek(0)
+        return tarfile.open(fileobj=data)
+
+    inside = tmp_path / "inside"
+    inside.mkdir()
+    with archive(("rocke/a.py", "file"), ("rocke/link", "link")) as tar:
+        changed._extract_tree(tar, inside)
+    assert (inside / "rocke" / "a.py").read_bytes() == b"ok"
+    assert not (inside / "rocke" / "link").exists()
+    with archive(("../outside.py", "file")) as tar, pytest.raises(ValueError):
+        changed._extract_tree(tar, inside)
+    assert not (tmp_path / "outside.py").exists()

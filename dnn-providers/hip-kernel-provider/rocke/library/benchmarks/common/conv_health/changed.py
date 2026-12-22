@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -41,6 +42,27 @@ def _git(*args: str, cwd: Path, binary: bool = False):
     return out.stdout if binary else out.stdout.decode().strip()
 
 
+def _extract_tree(tar: tarfile.TarFile, into: Path) -> None:
+    """Extract the files and folders of ``tar`` under ``into`` and nothing
+    else: a member that would land outside it, or that is a link or a device,
+    is refused. The archive is this repository's own ``git archive``; the check
+    costs nothing and holds whatever the archive contains."""
+    root = into.resolve()
+    for member in tar.getmembers():
+        target = (root / member.name).resolve()
+        if target != root and root not in target.parents:
+            raise ValueError(f"archive member leaves the export folder: {member.name}")
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+        elif member.isfile():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = tar.extractfile(member)
+            assert source is not None
+            with source, target.open("wb") as out:
+                shutil.copyfileobj(source, out)
+        # Links and special files are not part of what the collector reads.
+
+
 @contextlib.contextmanager
 def exported_tree(ref: str | None, *, rocke_root: Path = ROCKE_ROOT) -> Iterator[Path]:
     """The rocKE tree of ``ref`` in a temporary folder (removed on exit), or
@@ -54,10 +76,7 @@ def exported_tree(ref: str | None, *, rocke_root: Path = ROCKE_ROOT) -> Iterator
     data = _git("archive", "--format=tar", commit, "--", rel, cwd=top, binary=True)
     with tempfile.TemporaryDirectory(prefix="conv_health_tree_") as tmp:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-            if hasattr(tarfile, "data_filter"):
-                tar.extractall(tmp, filter="data")
-            else:  # pragma: no cover - Python without extraction filters
-                tar.extractall(tmp)
+            _extract_tree(tar, Path(tmp))
         yield Path(tmp) / rel
 
 
