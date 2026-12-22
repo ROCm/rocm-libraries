@@ -82,9 +82,12 @@ every shape that is timed; ``isa`` with shape ids reads only those.
 attempt, at least five attempts), ``analyze`` on the CPU. A few shapes are in both
 ``base`` and ``extra``; ``analyze`` merges the attempts of a shape id, so the overlap
 only adds samples. ``analyze`` prints the regenerated ``_GFX942_2D_EXP2_FAST_BODIES``
-entries; paste them into the table, with the A/B tables going into the ticket rather
-than the repository. The same table exists in ``attention_unified_selectors.cpp`` and
-is copied by hand.
+entries and, under their own heading, the rows of the C initializer
+``k_gfx942_2d_exp2_fast_bodies`` in ``attention_unified_selectors.cpp`` in that file's
+own format; paste both into their tables, with the A/B tables going into the ticket
+rather than the repository. ``test_gfx942_2d_exp2fast_c_table.py`` compares the two
+tables row by row and ``test_attention_selector_cpp_parity.py`` the decisions they
+take, so a row that drifts between the copies fails there.
 """
 from __future__ import annotations
 
@@ -1399,6 +1402,29 @@ def analyze_results(atts, shape_by_id, isa):
     return out
 
 
+def cpp_table_rows(table):
+    """The rows of ``k_gfx942_2d_exp2_fast_bodies`` (``attention_unified_selectors.cpp``)
+    for ``(body key, group sizes)`` entries, in that file's format: the body struct
+    ``{dtype, head size, block size, waves, tile, rows per wave, register-P, sinks,
+    windowed, flash}``, then the zero-terminated group list or ``G942_ANY``."""
+    rows = []
+    for key, groups in table:
+        dtype, head, block, waves, tile, rows_per_wave, *flags, flash = key
+        if groups is not None and len(groups) > 3:
+            raise ValueError(f"the C table holds three group sizes, got {groups}")
+        listed = (
+            "G942_ANY"
+            if groups is None
+            else "{" + ", ".join(str(g) for g in (*groups, 0, 0, 0)[:3]) + "}"
+        )
+        bools = ", ".join("true" if f else "false" for f in flags)
+        rows.append(
+            f'{{{{"{dtype}", {head}, {block}, {waves}, {tile}, {rows_per_wave}, '
+            f'{bools}, "{flash}"}}, {listed}}},'
+        )
+    return rows
+
+
 def cmd_analyze(a):
     shape_by_id = load_shapes(a.shapes)
     atts = []
@@ -1410,6 +1436,9 @@ def cmd_analyze(a):
     print("== _GFX942_2D_EXP2_FAST_BODIES")
     for key, groups in out["table"]:
         print(f"    {tuple(key)!r}: {None if groups is None else tuple(groups)!r},")
+    print("== k_gfx942_2d_exp2_fast_bodies (attention_unified_selectors.cpp)")
+    for row in cpp_table_rows(out["table"]):
+        print(f"    {row}")
     for dest in ("cohorts", "fine"):
         print(f"== {dest}")
         for coh, c in out[dest].items():

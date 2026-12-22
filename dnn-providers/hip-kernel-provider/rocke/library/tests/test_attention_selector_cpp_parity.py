@@ -546,10 +546,14 @@ def _gfx942_exp2_fast_problems():
 
 def test_gfx942_exp2_fast_selector_matches_python(engine):
     """The native gfx942 body table takes the same decision as Python's on every
-    cell of the grid, and the grid reaches every adopted body and both outcomes."""
+    cell of the grid, and the grid reaches every (body, group size) the table lists
+    (three group sizes of a body listed for every group size) and both outcomes.
+
+    A cell the grid never reaches would leave a hand-copied row of the C table
+    unchecked, so a row that drifted there could not fail this test."""
     arch = "gfx942"
     bad = []
-    reached = set()
+    reached = {}
     decisions = set()
     for p in _gfx942_exp2_fast_problems():
         got = engine.unified_attention_tiled_2d_selectors(asdict(p), arch)
@@ -558,12 +562,22 @@ def test_gfx942_exp2_fast_selector_matches_python(engine):
         if got["enable_2d_exp2_fast"] != want:
             bad.append(f"cpp={got['enable_2d_exp2_fast']!r} py={want!r} {p}")
         if want:
-            reached.add(au._gfx942_2d_body(p, arch))
+            reached.setdefault(au._gfx942_2d_body(p, arch), set()).add(
+                p.num_queries_per_kv
+            )
     assert not bad, f"{len(bad)} selector mismatches, first ones:\n" + "\n".join(
         bad[:10]
     )
     assert decisions == {False, True}
-    assert reached == set(au._GFX942_2D_EXP2_FAST_BODIES)
+    assert set(reached) == set(au._GFX942_2D_EXP2_FAST_BODIES)
+    unreached = []
+    for body, groups in au._GFX942_2D_EXP2_FAST_BODIES.items():
+        if groups is None:
+            if len(reached[body]) < 3:
+                unreached.append(f"{body}: every group size, reached {reached[body]}")
+        elif not set(groups) <= reached[body]:
+            unreached.append(f"{body}: lists {groups}, reached {reached[body]}")
+    assert not unreached, "the grid misses table cells:\n" + "\n".join(unreached)
 
 
 @pytest.mark.parametrize("pin", (None, 1, 2, 3, 4))

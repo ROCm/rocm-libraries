@@ -12,6 +12,7 @@ drifts is caught on a host without an engine. Host only.
 
 from __future__ import annotations
 
+import importlib
 import re
 from pathlib import Path
 
@@ -81,6 +82,25 @@ def test_c_table_rows_are_the_python_table_rows():
         f"({len(rows)} vs {len(au._GFX942_2D_EXP2_FAST_BODIES)})"
     )
     assert dict(rows) == dict(au._GFX942_2D_EXP2_FAST_BODIES)
+
+
+def test_the_sweep_prints_the_c_initializer_rows():
+    """``analyze`` prints the C initializer rows the table is regenerated from: fed
+    the Python table, it prints exactly the rows the C file holds, so a regeneration
+    is a paste and not a hand copy."""
+    _skip_in_installed_tree()
+    sweep = importlib.import_module(
+        "benchmarks.gfx942.attention.prefill.exp2_fast_2d_ab"
+    )
+    text = _SELECTORS.read_text()
+    start = text.index("k_gfx942_2d_exp2_fast_bodies[] = {")
+    held = [
+        " ".join(line.split())
+        for line in text[start : text.index("};", start)].splitlines()
+        if line.strip().startswith("{{")
+    ]
+    printed = sweep.cpp_table_rows(au._GFX942_2D_EXP2_FAST_BODIES.items())
+    assert held and sorted(printed) == sorted(held)
 
 
 def test_c_waves_per_eu_is_the_python_one():
