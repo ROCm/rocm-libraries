@@ -267,16 +267,29 @@ namespace precond_ut
         return make_value<T>(c.b_re * largest_finite<T>(), c.b_im * largest_finite<T>());
     }
 
-    // b / d computed from the stored values in long double, where it cannot overflow.
+    // b / d computed from the stored values. The products of b and d can exceed the largest finite
+    // double, and long double has no more range than double on some platforms (Windows). So b is
+    // first scaled by a power of two, which is exact, to components below one, and the quotient
+    // is scaled back. The exact quotient is finite in every case, but it can be so close to the
+    // largest finite value that rounding takes the scaled quotient to one, so it is limited to
+    // the scaled largest finite value.
     template <typename T>
     T large_quotient_want(const large_quotient_case& c)
     {
-        const T           d  = large_quotient_d<T>(c);
-        const T           b  = large_quotient_b<T>(c);
-        const long double dr = re(d), di = im(d), br = re(b), bi = im(b);
-        const long double den = dr * dr + di * di;
-        return make_value<T>(static_cast<double>((br * dr + bi * di) / den),
-                             static_cast<double>((bi * dr - br * di) / den));
+        constexpr int     max_exponent = std::numeric_limits<real_of<T>>::max_exponent;
+        const T           d            = large_quotient_d<T>(c);
+        const T           b            = large_quotient_b<T>(c);
+        const long double dr = re(d), di = im(d);
+        const long double br    = std::ldexp(re(b), -max_exponent);
+        const long double bi    = std::ldexp(im(b), -max_exponent);
+        const long double den   = dr * dr + di * di;
+        const double      limit = std::ldexp(largest_finite<T>(), -max_exponent);
+
+        const auto scale_back = [&](long double q) {
+            return std::ldexp(std::clamp(static_cast<double>(q), -limit, limit), max_exponent);
+        };
+        return make_value<T>(scale_back((br * dr + bi * di) / den),
+                             scale_back((bi * dr - br * di) / den));
     }
 
     // Tolerance for results that are sums over rows of `row_length` entries (inner sums
