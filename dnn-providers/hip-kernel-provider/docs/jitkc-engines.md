@@ -223,7 +223,7 @@ their prerequisites as CTest fixtures (`TestJitkcPrerequisites.cpp`):
 | CTest test | Runs | Requires |
 |---|---|---|
 | `hkp_jitkc_prerequisite_worker` | `jitkc-worker` beside the plugin compiles a kernel (fixture `hkp_jitkc_worker`). | |
-| `hkp_jitkc_prerequisite_gpu` | A GPU is usable (fixture `hkp_jitkc_gpu`). | |
+| `hkp_jitkc_prerequisite_gpu` | A GPU is usable (fixture `hkp_jitkc_gpu`). The gtest case is `DISABLED_`, so only this `gpu`-labelled entry runs it. | |
 | `hkp_jitkc_host_tests` | The host cases. | `hkp_jitkc_worker` |
 | `hkp_jitkc_device_tests` | The device cases, instantiated as `Standard/...` (standard tier). | `hkp_jitkc_worker`, `hkp_jitkc_gpu` |
 

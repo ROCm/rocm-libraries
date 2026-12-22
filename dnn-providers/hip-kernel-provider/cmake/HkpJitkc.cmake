@@ -477,9 +477,14 @@ function(_hkp_jitkc_add_tests)
     set(_device "Standard/*Jitkc*OnDevice*")
     add_test(NAME hkp_jitkc_prerequisite_worker
              COMMAND ${_binary} --gtest_filter=TestJitkcPrerequisites.WorkerCompilesBesideThePlugin)
-    add_test(NAME hkp_jitkc_prerequisite_gpu COMMAND ${_binary} --gtest_filter=TestJitkcPrerequisites.AGpuIsUsable)
+    # The GPU prerequisite is DISABLED_ in gtest, so whole-binary runs and the category suites, which also run on
+    # runners without a GPU, leave it out; this gpu-labelled entry opts in. A filter matching no test exits 0, so
+    # the entry requires gtest's line for exactly one passed test.
+    add_test(NAME hkp_jitkc_prerequisite_gpu
+             COMMAND ${_binary} --gtest_also_run_disabled_tests
+                     --gtest_filter=TestGpuJitkcPrerequisites.DISABLED_ADeviceIsUsable)
     add_test(NAME hkp_jitkc_host_tests
-             COMMAND ${_binary} "--gtest_filter=*Jitkc*:-${_device}:TestJitkcPrerequisites.*")
+             COMMAND ${_binary} "--gtest_filter=*Jitkc*:-${_device}:*JitkcPrerequisites.*")
     add_test(NAME hkp_jitkc_device_tests COMMAND ${_binary} "--gtest_filter=${_device}")
     set(_all hkp_jitkc_prerequisite_worker hkp_jitkc_prerequisite_gpu hkp_jitkc_host_tests hkp_jitkc_device_tests)
     set_tests_properties(${_all} PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:hip_kernel_provider_tests>"
@@ -490,7 +495,8 @@ function(_hkp_jitkc_add_tests)
     set_tests_properties(hkp_jitkc_prerequisite_worker PROPERTIES FIXTURES_SETUP hkp_jitkc_worker
                          LABELS "quick;jitkc;nogpu;prerequisite")
     set_tests_properties(hkp_jitkc_prerequisite_gpu PROPERTIES FIXTURES_SETUP hkp_jitkc_gpu
-                         LABELS "standard;jitkc;gpu;prerequisite")
+                         LABELS "standard;jitkc;gpu;prerequisite"
+                         PASS_REGULAR_EXPRESSION "\\[  PASSED  \\] 1 test\\.")
     set_tests_properties(hkp_jitkc_host_tests PROPERTIES FIXTURES_REQUIRED hkp_jitkc_worker
                          LABELS "quick;jitkc;nogpu")
     set_tests_properties(hkp_jitkc_device_tests PROPERTIES FIXTURES_REQUIRED "hkp_jitkc_worker;hkp_jitkc_gpu"
