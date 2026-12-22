@@ -26,6 +26,7 @@ dialect: packaged
 authored_subpath: rocKE/gfx950_attention_unified_3d
 engine:
   name: hipkernel:Gfx950AttentionUnified3D
+  operations: [sdpa]
   slug: gfx950_attention_unified_3d
   census_name_symbol: GFX950_ATTENTION_UNIFIED_3D_ENGINE_NAME
   sdk_version: 1.0.0

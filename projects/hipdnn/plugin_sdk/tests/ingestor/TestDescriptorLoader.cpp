@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -46,6 +45,8 @@
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
 
+#include "../TestResourcePaths.hpp"
+#include "DescriptorTreeFixtures.hpp"
 #include "KernelIngestorTestFixtures.hpp"
 
 #ifdef __linux__
@@ -82,276 +83,35 @@ struct LoaderHandle
 {
 };
 
-const std::string GRAPH_SYMBOL = "descriptorloader.graph_match";
-const std::string KERNEL_SYMBOL = "descriptorloader.kernel_match";
-const std::string SCORE_SYMBOL = "descriptorloader.score";
-const std::string DISPATCH_SYMBOL = "descriptorloader.dispatch";
+namespace tree = hipdnn_plugin_sdk::ingestor::testing::descriptor_tree;
 
-bool matchGraph(const MatchContext& /*context*/, const BoundTokens& /*bound*/)
-{
-    return true;
-}
+using ScopedSymbols = tree::ScopedSymbols<LoaderHandle>;
 
-bool matchKernel(const MatchContext& /*context*/,
-                 const BoundTokens& /*bound*/,
-                 const KernelDefinition& /*kernel*/)
-{
-    return true;
-}
+using tree::DISPATCH_SYMBOL;
+using tree::documentOfType;
+using tree::Documents;
+using tree::GRAPH_SYMBOL;
+using tree::KERNEL_SYMBOL;
+using tree::makeSetDocuments;
+using tree::Members;
+using tree::membersText;
+using tree::packerLayout;
+using tree::referenceLastKernel;
+using tree::ROLE_DISPATCH;
+using tree::ROLE_ENGINE;
+using tree::ROLE_GRAPH_MATCHER;
+using tree::ROLE_HEURISTIC;
+using tree::ROLE_KERNEL_MATCHER;
+using tree::ROLE_PACK;
+using tree::ROLE_SCHEMA;
+using tree::SCORE_SYMBOL;
+using tree::TestDocument;
+using tree::testUuid;
+using tree::uniqueDirectory;
+using tree::writeDocument;
+using tree::writeDocuments;
 
-double score(const MatchContext& /*context*/,
-             const BoundTokens& /*bound*/,
-             const KernelDefinition& kernel)
-{
-    return static_cast<double>(kernel.getIntMetadata("block_size"));
-}
-
-class NoopDispatchHandler : public IKernelDispatchHandler<LoaderHandle>
-{
-public:
-    size_t workspaceBytes(const MatchContext& /*context*/,
-                          const BoundTokens& /*bound*/,
-                          const KernelDefinition& /*kernel*/) const override
-    {
-        return 0;
-    }
-
-    std::unique_ptr<PreparedDispatch> prepare(const MatchContext& /*context*/,
-                                              const BoundTokens& /*bound*/,
-                                              const KernelDefinition& /*kernel*/) const override
-    {
-        return std::make_unique<PreparedDispatch>();
-    }
-
-    void launch(const LoaderHandle& /*handle*/,
-                const PreparedDispatch& /*prepared*/,
-                const hipdnnPluginDeviceBuffer_t* /*deviceBuffers*/,
-                uint32_t /*numDeviceBuffers*/,
-                void* /*workspace*/) const override
-    {
-    }
-};
-
-/// Registers this suite's native symbols for one test's duration. NativeRegistry has
-/// unregisterSymbol() for exactly this: the registry is process-wide, so a test that left
-/// its symbols behind would decide the next test's answer.
-class ScopedSymbols
-{
-public:
-    ScopedSymbols()
-    {
-        GraphCriterionRegistry::registerSymbol(GRAPH_SYMBOL, &matchGraph);
-        KernelMatcherRegistry::registerSymbol(KERNEL_SYMBOL, &matchKernel);
-        ScoreRegistry::registerSymbol(SCORE_SYMBOL, &score);
-        DispatchRegistry<LoaderHandle>::registerSymbol(DISPATCH_SYMBOL, &_handler);
-    }
-
-    ~ScopedSymbols()
-    {
-        GraphCriterionRegistry::unregisterSymbol(GRAPH_SYMBOL);
-        KernelMatcherRegistry::unregisterSymbol(KERNEL_SYMBOL);
-        ScoreRegistry::unregisterSymbol(SCORE_SYMBOL);
-        DispatchRegistry<LoaderHandle>::unregisterSymbol(DISPATCH_SYMBOL);
-    }
-
-    ScopedSymbols(const ScopedSymbols&) = delete;
-    ScopedSymbols& operator=(const ScopedSymbols&) = delete;
-
-private:
-    NoopDispatchHandler _handler;
-};
-
-/// A well-formed UUID per (set, role) pair. The loader only cares that ids differ and
-/// parse, so generating them beats pasting a page of literals.
-std::string testUuid(char setTag, char roleTag)
-{
-    std::string id = "00000000-0000-4000-8000-000000000000";
-    id[0] = setTag;
-    id[1] = roleTag;
-    return id;
-}
-
-constexpr char ROLE_SCHEMA = '1';
-constexpr char ROLE_HEURISTIC = '2';
-constexpr char ROLE_ENGINE = '3';
-constexpr char ROLE_GRAPH_MATCHER = '4';
-constexpr char ROLE_KERNEL_MATCHER = '5';
-constexpr char ROLE_DISPATCH = '6';
-constexpr char ROLE_PACK = '7';
 constexpr char ROLE_STANDALONE_KERNEL = 'd';
-
-/// A document plus the type the loader will read it as. The type is no longer inside the
-/// body: it comes from the filename writeDocument() builds from `suffix`.
-struct TestDocument
-{
-    std::string_view suffix; ///< ".ued.json" etc; selects the type the loader will read
-    nlohmann::json body;
-};
-using Documents = std::vector<TestDocument>;
-
-/// The complete seven-file set one engine needs: a KMD, a UHD, a UED, two UMDs, a UDD,
-/// and one KDP over three kernels.
-Documents makeSetDocuments(char tag, const std::string& engineName)
-{
-    const auto schemaId = testUuid(tag, ROLE_SCHEMA);
-    const auto heuristicId = testUuid(tag, ROLE_HEURISTIC);
-    const auto engineId = testUuid(tag, ROLE_ENGINE);
-    const auto graphMatcherId = testUuid(tag, ROLE_GRAPH_MATCHER);
-    const auto kernelMatcherId = testUuid(tag, ROLE_KERNEL_MATCHER);
-    const auto dispatchId = testUuid(tag, ROLE_DISPATCH);
-
-    const auto kernel = [tag](char slot, int64_t blockSize, const std::string& dtype) {
-        return nlohmann::json{{"version", "1.0"},
-                              {"id", testUuid(tag, slot)},
-                              {"name", std::string("kernel_") + slot},
-                              {"kernel_source",
-                               {{"kind", "embedded_source"},
-                                {"source_file", "Kernel.cpp"},
-                                {"entry_point", "Entry"}}},
-                              {"metadata", {{"block_size", blockSize}, {"dtype", dtype}}},
-                              {"priority", 0}};
-    };
-
-    return {
-        {".kmd.json",
-         {{"version", "1.0"},
-          {"id", schemaId},
-          {"name", "variant fields"},
-          {"fields",
-           {{{"name", "block_size"}, {"type", "int"}, {"default_value", 64}},
-            {{"name", "dtype"}, {"type", "string"}}}}}},
-        {".uhd.json",
-         {{"version", "1.0"},
-          {"id", heuristicId},
-          {"name", "selector"},
-          {"adapter", "native"},
-          {"objective", "max"},
-          {"native", {{"symbol", SCORE_SYMBOL}}}}},
-        {".ued.json",
-         {{"version", "1.0"},
-          {"id", engineId},
-          {"name", engineName},
-          {"sort_kernel_catalog", {{"default", heuristicId}}},
-          {"metadata", schemaId},
-          {"knobs", {"block_size"}},
-          {"behavior_notes", {"runtime_compilation"}}}},
-        {".umd.json",
-         {{"version", "1.0"},
-          {"id", graphMatcherId},
-          {"name", "graph shape"},
-          {"scope", "graph"},
-          {"match_symbol", GRAPH_SYMBOL}}},
-        {".umd.json",
-         {{"version", "1.0"},
-          {"id", kernelMatcherId},
-          {"name", "kernel dtype"},
-          {"scope", "kernel"},
-          {"match_symbol", KERNEL_SYMBOL}}},
-        {".udd.json",
-         {{"version", "1.0"},
-          {"id", dispatchId},
-          {"name", "dispatch"},
-          {"dispatch_symbol", DISPATCH_SYMBOL}}},
-        {".kdp.json",
-         {{"version", "1.0"},
-          {"id", testUuid(tag, ROLE_PACK)},
-          {"name", "pack"},
-          {"matchers", {graphMatcherId, kernelMatcherId}},
-          {"engine", engineId},
-          {"dispatch", dispatchId},
-          {"kernelDescriptors",
-           {kernel('8', 64, "FLOAT"), kernel('9', 256, "FLOAT"), kernel('a', 64, "HALF")}}}},
-    };
-}
-
-/// A document's top-level members, in the order a file states them. A repeated key is two
-/// members: nlohmann::json can hold neither that nor an order of its own choosing.
-using Members = std::vector<std::pair<std::string, nlohmann::json>>;
-
-std::string membersText(const Members& members)
-{
-    std::string text = "{";
-    for(const auto& [key, value] : members)
-    {
-        text += (text.size() == 1 ? "" : ",") + nlohmann::json(key).dump() + ":" + value.dump();
-    }
-    return text + "}";
-}
-
-/// @p pack's members as the packer writes them: every header key, then `kernelDescriptors`
-/// last. nlohmann::json sorts keys, which would put `matchers`, `name` and `version` after
-/// the kernels and send every pack through the loader's second pass instead of the single
-/// pass a packed tree takes.
-Members packerLayout(const nlohmann::json& pack)
-{
-    Members members;
-    for(auto it = pack.begin(); it != pack.end(); ++it)
-    {
-        if(it.key() != "kernelDescriptors")
-        {
-            members.emplace_back(it.key(), it.value());
-        }
-    }
-    members.emplace_back("kernelDescriptors", pack.at("kernelDescriptors"));
-    return members;
-}
-
-void writeDocument(const std::filesystem::path& directory, const TestDocument& document)
-{
-    std::filesystem::create_directories(directory);
-    // Stem is the id purely to keep names unique here. The loader never parses the stem,
-    // which is what makes an arbitrary one the right choice for a fixture.
-    std::ofstream file(
-        directory / (document.body.at("id").get<std::string>() + std::string(document.suffix)),
-        std::ios::binary);
-    const bool packed
-        = document.suffix == ".kdp.json" && document.body.contains("kernelDescriptors");
-    file << (packed ? membersText(packerLayout(document.body)) : document.body.dump(2)) << '\n';
-}
-
-void writeDocuments(const std::filesystem::path& directory, const Documents& documents)
-{
-    for(const auto& document : documents)
-    {
-        writeDocument(directory, document);
-    }
-}
-
-/// The body of the first document in @p documents of type @p suffix, for a case that
-/// corrupts it.
-nlohmann::json& documentOfType(Documents& documents, std::string_view suffix)
-{
-    for(auto& document : documents)
-    {
-        if(document.suffix == suffix)
-        {
-            return document.body;
-        }
-    }
-    throw std::runtime_error("no document of type " + std::string(suffix));
-}
-
-/// Moves the pack's last inline kernel into its own `.ukd.json`, leaving a bare-id
-/// reference behind: the same corpus, authored the other way.
-void referenceLastKernel(Documents& documents)
-{
-    auto& kernels = documentOfType(documents, ".kdp.json").at("kernelDescriptors");
-    // Scans from the end rather than trusting kernels.back(): a second call (building an
-    // all-references pack) must find the next remaining inline entry, not a string left
-    // behind by the first call.
-    for(auto i = kernels.size(); i-- > 0;)
-    {
-        if(kernels[i].is_object())
-        {
-            nlohmann::json kernel = kernels[i];
-            kernel["version"] = "1.0";
-            kernels[i] = kernel.at("id").get<std::string>();
-            documents.push_back(TestDocument{".ukd.json", std::move(kernel)});
-            return;
-        }
-    }
-    throw std::runtime_error("no inline kernel left to reference");
-}
 
 /// The body of the *second* document in @p documents of type @p suffix. makeSetDocuments
 /// emits two `.umd.json` documents -- graph scope, then kernel scope -- and
@@ -372,23 +132,6 @@ nlohmann::json& secondDocumentOfType(Documents& documents, std::string_view suff
         }
     }
     throw std::runtime_error("no second document of type " + std::string(suffix));
-}
-
-/// Distinct per call, so ScopedDirectory below -- which creates the directory atomically
-/// and throws if the name is taken -- always has a free one. The per-process stamp keeps
-/// two suites running this binary at once out of each other's tree, and remove_all clears
-/// a leftover from a killed run. std::filesystem only: mkdtemp is POSIX, and MSVC ships
-/// no <unistd.h>.
-std::filesystem::path uniqueDirectory(const std::string& name)
-{
-    static const std::string s_session
-        = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
-    static unsigned s_counter = 0;
-    const auto path
-        = std::filesystem::temp_directory_path()
-          / ("descriptor_loader_" + name + "_" + s_session + "_" + std::to_string(s_counter++));
-    std::filesystem::remove_all(path);
-    return path;
 }
 
 std::vector<DescriptorSet> loadFrom(const std::filesystem::path& root)
@@ -2295,7 +2038,9 @@ INSTANTIATE_TEST_SUITE_P(
         // this build has no reader for.
         ViolationCase{"version_newer_minor",
                       [](Documents& documents) {
-                          documentOfType(documents, ".ued.json")["version"] = "1.2";
+                          documentOfType(documents, ".ued.json")["version"]
+                              = std::to_string(detail::UED_VERSION_MAJOR) + "."
+                                + std::to_string(detail::UED_VERSION_MINOR + 1);
                       }},
         // RFC 0020 §11.1: a major mismatch is a hard break in either direction.
         ViolationCase{"version_newer_major",
@@ -2667,6 +2412,28 @@ TEST(TestDescriptorLoader, RejectsAKeyRepeatedAnywhereInTheDocument)
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "duplicate key 'in_0'"))
         << recorder.getRecordedLogsAsString();
     EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "duplicate.ued.json"))
+        << recorder.getRecordedLogsAsString();
+}
+
+/// RFC 0020 §11.1, pinned as a literal beside the derived `version_newer_minor` row: this build
+/// reads UED 1.2, so a UED labelled 1.3 is skipped at the version gate with a WARN naming both
+/// versions, and the valid engine beside it still loads.
+TEST(TestDescriptorLoader, SkipsAUed13AtTheVersionGate)
+{
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("ued_1_3"));
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_WARN);
+    writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
+    auto newer = makeSetDocuments('2', "test:ued_1_3");
+    documentOfType(newer, ".ued.json")["version"] = "1.3";
+    writeDocuments(dir.path(), newer);
+
+    const auto sets = loadFrom(dir.path());
+
+    ASSERT_EQ(sets.size(), 1u);
+    EXPECT_EQ(sets.front().engine.name, "test:valid");
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_WARN, "declares version 1.3; this build reads 1.2"))
         << recorder.getRecordedLogsAsString();
 }
 
@@ -7482,6 +7249,274 @@ TEST(TestDescriptorLoader, AcceptsFormat11OnAnUnslottedEngine)
     EXPECT_TRUE(sets.front().slots.empty());
     ASSERT_EQ(sets.front().packs.size(), 1u);
     EXPECT_EQ(sets.front().packs.front().kernels.size(), 3u);
+}
+
+// RFC 0028 § 2.1 and § 2.2: the `operations` key, from UED 1.2.
+
+namespace
+{
+
+std::filesystem::path operationsFixtureDir()
+{
+    return hipdnn_plugin_sdk::test::testDataDir() / HIPDNN_UED_OPERATIONS_FIXTURE_SUBDIR;
+}
+
+/// The stems of the staged `operations` corpus, `ued_fixtures/operations_*.json`, sorted so the
+/// parameter order is stable; empty if the directory is missing, which
+/// OperationsFixtureCorpusHoldsBothVerdicts reports. Each file is
+/// `{"description", "valid", "error"?, "ued"}`: the shared loader/packer corpus, one verdict
+/// and one first message per case.
+std::vector<std::string> operationsFixtureNames()
+{
+    std::vector<std::string> names;
+    std::error_code error;
+    for(const auto& entry : std::filesystem::directory_iterator(operationsFixtureDir(), error))
+    {
+        const auto stem = entry.path().stem().string();
+        if(entry.path().extension() == ".json" && stem.rfind("operations_", 0) == 0)
+        {
+            names.push_back(stem);
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+nlohmann::json readOperationsFixture(const std::string& name)
+{
+    const auto path = operationsFixtureDir() / (name + ".json");
+    std::ifstream file(path, std::ios::binary);
+    if(!file)
+    {
+        throw std::runtime_error("cannot open " + path.string());
+    }
+    return nlohmann::json::parse(file);
+}
+
+/// makeSetDocuments with its UED labelled @p version and tagged with @p operations.
+Documents taggedSetDocuments(char tag,
+                             const std::string& engineName,
+                             const std::string& version,
+                             const std::vector<std::string>& operations)
+{
+    auto documents = makeSetDocuments(tag, engineName);
+    auto& ued = documentOfType(documents, ".ued.json");
+    ued["version"] = version;
+    ued["operations"] = operations;
+    return documents;
+}
+
+class TestDescriptorLoaderOperationsFixture : public ::testing::TestWithParam<std::string>
+{
+};
+
+} // namespace
+
+/// A corpus that failed to stage, or lost every case of one verdict, would let the
+/// parameterized check below pass on what remains.
+TEST(TestDescriptorLoader, OperationsFixtureCorpusHoldsBothVerdicts)
+{
+    const auto names = operationsFixtureNames();
+    ASSERT_FALSE(names.empty()) << "no operations_*.json under " << operationsFixtureDir();
+    size_t valid = 0;
+    for(const auto& name : names)
+    {
+        valid += readOperationsFixture(name).at("valid").get<bool>() ? 1 : 0;
+    }
+    EXPECT_GT(valid, 0u);
+    EXPECT_LT(valid, names.size());
+}
+
+/// The UED stage alone decides a fixture: a refused UED never enters the catalog and its
+/// ERROR carries the fixture's message, while the valid engine beside it still loads.
+TEST_P(TestDescriptorLoaderOperationsFixture, GivesTheSharedVerdictAndMessageAtTheUedStage)
+{
+    const auto fixture = readOperationsFixture(GetParam());
+    const auto& ued = fixture.at("ued");
+    const bool valid = fixture.at("valid").get<bool>();
+    ASSERT_EQ(fixture.contains("error"), !valid) << "a refused fixture names its message";
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory(GetParam()));
+    writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
+    writeDocument(dir.path(), TestDocument{".ued.json", ued});
+
+    const auto catalog = loadDescriptorCatalog(dir.path());
+
+    EXPECT_EQ(catalog.engines.count(
+                  hipdnn_flatbuffers_sdk::utilities::parseUuid(testUuid('1', ROLE_ENGINE))),
+              1u);
+    const auto uedId = ued.at("id").get<std::string>();
+    const auto found = catalog.engines.find(hipdnn_flatbuffers_sdk::utilities::parseUuid(uedId));
+    if(valid)
+    {
+        ASSERT_NE(found, catalog.engines.end()) << recorder.getRecordedLogsAsString();
+        EXPECT_EQ(found->second.descriptor.operations,
+                  ued.at("operations").get<std::vector<std::string>>());
+        EXPECT_EQ(found->second.descriptor.operationsMatch,
+                  ued.value("operations_match", "any") == "only" ? OperationsMatch::ONLY
+                                                                 : OperationsMatch::ANY);
+        EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, uedId))
+            << recorder.getRecordedLogsAsString();
+    }
+    else
+    {
+        EXPECT_EQ(found, catalog.engines.end());
+        EXPECT_TRUE(
+            recorder.hasLogContaining(HIPDNN_SEV_ERROR, fixture.at("error").get<std::string>()))
+            << recorder.getRecordedLogsAsString();
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Corpus,
+                         TestDescriptorLoaderOperationsFixture,
+                         ::testing::ValuesIn(operationsFixtureNames()),
+                         [](const ::testing::TestParamInfo<std::string>& info) {
+                             return info.param;
+                         });
+
+TEST(TestDescriptorLoader, LoadsTheOperationsOfAVersion12UedInAuthoredOrder)
+{
+    const ScopedSymbols symbols;
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("operations_1_2"));
+    writeDocuments(dir.path(), taggedSetDocuments('1', "test:tagged", "1.2", {"sdpa_bwd", "sdpa"}));
+    const std::vector<std::string> expected{"sdpa_bwd", "sdpa"};
+
+    const auto sets = loadFrom(dir.path());
+    ASSERT_EQ(sets.size(), 1u);
+    EXPECT_EQ(sets.front().engine.operations, expected);
+
+    // Validation keeps the engine and its tag.
+    const auto validated = validatedSetsFrom(dir.path());
+    ASSERT_EQ(validated.size(), 1u);
+    EXPECT_EQ(validated.front().engine.operations, expected);
+}
+
+/// Absence of the key is the only wildcard: an untagged UED loads at 1.0, 1.1 and 1.2 alike
+/// and carries no operations.
+TEST(TestDescriptorLoader, LoadsAnUntaggedUedAtEveryAcceptedVersion)
+{
+    for(const std::string version : {"1.0", "1.1", "1.2"})
+    {
+        SCOPED_TRACE(version);
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+            uniqueDirectory("untagged_" + version));
+        auto documents = makeSetDocuments('1', "test:untagged");
+        documentOfType(documents, ".ued.json")["version"] = version;
+        writeDocuments(dir.path(), documents);
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_TRUE(sets.front().engine.operations.empty());
+    }
+}
+
+/// `operations` arrived with UED 1.2: an older label on a document that uses it is a
+/// mislabelled file, refused as `slots` under 1.0 is.
+TEST(TestDescriptorLoader, RefusesOperationsUnderAVersionBeforeTheirMinor)
+{
+    for(const std::string version : {"1.0", "1.1"})
+    {
+        SCOPED_TRACE(version);
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+            uniqueDirectory("operations_under_" + version));
+        writeDocuments(dir.path(), makeSetDocuments('1', "test:valid"));
+        writeDocuments(dir.path(), taggedSetDocuments('2', "test:mislabelled", version, {"sdpa"}));
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets.front().engine.name, "test:valid");
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR,
+                                              "declares version " + version
+                                                  + " but uses 'operations'; 'operations' "
+                                                    "requires version 1.2"))
+            << recorder.getRecordedLogsAsString();
+    }
+}
+
+/// Per-arch shards ship byte-identical copies of a UED, so tagged copies must compare equal
+/// and collapse; copies that disagree about the tag mean two engines under one id.
+TEST(TestDescriptorLoader, CollapsesIdenticalTaggedCopiesAndDropsCopiesDifferingInOperations)
+{
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+            uniqueDirectory("operations_identical_copies"));
+        const auto documents = taggedSetDocuments('1', "test:tagged_copies", "1.2", {"sdpa"});
+        writeDocuments(dir.path() / "gfx942", documents);
+        writeDocuments(dir.path() / "gfx950", documents);
+
+        const auto sets = loadFrom(dir.path());
+
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets.front().engine.operations, std::vector<std::string>{"sdpa"});
+    }
+    {
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+            uniqueDirectory("operations_differing_copies"));
+        auto documents = taggedSetDocuments('1', "test:tagged_conflict", "1.2", {"sdpa"});
+        writeDocuments(dir.path(), documents);
+        auto second = documentOfType(documents, ".ued.json");
+        second["operations"] = nlohmann::json::array({"sdpa_bwd"});
+        std::ofstream(dir.path() / "second-claim.ued.json", std::ios::binary) << second.dump(2);
+
+        EXPECT_TRUE(loadFrom(dir.path()).empty());
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "both define"))
+            << recorder.getRecordedLogsAsString();
+    }
+}
+
+/// `operations_match` reaches the descriptor through load and validation; a tagged UED
+/// without the key matches any.
+TEST(TestDescriptorLoader, LoadsOperationsMatchAndDefaultsToAny)
+{
+    const ScopedSymbols symbols;
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("operations_only"));
+        auto documents = taggedSetDocuments('1', "test:match_only", "1.2", {"pointwise"});
+        documentOfType(documents, ".ued.json")["operations_match"] = "only";
+        writeDocuments(dir.path(), documents);
+
+        const auto sets = loadFrom(dir.path());
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets.front().engine.operationsMatch, OperationsMatch::ONLY);
+
+        const auto validated = validatedSetsFrom(dir.path());
+        ASSERT_EQ(validated.size(), 1u);
+        EXPECT_EQ(validated.front().engine.operationsMatch, OperationsMatch::ONLY);
+    }
+    {
+        const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+            uniqueDirectory("operations_default"));
+        writeDocuments(dir.path(), taggedSetDocuments('1', "test:match_default", "1.2", {"sdpa"}));
+
+        const auto sets = loadFrom(dir.path());
+        ASSERT_EQ(sets.size(), 1u);
+        EXPECT_EQ(sets.front().engine.operationsMatch, OperationsMatch::ANY);
+    }
+}
+
+/// Copies of one UED that disagree about `operations_match` are two engines under one id.
+TEST(TestDescriptorLoader, DropsCopiesDifferingInOperationsMatch)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const hipdnn_test_sdk::utilities::ScopedDirectory dir(
+        uniqueDirectory("operations_match_differing_copies"));
+    auto documents = taggedSetDocuments('1', "test:match_conflict", "1.2", {"pointwise"});
+    writeDocuments(dir.path(), documents);
+    auto second = documentOfType(documents, ".ued.json");
+    second["operations_match"] = "only";
+    std::ofstream(dir.path() / "second-claim.ued.json", std::ios::binary) << second.dump(2);
+
+    EXPECT_TRUE(loadFrom(dir.path()).empty());
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "both define"))
+        << recorder.getRecordedLogsAsString();
 }
 
 TEST(TestDescriptorLoader, ASlottedKdpHoldsInlineKernelsAtTheirOwnUkdVersions)

@@ -644,15 +644,17 @@ std::unique_ptr<IEngine<THandle, TSettings, TContext>>
         engineBindingProvenance(set));
 }
 
-/// The engine for @p set over @p state, which other engines may already share: a fresh
+/// The engine @p engine names over @p state, which other engines may already share: a fresh
 /// state manager (its own caches, no copy of any kernel) is wrapped around it, so the cost
-/// does not grow with the catalog. This is how a provider serves a descriptor set to every
-/// Container after loading it once. @p set supplies the UED, the engine identity and the
-/// engine-prediction bindings; its packs are not read.
+/// does not grow with the catalog. @p engine is the UED the engine reports, e.g. @p set's
+/// with behavior notes the provider computes; @p set supplies the engine identity, the
+/// engine-prediction bindings and the selector and codegen revisions, none of which read
+/// behavior notes.
 /// @throws std::invalid_argument @p state is null.
 template <typename THandle, typename TSettings, typename TContext>
 std::unique_ptr<IEngine<THandle, TSettings, TContext>>
-    makeEngine(const DescriptorSet& set,
+    makeEngine(const EngineDescriptor& engine,
+               const DescriptorSet& set,
                std::shared_ptr<const KernelIngestorSharedState<THandle>> state,
                const IDeviceResolver<THandle>& deviceResolver)
 {
@@ -660,7 +662,28 @@ std::unique_ptr<IEngine<THandle, TSettings, TContext>>
         std::move(state),
         KernelIngestorStateManager<THandle>::DEFAULT_CATALOG_CACHE_CAPACITY,
         engineIdentity(set));
-    return makeEngine<THandle, TSettings, TContext>(set, std::move(stateManager), deviceResolver);
+    return std::make_unique<GenericEngine<THandle, TSettings, TContext>>(
+        engine,
+        std::move(stateManager),
+        deviceResolver,
+        set.enginePredictionsByMetric,
+        set.unavailableEnginePredictionArches,
+        engineSelectorRevision(set),
+        engineBindingProvenance(set));
+}
+
+/// The engine for @p set over @p state, which other engines may already share. This is how a
+/// provider serves a descriptor set to every Container after loading it once. @p set
+/// supplies the UED, the engine identity and the engine-prediction bindings.
+/// @throws std::invalid_argument @p state is null.
+template <typename THandle, typename TSettings, typename TContext>
+std::unique_ptr<IEngine<THandle, TSettings, TContext>>
+    makeEngine(const DescriptorSet& set,
+               std::shared_ptr<const KernelIngestorSharedState<THandle>> state,
+               const IDeviceResolver<THandle>& deviceResolver)
+{
+    return makeEngine<THandle, TSettings, TContext>(
+        set.engine, set, std::move(state), deviceResolver);
 }
 
 } // namespace hipdnn_plugin_sdk::ingestor

@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "56f88e77-7bb7-59a1-8090-1b303aa72edb",
   "name": "hipkernel:flydsl_sdpa_cdna_dualwave",
   "sdk_version": "1.6.0",
@@ -26,5 +26,8 @@
   "behavior_notes": [
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "sdpa"
+  ]
 }

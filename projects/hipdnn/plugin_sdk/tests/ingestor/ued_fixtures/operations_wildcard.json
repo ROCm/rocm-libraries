@@ -1,0 +1,14 @@
+{
+  "description": "A literal \"*\" is not an opcode: absence of the key is the only wildcard.",
+  "valid": false,
+  "error": "unknown operation '*'",
+  "ued": {
+    "version": "1.2",
+    "id": "030e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_wildcard",
+    "metadata": "031e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": [
+      "*"
+    ]
+  }
+}

@@ -66,6 +66,9 @@ DEFAULT_BUNDLE = (
 )
 TOOL = "dnn-providers/hip-kernel-provider/descriptor-packaging/tools/general_bwd_catalog.py"
 AOT_BUDGET_PER_PACK = 1000
+# RFC 0028 § 2: the operation family the engine's graph matcher anchors on (one SdpaBackward
+# node). Like the other single-node SDPA engines it matches `any`, the absent default.
+OPERATIONS = ("sdpa_bwd",)
 # The main slot's trained rankers (`uhd_gen promote` bindings) and the catalog fingerprints
 # they were trained on; an empty file binds nothing.
 TRAINED_RANKERS = Path(__file__).with_name("general_bwd_trained_rankers.yaml")
@@ -440,6 +443,7 @@ def build_config() -> dict:
         "authored_subpath": AUTHORED_SUBPATH,
         "engine": {
             "name": H.ENGINE_NAME,
+            "operations": list(OPERATIONS),
             "sdk_version": "1.4.0",
             "shared_workspace": "ws.bytes",
         },

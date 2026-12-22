@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "e8f454f8-b477-4402-998b-792efb3eff5b",
   "name": "hipkernel:PRelu",
   "sdk_version": "1.4.0",
@@ -12,5 +12,7 @@
   },
   "knobs": [],
   "behavior_notes": ["runtime_compilation", "supports_graph_capture"],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": ["pointwise", "reduction"],
+  "operations_match": "only"
 }

@@ -4,8 +4,10 @@
 #pragma once
 
 #include <array>
+#include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -35,7 +37,14 @@ using IPlanBuilder = hipdnn_plugin_sdk::IPlanBuilder<Handle, Settings, Context>;
 class AsmSdpaEngine : public hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>
 {
 public:
-    AsmSdpaEngine();
+    /// @brief The descriptor roots the L1 models are read from, asked once, at the first
+    /// estimate.
+    using DescriptorRoots = std::function<std::vector<std::filesystem::path>()>;
+
+    /// @param l1Roots Where @ref L1_MODEL_IDS are looked up; empty means the provider's
+    ///        own roots (kernel_ingestor_engine::descriptorSearchDirectories()). A test
+    ///        passes its own. Construction reads no descriptor.
+    explicit AsmSdpaEngine(DescriptorRoots l1Roots = {});
 
     void addPlanBuilder(std::unique_ptr<IPlanBuilder>&& planBuilder);
 
@@ -114,9 +123,16 @@ private:
 
     std::vector<std::unique_ptr<IPlanBuilder>> _planBuilders;
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-    /// Resolved once at construction from @ref L1_MODEL_IDS; empty (UNAVAILABLE, not an
-    /// error) when no descriptor tree is installed.
-    hipdnn_plugin_sdk::uhd::EngineModelBinding _l1Models;
+    /// Binds @ref L1_MODEL_IDS into @c _l1Models, once per engine, from the first estimate
+    /// that reaches a model. A failure is logged and leaves the binding empty (UNAVAILABLE);
+    /// it is not retried.
+    void bindL1ModelsOnce() const;
+
+    DescriptorRoots _l1Roots;
+    mutable std::once_flag _l1Once;
+    /// Empty (UNAVAILABLE, not an error) until bindL1ModelsOnce() runs, and after it when no
+    /// declared model is deployed. Written only inside @c _l1Once.
+    mutable hipdnn_plugin_sdk::uhd::EngineModelBinding _l1Models;
 #endif
 };
 

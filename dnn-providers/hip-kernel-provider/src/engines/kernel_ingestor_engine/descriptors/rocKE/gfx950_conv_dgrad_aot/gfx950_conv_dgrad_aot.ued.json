@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "35ec9de9-6a96-4e8d-a369-b6fd9f14060c",
   "name": "hipkernel:Gfx950ConvDgradAot",
   "sdk_version": "1.3.0",
@@ -64,6 +64,10 @@
     "xcd_tiles",
     "stage_rows"
   ],
+  "operations": [
+    "convolution_bwd_data"
+  ],
+  "operations_match": "only",
   "predict_engine": {
     "gfx950": [
       "e983625d-d063-4a26-8127-ba4203655b63"

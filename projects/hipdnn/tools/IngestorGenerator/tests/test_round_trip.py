@@ -110,6 +110,28 @@ def test_valid_fixture_validates_clean(validator):
     assert payload["expected_engines_missing"] == []
 
 
+def test_a_tagged_fixture_validates_clean_at_ued_1_2(validator):
+    """`valid/` with a UED 1.2 `operations` tag (RFC 0028 § 2): the engine loads."""
+    engine = "hipkernel:ValidateFixtureOperations"
+    result = subprocess.run(
+        [
+            str(validator),
+            str(FIXTURE_ROOT / "operations_valid"),
+            "--expect-engine",
+            engine,
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    payload = json.loads(result.stdout)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert payload["success"] is True
+    assert payload["engines"] == [engine]
+    assert payload["expected_engines_missing"] == []
+
+
 def test_multi_launch_fixture_loads_and_keeps_its_kernels(validator):
     """Kernels carrying `sources` load under the stub handler that declares their
     launch names: the engine is neither dropped nor missing, one kernel under two

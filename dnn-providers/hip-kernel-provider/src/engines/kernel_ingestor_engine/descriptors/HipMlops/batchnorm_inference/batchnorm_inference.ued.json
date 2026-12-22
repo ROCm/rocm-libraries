@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "b7f3d553-d83a-4799-a7ea-488db476bea3",
   "name": "hipkernel:BatchnormInference",
   "sdk_version": "1.4.0",
@@ -17,5 +17,9 @@
     "runtime_compilation",
     "supports_graph_capture"
   ],
-  "numerical_notes": []
+  "numerical_notes": [],
+  "operations": [
+    "batchnorm_inference",
+    "batchnorm_inference_variance_ext"
+  ]
 }

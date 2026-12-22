@@ -16,6 +16,7 @@
     - [Registering Knobs with the Plugin SDK](#registering-knobs-with-the-plugin-sdk)
     - [Accessing Knob Settings in Your Plugin](#accessing-knob-settings-in-your-plugin)
   - [Reporting Numerical Notes](#reporting-numerical-notes)
+  - [Tagging Ingestor Engines with Operation Families](#tagging-ingestor-engines-with-operation-families)
   - [Saving Execution Plans from Ingestor Engines](#saving-execution-plans-from-ingestor-engines)
   - [Execution contract for engines](#execution-contract-for-engines)
   - [Upgrading Kernel Ingestor Integrations](#upgrading-kernel-ingestor-integrations)
@@ -451,6 +452,24 @@ An engine reports numerical notes through the `numerical_notes` list of its `Eng
 - **List the notes that apply.** An engine that is not deterministic lists `HIPDNN_NUMERICAL_NOTE_NONDETERMINISTIC` and any precision note that applies.
 - **Omit the field when no test proves determinism.** Every engine defaults to `NONDETERMINISTIC`: results are not guaranteed bitwise reproducible.
 - **Make the claim for the engine ID and the finalized graph.** Notes describe the engine for the finalized graph passed to `GetEngineDetails`, never a plan, a configuration or a knob setting.
+
+### Tagging Ingestor Engines with Operation Families
+
+A kernel ingestor engine's universal engine descriptor (UED) can name the operation families the engine serves, so a provider that loads descriptors lazily asks the engine only about graphs that hold those families (see [RFC 0028](./rfcs/0028_LazyEngineLoading.md)). Two optional UED keys carry the tag:
+
+- **`operations`**: a list of opcodes from the `OPERATION_FAMILIES` table in `<hipdnn_plugin_sdk/ingestor/OperationFamily.hpp>`, one opcode per `NodeAttributes` arm (`sdpa`, `sdpa_bwd`, `convolution`, `convolution_bwd_data`, `rmsnorm`, `pointwise`, ...). Opcodes are exact and case-sensitive. The list is non-empty and holds no repeat. There is no wildcard: `"*"` is an unknown opcode, and leaving the key out is the only way to have the engine considered for every graph. An unknown opcode, an empty list or a repeat drops the engine when its UED is loaded, with an ERROR, and `hkp_pack` refuses the descriptor.
+- **`operations_match`**: `"any"` (the default when the key is absent) or `"only"`, valid only beside `operations`. With `"any"` the engine is considered for a graph that holds at least one node of a listed family. With `"only"` it is considered only for a graph that holds at least one node and whose every node belongs to a listed family. A node whose type the build cannot classify passes both tests, so the engine's own matcher decides. Any other value, or the key without `operations`, drops the engine.
+
+A UED is version `1.2` if and only if it carries `operations`; otherwise `1.1` when it declares `slots`, otherwise `1.0`. A UED labelled below `1.2` that carries either key is refused, and a runtime that predates `1.2` skips a `1.2` UED with a WARN. KDP versions do not change. Generators stamp the lowest version a file needs: the [IngestorGenerator](../tools/IngestorGenerator/README.md) stamps both keys and the version from `engine.operations` and `engine.operations_match` in its config.
+
+To choose the tag:
+
+- **List every family whose graphs the engine can accept.** Read the engine's `graph_match` and applicability code. For a fused graph, list the family of the node that makes the engine worth asking: a convolution-and-bias engine is `["convolution"]`. An engine that serves two arms lists both.
+- **Treat the tag as a gate, not a match.** Passing the gate only means that the engine is asked; its own `isApplicable` still decides. A family left out makes the engine unselectable for graphs that lack the listed families, and nothing reports it. A pinned engine id is a graph query, so the gate applies to it too.
+- **Use `"only"` for an engine that serves only whole graphs of its families.** A single-node engine, whose matcher rejects a graph with `nodeCount() != 1`, can ship `"only"`, such as a standalone pointwise engine, a standalone normalization engine or a convolution engine that takes no fused nodes. Under `"any"` such an engine is completed by every fused graph that holds a node of its family, and then declines it.
+- **Tag a helper engine with the family of the engines that use it.** An engine whose `graph_match` admits no graph, and whose kernels other engines load directly, completes with them.
+
+`OperationFamily.hpp` also provides the gate: `engineOperationMask(engine)`, `graphOperationMask(graph)` and `considered(engineMask, match, graphMask)`. `<hipdnn_plugin_sdk/ingestor/LazyDescriptorCatalog.hpp>` provides the lazy load through `LazyDescriptorCatalog`: its constructor reads only `*.ued.json` at plugin load and `records()` gives one `UedRecord` per advertised engine, and `complete(engineId)` loads one engine's other descriptors when the engine is first used. A completion that fails declines the engine for the life of the loaded plugin library and logs one ERROR line naming the cause (`engine '<name>' declined at completion: <cause>`). The provider keeps the declined engine's id advertised, so it must expose the engine as one it failed to construct: applicability omits it and a by-id call reports it as not found, as [hip-kernel-provider](../../../dnn-providers/hip-kernel-provider/README.md#kernel-ingestor-engines-lazy-loading-and-operation-tags) does. An engine listed after plugin load has therefore passed only the checks a UED can be given alone. The eager entry points, `loadDescriptorCatalog` and `loadValidatedDescriptorSets`, are unchanged and stay the entry points for tools that need every descriptor checked.
 
 ### Saving Execution Plans from Ingestor Engines
 

@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "1.2",
   "id": "1b43b24d-3bfb-506c-b915-8607ec08d614",
   "name": "hipkernel:flydsl_rmsnorm",
   "sdk_version": "1.2.0",
@@ -36,5 +36,9 @@
   ],
   "behavior_notes": [
     "supports_graph_capture"
-  ]
+  ],
+  "operations": [
+    "rmsnorm"
+  ],
+  "operations_match": "only"
 }

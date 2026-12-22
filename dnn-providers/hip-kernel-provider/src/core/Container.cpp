@@ -16,14 +16,9 @@
 #endif
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-#include <filesystem>
-
-#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
-#include <hipdnn_plugin_sdk/PluginApi.h>
-#include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
-
 #include "compilation/KpackModuleCache.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
+#include "engines/kernel_ingestor_engine/LazyIngestorEngine.hpp"
 #endif
 
 #include <hipdnn_data_sdk/logging/Logger.hpp>
@@ -77,7 +72,16 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
              ASM_SDPA_ENGINE_NAME,
              [](const device::IDevicePropertyProvider& /*devicePropertyProvider*/)
                  -> std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>> {
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+                 // The L1 models are read from the roots the lazy runtime of this library
+                 // load resolved, so the environment is read once for both.
+                 auto engine = std::make_unique<asm_sdpa_engine::AsmSdpaEngine>(
+                     [roots = kernel_ingestor_engine::lazyRuntime()->catalog().roots()] {
+                         return roots;
+                     });
+#else
                  auto engine = std::make_unique<asm_sdpa_engine::AsmSdpaEngine>();
+#endif
                  engine->addPlanBuilder(std::make_unique<asm_sdpa_engine::SdpaFwdPlanBuilder>());
                  engine->addPlanBuilder(std::make_unique<asm_sdpa_engine::SdpaBwdPlanBuilder>());
                  return engine;
@@ -92,59 +96,23 @@ const std::vector<Container::EngineDefinition>& Container::getEngineDefinitions(
         };
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
-        // One ingestor engine per discovered descriptor set, and a set is now a file on
-        // disk: adding an engine is an install, not an edit here.
-        for(const auto& set : kernel_ingestor_engine::discoverDescriptorSets())
+        // One descriptor-backed engine per UED the lazy runtime's UED stage advertised, in
+        // its record order (ascending UUID, the order the eager loader yields its sets), and a
+        // UED is a file on disk: adding an engine is an install, not an edit here. Only UEDs
+        // are read to list them; an engine's other descriptors are read when it completes.
+        const auto runtime = kernel_ingestor_engine::lazyRuntime();
+        for(const auto& record : runtime->catalog().records())
         {
-            // engineNameToId, not a provider-side registration: the loader already interned
-            // and registered this name, and a second registry over the same process-wide
-            // string_view map risks a dangling view.
-            const auto engineId = engineNameToId(set.engine.name);
             definitions.push_back(
-                {engineId,
-                 // The same string the id was hashed from, so the two agree by
-                 // construction and hipDNN's load-time engineNameToId(name) == id check
-                 // cannot be what drops the engine.
-                 set.engine.name,
-                 // set aliases discoverDescriptorSets()'s memoized, process-lifetime vector.
-                 // Capture by reference: [set] would re-copy a DescriptorSet per engine.
-                 [&set](const device::IDevicePropertyProvider& /*devicePropertyProvider*/)
-                     -> std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>> {
-                     try
-                     {
-                         // Device facts are resolved per call from the handle, not from
-                         // the construction-time provider. Every engine for this set shares
-                         // the immutable state discovery built, so a Container -- one per
-                         // handle -- copies no kernel and rebuilds no index.
-                         if(auto state
-                            = kernel_ingestor_engine::discoveredSharedState(set.engine.id))
-                         {
-                             return hipdnn_plugin_sdk::ingestor::
-                                 makeEngine<Handle, Settings, Context>(
-                                     kernel_ingestor_engine::withComputedBehaviorNotes(set),
-                                     std::move(state),
-                                     kernel_ingestor_engine::deviceResolver());
-                         }
-                         // Unreachable while every discovered set keeps its slot; kept so a
-                         // set without one still serves rather than vanishing.
-                         return hipdnn_plugin_sdk::ingestor::makeEngine<Handle, Settings, Context>(
-                             kernel_ingestor_engine::withComputedBehaviorNotes(set),
-                             kernel_ingestor_engine::deviceResolver());
-                     }
-                     catch(const std::exception& error)
-                     {
-                         // The loader validates each set, but the engine wrapping its state
-                         // can still throw, so that's convention, not a guarantee.
-                         // Return null: throwing here would cost every other engine too.
-                         HIPDNN_PLUGIN_LOG_ERROR("ingestor: engine '"
-                                                 << set.engine.name
-                                                 << "' failed to construct and is excluded: "
-                                                 << error.what());
-                         return nullptr;
-                     }
-                 },
+                {record.engineId,
+                 // The string the id was hashed from (engineNameToId, and the loader already
+                 // registered the name), so hipDNN's load-time engineNameToId(name) == id
+                 // check cannot be what drops the engine.
+                 record.name,
+                 // None: the constructor registers the engine from its record, with its gate.
+                 {},
                  // The schema its matchers claim; the plan builder enforces it too.
-                 set.engine.sdkVersion});
+                 record.sdkVersion});
         }
 #endif
 
@@ -213,17 +181,35 @@ Container::Container()
 
     _engineManager = std::make_unique<ApplicabilityManager>(_applicabilityPool);
 
+    // In definition order, and never again after this: the manager's order and its choice
+    // between the staged and the sequential path are fixed here. Hand-written engines come
+    // first in the table, then one engine per UED record in record order; the records are
+    // the table's (rediscoverSharedStatesForTesting() keeps them), so the order is the
+    // table's.
     for(const auto& engineDefinition : getEngineDefinitions())
     {
-        // Null only when a descriptor-backed engine failed to construct (already logged).
-        // Its id stays advertised but never claims a graph -- indistinguishable from an
-        // engine that declines everything.
+        if(!engineDefinition.createEngine)
+        {
+            continue;
+        }
         if(auto engine = engineDefinition.createEngine(*_devicePropertyProvider))
         {
             _engineManager->addEngine(
                 std::move(engine), engineDefinition.name, engineDefinition.maxGraphSchema);
         }
     }
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+    // A descriptor-backed engine is a proxy that completes on first use, registered with its
+    // operation gate, so an engine whose completion declines stays registered and advertised
+    // and never claims a graph (RFC 0028 § 4.2, § 4.1). The gate is computed here, never on a
+    // query. Every proxy completes in the one runtime taken here, the one whose catalog
+    // lists its record.
+    const auto runtime = kernel_ingestor_engine::lazyRuntime();
+    for(const auto& record : runtime->catalog().records())
+    {
+        kernel_ingestor_engine::addLazyIngestorEngine(*_engineManager, record, runtime);
+    }
+#endif
 }
 
 Container::~Container()

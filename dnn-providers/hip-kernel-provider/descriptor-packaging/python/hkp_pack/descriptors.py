@@ -630,12 +630,19 @@ _SLOT_ENGINE_MEMBERS = (
 _SLOT_KEYS = ("name", "metadata", "sort_kernel_catalog", "knobs")
 
 
-def _require_slot_version(doc, member, where):
+# The newest minor of each slot-bearing format this packer writes, as the loader's
+# FILE_TYPES rows read it: UED 1.2 adds `operations` (RFC 0028 § 2.2) and keeps the slot
+# members of 1.1; KDP stays at 1.1.
+_UED_NEWEST_MINOR = 2
+_KDP_NEWEST_MINOR = 1
+
+
+def _require_slot_version(doc, member, where, newest_minor):
     """RFC 0021 §9: slot members exist from format 1.1.
 
-    Mirrors the loader's requireSlotVersion and versionIsSupported: major 1 and
-    minor exactly 1 is the span a slotted file may declare; the version's shape
-    was already checked by _validate_version.
+    Mirrors the loader's requireSlotVersion and versionIsSupported: major 1 and a
+    minor from 1 to the type's `newest_minor` is the span a slotted file may declare;
+    the version's shape was already checked by _validate_version.
     """
     major, minor = (int(half) for half in doc["version"].split("."))
     if major == 1 and minor < 1:
@@ -643,12 +650,83 @@ def _require_slot_version(doc, member, where):
             f"{where} declares version {doc['version']} but uses slot member "
             f"'{member}'; slot members require version 1.1"
         )
-    if major != 1 or minor > 1:
-        # The loader's versionIsSupported skips a descriptor above 1.1, so a slotted
-        # file declaring more would pack and then silently drop at load.
+    if major != 1 or minor > newest_minor:
+        # The loader's versionIsSupported skips a descriptor above its type's newest
+        # minor, so a slotted file declaring more would pack and then silently drop
+        # at load.
+        span = " and ".join(f"1.{m}" for m in range(1, newest_minor + 1))
+        versions = "version" if newest_minor == 1 else "versions"
         raise HkpPackError(
             f"{where} declares version {doc['version']} but uses slot member "
-            f"'{member}'; this packer supports slot members only at version 1.1"
+            f"'{member}'; this packer supports slot members only at {versions} {span}"
+        )
+
+
+def _require_operations_version(doc, key, where):
+    """RFC 0028 § 2.2: `operations` and `operations_match` exist from UED 1.2.
+
+    Mirrors the loader's requireOperationsVersion and versionIsSupported: major 1 and a
+    minor from 2 to `_UED_NEWEST_MINOR` is the span a document using either key may
+    declare; the version's shape was already checked by _validate_version.
+    """
+    major, minor = (int(half) for half in doc["version"].split("."))
+    if major == 1 and minor < 2:
+        raise HkpPackError(
+            f"{where} declares version {doc['version']} but uses '{key}'; "
+            f"'{key}' requires version 1.2"
+        )
+    if major != 1 or minor > _UED_NEWEST_MINOR:
+        # The loader's versionIsSupported skips a UED above its newest minor, so a
+        # tagged file declaring more would pack and then silently drop at load.
+        span = " and ".join(f"1.{m}" for m in range(2, _UED_NEWEST_MINOR + 1))
+        versions = "version" if _UED_NEWEST_MINOR == 2 else "versions"
+        raise HkpPackError(
+            f"{where} declares version {doc['version']} but uses '{key}'; "
+            f"this packer supports '{key}' only at {versions} {span}"
+        )
+
+
+def _validate_operations(doc, where):
+    """Mirrors parseEngineDescriptor's `operations` checks, in its order: version,
+    type, empty list, unknown opcode, duplicate. The shared corpus
+    (plugin_sdk/tests/ingestor/ued_fixtures/operations_*.json) pins the order and
+    each first message."""
+    _require_operations_version(doc, "operations", where)
+    operations = doc["operations"]
+    if not isinstance(operations, list) or not all(
+        isinstance(op, str) for op in operations
+    ):
+        raise HkpPackError(f"key 'operations' in {where} must be an array of strings")
+    if not operations:
+        raise HkpPackError(
+            f"key 'operations' in {where} must be a non-empty array of opcodes"
+        )
+    for op in operations:
+        if op not in _OPERATIONS:
+            raise HkpPackError(f"unknown operation '{op}' in {where}")
+    for index, op in enumerate(operations):
+        if op in operations[:index]:
+            raise HkpPackError(f"operation '{op}' is listed twice in {where}")
+
+
+def _validate_operations_match(doc, where):
+    """Mirrors parseEngineDescriptor's `operations_match` checks, in its order, after
+    the `operations` checks: version, `operations` present, then requireString's type
+    and empty checks, then the value. The shared corpus
+    (ued_fixtures/operations_match_*.json) pins each first message."""
+    _require_operations_version(doc, "operations_match", where)
+    if "operations" not in doc:
+        raise HkpPackError(
+            f"key 'operations_match' in {where} requires key 'operations'"
+        )
+    match = doc["operations_match"]
+    if not isinstance(match, str):
+        raise HkpPackError(f"key 'operations_match' in {where} must be a string")
+    if not match:
+        raise HkpPackError(f"key 'operations_match' in {where} must not be empty")
+    if match not in _OPERATIONS_MATCH:
+        raise HkpPackError(
+            f"unknown operations_match '{match}' in {where}; expected 'any' or 'only'"
         )
 
 
@@ -680,7 +758,7 @@ def _validate_kdp(desc, log=print):
     _reject_nonbare_arch(arch, where)
     _validate_provenance(doc.get("provenance", {}), where)
     if "slot" in doc:
-        _require_slot_version(doc, "slot", where)
+        _require_slot_version(doc, "slot", where, _KDP_NEWEST_MINOR)
         _string(doc["slot"], f"{where}.slot")
         _validate_slot_name(doc["slot"], where)
     kds = doc["kernelDescriptors"]
@@ -719,7 +797,7 @@ def _validate_ued(desc, op_schema_registry=None):
         )
     slotted = "slots" in doc
     if slotted:
-        _require_slot_version(doc, "slots", where)
+        _require_slot_version(doc, "slots", where, _UED_NEWEST_MINOR)
         for member in _SLOT_ENGINE_MEMBERS:
             if member in doc:
                 raise HkpPackError(
@@ -771,7 +849,7 @@ def _validate_ued(desc, op_schema_registry=None):
     # RFC 0021 §6: the bound token holding the shared region's size. Only a native
     # graph match can publish it; the token's value is the runtime's to check.
     if "shared_workspace" in doc:
-        _require_slot_version(doc, "shared_workspace", where)
+        _require_slot_version(doc, "shared_workspace", where, _UED_NEWEST_MINOR)
         if not slotted:
             raise HkpPackError(f"key 'shared_workspace' in {where} requires 'slots'")
         _string(doc["shared_workspace"], f"{where}.shared_workspace")
@@ -782,6 +860,12 @@ def _validate_ued(desc, op_schema_registry=None):
     for role in _UHD_ROLES:
         if role in doc:
             _validate_role_map(doc[role], role, where)
+    # RFC 0028 § 2.1: absent is the only wildcard; no tag/pattern consistency check
+    # (§ 2.4 is not built).
+    if "operations" in doc:
+        _validate_operations(doc, where)
+    if "operations_match" in doc:
+        _validate_operations_match(doc, where)
 
 
 def _validate_unique_strings(values, key, where):
@@ -906,6 +990,39 @@ _NUMERICAL_NOTES = (
     "winograd_tile_13x13",
     "strict_nan_prop",
 )
+# OperationFamily.hpp OPERATION_FAMILIES: the opcodes a UED's `operations` may list
+# (RFC 0028 § 2.3), in NodeAttributes enumerator order.
+_OPERATIONS = (
+    "batchnorm_inference",
+    "pointwise",
+    "batchnorm_bwd",
+    "batchnorm",
+    "convolution",
+    "convolution_bwd_data",
+    "convolution_bwd_filter",
+    "batchnorm_inference_variance_ext",
+    "matmul",
+    "rmsnorm",
+    "layernorm",
+    "sdpa",
+    "block_scale_dequantize",
+    "block_scale_quantize",
+    "sdpa_bwd",
+    "custom_op",
+    "rmsnorm_bwd",
+    "reduction",
+    "resample",
+    "layernorm_bwd",
+    "resample_bwd",
+    "moe_grouped_matmul",
+    "moe_grouped_matmul_bwd",
+    "gdn",
+    "kda",
+)
+# Descriptors.hpp OperationsMatch: `any` (the default when the key is absent) considers
+# the engine when one graph node's family is listed; `only` when the graph holds a node
+# and every node's is.
+_OPERATIONS_MATCH = ("any", "only")
 # ScoreTransform.hpp SUPPORTED_TRANSFORMS, less the empty name `text()` refuses.
 _SCORE_TRANSFORMS = ("identity", "log1p", "log", "exp", "sqrt")
 _UHD_ROLES = ("sort_kernel_catalog", "predict_engine", "predict_applicable_kernels")
@@ -926,6 +1043,8 @@ UED_KEYS = (
     "behavior_notes",
     "numerical_notes",
     "graph_match",
+    "operations",
+    "operations_match",
 )
 UED_REQUIRED_KEYS = ("version", "id", "name")
 # RFC 0019 §4.4 ranking-metric registry (RankingMetrics.hpp): metric -> required

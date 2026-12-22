@@ -5,7 +5,7 @@
 
 ``hipkernel:flydsl_sdpa_bwd_split`` has no instance table of its own. Its slots are the
 content ops ``sdpa_bwd_prep``, ``sdpa_bwd_dkdv`` and ``sdpa_bwd_dq``; each op keeps its
-manifest, digest and ``--check``, and the engine's UED 1.1 sits in the descriptor-only
+manifest, digest and ``--check``, and the engine's UED 1.2 sits in the descriptor-only
 folder ``sdpa_bwd_split/``. These tests run the emitter on synthetic manifest entries (no
 objects, no content tree) and hold the output to RFC 0021 and to the packer's own
 authoring validator.
@@ -197,9 +197,11 @@ def test_the_engine_is_one_ued_and_each_slot_is_its_op() -> None:
         }
 
 
-def test_the_ued_is_slotted_1_1_and_carries_no_engine_wide_selection() -> None:
+def test_the_ued_is_tagged_1_2_and_carries_no_engine_wide_selection() -> None:
     ued = _ued(_split())
-    assert ued["version"] == "1.1"
+    # Slotted (1.1) and tagged (`operations`, 1.2): the UED takes the higher minor.
+    assert ued["version"] == "1.2"
+    assert ued["operations"] == ["sdpa_bwd"]
     assert ued["sdk_version"] == "1.7.0"
     assert ued["shared_workspace"] == "ws.bytes"
     assert ued["graph_match"] == {
@@ -359,12 +361,14 @@ def test_a_partial_split_is_refused() -> None:
         _split(rows)
 
 
-def test_an_unslotted_op_keeps_its_1_0_engine() -> None:
+def test_an_unslotted_op_keeps_its_unslotted_engine_at_1_2() -> None:
     folders = gd.build_documents([_entry("sdpa_rdna", "r0")], ARCH)
     assert Path("sdpa_bwd_split") not in folders
     docs = folders[Path("sdpa_rdna")]
     ued = docs["flydsl_sdpa_rdna.ued.json"]
-    assert ued["version"] == "1.0" and "slots" not in ued and "metadata" in ued
+    # Tagged, so 1.2 (RFC 0028 § 2.2); its packs stay KDP 1.0.
+    assert ued["version"] == "1.2" and "slots" not in ued and "metadata" in ued
+    assert ued["operations"] == ["sdpa"]
     kdp = folders[Path("sdpa_rdna") / ARCH]["flydsl_sdpa_rdna.kdp.json"]
     assert kdp["version"] == "1.0" and "slot" not in kdp
 

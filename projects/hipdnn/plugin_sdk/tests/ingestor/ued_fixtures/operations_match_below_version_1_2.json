@@ -1,0 +1,12 @@
+{
+  "description": "`operations_match` arrives in UED 1.2; the version is checked before the presence of `operations`.",
+  "valid": false,
+  "error": "declares version 1.1 but uses 'operations_match'; 'operations_match' requires version 1.2",
+  "ued": {
+    "version": "1.1",
+    "id": "0d0e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_match_below_version_1_2",
+    "metadata": "0d1e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations_match": "only"
+  }
+}

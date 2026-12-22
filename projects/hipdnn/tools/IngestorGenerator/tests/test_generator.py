@@ -448,6 +448,8 @@ class TestAllowListedKeys:
         "behavior_notes",
         "numerical_notes",
         "sdk_version",
+        "operations",
+        "operations_match",
     }
     _UMD_KEYS = {"version", "id", "name", "scope", "match_symbol"}
     _UDD_KEYS = {"version", "id", "name", "dispatch_symbol"}
@@ -498,9 +500,19 @@ class TestAllowListedKeys:
             assert set(obj.keys()) <= self._KMD_KEYS
 
     def test_ued_keys_allow_listed(self, generator, scale_add_config, tmp_path):
-        for obj in self._rendered_json(
-            generator, scale_add_config, tmp_path, ".ued.json"
-        ):
+        # Tagged, so the RFC 0028 members are rendered and checked too.
+        config = dataclasses.replace(
+            scale_add_config,
+            engine=dataclasses.replace(
+                scale_add_config.engine,
+                operations=["pointwise"],
+                operations_match="only",
+            ),
+        )
+        objs = self._rendered_json(generator, config, tmp_path, ".ued.json")
+        assert objs
+        for obj in objs:
+            assert {"operations", "operations_match"} <= set(obj.keys())
             assert set(obj.keys()) <= self._UED_KEYS
 
     def test_umd_keys_allow_listed(self, generator, binary_ops_config, tmp_path):

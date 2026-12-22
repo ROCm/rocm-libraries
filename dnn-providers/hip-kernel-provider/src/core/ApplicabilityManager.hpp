@@ -19,6 +19,8 @@
 #include "Handle.hpp"
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/OperationFamily.hpp>
 #include <hipdnn_plugin_sdk/ingestor/StagedApplicability.hpp>
 #endif
 
@@ -65,22 +67,47 @@ class ApplicabilityManager : public hipdnn_plugin_sdk::EngineManager<Handle, Set
 public:
     using Base = hipdnn_plugin_sdk::EngineManager<Handle, Settings, Context>;
 
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+    /// The operation gate of a descriptor-backed engine (RFC 0028 § 4.1): the arms its UED's
+    /// `operations` names and its `operations_match`. A graph the gate does not consider
+    /// (OperationFamily.hpp `considered()`) never reaches the engine, on any path, and the skip
+    /// logs nothing. An engine registered without a gate is considered for every graph.
+    struct OperationGate
+    {
+        hipdnn_plugin_sdk::ingestor::OperationMask mask
+            = hipdnn_plugin_sdk::ingestor::OperationMask{}.set();
+        hipdnn_plugin_sdk::ingestor::OperationsMatch match
+            = hipdnn_plugin_sdk::ingestor::OperationsMatch::ANY;
+    };
+#endif
+
     /// pool must outlive every getApplicableEngineIds call.
     explicit ApplicabilityManager(ApplicabilityPool& pool);
 
     /// Hides the base: the manager tracks which engines are staged and the newest graph schema
     /// each understands (GraphSchema.hpp; the provider baseline unless the engine opts in).
-    /// Register through this type.
+    /// Register through this type. An engine registered here has no operation gate.
     void addEngine(std::unique_ptr<Engine> engine,
                    std::string_view name = {},
                    const hipdnn_data_sdk::utilities::Version& maxGraphSchema
                    = providerBaselineGraphSchema());
 
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+    /// addEngine() for an engine with an operation gate. The first registration of an id
+    /// stands, its gate included.
+    void addEngine(std::unique_ptr<Engine> engine,
+                   std::string_view name,
+                   const hipdnn_data_sdk::utilities::Version& maxGraphSchema,
+                   const OperationGate& gate);
+#endif
+
     /// Same ids, in the same order, as the base class's loop (with applyEngineOrderRules applied
     /// to every path's result), and an engine that throws is skipped the same way: it is
-    /// inapplicable and the others are still reported. But for the provider's schema guard: an
-    /// engine whose declared schema is below the graph's floor (graphSchemaFloor) declines it
-    /// without running.
+    /// inapplicable and the others are still reported. But for the provider's two guards, which
+    /// hold an engine back without running it: the schema guard, for an engine whose declared
+    /// schema is below the graph's floor (graphSchemaFloor), and the operation gate, for an
+    /// engine whose gate does not consider the graph. The graph's operation mask is computed
+    /// once per call, and only when an engine has a gate.
     std::vector<int64_t> getApplicableEngineIds(Handle& handle, const IGraph& opGraph);
 
     std::size_t stagedEngineCount() const noexcept;
@@ -103,17 +130,34 @@ private:
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
     using StagedEngine = hipdnn_plugin_sdk::ingestor::IStagedApplicability<Handle>;
+    using OperationMask = hipdnn_plugin_sdk::ingestor::OperationMask;
 
     struct Entry
     {
         int64_t id;
         Engine* engine;
         StagedEngine* staged;
+        /// Null when the engine has no operation gate.
+        const OperationGate* gate;
     };
 
-    /// The staged path, with the schema guard applied per engine against @p floor.
-    std::vector<int64_t> getApplicableEngineIdsStaged(
-        Handle& handle, const IGraph& opGraph, const hipdnn_data_sdk::utilities::Version& floor);
+    /// Whether @p gate considers a graph of @p graphMask. True without a gate, and without a
+    /// mask, which a call computes only when some engine has a gate.
+    static bool considers(const OperationGate* gate, const OperationMask* graphMask);
+
+    /// The gate @p engineId was registered with, or null.
+    const OperationGate* gateOf(int64_t engineId) const;
+
+    /// The staged path, with the operation gate (against @p graphMask) and the schema guard
+    /// (against @p floor) applied per engine.
+    std::vector<int64_t>
+        getApplicableEngineIdsStaged(Handle& handle,
+                                     const IGraph& opGraph,
+                                     const hipdnn_data_sdk::utilities::Version& floor,
+                                     const OperationMask* graphMask);
+
+    /// Node-based storage, so an Entry's gate pointer stays valid as the map grows.
+    std::unordered_map<int64_t, OperationGate> _operationGates;
 
     // Inside the guard: the pool is only used by the staged path, and an unused private
     // reference member fails -Werror (-Wunused-private-field) in a build without the ingestor.

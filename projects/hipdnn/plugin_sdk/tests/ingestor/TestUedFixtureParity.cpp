@@ -26,6 +26,7 @@
 #include <hipdnn_plugin_sdk/ingestor/DescriptorJsonRules.hpp>
 #include <hipdnn_plugin_sdk/ingestor/DescriptorLoader.hpp>
 #include <hipdnn_plugin_sdk/ingestor/GraphPattern.hpp>
+#include <hipdnn_plugin_sdk/ingestor/OperationFamily.hpp>
 #include <hipdnn_test_sdk/utilities/FileUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
@@ -272,6 +273,27 @@ TEST(TestUedFixtureParity, SchemaPatternNodeLimitMatchesTheParser)
     const auto& nodes = schema.at("properties").at("graph_match").at("properties").at("nodes");
 
     EXPECT_EQ(nodes.at("maxItems").get<size_t>(), ingestor_detail::MAX_PATTERN_NODES);
+}
+
+/// The schema's `operations` lists the opcode table in its order, and `operations_match` the two
+/// values the loader accepts, only beside `operations`.
+TEST(TestUedFixtureParity, SchemaOperationsMatchTheOpcodeTable)
+{
+    const auto schema = readSchema();
+    const auto& properties = schema.at("properties");
+
+    std::vector<std::string> opcodes;
+    opcodes.reserve(OPERATION_FAMILIES.size());
+    for(const auto& family : OPERATION_FAMILIES)
+    {
+        opcodes.emplace_back(family.opcode);
+    }
+    EXPECT_EQ(properties.at("operations").at("items").at("enum").get<std::vector<std::string>>(),
+              opcodes);
+    EXPECT_EQ(properties.at("operations_match").at("enum").get<std::vector<std::string>>(),
+              (std::vector<std::string>{"any", "only"}));
+    EXPECT_EQ(schema.at("dependencies").at("operations_match"),
+              nlohmann::json::array({"operations"}));
 }
 
 /// Each object the runtime closes to unknown keys allows, in the schema, exactly the

@@ -46,6 +46,7 @@ dialect: packaged
 authored_subpath: rocKE/gfx942_attention_dense
 engine:
   name: hipkernel:Gfx942AttentionDense
+  operations: [sdpa]
   census_name_symbol: GFX942_ATTENTION_DENSE_ENGINE_NAME
   sdk_version: 1.0.0
   numerical_notes: []

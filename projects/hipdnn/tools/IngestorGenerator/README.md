@@ -994,6 +994,24 @@ engine:
                                   # nondeterministic is also a determinism claim to
                                   # hipDNN's consumers, so list nondeterministic with any
                                   # other note unless a test proves bitwise reproducibility.
+  operations: [sdpa]              # optional; the operation families the engine serves
+                                  # (RFC 0028), from the closed vocabulary of opcodes in
+                                  # OperationFamily.hpp's OPERATION_FAMILIES table
+                                  # (codegen/models.py OPERATIONS, pinned to it by
+                                  # tests/test_operations.py). Non-empty, no repeats; an
+                                  # unknown, wrong-case or '*' name, an empty list or an
+                                  # explicit null is a config error. Absent emits no key:
+                                  # the engine is considered for every graph. A tagged UED
+                                  # is rendered at version 1.2 (its KDPs keep theirs).
+  operations_match: only          # optional; `any` or `only`, and only with `operations`
+                                  # (a config error otherwise, as is a non-string). `any`,
+                                  # the loader's reading of an absent key, considers the
+                                  # engine when one graph node's family is listed; `only`
+                                  # when the graph holds a node and every node's is, so an
+                                  # empty graph skips an `only` engine. A graph holding a
+                                  # node of an arm the build cannot classify passes both
+                                  # tests, and the engine's own matcher decides. Absent
+                                  # emits no key.
   slug: conv_fwd                  # optional; the descriptor directory, file stem and native
                                   # symbol namespace. Derived by default by splitting the
                                   # local name before every capital, which turns a name ending

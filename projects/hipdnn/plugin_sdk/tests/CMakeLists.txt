@@ -101,6 +101,8 @@ add_executable(hipdnn_plugin_sdk_tests
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestSlotProgramBenchmark.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestBenchmarkPlan.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestDescriptorLoader.cpp>
+    $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestOperationFamily.cpp>
+    $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestLazyDescriptorCatalog.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestDeviceKey.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestWinnerCache.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_KERNEL_INGESTOR}>:ingestor/TestCompiledGraphPattern.cpp>
@@ -190,11 +192,23 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         INSTALL_DESTINATION "${HIPDNN_TEST_DATA_INSTALL_DIR}/${_winner_golden_subdir}")
     add_dependencies(hipdnn_plugin_sdk_tests hipdnn_plugin_sdk_test_winner_golden)
 
+    # The `operations` validation corpus TestDescriptorLoader loads: the shared loader/packer
+    # corpus, one verdict and first message per file.
+    set(_ued_operations_fixture_subdir "ued_operations_fixtures")
+    file(GLOB _ued_operations_fixtures CONFIGURE_DEPENDS
+         "${CMAKE_CURRENT_SOURCE_DIR}/ingestor/ued_fixtures/operations_*.json")
+    hipdnn_tools_stage_files(hipdnn_plugin_sdk_test_ued_operations_fixtures
+        "${HIPDNN_TEST_DATA_DIR}/${_ued_operations_fixture_subdir}"
+        FILES ${_ued_operations_fixtures}
+        INSTALL_DESTINATION "${HIPDNN_TEST_DATA_INSTALL_DIR}/${_ued_operations_fixture_subdir}")
+    add_dependencies(hipdnn_plugin_sdk_tests hipdnn_plugin_sdk_test_ued_operations_fixtures)
+
     target_compile_definitions(hipdnn_plugin_sdk_tests PRIVATE
         HIPDNN_TEST_PLUGIN_RELDIR="${HIPDNN_TEST_PLUGIN_RELDIR}"
         HIPDNN_TEST_DATA_RELDIR="${HIPDNN_TEST_DATA_RELDIR}"
         HIPDNN_UHD_GENERATED_FIXTURE_SUBDIR="${_uhd_fixture_subdir}"
-        HIPDNN_WINNER_GOLDEN_SUBDIR="${_winner_golden_subdir}")
+        HIPDNN_WINNER_GOLDEN_SUBDIR="${_winner_golden_subdir}"
+        HIPDNN_UED_OPERATIONS_FIXTURE_SUBDIR="${_ued_operations_fixture_subdir}")
 endif()
 
 target_link_libraries(

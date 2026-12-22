@@ -89,7 +89,12 @@ binding decides everything below:
 1. **Build** ([data.md](data.md), "The tools"): an existing build only if it passes every
    check there.
 2. **Registers**: `<build>/bin/hipdnn_list_engines --plugin-dir <abs plugin dir>` prints the
-   engine and its id. Not listed: [triage.md](triage.md).
+   engine and its id. Not listed: [triage.md](triage.md). A listing proves only that the
+   engine's UED parsed; its other descriptors load at its first graph, and a failure there
+   declines the engine with the ERROR `engine '<engine>' declined at completion: <cause>`.
+   If step 3 generates nothing, rerun one operation with `HIPDNN_LOG_LEVEL=info` and search
+   its log for that line before reading the empty set as a matching problem
+   ([triage.md](triage.md)).
 3. **Shape set**, one directory per operation `op` the engine serves (corpus_gen offers each
    proposed problem to the engine on the GPU); `--keep q.p=v` narrows to a facet
    ([onboarding.md](onboarding.md)):
@@ -248,8 +253,8 @@ was scored (`eval_benchmarks`, `holdout` or `recall`).
 
 | Symptom | Fix |
 |---|---|
-| engine not listed by `hipdnn_list_engines` | relative `--plugin-dir`, the descriptors were not staged, or the engine is not built for this arch ([triage.md](triage.md)) |
-| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)), or it serves an op type no `corpus_gen/operations/` file declares (declare it first: `projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
+| engine not listed by `hipdnn_list_engines` | relative `--plugin-dir`, the descriptors were not staged, the engine is not built for this arch, or its UED failed a UED-level check (an ERROR at plugin load names it) ([triage.md](triage.md)) |
+| corpus_gen exit 2, "Generated 0 problems" | the engine serves nothing proposed: it declined at completion (the INFO rerun shows `declined at completion: <cause>`, step 2), it does not run on this arch (step 0; the INFO rerun shows the plan builder's refusal), the wrong operation or `--keep` facets ([onboarding.md](onboarding.md)), or it serves an op type no `corpus_gen/operations/` file declares (declare it first: `projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
 | corpus_gen `no declaration for operation`, `metadata error` | the build is older than the checkout's `corpus_gen/operations/` (use a build of this checkout, [data.md](data.md)), or, when the checkout has no file for that operation either, nothing declares it yet (`projects/hipdnn/docs/AddingNewOperations.md`, Corpus Generation) |
 | a tool fails to start, `lib...so: cannot open shared object file` | the build was configured at another path: use a build configured at this checkout's path ([data.md](data.md)) |
 | corpus_gen refuses a pack-coverage engine | pass `--kdp-root` |

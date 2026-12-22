@@ -13,12 +13,20 @@ from typing import Iterable
 ROLES = ("sort_kernel_catalog", "predict_engine", "predict_applicable_kernels")
 _REVISION = re.compile(r"^[0-9]+\.[0-9]+$")
 _SLOT_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
-#: Descriptor file-format versions the tooling reads; 1.1 adds the RFC 0021 slot members.
-SUPPORTED_FILE_VERSIONS = ("1.0", "1.1")
+#: Descriptor file-format versions the tooling reads, per kind: UED and KDP 1.1 add the
+#: RFC 0021 slot members, UED 1.2 adds `operations` (RFC 0028); KMD and UMD stay 1.0.
+FILE_VERSIONS = {
+    "ued": ("1.0", "1.1", "1.2"),
+    "kdp": ("1.0", "1.1"),
+    "kmd": ("1.0",),
+    "umd": ("1.0",),
+}
 #: UHD file-format versions the tooling reads; 1.2 adds `trained_against.codegen_revision`.
 UHD_FILE_VERSIONS = ("1.0", "1.1", "1.2")
 #: UED and KDP members that exist only from file-format 1.1.
 _SLOT_MEMBERS = frozenset({"slots", "slot", "shared_workspace"})
+#: UED members that exist only from file-format 1.2 (RFC 0028 § 2).
+_OPERATIONS_MEMBERS = frozenset({"operations", "operations_match"})
 _UUID = re.compile(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 #: `trained_against` member: what published feature values mean (`FeatureSemantics.hpp`).
 FEATURE_SEMANTICS_REVISION = "feature_semantics_revision"
@@ -469,9 +477,11 @@ def load_descriptor_tree(
                     f"duplicate/conflicting descriptor {identity}: {identities[identity]} and {path}"
                 )
             identities[identity] = path
-            # Only the kinds that carry slot members have a 1.1; a file that carries them
-            # at 1.0 is the loader's refusal too (RFC 0021 §9).
-            versions = SUPPORTED_FILE_VERSIONS if kind in ("ued", "kdp") else ("1.0",)
+            # Only the kinds that carry slot members have a 1.1, and only a UED a 1.2; a
+            # file that carries a slot member at 1.0, or a UED that carries `operations` or
+            # `operations_match` below 1.2, is the loader's refusal too (RFC 0021 §9,
+            # RFC 0028 § 2). The values of those keys are the loader's to check.
+            versions = FILE_VERSIONS[kind]
             if doc.get("version") not in versions:
                 raise ProvenanceError(
                     f"{path}: unsupported file-format version {doc.get('version')!r}; "
@@ -481,6 +491,15 @@ def load_descriptor_tree(
             if doc["version"] == "1.0" and slotted:
                 raise ProvenanceError(
                     f"{path}: {', '.join(slotted)} require file-format version 1.1"
+                )
+            tagged = sorted(_OPERATIONS_MEMBERS & set(doc))
+            if kind == "ued" and doc["version"] in ("1.0", "1.1") and tagged:
+                raise ProvenanceError(
+                    f"{path}: {', '.join(tagged)} require file-format version 1.2"
+                )
+            if kind == "ued" and "operations_match" in doc and "operations" not in doc:
+                raise ProvenanceError(
+                    f"{path}: key 'operations_match' requires key 'operations'"
                 )
             if kind != "kdp":
                 revision(doc.get("revision", "1.0"), str(path))

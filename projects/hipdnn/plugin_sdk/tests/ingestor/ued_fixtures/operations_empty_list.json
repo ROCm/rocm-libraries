@@ -1,0 +1,12 @@
+{
+  "description": "An empty list would match no graph; absence of the key is the only way to ask for every graph.",
+  "valid": false,
+  "error": "must be a non-empty array of opcodes",
+  "ued": {
+    "version": "1.2",
+    "id": "040e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "name": "ued_fixture:operations_empty_list",
+    "metadata": "041e5a7c-3b1d-4e6f-9a2b-7c8d9e0f1a2b",
+    "operations": []
+  }
+}

@@ -324,6 +324,28 @@ def test_the_config_borrows_no_native_symbols(arch, tmp_path, specs):
     ) != tool.kernel_uuid(specs[0].instance_id, arch=arch)
 
 
+def test_only_the_shipped_engine_states_its_operation_family(arch, tmp_path, specs):
+    """RFC 0028 § 2, § 6: the shipped engine anchors on a single backward-data
+    convolution node, so it states `operations_match: only`; a borrowing test engine
+    stays untagged."""
+    product = tool.build_config(specs)
+    assert product["engine"].get("operations") == ["convolution_bwd_data"]
+    assert product["engine"].get("operations_match") == "only"
+    other = tool.build_config(specs[:3], f"{tool.product_engine(arch)}Seed")
+    assert "operations" not in other["engine"]
+    assert "operations_match" not in other["engine"]
+    path = tmp_path / "dgrad.yaml"
+    path.write_text(tool.dump_config(product))
+    loaded = load_config(path).engine
+    assert loaded.operations == ["convolution_bwd_data"]
+    assert loaded.operations_match == "only"
+    shipped = document(arch, "ued")
+    assert (shipped["operations"], shipped["operations_match"]) == (
+        product["engine"]["operations"],
+        product["engine"]["operations_match"],
+    )
+
+
 def test_generated_config_expands_to_one_kernel_per_instance(tmp_path, arch, specs):
     path = tmp_path / "dgrad.yaml"
     path.write_text(tool.dump_config(tool.build_config(specs)))

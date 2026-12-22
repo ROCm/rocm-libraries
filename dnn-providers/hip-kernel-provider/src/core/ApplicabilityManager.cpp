@@ -90,11 +90,40 @@ void ApplicabilityManager::addEngine(std::unique_ptr<Engine> engine,
     for(const auto& [id, registered] : engines())
     {
         auto* staged = dynamic_cast<StagedEngine*>(registered.get());
-        _entries.push_back({id, registered.get(), staged});
+        _entries.push_back({id, registered.get(), staged, gateOf(id)});
         _stagedCount += staged != nullptr ? 1 : 0;
     }
 #endif
 }
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+void ApplicabilityManager::addEngine(std::unique_ptr<Engine> engine,
+                                     std::string_view name,
+                                     const hipdnn_data_sdk::utilities::Version& maxGraphSchema,
+                                     const OperationGate& gate)
+{
+    // The first registration stands, its gate included, as the base class keeps the first
+    // engine of an id. Recorded before the entries are rebuilt, which read it.
+    const auto engineId = engine->id();
+    if(_maxGraphSchema.find(engineId) == _maxGraphSchema.end())
+    {
+        _operationGates.emplace(engineId, gate);
+    }
+    addEngine(std::move(engine), name, maxGraphSchema);
+}
+
+bool ApplicabilityManager::considers(const OperationGate* gate, const OperationMask* graphMask)
+{
+    return gate == nullptr || graphMask == nullptr
+           || hipdnn_plugin_sdk::ingestor::considered(gate->mask, gate->match, *graphMask);
+}
+
+const ApplicabilityManager::OperationGate* ApplicabilityManager::gateOf(int64_t engineId) const
+{
+    const auto found = _operationGates.find(engineId);
+    return found == _operationGates.end() ? nullptr : &found->second;
+}
+#endif
 
 std::size_t ApplicabilityManager::stagedEngineCount() const noexcept
 {
@@ -164,32 +193,46 @@ std::vector<int64_t> ApplicabilityManager::getApplicableEngineIds(Handle& handle
 std::vector<int64_t> ApplicabilityManager::collectApplicableEngineIds(Handle& handle,
                                                                       const IGraph& opGraph)
 {
-    // The provider's schema guard: an engine that has not opted in to the graph's schema never
-    // sees it, on whichever path the call takes. The staged path applies it per engine, so the
-    // engines it admits keep their threaded finish.
+    // The provider's two guards: an engine that has not opted in to the graph's schema, or whose
+    // operation gate does not consider the graph, never sees it, on whichever path the call
+    // takes. The staged path applies them per engine, so the engines they admit keep their
+    // threaded finish.
     const auto floor = graphSchemaFloor(opGraph);
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+    // Once per call, and only when an engine has a gate: an ungated engine needs no mask.
+    std::optional<OperationMask> graphMaskStorage;
+    if(!_operationGates.empty())
+    {
+        graphMaskStorage = hipdnn_plugin_sdk::ingestor::graphOperationMask(opGraph);
+    }
+    const OperationMask* graphMask = graphMaskStorage ? &*graphMaskStorage : nullptr;
+
     // Fewer than two staged engines can never have two pending, so they keep the sequential loop.
     if(_stagedCount >= 2)
     {
-        return getApplicableEngineIdsStaged(handle, opGraph, floor);
+        return getApplicableEngineIdsStaged(handle, opGraph, floor, graphMask);
     }
+    const auto gated = [&](int64_t id) { return !considers(gateOf(id), graphMask); };
+#else
+    const auto gated = [](int64_t /*id*/) { return false; };
 #endif
+    // The base class's loop asks every engine, so it serves the call only when neither guard
+    // holds one back.
     const bool guarded = std::any_of(engines().begin(), engines().end(), [&](const auto& entry) {
-        return !understands(entry.first, floor);
+        return gated(entry.first) || !understands(entry.first, floor);
     });
     if(!guarded)
     {
         return Base::getApplicableEngineIds(handle, opGraph);
     }
 
-    // The base class's sequential loop, in its order, over the engines the guard admits: one
+    // The base class's sequential loop, in its order, over the engines the guards admit: one
     // that throws a std::exception is skipped with a warning and the others are still
-    // reported.
+    // reported. The operation gate is applied first, and its skip logs nothing.
     std::vector<int64_t> ids;
     for(const auto& [id, engine] : engines())
     {
-        if(!admits(id, floor))
+        if(gated(id) || !admits(id, floor))
         {
             continue;
         }
@@ -216,7 +259,10 @@ std::vector<int64_t> ApplicabilityManager::collectApplicableEngineIds(Handle& ha
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 std::vector<int64_t> ApplicabilityManager::getApplicableEngineIdsStaged(
-    Handle& handle, const IGraph& opGraph, const hipdnn_data_sdk::utilities::Version& floor)
+    Handle& handle,
+    const IGraph& opGraph,
+    const hipdnn_data_sdk::utilities::Version& floor,
+    const OperationMask* graphMask)
 {
     struct Slot
     {
@@ -224,12 +270,14 @@ std::vector<int64_t> ApplicabilityManager::getApplicableEngineIdsStaged(
             : id(entry.id)
             , engine(entry.engine)
             , staged(entry.staged)
+            , gate(entry.gate)
         {
         }
 
         int64_t id;
         Engine* engine;
         StagedEngine* staged;
+        const OperationGate* gate;
         char verdict = 0;
         std::exception_ptr error;
         hipdnn_plugin_sdk::ingestor::PendingApplicability pending;
@@ -251,12 +299,13 @@ std::vector<int64_t> ApplicabilityManager::getApplicableEngineIdsStaged(
     // Caller thread, in order. An engine that throws a std::exception is recorded and the walk
     // goes on, as the sequential loop skips it and moves to the next engine. Any other
     // exception ends the walk where the sequential loop would have let it propagate, so no
-    // later engine runs. An engine the schema guard holds back is not asked; its verdict stays
-    // inapplicable and it has nothing pending.
+    // later engine runs. An engine either guard holds back is not asked; its verdict stays
+    // inapplicable and it has nothing pending. The operation gate is applied first, and its
+    // skip logs nothing.
     for(std::size_t index = 0; index < slots.size(); ++index)
     {
         auto& slot = slots[index];
-        if(!admits(slot.id, floor))
+        if(!considers(slot.gate, graphMask) || !admits(slot.id, floor))
         {
             continue;
         }

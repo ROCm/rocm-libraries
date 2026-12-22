@@ -1,0 +1,12 @@
+{
+  "version": "1.0",
+  "id": "c38f05ab-2d61-4e9a-b7c4-0f15e8d29a73",
+  "name": "lazy decline fixture fields",
+  "fields": [
+    {
+      "name": "block_size",
+      "type": "int",
+      "default_value": 64
+    }
+  ]
+}

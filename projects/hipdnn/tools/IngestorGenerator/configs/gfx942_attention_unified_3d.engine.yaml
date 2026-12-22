@@ -50,6 +50,7 @@ dialect: packaged
 authored_subpath: rocKE/gfx942_attention_unified_3d
 engine:
   name: hipkernel:Gfx942AttentionUnified3d
+  operations: [sdpa]
   census_name_symbol: GFX942_ATTENTION_UNIFIED_3D_ENGINE_NAME
   sdk_version: 1.0.0
   numerical_notes: []

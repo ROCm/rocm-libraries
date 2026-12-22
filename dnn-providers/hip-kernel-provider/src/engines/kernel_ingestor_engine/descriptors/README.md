@@ -86,12 +86,63 @@ A `hip` or `rocke` bundle here is compiled at pack time, one comgr invocation pe
 on every build that has this root wired — CI included. An `hsaco` bundle is packed as-is:
 no comgr and no hipcc run. Trim an authored variant set to a covering subset before it
 lands, and register the symbols its UKDs name in a native pack, or the loader refuses the
-engine at provider load and every lowered kernel is wasted build time.
+engine when it completes and every lowered kernel is wasted build time.
 
 The packer does not check an `hsaco` object's format or target processor. Every
 `hsaco` UKD must list its `arch`(es) (non-empty; a generic-target object lists every arch
 it runs on). `hkp_pack` rejects one without, because an unrestricted `hsaco` UKD would ship
 the same bytes into every shard, and they fail at module load on the wrong device.
+
+## Operation-family tags: `operations` and `operations_match`
+
+Every UED shipped here carries `operations`, the operation families its engine serves
+(RFC 0028 § 2). The provider reads only the UEDs at plugin load and completes an engine
+(reads its other descriptors and builds it) on the first graph that passes the engine's
+tag, or on the first call that names the engine by id. A UED without `operations` is
+considered for every graph and completes on the first query of any kind.
+
+The vocabulary, the `operations_match` values, the UED version rule and how to choose an
+engine's families are in
+[Tagging Ingestor Engines with Operation Families](../../../../../../projects/hipdnn/docs/PluginDevelopment.md#tagging-ingestor-engines-with-operation-families).
+The engines shipped here are tagged as follows:
+
+- **`"only"`.** `hip/standalone_pointwise` (`["pointwise"]`), `HipMlops/prelu`
+  (`["pointwise", "reduction"]`), `FlyDSL/rmsnorm`, `FlyDSL/rmsnorm_bwd`,
+  `rocKE/gfx950_conv_fwd_aot`, `rocKE/gfx950_conv_dgrad_aot` and
+  `rocKE/gfx1250_conv_dgrad_aot`. Every other engine, including the single-node SDPA
+  engines, ships `"any"`.
+- **Two families.** `HipMlops/batchnorm_inference` serves two arms and lists
+  `batchnorm_inference` and `batchnorm_inference_variance_ext`.
+- **Helper engines.** `FlyDSL/sdpa_dropout_mask` and `FlyDSL/sdpa_head_pad` are tagged
+  `["sdpa"]` and complete with the SDPA engines. `HipGfx1250Sdpa/bwd_pitch_copy` is tagged
+  `["sdpa_bwd"]` and completes with the SDPA backward engines; the FlyDSL backward pack
+  launches its kernels. No helper serves a graph on its own (the engines they serve load
+  their kernels), so none declares graph-capture support.
+- **FlyDSL generator.** `dnn-providers/hip-kernel-provider/flydsl/gen_descriptors.py` stamps
+  `operations` and the version for the ops listed in `OPERATIONS_BY_OP`, and
+  `operations_match` for the ops listed in `OPERATIONS_MATCH_BY_OP` (`rmsnorm`,
+  `rmsnorm_bwd`).
+
+**What a listing proves.** Every UED that passes the UED stage is advertised:
+`hipdnn_list_engines` lists it with its stable id. The UED stage checks the UED alone: the
+vocabulary and version rules linked above, name and id collisions, `HIPDNN_DISABLE_ENGINES`
+and the `graph_match` symbol. A listing therefore proves that the UED parsed, not that the
+engine's other descriptors load. Completion runs the per-engine checks the eager load runs.
+When it fails (a missing or conflicted KMD, no loadable pack, an unregistered matcher or dispatch
+symbol, an engine that fails to build), the engine declines every request until the plugin
+library is loaded again: its id stays listed, applicability omits it, and a by-id call finds
+no engine (`Engine with ID n not found.`). The log carries one ERROR line containing
+`engine '<name>' declined at completion: <cause>`, which may follow the loader's own ERROR
+naming the failing descriptor. Only the first engine build can decline: once an engine object
+was built, a later build failure fails only that build, so that `Container` gets no engine
+object, with one WARN (`engine '<name>' failed to build an engine object: <cause>`), and the
+engine stays available. A UHD failure disables only that ranking role, as in an eager
+load. Each completed engine logs
+`ingestor: engine '<name>' completed (graph|by-id): N file(s), M kernel(s)` at INFO. The
+orphan-pack diagnostic appears at the first completion of any engine, not at plugin load;
+the unreferenced-standalone-kernel warning is not emitted on this path.
+`hipdnn_validate_descriptors` and the census tests still load the tree eagerly, so they
+report both diagnostics and prove that every descriptor of an engine loads.
 
 ## Root selection and dormancy
 

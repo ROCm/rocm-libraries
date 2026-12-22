@@ -15,6 +15,12 @@ The baseline bundle: one engine (`hipkernel:ValidateFixture`), one pack targetin
 `gfx942`, two inline kernels with distinct `(block_size, dtype)` metadata tuples.
 Expected: exit 0.
 
+## `operations_valid/`
+
+`valid/`'s bundle with its UED at version 1.2, tagged `"operations": ["convolution"]`
+(RFC 0028 § 2) and renamed `hipkernel:ValidateFixtureOperations`. Expected: exit 0 with
+the engine loaded, so the validator reads a tagged UED as the runtime does.
+
 ## `multi_launch/`
 
 A standalone loader-valid bundle (engine `hipkernel:ValidateFixtureMultiLaunch`, one pack

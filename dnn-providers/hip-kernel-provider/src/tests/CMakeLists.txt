@@ -325,6 +325,231 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/test_zstd.kpack"
             DESTINATION "${CMAKE_INSTALL_BINDIR}/fixtures")
 
+    # The lazy runtime's proxy engines (RFC 0028), and the LazyDecline fixture root: two UEDs
+    # that pass the UED stage and decline when they complete, one naming a KMD no file
+    # defines and one with no pack. Staged unpacked beside the test descriptor roots, never
+    # under one, so no Container reads it unless HIPDNN_DESCRIPTOR_PATH names it; only the
+    # hip-kernel-provider-lazy-decline entries below do, and the TestLazyDecline cases skip
+    # anywhere else. install(DIRECTORY) on that tree ships it with the descriptors.
+    target_sources(hip_kernel_provider_tests PRIVATE
+        engines/kernel_ingestor_engine/TestLazyIngestorEngine.cpp)
+    set(_hkp_lazy_decline_subdir "lazy_decline_descriptors")
+    set(_hkp_lazy_decline_build_dir
+        "${HIPKERNELPROVIDER_TEST_DESCRIPTOR_BUILD_DIR}/${_hkp_lazy_decline_subdir}")
+    foreach(_hkp_lazy_decline_file IN ITEMS
+            missing_kmd/missing_kmd.ued.json
+            no_pack/no_pack.ued.json
+            no_pack/no_pack.kmd.json)
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/engines/kernel_ingestor_engine/${_hkp_lazy_decline_subdir}/${_hkp_lazy_decline_file}"
+            "${_hkp_lazy_decline_build_dir}/${_hkp_lazy_decline_file}"
+            COPYONLY)
+    endforeach()
+    target_compile_definitions(hip_kernel_provider_tests PRIVATE
+        HIPKERNELPROVIDER_LAZY_DECLINE_RELDIR="${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${_hkp_lazy_decline_subdir}")
+    # The integration binary's reload entry (../integration_tests/CMakeLists.txt) puts the
+    # same fixture root on its descriptor path.
+    set(HKP_LAZY_DECLINE_BUILD_DIR "${_hkp_lazy_decline_build_dir}" PARENT_SCOPE)
+
+    # The TestLazyDecline cases (TestLazyIngestorEngine.cpp, TestLazyEngineSelection.cpp),
+    # with the LazyDecline fixture root staged above added to the descriptor path. The roots a
+    # process searches are fixed at its first discovery, so the root has to be on the path
+    # when the binary starts. HIPDNN_DESCRIPTOR_PATH is the additive root, so the unit root
+    # main() resolves stays loaded. Everywhere else those cases skip; here
+    # HKP_REQUIRE_LAZY_DECLINE_ROOT turns a missing root into a failure instead.
+    add_test(NAME hip-kernel-provider-lazy-decline
+             COMMAND hip_kernel_provider_tests "--gtest_filter=*LazyDecline*"
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set(_hkp_lazy_decline_environment
+        ${TEST_ENVIRONMENT}
+        "HIPDNN_DESCRIPTOR_PATH=${_hkp_lazy_decline_build_dir}"
+        "HKP_REQUIRE_LAZY_DECLINE_ROOT=1")
+    set(_hkp_lazy_decline_labels "unit_test;hip-kernel-provider;host")
+    set_tests_properties(hip-kernel-provider-lazy-decline PROPERTIES
+        LABELS "${_hkp_lazy_decline_labels}"
+        ENVIRONMENT "${_hkp_lazy_decline_environment}")
+    if(TEST_ENVIRONMENT_MODIFICATION)
+        set_tests_properties(hip-kernel-provider-lazy-decline PROPERTIES
+            ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+    endif()
+
+    # The same entry for the installed CTest file (bin/hip_kernel_provider/CTestTestfile.cmake),
+    # which TheRock's test jobs run. ctest runs an installed entry from that directory, so the
+    # descriptor path is the fixture tree install(DIRECTORY) ships, relative to it. The
+    # rediscovery case writes a file into the fixture tree, which an installed tree need not
+    # allow, so it runs from the build-tree entry only.
+    #
+    # Tier: the build-tree entry is quick because it needs nothing installed and no device.
+    # This one runs from the standard tier up, the tier of TheRock's pull-request test jobs,
+    # so it runs on every pull request and nightly without adding to the quick tier. Its
+    # labels are written here because no YAML applied to the installed file names this
+    # entry; the tier labels are the ones the provider's standard category gives its installed
+    # entries (HIP_KERNEL_PROVIDER_test_categories_external.yaml), and the descriptive labels
+    # are the build-tree entry's.
+    #
+    # Environment: an installed tree runs on a machine other than the one that built it, so
+    # only the TEST_ENVIRONMENT entries whose value is not an absolute path are forwarded (the
+    # ASAN HSA_XNACK switch). The symbolizer path, the MIOpen cache under the build tree and
+    # the TEST_ENVIRONMENT_MODIFICATION PATH prepends all name directories of the build
+    # machine, so they are not.
+    #
+    # Staged into the property ../CMakeLists.txt drains into that file, as ONE value: several
+    # value arguments would be joined with ";", which ctest cannot parse.
+    set(_hkp_lazy_decline_installed_root
+        "../${HIPKERNELPROVIDER_TEST_DESCRIPTOR_RELDIR}/${_hkp_lazy_decline_subdir}")
+    set(_hkp_installed_test_environment "")
+    foreach(_hkp_env_entry IN LISTS TEST_ENVIRONMENT)
+        string(REGEX REPLACE "^[^=]*=" "" _hkp_env_value "${_hkp_env_entry}")
+        if(NOT IS_ABSOLUTE "${_hkp_env_value}")
+            list(APPEND _hkp_installed_test_environment "${_hkp_env_entry}")
+        endif()
+    endforeach()
+    # The integration binary's installed reload entry (../integration_tests/CMakeLists.txt)
+    # uses the same fixture root and the same forwarded environment.
+    set(HKP_LAZY_DECLINE_INSTALLED_ROOT "${_hkp_lazy_decline_installed_root}" PARENT_SCOPE)
+    set(HKP_INSTALLED_TEST_ENVIRONMENT "${_hkp_installed_test_environment}" PARENT_SCOPE)
+    set(_hkp_lazy_decline_installed_environment
+        ${_hkp_installed_test_environment}
+        "HIPDNN_DESCRIPTOR_PATH=${_hkp_lazy_decline_installed_root}"
+        "HKP_REQUIRE_LAZY_DECLINE_ROOT=1")
+    string(CONCAT _hkp_lazy_decline_installed_entry
+        "\n# The TestLazyDecline cases with the LazyDecline fixture root on the descriptor path\n"
+        "add_test(hip-kernel-provider-lazy-decline \"../hip_kernel_provider_tests\" "
+        "\"--gtest_filter=*LazyDecline*:-TestLazyDeclineRediscovery.*\")\n"
+        "set_tests_properties(hip-kernel-provider-lazy-decline PROPERTIES "
+        "LABELS \"standard;comprehensive;full;pr;precheckin;${_hkp_lazy_decline_labels}\" "
+        "TIMEOUT 300 "
+        "ENVIRONMENT \"${_hkp_lazy_decline_installed_environment}\")\n")
+    set_property(GLOBAL APPEND_STRING PROPERTY
+        "EXTERNAL_TEST_INSTALL_STAGING_hip_kernel_provider"
+        "${_hkp_lazy_decline_installed_entry}")
+
+    # The installed CTest file has to parse: one malformed line stops ctest reading the whole
+    # file, taking every installed hip-kernel-provider entry with it. This entry copies the
+    # file ../CMakeLists.txt installs, complete once configuration ends, into a scratch
+    # directory as CTestTestfile.cmake and lists it with ctest -N, as ctest reads it in an
+    # installed tree. With YAML categorization that file is install_CTestTestfile.cmake,
+    # otherwise the CTestTestfile.cmake.install install_provider_ctest_files() writes; both
+    # sit in ../CMakeLists.txt's binary directory. It passes only when the listing names every
+    # installed hip-kernel-provider entry this build stages: hip-kernel-provider-lazy-decline
+    # above and hip-kernel-provider-lazy-reload (../integration_tests/CMakeLists.txt), which is
+    # staged under the same HIPDNN_ENABLE_KERNEL_INGESTOR block as this entry, behind the
+    # HKP_LAZY_DECLINE_BUILD_DIR this block always sets. The script exits non-zero naming each
+    # missing entry, so an empty listing fails too. Host-only and quick: it needs no
+    # device and no installed tree. HKP_PACK_test_categories_external.yaml does not name it,
+    # so its tier labels are written here: the ones that file's quick and ffm-quick
+    # categories give the other host entries of this directory.
+    get_filename_component(_hkp_src_binary_dir "${CMAKE_CURRENT_BINARY_DIR}" DIRECTORY)
+    if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
+        set(_hkp_installed_ctest_file "${_hkp_src_binary_dir}/install_CTestTestfile.cmake")
+    else()
+        set(_hkp_installed_ctest_file "${_hkp_src_binary_dir}/CTestTestfile.cmake.install")
+    endif()
+    set(_hkp_list_installed_ctest_script
+        "${CMAKE_CURRENT_BINARY_DIR}/hkp_list_installed_ctest_file.cmake")
+    file(WRITE "${_hkp_list_installed_ctest_script}" [=[
+# Lists INSTALLED_CTEST_FILE with CTEST_COMMAND -N from SCRATCH_DIR, under the name ctest reads.
+if(NOT EXISTS "${INSTALLED_CTEST_FILE}")
+    message(FATAL_ERROR "The installed CTest file was not generated: ${INSTALLED_CTEST_FILE}")
+endif()
+file(REMOVE_RECURSE "${SCRATCH_DIR}")
+file(MAKE_DIRECTORY "${SCRATCH_DIR}")
+file(COPY_FILE "${INSTALLED_CTEST_FILE}" "${SCRATCH_DIR}/CTestTestfile.cmake")
+execute_process(
+    COMMAND "${CTEST_COMMAND}" -N
+    WORKING_DIRECTORY "${SCRATCH_DIR}"
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _output)
+message("${_output}")
+if(NOT _result EQUAL 0)
+    message(FATAL_ERROR "ctest -N exited with ${_result}")
+endif()
+# REQUIRED_TESTS is a comma-separated list of entry names the listing has to show.
+if(NOT REQUIRED_TESTS)
+    message(FATAL_ERROR "REQUIRED_TESTS names no entry to look for")
+endif()
+string(REPLACE "," ";" _required "${REQUIRED_TESTS}")
+set(_missing "")
+foreach(_name IN LISTS _required)
+    if(NOT _output MATCHES "Test +#[0-9]+: ${_name}(\r?\n|$)")
+        list(APPEND _missing "${_name}")
+    endif()
+endforeach()
+if(_missing)
+    string(REPLACE ";" ", " _missing "${_missing}")
+    message(FATAL_ERROR "The installed CTest file does not list: ${_missing}")
+endif()
+]=])
+    string(JOIN "," _hkp_installed_required_tests
+        hip-kernel-provider-lazy-decline
+        hip-kernel-provider-lazy-reload)
+    add_test(NAME hip-kernel-provider-installed-ctest-file-parses
+             COMMAND ${CMAKE_COMMAND}
+                     "-DINSTALLED_CTEST_FILE=${_hkp_installed_ctest_file}"
+                     "-DSCRATCH_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed_ctest_file_listing"
+                     "-DCTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
+                     "-DREQUIRED_TESTS=${_hkp_installed_required_tests}"
+                     -P "${_hkp_list_installed_ctest_script}")
+    set(_hkp_installed_ctest_parse_tiers "quick;standard;comprehensive;full;ffm-quick;ffm-full")
+    set_tests_properties(hip-kernel-provider-installed-ctest-file-parses PROPERTIES
+        LABELS "${_hkp_installed_ctest_parse_tiers};${_hkp_lazy_decline_labels}"
+        FAIL_REGULAR_EXPRESSION "Parse error;CMake Error"
+        TIMEOUT 60)
+
+    # The cross-cutting cases of the lazy runtime over the engines this build ships (RFC 0028
+    # § 7.1): the census, the mis-tag guard, applicability-path parity, concurrent first use,
+    # by-id and restore. The census holds the engines loaded from the production root equal
+    # to the UEDs staged in it, and cross-checks each staged shard against
+    # HKP_PRODUCT_ENGINES_BY_ARCH, the `<arch>=<engine>` pairs of hkp_product_engines_by_arch()
+    # (arch-agnostic, so the binary stays target-neutral); a shard that answer does not name
+    # (one only wildcard packs reach), or every shard when HKP_PRODUCT_ENGINES_BY_ARCH_KNOWN
+    # is 0, is reported as not cross-checked. HKP_SHIPPED_UED_NAMES, every UED of the shipped
+    # descriptor tree, lets a shipped engine the root does not load be reported as not covered.
+    target_sources(hip_kernel_provider_tests PRIVATE core/TestLazyEngineSelection.cpp)
+    file(GLOB_RECURSE _hkp_shipped_ued_files CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/../engines/kernel_ingestor_engine/descriptors/*.ued.json")
+    set(_hkp_shipped_ued_names "")
+    foreach(_hkp_ued_file IN LISTS _hkp_shipped_ued_files)
+        file(READ "${_hkp_ued_file}" _hkp_ued_text)
+        # Authored descriptors are strict JSON (hkp_pack rejects comments), so this parse
+        # matches what ships.
+        string(JSON _hkp_ued_name ERROR_VARIABLE _hkp_ued_err GET "${_hkp_ued_text}" name)
+        if(_hkp_ued_err)
+            message(FATAL_ERROR
+                "${_hkp_ued_file}: cannot read `name` (${_hkp_ued_err}); a UED must be strict "
+                "JSON with no // or /* */ comments (RFC 0020 § 4.4)")
+        endif()
+        list(APPEND _hkp_shipped_ued_names "${_hkp_ued_name}")
+    endforeach()
+    string(REPLACE ";" "," _hkp_shipped_ued_names "${_hkp_shipped_ued_names}")
+    hkp_product_engines_by_arch(_hkp_lazy_census_known _hkp_lazy_census_pairs)
+    if(_hkp_lazy_census_known)
+        set(_hkp_lazy_census_known 1)
+    else()
+        set(_hkp_lazy_census_known 0)
+    endif()
+    string(REPLACE ";" "," _hkp_lazy_census_pairs "${_hkp_lazy_census_pairs}")
+    target_compile_definitions(hip_kernel_provider_tests PRIVATE
+        HKP_SHIPPED_UED_NAMES="${_hkp_shipped_ued_names}"
+        HKP_PRODUCT_ENGINES_BY_ARCH="${_hkp_lazy_census_pairs}"
+        HKP_PRODUCT_ENGINES_BY_ARCH_KNOWN=${_hkp_lazy_census_known})
+
+    # RFC 0028 § 7.1 host-only completion. The case interposes HIP's allocation, code-object
+    # load and unload, synchronization and device-query entry points and HIPRTC's program
+    # entry points, forwarding each to libamdhip64 or libhiprtc; the binary exports exactly
+    # those interposers so a call from inside a shared library reaches them too (ELF only; the
+    # cases skip elsewhere).
+    target_sources(hip_kernel_provider_tests PRIVATE core/TestLazyHostOnlyCompletion.cpp)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(_hkp_hip_interposers "${CMAKE_CURRENT_SOURCE_DIR}/core/HipCallInterposers.list")
+        target_link_options(hip_kernel_provider_tests PRIVATE
+            "LINKER:--dynamic-list=${_hkp_hip_interposers}")
+        set_property(TARGET hip_kernel_provider_tests APPEND PROPERTY
+            LINK_DEPENDS "${_hkp_hip_interposers}")
+        target_link_libraries(hip_kernel_provider_tests PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+
     # The hipkernel:AttentionGeneralBwd replay corpus: graphs with the verdict and plan
     # rocKE's Python reaches on them. Staged in the test descriptor tree beside the kpack
     # fixture, outside every discovery root, and named binary-relative for the same reason.
@@ -375,6 +600,41 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         endif()
         target_compile_definitions(hip_kernel_provider_tests PRIVATE
             HIPKERNELPROVIDER_ADDITIVE_PRODUCT_DESCRIPTOR_RELDIR="${HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR}/${HIPKERNELPROVIDER_DESCRIPTOR_SUBDIR}")
+
+        # The shipped-tree cases of the lazy runtime (TestLazyShippedEngineSelection: census,
+        # mis-tag guard, zero-non-UED-at-load, applicability-path parity, by-id and concurrent
+        # first use) over the production root named above. The tier suites run them too, but
+        # only the host label reaches a runner without a GPU, so they get an entry of their
+        # own, which hipdnn-linux-l1-census runs over its multi-arch shards. Each case skips
+        # when the root is absent, and a skip is a ctest pass, so a skipped case fails this
+        # entry, as does a filter that selects nothing. Left out: the not-covered report,
+        # which skips whenever the build packs fewer engines than the tree ships (rocKE off),
+        # and, off Linux, the host-only completion case, which needs ELF symbol interposition.
+        # Registered only where the product pack stages the root. Its tier comes from
+        # HKP_PACK_test_categories_external.yaml.
+        if(TARGET hkp_packaging_product)
+            set(_hkp_lazy_shipped_excluded
+                "TestLazyShippedEngineSelection.EveryShippedEngineThisBuildDoesNotPackIsReportedNotCovered")
+            if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                string(APPEND _hkp_lazy_shipped_excluded
+                    ":TestLazyShippedEngineSelection.CompletingEveryShippedEngineByIdMakesNoCountedHipCall")
+            endif()
+            add_test(NAME hip-kernel-provider-lazy-shipped-host
+                     COMMAND hip_kernel_provider_tests
+                             "--gtest_filter=TestLazyShippedEngineSelection.*-${_hkp_lazy_shipped_excluded}"
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+            # TIMEOUT: every case walks the whole multi-arch product root, and the mis-tag
+            # guard also builds each shipped engine eagerly per claimed architecture.
+            set_tests_properties(hip-kernel-provider-lazy-shipped-host PROPERTIES
+                LABELS "unit_test;hip-kernel-provider;host"
+                ENVIRONMENT "${TEST_ENVIRONMENT}"
+                FAIL_REGULAR_EXPRESSION "\\[  SKIPPED \\];\\[==========\\] 0 tests from"
+                TIMEOUT 900)
+            if(TEST_ENVIRONMENT_MODIFICATION)
+                set_tests_properties(hip-kernel-provider-lazy-shipped-host PROPERTIES
+                    ENVIRONMENT_MODIFICATION "${TEST_ENVIRONMENT_MODIFICATION}")
+            endif()
+        endif()
     endif()
 
     # The ASM SDPA engine's L1 models ship loose in the production tree, under asm_sdpa/,
@@ -1316,6 +1576,8 @@ clang_tidy_check(hip_kernel_provider_tests)
 # runs standalone and nothing machine-specific reaches the generated CTest files. The
 # install-time file is written from this same list, where a build-tree path would name a
 # directory that does not exist on the machine running the installed suite.
+# The TestLazyDecline* cases skip in this entry by design: only hip-kernel-provider-lazy-decline
+# puts their fixture root on the descriptor path.
 add_unit_test_target(hip_kernel_provider_tests ${CMAKE_CURRENT_BINARY_DIR})
 
 # The FlyDSL backward suites that build graphs and match rows in-process, with no device
@@ -1346,6 +1608,19 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
     # That is the no-correct-bare-invocation case EXPLICIT_REGISTRATION exists for.
     add_unit_test_target(hip_kernel_provider_census_tests ${CMAKE_CURRENT_BINARY_DIR}
                          EXPLICIT_REGISTRATION)
+
+    # The tier of hip-kernel-provider-lazy-decline (registered above) comes from
+    # HKP_PACK_test_categories_external.yaml. With FlyDSL active the label pass of the FlyDSL
+    # host entry above already covered it; a second pass would append its labels twice.
+    # The pass labels every exact name the YAML lists that is registered here, so
+    # hip-kernel-provider-lazy-shipped-host, where HipMlops alone wires the product root,
+    # takes its tier from it too.
+    if(NOT HIPKERNELPROVIDER_FLYDSL_ACTIVE
+       AND HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED
+       AND COMMAND apply_ctest_category_labels)
+        apply_ctest_category_labels("${HKP_PACK_CTEST_CATEGORIES_YAML}"
+                                    EXPLICIT_TESTS hip-kernel-provider-lazy-decline)
+    endif()
 endif()
 
 # Published one scope up for the same reason the integration tests do it: under YAML

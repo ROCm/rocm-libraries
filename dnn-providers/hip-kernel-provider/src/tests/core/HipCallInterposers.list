@@ -1,0 +1,44 @@
+/* Copyright © Advanced Micro Devices, Inc., or its affiliates. */
+/* SPDX-License-Identifier:  MIT */
+
+/* The HIP and HIPRTC entry points core/TestLazyHostOnlyCompletion.cpp interposes, exported from
+   hip_kernel_provider_tests so a call made from inside a shared library resolves to the
+   interposer too. Keep in step with HIP_CALL_NAMES and HIP_DEVICE_QUERY_NAMES
+   (LazyEngineTestSupport.hpp): the EveryInterposerIsExportedForwardsAndCountsWhileArmed case
+   fails for a name missing here. */
+{
+    hipMalloc;
+    hipMallocAsync;
+    hipMallocFromPoolAsync;
+    hipExtMallocWithFlags;
+    hipMallocManaged;
+    hipMallocPitch;
+    hipHostMalloc;
+    hipHostAlloc;
+    hipHostRegister;
+    hipModuleLoad;
+    hipModuleLoadData;
+    hipModuleLoadDataEx;
+    hipModuleUnload;
+    hiprtcCreateProgram;
+    hiprtcCompileProgram;
+    hiprtcGetProgramLogSize;
+    hiprtcGetProgramLog;
+    hiprtcGetCodeSize;
+    hiprtcGetCode;
+    hiprtcDestroyProgram;
+    hipDeviceSynchronize;
+    hipStreamSynchronize;
+    hipEventSynchronize;
+    hipMemcpy;
+    hipFree;
+    hipFreeHost;
+    hipMemset;
+    hipMemsetAsync;
+    hipMemcpyHtoD;
+    hipMemcpyDtoH;
+    hipMemcpyDtoD;
+    hipGetDevice;
+    hipGetDeviceCount;
+    hipGetDevicePropertiesR0600;
+};

@@ -56,6 +56,9 @@ private:
     {
         int64_t id;
         std::string name;
+        /// Builds a hand-written engine. Empty for a descriptor-backed engine, which the
+        /// Container registers from its UED record instead (addLazyIngestorEngine), with its
+        /// operation gate.
         std::function<std::unique_ptr<hipdnn_plugin_sdk::IEngine<Handle, Settings, Context>>(
             const device::IDevicePropertyProvider&)>
             createEngine;

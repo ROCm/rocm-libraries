@@ -49,6 +49,8 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 #include <hipdnn_data_sdk/utilities/EngineNames.hpp>
+#include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
+#include <hipdnn_plugin_sdk/ingestor/OperationFamily.hpp>
 #include <hipdnn_plugin_sdk/ingestor/StagedApplicability.hpp>
 
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
@@ -2105,6 +2107,112 @@ TEST_F(TestApplicabilityManager, ListsThePreferredEngineAheadOfTheOtherOnEveryPa
                               position(outcome.ids, otherId(rule)));
                 }
             }
+        }
+    }
+}
+
+// RFC 0028 § 4.1: the first registration of an engine id stands, its operation gate included. A
+// second registration of the id, with a gate that decides the other way, changes nothing on
+// any of the three configurations: the staged walk, the guarded sequential loop (a hand-written
+// engine below the graph's schema floor is held back), and a lone engine (the base class's
+// loop when the gate admits it).
+TEST_F(TestApplicabilityManager, TheFirstRegistrationOfAnIdDecidesItsGateOnEveryPath)
+{
+    using Gate = ApplicabilityManager::OperationGate;
+    using hipdnn_data_sdk::utilities::Version;
+    constexpr int64_t REGISTERED_TWICE = 0x5001;
+
+    const auto gateFor = [](const char* opcode) {
+        hipdnn_plugin_sdk::ingestor::EngineDescriptor engine{};
+        engine.name = "gated";
+        engine.operations = {opcode};
+        Gate gate;
+        gate.mask = hipdnn_plugin_sdk::ingestor::engineOperationMask(engine);
+        return gate;
+    };
+    // The graph holds one SDPA node and has a floor of 1.6.0: the SDPA gate considers it, the
+    // matmul gate does not, and a baseline engine is below its floor.
+    const auto skips = gateFor("matmul");
+    const auto admits = gateFor("sdpa");
+    const auto buffer = schemaGraph(withCuSeqLen(CuSides::Q));
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+        buffer.GetBufferPointer(), buffer.GetSize());
+    const Version schema{std::string("1.6.0")};
+
+    enum class Path
+    {
+        STAGED,
+        GUARDED_SEQUENTIAL,
+        BASE,
+    };
+    for(const auto path : {Path::STAGED, Path::GUARDED_SEQUENTIAL, Path::BASE})
+    {
+        for(const bool skipsFirst : {true, false})
+        {
+            SCOPED_TRACE(std::string(path == Path::STAGED               ? "staged walk"
+                                     : path == Path::GUARDED_SEQUENTIAL ? "guarded sequential loop"
+                                                                        : "lone engine")
+                         + (skipsFirst ? ", skipping gate first" : ", admitting gate first"));
+            WorkerBudget budget{8};
+            ApplicabilityPool pool{budget};
+            ApplicabilityManager manager{pool};
+            const bool staged = path == Path::STAGED;
+            const auto add = [&](const Gate& gate) {
+                if(staged)
+                {
+                    manager.addEngine(
+                        std::make_unique<FakeStagedEngine>(
+                            std::make_shared<StagedSpec>(decided(REGISTERED_TWICE, true)),
+                            _journal),
+                        "registered twice",
+                        schema,
+                        gate);
+                }
+                else
+                {
+                    manager.addEngine(
+                        std::make_unique<FakeHandWrittenEngine>(REGISTERED_TWICE, true, _journal),
+                        "registered twice",
+                        schema,
+                        gate);
+                }
+            };
+            add(skipsFirst ? skips : admits);
+            add(skipsFirst ? admits : skips);
+            if(staged)
+            {
+                // The staged walk needs a second staged engine to be taken.
+                manager.addEngine(
+                    std::make_unique<FakeStagedEngine>(
+                        std::make_shared<StagedSpec>(decided(DECIDED_YES, true)), _journal),
+                    "ungated",
+                    schema);
+            }
+            if(path == Path::GUARDED_SEQUENTIAL)
+            {
+                addHandWritten(manager, BASELINE_HAND, true);
+            }
+            ASSERT_EQ(manager.stagedEngineCount(), staged ? 2u : 0u);
+            EXPECT_EQ(manager.maxGraphSchema(REGISTERED_TWICE).str(), "1.6.0");
+
+            _journal.clear();
+            const auto outcome = call(manager, _handle, graph);
+            ASSERT_FALSE(outcome.threw) << outcome.thrown.message;
+            const bool admitted
+                = std::find(outcome.ids.begin(), outcome.ids.end(), REGISTERED_TWICE)
+                  != outcome.ids.end();
+            EXPECT_EQ(admitted, !skipsFirst) << "the second registration's gate decided";
+            if(skipsFirst)
+            {
+                for(const auto& [engineId, thread] : _journal.handWritten())
+                {
+                    static_cast<void>(thread);
+                    EXPECT_NE(engineId, REGISTERED_TWICE) << "the gate asked an engine it skips";
+                }
+            }
+            EXPECT_EQ(std::find(outcome.ids.begin(), outcome.ids.end(), BASELINE_HAND),
+                      outcome.ids.end())
+                << "the schema guard admitted an engine below the graph's floor";
         }
     }
 }

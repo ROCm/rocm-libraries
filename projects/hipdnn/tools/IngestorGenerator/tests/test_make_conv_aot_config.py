@@ -241,6 +241,28 @@ def test_the_seed_is_a_second_engine_with_its_own_ids(seed_specs):
         )
 
 
+def test_only_the_shipped_engine_states_its_operation_family(seed_specs, tmp_path):
+    """RFC 0028 § 2, § 6: the shipped engine anchors on a single forward-convolution
+    node, so it states `operations_match: only`. The seed is a test engine, and test UEDs
+    stay untagged to exercise an absent key."""
+    product = tool.build_config(seed_specs)
+    assert product["engine"].get("operations") == ["convolution"]
+    assert product["engine"].get("operations_match") == "only"
+    seed = tool.build_config(seed_specs, _SEED_ENGINE)["engine"]
+    assert "operations" not in seed and "operations_match" not in seed
+    path = tmp_path / "conv.yaml"
+    path.write_text(tool.dump_config(product))
+    loaded = load_config(path).engine
+    assert (loaded.operations, loaded.operations_match) == (["convolution"], "only")
+    shipped = json.loads(
+        (_SHIPPED_DIR / "gfx950_conv_fwd_aot.ued.json").read_text(encoding="utf-8")
+    )
+    assert (shipped["operations"], shipped["operations_match"]) == (
+        product["engine"]["operations"],
+        product["engine"]["operations_match"],
+    )
+
+
 def test_config_shards_the_catalog_into_one_pack_per_dtype(tmp_path, seed_specs):
     config = tool.build_config(seed_specs)
     # The split-C instances launch twice, through a dispatch of their own.

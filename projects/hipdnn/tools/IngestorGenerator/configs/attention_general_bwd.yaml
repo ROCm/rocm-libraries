@@ -18,6 +18,8 @@ kernel_source_kind: rocke
 authored_subpath: rocKE/attention_general_bwd
 engine:
   name: hipkernel:AttentionGeneralBwd
+  operations:
+  - sdpa_bwd
   sdk_version: 1.4.0
   shared_workspace: ws.bytes
 slots:
