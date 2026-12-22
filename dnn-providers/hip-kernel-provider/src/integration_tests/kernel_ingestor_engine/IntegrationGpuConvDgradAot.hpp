@@ -53,6 +53,7 @@
 
 #include "../IntegrationGraphVerificationHarness.hpp"
 #include "IngestorIntegrationSupport.hpp"
+#include "IntegrationGpuConvAotCommon.hpp"
 #include "ScopedPluginLogCapture.hpp"
 
 /// @file IntegrationGpuConvDgradAot.hpp
@@ -80,11 +81,23 @@ using namespace hipdnn_frontend::graph;
 using namespace hipdnn_test_sdk::utilities;
 namespace ingestor = hipdnn_plugin_sdk::ingestor;
 
-inline constexpr const char* KERNEL_FAMILY_KNOB = "kernel_family";
-inline constexpr const char* DIRECT_VARIANT_KNOB = "direct_variant";
-inline constexpr int64_t IMPLICIT_GEMM_FAMILY = 0;
-inline constexpr int64_t DIRECT_FAMILY = 1;
-inline constexpr int64_t HELPER_FAMILY = 2;
+// Shared with the forward suites (IntegrationGpuConvAotCommon.hpp); the dgrad names stay.
+using conv_aot_common::canonicalUuid;
+using conv_aot_common::CatalogKernel;
+using conv_aot_common::DIRECT_FAMILY;
+using conv_aot_common::DIRECT_VARIANT_KNOB;
+using conv_aot_common::dtypeToken;
+using conv_aot_common::HELPER_FAMILY;
+using conv_aot_common::IMPLICIT_GEMM_FAMILY;
+using conv_aot_common::KERNEL_FAMILY_KNOB;
+using conv_aot_common::knobsUnsatisfiable;
+using conv_aot_common::loggedKernel;
+using conv_aot_common::readJson;
+using conv_aot_common::readShippedCatalog;
+using conv_aot_common::selectedKernel;
+using conv_aot_common::servedKernel;
+using DgradCatalog = conv_aot_common::ShippedCatalog;
+
 inline constexpr size_t BENCHMARK_LIMIT = 64;
 /// The NaN tail executeAndVerify places after dX: a kernel's store past dX's end lands in
 /// it. Wider than any one workgroup's dX tile row.
@@ -98,22 +111,6 @@ using Names = std::vector<std::string>;
 inline bool among(const Names& names, const std::string& name)
 {
     return std::find(names.begin(), names.end(), name) != names.end();
-}
-
-/// Whether a plan build failed because no candidate carries the requested knob values: the
-/// frontend checks each value against the values the engine advertises for the graph, and
-/// the engine checks the combination.
-inline bool knobsUnsatisfiable(const std::string& error, const LogRecorderBase& recorder)
-{
-    for(const auto* marker :
-        {"no kernel satisfying the requested knob setting", "is not in the list of valid values"})
-    {
-        if(error.find(marker) != std::string::npos || recorder.hasLogContaining(marker))
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 struct DgradProblem
@@ -181,11 +178,6 @@ struct DgradVariant
 inline void PrintTo(const DgradVariant& variant, std::ostream* stream)
 {
     *stream << variant.name;
-}
-
-inline std::string dtypeToken(DataType dtype)
-{
-    return dtype == DataType::HALF ? "fp16" : "bf16";
 }
 
 /// Every graph of @p graphs in each dtype, for the per-graph suite.
@@ -263,245 +255,6 @@ inline std::shared_ptr<Graph> buildDgradGraph(DataType dtype,
 inline KnobSetting benchmarkingKnob(bool enabled)
 {
     return KnobSetting(hipdnn_plugin_sdk::BENCHMARKING_KNOB_NAME, int64_t{enabled ? 1 : 0});
-}
-
-/// The kernel id following @p marker (one of detail::KERNEL_SELECTION_LOG_MARKERS) in the
-/// last log that carries it, or empty.
-inline std::string loggedKernel(const LogRecorderBase& recorder, std::string_view marker)
-{
-    std::string kernel;
-    for(const auto& log : recorder.getRecordedLogs())
-    {
-        const auto at = log.message.find(marker);
-        if(at != std::string::npos)
-        {
-            kernel = log.message.substr(at + marker.size(), detail::KERNEL_ID_LENGTH);
-        }
-    }
-    return kernel;
-}
-
-inline std::string selectedKernel(const LogRecorderBase& recorder)
-{
-    return loggedKernel(recorder, detail::SELECTED_KERNEL_LOG);
-}
-
-inline std::string servedKernel(const LogRecorderBase& recorder)
-{
-    return loggedKernel(recorder, detail::KERNEL_SELECTION_LOG_MARKERS[1]);
-}
-
-inline std::string canonicalUuid(const std::string& text)
-{
-    return ingestor::toString(hipdnn_flatbuffers_sdk::utilities::parseUuid(text));
-}
-
-// ---- The shipped catalog, read from the product tree main() loads ----
-
-/// One kernel of a shipped dgrad bundle: what the test needs to pin it and to know which
-/// graphs it could serve.
-struct CatalogKernel
-{
-    std::string id;
-    std::string name;
-    std::string dtype;
-    int64_t family = 0;
-    std::string variant;
-    int64_t filterH = 0;
-    int64_t filterW = 0;
-    int64_t strideH = 0;
-    int64_t strideW = 0;
-    int64_t padH = 0;
-    int64_t padW = 0;
-    int64_t dilationH = 0;
-    int64_t dilationW = 0;
-    int64_t cpg = 0;
-    int64_t kpg = 0;
-    /// Every UED knob, at the kernel's value (an ordinal for a string field).
-    std::vector<KnobSetting> knobs;
-
-    /// Whether the kernel's pinned build-time capability is the graph's. A direct kernel
-    /// bakes its whole geometry (0 channel counts are runtime); an implicit GEMM kernel at
-    /// most its filter and stride (0 is runtime), and the engine judges the rest. Kernels
-    /// that differ only in baked geometry share every knob, so pinning one on a graph it
-    /// cannot serve would select its sibling.
-    bool capabilityAdmits(const DgradProblem& problem) const
-    {
-        if(family == IMPLICIT_GEMM_FAMILY)
-        {
-            const auto admits
-                = [](int64_t baked, int64_t actual) { return baked == 0 || baked == actual; };
-            return admits(filterH, problem.y) && admits(filterW, problem.x)
-                   && admits(strideH, problem.strideH) && admits(strideW, problem.strideW);
-        }
-        const bool geometry = filterH == problem.y && filterW == problem.x
-                              && strideH == problem.strideH && strideW == problem.strideW
-                              && padH == problem.padH && padW == problem.padW
-                              && dilationH == problem.dilationH && dilationW == problem.dilationW;
-        return geometry && (cpg == 0 || cpg == problem.cpg()) && (kpg == 0 || kpg == problem.kpg());
-    }
-};
-
-struct DgradCatalog
-{
-    std::filesystem::path directory;
-    std::vector<CatalogKernel> kernels;
-    /// The ordinal of every value of each non-integer KMD field, as the engine numbers
-    /// them: the sorted distinct values over the engine's whole catalog, defaults applied.
-    std::map<std::string, std::map<std::string, int64_t>> ordinals;
-
-    std::optional<int64_t> ordinal(const std::string& field, const std::string& value) const
-    {
-        const auto domain = ordinals.find(field);
-        if(domain == ordinals.end())
-        {
-            return std::nullopt;
-        }
-        const auto found = domain->second.find(value);
-        return found == domain->second.end() ? std::nullopt : std::optional{found->second};
-    }
-
-    const CatalogKernel* find(const std::string& id) const
-    {
-        const auto found = std::find_if(
-            kernels.begin(), kernels.end(), [&](const auto& kernel) { return kernel.id == id; });
-        return found == kernels.end() ? nullptr : &*found;
-    }
-};
-
-inline nlohmann::json readJson(const std::filesystem::path& path)
-{
-    std::ifstream stream(path);
-    return nlohmann::json::parse(stream);
-}
-
-/// The shipped bundle whose descriptors are named @p prefix (its slug), under
-/// HIPDNN_DESCRIPTOR_RUNTIME_DIR. Empty when it is not there.
-inline DgradCatalog readShippedCatalog(const std::string& prefix)
-{
-    DgradCatalog catalog;
-    const std::filesystem::path root
-        = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
-    std::error_code error;
-    if(root.empty() || !std::filesystem::is_directory(root, error))
-    {
-        return catalog;
-    }
-    const std::string kmdName = prefix + ".kmd.json";
-    for(auto it = std::filesystem::recursive_directory_iterator(root, error);
-        !error && it != std::filesystem::recursive_directory_iterator();
-        it.increment(error))
-    {
-        if(it->path().filename() == kmdName)
-        {
-            catalog.directory = it->path().parent_path();
-            break;
-        }
-    }
-    if(catalog.directory.empty())
-    {
-        return catalog;
-    }
-
-    const auto kmd = readJson(catalog.directory / kmdName);
-    const auto ued = readJson(catalog.directory / (prefix + ".ued.json"));
-    std::vector<std::pair<std::string, nlohmann::json>> fields;
-    for(const auto& field : kmd.at("fields"))
-    {
-        fields.emplace_back(field.at("name").get<std::string>(),
-                            field.contains("default_value") ? field.at("default_value")
-                                                            : nlohmann::json());
-    }
-
-    // Every kernel's metadata with the KMD defaults filled in, in a fixed order.
-    std::vector<std::pair<std::string, nlohmann::json>> documents;
-    const std::string shardPrefix = prefix + "_";
-    const std::string suffix = ".kdp.json";
-    std::vector<std::filesystem::path> shards;
-    // Recursive: the kdp.json shards live under the bundle's artifacts/ (DVC-pulled), not
-    // directly beside the kmd.json.
-    for(const auto& file : std::filesystem::recursive_directory_iterator(catalog.directory, error))
-    {
-        const auto name = file.path().filename().string();
-        if(name.size() > shardPrefix.size() + suffix.size() && name.rfind(shardPrefix, 0) == 0
-           && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
-        {
-            shards.push_back(file.path());
-        }
-    }
-    std::sort(shards.begin(), shards.end());
-    for(const auto& shard : shards)
-    {
-        // Held by name: a range over a member of a temporary would dangle.
-        const auto document = readJson(shard);
-        for(const auto& kernel : document.at("kernelDescriptors"))
-        {
-            auto metadata = kernel.at("metadata");
-            for(const auto& [field, defaultValue] : fields)
-            {
-                if(!metadata.contains(field) && !defaultValue.is_null())
-                {
-                    metadata[field] = defaultValue;
-                }
-            }
-            metadata["__id"] = kernel.at("id");
-            metadata["__name"] = kernel.at("name");
-            documents.emplace_back(kernel.at("id").get<std::string>(), std::move(metadata));
-        }
-    }
-
-    for(const auto& [field, unused] : fields)
-    {
-        std::set<std::string> values;
-        for(const auto& [id, metadata] : documents)
-        {
-            if(metadata.contains(field) && metadata.at(field).is_string())
-            {
-                values.insert(metadata.at(field).get<std::string>());
-            }
-        }
-        int64_t index = 0;
-        for(const auto& value : values)
-        {
-            catalog.ordinals[field][value] = index++;
-        }
-    }
-
-    for(const auto& [id, metadata] : documents)
-    {
-        CatalogKernel kernel;
-        kernel.id = canonicalUuid(id);
-        kernel.name = metadata.at("__name").get<std::string>();
-        kernel.dtype = metadata.at("dtype").get<std::string>();
-        kernel.family = metadata.at("kernel_family").get<int64_t>();
-        kernel.variant = metadata.at("direct_variant").get<std::string>();
-        kernel.filterH = metadata.at("filter_h").get<int64_t>();
-        kernel.filterW = metadata.at("filter_w").get<int64_t>();
-        kernel.strideH = metadata.at("stride_h").get<int64_t>();
-        kernel.strideW = metadata.at("stride_w").get<int64_t>();
-        kernel.padH = metadata.at("pad_h").get<int64_t>();
-        kernel.padW = metadata.at("pad_w").get<int64_t>();
-        kernel.dilationH = metadata.at("dilation_h").get<int64_t>();
-        kernel.dilationW = metadata.at("dilation_w").get<int64_t>();
-        kernel.cpg = metadata.at("cpg").get<int64_t>();
-        kernel.kpg = metadata.at("kpg").get<int64_t>();
-        for(const auto& knob : ued.at("knobs"))
-        {
-            const auto name = knob.get<std::string>();
-            const auto& value = metadata.at(name);
-            if(value.is_string())
-            {
-                kernel.knobs.emplace_back(name,
-                                          catalog.ordinals.at(name).at(value.get<std::string>()));
-            }
-            else
-            {
-                kernel.knobs.emplace_back(name, value.get<int64_t>());
-            }
-        }
-        catalog.kernels.push_back(std::move(kernel));
-    }
-    return catalog;
 }
 
 /// dY and W randomized once, dX computed once on the host; the GPU side is reused by every
@@ -1511,6 +1264,88 @@ protected:
         std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
                   << selectable.size() << " instances ran, " << executions
                   << " pinned executions checked against the CPU reference\n";
+    }
+
+    /// Every native NCHW instance of the dtype (single-launch and split-C) is pinned on NCHW
+    /// graphs of its own geometry, with W stored KCYX and then KYXC, until one serves it:
+    /// the engine must select exactly that instance and its dX must match the reference.
+    /// Every native instance must serve at least once. An engine without native instances
+    /// of the dtype skips.
+    void everyNativeNchwInstanceMatchesCpuReference(const DgradVariant& variant)
+    {
+        const auto& catalog = shippedCatalog();
+        ASSERT_FALSE(catalog.kernels.empty()) << "the shipped dgrad bundle was not found";
+        const auto natives = conv_aot_common::nativeNchwKernels(catalog, variant.dtype);
+        if(natives.empty())
+        {
+            GTEST_SKIP() << "no native NCHW instance of " << variant.name;
+        }
+
+        // The instance's own geometry on graphs of each channel class the native kernels
+        // specialise for (dY channels per group a multiple of the K chunk, of 8 only, of
+        // neither; dense, grouped, depthwise) and of an output width a multiple of 8 or not.
+        const std::vector<std::array<int64_t, 3>> channels{{64, 64, 1},
+                                                           {64, 40, 1},
+                                                           {48, 36, 1},
+                                                           {32, 24, 1},
+                                                           {256, 64, 1},
+                                                           {64, 256, 1},
+                                                           {64, 64, 2},
+                                                           {64, 64, 4},
+                                                           {128, 128, 2},
+                                                           {48, 48, 2},
+                                                           {96, 96, 2},
+                                                           {256, 256, 2},
+                                                           {512, 512, 2},
+                                                           {64, 64, 64},
+                                                           {32, 32, 32}};
+        // The input extent whose output extent is @p out.
+        const auto extent
+            = [](int64_t out, int64_t filter, int64_t stride, int64_t pad, int64_t dilation) {
+                  return (out - 1) * stride + dilation * (filter - 1) + 1 - 2 * pad;
+              };
+        const ScopedPluginLogCapture capture(this);
+        std::shared_ptr<Graph> built;
+        DgradProblem problem{};
+        NchwOperands storage{};
+        const auto build
+            = [&](const CatalogKernel& kernel,
+                  const conv_aot_common::NativeNchwGraph& graph) -> std::optional<std::string> {
+            problem = DgradProblem{
+                2,
+                graph.c,
+                graph.k,
+                extent(12, kernel.filterH, kernel.strideH, kernel.padH, kernel.dilationH),
+                extent(graph.width, kernel.filterW, kernel.strideW, kernel.padW, kernel.dilationW),
+                kernel.filterH,
+                kernel.filterW,
+                kernel.strideH,
+                kernel.strideW,
+                kernel.padH,
+                kernel.padW,
+                kernel.dilationH,
+                kernel.dilationW,
+                graph.groups};
+            if(problem.hi < 1 || problem.wi < 1 || problem.ho() < 1 || problem.wo() < 1)
+            {
+                return std::nullopt;
+            }
+            storage = graph.storage;
+            built = buildGraph(variant.dtype, problem, 16, storage);
+            auto knobs = kernel.knobs;
+            knobs.push_back(benchmarkingKnob(false));
+            return tryBuild(*built, knobs);
+        };
+        const auto run = [&](unsigned int seed) {
+            auto reference = makeReference(variant, problem, seed, storage);
+            ASSERT_NO_FATAL_FAILURE(executeAndVerify(*built, variant.dtype, reference));
+        };
+        conv_aot_common::everyNativeNchwInstanceServes(natives,
+                                                       channels,
+                                                       capture.recorder(),
+                                                       "[ dgrad    ] " + variant.name + ": ",
+                                                       build,
+                                                       run);
     }
 
     /// The native-NCHW kernels (layout NCHW, kernel_family 2, direct_variant "none"), which

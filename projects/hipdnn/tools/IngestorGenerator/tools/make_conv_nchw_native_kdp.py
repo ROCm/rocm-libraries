@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Write the native-NCHW packs of a gfx950 conv AOT engine.
+"""Write the native-NCHW packs of a gfx950 or gfx942 conv AOT engine.
 
-The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
-transposing their operands around NHWC kernels. This tool adds rocKE's
+The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` and
+``hipkernel:Gfx942Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by transposing their
+operands around NHWC kernels. This tool adds rocKE's
 native-NCHW direct kernels next to those plans, as KDPs in the engine's bundle
 directory (beside ``<bundle>_nchw_transpose.kdp.json``), without touching any
 existing descriptor: the engine's KMD, UED, UDDs and every existing KDP stay
@@ -187,6 +188,24 @@ def read_labels(paths) -> list:
     return labels
 
 
+def target_arch(bundle: Path, requested=None, supported=None) -> str:
+    """The arch the labels and KDPs of ``bundle`` are for: the ``<arch>_`` prefix
+    of its name, which must be one of ``supported`` (when given: the archs
+    native-NCHW instances are packaged for). ``requested`` (``--arch``) only
+    asserts that arch, it never overrides it: a pack built for another arch
+    would be served by this engine. The name is the bundle path's own, not a
+    symlink target's: load_bundle names the bundle's files after it too."""
+    arch = Path(bundle).absolute().name.split("_", 1)[0]
+    if supported is not None and arch not in supported:
+        raise ValueError(
+            f"bundle {Path(bundle).name}: native-NCHW instances are packaged for "
+            f"{', '.join(supported)}, not {arch}"
+        )
+    if requested is not None and requested != arch:
+        raise ValueError(f"--arch {requested} does not match the bundle's {arch}")
+    return arch
+
+
 def load_bundle(bundle: Path) -> dict:
     name = bundle.name
     read = lambda suffix: json.loads(
@@ -287,11 +306,23 @@ def main(argv=None) -> int:
         help="dispatch of the single-launch native pack (default: the engine's main UDD)",
     )
     parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument(
+        "--arch",
+        default=None,
+        help="assert the target arch: the arch always comes from the bundle name's "
+        "<arch>_ prefix (e.g. gfx942 for gfx942_conv_fwd_aot); a different --arch "
+        "fails instead of overriding it",
+    )
     args = parser.parse_args(argv)
 
     _common.bind_rocke(args.rocke_root)
     from builders.common import convolution_nchw_native as native
     from kernels.conv.kernel_identity import KernelIdentity
+
+    try:
+        arch = target_arch(args.bundle, args.arch, native.ARCHES)
+    except ValueError as error:
+        parser.error(str(error))
 
     if args.tag and not TAG_PATTERN.fullmatch(args.tag):
         parser.error(f"--tag {args.tag!r} must be lower-case letters and digits")
@@ -331,7 +362,7 @@ def main(argv=None) -> int:
     dropped, kept = {}, []
     for instance_id in wanted:
         recipe, label = native.split_recipe(instance_id)
-        why = native.nchw_native_label_reason(instance_id)
+        why = native.nchw_native_label_reason(instance_id, arch)
         identity = KernelIdentity.from_label(label) if why is None else None
         if why is None and identity.direction != DIRECTIONS[args.direction]:
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
@@ -579,7 +610,7 @@ def main(argv=None) -> int:
             "dispatch": dispatch_id,
             "provenance": contract(engine_id, kmd),
             "kernelDescriptors": [descriptor(e) for e in entries],
-            "arch": ["gfx950"],
+            "arch": [arch],
         }
         with open(path, "w", newline="\n") as stream:
             json.dump(kdp, stream, indent=2)

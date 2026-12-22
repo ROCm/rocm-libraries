@@ -111,6 +111,9 @@ from kernels.common.conv_direct_grouped import (
     emit_direct_params,
 )
 from kernels.common.conv_direct_nchw_common import (
+    NCHW_DEFAULT_ATOM,
+    NCHW_DEFAULT_NUM_XCDS,
+    NCHW_DEFAULT_NUM_CUS,
     ALIGN as _ALIGN,
     OOB_BASE as _OOB_BASE,
     NchwMfmaTiling,
@@ -161,7 +164,7 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
     waves_m: int = 2  # split tile_k
     waves_n: int = 2  # split tile_i
 
-    atom: str = "32x32x16"
+    atom: str = NCHW_DEFAULT_ATOM
     wave_size: int = 64
     lds_pad: int = 8  # elements on the channel stride of one LDS position
     lds_wpad: int = 0  # extra positions per LDS row
@@ -186,7 +189,7 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
     chiplet_swizzle: bool = False
     swizzle_wgm: int = 8
     chiplet_chunk: int = 64
-    num_xcds: int = 8
+    num_xcds: int = NCHW_DEFAULT_NUM_XCDS
     # Dead 16-byte units inserted after every 8 window columns: spreads the
     # commit writes (lane stride 8 positions) over the banks.
     commit_skew: int = 0
@@ -197,7 +200,7 @@ class DirectNchwFwdSpec(NchwMfmaTiling):
     # tiles in one flattened (tile, chunk) loop; the last chunk of a tile
     # prefetches chunk 0 of the next and runs the epilogue in the loop.
     persist: int = 0
-    num_cus: int = 256
+    num_cus: int = NCHW_DEFAULT_NUM_CUS
     # 1 = run a tile's epilogue in the next iteration, after its commit (the
     # staging registers are dead there), instead of after the last MFMAs.
     persist_ep: int = 0
