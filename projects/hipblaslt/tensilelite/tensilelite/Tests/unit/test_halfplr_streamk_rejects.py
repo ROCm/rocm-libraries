@@ -293,11 +293,11 @@ def test_halfplr_rejects_use_subtile_impl(
 # ---------------------------------------------------------------------------
 # HalfPLR + TDMFuse=1 at a divergent pair: TDMFuse=1 sets no limit of its own any
 # more (the single-buffered fill relocation leaves HalfPLR's last-trip masks at the
-# head of the early fill set), but this persistent shape stays refused by the
-# divergent-LDS rule: the two groups' LDS strides differ, so the persistent tail
-# cannot normalize LDS to buffer 0.
+# head of the early fill set), and the persistent tail puts each side of the pair
+# back on its own first LDS copy with its own stride, so this persistent shape is
+# accepted.
 # ---------------------------------------------------------------------------
-def test_halfplr_tdmfuse1_divergent_pair_is_refused_only_by_the_persistent_lds_rule(
+def test_halfplr_tdmfuse1_divergent_pair_is_accepted_with_a_persistent_strategy(
     _gp_gfx1250, gfx1250_iim, assembler, capsys
 ):
     sol, out = _derive(
@@ -321,9 +321,9 @@ def test_halfplr_tdmfuse1_divergent_pair_is_refused_only_by_the_persistent_lds_r
             "DataTypeMXSB": "E8",
         },
     )
-    assert sol.get("Valid") is False
+    assert sol.get("Valid") is True, out
     assert "TDMFuse=1 requires HalfPLR=0 at a divergent decoupled pair" not in out, out
-    assert "the persistent tail cannot normalize LDS to buffer 0" in out, out
+    assert "the persistent tail cannot normalize LDS to buffer 0" not in out, out
 
 
 # ---------------------------------------------------------------------------

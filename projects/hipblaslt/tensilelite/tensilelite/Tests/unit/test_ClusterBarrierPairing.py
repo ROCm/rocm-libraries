@@ -112,6 +112,8 @@ class _Writer:
             # Nor the GIR frame contract, so the pass plans every tagged access itself.
             self.useGirFrame = False
             self.unrollLoopCopies = 1
+            # No fixture runs a divergent decoupled PGR pair, so its token gate is off.
+            self.dcpTokenGate = False
 
     class _DebugConfig:
         printSolutionRejectionReason = False
