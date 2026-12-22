@@ -48,6 +48,16 @@ def ownedFamilies():
     return frozenset(families)
 
 
+#: Element types whose LDS reads are `ds_load_tr6` (transposed six-bit reads). The recorder does
+#: not describe those reads yet, so a kernel with one of them as an operand is left to the tokens.
+SIX_BIT_LDS_TYPES = frozenset({"F6", "B6"})
+
+
+def readsSixBitLds(state):
+    problemType = state["ProblemType"]
+    return any(str(problemType.get(key)) in SIX_BIT_LDS_TYPES for key in ("DataTypeA", "DataTypeB"))
+
+
 def ownable(state):
     """Whether GIR can own the LDS ordering of `state`, a solution or kernel written without the
     loop model, as far as its family does not already say.
@@ -57,8 +67,13 @@ def ownable(state):
     the waves LocalSplitU and WaveSplitK add along K would get no cross-wave fence. The ring turns
     once per trip only with one loop body, which HalfPLR, ExpandPointerSwap,
     UnrollLoopSwapGlobalReadOrder 1 and DirectToVgpr each double or triple, and decoupled PGR,
-    TDMSplit and PrefetchAcrossPersistent     rotate their buffers otherwise. A fused all-to-all kernel passes its election ticket through
-    LDS without the recorder, so its region holds LDS accesses the contract does not describe."""
+    TDMSplit and PrefetchAcrossPersistent rotate their buffers otherwise. A fused all-to-all kernel
+    passes its election ticket through LDS without the recorder, so its region holds LDS accesses
+    the contract does not describe.
+
+    Three more are left to the tokens, each a kernel the recorder or the fence placement does not
+    yet order: a six-bit operand (`readsSixBitLds`), and a TDM store staged through LDS
+    (`_TDMStoreLdsOffset`, the one kernel the tdm_store configs hit the WAR-merge abort on)."""
     from ...SolutionStructs.Problem import isFusedA2A  # SolutionStructs imports this module
     return tuple(state["ISA"]) == (12, 5, 0) \
         and state["_ScheduleIterAlg"] == 0 and state["_StinkyTofuOptLevel"] == 3 \
@@ -70,7 +85,9 @@ def ownable(state):
         and not state["DirectToVgprA"] and not state["DirectToVgprB"] \
         and not pgrLevelsForTensors(state)[0] and not state["TDMSplit"] \
         and not state["PrefetchAcrossPersistent"] \
-        and not isFusedA2A(state["ProblemType"])
+        and not isFusedA2A(state["ProblemType"]) \
+        and not readsSixBitLds(state) \
+        and not state.get("_TDMStoreLdsOffset", 0)
 
 
 def ownsLegacyLds(kernel):

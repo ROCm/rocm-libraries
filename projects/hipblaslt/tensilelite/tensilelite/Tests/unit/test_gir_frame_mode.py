@@ -80,6 +80,11 @@ def test_gir_owns_a_tdm3_kernel_it_can_order(auto, overrides):
     {"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 2},
     # The fused all-to-all election passes its ticket through LDS without the recorder.
     {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "FusedA2A": "A2AGemm"}},
+    # Transposed six-bit LDS reads (ds_load_tr6) on either operand: the recorder does not describe them.
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "DataTypeA": "F6", "DataTypeB": "B8"}},
+    {"ProblemType": {"MXBlockA": 0, "MXBlockB": 0, "Sparse": 0, "DataTypeA": "B8", "DataTypeB": "B6"}},
+    # A TDM store staged through LDS: the WAR merge aborts on the one such kernel of tdm_store.
+    {"_TDMStoreLdsOffset": 2048},
 ])
 def test_gir_does_not_own_a_tdm3_kernel_it_cannot_order(auto, overrides):
     auto(["tdm3"])
