@@ -14,6 +14,7 @@
 #include "HipdnnPointwiseMode.h"
 #include "HipdnnReduceTensorOp.h"
 #include "TensorDescriptor.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <hipdnn_flatbuffers_sdk/data_objects/convolution_common_generated.h>
@@ -79,6 +80,17 @@ void getByteArray(const std::vector<uint8_t>& source,
                   const char* errorPrefix);
 
 template <typename T>
+void checkElementCount(int64_t elementCount, size_t maxSize, const char* errorPrefix)
+{
+    const auto count = static_cast<uintmax_t>(elementCount);
+    THROW_IF_TRUE(count > static_cast<uintmax_t>(maxSize)
+                      || count > static_cast<uintmax_t>(std::numeric_limits<std::ptrdiff_t>::max())
+                                     / sizeof(T),
+                  HIPDNN_STATUS_BAD_PARAM,
+                  std::string(errorPrefix) + ": elementCount exceeds maximum size");
+}
+
+template <typename T>
 void setScalarVector(std::vector<T>& target,
                      hipdnnBackendAttributeType_t expectedType,
                      hipdnnBackendAttributeType_t attributeType,
@@ -92,6 +104,7 @@ void setScalarVector(std::vector<T>& target,
     THROW_IF_FALSE(elementCount > 0,
                    HIPDNN_STATUS_BAD_PARAM,
                    std::string(errorPrefix) + ": elementCount must be positive");
+    checkElementCount<T>(elementCount, target.max_size(), errorPrefix);
     target.resize(static_cast<size_t>(elementCount));
     std::memcpy(target.data(), arrayOfElements, static_cast<size_t>(elementCount) * sizeof(T));
 }

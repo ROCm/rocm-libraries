@@ -523,6 +523,10 @@ void KnobDescriptor::setValidValuesString(hipdnnBackendAttributeType_t attribute
                 static_cast<int64_t>(1),
                 HIPDNN_STATUS_BAD_PARAM,
                 "KnobDescriptor::setAttribute(): elementCount must be >= 1");
+    checkElementCount<char>(
+        elementCount, std::string().max_size(), "KnobDescriptor::setAttribute()");
+    checkElementCount<char>(
+        elementCount, _validValuesString.max_size(), "KnobDescriptor::setAttribute()");
 
     // Caller passes a flat null-separated buffer: "str1\0str2\0str3\0".
     // elementCount is the total byte count of the buffer.
@@ -541,7 +545,7 @@ void KnobDescriptor::setValidValuesString(hipdnnBackendAttributeType_t attribute
             strEnd = end;
         }
         _validValuesString.emplace_back(data, strEnd);
-        data = strEnd + 1;
+        data = strEnd == end ? end : strEnd + 1;
     }
 }
 
