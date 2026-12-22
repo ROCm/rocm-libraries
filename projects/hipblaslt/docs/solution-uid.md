@@ -147,9 +147,10 @@ the UID is not in the map, and when the file is absent or fails to load;
 `uidMappingStatus()` tells those cases apart, and a failed load is not retried
 for the life of the process. It also returns null when the solution at the
 mapped index stores another UID, as with a map left from another build of the
-same architecture, so a stale map never runs another kernel. Registered local kernels and JIT kernels are not
-in the map, so a lookup never returns them; a local kernel that reuses a
-shipped UID resolves to the shipped solution.
+same architecture, so a stale map never runs another kernel. JIT kernels are
+not in the map, so a lookup never returns them. A registered local kernel is
+found by the UID it kept at registration, before the map is consulted (see
+below).
 
 The public extension API exposes this lookup. `hipblaslt_ext::getUidFromAlgo`
 returns the UID of an algo, and `hipblaslt_ext::getAlgosFromUid` returns the
@@ -166,15 +167,48 @@ solution, and `getUidFromAlgo` returns it without a lookup. For an algo that
 stores none, such as one from an earlier build or one built by writing only
 bytes 0-3, `getUidFromAlgo` looks the UID up from the index. To keep a
 solution across builds, keep its UID and get the algo again with
-`getAlgosFromUid`, not the algo's bytes. A JIT kernel, a registered local
-kernel and a rocRoller algo store no UID. `getIndexFromAlgo`,
-`getAlgosFromIndex` and everything else that takes an algo work as before.
+`getAlgosFromUid`, not the algo's bytes. A JIT kernel and a rocRoller algo
+store no UID. `getIndexFromAlgo`, `getAlgosFromIndex` and everything else that
+takes an algo work as before.
 
-A UID that is not in the UID map, including zero, has no result and makes the
-call return `HIPBLAS_STATUS_INVALID_VALUE`; the results of the UIDs that were
-found are still returned. `getAlgosFromUid` never returns a JIT or local
-kernel; a payload's UID resolves only to a shipped solution with that UID, if
-any. When no UID map is
+A kernel registered with `hipblasLtLocalKernelRegister` keeps the UID its
+payload's library file gives it, which TensileCreateLibrary writes for every
+solution, unless that UID already names a solution: one of the shipped library
+for the device's architecture, or a kernel registered earlier in the process.
+The first solution registered with a UID keeps it; any later one keeps none and
+is found by index only. A payload copied from the shipped library therefore
+keeps no UIDs. Without the architecture's UID map no shipped UID can be ruled
+out, so no registered kernel keeps a UID. A kernel that kept its UID is found by
+`getAlgosFromUid`, on the devices it can run on, and its algos store the UID.
+With `HIPBLASLT_LOCAL_KERNEL_LIBRARY`, "earlier" is across all processes:
+registration saves the payload, then registers it together with what other
+processes saved before it, in the order they were saved, and a later process
+registers the saved payloads in that order. So every process that loads the
+library gives a UID to the same kernel, and a UID saved in one process finds
+that kernel in the next. A process that skips a saved payload because its files
+are missing or damaged, or that cannot read the library back, would otherwise
+give that payload's UIDs to later kernels, which a process that loads it gives
+to its own. So the kernels it registers after the skipped payload keep no UID
+and reserve theirs: those UIDs find no kernel in that process, no kernel
+registered later there keeps them, and the kernels still work by index. Once the
+skipped payload loads, through `hipblasLtLocalKernelRefresh` or in a new
+process, it keeps the UIDs not reserved. Likewise, when the journal is replaced
+(deleted and written again), a process that read the old one cannot tell which
+kernel the new one gives a UID to, so when it reads the new journal, the kernels
+it registered before give up their UIDs, which stay reserved. A local kernel's
+UID is always looked up, so `getUidFromAlgo` reports 0 for it then, even for an
+algo returned earlier. Payloads are saved per kind of device,
+so all this holds for processes whose devices are of one kind, as local kernels
+require. As for
+any UID, it stays the same across rebuilds of the payload only if the logic
+YAML it is built from stores it.
+
+A UID that is neither in the UID map nor kept by a registered kernel, including
+zero, has no result and makes the call return `HIPBLAS_STATUS_INVALID_VALUE`;
+the results of the UIDs that were found are still returned. `getAlgosFromUid`
+never returns a JIT kernel, and a payload UID a registered kernel did not keep
+resolves to the solution that has it, if any: a shipped one, or a kernel
+registered earlier that kept it. When no UID map is
 loaded, because the library has none (a library built with
 `HIPBLASLT_ENABLE_LAZY_LOAD=OFF` never has one) or it failed to load, no UID
 can be found, and the call returns `HIPBLAS_STATUS_NOT_SUPPORTED` with no
