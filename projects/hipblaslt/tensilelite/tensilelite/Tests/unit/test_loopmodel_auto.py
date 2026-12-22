@@ -1404,26 +1404,24 @@ class _ReadingDict(metaclass=_CopiesReads):
     return copied
 
 
-_PERF_YAMLS = os.path.join(os.path.dirname(__file__), "..", "..", "Utilities", "tensile_generator",
-                           "perf_yamls", "gfx1250")
-
-
-@pytest.mark.parametrize("config", [None, "mab/bbs_tn_m64_mab.yaml", "medium/mxf8_tn_medium.yaml",
-                                    "maf/f8_tn_maf.yaml"])
-def test_tier_0_reads_nothing_of_a_state_outside_its_inputs(config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("group", [None, 0, 1, 2], ids=["tuned_mxf8", "bf16", "f8", "mxf8"])
+def test_tier_0_reads_nothing_of_a_state_outside_its_inputs(group, tmp_path, monkeypatch):
   from tensilelite import LibraryIO
   from tensilelite.Components.LoopModel import Theta
   from tensilelite.Components.LoopModel.Auto import expand
   import yaml
 
   path = _CONFIG
-  if config is not None:
-    loaded = LibraryIO.read(os.path.join(_PERF_YAMLS, config))
-    loaded["BenchmarkProblems"][0][1]["ForkParameters"].append({"UseLoopModel": [True]})
+  if group is not None:
+    loaded = LibraryIO.read(_AUTOSELECT_TEST)
+    problem = loaded["BenchmarkProblems"][group]
+    problem[1]["ForkParameters"] = [
+        entry for entry in problem[1]["ForkParameters"] if "LoopModelAutoSelect" not in entry
+    ]
+    loaded["BenchmarkProblems"] = [problem]
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(loaded, default_flow_style=None))
-  (derived,) = _derive(str(path))
-  derived = dict(derived)
+  derived = dict(_derive(str(path))[0])
   pristine = {name: (-1 if name in _SEARCHED_FREE else value) for name, value in derived.items()}
 
   def rank():
