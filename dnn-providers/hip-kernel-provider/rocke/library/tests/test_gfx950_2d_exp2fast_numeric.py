@@ -24,11 +24,11 @@ import ctypes
 import dataclasses
 
 import kernels.common.attention_unified as au
-import ml_dtypes
 import numpy as np
 import pytest
 from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
 from rocke.helpers import compile as compile_helpers
+from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
 from rocke.numeric.compare import assert_within_tolerance
 from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
@@ -411,7 +411,9 @@ _V_AT_BF16_MAX = 2.0**127
 
 
 def _bf16(values):
-    return np.asarray(values, np.float32).astype(ml_dtypes.bfloat16).astype(np.float32)
+    """``values`` rounded to the nearest bf16 (ties to even), as float32."""
+    source = np.asarray(values, np.float32)
+    return bf16_to_f32(f32_to_bf16(source)).reshape(source.shape)
 
 
 def _large_v_scenarios():
