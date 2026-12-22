@@ -41,12 +41,13 @@ namespace hiptensor
     /**
      * \brief Maps the linear index of an element to its offsets in two layouts of the same
      *        tensor: a source and a destination layout, given by their strides. The linear
-     *        index enumerates the elements with the first mode fastest.
+     *        index enumerates the elements with the first of the map's modes fastest.
      *
      *        The complex contractions decompose each tensor into packed real and imaginary
      *        buffers: the map converts between the (possibly padded) user layout and the
      *        packed layout of those buffers. Modes of extent 1 move no element, so the map
-     *        keeps only the first mRank modes, those of extent greater than 1.
+     *        keeps only mRank modes, those of extent greater than 1, in increasing order of
+     *        their destination strides: adjacent threads write adjacent destination elements.
      */
     template <int32_t Rank>
     struct StridedLayoutMap
@@ -166,16 +167,27 @@ namespace hiptensor
     {
         assert(lengths.size() == Rank && srcStrides.size() == Rank && dstStrides.size() == Rank);
 
-        StridedLayoutMap<Rank> map{};
+        // The packed layout keeps the stride order of the user layout, so enumerating the modes
+        // by destination stride also reads the source in its own order.
+        std::vector<int32_t> order;
         for(int32_t d = 0; d < Rank; d++)
         {
             if(lengths[d] != 1)
             {
-                map.mLengths[map.mRank]    = lengths[d];
-                map.mSrcStrides[map.mRank] = srcStrides[d];
-                map.mDstStrides[map.mRank] = dstStrides[d];
-                map.mRank++;
+                order.push_back(d);
             }
+        }
+        std::stable_sort(order.begin(), order.end(), [&dstStrides](auto a, auto b) {
+            return dstStrides[a] < dstStrides[b];
+        });
+
+        StridedLayoutMap<Rank> map{};
+        for(auto d : order)
+        {
+            map.mLengths[map.mRank]    = lengths[d];
+            map.mSrcStrides[map.mRank] = srcStrides[d];
+            map.mDstStrides[map.mRank] = dstStrides[d];
+            map.mRank++;
         }
         // One of the two layouts is always the packed layout of the decomposed buffers, so
         // equal strides mean both are that packed layout: the map is the identity.

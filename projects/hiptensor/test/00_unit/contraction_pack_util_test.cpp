@@ -145,3 +145,22 @@ TEST(ContractionPackUtilTest, LayoutMapDropsModesOfExtentOne)
 
     EXPECT_TRUE((makeStridedLayoutMap<12>(lengths, packed, packed).mIdentity));
 }
+
+// The map enumerates its modes in increasing order of their destination strides, so adjacent
+// threads write adjacent elements of a padded row-major tensor (and read adjacent ones).
+TEST(ContractionPackUtilTest, LayoutMapEnumeratesByDestinationStride)
+{
+    auto const lengths = normalizedLengths(64, 1024);
+    auto const user    = normalizedStrides(1032, 1);
+    auto const packed  = packedStridesFor(lengths, user);
+    EXPECT_EQ(packed, normalizedStrides(1024, 1));
+
+    auto const map = makeStridedLayoutMap<12>(lengths, user, packed);
+    ASSERT_EQ(map.mRank, 2);
+    EXPECT_EQ(map.mLengths[0], 1024);
+    EXPECT_EQ(map.mSrcStrides[0], 1);
+    EXPECT_EQ(map.mDstStrides[0], 1);
+    EXPECT_EQ(map.mLengths[1], 64);
+    EXPECT_EQ(map.mSrcStrides[1], 1032);
+    EXPECT_EQ(map.mDstStrides[1], 1024);
+}

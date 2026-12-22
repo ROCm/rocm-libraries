@@ -32,6 +32,7 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <map>
 #include <ostream>
 #include <string>
 #include <vector>
@@ -996,4 +997,357 @@ INSTANTIATE_TEST_SUITE_P(ComplexTrinaryContractionPaddedStrides,
                                                                                        : "C64F_")
                                     + (info.param.hasD ? "WithD_" : "NoD_") + info.param.layout.name
                                     + "_" + complexAlgoName(info.param.algo);
+                         });
+
+// Complex contractions of rank-4 tensors, with two modes of extent greater than 1 in each of
+// the M, N and K groups, padding between consecutive modes of every tensor, and modes listed in
+// different orders: D[a,b,n,o] = alpha * sum_{k,l} A[a,k,b,l] * B[l,n,k,o] (+ beta * C[o,a,n,b]).
+// C lists its modes in another order than D, so the complex kernels read C with strides of its
+// own, mapped to D's mode order.
+namespace
+{
+    struct MultiModeTensor
+    {
+        std::vector<int32_t> modes;
+        std::vector<int64_t> lengths;
+        std::vector<int64_t> strides;
+
+        // One past the offset of the last element.
+        int64_t span() const
+        {
+            int64_t last = 0;
+            for(std::size_t i = 0; i < lengths.size(); i++)
+            {
+                last += (lengths[i] - 1) * strides[i];
+            }
+            return last + 1;
+        }
+
+        // Offset of the element at `index`, which gives the index of every mode by its name.
+        int64_t offset(std::map<int32_t, int64_t> const& index) const
+        {
+            int64_t off = 0;
+            for(std::size_t i = 0; i < modes.size(); i++)
+            {
+                off += index.at(modes[i]) * strides[i];
+            }
+            return off;
+        }
+    };
+
+    // Extents of the modes, chosen distinct so that a mode mixed up with another is caught.
+    std::map<int32_t, int64_t> const cMultiModeExtents
+        = {{'a', 3}, {'b', 5}, {'n', 4}, {'o', 2}, {'k', 6}, {'l', 3}};
+
+    // A tensor with the given modes, the first mode fastest, and `pad` unused elements after
+    // each mode's extent: every stride is the span of the modes before it plus a gap.
+    MultiModeTensor paddedTensor(std::vector<int32_t> const& modes, int64_t pad)
+    {
+        MultiModeTensor t{modes, {}, {}};
+        int64_t         stride = 1;
+        for(auto mode : modes)
+        {
+            auto const extent = cMultiModeExtents.at(mode);
+            t.lengths.push_back(extent);
+            t.strides.push_back(stride);
+            stride = stride * extent + pad;
+        }
+        return t;
+    }
+
+    // Calls fn with the index of every mode of `modes`, over all their extents.
+    template <typename Fn>
+    void forEachIndex(std::vector<int32_t> const& modes, Fn&& fn)
+    {
+        std::map<int32_t, int64_t> index;
+        for(auto mode : modes)
+        {
+            index[mode] = 0;
+        }
+        while(true)
+        {
+            fn(index);
+            std::size_t i = 0;
+            for(; i < modes.size(); i++)
+            {
+                if(++index[modes[i]] < cMultiModeExtents.at(modes[i]))
+                {
+                    break;
+                }
+                index[modes[i]] = 0;
+            }
+            if(i == modes.size())
+            {
+                return;
+            }
+        }
+    }
+
+    template <typename T>
+    void runComplexMultiModePaddedStrides(hiptensorDataType_t dataType,
+                                          bool                bilinear,
+                                          hiptensorAlgo_t     algo)
+    {
+        using Complex = std::complex<T>;
+
+        auto const A = paddedTensor({'a', 'k', 'b', 'l'}, 1);
+        auto const B = paddedTensor({'l', 'n', 'k', 'o'}, 2);
+        auto const C = paddedTensor({'o', 'a', 'n', 'b'}, 3);
+        auto const D = paddedTensor({'a', 'b', 'n', 'o'}, 1);
+
+        // Values outside the input tensors stay NaN, so a kernel that reads the padding is
+        // caught. The padding of D holds a finite sentinel that must survive the contraction.
+        T const              nan = std::numeric_limits<T>::quiet_NaN();
+        Complex const        sentinel(-77.0, 77.0);
+        std::vector<Complex> hA(A.span(), Complex(nan, nan)), hB(B.span(), Complex(nan, nan)),
+            hC(C.span(), Complex(nan, nan)), hD(D.span(), sentinel);
+
+        // Small integers, so every partial sum is exact.
+        auto value = [](std::map<int32_t, int64_t> const& index, int seed) {
+            int64_t h = seed;
+            for(auto const& [mode, i] : index)
+            {
+                h = h * 31 + (mode % 7 + 1) * (i + 1);
+            }
+            return Complex(T(h % 7 - 3), T((h / 7) % 5 - 2));
+        };
+        forEachIndex(A.modes, [&](auto const& idx) { hA[A.offset(idx)] = value(idx, 1); });
+        forEachIndex(B.modes, [&](auto const& idx) { hB[B.offset(idx)] = value(idx, 2); });
+        forEachIndex(C.modes, [&](auto const& idx) { hC[C.offset(idx)] = value(idx, 3); });
+
+        Complex const alpha(1.5, -0.5);
+        Complex const beta(0.5, 1.0);
+        auto const    computeType = dataType == HIPTENSOR_C_32F ? HIPTENSOR_COMPUTE_DESC_C32F
+                                                                : HIPTENSOR_COMPUTE_DESC_C64F;
+
+        hiptensorHandle_t           handle = nullptr;
+        hiptensorTensorDescriptor_t descA = nullptr, descB = nullptr, descC = nullptr,
+                                    descD     = nullptr;
+        hiptensorOperationDescriptor_t opDesc = nullptr;
+        hiptensorPlanPreference_t      pref   = nullptr;
+        hiptensorPlan_t                plan   = nullptr;
+        void *dA = nullptr, *dB = nullptr, *dC = nullptr, *dD = nullptr, *dWs = nullptr;
+
+        ScopeExit cleanup{[&]() {
+            for(auto ptr : {dA, dB, dC, dD, dWs})
+            {
+                (void)hipFree(ptr);
+            }
+            if(plan)
+                hiptensorDestroyPlan(plan);
+            if(pref)
+                hiptensorDestroyPlanPreference(pref);
+            if(opDesc)
+                hiptensorDestroyOperationDescriptor(opDesc);
+            for(auto desc : {descA, descB, descC, descD})
+            {
+                if(desc)
+                    hiptensorDestroyTensorDescriptor(desc);
+            }
+            if(handle)
+                hiptensorDestroy(handle);
+        }};
+
+        auto status = hiptensorCreate(&handle);
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            GTEST_SKIP() << "device not supported";
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+
+        auto describe = [&](hiptensorTensorDescriptor_t* desc, MultiModeTensor const& t) {
+            ASSERT_EQ(hiptensorCreateTensorDescriptor(handle,
+                                                      desc,
+                                                      t.modes.size(),
+                                                      t.lengths.data(),
+                                                      t.strides.data(),
+                                                      dataType,
+                                                      128),
+                      HIPTENSOR_STATUS_SUCCESS);
+        };
+        ASSERT_NO_FATAL_FAILURE(describe(&descA, A));
+        ASSERT_NO_FATAL_FAILURE(describe(&descB, B));
+        if(bilinear)
+        {
+            ASSERT_NO_FATAL_FAILURE(describe(&descC, C));
+        }
+        ASSERT_NO_FATAL_FAILURE(describe(&descD, D));
+
+        status = hiptensorCreateContraction(handle,
+                                            &opDesc,
+                                            descA,
+                                            A.modes.data(),
+                                            HIPTENSOR_OP_IDENTITY,
+                                            descB,
+                                            B.modes.data(),
+                                            HIPTENSOR_OP_IDENTITY,
+                                            descC,
+                                            bilinear ? C.modes.data() : nullptr,
+                                            HIPTENSOR_OP_IDENTITY,
+                                            descD,
+                                            D.modes.data(),
+                                            computeType);
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            GTEST_SKIP() << "contraction not supported on this device";
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+
+        ASSERT_EQ(hiptensorCreatePlanPreference(handle, &pref, algo, HIPTENSOR_JIT_MODE_NONE),
+                  HIPTENSOR_STATUS_SUCCESS);
+
+        uint64_t wsSize = 0;
+        ASSERT_EQ(hiptensorEstimateWorkspaceSize(
+                      handle, opDesc, pref, HIPTENSOR_WORKSPACE_DEFAULT, &wsSize),
+                  HIPTENSOR_STATUS_SUCCESS);
+
+        status = hiptensorCreatePlan(handle, &plan, opDesc, pref, wsSize);
+        if(status == HIPTENSOR_STATUS_ARCH_MISMATCH)
+        {
+            GTEST_SKIP() << "no contraction kernel for this problem on this device";
+        }
+        ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+
+        auto upload = [](void** dst, std::vector<Complex> const& src) {
+            ASSERT_EQ(hipMalloc(dst, sizeof(Complex) * src.size()), hipSuccess);
+            ASSERT_EQ(
+                hipMemcpy(*dst, src.data(), sizeof(Complex) * src.size(), hipMemcpyHostToDevice),
+                hipSuccess);
+        };
+        ASSERT_NO_FATAL_FAILURE(upload(&dA, hA));
+        ASSERT_NO_FATAL_FAILURE(upload(&dB, hB));
+        if(bilinear)
+        {
+            ASSERT_NO_FATAL_FAILURE(upload(&dC, hC));
+        }
+        ASSERT_NO_FATAL_FAILURE(upload(&dD, hD));
+        if(wsSize > 0)
+        {
+            ASSERT_EQ(hipMalloc(&dWs, wsSize), hipSuccess);
+        }
+
+        ASSERT_EQ(hiptensorContract(handle,
+                                    plan,
+                                    &alpha,
+                                    dA,
+                                    dB,
+                                    bilinear ? &beta : nullptr,
+                                    dC,
+                                    dD,
+                                    dWs,
+                                    wsSize,
+                                    nullptr),
+                  HIPTENSOR_STATUS_SUCCESS);
+        ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+        ASSERT_EQ(hipMemcpy(hD.data(), dD, sizeof(Complex) * hD.size(), hipMemcpyDeviceToHost),
+                  hipSuccess);
+
+        std::vector<bool> isElement(hD.size(), false);
+        int               mismatches = 0;
+        forEachIndex(D.modes, [&](auto const& outIdx) {
+            std::complex<double> acc = 0.0;
+            forEachIndex({'k', 'l'}, [&](auto const& sumIdx) {
+                auto idx = outIdx;
+                idx.insert(sumIdx.begin(), sumIdx.end());
+                acc += std::complex<double>(hA[A.offset(idx)])
+                       * std::complex<double>(hB[B.offset(idx)]);
+            });
+            std::complex<double> expected = std::complex<double>(alpha) * acc;
+            if(bilinear)
+            {
+                expected += std::complex<double>(beta) * std::complex<double>(hC[C.offset(outIdx)]);
+            }
+
+            auto const dOffset = D.offset(outIdx);
+            isElement[dOffset] = true;
+
+            std::complex<double> const actual(hD[dOffset]);
+            if(!(std::abs(actual - expected) <= 1e-5 * (1.0 + std::abs(expected))))
+            {
+                if(mismatches++ < 10)
+                {
+                    ADD_FAILURE() << "D[a=" << outIdx.at('a') << ",b=" << outIdx.at('b')
+                                  << ",n=" << outIdx.at('n') << ",o=" << outIdx.at('o')
+                                  << "] = " << actual << ", expected " << expected;
+                }
+            }
+        });
+        EXPECT_EQ(mismatches, 0);
+
+        // The padding of D must not be written.
+        int clobbered = 0;
+        for(std::size_t i = 0; i < hD.size(); i++)
+        {
+            if(!isElement[i] && hD[i] != sentinel)
+            {
+                if(clobbered++ < 10)
+                {
+                    ADD_FAILURE() << "padding of D at offset " << i << " overwritten with "
+                                  << hD[i];
+                }
+            }
+        }
+        EXPECT_EQ(clobbered, 0);
+    }
+} // namespace
+
+struct ComplexMultiModeCase
+{
+    hiptensorDataType_t dataType;
+    bool                bilinear;
+    hiptensorAlgo_t     algo;
+};
+
+void PrintTo(ComplexMultiModeCase const& tc, std::ostream* os)
+{
+    *os << (tc.dataType == HIPTENSOR_C_32F ? "C32F " : "C64F ")
+        << (tc.bilinear ? "bilinear " : "scale ") << complexAlgoName(tc.algo);
+}
+
+class ComplexContractionMultiModePaddedStridesTest
+    : public ::testing::TestWithParam<ComplexMultiModeCase>
+{
+};
+
+TEST_P(ComplexContractionMultiModePaddedStridesTest, MatchesReferenceAndKeepsPadding)
+{
+    auto const& tc = GetParam();
+    if(tc.dataType == HIPTENSOR_C_32F)
+    {
+        runComplexMultiModePaddedStrides<float>(tc.dataType, tc.bilinear, tc.algo);
+    }
+    else
+    {
+        runComplexMultiModePaddedStrides<double>(tc.dataType, tc.bilinear, tc.algo);
+    }
+}
+
+namespace
+{
+    std::vector<ComplexMultiModeCase> complexMultiModeCases()
+    {
+        std::vector<ComplexMultiModeCase> cases;
+        for(auto dataType : {HIPTENSOR_C_32F, HIPTENSOR_C_64F})
+        {
+            for(bool bilinear : {true, false})
+            {
+                for(auto algo : cComplexAlgos)
+                {
+                    cases.push_back({dataType, bilinear, algo});
+                }
+            }
+        }
+        return cases;
+    }
+} // namespace
+
+INSTANTIATE_TEST_SUITE_P(ComplexContractionMultiModePaddedStrides,
+                         ComplexContractionMultiModePaddedStridesTest,
+                         ::testing::ValuesIn(complexMultiModeCases()),
+                         [](::testing::TestParamInfo<ComplexMultiModeCase> const& info) {
+                             return std::string(info.param.dataType == HIPTENSOR_C_32F ? "C32F_"
+                                                                                       : "C64F_")
+                                    + (info.param.bilinear ? "Bilinear_" : "Scale_")
+                                    + complexAlgoName(info.param.algo);
                          });
