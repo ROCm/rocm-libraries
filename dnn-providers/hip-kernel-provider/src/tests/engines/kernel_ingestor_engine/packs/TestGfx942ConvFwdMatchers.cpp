@@ -28,6 +28,7 @@
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
 #include "tests/engines/kernel_ingestor_engine/packs/ConvAotShippedCatalog.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/ConvNchwNativeTestSupport.hpp"
 #endif
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdAotTestSupport.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/ConvFwdTestCatalog.hpp"
@@ -838,13 +839,8 @@ const std::string NOT_STAGED = shipped::notStaged("gfx942", GFX942_CONV_FWD_AOT.
 /// outside the instance lists the vectors' catalog is built from.
 bool isNativeNchw(const KernelDefinition& kernel)
 {
-    const auto text = [&](const char* field) {
-        const auto it = kernel.metadata.find(field);
-        return it == kernel.metadata.end() ? std::string() : std::get<std::string>(it->second);
-    };
-    const auto family = kernel.metadata.find("kernel_family");
-    return text("layout") == "NCHW" && text("direct_variant") == "none"
-           && family != kernel.metadata.end() && std::get<int64_t>(family->second) == 2;
+    return hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native_test::isNativeNchw(
+        kernel.metadata);
 }
 
 TEST(TestGfx942ConvFwdCatalog, EveryGraphsCandidatesHaveDistinctKnobTuples)
