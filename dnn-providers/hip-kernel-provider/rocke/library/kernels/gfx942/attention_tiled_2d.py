@@ -2353,6 +2353,10 @@ def build_unified_attention_2d_tiled(
     if BTM:
         # Interior tiles (every key visible to every valid row of this q-block)
         # skip the per-element mask; the range is wave-uniform.
+        # The gfx942 body masks bottom-right causal only (mask_type(): right bound
+        # 0, no top-left alignment; the element mask is col <= context_len + row),
+        # so the first row's last key, context_len + qb_start_pos, is the tightest
+        # upper limit and needs no gfx950-style _upper_lim.
         btm_lo, btm_hi = boundary_tile_bounds(
             b,
             tile_size=T,
