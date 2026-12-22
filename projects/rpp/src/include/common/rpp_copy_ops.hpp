@@ -38,6 +38,7 @@ SOFTWARE.
 
 #include "rpp_kernel_math.hpp"
 #include "rpp_pixel_traits.hpp"
+#include "rpp_roi.hpp"
 
 // Maps and value ops shared by the HOST and HIP copy drivers. A map says, for each image, the size
 // of the output window written at the dst origin and where each of its rows comes from: a fixed
@@ -61,30 +62,6 @@ struct CopyRow {
     static constexpr int kSpans = N;
     CopySpan span[N];
 };
-
-struct CopyRect {
-    int x, y, w, h;
-};
-
-// ROI b of tensor, or the whole w x h image when tensor is null, in XYWH and clipped to the image.
-RPP_HOST_DEVICE inline CopyRect roi_rect(const RpptROI* tensor, int b, RpptRoiType type, int w,
-                                         int h) {
-    if (!tensor) return {0, 0, w, h};
-    const RpptROI* r = tensor + b;
-    int x0 = r->xywhROI.xy.x, y0 = r->xywhROI.xy.y, x1, y1;
-    if (type == RpptRoiType::LTRB) {
-        x1 = r->ltrbROI.rb.x + 1;
-        y1 = r->ltrbROI.rb.y + 1;
-    } else {
-        x1 = x0 + r->xywhROI.roiWidth;
-        y1 = y0 + r->xywhROI.roiHeight;
-    }
-    x0 = x0 < 0 ? 0 : x0;
-    y0 = y0 < 0 ? 0 : y0;
-    x1 = x1 > w ? w : x1;
-    y1 = y1 > h ? h : y1;
-    return {x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0};
-}
 
 RPP_HOST_DEVICE inline int copy_min(int a, int b) {
     return a < b ? a : b;
@@ -134,7 +111,7 @@ struct RoiCopyMap {
     CopyDims dims;
 
     struct Image : CopyImage {
-        CopyRect r;
+        RoiRect r;
         int b;
         bool h, v;
         RPP_HOST_DEVICE CopyRow<1> row(int y) const {
@@ -165,7 +142,7 @@ struct PatchCopyMap {
     CopyDims dims;
 
     struct Image : CopyImage {
-        CopyRect base, crop;
+        RoiRect base, crop;
         int px, py, b;
         // The base left of the patch, the patch, and the base right of it.
         RPP_HOST_DEVICE CopyRow<3> row(int y) const {
@@ -181,7 +158,7 @@ struct PatchCopyMap {
         Image m;
         m.base = roi_rect(dstRoi, b, roiType, dims.srcW, dims.srcH);
         m.crop = roi_rect(cropRoi, b, roiType, dims.srcW, dims.srcH);
-        const CopyRect p = roi_rect(patchRoi, b, roiType, dims.dstW, dims.dstH);
+        const RoiRect p = roi_rect(patchRoi, b, roiType, dims.dstW, dims.dstH);
         m.px = p.x;
         m.py = p.y;
         m.width = copy_min(m.base.w, dims.dstW);
@@ -194,12 +171,12 @@ struct PatchCopyMap {
 // ricap: a 2x2 mosaic. Region k is crop[k] of image permutation[4 * b + k]; the regions' origins
 // follow from crop[0]'s size.
 struct RicapCopyMap {
-    CopyRect crop[4];
+    RoiRect crop[4];
     const Rpp32u* permutation;
     CopyDims dims;
 
     struct Image : CopyImage {
-        CopyRect crop[4];
+        RoiRect crop[4];
         int image[4];
         RPP_HOST_DEVICE CopyRow<4> row(int y) const {
             CopyRow<4> row;
@@ -239,7 +216,7 @@ struct RicapCopyMap {
 // Source rectangle [x0, x1) x [y0, y1) as a fill of a window of the given size over ROI r, clipped
 // to the window; the fill is empty when none of it is shown.
 template <typename D>
-RPP_HOST_DEVICE FillRect<D> window_rect(const CopyRect& r, int width, int height, int x0, int y0,
+RPP_HOST_DEVICE FillRect<D> window_rect(const RoiRect& r, int width, int height, int x0, int y0,
                                         int x1, int y1) {
     FillRect<D> f{};
     f.x = x0 - r.x > 0 ? x0 - r.x : 0;
@@ -266,7 +243,7 @@ struct BoxFillMap {
     CopyDims dims;
 
     struct Image : CopyImage {
-        CopyRect r;
+        RoiRect r;
         int b, count, channels;
         const RpptRoiLtrb* boxes;
         const D* colors;
@@ -319,7 +296,7 @@ struct TileFillMap {
     // One fill per piece of the shown box that reads the tile without wrapping: the box is cut
     // where the tile wraps, into nx x ny pieces.
     struct Image : CopyImage {
-        CopyRect r;
+        RoiRect r;
         int b, channels, x0, y0, x1, y1, nx, ny;  // the shown box, in source coordinates
         const D* tile;
         RPP_HOST_DEVICE CopyRow<1> row(int y) const {

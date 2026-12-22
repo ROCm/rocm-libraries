@@ -40,10 +40,12 @@ SOFTWARE.
 #include "handle.hpp"
 #include "rpp_hip_load_store.hpp"
 #include "rpp_pixel_traits.hpp"
+#include "rpp_roi.hpp"
 
 namespace rpp {
 
-// The batch's ROIs as kernels read them. A null tensor means the full image.
+// The batch's ROIs as kernels read them, clipped to the image by roi_rect. A null tensor means the
+// full image.
 struct RoiTensor {
     const RpptROI* rois;
     RpptRoiType type;
@@ -51,17 +53,13 @@ struct RoiTensor {
 
     // Image b's ROI {width, height}.
     RPP_HOST_DEVICE int2 size(int b) const {
-        if (!rois) return make_int2(w, h);
-        const RpptROI& r = rois[b];
-        if (type == RpptRoiType::LTRB)
-            return make_int2(r.ltrbROI.rb.x - r.ltrbROI.lt.x + 1,
-                             r.ltrbROI.rb.y - r.ltrbROI.lt.y + 1);
-        return make_int2(r.xywhROI.roiWidth, r.xywhROI.roiHeight);
+        const RoiRect r = roi_rect(rois, b, type, w, h);
+        return make_int2(r.w, r.h);
     }
-    // Image b's ROI origin; ltrbROI.lt and xywhROI.xy share storage. Read it after the bounds
-    // check.
+    // Image b's ROI origin.
     RPP_HOST_DEVICE int2 origin(int b) const {
-        return rois ? make_int2(rois[b].xywhROI.xy.x, rois[b].xywhROI.xy.y) : make_int2(0, 0);
+        const RoiRect r = roi_rect(rois, b, type, w, h);
+        return make_int2(r.x, r.y);
     }
 };
 
