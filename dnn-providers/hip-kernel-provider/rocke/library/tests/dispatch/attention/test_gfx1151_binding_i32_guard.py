@@ -21,6 +21,8 @@ from kernels.gfx1151.wmma_fmha_decode import (
 )
 from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
 
+from ._fake_rdna_tensors import FakeTensor as _FakeTensor
+
 _KINDS = ("prefill", "decode")
 
 
@@ -33,27 +35,6 @@ def _spec(kind, **kw):
     return resolve_wmma_fmha_decode_spec(
         WmmaFmhaDecodeSpec(head_size=head, dtype="fp16", **kw), arch="gfx1151"
     )
-
-
-class _FakeTensor:
-    def __init__(self, shape, stride=None, dtype="torch.float16", ptr=0):
-        self.shape = tuple(shape)
-        if stride is None:
-            stride, running = [], 1
-            for extent in reversed(self.shape):
-                stride.append(running)
-                running *= extent
-            stride = tuple(reversed(stride))
-        self._stride = tuple(stride)
-        self.dtype = dtype
-        self.device = SimpleNamespace(type="cuda")
-        self._ptr = ptr
-
-    def stride(self, axis=None):
-        return self._stride if axis is None else self._stride[axis]
-
-    def data_ptr(self):
-        return self._ptr
 
 
 def _paged_case(kind, pages):

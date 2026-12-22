@@ -47,6 +47,7 @@ from kernels.gfx1151.wmma_fmha_fwd_v2 import WmmaFmhaFwdV2Spec
 from rocke.tests.host_arrays import HostArray
 
 from ... import hkp_pack_headers
+from ._fake_rdna_tensors import FakeTensor as _FakeTensor
 
 # The installed copy first, the provider's own second. A source checkout with no
 # list means it moved, which is a failure, so moving it cannot turn these into
@@ -243,30 +244,6 @@ def test_the_dense_runners_check_the_mask_dtype_before_its_layout():
         assert got == ("layout", None), case["name"]
 
 
-class _FakeTensor:
-    """What the gfx1151 binding reads from a torch tensor: shape, strides, dtype."""
-
-    def __init__(self, shape, stride, dtype):
-        self.shape = tuple(shape)
-        self._stride = tuple(stride)
-        self.dtype = dtype
-        self.device = SimpleNamespace(type="cuda")
-
-    def stride(self, axis=None):
-        return self._stride if axis is None else self._stride[axis]
-
-    def data_ptr(self):
-        return 0
-
-
-def _packed(shape):
-    strides, step = [], 1
-    for extent in reversed(shape):
-        strides.append(step)
-        step *= extent
-    return tuple(reversed(strides))
-
-
 def _rdna_spec(kind, bias):
     if kind == "prefill":
         return WmmaFmhaFwdV2Spec(dtype="fp16", head_dim=64, bias=bias)
@@ -295,11 +272,11 @@ def test_the_gfx1151_binding_reads_every_case():
     qkv = (_BATCH, _SQ, _HEADS, 64)
     lse = (_BATCH, _HEADS, _SQ)
     base = {
-        "q": _FakeTensor(qkv, _packed(qkv), "torch.float16"),
-        "k": _FakeTensor(qkv, _packed(qkv), "torch.float16"),
-        "v": _FakeTensor(qkv, _packed(qkv), "torch.float16"),
-        "out": _FakeTensor(qkv, _packed(qkv), "torch.float16"),
-        "lse": _FakeTensor(lse, _packed(lse), "torch.float32"),
+        "q": _FakeTensor(qkv, dtype="torch.float16"),
+        "k": _FakeTensor(qkv, dtype="torch.float16"),
+        "v": _FakeTensor(qkv, dtype="torch.float16"),
+        "out": _FakeTensor(qkv, dtype="torch.float16"),
+        "lse": _FakeTensor(lse, dtype="torch.float32"),
     }
     for kind in ("prefill", "decode"):
         for addressing, bias_kind, dtype in (
@@ -432,7 +409,7 @@ def _gfx1151_launch(attn_bias):
     qkv = (2, 128, 4, 64)
     lse = (2, 4, 128)
     tensors = {
-        name: _FakeTensor(shape, _packed(shape), dtype)
+        name: _FakeTensor(shape, dtype=dtype)
         for name, shape, dtype in (
             ("q", qkv, "torch.float16"),
             ("k", qkv, "torch.float16"),
