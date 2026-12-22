@@ -1121,10 +1121,13 @@ bool rocke_unified_attn_enable_register_pv(const rocke_unified_attention_problem
 /* Python: _enable_2d_exp2_fast(problem, arch). gfx950 tiled 2D takes P and alpha
  * through the single-instruction exp2_fast, which flushes results below 2^-126.
  * That cannot move the running sum or an fp16 output; for bf16 V, O moves by at
- * most (keys seen) * 2^-126 * max|V| (below 2^-42 for |V| <= 2^64 and 2^20 keys),
- * a precondition of the bf16 bodies: with |V| near 2^127 and a key more than 126
- * log2 units below the row max the guarded exponential keeps an O(1) term the
- * knob drops. The knob is on only for the kernel bodies an
+ * most (keys seen) * 2^-126 * max|V| (below 2^-42 for |V| <= 2^64 and 2^20 keys).
+ * Precondition of the bf16 bodies: |V| <= 2^64. Past it the knob drops terms with
+ * p < 2^-126 that the guarded exponential keeps; at |V| near 2^127 with a key more
+ * than 126 log2 units below the row max that is an O(1) term (the knob gives 0
+ * where the guarded form gives about 1). A caller whose bf16 V can exceed the
+ * bound keeps the guarded form through an explicit tuning spec, which is knob-off
+ * unless its knob axis sets the flag. The knob is on only for the kernel bodies an
  * on-silicon A/B put ahead as a whole cohort. A body is a resolved spec family,
  * never a sequence length. 64-bit KV addressing is off everywhere (no measured
  * body used it), and a case that names a group size is measured at that group

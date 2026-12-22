@@ -807,3 +807,18 @@ unified launch has not yet moved all geometry ownership into candidates.
 
 Dense, WMMA, and explicit tuning candidates already use the complete executable
 contract described above.
+
+### gfx950 2D `use_exp2_fast`: the bf16 V precondition
+
+The unified selector (`_enable_2d_exp2_fast` in `kernels/common/attention_unified.py`,
+mirrored by the native `rocke_unified_attn_enable_2d_exp2_fast`) turns the
+single-instruction exponential on for the measured gfx950 2D bodies, bf16 among
+them. That is a contract on the inputs of those launches: **bf16 `|V|` must stay
+at or below 2^64.** Inside it (and up to 2^20 keys) the knob moves no output
+element by more than 2^-42. Past it the knob drops terms `p * V` with `p < 2^-126` that the
+guarded form keeps, and at `|V|` near 2^127 with a key more than 126 log2 units
+below the row max that is an O(1) term: the knob gives 0 where the guarded form
+gives about 1. The selector does not guard against this (a guard would drop most
+measured bodies), so a caller whose V can exceed the bound launches an explicit
+tuning spec, which keeps the guarded exponential unless its knob axis sets the
+flag. fp16 V is unaffected (`|V| <= 65504`).
