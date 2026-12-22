@@ -347,10 +347,16 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
     const auto elems = geometry.gemmM * problem.k;
     const auto wsBytes = 4 * degree * elems;
     const auto gridZ = static_cast<int64_t>(base.gridZ) * degree;
-    // A degree past the reduction's tile_k steps leaves trailing K slices empty (ks is
-    // rounded up to tile_k): refused, as no such launch is meant to run.
-    if(kGemm <= 0 || degree > ceilDiv(kGemm, tileK) || elems <= 0 || elems % SPLIT_REDUCE_VEC != 0
-       || wsBytes > INT32_MAX || gridZ > 65535)
+    if(kGemm <= 0 || elems <= 0 || elems % SPLIT_REDUCE_VEC != 0 || wsBytes > INT32_MAX
+       || gridZ > 65535)
+    {
+        return std::nullopt;
+    }
+    // The slice width the launch passes (ConvArgs._split_values: K_gemm over the degree,
+    // rounded up to tile_k). A degree whose last slice starts at or past K_gemm leaves
+    // trailing slices empty: refused, as no such launch is meant to run.
+    const auto ks = ceilDiv(kGemm, tileK * degree) * tileK;
+    if((degree - 1) * ks >= kGemm)
     {
         return std::nullopt;
     }
@@ -362,7 +368,7 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
                                        1u,
                                        1u,
                                        static_cast<unsigned int>(SPLIT_REDUCE_BLOCK)},
-                        (kGemm + tileK * degree - 1) / (tileK * degree) * tileK,
+                        ks,
                         degree,
                         elems,
                         wsBytes};

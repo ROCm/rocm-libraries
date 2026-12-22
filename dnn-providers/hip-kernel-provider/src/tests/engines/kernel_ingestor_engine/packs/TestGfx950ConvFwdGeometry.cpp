@@ -1428,7 +1428,7 @@ TEST(TestGfx950ConvFwdGeometry, AnImplicitLabelIsParsedIntoItsTileAndWholeTokenT
     }
 }
 
-TEST(TestGfx950ConvFwdGeometry, SplitKRefusesADegreePastTheReductionsTileKSteps)
+TEST(TestGfx950ConvFwdGeometry, SplitKRefusesADegreeThatLeavesATrailingSliceEmpty)
 {
     // K_gemm = 3 * 3 * 64 = 576: nine tile_k (64) steps, so a tenth slice would be empty.
     const Problem problem{1, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1};
@@ -1445,6 +1445,18 @@ TEST(TestGfx950ConvFwdGeometry, SplitKRefusesADegreePastTheReductionsTileKSteps)
     // A wider tile_k takes fewer steps: 576 / 128 -> five.
     EXPECT_TRUE(splitKLaunch(problem, *geometry, 128, 5, *base));
     EXPECT_FALSE(splitKLaunch(problem, *geometry, 128, 6, *base));
+
+    // K_gemm = 1 * 5 * 64 = 320: five tile_k (64) steps, yet degree 4 rounds ks up to 128,
+    // so its slices start at 0, 128, 256 and 384 -- the last one past K_gemm.
+    const Problem row{1, 64, 64, 32, 32, 1, 5, 1, 1, 0, 0, 1, 1};
+    const auto rowGeometry = deriveGeometry(row);
+    ASSERT_TRUE(rowGeometry);
+    const auto rowBase = aotInstanceLaunch(row, *rowGeometry, instance);
+    ASSERT_TRUE(rowBase);
+    EXPECT_FALSE(splitKLaunch(row, *rowGeometry, 64, 4, *rowBase));
+    // Degree 3 (ks 128: 0, 128, 256) and 5 (ks 64) leave no slice empty.
+    EXPECT_TRUE(splitKLaunch(row, *rowGeometry, 64, 3, *rowBase));
+    EXPECT_TRUE(splitKLaunch(row, *rowGeometry, 64, 5, *rowBase));
 }
 
 TEST(TestGfx950ConvFwdGeometry, ASplitKScoreJudgesTheOutputTileGridOnce)
@@ -1454,7 +1466,7 @@ TEST(TestGfx950ConvFwdGeometry, ASplitKScoreJudgesTheOutputTileGridOnce)
     AotInstance base{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
     auto split = base;
     split.tileK = 64;
-    split.splitK = 4;
+    split.splitK = 3;
     // 2048 output tiles fill the device without the split: the scores are equal.
     const Problem large{8, 64, 256, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1};
     // 4 output tiles: the split fills the device better, so it scores higher.
@@ -1465,7 +1477,7 @@ TEST(TestGfx950ConvFwdGeometry, ASplitKScoreJudgesTheOutputTileGridOnce)
         ASSERT_TRUE(geometry);
         const auto launch = aotInstanceLaunch(problem, *geometry, base);
         ASSERT_TRUE(launch);
-        const auto stages = splitKLaunch(problem, *geometry, 64, 4, *launch);
+        const auto stages = splitKLaunch(problem, *geometry, 64, 3, *launch);
         ASSERT_TRUE(stages);
         const auto plain = aotInstanceScore(problem, *geometry, base, *launch);
         const auto sliced = aotInstanceScore(problem, *geometry, split, stages->stage1);
