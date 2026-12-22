@@ -112,6 +112,11 @@ NATIVE_ALGORITHMS = {
     ),
 }
 
+#: The cache directions whose native families stay gfx950 only (``ARCHES`` names
+#: the archs of the forward and dgrad families; the flex families are gfx950 only
+#: too): ``_NCHW_ARCH_PORTED`` in direct_aot_jobs.py.
+_ARCH_ONLY_DIRECTIONS = ("direct_wgrad",)
+
 
 #: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
 #: main kernel must have. None is packaged yet.
@@ -195,6 +200,14 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
         return (
             f"{identity.direction}/{identity.algorithm} is not a packaged native family"
         )
+    if arch != _ARCH and (
+        identity.direction in _ARCH_ONLY_DIRECTIONS
+        or is_flex_algorithm(identity.algorithm)
+    ):
+        # The gfx942 grid ports the native forward and dgrad families only; its
+        # engines decode no wgrad or flex label (ConvWgradAotNative.cpp,
+        # ConvFlexGeometry.hpp are gfx950 only).
+        return f"{identity.algorithm} instances are packaged for {_ARCH} only"
     if recipe and is_flex_algorithm(identity.algorithm):
         return "a flex instance runs no recipe"
     if not identity.dtype_a == identity.dtype_b == identity.dtype_d:
