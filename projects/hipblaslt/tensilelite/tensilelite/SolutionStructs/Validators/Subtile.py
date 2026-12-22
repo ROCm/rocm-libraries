@@ -195,6 +195,13 @@ def validateSubtileGRKPartition(state, printRejectionReason):
              "multiple of loadRatioGR and there is more than one K-partition)"
              % (tc, loadRatioGR, localSubtileGrid, localSubtileGrid[0]))
       return False
+    # The fp6 GR row partition (_grComputeRowPartition_legacy) lays out one,
+    # two or four waves per partition.
+    if tileInfo.isFp6 and loadRatioGR not in (0.5, 1.0, 2.0):
+      reject(state, printRejectionReason,
+             "UseSubtileImpl=1 fp6 tensor %s: loadRatioGR=%s has no GR row partition "
+             "(0.5, 1 or 2)" % (tc, loadRatioGR))
+      return False
     # Same cooperative-group limitation, reached without a second K-partition:
     # with an odd per-wave strip count and several waves along this dim, every
     # other wave starts on the second strip of a two-strip buffer_load, which
