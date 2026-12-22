@@ -35,6 +35,10 @@ struct CopyOp {
 
 }  // namespace
 
+// Values are copied as they are, including floats outside [0, 1].
+template <>
+struct rpp::NoClamp<CopyOp> : std::true_type {};
+
 template <>
 struct rpp::HostBytePixelOp<CopyOp> {
     static constexpr bool enabled = true;

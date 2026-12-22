@@ -31,6 +31,7 @@ SOFTWARE.
 #include "framework/compare.hpp"
 #include "framework/config_param.hpp"
 #include "framework/dtype.hpp"
+#include "framework/intensity.hpp"
 #include "framework/skip_list.hpp"
 #include "framework/tensor_setup.hpp"
 #include "reference/channel_permute_ref.hpp"
@@ -69,6 +70,9 @@ void run_channel_permute(const TestConfig& cfg, const ChannelPermuteParams& op) 
 
     std::vector<T> input(count), golden(count), actual(count);
     fill_input<T>(input.data(), count, cfg.dtype);
+    // Values are moved unclamped, so give the float types values in [-1, 2].
+    if (cfg.dtype == DType::F16 || cfg.dtype == DType::F32)
+        for (T& v : input) v = from_double<T>(to_double(v) * 3.0 - 1.0);
     golden = input;
     channel_permute_reference<T>(input.data(), srcDesc, golden.data(), dstDesc, perm.data(),
                                  roi.data(), XYWH);

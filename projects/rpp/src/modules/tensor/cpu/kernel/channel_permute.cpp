@@ -45,6 +45,10 @@ struct ChannelPermuteOp {
 
 namespace rpp {
 
+// Values are moved as they are, including floats outside [0, 1].
+template <>
+struct NoClamp<ChannelPermuteOp> : std::true_type {};
+
 // A permutation is exact on raw bytes, so U8 and I8 skip the f32 widening.
 template <>
 struct HostBytePixelOp<ChannelPermuteOp> {
