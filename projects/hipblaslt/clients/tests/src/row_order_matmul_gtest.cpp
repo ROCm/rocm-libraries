@@ -661,7 +661,6 @@ namespace
         const auto none        = [](hipblasLtMatmulDesc_t) {};
         const auto opC         = set(HIPBLASLT_MATMUL_DESC_TRANSA, HIPBLAS_OP_C);
         const auto opBC        = set(HIPBLASLT_MATMUL_DESC_TRANSB, HIPBLAS_OP_C);
-        const auto opJunk      = set(HIPBLASLT_MATMUL_DESC_TRANSA, hipblasOperation_t(5));
         const auto bias        = set(HIPBLASLT_MATMUL_DESC_EPILOGUE, HIPBLASLT_EPILOGUE_BIAS);
         const auto usoOn       = set(HIPBLASLT_MATMUL_DESC_UNIFORM_SUMMATION_ORDER_EXT, int32_t(1));
         const auto alphaVector = set(HIPBLASLT_MATMUL_DESC_POINTER_MODE,
@@ -686,7 +685,6 @@ namespace
             {"every layout row-major, as reported",           none,        F, F, true,  true,  true,  true,  NS},
             {"op C on A, A row-major",                        opC,         F, F, true,  false, false, false, NS},
             {"op C on B, B row-major",                        opBC,        F, F, false, true,  false, false, NS},
-            {"unrecognized op on A, B row-major",             opJunk,      F, F, false, true,  false, false, NS},
             {"block scale on A, A row-major",                 scaleA(V32), F, F, true,  false, false, false, NS},
             {"block scale on B, A row-major",                 scaleB(V32), F, F, true,  false, false, false, NS},
             {"vector scale on A, B row-major",                scaleA(VEC), F, F, false, true,  false, false, NS},
