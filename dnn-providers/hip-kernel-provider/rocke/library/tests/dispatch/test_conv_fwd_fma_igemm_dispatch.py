@@ -31,7 +31,18 @@ from rocke.core.arch import ArchTarget, known_arches, listed_arch_for
 from rocke.dispatch.core import PinRefused
 
 _ARCH = "gfx1151"
-_SERVED_ARCHES = ("gfx1100", "gfx1151", "gfx1201")
+_SERVED_ARCHES = (
+    "gfx1030",
+    "gfx1031",
+    "gfx1032",
+    "gfx1033",
+    "gfx1034",
+    "gfx1035",
+    "gfx1036",
+    "gfx1100",
+    "gfx1151",
+    "gfx1201",
+)
 _PINNED_NAMES = tuple(f"conv_fwd_fma_igemm_n{tile_n}" for tile_n in TILE_N_CHOICES)
 
 
@@ -118,7 +129,11 @@ def test_manifest_names_the_declared_coverage():
     assert len(manifest) == 1 + len(TILE_N_CHOICES)
     for entry in manifest:
         capability = entry["capability"]
-        assert capability["arches"] == ["gfx11-generic", "gfx12-generic"]
+        assert capability["arches"] == [
+            "gfx10-3-generic",
+            "gfx11-generic",
+            "gfx12-generic",
+        ]
         assert capability["dtypes"] == ["fp32", "fp16", "bf16"]
         assert capability["layouts"] == ["NHWC", "NCHW"]
 
@@ -162,6 +177,7 @@ def test_auto_fits_the_tile_to_one_groups_output_channels(k, groups, tile_n):
         ("gfx1100", 0, 128),
         ("gfx1201", 0, 128),
         # Nor does one on an arch the kernel was not timed on.
+        ("gfx1031", 64, 128),
         ("gfx1200", 64, 128),
         ("gfx11-generic", 96, 128),
     ],

@@ -37,6 +37,9 @@ TEST(TestGenericTargets, FindsAGenericOnlyByItsExactName)
 
 TEST(TestGenericTargets, EntryTierRanksExplicitAboveGeneric)
 {
+    EXPECT_EQ(entryTier("gfx10-3-generic", "gfx1031"), ArchTier::GENERIC);
+    EXPECT_EQ(entryTier("gfx10-3-generic", "gfx1010"), std::nullopt);
+    EXPECT_EQ(entryTier("gfx10-3-generic", "gfx1100"), std::nullopt);
     EXPECT_EQ(entryTier("gfx1151", "gfx1151"), ArchTier::EXPLICIT);
     EXPECT_EQ(entryTier("gfx1151", "gfx1151:sramecc+:xnack-"), ArchTier::EXPLICIT);
     EXPECT_EQ(entryTier("gfx11-generic", "gfx1151"), ArchTier::GENERIC);
