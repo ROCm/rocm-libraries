@@ -78,7 +78,7 @@ generated from a committed list of rocKE labels by a tool in
 | Packs | Kernels | Tool |
 |---|---|---|
 | `fx`, `fx_split` (fwd) | direct instances in the engine's own catalog form (with the dgrad helpers they launch); `fx_split` holds fwd split-C ones | `make_conv_direct_kdp.py` |
-| `ig`, `ig_sk` (fwd) | implicit-GEMM labels, `ig_sk` at a split-K degree (`label @split_k=N`) | `make_conv_implicit_label_kdp.py` |
+| `ig` (fwd, dgrad), `ig_sk` (fwd) | implicit-GEMM labels, `ig_sk` at a split-K degree (`label @split_k=N`) | `make_conv_implicit_label_kdp.py` |
 | `label`, `label_rr` | direct labels; `label_rr` holds the two-launch (`wfmt`, `conv`) ones | `make_conv_direct_label_kdp.py` |
 | `nchw_flex[_<variant>]`, `nhwc_flex[_<variant>]` | flex direct labels (`_split_c`, `_rtc`, `_fm`, `_dvb`) | `make_conv_flex_kdp.py` |
 
