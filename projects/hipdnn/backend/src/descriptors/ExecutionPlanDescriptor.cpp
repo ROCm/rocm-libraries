@@ -9,7 +9,9 @@
 #include "GraphDescriptor.hpp"
 #include "HipdnnBackendDescriptorType.h"
 #include "HipdnnException.hpp"
+#include "VariantDescriptor.hpp"
 #include "handle/Handle.hpp"
+#include <algorithm>
 #include <cstring>
 #include <flatbuffers/flatbuffer_builder.h>
 #include <flatbuffers/verifier.h>
@@ -39,6 +41,7 @@ struct TensorIdentities
 {
     std::vector<int64_t> uids;
     std::vector<int64_t> alignments;
+    std::vector<int64_t> requiredTensorUids;
 };
 
 TensorIdentities collectTensorIdentities(const GraphDescriptor& graph)
@@ -65,6 +68,7 @@ TensorIdentities collectTensorIdentities(const GraphDescriptor& graph)
     TensorIdentities identities;
     identities.uids.reserve(tensors->size());
     identities.alignments.reserve(tensors->size());
+    identities.requiredTensorUids.reserve(tensors->size());
     for(const auto* tensor : *tensors)
     {
         identities.uids.push_back(tensor->uid());
@@ -72,6 +76,11 @@ TensorIdentities collectTensorIdentities(const GraphDescriptor& graph)
         // opts them out of device-pointer alignment enforcement.
         identities.alignments.push_back(tensor->is_runtime_pass_by_value() ? INT64_C(0)
                                                                            : tensor->alignment());
+        if(!tensor->virtual_() && !tensor->is_runtime_pass_by_value()
+           && tensor->value_type() == hipdnn_flatbuffers_sdk::data_objects::TensorValue::NONE)
+        {
+            identities.requiredTensorUids.push_back(tensor->uid());
+        }
     }
     return identities;
 }
@@ -113,6 +122,7 @@ void ExecutionPlanDescriptor::finalize()
                 "ExecutionPlanDescriptor::finalize() failed: Invalid workspace size.");
 
     recordDevice(*handle);
+    _requiredTensorUids = std::move(tensorIdentities.requiredTensorUids);
 
     HipdnnBackendDescriptorImpl<ExecutionPlanDescriptor>::finalize();
 }
@@ -438,6 +448,7 @@ void ExecutionPlanDescriptor::serializeBackendPlan(size_t requestedByteSize,
         const auto serializedPluginPayload = builder.CreateVector(pluginPayload);
         const auto serializedTensorUids = builder.CreateVector(_tensorUids);
         const auto serializedTensorAlignments = builder.CreateVector(_tensorAlignments);
+        const auto serializedRequiredTensorUids = builder.CreateVector(_requiredTensorUids);
         const auto executionPlan
             = hipdnn_flatbuffers_sdk::data_objects::CreateSerializedExecutionPlan(
                 builder,
@@ -447,7 +458,8 @@ void ExecutionPlanDescriptor::serializeBackendPlan(size_t requestedByteSize,
                 serializedTensorUids,
                 serializedPluginPayload,
                 _isOverrideShapeEnabled,
-                serializedTensorAlignments);
+                serializedTensorAlignments,
+                serializedRequiredTensorUids);
         builder.Finish(executionPlan);
 
         _serializedPlanCache.assign(builder.GetBufferPointer(),
@@ -542,6 +554,16 @@ void ExecutionPlanDescriptor::deserializeBackendPlan(
     {
         _tensorAlignments.clear();
     }
+    const auto* serializedRequiredTensorUids = executionPlan->required_tensor_uids();
+    if(serializedRequiredTensorUids != nullptr)
+    {
+        _requiredTensorUids.assign(serializedRequiredTensorUids->begin(),
+                                   serializedRequiredTensorUids->end());
+    }
+    else
+    {
+        _requiredTensorUids.clear();
+    }
     const hipdnnPluginConstData_t pluginPayloadData{serializedPluginPayload->data(),
                                                     serializedPluginPayload->size()};
 
@@ -602,6 +624,28 @@ void ExecutionPlanDescriptor::validateExecutionDevice(const hipdnnHandle& handle
                             "stream is on device {}.",
                             *_device,
                             device));
+}
+
+void ExecutionPlanDescriptor::validateVariantPack(const VariantDescriptor& variantPack) const
+{
+    if(_requiredTensorUids.empty())
+    {
+        return;
+    }
+
+    THROW_IF_FALSE(variantPack.isFinalized(),
+                   HIPDNN_STATUS_BAD_PARAM,
+                   "hipdnnBackendExecute: Variant pack is not finalized.");
+
+    const auto& tensorIds = variantPack.getTensorIds();
+    for(const auto uid : _requiredTensorUids)
+    {
+        THROW_IF_TRUE(std::find(tensorIds.begin(), tensorIds.end(), uid) == tensorIds.end(),
+                      HIPDNN_STATUS_BAD_PARAM,
+                      fmt::format("hipdnnBackendExecute: Variant pack is missing required tensor "
+                                  "UID {}.",
+                                  uid));
+    }
 }
 
 hipdnnBackendDescriptorType_t ExecutionPlanDescriptor::getStaticType()

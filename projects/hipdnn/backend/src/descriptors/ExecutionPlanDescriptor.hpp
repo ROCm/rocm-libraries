@@ -18,6 +18,7 @@ namespace hipdnn_backend
 {
 
 class EngineConfigDescriptor;
+class VariantDescriptor;
 
 namespace plugin
 {
@@ -35,6 +36,7 @@ private:
     // Required device-pointer byte alignment per tensor, parallel to _tensorUids
     // (_tensorAlignments[i] applies to _tensorUids[i]).
     std::vector<int64_t> _tensorAlignments;
+    std::vector<int64_t> _requiredTensorUids;
     int64_t _workspaceSize = INVALID_WORKSPACE_SIZE;
     int64_t _engineId = INVALID_ENGINE_ID;
     bool _isOverrideShapeEnabled = false;
@@ -128,6 +130,7 @@ public:
     // No-op for an unbound plan. Otherwise throws BAD_PARAM if handle's stream is on another
     // device, or INTERNAL_ERROR if that device cannot be resolved.
     void validateExecutionDevice(const hipdnnHandle& handle) const;
+    void validateVariantPack(const VariantDescriptor& variantPack) const;
 
     static hipdnnBackendDescriptorType_t getStaticType();
 

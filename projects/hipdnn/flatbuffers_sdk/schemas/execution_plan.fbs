@@ -13,6 +13,7 @@ table SerializedExecutionPlan {
     // Required byte alignment of each tensor's device pointer. Parallel to
     // tensor_uids: tensor_alignments[i] applies to tensor_uids[i].
     tensor_alignments: [int64];
+    required_tensor_uids: [int64];
 }
 
 root_type SerializedExecutionPlan;
