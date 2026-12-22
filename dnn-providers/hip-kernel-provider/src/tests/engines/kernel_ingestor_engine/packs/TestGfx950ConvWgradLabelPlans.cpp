@@ -39,7 +39,8 @@ namespace
 namespace wgrad = hip_kernel_provider::kernel_ingestor_engine::conv_wgrad_aot;
 namespace catalog = hip_kernel_provider::kernel_ingestor_engine::wgrad_test_catalog;
 
-/// A label of the base the tests below carry knobs on (applyLabel reads only its tokens).
+/// A label of the base the tests below carry knobs on (labelBase(): applyLabel refuses a label
+/// whose base knobs disagree with the entry's fields).
 constexpr std::string_view TILED_LABEL
     = "wgrad-direct_wgrad_tiled-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-prefetch=2-row_unroll=0"
       "-rows_per_seg=0-target_blocks=512-unfold_n=1-wave_c16=1-wave_k16=2-waves_c=2-waves_k=2"
@@ -66,8 +67,28 @@ const wgrad::AotInstance& tiledBase()
             }).instance;
 }
 
+/// tiledBase() with the fields TILED_LABEL states: the entry a TILED_LABEL label carries.
+const wgrad::AotInstance& labelBase()
+{
+    static const auto s_base = [] {
+        auto base = tiledBase();
+        auto& d = *base.direct;
+        d.prefetch = 2;
+        d.rowUnroll = 0;
+        d.rowsPerSeg = 0;
+        d.targetBlocks = 512;
+        d.unfoldN = 1;
+        d.waveC16 = 1;
+        d.waveK16 = 2;
+        d.wavesC = 2;
+        d.wavesK = 2;
+        return base;
+    }();
+    return s_base;
+}
+
 std::optional<wgrad::AotInstance> labelled(std::string_view label,
-                                           const wgrad::AotInstance& base = tiledBase(),
+                                           const wgrad::AotInstance& base = labelBase(),
                                            std::optional<int64_t> ordinal = 1)
 {
     return wgrad::applyLabel(base, label, ordinal);
@@ -115,8 +136,8 @@ TEST(TestGfx950ConvWgradLabelPlans, ApplyLabelSetsTheLaunchKnobs)
 TEST(TestGfx950ConvWgradLabelPlans, ApplyLabelRefusesWhatItCannotLaunch)
 {
     // No ordinal, a helper, or an implicit-GEMM instance behind a direct label.
-    EXPECT_FALSE(labelled(TILED_LABEL, tiledBase(), std::nullopt));
-    EXPECT_FALSE(labelled(TILED_LABEL, tiledBase(), 0));
+    EXPECT_FALSE(labelled(TILED_LABEL, labelBase(), std::nullopt));
+    EXPECT_FALSE(labelled(TILED_LABEL, labelBase(), 0));
     // pk16: the 16-bit atomic opt-out, its split cap and the NCHW round-once rule do not
     // cover it, so it is refused outright.
     EXPECT_FALSE(labelled(withKnobs("pk16=true")));
@@ -132,21 +153,61 @@ TEST(TestGfx950ConvWgradLabelPlans, ApplyLabelRefusesWhatItCannotLaunch)
     EXPECT_FALSE(labelled(withKnobs("ndyw=8"))); // ndyw needs ndy
     EXPECT_FALSE(labelled(withKnobs("nhw_cap=100-nhw_floor=100"))); // floor below cap
     EXPECT_FALSE(labelled(withKnobs("nhw_cap=x")));
+    // sf_rot adds into the block's own slab; sf_per is a period of the sf_rot flush.
+    EXPECT_FALSE(labelled(withKnobs("sf_rot=4"))); // sf_rot needs slab
+    EXPECT_FALSE(labelled(withKnobs("sf_per=2-slab=true"))); // sf_per needs sf_rot
+    EXPECT_TRUE(labelled(withKnobs("sf_per=1-slab=true"))); // 0 / 1: every iteration
+    // A value the knob's type does not take: a flag reads only true / false, an integer
+    // knob only digits ("slab=1" would plan a non-slab launch of a slab binary).
+    for(const auto* knobs : {"slab=1",
+                             "cw=yes-slab=true",
+                             "ndy=TRUE",
+                             "nhw_cap=true",
+                             "sf_rot=-4-slab=true",
+                             "ndy=true-ndyw="})
+    {
+        EXPECT_FALSE(labelled(withKnobs(knobs))) << knobs;
+    }
+    auto badBase = std::string(TILED_LABEL);
+    badBase.replace(badBase.find("prefetch=2"), 10, "prefetch=x");
+    EXPECT_FALSE(labelled(badBase)) << "a base knob neither a flag nor an integer";
+    // The label's base knobs must equal the entry's fields: the binary is built from the
+    // label, the launch planned from the fields.
+    for(const auto& [from, to] : {std::pair{"target_blocks=512", "target_blocks=256"},
+                                  std::pair{"waves_k=2", "waves_k=4"},
+                                  std::pair{"rows_per_seg=0", "rows_per_seg=8"},
+                                  std::pair{"wave_c16=1", "wave_c16=2"}})
+    {
+        auto drifted = std::string(TILED_LABEL);
+        drifted.replace(drifted.find(from), std::string_view(from).size(), to);
+        EXPECT_FALSE(labelled(drifted)) << to;
+    }
+    auto pingpong = labelBase();
+    pingpong.direct->pingpong = true;
+    EXPECT_FALSE(labelled(withKnobs("pingpong=false"), pingpong));
+    EXPECT_TRUE(labelled(withKnobs("pingpong=true"), pingpong));
     // seg_tail needs a fixed rows_per_seg and no row_tail.
-    auto fixedRows = tiledBase();
-    fixedRows.direct->rowsPerSeg = 0;
+    auto fixedRows = labelBase();
     fixedRows.direct->rowTail = false;
     EXPECT_FALSE(labelled(withKnobs("seg_tail=true"), fixedRows));
     fixedRows.direct->rowsPerSeg = 16;
-    EXPECT_TRUE(labelled(withKnobs("seg_tail=true"), fixedRows));
+    auto segTail = withKnobs("seg_tail=true");
+    segTail.replace(segTail.find("rows_per_seg=0"), 14, "rows_per_seg=16");
+    EXPECT_TRUE(labelled(segTail, fixedRows));
     fixedRows.direct->rowTail = true;
-    EXPECT_FALSE(labelled(withKnobs("seg_tail=true"), fixedRows));
+    EXPECT_FALSE(labelled(segTail, fixedRows));
     // A tiled-only knob on a gather instance is not one of gather's knobs.
-    const auto& gather = *catalog::firstEntry("fp16", [](const catalog::Entry& entry) {
-                              return entry.instance && entry.instance->direct
-                                     && entry.instance->direct->variant
-                                            == wgrad::DirectVariant::DIRECT_WGRAD_GATHER;
-                          }).instance;
+    auto gather = *catalog::firstEntry("fp16", [](const catalog::Entry& entry) {
+                       return entry.instance && entry.instance->direct
+                              && entry.instance->direct->variant
+                                     == wgrad::DirectVariant::DIRECT_WGRAD_GATHER;
+                   }).instance;
+    // The fields gatherLabel states.
+    gather.direct->prefetch = 2;
+    gather.direct->rowsPerSeg = 4;
+    gather.direct->targetBlocks = 512;
+    gather.direct->waveK16 = 1;
+    gather.direct->wavesK = 2;
     const std::string gatherLabel
         = "wgrad-direct_wgrad_gather-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-prefetch=2"
           "-rows_per_seg=4-target_blocks=512-wave_k16=1-waves_k=2-wave64-gfx950-llvm24";
@@ -229,13 +290,12 @@ TEST(TestGfx950ConvWgradLabelPlans, SlabPlanStoresSlabsAndFoldsThem)
     // A slab label's direct plan launches the instance into the workspace, then the fold.
     const auto slab = labelled(withKnobs("slab=true"));
     ASSERT_TRUE(slab);
-    if(const auto direct = wgrad::instancePlan(p, *slab))
-    {
-        ASSERT_EQ(direct->steps.size(), 2U);
-        EXPECT_EQ(direct->steps[0].buffers[2], wgrad::Buffer::WS);
-        EXPECT_EQ(direct->steps[1].kernel, wgrad::PlanKernel::HELPER_SLAB_FOLD);
-        EXPECT_FALSE(direct->zeroWs);
-    }
+    const auto direct = wgrad::instancePlan(p, *slab);
+    ASSERT_TRUE(direct);
+    ASSERT_EQ(direct->steps.size(), 2U);
+    EXPECT_EQ(direct->steps[0].buffers[2], wgrad::Buffer::WS);
+    EXPECT_EQ(direct->steps[1].kernel, wgrad::PlanKernel::HELPER_SLAB_FOLD);
+    EXPECT_FALSE(direct->zeroWs);
 }
 
 TEST(TestGfx950ConvWgradLabelPlans, TiledKnobsBoundTheProblemsServed)

@@ -3160,29 +3160,43 @@ inline int64_t labelInt(std::string_view label, std::string_view knob)
     return (i < label.size() && label[i] == '-') ? v : -1;
 }
 
+/// Whether @p value is a label knob's flag value: "true" or "false".
+inline bool isLabelFlagValue(std::string_view value)
+{
+    return value == "true" || value == "false";
+}
+
+/// Whether @p value is a label knob's integer value: one or more decimal digits.
+inline bool isLabelIntValue(std::string_view value)
+{
+    return !value.empty() && std::all_of(value.begin(), value.end(), [](char ch) {
+        return ch >= '0' && ch <= '9';
+    });
+}
+
 /// Whether every "<knob>=<value>" token of the label @p label is a knob this engine knows for
-/// @p variant: the base identity's own knobs (the variant's AOT_WGRAD_DIRECT_KNOBS) or a
-/// label-carried one (convolution_wgrad_label.LABEL_CARRIED). Everything else -- l64, sk,
-/// sk_rev, out_nchw, nchw_dw, or a knob added to rocKE later -- may change the launch, so
-/// the label is refused (an allowlist fails closed).
+/// @p variant, with a well-formed value: the base identity's own knobs (the variant's
+/// AOT_WGRAD_DIRECT_KNOBS: a flag or an integer) or a label-carried one
+/// (convolution_wgrad_label.LABEL_CARRIED: "true"/"false" for its flags, digits for
+/// nhw_cap, nhw_floor, ndyw, sf_rot and sf_per). Everything else -- l64, sk, sk_rev,
+/// out_nchw, nchw_dw, a knob added to rocKE later, or a value such as "slab=1" that
+/// labelFlag would read as off while rocKE built the binary with it -- may change the
+/// launch, so the label is refused (an allowlist fails closed).
 inline bool labelKnobsKnown(std::string_view label, DirectVariant variant)
 {
-    static constexpr std::array<std::string_view, 16> CARRIED{"pp_sched",
-                                                              "pk16",
-                                                              "slab",
-                                                              "kpad",
-                                                              "cw",
-                                                              "nhw_cap",
-                                                              "nhw_floor",
-                                                              "acc2",
-                                                              "lds_acc",
-                                                              "sflush",
-                                                              "seg_tail",
-                                                              "ndy",
-                                                              "ndyw",
-                                                              "q2t",
-                                                              "sf_rot",
-                                                              "sf_per"};
+    static constexpr std::array<std::string_view, 11> CARRIED_FLAGS{"pp_sched",
+                                                                    "pk16",
+                                                                    "slab",
+                                                                    "kpad",
+                                                                    "cw",
+                                                                    "acc2",
+                                                                    "lds_acc",
+                                                                    "sflush",
+                                                                    "seg_tail",
+                                                                    "ndy",
+                                                                    "q2t"};
+    static constexpr std::array<std::string_view, 5> CARRIED_INTS{
+        "nhw_cap", "nhw_floor", "ndyw", "sf_rot", "sf_per"};
     static constexpr std::array<std::string_view, 16> TILED{"prefetch",
                                                             "row_unroll",
                                                             "rows_per_seg",
@@ -3219,11 +3233,15 @@ inline bool labelKnobsKnown(std::string_view label, DirectVariant variant)
         if(eq != std::string_view::npos)
         {
             const auto key = token.substr(0, eq);
-            const bool known
-                = (variant == DirectVariant::DIRECT_WGRAD_TILED
-                   && (in(TILED, key) || in(CARRIED, key)))
+            const auto value = token.substr(eq + 1);
+            const bool tiled = variant == DirectVariant::DIRECT_WGRAD_TILED;
+            const bool base
+                = (tiled && in(TILED, key))
                   || (variant == DirectVariant::DIRECT_WGRAD_GATHER && in(GATHER, key))
                   || (variant == DirectVariant::DIRECT_WGRAD_GROUPED_MFMA && in(GROUPED_MFMA, key));
+            const bool known = (base && (isLabelFlagValue(value) || isLabelIntValue(value)))
+                               || (tiled && in(CARRIED_FLAGS, key) && isLabelFlagValue(value))
+                               || (tiled && in(CARRIED_INTS, key) && isLabelIntValue(value));
             if(!known)
             {
                 return false;
@@ -3232,6 +3250,79 @@ inline bool labelKnobsKnown(std::string_view label, DirectVariant variant)
         start = end + 1;
     }
     return true;
+}
+
+/// The value of the knob @p knob in @p label ("-<knob>=<value>-"): "true"/"false" as 1/0,
+/// digits as their value; nullopt when absent or anything else.
+inline std::optional<int64_t> labelKnobValue(std::string_view label, std::string_view knob)
+{
+    const auto token = "-" + std::string(knob) + "=";
+    const auto at = label.find(token);
+    if(at == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    const auto begin = at + token.size();
+    const auto end = std::min(label.find('-', begin), label.size());
+    const auto value = label.substr(begin, end - begin);
+    if(value == "true" || value == "false")
+    {
+        return value == "true" ? 1 : 0;
+    }
+    const auto parsed = labelInt(label, knob);
+    return parsed < 0 ? std::nullopt : std::optional<int64_t>(parsed);
+}
+
+/// Whether every base knob @p label states (the variant's AOT_WGRAD_DIRECT_KNOBS) equals the
+/// field @p d was parsed from. The binary is built from the label, the launch plan from the
+/// fields, so a generator that let the two drift apart would launch the binary at another
+/// shape: such an entry is refused. A knob the label omits is not checked (rocKE omits a
+/// knob at its default, which the field parser applies too).
+inline bool labelBaseKnobsMatch(std::string_view label, const DirectInstance& d)
+{
+    std::vector<std::pair<std::string_view, int64_t>> fields;
+    switch(d.variant)
+    {
+    case DirectVariant::DIRECT_WGRAD_TILED:
+        fields = {{"prefetch", d.prefetch},
+                  {"row_unroll", d.rowUnroll},
+                  {"rows_per_seg", d.rowsPerSeg},
+                  {"target_blocks", d.targetBlocks},
+                  {"unfold_n", d.unfoldN},
+                  {"wave_c16", d.waveC16},
+                  {"wave_k16", d.waveK16},
+                  {"waves_c", d.wavesC},
+                  {"waves_k", d.wavesK},
+                  {"pingpong", d.pingpong ? 1 : 0},
+                  {"pp_tight", d.ppTight ? 1 : 0},
+                  {"q_groups", d.qGroups},
+                  {"row_tail", d.rowTail ? 1 : 0},
+                  {"gpack", d.gpack ? 1 : 0},
+                  {"one_split", d.oneSplit ? 1 : 0},
+                  {"dw16", d.dw16 ? 1 : 0}};
+        break;
+    case DirectVariant::DIRECT_WGRAD_GATHER:
+        fields = {{"prefetch", d.prefetch},
+                  {"rows_per_seg", d.rowsPerSeg},
+                  {"target_blocks", d.targetBlocks},
+                  {"wave_k16", d.waveK16},
+                  {"waves_k", d.wavesK},
+                  {"gather_grouped", d.gatherGrouped ? 1 : 0}};
+        break;
+    case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
+        fields = {{"prefetch", d.prefetch},
+                  {"rows_per_chunk", d.rowsPerChunk},
+                  {"target_blocks", d.targetBlocks},
+                  {"wave_q4", d.waveQ4},
+                  {"waves_q", d.wavesQ}};
+        break;
+    default:
+        return false;
+    }
+    return std::all_of(fields.begin(), fields.end(), [&](const auto& field) {
+        const auto stated = labelKnobValue(label, field.first);
+        return !stated || *stated == field.second;
+    });
 }
 
 /// A label-carried entry (convolution_wgrad_label.py): @p instance (parsed from the entry's
@@ -3271,6 +3362,10 @@ inline std::optional<AotInstance>
     {
         return std::nullopt; // a knob this engine does not know: fail closed
     }
+    if(!labelBaseKnobsMatch(instanceId, *instance.direct))
+    {
+        return std::nullopt; // the binary (label) and the plan (fields) disagree
+    }
     // pk16 sums its splits in fp16 straight into dW: the 16-bit atomic opt-out
     // (atomic_16bit_split_k), rocKE's _PK16_MAX_SPLITS cap and the NCHW "round once" rule
     // do not cover it yet, so no pk16 label is launched (none ships).
@@ -3295,6 +3390,14 @@ inline std::optional<AotInstance>
     if(d.cw && !d.slab)
     {
         return std::nullopt; // is_valid_wgrad_tiled_spec: cw needs slab
+    }
+    const auto sfRot = labelInt(instanceId, "sf_rot");
+    const auto sfPer = labelInt(instanceId, "sf_per");
+    if(sfRot < 0 || sfPer < 0 || (sfRot > 0 && !d.slab) || (sfPer > 1 && sfRot == 0))
+    {
+        // is_valid_wgrad_tiled_spec: sf_rot adds into the block's own slab (needs slab);
+        // sf_per is a period of the sf_rot flush (needs sf_rot).
+        return std::nullopt;
     }
     if(labelFlag(instanceId, "seg_tail")
        && (d.variant != DirectVariant::DIRECT_WGRAD_TILED || d.rowsPerSeg == 0 || d.rowTail))
