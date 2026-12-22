@@ -1286,7 +1286,8 @@ private:
 };
 
 /// The handler of one native pack: its kernels carry exactly @p launchNames (none for
-/// the single-launch dense pack; conv + fold; subsample + conv; split + conv + gather).
+/// the single-launch dense pack; conv + fold; conv + cast; subsample + conv + cast; split +
+/// conv + cast + gather).
 /// dW zero-fill (dense), every step and the hand-off through the workspace run on the
 /// handle's stream.
 class NativeWgradDispatchHandler : public IKernelDispatchHandler<Handle>
@@ -1479,12 +1480,9 @@ void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
     static const NativeWgradDispatchHandler s_single(nativeLoader(), {});
     static const NativeWgradDispatchHandler s_fold(
         nativeLoader(), {native::WGRAD_CONV_LAUNCH, native::WGRAD_FOLD_LAUNCH});
-    static const NativeWgradDispatchHandler s_pw(
-        nativeLoader(), {native::WGRAD_SUBSAMPLE_LAUNCH, native::WGRAD_CONV_LAUNCH});
-    static const NativeWgradDispatchHandler s_stem(
-        nativeLoader(),
-        {native::WGRAD_SPLIT_LAUNCH, native::WGRAD_CONV_LAUNCH, native::WGRAD_GATHER_LAUNCH});
-    // Two-stage (two_stage labels): the recipe's launches plus the cast.
+    // Two-stage (two_stage labels): the recipe's launches plus the cast. The pw: / pwf: /
+    // stem: recipes ship only in this form (make_conv_nchw_native_kdp.py --wgrad-two-stage
+    // on two_stage labels), so their single-stage launch sets have no dispatch.
     static const NativeWgradDispatchHandler s_ts(
         nativeLoader(), {native::WGRAD_CONV_LAUNCH, native::WGRAD_CAST_LAUNCH});
     static const NativeWgradDispatchHandler s_pwTs(
@@ -1500,8 +1498,6 @@ void registerNativeWgradSymbols(SymbolScope<Handle>& scope)
     scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_pw_ts_dispatch", &s_pwTs);
     scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_stem_ts_dispatch", &s_stemTs);
     scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_fold_dispatch", &s_fold);
-    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_pw_dispatch", &s_pw);
-    scope.add("hipkernel.gfx950_conv_wgrad_aot.nchw_stem_dispatch", &s_stem);
 }
 
 const ConvWgradDispatchHandler& dispatchHandler()
