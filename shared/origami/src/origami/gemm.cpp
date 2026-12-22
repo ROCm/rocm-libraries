@@ -2925,19 +2925,23 @@ double compute_tile_latency(const problem_t& problem,
       L_tail = (static_cast<double>(config.mt.m) * context.a_bytes + static_cast<double>(config.mt.n) * context.b_bytes) *
                static_cast<double>(MT_K) / heuristic_defaults_t::GFX1250_TAIL_WINDOW_B_PER_CLK;
 
-    // XF32 (3x BF16) conversion in the tail loop.  The conversion sits next to the MFMAs (LDS
-    // read -> hi/lo split -> 3 BF16 MFMAs), so the tail converts once per tail-loop trip, and a
-    // trip is one MI_K step of each LocalSplitU group: ceil(tail_k / (MI_K * LSU)) trips out of
-    // the MT_K / (MI_K * LSU) steps of a full iteration, whose conversion L_cvt prices.
-    // (gfx950 disassembly: MT128x128x32 MI32x32x16 converts 64 per iteration and 32 per tail
-    // trip; MT192x64x64 MI16x16x32 112 / 56; LSU4 MT16x32x128 24 / 24.)
-    if (!hardware.is_cdna5() && problem.mi_dtype == data_type_t::XFloat32 && L_cvt > 0.0) {
-      const double k_step =
-          static_cast<double>(config.mi.k) *
-          static_cast<double>(std::max(tparams(config).local_split_u, 1));
-      const double steps_per_iter = std::max(1.0, static_cast<double>(MT_K) / k_step);
-      const double tail_trips     = std::ceil(static_cast<double>(tail_k) / k_step);
-      L_tail += L_cvt * std::min(tail_trips / steps_per_iter, 1.0) * compute_tile_penalty;
+    // XF32 (3x BF16) conversion in the tail.  gfx1250 folds the tail into the main loop, whose body
+    // converts the whole DepthU window, so the tail converts as much as a full iteration.  Elsewhere
+    // the conversion sits next to the MFMAs (LDS read -> hi/lo split -> 3 BF16 MFMAs), so the tail
+    // loop converts once per trip, and a trip is one MI_K step of each LocalSplitU group:
+    // ceil(tail_k / (MI_K * LSU)) trips out of the MT_K / (MI_K * LSU) steps of a full iteration,
+    // whose conversion L_cvt prices.
+    if (problem.mi_dtype == data_type_t::XFloat32 && L_cvt > 0.0) {
+      double tail_share = 1.0;
+      if (!hardware.is_cdna5()) {
+        const double k_step =
+            static_cast<double>(config.mi.k) *
+            static_cast<double>(std::max(tparams(config).local_split_u, 1));
+        const double steps_per_iter = std::max(1.0, static_cast<double>(MT_K) / k_step);
+        const double tail_trips     = std::ceil(static_cast<double>(tail_k) / k_step);
+        tail_share                  = std::min(tail_trips / steps_per_iter, 1.0);
+      }
+      L_tail += L_cvt * tail_share * compute_tile_penalty;
     }
 
     // (The unamortised remainder of an oversized/partial DepthU window is

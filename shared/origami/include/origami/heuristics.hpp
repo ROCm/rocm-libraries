@@ -181,8 +181,8 @@ struct heuristic_defaults_t {
   /// clock (WMMA-rate microbenchmark, independent accumulators).
   static constexpr double GFX1250_WMMA_BF16_CLK = 10.1;  // 1 wave per SIMD; 2 / 4 waves measured 7.5 / 6.05
   /// XF32 (TF32 emulation) operand conversion on gfx1250, WMMA_V3 "cvt + sub" path of TensileLite
-  /// (Components/LocalRead.py).  ESTIMATED FROM INSTRUCTION COUNTS, NOT MEASURED: refit once XF32 kernels are
-  /// measured (add a GFX1250_FIT_CVT_SCALE alongside the GFX1250_FIT_* factors).
+  /// (Components/LocalRead.py).  Counted from the generated kernels; the timing those counts miss is absorbed
+  /// by GFX1250_FIT_CVT_SCALE below.
   /// Vector-ALU instructions per 8 fp32 values of a lane: 4 v_cvt_pk_bf16_f32 (high bits) + 16 (cvt bf16->f32
   /// and v_sub_f32 for the 8 residuals) + 4 v_cvt_pk_bf16_f32 (low bits) = 24, plus the Inf guard
   /// (F32XEmulationInfSupport, on for gfx1250): 4 x (2 v_cmp_class_f32 + 2 v_cndmask_b32) = 16.
