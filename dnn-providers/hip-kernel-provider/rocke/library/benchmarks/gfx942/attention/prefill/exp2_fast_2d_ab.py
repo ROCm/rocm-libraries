@@ -1242,16 +1242,26 @@ def spill_growth(isa, shape_by_id):
     return disq
 
 
+def record_label(index, att):
+    """A name that is unique to one attempt record of an ``analyze`` input: its
+    position in the input, the file it was read from (``cmd_analyze`` records it as
+    ``source``) and its attempt number. Result directories of different lists, or of
+    different compilers, reuse attempt numbers, so the number alone names nothing."""
+    source = f" of {att['source']}" if att.get("source") else ""
+    return f"record {index}{source} (attempt {att['attempt']})"
+
+
 def check_compilers(atts):
     """Refuse attempts timed with, or code objects exported by, different compilers.
 
-    Every attempt records the compiler of its export and of its run."""
+    Every attempt record, however its attempt number repeats across result
+    directories, records the compiler of its export and of its run, and each of the
+    records is checked."""
     arms = {}
-    for att in atts:
-        arms[f"export of attempt {att['attempt']}"] = {
-            "compiler": att.get("export_compiler")
-        }
-        arms[f"run of attempt {att['attempt']}"] = {"compiler": att.get("compiler")}
+    for index, att in enumerate(atts):
+        label = record_label(index, att)
+        arms[f"export of {label}"] = {"compiler": att.get("export_compiler")}
+        arms[f"run of {label}"] = {"compiler": att.get("compiler")}
     for label, meta in arms.items():
         if not isinstance(meta["compiler"], dict):
             raise ValueError(f"{label}: no compiler is recorded")
@@ -1369,9 +1379,10 @@ def analyze_results(atts, shape_by_id, isa):
     and the table entries of the bodies that flip."""
     check_compilers(atts)
     shapes = {}
-    for att in atts:
+    for index, att in enumerate(atts):
+        label = record_label(index, att)
         for sid, rec in att["shapes"].items():
-            shapes.setdefault(sid, []).append((att["attempt"], rec))
+            shapes.setdefault(sid, []).append((label, rec))
     check_isa_coverage(isa, shapes)
     rows = [shape_row(sid, lst) for sid, lst in shapes.items()]
     out = {"rows": rows, "cohorts": {}, "fine": {}}
@@ -1390,11 +1401,10 @@ def analyze_results(atts, shape_by_id, isa):
 
 def cmd_analyze(a):
     shape_by_id = load_shapes(a.shapes)
-    atts = [
-        json.loads(p.read_text())
-        for d in a.dir
-        for p in sorted(Path(d).glob("attempt_*.json"))
-    ]
+    atts = []
+    for d in a.dir:
+        for p in sorted(Path(d).glob("attempt_*.json")):
+            atts.append({**json.loads(p.read_text()), "source": str(p)})
     out = analyze_results(atts, shape_by_id, load_isa(a.isa))
     Path(a.out).write_text(json.dumps(out, indent=1))
     print("== _GFX942_2D_EXP2_FAST_BODIES")

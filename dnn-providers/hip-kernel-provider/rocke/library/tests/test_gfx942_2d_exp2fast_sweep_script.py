@@ -297,6 +297,33 @@ def test_attempts_from_different_compilers_are_refused(sweep):
         sweep.check_compilers([{**same, "compiler": None}])
 
 
+def test_records_that_reuse_an_attempt_number_are_each_checked(sweep):
+    """Result directories of different lists (or compilers) both start at attempt 0:
+    the second record must not overwrite the first before the compilers are
+    compared."""
+    other = {**_COMPILER, "comgr_path": "/host/lib/libamd_comgr.so"}
+    first = {
+        "attempt": 0,
+        "compiler": _COMPILER,
+        "export_compiler": _COMPILER,
+        "source": "results_base/attempt_0.json",
+        "shapes": {},
+    }
+    second = {
+        **first,
+        "compiler": other,
+        "export_compiler": other,
+        "source": "results_extra/attempt_0.json",
+    }
+    assert sweep.record_label(0, first) != sweep.record_label(1, second)
+    with pytest.raises(ValueError, match="compiled with"):
+        sweep.check_compilers([first, second])
+    with pytest.raises(ValueError, match="compiled with"):
+        sweep.analyze_results([first, second], _BODIES, {})
+    # Two same-compiler records with one attempt number are fine.
+    sweep.check_compilers([first, {**first, "source": "results_extra/attempt_0.json"}])
+
+
 def test_an_exported_code_object_is_reused_only_for_its_compiler_and_ir(
     sweep, lists, tmp_path, monkeypatch
 ):
