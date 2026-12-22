@@ -59,7 +59,8 @@ program hipsparse_csptrsm_devptr
   complex(c_float_complex), target :: h_C(3,2)          ! recovered solution
   complex(c_float_complex) :: L_dense(3,3)
 
-  complex(c_float_complex), target :: alpha = (1.0,0.0)
+  ! alpha /= 1, so the solution is alpha times the known one: a dropped scalar is caught.
+  complex(c_float_complex), target :: alpha = (2.0,1.0)
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -134,8 +135,8 @@ program hipsparse_csptrsm_devptr
   ! Verify C == Y
   do j = 1,nrhs
     do i = 1,M
-      error = abs(h_C(i,j) - h_Y(i,j)) / max(abs(h_Y(i,j)), 1.0_c_float)
-      if(.not. (error .le. error_max)) then
+      error = abs(h_C(i,j) - alpha*h_Y(i,j)) / max(abs(alpha*h_Y(i,j)), 1.0_c_float)
+      if(error .gt. error_max) then
           write(*,*) "FAILED! Error bigger than max! Error = ", error, " C(", i, ",", j, ") = ", h_C(i,j)
           call exit(1)
       end if

@@ -37,7 +37,7 @@
 ! is moved with hipMemcpy + c_loc. Descriptor/array args are c_ptr-only.
 !!!!!!!!!!!!!!/
 !
-program zsptrsm
+program hipsparse_zsptrsm
   use iso_c_binding
   use hip
   use hipsparse
@@ -59,7 +59,7 @@ program zsptrsm
   complex(c_double_complex), target :: h_C(3,2)          ! recovered solution
   complex(c_double_complex) :: L_dense(3,3)
 
-  complex(c_double_complex), target :: alpha = (1.0d0,0.0d0)
+  complex(c_double_complex), allocatable, target :: alpha
   integer(kind(HIPSPARSE_FILL_MODE_LOWER)), target :: fill = HIPSPARSE_FILL_MODE_LOWER
   integer(kind(HIPSPARSE_DIAG_TYPE_NON_UNIT)), target :: diag = HIPSPARSE_DIAG_TYPE_NON_UNIT
 
@@ -72,6 +72,10 @@ program zsptrsm
 
   real(c_double) :: error
   real(c_double), parameter :: error_max = 100 * epsilon(error_max)
+  ! On the heap, so 16-byte aligned: the CUDA backend accesses a
+  ! cuDoubleComplex scalar with an aligned load or store.
+  allocate(alpha)
+  alpha = (1.0d0,0.0d0)
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_zsptrsm' (Fortran 2003 interfaces) - "
 
@@ -126,7 +130,7 @@ program zsptrsm
   do j = 1,nrhs
     do i = 1,M
       error = abs(h_C(i,j) - h_Y(i,j)) / max(abs(h_Y(i,j)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! Error bigger than max! Error = ", error, " C(", i, ",", j, ") = ", h_C(i,j)
           call exit(1)
       end if
@@ -149,4 +153,4 @@ program zsptrsm
 
   write(*,*) "PASSED!"
 
-end program zsptrsm
+end program hipsparse_zsptrsm

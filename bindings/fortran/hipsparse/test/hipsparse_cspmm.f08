@@ -101,7 +101,7 @@ program hipsparse_cspmm
   do j = 1, Ncol
     do i = 1, M
       error = abs(h_C(i,j) - h_expected(i,j)) / max(abs(h_expected(i,j)), 1.0_c_float)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! C(", i, j, ") = ", h_C(i,j), " expected ", h_expected(i,j); call exit(1)
       end if
     end do

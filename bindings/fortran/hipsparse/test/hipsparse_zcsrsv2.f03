@@ -52,12 +52,17 @@ program hipsparse_zcsrsv2
   complex(c_double_complex), target :: hF(3)
   complex(c_double_complex), target :: hX(3)
   complex(c_double_complex) :: hExp(3) = (/(1.0d0,1.0d0), (2.0d0,-1.0d0), (3.0d0,0.0d0)/)
-  complex(c_double_complex), target :: alpha = (1.0d0,0.0d0)
+  complex(c_double_complex), allocatable, target :: alpha
   type(c_ptr) :: handle = c_null_ptr
   type(c_ptr) :: descrA = c_null_ptr
   type(c_ptr) :: info = c_null_ptr
   type(c_ptr) :: dRowPtr, dColInd, dVal, dF, dX, dBuf
   integer(c_int) :: bufSize
+
+  ! On the heap, so 16-byte aligned: the CUDA backend accesses a
+  ! cuDoubleComplex scalar with an aligned load or store.
+  allocate(alpha)
+  alpha = (1.0d0,0.0d0)
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_zcsrsv2' (Fortran 2003 interfaces) - "
 
   ! f = L*x (row by row from the CSR structure above).
@@ -95,7 +100,7 @@ program hipsparse_zcsrsv2
   call hipCheck(hipMemcpy(c_loc(hX(1)), dX, int(m,c_size_t) * 16, hipMemcpyDeviceToHost))
 
   do i = 1, m
-     if (.not. (abs(hX(i) - hExp(i)) <= 1.0d-11)) then
+     if (abs(hX(i) - hExp(i)) > 1.0d-11) then
         write(*,*) "FAILED! x(", i, ") = ", hX(i), " expected ", hExp(i); call exit(1)
      end if
   end do

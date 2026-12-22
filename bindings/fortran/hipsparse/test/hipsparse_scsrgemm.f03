@@ -29,41 +29,45 @@
 ! see: https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/
 !
 ! Two-phase flow with the classic hipSPARSE API: XcsrgemmNnz fills row_ptr_C and
-! the total nnz, then Xcsrgemm computes the values. Here B = A, so C = A*A,
-! checked against the known product.
+! the total nnz, then Scsrgemm computes the values. Here B = A, so C = A*A.
+! A has a structurally non-symmetric pattern and C a pattern different from A's,
+! so a routine that passed the structure of A through would be caught. The
+! expected CSR arrays of C are extracted from a dense product of the same A.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host data
 ! is moved with hipMemcpy + c_loc. nnzTotal is a host int (hipSPARSE default
-! pointer mode). csrgemm's mat-descr/array args are c_ptr-only.
+! pointer mode).
 !!!!!!!!!!!!!!/
 !
-program scsrgemm
+program hipsparse_scsrgemm
   use iso_c_binding
   use hip
   use hipsparse
 
   implicit none
-  integer :: i
+  integer :: i, j
 
-  ! Sparse A (3x3) in CSR (0-based):  A = [[1,0,2],[0,3,0],[4,0,5]]
-  ! C = A*A = [[9,0,12],[0,9,0],[24,0,33]]
-  integer(c_int), parameter :: M = 3, N = 3, K = 3, nnz_A = 5
+  ! Sparse A (3x3) in CSR (0-based):  A = [[a1,a2,0],[0,0,a3],[a4,0,0]]
+  ! C = A*A = [[a1*a1, a1*a2, a2*a3],[a3*a4, 0, 0],[a4*a1, a4*a2, 0]]  (6 nonzeros)
+  integer(c_int), parameter :: M = 3, N = 3, K = 3, nnz_A = 4
 
-  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int), target :: h_csr_col_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_float), target :: h_csr_val(5)     = (/1, 2, 3, 4, 5/)
+  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 2, 3, 4/)
+  integer(c_int), target :: h_csr_col_ind(4) = (/0, 1, 2, 0/)
+  real(c_float), target :: h_csr_val(4) = (/1, 2, 3, 4/)
 
-  ! Expected C
-  integer(c_int) :: h_exp_row_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int) :: h_exp_col_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_float) :: h_exp_val(5)     = (/9, 12, 9, 24, 33/)
+  ! Expected C, extracted from the dense product (no entry of C is a sum, so
+  ! its numerical and structural patterns agree)
+  integer(c_int) :: h_exp_row_ptr(4), h_exp_col_ind(M*N), exp_nnz
+  real(c_float) :: h_exp_val(M*N)
+  real(c_float) :: A_dense(3,3), C_dense(3,3)
 
+  ! Host copies of C, sized for a full matrix; nnz_C is checked before any copy
   integer(c_int), target :: h_row_ptr_C(4)
-  integer(c_int), target :: h_col_ind_C(5)
-  real(c_float), target :: h_val_C(5)
+  integer(c_int), target :: h_col_ind_C(M*N)
+  real(c_float), target :: h_val_C(M*N)
   integer(c_int), target :: nnz_C
 
-  integer(c_size_t) :: size_rp = 4, size_nz = 5
+  integer(c_size_t) :: size_rp = 4, size_nz = 4
 
   type(c_ptr) :: handle = c_null_ptr
   type(c_ptr) :: descr_A, descr_B, descr_C
@@ -74,6 +78,27 @@ program scsrgemm
   real(c_float), parameter :: error_max = 10 * epsilon(error_max)
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_scsrgemm' (Fortran 2003 interfaces) - "
+
+  ! Build the expected product densely, then read its CSR arrays off row by row
+  A_dense = 0.0_c_float
+  do i = 1, M
+    do j = h_csr_row_ptr(i) + 1, h_csr_row_ptr(i+1)
+      A_dense(i, h_csr_col_ind(j) + 1) = h_csr_val(j)
+    end do
+  end do
+  C_dense = matmul(A_dense, A_dense)
+  exp_nnz = 0
+  h_exp_row_ptr(1) = 0
+  do i = 1, M
+    do j = 1, N
+      if (C_dense(i,j) /= 0.0_c_float) then
+        exp_nnz = exp_nnz + 1
+        h_exp_col_ind(exp_nnz) = j - 1
+        h_exp_val(exp_nnz) = C_dense(i,j)
+      end if
+    end do
+    h_exp_row_ptr(i+1) = exp_nnz
+  end do
 
   ! Create handle and matrix descriptors
   call hipsparseCheck(hipsparseCreate(handle))
@@ -96,6 +121,12 @@ program scsrgemm
                           descr_B, nnz_A, d_csr_row_ptr, d_csr_col_ind, &
                           descr_C, d_row_ptr_C, c_loc(nnz_C)))
 
+  ! Check nnz_C before it sizes any allocation or copy
+  if(nnz_C /= exp_nnz) then
+    write(*,*) "FAILED! nnz_C = ", nnz_C, " expected ", exp_nnz
+    call exit(1)
+  end if
+
   ! Allocate C column indices and values now that nnz_C is known
   call hipCheck(hipMalloc(d_col_ind_C, int(nnz_C,c_size_t) * 4))
   call hipCheck(hipMalloc(d_val_C,     int(nnz_C,c_size_t) * 4))
@@ -112,12 +143,8 @@ program scsrgemm
   call hipCheck(hipMemcpy(c_loc(h_col_ind_C(1)), d_col_ind_C, int(nnz_C,c_size_t) * 4, hipMemcpyDeviceToHost))
   call hipCheck(hipMemcpy(c_loc(h_val_C(1)),     d_val_C,     int(nnz_C,c_size_t) * 4, hipMemcpyDeviceToHost))
 
-  ! Verify nnz, row pointers, column indices and values
-  if(nnz_C /= 5) then
-    write(*,*) "FAILED! nnz_C = ", nnz_C, " expected 5"
-    call exit(1)
-  end if
-  do i = 1,N+1
+  ! Verify row pointers, column indices and values
+  do i = 1,M+1
     if(h_row_ptr_C(i) /= h_exp_row_ptr(i)) then
         write(*,*) "FAILED! row_ptr_C(", i, ") = ", h_row_ptr_C(i), " expected ", h_exp_row_ptr(i)
         call exit(1)
@@ -129,7 +156,7 @@ program scsrgemm
         call exit(1)
     end if
     error = abs(h_val_C(i) - h_exp_val(i)) / max(abs(h_exp_val(i)), 1.0_c_float)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", h_exp_val(i)
         call exit(1)
     end if
@@ -150,4 +177,4 @@ program scsrgemm
 
   write(*,*) "PASSED!"
 
-end program scsrgemm
+end program hipsparse_scsrgemm

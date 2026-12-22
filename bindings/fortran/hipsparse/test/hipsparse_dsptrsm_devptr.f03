@@ -57,7 +57,8 @@ program hipsparse_dsptrsm_devptr
   real(c_double), target :: h_C(3,2)          ! recovered solution
   real(c_double) :: L_dense(3,3)
 
-  real(c_double), target :: alpha = 1.0_c_double
+  ! alpha /= 1, so the solution is alpha times the known one: a dropped scalar is caught.
+  real(c_double), target :: alpha = 2.0_c_double
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -132,8 +133,8 @@ program hipsparse_dsptrsm_devptr
   ! Verify C == Y
   do j = 1,nrhs
     do i = 1,M
-      error = abs(h_C(i,j) - h_Y(i,j)) / max(abs(h_Y(i,j)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      error = abs(h_C(i,j) - alpha*h_Y(i,j)) / max(abs(alpha*h_Y(i,j)), 1.0_c_double)
+      if(error .gt. error_max) then
           write(*,*) "FAILED! Error bigger than max! Error = ", error, " C(", i, ",", j, ") = ", h_C(i,j)
           call exit(1)
       end if

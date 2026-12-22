@@ -43,6 +43,8 @@
 ! (c_associated). All scalar outputs are preset to -1 first, so a getter that
 ! writes nothing fails instead of silently matching a zero.
 !
+! Every output scalar is passed directly.
+!
 ! No hipsparse handle is required: the descriptor API is handle-free.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host
@@ -60,18 +62,19 @@ program hipsparse_descr_get
   integer(c_int), target :: h_rowptr(4) = (/0, 2, 3, 5/)          ! CSR, 0-based
   integer(c_int), target :: h_colind(5) = (/0, 2, 1, 0, 3/)
   integer(c_int), target :: h_rowind(5) = (/1, 1, 2, 3, 3/)       ! COO, 1-based
+  integer(c_int), target :: h_coocol(5) = (/1, 3, 2, 1, 4/)       ! COO, 1-based
   real(c_double), target :: h_val(5)    = (/1, 2, 3, 4, 5/)
   real(c_double), target :: h_x(4)      = (/1, 2, 3, 4/)          ! dense vector
   integer(c_int), target :: h_idx(3)    = (/0, 2, 3/)             ! sparse vector
   real(c_double), target :: h_sv(3)     = (/7, 8, 9/)
 
-  type(c_ptr) :: d_rowptr, d_colind, d_rowind, d_val, d_x, d_idx, d_sv
+  type(c_ptr) :: d_rowptr, d_colind, d_rowind, d_coocol, d_val, d_x, d_idx, d_sv
   type(c_ptr) :: csr, coo, dnv, spv
   type(c_ptr) :: p_rowptr, p_colind, p_val, p_x, p_idx, p_sv
 
   integer(c_int64_t) :: r_out, c_out, nnz_out
   integer(c_int64_t) :: rec_r, rec_c, rec_nnz
-  integer(c_int64_t) :: sz_out
+  integer(c_int64_t), target :: sz_out
   integer(kind(HIPSPARSE_FORMAT_CSR)) :: fmt
   integer(kind(HIPSPARSE_INDEX_BASE_ZERO)) :: base
   integer(kind(HIPSPARSE_INDEX_16U)) :: it1, it2
@@ -82,6 +85,7 @@ program hipsparse_descr_get
   call hipCheck(hipMalloc(d_rowptr, int(M+1,c_size_t) * 4))
   call hipCheck(hipMalloc(d_colind, int(nnz,c_size_t) * 4))
   call hipCheck(hipMalloc(d_rowind, int(nnz,c_size_t) * 4))
+  call hipCheck(hipMalloc(d_coocol, int(nnz,c_size_t) * 4))
   call hipCheck(hipMalloc(d_val,    int(nnz,c_size_t) * 8))
   call hipCheck(hipMalloc(d_x,      int(N,c_size_t)   * 8))
   call hipCheck(hipMalloc(d_idx,    int(3,c_size_t)   * 4))
@@ -89,6 +93,7 @@ program hipsparse_descr_get
   call hipCheck(hipMemcpy(d_rowptr, c_loc(h_rowptr(1)), int(M+1,c_size_t) * 4, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_colind, c_loc(h_colind(1)), int(nnz,c_size_t) * 4, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_rowind, c_loc(h_rowind(1)), int(nnz,c_size_t) * 4, hipMemcpyHostToDevice))
+  call hipCheck(hipMemcpy(d_coocol, c_loc(h_coocol(1)), int(nnz,c_size_t) * 4, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_val,    c_loc(h_val(1)),    int(nnz,c_size_t) * 8, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_x,      c_loc(h_x(1)),      int(N,c_size_t)   * 8, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_idx,    c_loc(h_idx(1)),    int(3,c_size_t)   * 4, hipMemcpyHostToDevice))
@@ -149,7 +154,7 @@ program hipsparse_descr_get
 
   !!!!!!!!!!!!!! Part B: COO, 1-based !!!!!!!!!!!!!!
   call hipsparseCheck(hipsparseCreateCoo(coo, int(M,c_int64_t), int(N,c_int64_t), int(nnz,c_int64_t), &
-       d_rowind, d_colind, d_val, &
+       d_rowind, d_coocol, d_val, &
        HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_BASE_ONE, HIP_R_64F))
 
   fmt = -1
@@ -173,7 +178,7 @@ program hipsparse_descr_get
                HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_BASE_ONE, HIP_R_64F
     STOP 1
   end if
-  if (.not. (c_associated(p_rowptr, d_rowind) .and. c_associated(p_colind, d_colind) &
+  if (.not. (c_associated(p_rowptr, d_rowind) .and. c_associated(p_colind, d_coocol) &
              .and. c_associated(p_val, d_val))) then
     write(*,*) "FAILED! hipsparseCooGet did not return the device pointers it was given"
     STOP 1
@@ -222,6 +227,7 @@ program hipsparse_descr_get
 
   call hipCheck(hipFree(d_rowptr)); call hipCheck(hipFree(d_colind))
   call hipCheck(hipFree(d_rowind)); call hipCheck(hipFree(d_val))
+  call hipCheck(hipFree(d_coocol))
   call hipCheck(hipFree(d_x)); call hipCheck(hipFree(d_idx)); call hipCheck(hipFree(d_sv))
 
   write(*,"(a,i0,a,i0,a,i0,a)") " PASSED! CSR/COO/DnVec/SpVec descriptors round-trip (recovered ", &

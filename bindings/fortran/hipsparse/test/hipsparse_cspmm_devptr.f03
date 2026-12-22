@@ -29,7 +29,7 @@
 !
 ! Generic API: build a CSR descriptor for the sparse A and dense-matrix
 ! descriptors for B and C, query the workspace with SpMM_bufferSize, then run
-! SpMM. Result is checked against a dense host reference (matmul(A_dense, B)).
+! SpMM. Result is checked against a dense host reference (alpha*matmul(A_dense, B) + beta*C).
 ! Dense matrices are column-major (HIPSPARSE_ORDER_COL).
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host data
@@ -50,9 +50,10 @@ program hipsparse_cspmm_devptr
     (1.0,1.0), (2.0,0.0), (3.0,1.0), (4.0,0.0), (5.0,1.0)/)
   complex(c_float_complex), target :: h_B(3,2) = reshape((/ &
     (1.0,0.0), (2.0,1.0), (3.0,0.0), (4.0,1.0), (5.0,0.0), (6.0,1.0)/), (/3,2/))
-  complex(c_float_complex), target :: h_C(3,2)
+  complex(c_float_complex), target :: h_C(3,2) = reshape((/(1.0,1.0), (0.0,-1.0), (2.0,0.0), &
+       (-1.0,2.0), (3.0,0.0), (0.0,1.0)/), (/3,2/))   ! initial C
   complex(c_float_complex) :: h_Adense(3,3), h_expected(3,2)
-  complex(c_float_complex), target :: alpha = (1.0,0.0), beta = (0.0,0.0)
+  complex(c_float_complex), target :: alpha = (2.0,1.0), beta = (3.0,-1.0)
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -72,7 +73,9 @@ program hipsparse_cspmm_devptr
   h_Adense(1,1) = (1.0,1.0); h_Adense(1,3) = (2.0,0.0)
   h_Adense(2,2) = (3.0,1.0)
   h_Adense(3,1) = (4.0,0.0); h_Adense(3,3) = (5.0,1.0)
-  h_expected = matmul(h_Adense, h_B)
+  ! alpha and beta are neither 1 nor 0 and C starts nonzero, so a scalar that is
+  ! dropped, swapped or read from the wrong address changes the result.
+  h_expected = alpha * matmul(h_Adense, h_B) + beta * h_C
 
   call hipCheck(hipMalloc(d_csr_row_ptr, int(M+1,c_size_t)    * 4))
   call hipCheck(hipMalloc(d_csr_col_ind, int(nnz,c_size_t)    * 4))
@@ -83,6 +86,7 @@ program hipsparse_cspmm_devptr
   call hipCheck(hipMemcpy(d_csr_col_ind, c_loc(h_csr_col_ind(1)), int(nnz,c_size_t)    * 4, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_csr_val,     c_loc(h_csr_val(1)),     int(nnz,c_size_t)    * 8, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_B,           c_loc(h_B(1,1)),         int(K*Ncol,c_size_t) * 8, hipMemcpyHostToDevice))
+  call hipCheck(hipMemcpy(d_C,           c_loc(h_C(1,1)),         int(M*Ncol,c_size_t) * 8, hipMemcpyHostToDevice))
 
   call hipsparseCheck(hipsparseCreate(handle))
 
@@ -116,7 +120,7 @@ program hipsparse_cspmm_devptr
   do j = 1, Ncol
     do i = 1, M
       error = abs(h_C(i,j) - h_expected(i,j)) / max(abs(h_expected(i,j)), 1.0_c_float)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! C(", i, j, ") = ", h_C(i,j), " expected ", h_expected(i,j); call exit(1)
       end if
     end do

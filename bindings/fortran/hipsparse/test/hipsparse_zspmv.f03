@@ -50,7 +50,7 @@ program hipsparse_zspmv
   complex(c_double_complex), target :: h_x(3) = (/(1.0d0,0.0d0), (2.0d0,1.0d0), (3.0d0,0.0d0)/)
   complex(c_double_complex), target :: h_y(3)
   complex(c_double_complex) :: h_dense(3,3), h_expected(3)
-  complex(c_double_complex), target :: alpha = (1.0d0,0.0d0), beta = (0.0d0,0.0d0)
+  complex(c_double_complex), allocatable, target :: alpha, beta
 
   type(c_ptr) :: d_csr_row_ptr, d_csr_col_ind, d_csr_val, d_x, d_y
   type(c_ptr) :: handle, matA, vecX, vecY, d_buffer
@@ -58,6 +58,11 @@ program hipsparse_zspmv
 
   real(c_double) :: error
   real(c_double), parameter :: error_max = 1.0d-11
+  ! On the heap, so 16-byte aligned: the CUDA backend accesses a
+  ! cuDoubleComplex scalar with an aligned load or store.
+  allocate(alpha, beta)
+  alpha = (1.0d0,0.0d0)
+  beta = (0.0d0,0.0d0)
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_zspmv' (Fortran 2003 interfaces) - "
 
@@ -97,7 +102,7 @@ program hipsparse_zspmv
 
   do i = 1, M
     error = abs(h_y(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0_c_double)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! y(", i, ") = ", h_y(i), " expected ", h_expected(i); call exit(1)
     end if
   end do

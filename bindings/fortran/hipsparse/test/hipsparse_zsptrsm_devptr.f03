@@ -59,7 +59,7 @@ program hipsparse_zsptrsm_devptr
   complex(c_double_complex), target :: h_C(3,2)          ! recovered solution
   complex(c_double_complex) :: L_dense(3,3)
 
-  complex(c_double_complex), target :: alpha = (1.0d0,0.0d0)
+  complex(c_double_complex), allocatable, target :: alpha
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -76,6 +76,11 @@ program hipsparse_zsptrsm_devptr
 
   real(c_double) :: error
   real(c_double), parameter :: error_max = 100 * epsilon(error_max)
+  ! On the heap, so 16-byte aligned: the CUDA backend accesses a
+  ! cuDoubleComplex scalar with an aligned load or store.
+  allocate(alpha)
+  ! alpha /= 1, so the solution is alpha times the known one: a dropped scalar is caught.
+  alpha = (2.0d0,1.0d0)
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_zsptrsm_devptr' (Fortran 2003 interfaces) - "
 
@@ -134,8 +139,8 @@ program hipsparse_zsptrsm_devptr
   ! Verify C == Y
   do j = 1,nrhs
     do i = 1,M
-      error = abs(h_C(i,j) - h_Y(i,j)) / max(abs(h_Y(i,j)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      error = abs(h_C(i,j) - alpha*h_Y(i,j)) / max(abs(alpha*h_Y(i,j)), 1.0_c_double)
+      if(error .gt. error_max) then
           write(*,*) "FAILED! Error bigger than max! Error = ", error, " C(", i, ",", j, ") = ", h_C(i,j)
           call exit(1)
       end if

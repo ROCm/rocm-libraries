@@ -38,12 +38,12 @@
 ! sentinel, so a getter that silently writes nothing is detected instead of
 ! being hidden by a value left over from the preceding step.
 !
-! No device memory is involved.
+! No device memory is involved, so the f2003 and f2008 variants only differ in
+! the banner text.
 !!!!!!!!!!!!!!
 !
 program hipsparse_pointer_mode
   use iso_c_binding
-  use hip
   use hipsparse
 
   implicit none

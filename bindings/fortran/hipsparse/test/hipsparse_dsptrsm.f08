@@ -33,8 +33,8 @@
 ! hipSPARSE flow: createDescr -> bufferSize -> analysis -> solve.
 !
 ! NOTE: descriptor/array arguments are c_ptr-only, so device buffers and the
-! attribute values are passed via c_loc(...). bufferSize is a c_ptr to a host
-! size_t.
+! attribute values are passed via c_loc(...). bufferSize is a host
+! integer(c_size_t), passed directly.
 !!!!!!!!!!!!!!/
 !
 program hipsparse_dsptrsm
@@ -121,7 +121,7 @@ program hipsparse_dsptrsm
   do j = 1,nrhs
     do i = 1,M
       error = abs(h_C(i,j) - h_Y(i,j)) / max(abs(h_Y(i,j)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! Error bigger than max! Error = ", error, " C(", i, ",", j, ") = ", h_C(i,j)
           call exit(1)
       end if

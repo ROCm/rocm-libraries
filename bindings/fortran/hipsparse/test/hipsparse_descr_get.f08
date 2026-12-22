@@ -62,12 +62,13 @@ program hipsparse_descr_get
   integer(c_int) :: h_rowptr(4) = (/0, 2, 3, 5/)          ! CSR, 0-based
   integer(c_int) :: h_colind(5) = (/0, 2, 1, 0, 3/)
   integer(c_int) :: h_rowind(5) = (/1, 1, 2, 3, 3/)       ! COO, 1-based
+  integer(c_int) :: h_coocol(5) = (/1, 3, 2, 1, 4/)       ! COO, 1-based
   real(c_double) :: h_val(5)    = (/1, 2, 3, 4, 5/)
   real(c_double) :: h_x(4)      = (/1, 2, 3, 4/)          ! dense vector
   integer(c_int) :: h_idx(3)    = (/0, 2, 3/)             ! sparse vector
   real(c_double) :: h_sv(3)     = (/7, 8, 9/)
 
-  integer(c_int), pointer :: d_rowptr(:), d_colind(:), d_rowind(:), d_idx(:)
+  integer(c_int), pointer :: d_rowptr(:), d_colind(:), d_rowind(:), d_coocol(:), d_idx(:)
   real(c_double), pointer :: d_val(:), d_x(:), d_sv(:)
   type(c_ptr) :: csr, coo, dnv, spv
   type(c_ptr) :: p_rowptr, p_colind, p_val, p_x, p_idx, p_sv
@@ -85,6 +86,7 @@ program hipsparse_descr_get
   call hipCheck(hipMalloc(d_rowptr, source=h_rowptr))
   call hipCheck(hipMalloc(d_colind, source=h_colind))
   call hipCheck(hipMalloc(d_rowind, source=h_rowind))
+  call hipCheck(hipMalloc(d_coocol, source=h_coocol))
   call hipCheck(hipMalloc(d_val,    source=h_val))
   call hipCheck(hipMalloc(d_x,      source=h_x))
   call hipCheck(hipMalloc(d_idx,    source=h_idx))
@@ -145,7 +147,7 @@ program hipsparse_descr_get
 
   !!!!!!!!!!!!!! Part B: COO, 1-based !!!!!!!!!!!!!!
   call hipsparseCheck(hipsparseCreateCoo(coo, int(M,c_int64_t), int(N,c_int64_t), int(nnz,c_int64_t), &
-       c_loc(d_rowind), c_loc(d_colind), c_loc(d_val), &
+       c_loc(d_rowind), c_loc(d_coocol), c_loc(d_val), &
        HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_BASE_ONE, HIP_R_64F))
 
   fmt = -1
@@ -169,7 +171,7 @@ program hipsparse_descr_get
                HIPSPARSE_INDEX_32I, HIPSPARSE_INDEX_BASE_ONE, HIP_R_64F
     STOP 1
   end if
-  if (.not. (c_associated(p_rowptr, c_loc(d_rowind)) .and. c_associated(p_colind, c_loc(d_colind)) &
+  if (.not. (c_associated(p_rowptr, c_loc(d_rowind)) .and. c_associated(p_colind, c_loc(d_coocol)) &
              .and. c_associated(p_val, c_loc(d_val)))) then
     write(*,*) "FAILED! hipsparseCooGet did not return the device pointers it was given"
     STOP 1
@@ -218,6 +220,7 @@ program hipsparse_descr_get
 
   call hipCheck(hipFree(d_rowptr)); call hipCheck(hipFree(d_colind))
   call hipCheck(hipFree(d_rowind)); call hipCheck(hipFree(d_val))
+  call hipCheck(hipFree(d_coocol))
   call hipCheck(hipFree(d_x)); call hipCheck(hipFree(d_idx)); call hipCheck(hipFree(d_sv))
 
   write(*,"(a,i0,a,i0,a,i0,a)") " PASSED! CSR/COO/DnVec/SpVec descriptors round-trip (recovered ", &

@@ -45,19 +45,19 @@ program hipsparse_zsddmm
   integer(c_int), parameter :: M = 3, N = 2, K = 3, nnz = 4
 
   complex(c_double_complex), target :: h_A(3,3) = reshape((/ &
-       (1.,0.),(4.,0.),(7.,0.), &
-       (2.,0.),(5.,0.),(8.,0.), &
-       (3.,0.),(6.,0.),(10.,0.) /), (/3,3/))
+       (1.,1.),(4.,0.),(7.,-1.), &
+       (2.,0.),(5.,2.),(8.,0.), &
+       (3.,-1.),(6.,0.),(10.,1.) /), (/3,3/))
   complex(c_double_complex), target :: h_B(3,2) = reshape((/ &
-       (1.,0.),(3.,0.),(5.,0.), &
-       (2.,0.),(4.,0.),(6.,0.) /), (/3,2/))
+       (1.,0.),(3.,1.),(5.,0.), &
+       (2.,-1.),(4.,0.),(6.,2.) /), (/3,2/))
 
   integer(c_int), target :: h_csr_row_ptr(4) = (/0, 1, 2, 4/)
   integer(c_int), target :: h_csr_col_ind(4) = (/0, 1, 0, 1/)
   complex(c_double_complex), target :: h_csr_val(4)     = (/(0.0,0.0), (0.0,0.0), (0.0,0.0), (0.0,0.0)/)
 
   complex(c_double_complex) :: h_AB(3,2), h_expected(4)
-  complex(c_double_complex), target :: alpha = (1.0d0,0.0d0), beta = (0.0d0,0.0d0)
+  complex(c_double_complex), allocatable, target :: alpha, beta
 
   integer(c_size_t) :: size_rp = 4, size_ci = 4, size_v = 4
   integer(c_size_t) :: size_A = 9, size_B = 6
@@ -68,6 +68,11 @@ program hipsparse_zsddmm
 
   real(c_double) :: error
   real(c_double), parameter :: error_max = 10 * epsilon(error_max)
+  ! On the heap, so 16-byte aligned: the CUDA backend accesses a
+  ! cuDoubleComplex scalar with an aligned load or store.
+  allocate(alpha, beta)
+  alpha = (1.0d0,0.0d0)
+  beta = (0.0d0,0.0d0)
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_zsddmm' (Fortran 2003 interfaces) - "
 
@@ -114,7 +119,7 @@ program hipsparse_zsddmm
 
   do i = 1, nnz
     error = abs(h_csr_val(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0_c_double)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! val(", i, ") = ", h_csr_val(i), " expected ", h_expected(i); call exit(1)
     end if
   end do

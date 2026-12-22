@@ -45,19 +45,19 @@ program hipsparse_csddmm_devptr
   integer(c_int), parameter :: M = 3, N = 2, K = 3, nnz = 4
 
   complex(c_float_complex), target :: h_A(3,3) = reshape((/ &
-       (1.,0.),(4.,0.),(7.,0.), &
-       (2.,0.),(5.,0.),(8.,0.), &
-       (3.,0.),(6.,0.),(10.,0.) /), (/3,3/))
+       (1.,1.),(4.,0.),(7.,-1.), &
+       (2.,0.),(5.,2.),(8.,0.), &
+       (3.,-1.),(6.,0.),(10.,1.) /), (/3,3/))
   complex(c_float_complex), target :: h_B(3,2) = reshape((/ &
-       (1.,0.),(3.,0.),(5.,0.), &
-       (2.,0.),(4.,0.),(6.,0.) /), (/3,2/))
+       (1.,0.),(3.,1.),(5.,0.), &
+       (2.,-1.),(4.,0.),(6.,2.) /), (/3,2/))
 
   integer(c_int), target :: h_csr_row_ptr(4) = (/0, 1, 2, 4/)
   integer(c_int), target :: h_csr_col_ind(4) = (/0, 1, 0, 1/)
-  complex(c_float_complex), target :: h_csr_val(4)     = (/(0.0,0.0), (0.0,0.0), (0.0,0.0), (0.0,0.0)/)
+  complex(c_float_complex), target :: h_csr_val(4)     = (/(1.,1.), (-2.,0.), (0.,3.), (1.,-1.)/)   ! initial C
 
   complex(c_float_complex) :: h_AB(3,2), h_expected(4)
-  complex(c_float_complex), target :: alpha = (1.0,0.0), beta = (0.0,0.0)
+  complex(c_float_complex), target :: alpha = (2.0,1.0), beta = (3.0,-1.0)
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -81,6 +81,9 @@ program hipsparse_csddmm_devptr
   h_expected(2) = h_AB(2,2)
   h_expected(3) = h_AB(3,1)
   h_expected(4) = h_AB(3,2)
+  ! alpha and beta are neither 1 nor 0 and C starts nonzero, so a scalar that is
+  ! dropped, swapped or read from the wrong address changes the result.
+  h_expected = alpha * h_expected + beta * h_csr_val
 
   call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
   call hipCheck(hipMalloc(d_csr_col_ind, size_ci * 4))
@@ -126,7 +129,7 @@ program hipsparse_csddmm_devptr
 
   do i = 1, nnz
     error = abs(h_csr_val(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! val(", i, ") = ", h_csr_val(i), " expected ", h_expected(i); call exit(1)
     end if
   end do

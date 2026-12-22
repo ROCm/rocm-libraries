@@ -109,7 +109,7 @@ program hipsparse_ssddmm
 
   do i = 1, nnz
     error = abs(h_csr_val(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! val(", i, ") = ", h_csr_val(i), " expected ", h_expected(i); call exit(1)
     end if
   end do

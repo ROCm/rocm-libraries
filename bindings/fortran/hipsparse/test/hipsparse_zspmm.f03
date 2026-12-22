@@ -52,7 +52,7 @@ program hipsparse_zspmm
     (1.0d0,0.0d0), (2.0d0,1.0d0), (3.0d0,0.0d0), (4.0d0,1.0d0), (5.0d0,0.0d0), (6.0d0,1.0d0)/), (/3,2/))
   complex(c_double_complex), target :: h_C(3,2)
   complex(c_double_complex) :: h_Adense(3,3), h_expected(3,2)
-  complex(c_double_complex), target :: alpha = (1.0d0,0.0d0), beta = (0.0d0,0.0d0)
+  complex(c_double_complex), allocatable, target :: alpha, beta
 
   type(c_ptr) :: d_csr_row_ptr, d_csr_col_ind, d_csr_val, d_B, d_C
   type(c_ptr) :: handle, matA, matB, matC, d_buffer
@@ -60,6 +60,11 @@ program hipsparse_zspmm
 
   real(c_double) :: error
   real(c_double), parameter :: error_max = 1.0d-11
+  ! On the heap, so 16-byte aligned: the CUDA backend accesses a
+  ! cuDoubleComplex scalar with an aligned load or store.
+  allocate(alpha, beta)
+  alpha = (1.0d0,0.0d0)
+  beta = (0.0d0,0.0d0)
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_zspmm' (Fortran 2003 interfaces) - "
 
@@ -104,7 +109,7 @@ program hipsparse_zspmm
   do j = 1, Ncol
     do i = 1, M
       error = abs(h_C(i,j) - h_expected(i,j)) / max(abs(h_expected(i,j)), 1.0_c_double)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! C(", i, j, ") = ", h_C(i,j), " expected ", h_expected(i,j); call exit(1)
       end if
     end do

@@ -52,7 +52,8 @@ program hipsparse_ccsrsv2_devptr
   complex(c_float_complex), target :: hF(3)
   complex(c_float_complex), target :: hX(3)
   complex(c_float_complex) :: hExp(3) = (/(1.0,1.0), (2.0,-1.0), (3.0,0.0)/)
-  complex(c_float_complex), target :: alpha = (1.0,0.0)
+  ! alpha /= 1, so the solution is alpha times the known one: a dropped scalar is caught.
+  complex(c_float_complex), target :: alpha = (2.0,1.0)
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -104,8 +105,8 @@ program hipsparse_ccsrsv2_devptr
   call hipCheck(hipMemcpy(c_loc(hX(1)), dX, int(m,c_size_t) * 8, hipMemcpyDeviceToHost))
 
   do i = 1, m
-     if (.not. (abs(hX(i) - hExp(i)) <= 1.0e-4)) then
-        write(*,*) "FAILED! x(", i, ") = ", hX(i), " expected ", hExp(i); call exit(1)
+     if (abs(hX(i) - alpha*hExp(i)) > 1.0e-4) then
+        write(*,*) "FAILED! x(", i, ") = ", hX(i), " expected ", alpha*hExp(i); call exit(1)
      end if
   end do
   call hipsparseCheck(hipsparseDestroyCsrsv2Info(info))

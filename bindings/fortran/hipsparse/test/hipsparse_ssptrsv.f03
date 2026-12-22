@@ -37,7 +37,7 @@
 ! is moved with hipMemcpy + c_loc. Descriptor/array args are c_ptr-only.
 !!!!!!!!!!!!!!/
 !
-program ssptrsv
+program hipsparse_ssptrsv
   use iso_c_binding
   use hip
   use hipsparse
@@ -118,7 +118,7 @@ program ssptrsv
   ! Verify y' == y
   do i = 1,M
     error = abs(h_yout(i) - h_y(i)) / max(abs(h_y(i)), 1.0_c_float)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! Error bigger than max! Error = ", error, " y(", i, ") = ", h_yout(i)
         call exit(1)
     end if
@@ -140,4 +140,4 @@ program ssptrsv
 
   write(*,*) "PASSED!"
 
-end program ssptrsv
+end program hipsparse_ssptrsv

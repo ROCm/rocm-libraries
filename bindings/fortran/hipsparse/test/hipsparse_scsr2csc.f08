@@ -28,7 +28,7 @@
 ! see: https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/
 !
 ! Converting A from CSR to CSC is the CSR of A**T. We check the resulting
-! csc_col_ptr / csc_row_ind / csc_val against the known transpose. The hipSPARSE
+! csc_col_ptr / csc_row_ind / csc_val against the transpose built on the host. The hipSPARSE
 ! legacy csr2csc needs no external workspace.
 !!!!!!!!!!!!!!
 !
@@ -37,23 +37,46 @@ program hipsparse_scsr2csc
   use hip
   use hipsparse
   implicit none
-  integer :: i
-  ! 3x3 CSR (0-based): row0:(0,0)=1,(0,2)=2  row1:(1,1)=3  row2:(2,0)=4,(2,2)=5
-  integer(c_int), parameter :: M = 3, N = 3, nnz = 5
-  integer(c_int) :: h_csr_row_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int) :: h_csr_col_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_float)  :: h_csr_val(5)     = (/1, 2, 3, 4, 5/)
-  integer(c_int) :: h_exp_col_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int) :: h_exp_row_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_float)  :: h_exp_val(5)     = (/1, 4, 3, 2, 5/)
-  integer(c_int) :: h_csc_col_ptr(4), h_csc_row_ind(5)
-  real(c_float)  :: h_csc_val(5)
+  integer :: i, j, k, q
+  ! 3x4 sparse matrix in CSR (0-based), non-square and structurally non-symmetric, so
+  ! a routine passing row_ptr/col_ind through as col_ptr/row_ind would be caught:
+  !   A = [[a1,0,a2,0],[0,a3,0,a4],[a5,0,0,a6]]
+  integer(c_int), parameter :: M = 3, N = 4, nnz = 6
+
+  integer(c_int) :: h_csr_row_ptr(M+1) = (/0, 2, 4, 6/)
+  integer(c_int) :: h_csr_col_ind(nnz) = (/0, 2, 1, 3, 0, 3/)
+  real(c_float) :: h_csr_val(nnz) = (/1, 2, 3, 4, 5, 6/)
+
+  ! Expected CSC (= CSR of the transpose), built below
+  integer(c_int) :: h_exp_col_ptr(N+1), h_exp_row_ind(nnz)
+  real(c_float) :: h_exp_val(nnz)
+
+  integer(c_int) :: h_csc_col_ptr(N+1)
+  integer(c_int) :: h_csc_row_ind(nnz)
+  real(c_float) :: h_csc_val(nnz)
+
   integer(c_int), pointer :: d_csr_row_ptr(:), d_csr_col_ind(:), d_csc_col_ptr(:), d_csc_row_ind(:)
   real(c_float),  pointer :: d_csr_val(:), d_csc_val(:)
   type(c_ptr) :: handle = c_null_ptr
   real(c_float) :: error
   real(c_float), parameter :: error_max = 10 * epsilon(error_max)
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_scsr2csc' (Fortran 2008 interfaces) - "
+  ! Expected CSC: walk the columns in order and collect their entries by row
+  k = 0
+  h_exp_col_ptr(1) = 0
+  do j = 0, N-1
+    do i = 1, M
+      do q = h_csr_row_ptr(i) + 1, h_csr_row_ptr(i+1)
+        if (h_csr_col_ind(q) == j) then
+          k = k + 1
+          h_exp_row_ind(k) = i - 1
+          h_exp_val(k) = h_csr_val(q)
+        end if
+      end do
+    end do
+    h_exp_col_ptr(j+2) = k
+  end do
+
   call hipCheck(hipMalloc(d_csr_row_ptr, source=h_csr_row_ptr))
   call hipCheck(hipMalloc(d_csr_col_ind, source=h_csr_col_ind))
   call hipCheck(hipMalloc(d_csr_val,     source=h_csr_val))
@@ -79,7 +102,7 @@ program hipsparse_scsr2csc
         write(*,*) "FAILED! csc_row_ind(", i, ") = ", h_csc_row_ind(i); call exit(1)
     end if
     error = abs(h_csc_val(i) - h_exp_val(i))
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! csc_val(", i, ") = ", h_csc_val(i); call exit(1)
     end if
   end do

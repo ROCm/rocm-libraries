@@ -48,7 +48,7 @@ program hipsparse_version
   use hipsparse
   implicit none
 
-  integer, parameter :: revlen = 128
+  integer, parameter :: revlen = 256   ! hipsparseGetGitRevision needs >= 256 bytes
 
   type(c_ptr) :: handle = c_null_ptr
   integer(c_int) :: version

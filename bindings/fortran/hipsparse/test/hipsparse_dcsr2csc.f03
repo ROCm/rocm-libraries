@@ -29,38 +29,39 @@
 ! see: https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/
 !
 ! Converting A from CSR to CSC is equivalent to producing the CSR of A**T.
-! We check the resulting csc_col_ptr / csc_row_ind / csc_val against the known
-! transpose.
+! We check the resulting csc_col_ptr / csc_row_ind / csc_val against the
+! transpose, built on the host from the CSR arrays.
 !
 ! f2003 style: device buffers are type(c_ptr) allocated by byte count; host data
-! is moved with hipMemcpy + c_loc. csr2csc args are c_ptr-only.
+! is moved with hipMemcpy + c_loc.
 !!!!!!!!!!!!!!/
 !
-program dcsr2csc
+program hipsparse_dcsr2csc
   use iso_c_binding
   use hip
   use hipsparse
 
   implicit none
-  integer :: i
+  integer :: i, j, k, q
 
-  ! 3x3 sparse matrix in CSR (0-based):  A = [[1,0,2],[0,3,0],[4,0,5]]
-  integer(c_int), parameter :: M = 3, N = 3, nnz = 5
+  ! 3x4 sparse matrix in CSR (0-based), non-square and structurally non-symmetric, so
+  ! a routine passing row_ptr/col_ind through as col_ptr/row_ind would be caught:
+  !   A = [[a1,0,a2,0],[0,a3,0,a4],[a5,0,0,a6]]
+  integer(c_int), parameter :: M = 3, N = 4, nnz = 6
 
-  integer(c_int), target :: h_csr_row_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int), target :: h_csr_col_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_double), target :: h_csr_val(5)     = (/1, 2, 3, 4, 5/)
+  integer(c_int), target :: h_csr_row_ptr(M+1) = (/0, 2, 4, 6/)
+  integer(c_int), target :: h_csr_col_ind(nnz) = (/0, 2, 1, 3, 0, 3/)
+  real(c_double), target :: h_csr_val(nnz) = (/1, 2, 3, 4, 5, 6/)
 
-  ! Expected CSC (= CSR of the transpose)
-  integer(c_int) :: h_exp_col_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int) :: h_exp_row_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_double) :: h_exp_val(5)     = (/1, 4, 3, 2, 5/)
+  ! Expected CSC (= CSR of the transpose), built below
+  integer(c_int) :: h_exp_col_ptr(N+1), h_exp_row_ind(nnz)
+  real(c_double) :: h_exp_val(nnz)
 
-  integer(c_int), target :: h_csc_col_ptr(4)
-  integer(c_int), target :: h_csc_row_ind(5)
-  real(c_double), target :: h_csc_val(5)
+  integer(c_int), target :: h_csc_col_ptr(N+1)
+  integer(c_int), target :: h_csc_row_ind(nnz)
+  real(c_double), target :: h_csc_val(nnz)
 
-  integer(c_size_t) :: size_rp = 4, size_nz = 5
+  integer(c_size_t) :: size_rp = M+1, size_cp = N+1, size_nz = nnz
 
   type(c_ptr) :: handle = c_null_ptr
   type(c_ptr) :: d_csr_row_ptr, d_csr_col_ind, d_csr_val
@@ -71,11 +72,27 @@ program dcsr2csc
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_dcsr2csc' (Fortran 2003 interfaces) - "
 
+  ! Expected CSC: walk the columns in order and collect their entries by row
+  k = 0
+  h_exp_col_ptr(1) = 0
+  do j = 0, N-1
+    do i = 1, M
+      do q = h_csr_row_ptr(i) + 1, h_csr_row_ptr(i+1)
+        if (h_csr_col_ind(q) == j) then
+          k = k + 1
+          h_exp_row_ind(k) = i - 1
+          h_exp_val(k) = h_csr_val(q)
+        end if
+      end do
+    end do
+    h_exp_col_ptr(j+2) = k
+  end do
+
   ! Allocate device memory and copy the CSR matrix to device
   call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
   call hipCheck(hipMalloc(d_csr_col_ind, size_nz * 4))
   call hipCheck(hipMalloc(d_csr_val,     size_nz * 8))
-  call hipCheck(hipMalloc(d_csc_col_ptr, size_rp * 4))
+  call hipCheck(hipMalloc(d_csc_col_ptr, size_cp * 4))
   call hipCheck(hipMalloc(d_csc_row_ind, size_nz * 4))
   call hipCheck(hipMalloc(d_csc_val,     size_nz * 8))
   call hipCheck(hipMemcpy(d_csr_row_ptr, c_loc(h_csr_row_ptr(1)), size_rp * 4, hipMemcpyHostToDevice))
@@ -91,7 +108,7 @@ program dcsr2csc
   call hipCheck(hipDeviceSynchronize())
 
   ! Copy the result back to host
-  call hipCheck(hipMemcpy(c_loc(h_csc_col_ptr(1)), d_csc_col_ptr, size_rp * 4, hipMemcpyDeviceToHost))
+  call hipCheck(hipMemcpy(c_loc(h_csc_col_ptr(1)), d_csc_col_ptr, size_cp * 4, hipMemcpyDeviceToHost))
   call hipCheck(hipMemcpy(c_loc(h_csc_row_ind(1)), d_csc_row_ind, size_nz * 4, hipMemcpyDeviceToHost))
   call hipCheck(hipMemcpy(c_loc(h_csc_val(1)),     d_csc_val,     size_nz * 8, hipMemcpyDeviceToHost))
 
@@ -108,7 +125,7 @@ program dcsr2csc
         call exit(1)
     end if
     error = abs(h_csc_val(i) - h_exp_val(i))
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! csc_val(", i, ") = ", h_csc_val(i), " expected ", h_exp_val(i)
         call exit(1)
     end if
@@ -126,4 +143,4 @@ program dcsr2csc
 
   write(*,*) "PASSED!"
 
-end program dcsr2csc
+end program hipsparse_dcsr2csc

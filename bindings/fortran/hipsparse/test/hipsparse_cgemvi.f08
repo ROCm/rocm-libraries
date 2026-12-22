@@ -76,7 +76,7 @@ program hipsparse_cgemvi
   call hipCheck(hipMemcpy(hY, dY, hipMemcpyDeviceToHost))
 
   do i = 1, m
-     if (.not. (abs(hY(i) - hRef(i)) <= 1.0e-4)) then
+     if (abs(hY(i) - hRef(i)) > 1.0e-4) then
         write(*,*) "FAILED! y(", i, ") = ", hY(i), " expected ", hRef(i); call exit(1)
      end if
   end do

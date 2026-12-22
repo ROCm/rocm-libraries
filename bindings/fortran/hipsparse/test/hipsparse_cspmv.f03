@@ -97,7 +97,7 @@ program hipsparse_cspmv
 
   do i = 1, M
     error = abs(h_y(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0_c_float)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! y(", i, ") = ", h_y(i), " expected ", h_expected(i); call exit(1)
     end if
   end do

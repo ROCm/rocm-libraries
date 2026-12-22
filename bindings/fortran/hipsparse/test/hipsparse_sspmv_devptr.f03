@@ -53,9 +53,10 @@ program hipsparse_sspmv_devptr
   integer(c_int), target :: h_csr_col_ind(5) = (/0, 2, 1, 0, 2/)
   real(c_float), target :: h_csr_val(5)     = (/1, 2, 3, 4, 5/)
   real(c_float), target :: h_x(3) = (/1, 2, 3/)
-  real(c_float), target :: h_y(3)
-  real(c_float) :: h_expected(3) = (/7, 6, 19/)   ! A*x
-  real(c_float), target :: alpha = 1.0_c_float, beta = 0.0_c_float
+  real(c_float), target :: h_y(3) = (/1, 2, -1/)   ! initial y, scaled by beta
+  real(c_float) :: h_ax(3) = (/7, 6, 19/)   ! A*x
+  real(c_float) :: h_expected(3)
+  real(c_float), target :: alpha = 2.0_c_float, beta = 3.0_c_float
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -71,6 +72,10 @@ program hipsparse_sspmv_devptr
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_sspmv_devptr' (Fortran 2003 interfaces) - "
 
+  ! alpha and beta are neither 1 nor 0 and y starts nonzero, so a scalar that is
+  ! dropped, swapped or read from the wrong address changes the result.
+  h_expected = alpha * h_ax + beta * h_y
+
   call hipCheck(hipMalloc(d_csr_row_ptr, int(M+1,c_size_t) * 4))
   call hipCheck(hipMalloc(d_csr_col_ind, int(nnz,c_size_t) * 4))
   call hipCheck(hipMalloc(d_csr_val,     int(nnz,c_size_t) * 4))
@@ -80,6 +85,7 @@ program hipsparse_sspmv_devptr
   call hipCheck(hipMemcpy(d_csr_col_ind, c_loc(h_csr_col_ind(1)), int(nnz,c_size_t) * 4, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_csr_val,     c_loc(h_csr_val(1)),     int(nnz,c_size_t) * 4, hipMemcpyHostToDevice))
   call hipCheck(hipMemcpy(d_x,           c_loc(h_x(1)),           int(N,c_size_t)   * 4, hipMemcpyHostToDevice))
+  call hipCheck(hipMemcpy(d_y,           c_loc(h_y(1)),           int(M,c_size_t)   * 4, hipMemcpyHostToDevice))
 
   call hipsparseCheck(hipsparseCreate(handle))
 
@@ -109,7 +115,7 @@ program hipsparse_sspmv_devptr
 
   do i = 1, M
     error = abs(h_y(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0_c_float)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! y(", i, ") = ", h_y(i), " expected ", h_expected(i); call exit(1)
     end if
   end do

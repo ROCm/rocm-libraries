@@ -49,10 +49,10 @@ program hipsparse_ssddmm_devptr
 
   integer(c_int), target :: h_csr_row_ptr(4) = (/0, 1, 2, 4/)
   integer(c_int), target :: h_csr_col_ind(4) = (/0, 1, 0, 1/)
-  real(c_float), target :: h_csr_val(4)     = (/0, 0, 0, 0/)
+  real(c_float), target :: h_csr_val(4)     = (/1, -2, 3, 1/)   ! initial C
 
   real(c_float) :: h_AB(3,2), h_expected(4)
-  real(c_float), target :: alpha = 1.0_c_float, beta = 0.0_c_float
+  real(c_float), target :: alpha = 2.0_c_float, beta = 3.0_c_float
 
   ! Device-resident copies of the dual-mode scalars; the library reads them
   ! from device memory because the handle is in device pointer mode.
@@ -76,6 +76,9 @@ program hipsparse_ssddmm_devptr
   h_expected(2) = h_AB(2,2)
   h_expected(3) = h_AB(3,1)
   h_expected(4) = h_AB(3,2)
+  ! alpha and beta are neither 1 nor 0 and C starts nonzero, so a scalar that is
+  ! dropped, swapped or read from the wrong address changes the result.
+  h_expected = alpha * h_expected + beta * h_csr_val
 
   call hipCheck(hipMalloc(d_csr_row_ptr, size_rp * 4))
   call hipCheck(hipMalloc(d_csr_col_ind, size_ci * 4))
@@ -121,7 +124,7 @@ program hipsparse_ssddmm_devptr
 
   do i = 1, nnz
     error = abs(h_csr_val(i) - h_expected(i)) / max(abs(h_expected(i)), 1.0)
-    if(.not. (error .le. error_max)) then
+    if(error .gt. error_max) then
         write(*,*) "FAILED! val(", i, ") = ", h_csr_val(i), " expected ", h_expected(i); call exit(1)
     end if
   end do

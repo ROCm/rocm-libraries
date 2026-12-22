@@ -44,7 +44,6 @@
 !
 program hipsparse_pointer_mode
   use iso_c_binding
-  use hip
   use hipsparse
 
   implicit none

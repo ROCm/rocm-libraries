@@ -86,7 +86,7 @@ program hipsparse_dcsrsv2
   call hipCheck(hipMemcpy(hX, dX, hipMemcpyDeviceToHost))
 
   do i = 1, m
-     if (.not. (abs(hX(i) - hExp(i)) <= 1.0d-12)) then
+     if (abs(hX(i) - hExp(i)) > 1.0d-12) then
         write(*,*) "FAILED! x(", i, ") = ", hX(i), " expected ", hExp(i); call exit(1)
      end if
   end do

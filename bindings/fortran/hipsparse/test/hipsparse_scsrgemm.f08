@@ -29,11 +29,11 @@
 ! see: https://rocm.docs.amd.com/projects/hipSPARSE/en/latest/
 !
 ! Two-phase flow with the classic hipSPARSE API: XcsrgemmNnz fills row_ptr_C and
-! the total nnz, then Xcsrgemm computes the values. Here B = A, so C = A*A,
+! the total nnz, then Scsrgemm computes the values. Here B = A, so C = A*A,
 ! checked against the known product.
 !
-! NOTE: the mat-descr/array arguments are c_ptr-only, so device buffers are
-! passed via c_loc(...). nnzTotal is a host int (hipSPARSE default pointer mode).
+! NOTE: device buffers are passed via c_loc(...), which selects the c_ptr
+! form of the generic. nnzTotal is a host int (hipSPARSE default pointer mode).
 !!!!!!!!!!!!!!/
 !
 program hipsparse_scsrgemm
@@ -42,20 +42,23 @@ program hipsparse_scsrgemm
   use hipsparse
 
   implicit none
-  integer :: i
+  integer :: i, j
 
-  ! Sparse A (3x3) in CSR (0-based):  A = [[1,0,2],[0,3,0],[4,0,5]]
-  ! C = A*A = [[9,0,12],[0,9,0],[24,0,33]]
-  integer(c_int), parameter :: M = 3, N = 3, K = 3, nnz_A = 5
+  ! Sparse A (3x3) in CSR (0-based):  A = [[a1,a2,0],[0,0,a3],[a4,0,0]]
+  ! C = A*A = [[a1*a1, a1*a2, a2*a3],[a3*a4, 0, 0],[a4*a1, a4*a2, 0]]  (6 nonzeros)
+  ! A is structurally non-symmetric and C's pattern differs from A's, so a routine
+  ! that passed the structure of A through would be caught.
+  integer(c_int), parameter :: M = 3, N = 3, K = 3, nnz_A = 4
 
-  integer(c_int) :: h_csr_row_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int) :: h_csr_col_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_float) :: h_csr_val(5)     = (/1, 2, 3, 4, 5/)
+  integer(c_int) :: h_csr_row_ptr(4) = (/0, 2, 3, 4/)
+  integer(c_int) :: h_csr_col_ind(4) = (/0, 1, 2, 0/)
+  real(c_float) :: h_csr_val(4) = (/1, 2, 3, 4/)
 
-  ! Expected C
-  integer(c_int) :: h_exp_row_ptr(4) = (/0, 2, 3, 5/)
-  integer(c_int) :: h_exp_col_ind(5) = (/0, 2, 1, 0, 2/)
-  real(c_float) :: h_exp_val(5)     = (/9, 12, 9, 24, 33/)
+  ! Expected C, extracted from the dense product (no entry of C is a sum, so
+  ! its numerical and structural patterns agree)
+  integer(c_int) :: h_exp_row_ptr(4), h_exp_col_ind(M*N), exp_nnz
+  real(c_float) :: h_exp_val(M*N)
+  real(c_float) :: A_dense(3,3), C_dense(3,3)
 
   integer(c_int) :: h_row_ptr_C(4)
   integer(c_int), target :: nnz_C
@@ -72,6 +75,27 @@ program hipsparse_scsrgemm
   real(c_float), parameter :: error_max = 10 * epsilon(error_max)
 
   write(*,"(a)",advance="no") "-- Running test 'hipsparse_scsrgemm' (Fortran 2008 interfaces) - "
+
+  ! Build the expected product densely, then read its CSR arrays off row by row
+  A_dense = 0.0_c_float
+  do i = 1, M
+    do j = h_csr_row_ptr(i) + 1, h_csr_row_ptr(i+1)
+      A_dense(i, h_csr_col_ind(j) + 1) = h_csr_val(j)
+    end do
+  end do
+  C_dense = matmul(A_dense, A_dense)
+  exp_nnz = 0
+  h_exp_row_ptr(1) = 0
+  do i = 1, M
+    do j = 1, N
+      if (C_dense(i,j) /= 0.0_c_float) then
+        exp_nnz = exp_nnz + 1
+        h_exp_col_ind(exp_nnz) = j - 1
+        h_exp_val(exp_nnz) = C_dense(i,j)
+      end if
+    end do
+    h_exp_row_ptr(i+1) = exp_nnz
+  end do
 
   ! Create handle and matrix descriptors
   call hipsparseCheck(hipsparseCreate(handle))
@@ -91,6 +115,12 @@ program hipsparse_scsrgemm
                           descr_B, nnz_A, c_loc(d_csr_row_ptr(1)), c_loc(d_csr_col_ind(1)), &
                           descr_C, c_loc(d_row_ptr_C(1)), c_loc(nnz_C)))
 
+  ! Check nnz_C before it sizes any allocation or copy
+  if(nnz_C /= exp_nnz) then
+    write(*,*) "FAILED! nnz_C = ", nnz_C, " expected ", exp_nnz
+    call exit(1)
+  end if
+
   ! Allocate C column indices and values now that nnz_C is known
   call hipCheck(hipMalloc(d_col_ind_C, dims=(/nnz_C/)))
   call hipCheck(hipMalloc(d_val_C,     dims=(/nnz_C/)))
@@ -105,12 +135,8 @@ program hipsparse_scsrgemm
   ! Copy the C structure back to host
   call hipCheck(hipMemcpy(h_row_ptr_C, d_row_ptr_C, hipMemcpyDeviceToHost))
 
-  ! Verify nnz and row pointers
-  if(nnz_C /= 5) then
-    write(*,*) "FAILED! nnz_C = ", nnz_C, " expected 5"
-    call exit(1)
-  end if
-  do i = 1,N+1
+  ! Verify row pointers
+  do i = 1,M+1
     if(h_row_ptr_C(i) /= h_exp_row_ptr(i)) then
         write(*,*) "FAILED! row_ptr_C(", i, ") = ", h_row_ptr_C(i), " expected ", h_exp_row_ptr(i)
         call exit(1)
@@ -129,7 +155,7 @@ program hipsparse_scsrgemm
           call exit(1)
       end if
       error = abs(h_val_C(i) - h_exp_val(i)) / max(abs(h_exp_val(i)), 1.0_c_float)
-      if(.not. (error .le. error_max)) then
+      if(error .gt. error_max) then
           write(*,*) "FAILED! val_C(", i, ") = ", h_val_C(i), " expected ", h_exp_val(i)
           call exit(1)
       end if

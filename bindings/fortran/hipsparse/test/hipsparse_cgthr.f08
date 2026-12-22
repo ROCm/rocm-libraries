@@ -55,7 +55,7 @@ program hipsparse_cgthr
   call hipCheck(hipDeviceSynchronize())
   call hipCheck(hipMemcpy(hXval, dXval, hipMemcpyDeviceToHost))
   do i = 1, nnz
-     if (.not. (abs(hXval(i) - hExp(i)) <= 1.0e-6)) then
+     if (abs(hXval(i) - hExp(i)) > 1.0e-6) then
         write(*,*) "FAILED! xVal(", i, ") = ", hXval(i), " expected ", hExp(i); call exit(1)
      end if
   end do

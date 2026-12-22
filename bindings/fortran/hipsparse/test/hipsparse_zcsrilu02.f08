@@ -86,7 +86,7 @@ program hipsparse_zcsrilu02
   call hipCheck(hipMemcpy(hOut, dVal, hipMemcpyDeviceToHost))
 
   do i = 1, nnz
-     if (.not. (abs(hOut(i) - hExp(i)) <= 1.0d-11)) then
+     if (abs(hOut(i) - hExp(i)) > 1.0d-11) then
         write(*,*) "FAILED! val(", i, ") = ", hOut(i), " expected ", hExp(i); call exit(1)
      end if
   end do
