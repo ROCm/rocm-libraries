@@ -121,10 +121,23 @@ struct Case
     }
 };
 
+/// A mask of an element type the dense kernels cannot read (they read FP32), over a layout
+/// that is readable or past the limit. The data type is checked first, so the outcome is
+/// always a refusal of the mask itself ("attn_mask"), never a size limit.
+struct DenseDtypeCase
+{
+    std::string name;
+    std::string dtype; ///< "fp16" or "bf16".
+    std::vector<int64_t> dims;
+    std::vector<int64_t> strides;
+    Outcome expected;
+};
+
 struct Table
 {
     sdpa_graph::AdditiveBiasExtents problem;
     std::vector<Case> cases;
+    std::vector<DenseDtypeCase> denseDtypeCases;
 };
 
 namespace detail
@@ -189,6 +202,16 @@ inline Table load(const std::filesystem::path& path)
         }
         table.cases.push_back(std::move(testCase));
     }
+    for(const auto& entry : document.at("dense_dtype_cases"))
+    {
+        DenseDtypeCase testCase;
+        testCase.name = entry.at("name").get<std::string>();
+        testCase.dtype = entry.at("dtype").get<std::string>();
+        testCase.dims = entry.at("dims").get<std::vector<int64_t>>();
+        testCase.strides = entry.at("strides").get<std::vector<int64_t>>();
+        testCase.expected = parseOutcome(entry.at("expect"));
+        table.denseDtypeCases.push_back(std::move(testCase));
+    }
     return table;
 }
 
@@ -206,7 +229,7 @@ inline const Table& table()
         const std::filesystem::path path;
 #endif
         auto loaded = detail::load(path);
-        if(loaded.cases.empty())
+        if(loaded.cases.empty() || loaded.denseDtypeCases.empty())
         {
             throw std::runtime_error("the additive bias case list '" + path.string()
                                      + "' holds no cases");

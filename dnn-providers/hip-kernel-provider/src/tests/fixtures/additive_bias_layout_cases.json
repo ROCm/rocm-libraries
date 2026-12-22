@@ -1,5 +1,5 @@
 {
-  "description": "One case list for the additive-bias (attn_mask) layout rule, run against every copy of it: the hipDNN packs' sdpa_graph::readAdditiveBiasLayout (SdpaAdditiveBias.hpp, through the gfx942, gfx950 and gfx1151 graph matchers) and rocKE's additive_bias_layout_strides (through the dense runners' validate_dense_additive_bias, the gfx1151 dispatch binding and the unified tuning binding). 'expect' is, per addressing, the strides the kernel is launched with, 'layout' for a malformed bias or 'limit' for one past the addressing limit; one value stands for all three addressings. 'elements' bounds the largest element index by 2^31 - 1 (the dense kernels, i32 element offsets); 'bytes4' and 'bytes2' bound it so that its byte offset fits an int32 for 4- and 2-byte elements (the gfx1151 kernels, FP32 and Q-dtype bias). Dims are [B, Hq, Sq, Skv] unless a case says otherwise; the problem has Hq = Hkv and a head size of 64.",
+  "description": "One case list for the additive-bias (attn_mask) layout rule, run against every copy of it: the hipDNN packs' sdpa_graph::readAdditiveBiasLayout (SdpaAdditiveBias.hpp, through the gfx942, gfx950 and gfx1151 graph matchers) and rocKE's additive_bias_layout_strides (through the dense runners' validate_dense_additive_bias, the gfx1151 dispatch binding and the unified tuning binding). 'expect' is, per addressing, the strides the kernel is launched with, 'layout' for a malformed bias or 'limit' for one past the addressing limit; one value stands for all three addressings. 'elements' bounds the largest element index by 2^31 - 1 (the dense kernels, i32 element offsets); 'bytes4' and 'bytes2' bound it so that its byte offset fits an int32 for 4- and 2-byte elements (the gfx1151 kernels, FP32 and Q-dtype bias). Dims are [B, Hq, Sq, Skv] unless a case says otherwise; the problem has Hq = Hkv and a head size of 64. 'dense_dtype_cases' are masks of an element type the dense kernels cannot read (they read FP32): the data type is checked before the layout, so the outcome is 'layout' (a mask the kernels cannot read; logged as attn_mask) even when the layout alone would be past the limit, never 'limit' (a size the user could shrink). Only the dense callers run them: the gfx1151 kernels read an FP16 or BF16 mask.",
   "problem": {"batch": 2, "num_query_heads": 4, "seqlen_q": 128, "seqlen_kv": 128},
   "cases": [
     {"name": "full packed bias passes its strides through", "dims": [2, 4, 128, 128], "strides": [65536, 16384, 128, 1], "expect": [65536, 16384, 128]},
@@ -31,5 +31,12 @@
     {"name": "last element one past the 2-byte limit", "dims": [2, 4, 128, 128], "strides": [1073676288, 16384, 128, 1], "expect": {"elements": [1073676288, 16384, 128], "bytes4": "limit", "bytes2": "limit"}},
     {"name": "last element at the 4-byte limit", "dims": [2, 4, 128, 128], "strides": [536805375, 16384, 128, 1], "expect": [536805375, 16384, 128]},
     {"name": "last element one past the 4-byte limit", "dims": [2, 4, 128, 128], "strides": [536805376, 16384, 128, 1], "expect": {"elements": [536805376, 16384, 128], "bytes4": "limit", "bytes2": [536805376, 16384, 128]}}
+  ],
+  "dense_dtype_cases": [
+    {"name": "an fp16 mask of a readable layout", "dtype": "fp16", "dims": [2, 4, 128, 128], "strides": [65536, 16384, 128, 1], "expect": "layout"},
+    {"name": "a bf16 mask of a readable layout", "dtype": "bf16", "dims": [2, 4, 128, 128], "strides": [65536, 16384, 128, 1], "expect": "layout"},
+    {"name": "an fp16 mask with a batch stride of 2^31", "dtype": "fp16", "dims": [2, 4, 128, 128], "strides": [2147483648, 16384, 128, 1], "expect": "layout"},
+    {"name": "a bf16 mask with a batch stride of 2^31", "dtype": "bf16", "dims": [2, 4, 128, 128], "strides": [2147483648, 16384, 128, 1], "expect": "layout"},
+    {"name": "an fp16 mask whose reach overflows int64", "dtype": "fp16", "dims": [2, 4, 128, 128], "strides": [9223372036854775807, 16384, 128, 1], "expect": "layout"}
   ]
 }

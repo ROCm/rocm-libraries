@@ -1755,6 +1755,34 @@ TEST_P(TestAttentionDenseBiasMatch, AppliesTheSharedAdditiveBiasCaseList)
     }
 }
 
+/// The dense kernels read an FP32 mask. A mask of another type is refused for that, and logged
+/// as attn_mask, whatever its layout: an FP16 or BF16 mask with a stride past the size limit
+/// must not be reported as a size limit, which tells the user to shrink a mask the kernel
+/// could not read at any size. The same list runs through rocKE's dense runner.
+TEST_P(TestAttentionDenseBiasMatch, ChecksTheMaskDataTypeBeforeItsLayout)
+{
+    namespace cases = additive_bias_cases;
+    const auto& table = cases::table();
+    ASSERT_GE(table.denseDtypeCases.size(), 4U);
+    for(const auto& testCase : table.denseDtypeCases)
+    {
+        SCOPED_TRACE(testCase.name);
+        ASSERT_FALSE(testCase.expected.accepted());
+        auto spec = withBias(testCase.dims, testCase.strides);
+        spec.batch = table.problem.batch;
+        spec.numQueryHeads = table.problem.numQueryHeads;
+        spec.numKvHeads = table.problem.numQueryHeads;
+        spec.seqLenQ = table.problem.seqLenQ;
+        spec.seqLenKv = table.problem.seqLenKv;
+        ASSERT_TRUE(testCase.dtype == "fp16" || testCase.dtype == "bf16") << testCase.dtype;
+        biasTensor(spec).dataType = testCase.dtype == "fp16" ? data_objects::DataType::HALF
+                                                             : data_objects::DataType::BFLOAT16;
+        const auto decline = loggedDecline(arch(), spec);
+        EXPECT_EQ(decline.cause, testCase.expected.cause()) << decline.detail;
+        EXPECT_NE(decline.detail.find("data type"), std::string::npos) << decline.detail;
+    }
+}
+
 TEST_P(TestAttentionDenseBiasMatch, BindsNoBiasForAGraphWithoutOne)
 {
     const auto bound = matchGraph(arch(), GraphSpec{});

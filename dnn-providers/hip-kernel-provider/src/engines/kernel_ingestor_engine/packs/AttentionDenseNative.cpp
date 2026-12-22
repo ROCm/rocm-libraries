@@ -535,7 +535,10 @@ std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& at
  * broadcasts through stride 0. It indexes in i32, so the largest element it can reach must
  * be at most MAX_BIAS_INDEX. The layout rule is sdpa_graph::readAdditiveBiasLayout's, which
  * the gfx1151 pack applies with its own element type and limit; only the FP32 element type
- * is this pack's.
+ * is this pack's. It is checked first, as the gfx1151 pack's biasFor checks its dtype, so a
+ * mask of the wrong type is logged under attn_mask whatever its layout, never as a size_limit
+ * the user could not fix by shrinking it. A missing tensor goes to readAdditiveBiasLayout,
+ * which refuses it.
  */
 std::optional<AttentionDenseBias> additiveBiasFor(const MatchContext& context,
                                                   int64_t uid,
@@ -544,19 +547,19 @@ std::optional<AttentionDenseBias> additiveBiasFor(const MatchContext& context,
 {
     const auto* tensor = findTensor(context, uid);
     const auto extents = biasExtents(problem);
+    if(tensor != nullptr && tensor->data_type() != data_objects::DataType::FLOAT)
+    {
+        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "attn_mask")
+                               << "attn_mask data type " << tensor->data_type()
+                               << " is not supported; the kernel reads an FP32 bias");
+        return std::nullopt;
+    }
     const auto layout = sdpa_graph::readAdditiveBiasLayout(tensor, extents, MAX_BIAS_INDEX);
     if(!layout.accepted())
     {
         HIPDNN_PLUGIN_LOG_INFO(declined(arch, sdpa_graph::additiveBiasCause(layout.refusal))
                                << sdpa_graph::describeAdditiveBiasRefusal(
                                       layout, uid, tensor, extents, MAX_BIAS_INDEX));
-        return std::nullopt;
-    }
-    if(tensor->data_type() != data_objects::DataType::FLOAT)
-    {
-        HIPDNN_PLUGIN_LOG_INFO(declined(arch, "attn_mask")
-                               << "attn_mask data type " << tensor->data_type()
-                               << " is not supported; the kernel reads an FP32 bias");
         return std::nullopt;
     }
 

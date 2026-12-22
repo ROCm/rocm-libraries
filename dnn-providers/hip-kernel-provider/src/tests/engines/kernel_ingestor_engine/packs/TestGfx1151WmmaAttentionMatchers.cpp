@@ -1267,6 +1267,31 @@ TEST(TestGfx1151WmmaAttentionMatchers, LogsTheCauseOfEachBiasDecline)
          "attn_mask",
          "FLOAT or the Q data type"},
         {"pass-by-value", passByValue, "attn_mask", "not pass-by-value"},
+        // The element type is checked before the layout and the reach, as the dense packs
+        // do: a mask of a type the kernels cannot read is an attn_mask decline whatever its
+        // strides, never a size_limit that tells the user to shrink it.
+        {"INT32 past I32 bytes",
+         BiasSpec{{2, 8, 33, 65},
+                  {int64_t{1} << 31, int64_t{33} * 65, 65, 1},
+                  data_objects::DataType::INT32,
+                  false},
+         "attn_mask",
+         "FLOAT or the Q data type"},
+        {"BF16 under FP16 Q past I32 bytes",
+         BiasSpec{{2, 8, 33, 65},
+                  {int64_t{1} << 31, int64_t{33} * 65, 65, 1},
+                  data_objects::DataType::BFLOAT16,
+                  false},
+         "attn_mask",
+         "FLOAT or the Q data type"},
+        // A full-axis stride of 2^31 or more is a size_limit, as on the dense packs.
+        {"a batch stride of 2^31",
+         BiasSpec{{2, 8, 33, 65},
+                  {int64_t{1} << 31, int64_t{33} * 65, 65, 1},
+                  data_objects::DataType::FLOAT,
+                  false},
+         "size_limit",
+         "reaches an element index past 536870910"},
         // A batch stride of 2^29 FP32 elements: the second batch starts at 2^31 bytes.
         {"past I32 bytes",
          BiasSpec{{2, 8, 33, 65},
