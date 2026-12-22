@@ -7,6 +7,7 @@
  */
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_boundary_tile.h"
 
+#include <cstdio>
 #include <vector>
 
 void rocke_attention_tiled_2d_boundary_tile_bounds(rocke_ir_builder_t* b,
@@ -83,6 +84,25 @@ void rocke_attention_tiled_2d_boundary_tile_select(
     rocke_b_region_enter(b, branch.else_region);
     std::vector<rocke_value_t*> keep(static_cast<size_t>(num_scores));
     keep_fn(keep_user, keep.data());
+    for(int i = 0; i < num_scores; ++i)
+    {
+        if(keep[static_cast<size_t>(i)] == nullptr)
+        {
+            /* A short callback: Python's zip(strict=True) refuses it. Leave the
+             * region balanced and hand back the unmasked scores, which the sticky
+             * error keeps from being used. */
+            b->status = ROCKE_ERR_VALUE;
+            snprintf(b->err,
+                     ROCKE_ERR_MSG_CAP,
+                     "boundary_tile_select: keep mask %d of %d was not produced",
+                     i,
+                     num_scores);
+            rocke_b_region_leave(b);
+            for(int k = 0; k < num_scores; ++k)
+                out[k] = scores[k];
+            return;
+        }
+    }
     std::vector<rocke_value_t*> masked(static_cast<size_t>(num_scores));
     for(int i = 0; i < num_scores; ++i)
         masked[static_cast<size_t>(i)]

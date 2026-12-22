@@ -46,7 +46,9 @@ rocke_value_t* rocke_attention_tiled_2d_boundary_tile_is_interior(rocke_ir_build
                                                                   rocke_value_t* hi);
 
 /* Called inside the boundary (else) region: writes one i1 per score, in the
- * order of the scores, into keep[0 .. num_scores). */
+ * order of the scores, into keep[0 .. num_scores). A slot left NULL sets
+ * ROCKE_ERR_VALUE on the builder (Python's zip(strict=True) refuses a short
+ * list the same way). */
 typedef void (*rocke_attention_tiled_2d_boundary_keep_fn)(void* user, rocke_value_t** keep);
 
 /* Python: boundary_tile_select(b, interior, scores, boundary_mask, neg_inf).
