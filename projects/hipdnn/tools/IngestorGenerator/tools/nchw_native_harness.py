@@ -240,7 +240,7 @@ def python_record(identity, label, problem, rocke, base=None) -> str:
         return "D"
     knobs = json.loads(identity.knobs) if identity.knobs else {}
     spec, _ = direct_spec_for_problem(
-        identity.algorithm, p, knobs, "gfx950", identity.wave_size
+        identity.algorithm, p, knobs, identity.arch, identity.wave_size
     )
     if spec is None:
         # plan_for would try a batch split (nchw_batch_chunks); the engine declines.
@@ -255,7 +255,9 @@ def python_record(identity, label, problem, rocke, base=None) -> str:
         def hsaco_path(_identity):
             return Path("k")
 
-    plan, _ = plan_for(_Cache(), identity, Path("k"), {"kernel_name": "k"}, p, "gfx950")
+    plan, _ = plan_for(
+        _Cache(), identity, Path("k"), {"kernel_name": "k"}, p, identity.arch
+    )
     steps = (
         [(s.grid, s.block[0], s.conv_args, s.buffers) for s in plan.steps]
         if plan
@@ -417,7 +419,7 @@ def dgrad_record(identity, label, problem, rocke) -> str:
 
     def plan_steps(problem_):
         plan, _ = plan_for(
-            _Cache(), identity, Path("k"), {"kernel_name": "k"}, problem_, "gfx950"
+            _Cache(), identity, Path("k"), {"kernel_name": "k"}, problem_, identity.arch
         )
         if plan is None:
             return None, {}
@@ -429,7 +431,7 @@ def dgrad_record(identity, label, problem, rocke) -> str:
     if not ok:
         return "D"
     spec, _ = direct_spec_for_problem(
-        identity.algorithm, p, knobs, "gfx950", identity.wave_size
+        identity.algorithm, p, knobs, identity.arch, identity.wave_size
     )
     if spec is None:
         # plan_for would try a batch split (nchw_batch_chunks); the engine declines.

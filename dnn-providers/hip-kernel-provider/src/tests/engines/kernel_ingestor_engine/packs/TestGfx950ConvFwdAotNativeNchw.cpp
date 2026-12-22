@@ -182,7 +182,7 @@ TEST(TestGfx950ConvFwdAotNativeNchw, NhwcAndMixedLayoutGraphsAreRefused)
 }
 
 // A label built for another architecture is refused on gfx950, and gfx942's engine (which
-// shares the decoder) refuses a gfx950 native label.
+// shares the decoder) refuses a gfx950 native label but admits its own gfx942 one.
 TEST(TestGfx950ConvFwdAotNativeNchw, RefusesALabelOfAnotherArchitecture)
 {
     const std::string archive = "test_gfx950_conv_fwd_native_arch.kpack";
@@ -196,7 +196,7 @@ TEST(TestGfx950ConvFwdAotNativeNchw, RefusesALabelOfAnotherArchitecture)
     const GraphFixture gfx942(buildGraph(withNchw(convSpec(kcyxShape()), {true, true, true})),
                               deviceProperties("gfx942"));
     EXPECT_FALSE(matchesKernel(GFX942_FWD.pack, gfx942.context(), nativeKernel(KCYX, archive)));
-    EXPECT_FALSE(
+    EXPECT_TRUE(
         matchesKernel(GFX942_FWD.pack, gfx942.context(), nativeKernel(gfx942Label, archive)));
 }
 

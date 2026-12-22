@@ -88,7 +88,7 @@ _MFMA_HELPERS = {"gfx942": True, "gfx950": True, "gfx1250": False}
 #: ships with them. Stated here, not read from the bundle under test, so a dropped or
 #: stray native pack fails.
 _NATIVE_NCHW_PACKS = {
-    "gfx942": ([], False),
+    "gfx942": (["fp16", "split_c_fp16"], True),
     "gfx950": (
         [
             f"{kind}{dtype}"

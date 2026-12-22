@@ -1,8 +1,8 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Native-NCHW direct conv instances for the gfx950 conv AOT engines.
+"""Native-NCHW direct conv instances for the gfx950 and gfx942 conv AOT engines.
 
-The engines ``hipkernel:Gfx950Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
+The engines ``hipkernel:Gfx9{50,42}Conv{Fwd,Dgrad}Aot`` serve NCHW graphs by
 transposing every NCHW operand into an NHWC copy around their NHWC kernels.
 This module packages rocKE's native-NCHW direct kernels (the
 ``direct_nchw_*`` families of ``kernels/conv/direct_variants.py``) next to
@@ -61,6 +61,12 @@ from kernels.conv.kernel_identity import KernelIdentity
 from rocke.core.ir import KernelDef
 
 _ARCH = "gfx950"
+#: Archs whose conv AOT engines package native-NCHW instances, in the order of
+#: conv_nchw_native::ARCHES (ConvNchwNativeGeometry.hpp). A label is built for
+#: the arch it names (its MFMA atoms and LDS budget are that arch's): gfx950,
+#: whose grids these are, and each arch rocKE caches those grids for
+#: (``_knob_grid_base`` in direct_aot_jobs.py, through nchw_arch_knobs).
+ARCHES = ("gfx950", "gfx942")
 _WAVE_SIZE = 64
 _DTYPES = ("fp16", "bf16")
 
@@ -120,7 +126,7 @@ def split_recipe(instance_id: str) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class Gfx950ConvNchwNativeAotSpec:
-    """One native-NCHW instance of a gfx950 conv AOT engine.
+    """One native-NCHW instance of a gfx950 or gfx942 conv AOT engine.
 
     ``instance_id`` is the rocKE ``KernelIdentity.label()`` of the kernel;
     ``dtype``, ``wave_size``, ``layout`` and ``kernel_family`` restate what the
@@ -220,8 +226,10 @@ def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
 def _spec_reason(spec: Gfx950ConvNchwNativeAotSpec, arch: str) -> str | None:
     if not isinstance(spec, Gfx950ConvNchwNativeAotSpec):
         return "expected Gfx950ConvNchwNativeAotSpec"
-    if arch != _ARCH:
-        return f"native-NCHW instances are packaged for {_ARCH}, not {arch!r}"
+    if arch not in ARCHES:
+        return (
+            f"native-NCHW instances are packaged for {', '.join(ARCHES)}, not {arch!r}"
+        )
     why = nchw_native_label_reason(spec.instance_id, arch)
     if why is not None:
         return why
@@ -433,13 +441,15 @@ def _stem_label_reason(identity: KernelIdentity, arch: str) -> str | None:
     )
 
 
-def probe_spec(instance_id: str, arch: str = _ARCH):
+def probe_spec(instance_id: str):
     """The spec of ``instance_id``'s main kernel on the problem it is built for
-    (the direct grid's probe; a stem's phase probe)."""
+    (the direct grid's probe; a stem's phase probe). Arch-independent: the label's
+    own fields fix the spec, and the arch it is built for is checked by
+    nchw_native_label_reason."""
     recipe, label = split_recipe(instance_id)
     identity = KernelIdentity.from_label(label)
     if recipe == "stem":
-        return stem_main_spec(identity, arch)[0]
+        return stem_main_spec(identity)[0]
     job = direct_job_for_identity(identity)
     probe = probe_problem(
         DirectCaps(**job.caps), identity.dtype_a, identity.algorithm, job.spec_kwargs

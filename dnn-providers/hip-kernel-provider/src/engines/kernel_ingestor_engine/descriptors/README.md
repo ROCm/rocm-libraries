@@ -63,9 +63,12 @@ bundles also carry `<bundle>_nchw_tail.kdp.json`: `ConvNchwTail` (from the bundl
 fp32 partial sums of an NHWC output (a forward split-C fold, a two-stage wgrad reduce), casts
 them and stores them transposed into the graph's NCHW tensor in one launch, replacing the
 fold or cast launch and the output transpose on outputs of at most 2^21 elements.
-The three gfx950 conv bundles also carry native NCHW catalogs in `artifacts/`
-(`<bundle>_nchw_native[_<tag>][_split_c]_<dtype>.kdp.json`, and for wgrad the multi-launch
-packs `_fold`, `_ts`, `_pwts`, `_pwfts` and `_stemts`): rocKE's `direct_nchw_*` kernels,
+The gfx950 and gfx942 conv fwd and dgrad bundles and the gfx950 wgrad bundle also carry
+native NCHW catalogs (`<bundle>_nchw_native[_<tag>][_split_c]_<dtype>.kdp.json`, and for
+wgrad the multi-launch packs `_fold`, `_ts`, `_pwts`, `_pwfts` and `_stemts`, in the bundle's
+DVC `artifacts/`), with the split-C dispatch the fwd and dgrad split-C catalogs launch through
+(`<bundle>_split_c.udd.json` for fwd, `<bundle>_nchw_split_c.udd.json` for dgrad): rocKE's
+`direct_nchw_*` kernels,
 which read and write the graph's NCHW activations directly and stage only the filter
 (`packs/ConvNchwNativeFwdGeometry.hpp`, `packs/ConvNchwNativeDgradGeometry.hpp`,
 `packs/ConvNchwNativeWgradGeometry.hpp`). They are
@@ -76,6 +79,13 @@ dispatched by the engine's main UDD; the wgrad ones by `gfx950_conv_wgrad_aot_nc
 (`--single-udd`: the wgrad main UDD is its NHWC handler) and each multi-launch pack by its own
 `gfx950_conv_wgrad_aot_nchw_{fold,ts,pw_ts,stem_ts}.udd.json` (`--recipe-udd`; the tool's
 docstring has the whole wgrad command).
+The gfx942 native catalogs are rocKE's gfx950 grids on gfx942's MFMA atoms
+(`nchw_arch_knobs` in `rocke/library/kernels/common/conv_direct_nchw_common.py`), with their
+persistent grids sized for the 304-CU / 8-XCD gfx942 part. On a gfx942 part with fewer CUs
+or XCDs (e.g. 228 CUs / 6 XCDs) those kernels still compute every output tile exactly once
+(the persistent loop strides over all tiles; the chiplet remap only permutes workgroups), but
+the grid is oversized and the XCD remap assumes 8 XCDs, so they can run slower there. No
+per-part catalog is shipped.
 Each bundle packs for a build that has
 rocKE enabled (`HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, which keeps the `rocKE/` folder in the
 walk) and whose GPU targets include an arch its KDP declares; for gfx950, gfx942 and

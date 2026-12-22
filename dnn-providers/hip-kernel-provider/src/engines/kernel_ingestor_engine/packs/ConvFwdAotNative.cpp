@@ -879,14 +879,14 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel, std::str
 }
 
 /// The native-NCHW instance @p kernel describes on the engine of @p arch
-/// (make_conv_nchw_native_kdp.py): gfx950, prebuilt code, wave size 64, and an instance_id
-/// that is the rocKE label of a native forward family this pack launches, built for that
-/// arch, in the kernel's dtype.
+/// (make_conv_nchw_native_kdp.py): gfx950 or gfx942, prebuilt code, wave size 64, and an
+/// instance_id that is the rocKE label of a native forward family this pack launches, built
+/// for that arch, in the kernel's dtype.
 std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel, std::string_view arch)
 {
     const auto* label = stringMetadata(kernel, "instance_id");
     const auto* dtype = stringMetadata(kernel, "dtype");
-    if(arch != "gfx950" || !isPrebuilt(kernel)
+    if(!native::servesArch(arch) || !isPrebuilt(kernel)
        || !metadataEquals(kernel, "wave_size", native::WAVE_SIZE) || label == nullptr
        || dtype == nullptr)
     {

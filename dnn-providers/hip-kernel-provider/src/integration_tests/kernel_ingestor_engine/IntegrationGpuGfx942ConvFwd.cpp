@@ -3,6 +3,9 @@
 
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HKP_TEST_GFX942_CONV_FWD_AOT)
 
+#include <algorithm>
+#include <array>
+#include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -197,6 +200,25 @@ TEST_P(IntegrationGpuGfx942ConvFwdAotCatalog, EveryInstanceMatchesCpuReference)
 
 INSTANTIATE_TEST_SUITE_P(Dtype,
                          IntegrationGpuGfx942ConvFwdAotCatalog,
+                         ::testing::ValuesIn(gfx942Dtypes()),
+                         [](const auto& info) { return info.param.name; });
+
+// Per dtype: every native NCHW instance (single-launch and split-C) pinned by its knobs on
+// NCHW graphs of its own geometry, X and Y NCHW with W stored KCYX and then KYXC, until one
+// serves it: the engine must select exactly that instance and its Y must match the
+// reference. Every native instance must serve at least once. A dtype without native
+// instances skips. The Standard prefix keeps it out of the quick tier.
+class IntegrationGpuGfx942ConvFwdAotNative : public IntegrationGpuGfx942ConvFwdAotCatalog
+{
+};
+
+TEST_P(IntegrationGpuGfx942ConvFwdAotNative, EveryNativeNchwInstanceMatchesCpuReference)
+{
+    everyNativeNchwInstanceMatchesCpuReference(GetParam().dtype);
+}
+
+INSTANTIATE_TEST_SUITE_P(StandardDtype,
+                         IntegrationGpuGfx942ConvFwdAotNative,
                          ::testing::ValuesIn(gfx942Dtypes()),
                          [](const auto& info) { return info.param.name; });
 
