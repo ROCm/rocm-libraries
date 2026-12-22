@@ -245,4 +245,35 @@ TEST(TestConvLabelGeometry, ADgradPpPlanRefusesAPaddingThatFlipsBelowZero)
             .has_value());
 }
 
+TEST(TestConvLabelGeometry, AWindowedPlanKeepsItsChannelGridUnderTheHardwareCap)
+{
+    // Depthwise 3x3 over one 1x1 pixel: 8 channels per block (one MFMA wave), so grid y is
+    // C / 8; 65535 blocks are the cap.
+    const auto win = label::parseInstance("dgrad-direct_depthwise_dgrad_win-fp16-2d-f3x3-p1x1-"
+                                          "s1x1-d1x1-c1k1-mfma=true-wave64-gfx950-llvm24");
+    ASSERT_TRUE(win.has_value());
+    const auto depthwise
+        = [](int64_t c) { return native::Problem{1, c, c, 1, 1, 3, 3, 1, 1, 1, 1, 1, 1, c}; };
+    const auto fits = label::dgradPlan(*win, depthwise(int64_t{8} * 65535));
+    ASSERT_TRUE(fits.has_value());
+    EXPECT_EQ(fits->grid[1], 65535);
+    EXPECT_FALSE(label::dgradPlan(*win, depthwise(int64_t{8} * 65536)).has_value());
+}
+
+TEST(TestConvLabelGeometry, AFlexFilterTransposeKeepsItsGridUnderTheHardwareCap)
+{
+    // A stride-1 1x1 dgrad through the forward kernel without wt: its own filter transpose
+    // runs one block per 64 x 64 (k, c) tile, grid y over kpg, so 65535 * 64 is the cap.
+    const auto flex = flex::parseInstance("fwd-direct_fwd_flex_mfma-fp16-2d-f1x1-p0x0-s1x1-d1x1-"
+                                          "c0k0-bk=64-split_c=1-wave64-gfx950-llvm24");
+    ASSERT_TRUE(flex.has_value());
+    const auto pointwise
+        = [](int64_t k) { return native::Problem{1, 64, k, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}; };
+    const auto fits = flex::dgradPlan(*flex, pointwise(int64_t{64} * 65535));
+    ASSERT_TRUE(fits.has_value());
+    ASSERT_TRUE(fits->transposeGrid.has_value());
+    EXPECT_EQ((*fits->transposeGrid)[1], 65535);
+    EXPECT_FALSE(flex::dgradPlan(*flex, pointwise(int64_t{64} * 65536)).has_value());
+}
+
 #endif

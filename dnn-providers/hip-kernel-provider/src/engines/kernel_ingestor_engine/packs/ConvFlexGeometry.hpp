@@ -31,11 +31,14 @@
 ///  - forward: direct_fwd_flex_mfma (no wt) on the forward problem, forward ABI; split_c > 1
 ///    writes fp32 slabs [split_c, N, Ho, Wo, K] that direct_split_reduce folds into Y
 ///    over the same problem;
-///  - strided dgrad: direct_dgrad_flex_mfma (ds, wt) on the dgrad problem, dgrad ABI, one
-///    launch (split_c 1: _dgrad_flex_plan);
-///  - stride-1 dgrad via forward: direct_fwd_flex_mfma with wt on the dgrad's transposed
-///    problem (dgrad_4c_transposed_problem), forward ABI, reading the dgrad's own KRSC
-///    filter (dgrad_via_fwd_plans, split_c 1).
+///  - strided dgrad: direct_dgrad_flex_mfma (ds) on the dgrad problem, dgrad ABI
+///    (_dgrad_flex_plan): the conv alone with wt; without wt the filter transpose first
+///    (direct_dgrad_transpose_rtc); split_c > 1 writes fp32 slabs that direct_split_reduce
+///    folds into dX last;
+///  - stride-1 dgrad via forward: direct_fwd_flex_mfma on the dgrad's transposed problem
+///    (dgrad_4c_transposed_problem), forward ABI (dgrad_via_fwd_plans): with wt reading the
+///    dgrad's own KRSC filter, without wt the transposed filter (its own transpose launch,
+///    or the engine's merged prep flip).
 ///
 /// An instance's descriptor names the kernel by its rocKE label (instance_id, layout NCHW,
 /// kernel_family KERNEL_FAMILY); the label is parsed by conv_nchw_native::parseLabel.
@@ -503,14 +506,21 @@ namespace detail
 {
 
 /// The filter transpose a dgrad instance without wt launches first (direct_dgrad_transpose_rtc
-/// with the tiled knob: 64 x 64 (k, c) tiles of one tap per block of 256).
-inline void addTranspose(Plan& plan, const DirectProblem& p)
+/// with the tiled knob: 64 x 64 (k, c) tiles of one tap per block of 256); false when its
+/// grid y (kpg tiles) or z (cpg tiles) passes the hardware cap.
+inline bool addTranspose(Plan& plan, const DirectProblem& p)
 {
-    plan.transposeGrid
-        = std::array<int64_t, 3>{p.groups * p.kh * p.kw, ceilDiv(p.kpg, 64), ceilDiv(p.cpg, 64)};
+    const std::array<int64_t, 3> grid{
+        p.groups * p.kh * p.kw, ceilDiv(p.kpg, 64), ceilDiv(p.cpg, 64)};
+    if(grid[1] > conv_aot::HIP_GRID_YZ_MAX || grid[2] > conv_aot::HIP_GRID_YZ_MAX)
+    {
+        return false;
+    }
+    plan.transposeGrid = grid;
     plan.transposeBlock = 256;
     plan.transposeArgs = {static_cast<int32_t>(p.cpg), static_cast<int32_t>(p.kpg)};
     plan.transposeBytes = 2 * p.totalC() * p.kh * p.kw * p.kpg;
+    return true;
 }
 
 } // namespace detail
@@ -547,9 +557,9 @@ inline std::optional<Plan>
         plan.grid = {std::min(blocks, PERSIST), 1, 1};
         const auto c = p->totalC();
         plan.kernargs = conv_nchw_native::dgradKernargs(*p);
-        if(!s.wt)
+        if(!s.wt && !detail::addTranspose(plan, *p))
         {
-            detail::addTranspose(plan, *p);
+            return std::nullopt;
         }
         if(s.splitC > 1)
         {
@@ -586,9 +596,9 @@ inline std::optional<Plan>
         return std::nullopt;
     }
     auto plan = detail::forwardOn(s, t);
-    if(plan && !s.wt && !prepFlip)
+    if(plan && !s.wt && !prepFlip && !detail::addTranspose(*plan, *p))
     {
-        detail::addTranspose(*plan, *p);
+        return std::nullopt;
     }
     return plan;
 }

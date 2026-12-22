@@ -382,13 +382,14 @@ inline std::optional<std::pair<std::array<int64_t, 3>, int64_t>>
     }
     const auto nTiles = s.mfma ? ceilDiv(q.n, s.wFold) : q.n;
     const auto hTiles = ceilDiv(q.h, s.blockH);
-    if(tileW < 1 || nTiles * hTiles > MAX_GRID)
+    // grid y (channel blocks) and z (image x row tiles) under the hardware cap.
+    const auto chTiles = ceilDiv(q.totalC(), blockCh);
+    if(tileW < 1 || nTiles * hTiles > MAX_GRID || chTiles > MAX_GRID)
     {
         return std::nullopt;
     }
-    return std::make_pair(
-        std::array<int64_t, 3>{ceilDiv(q.w, tileW), ceilDiv(q.totalC(), blockCh), nTiles * hTiles},
-        threads);
+    return std::make_pair(std::array<int64_t, 3>{ceilDiv(q.w, tileW), chTiles, nTiles * hTiles},
+                          threads);
 }
 
 using conv_nchw_native::dgradKernargs;
