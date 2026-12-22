@@ -1943,3 +1943,16 @@ def test_mx_rotate_dispatch_helpers():
     assert mxsRotateMidGroup(odd, "MXSA") == 1 and mxsRotateMidGroup(odd, "MXSB") == 1
     assert mxsRotateMidGroup(odd, "A") == 0
     assert mxsRotateSplit(odd, "MXSA") and mxsRotateSplit(odd, "MXSB") and not mxsRotateSplit(odd, "A")
+
+
+def test_mxs_rotate_mid_group_follows_data_on_12_lsu2():
+    from tensilelite.Common.MxScaleLayout import (mxsaRotateMidGroup, mxsaRotateSplit,
+                                                  mxsbRotateMidGroup, mxsbRotateSplit)
+    sb = _with_mx(_brot12_lsu2_state(MIWaveTile=[8, 5], VectorWidthA=8, VectorWidthB=1), MXBlockA=32, MXBlockB=32)
+    assert mxsbRotateMidGroup(sb) == 2 and mxsbRotateSplit(sb)
+    sa = _with_mx(_brot12_lsu2_state(LDSSegmentARotate=1, LDSSegmentBRotate=0, MIWaveTile=[10, 2],
+                                     VectorWidthA=2, VectorWidthB=2), MXBlockA=32, MXBlockB=32)
+    assert mxsaRotateMidGroup(sa) == 2 and mxsaRotateSplit(sa)
+    s1 = _with_mx(_brot12_lsu2_state(MIWaveTile=[8, 5], VectorWidthA=8, VectorWidthB=1, LocalSplitU=1),
+                  MXBlockA=32, MXBlockB=32)
+    assert mxsbRotateMidGroup(s1) == 0

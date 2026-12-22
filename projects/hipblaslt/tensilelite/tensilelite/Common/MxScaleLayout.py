@@ -108,25 +108,15 @@ def mxsRotated(kernel: Mapping, tc: str) -> bool:
 def mxsbRotateMidGroup(kernel: Mapping) -> int:
     if not (kernel.get("LDSSegmentBRotate") and kernel["ProblemType"].get("MXBlockB")):
         return 0
-    if list(kernel["MIWaveGroup"]) not in ([2, 2], [1, 4]):
-        return 0
-    vw, wt = kernel["VectorWidthB"], kernel["MIWaveTile"][1]
-    if vw <= 0 or wt % vw != 0:
-        return 0
-    nV = wt // vw
-    return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
+    from ..SolutionStructs.segment_interleave import b_rotate_mid_group
+    return b_rotate_mid_group(kernel)
 
 
 def mxsaRotateMidGroup(kernel: Mapping) -> int:
     if not (kernel.get("LDSSegmentARotate") and kernel["ProblemType"].get("MXBlockA")):
         return 0
-    if list(kernel["MIWaveGroup"]) != [1, 4]:
-        return 0
-    vw, wt = kernel["VectorWidthA"], kernel["MIWaveTile"][0]
-    if vw <= 0 or wt % vw != 0:
-        return 0
-    nA = wt // vw
-    return nA // 2 if nA % 2 == 1 and nA >= 3 else 0
+    from ..SolutionStructs.segment_interleave import a_rotate_mid_group
+    return a_rotate_mid_group(kernel)
 
 
 def mxsaRotateSplit(kernel: Mapping) -> bool:
