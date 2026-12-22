@@ -31,8 +31,10 @@
 #include "twiddles.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -595,6 +597,58 @@ bool TreeNode::NeedsChirp() const
     default:
         return false;
     }
+}
+
+std::optional<data_set_t> TreeNode::GetKernelInputDataSet() const
+{
+    // of the fused Bluestein stages, only the SBCC kernels have a special load
+    const auto sbcc_fuse
+        = scheme == CS_KERNEL_STOCKHAM_BLOCK_CC ? GetBluesteinFuseType() : BFT_NONE;
+
+    // chirp kernels construct the chirp buffer from nothing
+    if(scheme == CS_KERNEL_CHIRP || sbcc_fuse == BFT_FWD_CHIRP)
+        return std::nullopt;
+
+    if(sbcc_fuse == BFT_INV_CHIRP_MUL)
+        return blue->get_conv_buf_layout(io_data_label::INPUT);
+
+    auto   input_length = length;
+    auto   input_stride = inStride;
+    size_t input_batch  = batch;
+    // added to the node's input pointer(s) by the kernel or the code launching it
+    std::array<size_t, 2> offsets = {0, 0};
+    if(sbcc_fuse == BFT_FWD_CHIRP_MUL)
+    {
+        // zero-padding is done in-kernel: only the first transform_length
+        // elements of the padded dims 0-1 exist in the buffer
+        input_length.erase(input_length.begin(), input_length.begin() + 2);
+        input_length.insert(input_length.begin(), blue->get_transform_length());
+        input_stride.erase(input_stride.begin());
+    }
+    else if(scheme == CS_KERNEL_FFT_MUL)
+    {
+        // the input is the chirp's FFT, stored after the chirp
+        input_length.resize(1);
+        input_stride.resize(1);
+        input_batch = 1;
+        offsets[0]  = blue->get_padded_length();
+    }
+    else if(scheme == CS_KERNEL_RES_MUL)
+    {
+        // the load skips the chirp and its FFT
+        offsets[0] = 2 * blue->get_padded_length();
+    }
+    else if(ebtype == EmbeddedType::C2Real_PRE)
+    {
+        // the pre-processing loads one more Hermitian element along dim 0
+        ++input_length[0];
+    }
+
+    auto input = data_set_t::full_range(input_length, input_stride, input_batch, iDist);
+    input.set_array_type(inArrayType);
+    input.set_precision(precision);
+    input.set_offsets(offsets);
+    return input;
 }
 
 MultiPlanItem::MultiPlanItem() {}
