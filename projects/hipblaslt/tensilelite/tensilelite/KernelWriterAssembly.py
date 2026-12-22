@@ -8774,8 +8774,12 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
                                      comment="B-rotate: wave id"))
           if midGroup:
-            module.add(SLShiftRightB32(dst=waveSgpr, shiftHex=1, src=pairSgpr, comment="B-rotate: wave id >> 1"))
-            module.add(SAndB32(dst=waveSgpr, src0=waveSgpr, src1=1, comment="B-rotate: wn = (wave id >> 1) & 1"))
+            halfShift = log2(kernel["MIWaveGroup"][0] * kernel["MIWaveGroup"][1] // 2)
+            if halfShift:
+              module.add(SLShiftRightB32(dst=waveSgpr, shiftHex=halfShift, src=pairSgpr, comment="B-rotate: wave id >> %u" % halfShift))
+              module.add(SAndB32(dst=waveSgpr, src0=waveSgpr, src1=1, comment="B-rotate: wn = (wave id >> %u) & 1" % halfShift))
+            else:
+              module.add(SAndB32(dst=waveSgpr, src0=pairSgpr, src1=1, comment="B-rotate: wn = wave id & 1"))
             module.add(SMulI32(dst=waveSgpr, src0=waveSgpr, \
                                src1=compStride - segBRotateColBytes(kernel, kernel["MacroTile1"] // 2), \
                                comment="B-rotate: wn * (S - component columns)"))
