@@ -15,7 +15,8 @@
   tampered object, a stray object, metadata that is not a subset of artifact.knobs, an input changed with the
   object unchanged, a bundled module removed, and two UKDs of one KDP with the same metadata tuple;
 - a JIT UKD's kernel_source is exactly {"kind": "jitkc", "descriptor": ...} (the plugin SDK has no `knobs`
-  field), --emit-knobs is not an option, and --verify-only fails on a JIT UKD that carries kernel_source.knobs;
+  field), --emit-knobs is not an option, and --verify-only fails on a JIT UKD that carries kernel_source.knobs
+  and on a JIT UKD whose metadata names no knob or gives a knob a value of another type;
 - a generic target: its objects and artifacts name the generic target, its hsaco UKDs list the members, its JIT
   UKDs are in a JIT KDP of their own whose `arch` lists the members and whose UKDs carry jitkc_target (the generic
   target), the KMD declares jitkc_target (matcher-only) only then, the output verifies, and --verify-only refuses a
@@ -612,6 +613,37 @@ def check_jit_kernel_source(jitkc, K, W):
             % (needle, rc, json.dumps(j)[:600])
         )
     print("verify kernel_source.knobs: fails (%s)" % text.splitlines()[0][:120])
+
+    # (i): a JIT UKD whose metadata names no knob of the descriptor, or gives a knob a value of another type,
+    # fails --verify-only (the provider would refuse it at plan build).
+    for case, edit, needle in (
+        ("undeclared", lambda meta: meta.update(blok=64), "unknown knob 'blok'"),
+        ("wrong type", lambda meta: meta.update(block=64.0), "knob 'block'"),
+    ):
+        d = os.path.join(E, "verify_meta", case.replace(" ", "_"), "vadd")
+        shutil.copytree(out, d)
+        m = os.path.join(os.path.dirname(d), "vadd.manifest.json")
+        shutil.copy(man, m)
+        kp = os.path.join(d, "vadd.kdp.json")
+        kdp = load(kp)
+        edit(kdp["kernelDescriptors"][0]["metadata"])
+        with open(kp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(kdp, f, indent=2)
+        rc, j = jitkc_json(
+            jitkc, "hipdnn", desc, "-o", d, *layout, "--verify-only", "--manifest", m
+        )
+        text = "\n".join(j.get("failures") or [j.get("diagnostic", "")])
+        if (
+            rc == 0
+            or j.get("stage") != "verify"
+            or needle not in text
+            or "do not fit the descriptor" not in text
+        ):
+            fail(
+                "verify JIT metadata %s: expected a failure naming '%s', got rc %d %s"
+                % (case, needle, rc, json.dumps(j)[:600])
+            )
+        print("verify JIT metadata %s: fails (%s)" % (case, text.splitlines()[0][:120]))
 
 
 def check_catalog_filter(jitkc, K, W):

@@ -349,8 +349,8 @@ Make-style dependency file: the descriptor, the kernel file, any catalog, and ev
 1. Each prebuilt UKD's content key, computed from the bundled descriptor (or the source descriptor without a
    bundle), its full knob vector and its target, equals the key in its object's name.
 2. Each object's SHA-256 equals the manifest's entry, so an object changed after the build is caught.
-3. `jitkc_artifact`, when present, names the object's key, the UKD's symbol and the KDP's target, and the UKD's
-   knob metadata is a subset of its `knobs`.
+3. `jitkc_artifact`, when present, names the object's key, the UKD's symbol and the KDP's target. A prebuilt
+   UKD's knob metadata is a subset of its full knob vector (the artifact's `knobs`, else the shipped variant's).
 4. Every `<kernel>-<key>.co` in the directory or the manifest is named by a UKD, every named object exists, and
    exactly the targets with prebuilt variants have a KDP.
 5. When a UKD uses the bundle, the descriptor, the kernel file and every module are bundled, and every module
@@ -361,6 +361,8 @@ Make-style dependency file: the descriptor, the kernel file, any catalog, and ev
 8. `<kernel>.kdp.json`'s `arch` names no generic target and its UKDs carry no `jitkc_target`; each generic
    target's `<kernel>.<generic>.jit.kdp.json` lists the generic target's members, and each of its UKDs carries
    `jitkc_target`, the generic target.
+9. A JIT UKD's metadata without the `jitkc_*` fields is a knob vector the descriptor accepts: each field a knob
+   it declares, with a value of the knob's type and domain.
 
 The report lists every failure under `failures`. `--verify` checks before the manifest is written: when a check
 fails, no manifest is left (an earlier run's is removed), so the next build reruns the step.

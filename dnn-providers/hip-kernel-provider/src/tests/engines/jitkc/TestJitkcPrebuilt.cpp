@@ -801,6 +801,101 @@ TEST(TestJitkcPrebuilt, AJitEntryWithoutAJitkcTargetCompilesForTheProcessor)
     EXPECT_TRUE(isJitkcProcessorSpecificFor(context.get(), processor));
 }
 
+/// Expects @p kernel declined at match and at plan build, with a reason naming the kernel and
+/// @p field: it never compiles with the descriptor's default in the field's place. The plan
+/// build asks for a fusion jitkc refuses, so an entry wrongly accepted fails in the compiler
+/// (another reason) and no code ever loads.
+void expectKnobRefused(const KernelDefinition& kernel, const std::string& field)
+{
+    const Context context("gfx942");
+    const std::string why = checkJitkcMatch(context.get(), kernel, *rownormProblem());
+    EXPECT_NE(why.find(field), std::string::npos) << why;
+    EXPECT_NE(why.find(kernel.name), std::string::npos) << why;
+    try
+    {
+        loadJitkcKernel(context.get(), kernel, FAILING_FUSION);
+        ADD_FAILURE() << "loadJitkcKernel accepted " << field;
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << e.what();
+        EXPECT_NE(std::string(e.what()).find(field), std::string::npos) << e.what();
+    }
+}
+
+// A metadata field that names no knob of the descriptor (a misspelt `block`) is refused on a JIT
+// entry and on a prebuilt one; so is an artifact knob the descriptor does not declare.
+TEST(TestJitkcPrebuilt, AnUndeclaredKnobIsRefused)
+{
+    const auto directory = rownormSourceDirectory();
+    REQUIRE_ROWNORM_SOURCE(directory);
+    {
+        SCOPED_TRACE("JIT metadata");
+        auto jit = jitDefinition(directory, 0x40);
+        jit.metadata["blok"] = int64_t{64};
+        expectKnobRefused(jit, "metadata field 'blok' is not a knob");
+    }
+    {
+        SCOPED_TRACE("prebuilt metadata");
+        auto aot = aotDefinition(directory, 0x41, "gfx942", defaultKnobs());
+        aot.metadata["blok"] = int64_t{64};
+        const Context context("gfx942");
+        const std::string why = checkJitkcMatch(context.get(), aot, *rownormProblem());
+        EXPECT_NE(why.find("metadata field 'blok' is not a knob"), std::string::npos) << why;
+    }
+    {
+        SCOPED_TRACE("artifact knob");
+        auto knobs = defaultKnobs();
+        knobs["blok"] = 64;
+        const auto aot = aotDefinition(directory, 0x42, "gfx950", knobs);
+        expectKnobRefused(aot, "jitkc_artifact knob 'blok' is not a knob");
+    }
+}
+
+// A metadata field whose value is not a string, an integer or a bool, or is of another type
+// than its knob, is refused.
+TEST(TestJitkcPrebuilt, AWrongTypedKnobIsRefused)
+{
+    const auto directory = rownormSourceDirectory();
+    REQUIRE_ROWNORM_SOURCE(directory);
+    const std::vector<std::pair<std::string, hipdnn_plugin_sdk::ingestor::MetadataValue>> cases
+        = {{"block", 256.0},
+           {"block", std::vector<int64_t>{256}},
+           {"vec", std::string("4")},
+           {"dtype", true}};
+    uint8_t id = 0x43;
+    for(const auto& [name, value] : cases)
+    {
+        SCOPED_TRACE(name);
+        auto jit = jitDefinition(directory, id++);
+        jit.metadata[name] = value;
+        expectKnobRefused(jit, "metadata field '" + name + "'");
+    }
+}
+
+// A valid entry matches and its compile reaches jitkc (made to fail on its fusion so no code
+// loads); `jitkc_*` fields of any type are not knobs and are never checked as knobs.
+TEST(TestJitkcPrebuilt, AValidEntryWithReservedFieldsCompiles)
+{
+    const auto directory = rownormSourceDirectory();
+    REQUIRE_ROWNORM_SOURCE(directory);
+    const Context context("gfx942");
+    auto jit = jitDefinition(directory, 0x48);
+    jit.metadata["jitkc_reserved"] = 1.5;
+    jit.metadata["jitkc_target"] = std::string();
+    EXPECT_EQ(checkJitkcMatch(context.get(), jit, *rownormProblem()), "");
+    const std::string why
+        = exceptionText([&] { loadJitkcKernel(context.get(), jit, FAILING_FUSION); });
+    EXPECT_NE(why.find("no_such_op"), std::string::npos) << why;
+    EXPECT_EQ(why.find("jitkc_reserved"), std::string::npos) << why;
+
+    const auto aot = aotDefinition(directory, 0x49, "gfx950", defaultKnobs());
+    EXPECT_NE(exceptionText([&] {
+                  loadJitkcKernel(context.get(), aot, FAILING_FUSION);
+              }).find("no_such_op"),
+              std::string::npos);
+}
+
 #endif // HKP_JITKC_TEST_DATA_RELDIR
 
 } // namespace

@@ -20,8 +20,8 @@
 /**
  * @file JitkcKernelCode.hpp
  * @brief The jitkc kernel adapter. A UKD serves a jitkc engine in one of two shapes:
- *   - a `jitkc` source: it names a jitkc descriptor and optionally the knob vector (its
- *     `knobs`; without them the UKD's metadata is the knob vector), and the kernel is
+ *   - a `jitkc` source: it names a jitkc descriptor, its metadata without the `jitkc_*`
+ *     fields is the knob vector (each field a knob the descriptor declares), and the kernel is
  *     compiled at plan build (JIT) for the target its metadata's `jitkc_target` names (a
  *     generic target with the device's processor as a member), else for the device's processor;
  *   - a `kpack` source whose metadata carries `jitkc_descriptor` (the descriptor, relative
@@ -61,7 +61,9 @@ std::string deviceJitkcTarget(const hipdnn_plugin_sdk::ingestor::MatchContext& c
 std::string jitkcWorkerUnavailableReason();
 
 /// Empty when the UKD's knob vector serves @p problem on this device, else the reason.
-/// Never compiles. When @p requiresJit is true (a fused graph) or the entry is not prebuilt
+/// Never compiles. A UKD whose knobs the descriptor refuses (a field that is not a declared
+/// knob, a value of another type or outside its domain; see loadJitkcKernel()) is declined with
+/// the reason, which is also logged once as a warning. When @p requiresJit is true (a fused graph) or the entry is not prebuilt
 /// for this device, checks jitkcWorkerUnavailableReason() (lazily probing via
 /// jitkcContextJitAvailable() and memoizing per JITKC_WORKER_PATH), and for an unfused JIT
 /// entry declines if its unfused compile failed earlier in this process. An unfused prebuilt
@@ -148,18 +150,19 @@ struct JitkcLoadedKernel
 /// The artifact is memoized per (UKD id, target). No compile worker starts.
 ///
 /// Every other case JIT-compiles the knob vector for jitkcInstanceTarget(): the artifact's `knobs` when the UKD
-/// carries one, else the `jitkc` source's own `knobs` when it names them (each a boolean,
-/// integer or string knob the descriptor declares), else its metadata without the `jitkc_*`
-/// fields. Compiles always run in jitkc's supervised compile worker, so a compiler crash,
+/// carries one, else its metadata without the `jitkc_*` fields. Every artifact knob and every
+/// non-`jitkc_*` metadata field must be a knob the descriptor declares, with a string, integer
+/// or bool value it accepts; nothing is skipped. Compiles always run in jitkc's supervised compile worker, so a compiler crash,
 /// hang or memory blow-up is a failed compile, not a host crash. Compiled artifacts are
 /// memoized in-process by computeJitkcCompileKey().
 ///
-/// @throws HipdnnPluginException with HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE when a compile
-///         fails (unsupported knob, an explicit knob the descriptor does not declare or
-///         cannot take, generation or codegen error, worker failure): the failure
-///         is logged and remembered under its compile key, so the plan builder skips this
-///         candidate now and later plans with the same key decline it (checkJitkcMatch() for the
-///         unfused key). HIPDNN_PLUGIN_STATUS_INVALID_VALUE for a malformed descriptor or
+/// @throws HipdnnPluginException with HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE, logged, when the
+///         descriptor refuses the UKD's knobs (a field that is not a declared knob, a value of
+///         another type or outside the knob's domain), and when a compile fails (unsupported
+///         fusion, generation or codegen error, worker failure): a compile failure is also
+///         remembered under its compile key, so the plan builder skips this candidate now and
+///         later plans with the same key decline it (checkJitkcMatch() for the unfused key).
+///         HIPDNN_PLUGIN_STATUS_INVALID_VALUE for a malformed descriptor or
 ///         kernel file, and for a prebuilt object that fails its checks.
 JitkcLoadedKernel loadJitkcKernel(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                                   const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,

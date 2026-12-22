@@ -30,8 +30,12 @@ The UKD's metadata **is** the knob vector. hipDNN's plugin SDK (1.3.0) gives a `
 refuses one as unknown; knob choice at run time (L3) is later work. The provider compiles:
 
 1. the full knob vector in `jitkc_artifact`, for a prebuilt UKD (below);
-2. otherwise the UKD's metadata without the `jitkc_*` fields. Fields the descriptor does not declare as knobs
-   (graph-matching facts a KMD may add) are skipped.
+2. otherwise the UKD's metadata without the `jitkc_*` fields.
+
+Every artifact knob and every metadata field outside `jitkc_*` must be a knob the descriptor declares, with a
+string, integer or bool value the knob accepts. The provider declines a UKD that breaks this, at kernel match and
+at plan build, with a warning that names the kernel and the field. It never compiles the descriptor's default in
+the field's place.
 
 The compile cache key uses the same vector. A `jitkc` source is a kernel's single `kernel_source`: the descriptor
 loader refuses a multi-launch UKD (`sources`) with a `jitkc` launch, because the provider compiles and launches one
@@ -126,6 +130,8 @@ load through a pack's own prebuilt path.
 
 **Drift checks.** `--verify` checks the output against the descriptor and the manifest's object digests at build
 time, and `jitkc_aot_verify_<NAME>` repeats the check as a CTest, so an object changed after the build fails it.
+It also fails a UKD whose metadata outside `jitkc_*` is not a knob vector the descriptor accepts, so a shipped
+catalog cannot carry one the provider would decline.
 
 **Loader messages.** The bundle's `<kernel>.jitkcd.json` and `jitkc_modules/digests.json` are not hipDNN
 descriptor types, so hipDNN's descriptor loader logs one warning for each when it loads the catalog. These two

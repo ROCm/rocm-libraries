@@ -456,6 +456,26 @@ KnobsPtr knobsOf(const jitkcKernel_t* k, const json& values)
     return p;
 }
 
+// Empty when `values` is a knob vector `k` accepts, else jitkc's diagnostic.
+std::string knobsError(const jitkcKernel_t* k, const json& values)
+{
+    jitkcKnobs_t* kn = nullptr;
+    if(jitkcKnobsCreate(k, &kn) != JITKC_STATUS_SUCCESS)
+    {
+        return "no knob vector for the descriptor";
+    }
+    const KnobsPtr p(kn);
+    jitkcDiag_t* d = nullptr;
+    const jitkcStatus_t s = jitkcKnobsSetJson(kn, values.dump().c_str(), &d);
+    std::string why;
+    if(s != JITKC_STATUS_SUCCESS)
+    {
+        why = (d != nullptr) ? jitkcDiagMessage(d) : jitkcStatusString(s);
+    }
+    jitkcDiagDestroy(d);
+    return why;
+}
+
 // Writes `text` unless the file already holds it: unchanged files keep their mtime.
 bool writeIfChanged(const std::filesystem::path& p, std::string_view text)
 {
@@ -687,8 +707,8 @@ struct AotLayout
 //   (a) each AOT UKD's content key, from the shipped descriptor copy (else the source descriptor), its full
 //       knob vector, its arch and no fusion, equals the key in its object's file name;
 //   (b) each object's sha256 equals its `objects` entry;
-//   (c) jitkcArtifact_t, when present, names the file key, the UKD symbol and the KDP arch, and the UKD's
-//       knob metadata is a subset of artifact.knobs;
+//   (c) jitkcArtifact_t, when present, names the file key, the UKD symbol and the KDP arch; the UKD's knob
+//       metadata is a subset of the full knob vector (artifact.knobs, else the shipped variant's);
 //   (d) every <kernel>-<key>.co in the directory and in the manifest is named by a UKD, every named object
 //       exists, and exactly the archs with AOT variants have a KDP;
 //   (e) when a UKD references the bundle: the descriptor, the kernel file and every imported module are
@@ -699,6 +719,8 @@ struct AotLayout
 //   (h) the JIT KDP `<kernel>.kdp.json` names processors only and its UKDs carry no jitkc_target; each generic
 //       target's JIT KDP `<kernel>.<generic>.jit.kdp.json` lists the generic target's members, and each of its
 //       UKDs carries jitkc_target, the generic target.
+//   (i) every JIT UKD's metadata without the jitkc_* fields is a knob vector the descriptor accepts: each
+//       field a declared knob with a value of its type and domain.
 std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                                    const jitkcKernel_t* source,
                                    const AotLayout& l,
@@ -903,19 +925,6 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                                            "' differs from the KDP arch ",
                                            arch}));
                     }
-                    for(auto it = knobMeta.begin(); it != knobMeta.end(); ++it)
-                    {
-                        if(!knobs.contains(it.key()) || knobs.at(it.key()) != it.value())
-                        {
-                            bad.push_back(cat({where,
-                                               ": metadata ",
-                                               it.key(),
-                                               "=",
-                                               it.value().dump(),
-                                               " is not in jitkc_artifact knobs ",
-                                               knobs.dump()}));
-                        }
-                    }
                 }
                 else if(l.vectors != nullptr)
                 {
@@ -925,6 +934,22 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                        it != l.vectors->end())
                     {
                         knobs = *it->second;
+                    }
+                }
+                // The metadata the engine matches on is a subset of the vector the object was
+                // compiled from: a field that is not one of its knobs names another kernel.
+                for(auto it = knobMeta.begin(); it != knobMeta.end(); ++it)
+                {
+                    if(!knobs.contains(it.key()) || knobs.at(it.key()) != it.value())
+                    {
+                        bad.push_back(cat({where,
+                                           ": metadata ",
+                                           it.key(),
+                                           "=",
+                                           it.value().dump(),
+                                           artText.empty() ? " is not in the knob vector "
+                                                           : " is not in jitkc_artifact knobs ",
+                                           knobs.dump()}));
                     }
                 }
                 // (a)
@@ -1008,6 +1033,25 @@ std::vector<std::string> verifyAot(jitkcContext_t* ctx,
                               + l.descFile + "\"}");
             }
             const json meta = ukd.value("metadata", json::object());
+            // (i) the provider compiles a JIT UKD's metadata without the jitkc_* fields as its knob
+            // vector, and refuses a field that is not a knob of the descriptor or a value it does not
+            // accept.
+            json knobMeta = json::object();
+            for(auto it = meta.begin(); it != meta.end(); ++it)
+            {
+                if(!it.key().starts_with("jitkc_"))
+                {
+                    knobMeta[it.key()] = it.value();
+                }
+            }
+            if(const std::string why = knobsError(keyKernel, knobMeta); !why.empty())
+            {
+                bad.push_back(cat({where,
+                                   ": metadata knobs ",
+                                   knobMeta.dump(),
+                                   " do not fit the descriptor: ",
+                                   why}));
+            }
             const json target = meta.contains("jitkc_target") ? meta.at("jitkc_target") : json();
             if(generic.empty() ? !target.is_null() : target != generic) // (h)
             {

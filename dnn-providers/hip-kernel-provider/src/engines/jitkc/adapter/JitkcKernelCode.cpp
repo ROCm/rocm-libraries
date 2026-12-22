@@ -9,10 +9,13 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
+#include <limits>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -146,6 +149,7 @@ struct Jit
     std::unordered_map<std::string, std::shared_ptr<const ArtifactFacts>> facts;
     std::map<std::string, int64_t>
         specificity; // descriptor|knobs|target -> declined lattice points
+    std::set<std::string> refusedKnobs; // knob refusals checkJitkcMatch has logged
 
     Jit()
     {
@@ -495,9 +499,9 @@ std::shared_ptr<const ArtifactFacts> artifactFacts(const KernelDefinition& kerne
     return j.facts.emplace(text, std::move(facts)).first->second;
 }
 
-/// @p values without the `jitkc_*` fields, dumped as artifactFacts() dumps an artifact's
-/// `knobs`. No descriptor knob carries that prefix, so the knob vector loses nothing.
-std::string knobKeyOf(const std::map<std::string, MetadataValue>& values)
+/// @p values without the `jitkc_*` fields, as a JSON object like an artifact's `knobs`. No
+/// descriptor knob carries that prefix, so the knob vector loses nothing.
+nlohmann::json metadataKnobs(const std::map<std::string, MetadataValue>& values)
 {
     nlohmann::json knobs = nlohmann::json::object();
     for(const auto& [name, value] : values)
@@ -508,7 +512,7 @@ std::string knobKeyOf(const std::map<std::string, MetadataValue>& values)
         }
         std::visit([&knobs, &key = name](const auto& v) { knobs[key] = v; }, value);
     }
-    return knobs.dump();
+    return knobs;
 }
 
 JitkcEntry resolveEntry(const KernelDefinition& kernel)
@@ -541,7 +545,7 @@ JitkcEntry resolveEntry(const KernelDefinition& kernel)
     }
     else
     {
-        entry.knobKey = knobKeyOf(kernel.metadata);
+        entry.knobKey = metadataKnobs(kernel.metadata).dump();
     }
     return entry;
 }
@@ -597,93 +601,123 @@ std::string compileKey(const JitkcEntry& entry, const std::string& target, const
            + (fusionJson != nullptr ? fusionJson : UNFUSED);
 }
 
-/// Sets one knob; a value outside a knob's domain throws. A name the descriptor does not
-/// declare is not a knob (a graph-matching fact a KMD may add) and is skipped.
-template <typename SetFn>
-void setKnob(const KernelDefinition& kernel, SetFn&& set)
+/// The knob names @p descriptor declares (its schema's `knobs`), in descriptor order.
+std::vector<std::string> declaredKnobs(const jitkcKernel_t& descriptor)
 {
-    jitkcDiag_t* diag = nullptr;
-    const jitkcStatus_t s = std::forward<SetFn>(set)(&diag);
-    const std::string message = takeDiag(diag);
-    if(s == JITKC_STATUS_UNSUPPORTED)
+    const char* schemaText = jitkcKernelSchemaJson(&descriptor);
+    const nlohmann::json schema
+        = nlohmann::json::parse(schemaText != nullptr ? schemaText : "", nullptr, false);
+    std::vector<std::string> names;
+    if(schema.is_discarded() || !schema.contains("knobs") || !schema["knobs"].is_array())
     {
-        throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE,
-                                    label(kernel) + ": " + message);
+        return names;
     }
+    for(const auto& knob : schema["knobs"])
+    {
+        const auto name = knob.find("name");
+        if(name != knob.end() && name->is_string())
+        {
+            names.push_back(name->get<std::string>());
+        }
+    }
+    return names;
 }
 
-/// Sets every knob of @p values (the UKD's metadata) on @p raw. The `jitkc_*` fields, names
-/// the descriptor does not declare and values of another type are skipped.
-void setKnobValues(jitkcKnobs_t* raw,
-                   const KernelDefinition& kernel,
-                   const std::map<std::string, MetadataValue>& values)
+/// Sets every knob of @p values (a JSON object, name -> value) on @p raw. @p origin names
+/// where the values come from in a refusal ("metadata field", "jitkc_artifact knob").
+/// @throws HipdnnPluginException INVALID_VALUE, naming the kernel and the field, when a name is
+///         not a knob @p descriptor declares, a value is not a string, an integer or a bool, or
+///         jitkc refuses the value (any non-success status, with its diagnostic). Nothing is
+///         skipped: a field left unset would compile the descriptor's default, another kernel
+///         than the one the UKD claims.
+void setKnobs(jitkcKnobs_t* raw,
+              const KernelDefinition& kernel,
+              const jitkcKernel_t& descriptor,
+              const nlohmann::json& values,
+              const std::string& origin)
 {
-    for(const auto& field : values)
+    const std::vector<std::string> declared
+        = values.empty() ? std::vector<std::string>{} : declaredKnobs(descriptor);
+    for(const auto& item : values.items())
     {
-        const std::string& name = field.first;
-        const auto& value = field.second;
-        if(isReserved(name))
+        const std::string& name = item.key();
+        const nlohmann::json& value = item.value();
+        const auto refuse = [&](const std::string& why) {
+            std::string message = label(kernel);
+            message.append(": ").append(origin).append(" '").append(name).append("' ").append(why);
+            return HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INVALID_VALUE, message);
+        };
+        if(std::find(declared.begin(), declared.end(), name) == declared.end())
         {
-            continue;
+            std::string list;
+            for(const auto& knob : declared)
+            {
+                list += (list.empty() ? "" : ", ") + knob;
+            }
+            throw refuse("is not a knob of jitkc descriptor '"
+                         + std::string(jitkcKernelName(&descriptor)) + "', which declares "
+                         + (list.empty() ? std::string("none") : list));
         }
-        if(const auto* str = std::get_if<std::string>(&value))
+        jitkcDiag_t* diag = nullptr;
+        jitkcStatus_t status = JITKC_STATUS_SUCCESS;
+        if(value.is_string())
         {
-            setKnob(kernel, [&](jitkcDiag_t** d) {
-                return jitkcKnobsSetEnum(raw, name.c_str(), str->c_str(), d);
-            });
+            status = jitkcKnobsSetEnum(
+                raw, name.c_str(), value.get_ref<const std::string&>().c_str(), &diag);
         }
-        else if(const auto* i = std::get_if<int64_t>(&value))
+        else if(value.is_boolean())
         {
-            setKnob(kernel,
-                    [&](jitkcDiag_t** d) { return jitkcKnobsSetInt(raw, name.c_str(), *i, d); });
+            status = jitkcKnobsSetBool(raw, name.c_str(), value.get<bool>() ? 1 : 0, &diag);
         }
-        else if(const auto* b = std::get_if<bool>(&value))
+        else if(value.is_number_integer()
+                && (!value.is_number_unsigned()
+                    || value.get<uint64_t>()
+                           <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())))
         {
-            setKnob(kernel, [&](jitkcDiag_t** d) {
-                return jitkcKnobsSetBool(raw, name.c_str(), *b ? 1 : 0, d);
-            });
+            status = jitkcKnobsSetInt(raw, name.c_str(), value.get<int64_t>(), &diag);
+        }
+        else
+        {
+            throw refuse("has the value " + value.dump()
+                         + ", which is not a string, a 64-bit integer or a bool");
+        }
+        const std::string message = takeDiag(diag);
+        if(status != JITKC_STATUS_SUCCESS)
+        {
+            throw refuse("is refused by jitkc (" + std::string(jitkcStatusString(status))
+                         + "): " + message);
         }
     }
 }
 
 /// The knob vector: the artifact's `knobs` when the UKD carries one, else the UKD's metadata
-/// without the `jitkc_*` fields.
+/// without the `jitkc_*` fields. Either way every non-reserved metadata field must be a knob
+/// the descriptor declares, with a value it accepts (setKnobs).
 std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobsFor(const JitkcEntry& entry,
                                                      const KernelDefinition& kernel)
 {
-    jitkcKnobs_t* raw = nullptr;
-    jitkcKnobsCreate(entry.descriptor.get(), &raw);
-    std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobs(raw);
+    const auto create = [&] {
+        jitkcKnobs_t* raw = nullptr;
+        if(jitkcKnobsCreate(entry.descriptor.get(), &raw) != JITKC_STATUS_SUCCESS || raw == nullptr)
+        {
+            throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                        label(kernel) + ": jitkc could not create a knob vector");
+        }
+        return std::unique_ptr<jitkcKnobs_t, KnobsDeleter>(raw);
+    };
+    auto knobs = create();
+    const nlohmann::json metadata = metadataKnobs(kernel.metadata);
     if(entry.artifact != nullptr)
     {
-        for(const auto& item : entry.artifact->knobs.items())
-        {
-            // Named references, not structured bindings: the lambdas below capture them.
-            const std::string& name = item.key();
-            const nlohmann::json& value = item.value();
-            if(value.is_string())
-            {
-                const auto& text = value.get_ref<const std::string&>();
-                setKnob(kernel, [&](jitkcDiag_t** d) {
-                    return jitkcKnobsSetEnum(raw, name.c_str(), text.c_str(), d);
-                });
-            }
-            else if(value.is_boolean())
-            {
-                setKnob(kernel, [&](jitkcDiag_t** d) {
-                    return jitkcKnobsSetBool(raw, name.c_str(), value.get<bool>() ? 1 : 0, d);
-                });
-            }
-            else if(value.is_number_integer())
-            {
-                setKnob(kernel, [&](jitkcDiag_t** d) {
-                    return jitkcKnobsSetInt(raw, name.c_str(), value.get<int64_t>(), d);
-                });
-            }
-        }
+        setKnobs(
+            knobs.get(), kernel, *entry.descriptor, entry.artifact->knobs, "jitkc_artifact knob");
+        // The metadata is not compiled, but it is what the engine matches on: it must name
+        // knobs too, never a field the shipped object ignores.
+        const auto checked = create();
+        setKnobs(checked.get(), kernel, *entry.descriptor, metadata, "metadata field");
         return knobs;
     }
-    setKnobValues(raw, kernel, kernel.metadata);
+    setKnobs(knobs.get(), kernel, *entry.descriptor, metadata, "metadata field");
     return knobs;
 }
 
@@ -696,6 +730,22 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
 {
     const std::string name = label(kernel);
     const std::string key = compileKey(entry, target, fusionJson);
+    // The entry's own knobs first, before any memoized compile of its key: a field that is not a
+    // declared knob, a value of another type or outside its domain declines this candidate
+    // (logged), not a broken plan. Not remembered under the key: another entry with the same key
+    // (a prebuilt one whose metadata differs) has its own fields.
+    std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobs;
+    try
+    {
+        knobs = knobsFor(entry, kernel);
+    }
+    catch(const HipdnnPluginException& e)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("jitkc JIT for " << name << " on " << target
+                                                << " refused; kernel skipped: " << e.what());
+        throw HipdnnPluginException(HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
+                                    "jitkc JIT for " + name + " on " + target + ": " + e.what());
+    }
     std::shared_ptr<const jitkcArtifact_t> artifact;
     {
         auto& j = jit();
@@ -734,17 +784,6 @@ JitkcLoadedKernel compileEntry(const MatchContext& context,
                                             "jitkc JIT for " + name + " on " + target
                                                 + " failed earlier: " + it->second);
             }
-        }
-        std::unique_ptr<jitkcKnobs_t, KnobsDeleter> knobs;
-        try
-        {
-            knobs = knobsFor(entry, kernel);
-        }
-        catch(const HipdnnPluginException& e)
-        {
-            // A knob outside its domain, or an explicit knob the descriptor refuses: skip,
-            // not a broken plan.
-            throw decline(e.what());
         }
         const std::string workerEnv = currentWorkerPathEnv();
         const auto ctx = contextForWorkerEnv(workerEnv);
@@ -1054,6 +1093,18 @@ std::string checkJitkcMatch(const MatchContext& context,
     }
     catch(const HipdnnPluginException& e)
     {
+        // The UKD's knobs are wrong whatever the problem: declined, and logged once per
+        // message so the catalog error is visible without flooding the log.
+        bool first = false;
+        {
+            auto& j = jit();
+            const std::lock_guard<std::mutex> lock(j.mutex);
+            first = j.refusedKnobs.insert(e.what()).second;
+        }
+        if(first)
+        {
+            HIPDNN_PLUGIN_LOG_WARN("jitkc: kernel declined: " << e.what());
+        }
         return e.what();
     }
     jitkcDiag_t* diag = nullptr;
