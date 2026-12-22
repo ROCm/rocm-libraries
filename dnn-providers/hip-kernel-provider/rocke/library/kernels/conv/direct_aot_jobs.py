@@ -493,7 +493,7 @@ DGRAD_PATCH_KNOBS = (
 )
 # dgrad_smallc_mfma (gfx950): (filter, pad, C) of the small-C stride-1 dgrad
 # layers it serves, and its (waves, out_h, out_w, ck) tiles.
-DGRAD_SMALLC_MFMA_CAPS = ((3, 1, 4), (3, 1, 16))
+DGRAD_SMALLC_MFMA_CAPS = ((3, 1, 4), (3, 1, 8), (3, 1, 16))
 DGRAD_SMALLC_MFMA_KNOBS = (
     (4, 4, 16, 64),
     (4, 8, 16, 64),

@@ -33,7 +33,8 @@ on these memory-bound layers):
 
 AOT: batch, extents and K (dY channels) are kernargs (direct-conv dgrad ABI);
 filter, padding, C and the tile are baked. Limits: stride 1, ungrouped,
-undilated, square filter, one padding, C in (4, 8, 16), K % ck == 0.
+undilated, square filter, one padding, C in (4, 8, 16), K % ck == 0, a
+grid within HIP's y / z limit.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from dataclasses import dataclass
 
 from rocke.core.arch import ArchTarget
 from rocke.core.ir import F32, I64, IRBuilder, KernelDef, Value, VectorType
-from rocke.helpers.spec import align_up, ceil_div
+from rocke.helpers.spec import align_up, ceil_div, require_int_fields
 
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
@@ -56,6 +57,7 @@ from kernels.common.conv_direct_grouped import (
     one_padding_reason,
     problem_dims_reason,
 )
+from kernels.common.launch_limits import HIP_GRID_YZ_MAX
 
 WAVE = 64
 SMALLC_MFMA_CHANNELS = (4, 8, 16)
@@ -77,6 +79,14 @@ class DgradSmallcMfmaSpec:
     wave_size: int = 64
     # occupancy hint (amdgpu-waves-per-eu): 2 keeps the whole VGPR file open
     waves_per_eu: int = 2
+
+    def __post_init__(self) -> None:
+        # Every knob is baked into the kernel and its name: a bool or a float
+        # (True, 64.0) would pass the range checks by equality and name the
+        # kernel "ck64.0"; the C++ spec takes C ints only.
+        require_int_fields(
+            self, "waves", "out_h", "out_w", "ck", "wave_size", "waves_per_eu"
+        )
 
     @property
     def ncols(self) -> int:  # GEMM columns: R*S*C
@@ -216,6 +226,8 @@ def dgrad_smallc_mfma_reason(
     vgprs = 4 * spec.m_tiles * spec.n_tiles + 2 * 4 * spec.m_tiles * katoms
     if vgprs > SMALLC_MFMA_VGPR_BUDGET:
         return f"~{vgprs} VGPRs of accumulators and fragments"
+    # every buffer offset is an i32 below the _OOB sentinel: dY, dX and the
+    # filter (the W chunk DMA walks the whole KRSC filter, c * CHB + 16 u)
     tensor_bytes = (
         2 * p.N * p.Ho * p.Wo * p.total_k,
         2 * p.total_k * p.KH * p.KW * p.cpg,
@@ -223,6 +235,10 @@ def dgrad_smallc_mfma_reason(
     )
     if max(tensor_bytes) > _OOB - 2 * p.total_k:
         return f"tensors of {max(tensor_bytes)} B exceed the i32 byte offsets"
+    # grid (column tiles, row tiles, images): HIP caps gridDim.y / .z
+    gx, gy, gz = spec.grid()
+    if max(gy, gz) > HIP_GRID_YZ_MAX:
+        return f"grid {gx}x{gy}x{gz}: y / z above {HIP_GRID_YZ_MAX}"
     return None
 
 

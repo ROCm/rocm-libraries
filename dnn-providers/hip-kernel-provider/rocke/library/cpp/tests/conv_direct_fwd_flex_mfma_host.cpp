@@ -25,7 +25,14 @@
 #include "rocke/instance_conv_direct_fwd_flex_mfma.h"
 #include "rocke/instance_conv_direct_grouped.h"
 
+#include "rocke/abi.h"
+
 #define ERR_CAP 1024
+
+/* ABI 37 grew the spec by onchw, rb, cold_pf, spx, hcw and pf at its end:
+ * a layout change must bump ROCKE_ABI_VERSION. */
+static_assert(sizeof(rocke_fwd_flex_mfma_spec_t) == 136 && ROCKE_ABI_VERSION >= 37,
+              "rocke_fwd_flex_mfma_spec_t layout changed: bump ROCKE_ABI_VERSION");
 
 static int g_failures = 0;
 
@@ -621,6 +628,174 @@ static void test_ds_exclusions(void)
     expect_refused("ds onchw", &s, "gfx950", "onchw: cs 1 / 2 and split_c 1, no ds, grp or k_tail");
 }
 
+/* The rules of rb, cold_pf, hcw, pf and bx 192, each on the spec that reaches
+ * it first (Python test_direct_fwd_flex_knobs.py _STAGE_KNOB_REFUSALS). The
+ * ds rows pin the was_ds half of a rule. cold_pf is checked before the ds
+ * LDS sum that reads it. */
+static void test_stage_knob_refusals(void)
+{
+    static const char* const kPf = "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx";
+    static const char* const kBx192 = "bx 192: cs 1 and bk 128 / 256 only, no ds, grp or zl";
+    struct
+    {
+        const char* what;
+        bool strided; /* the ds problem: C 256, K 128, stride 2 */
+        void (*edit)(rocke_fwd_flex_mfma_spec_t*);
+        const char* expected;
+    } cases[] = {
+        {"rb 4", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->rb = 4; }, "rb: 0..3"},
+        {"rb -1", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->rb = -1; }, "rb: 0..3"},
+        {"rb 2 cs 2",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->rb = 2;
+             s->cs = 2;
+             s->bx = 128;
+         },
+         "rb 2: cs 1 only"},
+        {"cold_pf 3",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->cold_pf = 3; },
+         "cold_pf: 0, 1 or 2"},
+        {"cold_pf -1",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->cold_pf = -1; },
+         "cold_pf: 0, 1 or 2"},
+        /* INT_MAX: 2 + cold_pf in the ds LDS sum would overflow */
+        {"cold_pf INT_MAX ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->cold_pf = 2147483647;
+         },
+         "cold_pf: 0, 1 or 2"},
+        {"cold_pf 2 sw",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cold_pf = 2;
+             s->sw = true;
+             s->bk = 128;
+         },
+         "cold_pf 2: ds only"},
+        {"cold_pf 2 bk 256",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->cold_pf = 2; },
+         "cold_pf 2: ds only"},
+        {"cold_pf 1 ds without wt",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->cold_pf = 1;
+             s->bx = 128;
+             s->bk = 128;
+         },
+         "cold_pf with ds: wt, cs 1, no zf / h1"},
+        {"cold_pf 1 without sw",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cold_pf = 1;
+             s->bk = 128;
+         },
+         "cold_pf: sw with bk 128 only, no grp"},
+        {"cold_pf 1 sw bk 256",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cold_pf = 1;
+             s->sw = true;
+             s->bx = 128;
+         },
+         "cold_pf: sw with bk 128 only, no grp"},
+        {"hcw cs 1", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->hcw = true; }, "hcw: cs 2 only"},
+        {"hcw cs 4",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->hcw = true;
+             s->cs = 4;
+             s->bx = 128;
+             s->bk = 128;
+             s->problem.cpg = 256;
+         },
+         "hcw: cs 2 only"},
+        {"pf 7", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->pf = 7; }, kPf},
+        {"pf -1", false, [](rocke_fwd_flex_mfma_spec_t* s) { s->pf = -1; }, kPf},
+        {"pf 7 ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->pf = 7;
+         },
+         kPf},
+        {"pf 1 ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->pf = 1;
+         },
+         kPf},
+        {"pf 1 flat",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->pf = 1;
+             s->flat = true;
+             s->bk = 128;
+             s->problem.cpg = 200;
+         },
+         kPf},
+        {"pf 1 spx",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->pf = 1;
+             s->split_c = 2;
+             s->spx = true;
+             s->problem.cpg = 256;
+         },
+         kPf},
+        {"bx 192 cs 2",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->bx = 192;
+             s->cs = 2;
+         },
+         kBx192},
+        {"bx 192 bk 64",
+         false,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->bx = 192;
+             s->bk = 64;
+         },
+         kBx192},
+        {"bx 192 ds",
+         true,
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->bx = 192;
+             s->bk = 128;
+         },
+         kBx192},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_fwd_flex_mfma_spec_t s = base_spec();
+        /* the Python test's _problem(): N 2, 19 x 21, C 128, K 136, 3x3 pad 1 */
+        s.problem.H = 19;
+        s.problem.W = 21;
+        s.problem.cpg = 128;
+        s.problem.stride = 1;
+        if(c.strided)
+        {
+            s.problem.cpg = 256;
+            s.problem.kpg = 128;
+            s.problem.stride = 2;
+        }
+        c.edit(&s);
+        expect_refused(c.what, &s, "gfx950", c.expected);
+    }
+}
+
 /* A tiled dgrad filter transpose spec over a 3x3 problem with the given
  * channels and dtype. */
 static rocke_direct_transpose_weights_dgrad_spec_t
@@ -718,6 +893,7 @@ int main(void)
     test_knob_refusals();
     test_xcd_and_cs4_ds_refusals();
     test_ds_exclusions();
+    test_stage_knob_refusals();
     test_tiled_transpose_refusals();
     if(g_failures != 0)
     {

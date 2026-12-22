@@ -41,6 +41,20 @@ constexpr int64_t kI32Max = kOob;
  * exact below 2^24 only. */
 constexpr int64_t kDivMax = int64_t(1) << 24;
 
+/* Python _PF_RULE: the pf refusal (range and combinations). */
+constexpr const char* kPfRule = "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx";
+
+/* Python EPI_CONC and K2_DMIX (module constants of the Python kernel): group
+ * 1 takes its post-MFMA barrier at its next step's start, and one DMA goes
+ * out after every K2_DMIX fragment reads. The mirror implements these values
+ * only (the cold_pf step and the group-0 step below), so a Python change to
+ * either needs the matching branches here; test_direct_fwd_flex_knobs.py pins
+ * both pairs to each other. */
+constexpr bool kEpiConc = true;
+constexpr int kK2Dmix = 3;
+static_assert(kEpiConc && kK2Dmix == 3,
+              "the C++ mirror implements EPI_CONC = True and K2_DMIX = 3 only");
+
 const char* const kFlagNames[20]
     = {"bf16", "xcd", "xc2", "xr0", "km", "ct", "cs4", "cs2", "wt",  "ds",
        "h1",   "zf",  "kx",  "fr",  "x8", "gr", "sw",  "on",  "spx", "hcw"};
@@ -728,6 +742,20 @@ const char*
     {
         return "rb 2: cs 1 only";
     }
+    /* the stage-count knobs first: the ds LDS sum below already reads
+     * cold_pf (2 + cold_pf, out of range for an unchecked C caller's int) */
+    if(spec0->cold_pf != 0 && spec0->cold_pf != 1 && spec0->cold_pf != 2)
+    {
+        return "cold_pf: 0, 1 or 2";
+    }
+    if(spec0->cold_pf == 2 && !was_ds)
+    {
+        return "cold_pf 2: ds only";
+    }
+    if(spec0->pf < 0 || spec0->pf > 6)
+    {
+        return kPfRule;
+    }
     if(spec0->zf && !spec0->ds)
     {
         /* (checked here: the ds branch below goes on with ds off and zf kept) */
@@ -957,6 +985,10 @@ const char*
     {
         return "xcd 2 / 3: sw, cs 1, no ds / zl";
     }
+    /* kmaj under ds is allowed on purpose: the K-major tile list restarts the
+     * falling-tap phase order at every K tile, so the ds slot reversal no
+     * longer pairs one round's long tiles with the next round's short ones;
+     * kmaj trades that pairing for its weight-stationary L2 walk. */
     if(spec->kmaj && (!spec->xcd || spec->grp))
     {
         return "kmaj: needs xcd, no grp";
@@ -968,10 +1000,6 @@ const char*
     if(spec->sw && (spec->cs != 1 || was_ds || spec->flat || (long long)p->KH * p->KW < 3))
     {
         return "sw: cs 1 only, no ds or flat, at least 3 taps";
-    }
-    if(spec->cold_pf != 0 && spec->cold_pf != 1 && spec->cold_pf != 2)
-    {
-        return "cold_pf: 0, 1 or 2";
     }
     if(spec->cold_pf && was_ds)
     {
@@ -985,10 +1013,6 @@ const char*
             return "cold_pf with ds: bk 128, or bk 256 with bx 128";
         }
     }
-    else if(spec->cold_pf == 2)
-    {
-        return "cold_pf 2: ds only";
-    }
     else if(spec->cold_pf && (!spec->sw || spec->grp || spec->bk != 128))
     {
         /* (bk 128: three stages fit; wt keeps its weight stages below 64 KiB) */
@@ -998,15 +1022,15 @@ const char*
     {
         return "spx: split_c > 1, cs 1, no ds, grp or xcd";
     }
-    if(spec->hcw && (spec->cs != 2 || fmod_((long long)p->KH * p->KW, 3)))
+    if(spec->hcw && spec->cs != 2)
     {
-        return "hcw: cs 2 with a tap count that is a multiple of 3";
+        /* (cs 2 already needs a tap count that is a multiple of 3) */
+        return "hcw: cs 2 only";
     }
     if(spec->pf
-       && (spec->pf < 1 || spec->pf > 6 || was_ds
-           || (spec->cs == 1 && (spec->flat || spec->grp || spec->zl || spec->spx))))
+       && (was_ds || (spec->cs == 1 && (spec->flat || spec->grp || spec->zl || spec->spx))))
     {
-        return "pf: 1 to 6, no ds; cs 1: no flat, grp, zl or spx";
+        return kPfRule;
     }
     if(spec->grp)
     {
@@ -2808,7 +2832,7 @@ rocke_kernel_def_t*
              * read (both groups are past it); the wait leaves them in flight
              * and covers step + 1's (and anything older) */
             const St nst{0, s_next(sv(st), LA)};
-            if(g1)
+            if(g1 && kEpiConc)
             {
                 bar(b, 0);
             }
@@ -2819,7 +2843,7 @@ rocke_kernel_def_t*
             frags(
                 st,
                 [&](int i) {
-                    if(i % 3 == 0 && nx < ops.size())
+                    if(i % kK2Dmix == 0 && nx < ops.size())
                     {
                         dma_issue(std::vector<Op>(1, ops[nx]), nst);
                         ++nx;
@@ -2874,7 +2898,7 @@ rocke_kernel_def_t*
             dma_issue(std::vector<Op>(ops.begin(), ops.begin() + 1), ost);
             cur = adv(cur);
             size_t nx = 1;
-            const int every = S6 ? 2 : 3;
+            const int every = S6 ? 2 : kK2Dmix;
             frags(
                 st,
                 [&](int i) {

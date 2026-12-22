@@ -47,6 +47,14 @@ _FLEX = (
     "-wave64-gfx950-llvm24"
 )
 _FLEX_WT = _FLEX.replace("-split_c=1-", "-split_c=1-wt=true-")
+_RR_WT8 = (
+    "fwd-direct_fwd_rr_mfma-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-chunk=true-k4w=true"
+    "-kw16=3-wt8=true-wave64-gfx950-llvm24"
+)
+_FLEX_FWD = (
+    "fwd-direct_fwd_flex_mfma-bf16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-bk=256-split_c=1"
+    "-wave64-gfx950-llvm24"
+)
 
 
 def _label_spec(label: str, **fields) -> dl.Gfx950ConvDirectLabelAotSpec:
@@ -176,12 +184,15 @@ def _dgrad_spec(label: str = _IG_DGRAD, **changes):
 )
 def test_an_ordinal_tagged_instance_needs_a_valid_ordinal(make, supports, build):
     spec = make()
-    assert supports(replace(spec, block_q=-1)) == (
-        False,
-        "block_q must be an ordinal >= 0",
-    )
-    with pytest.raises(ValueError, match="block_q must be an ordinal >= 0"):
-        build(replace(spec, block_q=-1))
+    # 1..n: block_q 0 is an untagged instance (the engine's own builder), and a
+    # bool or a float is not an ordinal
+    for bad in (-1, 0, True, 1.0):
+        assert supports(replace(spec, block_q=bad)) == (
+            False,
+            "block_q must be an ordinal >= 1",
+        ), bad
+        with pytest.raises(ValueError, match="block_q must be an ordinal >= 1"):
+            build(replace(spec, block_q=bad))
 
 
 @pytest.mark.parametrize(
@@ -194,6 +205,21 @@ def test_an_ordinal_tagged_instance_needs_a_valid_ordinal(make, supports, build)
 def test_a_variant_that_reads_block_q_cannot_carry_an_ordinal(make, supports, variant):
     ok, why = supports(replace(make(), direct_variant=variant))
     assert not ok and why == f"direct variant {variant!r} reads block_q", why
+
+
+def test_an_rr_wt8_label_runs_in_the_dgrad_engine_only():
+    """wt8 is the dgrad-only weight format (the dgrad's own filter): the forward
+    engine's plan refuses it, so its packs must not take the label."""
+    assert dl.direct_label_reason(_RR_WT8) is None
+    assert dl.label_engines(KernelIdentity.from_label(_RR_WT8)) == ("dgrad",)
+    assert dl.label_engines(KernelIdentity.from_label(_RR)) == ("fwd", "dgrad")
+
+
+def test_the_label_and_flex_families_share_kernel_family_3_by_layout():
+    """One kernel_family value, two families: the engines match on (kernel_family,
+    layout), so the layouts must differ."""
+    assert dl.KERNEL_FAMILY_DIRECT_LABEL == cn.KERNEL_FAMILY_FLEX == 3
+    assert dl.LABEL_LAYOUT == "NHWC" and cn.NATIVE_LAYOUT == "NCHW"
 
 
 # ---- implicit-GEMM label instances ----
@@ -303,6 +329,15 @@ def test_a_flex_instance_without_wt_has_a_transpose_launch():
         True,
         "ok",
     )
+
+
+def test_a_forward_flex_instance_without_wt_has_a_transpose_launch_too():
+    """The predicate does not know the engine: the dgrad engine runs a forward flex
+    label without wt as the stride-1 dgrad after the transpose (the forward
+    engine's packs list no transpose launch for it)."""
+    assert cn.supports_gfx950_conv_nchw_native_aot_flex_transpose(
+        _native(_FLEX_FWD)
+    ) == (True, "ok")
 
 
 def _first_native_dgrad_label() -> str:
