@@ -507,14 +507,14 @@ def dgrad_record(identity, label, problem, rocke) -> str:
 # ---------------------------------------------------------------------------
 
 NODE_TYPE["wgrad"] = "ConvolutionWrwAttributes"
-WGRAD_RECIPES = ("pw", "pwf", "stem")
 MAX_GRID_ITEMS = (1 << 32) - 1
 
 
 def wgrad_parts(label):
     """(recipe, bare label, split) of a wgrad harness label "[recipe:]label[@split=S]"."""
-    head, sep, tail = label.partition(":")
-    recipe, rest = (head, tail) if sep and head in WGRAD_RECIPES else ("", label)
+    from builders.common.convolution_nchw_native import split_recipe
+
+    recipe, rest = split_recipe(label)
     rest, _, split = rest.partition("@split=")
     return recipe, rest, int(split) if split else 0
 
@@ -539,13 +539,15 @@ def wgrad_synth_shape(label, identity):
     if recipe in ("pw", "pwf"):
         return dataclasses.replace(identity, stride_h=2, stride_w=2)
     if recipe == "stem":
-        t = identity.filter_h
+        from builders.common.convolution_nchw_native import stem_geometry
+
+        r, pad = stem_geometry(identity)
         return dataclasses.replace(
             identity,
-            filter_h=2 * t - 1,
-            filter_w=2 * t - 1,
-            pad_h=t - 1,
-            pad_w=t - 1,
+            filter_h=r,
+            filter_w=r,
+            pad_h=pad,
+            pad_w=pad,
             stride_h=2,
             stride_w=2,
         )
@@ -792,10 +794,11 @@ def wgrad_record(identity, label, problem, rocke) -> str:
             )
         return "|".join(["A", "zero=0", f"ws={xs_bytes}", sub, got[0]])
     # stem
+    from builders.common.convolution_nchw_native import stem_geometry
     from kernels.common import conv_direct_nchw_stem_wgrad as sw_
 
     t = identity.filter_h
-    if sw_.stem_reason(p) is not None or (kh, ph) != (2 * t - 1, t - 1):
+    if sw_.stem_reason(p) is not None or (kh, ph) != stem_geometry(identity):
         return "D"
     if split > sw_.STEM_MAX_SPLIT[dt]:
         return "D"

@@ -135,8 +135,12 @@ def two_stage_twin(identity):
 
 
 def is_two_stage(identity) -> bool:
-    knobs = json.loads(identity.knobs) if identity.knobs else {}
-    return identity.algorithm == "direct_nchw_wgrad" and bool(knobs.get(TWO_STAGE_KNOB))
+    """rocKE's ``is_two_stage_wgrad`` of ``identity`` (rocKE must be bound)."""
+    from builders.common import convolution_nchw_native as native
+
+    return native.is_two_stage_wgrad(
+        native.Gfx950ConvNchwNativeAotSpec(identity.label())
+    )
 
 
 #: The algorithm whose instances also take a launch-time split (the wgrad split
