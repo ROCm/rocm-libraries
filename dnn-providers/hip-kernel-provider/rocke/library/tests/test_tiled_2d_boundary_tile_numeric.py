@@ -25,6 +25,7 @@ from rocke.helpers import compile as compile_helpers
 from rocke.numeric.compare import assert_within_tolerance
 from rocke.tests.compiler_tools import require_hip_compiler
 from rocke.tests.gpu import current_device_arch_in
+from rocke.tests.lanes import skip_needing_arch
 
 from . import _attention_paged_cases as paged_cases
 from . import _boundary_tile_cases as bt
@@ -86,7 +87,9 @@ def _check(monkeypatch, case, arch):
 @pytest.mark.parametrize("case", _params("gfx950"))
 def test_gfx950_knob_on_matches_knob_off(monkeypatch, device_arch, case):
     if device_arch != "gfx950":
-        pytest.skip(f"{case.name} is a gfx950 case; found {device_arch}")
+        skip_needing_arch(
+            ("gfx950",), f"{case.name} is a gfx950 case; found {device_arch}"
+        )
     if case.hipcc:
         # Production compiles this body through hipcc: so does the test.
         require_hip_compiler()
@@ -116,7 +119,9 @@ def test_gfx942_default_is_knob_on_and_matches_knob_off(monkeypatch, device_arch
     the default-on table, and its output is the knob-off output bit for bit and within
     the reference tolerance."""
     if device_arch != "gfx942":
-        pytest.skip(f"{case.name} is a gfx942 case; found {device_arch}")
+        skip_needing_arch(
+            ("gfx942",), f"{case.name} is a gfx942 case; found {device_arch}"
+        )
     scenario = case.scenario
     inputs = make_inputs(scenario)
     problem = bt.production_problem(scenario, inputs)
@@ -146,5 +151,7 @@ def test_gfx942_default_is_knob_on_and_matches_knob_off(monkeypatch, device_arch
 @pytest.mark.parametrize("case", _params("gfx942"))
 def test_gfx942_knob_on_matches_knob_off(monkeypatch, device_arch, case):
     if device_arch != "gfx942":
-        pytest.skip(f"{case.name} is a gfx942 case; found {device_arch}")
+        skip_needing_arch(
+            ("gfx942",), f"{case.name} is a gfx942 case; found {device_arch}"
+        )
     _check(monkeypatch, case, device_arch)
