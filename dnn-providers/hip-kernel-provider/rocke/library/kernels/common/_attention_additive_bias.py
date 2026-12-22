@@ -367,6 +367,18 @@ def _exact_ints(values: Sequence[Any], name: str, what: str) -> tuple[int, ...]:
         raise ValueError(refused) from exc
 
 
+def additive_bias_max_index(
+    extents: Sequence[int], strides: Sequence[int], seqlen_kv: int
+) -> int:
+    """The largest element index a launch reads: ``seqlen_kv - 1`` plus, for each of
+    the batch, query-head and query-row axes, ``(extent - 1) * stride``. ``strides``
+    are the ones the kernel is launched with (0 on a broadcast axis). The one
+    formula of the reach; the host validators bound it, they do not restate it."""
+    return (seqlen_kv - 1) + sum(
+        (extent - 1) * stride for extent, stride in zip(extents, strides)
+    )
+
+
 def additive_bias_layout_strides(
     shape: Sequence[int],
     strides: Sequence[int],
@@ -432,9 +444,7 @@ def additive_bias_layout_strides(
                 f"{name} dim {axis} ({label}) stride must be >= 0, got {strides[axis]}"
             )
         launched[axis] = strides[axis]
-    max_idx = (seqlen_kv - 1) + sum(
-        (shape[axis] - 1) * launched[axis] for axis in range(3)
-    )
+    max_idx = additive_bias_max_index(shape[:3], launched, seqlen_kv)
     _check_index_limit(max_idx, index_limit, name)
     return (launched[0], launched[1], launched[2]), max_idx
 

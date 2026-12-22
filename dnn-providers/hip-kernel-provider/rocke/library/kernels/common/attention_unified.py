@@ -71,6 +71,7 @@ from kernels.common.attention_dense_kv_split import max_segments_for_extent
 
 from ._attention_additive_bias import (
     ADDITIVE_BIAS_INDEX_LIMIT,
+    additive_bias_max_index,
     append_additive_bias_signature,
     check_additive_bias_reach,
     check_additive_bias_tensor,
@@ -6391,11 +6392,10 @@ def _validate_additive_bias(
     ):
         if not 0 <= stride < ADDITIVE_BIAS_INDEX_LIMIT:
             raise ValueError(f"{name}={stride} must be in [0, 2**31)")
-    max_idx = (
-        (problem.num_seqs - 1) * batch_stride
-        + (problem.num_query_heads - 1) * head_stride
-        + (problem.max_seqlen_q - 1) * sq_stride
-        + (problem.max_seqlen_k - 1)
+    max_idx = additive_bias_max_index(
+        (problem.num_seqs, problem.num_query_heads, problem.max_seqlen_q),
+        (batch_stride, head_stride, sq_stride),
+        problem.max_seqlen_k,
     )
     # Strides are passed separately from the tensor, so a mismatch would read
     # past its storage; the reach check catches that too.
