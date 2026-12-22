@@ -652,9 +652,6 @@ hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            ha
     char alphaMsg[32];
     char betaMsg[32];
 
-    // The solution this call runs, and its part in Plan Cache autotuning.
-    hiptensor::AutotuneTrial<hiptensor::ContractionSolution> trial;
-
     if(plan != nullptr)
     {
         if(alpha == nullptr)
@@ -678,9 +675,6 @@ hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            ha
                 = hiptensor::readVal<hiptensor::ScalarData>(beta, plan->mOpDesc->mDescCompute);
             snprintf(betaMsg, sizeof(betaMsg), "beta=%s", std::to_string(betaValue).c_str());
         }
-
-        trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
-            hiptensor::AutotuneOps::Autotune_Contraction, handle, plan);
     }
     else
     {
@@ -725,6 +719,11 @@ hiptensorStatus_t hiptensor::ckbackend::contract(hiptensorHandle_t            ha
     {
         return checkResult;
     }
+
+    // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
+    // because a call they refuse would count as a failed run of the candidate it reserved.
+    auto trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
+        hiptensor::AutotuneOps::Autotune_Contraction, handle, plan);
 
     auto* cSolution = trial.solution();
     if(cSolution == nullptr)
@@ -1381,34 +1380,6 @@ static hiptensorStatus_t checkCkContractionStep(char const*                 apiF
     return HIPTENSOR_STATUS_SUCCESS;
 }
 
-// True if the additive input stores every element of the output at the output's offset.
-// An additive input without modes carries the output's modes in the output's order.
-static bool hasSameLayout(std::vector<int32_t> const&       modeIn,
-                          const hiptensorTensorDescriptor_t descIn,
-                          std::vector<int32_t> const&       modeOut,
-                          const hiptensorTensorDescriptor_t descOut)
-{
-    auto const& modes = modeIn.empty() ? modeOut : modeIn;
-    if(descIn->mStrides.size() != modes.size() || descOut->mStrides.size() != modeOut.size())
-    {
-        return false;
-    }
-    for(std::size_t i = 0; i < modeOut.size(); i++)
-    {
-        auto it = std::find(modes.cbegin(), modes.cend(), modeOut[i]);
-        if(it == modes.cend())
-        {
-            return false;
-        }
-        if(descOut->mLengths[i] != 1
-           && descIn->mStrides[std::distance(modes.cbegin(), it)] != descOut->mStrides[i])
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 // Checks, when a contraction plan is created (or its workspace estimated) on the CK backend,
 // the limits of the CK contraction kernels, which other backends need not share: the M, N and K
 // modes each step addresses (see checkCkContractionStep), and, for a complex contraction, an
@@ -1469,7 +1440,8 @@ hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc
     }
 
     if(isComplex && bias != nullptr && output != nullptr
-       && !hasSameLayout(*modeBias, bias, *modeOutput, output))
+       && !hiptensor::hasSameLayout(
+           *modeBias, bias->mStrides, *modeOutput, output->mLengths, output->mStrides))
     {
         hiptensor::Logger::instance()->logError(apiFuncName, layoutMsg);
         return HIPTENSOR_STATUS_NOT_SUPPORTED;
@@ -2091,9 +2063,6 @@ hiptensorStatus_t hiptensor::ckbackend::contractTrinary(hiptensorHandle_t       
     char alphaMsg[32];
     char betaMsg[32];
 
-    // The solution this call runs, and its part in Plan Cache autotuning.
-    hiptensor::AutotuneTrial<hiptensor::ContractionSolution> trial;
-
     if(plan != nullptr)
     {
         if(alpha == nullptr)
@@ -2117,9 +2086,6 @@ hiptensorStatus_t hiptensor::ckbackend::contractTrinary(hiptensorHandle_t       
                 = hiptensor::readVal<hiptensor::ScalarData>(beta, plan->mOpDesc->mDescCompute);
             snprintf(betaMsg, sizeof(betaMsg), "beta=%s", std::to_string(betaValue).c_str());
         }
-
-        trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
-            hiptensor::AutotuneOps::Autotune_ContractionTrinary, handle, plan);
     }
     else
     {
@@ -2166,6 +2132,11 @@ hiptensorStatus_t hiptensor::ckbackend::contractTrinary(hiptensorHandle_t       
     {
         return checkResult;
     }
+
+    // The solution this call runs, and its part in Plan Cache autotuning. Taken after the checks,
+    // because a call they refuse would count as a failed run of the candidate it reserved.
+    auto trial = autotuneMgr->setAutotune<hiptensor::ContractionSolution>(
+        hiptensor::AutotuneOps::Autotune_ContractionTrinary, handle, plan);
 
     auto* solution = trial.solution();
 
