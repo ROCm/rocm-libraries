@@ -15,7 +15,7 @@ from ..Common import log2, clusterEnabled, persistentSpatialCluster
 from ..Common.DebugInstrMask import keepInstrComment
 from rocisa.enum import CacheScope
 from rocisa.functions import scalarUInt32DivideAndRemainder, scalarStaticDivideAndRemainder
-from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamKSpatialCluster
+from ..ExecutionPolicy import hasDynamicAssignment, hasDynamicPath, hasHybridAssignment, isStreamK, isStreamKSpatialCluster
 
 @dataclass(frozen=True)
 class QueuePartition:
@@ -226,9 +226,13 @@ class WorkAssignment(Component):
         fence = always if epilogue else beforeReentry
         dsWait = multiWave or epilogue or cluster
         if noopAtomic:
+            # A StreamK partial can bypass the final-D block. DataParallel already joins before the
+            # block's first atomic, even on a wave whose columns are outside the tile.
+            if kernel.get("PrefetchAcrossPersistent") and isStreamK(kernel):
+                from .TDMStoreInst import waitForPapLoadsBeforeAtomic
+                waitForPapLoadsBeforeAtomic(fence, kernel)
             fence.add(tensorLoadNoopAtomic(writer, kernel, "before the next tile's tensor loads", wait=not dsWait))
         if dsWait:
-            # DS-only: disjoint PAP tensor loads need not complete at this boundary.
             fence.add(SWaitCnt(dscnt=0, comment="finish LDS reads before next persistent tile"))
         barrier = SBarrier(comment="hand epilogue LDS back to persistent compute" if epilogue
                            else "hand compute LDS back to persistent TDM prefetch" if tdm

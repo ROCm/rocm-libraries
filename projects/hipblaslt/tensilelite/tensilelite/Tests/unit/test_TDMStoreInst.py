@@ -61,6 +61,7 @@ def _state(**overrides):
     "ReuseAcrossPersistent": 0,
     "SuppressNoLoadLoop": False,
     "TDMInst": 3,
+    "ScheduleIterAlg": 4,
     "HalfPLR": 0,
     "_HalfPLR": 0,
     "GlobalSplitU": 1,
@@ -179,9 +180,6 @@ _ADAPTIVE = "TDMStoreInst does not support AdaptiveGemm=1 without per-element ou
 _SNLL_REASON = "TDMStoreInst does not support SuppressNoLoadLoop with TDM loads outside HalfPLR and " \
   "ReuseAcrossPersistent: the last PrefetchGlobalRead iterations then zero only the buffer SRD limits, so their " \
   "tensor_load_to_lds still read past K"
-_PAP_REASON = "TDMStoreInst does not support PrefetchAcrossPersistent, whichever instructions load A and B: with " \
-  "TDM loads the waits for its C load and store would also wait for the next tile's prefetch, which TENSORcnt " \
-  "completes before them, and leave the prefetch nothing to hide"
 _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"), "HighPrecisionAccumulate": False}
 
 
@@ -200,9 +198,6 @@ _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"),
   ({"OutputPeerD": True}, "TDMStoreInst does not support OutputPeerD"),
   (dict(_STREAMK, StreamKAtomic=1),
    "TDMStoreInst does not support StreamKAtomic: the kernel adds its tiles to D atomically instead of storing them"),
-  ({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0, "PrefetchAcrossPersistent": 1}, _PAP_REASON),
-  pytest.param({"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0, "PrefetchAcrossPersistent": 1,
-                "TDMInst": 0}, _PAP_REASON, id="pap_with_buffer_loads"),
   ({"PackedC0IndicesX": [0, 2]}, "TDMStoreInst requires one free index per operand, not packed free indices"),
   ({"PackedC1IndicesX": [1, 3]}, "TDMStoreInst requires one free index per operand, not packed free indices"),
   ({"MacroTile0": TDM_TILE_DIM_MAX + 1}, _TILE),
@@ -241,11 +236,16 @@ def test_suppress_no_load_loop_is_rejected_only_with_tdm_loads_it_does_not_disar
   dict(_STREAMK, WorkAssignment="DynamicWorkQueue"),
   dict(_STREAMK, WorkAssignment="Hybrid"),
   {"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0, "ReuseAcrossPersistent": 1},
-], ids=["dp", "sk4", "sk5", "dp_rap"])
+  dict(_STREAMK, PrefetchAcrossPersistent=1),
+  {"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0, "PrefetchAcrossPersistent": 1},
+  {"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0, "PrefetchAcrossPersistent": 1, "TDMInst": 0},
+  {"TileProcessingStrategy": "DataParallel", "GlobalSplitU": 0, "ReuseAcrossPersistent": 1,
+   "PrefetchAcrossPersistent": 1},
+], ids=["dp", "sk4", "sk5", "dp_rap", "sk3_pap", "dp_pap", "dp_pap_buffer_loads", "dp_rap_pap"])
 def test_accepts_persistent_policies(overrides):
   """Every persistent policy stores the tiles it completes directly to D: DataParallel, and
   StreamK with the dynamic work queue (StreamK 4) or the hybrid assignment (StreamK 5) as with the static grid,
-  also with ReuseAcrossPersistent."""
+  also with ReuseAcrossPersistent and with PrefetchAcrossPersistent, whichever instructions load A and B."""
   assert tdmStoreRejectReason(_state(**overrides)) is None
 
 
@@ -1353,31 +1353,160 @@ def _nextLine(lines, start, prefixes):
   return next((i for i in range(start + 1, len(lines)) if _code(lines[i]).startswith(prefixes)), None)
 
 
-def test_staged_tile_token():
-  """The staged tile's LDS accesses carry the token of the main-loop buffer it lies over, not the epilogue's."""
+@pytest.mark.parametrize("pap, token", [(0, 0), (1, 7)], ids=["over_main_loop", "pap"])
+def test_staged_tile_token(pap, token):
+  """The staged tile's LDS accesses carry the token of the main-loop buffer it lies over or, with
+  PrefetchAcrossPersistent, where it lies outside the compute banks, the epilogue's."""
   from types import SimpleNamespace
   from tensilelite.Components.TDMStoreInst import _stagedTileToken
   states = SimpleNamespace(memTokenLdsBuffer0=0, memTokenEpilogue=7)
-  gwb = SimpleNamespace(kernel={}, parentWriter=SimpleNamespace(states=states))
-  assert _stagedTileToken(gwb) == 0
+  gwb = SimpleNamespace(kernel={"PrefetchAcrossPersistent": pap}, parentWriter=SimpleNamespace(states=states))
+  assert _stagedTileToken(gwb) == token
 
 
 _DATA_PARALLEL = {"StreamK": 3, "StreamKForceDPOnly": 1}
 _PAP = dict(_DATA_PARALLEL, PrefetchAcrossPersistent=1)
+_PAP_VECTORS = {"ProblemType": {"UseBias": 1, "UseScaleAlphaVec": 1}}
+# MT128x16 leaves the staged tile room in the tail of compute bank 0, below bank 1's power-of-two stride; the
+# staged MT128x128 tile does not fit there.
+_PAP_GAP_MI = [16, 16, 32, 1, 1, 2, 1, 4, 1]
+_PAP_APPEND_MI = [16, 16, 32, 1, 1, 4, 4, 2, 2]
 
 
-def test_pap_rejects_tdm_store(gp_gfx1250, gfx1250_iim, assembler, capsys):
-  """A PrefetchAcrossPersistent kernel is rejected with TDMStoreInst whichever instructions load A and B, TDM loads
-  (TDMInst 3) or buffer loads (TDMInst 0), and generates without it."""
-  for tdmInst in (3, 0):
-    sol, _ = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 4, 4, 2, 2], TDMStoreInst=True, TDMInst=tdmInst,
-                       **_PAP)
-    out = capsys.readouterr().out
-    assert not sol.get("Valid") and "does not support PrefetchAcrossPersistent" in out, (tdmInst, out)
-    sol, _ = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 32, 1, 1, 4, 4, 2, 2], TDMStoreInst=False, TDMInst=tdmInst,
-                       **_PAP)
-    out = capsys.readouterr().out
-    assert sol.get("Valid"), (tdmInst, out)
+def _vectorBytes(sol):
+  """The LDS bytes of the bias and ScaleAlphaVec vectors along M: NumThreads fp32 values per turn of each."""
+  turns = -(-sol["MacroTile0"] // (sol["SubGroup0"] * sol["SubGroup1"]))
+  return 2 * sol["NumThreads"] * 4 * turns
+
+
+@pytest.mark.parametrize("mi, tdmInst, vectors, gap", [
+  (_PAP_GAP_MI, 3, False, True),
+  (_PAP_GAP_MI, 3, True, True),
+  (_PAP_APPEND_MI, 3, False, False),
+  (_PAP_APPEND_MI, 3, True, False),
+  (_PAP_APPEND_MI, 0, False, False),
+], ids=["gap", "gap_after_vectors", "append", "append_after_vectors", "append_buffer_loads"])
+def test_pap_staged_tile_lies_outside_the_compute_banks(gp_gfx1250, gfx1250_iim, assembler, capsys, mi, tdmInst,
+                                                        vectors, gap):
+  """With PrefetchAcrossPersistent the next tile's loads write one of the two compute banks while the epilogue runs,
+  so the staged tile misses both, the vectors and the AmaxD region, from a 256-byte boundary, and the setup neither
+  drains the tensor loads nor fences the main-loop LDS. MT128x16 stages it in the unused tail of compute bank 0,
+  after the vectors there, in the LDS the kernel takes without TDMStoreInst. MT128x128 stages it after compute bank 1
+  and the vectors, with TDM loads and with buffer loads (TDMInst 0)."""
+  extra = _PAP_VECTORS if vectors else {}
+  base, _ = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=False, TDMInst=tdmInst, **_PAP, **deepcopy(extra))
+  assert base.get("Valid"), capsys.readouterr().out
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, TDMInst=tdmInst, **_PAP, **deepcopy(extra))
+  assert sol.get("Valid"), capsys.readouterr().out
+  offset, staged = sol["_TDMStoreLdsOffset"], tdmStoreLdsBytes(sol)
+  stride, bank = sol["LdsOffsetA_Blk"], sol["LdsOffsetB"] + sol["ldsNumBytesB"]
+  live = {"compute bank 0": (0, bank), "compute bank 1": (stride, stride + bank),
+          "AmaxD reduction": (sol["LdsBytesNoAmax"], sol["LdsNumBytes"])}
+  if vectors:
+    assert sol["_SeparateEpilogueLds"]
+    live["epilogue vectors"] = (sol["LdsOffsetBias"], sol["LdsOffsetBias"] + _vectorBytes(sol))
+  for name, (lo, hi) in live.items():
+    assert offset + staged <= lo or hi <= offset, (name, offset, staged, lo, hi)
+  assert staged and offset % 256 == 0 and sol["LdsNumBytes"] >= offset + staged
+  if gap:
+    assert offset + staged <= stride and sol["LdsNumBytes"] == base["LdsNumBytes"], (offset, staged, stride)
+  else:
+    assert offset >= stride + bank and sol["LdsNumBytes"] == offset + staged, (offset, staged, stride, bank)
+  assert "drain tensor_load_to_lds before reusing its LDS" not in asm
+  assert "all waves are done with the main-loop LDS" not in asm
+
+
+@pytest.mark.parametrize("vectors", [False, True], ids=["plain", "vectors"])
+def test_pap_staging_does_not_wait_for_the_prefetch(gp_gfx1250, gfx1250_iim, assembler, capsys, vectors):
+  """The staged tile's accesses take the epilogue token, which no main-loop buffer shares: the vectors' own token
+  with them, and without them one only the staged tile takes (_TDMStoreEpilogueToken). With the setup's drain gone,
+  no TENSORcnt wait for the next tile's prefetch comes between the last WMMA of the tile and the first staging
+  store."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_PAP_APPEND_MI, TDMStoreInst=True, **_PAP,
+                       **(deepcopy(_PAP_VECTORS) if vectors else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["_SeparateEpilogueLds"] == vectors and sol.get("_TDMStoreEpilogueToken", False) != vectors
+  lines = asm.splitlines()
+  first = next(i for i, line in enumerate(lines) if "stage D element" in line)
+  last = max(i for i in range(first) if _code(lines[i]).startswith("v_wmma"))
+  assert not any(_code(line).startswith("s_wait_tensorcnt") for line in lines[last:first]), lines[last:first]
+
+
+def test_pap_lds_reject_names_the_staged_tile(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """With PrefetchAcrossPersistent the staged tile adds to the main-loop LDS instead of lying over it: at DepthU 128
+  the MT256x256 kernel fits without TDMStoreInst, and with it without PrefetchAcrossPersistent, but with both the LDS
+  reject says that TDMStoreInst stages the tile after compute bank 1, with its size and offset."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, DepthU=128, **_PAP)
+  out = capsys.readouterr().out
+  assert not sol.get("Valid") and asm is None, out
+  why = ("; TDMStoreInst with PrefetchAcrossPersistent stages a %u-byte D tile from LDS offset %u"
+         % (tdmStoreLdsBytes(sol), sol["_TDMStoreLdsOffset"]))
+  assert re.search(r"Kernel Uses \d+ > \d+ bytes of LDS" + re.escape(why), out), out
+  assert sol["_TDMStoreLdsOffset"] >= sol["LdsOffsetA_Blk"] + sol["LdsOffsetB"] + sol["ldsNumBytesB"]
+  for overrides in ({"TDMStoreInst": False}, {"PrefetchAcrossPersistent": 0}):
+    sol, _ = _emit_asm(gfx1250_iim, assembler, DepthU=128, **dict(dict(_PAP, TDMStoreInst=True), **overrides))
+    assert sol.get("Valid"), (overrides, capsys.readouterr().out)
+
+
+def test_pap_derivation_rejects_an_overlapping_tile_below_max_lds(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                 monkeypatch):
+  """Inject a bad placement, not a failure of the guard: solution derivation must refuse the overlap."""
+  from importlib import import_module
+  params = dict(_PAP, mi=_PAP_GAP_MI, TDMStoreInst=True)
+  control, asm = _emit_asm(gfx1250_iim, assembler, **params)
+  assert control.get("Valid") and asm and control["_TDMStoreLdsOffset"] > 0
+  capsys.readouterr()
+  solution = import_module("tensilelite.SolutionStructs.Solution")
+  monkeypatch.setattr(solution, "papBankGapEpilogueOffset", lambda *args, **kwargs: 0)
+  sol, asm = _emit_asm(gfx1250_iim, assembler, **params)
+  assert not sol.get("Valid") and asm is None and sol["LdsNumBytes"] <= sol["MaxLDS"]
+  assert re.search(r"TDMStoreInst staged D tile \[0, \d+\) overlaps compute bank 0", capsys.readouterr().out)
+
+
+def _papLdsState(**overrides):
+  """A two-bank [A|B] layout: A [0, 8192), B written over [8192, 12288) and aligned to 12292, at stride 16384."""
+  state = {
+    "1LDSBuffer": 0, "NumLdsBlk": 2, "PrefetchGlobalRead": 2, "LocalSplitU": 1,
+    "LDSSegmentInterleave": 0, "LDSSegInterleaveOffsets": {}, "TDMSplit": False, "LDSSegmentBRotate": 0,
+    "LdsOffsetA_Blk": 16384, "LdsOffsetA": 0, "LdsNumElementsAlignedA": 8192,
+    "LdsOffsetMXSA": 8192, "LdsNumElementsAlignedMXSA": 0, "LdsOffsetMXSB": 8192, "LdsNumElementsAlignedMXSB": 0,
+    "LdsOffsetMetadata": 8192, "LdsNumElementsAlignedMetadata": 0, "LdsOffsetB": 8192, "LdsNumElementsAlignedB": 4100,
+    "ldsNumBytesB": 4096, "LdsOffsetBias": 0, "LdsBytesNoAmax": 32768, "LdsNumBytes": 32768,
+  }
+  state.update(overrides)
+  return state
+
+
+@pytest.mark.parametrize("size, minStart, expected", [
+  (1024, 0, 12544),           # bank 0's data ends at 12292, rounded up to 256 bytes
+  (1024, 13000, 13056),       # after vectors that end at 13000
+  (16384 - 12304, 0, None),   # fits from a 16-byte boundary, not from a 256-byte one
+  (1024, 16000, None),        # the vectors leave no room below bank 1
+])
+def test_bank_gap_offset_of_the_staged_tile(size, minStart, expected):
+  """The staged tile of a PrefetchAcrossPersistent kernel takes the tail of compute bank 0 from a 256-byte boundary
+  after the vectors, when it fits below bank 1."""
+  from tensilelite.SolutionStructs.Solution import papBankGapEpilogueOffset
+  assert papBankGapEpilogueOffset(_papLdsState(), size, minStart=minStart, align=256) == expected
+
+
+@pytest.mark.parametrize("offset, overrides, region", [
+  (12544, {}, None),
+  (16384 + 12288, {}, None),   # bank 1's never-written round-up
+  (12288 - 256, {}, "compute bank 0 [0, 12288)"),
+  (16384 - 256, {}, "compute bank 1 [16384, 28672)"),
+  (12544, {"LdsOffsetBias": 12304}, "epilogue vectors [12304, 12816)"),
+  (29696, {"LdsBytesNoAmax": 30208, "LdsNumBytes": 30464}, "AmaxD reduction [30208, 30464)"),
+])
+def test_pap_staged_tile_guard(offset, overrides, region):
+  """A PrefetchAcrossPersistent staged tile of 1024 bytes passes the guard when it misses compute banks 0 and 1,
+  the 512 bytes of vectors and the AmaxD region, and the guard names the region it overlaps otherwise."""
+  from tensilelite.SolutionStructs.Solution import tdmStorePapLdsOverlap
+  why = tdmStorePapLdsOverlap(_papLdsState(_TDMStoreLdsOffset=offset, **overrides), 1024, 512)
+  if region is None:
+    assert why is None, why
+  else:
+    assert why == "TDMStoreInst staged D tile [%u, %u) overlaps %s" % (offset, offset + 1024, region), why
 
 
 _RAP = dict(_DATA_PARALLEL, ReuseAcrossPersistent=1, DepthU=256, AssertSummationElementMultiple=256, SourceSwap=True)
@@ -1558,12 +1687,15 @@ _MT128 = [16, 16, 32, 1, 1, 4, 4, 2, 2]
 
 
 @pytest.mark.parametrize("mi, policy", [(None, {"StreamK": 3}), (None, {"StreamK": 3, "StreamKForceDPOnly": 1}),
-                                        (None, {"StreamK": 4}), (None, {"StreamK": 3, "ClusterDim": [2, 1]})],
-                         ids=["sk3", "dp", "sk4", "sk3_cluster"])
+                                        (None, {"StreamK": 4}), (None, {"StreamK": 3, "ClusterDim": [2, 1]}),
+                                        (_MT128, _PAP)],
+                         ids=["sk3", "dp", "sk4", "sk3_cluster", "dp_pap"])
 def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, assembler, capsys, mi, policy):
   """A multi-wave persistent tile handoff ends with a workgroup barrier before the next tile's work, so the TDM flush
-  adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes LDS. The
-  control, MT128x128 without TDM loads, has no flush barrier either."""
+  adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes LDS. With
+  PrefetchAcrossPersistent the next tile's prefetch is issued before the epilogue and the next write of the staged
+  tile comes in the next tile's epilogue, after the same barrier. The control, MT128x128 without TDM loads, has no
+  flush barrier either."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, TDMInst=3, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   assert _FLUSH_BARRIER not in asm and "tensor_store_from_lds " in asm
@@ -2525,26 +2657,25 @@ def _strayNoopAtomics(lines):
   return [a for a in atomics if a not in known]
 
 
-@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("policy", [{}, _DATA_PARALLEL, _PAP], ids=["one_tile", "data_parallel", "pap"])
 @pytest.mark.parametrize("tdmInst", [3, 0], ids=["tdm_loads", "buffer_loads"])
-def test_noop_atomic_precedes_every_tdm_store(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, persistent):
+def test_noop_atomic_precedes_every_tdm_store(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, policy):
   """Each tensor_store_from_lds follows its own no-op atomic on LDS dword 0, after the last staging ds_store and before
-  the staging wait and the barrier, with TDM loads or buffer loads, in one-tile and persistent kernels."""
-  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst,
-                       **(_DATA_PARALLEL if persistent else {}))
+  the staging wait and the barrier, with TDM loads or buffer loads, in one-tile and persistent kernels, also with
+  PrefetchAcrossPersistent, whose staged tile lies outside the compute banks."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   problems = _storeNoopAtomicProblems([_code(line) for line in asm.splitlines()])
   assert not problems, problems
 
 
-@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("policy", [{}, _DATA_PARALLEL, _PAP], ids=["one_tile", "data_parallel", "pap"])
 @pytest.mark.parametrize("tdmInst", [0, 3], ids=["buffer_loads", "tdm_loads"])
-def test_noop_atomic_precedes_every_tdm_c_load(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, persistent):
+def test_noop_atomic_precedes_every_tdm_c_load(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, policy):
   """Each TDM load of C follows its own no-op atomic on LDS dword 0, then the dscnt wait and the barrier of the TDM
   block's setup: with a main loop that writes LDS with DS stores (buffer loads) and with TDM loads, in one-tile and
-  persistent kernels."""
-  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst,
-                       **(_DATA_PARALLEL if persistent else {}))
+  persistent kernels, also with PrefetchAcrossPersistent, whose setup keeps that barrier for the no-op atomic."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   problems = _cLoadNoopAtomicProblems([_code(line) for line in asm.splitlines()])
   assert not problems, problems
@@ -2776,12 +2907,14 @@ def test_mailbox_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, ca
 
 # Persistent TDMStoreInst kernels with tensor loads, one per way a tile ends and the next one starts: StaticGrid
 # StreamK 3 with bias and scaleAlphaVec, whose epilogue stages the vectors in LDS and whose partial tiles end without a
-# TDM store; data-parallel; DynamicWorkQueue; Hybrid, which also runs StaticGrid's arm; and one wave, whose handoff has
-# no wait or barrier of its own.
+# TDM store; data-parallel, also with PrefetchAcrossPersistent, which issues the next tile's tensor loads before the
+# epilogue; DynamicWorkQueue; Hybrid, which also runs StaticGrid's arm; and one wave, whose handoff has no wait or
+# barrier of its own.
 _ONE_WAVE_MI = [16, 16, 32, 1, 1, 4, 4, 1, 1]
 _REENTRY = {
   "static_grid_partials_vectors": ({"StreamK": 3, **_VECTORS}, _NOOP_MI),
   "data_parallel": (_DATA_PARALLEL, _NOOP_MI),
+  "data_parallel_pap": (_PAP, _NOOP_MI),
   "dynamic_work_queue": (_DYNAMIC, _NOOP_MI),
   "hybrid": (_HYBRID, _NOOP_MI),
   "one_wave": (_DATA_PARALLEL, _ONE_WAVE_MI),
@@ -2926,3 +3059,174 @@ def test_isa_gate_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, c
   monkeypatch.setattr(asmMemoryHelpers, "isLdsNoopAtomicIsa", lambda kernel: True)
   kernel = {"ISA": (12, 6, 0), "TDMStoreInst": True, "enableTDMA": True, "WorkAssignment": "DynamicWorkQueue"}
   assert asmMemoryHelpers.isTensorLoadNoopAtomic(kernel) and workAssignment._mailboxNoopAtomicOn(kernel)
+
+
+# Persistent stores complete at the flush. A successor can be primed before that flush.
+_PAP_STORE_WAIT_KERNELS = [(3, 1), (3, 2), (0, 2)]
+_PAP_STORE_WAIT_IDS = ["tdm_loads_pgr1", "tdm_loads_pgr2", "buffer_loads_pgr2"]
+_PPS_IMMEDIATE = re.compile(r"^s_c?mov_b32 s\[sgprPersistentPrefetchState\], (0x[0-9a-fA-F]+|\d+)$")
+_SKIP_PREFETCH_BRANCH = re.compile(r"^s_cbranch_scc1 (label_PersistentSkipPrefetch\w*)$")
+_TENSORCNT_0 = re.compile(r"^s_wait_tensorcnt 0(x0)?$")
+_PRIMED_MERGE = re.compile(r"^label_SK_PrefetchPrimedMerge\w*:$")
+
+
+def _emitPapKernel(gfx1250_iim, assembler, capsys, tdmInst, pgr, **overrides):
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=tdmInst, PrefetchGlobalRead=pgr,
+                       **dict(_PAP, **overrides))
+  assert sol.get("Valid") and sol["_PrefetchAcrossPersistentEnabled"], capsys.readouterr().out
+  assert "STINKY_TOTAL_INST_BYTES" in asm and "label_PersistentLoopStart:" in asm
+  return asm.splitlines()
+
+
+def _tensorOrderProblems(lines, issues, accesses):
+  """Track each issuer through a tensor drain, then a workgroup signal and wait. Follow both sides of
+  every branch, including the per-wave transfer skips, the persistent handoff and the loop back-edge."""
+  assert issues and accesses
+  succ = _successors(lines)
+  state, work, found = {0: frozenset()}, [0], {}
+  while work:
+    i = work.pop()
+    live = state[i]
+    op = lines[i].split()[0] if lines[i] else ""
+    if i in accesses and live:
+      found[i] = live
+    if i in issues:
+      live = live | {(i, "issued")}
+    elif _TENSORCNT_0.match(lines[i]):
+      live = frozenset((src, "drained" if phase == "issued" else phase) for src, phase in live)
+    elif op == "s_barrier":
+      live = frozenset((src, phase) for src, phase in live if phase == "issued")
+    elif op == "s_barrier_signal":
+      live = frozenset((src, "signalled" if phase == "drained" else phase) for src, phase in live)
+    elif op == "s_barrier_wait":
+      live = frozenset((src, phase) for src, phase in live if phase != "signalled")
+    for nxt in succ(i):
+      old = state.get(nxt)
+      new = live if old is None else old | live
+      if new != old:
+        state[nxt] = new
+        work.append(nxt)
+  assert issues <= state.keys() and accesses <= state.keys()
+  return found
+
+
+def _stagedTileWriteProblems(raw):
+  lines = [_code(line) for line in raw]
+  stores = {i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")}
+  writes = set(_cLoads(lines)) | {i for i, line in enumerate(raw)
+                                  if lines[i].startswith("ds_store") and "stage D element" in line}
+  return _tensorOrderProblems(lines, stores, writes)
+
+
+@pytest.mark.parametrize("tdmInst, pgr", _PAP_STORE_WAIT_KERNELS, ids=_PAP_STORE_WAIT_IDS)
+def test_pap_store_wait_completes_at_the_flush(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, pgr):
+  """Require the issuing wave's wait at flush and the cross-wave fence before another write of the tile."""
+  raw = _emitPapKernel(gfx1250_iim, assembler, capsys, tdmInst, pgr)
+  _checkStoreWaits(raw, persistent=True)
+  assert not _stagedTileWriteProblems(raw)
+
+
+def _papLoads(lines):
+  """Next-tile tensor loads inside the guarded reservation, not the current tile's prologue or the C load."""
+  loads = set()
+  for i, line in enumerate(lines):
+    branch = _SKIP_PREFETCH_BRANCH.match(line)
+    if branch:
+      end = lines.index(branch.group(1) + ":", i)
+      loads.update(j for j in range(i + 1, end) if lines[j].startswith("tensor_load_to_lds "))
+  return loads
+
+
+@pytest.mark.parametrize("pgr", [1, 2])
+def test_pap_loads_complete_before_the_first_lds_atomic(gp_gfx1250, gfx1250_iim, assembler, capsys, pgr):
+  """Either PAP bank may be filled. The first OR is at D flush for beta zero and at C setup otherwise.
+  Both precede the branch around a wave's clipped transfer. Also check every path to the handoff OR."""
+  raw = _emitPapKernel(gfx1250_iim, assembler, capsys, 3, pgr)
+  lines = [_code(line) for line in raw]
+  loads = _papLoads(lines)
+  atomics, problems = _noopAtomics(lines)
+  assert loads and not problems and _handoffNoopAtomics(lines)
+  assert all(_ordersDword0(lines, i) for i in atomics)
+  assert not _tensorOrderProblems(lines, loads | set(_cLoads(lines)), set(atomics))
+
+  # Independently remove completion and rendezvous after prefetch, keeping the store drains.
+  # Both beta paths must have a reachable, distinct first atomic that the mutation exposes.
+  firstC = min(_cLoads(lines))
+  firstD = next(i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds "))
+  guards = {max(a for a in atomics if a < op) for op in (firstC, firstD)}
+  assert len(guards) == 2
+  for opcode in ("s_wait_tensorcnt", "s_barrier"):
+    mutant = ["" if min(loads) < i < max(guards) and op.startswith(opcode) else op for i, op in enumerate(lines)]
+    assert guards <= _tensorOrderProblems(mutant, loads, set(atomics)).keys()
+
+
+def _prefetchStateProblems(raw):
+  """What breaks the rule that a tile which issues no prefetch, the last one of each workgroup included, reaches its
+  flush with bit 0 of PersistentPrefetchState clear: the kernel enters with the bit clear, the next tile clears it once
+  it has merged the primed group, and only a prefetch block sets it, after the branch past the block that is taken when
+  no next assignment is reserved."""
+  lines = [_code(line) for line in raw]
+  writes = [(i, int(m.group(1), 0)) for i, m in enumerate(map(_PPS_IMMEDIATE.match, lines)) if m]
+  problems = []
+  entry = [value for i, value in writes if "not primed at kernel entry" in raw[i]]
+  if not entry or any(value & 1 for value in entry):
+    problems.append("the kernel does not enter with bit 0 clear")
+  merges = [i for i, line in enumerate(lines) if _PRIMED_MERGE.match(line)]
+  if not merges:
+    problems.append("no merge of a primed group")
+  for merge in merges:
+    end = next((j for j in range(merge + 1, len(lines)) if lines[j].endswith(":") or lines[j].startswith("s_branch")
+                or lines[j].startswith("s_cbranch_")), len(lines))
+    if not any(merge < i < end and not value & 1 for i, value in writes):
+      problems.append("%u: the merge of the primed group leaves bit 0 set" % merge)
+  primed = [i for i, value in writes if value & 1]
+  if not primed:
+    problems.append("bit 0 is never set")
+  for i in primed:
+    branch = next((j for j in range(i - 1, -1, -1) if _SKIP_PREFETCH_BRANCH.match(lines[j])), None)
+    if branch is None or _SKIP_PREFETCH_BRANCH.match(lines[branch]).group(1) + ":" not in lines[i + 1:]:
+      problems.append("%u: bit 0 is set outside a prefetch block" % i)
+  return problems
+
+
+def test_pap_prefetch_state_is_set_only_after_a_reservation(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """Bit 0 of PersistentPrefetchState is set only inside a reserved prefetch block and cleared after the primed merge,
+  so the last tile of a workgroup reaches its flush with the bit clear."""
+  raw = _emitPapKernel(gfx1250_iim, assembler, capsys, 3, 2)
+  assert not _prefetchStateProblems(raw)
+
+
+def test_pap_store_wait_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """Expose the issued-store path without removing any barriers, then break the barriers alone."""
+  raw = _emitPapKernel(gfx1250_iim, assembler, capsys, 3, 1)
+  lines = [_code(line) for line in raw]
+  _checkStoreWaits(raw, persistent=True)
+  assert not _stagedTileWriteProblems(raw) and not _prefetchStateProblems(raw)
+  # Removing just flush waits leaves later drains on the path to the next staged write. Keep C's
+  # load waits, but remove both sets of store protection and require a still-issued store as witness.
+  cWaits = {next(j for j in range(i + 1, len(lines)) if _TENSORCNT_0.match(lines[j])) for i in _cLoads(lines)}
+  noWait = [line for i, line in enumerate(raw) if i in cWaits or not _TENSORCNT_0.match(lines[i])]
+  with pytest.raises(AssertionError):
+    _checkStoreWaits(noWait, persistent=True)
+  found = _stagedTileWriteProblems(noWait)
+  assert any(phase == "issued" for live in found.values() for _, phase in live)
+  noBarrier = [line for line, op in zip(raw, lines) if not op.startswith("s_barrier")]
+  assert _stagedTileWriteProblems(noBarrier)
+
+  primed = next(i for i, line in enumerate(lines)
+                if _PPS_IMMEDIATE.match(line) and int(_PPS_IMMEDIATE.match(line).group(1), 0) & 1)
+  targets = {j: _SKIP_PREFETCH_BRANCH.match(lines[j]).group(1) for j in range(primed)
+             if _SKIP_PREFETCH_BRANCH.match(lines[j])}
+  first = min(j for j, target in targets.items() if target == targets[max(targets)])
+  assert _prefetchStateProblems(raw[:first] + [raw[primed]] + raw[first:primed] + raw[primed + 1:])
+  cleared = {next(j for j in range(merge + 1, len(lines)) if _PPS_IMMEDIATE.match(lines[j]))
+             for merge, line in enumerate(lines) if _PRIMED_MERGE.match(line)}
+  assert cleared and _prefetchStateProblems([line for i, line in enumerate(raw) if i not in cleared])
+
+  # Model a conditional deferral entirely in the emitted buffer-load kernel, leaving its waits intact.
+  forced = _emitPapKernel(gfx1250_iim, assembler, capsys, 0, 2)
+  assert not _stagedTileWriteProblems(forced)
+  for i in reversed([i for i, line in enumerate(forced) if _code(line).startswith("tensor_store_from_lds ")]):
+    skip = next(_code(op)[:-1] for op in forced[i + 1:] if _code(op).startswith("label_TDMStoreSkip"))
+    forced.insert(i + 1, "s_cbranch_scc1 " + skip)
+  assert _stagedTileWriteProblems(forced)

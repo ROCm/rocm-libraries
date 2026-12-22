@@ -596,9 +596,11 @@ def _validateMXFreePhaseReadOffset(state, printRejectionReason):
   return True
 
 
-def papBankGapEpilogueOffset(state, epilogueSize):
-  """LDS offset for the PAP vector-epilogue scratch inside the unused tail of
-  compute bank 0, or None to append it after every bank.
+def papBankGapEpilogueOffset(state, epilogueSize, minStart=0, align=16):
+  """LDS offset for epilogueSize bytes of PAP epilogue scratch inside the unused
+  tail of compute bank 0, at or after minStart and aligned to align bytes, or
+  None to append it after every bank. The vector-epilogue scratch takes it first,
+  and the TDMStoreInst staged D tile after the vectors.
 
   While the epilogue runs, PAP's prefetched next tile is being written into one
   compute bank (either one, depending on parity), so the scratch must avoid both
@@ -622,34 +624,55 @@ def papBankGapEpilogueOffset(state, epilogueSize):
   if not regions:
     return None
   bank0End = max(end for start, end in regions if start < stride)
-  start = int(math.ceil(bank0End / 16) * 16)
+  start = int(math.ceil(max(bank0End, minStart) / align) * align)
   end = start + int(epilogueSize)
   if end > stride or any(start < hi and lo < end for lo, hi in regions):
     return None
   return start
 
 
-def separateEpilogueLdsOverlap(state, epilogueSize):
-  """Why the PAP vector-epilogue scratch overlaps other LDS, or None.
-
-  The scratch [LdsOffsetBias, +epilogueSize) must miss the data range of
-  compute banks 0 and 1 (the prefetched next tile may write either while the
-  epilogue runs) and the AmaxD reduction region [LdsBytesNoAmax, LdsNumBytes).
-  An overlap rejects the solution rather than stopping kernel generation.
+def _papEpilogueLdsOverlap(state, name, start, end, others=()):
+  """Why the PAP epilogue LDS region name [start, end) overlaps the data range
+  of compute bank 0 or 1 (the prefetched next tile may write either while the
+  epilogue runs), one of the (name, lo, hi) regions of others, or the AmaxD
+  reduction region [LdsBytesNoAmax, LdsNumBytes); None when it misses them.
 
   A bank's data ends where TDM stops writing B: LdsOffsetB + ldsNumBytesB,
   padding included. The alignment round-up to LdsNumElementsAlignedB after
   bank 1 is never written, and the append fallback may start inside it."""
-  start = state["LdsOffsetBias"]
-  end = start + int(epilogueSize)
   stride = state["LdsOffsetA_Blk"]
   bankSize = state["LdsOffsetB"] + state["ldsNumBytesB"]
   ranges = [("compute bank %u" % bank, bank * stride, bank * stride + bankSize) for bank in (0, 1)]
+  ranges.extend(others)
   ranges.append(("AmaxD reduction", state["LdsBytesNoAmax"], state["LdsNumBytes"]))
-  for name, lo, hi in ranges:
+  for region, lo, hi in ranges:
     if start < hi and lo < end:
-      return "PAP vector-epilogue LDS scratch [%u, %u) overlaps %s [%u, %u)" % (start, end, name, lo, hi)
+      return "%s [%u, %u) overlaps %s [%u, %u)" % (name, start, end, region, lo, hi)
   return None
+
+
+def separateEpilogueLdsOverlap(state, epilogueSize):
+  """Why the PAP vector-epilogue scratch overlaps other LDS, or None.
+
+  The scratch [LdsOffsetBias, +epilogueSize) must miss compute banks 0 and 1
+  and the AmaxD reduction region (_papEpilogueLdsOverlap). An overlap rejects
+  the solution rather than stopping kernel generation."""
+  start = state["LdsOffsetBias"]
+  return _papEpilogueLdsOverlap(state, "PAP vector-epilogue LDS scratch", start, start + int(epilogueSize))
+
+
+def tdmStorePapLdsOverlap(state, tdmStoreBytes, epilogueSize):
+  """Why the TDMStoreInst staged D tile of a PAP kernel overlaps LDS that is
+  live while the tile is written, or None.
+
+  The tile [_TDMStoreLdsOffset, +tdmStoreBytes) must miss compute banks 0 and
+  1, the AmaxD reduction region (_papEpilogueLdsOverlap) and the epilogue
+  vectors [LdsOffsetBias, +epilogueSize), which every store batch reads. An
+  overlap rejects the solution."""
+  start = state["_TDMStoreLdsOffset"]
+  vectors = [("epilogue vectors", state["LdsOffsetBias"], state["LdsOffsetBias"] + int(epilogueSize))] \
+    if epilogueSize else []
+  return _papEpilogueLdsOverlap(state, "TDMStoreInst staged D tile", start, start + int(tdmStoreBytes), vectors)
 
 
 def _disableRuntimeStaggerU(state):
@@ -9614,8 +9637,10 @@ class Solution(collections.abc.Mapping):
       state["LdsOffsetBiasGSU"] = epilogueOffset
     # The TDM block stages the D tile from a 256-byte boundary after the LDS that is live while it is
     # written, the vectors, which every store batch reads. The tile lies over the main-loop buffers: every
-    # wave is done with them before the tile is staged, and tdmStoreRejectReason rejects
-    # PrefetchAcrossPersistent, whose next tile's loads would write them during the epilogue.
+    # wave is done with them before the tile is staged. With PrefetchAcrossPersistent the next tile's loads
+    # write one of the compute banks during the epilogue, so the tile lies outside both, as the PAP vectors
+    # do: in the unused tail of compute bank 0 when it fits there after the vectors, else after all
+    # main-loop LDS and the vectors.
     ldsAmaxDBytes = 0
     if state["ProblemType"]["OutputAmaxD"]:
       # used in reduce inter wave
@@ -9631,16 +9656,33 @@ class Solution(collections.abc.Mapping):
     tdmStorePads = tdmStoreLdsPads(state)
     if state["TDMStoreInst"]:
       state["_TDMStoreLdsPad"] = tdmStorePads[0]
-    tdmStoreBytes = tdmStoreLdsBytes(state)
-    assert not (tdmStoreBytes and state["PrefetchAcrossPersistent"])
     liveEnd = state["LdsOffsetBias"] + epilogueSize if epilogueSize else 0
-    state["_TDMStoreLdsOffset"] = int(math.ceil(liveEnd / 256) * 256) if tdmStoreBytes else 0
-    assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
+
+    def tdmStoreLdsOffset(size):
+      if not size:
+        return 0
+      if state["PrefetchAcrossPersistent"]:
+        offset = papBankGapEpilogueOffset(state, size, minStart=liveEnd, align=256)
+        if offset is not None:
+          return offset
+        return int(math.ceil(max(ldsNumBytes, liveEnd) / 256) * 256)
+      return int(math.ceil(liveEnd / 256) * 256)
+
+    tdmStoreBytes = tdmStoreLdsBytes(state)
+    state["_TDMStoreLdsOffset"] = tdmStoreLdsOffset(tdmStoreBytes)
     for pad in tdmStorePads[1:]:
       if state["_TDMStoreLdsOffset"] + tdmStoreBytes + ldsAmaxDBytes <= state["MaxLDS"]:
         break
       state["_TDMStoreLdsPad"] = pad
       tdmStoreBytes = tdmStoreLdsBytes(state)
+      state["_TDMStoreLdsOffset"] = tdmStoreLdsOffset(tdmStoreBytes)
+    assert not tdmStoreBytes or state["_TDMStoreLdsOffset"] >= liveEnd
+    # The staged tile's LDS accesses take the epilogue token under PrefetchAcrossPersistent (_stagedTileToken).
+    # Without vectors in LDS nothing else takes that token, so it need not alias buffer 0's, which would make the
+    # scheduler wait for the next tile's prefetch before staging.
+    state.pop("_TDMStoreEpilogueToken", None)
+    if tdmStoreBytes and state["PrefetchAcrossPersistent"] and not epilogueSize:
+      state["_TDMStoreEpilogueToken"] = True
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
     state["LdsBytesNoAmax"] = ldsNumBytes
@@ -9696,13 +9738,20 @@ class Solution(collections.abc.Mapping):
       if overlap:
         reject(state, printRejectionReason, overlap)
         return
+    if tdmStoreBytes and state["PrefetchAcrossPersistent"]:
+      overlap = tdmStorePapLdsOverlap(state, tdmStoreBytes, epilogueSize)
+      if overlap:
+        reject(state, printRejectionReason, overlap)
+        return
     if layoutInfo is not None:
       layoutInfo["ldsBytes"] = ldsNumBytes
     ldsSize = ldsNumBytes
     if ldsSize > state["MaxLDS"]:
       ldsWhy = ""
       if tdmStoreBytes:
-        ldsWhy = "; TDMStoreInst stages a %u-byte D tile from LDS offset %u" % (tdmStoreBytes, state["_TDMStoreLdsOffset"])
+        pap = " with PrefetchAcrossPersistent" if state.get("PrefetchAcrossPersistent") else ""
+        ldsWhy = "; TDMStoreInst%s stages a %u-byte D tile from LDS offset %u" % (
+          pap, tdmStoreBytes, state["_TDMStoreLdsOffset"])
       reject(state, printRejectionReason, "Kernel Uses %u > %u bytes of LDS%s" % ( ldsSize, state["MaxLDS"], ldsWhy))
       state["ValidDepthU"] = False
       state[Solution.DCP_LDS_CAPACITY_REFUSED] = ldsSize
