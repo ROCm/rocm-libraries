@@ -186,3 +186,15 @@ def test_the_cpp_decoders_serve_the_packaged_archs():
     names = re.findall(r"conv_aot::(\w+)\.arch", match.group(1))
     assert names, match.group(1)
     assert tuple(targets[name] for name in names) == cn.ARCHES
+
+
+@pytest.mark.parametrize("arch", cn.ARCHES)
+def test_every_packaged_arch_caches_native_nchw_grids(arch):
+    """ARCHES is spelled out, not derived from the atom remap table: each arch
+    it packages must still have forward and dgrad native-NCHW grids cached by
+    rocKE's direct grid, or its bundle would ship no native instance."""
+    for variant in ("direct_nchw_fwd", "direct_nchw_dgrad"):
+        _, rows = daj.DIRECT_NCHW_CAPABILITIES[variant]
+        assert any(
+            True for caps in rows for _ in daj._knob_grid(variant, arch, "fp16", caps)
+        ), (arch, variant)

@@ -3506,6 +3506,47 @@ def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
     assert nchw_arch_knobs("direct_nchw_dw_fwd", {"planes": 4}, "gfx942") == {
         "planes": 4
     }
+    xcds, cus = ARCH_XCD_CUS["gfx942"]
+    assert nchw_arch_knobs("direct_nchw_fwd", {"persist": 1}, "gfx942") == {
+        "atom": "32x32x8",
+        "persist": 1,
+        "num_cus": cus,
+    }
+    # A row naming its own grid size keeps it.
+    assert (
+        nchw_arch_knobs("direct_nchw_fwd", {"persist": 1, "num_cus": 64}, "gfx942")[
+            "num_cus"
+        ]
+        == 64
+    )
+    # A gfx950-sized persistent grid laid out for another XCD count than the
+    # arch's is refused, not kept at gfx950's CU count.
+    with pytest.raises(ValueError, match="XCDs"):
+        nchw_arch_knobs(
+            "direct_nchw_fwd", {"persist": 1, "num_xcds": xcds // 2}, "gfx942"
+        )
+
+
+def test_native_nchw_spec_defaults_are_the_common_constants():
+    # nchw_arch_knobs reads these constants for a row that leaves the field
+    # out: they must be the specs' own defaults, and gfx950's grid size.
+    from dataclasses import fields
+
+    from kernels.common import conv_direct_nchw_common as common
+    from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
+    from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+
+    fwd = {f.name: f.default for f in fields(DirectNchwFwdSpec)}
+    dgrad = {f.name: f.default for f in fields(DirectNchwDgradSpec)}
+    assert fwd["atom"] == dgrad["atom"] == common.NCHW_DEFAULT_ATOM
+    assert (fwd["num_xcds"], fwd["num_cus"]) == (
+        common.NCHW_DEFAULT_NUM_XCDS,
+        common.NCHW_DEFAULT_NUM_CUS,
+    )
+    assert common.ARCH_XCD_CUS["gfx950"] == (
+        common.NCHW_DEFAULT_NUM_XCDS,
+        common.NCHW_DEFAULT_NUM_CUS,
+    )
 
 
 _SWEEP_HELPER_CONSTRUCTORS = (
