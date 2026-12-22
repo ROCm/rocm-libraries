@@ -261,6 +261,12 @@ add_subdirectory(library/src)
 if(HIPTENSOR_BUILD_TESTS OR HIPTENSOR_BUILD_SAMPLES)
     enable_testing()
     rocm_package_setup_component(clients)
+
+    # Keep the optional -L flag in its original link-library position for samples and tests.
+    set(hiptensor_clang_link_flag "")
+    if(DEFINED HIPTENSOR_CLANG_ROOT AND NOT "${HIPTENSOR_CLANG_ROOT}" STREQUAL "")
+        set(hiptensor_clang_link_flag "-L${HIPTENSOR_CLANG_ROOT}/lib")
+    endif()
 endif()
 
 # Configure tests build

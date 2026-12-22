@@ -260,9 +260,11 @@ function(add_hiptensor_test BINARY_NAME YAML_CONFIG_FILE TEST_SOURCES)
     # longer exported from libhiptensor.so (hidden-visibility baseline). It must precede
     # hiptensor::hiptensor so those symbols resolve from the static copy, not the .so.
     if(WIN32)
-        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor hiptensor_llvm GTest::gtest "-L${HIPTENSOR_CLANG_ROOT}/lib")
+        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor
+                              hiptensor_llvm GTest::gtest "${hiptensor_clang_link_flag}")
     else()
-        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor hiptensor_llvm GTest::gtest "-L${HIPTENSOR_CLANG_ROOT}/lib"
+        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor
+                              hiptensor_llvm GTest::gtest "${hiptensor_clang_link_flag}"
                               "-Wl,-rpath=$ORIGIN/../${CMAKE_INSTALL_LIBDIR}" "-fno-rtlib-add-rpath")
     endif()
 
@@ -361,9 +363,11 @@ function(add_hiptensor_unit_test)
     # See add_hiptensor_test: host_reference must precede hiptensor so the now-hidden CPU
     # reference / data-type helper symbols resolve from the static copy, not the .so.
     if(WIN32)
-        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor hiptensor_llvm GTest::gtest "-L${HIPTENSOR_CLANG_ROOT}/lib")
+        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor
+                              hiptensor_llvm GTest::gtest "${hiptensor_clang_link_flag}")
     else()
-        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor hiptensor_llvm GTest::gtest "-L${HIPTENSOR_CLANG_ROOT}/lib"
+        target_link_libraries(${BINARY_NAME} PRIVATE hiptensor::host_reference hiptensor::hiptensor
+                              hiptensor_llvm GTest::gtest "${hiptensor_clang_link_flag}"
                               "-Wl,-rpath=$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
     endif()
     target_include_directories(${BINARY_NAME} PRIVATE
