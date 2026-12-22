@@ -821,6 +821,8 @@ HIPBLASLT_LOCAL_KERNEL_LIBRARY=/abs/path/to/deploy-dir \
   --transA T --transB N -m 4096 -n 1024 -k 8192 --print_kernel_info
 ```
 
+> **Note:** GEKO's own `--bench`, `--tune` and `--search` runs remove `HIPBLASLT_LOCAL_KERNEL_LIBRARY` from their benchmark environment, so they always measure the shipped kernels, even after a deploy. Measure deployed kernels with `hipblaslt-bench` (as above) or your own application.
+
 #### Notes
 
 - **Kind of device.** Kernels are saved for the kind of device they were registered through: architecture, compute unit count and chip ID. One device of each kind is enough; on a machine with two kinds of GPU, deploy once per kind into the same directory.

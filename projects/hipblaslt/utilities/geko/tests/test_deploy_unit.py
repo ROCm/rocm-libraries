@@ -28,6 +28,13 @@ from geko.library import operations
 
 ARCH = "gfx950"
 
+# hipBLASLt's local kernel store is POSIX-only: prepare_deploy_dir() relies on
+# os.geteuid() and 0o755 mode bits, and preflight()/deploy() refuse to run off
+# Linux. The tests that exercise those paths cannot pass on Windows.
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="local kernel deployment is Linux only"
+)
+
 
 @pytest.fixture(autouse=True)
 def tensile_bound(monkeypatch) -> list:
@@ -122,6 +129,7 @@ def test_check_local_kernel_support_returns_library(tmp_path: Path) -> None:
     assert deploy.check_local_kernel_support(hip) == hip / "build/release/library/libhipblaslt.so"
 
 
+@posix_only
 @pytest.mark.parametrize("umask", [0o002, 0o000, 0o077])
 def test_prepare_deploy_dir_creates_private_directory(tmp_path: Path, umask: int) -> None:
     """hipBLASLt refuses a group-writable directory, which umask 0002 would create."""
@@ -134,11 +142,13 @@ def test_prepare_deploy_dir_creates_private_directory(tmp_path: Path, umask: int
     assert stat.S_IMODE(path.stat().st_mode) == 0o755
 
 
+@posix_only
 def test_prepare_deploy_dir_returns_absolute_path(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     assert deploy.prepare_deploy_dir("deploy") == tmp_path / "deploy"
 
 
+@posix_only
 @pytest.mark.parametrize("subdir", ["", "objects"])
 def test_prepare_deploy_dir_rejects_group_writable(tmp_path: Path, subdir: str) -> None:
     root = tmp_path / "deploy"
@@ -153,6 +163,7 @@ def test_prepare_deploy_dir_rejects_group_writable(tmp_path: Path, subdir: str) 
     assert stat.S_IMODE(bad.stat().st_mode) == 0o775
 
 
+@posix_only
 def test_prepare_deploy_dir_rejects_other_owner(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "deploy"
     root.mkdir(mode=0o755)
@@ -161,6 +172,7 @@ def test_prepare_deploy_dir_rejects_other_owner(tmp_path: Path, monkeypatch) -> 
         deploy.prepare_deploy_dir(root)
 
 
+@posix_only
 def test_prepare_deploy_dir_rejects_file(tmp_path: Path) -> None:
     path = tmp_path / "deploy"
     path.write_text("")
@@ -168,6 +180,7 @@ def test_prepare_deploy_dir_rejects_file(tmp_path: Path) -> None:
         deploy.prepare_deploy_dir(path)
 
 
+@posix_only
 def test_preflight_creates_nothing(tmp_path: Path) -> None:
     """It runs before a tuning run that may end with nothing to deploy."""
     hip = _make_hipblaslt(tmp_path)
@@ -175,6 +188,7 @@ def test_preflight_creates_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / "run").exists()
 
 
+@posix_only
 def test_preflight_rejects_unsupported_build_and_unusable_directory(tmp_path: Path) -> None:
     unsupported = _make_hipblaslt(tmp_path / "off", local_kernels=False)
     with pytest.raises(deploy.DeployError, match="HIPBLASLT_ENABLE_LOCAL_KERNELS"):
@@ -485,6 +499,7 @@ def deployment(tmp_path: Path, monkeypatch, fake_worker: Path) -> dict:
     return {"hip": hip, "logic": logic_dir, "deploy_dir": tmp_path / "deploy", "record": fake_worker}
 
 
+@posix_only
 def test_deploy_builds_registers_and_maps(deployment: dict, caplog) -> None:
     with caplog.at_level("INFO", logger="GEKO"):
         result = deploy.deploy(
@@ -518,12 +533,14 @@ def test_deploy_builds_registers_and_maps(deployment: dict, caplog) -> None:
     assert "hipBLASLt: rocblaslt warning: something to know" in caplog.text
 
 
+@posix_only
 def test_deploy_can_be_repeated(deployment: dict) -> None:
     first = deploy.deploy(deployment["hip"], deployment["logic"], deployment["deploy_dir"])
     second = deploy.deploy(deployment["hip"], deployment["logic"], deployment["deploy_dir"])
     assert first == second
 
 
+@posix_only
 @pytest.mark.parametrize(
     "mode, message",
     [
@@ -541,6 +558,7 @@ def test_deploy_reports_failures(deployment: dict, monkeypatch, mode: str, messa
         deploy.deploy(deployment["hip"], deployment["logic"], deployment["deploy_dir"])
 
 
+@posix_only
 def test_deploy_ignores_result_of_an_earlier_run(deployment: dict, monkeypatch) -> None:
     """A worker that dies must not be mistaken for the previous, successful one."""
     deploy.deploy(deployment["hip"], deployment["logic"], deployment["deploy_dir"])
@@ -549,6 +567,7 @@ def test_deploy_ignores_result_of_an_earlier_run(deployment: dict, monkeypatch) 
         deploy.deploy(deployment["hip"], deployment["logic"], deployment["deploy_dir"])
 
 
+@posix_only
 def test_deploy_checks_before_building(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(deploy.operations, "create", lambda *a, **k: pytest.fail("built"))
     with pytest.raises(deploy.DeployError, match="hipBLASLt path not found"):
@@ -558,6 +577,7 @@ def test_deploy_checks_before_building(tmp_path: Path, monkeypatch) -> None:
         deploy.deploy(hip, tmp_path, tmp_path / "deploy")
 
 
+@posix_only
 def test_deploy_handles_multiple_yamls(tmp_path: Path, monkeypatch, fake_worker: Path) -> None:
     """Two YAMLs produce two payloads, each built and mapped independently."""
     hip = _make_hipblaslt(tmp_path)
@@ -601,6 +621,7 @@ def test_deploy_handles_multiple_yamls(tmp_path: Path, monkeypatch, fake_worker:
     assert record["plan"]["payloads"][1]["n_solutions"] == 1  # tn
 
 
+@posix_only
 def test_deploy_handles_corrupt_result_json(deployment: dict, monkeypatch) -> None:
     """A worker killed mid-write produces truncated JSON; deploy must not crash."""
     # Use a fake worker that writes truncated JSON
@@ -640,6 +661,7 @@ def test_create_with_cwd_passes_absolute_paths(tmp_path: Path, monkeypatch) -> N
 # ---------------------------------------------------------------------------
 
 
+@posix_only
 def test_run_deploy_prints_the_environment_setting(deployment: dict, capsys) -> None:
     rc = pipeline.run_deploy(deployment["hip"], deployment["logic"], deployment["deploy_dir"])
     assert rc == 0
@@ -647,6 +669,7 @@ def test_run_deploy_prints_the_environment_setting(deployment: dict, capsys) -> 
     assert expected in capsys.readouterr().out
 
 
+@posix_only
 def test_run_deploy_returns_one_on_failure(deployment: dict, monkeypatch, capsys, caplog) -> None:
     monkeypatch.setenv("FAKE_WORKER_MODE", "register-fails")
     with caplog.at_level("ERROR", logger="GEKO"):
