@@ -218,9 +218,11 @@ def _forwarded_asset_require_flags(worker_arguments: list[str]) -> list[str]:
     """``--rocke-require-*`` flags this run should add, so an installed tree run
     through this entrypoint matches what the installed CTest entries already do:
     the flag whenever the matching asset copy (hipDNN's SDPA assets, or
-    hip-kernel-provider's pack headers) is actually staged (TESTING.md section
-    5.1.4). Without this, ``test_installed_hipdnn_assets_imply_require_flag`` and
-    ``test_installed_pack_headers_imply_require_flag`` fail an ordinary run of
+    hip-kernel-provider's pack headers or additive-bias case list) is actually
+    staged (TESTING.md section 5.1.4). Without this,
+    ``test_installed_hipdnn_assets_imply_require_flag``,
+    ``test_installed_pack_headers_imply_require_flag`` and
+    ``test_installed_case_list_implies_require_flag`` fail an ordinary run of
     this entrypoint's own documented usage against an installed tree, even
     though nothing is missing there. A flag already in ``worker_arguments``
     (the caller forwarded it explicitly) is not repeated."""
@@ -235,6 +237,11 @@ def _forwarded_asset_require_flags(worker_arguments: list[str]) -> list[str]:
         and "--rocke-require-hkp-pack-headers" not in worker_arguments
     ):
         flags.append("--rocke-require-hkp-pack-headers")
+    if (
+        hkp_pack_headers.installed_cases_present()
+        and "--rocke-require-additive-bias-cases" not in worker_arguments
+    ):
+        flags.append("--rocke-require-additive-bias-cases")
     return flags
 
 

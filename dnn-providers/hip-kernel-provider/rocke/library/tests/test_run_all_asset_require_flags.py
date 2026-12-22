@@ -27,6 +27,15 @@ def no_inherited_pytest_options(monkeypatch):
     monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_installed_case_list(monkeypatch):
+    """The case-list copy is absent unless a test says it is, so the exact lists
+    below hold in an installed tree too."""
+    monkeypatch.setattr(
+        run_all.hkp_pack_headers, "installed_cases_present", lambda: False
+    )
+
+
 def test_adds_neither_flag_without_either_copy(monkeypatch):
     monkeypatch.setattr(run_all.hipdnn_assets, "installed_copy_present", lambda: False)
     monkeypatch.setattr(
@@ -64,6 +73,23 @@ def test_adds_both_flags_when_both_copies_are_installed(monkeypatch):
         "--rocke-require-hipdnn-assets",
         "--rocke-require-hkp-pack-headers",
     ]
+
+
+def test_adds_the_case_list_flag_on_its_own_when_that_copy_is_installed(monkeypatch):
+    monkeypatch.setattr(run_all.hipdnn_assets, "installed_copy_present", lambda: False)
+    monkeypatch.setattr(
+        run_all.hkp_pack_headers, "installed_copy_present", lambda: False
+    )
+    monkeypatch.setattr(
+        run_all.hkp_pack_headers, "installed_cases_present", lambda: True
+    )
+    assert run_all._forwarded_asset_require_flags([]) == [
+        "--rocke-require-additive-bias-cases"
+    ]
+    assert (
+        run_all._forwarded_asset_require_flags(["--rocke-require-additive-bias-cases"])
+        == []
+    )
 
 
 def test_does_not_repeat_a_flag_the_caller_already_forwarded(monkeypatch):

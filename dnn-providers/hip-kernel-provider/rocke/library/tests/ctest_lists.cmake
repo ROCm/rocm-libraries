@@ -417,15 +417,19 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     # in rocke_library_attention_builds_pytest below, which deselects these.
     ${_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TESTS})
 # The rocKE umbrella sets the requirement when it stages the provider's pack
-# headers and additive-bias case list (tests/hkp_packs); standalone platform
-# builds leave it off, so the cases that read them skip there when no copy
-# exists. rocke_library_attention_pytest below takes it for the case list.
+# headers (tests/hkp_packs); standalone platform builds leave it off, so the
+# reduce LDS cases skip there when no copy exists.
 set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu"
     --deselect "${_ROCKE_LIBRARY_ATTENTION_COMPILED_LDS_TEST}" -v -rs --timeout=30)
-set(_ROCKE_HKP_PACK_ASSET_ARGUMENTS "")
 if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
-  set(_ROCKE_HKP_PACK_ASSET_ARGUMENTS --rocke-require-hkp-pack-headers)
-  list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS ${_ROCKE_HKP_PACK_ASSET_ARGUMENTS})
+  list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS --rocke-require-hkp-pack-headers)
+endif()
+# The same for the additive-bias case list (tests/additive_bias_cases), which
+# rocke_library_attention_pytest below runs; it is staged and required on its own,
+# so a missing header copy does not turn it off, nor the other way round.
+set(_ROCKE_ADDITIVE_BIAS_CASES_ARGUMENTS "")
+if(ROCKE_REQUIRE_INSTALLED_ADDITIVE_BIAS_CASES)
+  set(_ROCKE_ADDITIVE_BIAS_CASES_ARGUMENTS --rocke-require-additive-bias-cases)
 endif()
 rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
   TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
@@ -801,7 +805,7 @@ rocke_library_pytest_entry(rocke_library_attention_pytest WORKERS
         test_attention_unified_lse.py
         dispatch/attention
   IGNORE dispatch/attention/test_gfx1151_attention_dispatch_numeric.py
-  ARGUMENTS ${_ROCKE_HKP_PACK_ASSET_ARGUMENTS} -v -rs --timeout=60
+  ARGUMENTS ${_ROCKE_ADDITIVE_BIAS_CASES_ARGUMENTS} -v -rs --timeout=60
   LABELS ckc python attention dispatch host standard
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 

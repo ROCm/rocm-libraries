@@ -3,7 +3,7 @@
 """One additive-bias layout case list, run against every rocKE caller of the rule.
 
 ``src/tests/fixtures/additive_bias_layout_cases.json`` (in the hip-kernel-provider
-tree; an installed test tree carries a copy under ``hkp_packs/``, see
+tree; an installed test tree carries a copy under ``additive_bias_cases/``, see
 ``hkp_pack_headers``) is the list the hipDNN packs' C++ matchers run too
 (AdditiveBiasCases.hpp):
 the same bias must be accepted or refused, with the same launch strides, by
@@ -24,6 +24,7 @@ binding (``_tuning_additive_bias``). Torch-free: host arrays and fake tensors.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -49,7 +50,7 @@ from ... import hkp_pack_headers
 
 # The installed copy first, the provider's own second. A source checkout with no
 # list means it moved, which is a failure, so moving it cannot turn these into
-# skips; a tree with neither skips them unless --rocke-require-hkp-pack-headers
+# skips; a tree with neither skips them unless --rocke-require-additive-bias-cases
 # (given whenever the copy was installed) turns that into a failure below.
 _CASES = hkp_pack_headers.find_additive_bias_cases()
 assert (
@@ -69,6 +70,7 @@ _DOC = (
             ("batch", "num_query_heads", "seqlen_q", "seqlen_kv"), 1
         ),
         "cases": [],
+        "dense_dtype_cases": [],
     }
 )
 _PROBLEM = _DOC["problem"]
@@ -128,9 +130,24 @@ def _run_every_case(addressings, run):
 def test_the_case_list_is_present_when_required(request):
     """The installed CTest entry asks for the copy it installed; without it the tests
     below would skip and the lane still pass."""
-    if not request.config.getoption("--rocke-require-hkp-pack-headers"):
-        pytest.skip("--rocke-require-hkp-pack-headers not given")
+    if not request.config.getoption("--rocke-require-additive-bias-cases"):
+        pytest.skip("--rocke-require-additive-bias-cases not given")
     assert _CASES is not None, "the additive-bias case list is not installed"
+
+
+def test_installed_case_list_implies_require_flag(request):
+    """An installed tree that carries the case-list copy must run with
+    ``--rocke-require-additive-bias-cases``: without it, a later lost copy would
+    skip the tests above instead of failing.
+    ``platform/tests/tools/test_sdpa_asset_cmake_contract.py`` checks the CMake
+    wiring both ways; this is the in-lane half. A source checkout has no copy, so
+    it skips."""
+    if not hkp_pack_headers.installed_cases_present():
+        pytest.skip("not an installed tree: no additive_bias_cases/ copy")
+    assert request.config.getoption("--rocke-require-additive-bias-cases"), (
+        f"{hkp_pack_headers.INSTALLED_CASES} is installed but "
+        "--rocke-require-additive-bias-cases was not given"
+    )
 
 
 @_needs_cases
@@ -196,6 +213,34 @@ def test_the_dense_runners_host_check_reads_every_case():
         return _outcome(lambda: validate_dense_additive_bias(spec, bias, device=None))
 
     _run_every_case((_ELEMENTS,), run)
+
+
+@_needs_cases
+def test_the_dense_runners_check_the_mask_dtype_before_its_layout():
+    """The dense kernels read fp32. A mask of another dtype is a refusal of the mask
+    (``ValueError``, as the C++ packs log ``attn_mask``) whatever its layout: an fp16
+    or bf16 mask with a stride past the limit is not a ``NotImplementedError`` (the
+    size limit), which would tell the caller to shrink a mask the kernel could not
+    read at any size. The C++ dense matchers run the same cases."""
+    dtype_cases = _DOC["dense_dtype_cases"]
+    assert len(dtype_cases) >= 4
+    spec = SimpleNamespace(
+        use_additive_bias=True,
+        batch=_BATCH,
+        num_query_heads=_HEADS,
+        seqlen_q=_SQ,
+        seqlen_kv=_SKV,
+    )
+    for case in dtype_cases:
+        assert case["expect"] == "layout", case["name"]
+        bias = HostArray(
+            case["dims"],
+            case["dtype"],
+            strides=case["strides"],
+            backed_elements=2**62,
+        )
+        got = _outcome(lambda: validate_dense_additive_bias(spec, bias, device=None))
+        assert got == ("layout", None), case["name"]
 
 
 class _FakeTensor:
@@ -277,6 +322,95 @@ def test_the_gfx1151_binding_reads_every_case():
                 return _outcome(collect)
 
             _run_every_case((addressing,), run)
+
+
+class _DescribedBias(HostArray):
+    """A bias whose description (:func:`array_info`) carries ``strides`` as given,
+    fractional ones included: a ``DescribedArray`` is the caller's word."""
+
+    def __init__(self, shape, strides):
+        super().__init__(shape, "fp32", backed_elements=2**62)
+        self._described = tuple(strides)
+
+    def info(self):
+        return replace(super().info(), strides=self._described)
+
+
+# (dims, strides): a fraction where int() would round it into a valid layout, one
+# that it would truncate to zero, an integral float, a string and None.
+_NON_INTEGER_LAYOUTS = (
+    ([2, 4, 128, 128], [32768, 16384, 128, 1.5]),
+    ([2, 4, 128, 128], [32768, -0.5, 128, 1]),
+    ([2, 4, 128, 128], [32768.0, 16384, 128, 1]),
+    ([2, 4, 128, 128], [32768, 16384, 128, "1"]),
+    ([2, 4, 128, 128], [32768, 16384, None, 1]),
+)
+
+
+def test_a_non_integer_extent_is_refused_not_rounded():
+    problem = dict(batch=2, num_query_heads=4, seqlen_q=128, seqlen_kv=128)
+    with pytest.raises(ValueError, match="shape must be integers"):
+        additive_bias_layout_strides(
+            [2, 4, 127.5, 128], [32768, 16384, 128, 1], **problem
+        )
+
+
+@pytest.mark.parametrize("dims, strides", _NON_INTEGER_LAYOUTS)
+def test_a_non_integer_shape_or_stride_is_refused_not_rounded(dims, strides):
+    """The layout comes from the caller's array description; ``int()`` would turn
+    key stride 1.5 into 1 and full-axis stride -0.5 into 0 and launch addressing the
+    array does not have. Every caller of the rule refuses it as a malformed layout."""
+    problem = dict(batch=2, num_query_heads=4, seqlen_q=128, seqlen_kv=128)
+    with pytest.raises(ValueError, match="must be integers"):
+        additive_bias_layout_strides(dims, strides, **problem)
+    spec = SimpleNamespace(use_additive_bias=True, **problem)
+    with pytest.raises(ValueError, match="must be integers"):
+        validate_dense_additive_bias(spec, _DescribedBias(dims, strides), device=None)
+    request = SimpleNamespace(
+        batch=2, nhead_q=4, seqlen_q=128, seqlen_k=128, use_additive_bias=True
+    )
+    unified = SimpleNamespace(
+        use_additive_bias=True,
+        num_seqs=2,
+        num_query_heads=4,
+        max_seqlen_q=128,
+        max_seqlen_k=128,
+    )
+    with pytest.raises(ValueError, match="must be integers"):
+        _tuning_additive_bias(
+            request, unified, {"attn_bias": _DescribedBias(dims, strides)}
+        )
+
+
+@pytest.mark.parametrize("dims, strides", _NON_INTEGER_LAYOUTS[:2])
+def test_the_gfx1151_binding_refuses_a_non_integer_stride(dims, strides):
+    request = AttentionRequest(
+        batch=2,
+        nhead_q=4,
+        nhead_k=4,
+        seqlen_q=128,
+        seqlen_k=128,
+        hdim_q=64,
+        hdim_v=64,
+        arch="gfx1151",
+        dtype="fp16",
+        emit_lse=True,
+    )
+    qkv = (2, 128, 4, 64)
+    lse = (2, 4, 128)
+    tensors = {
+        name: _FakeTensor(shape, _packed(shape), dtype)
+        for name, shape, dtype in (
+            ("q", qkv, "torch.float16"),
+            ("k", qkv, "torch.float16"),
+            ("v", qkv, "torch.float16"),
+            ("out", qkv, "torch.float16"),
+            ("lse", lse, "torch.float32"),
+        )
+    }
+    tensors["attn_bias"] = _FakeTensor(dims, strides, "torch.float32")
+    with pytest.raises(ValueError, match="attn_bias strides must be integers"):
+        _rdna_validate_and_collect(request, _rdna_spec("prefill", "f32"), tensors)
 
 
 @_needs_cases

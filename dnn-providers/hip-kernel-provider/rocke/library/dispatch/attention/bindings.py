@@ -1470,7 +1470,7 @@ def _rdna_validate_and_collect(
             )
         strides, _ = additive_bias_layout_strides(
             _shape(attn_bias, "attn_bias"),
-            tuple(int(s) for s in attn_bias.stride()),
+            tuple(attn_bias.stride()),
             batch=int(request.batch),
             num_query_heads=int(request.nhead_q),
             seqlen_q=int(request.seqlen_q),

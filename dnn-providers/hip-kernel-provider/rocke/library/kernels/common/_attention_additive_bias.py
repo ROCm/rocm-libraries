@@ -43,6 +43,7 @@ the other callers do not make.
 
 from __future__ import annotations
 
+import operator
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -351,6 +352,19 @@ def _check_index_limit(
         )
 
 
+def _exact_ints(values: Sequence[Any], name: str, what: str) -> tuple[int, ...]:
+    """``values`` as ints, exactly: ``ValueError`` for an entry that is not an
+    integer (``operator.index``), never a rounded or truncated one. The layout
+    comes from the caller's array description, and a fractional stride would
+    launch with different addressing than the array has."""
+    try:
+        return tuple(operator.index(value) for value in values)
+    except TypeError as exc:
+        raise ValueError(
+            f"{name} {what} must be integers, got {tuple(values)!r}"
+        ) from exc
+
+
 def additive_bias_layout_strides(
     shape: Sequence[int],
     strides: Sequence[int],
@@ -373,15 +387,16 @@ def additive_bias_layout_strides(
     element index the launch reads, must be below ``index_limit``: the default is
     the kernels' i32 element addressing; a kernel that scales the offset to bytes
     passes :func:`byte_offset_bias_index_limit`. Raises ``ValueError`` for a
-    malformed layout and ``NotImplementedError`` past the limit (a too-big bias,
+    malformed layout (a non-integer shape or stride entry included, which is
+    refused, not rounded) and ``NotImplementedError`` past the limit (a too-big bias,
     not a malformed one; a stride the kernels' i32 cannot hold is that too,
     since a full axis's stride never exceeds ``max_idx``).
 
     Pure: ints only, no tensors, so a binding without torch calls it too. The
     element type and the storage behind the tensor are the caller's to check.
     ``name`` is the operand's name in messages."""
-    shape = tuple(int(e) for e in shape)
-    strides = tuple(int(s) for s in strides)
+    shape = _exact_ints(shape, name, "shape")
+    strides = _exact_ints(strides, name, "strides")
     if len(shape) != 4 or len(strides) != 4:
         raise ValueError(f"{name} must be rank-4 [B|1, Hq|1, Sq|1, Skv], got {shape}")
     launched = [0, 0, 0]
