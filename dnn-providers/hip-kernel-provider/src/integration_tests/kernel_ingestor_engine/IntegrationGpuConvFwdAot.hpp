@@ -293,8 +293,7 @@ inline const std::set<std::string>& shippedNativeNchwKernelIds(const std::string
     const std::filesystem::path root
         = hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR");
     const std::string prefix = descriptorPrefix + "_nchw_native";
-    const std::string suffix
-        = std::string("_") + (dtype == DataType::HALF ? "fp16" : "bf16") + ".kdp.json";
+    const std::string suffix = "_" + conv_dgrad_aot_test::dtypeToken(dtype) + ".kdp.json";
     std::error_code error;
     if(root.empty() || !std::filesystem::is_directory(root, error))
     {
@@ -303,7 +302,9 @@ inline const std::set<std::string>& shippedNativeNchwKernelIds(const std::string
     for(const auto& file : std::filesystem::recursive_directory_iterator(root, error))
     {
         const auto name = file.path().filename().string();
-        if(name.size() <= prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
+        // The single-launch shard's name is exactly prefix + suffix
+        // (<descriptorPrefix>_nchw_native_<dtype>.kdp.json): only a shorter name is out.
+        if(name.size() < prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
            || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
         {
             continue;
@@ -535,7 +536,9 @@ protected:
                 // are and needs no workspace; any other plan copies them.
                 if(!selectedNativeNchw(capture.recorder(), variant.dtype))
                 {
-                    EXPECT_GT(_workspaceSize, 0) << capture.recorder().getRecordedLogsAsString();
+                    EXPECT_GT(_workspaceSize, 0)
+                        << nativeNchwHint(capture.recorder(), variant.dtype)
+                        << capture.recorder().getRecordedLogsAsString();
                 }
             }
             ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*graph, variant.dtype, seed++));
@@ -556,7 +559,7 @@ protected:
         {
             GTEST_SKIP() << "a native NCHW instance serves this plan: no operand copies";
         }
-        ASSERT_GT(_workspaceSize, 0);
+        ASSERT_GT(_workspaceSize, 0) << nativeNchwHint(capture.recorder(), variant.dtype);
         auto [serialized, serializationError] = graph->to_binary();
         ASSERT_TRUE(serializationError.is_good()) << serializationError.get_message();
         const auto wrapper
@@ -596,6 +599,18 @@ protected:
         return shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype)
                    .count(selectedKernel(recorder))
                != 0;
+    }
+
+    /// Why selectedNativeNchw said no, for a workspace check that then fails: a selected
+    /// native instance missing from an empty or short id set reads as "no workspace".
+    std::string nativeNchwHint(const LogRecorderBase& recorder, DataType dtype) const
+    {
+        const auto& ids = shippedNativeNchwKernelIds(_target.descriptorPrefix, dtype);
+        return "selected kernel '" + selectedKernel(recorder) + "' is not one of the "
+               + std::to_string(ids.size()) + " native NCHW ids of " + _target.descriptorPrefix
+               + "_nchw_native*_" + conv_dgrad_aot_test::dtypeToken(dtype)
+               + ".kdp.json under HIPDNN_DESCRIPTOR_RUNTIME_DIR='"
+               + hipdnn_data_sdk::utilities::getEnv("HIPDNN_DESCRIPTOR_RUNTIME_DIR") + "'\n";
     }
 
     /// A split-C instance on an NCHW Y: the fold of its fp32 partial sums, the cast and Y's
