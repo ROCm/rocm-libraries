@@ -40,6 +40,20 @@
 # Collect all regression test source files
 file(GLOB REGRESSION_TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
 
+# Keep the macro configuration isolated, and allow host/hipRTC checks to run
+# without hip_device.cpp's static GPU guard.
+list(REMOVE_ITEM REGRESSION_TEST_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/hip_no_half_conversions.cpp")
+add_executable(rocwmma_half_conversion_tests hip_no_half_conversions.cpp)
+target_link_libraries(rocwmma_half_conversion_tests PRIVATE
+                     rocwmma GTest::gtest GTest::gtest_main hiprtc::hiprtc ${ROCWMMA_OPENMP_LIBRARY})
+target_include_directories(rocwmma_half_conversion_tests PRIVATE ${ROCWMMA_TEST_INCLUDE_DIRS})
+target_compile_definitions(rocwmma_half_conversion_tests PRIVATE
+                          __HIP_NO_HALF_CONVERSIONS__=1 __HIP_NO_HALF_OPERATORS__=1)
+add_test(NAME regression_half_conversions COMMAND rocwmma_half_conversion_tests)
+# Build-tree hipRTC tests must compile this checkout's headers.
+set_property(TEST regression_half_conversions PROPERTY ENVIRONMENT
+             "ROCWMMA_INCLUDE_PATH=${PROJECT_SOURCE_DIR}/library/include")
+
 # Only build if we have test files
 if(REGRESSION_TEST_SOURCES)
     # Create single executable from all test sources
@@ -48,6 +62,7 @@ if(REGRESSION_TEST_SOURCES)
     add_executable(${TEST_TARGET}
         ${REGRESSION_TEST_SOURCES}
         ${CMAKE_CURRENT_SOURCE_DIR}/../hip_device.cpp)
+    add_dependencies(${TEST_TARGET} rocwmma_half_conversion_tests)
 
     # Link against rocWMMA and GTest
     target_link_libraries(${TEST_TARGET} rocwmma GTest::gtest GTest::gtest_main hiprtc::hiprtc)
@@ -98,7 +113,7 @@ if(REGRESSION_TEST_SOURCES)
 
     # Install the executable
     rocm_install_targets(
-        TARGETS ${TEST_TARGET}
+        TARGETS ${TEST_TARGET} rocwmma_half_conversion_tests
         COMPONENT tests
     )
 
@@ -128,6 +143,8 @@ if(REGRESSION_TEST_SOURCES)
         endif()
         file(APPEND "${TEST_FILE}" "add_test(regression_gfx1251_wmma \"${TEST_EXE}\" --gtest_filter=WmmaGfx1251.*)\n")
         file(APPEND "${TEST_FILE}" "set_tests_properties(regression_gfx1251_wmma PROPERTIES SKIP_REGULAR_EXPRESSION \"no ROCm-capable device;unsupported host device;requires gfx1251\")\n")
+        get_filename_component(TEST_BIN_DIR "${TEST_EXE}" DIRECTORY)
+        file(APPEND "${TEST_FILE}" "add_test(regression_half_conversions \"${TEST_BIN_DIR}/rocwmma_half_conversion_tests\")\n")
     endforeach()
 
     message(STATUS "Regression tests: Enabled (${TEST_TARGET})")

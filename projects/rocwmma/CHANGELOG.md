@@ -20,6 +20,7 @@ Documentation for rocWMMA is available at
 
 ### Resolved issues
 
+* Fixed header compilation with `__HIP_NO_HALF_CONVERSIONS__` on HIP 7 and later, including PyTorch extension builds.
 * Removed the OpenMP requirement from the public CMake target and installed CMake package. OpenMP remains a dependency of samples, tests, and community samples; DEB/RPM OpenMP dependencies are scoped to client packages.
 * Fixed WMMA compilation errors with compilers that do not implicitly convert between vector types of the same size.
 * Fixed `-Wundef` warnings in rocWMMA headers, so applications can build with `-Werror=undef`. Defining `NDEBUG` with no value no longer causes a preprocessor error.
