@@ -1400,18 +1400,13 @@ std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
 /// An rr label kernel on a batch whose activation or output passes the i32 launch ABI
 /// (matched.batchChunks): the weight format once, then one conv launch per batch chunk,
 /// each over its images as a problem of its own (the images are independent, so the
-/// chunks compute exactly what one launch would). NHWC operands only: the engine's NCHW
-/// transposes take whole tensors in the i32 ABI.
+/// chunks compute exactly what one launch would). An NCHW graph's operands are staged as
+/// for any NHWC kernel (stagingOf): the transposes take each image as one i32 matrix and
+/// address the batch in int64, and the chunks walk the whole NHWC copies, as
+/// rrBatchSplitPlan does for dgrad.
 std::optional<ConvLaunch> rrBatchSplitLaunch(const MatchedProblem& matched,
                                              const direct_label::Instance& instance)
 {
-    for(const auto layout : matched.layouts)
-    {
-        if(layout != conv_aot::Layout::NHWC)
-        {
-            return std::nullopt;
-        }
-    }
     const auto& p = matched.problem;
     std::vector<BatchChunkLaunch> chunks;
     chunks.reserve(matched.batchChunks.size());
