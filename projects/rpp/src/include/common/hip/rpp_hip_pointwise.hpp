@@ -75,6 +75,17 @@ __device__ __forceinline__ void apply_op8(const Op& op, d_float8* a, const d_flo
     }
 }
 
+// Loads or stores up to 8 consecutive elements, the n the row still holds.
+template <typename Full, typename T>
+__device__ __forceinline__ void load_elements8(Full full, T* p, int n, d_float8* v) {
+    load_row8<1, false>(full, p, 0, n,
+                        [&](T* q, uint) { rpp_hip_load8_and_unpack_to_float8(q, v); });
+}
+template <typename Full, typename T>
+__device__ __forceinline__ void store_elements8(Full full, T* p, int n, d_float8* v) {
+    store_row8<1, false>(full, p, 0, n, [&](T* q, uint) { rpp_hip_pack_float8_and_store8(q, v); });
+}
+
 // One thread handles 8 consecutive elements of one row (id_x) of one image (id_z), from each of
 // the N sources.
 template <typename S, typename D, int N, typename MakeOp>
@@ -85,14 +96,17 @@ __global__ void pointwise_pkd3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uint2 ds
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
     const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x * 3) return;
+    const int n = size.x * 3 - id_x;
     const int2 o = rois.origin(id_z);
 
     const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + id_x + o.x * 3;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x;
-    d_float8 v[N];
-    for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
-    apply_op8<S, D, N>(makeOp(id_z), &v[0], &v[N - 1]);
-    rpp_hip_pack_float8_and_store8(dst + dstIdx, &v[0]);
+    with_row_end(n, [&](auto full) {
+        d_float8 v[N];
+        for (int i = 0; i < N; i++) load_elements8(full, src.p[i] + srcIdx, n, &v[i]);
+        apply_op8<S, D, N>(makeOp(id_z), &v[0], &v[N - 1]);
+        store_elements8(full, dst + dstIdx, n, &v[0]);
+    });
 }
 
 // Independent plane loads can hide lookup latency, at the cost of more live registers.
@@ -110,30 +124,33 @@ __global__ void pointwise_pln_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, uint3 ds
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
     const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
+    const int n = size.x - id_x;
     const int2 o = rois.origin(id_z);
 
     uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
     // The first plane is loaded before makeOp so its load overlaps the op's parameter reads, which
     // may be in host memory.
-    d_float8 v[N];
-    for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
-    const auto op = makeOp(id_z);
-    for (int p = 0;;) {
-        apply_op8<S, D, N>(op, &v[0], &v[N - 1]);
-        rpp_hip_pack_float8_and_store8(dst + dstIdx, &v[0]);
-        ++p;
-        // Pointwise images have one or three planes. A fixed upper bound lets the compiler
-        // issue the remaining two planes together after the single-plane exit.
-        if constexpr (UnrollPlanes) {
-            if (planes == 1 || p == 3) break;
-        } else if (p == planes) {
-            break;
+    with_row_end(n, [&](auto full) {
+        d_float8 v[N];
+        for (int i = 0; i < N; i++) load_elements8(full, src.p[i] + srcIdx, n, &v[i]);
+        const auto op = makeOp(id_z);
+        for (int p = 0;;) {
+            apply_op8<S, D, N>(op, &v[0], &v[N - 1]);
+            store_elements8(full, dst + dstIdx, n, &v[0]);
+            ++p;
+            // Pointwise images have one or three planes. A fixed upper bound lets the compiler
+            // issue the remaining two planes together after the single-plane exit.
+            if constexpr (UnrollPlanes) {
+                if (planes == 1 || p == 3) break;
+            } else if (p == planes) {
+                break;
+            }
+            srcIdx += srcNCH.y;
+            dstIdx += dstNCH.y;
+            for (int i = 0; i < N; i++) load_elements8(full, src.p[i] + srcIdx, n, &v[i]);
         }
-        srcIdx += srcNCH.y;
-        dstIdx += dstNCH.y;
-        for (int i = 0; i < N; i++) rpp_hip_load8_and_unpack_to_float8(src.p[i] + srcIdx, &v[i]);
-    }
+    });
 }
 
 template <typename S, typename D, int N, typename MakeOp>
@@ -144,16 +161,23 @@ __global__ void pointwise_pkd3_pln3_hip(Srcs<S, N> src, uint2 srcNH, D* dst, uin
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
     const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
+    const int n = size.x - id_x;
     const int2 o = rois.origin(id_z);
 
     const uint srcIdx = id_z * srcNH.x + (id_y + o.y) * srcNH.y + (id_x + o.x) * 3;
     const uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x;
-    d_float24 v[N];
-    for (int i = 0; i < N; i++)
-        rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(src.p[i] + srcIdx, &v[i]);
-    const auto op = makeOp(id_z);
-    for (int k = 0; k < 3; k++) apply_op8<S, D, N>(op, &v[0].f8[k], &v[N - 1].f8[k]);
-    rpp_hip_pack_float24_pln3_and_store24_pln3(dst + dstIdx, dstNCH.y, &v[0]);
+    with_row_end(n, [&](auto full) {
+        d_float24 v[N];
+        for (int i = 0; i < N; i++)
+            load_row8<3, true>(full, src.p[i] + srcIdx, 0, n, [&](S* p, uint) {
+                rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(p, &v[i]);
+            });
+        const auto op = makeOp(id_z);
+        for (int k = 0; k < 3; k++) apply_op8<S, D, N>(op, &v[0].f8[k], &v[N - 1].f8[k]);
+        store_row8<3, false>(full, dst + dstIdx, dstNCH.y, n, [&](D* p, uint step) {
+            rpp_hip_pack_float24_pln3_and_store24_pln3(p, step, &v[0]);
+        });
+    });
 }
 
 template <typename S, typename D, int N, typename MakeOp>
@@ -164,16 +188,23 @@ __global__ void pointwise_pln3_pkd3_hip(Srcs<S, N> src, uint3 srcNCH, D* dst, ui
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
     const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
+    const int n = size.x - id_x;
     const int2 o = rois.origin(id_z);
 
     const uint srcIdx = id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + id_x + o.x;
     const uint dstIdx = id_z * dstNH.x + id_y * dstNH.y + id_x * 3;
-    d_float24 v[N];
-    for (int i = 0; i < N; i++)
-        rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(src.p[i] + srcIdx, srcNCH.y, &v[i]);
-    const auto op = makeOp(id_z);
-    for (int k = 0; k < 3; k++) apply_op8<S, D, N>(op, &v[0].f8[k], &v[N - 1].f8[k]);
-    rpp_hip_pack_float24_pkd3_and_store24_pkd3(dst + dstIdx, &v[0]);
+    with_row_end(n, [&](auto full) {
+        d_float24 v[N];
+        for (int i = 0; i < N; i++)
+            load_row8<3, false>(full, src.p[i] + srcIdx, srcNCH.y, n, [&](S* p, uint step) {
+                rpp_hip_load24_pln3_and_unpack_to_float24_pkd3(p, step, &v[i]);
+            });
+        const auto op = makeOp(id_z);
+        for (int k = 0; k < 3; k++) apply_op8<S, D, N>(op, &v[0].f8[k], &v[N - 1].f8[k]);
+        store_row8<3, true>(full, dst + dstIdx, 0, n, [&](D* p, uint) {
+            rpp_hip_pack_float24_pkd3_and_store24_pkd3(p, &v[0]);
+        });
+    });
 }
 
 // Picks and launches the kernel for the layout pair. One-channel images take the planar kernel

@@ -98,6 +98,61 @@ __device__ __forceinline__ T from_working1(float x) {
         return static_cast<T>(x);
 }
 
+// Copies between p and the 8-pixel buffer buf the pixels below n: C interleaved channels when Pkd,
+// else C planes, pStep apart in p and 8 apart in buf. The fixed trip count keeps buf in registers.
+template <int C, bool Pkd, bool Load, typename T>
+__device__ __forceinline__ void copy_partial8(T* p, uint pStep, int n, T* buf) {
+#pragma unroll
+    for (int i = 0; i < 8; i++) {
+        if (i >= n) continue;
+#pragma unroll
+        for (int c = 0; c < C; c++) {
+            T& a = p[Pkd ? i * C + c : c * pStep + i];
+            T& b = buf[Pkd ? i * C + c : c * 8 + i];
+            if constexpr (Load)
+                b = a;
+            else
+                a = b;
+        }
+    }
+}
+
+// Runs body(full) for a thread whose row holds n more pixels from its first, with full a
+// std::true_type when it holds all 8. The two cases compile separately, so full blocks pay nothing
+// for the row end.
+template <typename Body>
+__device__ __forceinline__ void with_row_end(int n, const Body& body) {
+    if (n >= 8)
+        body(std::true_type{});
+    else
+        body(std::false_type{});
+}
+
+// Calls load(p, planeStep) to read 8 pixels. When the row holds only n of them (Full is
+// false_type) it reads a copy instead, so nothing past the row is touched.
+template <int C, bool Pkd, typename Full, typename T, typename Load>
+__device__ __forceinline__ void load_row8(Full, T* p, uint planeStep, int n, const Load& load) {
+    if constexpr (Full::value) {
+        load(p, planeStep);
+    } else {
+        alignas(16) T buf[C * 8] = {};
+        copy_partial8<C, Pkd, true>(p, planeStep, n, buf);
+        load(buf, 8u);
+    }
+}
+
+// The same for store(p, planeStep), which writes 8 pixels.
+template <int C, bool Pkd, typename Full, typename T, typename Store>
+__device__ __forceinline__ void store_row8(Full, T* p, uint planeStep, int n, const Store& store) {
+    if constexpr (Full::value) {
+        store(p, planeStep);
+    } else {
+        alignas(16) T buf[C * 8];
+        store(buf, 8u);
+        copy_partial8<C, Pkd, false>(p, planeStep, n, buf);
+    }
+}
+
 // Element offsets of a step along n, y, x and channel for a descriptor's layout.
 struct HipPlaneSteps {
     uint n, h, w, c;

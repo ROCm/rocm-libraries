@@ -46,14 +46,18 @@ struct HipPixelwiseSchedule : HipBlockShape<> {};
 template <typename Op>
 struct HipStoredPixelOp : std::false_type {};
 
-// Applies op to 8 pixels moved from s to d as stored elements.
-template <typename T, bool SrcPkd3, bool DstPkd3, typename Op>
-__device__ __forceinline__ void apply_stored8(const Op& op, const T* s, uint sC, T* d, uint dC) {
+// Applies op to the first n (at most 8) pixels moved from s to d as stored elements.
+template <typename T, bool SrcPkd3, bool DstPkd3, typename Full,
+          typename Op>
+__device__ __forceinline__ void apply_stored8(Full full, const Op& op, T* s, uint sC, T* d,
+                                               uint dC, int n) {
     T in[24], out[24];
-    if constexpr (SrcPkd3)
-        __builtin_memcpy(in, s, sizeof(in));
-    else
-        for (int c = 0; c < 3; c++) __builtin_memcpy(in + 8 * c, s + c * sC, 8 * sizeof(T));
+    load_row8<3, SrcPkd3>(full, s, sC, n, [&](T* p, uint step) {
+        if constexpr (SrcPkd3)
+            __builtin_memcpy(in, p, sizeof(in));
+        else
+            for (int c = 0; c < 3; c++) __builtin_memcpy(in + 8 * c, p + c * step, 8 * sizeof(T));
+    });
     // Element c of pixel px.
     auto at = [](bool pkd3, int px, int c) { return pkd3 ? 3 * px + c : 8 * c + px; };
 #pragma unroll
@@ -64,10 +68,12 @@ __device__ __forceinline__ void apply_stored8(const Op& op, const T* s, uint sC,
         out[at(DstPkd3, px, 1)] = g;
         out[at(DstPkd3, px, 2)] = b;
     }
-    if constexpr (DstPkd3)
-        __builtin_memcpy(d, out, sizeof(out));
-    else
-        for (int c = 0; c < 3; c++) __builtin_memcpy(d + c * dC, out + 8 * c, 8 * sizeof(T));
+    store_row8<3, DstPkd3>(full, d, dC, n, [&](T* p, uint step) {
+        if constexpr (DstPkd3)
+            __builtin_memcpy(p, out, sizeof(out));
+        else
+            for (int c = 0; c < 3; c++) __builtin_memcpy(p + c * step, out + 8 * c, 8 * sizeof(T));
+    });
 }
 
 // One thread handles 8 consecutive RGB pixels of one row (id_x) of one image (id_z). Strides are
@@ -80,36 +86,43 @@ __global__ void pixelwise_hip_kernel(T* src, uint3 srcNCH, T* dst, uint3 dstNCH,
     const int id_z = hipBlockIdx_z * hipBlockDim_z + hipThreadIdx_z;
     const int2 size = rois.size(id_z);
     if (id_y >= size.y || id_x >= size.x) return;
+    const int n = size.x - id_x;
     const int2 o = rois.origin(id_z);
 
     const uint srcIdx =
         id_z * srcNCH.x + (id_y + o.y) * srcNCH.z + (id_x + o.x) * (SrcPkd3 ? 3 : 1);
     const uint dstIdx = id_z * dstNCH.x + id_y * dstNCH.z + id_x * (DstPkd3 ? 3 : 1);
-    if constexpr (HipStoredPixelOp<decltype(makeOp(0))>::value) {
-        apply_stored8<T, SrcPkd3, DstPkd3>(makeOp(id_z), src + srcIdx, srcNCH.y, dst + dstIdx,
-                                           dstNCH.y);
-    } else {
-        d_float24 v;
-        if constexpr (SrcPkd3)
-            rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(src + srcIdx, &v);
-        else
-            rpp_hip_load24_pln3_and_unpack_to_float24_pln3(src + srcIdx, srcNCH.y, &v);
-        const auto op = makeOp(id_z);
-        constexpr float kOffset = PixelTraits<T>::kOffset;
-        constexpr bool kClamp = !NoClamp<std::decay_t<decltype(op)>>::value;
-        for (int k = 0; k < 2; k++) {
-            float4 r = v.f8[0].f4[k] + kOffset, g = v.f8[1].f4[k] + kOffset,
-                   b = v.f8[2].f4[k] + kOffset;
-            op(r, g, b);
-            v.f8[0].f4[k] = from_working<T, kClamp>(r);
-            v.f8[1].f4[k] = from_working<T, kClamp>(g);
-            v.f8[2].f4[k] = from_working<T, kClamp>(b);
+    with_row_end(n, [&](auto full) {
+        if constexpr (HipStoredPixelOp<decltype(makeOp(0))>::value) {
+            apply_stored8<T, SrcPkd3, DstPkd3>(full, makeOp(id_z), src + srcIdx, srcNCH.y,
+                                               dst + dstIdx, dstNCH.y, n);
+        } else {
+            d_float24 v;
+            load_row8<3, SrcPkd3>(full, src + srcIdx, srcNCH.y, n, [&](T* p, uint step) {
+                if constexpr (SrcPkd3)
+                    rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(p, &v);
+                else
+                    rpp_hip_load24_pln3_and_unpack_to_float24_pln3(p, step, &v);
+            });
+            const auto op = makeOp(id_z);
+            constexpr float kOffset = PixelTraits<T>::kOffset;
+            constexpr bool kClamp = !NoClamp<std::decay_t<decltype(op)>>::value;
+            for (int k = 0; k < 2; k++) {
+                float4 r = v.f8[0].f4[k] + kOffset, g = v.f8[1].f4[k] + kOffset,
+                       b = v.f8[2].f4[k] + kOffset;
+                op(r, g, b);
+                v.f8[0].f4[k] = from_working<T, kClamp>(r);
+                v.f8[1].f4[k] = from_working<T, kClamp>(g);
+                v.f8[2].f4[k] = from_working<T, kClamp>(b);
+            }
+            store_row8<3, DstPkd3>(full, dst + dstIdx, dstNCH.y, n, [&](T* p, uint step) {
+                if constexpr (DstPkd3)
+                    rpp_hip_pack_float24_pln3_and_store24_pkd3(p, &v);
+                else
+                    rpp_hip_pack_float24_pln3_and_store24_pln3(p, step, &v);
+            });
         }
-        if constexpr (DstPkd3)
-            rpp_hip_pack_float24_pln3_and_store24_pkd3(dst + dstIdx, &v);
-        else
-            rpp_hip_pack_float24_pln3_and_store24_pln3(dst + dstIdx, dstNCH.y, &v);
-    }
+    });
 }
 
 // Applies makeOp(i)(r, g, b) to every pixel of image i's ROI (the whole image when roi is null),
