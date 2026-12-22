@@ -902,7 +902,8 @@ validate K-pack lane mapping at `1e-3`, not just at `1e-2`.
 - Reuse loaded values across multiple outputs.
 - A runtime (kernarg) stride can serialize a group of independent loads. With
   a compile-time stride the compiler folds each row offset into the load's
-  immediate; with a runtime stride it may build each address separately and
+  immediate while it fits the instruction's offset field; with a runtime stride
+  it may build each address separately and
   wait for each load before it issues the next, one `s_waitcnt vmcnt(0)` per
   load. Issue independent loads together, ahead of their first use, behind
   `sched_barrier(0)` if the scheduler moves them back (§8.4), and count the
@@ -1807,7 +1808,10 @@ introspects a non-DSL reference — the rest of the layer only sees `KernelDef`s
   is serialized, not hiding latency. Count the `vmcnt(0)` waits of the steady
   loop (the loop with the MFMAs and the fewest compares and selects; masked
   and diagonal loops have more) and compare them with the same kernel with the
-  stride baked in, or with the feature that adds the loads switched off. Read
+  stride baked in, or with the feature that adds the loads switched off. A
+  runtime stride is not the only cause of per-load waits: register pressure
+  that makes the scheduler reuse one register pair for the loads gives the
+  same pattern (§6.1, and the `waves_per_eu` row of §12.1). Read
   it for every compiler you ship. It is a GPU-free first look that says which
   compilers to time; it does not say whether the waits cost time.
 - If MFMA count is higher than expected, inspect loop unrolling and
