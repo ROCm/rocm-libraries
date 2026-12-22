@@ -1820,7 +1820,9 @@ protected:
     /// with every operand in its own layout and, where the engine declines that, in the
     /// other; a kernel declined on both climbs to the next rung. Each plan the engine builds
     /// must select the kernel (or a sibling with every knob equal) and match the CPU
-    /// reference with dX poisoned and guarded. The engine judges the channel and spatial
+    /// reference with dX poisoned and guarded. Coverage is the pinned kernel's own: a run a
+    /// sibling served counts for no pack, launch shape, family or flip layout (it would
+    /// otherwise hide a pack whose own kernels never serve). The engine judges the channel and spatial
     /// rules, so a declined kernel is not a failure; but every pack and every launch shape
     /// (the named launches of the multi-launch kernels) must run at least once, each
     /// multi-launch family (kernel_family and launches, e.g. the split-C reduce into an
@@ -1881,6 +1883,7 @@ protected:
         std::set<std::string> ranShapes;
         std::set<std::string> ranFlipLayouts;
         std::set<std::string> ranFamilies;
+        std::set<std::string> bySibling;
         size_t executions = 0;
         unsigned int seed = 701;
         for(size_t rung = 0; rung < PACK_GRAPH_RUNGS.size() && !pending.empty(); ++rung)
@@ -1973,20 +1976,25 @@ protected:
                             }
                         }
                         ++executions;
-                        if(covered.insert(selected->id).second)
+                        ran = true;
+                        if(selected->id != kernel->id)
                         {
-                            ++perPack[selected->packName];
+                            bySibling.insert(kernel->name);
+                            continue;
                         }
-                        ranShapes.insert(selected->launches);
-                        if(flips(*selected))
+                        if(covered.insert(kernel->id).second)
+                        {
+                            ++perPack[kernel->packName];
+                        }
+                        ranShapes.insert(kernel->launches);
+                        if(flips(*kernel))
                         {
                             ranFlipLayouts.insert(nchw ? "NCHW" : "NHWC");
                         }
-                        if(!selected->launches.empty())
+                        if(!kernel->launches.empty())
                         {
-                            ranFamilies.insert(familyKey(*selected, nchw));
+                            ranFamilies.insert(familyKey(*kernel, nchw));
                         }
-                        ran = true;
                     }
                 }
             }
@@ -2019,7 +2027,8 @@ protected:
                 << " operands";
         }
         std::cout << "[ dgrad    ] " << variant.name << ": " << covered.size() << " of "
-                  << candidates << " pack kernels ran, " << executions
+                  << candidates << " pack kernels ran, " << bySibling.size()
+                  << " pin(s) served by a sibling, " << executions
                   << " pinned executions checked against the CPU reference\n";
         EXPECT_GE(covered.size(), minimumKernelsRun)
             << "fewer pack kernels ran than their graphs covered before";
