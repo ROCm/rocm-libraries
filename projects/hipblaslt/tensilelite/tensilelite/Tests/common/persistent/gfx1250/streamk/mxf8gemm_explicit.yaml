@@ -1,7 +1,7 @@
 ################################################################################
 # gfx1250 StreamK MX-FP8 -- *explicit* MXScaleFormat / MXLoadInst combos.
 #
-# The sibling `sk_mxf8gemm_tdm.yaml` covers TDM+InMemorySwizzle via the
+# The sibling `mxf8gemm_tdm.yaml` covers TDM+InMemorySwizzle via the
 # Auto-defaulting path (``MXLoadInst="Auto"`` + ``MXScaleFormat="Auto"``
 # with ``TDMInst=3``). This file pins both parameters *explicitly* in
 # ForkParameters, so it guards the YAML deserialization + ForkParameter

@@ -3,7 +3,7 @@
 
 # ClusterAIDMapping -2 on persistent DataParallel spatial clusters: every tile's cluster
 # block is remapped onto the AIDs, for any cluster grid and any number of worker clusters;
-# padded peers stay phantom tiles. Split out of data_parallel_cluster_multicast_boundaries.yaml
+# padded peers stay phantom tiles. Split out of cluster_multicast_boundaries.yaml
 # so this path can carry its own marks. Loaded by unit/test_data_parallel_cluster_aid_mapping_codegen.py.
 # ffm_fail: under FFM emulation about half of the remapped tiles are never written;
 # gfx1250 hardware passes. xfail_strict fails the run once FFM passes. See FFM issue 7305.

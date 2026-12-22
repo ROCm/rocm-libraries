@@ -27,10 +27,11 @@ and `SpaceFillingAlgo` are rejected for spatial clusters because their load orde
 and tile remapping do not preserve this synchronization. Existing StreamK clustered
 reduction keeps its own scheduling rules.
 
-The common tests `data_parallel_static_mxf{4,8}[_pap]_cluster_multicast_ext.yaml`
-cover numeric output across cluster shapes and prefetch modes.
-`data_parallel_cluster_multicast_boundaries.yaml` adds empty sums, default shadow
-initialization, and uneven batched boundaries. Run them with:
+The common tests `static_mxf{4,8}[_pap]_cluster_multicast_ext.yaml` under
+`Tests/common/persistent/gfx1250/data_parallel/` cover numeric output across
+cluster shapes and prefetch modes. `cluster_multicast_boundaries.yaml` there adds
+empty sums, default shadow initialization, and uneven batched boundaries. Run them
+with:
 
 ```bash
 tox -e py3 -- tensilelite/Tests -m common -k 'cluster_multicast'

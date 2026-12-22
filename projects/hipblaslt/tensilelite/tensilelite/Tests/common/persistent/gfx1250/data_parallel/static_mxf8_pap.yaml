@@ -42,7 +42,7 @@ BenchmarkProblems:
       MXBlockA: 32
       MXBlockB: 32
 
-    - # data_parallel_static_mxf8.yaml plus PrefetchAcrossPersistent: [1]. Every other
+    - # static_mxf8.yaml plus PrefetchAcrossPersistent: [1]. Every other
       # parameter and every problem size is identical to that file, so a diff
       # between the two isolates the effect of PAP on the Force-DP-Only kernel.
       InitialSolutionParameters:

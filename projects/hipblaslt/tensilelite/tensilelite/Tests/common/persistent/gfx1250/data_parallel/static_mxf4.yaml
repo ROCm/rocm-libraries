@@ -93,7 +93,7 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          # Size set shared with data_parallel_static_mxf4_pap.yaml, so that file is
+          # Size set shared with static_mxf4_pap.yaml, so that file is
           # this one plus PrefetchAcrossPersistent and nothing else.
           - Exact: [512, 512, 1, 256]
           - Exact: [256, 256, 1, 256]

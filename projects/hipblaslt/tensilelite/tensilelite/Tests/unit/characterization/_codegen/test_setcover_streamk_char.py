@@ -4,10 +4,10 @@
 
 Feature-config seeds selected by the dynamic emit set-cover
 (work/mutcov-evidence/feature_setcover.py) as the highest-marginal shipped
-``Tests/common/streamk`` configs for the emit god-files. Stream-K configs
-combined with MX fp4/fp8, prefetch-across-persistent (PAP), half-PLR, TDM split,
-and gl2 prefetch exercise scheduling and global-write arms the ``_designed``
-catalog never reaches. These are explicitly coverage-oriented smoke cases.
+``Tests/common/streamk`` and ``Tests/common/persistent`` configs for the emit
+god-files. Stream-K configs combined with MX fp4/fp8, prefetch-across-persistent
+(PAP), half-PLR, TDM split, and gl2 prefetch exercise scheduling and
+global-write arms the ``_designed`` catalog never reaches. These are explicitly coverage-oriented smoke cases.
 Each records the full fork-permutation count before sampling and the exact
 emitter-status multiset for the bounded sample. They do not claim to
 characterize the instruction sequence.

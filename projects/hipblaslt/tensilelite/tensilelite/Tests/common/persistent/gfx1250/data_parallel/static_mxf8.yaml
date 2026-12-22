@@ -43,9 +43,9 @@ BenchmarkProblems:
       MXBlockB: 32
 
     - # Process complete tiles with DataParallel/StaticGrid.
-      # MXFP8 sibling of data_parallel_static_mxf4.yaml: same Force-DP-Only shape,
+      # MXFP8 sibling of static_mxf4.yaml: same Force-DP-Only shape,
       # but sized and swept like the other gfx1250 MXFP8 tests
-      # (see sk_mxf8gemm_tdm.yaml) rather than inheriting the mxf4 point case.
+      # (see ../streamk/mxf8gemm_tdm.yaml) rather than inheriting the mxf4 point case.
       InitialSolutionParameters:
       BenchmarkCommonParameters:
         - KernelLanguage: ["Assembly"]
@@ -100,7 +100,7 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          # Size set shared with data_parallel_static_mxf8_pap.yaml, so that file is
+          # Size set shared with static_mxf8_pap.yaml, so that file is
           # this one plus PrefetchAcrossPersistent and nothing else.
           # 127/128/129 straddle the 128-wide tile boundary (under, exact, over)
           # at both a DepthU multiple (1024) and a non-multiple (1056).

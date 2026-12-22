@@ -18,9 +18,9 @@ reject reason is captured from stdout via ``capsys`` exactly as
 ``test_PrefetchAcrossPersistent`` does.
 
 The base solution is the known-good pure-F8 (F8/F8/S) TN StreamK=3 HalfPLR
-candidate from ``sk_halfplr_f8gemm_tdm.yaml`` (TDMInst=3, PLR=1, PGR=2,
-MIWaveTile [2,2], InnerUnroll=1, WavefrontSize=32, SIA=4, PAP=0,
-UseSubtileImpl=0); each negative test flips exactly one knob.
+candidate from ``Tests/common/persistent/gfx1250/streamk/halfplr_f8gemm_tdm.yaml``
+(TDMInst=3, PLR=1, PGR=2, MIWaveTile [2,2], InnerUnroll=1, WavefrontSize=32,
+SIA=4, PAP=0, UseSubtileImpl=0); each negative test flips exactly one knob.
 """
 
 import copy
@@ -67,7 +67,7 @@ def _gp_gfx1250(gfx1250_iim):
 
 # ---------------------------------------------------------------------------
 # Base solution: known-good pure-F8 TN StreamK=3 HalfPLR (from
-# sk_halfplr_f8gemm_tdm.yaml). Mirrors the SolutionEdges gfx1250 helper.
+# streamk/halfplr_f8gemm_tdm.yaml). Mirrors the SolutionEdges gfx1250 helper.
 # ---------------------------------------------------------------------------
 def _make_params(gfx1250_iim, mi=None, **overrides):
     from tensilelite.Common.Architectures import gfxToIsa
@@ -158,7 +158,7 @@ def _derive(gfx1250_iim, assembler, capsys, **overrides):
 def test_halfplr_streamk_sk3_sia4_is_accepted(_gp_gfx1250, gfx1250_iim, assembler, capsys):
     """HalfPLR=1 + StreamK=3 + SIA=4 + PAP=0 + UseSubtileImpl=0 is valid.
 
-    This is the survivor from sk_halfplr_f8gemm_tdm.yaml; if it were rejected
+    This is the survivor from streamk/halfplr_f8gemm_tdm.yaml; if it were rejected
     the three guards below would be vacuously satisfied, so this pins the
     accept path.
     """

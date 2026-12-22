@@ -1,7 +1,7 @@
 ################################################################################
 # gfx1250 StreamK MX-FP4 -- *explicit* MXScaleFormat / MXLoadInst combos.
 #
-# Companion to `sk_mxf4gemm_tdm.yaml` (TDM+InMemorySwizzle via
+# Companion to `mxf4gemm_tdm.yaml` (TDM+InMemorySwizzle via
 # Auto+TDMInst=3). This yaml pins both new parameters explicitly so the
 # YAML + ForkParameter path is exercised end-to-end.
 #
