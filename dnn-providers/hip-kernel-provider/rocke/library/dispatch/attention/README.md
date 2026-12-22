@@ -100,13 +100,55 @@ Each executable candidate expands into many concrete specs through its
 `sweep_space` / `sample_space`; how that space is built is the next section.
 Production `algorithm="auto"` selection never sees the opt-in candidates, with
 one exception: on gfx942 and gfx950 an unpinned request that declares
-contiguous tensors (`layout="dense"`) and has more than one query row is
+dense tensors (`layout="dense"`) and has more than one query row is
 pinned to the arch's dense kernel at its default spec (the gfx950 body --
 grid, persistent, or persistent with wide DMA -- comes from
 `gfx950_dense.dense_auto_order`). A single-row `layout="dense"` request goes
-to `attention_strided_decode`, which reads the contiguous K/V as a strided view
+to `attention_strided_decode`, which reads K/V as a strided view
 and takes the dense tensor ABI (`q`/`k`/`v`/`out`, BSHD or BHSD). Paged or
 unspecified layouts keep the unified route.
+
+A `layout="ragged"` request for one packed sequence (`batch=1`) is routed the
+same way, with the same selection a `layout="dense"` request of that shape gets.
+Its tensors are the packed ones: `q`/`out` `[seqlen_q, Hq, D]`, `k`/`v`
+`[seqlen_k, Hkv, D]`, and int32 `cu_seqlens_q` / `cu_seqlens_k` of `[0, seqlen]`.
+`bind_torch` checks them (once, at bind time, so a launch in a captured graph
+reads no host values), drops the `cu_seqlens`, and gives the kernel the
+`[1, S, H, D]` views of the same storage, so `out` is written in place. The
+dense candidates refuse the other ragged requests with the reason in the
+request's own terms, on a pinned request and on an unpinned one (the unpinned
+`dispatch_attention` raises with the candidates' reasons): several sequences
+(`batch > 1`), an LSE output, an additive bias and fp8 K/V, tagged
+`NOT_YET_IMPLEMENTED` because they are gaps in this binding's wiring, not
+kernel limits (gfx950's dense kernel has a varlen body and gfx942's has none
+yet, and the request wires neither; wiring them belongs with the dense varlen
+work); a single query row, also `NOT_YET_IMPLEMENTED` (the strided decode
+kernel reads K/V as a strided view, which the packed row view would be, but the
+binding does not route a packed row to it; decode routing above is for
+`layout="dense"` only); and `seqused_q`. The unpinned `dispatch_attention`
+raises the dense reasons only after the registry has found no candidate for the
+request either, so a non-dense candidate that serves a ragged request is never
+shadowed.
+
+The dense kernels take the Q/K/V/O strides at launch
+([launch-time strides](../../../platform/dsl_docs/instances/attention.md#launch-time-strides)
+owns the contract and the admission rules). The request carries no stride field and
+the pinned spec does not change. The binding (`bind_dense_attention_torch`) hands the
+tensor views, in logical `[B, S, H, D]` order, to `run_attention_dense_torch`, which
+launches the layouts `admit_dense_launch_strides` accepts and raises `ValueError` with
+the decline reason for any other. A request with `use_attn_bias=True` needs packed
+Q, K, V and O, and so does one with `use_fp8=True`.
+
+On the dense kernels `use_fp8=True` selects an e4m3 K/V cache, not FP8 Q/O, in
+the target's own dialect: OCP E4M3FN on gfx950, E4M3FNUZ on the gfx9_mfma
+family (gfx942), because the `cvt_pk_f32_fp8` family decodes its operand per
+the target's native encoding. `fp8_fnuz` declares which one the caller
+quantised to, so a gfx942 fp8 caller must pass `fp8_fnuz=True` and a gfx950 one
+must leave it false. A declaration that disagrees with the target is refused
+rather than decoded with the wrong exponent bias. The refusal set the fp8 dense
+bodies share is listed once in
+[SUPPORT_MATRIX.md](../../../platform/python/rocke/instances/SUPPORT_MATRIX.md).
+RDNA WMMA is OCP-only and is covered in its own section below.
 
 ## Tuning knob space
 
@@ -349,6 +391,28 @@ Selection pins a spec the same way for dense and unified:
   The caller passes the buffer to `bind_torch` as `tensors["lse"]`; the runner
   validates its shape, dtype, device and overlap. The unified layout is
   `[total_q, Hq, 1]`.
+- `use_attn_bias=True` (fp32 `attn_bias_dtype` only) is served on gfx950 dense by
+  the grid candidates alone (`gfx950_dense_grid` and `gfx950_dense_qbminor`, the
+  one the hipDNN ingestor pins); the persistent ones do not
+  declare `attn_bias`. It is a problem field (`DENSE_ARCH_PROBLEM_FIELDS`), so
+  sweeps never vary it. gfx942 dense serves it through the tuned candidate
+  (`gfx942_dense`) and the grid candidate the hipDNN ingestor pins
+  (`gfx942_dense_qbminor`); the persistent `*_aot` grids do not declare
+  `attn_bias`. The tuned candidate serves it on the default and the persistent
+  grid alike: the factory never turns on the KV-segment split for a bias request, and the kernel refuses the K
+  double-buffer / V register-prefetch pipeline. A bias request over equal lengths with
+  a full or causal band, no sliding window and no sinks is built on a measured
+  geometry (128-row query blocks on the non-persistent grid, a 32-key tile at D128 and
+  a 64-key tile at D64), except fp16 at D64 under a causal band; the other bias
+  requests keep the default one. gfx942's bias load width (`use_bias_x4`) is a
+  problem field too: the kernel's policy resolves it (4-wide for every bias body), and
+  no tuning id names it. The caller passes the `[B|1, Hq|1, Sq|1, Skv]` bias to
+  `bind_torch` as `tensors["attn_bias"]`; the dense runner derives its strides
+  (0 on a broadcast axis) and refuses a malformed one. One concept, one name per
+  layer: hipDNN's `attn_mask` tensor is the request's `use_attn_bias` /
+  `attn_bias_dtype` and the binding's `tensors["attn_bias"]` (also the candidate
+  feature `attn_bias`), the runner's `additive_bias` argument and kernel params
+  `additive_bias_*`, and the spec field `use_additive_bias`.
 
 A candidate resolves a request once: `support` and `select_spec` share a
 per-candidate cache, so a pin is not resolved twice.
@@ -467,7 +531,11 @@ The request describes layout (`dense`, `ragged`, or `paged`, power-of-two
 pages) and score features (`use_softcap`, `use_sinks`, `use_alibi`,
 `use_qq_bias`, legacy `sliding_window`, optional `window_right`, or explicit
 `window_left`) before selection; both kernels serve all of them, in any
-combination. `use_fp8=True` selects OCP E4M3FN K/V storage, not FP8 Q/O.
+combination. `use_fp8=True` selects OCP E4M3FN K/V storage, not FP8 Q/O, and
+these kernels serve that dialect only: a request that also sets `fp8_fnuz` is
+refused, because FNUZ is not representable here (`_wmma_request_refusal`). The
+gfx9 dense rule is different and is stated under
+[Two registries](#two-registries) rather than here.
 FP16/BF16 Q/O and head widths that are multiples of 8 up to 256 (Q/K and V/O
 widths may differ) are supported. Legacy `sliding_window` remains the left
 width; `window_right` supplies an optional runtime right bound, while
@@ -480,7 +548,12 @@ bound. `use_attn_bias=True` adds the `attn_bias` feature and requires an
 spelling, or a flag that is not a real bool, raises `ValueError` when the
 request is built. Broadcast, expanded, permuted, and row-padded views are
 accepted without copies; invalid dtype, rank, extent, or key stride raises
-`ValueError`. `emit_lse=True`
+`ValueError`. (This contract is the RDNA WMMA candidates'; the gfx950 unified
+2D/3D path also takes a bias, f32 only: unpinned, the generic unified 2D/3D
+candidates serve it and the runner (`run_unified_attention_torch`) takes it as
+`additive_bias`; a pinned tuning spec that declares `attn_bias` binds it from
+`tensors["attn_bias"]` -- see `AttentionRequest.use_attn_bias`'s comment in
+`common.py`.) `emit_lse=True`
 requires a caller-owned FP32 `lse` tensor; direct dispatch accepts
 `[B,Hq,Sq]`, `[Hq,total_q]`, and layout-shaped forms, while the hipDNN graph
 contract uses rank-4 stats. Fully masked rows store `-inf` (the sink with
@@ -539,8 +612,10 @@ targets) as two hipDNN engines: `hipkernel:Gfx1151WmmaAttention` is the prefill
 in the causal class (runtime no-mask/causal/window bounds) for Q/V buckets
 64/64, 96/96, 128/128, 192/128, 256/128 and 256/256 x bias none/f32/q, plus
 paged prefill objects for the cuDNN paged-K/V graph (buckets 64/96/128/256 x
-page size 16/32/64 x query form), each with and without attention sinks
-(`use_sinks`, catalog field `sinks`), and
+page size 16/32/64 x query form): without attention sinks per bias kind
+(none/f32/q), and with attention sinks (`use_sinks`, catalog field `sinks`)
+without a bias, so no paged object has both
+([catalog gaps](#rdna-hipdnn-catalog-gaps)), and
 `hipkernel:Gfx1151WmmaAttentionDecode` is the split-KV decode (buckets
 64/128/256 x bias), a two-launch kernel whose `merge` launch is a companion
 kernel of the same code object (RFC 0017 §15.1 `sources`). On dense graphs
@@ -560,6 +635,26 @@ decode-shaped requests to the split-KV decode with its workspace and merge
 kernel; v8 adds the paged prefill's separate V page table (`block_table_v`)
 after `block_table`, which moves every later paged argument. Callers built
 against an earlier header must be rebuilt.
+
+### RDNA hipDNN catalog gaps
+
+Two gaps are in the catalog (`IngestorGenerator/configs/gfx1151_wmma_attention.yaml`),
+not in the kernels:
+
+- **Paged sinks with a bias.** The kernels compose attention sinks with an additive
+  bias, but no paged object with both ships (it would add another 96 objects per
+  shard), so `hipkernel:Gfx1151WmmaAttention` declines such a graph with its cause
+  logged (`attn_mask`). Shipping them is a catalog-size decision.
+- **gfx11 FP32-bias spills.** The gfx11 paged FP32-bias objects of head 256 at pages
+  32 and 64 (8 per gfx11 shard) reach the 256-VGPR limit and spill 8 bytes of scratch
+  (llvm-readelf `.private_segment_fixed_size`); their no-bias and Q-dtype-bias
+  siblings, and every gfx12 object, do not. `block_n` 16 compiles them without
+  scratch; switching needs a timing comparison on gfx11 first. Spills at the VGPR
+  limit depend on the compile target and compiler: the shipped objects are built for
+  `gfx11-generic` / `gfx12-generic`. Built for `gfx1151` instead, two more paged
+  objects spill, neither of them as shipped: head 96 page 16 FP32-bias (24 bytes;
+  255 VGPRs as shipped) and head 128 page 16 no-bias (12 bytes, on develop too;
+  253 VGPRs as shipped).
 
 ### Tuned RDNA WMMA candidates
 

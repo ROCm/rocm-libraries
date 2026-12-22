@@ -25,11 +25,12 @@
  *******************************************************************************/
 
 #include "hipblaslt/hipblaslt-ext.hpp"
-#include "exceptions.hpp"
-#include "hipblaslt-ext-inputs.hpp"
 #include "emulation.hpp"
+#include "exceptions.hpp"
 #include "handle.h"
+#include "hipblaslt-ext-inputs.hpp"
 #include "hipblaslt_internal.hpp"
+#include "rocblaslt_algo_fields.hpp"
 #include "utility.hpp"
 #include <Debug.hpp>
 #include <algorithm>
@@ -38,6 +39,7 @@
 #include <hipblaslt/hipblaslt-types.h>
 #include <iostream>
 #include <rocblaslt.h>
+#include <stdexcept>
 
 namespace
 {
@@ -47,13 +49,30 @@ namespace
             return pref;
         return (handle && static_cast<rocblaslt_handle>(handle)->uniform_summation_order);
     }
+
+    /**
+     * Replace the caller's results with the public form of internal ones.
+     *
+     * @param found   The internal results.
+     * @param results The caller's results.
+     * @throws std::bad_alloc If the caller's vector cannot grow.
+     */
+    void assignPublicResults(const std::vector<rocblaslt_matmul_heuristic_result>& found,
+                             std::vector<hipblasLtMatmulHeuristicResult_t>&        results)
+    {
+        results.clear();
+        results.reserve(found.size());
+        for(const auto& result : found)
+            results.push_back(toPublicResult(result));
+    }
 }
 
 namespace hipblaslt_ext
 {
-    static_assert(sizeof(hipblasLtMatmulHeuristicResult_t) == sizeof(rocblaslt_matmul_heuristic_result),
-                  "hipblasLtMatmulHeuristicResult_t must match rocblaslt_matmul_heuristic_result for "
-                  "reinterpret_cast in hipblaslt_ext");
+    static_assert(sizeof(hipblasLtMatmulHeuristicResult_t)
+                      == sizeof(rocblaslt_matmul_heuristic_result),
+                  "hipblasLtMatmulHeuristicResult_t must be the same size as "
+                  "rocblaslt_matmul_heuristic_result, the internal result it is converted from");
 
     class GemmPreference::GemmPreferenceImpl
     {
@@ -840,6 +859,20 @@ namespace hipblaslt_ext
         return m_gemm_count;
     }
 
+    void GemmInstance::setStreamKTileSchedulingMode(hipblasLtStreamKTileSchedulingMode_t mode)
+    {
+        switch(mode)
+        {
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF:
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_ON:
+        case HIPBLASLT_STREAMK_TILE_SCHEDULING_AUTO:
+            m_streamk_tile_scheduling_mode = mode;
+            break;
+        default:
+            throw std::invalid_argument("StreamK tile scheduling mode must be OFF, ON, or AUTO");
+        }
+    }
+
     hipblasStatus_t GemmInstance::algoGetHeuristic(
         const int                                      requestedAlgoCount,
         const GemmPreference&                          pref,
@@ -855,18 +888,18 @@ namespace hipblaslt_ext
             = static_cast<int32_t>(pref.pimpl->streamk_tile_scheduling_mode);
         m_uniform_summation_order = pref.pimpl->uniform_summation_order;
         auto gemmType = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
-        auto results
-            = reinterpret_cast<std::vector<rocblaslt_matmul_heuristic_result>*>(&heuristicResults);
-        results->clear();
-        auto status = RocBlasLtStatusToHIPStatus(
-            rocblaslt_algo_get_heuristic_cpp((rocblaslt_handle)m_handle,
-                                             gemmType,
-                                             m_data,
-                                             pref.pimpl->workspace_bytes,
-                                             m_streamk_tile_scheduling_mode,
-                                             uniformSummationOrderEnabled(m_handle, m_uniform_summation_order),
-                                             requestedAlgoCount,
-                                             *results));
+        heuristicResults.clear();
+        std::vector<rocblaslt_matmul_heuristic_result> found;
+        auto status = RocBlasLtStatusToHIPStatus(rocblaslt_algo_get_heuristic_cpp(
+            (rocblaslt_handle)m_handle,
+            gemmType,
+            m_data,
+            pref.pimpl->workspace_bytes,
+            m_streamk_tile_scheduling_mode,
+            uniformSummationOrderEnabled(m_handle, m_uniform_summation_order),
+            requestedAlgoCount,
+            found));
+        assignPublicResults(found, heuristicResults);
         /* Augment each result's workspaceSize with the FP64 emulation workspace
          * so that callers (e.g. hipblaslt-bench) see the true total workspace
          * requirement and pre-allocate it before the timed GEMM iterations.   */
@@ -890,10 +923,10 @@ namespace hipblaslt_ext
         // Applying the handle here would clear an explicit descriptor 0.
         if(m_uniform_summation_order != -1)
             applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
-        auto                    rocalgo  = reinterpret_cast<rocblaslt_matmul_algo*>(&algo);
+        auto                    rocalgo  = toInternalAlgo(algo);
         rocblaslt::RocTuningV2* tuning   = nullptr;
         auto                    status = RocBlasLtStatusToHIPStatus(rocblaslt_is_algo_supported_cpp(
-            (rocblaslt_handle)m_handle, gemmType, m_data, *rocalgo, tuning, workspaceSizeInBytes));
+            (rocblaslt_handle)m_handle, gemmType, m_data, rocalgo, tuning, workspaceSizeInBytes));
         if(status == HIPBLAS_STATUS_SUCCESS)
             workspaceSizeInBytes = std::max(workspaceSizeInBytes, m_emul_workspace_bytes);
         rocblaslt::Debug::Instance().markerStop();
@@ -916,13 +949,13 @@ namespace hipblaslt_ext
         // Applying the handle here would clear an explicit descriptor 0.
         if(m_uniform_summation_order != -1)
             applyUniformSummationOrder(m_data, gemmType, m_uniform_summation_order);
-        auto rocalgo   = reinterpret_cast<rocblaslt_matmul_algo*>(&algo);
+        auto rocalgo   = toInternalAlgo(algo);
         auto roctuning = reinterpret_cast<rocblaslt::RocTuningV2*>(tuning.pimpl.get());
         auto status
             = RocBlasLtStatusToHIPStatus(rocblaslt_is_algo_supported_cpp((rocblaslt_handle)m_handle,
                                                                          gemmType,
                                                                          m_data,
-                                                                         *rocalgo,
+                                                                         rocalgo,
                                                                          roctuning,
                                                                          workspaceSizeInBytes));
         if(status == HIPBLAS_STATUS_SUCCESS)
@@ -958,12 +991,13 @@ namespace hipblaslt_ext
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
         auto                    gemmType = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
-        auto                    rocalgo  = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
+        const auto              rocalgo  = toInternalAlgo(algo);
         rocblaslt::RocTuningV2* tuning   = nullptr;
-        auto                    status
+        applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
+        auto status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,
-                                                                    *rocalgo,
+                                                                    rocalgo,
                                                                     tuning,
                                                                     workspace,
                                                                     m_workspace_bytes,
@@ -992,12 +1026,13 @@ namespace hipblaslt_ext
             return HIPBLAS_STATUS_INVALID_VALUE;
         }
         auto gemmType  = static_cast<rocblaslt::RocGemmType>(m_gemm_type);
-        auto rocalgo   = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
-        auto roctuning = reinterpret_cast<const rocblaslt::RocTuningV2*>(tuning.pimpl.get());
+        const auto rocalgo   = toInternalAlgo(algo);
+        auto       roctuning = reinterpret_cast<const rocblaslt::RocTuningV2*>(tuning.pimpl.get());
+        applyStreamKTileSchedulingMode(m_data, gemmType, m_streamk_tile_scheduling_mode);
         auto status
             = RocBlasLtStatusToHIPStatus(rocblaslt_makeArgument_cpp((rocblaslt_handle)m_handle,
                                                                     gemmType,
-                                                                    *rocalgo,
+                                                                    rocalgo,
                                                                     roctuning,
                                                                     workspace,
                                                                     m_workspace_bytes,
@@ -1690,7 +1725,8 @@ namespace hipblaslt_ext
                status != HIPBLAS_STATUS_SUCCESS)
                 return status;
         rocblaslt::Debug::Instance().markerStart("hipblasLtMatMulIsAlgoSupportedCpp");
-        auto status = RocBlasLtStatusToHIPStatus(
+        auto rocalgo = toInternalAlgo(algo);
+        auto status  = RocBlasLtStatusToHIPStatus(
             rocblaslt_matmul_is_algo_supported((rocblaslt_handle)handle,
                                                (rocblaslt_matmul_desc)matmulDesc,
                                                alpha,
@@ -1699,7 +1735,7 @@ namespace hipblaslt_ext
                                                beta,
                                                (rocblaslt_matrix_layout)Cdesc,
                                                (rocblaslt_matrix_layout)Ddesc,
-                                               (rocblaslt_matmul_algo*)&algo,
+                                               &rocalgo,
                                                &workspaceSizeInBytes));
         rocblaslt::Debug::Instance().markerStop();
         return status;
@@ -1733,10 +1769,9 @@ namespace hipblaslt_ext
     try
     {
         rocblaslt::Debug::Instance().markerStart("hipblasLtGetAllAlgosCpp");
-        auto results
-            = reinterpret_cast<std::vector<rocblaslt_matmul_heuristic_result>*>(&heuristicResults);
-        results->clear();
-        auto status = RocBlasLtStatusToHIPStatus(
+        heuristicResults.clear();
+        std::vector<rocblaslt_matmul_heuristic_result> found;
+        auto                                           status = RocBlasLtStatusToHIPStatus(
             rocblaslt_matmul_get_all_algos_cpp((rocblaslt_handle)handle,
                                                static_cast<rocblaslt::RocGemmType>(typeGemm),
                                                opA,
@@ -1746,7 +1781,8 @@ namespace hipblaslt_ext
                                                typeC,
                                                typeD,
                                                (rocblaslt_compute_type)typeCompute,
-                                               *results));
+                                               found));
+        assignPublicResults(found, heuristicResults);
         rocblaslt::Debug::Instance().markerStop();
         return status;
     }
@@ -1757,27 +1793,23 @@ namespace hipblaslt_ext
 
     int getIndexFromAlgo(hipblasLtMatmulAlgo_t& algo)
     {
-        int* algo_ptr = (int*)algo.data;
-
-        return *algo_ptr;
+        return rocblaslt::algo::buildIndex(algo);
     }
 
     std::string getSolutionNameFromAlgo(hipblasLtHandle_t handle, hipblasLtMatmulAlgo_t& algo)
     {
-        auto rocalgo = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
-        return rocblaslt_get_solution_name_from_algo((rocblaslt_handle)handle, *rocalgo);
+        return rocblaslt_get_solution_name_from_algo((rocblaslt_handle)handle,
+                                                     toInternalAlgo(algo));
     }
 
     uint64_t getUidFromAlgo(hipblasLtHandle_t handle, const hipblasLtMatmulAlgo_t& algo)
     {
-        auto rocalgo = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
-        return rocblaslt_get_solution_uid_from_algo((rocblaslt_handle)handle, *rocalgo);
+        return rocblaslt_get_solution_uid_from_algo((rocblaslt_handle)handle, toInternalAlgo(algo));
     }
 
     std::string getKernelNameFromAlgo(hipblasLtHandle_t handle, hipblasLtMatmulAlgo_t& algo)
     {
-        auto rocalgo = reinterpret_cast<const rocblaslt_matmul_algo*>(&algo);
-        return rocblaslt_get_kernel_name_from_algo((rocblaslt_handle)handle, *rocalgo);
+        return rocblaslt_get_kernel_name_from_algo((rocblaslt_handle)handle, toInternalAlgo(algo));
     }
 
     hipblasStatus_t
@@ -1787,11 +1819,32 @@ namespace hipblaslt_ext
     try
     {
         rocblaslt::Debug::Instance().markerStart("hipblasLtGetAlgosFromIndexCpp");
-        auto results
-            = reinterpret_cast<std::vector<rocblaslt_matmul_heuristic_result>*>(&heuristicResults);
-        results->clear();
-        auto status = RocBlasLtStatusToHIPStatus(rocblaslt_matmul_get_algos_from_index_cpp(
-            (rocblaslt_handle)handle, algoIndex, *results));
+        heuristicResults.clear();
+        std::vector<rocblaslt_matmul_heuristic_result> found;
+        auto                                           status = RocBlasLtStatusToHIPStatus(
+            rocblaslt_matmul_get_algos_from_index_cpp((rocblaslt_handle)handle, algoIndex, found));
+        assignPublicResults(found, heuristicResults);
+        rocblaslt::Debug::Instance().markerStop();
+        return status;
+    }
+    catch(...)
+    {
+        return exception_to_hipblas_status();
+    }
+
+    hipblasStatus_t getAlgosFromUid(hipblasLtHandle_t                              handle,
+                                    const std::vector<uint64_t>&                   algoUid,
+                                    std::vector<hipblasLtMatmulHeuristicResult_t>& heuristicResults)
+    try
+    {
+        rocblaslt::Debug::Instance().markerStart("hipblasLtGetAlgosFromUidCpp");
+        heuristicResults.clear();
+        // The results found before an error, such as an unknown UID, are
+        // returned too.
+        std::vector<rocblaslt_matmul_heuristic_result> found;
+        auto                                           status = RocBlasLtStatusToHIPStatus(
+            rocblaslt_matmul_get_algos_from_uid_cpp((rocblaslt_handle)handle, algoUid, found));
+        assignPublicResults(found, heuristicResults);
         rocblaslt::Debug::Instance().markerStop();
         return status;
     }
@@ -1861,17 +1914,21 @@ namespace hipblaslt_ext
                                                       (rocblaslt_matrix_layout)matD);
                status != HIPBLAS_STATUS_SUCCESS)
                 return status;
-        rocblaslt_status status = rocblaslt_matmul_is_algo_supported(
-            (rocblaslt_handle)handle,
-            (rocblaslt_matmul_desc)matmulDesc,
-            alpha,
-            (rocblaslt_matrix_layout)matA,
-            (rocblaslt_matrix_layout)matB,
-            beta,
-            (rocblaslt_matrix_layout)matC,
-            (rocblaslt_matrix_layout)matD,
-            (rocblaslt_matmul_algo*)&heuristicResultsArray[0].algo,
-            &heuristicResultsArray[0].workspaceSize);
+        // A null array keeps the invalid-pointer status the library reports for it.
+        rocblaslt_matmul_algo rocalgo{};
+        if(heuristicResultsArray)
+            rocalgo = toInternalAlgo(heuristicResultsArray[0].algo);
+        rocblaslt_status status
+            = rocblaslt_matmul_is_algo_supported((rocblaslt_handle)handle,
+                                                 (rocblaslt_matmul_desc)matmulDesc,
+                                                 alpha,
+                                                 (rocblaslt_matrix_layout)matA,
+                                                 (rocblaslt_matrix_layout)matB,
+                                                 beta,
+                                                 (rocblaslt_matrix_layout)matC,
+                                                 (rocblaslt_matrix_layout)matD,
+                                                 heuristicResultsArray ? &rocalgo : nullptr,
+                                                 &heuristicResultsArray[0].workspaceSize);
         if(rocblaslt_status_success == status)
             (*returnAlgoCount)++;
         if(workspaceSize != nullptr)

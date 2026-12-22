@@ -2,7 +2,9 @@
 // SPDX-License-Identifier:  MIT
 
 #include <array>
+#include <functional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include <hipdnn_test_sdk/utilities/MockGraph.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "GraphTestHelpers.hpp"
 #include "HipdnnEnginePluginHandle.hpp"
 #include "TestWorkarounds.hpp"
 #include "engines/plans/HipblasltMatmulPlanBuilder.hpp"
@@ -22,6 +25,8 @@ using namespace hipblaslt_plugin;
 using namespace hipdnn_plugin_sdk;
 using namespace hipdnn_flatbuffers_sdk::flatbuffer_utilities;
 using namespace hipdnn_test_sdk::utilities;
+using hipblaslt_plugin_test::expectQuietDecline;
+using hipblaslt_plugin_test::withoutTensorNamed;
 
 namespace
 {
@@ -250,8 +255,6 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesActivationComp
 
 TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesLeakyRelu)
 {
-    const auto recorder
-        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const auto builder
         = createValidMatmulBiasActivGraph({4, 8},
                                           {8, 1},
@@ -268,9 +271,304 @@ TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesLeakyRelu)
                                           0.01f);
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
+    expectQuietDecline(_planBuilder, _handle, graph, {"Leaky relu"});
+}
+
+// A check that fails for a reason other than "this graph is not served" still makes
+// isApplicable() return false, but the cause must be logged at error so it can be told
+// apart from a decline.
+TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableLogsTensorMissingFromMapAsError)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const auto builder
+        = withoutTensorNamed(createMatmulBiasGraph(false, PointwiseMode::UNSET), "B");
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
     EXPECT_FALSE(_planBuilder.isApplicable(_handle, graph));
-    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Leaky relu"))
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Failed to find tensor with UID"))
         << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Matmul plan builder isApplicable failed"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "(plugin status 3)"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "Failed to find tensor with UID"))
+        << recorder.getRecordedLogsAsString();
+}
+
+TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableLogsStandardExceptionAsError)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    const MockGraph mockGraph;
+    EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(1));
+    EXPECT_CALL(mockGraph, getNodeWrapper(::testing::_))
+        .WillOnce(::testing::Throw(std::invalid_argument("null strides")));
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_handle, mockGraph));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "null strides"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "graph 'mock_graph'"))
+        << recorder.getRecordedLogsAsString();
+}
+
+// Re-serializes the graph with the named tensor's dims replaced.
+static flatbuffers::FlatBufferBuilder withTensorDims(const flatbuffers::FlatBufferBuilder& source,
+                                                     const std::string& tensorName,
+                                                     const std::vector<int64_t>& dims)
+{
+    return hipdnn_test_sdk::utilities::mutateGraph(source, [&](auto& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->name == tensorName)
+            {
+                tensor->dims = dims;
+            }
+        }
+    });
+}
+
+// Every way the matmul plan builder declines a graph it does not serve. Each decline is quiet:
+// an info record that names its cause and no error record. A decline that started throwing
+// anything but BAD_PARAM or NOT_APPLICABLE would turn into an error record and fail here.
+//
+// Some BAD_PARAM throws on this path have no row because no graph reaches them: an earlier
+// check rejects the same graph first (`Failed to calculate batch count`, `Unsupported stride
+// for input matrix` and the `Unsupported matrix` throw in leadingDimension, which the matrix
+// layout and the output check reject before they are asked) or the value is excluded before
+// it gets there (`Unsupported activation operation`, `Unsupported data type for hipBLASLt`).
+// The two bias-input checks in MatmulParams throw INTERNAL_ERROR, and checkNodeAttrsTensors
+// rejects the same graphs first.
+namespace
+{
+
+using hipdnn_flatbuffers_sdk::data_objects::DataType;
+using hipdnn_flatbuffers_sdk::data_objects::GraphT;
+using hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributesT;
+
+struct DeclineCase
+{
+    const char* name;
+    std::function<flatbuffers::FlatBufferBuilder()> makeGraph;
+    std::vector<std::string> messageFragments;
+};
+
+int64_t uidOf(const GraphT& graph, const std::string& tensorName)
+{
+    for(const auto& tensor : graph.tensors)
+    {
+        if(tensor->name == tensorName)
+        {
+            return tensor->uid;
+        }
+    }
+    throw std::logic_error("no tensor named " + tensorName);
+}
+
+PointwiseAttributesT& pointwiseOf(GraphT& graph, size_t nodeIndex)
+{
+    return *graph.nodes.at(nodeIndex)->attributes.AsPointwiseAttributes();
+}
+
+// Puts the node of a batchnorm graph, which is neither a matmul nor a pointwise node, at
+// `nodeIndex`.
+void replaceNodeWithBatchnorm(GraphT& graph, size_t nodeIndex)
+{
+    const auto batchnorm = createValidBatchnormInferenceGraph();
+    auto donor = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(batchnorm.GetBufferPointer());
+    graph.nodes.at(nodeIndex) = std::move(donor->nodes.at(0));
+}
+
+flatbuffers::FlatBufferBuilder
+    fusedWith(bool doBias, PointwiseMode activMode, const std::function<void(GraphT&)>& mutate)
+{
+    return hipdnn_test_sdk::utilities::mutateGraph(createFusedGraph(doBias, activMode), mutate);
+}
+
+const std::vector<DeclineCase>& declineCases()
+{
+    static const std::vector<DeclineCase> s_cases{
+        {"FirstNodeNotMatmul",
+         [] {
+             return fusedWith(
+                 true, PointwiseMode::RELU_FWD, [](GraphT& g) { replaceNodeWithBatchnorm(g, 0); });
+         },
+         {"First node in the graph ("}},
+        {"SecondNodeNotPointwise",
+         [] {
+             return fusedWith(
+                 true, PointwiseMode::RELU_FWD, [](GraphT& g) { replaceNodeWithBatchnorm(g, 1); });
+         },
+         {"Second node in the graph (", "must be pointwise operation"}},
+        {"SecondNodeNeitherBiasNorActivation",
+         [] {
+             return fusedWith(true, PointwiseMode::RELU_FWD, [](GraphT& g) {
+                 pointwiseOf(g, 1).operation = PointwiseMode::SUB;
+             });
+         },
+         {"must be either bias addition or supported activation"}},
+        {"ActivationFollowedByAnotherNode",
+         [] {
+             return fusedWith(true, PointwiseMode::RELU_FWD, [](GraphT& g) {
+                 pointwiseOf(g, 1).operation = PointwiseMode::RELU_FWD;
+             });
+         },
+         {"Activation cannot be followed by another node"}},
+        {"ThirdNodeNotPointwise",
+         [] {
+             return fusedWith(
+                 true, PointwiseMode::RELU_FWD, [](GraphT& g) { replaceNodeWithBatchnorm(g, 2); });
+         },
+         {"Third node in the graph (", "must be pointwise operation"}},
+        {"ThirdNodeNotActivation",
+         [] {
+             return fusedWith(true, PointwiseMode::RELU_FWD, [](GraphT& g) {
+                 pointwiseOf(g, 2).operation = PointwiseMode::SUB;
+             });
+         },
+         {"Third node in the graph (", "must be supported activation"}},
+        {"UnsupportedDataType",
+         [] {
+             return withTensorDataType(
+                 createMatmulBiasGraph(false, PointwiseMode::UNSET), "A", DataType::INT8);
+         },
+         {"must be fp32, fp16 or bf16"}},
+        {"DifferentOperandDataTypes",
+         [] {
+             return withTensorDataType(
+                 createMatmulBiasGraph(false, PointwiseMode::UNSET), "A", DataType::HALF);
+         },
+         {"A and B data types must be equal"}},
+        {"BiasWithoutSecondInput",
+         [] {
+             return fusedWith(true, PointwiseMode::UNSET, [](GraphT& g) {
+                 pointwiseOf(g, 1).in_1_tensor_uid = flatbuffers::nullopt;
+             });
+         },
+         {"Bias node must have two input tensors"}},
+        {"BiasNotFedByMatmul",
+         [] {
+             return fusedWith(true, PointwiseMode::UNSET, [](GraphT& g) {
+                 pointwiseOf(g, 1).in_0_tensor_uid = uidOf(g, "A");
+                 pointwiseOf(g, 1).in_1_tensor_uid = uidOf(g, "B");
+             });
+         },
+         {"One of the bias node inputs must be the matmul output tensor"}},
+        {"ActivationNotFedByBias",
+         [] {
+             return fusedWith(true, PointwiseMode::RELU_FWD, [](GraphT& g) {
+                 pointwiseOf(g, 2).in_0_tensor_uid = uidOf(g, "A");
+             });
+         },
+         {"Activation node input must be the bias node output tensor"}},
+        {"ActivationNotFedByMatmul",
+         [] {
+             return fusedWith(false, PointwiseMode::RELU_FWD, [](GraphT& g) {
+                 pointwiseOf(g, 1).in_0_tensor_uid = uidOf(g, "A");
+             });
+         },
+         {"Activation node input must be the matmul node output tensor"}},
+        {"FusedIntermediateNotFloat",
+         [] {
+             return withTensorDataType(
+                 createFusedGraph(true, PointwiseMode::UNSET), "C_matmul", DataType::HALF);
+         },
+         {"Fused intermediate data type must be float"}},
+        {"MatmulComputeTypeNotFloat",
+         [] {
+             return fusedWith(false, PointwiseMode::UNSET, [](GraphT& g) {
+                 g.nodes.at(0)->compute_data_type = DataType::HALF;
+             });
+         },
+         {"Matmul node compute data type must be float"}},
+        {"BiasComputeTypeDiffersFromMatmul",
+         [] {
+             return fusedWith(true, PointwiseMode::UNSET, [](GraphT& g) {
+                 g.nodes.at(1)->compute_data_type = DataType::HALF;
+             });
+         },
+         {"Bias node compute data type must be equal to matmul node compute data type"}},
+        {"BiasDimsDifferFromOutputColumns",
+         [] {
+             return withTensorStrides(
+                 withTensorDims(createFusedGraph(true, PointwiseMode::UNSET), "bias", {1, 4}),
+                 "bias",
+                 {4, 1});
+         },
+         {"Bias tensor dims must be equal to column dimension of output matrix"}},
+        {"ReluWithNonZeroLowerClip",
+         [] {
+             return fusedWith(false, PointwiseMode::RELU_FWD, [](GraphT& g) {
+                 pointwiseOf(g, 1).relu_lower_clip = 0.5f;
+             });
+         },
+         {"Supports only clamp and standard relu with zero min value"}},
+        {"SwishWithoutUnitBeta",
+         [] { return createFusedGraph(false, PointwiseMode::SWISH_FWD); },
+         {"Supports only swish with beta = 1.0"}},
+        {"OperandRanksDiffer",
+         [] {
+             return createValidMatmulGraph({4, 8}, {8, 1}, {1, 8, 5}, {40, 5, 1}, {4, 5}, {5, 1});
+         },
+         {"Unsupported input matrix ranks"}},
+        {"InputBatchesIncompatible",
+         [] {
+             return createValidMatmulGraph(
+                 {2, 4, 8}, {32, 8, 1}, {3, 8, 5}, {40, 5, 1}, {3, 4, 5}, {20, 5, 1});
+         },
+         {"Unsupported input matrix batch dimensions"}},
+        {"OutputBatchDiffersFromInputs",
+         [] {
+             return createValidMatmulGraph(
+                 {2, 4, 8}, {32, 8, 1}, {2, 8, 5}, {40, 5, 1}, {3, 4, 5}, {20, 5, 1});
+         },
+         {"output batch should be the same as the max"}},
+        {"InputRankBelowTwo",
+         [] { return createValidMatmulGraph({8}, {1}, {8, 5}, {5, 1}, {4, 5}, {5, 1}); },
+         {"Tensor rank must be at least 2"}},
+        {"InputNeitherRowNorColumnMajor",
+         [] { return createValidMatmulGraph({4, 8}, {16, 2}, {8, 5}, {5, 1}, {4, 5}, {5, 1}); },
+         {"Unsupported matrix: only column major and row major matrices are supported"}},
+        {"OutputNotRowMajor",
+         [] { return createValidMatmulGraph({4, 8}, {8, 1}, {8, 5}, {5, 1}, {4, 5}, {1, 4}); },
+         {"requires a row-major output matrix"}},
+    };
+    return s_cases;
+}
+
+class TestHipblasltMatmulPlanBuilderDeclineSites : public TestHipblasltMatmulPlanBuilderDecline,
+                                                   public ::testing::WithParamInterface<DeclineCase>
+{
+};
+
+} // namespace
+
+TEST_P(TestHipblasltMatmulPlanBuilderDeclineSites, IsApplicableDeclinesQuietly)
+{
+    const auto builder = GetParam().makeGraph();
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    expectQuietDecline(_planBuilder, _handle, graph, GetParam().messageFragments);
+}
+
+INSTANTIATE_TEST_SUITE_P(Sites,
+                         TestHipblasltMatmulPlanBuilderDeclineSites,
+                         ::testing::ValuesIn(declineCases()),
+                         [](const auto& info) { return std::string(info.param.name); });
+
+// A graph with no node, or with more nodes than the builder serves, is declined before any
+// node is read.
+TEST_F(TestHipblasltMatmulPlanBuilderDecline, IsApplicableDeclinesQuietlyOnWrongNodeCount)
+{
+    for(const uint32_t nodeCount : {0U, 4U})
+    {
+        const MockGraph mockGraph;
+        EXPECT_CALL(mockGraph, nodeCount()).WillRepeatedly(::testing::Return(nodeCount));
+
+        expectQuietDecline(
+            _planBuilder, _handle, mockGraph, {"supports only graphs with 1, 2 or 3"});
+    }
 }
 
 // The bias of a [4, 5] output has dims [1, 5]; hipBLASLt reads it as a packed
@@ -375,22 +673,6 @@ static flatbuffers::FlatBufferBuilder createBatchedGraph(const std::vector<int64
 {
     return createValidMatmulBiasActivGraph(
         aDims, aStrides, bDims, bStrides, cDims, cStrides, false, activMode);
-}
-
-// Re-serializes the graph with the named tensor's dims replaced.
-static flatbuffers::FlatBufferBuilder withTensorDims(const flatbuffers::FlatBufferBuilder& source,
-                                                     const std::string& tensorName,
-                                                     const std::vector<int64_t>& dims)
-{
-    return hipdnn_test_sdk::utilities::mutateGraph(source, [&](auto& graph) {
-        for(const auto& tensor : graph.tensors)
-        {
-            if(tensor->name == tensorName)
-            {
-                tensor->dims = dims;
-            }
-        }
-    });
 }
 
 // hipBLASLt takes one flattened batch count and one batch stride, so the batch axes must
@@ -882,6 +1164,10 @@ protected:
         SKIP_IF_NO_DEVICES();
         SKIP_IF_WORKAROUND_ISSUE_9962(_handle.getStream());
         ASSERT_EQ(hipblasLtCreate(&_handle.hipblasltHandle), HIPBLAS_STATUS_SUCCESS);
+        // Route plugin logs to the shared recorder so tests can assert decline and error causes.
+        hipdnn_plugin_sdk::logging::initializeCallbackLogging(
+            "hipblaslt_plugin_tests",
+            hipdnn_test_sdk::utilities::initializeTestLogRecordingShared());
     }
 
     void TearDown() override
@@ -1587,4 +1873,44 @@ TEST_F(TestHipblasltMatmulPlanBuilder, BuildPlan)
         EXPECT_NO_THROW(_planBuilder.buildPlan(_handle, graph, ctx));
         EXPECT_TRUE(ctx.hasValidPlan());
     }
+}
+
+// A hipBLASLt failure while building the plan is an error, not a graph the provider
+// declines: it must be logged at error. Destroying the handle makes the heuristic
+// report HIPBLAS_STATUS_NOT_INITIALIZED for an otherwise servable graph.
+TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableLogsHipblasltFailureAsError)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    ASSERT_EQ(hipblasLtDestroy(_handle.hipblasltHandle), HIPBLAS_STATUS_SUCCESS);
+    _handle.hipblasltHandle = nullptr;
+    const auto builder = createMatmulBiasGraph(false, PointwiseMode::UNSET);
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    EXPECT_FALSE(_planBuilder.isApplicable(_handle, graph));
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_ERROR, "Matmul plan builder isApplicable failed"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "HIPBLAS_STATUS_NOT_INITIALIZED"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, "(plugin status 3)"))
+        << recorder.getRecordedLogsAsString();
+    EXPECT_FALSE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "HIPBLAS_STATUS_NOT_INITIALIZED"))
+        << recorder.getRecordedLogsAsString();
+}
+
+// hipBLASLt answering the heuristic with no algorithm is how it says it cannot serve a
+// graph. That is a decline: it stays quiet (info, no error) and does not look like the
+// internal errors above.
+TEST_F(TestHipblasltMatmulPlanBuilder, IsApplicableDeclinesQuietlyWhenHipblasltFindsNoAlgorithm)
+{
+    // A zero-row A and C: the heuristic returns no algorithm for it.
+    const auto builder = createValidMatmulGraph({0, 8}, {8, 1}, {8, 5}, {5, 1}, {0, 5}, {5, 1});
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+
+    if(_planBuilder.isApplicable(_handle, graph))
+    {
+        GTEST_SKIP() << "this hipBLASLt build serves the zero-row graph, so it has no decline";
+    }
+    expectQuietDecline(_planBuilder, _handle, graph, {"has not found algorithm"});
 }

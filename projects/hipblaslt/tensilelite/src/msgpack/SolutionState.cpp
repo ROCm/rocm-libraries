@@ -616,7 +616,7 @@ namespace TensileLite
             ExecutionPolicy policy;
             try
             {
-                policy.strategy = parseTileProcessingStrategy(selectors.strategy);
+                policy.strategy = enumFromString<TileProcessingStrategy>(selectors.strategy);
             }
             catch(std::runtime_error const&)
             {
@@ -1770,8 +1770,10 @@ namespace TensileLite
             rv.perTileExtraIters         = isp.truthy("SupportStreamKPerTileExtraIters", false);
             rv.arrivalFixup              = isp.truthy("SupportStreamKArrivalFixup", false);
             rv.dynamicUnevenParts        = isp.truthy("SupportStreamKDynamicUnevenParts", false);
+            rv.dynamicParallel           = isp.truthy("SupportStreamKDynamicParallel", false);
             rv.occupancyProbe            = isp.truthy("SupportOccupancyProbe", false);
             rv.pureGemmArgBit            = isp.truthy("SupportPureGemmArgBit", false);
+            rv.groupedNativeArgs         = isp.truthy("SupportGroupedNativeArgs", false);
             rv.useUniversalArgs          = isp.truthy("UseUniversalArgs");
             rv.useSFC                    = useSFC;
             return rv;

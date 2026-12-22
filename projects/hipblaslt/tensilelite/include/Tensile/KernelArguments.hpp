@@ -128,8 +128,8 @@ namespace TensileLite
     private:
         size_t         m_maxSize         = 0;
         size_t         m_currentLocation = 0;
-        T* m_data            = nullptr;
-        size_t         m_dataSize;
+        T*             m_data            = nullptr;
+        size_t         m_dataSize        = 0;
         std::vector<T> m_vec_data;
     };
 
@@ -138,6 +138,11 @@ namespace TensileLite
     public:
         KernelArguments(bool log = true);
         virtual ~KernelArguments();
+
+        KernelArguments(KernelArguments const&)                = default;
+        KernelArguments& operator=(KernelArguments const&)     = default;
+        KernelArguments(KernelArguments&&) noexcept            = default;
+        KernelArguments& operator=(KernelArguments&&) noexcept = default;
 
         void reserve(size_t bytes, size_t count);
 

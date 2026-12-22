@@ -53,7 +53,8 @@ a place most people do not look first: TensileLite, the Python code generator th
 (see [tensilelite/TESTING.md](tensilelite/TESTING.md)).
 
 **What gates a merge.** The build on both platforms, which quietly includes a validation pass over
-the library logic YAML; the client GTest suite on gfx90a, gfx942, gfx950 and gfx12; the TensileLite
+the library logic YAML; the client GTest suite on gfx94X, gfx90a and gfx12, and on gfx950 for pull
+requests that touch hipBLASLt; the TensileLite
 Python unit and characterization suites, and their coverage floor; and `pre-commit`.
 
 **What does not gate, despite appearances.** The AddressSanitizer lanes run on every hipBLASLt pull
@@ -263,16 +264,21 @@ in [`clients/tests/src/`](clients/tests/src/). Files marked `unit/` are in
 | `maf_init_gtest.cpp` | `MafInitDevice_pre_checkin` | The `maf1_0` / `maf2_0` / `maf2_0_unit_scale` device fills on small buffers: sin/cos of the logical index with ld padding, batch strides and pointer-array batch indices, one rounding from double (BF16), interleaved batches all written, repeatable and distinct A/B/C/batch Gaussian streams, unit scale equal to `maf2_0` for non-block-scaled operands, and the 0.5 constant scale fill; no hipBLASLt kernels |
 | `heuristic_large_lda_gtest.cpp` | `HeuristicLargeLda` | `hipblasLtMatmulAlgoGetHeuristic` returns at least one algo for NN fp16 with `lda = ldc = ldd = m` of 2^26 and above, and no returned algo overflows the 32-bit buffer offset of A. Heuristic query only, no matrix memory; needs gfx950 and skips elsewhere. The searched logic library depends on the device's compute-unit count |
 | `cotenant_gtest.cpp` | `CotenantOptions`, `CotenantLds`, `CotenantScoped` | In-process cotenant helper (Linux only): option validation and LDS-reservation sizing (host-only), plus `Scoped` start/stop and argument-error cases that need a GPU and skip without one |
+| `solution_uid_gtest.cpp` | `SolutionUid_pre_checkin` | `hipblaslt_ext::getUidFromAlgo` and `getAlgosFromUid`: zero for indices with no UID, each UID found returns its own solution index in the order asked, stores that UID in the algo, and has the same algo, workspace limit and state that `getAlgosFromIndex` gives that index, an unknown UID has no result and fails the call without hiding the others, a repeated UID gets one result each time, and a null handle is rejected. The heuristic's and `getAllAlgos`' algos store the UID their index names, `getUidFromAlgo` returns a stored UID as stored and looks up the UID of an algo that stores none whatever bytes 8-15 hold, and the algo found by the UID of a heuristic algo, and that algo with its UID dropped, pass `matmulIsAlgoSupported` for that problem. Without a UID map, an empty list and a UID both return `HIPBLAS_STATUS_NOT_SUPPORTED` and clear the output; the cases that need a map skip without one, and that case skips with one. The lookups need a GPU and skip without one |
 | `unit/client_reporting_gtest.cpp` | `HostUnitClientReporting` | Google Test records fatal failures and skips and returns from the caller. A nonfatal failure lets the caller continue. |
 | `unit/benchmark_reporting_gtest.cpp` | `HostUnitBenchmarkReporting` | The same reports in benchmark mode write failures to stderr and skips to stdout, and preserve the caller’s return or continuation. |
 | `unit/client_process_gtest.cpp` | `HostUnitClientProcess` | Setting a process environment variable with and without overwrite, and removing it twice |
 | `unit/parser_gtest.cpp` | `HostUnitInitParser`, `HostUnitActivationParser`, `HostUnitBiasSourceParser`, `HostUnitComputeInputType`, `HostUnitBiasType` | The client's string parsers for initialization, activation and bias source, with round-trips through their `*_to_string` helpers; independent validation and defaulting of A and B compute-input types; bias-type validation only when bias is enabled |
 | `unit/scaling_format_gtest.cpp` | `HostUnitScalingFormat` | Scaling-format helpers, including the two independent paddings in scale-buffer sizing |
 | `unit/origami_hardware_model_gtest.cpp` | `HostUnitOrigamiHardwareModel` | The check the rocRoller heuristic makes before ranking kernels through origami: every architecture in origami's table passes, with or without feature qualifiers, and others (gfx908, gfx1012, gfx1030, gfx1103) do not |
+| `unit/attribute_size_query_gtest.cpp` | `HostUnitAttributeSizeQuery` | A size query (`sizeInBytes` 0) to `hipblasLtMatmulPreferenceGetAttribute`, `hipblasLtMatrixLayoutGetAttribute` and `hipblasLtEmulationDescGetAttribute` on a fresh object succeeds for every attribute, reports its size, and leaves `buf` unchanged (or accepts it NULL). A NULL `sizeWritten` and an unknown attribute both return `INVALID_VALUE`. A switch with no `default:` arm and `-Wswitch` as an error stops the file compiling when an enum gains an attribute the size table doesn't list |
 | `unit/yaml_conversion_gtest.cpp` | `HostUnitYamlConversionDeathTest` | `--yaml` conversion through `hipblaslt_gentest.py`: the client exits with failure on malformed input and accepts a valid empty test list. Needs Python with PyYAML |
 | `unit/exception_logging_gtest.cpp` | `HostUnitExceptionLoggingDeathTest` | A public call that fails with a C++ exception (an unparsable `HIPBLASLT_OVERRIDE_COMPUTE_TYPE_XF32` makes `hipblasLtMatmulDescCreate` throw) returns `HIPBLAS_STATUS_INTERNAL_ERROR` and writes the API name and exception text to the error log at `HIPBLASLT_LOG_LEVEL=1`. Runs in a child process because the logger reads its environment once |
 | `unit/matmul_desc_attribute_gtest.cpp` | `HostUnitMatmulDescAttribute` | Every attribute `hipblasLtMatmulDescSetAttribute` accepts reads back through `hipblasLtMatmulDescGetAttribute` with the value set and the right `sizeWritten`. All attributes are set before any is read, so a getter that reads another attribute's field fails. A size query (`sizeInBytes` 0) succeeds and reports the size, including on a fresh descriptor, an undersized buffer returns `INVALID_VALUE` and leaves the buffer unchanged, a read with a null `sizeWritten` succeeds, and a size query for an unknown attribute fails. Another case sets 16 zero bytes on every attribute value below `HIPBLASLT_MATMUL_DESC_MAX` and fails when one is accepted but missing from the round-trip table, so a new setter that accepts zeros fails CI until its attribute joins the round trip |
+| `unit/algo_fields_gtest.cpp` | `HostUnitAlgoFields` | The `rocblaslt_matmul_algo` accessors: the build index in bytes 0-3, the SolutionUID in bytes 8-15 and its present bit (`data[4]` bit 1), garbage bytes ignored while the bit is clear, `setSolution` dropping a stale UID, a whole-struct copy keeping the UID, and the bit coexisting with the adaptive-SM tag |
+| `unit/uid_mapping_arch_gtest.cpp` | `HostUnitUidMappingArch` | The architecture read from a UID map's file name, and that a map serves only its own architecture, which makes `getAlgosFromUid` return `HIPBLAS_STATUS_ARCH_MISMATCH` for a handle on a device of another architecture |
 | `unit/solution_uid_log_gtest.cpp` | `HostUnitSolutionUidLog` | The base62 SolutionUID text and the solution lines `hipblaslt-bench` prints after a result, with and without a UID |
+| `unit/solution_uid_parse_gtest.cpp` | `HostUnitSolutionUidParse` | The `--solution_uid` text parser: `0u` base62 values, the `0` sentinel and an uppercase prefix, the round trip through the formatter, and rejection of malformed text, of `0u0`, and of values above `uint64_t`; and the bench's refusal of `--solution_uid`, `--solution_index` and `--algo_method uid` or `index` with `--yaml` or `--data` |
 
 The sources in `clients/tests/unit/` also build a second, CPU-only client, `hipblaslt-test-hostunit`
 ([PR #9733](https://github.com/ROCm/rocm-libraries/pull/9733)), so they can run on a machine with no
@@ -332,7 +338,19 @@ the space lives in `matmul_gtest.yaml` and `hipblaslt_common.yaml`. Coverage inc
 datatypes and epilogues, grouped GEMM, matrix transform, auxiliary and descriptor APIs, extension
 operations such as layernorm and amax, ULP-level numerical checks, and Stream-K.
 
-Each case validates against a CPU reference computation with tolerance checks, so a failure means a
+`ClientScheduling` and `BenchScheduling` in `clients/tests/src/matmul_gtest.cpp` check
+the effective SM-count and scheduling requests on single and grouped C++ problems.
+The benchmark tests check both rotating-buffer instances with sizes-and-strides and
+descriptor setup through heuristic, all-algorithm and explicit-index selection,
+stopping before launch. The explicit-index cases use a single-GEMM index so the
+grouped case can reach the support check even when the catalog has no grouped candidate.
+The API tests cover mode validation, descriptor inheritance, preference precedence,
+and mode propagation before both initialization overloads reject an unknown index.
+On gfx950, `ClientSchedulingHybrid` requires a supported BF16 Hybrid kernel and checks
+the packed scheduling-mode bit after successful calls to both overloads. Their `smoke_`
+names include them in the quick shared CI lane.
+
+Each YAML case validates against a CPU reference computation with tolerance checks, so a failure means a
 real numerical disagreement rather than a crash only.
 
 **What requires GPU hardware:** effectively all of the above.
@@ -348,6 +366,7 @@ kernels on CPU and hands an artifact to a GPU stage for the run phase.
 | --- | --- | --- | --- |
 | `quick` | smoke | ~5 min | 600 s |
 | `standard` | smoke + quick + pre_checkin | ~30 min | 3600 s |
+| `rocjitsu-standard` | standard minus the hardware-only tests below, for runs under a GPU emulator | ~30 min per shard on an emulator | 3600 s, stretched by `ROCM_TEST_TIMEOUT_MULTIPLIER` |
 | `comprehensive` | standard + nightly | ~2 h | 7200 s |
 | `full` | comprehensive + HMM (needs a managed-memory capable host) | up to 24 h | 86400 s |
 | `stress` | stress only: size-threshold and address-overflow cases needing up to about 33 GiB of device memory (the 2^32 C and D batch-stride case) and, for the unit_check cases, up to about 48 GiB of host memory on gfx90a; for large-memory runners or a weekly run. A case that does not fit skips with the amounts (see below). The fast_check cases among them skip in a run whose gtest filter selects nothing in particular (no filter, `*`, or exclusions only), such as Math CI's unfiltered `precheckin`. No CI lane runs the ctest `stress` tier today. Math CI's `precheckin` and the gfx1250 workflow run the older unit_check stress cases but skip the fast_check ones; outside CI, a weekly QA suite that runs `--gtest_filter=*matmul*` runs the fast_check cases | ~10 min on gfx90a for the fast_check cases, longer with more solutions; the older stress cases add their host-reference time | 14400 s |
@@ -355,6 +374,31 @@ kernels on CPU and hands an artifact to a GPU stage for the run phase.
 The `sdc_hunt` cases are in no tier. Their fast_check cases run only when a positive pattern of the
 gtest filter contains `sdc_hunt`, so a broad filter such as `*matmul*` skips them; see
 [`clients/scripts/sdc_hunt/README.md`](clients/scripts/sdc_hunt/README.md).
+
+**Hardware-only tests under emulation.** TheRock also runs hipBLASLt on CPU runners under
+rocjitsu, a GPU emulator, for architectures with few or no hardware runners (gfx1250 first).
+Some tests cannot pass or finish there for reasons unrelated to the architecture under test, so the
+emulator categories leave them out. The list is the `&hardware_only` anchor in
+[`clients/tests/test_categories.yaml`](clients/tests/test_categories.yaml):
+
+| Pattern | Why it is hardware-only |
+| --- | --- |
+| `*TuningCache*`, `*TuningOnline*`, `*TuningScratch*`, `*TuningTune*`, `*OnlineTuner*` | These tune on the device: they pick kernels by measured speed, which an emulator does not reproduce, and `TuningTune` and `TuningOnline` each take over 3 h emulated. `TuningStore` stays: it tests the tuning file's format and store on the host only, without a device |
+| `*fast_check*` | Multi-GiB buffers: cases that take 0.3 to 48 s on hardware take over 300 s each emulated |
+| `MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses`, `MatmulMemory_pre_checkin.peak_resident_memory_survives_the_estimate_check` | They measure the test process's resident memory, which the emulator, running in the same process, inflates |
+| `RowUniformity_pre_checkin.Control_*` | About 5 min emulated, then skip on their precondition |
+
+`*known_bug*` is excluded too, as in every tier. The rules for these categories:
+
+- The list does not depend on the emulated architecture: every reason above is the emulator's
+  speed or memory, not a missing instruction. A test that fails on one architecture only is an
+  architecture exclusion (`exclude_gpu`) or a known bug, not an entry here.
+- Every emulator category reuses the list with `exclude: *hardware_only` (`rocjitsu-standard`
+  today; a later `ffm-standard` does the same), so the emulators skip the same
+  tests and a fix lands once.
+- To add a test, add its pattern to `&hardware_only` and a row to the table above with the
+  measured reason (emulated time, or what it measures that the emulator changes). A test that
+  gives a wrong result under emulation is an emulator or library bug to file, not an entry here.
 
 The clients check host memory before pinning a host buffer, against the smaller of `MemAvailable`
 and the headroom under the container's memory limit. On a machine with no container limit, set
@@ -415,9 +459,6 @@ with these filters:
 | --- | --- |
 | `quick` (pull requests and pushes to `develop`) | `*smoke*-*HipBufferTransferMemoryMode.*/Managed` |
 | `standard` (nightly) | `*smoke*:*quick*:*pre_checkin*-*known_bug*:*HipBufferTransferMemoryMode.*/Managed` |
-
-The dedicated HOST_ASAN jobs run with `DEBUG_CLR_DEV_SIGNALS=0` to work around
-[ROCM-34728](https://amd-hub.atlassian.net/browse/ROCM-34728).
 
 Both tiers temporarily exclude the two managed-memory buffer cases for the ASAN allocator
 failure tracked in ROCM-34263 and [rocm-systems #15163](https://github.com/ROCm/rocm-systems/issues/15163).
@@ -666,15 +707,19 @@ Math CI's configuration lives in an AMD-internal repository rather than in this 
 contributor reading this repository cannot see what it runs. For hipBLASLt it defines roughly a dozen
 job types, of which exactly three are configured as gating:
 
-- **`precheckin`** builds hipBLASLt from source and runs its client test suite on gfx90a, gfx942,
-  gfx950, and gfx12, plus a compile-only gfx1250 configuration and a two-GPU gfx950 node that runs
-  the multi-GPU cases. This is the broadest hardware coverage hipBLASLt gets on a pull request.
+- **`precheckin`** builds hipBLASLt from source and runs its full, unfiltered client test suite on
+  gfx90a and gfx12, plus a compile-only gfx1250 configuration and a two-GPU gfx950 node that runs
+  the multi-GPU cases. As of December 2026 it no longer runs on a single gfx942 or gfx950 GPU; on a
+  pull request those two get their client testing from TheRock Multi-Arch CI instead (see
+  [PR Test Classification](#pr-test-classification)). Math CI still runs the full suite on gfx942
+  and gfx950 in the non-gating `precheckin-lowresource` and `precheckin-screening-mainline` jobs,
+  on `develop` only.
 - **`static-analysis`** is not what its name suggests. It scans the working tree and the git log for
   a list of sensitive words maintained in the CI system rather than in this repository, and fails on
   any match. It is a disclosure gate protecting a public repository, not a code-quality analyzer. See
   [Static Analysis](#static-analysis) for what that means in practice.
-- **`preliminary`** is the functional gate for TensileLite: two stages on gfx12, gfx90a, gfx942, and
-  gfx950 (unit tests, then the GEMM-selection `common` suite, only if the unit stage passed), skipped
+- **`preliminary`** is the functional gate for TensileLite: two stages on gfx12, gfx90a and gfx950
+  (unit tests, then the GEMM-selection `common` suite, only if the unit stage passed), skipped
   when nothing under `tensilelite/`, `shared/stinkytofu/`, or `shared/origami/` changed, and
   droppable entirely when the same PR also touches rocroller. The full stage order and trigger
   conditions are in
@@ -691,7 +736,8 @@ library and uploads under the `hipBLASLt` flag; see [Coverage](#coverage).
 
 TensileLite's Python tree executes in four separate CI lanes that are easy to confuse with each other
 and with three adjacent lanes that sound like them but run none of these tests (including
-`Component CI: rocISA`, which only tests a `pip install` of the rocisa package, and `precheckin`, which is
+`Component CI: rocISA`, which installs the rocisa package and runs only rocisa's own `rocisa/test`
+suite, and `precheckin`, which is
 the C++ build and test.
 
 ### Validation Gates and Ownership
@@ -712,7 +758,7 @@ the C++ build and test.
 | Sensitive-word scan (the Math CI job named `static-analysis`) | Yes | CI / DevOps | Gating, but it is a disclosure gate rather than code analysis |
 | Code-quality static analysis (C++) | No | Unowned | **Nothing runs.** No clang-tidy or cppcheck configuration exists for hipBLASLt, and CodeQL does not cover C++ |
 | Code-quality static analysis (Python) | No | Component team | `tox -e lint` exists but no CI job invokes it, and it is narrowed to pyflakes checks |
-| Client test suite on gfx90a / gfx942 / gfx950 / gfx12 | Yes | Component team | Gating Math CI job (`precheckin`) |
+| Client test suite on gfx90a / gfx12, plus the multi-GPU cases on two gfx950 GPUs | Yes | Component team | Gating Math CI job (`precheckin`). gfx942 and gfx950 client testing on a pull request comes from TheRock Multi-Arch CI |
 | Performance | No | Component team | Pull requests are not benchmarked. Benchmarking runs nightly, outside this repository (see above) |
 | rocjitsu race checks | No | Component team | Not running on PRs yet; planned in [TheRock#9914](https://github.com/ROCm/TheRock/pull/9914). The installed [`rocjitsu_race_smoke.py`](clients/scripts/rocjitsu/rocjitsu_race_smoke.py) runs a small hipblaslt-bench GEMM and a small TensileLite GEMM, emulating gfx942 or gfx950 on a CPU. TheRock must first select a rocm-libraries revision containing the runner; rocm-libraries CI must then select TheRock's integration. The planned test is advisory (`expect_failure`). The script's unit tests already run in the `Component CI: hipBLASLt rocjitsu scripts` lane |
 | rocjitsu GEMM workload runner unit tests (`clients/scripts/rocjitsu`) | Yes, when that directory changes | Component team | `Component CI: hipBLASLt rocjitsu scripts` lane, which rolls up to the required `Component CI Summary`. Stand-in benchmark and emulator, CPU only, seconds per run. The race workload itself runs nightly; see [Nightly Validation](#nightly-validation) |
@@ -738,10 +784,9 @@ tracked as a gap.
 - Client GTest `standard` tier on gfx94X-dcgpu and gfx950-dcgpu (Linux) and gfx110X (Windows),
   through Multi-Arch CI; gfx950 only for pull requests that touch `projects/hipblaslt/`,
   `shared/origami/` or `shared/stinkytofu/`
-- The Math CI client suite on gfx90a, gfx942, gfx950 and gfx12, plus the multi-GPU cases on two
-  gfx950 GPUs
+- The Math CI client suite on gfx90a and gfx12, plus the multi-GPU cases on two gfx950 GPUs
 - The Math CI sensitive-word scan, the job named `static-analysis`
-- TensileLite Python unit and characterization suites: on GPU across four architectures via
+- TensileLite Python unit and characterization suites: on GPU across three architectures via
   `preliminary`, against installed artifacts via TheRock, and on CPU in the coverage lane
 - The TensileLite coverage floor and per-file ratchet, through `Component CI Summary`
 - The logic corpus checks on logic-only changes, through `Component CI Summary`
@@ -802,7 +847,7 @@ about "what do we currently know is broken" has to check all nine.
 | `skip-<arch>` marks in config YAML `TestParameters` | A config on named architectures | Free-text comment | Not applicable |
 | Explicit `pytest.mark.xfail` markers | Specific assertions in a Python test | Ticket in the `reason` string, by convention | **Yes**, unless the marker overrides the strict default with `strict=False` |
 | Characterization goldens that pin known-wrong behavior | Nothing. The wrong behavior is recorded rather than hidden | ADR under `adr/` with a defect link, required by the reviewer checklist | Not applicable: a fix shows up as a golden diff needing review |
-| Coverage-pass filters in [`cmake/run_coverage_tests.sh`](cmake/run_coverage_tests.sh) | Tests that crash only in the coverage build, dropped from the coverage pass that would otherwise run them: `StreamKNullStream`, and pointer-array matmuls under `HIPBLASLT_CHECK_NUMERICS` | Ticket in a comment beside each filter (AIHPBLAS-5137, AIHPBLAS-5136) | **No.** The excluded combination stops running, so the coverage job cannot see either fix and a person has to delete the filter. The blind spot is narrow, though: both tests still run in the unfiltered `precheckin` job, so what goes unobserved is the coverage build and the enabled-`CHECK_NUMERICS` combination, not the tests themselves |
+| Coverage-pass filters in [`cmake/run_coverage_tests.sh`](cmake/run_coverage_tests.sh) | Tests that crash only in the coverage build, dropped from the coverage pass that would otherwise run them: `StreamKNullStream` | Ticket in a comment beside each filter (AIHPBLAS-5137) | **No.** The excluded test stops running in that pass, so the coverage job cannot see its fix and a person has to delete the filter. The blind spot is narrow, though: the test still runs in the unfiltered `precheckin` job, so what goes unobserved is the coverage build, not the test itself |
 | `@needs_logic_corpus` tests, resolved through [`logic_corpus.py`](tensilelite/tensilelite/Tests/unit/logic_corpus.py) | The few unit tests that still read the logic corpus (see [Logic-corpus consistency regression tests](tensilelite/TESTING.md#logic-corpus-consistency-regression-tests)), whenever `library/.../Logic` is not on disk | Issue URL in the skip reason; `HIPBLASLT_REQUIRE_LOGIC_CORPUS=1` turns the skip into a failure | **Not applicable.** It gates on a precondition rather than a bug, and the cross-file checks it once hid now run in `TensileLogic --check-all` regardless |
 
 This last mechanism is a different shape from the other eight: it is not quarantining a *known* bug
@@ -878,11 +923,14 @@ fraction of the C++ library's lines.
    and profile formatting code runs. The log goes to `coverage-report/logs/`.
 4. The smoke matmul tests with `HIPBLASLT_CHECK_NUMERICS=2`, so the NaN/Inf output check runs.
 
-**Which passes gate.** A pass fails the coverage job when it is the only place that configuration
-runs. Passes 1, 3, and 4 gate: passes 3 and 4 are the only runs of `HIPBLASLT_LOG_MASK` and
-`HIPBLASLT_CHECK_NUMERICS` over the matmul suite anywhere in CI, so nothing else would notice a
-regression in either mode. Pass 2 is advisory, because every test it selects also runs in the
-unfiltered `precheckin` job, which gates there. A crash discards that pass's whole profile, so the
+**Which passes gate.** Passes 1, 3, and 4 fail the coverage job. The job is not a required check,
+though, so the merge gate for the two debug modes is elsewhere: the `DebugEnvMatmul_pre_checkin`
+cases in `hipblaslt-test` re-run the smoke matmul tests with `HIPBLASLT_CHECK_NUMERICS=2` and with
+`HIPBLASLT_LOG_MASK=255`, each in a child process, and fail when that run fails. Their `pre_checkin`
+token puts them in TheRock's standard tier, which reports through the required `Multi-Arch CI
+Summary`, and Math CI's unfiltered `precheckin` runs them too, on gfx90a and gfx12. They skip in a
+coverage build, where passes 3 and 4 do the same work. Pass 2 is advisory,
+because every test it selects also runs in the unfiltered `precheckin` job, which gates there. A crash discards that pass's whole profile, so the
 script excludes tests known to crash under coverage, each with a ticket (see
 [Known Bugs and Expected Failures](#known-bugs-and-expected-failures)). Set
 `HIPBLASLT_COVERAGE_EXTRA_PASSES=0` to run only the first pass locally.
@@ -930,9 +978,12 @@ Beyond PR validation, the following run on a nightly or postsubmit cadence rathe
   reductions.
   Manual artifact replay and local validation are documented in
   [random GEMM testing](docs/rocjitsu-gemm-race-testing.md).
-- **Additional hardware.** This repository's own nightly runs the same Linux families as a pull
-  request (gfx94X and gfx950) plus Windows gfx1151. TheRock's nightly, which tests rocm-libraries at
-  the commit TheRock pins, adds more families (gfx90a, gfx103X, gfx110X, gfx115X, gfx120X).
+- **Additional hardware.** This repository's own nightly
+  (`therock-multi-arch-ci-nightly.yml`) runs the GEMM tests on Linux gfx94X and Windows gfx1151
+  only. Its gfx950 test stage has no GPU runner, so only CPU-only components run there, and gfx950
+  gets no nightly GEMM testing from this repository. TheRock has no nightly of its own; its daily
+  compiler bump tests rocm-libraries at the commit TheRock pins, at the `standard` tier, on gfx90a,
+  gfx94X, gfx950, Linux gfx1151 and Windows gfx110X. No lane runs GEMM tests on gfx103X or gfx120X.
 - **Wider test tiers.** Nightly runs use the `comprehensive` tier; prerelease runs use `full`.
 - **Full ASAN on more architectures.** The nightly Multi-Arch ASAN lane builds full ASAN, with
   device-side instrumentation, for gfx94X and gfx950. No pull-request lane runs device-side ASAN;
@@ -952,21 +1003,22 @@ the set of architectures the library supports or builds for.
 
 | Configuration | Validation level | Frequency | Notes |
 | --- | --- | --- | --- |
-| Linux, gfx90a / gfx942 / gfx950 / gfx12 | Client test suite | PR, via Math CI `precheckin` | Broadest per-PR hardware coverage. Also compiles for gfx1250 |
+| Linux, gfx90a / gfx12 | Client test suite, unfiltered | PR, via Math CI `precheckin` | Also compiles for gfx1250 |
+| Linux, gfx942 / gfx950 | Client test suite, unfiltered | `develop` only, via the non-gating Math CI `precheckin-lowresource` (gfx942, plus gfx1151 and gfx12) and `precheckin-screening-mainline` (gfx950, plus gfx90a and gfx1200) jobs | Not run on pull requests |
 | Linux, two gfx950 HIP devices | Multi-GPU cases (`*multi_gpu*`) | PR, via Math CI `precheckin` | Built with fused GEMM plus all-to-all. Runs those cases and the `PartitionedGemm` cases across the two devices. Skipped on `develop` runs |
-| Linux, gfx90a / gfx942 / gfx950 / gfx12 | TensileLite's whole unit and characterization tree, then the `common` GEMM-selection suite | PR, via Math CI `preliminary` | Skipped unless `tensilelite/` changed, and the second stage needs the first to pass. See [tensilelite/TESTING.md#pre-submit--ci-gates](tensilelite/TESTING.md#pre-submit--ci-gates) |
+| Linux, gfx90a / gfx950 / gfx12 | TensileLite's whole unit and characterization tree, then the `common` GEMM-selection suite | PR, via Math CI `preliminary` | Skipped unless `tensilelite/` changed, and the second stage needs the first to pass. See [tensilelite/TESTING.md#pre-submit--ci-gates](tensilelite/TESTING.md#pre-submit--ci-gates) |
 | Linux, gfx94X-dcgpu | Full | PR (`standard`), nightly (`comprehensive`), via TheRock Multi-Arch CI | Primary GitHub Actions test target. 6 shards |
-| Linux, gfx950-dcgpu | Full | PR (`standard`), nightly (`comprehensive`), via TheRock Multi-Arch CI | On the pull-request path since the TheRock pin of 2026-10-02. Also covered per PR by Math CI |
-| Linux, gfx90a | Partial | TheRock nightly | Per-PR client testing remains in Math CI |
+| Linux, gfx950-dcgpu | Full | PR (`standard`) via TheRock Multi-Arch CI, for pull requests that touch `projects/hipblaslt/`, `shared/origami/` or `shared/stinkytofu/` | On the pull-request path since the TheRock pin of 2026-10-02. Not in this repository's nightly or `develop` postsubmit runs, whose gfx950 test stage has no GPU runner. Math CI covers it per PR only through the two-GPU multi-GPU cases |
+| Linux, gfx90a | Partial | TheRock's daily compiler bump (`standard`) | Per-PR client testing remains in Math CI |
 | Linux, gfx942 / gfx950 | Partial | Relevant PRs and pushes to `develop` (host-only ASAN, quick tier); nightly (standard tier); manual (selected tier); not a required check | Separate hipBLASLt and hipSPARSELt GPU jobs share one build per architecture |
 | Windows, gfx110X | Partial | PR, via TheRock Multi-Arch CI | 1 shard |
 | Windows, gfx1151 | Partial | Nightly | Forced to the quick tier regardless of requested tier, for memory reasons |
 | Linux, gfx950 (MI350) | Benchmarks only | Nightly, in the rocPTS lane outside this repository | Non-gating, and not surfaced on a pull request. See [Performance and Benchmarking Testing](#performance-and-benchmarking-testing) |
-| Linux, gfx103X / gfx120X | Partial | Nightly, in TheRock's own nightly | |
+| Linux, gfx103X / gfx120X | None | | No CI lane runs GEMM tests on these families, though gfx120X runners exist |
 | Linux CPU, and Linux gfx942 | Python bindings suite | PR, when `projects/hipblaslt/python/` or the public headers change, via Component CI | Informational until 20 green runs per lane. Builds against the TheRock nightly pinned in `component-ci-hipblaslt-python.yml`, not against the PR's own hipBLASLt |
 | Linux, gfx950 | Python bindings suite | PR with the `ci:run-gfx950` label, or a manual Component CI run | Same pinned nightly |
 | Windows CPU, and Windows gfx1151 | Python bindings build, import and CPU tests; GPU tests on gfx1151 | CPU on every bindings PR; GPU only when the lanes change or on a manual Component CI run | Never required checks |
-| Linux, gfx1250-strict | Client test suite and TensileLite common tests | Eligible PRs, nightly on develop, and manual dispatch | The [gfx1250 workflow](../../.github/workflows/gfx1250_hipblaslt_tensilelite_test.yml) (`gfx1250 HW hipBLASLt + TensileLite Tests`) checks non-draft PRs with an accepted organization label and relevant file changes. It skips PRs that change only docs, and skips the TensileLite tests when only `projects/hipblaslt/library/` or `projects/hipblaslt/clients/` change. It verifies strict mode before testing. The client suite runs as 4 shards, then the large-memory cases one group per process; a large case that skips for lack of memory fails the job (`HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP=1`). The job summary lists each process's peak memory and every test that stopped for memory. See [Scoping test cases to architectures](#scoping-test-cases-to-architectures) |
+| Linux, gfx1250-strict | Client test suite and TensileLite common tests | Eligible PRs, nightly on develop, and manual dispatch | The [gfx1250 workflow](../../.github/workflows/gfx1250_hipblaslt_tensilelite_test.yml) (`gfx1250 HW hipBLASLt + TensileLite Tests`) checks non-draft PRs (and drafts labelled `ci:run-on-draft`) with an accepted organization label and relevant file changes. It skips PRs that change only docs, and skips the TensileLite tests when only `projects/hipblaslt/library/` or `projects/hipblaslt/clients/` change. It verifies strict mode before testing. The client suite runs as 4 shards, then the large-memory cases one group per process; a large case that skips for lack of memory fails the job (`HIPBLASLT_TEST_FAIL_ON_MEMORY_SKIP=1`). Tests that skip unless a mode is set when the process starts run in 3 more processes, one per mode, and the shards leave them out: the Stream-K `fast_check` cases with `TENSILE_SOLUTION_SELECTION_METHOD=2`, the adaptive sm_count tests with `HIPBLASLT_ADAPTIVE_SM_COUNT=1`, and the adaptive tests that need a forced hint with probes (`HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE` and `HIPBLASLT_ADAPTIVE_SM_COUNT_FORCE_PROBE`). On gfx1250-strict most Stream-K cases there still skip because none of the problem's solutions is a Stream-K kernel; each skip is named in the job's warnings. The job summary lists each process's peak memory and every test that stopped for memory. See [Scoping test cases to architectures](#scoping-test-cases-to-architectures) |
 
 ### Scoping test cases to architectures
 
@@ -1304,7 +1356,7 @@ Where confidence comes from and where ownership changes hands.
 | Nightly performance measurement (`rocPTS`) | Performance tracking team | Nightly benchmarks of a monorepo build on gfx950 | Lives outside this repository and reports to its own owners, so no result reaches a pull request or names a commit |
 | HIP, ROCr, compiler toolchain | Core ROCm teams | Consumed via TheRock; validated by their own CI | A toolchain regression surfaces here as a hipBLASLt test failure, and triage cost lands on this team |
 | **TensileLite** (embedded in this directory, also consumed by hipSPARSELt) | `@ROCm/hipblaslt-reviewers` (same team) | Own CI lanes, coverage floors, and library-logic validation; see [tensilelite/TESTING.md](tensilelite/TESTING.md) | Documented in that file rather than here; not a gap in itself |
-| `rocisa` (embedded in TensileLite) | Component team (in this repository) | Own tox environment and CI lane; see [tensilelite/TESTING.md#rocisa](tensilelite/TESTING.md#rocisa) | `Component CI: rocISA` only tests a `pip install`; the real suite runs alongside TensileLite's own lanes |
+| `rocisa` (embedded in TensileLite) | Component team (in this repository) | Own tox environment and CI lane; see [tensilelite/TESTING.md#rocisa](tensilelite/TESTING.md#rocisa) | `Component CI: rocISA` does a `pip install` of the package and runs `pytest` on `rocisa/test` (Linux and Windows); Math CI runs the tests from the same directory on a coverage build, minus one deselected test |
 | **Origami** (`shared/origami/`) — GEMM solution-selection analytical model, called directly from hipBLASLt's runtime dispatch (`origami::rank_configs` in `solution_selection.cpp`) | `@ROCm/origami-reviewers` | Own gating `precheckin`/`static-analysis` jobs in Math CI, triggered only on `shared/origami/**` (C++ `ctest` plus Python `pytest` via `tox`); an Origami-only change also retriggers hipBLASLt's own `precheckin`/`static-analysis`/`preliminary` (the pull-request labeler in `.github/labeler.yml` applies `project: hipblaslt` to `shared/origami/**`, and Math CI schedules pull requests by that label), and `preliminary`'s tests run for real rather than no-op, since Origami is one of the three paths its own diff check looks for | hipBLASLt-side integration code that calls it (`solution_selection.cpp`, `UtilsOrigami.hpp`) does not retrigger Origami's own suite, and Origami's suite does not exercise hipBLASLt's call site — the coupling only runs one direction |
 | **rocRoller** (`shared/rocroller/`) — GPU kernel generation backend hipBLASLt can build against (`HIPBLASLT_ENABLE_ROCROLLER`) | `@ROCm/rocroller-developers` | Own CI project in Math CI, with code-analysis gating, triggered on `shared/rocroller/**`. A rocRoller-only pull request gets no hipBLASLt Math CI jobs at all: Math CI schedules pull requests by their `project:` label, and the labeler does not apply `project: hipblaslt` to `shared/rocroller/**`. (hipBLASLt's `additionalIncludedRegions` lists it, but that only affects branch builds.) TheRock Multi-Arch CI does select hipBLASLt's client suite for it | Math CI gives a rocRoller change no hipBLASLt signal on a pull request, and when a PR touches both, `statusGate` drops `preliminary` from hipBLASLt's required gating list (see [tensilelite/TESTING.md#ci-visibility-and-gating](tensilelite/TESTING.md#ci-visibility-and-gating)) |
 | **mxdatagenerator** (`shared/mxdatagenerator/`) — MX-format test data generation, shared with rocRoller | `@ROCm/rocroller-developers` | Own CI project in Math CI, triggered on `shared/mxdatagenerator/**`. As with rocRoller, the labeler does not apply `project: hipblaslt` to it, so an mxdatagenerator-only pull request gets no hipBLASLt Math CI jobs. TheRock Multi-Arch CI selects hipBLASLt and TensileLite for it | Despite being shared with rocRoller, rocRoller's own project config does not list `shared/mxdatagenerator/**` in its `additionalIncludedRegions` (only in `sparseCheckoutPaths`, which affects checkout scope, not triggering), so an mxdatagenerator-only change does not retrigger rocRoller's own suite either |
