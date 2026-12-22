@@ -240,7 +240,7 @@ TEST_F(CuCountFallbackTest, CpxAndSpxIndependent)
 TEST(PersistentDataParallelTest, UsesHardwareCuCount)
 {
     ContractionSolution solution;
-    solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::DataParallel;
     solution.sizeMapping.macroTile             = TensileLite::dim3(128, 128, 1);
     solution.sizeMapping.depthU                = 64;
@@ -259,7 +259,7 @@ TEST(PersistentDataParallelTest, UsesHardwareCuCount)
 TEST(PersistentDataParallelTest, FixedGridOverridesHardwareCuCount)
 {
     ContractionSolution solution;
-    solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::DataParallel;
     solution.sizeMapping.macroTile             = TensileLite::dim3(128, 128, 1);
     solution.sizeMapping.depthU                = 64;
@@ -278,7 +278,7 @@ TEST(PersistentDataParallelTest, FixedGridOverridesHardwareCuCount)
 TEST(PersistentDataParallelTest, DoesNotRequestPartialWorkspace)
 {
     ContractionSolution solution;
-    solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::DataParallel;
     solution.sizeMapping.streamKAtomic         = 0;
     solution.sizeMapping.macroTile             = TensileLite::dim3(256, 256, 1);
@@ -299,7 +299,8 @@ TEST(PersistentDataParallelTest, DoesNotRequestPartialWorkspace)
 
 // StreamK5HybridModeTest -- streamK5EffectiveDynamic drives grid sizing and
 // host arg packing. OFF (0, default) is static unless smCountTarget()>0;
-// AUTO (2) always uses origami::streamk::select_hybrid_mode;
+// AUTO (2) always uses origami::streamk::select_hybrid_mode, judging every CU
+// when smCountTarget()<=0;
 // threshold/smCountTarget cases live in origami/tests/test_streamk.cpp.
 
 namespace
@@ -356,7 +357,7 @@ namespace
     void initStreamK5Solution(ContractionSolution& solution)
     {
         solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::Hybrid;
+        solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::Hybrid;
         solution.sizeMapping.macroTile         = TensileLite::dim3(128, 128, 1);
         solution.sizeMapping.depthU            = 64;
         solution.sizeMapping.workGroupSize     = TensileLite::dim3(256, 1, 1);
@@ -393,7 +394,7 @@ namespace
                                    size_t               depthU)
     {
         solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::Hybrid;
+        solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::Hybrid;
         solution.sizeMapping.macroTile         = macroTile;
         solution.sizeMapping.depthU            = depthU;
         solution.sizeMapping.workGroupSize     = TensileLite::dim3(16, 16, 1);
@@ -420,7 +421,7 @@ namespace
         pack.tiles        = problem.getNumTiles(solution.sizeMapping, 1);
         pack.itersPerTile = std::max(size_t{1}, problem.getItersPerTile(solution.sizeMapping));
 
-        if(solution.sizeMapping.workAssignment == TensileLite::WorkAssignment::Hybrid)
+        if(solution.sizeMapping.workAssignment == TensileLite::StreamK::WorkAssignment::Hybrid)
         {
             pack.effectiveDynamic = solution.streamK5EffectiveDynamic(problem, hardware);
             pack.reduction        = pack.effectiveDynamic ? origami::reduction_t::tree
@@ -462,7 +463,7 @@ namespace
     void initEquality512Solution(ContractionSolution& solution, int streamK)
     {
         solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::WorkAssignment::Hybrid : TensileLite::WorkAssignment::StaticGrid);
+        solution.sizeMapping.workAssignment = (streamK == 4 ? TensileLite::StreamK::WorkAssignment::DynamicWorkQueue : streamK == 5 ? TensileLite::StreamK::WorkAssignment::Hybrid : TensileLite::StreamK::WorkAssignment::StaticGrid);
         solution.sizeMapping.macroTile          = TensileLite::dim3(64, 64, 1);
         solution.sizeMapping.depthU             = 16;
         solution.sizeMapping.workGroupSize      = TensileLite::dim3(256, 1, 1);
@@ -554,9 +555,7 @@ TEST_P(StreamK5AutoOrigamiTest, ResolvesViaOrigamiAndHostPack)
     StreamK5AnalyticalEnv env;
     auto                  problem = makeGemmProblem(param.m, param.n, 64);
     problem.setParams().setStreamKTileSchedulingMode(2);
-    // A non-zero smCountTarget signals a cotenant sharing the device, which is
-    // required for the tiles-per-cu heuristic to engage (see the cotenant gate
-    // in origami::streamk::select_hybrid_mode).
+    // A CU hint of 128 leaves only the tile-count gate in play for these sizes.
     problem.setParams().setSmCountTarget(128);
 
     EXPECT_EQ(env.solution.streamK5EffectiveDynamic(problem, env.device), param.expectDynamic)
@@ -570,7 +569,7 @@ TEST_P(StreamK5AutoOrigamiTest, ResolvesViaOrigamiAndHostPack)
 INSTANTIATE_TEST_SUITE_P(
     StreamK5HybridModeTest,
     StreamK5AutoOrigamiTest,
-    ::testing::Values(StreamK5AutoOrigamiParam{2560, 2560, false, "BelowMinTilesGate"},
+    ::testing::Values(StreamK5AutoOrigamiParam{2304, 2304, false, "BelowMinTilesGate"},
                       StreamK5AutoOrigamiParam{4096, 4096, true, "AboveMinTilesGate"}),
     [](::testing::TestParamInfo<StreamK5AutoOrigamiParam> const& info) {
         return info.param.suffix;
@@ -611,6 +610,35 @@ TEST(StreamK5HybridModeTest, OffWithSmCountTargetEngagesHeuristic)
         << "OFF + smCountTarget>0 must match AUTO heuristic for the same problem";
 }
 
+TEST(StreamK5HybridModeTest, AutoWithoutSmCountTargetJudgesEveryCu)
+{
+    StreamK5AnalyticalEnv env;
+
+    // 400 tiles: dynamic over a 128-CU hint, static over all 256 CUs.
+    auto problemAutoNoTarget = makeGemmProblem(2560, 2560, 64);
+    problemAutoNoTarget.setParams().setStreamKTileSchedulingMode(2);
+    EXPECT_TRUE(problemAutoNoTarget.getParams().cuContentionUnknown());
+    EXPECT_FALSE(env.solution.streamK5EffectiveDynamic(problemAutoNoTarget, env.device))
+        << "AUTO without smCountTarget must judge all 256 CUs (400 / 256 tiles per CU)";
+
+    auto problemAutoWithTarget = problemAutoNoTarget;
+    problemAutoWithTarget.setParams().setSmCountTarget(128);
+    EXPECT_FALSE(problemAutoWithTarget.getParams().cuContentionUnknown());
+    EXPECT_TRUE(env.solution.streamK5EffectiveDynamic(problemAutoWithTarget, env.device))
+        << "AUTO with smCountTarget=128 must judge the hint (400 / 128 tiles per CU)";
+
+    // 1024 tiles clear the floor over all 256 CUs: AUTO goes dynamic without a
+    // hint, OFF stays static and ON is always dynamic.
+    for(auto [mode, expectDynamic] : {std::pair{0, false}, std::pair{1, true}, std::pair{2, true}})
+    {
+        auto problem = makeGemmProblem(4096, 4096, 64);
+        problem.setParams().setStreamKTileSchedulingMode(mode);
+        EXPECT_EQ(problem.getParams().cuContentionUnknown(), mode == 2);
+        EXPECT_EQ(env.solution.streamK5EffectiveDynamic(problem, env.device), expectDynamic)
+            << "mode " << mode << " without smCountTarget";
+    }
+}
+
 // smCountTarget heuristic threshold behavior is covered by origami/tests/test_streamk.cpp.
 
 // Guards the smCountTarget() -> origami_problem.num_cus wiring through the
@@ -621,7 +649,7 @@ TEST(StreamKSmCountTargetTest, SmCountTargetChangesReductionAndGrid)
     // streamK=3 on the gfx950 analytical device (256 CUs), k_split_aware selector.
     StreamK5AnalyticalEnv env;
     env.solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-    env.solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    env.solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     env.device.persistentDynamicGrid         = static_cast<int>(origami::grid_selection_t::k_split_aware);
 
     // Make smCountTarget the sole grid budget source (AMDGPU defaults, explicit).
@@ -696,12 +724,11 @@ TEST(StreamK5WorkspaceRegressionTest, QueryAndLaunchAgreeForDynamicMode)
     env.solution.sizeMapping.workspaceSizePerElemC = 4;
     env.solution.sizeMapping.streamKAtomic         = 0;
 
-    // Pick M/N so tiles % grid != 0 (partial tiles exist).
+    // Pick M/N so tiles % grid != 0.
     // macroTile=128x128 → tiles = ceil(M/128)*ceil(N/128).
     // 4096x4224: tiles = 32*33 = 1056, grid = min(1056, 256) = 256,
-    // 1056 % 256 != 0 → partial workspace required. K spans several depthU
-    // iterations per tile, without which a workgroup's range would cover whole
-    // tiles only and there would be no partials to size.
+    // 1056 % 256 != 0, yet every dynamic work item is a whole tile, so there
+    // are no partials to size, with any workspace.
     auto problem = makeGemmProblem(4096, 4224, 512);
     problem.setParams().setStreamKTileSchedulingMode(1); // ON (dynamic)
     problem.setWorkspaceSize(std::numeric_limits<size_t>::max());
@@ -715,15 +742,19 @@ TEST(StreamK5WorkspaceRegressionTest, QueryAndLaunchAgreeForDynamicMode)
     auto   reduction = env.solution.getSKReduction(problem, env.device);
     size_t grid      = env.solution.getSKGrid(problem, env.device, tiles, reduction);
 
-    ASSERT_NE(tiles % grid, 0u) << "Need partial tiles for this test";
+    ASSERT_NE(tiles % grid, 0u) << "Need tiles % grid != 0 for this test";
 
-    size_t ws = env.solution.requiredWorkspaceSize(problem, env.device);
-    EXPECT_GT(ws, 0u) << "Dynamic mode with partial tiles must request workspace";
+    for(size_t workspace : {std::numeric_limits<size_t>::max(), size_t{0}})
+    {
+        problem.setWorkspaceSize(workspace);
+        size_t ws = env.solution.requiredWorkspaceSize(problem, env.device);
+        EXPECT_EQ(ws, 0u) << "Whole dynamic tiles write no partials";
 
-    // The workspace must cover the partial tiles. Query and launch agree
-    // because both size it from partialTileSize(grid).
-    EXPECT_GE(ws, env.solution.partialTileSize(grid))
-        << "Workspace must cover at least partialTileSize(grid)";
+        // Query and launch agree, and the launch keeps the dynamic grid.
+        const auto launch = env.solution.resolvePersistentSettings(problem, env.device);
+        EXPECT_EQ(launch.workspaceBytes, ws);
+        EXPECT_EQ(launch.grid, grid) << "no fallback to grid = tiles";
+    }
 }
 
 TEST(StreamK5WorkspaceRegressionTest, StaticModeWorkspaceIsPartialTilesOnly)
@@ -769,9 +800,11 @@ TEST(StreamK5WorkspaceRegressionTest, SufficientWorkspacePreventsDPFallback)
     env.solution.sizeMapping.workspaceSizePerElemC = 4;
     env.solution.sizeMapping.streamKAtomic         = 0;
 
-    // Use dimensions and a K that produce partial tiles.
-    auto problem = makeGemmProblem(4096, 4224, 512);
-    problem.setParams().setStreamKTileSchedulingMode(1); // ON (dynamic)
+    // Use dimensions and a K that produce partial tiles on the static path
+    // (see StaticModeWorkspaceIsPartialTilesOnly); the dynamic path reserves
+    // partials only for split tiles, fitted to the workspace.
+    auto problem = makeGemmProblem(4096, 4224, 128);
+    problem.setParams().setStreamKTileSchedulingMode(0); // OFF (static)
 
     size_t wsNeeded = env.solution.requiredWorkspaceSize(
         [&] {
@@ -792,8 +825,8 @@ TEST(StreamK5WorkspaceRegressionTest, SufficientWorkspacePreventsDPFallback)
         << "full amount (not 0 from DP fallback). ws=" << wsActual << " needed=" << wsNeeded;
 
     // Providing one byte less must trigger fallback (returns 0 for SK partial).
-    auto problemShort = makeGemmProblem(4096, 4224, 512);
-    problemShort.setParams().setStreamKTileSchedulingMode(1);
+    auto problemShort = makeGemmProblem(4096, 4224, 128);
+    problemShort.setParams().setStreamKTileSchedulingMode(0);
     problemShort.setWorkspaceSize(wsNeeded - 1);
     size_t wsShort = env.solution.requiredWorkspaceSize(problemShort, env.device);
     EXPECT_EQ(wsShort, 0u) << "With workspace < required, must fall back (return 0 for partial)";
@@ -808,8 +841,11 @@ TEST(Sk3Sk5OffPartition512Test, NativeSk3MatchesSk5OffHostPack)
     auto hardware = hip::GetCurrentDevice();
     ASSERT_NE(hardware, nullptr);
 
-    auto* amdgpu = dynamic_cast<AMDGPU*>(hardware.get());
-    ASSERT_NE(amdgpu, nullptr);
+    auto* hipAMDGPU = dynamic_cast<hip::HipAMDGPU*>(hardware.get());
+    ASSERT_NE(hipAMDGPU, nullptr);
+    if(hipAMDGPU->analyticalHardware == nullptr)
+        GTEST_SKIP() << "Origami has no analytical model for " << hipAMDGPU->archName()
+                     << "; the StreamK reduction and grid choices need one";
 
     ContractionSolution sk3Solution;
     ContractionSolution sk5Solution;
@@ -1154,7 +1190,7 @@ TEST(StreamKFlagBound, DynamicQueueGridStopsBeforeTheNextBlock)
 {
     StreamK5AnalyticalEnv env;
     env.solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-    env.solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::DynamicWorkQueue;
+    env.solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::DynamicWorkQueue;
     pinGridToWholeFlagRegion(env);
     auto problem = makeFlagBoundProblem();
 
@@ -1167,7 +1203,7 @@ TEST(StreamKFlagBound, StaticGridKeepsTheWholeBlock)
     // work-queue prefix would cost it grid it is entitled to.
     StreamK5AnalyticalEnv env;
     env.solution.sizeMapping.tileProcessingStrategy = TensileLite::TileProcessingStrategy::StreamK;
-    env.solution.sizeMapping.workAssignment = TensileLite::WorkAssignment::StaticGrid;
+    env.solution.sizeMapping.workAssignment = TensileLite::StreamK::WorkAssignment::StaticGrid;
     pinGridToWholeFlagRegion(env);
     auto problem = makeFlagBoundProblem();
 
@@ -1345,7 +1381,7 @@ TEST_P(DataParallelLaunchLimitsTest, PackedGridFitsHipWorkItemLimit)
     // geometry. The additional workgroup sizes check the HIP limit's scaling.
     initBenchStreamK5Solution(solution, TensileLite::dim3(32, 32, 1), 16);
     solution.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::DataParallel;
-    solution.sizeMapping.workAssignment = WorkAssignment::StaticGrid;
+    solution.sizeMapping.workAssignment = StreamK::WorkAssignment::StaticGrid;
     solution.sizeMapping.workGroupSize = param.workGroup;
     solution.sizeMapping.matrixInstruction = {16, 16, 4, 1};
     solution.sizeMapping.workGroupMapping = 1;

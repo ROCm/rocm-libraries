@@ -408,7 +408,7 @@ void GetPerfDbVals(const fs::path& filename,
     if(perf_db_map.find(key) != perf_db_map.end())
     {
         bool duplicate = false;
-        std::istringstream pdb_line{perf_db_map.at(key).content};
+        std::istringstream pdb_line{std::string{perf_db_map.at(key).content}};
         char fragment[1024];
         while(pdb_line.getline(fragment, 1024, ';'))
         {
@@ -862,7 +862,7 @@ void CheckFDBEntry(size_t thread_index,
             << "Failed to parse FDB key:" << kidx << ":Parsed Key: " << ss.str();
 
         std::vector<miopen::FDBVal> fdb_vals;
-        miopen::ParseFDBbVal(kinder.second.content, fdb_vals);
+        miopen::ParseFDBbVal(std::string{kinder.second.content}, fdb_vals);
 
         std::unordered_map<std::string, std::string> pdb_vals;
         std::string pdb_select_query;
@@ -1292,12 +1292,21 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                                          std::make_pair("gfx942", 228),
                                          std::make_pair("gfx950", 256),
                                          std::make_pair("gfx1030", 36),
-                                         std::make_pair("gfx1100", 0),
+                                         // Only the 96-CU (48-WGP) gfx1100 ships a system DB
+                                         // (gfx110060). 48 makes StaticFDBSync skip other CU
+                                         // counts, such as 80-CU (40-WGP) parts, instead of
+                                         // failing on a missing file.
+                                         std::make_pair("gfx1100", 48),
                                          // Only the 54-CU (27-WGP) gfx1101 ships a system DB
                                          // (gfx110136). 27 makes StaticFDBSync skip the 24- and
                                          // 30-WGP parts instead of failing on a missing file.
                                          std::make_pair("gfx1101", 27),
                                          std::make_pair("gfx1102", 0),
+                                         // Only one gfx1150 configuration ships a system DB
+                                         // (gfx115010). 8 makes StaticFDBSync skip the other
+                                         // gfx1150 configurations instead of failing on a missing
+                                         // file.
+                                         std::make_pair("gfx1150", 8),
                                          std::make_pair("gfx1151", 0),
                                          std::make_pair("gfx1200", 0),
                                          // Only the 64-CU (32-WGP) gfx1201 ships a system DB

@@ -1,7 +1,7 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-"""Compile the pinned SDPA backward dQ objects (gfx950, gfx11-generic, gfx942, gfx90a): the dQ (and dBias) kernel.
+"""Compile the pinned SDPA backward dQ objects (gfx950, gfx11-generic, gfx12-generic, gfx942, gfx90a): the dQ (and dBias) kernel.
 
     python -m generators.gen_sdpa_bwd_dq --arch gfx950 --out-dir <content root> --reference-dir <S1 reference dir>
 
@@ -21,7 +21,16 @@ from __future__ import annotations
 from . import _sdpa_bwd_rdna_build as _rdna
 from . import _sdpa_bwd_split_build as _split
 from ._sdpa_bwd_cdna_build import generate as _generate, run_op
+from ._sdpa_bwd_split_reduce import companion_entries as _split_reduce
 from .gen_sdpa_bwd_tailzero import companion_entries as _tailzero
+
+
+def _companions(arch, op_dir):
+    entries = list(_tailzero(arch, op_dir))
+    if arch in ("gfx942", "gfx90a", "gfx11-generic", "gfx12-generic"):
+        entries.extend(_split_reduce(arch, op_dir))
+    return entries
+
 
 OP = "sdpa_bwd_dq"
 
@@ -37,7 +46,7 @@ _OTHER_ARCHES = {
             out_root,
             only,
             reference_dir,
-            build_tailzero=_tailzero,
+            build_tailzero=_companions,
             stored_dir=stored_dir,
         ),
     ),
@@ -49,7 +58,7 @@ _OTHER_ARCHES = {
             out_root,
             only,
             reference_dir,
-            build_tailzero=_tailzero,
+            build_tailzero=_companions,
             stored_dir=stored_dir,
         ),
     ),
@@ -72,13 +81,13 @@ def generate(arch, out_root, only=None, reference_dir=None, stored_dir=None):
         out_root,
         only,
         reference_dir,
-        build_tailzero=_tailzero,
+        build_tailzero=_companions,
         stored_dir=stored_dir,
     )
 
 
 def main(argv: list[str] | None = None) -> int:
-    return run_op(OP, __doc__.splitlines()[0], argv, _OTHER_ARCHES, _tailzero)
+    return run_op(OP, __doc__.splitlines()[0], argv, _OTHER_ARCHES, _companions)
 
 
 if __name__ == "__main__":

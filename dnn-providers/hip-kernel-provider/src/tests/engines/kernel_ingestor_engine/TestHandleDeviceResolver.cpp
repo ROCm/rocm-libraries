@@ -37,7 +37,22 @@ public:
     {
         *properties = hipDeviceProp_t{};
         properties->warpSize = static_cast<int>(deviceId);
+        properties->multiProcessorCount = 38;
+        properties->sharedMemPerBlock = 65536;
+        properties->clockRate = 2100000;
+        properties->l2CacheSize = 4194304;
+        properties->regsPerBlock = 32768;
         return hipSuccess;
+    }
+
+    int queryXcdCount(hipdnn_plugin_sdk::ingestor::DeviceId /*deviceId*/) const override
+    {
+        return 8;
+    }
+
+    int queryPhysicalCuCount(hipdnn_plugin_sdk::ingestor::DeviceId /*deviceId*/) const override
+    {
+        return 304;
     }
 };
 
@@ -316,6 +331,55 @@ TEST(TestHandleDeviceResolver, ConcurrentDevicePropertyLookupsAreSafe)
 
     static_cast<void>(hipGetLastError());
     static_cast<void>(hipExtGetLastError());
+}
+
+TEST(TestHandleDeviceResolver, ResolvesRuntimeComputeCacheAndPartitionProperties)
+{
+    const FakeQueryResolver resolver;
+    const auto& resolved = resolver.deviceProperties(42);
+    EXPECT_EQ(resolved.warpSize, 42);
+    EXPECT_EQ(resolved.multiProcessorCount, 38);
+    EXPECT_EQ(resolved.sharedMemPerBlock, 65536U);
+    EXPECT_EQ(resolved.clockRate, 2100000);
+    EXPECT_EQ(resolved.l2CacheSize, 4194304);
+    EXPECT_EQ(resolved.regsPerBlock, 32768);
+    EXPECT_EQ(resolved.xcdCount, 8);
+    EXPECT_EQ(resolved.physicalMultiProcessorCount, 304);
+}
+
+TEST(TestHandleDeviceResolver, ClampsNonPositiveSupplementalCountsAndForwardsDeviceId)
+{
+    class NegativeCountResolver : public FakeQueryResolver
+    {
+    public:
+        int queryXcdCount(hipdnn_plugin_sdk::ingestor::DeviceId deviceId) const override
+        {
+            lastXcdDeviceId = deviceId;
+            return deviceId == 10 ? 0 : -5;
+        }
+
+        int queryPhysicalCuCount(hipdnn_plugin_sdk::ingestor::DeviceId deviceId) const override
+        {
+            lastCuDeviceId = deviceId;
+            return deviceId == 10 ? -1 : 0;
+        }
+
+        mutable hipdnn_plugin_sdk::ingestor::DeviceId lastXcdDeviceId = -1;
+        mutable hipdnn_plugin_sdk::ingestor::DeviceId lastCuDeviceId = -1;
+    };
+
+    const NegativeCountResolver resolver;
+    const auto& zeroAndNegative = resolver.deviceProperties(10);
+    EXPECT_EQ(resolver.lastXcdDeviceId, 10);
+    EXPECT_EQ(resolver.lastCuDeviceId, 10);
+    EXPECT_EQ(zeroAndNegative.xcdCount, 0);
+    EXPECT_EQ(zeroAndNegative.physicalMultiProcessorCount, 0);
+
+    const auto& negativeAndZero = resolver.deviceProperties(11);
+    EXPECT_EQ(resolver.lastXcdDeviceId, 11);
+    EXPECT_EQ(resolver.lastCuDeviceId, 11);
+    EXPECT_EQ(negativeAndZero.xcdCount, 0);
+    EXPECT_EQ(negativeAndZero.physicalMultiProcessorCount, 0);
 }
 
 } // namespace

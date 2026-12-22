@@ -17,8 +17,8 @@ namespace miopen_plugin
 {
 
 // Shared execution plan for all unary pointwise activations (ReLU family, Sigmoid, Tanh, ...).
-// All per-op behavior lives in MiopenActivationDescriptor / mapPointwiseModeToMiopenActivation;
-// there is no activation-specific logic left to differentiate at this layer.
+// The activation lives in MiopenActivationDescriptor / mapPointwiseModeToMiopenActivation. ABS and
+// IDENTITY also run on a {1, 1, 1, N} view of their tensors (see createPlanTensor).
 class MiopenUnaryActivationPlan : public hipdnn_plugin_sdk::IPlan<HipdnnMiopenHandle>
 {
 public:

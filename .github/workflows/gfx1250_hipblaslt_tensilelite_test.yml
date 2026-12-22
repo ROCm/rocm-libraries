@@ -13,8 +13,10 @@
 # Planned for removal once TheRock's multi-arch builds produce gfx1250-strict artifacts
 # (ROCm/TheRock#8350) and gfx1250-strict runners are available in TheRock CI.
 #
-# Per-PR: on pull_request, for non-draft PRs by ROCm org members (forks included)
-# that touch hipBLASLt/TensileLite or this workflow. The org label comes from
+# Per-PR: on pull_request, for non-draft PRs (or drafts labelled ci:run-on-draft) by
+# ROCm org members (forks included) that touch hipBLASLt/TensileLite or this workflow
+# outside docs; the TensileLite tests are skipped when only hipBLASLt's library and
+# clients change (.github/gfx1250-hw-ci-paths.toml). The org label comes from
 # pr-org-label.yml, so a PR opened before it is labelled runs once the label lands.
 # PR code runs on the self-hosted runner only after that gate.
 # Nightly: develop at 03:00 UTC (7 pm PST, 8 pm PDT; GitHub cron is UTC).
@@ -66,10 +68,29 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read  # on ready_for_review: did the hardware job already pass on the head?
     outputs:
-      run: ${{ steps.g.outputs.run }}
+      run: ${{ steps.gate.outputs.run }}
+      run_hipblaslt: ${{ steps.gate.outputs.run_hipblaslt }}
+      run_tensilelite: ${{ steps.gate.outputs.run_tensilelite }}
     steps:
-      - id: g
+      # Only the gate's script, its tests, its path rules and this file (a test checks the
+      # hardware job's name). The gate job runs no build and no GPU code.
+      - name: Checkout the gate's script and path rules
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            .github/scripts/configure_gfx1250_hw_ci.py
+            .github/scripts/ci_utils.py
+            .github/scripts/tests/test_configure_gfx1250_hw_ci.py
+            .github/gfx1250-hw-ci-paths.toml
+            .github/workflows/gfx1250_hipblaslt_tensilelite_test.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Test the gate's decisions
+        run: python3 .github/scripts/tests/test_configure_gfx1250_hw_ci.py
+      - name: Decide which suites to run
+        id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -77,38 +98,22 @@ jobs:
           ACTION: ${{ github.event.action }}
           LABEL: ${{ github.event.label.name }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: |
-          set -euo pipefail
-          skip() { echo "::notice::Skipping: $*"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          if [ "$EVENT" = "workflow_dispatch" ] || [ "$EVENT" = "schedule" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          ORG_LABELS='["organization: ROCm","organization: streamhpc"]'
-          # A label event only matters when it is the org label arriving.
-          if [ "$ACTION" = "labeled" ]; then
-            jq -e --arg l "$LABEL" 'index($l) != null' <<<"$ORG_LABELS" >/dev/null \
-              || skip "label '$LABEL' does not affect this workflow"
-          fi
-          [ "$DRAFT" != "true" ] || skip "PR #$PR is a draft"
-          # Org members only, including their forks: pr-org-label.yml sets these
-          # labels from org membership; non-members never get them.
-          jq -e --argjson org "$ORG_LABELS" 'any(.[]; . as $x | $org | index($x) != null)' <<<"$LABELS" >/dev/null \
-            || skip "PR #$PR has no ROCm org label"
-          FILES="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')"
-          # ci-env/action.yml holds therock-ref: a bump PR runs the job, so a compiler change
-          # shows up there as the SDK compiler warning.
-          grep -qE '^(projects/hipblaslt|shared/(origami|stinkytofu|mxdatagenerator)|cmake)/|^\.github/workflows/gfx1250_hipblaslt_tensilelite_test\.yml$|^\.github/actions/ci-env/action\.yml$' <<<"$FILES" \
-            || skip "PR #$PR does not touch hipBLASLt, TensileLite or the TheRock pin"
-          echo "run=true" >> "$GITHUB_OUTPUT"
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          RUN_HIPBLASLT: ${{ inputs.run_hipblaslt }}
+          RUN_TENSILELITE: ${{ inputs.run_tensilelite }}
+        # Locally: python3 .github/scripts/configure_gfx1250_hw_ci.py (compares with origin/develop)
+        run: python3 .github/scripts/configure_gfx1250_hw_ci.py
 
   gfx1250-tests:
     name: gfx1250-strict hipBLASLt + TensileLite
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (github.event_name != 'workflow_dispatch' || inputs.run_hipblaslt || inputs.run_tensilelite)
+    if: needs.gate.outputs.run == 'true'
     # Job-level so a skipped gate (e.g. an unrelated label event) never cancels a
-    # running test; a newer push to the same PR does.
+    # running test; a newer push to the same PR does, and so does marking it ready while
+    # a labelled draft's run is still going (the gate reuses only a finished pass).
     concurrency:
       # The event name keeps a manual run and the nightly on develop from cancelling each other.
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.event_name, github.ref) }}
@@ -161,10 +166,11 @@ jobs:
       # Run both suites as gfx1250-strict.
       HSA_DISABLE_GFX12_STRICT: "0"
       # The pinned ROCm SDK nightly; the install and the compiler check both read it.
-      # Do not move past 10.3.0a20261122 until ROCM-34928 (runtime) or ROCM-34931
-      # (hipBLASLt to code object v5) lands.
-      # Until then, the compiler check's mismatch warning is expected.
-      ROCM_SDK_VERSION: ${{ inputs.rocm_sdk_version || '10.3.0a20261122' }}
+      # Pin the newest nightly built with the same amd-llvm as per-PR CI's TheRock
+      # (ci-env therock-ref); the compiler check warns when they differ.
+      # gfx1250 runtimes can reject code object v4 (ROCM-34928), so this relies on
+      # hipBLASLt and TensileLite building gfx1250 code objects as v5.
+      ROCM_SDK_VERSION: ${{ inputs.rocm_sdk_version || '10.4.0a20261212' }}
       GTEST_PRINT_TIME: "0"
       # GPUs on this host, each with its own runner: the jobs share the host's CPUs.
       GPUS_PER_HOST: "4"
@@ -239,7 +245,12 @@ jobs:
             libgtest-dev \
             libgmock-dev \
             libzstd-dev \
-            liblzma-dev
+            liblzma-dev \
+            locales
+          # A locale with a comma decimal point, for hipBLASLt's
+          # TuningStore.NumericLocaleDoesNotChangeReadTiming (it tries de_DE.UTF-8 and skips
+          # when none is installed).
+          locale-gen de_DE.UTF-8 >/dev/null
           # --clear: a venv left by an earlier job (e.g. one killed before the final
           # chown, so the runner couldn't empty RUNNER_TEMP) is emptied, not reused.
           python3 -m venv --clear "$RUNNER_TEMP/venv"
@@ -294,7 +305,7 @@ jobs:
       - name: Run hipBLASLt tests
         id: hipblaslt
         timeout-minutes: 120
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_hipblaslt }}
+        if: ${{ needs.gate.outputs.run_hipblaslt == 'true' }}
         env:
           GTEST_FILTER_ARG: ${{ inputs.hipblaslt_gtest_filter }}
         run: python3 .github/scripts/gfx1250_blas_tests.py hipblaslt --gtest-filter="$GTEST_FILTER_ARG"
@@ -303,7 +314,7 @@ jobs:
         id: tensilelite
         timeout-minutes: 350
         # Runs even if the hipBLASLt build or tests failed, but not if setup did.
-        if: ${{ !cancelled() && steps.strict.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.run_tensilelite) }}
+        if: ${{ !cancelled() && steps.strict.outcome == 'success' && needs.gate.outputs.run_tensilelite == 'true' }}
         env:
           TL_PYTEST_K: ${{ inputs.tensilelite_pytest_k }}
         run: |
@@ -332,6 +343,10 @@ jobs:
           SYSTEM_LABEL: ${{ secrets.GFX1250_BLAS_SYSTEM_LABEL }}
           GH_TOKEN: ${{ github.token }}
           TEST_RUNNER_NAME: ${{ runner.name }}
+          # The suites this run selected (the gate's outputs): a manual run with
+          # run_tensilelite=false must not report TensileLite as "not run".
+          RUN_HIPBLASLT: ${{ needs.gate.outputs.run_hipblaslt }}
+          RUN_TENSILELITE: ${{ needs.gate.outputs.run_tensilelite }}
           # The steps' own outcomes; the job status covers anything not listed.
           STEPS: >-
             Test job=${{ job.status }},
@@ -343,13 +358,31 @@ jobs:
             Run hipBLASLt tests=${{ steps.hipblaslt.outcome }},
             Run TensileLite common tests=${{ steps.tensilelite.outcome }},
             Upload test results=${{ steps.upload.outcome }}
+        # The report expects every --suite it is given, so pass only the selected ones.
         # The TensileLite log holds two pytest sessions: rocisa, then the common tests.
         run: |
+          set -euo pipefail
+          suites=()
+          skipped=()
+          if [ "$RUN_HIPBLASLT" = "true" ]; then
+            suites+=(--suite "hipBLASLt=gtest:test_results/hipblaslt_test_shard*.log")
+          else
+            skipped+=("hipBLASLt")
+          fi
+          if [ "$RUN_TENSILELITE" = "true" ]; then
+            suites+=(--suite "TensileLite Common=pytest:tensilelite_test_results/common_test.log#2")
+            suites+=(--suite "Rocisa=pytest:tensilelite_test_results/common_test.log#1")
+          else
+            skipped+=("TensileLite Common" "Rocisa")
+          fi
+          # Name the suites this run left out, so a report without them isn't read as a full run.
+          if [ "${#skipped[@]}" -gt 0 ]; then
+            not_selected=$(printf '%s, ' "${skipped[@]}")
+            suites+=(--meta "Not selected=${not_selected%, }")
+          fi
           python3 .github/scripts/blas_nightly_report.py --results . --title gfx1250-strict \
             --artifact gfx1250-strict-test-results --steps "$STEPS" \
-            --suite "hipBLASLt=gtest:test_results/hipblaslt_test_shard*.log" \
-            --suite "TensileLite Common=pytest:tensilelite_test_results/common_test.log#2" \
-            --suite "Rocisa=pytest:tensilelite_test_results/common_test.log#1" \
+            "${suites[@]}" \
             --meta "Architecture=gfx1250-strict" --meta "ROCm SDK=$ROCM_SDK_VERSION" \
             --strip "_/matmul_test.matmul/" --strip "tensilelite/Tests/common/"
 
