@@ -26,6 +26,7 @@
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeRegistry.hpp>
 
+#include "tests/engines/kernel_ingestor_engine/packs/AdditiveBiasCases.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/Gfx1151WmmaAttentionTestSupport.hpp"
 
 /**
@@ -1290,6 +1291,51 @@ TEST(TestGfx1151WmmaAttentionPaged, BindsAnAdditiveBiasInEveryQueryForm)
                 EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_HEAD_TOKEN), want[1]);
                 EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_QUERY_TOKEN), want[2]);
             }
+        }
+    }
+}
+
+/// The case list every copy of the bias layout rule runs (additive_bias_layout_cases.json),
+/// through a paged graph: the bias's key extent is max_seq_len_kv, set here to the list's
+/// seqlen_kv (one page-table row maps exactly that many keys), and the dense graphs' run of
+/// the same list is TestGfx1151WmmaAttentionMatchers.AppliesTheSharedAdditiveBiasCaseList.
+/// A refused bias is declined under the prefill engine's name, which serves paged graphs; an
+/// FP32 bias is bounded as 4-byte and one in the Q dtype as 2-byte elements.
+TEST(TestGfx1151WmmaAttentionPaged, AppliesTheSharedAdditiveBiasCaseList)
+{
+    namespace cases = additive_bias_cases;
+    const auto& table = cases::table();
+    PagedSpec base;
+    base.batch = table.problem.batch;
+    base.queryHeads = table.problem.numQueryHeads;
+    base.queryLength = table.problem.seqLenQ;
+    ASSERT_EQ(table.problem.seqLenKv, base.maxBlocksPerSeq * base.pageSize);
+    base.maxSeqLenKv = static_cast<int32_t>(table.problem.seqLenKv);
+    // A refusal below is only the bias's if the graph without one is served.
+    ASSERT_TRUE(fixtureFor(base).bound().has_value());
+
+    ASSERT_GE(table.cases.size(), 20U);
+    for(const auto addressing : {cases::Addressing::BYTES4, cases::Addressing::BYTES2})
+    {
+        const bool fp32 = addressing == cases::Addressing::BYTES4;
+        for(const auto& testCase : table.cases)
+        {
+            SCOPED_TRACE(testCase.name + " [" + cases::addressingName(addressing) + "]");
+            auto spec = withBias(base, fp32 ? data_objects::DataType::FLOAT : base.dtype);
+            spec.biasDims = testCase.dims;
+            spec.biasStrides = testCase.strides;
+            const auto& expected = testCase.at(addressing);
+            if(!expected.accepted())
+            {
+                expectDecline(loggedDecline(spec), PREFILL_ENGINE, expected.cause(), "attn_mask");
+                continue;
+            }
+            const auto bound = fixtureFor(spec).bound();
+            ASSERT_TRUE(bound.has_value());
+            EXPECT_EQ(boundInt(*bound, BIAS_TOKEN), fp32 ? BIAS_F32 : BIAS_Q);
+            EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_BATCH_TOKEN), expected.strides[0]);
+            EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_HEAD_TOKEN), expected.strides[1]);
+            EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_QUERY_TOKEN), expected.strides[2]);
         }
     }
 }

@@ -1145,12 +1145,15 @@ TEST(TestGfx1151WmmaAttentionMatchers, AcceptsBiasWithBroadcastStrides)
 /// a bias in the Q dtype (2-byte elements). A refused bias is declined with the cause the
 /// list implies, under the engine's name. This kernel scales its i32 element offset into an
 /// i32 byte offset, so the list's byte boundaries are what keep a bias over 2 GiB out.
-TEST(TestGfx1151WmmaAttentionMatchers, AppliesTheSharedAdditiveBiasCaseList)
+/// Both engines run the list: the decode engine's graph matcher is the same dense matcher
+/// under its own name, and the paged graphs' run is in TestGfx1151WmmaAttentionPaged.
+void appliesTheSharedAdditiveBiasCaseList(const EngineUnderTest& engine)
 {
     namespace cases = additive_bias_cases;
     const auto& table = cases::table();
     // A device whose CU count keeps this small problem on the prefill engine (the decode
-    // rule sends a problem that fills fewer than all CUs to decode).
+    // rule sends a problem that fills fewer than all CUs to decode); a graph matcher does
+    // not read the device, so the decode engine's run is the same.
     const Device device{"gfx1201", 8};
     const auto graphFor = [&table](BiasSpec bias) {
         GraphSpec spec;
@@ -1166,7 +1169,7 @@ TEST(TestGfx1151WmmaAttentionMatchers, AppliesTheSharedAdditiveBiasCaseList)
     // A refusal below is only the bias's if the graph without one is served.
     GraphSpec withoutBias = graphFor({});
     withoutBias.bias.reset();
-    ASSERT_TRUE(Fixture(withoutBias, device).bound(PREFILL_SYMBOLS).has_value());
+    ASSERT_TRUE(Fixture(withoutBias, device).bound(*engine.symbols).has_value());
 
     ASSERT_GE(table.cases.size(), 20U);
     for(const auto addressing : {cases::Addressing::BYTES4, cases::Addressing::BYTES2})
@@ -1183,14 +1186,15 @@ TEST(TestGfx1151WmmaAttentionMatchers, AppliesTheSharedAdditiveBiasCaseList)
             const auto& expected = testCase.at(addressing);
             if(!expected.accepted())
             {
-                expectDecline(
-                    recordDecline([&] { return Fixture(spec, device).bound().has_value(); }),
-                    PREFILL_ENGINE,
-                    expected.cause(),
-                    "attn_mask");
+                expectDecline(recordDecline([&] {
+                                  return Fixture(spec, device).bound(*engine.symbols).has_value();
+                              }),
+                              engine.name,
+                              expected.cause(),
+                              "attn_mask");
                 continue;
             }
-            const auto bound = Fixture(spec, device).bound();
+            const auto bound = Fixture(spec, device).bound(*engine.symbols);
             ASSERT_TRUE(bound.has_value());
             EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.bias"), fp32 ? 1 : 2);
             EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.bias.stride_batch"),
@@ -1200,6 +1204,15 @@ TEST(TestGfx1151WmmaAttentionMatchers, AppliesTheSharedAdditiveBiasCaseList)
             EXPECT_EQ(tryGetBoundInt(*bound, "gfx1151_wmma_attention.bias.stride_query"),
                       expected.strides[2]);
         }
+    }
+}
+
+TEST(TestGfx1151WmmaAttentionMatchers, AppliesTheSharedAdditiveBiasCaseList)
+{
+    for(const auto& engine : BOTH_ENGINES)
+    {
+        SCOPED_TRACE(engine.name);
+        appliesTheSharedAdditiveBiasCaseList(engine);
     }
 }
 
@@ -1879,6 +1892,67 @@ TEST(TestGfx1151WmmaAttentionSignature, PrefillMarshalsTheRockeAbi)
         prepareFailure(biasedGraph(GraphSpec{}),
                        kpackKernel(prefillKernel(96, 96, "f32"), rockePrefillAbi(true))),
         "prefill with bias");
+}
+
+// The graph match binds every bias stride in [0, 2^31) and bounds the reach they give over
+// the graph's extents (the kernel scales a 32-bit element offset into a 32-bit byte offset).
+// prepare() checks both again, so a binding the match did not produce cannot wrap a kernarg
+// or read past the bias: each stride token at -1 or 2^31 is refused by name; the largest
+// stride whose reach still fits is accepted (prepare() goes on to the loader, which fails for
+// want of the archive); one more is refused for its reach.
+TEST(TestGfx1151WmmaAttentionSignature, RefusesToPrepareABoundBiasOutsideItsRangeOrPastItsReach)
+{
+    constexpr std::array<const char*, 3> STRIDE_TOKENS{"gfx1151_wmma_attention.bias.stride_batch",
+                                                       "gfx1151_wmma_attention.bias.stride_head",
+                                                       "gfx1151_wmma_attention.bias.stride_query"};
+    constexpr const char* RANGE_MARKER = "is outside [0, 2^31)";
+    constexpr const char* REACH_MARKER = "the bound bias strides reach past element";
+
+    const auto spec = biasedGraph(GraphSpec{});
+    const Fixture fixture(spec, Device{"gfx1201", 32});
+    const auto bound = fixture.bound();
+    ASSERT_TRUE(bound.has_value());
+    const auto kernel = kpackKernel(prefillKernel(96, 96, "f32"), rockePrefillAbi(true));
+    expectPastTheSignatureCheck(prepareFailure(fixture, *bound, kernel), "the graph's own binding");
+
+    const std::array<int64_t, 3> extents{spec.batch, spec.queryHeads, spec.queryLength};
+    // A FLOAT bias: the largest element index is maxBiasIndexForByteOffsets(4 bytes).
+    const int64_t limit = sdpa_graph::maxBiasIndexForByteOffsets(int64_t{sizeof(float)});
+    for(size_t axis = 0; axis < STRIDE_TOKENS.size(); ++axis)
+    {
+        const std::string token = STRIDE_TOKENS[axis];
+        for(const int64_t value : {int64_t{-1}, int64_t{1} << 31})
+        {
+            SCOPED_TRACE(token + " = " + std::to_string(value));
+            BoundTokens tampered = *bound;
+            tampered[token] = value;
+            const auto failure = prepareFailure(fixture, tampered, kernel);
+            EXPECT_NE(failure.find(RANGE_MARKER), std::string::npos) << failure;
+            EXPECT_NE(failure.find(token), std::string::npos) << failure;
+        }
+
+        // The reach without this axis, with the other two strides as the graph binds them.
+        int64_t reachWithoutAxis = spec.kvLength - 1;
+        for(size_t other = 0; other < STRIDE_TOKENS.size(); ++other)
+        {
+            if(other != axis)
+            {
+                reachWithoutAxis += (extents[other] - 1) * boundInt(*bound, STRIDE_TOKENS[other]);
+            }
+        }
+        const int64_t largest = (limit - reachWithoutAxis) / (extents[axis] - 1);
+        SCOPED_TRACE(token + " = " + std::to_string(largest));
+        BoundTokens fits = *bound;
+        fits[token] = largest;
+        const auto accepted = prepareFailure(fixture, fits, kernel);
+        EXPECT_EQ(accepted.find(REACH_MARKER), std::string::npos) << accepted;
+        expectPastTheSignatureCheck(accepted, "the largest stride whose reach fits");
+
+        BoundTokens tooFar = *bound;
+        tooFar[token] = largest + 1;
+        const auto refused = prepareFailure(fixture, tooFar, kernel);
+        EXPECT_NE(refused.find(REACH_MARKER), std::string::npos) << refused;
+    }
 }
 
 TEST(TestGfx1151WmmaAttentionSignature, DecodeAndMergeMarshalTheRockeAbis)
