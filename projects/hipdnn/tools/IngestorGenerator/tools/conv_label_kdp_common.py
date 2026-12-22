@@ -78,6 +78,30 @@ def ranking_fields(identity, spec) -> dict:
     return fields
 
 
+def instance_hash(instance_id, identity_cls) -> str:
+    """The stable hash an ``instance_id`` names: the id itself when it is a hash (the
+    catalog and fx packs), the hash of the identity when it is a rocKE label (the label
+    and ig packs). Packs keyed differently still compare like with like."""
+    try:
+        return identity_cls.from_label(instance_id).stable_hash()
+    except Exception:  # noqa: BLE001 - not a label: already a hash
+        return instance_id
+
+
+def shipped_hashes(bundle: Path, identity_cls, skip) -> dict:
+    """``{stable hash: pack name}`` of every instance of the bundle's packs but those
+    whose file name ``skip`` accepts."""
+    out = {}
+    for path in sorted(bundle.rglob("*.kdp.json")):
+        if skip(path.name):
+            continue
+        for desc in json.loads(path.read_text()).get("kernelDescriptors", []):
+            iid = desc["metadata"].get("instance_id")
+            if iid is not None:
+                out.setdefault(instance_hash(iid, identity_cls), path.name)
+    return out
+
+
 def read_labels(paths) -> list:
     labels = []
     for path in paths:
