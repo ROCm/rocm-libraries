@@ -35,7 +35,8 @@
 #   jitkc_prerequisite_python       fixture jitkc_python        Python 3.10+ and the modules the tools import
 #   jitkc_prerequisite_llvm_tools   fixture jitkc_llvm_tools    clang and llvm-objdump at JITKC_ROCM_PATH
 #   jitkc_prerequisite_worker       fixture jitkc_worker        a compile through jitkc-worker
-#   jitkc_prerequisite_hip_runtime  fixture jitkc_hip_runtime   the HIP runtime library (gpu-labelled tests)
+#   jitkc_prerequisite_hip_runtime  fixture jitkc_hip_runtime   the HIP runtime library loads, no GPU needed (gpu-labelled
+#                                                               tests and the nogpu ones that link HIP)
 #   jitkc_prerequisite_gpu          fixture jitkc_gpu           a usable GPU (gpu-labelled tests)
 # The skips left are the enumerated ones: a GPU of another family for a family-specific test (exit code 77), a
 # Linux-only test's stub elsewhere, and the named sub-checks a test reports itself.
@@ -314,9 +315,11 @@ function(_jitkc_prerequisite_tests)
   foreach(_name python llvm_tools worker hip_runtime gpu)
     set_tests_properties(jitkc_prerequisite_${_name} PROPERTIES FIXTURES_SETUP jitkc_${_name} TIMEOUT 300)
   endforeach()
+  # Loading the HIP runtime needs no GPU (the nogpu jitkc_gemm_sched_compile_* tests require it too); only
+  # jitkc_prerequisite_gpu asks for a device.
   set_tests_properties(jitkc_prerequisite_python jitkc_prerequisite_llvm_tools jitkc_prerequisite_worker
-                       PROPERTIES LABELS "nogpu;prerequisite")
-  set_tests_properties(jitkc_prerequisite_hip_runtime jitkc_prerequisite_gpu PROPERTIES LABELS "gpu;prerequisite")
+                       jitkc_prerequisite_hip_runtime PROPERTIES LABELS "nogpu;prerequisite")
+  set_tests_properties(jitkc_prerequisite_gpu PROPERTIES LABELS "gpu;prerequisite")
   set_tests_properties(jitkc_prerequisite_llvm_tools jitkc_prerequisite_worker jitkc_prerequisite_hip_runtime
                        PROPERTIES FIXTURES_REQUIRED jitkc_python)
   set_tests_properties(jitkc_prerequisite_gpu PROPERTIES FIXTURES_REQUIRED "jitkc_python;jitkc_hip_runtime")

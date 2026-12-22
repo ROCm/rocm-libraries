@@ -142,6 +142,10 @@ block()
   # cmake/build_id.cmake in a source archive (no git): a hash of the sources, or a configure error.
   add_test(NAME jitkc_build_id COMMAND ${_py} ${_B}/tests/unit/check_build_id.py ${CMAKE_COMMAND})
   set_tests_properties(jitkc_build_id PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # The test tools' Windows path choices on any OS: the HIP runtime DLL the hip-runtime prerequisite loads for an
+  # import library, and check_std.py's "/"-separated descriptor names.
+  add_test(NAME jitkc_windows_paths COMMAND ${_py} ${_B}/tests/unit/check_windows_paths.py)
+  set_tests_properties(jitkc_windows_paths PROPERTIES LABELS "nogpu" TIMEOUT 60)
   # std.index.divisor64's arithmetic against exact division (the device check is std_test_index64).
   add_test(NAME jitkc_divisor64_model COMMAND ${_py} ${_B}/tests/unit/check_divisor64.py)
   set_tests_properties(jitkc_divisor64_model PROPERTIES LABELS "nogpu" TIMEOUT 300)

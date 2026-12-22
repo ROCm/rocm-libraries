@@ -12,7 +12,8 @@ line naming what is missing otherwise.
   check_prerequisites.py llvm-tools --rocm DIR [--suffix .exe]
       clang and llvm-objdump in DIR/lib/llvm/bin, with the executable suffix, and each one runs.
   check_prerequisites.py hip-runtime --library PATH
-      the HIP runtime library configure found (empty: none was found) exists and loads.
+      the HIP runtime library configure found (empty: none was found) exists and loads; on Windows, where configure
+      finds the import library, the runtime DLL beside the SDK's (runtime_library()).
   check_prerequisites.py worker --cli JITKC --kernel DESC.jitkcd.json --target T
       jitkc compiles DESC for T: the compile runs in jitkc-worker (JITKC_WORKER_PATH, else the one beside jitkc).
   check_prerequisites.py gpu --library PATH
@@ -90,6 +91,42 @@ def check_llvm_tools(args):
     return 0
 
 
+def runtime_library(library, windows=os.name == "nt"):
+    """The HIP runtime file to load for the library configure found, and why there is none.
+
+    On Windows configure finds the import library (<sdk>/lib/amdhip64.lib), which links but does not load. The
+    runtime is the DLL in <sdk>/bin (else beside the import library), by the names jitKC's loader tries
+    (src/runtime/hip_runtime.h): amdhip64_<major>.dll, newest major first, then amdhip64.dll.
+    """
+    if not windows or not library.lower().endswith(".lib"):
+        return library, ""
+    libdir = os.path.dirname(library)
+    dirs = [os.path.normpath(os.path.join(libdir, "..", "bin")), libdir]
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        majors = []
+        plain = None
+        for name in names:
+            low = name.lower()
+            if low == "amdhip64.dll":
+                plain = name
+            elif low.startswith("amdhip64_") and low.endswith(".dll"):
+                major = low[len("amdhip64_") : -len(".dll")]
+                if major.isdigit():
+                    majors.append((int(major), name))
+        if majors:
+            return os.path.join(d, max(majors)[1]), ""
+        if plain:
+            return os.path.join(d, plain), ""
+    return None, "%s is an import library and no amdhip64*.dll is in %s" % (
+        library,
+        " or ".join(dirs),
+    )
+
+
 def load_hip(library):
     if not library:
         return (
@@ -98,17 +135,20 @@ def load_hip(library):
         )
     if not os.path.isfile(library):
         return None, "%s does not exist" % library
+    runtime, why = runtime_library(library)
+    if runtime is None:
+        return None, why
     try:
-        return ctypes.CDLL(library), ""
+        return ctypes.CDLL(runtime), ""
     except OSError as e:
-        return None, "%s does not load (%s)" % (library, e)
+        return None, "%s does not load (%s)" % (runtime, e)
 
 
 def check_hip_runtime(args):
     hip, why = load_hip(args.library)
     if hip is None:
         return missing("HIP runtime", why + "; the jitKC GPU tests cannot run properly")
-    print("%s: loads" % args.library)
+    print("%s: loads" % hip._name)
     return 0
 
 

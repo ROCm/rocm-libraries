@@ -47,7 +47,7 @@ failure, next to one red test that names what is missing.
 | `jitkc_prerequisite_python` | `jitkc_python` | Python 3.10+ and the modules the tools import (numpy) | every Python test |
 | `jitkc_prerequisite_llvm_tools` | `jitkc_llvm_tools` | `clang` and `llvm-objdump` at the resolved ROCm path, with the executable suffix | tests that read ISA or DWARF |
 | `jitkc_prerequisite_worker` | `jitkc_worker` | a compile through `jitkc-worker` | tests that compile |
-| `jitkc_prerequisite_hip_runtime` | `jitkc_hip_runtime` | the HIP runtime library | `gpu` tests |
+| `jitkc_prerequisite_hip_runtime` | `jitkc_hip_runtime` | the HIP runtime library loads (on Windows, the DLL of the import library configure found); needs no GPU | `gpu` tests, and the `nogpu` tests that link HIP (`jitkc_gemm_sched_compile_*`) |
 | `jitkc_prerequisite_gpu` | `jitkc_gpu` | a usable GPU | `gpu` tests |
 | `hkp_jitkc_prerequisite_worker` | `hkp_jitkc_worker` | `jitkc-worker` beside the plugin compiles a kernel | `hkp_jitkc_host_tests`, `hkp_jitkc_device_tests` |
 | `hkp_jitkc_prerequisite_gpu` | `hkp_jitkc_gpu` | a usable GPU | `hkp_jitkc_device_tests` |
