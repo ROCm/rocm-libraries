@@ -82,13 +82,18 @@ inline int split_pieces(const Config& cfg, const ConvParams& par, int cu_count)
 // A split's partials: one fp32 copy of the output per piece, padded to whole tiles.
 inline size_t partials_bytes(const Config& cfg, const ConvParams& par, int pieces)
 {
-    const int x_tiles = static_cast<int>((out_rows(par) + cfg.x_tile() - 1) / cfg.x_tile());
-    const int k_tiles = (par.k + cfg.k_tile() - 1) / cfg.k_tile();
-    return static_cast<size_t>(pieces) * x_tiles * cfg.x_tile() * k_tiles * cfg.k_tile() *
-           sizeof(float);
+    return static_cast<size_t>(pieces) * x_tile_count(cfg, par) * cfg.x_tile() *
+           k_tile_count(cfg, par) * cfg.k_tile() * sizeof(float);
 }
 
 constexpr int REDUCE_THREADS = 256;
+
+// Loads in flight per thread in direct_flex_reduce.
+//
+// A grid of at most REDUCE_DEEP_BLOCKS_PER_CU blocks a CU is latency-bound and takes
+// REDUCE_LOADS; a larger grid takes 1.
+constexpr int REDUCE_LOADS              = 4;
+constexpr int REDUCE_DEEP_BLOCKS_PER_CU = 2;
 
 struct ReducePhase
 {
@@ -108,11 +113,11 @@ struct ReducePars
     int out_plane = 0;
 };
 
-// Split-K reduce: sums partials in piece order, so the result is deterministic.
+// Split-K reduce; the order of the sum depends only on U, so a launch's result is reproducible.
 //
 // A phased dgrad's tapless phase has no copies and is written as zeros.
 // CONTIG: one phase whose rows are the output's pixels in order.
-template <DataType DT, bool DEPTH, bool CONTIG>
+template <DataType DT, bool DEPTH, bool CONTIG, int U>
 __global__
 __launch_bounds__(REDUCE_THREADS) void direct_flex_reduce(const float* __restrict__ partials,
                                                           ToType<DT>* __restrict__ out,
@@ -138,15 +143,41 @@ __launch_bounds__(REDUCE_THREADS) void direct_flex_reduce(const float* __restric
         const int kk         = static_cast<int>(idx - static_cast<int64_t>(x) * quads) * 4;
         const float* p       = partials + g.copy0 + static_cast<int64_t>(x) * rp.k_pad + kk;
         using load           = bunnies::arch_cdna4::global_load_b128;
-        fp32x4 sum           = {0, 0, 0, 0};
-        if constexpr(CONTIG)
-            load::load(p, &sum);
-        for(int j = CONTIG ? 1 : 0; j < g.copies; ++j)
+        fp32x4 acc[U]        = {};
+        int j                = 0;
+        for(; j + U <= g.copies; j += U)
         {
-            fp32x4 v;
-            load::load(p + static_cast<int64_t>(j) * g.copy_stride, &v);
-            sum += v;
+            fp32x4 v[U];
+#pragma unroll
+            for(int u = 0; u < U; ++u)
+                load::load(p + static_cast<int64_t>(j + u) * g.copy_stride, &v[u]);
+#pragma unroll
+            for(int u = 0; u < U; ++u)
+                acc[u] += v[u];
         }
+        // A tail slot past the last copy loads copy 0 and skips its add.
+        // The loads then issue before any use; a branch around each load would wait for each one.
+        if constexpr(U > 1)
+        {
+            if(j < g.copies)
+            {
+                fp32x4 tail[U - 1];
+#pragma unroll
+                for(int u = 0; u < U - 1; ++u)
+                {
+                    const int c = j + u < g.copies ? j + u : 0;
+                    load::load(p + static_cast<int64_t>(c) * g.copy_stride, &tail[u]);
+                }
+#pragma unroll
+                for(int u = 0; u < U - 1; ++u)
+                    if(j + u < g.copies)
+                        acc[u] += tail[u];
+            }
+        }
+        fp32x4 sum = acc[0];
+#pragma unroll
+        for(int u = 1; u < U; ++u)
+            sum += acc[u];
         const int row = static_cast<int>(g.q_div.div(static_cast<uint32_t>(x)));
         const int col = x - row * g.q;
         int64_t pixel;
@@ -176,9 +207,12 @@ __launch_bounds__(REDUCE_THREADS) void direct_flex_reduce(const float* __restric
 }
 
 // Instantiated once, in direct_flex_reduce.cpp, so the shards that launch a split share one copy.
-#define HIPCONV_DIRECT_FLEX_REDUCE(EXTERN, DT, DEPTH, CONTIG)              \
-    EXTERN template __global__ void direct_flex_reduce<DT, DEPTH, CONTIG>( \
+#define HIPCONV_DIRECT_FLEX_REDUCE_U(EXTERN, DT, DEPTH, CONTIG, U)            \
+    EXTERN template __global__ void direct_flex_reduce<DT, DEPTH, CONTIG, U>( \
         const float* __restrict__, ToType<DT>* __restrict__, ReducePars);
+#define HIPCONV_DIRECT_FLEX_REDUCE(EXTERN, DT, DEPTH, CONTIG)  \
+    HIPCONV_DIRECT_FLEX_REDUCE_U(EXTERN, DT, DEPTH, CONTIG, 1) \
+    HIPCONV_DIRECT_FLEX_REDUCE_U(EXTERN, DT, DEPTH, CONTIG, REDUCE_LOADS)
 #define HIPCONV_DIRECT_FLEX_REDUCES(EXTERN)                          \
     HIPCONV_DIRECT_FLEX_REDUCE(EXTERN, DataType::fp16, false, false) \
     HIPCONV_DIRECT_FLEX_REDUCE(EXTERN, DataType::fp16, true, false)  \
@@ -193,7 +227,7 @@ inline ReducePars contig_reduce_pars(const Config& cfg, const ConvParams& par, i
 {
     ReducePars rp{};
     rp.k           = par.k;
-    rp.k_pad       = (par.k + cfg.k_tile() - 1) / cfg.k_tile() * cfg.k_tile();
+    rp.k_pad       = k_tile_count(cfg, par) * cfg.k_tile();
     rp.n_phases    = 1;
     ReducePhase& g = rp.phases[0];
     g.rows         = static_cast<int>(out_rows(par));
