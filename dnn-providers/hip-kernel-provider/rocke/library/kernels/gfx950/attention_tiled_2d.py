@@ -593,8 +593,13 @@ class UnifiedAttention2DTiledSpec:
     #   ``m_old - m_new`` with ``m_new`` the running max, so it is ``<= 0`` or
     #   ``-inf``. ``exp2_fast`` equals ``exp2`` bit for bit down to -126 and flushes
     #   the results below 2^-126 to zero; the running sum ``l`` is at least 1 once a
-    #   key is seen, so the flush cannot move it. The softcap helper's own
-    #   exponential pair is outside this knob. Off emits no new IR; the on/off
+    #   key is seen, so the flush cannot move it. It drops only terms ``p * V``
+    #   with ``p < 2^-126``: below 2^-110 for fp16 V, and for bf16 V ``O`` moves by
+    #   at most ``(keys seen) * 2^-126 * max|V|`` (below 2^-42 for ``|V| <= 2^64``
+    #   and 2^20 keys). That bound is a precondition of the bf16 bodies: with
+    #   ``|V|`` near 2^127 and a key more than 126 log2 units below the row max,
+    #   the guarded form keeps an O(1) term the knob drops. The softcap helper's
+    #   own exponential pair is outside this knob. Off emits no new IR; the on/off
     #   decision for a cohort belongs to the dispatcher, never to the emitter.
     use_exp2_fast: bool = field(default=False, kw_only=True)
     # emit_lse: also write the natural-log softmax normalizer (LSE) as FP32
