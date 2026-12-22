@@ -393,6 +393,9 @@ def main(argv=None) -> int:
 
     if args.tag and not TAG_PATTERN.fullmatch(args.tag):
         parser.error(f"--tag {args.tag!r} must be lower-case letters and digits")
+    if args.tag in RECIPE_LAUNCHES:
+        # <bundle>_nchw_native_<tag>_<dtype> would be the untagged recipe pack's name.
+        parser.error(f"--tag {args.tag!r} is the name of a multi-launch recipe pack")
     check_dvc_outputs(args.bundle)
     bundle = load_bundle(args.bundle)
     # The catalogs are DVC content (descriptors/README.md), beside the bundle's NHWC KDPs.
@@ -573,13 +576,14 @@ def main(argv=None) -> int:
     # colliding knob tuple takes the next ordinal past every one in use (those KDPs and
     # every other KDP of the bundle).
     kept_ordinals, used = {}, collections.defaultdict(set)
+    # The catalogs this run writes: the single-launch and split-C packs and every
+    # multi-launch recipe pack of the tag, written or not (a pack this run leaves empty
+    # is deleted, so a recipe dropped from the labels does not leave a stale pack).
+    tag = f"_{args.tag}" if args.tag else ""
     own = {
-        f"{bundle['name']}_nchw_native{tag}_{dt}.kdp.json"
+        f"{bundle['name']}_nchw_native{tag}{suffix}_{dt}.kdp.json"
         for dt in ("fp16", "bf16")
-        for tag in (
-            (f"_{args.tag}" if args.tag else ""),
-            (f"_{args.tag}_split_c" if args.tag else "_split_c"),
-        )
+        for suffix in ("", "_split_c", *(f"_{r}" for r in RECIPE_LAUNCHES))
     }
     own_existing = (
         []
@@ -739,7 +743,6 @@ def main(argv=None) -> int:
             stream.write("\n")
         return path
 
-    tag = f"_{args.tag}" if args.tag else ""
     for path in own:
         if (kdp_dir / path).exists():
             (kdp_dir / path).unlink()
