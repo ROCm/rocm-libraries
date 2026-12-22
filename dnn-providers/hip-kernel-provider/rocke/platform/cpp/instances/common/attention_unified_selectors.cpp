@@ -1246,7 +1246,9 @@ static bool exp2_fast_excluded(const rocke_unified_attention_problem_t* p)
 
 /* Python: _enable_gfx942_2d_exp2_fast(problem). Off for a waves-per-EU pin other
  * than the measured value and for an explicit hipcc backend pin (every measured
- * shape ran the LLVM backend; gfx942 never auto-selects hipcc). */
+ * shape ran the LLVM backend; gfx942 never auto-selects hipcc). The bf16 rows (13
+ * of the 27) carry the bf16 |V| <= 2^64 precondition described at
+ * rocke_unified_attn_enable_2d_exp2_fast below; the fp16 rows are unaffected. */
 static bool enable_gfx942_2d_exp2_fast(const rocke_unified_attention_problem_t* p)
 {
     const char* arch = "gfx942";

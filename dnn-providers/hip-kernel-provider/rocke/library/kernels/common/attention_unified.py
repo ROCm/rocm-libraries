@@ -3261,6 +3261,14 @@ def _enable_gfx942_2d_exp2_fast(problem: UnifiedAttentionProblem) -> bool:
     builder shares the main spec's kernel name and emits ``exp2_fast`` on its own,
     so a knob-on spec there would rename a kernel that does not change (the builder
     refuses such a spec in both engines).
+
+    The bf16 rows (13 of the 27) carry the same precondition as the gfx950 bodies
+    (see ``_enable_2d_exp2_fast``): bf16 ``|V| <= 2^64``, past which the knob drops
+    terms ``p * V`` with ``p < 2^-126``, an O(1) term at ``|V|`` near 2^127 (the knob
+    gives 0 where the guarded form gives about 1). The selector does not guard it (a
+    guard would drop most measured bodies); a caller whose V can exceed the bound
+    launches an explicit tuning spec, which keeps the guarded form. The fp16 rows are
+    unaffected.
     """
     arch = "gfx942"
     if (
