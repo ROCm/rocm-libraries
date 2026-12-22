@@ -477,3 +477,91 @@ def test_a_stem_label_no_probe_accepts_is_refused():
     why = cn.nchw_native_label_reason(f"stem:{label}")
     assert why is not None and why.startswith("spec does not validate on a stem probe")
     assert cn.stem_main_spec(cn.KernelIdentity.from_label(label))[0] is None
+
+
+# ---------------------------------------------------------------------------
+# recipe-launch predicates (supports_gfx950_conv_nchw_native_aot_*)
+# ---------------------------------------------------------------------------
+
+_DW_LABEL = (
+    "wgrad-direct_nchw_dw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c1k1-planes=1-rows=2-"
+    "target_blocks=2048-tile_h=32-tile_w=64-vec=4-wave64-gfx950-llvm24"
+)
+_FWD_SPLIT_LABEL = (
+    "fwd-direct_nchw_fwd-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-atom=16x16x32-ck=32-"
+    "lds_pad=16-split_c=2-stage_group=8-tile_i=8-tile_j=16-tile_k=32-waves_m=2-"
+    "waves_n=2-waves_per_eu=2-whole_halo=true-wave64-gfx950-llvm20"
+)
+_ONE_STAGE_PW = _PW_LABEL.replace("two_stage=true-", "")
+_PRED = "supports_gfx950_conv_nchw_native_aot_"
+
+#: (predicate suffix, accepted instance_id, refused instance_id, refusal reason).
+_LAUNCH_CASES = [
+    pytest.param(
+        "split_reduce",
+        _FWD_SPLIT_LABEL,
+        f"pw:{_PW_LABEL}",
+        "a pw: instance has no split-C reduction",
+        id="split_reduce",
+    ),
+    pytest.param(
+        "subsample2",
+        f"pw:{_PW_LABEL}",
+        _PW_LABEL,
+        "only a pw: / pwf: instance subsamples its input",
+        id="subsample2",
+    ),
+    pytest.param(
+        "wgrad_fold",
+        _DW_LABEL,
+        _PW_LABEL,
+        "only a depthwise / patch wgrad instance folds partial slots",
+        id="wgrad_fold",
+    ),
+    pytest.param(
+        "stem_phase_split",
+        f"stem:{_STEM_LABEL}",
+        _PW_LABEL,
+        "only a stem: instance splits its input into phases",
+        id="stem_phase_split",
+    ),
+    pytest.param(
+        "stem_gather",
+        f"stem:{_STEM_LABEL}",
+        _PW_LABEL,
+        "only a stem: instance splits its input into phases",
+        id="stem_gather",
+    ),
+    pytest.param(
+        "wgrad_cast",
+        _PW_LABEL,
+        _ONE_STAGE_PW,
+        "only a two_stage direct_nchw_wgrad instance casts a workspace",
+        id="wgrad_cast",
+    ),
+]
+
+
+@pytest.mark.parametrize("suffix, accept, refuse, reason", _LAUNCH_CASES)
+def test_a_launch_predicate_accepts_and_refuses(suffix, accept, refuse, reason):
+    supports = getattr(cn, _PRED + suffix)
+    assert supports(cn.Gfx950ConvNchwNativeAotSpec(accept)) == (True, "ok")
+    assert supports(cn.Gfx950ConvNchwNativeAotSpec(refuse)) == (False, reason)
+
+
+@pytest.mark.parametrize("suffix", [c.values[0] for c in _LAUNCH_CASES])
+def test_a_launch_predicate_passes_the_label_reason_through(suffix):
+    supports = getattr(cn, _PRED + suffix)
+    ok, why = supports(cn.Gfx950ConvNchwNativeAotSpec("not-a-label"))
+    assert not ok and why.startswith("not a KernelIdentity label")
+    ok, why = supports(cn.Gfx950ConvNchwNativeAotSpec(_PW_LABEL), arch="gfx90a")
+    assert not ok and "gfx90a" in why
+
+
+def test_the_stem_gate_refuses_a_non_wgrad_algorithm_itself():
+    # Reached through nchw_native_label_reason the recipe check fires first;
+    # the stem gate's own algorithm test guards a direct caller.
+    identity = replace(
+        cn.KernelIdentity.from_label(_STEM_LABEL), algorithm="direct_nchw_dw_wgrad"
+    )
+    assert cn._stem_label_reason(identity, "gfx950") == _STEM_REASON
