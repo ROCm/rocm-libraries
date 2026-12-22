@@ -3,9 +3,11 @@
 """On-GPU checks of the gfx950 tiled 2D ``use_exp2_fast`` knob.
 
 ``test_exp2_fast_contract`` pins what the knob relies on, on the compiler and
-device the test runs with: ``exp2_fast`` equals the guarded ``exp2`` bit for bit
-for every argument at or above -126 and returns zero below it, and arguments up
-to the positive-argument margin are legal.
+device the test runs with, through the LLVM lowering (COMGR) and through the HIP
+lowering (``amdclang++``, the route of the default-on head size 64 multi-sequence
+kernels): ``exp2_fast`` equals the guarded ``exp2`` bit for bit for every
+argument at or above -126 and returns zero below it, and arguments up to the
+positive-argument margin are legal.
 
 The kernel tests launch the production tiled 2D spec of each case twice, once with
 the knob off and once with it on (the factory spec with only that field changed),
@@ -85,11 +87,14 @@ def _contract_inputs() -> np.ndarray:
     return np.concatenate([values, np.zeros(pad, np.float32)])
 
 
-def _run_exp_pair(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _run_exp_pair(values: np.ndarray, route: str) -> tuple[np.ndarray, np.ndarray]:
     """``(exp2(values), exp2_fast(values))`` from one kernel, so both see the
-    compiler and the denormal mode of the same launch."""
+    compiler and the denormal mode of the same launch. ``route`` is the compile
+    route: ``"llvm"`` (COMGR, the LLVM lowering) or ``"hip"`` (the HIP lowering,
+    compiled by ``amdclang++``)."""
     from rocke.core.ir import F32, IRBuilder, PtrType
     from rocke.helpers import compile_kernel
+    from rocke.helpers.compile import compile_kernel_via_hip
     from rocke.runtime.hip_module import Runtime
     from rocke.runtime.packing import pack_args
 
@@ -117,7 +122,10 @@ def _run_exp_pair(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
             pointers[name] = rt.alloc(array.nbytes)
             host = (ctypes.c_char * array.nbytes).from_address(array.ctypes.data)
             rt.memcpy_h2d(pointers[name], host, array.nbytes)
-        artifact = compile_kernel(b.kernel, arch=_ARCH, backend="python")
+        if route == "hip":
+            artifact = compile_kernel_via_hip(b.kernel, arch=_ARCH)
+        else:
+            artifact = compile_kernel(b.kernel, arch=_ARCH, backend="python")
         module = rt.load_module(artifact.hsaco)
         signature = [
             {"name": param.name, "type": param.type.name} for param in b.kernel.params
@@ -142,9 +150,17 @@ def _run_exp_pair(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return arrays["guarded"], arrays["fast"]
 
 
-def test_exp2_fast_contract():
+@pytest.mark.parametrize("route", ["llvm", "hip"])
+def test_exp2_fast_contract(route):
+    """The contract on both compile routes: the default-on head size 64
+    multi-sequence kernels compile through ``amdclang++``, where the guarded
+    ``exp2f`` and ``__builtin_amdgcn_exp2f`` take different lowering paths than in
+    the LLVM lowering. The ``hip`` case compiles with the system ``amdclang++``,
+    not the COMGR the other cases load; it skips where that is absent."""
+    if route == "hip":
+        require_hip_compiler()
     values = _contract_inputs()
-    guarded, fast = _run_exp_pair(values)
+    guarded, fast = _run_exp_pair(values, route)
     assert not np.isnan(guarded).any() and not np.isnan(fast).any()
     # Bit for bit equal at and above -126, positives up to the bound included.
     at_or_above = values >= -126.0
