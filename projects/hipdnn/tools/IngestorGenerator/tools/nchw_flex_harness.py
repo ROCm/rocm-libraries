@@ -18,8 +18,9 @@ problems are ``conv_label_harness_common.py``'s:
 rocKE's records: forward ``plan_for`` after ``identity_supports_problem``; dgrad
 ``plan_for`` of ``direct_dgrad_flex_mfma`` (``_dgrad_flex_plan``) or, for a
 forward kernel with ``wt``, the forward plan of ``dgrad_4c_transposed_problem``
-(``dgrad_via_fwd_plans``). The engine takes no split-C dgrad plan, so those
-records are declines.
+(``dgrad_via_fwd_plans``). A split-C dgrad plan carries the fold last (the ``ds``
+form's ``ws_split`` workspace); only the engine's prep-flip form (a merged prep
+launch) declines split-C.
 """
 
 from __future__ import annotations

@@ -810,6 +810,35 @@ def test_patch_mode_is_validated_and_default_off():
     )
 
 
+@pytest.mark.parametrize(
+    "prob, knobs, expect",
+    (
+        # K % 8 (quad: K % 16) and tiles_k % 2 (quad: 4)
+        (dict(K=68, KH=4, S=4, C=3), dict(tiles_k=2), "K % 8"),
+        (dict(K=72, KH=4, S=4, C=3), dict(tiles_k=4, quad=True), "K % 8 (quad: 16)"),
+        (dict(K=64, KH=4, S=4, C=3), dict(tiles_k=3), "tiles_k % 2"),
+        # KH*KW*C % 8 (which also implies KW*C % 4 for the square patch problems)
+        (dict(K=64, KH=3, S=3, C=4), dict(tiles_k=2), "KH*KW*C % 8"),
+        (dict(K=64, KH=2, S=2, C=1), dict(tiles_k=2), "KH*KW*C % 8"),
+    ),
+)
+def test_patch_mode_refuses_misaligned_k_and_channel_runs(prob, knobs, expect):
+    problem = _cpu_problem(N=1, H=64, W=64, PAD=0, **prob)
+    knobs = dict(patch=True, out_h=2, out_w=64) | knobs
+    why = fwd_smallc_mfma_reason(FwdSmallcMfmaSpec(problem=problem, **knobs))
+    assert why is not None and "patch mode needs" in why and expect in why, why
+    # the aligned neighbour of each row is accepted
+    ok = _cpu_problem(N=1, H=64, W=64, PAD=0, K=64, KH=4, S=4, C=3)
+    assert (
+        fwd_smallc_mfma_reason(
+            FwdSmallcMfmaSpec(
+                problem=ok, patch=True, tiles_k=4, out_h=2, out_w=64, quad=True
+            )
+        )
+        is None
+    )
+
+
 def test_small_mfma_is_served_from_the_cache(tmp_path):
     """The small-C stems and the small-K layers get their MFMA kernels from a
     gfx950 cache, with the launch the knobs make on the request; a filter or a

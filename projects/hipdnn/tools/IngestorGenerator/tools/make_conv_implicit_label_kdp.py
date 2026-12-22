@@ -232,7 +232,11 @@ def main(argv=None) -> int:
                 )
                 ok, why = lab.supports_gfx950_conv_fwd_aot_label(spec)
             else:
-                full, base = lab.label_identities(label, "dgrad")
+                try:
+                    full, base = lab.label_identities(label, "dgrad")
+                except ValueError as e:
+                    dropped.append((label, str(e)[:160]))
+                    continue
                 fields = {
                     f.name for f in dataclasses.fields(cbd.Gfx950ConvDgradAotSpec)
                 }

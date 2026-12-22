@@ -200,7 +200,8 @@ def main(argv=None) -> int:
     for f, kdp in bundle_kdps(bundle):
         for k in kdp.get("kernelDescriptors", []):
             meta = k["metadata"]
-            shipped.add(meta.get("instance_id"))
+            # Hashes: the catalog and label packs name instances differently.
+            shipped.add(_native.instance_hash(meta.get("instance_id"), KernelIdentity))
             tuples.add(enrolled(meta))
             same_spec.add(spec_key(meta))
             src = k.get("kernel_source") or next(

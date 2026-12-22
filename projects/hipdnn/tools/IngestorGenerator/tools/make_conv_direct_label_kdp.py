@@ -95,6 +95,11 @@ def main(argv=None) -> int:
     if len(umd) != 1:
         parser.error("the bundle must hold exactly one kernel-scope UMD")
 
+    # A kernel another pack family ships (fx, ig, the catalog) is served there: one
+    # kernel never ships in two packs, whatever string names it.
+    elsewhere = _native.shipped_hashes(
+        args.bundle, KernelIdentity, lambda name: "_label_" in name
+    )
     wanted = list(dict.fromkeys(_native.read_labels(args.labels)))
     if args.mirror:
         wanted = list(
@@ -106,7 +111,9 @@ def main(argv=None) -> int:
         identity = None
         if why is None:
             identity = KernelIdentity.from_label(label)
-            if args.direction not in lab.label_engines(identity):
+            if identity.stable_hash() in elsewhere:
+                why = f"shipped already in {elsewhere[identity.stable_hash()]}"
+            elif args.direction not in lab.label_engines(identity):
                 why = f"{identity.algorithm} runs in the {lab.label_engines(identity)} engine(s)"
         if why is not None:
             dropped[label] = why

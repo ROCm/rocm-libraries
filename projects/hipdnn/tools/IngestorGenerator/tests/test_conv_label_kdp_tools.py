@@ -316,3 +316,91 @@ def test_implicit_refuses_a_run_that_keeps_no_label(rocke, tmp_path, capsys):
         _implicit(bundle, tmp_path, "fwd", [dgrad])
     assert not (tmp_path / "out").exists()
     assert not list(bundle.rglob("*_ig_None*"))
+
+
+def test_implicit_drops_a_forward_label_in_a_dgrad_run(rocke, tmp_path, capsys):
+    """A label that is no dgrad implicit-GEMM identity is dropped and reported, like a
+    dgrad label in a forward run (here nothing is left to write), not a traceback."""
+    bundle = _bundle(_DGRAD, tmp_path)
+    fwd = _labels("fwd_ig_fp16.txt")[0]
+    with pytest.raises(SystemExit, match=r"no label was kept \(1 dropped\)"):
+        _implicit(bundle, tmp_path, "dgrad", [fwd])
+    assert not (tmp_path / "out").exists()
+
+
+def _shipped_ids(bundle, mark):
+    return {
+        d["metadata"]["instance_id"]
+        for p in bundle.rglob("*.kdp.json")
+        if mark in p.name
+        for d in _descs(p)
+    }
+
+
+def test_label_tool_drops_a_kernel_an_fx_pack_ships(rocke, tmp_path, capsys):
+    """One kernel never ships in two packs: a label whose stable hash an fx pack
+    holds (under its hash id) is dropped from the label packs."""
+    import make_conv_direct_label_kdp as tool
+    import conv_aot_common
+    from kernels.conv.kernel_identity import KernelIdentity
+
+    bundle = _bundle(_FWD, tmp_path)
+    conv_aot_common.bind_rocke(common.DEFAULT_ROCKE_ROOT)
+    fx_hashes = _shipped_ids(bundle, "_fx_")
+    label = next(
+        x
+        for x in _labels("fwd_fx.txt")
+        if x.startswith("fwd-direct_depthwise_win-")
+        and KernelIdentity.from_label(x).stable_hash() in fx_hashes
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    report = tmp_path / "report.json"
+    assert tool.main(
+        [
+            "--bundle",
+            str(bundle),
+            "--direction",
+            "fwd",
+            "--labels",
+            _write(tmp_path, "l.txt", [label]),
+            "--out-dir",
+            str(out),
+            "--report",
+            str(report),
+        ]
+    ) in (0, None)
+    dropped = json.loads(report.read_text())["dropped"]
+    assert "shipped already" in dropped[label]
+    assert not list(out.glob("*.kdp.json"))
+
+
+def test_fx_tool_drops_a_kernel_a_label_pack_ships(rocke, tmp_path, capsys):
+    """The fx tool compares hashes with the label packs' label ids: a label a label
+    pack ships is dropped there (the instance_id of an fx spec is a hash)."""
+    import make_conv_direct_kdp as tool
+
+    bundle = _bundle(_FWD, tmp_path)
+    shipped = sorted(_shipped_ids(bundle, "_label_fp16"))
+    label = next(x for x in shipped if x.startswith("fwd-direct_depthwise_win-fp16"))
+    out = tmp_path / "out"
+    out.mkdir()
+    report = tmp_path / "report.json"
+    code = tool.main(
+        [
+            "--bundle",
+            str(bundle),
+            "--direction",
+            "fwd",
+            "--labels",
+            _write(tmp_path, "l.txt", [label]),
+            "--out-dir",
+            str(out),
+            "--report",
+            str(report),
+        ]
+    )
+    assert code in (0, None)
+    dropped = dict(json.loads(report.read_text())["dropped"])
+    assert dropped.get(label) == "shipped already"
+    assert not list(out.glob("*.kdp.json"))
