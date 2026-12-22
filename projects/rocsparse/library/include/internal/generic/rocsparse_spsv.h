@@ -1,6 +1,6 @@
 /*! \file */
 /* ************************************************************************
- * Copyright (C) 2023-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the Software), to deal
@@ -46,7 +46,8 @@ extern "C" {
 *    op(A) = \left\{
 *    \begin{array}{ll}
 *        A,   & \text{if trans == rocsparse_operation_none} \\
-*        A^T, & \text{if trans == rocsparse_operation_transpose}
+*        A^T, & \text{if trans == rocsparse_operation_transpose} \\
+*        A^H, & \text{if trans == rocsparse_operation_conjugate_transpose}
 *    \end{array}
 *    \right.
 *  \f]
@@ -72,6 +73,12 @@ extern "C" {
 *  </table>
 *
 *  An algorithm for another format than the one of the matrix returns \ref rocsparse_status_invalid_value.
+*  The algorithms other than \ref rocsparse_spsv_alg_default are declared only if rocSPARSE is built with the
+*  \p BUILD_WITH_SPTRSV_CSC CMake option (ON by default).
+*
+*  The buffer size and the analysis depend on the algorithm. For a given matrix, the same \p alg must be passed to
+*  the three stages, and the buffer must have the size returned by the \ref rocsparse_spsv_stage_buffer_size stage
+*  with this algorithm.
 *
 *  \p rocsparse_spsv supports \ref rocsparse_indextype_i32 and \ref rocsparse_indextype_i64 index types for
 *  storing the row pointer and column indices arrays of the sparse matrices. \p rocsparse_spsv supports the following
@@ -93,9 +100,6 @@ extern "C" {
 *  Only the \ref rocsparse_spsv_stage_buffer_size stage and the \ref rocsparse_spsv_stage_compute stage are non-blocking
 *  and executed asynchronously with respect to the host. They can return before the actual computation has finished.
 *  The \ref rocsparse_spsv_stage_preprocess stage is blocking with respect to the host.
-*
-*  \note
-*  Currently, only \p trans == \ref rocsparse_operation_none and \p trans == \ref rocsparse_operation_transpose is supported.
 *
 *  \note
 *  \ref rocsparse_format_ell only supports \p trans == \ref rocsparse_operation_none. Transposing an ELL matrix does not
@@ -139,9 +143,12 @@ extern "C" {
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval      rocsparse_status_invalid_pointer \p alpha, \p mat, \p x, \p y, or
-*               \p buffer_size pointer is invalid.
-*  \retval      rocsparse_status_not_implemented \p trans, \p compute_type, \p stage, or \p alg is
-*               currently not supported.
+*               \p buffer_size pointer is invalid, or the \ref rocsparse_spsv_stage_compute stage is
+*               called without a \ref rocsparse_spsv_stage_preprocess stage with the same \p alg.
+*  \retval      rocsparse_status_invalid_value \p trans, \p alg, or \p stage is invalid, or \p alg
+*               does not apply to the format of \p mat.
+*  \retval      rocsparse_status_not_implemented \p trans or \p compute_type is currently not
+*               supported.
 *
 *  \par Example
 *  \snippet example_rocsparse_spsv.cpp doc example

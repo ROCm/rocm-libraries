@@ -294,10 +294,8 @@ Function name                                        yes no
 :cpp:func:`rocsparse_spvv()`                         x
 :cpp:func:`rocsparse_sparse_to_dense()`              x
 :cpp:func:`rocsparse_dense_to_sparse()`              x
-:cpp:func:`rocsparse_spsv()`                             x
 :cpp:func:`rocsparse_spsm()`                             x
 :cpp:func:`rocsparse_sptrsv_buffer_size()`           x
-:cpp:func:`rocsparse_sptrsv()`                           x
 :cpp:func:`rocsparse_sptrsm_buffer_size()`           x
 :cpp:func:`rocsparse_sptrsm()`                           x
 :cpp:func:`rocsparse_spic0_buffer_size()`            x
@@ -356,6 +354,32 @@ a given algorithm is deterministic.
 +-----------------------------------------------+--------+--------+--------+--------+
 | rocsparse_spmv_alg_sell                       |   x    |        |  N/A   |  N/A   |
 +-----------------------------------------------+--------+--------+--------+--------+
+
+The reproducibility of :cpp:func:`rocsparse_spsv()` and :cpp:func:`rocsparse_sptrsv()` depends on the
+algorithm and on the operation applied to A. The algorithms other than the default one exist only if
+rocSPARSE is built with ``ROCSPARSE_WITH_SPTRSV_CSC``. See the chart below to determine whether
+a given algorithm is deterministic.
+
++-----------------------------------------------------------------------------------+
+|                    Bit-wise reproducibility of SpSV/SpTRSV                        |
++-----------------------------------------------+-----------------+-----------------+
+|                                               | A non-transpose | A transpose or  |
+|            Algorithm                          |                 | conj. transpose |
+|                                               +--------+--------+--------+--------+
+|                                               |  Yes   |  No    |  Yes   |  No    |
++===============================================+========+========+========+========+
+| rocsparse_spsv_alg_default                    |   x    |        |   x    |        |
++-----------------------------------------------+--------+--------+--------+--------+
+| rocsparse_spsv_alg_csr_alg1                   |   x    |        |   x    |        |
++-----------------------------------------------+--------+--------+--------+--------+
+| rocsparse_spsv_alg_csr_alg2                   |   x    |        |        |   x    |
++-----------------------------------------------+--------+--------+--------+--------+
+| rocsparse_spsv_alg_csc_alg1                   |   x    |        |   x    |        |
++-----------------------------------------------+--------+--------+--------+--------+
+| rocsparse_spsv_alg_csc_alg2                   |        |   x    |   x    |        |
++-----------------------------------------------+--------+--------+--------+--------+
+
+The same holds for the corresponding ``rocsparse_sptrsv_alg`` values.
 
 The reproducibility of :cpp:func:`rocsparse_spmm()` is more complicated because this generic routine
 supports multiple sparse matrix formats and algorithms. See the chart below to determine whether

@@ -63,7 +63,8 @@ extern "C" {
 *
 *  \retval rocsparse_status_success the operation completed successfully.
 *  \retval rocsparse_status_invalid_handle the library context was not initialized.
-*  \retval rocsparse_status_invalid_value the \p sptrsv_stage value is invalid.
+*  \retval rocsparse_status_invalid_value the \p sptrsv_stage value is invalid, or the algorithm set with
+*          \ref rocsparse_sptrsv_input_alg does not apply to the format of the matrix.
 *  \retval rocsparse_status_invalid_pointer \p sptrsv_descr, \p spmat_descr, \p x, \p y, or \p buffer_size_in_bytes pointer is invalid.
 */
 ROCSPARSE_EXPORT
@@ -112,6 +113,8 @@ rocsparse_status rocsparse_sptrsv_buffer_size(rocsparse_handle            handle
 *  </table>
 *
 *  An algorithm for another format than the one of the matrix returns \ref rocsparse_status_invalid_value.
+*  The algorithms other than \ref rocsparse_sptrsv_alg_default are declared only if rocSPARSE is built with the
+*  \p BUILD_WITH_SPTRSV_CSC CMake option (ON by default).
 *
 *  \p rocsparse_sptrsv supports the following
 *  data types for \f$op(A)\f$, \f$x\f$, \f$y\f$, and scalar \f$\alpha\f$:
@@ -135,7 +138,6 @@ rocsparse_status rocsparse_sptrsv_buffer_size(rocsparse_handle            handle
 *  The \ref rocsparse_sptrsv_stage_analysis stage is blocking with respect to the host.
 *
 *  \note
-*  Currently, only \p trans == \ref rocsparse_operation_none and \p trans == \ref rocsparse_operation_transpose are supported.
 *  Only the \ref rocsparse_sptrsv_stage_compute stage
 *  supports execution in a hipGraph context. The \ref rocsparse_sptrsv_stage_analysis stage does not support hipGraph.
 *
@@ -168,7 +170,10 @@ rocsparse_status rocsparse_sptrsv_buffer_size(rocsparse_handle            handle
 *  \retval      rocsparse_status_success the operation completed successfully.
 *  \retval      rocsparse_status_invalid_handle the library context was not initialized.
 *  \retval      rocsparse_status_invalid_pointer \p sptrsv_descr, \p A, \p x, or \p y is invalid, or \p buffer is null and \p buffer_size_in_bytes is non-zero, or \p buffer is not null and \p buffer_size_in_bytes is zero.
-*  \retval      rocsparse_status_invalid_value \p sptrsv_stage is invalid.
+*  \retval      rocsparse_status_invalid_size \p buffer_size_in_bytes is smaller than the size returned by
+*               \ref rocsparse_sptrsv_buffer_size for an algorithm 2 that does not build the transposed structure.
+*  \retval      rocsparse_status_invalid_value \p sptrsv_stage is invalid, or the algorithm set with
+*               \ref rocsparse_sptrsv_input_alg does not apply to the format of \p A.
 *
 *  \par Example
 *  \snippet example_rocsparse_sptrsv.cpp doc example
