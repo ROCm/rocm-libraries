@@ -532,7 +532,13 @@ class UnifiedAttention2DTiledSpec:
     #   ``m_old - m_new`` with ``m_new`` the running max, so it is ``<= 0`` or
     #   ``-inf``. ``exp2_fast`` equals ``exp2`` bit for bit down to -126 and flushes
     #   the results below 2^-126 to zero; the running sum ``l`` is at least 1 once a
-    #   key is seen, so the flush cannot move it. Covers the narrow and the wide
+    #   key is seen, so the flush cannot move it. It drops only terms ``p * V``
+    #   with ``p < 2^-126``: below 2^-110 for fp16 V, and for bf16 V ``O`` moves by
+    #   at most ``(keys seen) * 2^-126 * max|V|`` (below 2^-42 for ``|V| <= 2^64``
+    #   and 2^20 keys). That bound is a precondition of the bf16 bodies: with
+    #   ``|V|`` near 2^127 and a key more than 126 log2 units below the row max,
+    #   the guarded form keeps an O(1) term the knob drops (at the P sites and at
+    #   the alpha site alike). Covers the narrow and the wide
     #   (including transposed) score layouts. The softcap helper's own
     #   exponential pair is outside this knob, and so is the 4-wave GQA builder
     #   (which names its kernels from this spec and chooses its exponential on its

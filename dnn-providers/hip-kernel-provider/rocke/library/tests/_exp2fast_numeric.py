@@ -15,20 +15,26 @@ import ctypes
 import dataclasses
 
 import kernels.common.attention_unified as au
+import ml_dtypes
 import numpy as np
 from rocke.numeric.compare import assert_within_tolerance
 
 from ._attention_paged_cases import case_reference, make_inputs, run_case
 from ._attention_tolerance import attention_tolerance
+from ._exp2fast_ulp import ulp_distance
 
 # The smallest normal f32: exp2_fast flushes every result below it to zero.
 MIN_NORMAL = np.float32(2.0**-126)
 # The positive-argument margin: how far above zero an exponent argument can be.
 POSITIVE_MARGIN = 8.0
 
-# Spacing of the output dtypes just above a power of two: one ULP at the value's
-# own size, the loosest bound the stress floor needs.
-EPSILON = {"fp16": 2.0**-10, "bf16": 2.0**-7}
+# ``exp2_fast`` drops the terms ``p * V`` with ``p < 2^-126``, so knob-on O differs
+# from knob-off by at most ``keys * 2^-126 * max|V|`` (plus the rounding of the
+# output). The bf16 bodies rely on that being negligible: it is below 2^-42 for
+# ``|V| <= 2^64``. At ``|V| = 2^127`` and a key 127 log2 units below the row max
+# the dropped term is O(1) (the guarded form keeps it); the bound still holds.
+V_BOUND = 2.0**64
+V_AT_BF16_MAX = 2.0**127
 
 
 def contract_inputs() -> np.ndarray:
@@ -189,11 +195,71 @@ def check_within_ulp_floor(monkeypatch, scenario, query_scale, arch):
     for label, out in (("off", off), ("on", on)):
         assert np.isfinite(out).all(), f"{label}: non-finite O"
         assert_within_tolerance(out, ref, tolerance, context=f"O knob {label}")
-    # One ULP of the output dtype at the value's own size, with 2^-24 as the
-    # absolute floor for outputs that round to about zero.
-    size = np.maximum(np.abs(on), np.abs(off))
-    floor = EPSILON[scenario.dtype] * size + 2.0**-24
-    assert (np.abs(on - off) <= floor).all(), (
-        f"{scenario.name}: knob on differs from off beyond one ULP, max "
-        f"{float(np.abs(on - off).max()):.3e}"
+    # The neighbouring representable value of the output dtype at most, whatever
+    # the size (signed zeros are one value).
+    distance = ulp_distance(on, off, scenario.dtype)
+    assert (distance <= 1).all(), (
+        f"{scenario.name}: knob on differs from off by {int(distance.max())} "
+        f"{scenario.dtype} ULPs, max abs {float(np.abs(on - off).max()):.3e}"
     )
+
+
+def _bf16(values):
+    return np.asarray(values, np.float32).astype(ml_dtypes.bfloat16).astype(np.float32)
+
+
+def large_v_inputs(scenario, v_big, site):
+    """A softmax row whose first key has ``V = v_big`` at logit 0 and whose other
+    keys have ``V = 0``, with one key 127 log2 units above it: ``site="alpha"``
+    puts that key in the last KV tile (the running max moves there, so the
+    accumulator is rescaled by ``alpha = 2^-127``), ``site="p"`` in the first tile
+    next to the large-V key (its probability is ``2^-127``)."""
+    inputs = make_inputs(scenario)
+    _, kv_len = scenario.seq_lens[0]
+    d, block = scenario.head_size, scenario.block_size
+    # The logit gap of 88 (natural log) is 127 log2 units: the query's first
+    # component is 1, so a key's logit is its first component over sqrt(d).
+    gap = float(_bf16(88.0 * d**0.5))
+    key_pages = np.zeros_like(inputs.key_pages)
+    value_pages = np.zeros_like(inputs.value_pages)
+    pages = inputs.pages_of(scenario, 0)
+
+    def put(key, logit_numerator, value):
+        page = pages[key // block]
+        key_pages[page, key % block, :, 0] = logit_numerator
+        value_pages[page, key % block] = value
+
+    for key in range(kv_len):
+        put(key, -gap, 0.0)
+    put(0, 0.0, v_big)
+    put(kv_len - 1 if site == "alpha" else 1, gap, 0.0)
+    query = np.zeros_like(inputs.query)
+    query[..., 0] = 1.0
+    return dataclasses.replace(
+        inputs,
+        query=_bf16(query),
+        key_pages=_bf16(key_pages),
+        value_pages=_bf16(value_pages),
+    )
+
+
+def check_large_v_within_bound(monkeypatch, scenario, v_big, site, arch):
+    """Knob on differs from knob off by at most the dropped mass
+    ``keys * 2^-126 * v_big`` (plus one bf16 ULP of rounding), and by less than
+    2^-42 inside the precondition ``|V| <= 2^64``."""
+    inputs = large_v_inputs(scenario, v_big, site)
+    off = launch_arm(monkeypatch, scenario, inputs, False, arch)
+    on = launch_arm(monkeypatch, scenario, inputs, True, arch)
+    assert np.isfinite(off).all() and np.isfinite(on).all()
+    kv_len = scenario.seq_lens[0][1]
+    # The guarded arm keeps the large-V key's term.
+    assert float(np.abs(off).max()) > 0.0, "the guarded arm lost the large-V term"
+    difference = np.abs(on - off)
+    slack = 2.0**-7 * np.maximum(np.abs(on), np.abs(off))
+    mass_bound = kv_len * 2.0**-126 * v_big
+    assert (difference <= mass_bound + slack).all(), (
+        f"{scenario.name}/{site}: knob on differs from off by "
+        f"{float(difference.max()):.3e}, over the dropped-mass bound {mass_bound:.3e}"
+    )
+    if v_big <= V_BOUND:
+        assert float(difference.max()) < 2.0**-42

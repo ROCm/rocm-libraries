@@ -1235,6 +1235,15 @@ static const gfx942_2d_fast_body_t k_gfx942_2d_exp2_fast_bodies[] = {
 };
 #undef G942_ANY
 
+/* Python: _exp2_fast_excluded(problem). A feature no exp2_fast cohort of any arch
+ * was measured with: softcap, ALiBi, QQ bias or additive bias, FP8 K/V storage, an
+ * LSE output, a non-default mask and 64-bit KV addressing. */
+static bool exp2_fast_excluded(const rocke_unified_attention_problem_t* p)
+{
+    return p->softcap > 0 || has_score_bias(p) || p->use_fp8 || p->emit_lse || p->causal_top_left
+           || p->right_bound != 0 || enable_i64_kv_addr(p);
+}
+
 /* Python: _enable_gfx942_2d_exp2_fast(problem). Off for a waves-per-EU pin other
  * than the measured value and for an explicit hipcc backend pin (every measured
  * shape ran the LLVM backend; gfx942 never auto-selects hipcc). */
@@ -1246,10 +1255,7 @@ static bool enable_gfx942_2d_exp2_fast(const rocke_unified_attention_problem_t* 
     int wpe = 0;
     size_t i;
 
-    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8
-       || rocke_unified_attn_kv_storage_dtype(p) != NULL || p->emit_lse || p->causal_top_left
-       || p->right_bound != 0 || enable_i64_kv_addr(p)
-       || rocke_unified_attn_gfx942_4warp_fast(p, arch)
+    if(exp2_fast_excluded(p) || rocke_unified_attn_gfx942_4warp_fast(p, arch)
        || !rocke_unified_attn_select_2d_waves_per_eu(p, arch, &wpe)
        || wpe != G942_EXP2_FAST_WAVES_PER_EU
        || (p->compile_backend != NULL && strcmp(p->compile_backend, "hipcc") == 0))
@@ -1371,8 +1377,14 @@ bool rocke_unified_attn_enable_2d_boundary_tile_mask(const rocke_unified_attenti
 
 /* Python: _enable_2d_exp2_fast(problem, arch). gfx942 decides through
  * enable_gfx942_2d_exp2_fast; the rest of this comment is the gfx950 rule.
- * gfx950 tiled 2D takes P and alpha through the single-instruction exp2_fast,
- * and only for the kernel bodies an on-silicon A/B put ahead as a whole cohort.
+ * Both arches take P and alpha through the single-instruction exp2_fast, which
+ * flushes results below 2^-126. That cannot move the running sum or an fp16
+ * output; for bf16 V, O moves by at most (keys seen) * 2^-126 * max|V| (below
+ * 2^-42 for |V| <= 2^64 and 2^20 keys), a precondition of the bf16 bodies: with
+ * |V| near 2^127 and a key more than 126 log2 units below the row max the
+ * guarded exponential keeps an O(1) term the knob drops.
+ * gfx950 tiled 2D is on only for the kernel bodies an on-silicon A/B put ahead
+ * as a whole cohort.
  * A body is a resolved spec family, never a sequence length. 64-bit KV
  * addressing is off everywhere (no measured body used it), and a case that names
  * a group size is measured at that group only:
@@ -1402,8 +1414,7 @@ bool rocke_unified_attn_enable_2d_exp2_fast(const rocke_unified_attention_proble
     {
         return false;
     }
-    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8 || p->emit_lse || p->causal_top_left
-       || p->right_bound != 0 || enable_i64_kv_addr(p))
+    if(exp2_fast_excluded(p))
     {
         return false;
     }

@@ -30,8 +30,11 @@ table from measurements; its docstring has the steps and the decision rule.
   per-shape median ratios lies above 1.0 and no shape in it has a 95% interval wholly
   below 1.0. Fewer than 4 shapes is "not decided". A spill (scratch or VGPR spill
   count growth in the knob-on code object) disqualifies a body; none did at LLVM 22.
-  SGPR spill lanes are not counted: an SGPR spilled to a VGPR lane costs no scratch
-  and no VGPR (five adopted bodies gain some at LLVM 24, see the re-timing below).
+  SGPR spill lanes are not counted: an SGPR spilled to a VGPR lane costs no scratch,
+  and the lane register is counted in the VGPR total, which the A/B times include
+  (five adopted bodies gain some at LLVM 24, see the re-timing below). The spill rule
+  is judged at the sweep's compilers only (LLVM 22, and LLVM 24 in the re-timing);
+  LLVM 20 was not timed, see the resources section.
 - Group sizes (query heads per KV head): a body is on at every group size only if it was
   measured at three or more of them, including the smallest and the largest, and won at
   every one. Otherwise it is on at the measured group sizes only.
@@ -89,9 +92,13 @@ attempt.
 - KV-loop ISA per iteration: the guard instructions (`v_ldexp_f32`, the `v_cmp_gt_f32`
   range check, part of the `v_cndmask_b32` selects and the `v_add_f32` bias) are gone,
   and `v_exp_f32` and MFMA counts are unchanged.
-- The fp16 D128 block size 64 K/V ring body spills scratch with the knob on on LLVM 20
-  only (the LLVM 20 allowance in `pending_lanes.py` was raised to match); it has no
-  scratch with the knob on or off at LLVM 24.
+- The fp16 D128 block size 64 K/V ring body, on at every group size, spills scratch with
+  the knob on on LLVM 20 only: 64 bytes against 44 with the knob off (the LLVM 20
+  allowance in `pending_lanes.py` was raised to match). The body is adopted
+  nonetheless: the spill rule is judged at the compilers the sweep ran with, and LLVM 20
+  was never timed, so a ROCm 7.1 (LLVM 20) JIT gets the larger-scratch kernel for this
+  body at an unmeasured cost. At LLVM 24 it has no scratch with the knob on or off
+  (`.vgpr_count` 248 to 253, `.private_segment_fixed_size` 0 to 0).
 
 ## Re-timing on the compiler pinned in CI (LLVM 24)
 
@@ -114,7 +121,9 @@ was first decided on.
   with the knob on or off, and LDS unchanged. SGPR spill lanes grow on five adopted
   bodies (bf16 D128 block 16 and block 64 register-P 2-wave, fp16 D128 block 16 2-wave
   and K/V ring, fp16 D256 block 16 1-wave), all of which are ahead on silicon; the
-  rule counts memory spills only for that reason. The bf16 D64 block size 64 1-wave
+  rule counts memory spills only: the lane register is counted in the VGPR total
+  (for example `v_writelane_b32 v150` on the bf16 D128 block 16 2-wave register-P
+  body, `.vgpr_count` 151), which the A/B times include. The bf16 D64 block size 64 1-wave
   decode body goes from 164 to 258 VGPRs; its LDS use already limits it to one wave
   per SIMD in either arm, and it is still the largest win.
 - Wildcard group sizes: the four bodies that are on at every group size were also

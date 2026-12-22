@@ -6,7 +6,9 @@
 ``attention_tiled_parity_configs.py`` and proves the engine against the C emitter
 row by row. A row that sits at another index in the copy proves the engine against a
 different config than the one the C emitter builds; nothing else compares the two
-tables, so this test does. Host only.
+tables, so this test does. Host only. In the installed test tree the bindings table is
+not installed, so there it skips through the ``SOURCE_TREE`` lane (``run_all.py``
+runs it); in a source checkout a missing emitter or bindings file fails.
 """
 
 from __future__ import annotations
@@ -38,11 +40,13 @@ def _load(path: Path, name: str):
 
 
 def test_bindings_rows_are_the_emitter_rows_in_order():
-    if not (_EMITTER.is_file() and _BINDINGS.is_file()):
+    if not (_ROCKE / "platform" / "python").is_dir():
         skip_until(
             SOURCE_TREE,
-            reason="the parity emitters and the bindings tree are not installed",
+            reason="the bindings table is not installed; this is an installed tree",
         )
+    assert _EMITTER.is_file(), _EMITTER
+    assert _BINDINGS.is_file(), _BINDINGS
     emitter = _load(_EMITTER, "_gfx942_tiled_2d_parity_emitter")
     bindings = _load(_BINDINGS, "_gfx942_tiled_2d_parity_bindings")
     rows = bindings.GFX942_ATTENTION_TILED_2D
@@ -81,8 +85,12 @@ _PRODUCTION_ROWS = {
 
 @pytest.mark.parametrize("index", sorted(_PRODUCTION_ROWS))
 def test_production_rows_are_the_factory_specs(index, monkeypatch):
-    if not _EMITTER.is_file():
-        skip_until(SOURCE_TREE, reason="the parity emitters are not installed")
+    if not (_ROCKE / "platform" / "python").is_dir():
+        skip_until(
+            SOURCE_TREE,
+            reason="the parity emitters are not installed; this is an installed tree",
+        )
+    assert _EMITTER.is_file(), _EMITTER
     emitter = _load(_EMITTER, "_gfx942_tiled_2d_parity_emitter_production")
     monkeypatch.setattr(au, "_RESOLVED_ATTENTION_ARCH", "gfx942")
     problem = _PRODUCTION_ROWS[index]

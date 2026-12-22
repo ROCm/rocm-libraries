@@ -26,7 +26,10 @@ from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
 from rocke.tests.gpu import current_device_arch_in
 
 from ._exp2fast_numeric import (
+    V_AT_BF16_MAX,
+    V_BOUND,
     check_exp2_fast_contract,
+    check_large_v_within_bound,
     check_on_equals_off,
     check_within_ulp_floor,
 )
@@ -38,7 +41,7 @@ _ARCH = "gfx942"
 
 @pytest.fixture(autouse=True)
 def _gfx942():
-    current_device_arch_in((_ARCH,), "the gfx942 tiled 2D exp2_fast knob")
+    current_device_arch_in(("gfx942",), "the gfx942 tiled 2D exp2_fast knob")
 
 
 # ---------------------------------------------------------------------------
@@ -256,5 +259,30 @@ def _stress_cases():
 @pytest.mark.parametrize(
     "scenario, query_scale", _stress_cases(), ids=lambda v: getattr(v, "name", None)
 )
-def test_knob_on_stress_within_ulp_floor(monkeypatch, scenario, query_scale):
+def test_knob_on_stress_within_one_ulp(monkeypatch, scenario, query_scale):
     check_within_ulp_floor(monkeypatch, scenario, query_scale, _ARCH)
+
+
+# ---------------------------------------------------------------------------
+# bf16 V of large magnitude: what the flush drops, and the bound it keeps
+# ---------------------------------------------------------------------------
+
+
+def _large_v_scenarios():
+    return [
+        # head size 64 flash body (block size 32)
+        _scenario("d64-flash", hq=64, d=64, bs=32, seq_lens=[(512, 512)]),
+        # head size 128 GQA body
+        _scenario("d128-gqa", seq_lens=[(512, 512)]),
+        # register-resident P, one-token decode at block size 64
+        _scenario("d64-decode", hq=64, d=64, bs=64, seq_lens=[(1, 256)]),
+    ]
+
+
+@pytest.mark.parametrize("v_big", [V_BOUND, V_AT_BF16_MAX], ids=["2^64", "2^127"])
+@pytest.mark.parametrize("site", ["alpha", "p"])
+@pytest.mark.parametrize("scenario", _large_v_scenarios(), ids=lambda s: s.name)
+def test_knob_on_large_bf16_v_stays_within_the_dropped_mass_bound(
+    monkeypatch, scenario, site, v_big
+):
+    check_large_v_within_bound(monkeypatch, scenario, v_big, site, _ARCH)

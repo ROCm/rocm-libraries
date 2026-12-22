@@ -26,14 +26,23 @@ The decision for a body is:
 * knob-on output is bitwise equal to knob-off on the ordinary inputs;
 * A and A' agree within 1 percent;
 * no scratch or VGPR spill growth in the knob-on code object of any shape of the body
-  (``isa --all`` output; the compiler is the one the sweep ran with). SGPR spill
-  lanes are not counted: an SGPR spilled to a VGPR lane costs no scratch memory;
+  (``isa --all`` output, which ``analyze`` requires for every timed shape). SGPR
+  spill lanes are not counted: an SGPR spilled to a VGPR lane costs no scratch
+  memory, and the lane register is counted in the VGPR total the A/B times already
+  include. The rule is judged at the compiler the sweep ran with, the CI-pinned
+  one, and at no other: a compiler older than the sweep's may spill more or less
+  and was not timed;
 * the bootstrap 95 percent interval of the median of per-shape median ratios lies
   above 1.0, and no shape has an interval wholly below 1.0.
 
 A flipped body is on at every group size if it was measured at three or more group
 sizes and every one of them is ahead (``None`` in the table), otherwise only at the
 group sizes it was measured at.
+
+``export`` records the compiler and reuses a cached code object only when it was built
+by the same compiler from the same emitted IR; ``run`` refuses code objects exported
+by another compiler, and ``analyze`` refuses attempts that mix compilers. The
+statistics are the ones of ``benchmarks/common/attention_ab_stats.py``.
 
 The table was decided over three shape lists. ``base`` is the candidate list thinned
 to at most eight shapes per body, ``extra`` adds shapes for the thinly covered
@@ -80,6 +89,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -98,6 +108,40 @@ BENCH = LIBRARY / "benchmarks" / "gfx942" / "attention"
 KNOB = "use_exp2_fast"
 NUM_CUS_EXPECTED = 304
 ROCM_PATH = Path(os.environ.get("ROCM_PATH", "/opt/rocm"))
+# Bootstrap resamples: per shape (its paired rounds) and per body (its shapes).
+SHAPE_BOOT = 2000
+BODY_BOOT = 10000
+
+
+def _load_stats():
+    """The A/B statistics of this tree (``benchmarks/common/attention_ab_stats.py``),
+    loaded by path: the dense A/B driver reads the same module, so the two share one
+    home for the medians, percentiles, paired ratios and the compiler check."""
+    name = "attention_ab_stats"
+    mod = sys.modules.get(name)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(
+            name, LIBRARY / "benchmarks" / "common" / "attention_ab_stats.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+STATS = _load_stats()
+
+
+def compiler_record():
+    """The loaded compiler as a plain dict (``rocke.runtime.comgr.CompilerInfo``): the
+    identity ``attention_ab_stats.compiler_key`` compares. Raises where no COMGR is
+    loaded, since an export or a run without it could not be tied to its binaries."""
+    from rocke.runtime.comgr import loaded_compiler_info
+
+    info = loaded_compiler_info()
+    if info is None:
+        raise SystemExit("no COMGR is loaded: the compiler identity cannot be recorded")
+    return dataclasses.asdict(info)
 
 
 # ---------------------------------------------------------------------------
@@ -487,12 +531,24 @@ def spec_key(spec, backend):
     return hashlib.sha256((repr(spec) + "|" + backend).encode()).hexdigest()[:16]
 
 
-def compile_spec(au, problem, spec, backend):
+def build_kernel(spec, backend):
     from kernels import build_unified_attention_2d_tiled
-    from rocke.helpers.compile import compile_kernel
 
     assert backend == "llvm", backend
-    kernel = build_unified_attention_2d_tiled(spec, arch=ARCH)
+    return build_unified_attention_2d_tiled(spec, arch=ARCH)
+
+
+def ir_sha256(kernel):
+    """Digest of the kernel's emitted IR: what the builders of this tree produce for
+    the spec, before any compiler sees it."""
+    from rocke.core.ir_print import print_ir
+
+    return hashlib.sha256(print_ir(kernel).encode()).hexdigest()
+
+
+def compile_kernel_object(kernel):
+    from rocke.helpers.compile import compile_kernel
+
     art = compile_kernel(kernel, arch=ARCH, capture_ir_text=False)
     return art.hsaco, art.kernel_name
 
@@ -507,7 +563,7 @@ def _import_au():
 # export
 # ---------------------------------------------------------------------------
 def _export_one(args):
-    outdir, key, sh, num_cus, which = args
+    outdir, key, sh, num_cus, which, compiler = args
     au = _import_au()
     # A forkserver or spawn worker does not inherit the parent's arch pin.
     au._RESOLVED_ATTENTION_ARCH = ARCH
@@ -517,15 +573,26 @@ def _export_one(args):
     spec = base if which == "A" else knob
     path = Path(outdir) / f"{key}.hsaco"
     meta = Path(outdir) / f"{key}.json"
+    kernel = build_kernel(spec, backend)
+    ir_digest = ir_sha256(kernel)
+    # The key names the spec and the backend only. A cached code object is reused
+    # only when it was built by this compiler from this tree's IR for the spec.
     if path.exists() and meta.exists():
-        return key, json.loads(meta.read_text()), "cached"
+        cached = json.loads(meta.read_text())
+        if (
+            STATS.compiler_key(cached.get("compiler")) == STATS.compiler_key(compiler)
+            and cached.get("ir_sha256") == ir_digest
+        ):
+            return key, cached, "cached"
     t0 = time.time()
-    hsaco, kname = compile_spec(au, problem, spec, backend)
+    hsaco, kname = compile_kernel_object(kernel)
     path.write_bytes(hsaco)
     info = {
         "kernel_name": kname,
         "backend": backend,
         "sha256": hashlib.sha256(hsaco).hexdigest(),
+        "ir_sha256": ir_digest,
+        "compiler": compiler,
         "secs": time.time() - t0,
     }
     meta.write_text(json.dumps(info))
@@ -538,6 +605,7 @@ def cmd_export(a):
     au = _import_au()
     shapes = json.loads(Path(a.shapes).read_text())
     au._RESOLVED_ATTENTION_ARCH = ARCH
+    compiler = compiler_record()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     jobs = {}
@@ -554,8 +622,8 @@ def cmd_export(a):
         assert backend == "llvm" and not au._gfx942_4warp_fast(problem, ARCH), sh["id"]
         ka, kb = spec_key(base, backend), spec_key(knob, backend)
         index[sh["id"]] = {"A": ka, "B": kb, "backend": backend}
-        jobs.setdefault(ka, (str(out), ka, sh, a.num_cus, "A"))
-        jobs.setdefault(kb, (str(out), kb, sh, a.num_cus, "B"))
+        jobs.setdefault(ka, (str(out), ka, sh, a.num_cus, "A", compiler))
+        jobs.setdefault(kb, (str(out), kb, sh, a.num_cus, "B", compiler))
     print(
         f"{len(shapes)} shapes, {len(index)} route to 2d, {len(dropped)} dropped, "
         f"{len(jobs)} unique code objects",
@@ -570,14 +638,6 @@ def cmd_export(a):
                 f"{meta.get('secs', 0):.1f}s",
                 flush=True,
             )
-    ci = None
-    try:
-        from rocke.runtime.comgr import loaded_compiler_info
-
-        c = loaded_compiler_info()
-        ci = c.describe() if c else None
-    except Exception as e:  # noqa: BLE001
-        ci = f"unavailable: {e}"
     # Per-arm names must differ (a cache alias would make the A/B vacuous).
     for sid, ent in index.items():
         assert info[ent["A"]]["kernel_name"] != info[ent["B"]]["kernel_name"], sid
@@ -592,13 +652,13 @@ def cmd_export(a):
                 "index": index,
                 "dropped": dropped,
                 "objects": info,
-                "compiler": ci,
+                "compiler": compiler,
                 "num_cus": a.num_cus,
             },
             indent=1,
         )
     )
-    print("compiler:", ci)
+    print("compiler:", compiler)
 
 
 # ---------------------------------------------------------------------------
@@ -854,7 +914,6 @@ def cmd_run(a):
     import numpy as np
     from rocke.numeric import storage
     from rocke.runtime import KernelLauncher, LaunchConfig
-    from rocke.runtime.comgr import loaded_compiler_info
     from rocke.runtime.device_array import DeviceArray
     from rocke.runtime.hip_module import (
         get_device_arch,
@@ -871,13 +930,17 @@ def cmd_run(a):
     shapes = {s["id"]: s for s in json.loads(Path(a.shapes).read_text())}
     num_cus = get_device_num_cus()
     assert num_cus == idx["num_cus"] == NUM_CUS_EXPECTED, (num_cus, idx["num_cus"])
-    ci = loaded_compiler_info()
+    ci = compiler_record()
+    # A run that times code objects another compiler built would read as a code change.
+    STATS.check_same_compiler(
+        {"export": {"compiler": idx.get("compiler")}, "run": {"compiler": ci}}, "export"
+    )
     rec = {
         "attempt": a.attempt,
         "device": get_device_name(),
         "gcn_arch": get_device_arch(),
         "num_cus": num_cus,
-        "compiler": ci.describe() if ci else None,
+        "compiler": ci,
         "export_compiler": idx.get("compiler"),
         "start": time.strftime("%Y-%m-%d %H:%M:%S"),
         "shapes": {},
@@ -1046,73 +1109,46 @@ def cmd_run(a):
 # ---------------------------------------------------------------------------
 # analyze
 # ---------------------------------------------------------------------------
-def _binom_ci_ranks(n, conf=0.95):
-    """1-indexed order statistics (lo, hi) of a distribution-free CI of the median."""
-    tail = (1 - conf) / 2
-    cdf = 0.0
-    lo = 0
-    for k in range(0, n + 1):
-        cdf += math.comb(n, k) * 0.5**n
-        if cdf > tail:
-            lo = k  # P(X <= lo-1) <= tail  -> lo-th order statistic (1-indexed = k)
-            break
-    return max(lo, 1), n + 1 - max(lo, 1)
-
-
-def _median(x):
-    s = sorted(x)
-    n = len(s)
-    return s[n // 2] if n % 2 else 0.5 * (s[n // 2 - 1] + s[n // 2])
-
-
-def median_ci(vals):
-    s = sorted(vals)
-    n = len(s)
-    lo, hi = _binom_ci_ranks(n)
-    return _median(s), s[lo - 1], s[hi - 1]
-
-
-def boot_ci(vals, n_boot=10000, seed=0):
-    rnd = random.Random(seed)
-    n = len(vals)
-    meds = sorted(
-        _median([vals[rnd.randrange(n)] for _ in range(n)]) for _ in range(n_boot)
+def boot_ci(vals, n_boot=BODY_BOOT, seed=0):
+    """``(median, lo, hi)``: the median of ``vals`` and the 95 percent bootstrap
+    interval of that median."""
+    pool = STATS.bootstrap_medians(vals, n_boot, random.Random(seed))
+    return (
+        STATS.median(vals),
+        STATS.percentile(pool, STATS.CI_LOW),
+        STATS.percentile(pool, STATS.CI_HIGH),
     )
-    return _median(vals), meds[int(0.025 * n_boot)], meds[int(0.975 * n_boot) - 1]
 
 
-def t_ci(vals):
-    n = len(vals)
-    m = sum(vals) / n
-    if n < 2:
-        return m, m, m
-    sd = math.sqrt(sum((x - m) ** 2 for x in vals) / (n - 1))
-    try:
-        from scipy.stats import t
-
-        q = float(t.ppf(0.975, n - 1))
-    except Exception:  # noqa: BLE001
-        q = 1.96
-    h = q * sd / math.sqrt(n)
-    return m, m - h, m + h
-
-
-def _paired(shape_rec):
-    """Per (round, half): ln(base) - ln(B) with base = geomean of the half's A and A';
-    and ctrl ln A - ln A'."""
-    by = {}
-    for rnd, half, arm, ms in shape_rec["samples"]:
-        by.setdefault((rnd, half), {})[arm] = ms
-    r, c = [], []
-    for k, v in sorted(by.items()):
-        r.append(0.5 * (math.log(v["A"]) + math.log(v["Ap"])) - math.log(v["B"]))
-        c.append(math.log(v["A"]) - math.log(v["Ap"]))
-    return r, c
+def paired(shape_rec):
+    """Per (round, half) of one shape's samples: ``base / B`` with base the geometric
+    mean of the half's A and A' times, and the control ``A / A'``. Both come from
+    ``attention_ab_stats.paired_ratios``; a ratio above 1 means knob on is faster."""
+    measurements = [
+        {"round": 2 * rnd + half, "arm": arm, "us": ms}
+        for rnd, half, arm, ms in shape_rec["samples"]
+    ]
+    a_over_b = STATS.paired_ratios(measurements, "A", "B")
+    ap_over_b = STATS.paired_ratios(measurements, "Ap", "B")
+    control = STATS.paired_ratios(measurements, "A", "Ap")
+    assert len(a_over_b) == len(ap_over_b) == len(control), "incomplete round"
+    return [math.sqrt(x * y) for x, y in zip(a_over_b, ap_over_b)], control
 
 
 def load_shapes(paths):
     """The shapes of several shape files by id."""
     return {s["id"]: s for path in paths for s in json.loads(Path(path).read_text())}
+
+
+def adopted_groups(ratios_by_group):
+    """The group sizes a flipped body is on at: ``None`` (every group size) when it was
+    measured at three or more group sizes and every one is ahead, else the group
+    sizes it was measured at and is ahead at. ``ratios_by_group`` maps a group size to
+    the median ratios (``> 1`` is ahead) of the body's shapes at it."""
+    ahead = {g: STATS.median(v) > 1.0 for g, v in ratios_by_group.items()}
+    if len(ahead) >= 3 and all(ahead.values()):
+        return None
+    return sorted(g for g, win in ahead.items() if win)
 
 
 def adopted_table(rows, fine, shape_by_id):
@@ -1133,47 +1169,225 @@ def adopted_table(rows, fine, shape_by_id):
             spec = off_spec(au, make_problem(au, sh, NUM_CUS_EXPECTED))
             key = key or au._gfx942_2d_spec_body(spec)
             assert key == au._gfx942_2d_spec_body(spec), (fine_key, r["id"])
-            ratios.setdefault(sh["hq"] // sh["hkv"], []).append(math.log(r["ratio"]))
-        ahead = {g: math.exp(_median(v)) > 1.0 for g, v in ratios.items()}
-        if len(ahead) >= 3 and all(ahead.values()):
-            groups = None
-        else:
-            groups = sorted(g for g, win in ahead.items() if win)
-        entries.append([list(key), groups])
+            ratios.setdefault(sh["hq"] // sh["hkv"], []).append(r["ratio"])
+        entries.append([list(key), adopted_groups(ratios)])
     return entries
 
 
 SPILL_FIELDS = ("vgpr_spill_count",)
 
 
-def spill_growth(isa_paths, shape_by_id):
-    """Bodies whose knob-on code object spills more than knob off, from ``isa`` files.
+def load_isa(paths):
+    """The ``isa`` records of several lists by shape id. A shape in two lists carries
+    one record: the two must agree."""
+    isa = {}
+    for path in paths:
+        for sid, row in json.loads(Path(path).read_text()).items():
+            if sid in isa and isa[sid] != row:
+                raise ValueError(f"the isa files disagree on shape {sid}")
+            isa[sid] = row
+    return isa
+
+
+def check_isa_coverage(isa, timed_ids):
+    """Raise unless ``isa`` holds the resources of both arms of every timed shape.
+
+    The spill rule reads them, so a shape without them would pass it unchecked."""
+    missing = sorted(set(timed_ids) - set(isa))
+    if missing:
+        raise ValueError(f"no isa record for timed shapes: {', '.join(missing)}")
+    incomplete = sorted(
+        sid
+        for sid in timed_ids
+        for arm in ("A", "B")
+        if not _has_resources((isa[sid].get(arm) or {}).get("res"))
+    )
+    if incomplete:
+        raise ValueError(
+            f"isa records without scratch bytes for both arms: {', '.join(incomplete)}"
+        )
+
+
+def _has_resources(res):
+    return (
+        isinstance(res, dict)
+        and isinstance(res.get("scratch"), int)
+        and isinstance(res.get("raw"), dict)
+    )
+
+
+def spill_growth(isa, shape_by_id):
+    """Bodies whose knob-on code object spills more than knob off, from ``isa``
+    records (shape id -> record).
 
     Scratch bytes or VGPR spill count rising in any shape disqualifies that shape's
     fine body (the unit of the table) and its coarse cohort (reporting). SGPR spill
-    lanes are not counted.
+    lanes are not counted: the lane register is counted in the VGPR total, which the
+    A/B times already include. Judged at the compiler of the sweep only.
     Returns ``{"body_fine": {key: why}, "cohort": {key: why}}``.
     """
     disq = {"body_fine": {}, "cohort": {}}
-    for path in isa_paths:
-        for sid, row in json.loads(Path(path).read_text()).items():
-            ra, rb = row["A"]["res"], row["B"]["res"]
-            grew = [
-                f"{name} {va} -> {vb}"
-                for name, va, vb in (
-                    ("scratch", ra["scratch"], rb["scratch"]),
-                    *(
-                        (k, ra["raw"].get(k, 0), rb["raw"].get(k, 0))
-                        for k in SPILL_FIELDS
-                    ),
-                )
-                if vb > va
-            ]
-            if grew and sid in shape_by_id:
-                why = f"{sid}: {', '.join(grew)}"
-                disq["body_fine"][shape_by_id[sid]["body_fine"]] = why
-                disq["cohort"][shape_by_id[sid]["body"]] = why
+    for sid, row in isa.items():
+        ra, rb = row["A"]["res"], row["B"]["res"]
+        grew = [
+            f"{name} {va} -> {vb}"
+            for name, va, vb in (
+                ("scratch", ra["scratch"], rb["scratch"]),
+                *((k, ra["raw"].get(k, 0), rb["raw"].get(k, 0)) for k in SPILL_FIELDS),
+            )
+            if vb > va
+        ]
+        if grew and sid in shape_by_id:
+            why = f"{sid}: {', '.join(grew)}"
+            disq["body_fine"][shape_by_id[sid]["body_fine"]] = why
+            disq["cohort"][shape_by_id[sid]["body"]] = why
     return disq
+
+
+def check_compilers(atts):
+    """Refuse attempts timed with, or code objects exported by, different compilers.
+
+    Every attempt records the compiler of its export and of its run."""
+    arms = {}
+    for att in atts:
+        arms[f"export of attempt {att['attempt']}"] = {
+            "compiler": att.get("export_compiler")
+        }
+        arms[f"run of attempt {att['attempt']}"] = {"compiler": att.get("compiler")}
+    for label, meta in arms.items():
+        if not isinstance(meta["compiler"], dict):
+            raise ValueError(f"{label}: no compiler is recorded")
+    STATS.check_same_compiler(arms, next(iter(arms)))
+
+
+def shape_row(sid, attempts):
+    """One timed shape from its attempts ``[(attempt, record)]``: the paired median
+    ratio and control with their bootstrap intervals, and the numeric gates."""
+    r_all, c_all = [], []
+    att_ratio = {}
+    gate_ok = True
+    bit_eq = True
+    for att, rec in attempts:
+        r, c = paired(rec)
+        r_all += r
+        c_all += c
+        att_ratio[att] = STATS.median(r)
+        gate_ok &= all(
+            rec["pre"][k]["ok"] and rec["post"][k]["ok"] for k in ("A", "Ap", "B")
+        )
+        bit_eq &= rec["A_eq_B_bitwise"]
+    m, lo, hi = boot_ci(r_all, SHAPE_BOOT)
+    cm, clo, chi = boot_ci(c_all, SHAPE_BOOT)
+    first = attempts[0][1]
+    return {
+        "id": sid,
+        "cohort": first["cohort"],
+        "body_fine": first["body_fine"],
+        "group": first["group"],
+        "stage": first["stage"],
+        "n": len(r_all),
+        "attempts": len(attempts),
+        "ratio": m,
+        "lo": lo,
+        "hi": hi,
+        "ctrl": cm,
+        "ctrl_lo": clo,
+        "ctrl_hi": chi,
+        "gate_ok": gate_ok,
+        "bit_eq": bit_eq,
+        "att_ratio": att_ratio,
+        "backend": first["backend"],
+        "kernel_A": first["kernel_A"],
+        "ms_A": STATS.median(
+            [s[3] for _, rec in attempts for s in rec["samples"] if s[2] == "A"]
+        ),
+    }
+
+
+def body_verdict(rows, disqualified):
+    """The adoption rule for one body (or cohort): its shape rows -> the verdict.
+
+    In order: a spill-growth disqualification, a knob-on output that is not bitwise
+    equal to knob off, fewer than 4 shapes, a numeric gate or an A/A' control
+    (within 1 percent) that fails, then the bootstrap interval of the median of the
+    per-shape median ratios: wholly above 1.0 is a win, wholly below a loss, else
+    neutral. The default flips only for a win in which no shape's own interval is
+    wholly below 1.0."""
+    ratios = [r["ratio"] for r in rows]
+    m, lo, hi = boot_ci(ratios)
+    cm, clo, chi = boot_ci([r["ctrl"] for r in rows])
+    att_ids = sorted({k for r in rows for k in r["att_ratio"]})
+    per_att = {
+        k: STATS.median([r["att_ratio"][k] for r in rows if k in r["att_ratio"]])
+        for k in att_ids
+    }
+    lose = [r["id"] for r in rows if r["hi"] < 1.0]
+    win = [r["id"] for r in rows if r["lo"] > 1.0]
+    gates = all(r["gate_ok"] for r in rows)
+    bitwise = all(r["bit_eq"] for r in rows)
+    control_ok = 0.99 <= clo and chi <= 1.01
+    valid = gates and control_ok
+    if disqualified:
+        verdict = "disqualified (spill)"
+    elif not bitwise:
+        verdict = "rejected (not bitwise)"
+    elif len(rows) < 4:
+        verdict = "not decided (<4 shapes)"
+    elif not valid:
+        verdict = "invalid (gate or A/A' control)"
+    elif lo > 1.0:
+        verdict = "win"
+    elif hi < 1.0:
+        verdict = "loss"
+    else:
+        verdict = "neutral"
+    return {
+        "n_shapes": len(rows),
+        "median": m,
+        "lo": lo,
+        "hi": hi,
+        "geomean": STATS.geomean(ratios),
+        "ctrl": cm,
+        "ctrl_lo": clo,
+        "ctrl_hi": chi,
+        "control_within_1pct": control_ok,
+        "per_attempt": per_att,
+        "n_shape_win": len(win),
+        "n_shape_loss": len(lose),
+        "n_shape_neutral": len(rows) - len(win) - len(lose),
+        "loss_shapes": lose,
+        "gates_ok": gates,
+        "all_bitwise_equal": bitwise,
+        "valid": valid,
+        "verdict": verdict,
+        "flips": verdict == "win" and not lose,
+        "disqualified": disqualified,
+    }
+
+
+def analyze_results(atts, shape_by_id, isa):
+    """Everything ``analyze`` decides, from the attempt records, the shapes by id and
+    the ``isa`` records: the shape rows, the verdict of every cohort and fine body,
+    and the table entries of the bodies that flip."""
+    check_compilers(atts)
+    shapes = {}
+    for att in atts:
+        for sid, rec in att["shapes"].items():
+            shapes.setdefault(sid, []).append((att["attempt"], rec))
+    check_isa_coverage(isa, shapes)
+    rows = [shape_row(sid, lst) for sid, lst in shapes.items()]
+    out = {"rows": rows, "cohorts": {}, "fine": {}}
+    disq = spill_growth(isa, shape_by_id)
+    for field, dest in (("cohort", "cohorts"), ("body_fine", "fine")):
+        groups = {}
+        for r in rows:
+            groups.setdefault(r[field], []).append(r)
+        for body in sorted(groups):
+            res = body_verdict(groups[body], disq[field].get(body))
+            res["groups"] = sorted({r["group"] for r in groups[body]})
+            out[dest][body] = res
+    out["table"] = adopted_table(rows, out["fine"], shape_by_id)
+    return out
 
 
 def cmd_analyze(a):
@@ -1183,128 +1397,7 @@ def cmd_analyze(a):
         for d in a.dir
         for p in sorted(Path(d).glob("attempt_*.json"))
     ]
-    shapes = {}
-    for att in atts:
-        for sid, rec in att["shapes"].items():
-            shapes.setdefault(sid, []).append((att["attempt"], rec))
-    rows = []
-    for sid, lst in shapes.items():
-        r_all, c_all = [], []
-        att_med = {}
-        gate_ok = True
-        bit_eq = True
-        for att, rec in lst:
-            r, c = _paired(rec)
-            r_all += r
-            c_all += c
-            att_med[att] = math.exp(_median(r))
-            gate_ok &= all(
-                rec["pre"][k]["ok"] and rec["post"][k]["ok"] for k in ("A", "Ap", "B")
-            )
-            bit_eq &= rec["A_eq_B_bitwise"]
-        m, lo, hi = median_ci(r_all)
-        cm, clo, chi = median_ci(c_all)
-        rows.append(
-            {
-                "id": sid,
-                "cohort": lst[0][1]["cohort"],
-                "body_fine": lst[0][1]["body_fine"],
-                "group": lst[0][1]["group"],
-                "stage": lst[0][1]["stage"],
-                "n": len(r_all),
-                "attempts": len(lst),
-                "ratio": math.exp(m),
-                "lo": math.exp(lo),
-                "hi": math.exp(hi),
-                "ctrl": math.exp(cm),
-                "ctrl_lo": math.exp(clo),
-                "ctrl_hi": math.exp(chi),
-                "gate_ok": gate_ok,
-                "bit_eq": bit_eq,
-                "att_ratio": att_med,
-                "backend": lst[0][1]["backend"],
-                "kernel_A": lst[0][1]["kernel_A"],
-                "ms_A": _median(
-                    [s[3] for _, rec in lst for s in rec["samples"] if s[2] == "A"]
-                ),
-            }
-        )
-    out = {"rows": rows, "cohorts": {}, "fine": {}}
-    disq = spill_growth(a.isa or [], shape_by_id)
-
-    def verdict_of(rs, disqualified):
-        meds = [math.log(r["ratio"]) for r in rs]
-        m, lo, hi = boot_ci(meds)
-        gm, glo, ghi = t_ci(meds)
-        ctrl = [math.log(r["ctrl"]) for r in rs]
-        cm, clo, chi = boot_ci(ctrl)
-        att_ids = sorted({k for r in rs for k in r["att_ratio"]})
-        per_att = {
-            k: math.exp(
-                _median(
-                    [math.log(r["att_ratio"][k]) for r in rs if k in r["att_ratio"]]
-                )
-            )
-            for k in att_ids
-        }
-        lose = [r["id"] for r in rs if r["hi"] < 1.0]
-        win = [r["id"] for r in rs if r["lo"] > 1.0]
-        gates = all(r["gate_ok"] for r in rs)
-        bitwise = all(r["bit_eq"] for r in rs)
-        control_ok = 0.99 <= math.exp(clo) and math.exp(chi) <= 1.01
-        valid = gates and control_ok
-        if disqualified:
-            verdict = "disqualified (spill)"
-        elif not bitwise:
-            verdict = "rejected (not bitwise)"
-        elif len(rs) < 4:
-            verdict = "not decided (<4 shapes)"
-        elif not valid:
-            verdict = "invalid (gate or A/A' control)"
-        elif math.exp(lo) > 1.0:
-            verdict = "win"
-        elif math.exp(hi) < 1.0:
-            verdict = "loss"
-        else:
-            verdict = "neutral"
-        flips = verdict == "win" and not lose
-        return {
-            "n_shapes": len(rs),
-            "median": math.exp(m),
-            "lo": math.exp(lo),
-            "hi": math.exp(hi),
-            "geomean": math.exp(gm),
-            "g_lo": math.exp(glo),
-            "g_hi": math.exp(ghi),
-            "ctrl": math.exp(cm),
-            "ctrl_lo": math.exp(clo),
-            "ctrl_hi": math.exp(chi),
-            "control_within_1pct": control_ok,
-            "per_attempt": per_att,
-            "n_shape_win": len(win),
-            "n_shape_loss": len(lose),
-            "n_shape_neutral": len(rs) - len(win) - len(lose),
-            "loss_shapes": lose,
-            "gates_ok": gates,
-            "all_bitwise_equal": bitwise,
-            "valid": valid,
-            "verdict": verdict,
-            "flips": flips,
-            "disqualified": disqualified,
-        }
-
-    for key, field, dest in (
-        ("cohort", "cohort", "cohorts"),
-        ("body_fine", "body_fine", "fine"),
-    ):
-        groups = {}
-        for r in rows:
-            groups.setdefault(r[field], []).append(r)
-        for coh in sorted(groups):
-            res = verdict_of(groups[coh], disq[field].get(coh))
-            res["groups"] = sorted({r["group"] for r in groups[coh]})
-            out[dest][coh] = res
-    out["table"] = adopted_table(rows, out["fine"], shape_by_id)
+    out = analyze_results(atts, shape_by_id, load_isa(a.isa))
     Path(a.out).write_text(json.dumps(out, indent=1))
     print("== _GFX942_2D_EXP2_FAST_BODIES")
     for key, groups in out["table"]:
@@ -1393,9 +1486,10 @@ def build_parser():
     )
     s.add_argument(
         "--isa",
+        required=True,
         nargs="+",
-        help="isa.json of every list (isa --all); a body whose knob-on scratch or "
-        "VGPR spill count grows is disqualified",
+        help="isa.json of every list (isa --all), covering every timed shape; a body "
+        "whose knob-on scratch or VGPR spill count grows is disqualified",
     )
     s.set_defaults(f=cmd_analyze)
     return ap
