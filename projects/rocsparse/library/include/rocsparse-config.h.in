@@ -36,4 +36,7 @@
 
 /* Build-time feature flags baked in at compile time. */
 
+/* rocSPARSE 5.4 */
+#cmakedefine ROCSPARSE_WITH_SPTRSV_CSC
+
 #endif /* ROCSPARSE_CONFIG_H */
