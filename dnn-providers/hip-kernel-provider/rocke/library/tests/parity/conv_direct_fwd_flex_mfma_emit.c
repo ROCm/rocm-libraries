@@ -571,6 +571,32 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->bx = 192;
         s->bk = 128;
         return 0;
+    case 79: /* fp16, 3x3 pad 1, C = 200, bx 192, bk 256, c_tail */
+        s->problem = make_problem("fp16");
+        s->problem.cpg = 200;
+        s->bx = 192;
+        s->bk = 256;
+        s->c_tail = true;
+        return 0;
+    case 80: /* bf16, 3x3 s2 dgrad, C = 256, K = 128, ds, wt, bx 128, bk 256, cold_pf 1 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->bx = 128;
+        s->bk = 256;
+        s->cold_pf = 1;
+        return 0;
+    case 81: /* fp16, 3x3 pad 1, bx 192, bk 128, sw, wt, cold_pf 1 */
+        s->problem = make_problem("fp16");
+        s->bx = 192;
+        s->bk = 128;
+        s->sw = true;
+        s->wt = true;
+        s->cold_pf = 1;
+        return 0;
     default:
         return -1;
     }

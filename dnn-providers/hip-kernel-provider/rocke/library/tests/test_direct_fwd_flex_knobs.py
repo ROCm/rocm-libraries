@@ -168,6 +168,12 @@ _FWD_ROWS = [
     ("bx192_bk128", dict(C=512, K=96), dict(bx=192, bk=128)),
     ("bx192_xt8", dict(C=512, K=96), dict(bx=192, bk=256, xt8=True)),
     ("bx192_split2_sw", dict(C=512, K=96), dict(bx=192, bk=256, split_c=2, sw=True)),
+    # bx 192 with the channel tails, the flattened reduction and cold_pf (three
+    # 64-pixel DMA rows per wave, the offset table padded to four)
+    ("bx192_flat", dict(C=200, K=96), dict(bx=192, bk=128, flat=True)),
+    ("bx192_c_tail", dict(C=200, K=96), dict(bx=192, bk=256, c_tail=True)),
+    ("bx192_k_tail", dict(C=512, K=36), dict(bx=192, bk=128, k_tail=True)),
+    ("bx192_cold_pf1_sw", dict(C=512, K=96), dict(bx=192, bk=128, sw=True, cold_pf=1)),
     # knob combinations the gfx950 conv packs ship (their labels' knobs on small
     # problems); spx at split_c 4 / 5 with an item count off a multiple of 8, so
     # the XCD remap is not the identity
@@ -208,6 +214,12 @@ _WT_ROWS = [
     ("pf6_bk128", dict(C=512, K=96), dict(pf=6, wt=True, bk=128)),
     ("wt_split3", dict(C=192), dict(bk=192, wt=True, split_c=3)),
     ("wt_bx128", dict(), dict(bx=128, bk=128, wt=True)),
+    ("wt_bx192", dict(C=512, K=96), dict(bx=192, bk=256, wt=True)),
+    (
+        "wt_bx192_cold_pf1_sw",
+        dict(C=512, K=96),
+        dict(bx=192, bk=128, sw=True, wt=True, cold_pf=1),
+    ),
     ("wt_xt8_c_tail", dict(C=200), dict(wt=True, xt8=True, c_tail=True)),
     ("wt_xt8_sw_xcd", dict(), dict(wt=True, xt8=True, sw=True, xcd=True)),
     (
@@ -266,6 +278,17 @@ _DS_ROWS = [
         "s2_3x3_wt_cold_pf1",
         dict(stride=2, C=128, K=128),
         dict(wt=True, bk=128, cold_pf=1),
+    ),
+    # cold_pf 1 on the 128-pixel tile, with bk 128 and with bk 256
+    (
+        "s2_3x3_wt_bx128_cold_pf1",
+        dict(stride=2, C=256, K=128),
+        dict(wt=True, bx=128, bk=128, cold_pf=1),
+    ),
+    (
+        "s2_3x3_wt_bx128_bk256_cold_pf1",
+        dict(stride=2, C=256, K=128),
+        dict(wt=True, bx=128, bk=256, cold_pf=1),
     ),
     (
         "s2_3x3_wt_bx128_cold_pf2",

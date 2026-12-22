@@ -90,6 +90,9 @@
 #  76  rejected by both engines: cold_pf INT_MAX under ds (before the LDS sum)
 #  77  rejected by both engines: pf 1 under ds
 #  78  rejected by both engines: bx 192 under ds
+#  79  fp16, 3x3 pad 1, C = 200, bx 192, bk 256, c_tail
+#  80  bf16, 3x3 s2 dgrad, C = 256, K = 128, ds, wt, bx 128, bk 256, cold_pf 1
+#  81  fp16, 3x3 pad 1, bx 192, bk 128, sw, wt, cold_pf 1
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_flex_mfma import (
     FwdFlexMfmaSpec,
@@ -353,6 +356,22 @@ def _spec(idx: int):
         ),
         78: (
             S(problem=_p(stride=2, C=256, K=128), ds=True, wt=True, bx=192, bk=128),
+            "gfx950",
+        ),
+        79: (S(problem=_p(dtype=h, C=200), bx=192, bk=256, c_tail=True), "gfx950"),
+        80: (
+            S(
+                problem=_p(stride=2, C=256, K=128),
+                ds=True,
+                wt=True,
+                bx=128,
+                bk=256,
+                cold_pf=1,
+            ),
+            "gfx950",
+        ),
+        81: (
+            S(problem=_p(dtype=h), bx=192, bk=128, sw=True, wt=True, cold_pf=1),
             "gfx950",
         ),
     }
