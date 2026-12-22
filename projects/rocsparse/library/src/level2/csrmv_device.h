@@ -49,7 +49,7 @@ namespace rocsparse
     // A lane can step past the last signed offset on the final iteration.
     template <typename I>
     __device__ __host__ constexpr std::make_unsigned_t<I>
-        csrmvn_offset(I offset, rocsparse_index_base base, uint32_t lane = 0)
+               csrmvn_offset(I offset, rocsparse_index_base base, uint32_t lane = 0)
     {
         return static_cast<std::make_unsigned_t<I>>(offset - base) + lane;
     }
