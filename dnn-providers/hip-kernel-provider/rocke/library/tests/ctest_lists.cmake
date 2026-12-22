@@ -388,6 +388,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_gfx942_4wgqa_softmax_exp2fast.py"
     "test_gfx950_2d_exp2fast_emit.py"
     "test_gfx950_2d_exp2fast_select.py"
+    "test_exp2fast_ulp.py"
     "test_gfx942_3d_d192_lds.py"
     "test_attention_dense_gfx942_lds.py"
     "test_attention_dense_d64_lds.py"

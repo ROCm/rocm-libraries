@@ -299,14 +299,57 @@ def test_require_hip_compiler_applies_the_policy_without_amdclang(
 
 
 def test_require_hip_compiler_returns_where_amdclang_is_on_path(monkeypatch, tmp_path):
-    # Only the presence of an executable named amdclang++ is checked; this one
-    # never runs. Windows finds a command by its PATHEXT extension.
+    # An executable named amdclang++ whose header probe succeeds. Windows finds a
+    # command by its PATHEXT extension.
     amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
-    amdclang.write_text("exit 0\n")
+    amdclang.write_text("exit 0\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n")
     amdclang.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, "1")
     assert require_hip_compiler() is None
+
+
+HIP_HEADERS_MISSING = (
+    "amdclang++ cannot find the HIP headers the lowered source includes: "
+    "fatal error: hip/hip_runtime.h file not found"
+)
+
+
+@pytest.mark.parametrize(
+    ("required", "outcome", "reason"),
+    [
+        (
+            "0",
+            unittest.SkipTest,
+            "^"
+            + re.escape(skip_until_reason(BUILD_VARIANT, reason=HIP_HEADERS_MISSING)),
+        ),
+        (
+            "1",
+            AssertionError,
+            "^"
+            + re.escape(f"{REQUIRE_COMPILER_TOOLS_ENV}=1 but {HIP_HEADERS_MISSING}"),
+        ),
+    ],
+    ids=["skips", "fails-where-tools-are-required"],
+)
+def test_require_hip_compiler_applies_the_policy_without_hip_headers(
+    monkeypatch, tmp_path, required, outcome, reason
+):
+    # An amdclang++ whose preprocessor cannot find <hip/hip_runtime.h>: the host
+    # has the compiler and not the HIP SDK.
+    message = "fatal error: hip/hip_runtime.h file not found"
+    amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
+    amdclang.write_text(
+        f"@echo {message} 1>&2\n@exit /b 1\n"
+        if os.name == "nt"
+        else f"#!/bin/sh\necho '{message}' >&2\nexit 1\n"
+    )
+    amdclang.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv(REQUIRE_COMPILER_TOOLS_ENV, required)
+    with pytest.raises(outcome, match=reason):
+        require_hip_compiler()
 
 
 def test_a_batch_reports_each_kernels_failure_on_that_kernel(monkeypatch):

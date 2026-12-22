@@ -13,8 +13,10 @@ skips everywhere looks green and checks nothing.
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
+import subprocess
 import unittest
 from typing import NoReturn
 
@@ -57,13 +59,46 @@ def require_hsaco_tools() -> None:
         )
 
 
+@functools.lru_cache(maxsize=None)
+def _hip_headers_error(amdclang: str) -> str:
+    """Why ``amdclang`` cannot preprocess the includes the HIP lowering emits
+    (``<hip/hip_runtime.h>``, ``<hip/hip_fp16.h>``), or the empty string when it
+    can. Preprocessing only, so a missing header is the one thing it can report;
+    a compiler that has them never fails here."""
+    probe = subprocess.run(
+        [
+            amdclang,
+            "-x",
+            "hip",
+            "--offload-device-only",
+            "--offload-arch=gfx950",
+            "-E",
+            "-",
+        ],
+        input="#include <hip/hip_runtime.h>\n#include <hip/hip_fp16.h>\n",
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if probe.returncode == 0:
+        return ""
+    return probe.stderr.strip().splitlines()[-1] if probe.stderr.strip() else "failed"
+
+
 def require_hip_compiler() -> None:
     """Skip the running test (see :func:`require_tools_or_skip`) unless
     ``amdclang++``, which ``rocke.helpers.compile.compile_kernel_via_hip`` runs, is
-    on PATH. A case whose subject is the HIP compile route calls it before it
-    compiles; a case that only checks a kernel compiles through COMGR instead,
-    which every test environment has."""
-    if shutil.which("amdclang++") is None:
+    on PATH and finds the HIP headers the lowered source includes. A case whose
+    subject is the HIP compile route calls it before it compiles; a case that only
+    checks a kernel compiles through COMGR instead, which every test environment
+    has. Once both are there a compile failure is the test's to report."""
+    amdclang = shutil.which("amdclang++")
+    if amdclang is None:
         require_tools_or_skip(
             "amdclang++ is not on PATH (compile_kernel_via_hip runs it)"
+        )
+    error = _hip_headers_error(amdclang)
+    if error:
+        require_tools_or_skip(
+            f"amdclang++ cannot find the HIP headers the lowered source includes: {error}"
         )
