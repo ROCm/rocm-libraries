@@ -11,6 +11,7 @@ real bundles. The last tests cover the arch checks and regenerate the shipped
 gfx942 native NCHW packs from their own labels."""
 
 import json
+import re
 import shutil
 import sys
 import uuid
@@ -543,13 +544,40 @@ def test_the_arch_is_the_bundle_prefix():
         tool.target_arch(bundle, "gfx950")
 
 
+def test_the_cpp_decoders_serve_the_packaged_archs():
+    """conv_nchw_native::ARCHES (ConvNchwNativeGeometry.hpp) names the archs of
+    the rocKE builder's ARCHES in the same order. rocKE's own copy of this check
+    skips where it runs installed, without the provider sources; here they sit
+    beside the tool, so a drift fails in the hipDNN superbuilds."""
+    native = _native_builder()
+    packs = (
+        _REPO
+        / "dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/packs"
+    )
+    targets = dict(
+        re.findall(
+            r'inline constexpr Target (\w+)\{"(\w+)"',
+            (packs / "ConvAotGeometryCommon.hpp").read_text(),
+        )
+    )
+    match = re.search(
+        r"std::array<std::string_view, \d+> ARCHES\{([^}]*)\}",
+        (packs / "ConvNchwNativeGeometry.hpp").read_text(),
+    )
+    assert match, "no ARCHES array in ConvNchwNativeGeometry.hpp"
+    names = re.findall(r"conv_aot::(\w+)\.arch", match.group(1))
+    assert names, match.group(1)
+    assert tuple(targets[name] for name in names) == native.ARCHES
+
+
 def test_an_unsupported_bundle_arch_is_refused():
     """The bundle-derived arch must be one native-NCHW instances are packaged
     for; --arch can only assert it, so it cannot make such a bundle pass."""
     native = _native_builder()
-    assert tool.target_arch(
-        _DESCRIPTORS / "gfx942_conv_fwd_aot", None, native.ARCHES
-    ) == ("gfx942")
+    assert (
+        tool.target_arch(_DESCRIPTORS / "gfx942_conv_fwd_aot", None, native.ARCHES)
+        == "gfx942"
+    )
     bundle = _DESCRIPTORS / "gfx1250_conv_fwd_aot"
     for requested in (None, "gfx1250", "gfx950"):
         with pytest.raises(

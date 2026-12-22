@@ -3469,8 +3469,10 @@ def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
     # gfx942 caches the forward / dgrad native-NCHW families: the gfx950 grid
     # with each 16-bit atom at half its reduction depth (no 16x16x32 /
     # 32x32x16 there) and persistent grids sized for 304 CUs; no wgrad.
-    from kernels.common.conv_direct_nchw_common import nchw_arch_knobs
+    from kernels.common.conv_direct_nchw_common import ARCH_XCD_CUS, nchw_arch_knobs
     from kernels.conv.direct_aot_jobs import DIRECT_NCHW_CAPABILITIES
+
+    gfx950_cus = ARCH_XCD_CUS["gfx950"][1]
 
     ported = {
         "direct_nchw_fwd",
@@ -3491,7 +3493,7 @@ def test_native_nchw_gfx942_grid_is_the_gfx950_grid_on_gfx942_atoms():
                 assert knobs.get("atom") not in ("16x16x32", "32x32x16"), knobs
                 if knobs.get("persist"):
                     # 304 CUs unless the gfx950 row names a smaller grid.
-                    assert knobs["num_cus"] != 256, knobs
+                    assert knobs["num_cus"] != gfx950_cus, knobs
             want = {
                 json.dumps(nchw_arch_knobs(variant, k, "gfx942"), sort_keys=True)
                 for k in _knob_grid(variant, "gfx950", "fp16", caps)
