@@ -49,8 +49,7 @@ struct PixelateParams {
     }
 };
 
-// Bilinear downscale then nearest-neighbour upscale, so all error comes from the bilinear pass. Not
-// loosened to cover the kernel's trailing-edge short read or its downscale ignoring the ROI offset.
+// Bilinear downscale then nearest-neighbour upscale, so all error comes from the bilinear pass.
 constexpr Tolerance kPixelateTolerance = kRoundingTolerance;
 
 template <typename T>
@@ -73,26 +72,18 @@ void run_pixelate(const TestConfig& cfg, const PixelateParams& op) {
     pixelate_reference<T>(input.data(), golden.data(), desc, cfg.dtype, roi.data(), XYWH,
                           op.percentage);
 
-    // Scratch for the downscaled intermediate (n * nStride * sizeof(Rpp32f) bytes per the header),
-    // poisoned so a read of unwritten scratch is reproducible.
-    const std::size_t scratchBytes =
-        static_cast<std::size_t>(shape.n) * desc.strides.nStride * sizeof(Rpp32f);
     DeviceTensor src(cfg.backend, bytes), dst(cfg.backend, bytes);
-    DeviceTensor scratch(cfg.backend, scratchBytes);
-    const std::vector<Rpp8u> scratchPoison(scratchBytes, 0xA5);
-    scratch.write(scratchPoison.data(), scratchBytes);
     src.write(input.data(), bytes);
     dst.write(dstInit.data(), bytes);
 
     RppHandle handle(cfg.backend, shape.n);
-    ASSERT_EQ(rppt_pixelate(src.ptr(), &desc, dst.ptr(), &desc, scratch.ptr(), op.percentage,
-                            roi.data(), XYWH, handle.get(), cfg.backend),
+    ASSERT_EQ(rppt_pixelate(src.ptr(), &desc, dst.ptr(), &desc, nullptr, op.percentage, roi.data(),
+                            XYWH, handle.get(), cfg.backend),
               RPP_SUCCESS);
 
     handle.sync();
     dst.read(actual.data(), bytes);
 
-    // Uses the test's own ROI copy: the HIP resize path rewrites the op's ROI to LTRB in place.
     EXPECT_TRUE(compare_roi<T>(actual.data(), golden.data(), desc, roiVec.data(), XYWH,
                                kPixelateTolerance(cfg.dtype)));
 }

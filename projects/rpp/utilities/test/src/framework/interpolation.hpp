@@ -27,9 +27,11 @@ SOFTWARE.
 
 #include <rpp/rpp.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <vector>
 
 #include "framework/intensity.hpp"
 #include "framework/tensor_setup.hpp"
@@ -142,6 +144,65 @@ inline double sample(const T* src, const RpptDesc& d, std::size_t base, double x
             assert(false && "interpolation mode not implemented in the test sampler");
             return border.value;
     }
+}
+
+// ---- filtered resampling -----------------------------------------------------
+
+// Weight of a filter at distance x from its centre, in units of the unstretched filter.
+inline double filter_weight(RpptInterpolationType interp, double x) {
+    const double a = std::fabs(x);
+    const auto sinc = [](double t) { return t == 0.0 ? 1.0 : std::sin(M_PI * t) / (M_PI * t); };
+    switch (interp) {
+        case BICUBIC:  // Catmull-Rom
+            if (a < 1.0) return 1.5 * a * a * a - 2.5 * a * a + 1.0;
+            if (a < 2.0) return -0.5 * a * a * a + 2.5 * a * a - 4.0 * a + 2.0;
+            return 0.0;
+        case LANCZOS:  // three lobes
+            return a < 3.0 ? sinc(a) * sinc(a / 3.0) : 0.0;
+        case GAUSSIAN:
+            return std::exp(-4.0 * a * a);
+        case TRIANGULAR:
+            return std::max(0.0, 1.0 - a);
+        default:
+            assert(false && "not a filter");
+            return 0.0;
+    }
+}
+
+// The texels one output coordinate averages along an axis, and their normalized weights.
+struct FilterTaps {
+    int first;
+    std::vector<double> weights;
+};
+
+// The window [s - radius, s + radius) around coordinate s. scale is source texels per output pixel;
+// every filter but bicubic stretches by it when shrinking.
+inline FilterTaps filter_taps(RpptInterpolationType interp, double s, double scale) {
+    const double support = interp == LANCZOS ? 3.0 : interp == BICUBIC ? 2.0 : 1.0;
+    const double stretch = interp == BICUBIC ? 1.0 : std::max(scale, 1.0);
+    const double radius = support * stretch;
+    constexpr double kEps = 1e-6;  // a texel exactly on the window's edge counts as on it
+    FilterTaps taps{static_cast<int>(std::ceil(s - radius - kEps)), {}};
+    taps.weights.resize(static_cast<std::size_t>(std::ceil(2.0 * radius - kEps)));
+    double sum = 0.0;
+    for (std::size_t t = 0; t < taps.weights.size(); ++t)
+        sum += taps.weights[t] = filter_weight(interp, (taps.first + double(t) - s) / stretch);
+    for (double& w : taps.weights) w /= sum;
+    return taps;
+}
+
+// Weighted average of the texels under the two axes' taps, edges replicated.
+template <typename T>
+inline double sample_filtered(const T* src, const RpptDesc& d, std::size_t base,
+                              const FilterTaps& tx, const FilterTaps& ty, int x0, int y0, int x1,
+                              int y1) {
+    double v = 0.0;
+    for (std::size_t j = 0; j < ty.weights.size(); ++j)
+        for (std::size_t i = 0; i < tx.weights.size(); ++i)
+            v += tx.weights[i] * ty.weights[j] *
+                 src_texel(src, d, base, tx.first + static_cast<int>(i),
+                           ty.first + static_cast<int>(j), x0, y0, x1, y1, BorderMode::Replicate);
+    return v;
 }
 
 }  // namespace rpptest

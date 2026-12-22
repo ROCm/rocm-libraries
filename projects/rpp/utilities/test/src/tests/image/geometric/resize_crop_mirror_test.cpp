@@ -41,10 +41,6 @@ using namespace rpptest;
 
 namespace {
 
-std::string interp_token(RpptInterpolationType i) {
-    return i == NEAREST_NEIGHBOR ? "NN" : "BILINEAR";
-}
-
 // The scale is derived from the source ROI, so the partial ROI gives a bigger upscale.
 struct ResizeCropMirrorParams {
     Rpp32u dstW, dstH;
@@ -57,8 +53,7 @@ struct ResizeCropMirrorParams {
     }
 };
 
-// NN copies texels verbatim; bilinear allows rounding error only. Not loosened for the kernel's
-// bilinear last-column/row-short defect.
+// NN copies texels verbatim; the others allow rounding error only.
 double resize_crop_mirror_tolerance(DType dt, RpptInterpolationType interp) {
     if (interp == NEAREST_NEIGHBOR) return 0.0;
     return kRoundingTolerance(dt);
@@ -124,7 +119,7 @@ TEST_P(ResizeCropMirrorTest, Correctness) {
     });
 }
 
-// Covers {mirror on/off} x {NN/bilinear} x {up/down}.
+// Covers {mirror on/off} x {NN/bilinear} x {up/down}, and a mirrored filter of each kind.
 INSTANTIATE_TEST_SUITE_P(Image_Geometric, ResizeCropMirrorTest,
                          ::testing::ValuesIn(with_params<ResizeCropMirrorParams>(
                              make_configs({DType::U8, DType::F16, DType::F32, DType::I8},
@@ -138,5 +133,7 @@ INSTANTIATE_TEST_SUITE_P(Image_Geometric, ResizeCropMirrorTest,
                              {ResizeCropMirrorParams{72, 54, NEAREST_NEIGHBOR, 0, "up"},
                               ResizeCropMirrorParams{72, 54, BILINEAR, 1, "upmir"},
                               ResizeCropMirrorParams{24, 18, NEAREST_NEIGHBOR, 1, "downmir"},
-                              ResizeCropMirrorParams{24, 18, BILINEAR, 0, "down"}})),
+                              ResizeCropMirrorParams{24, 18, BILINEAR, 0, "down"},
+                              ResizeCropMirrorParams{25, 17, BICUBIC, 1, "downmir"},
+                              ResizeCropMirrorParams{25, 17, LANCZOS, 1, "downmir"}})),
                          op_config_name<ResizeCropMirrorParams>);

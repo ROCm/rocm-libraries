@@ -41,10 +41,6 @@ using namespace rpptest;
 
 namespace {
 
-std::string interp_token(RpptInterpolationType i) {
-    return i == NEAREST_NEIGHBOR ? "NN" : "BILINEAR";
-}
-
 // The scale is derived from the source ROI; "down" from the partial ROI is scale 1.
 struct ResizeParams {
     Rpp32u dstW, dstH;
@@ -56,8 +52,7 @@ struct ResizeParams {
     }
 };
 
-// NN copies texels verbatim; bilinear allows rounding error only. Not loosened for the kernel's
-// bilinear sampling of the last column/row one texel short.
+// NN copies texels verbatim; the others allow rounding error only.
 double resize_tolerance(DType dt, RpptInterpolationType interp) {
     if (interp == NEAREST_NEIGHBOR) return 0.0;
     return kRoundingTolerance(dt);
@@ -132,6 +127,11 @@ INSTANTIATE_TEST_SUITE_P(
                      {Roi::Full, Roi::Partial}, {presets::kDefaultSize, presets::kTailWidthSize}),
         {ResizeParams{72, 54, NEAREST_NEIGHBOR, "up"}, ResizeParams{72, 54, BILINEAR, "up"},
          ResizeParams{24, 18, NEAREST_NEIGHBOR, "down"},
-         ResizeParams{37, 53, NEAREST_NEIGHBOR, "oddratio"},
-         ResizeParams{24, 18, BILINEAR, "down"}})),
+         ResizeParams{37, 53, NEAREST_NEIGHBOR, "oddratio"}, ResizeParams{24, 18, BILINEAR, "down"},
+         ResizeParams{72, 54, BICUBIC, "up"}, ResizeParams{25, 17, BICUBIC, "down"},
+         ResizeParams{72, 54, LANCZOS, "up"}, ResizeParams{25, 17, LANCZOS, "down"},
+         ResizeParams{72, 54, GAUSSIAN, "up"}, ResizeParams{16, 12, GAUSSIAN, "third"},
+         ResizeParams{72, 54, TRIANGULAR, "up"}, ResizeParams{25, 17, TRIANGULAR, "down"},
+         // Windows larger than a HIP block keeps in local memory.
+         ResizeParams{2, 3, LANCZOS, "tiny"}})),
     op_config_name<ResizeParams>);

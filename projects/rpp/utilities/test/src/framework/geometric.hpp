@@ -57,7 +57,8 @@ inline std::vector<OutSize> roi_out_sizes(const RpptDesc& d, const RpptROI* roi,
 
 // Scaling driver for the resize family. Pixel-centre inverse map
 //     scaleX = roiWidth / dstW ,  srcX = x0 + (i + 0.5) * scaleX - 0.5
-// clamped into the ROI, so the edge replicates and a resize introduces no border.
+// clamped into the ROI, so the edge replicates and a resize introduces no border. Nearest and
+// bilinear sample at that point; the other types average the texels around it (sample_filtered).
 //
 // mirror (may be null) flips the destination left-to-right. store(v, n, c) turns the sampled
 // value into the stored element, so resize_mirror_normalize can fold its normalize in and quantize
@@ -81,13 +82,35 @@ void resize_driver(const T* src, const RpptDesc& sd, T* dst, const RpptDesc& dd,
             for (Rpp32u j = 0; j < dstH; ++j)
                 for (Rpp32u i = 0; i < dstW; ++i) {
                     const Rpp32u ii = mir ? (dstW - 1 - i) : i;
-                    const double sx = clampd(rx0 + (ii + 0.5) * scaleX - 0.5, rx0, rx1 - 1);
-                    const double sy = clampd(ry0 + (j + 0.5) * scaleY - 0.5, ry0, ry1 - 1);
+                    const double sx = rx0 + (ii + 0.5) * scaleX - 0.5;
+                    const double sy = ry0 + (j + 0.5) * scaleY - 0.5;
                     const double v =
-                        sample(src, sd, srcBase, sx, sy, rx0, ry0, rx1, ry1, interp, border);
+                        interp == NEAREST_NEIGHBOR || interp == BILINEAR
+                            ? sample(src, sd, srcBase, clampd(sx, rx0, rx1 - 1),
+                                     clampd(sy, ry0, ry1 - 1), rx0, ry0, rx1, ry1, interp, border)
+                            : sample_filtered(src, sd, srcBase, filter_taps(interp, sx, scaleX),
+                                              filter_taps(interp, sy, scaleY), rx0, ry0, rx1, ry1);
                     dst[plane_index(dd, dstBase, j, i)] = store(v, n, c);
                 }
         }
+    }
+}
+
+// Name of an interpolation type in test case names.
+inline const char* interp_token(RpptInterpolationType interp) {
+    switch (interp) {
+        case NEAREST_NEIGHBOR:
+            return "NN";
+        case BILINEAR:
+            return "BILINEAR";
+        case BICUBIC:
+            return "BICUBIC";
+        case LANCZOS:
+            return "LANCZOS";
+        case GAUSSIAN:
+            return "GAUSSIAN";
+        default:
+            return "TRIANGULAR";
     }
 }
 

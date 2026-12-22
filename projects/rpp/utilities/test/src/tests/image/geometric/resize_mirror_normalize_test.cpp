@@ -41,7 +41,8 @@ using namespace rpptest;
 
 namespace {
 
-// A 2x downscale from the full ROI; scale 1 (integer source coordinates) from the partial ROI.
+// A 2x downscale from the full ROI. From the partial ROI, scale 1 (integer source coordinates) for
+// the default size and a fractional downscale for the tail-width size.
 constexpr Rpp32u kDstW = 24, kDstH = 18;
 
 // Per-channel mean (in [0,255] intensity units) and stdDev. mean 0 / stdDev 1 is the identity
@@ -63,7 +64,7 @@ double rmn_tolerance(DType dt, const TestConfig& cfg, const RmnParams& op) {
     // Scale 1 with the identity normalize is exact for every dtype.
     const bool exact = op.mean[0] == 0.0 && op.mean[1] == 0.0 && op.mean[2] == 0.0 &&
                        op.stdDev[0] == 1.0 && op.stdDev[1] == 1.0 && op.stdDev[2] == 1.0 &&
-                       cfg.roi == Roi::Partial;
+                       cfg.roi == Roi::Partial && cfg.size.w / 2 == op.dstW;
     if (exact) return 0.0;
     return kRoundingTolerance(dt);
 }
@@ -136,8 +137,8 @@ TEST_P(ResizeMirrorNormalizeTest, Correctness) {
     });
 }
 
-// The first four sets each add one stage. MeanPerChannelStd uses distinct per-channel stdDev and a
-// width of 27, whose 3-column scalar tail hits the HOST U8 PKD3 channel swap.
+// The first four sets each add one stage. MeanPerChannelStd uses distinct per-channel stdDev, and
+// the last two a width that is not a multiple of 8.
 INSTANTIATE_TEST_SUITE_P(
     Image_Geometric, ResizeMirrorNormalizeTest,
     ::testing::ValuesIn(with_params<RmnParams>(
@@ -152,5 +153,6 @@ INSTANTIATE_TEST_SUITE_P(
          RmnParams{{0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}, 1, BILINEAR, "MirrorOnly"},
          RmnParams{{60.0, 80.0, 100.0}, {1.0, 1.0, 1.0}, 0, BILINEAR, "Mean"},
          RmnParams{{60.0, 80.0, 100.0}, {2.0, 2.0, 2.0}, 1, BILINEAR, "MeanStdMirror"},
-         RmnParams{{60.0, 80.0, 100.0}, {1.0, 2.0, 4.0}, 0, BILINEAR, "MeanPerChannelStd", 27}})),
+         RmnParams{{60.0, 80.0, 100.0}, {1.0, 2.0, 4.0}, 0, BILINEAR, "MeanPerChannelStd", 27},
+         RmnParams{{60.0, 80.0, 100.0}, {1.0, 2.0, 4.0}, 1, LANCZOS, "LanczosMirror", 27}})),
     op_config_name<RmnParams>);

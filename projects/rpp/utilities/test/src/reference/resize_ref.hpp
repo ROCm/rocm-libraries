@@ -52,6 +52,10 @@ Expression
   srcX   = x0 + (i + 0.5) * scaleX - 0.5
   srcY   = y0 + (j + 0.5) * scaleY - 0.5
 
+  Bicubic (Catmull-Rom), lanczos (3 lobes), gaussian and triangular average the
+  texels within a radius of (srcX, srcY), per axis, with weights normalized to
+  sum to 1. When shrinking, all but bicubic widen the radius by the scale.
+
 Notes
   The public header documents neither the scale/offset convention nor the
   boundary handling; the model uses the pixel-centre map and edge clamp above.
