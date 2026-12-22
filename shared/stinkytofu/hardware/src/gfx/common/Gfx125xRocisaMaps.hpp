@@ -296,10 +296,13 @@ inline void setRocisaToArchMap(GpuArch& registry) {
         {"VAddNCU64", "v_add_nc_u64"},
         {"_VAddNCU64", "v_add_nc_u64"},
         {"VNop", "v_nop"},
+        {"VAddPKF16", "v_pk_add_f16"},
         {"VAddPKF32", "v_pk_add_f32"},
         {"_VAddPKF32", "v_pk_add_f32"},
+        {"VFmaPKF16", "v_pk_fma_f16"},
         {"VFmaPKF32", "v_pk_fma_f32"},
         {"_VFmaPKF32", "v_pk_fma_f32"},
+        {"VMulPKF16", "v_pk_mul_f16"},
         {"VMulPKF32", "v_pk_mul_f32"},
         {"_VMulPKF32", "v_pk_mul_f32"},
         {"VMulF16", "v_mul_f16"},
@@ -331,6 +334,7 @@ inline void setRocisaToArchMap(GpuArch& registry) {
         {"VRsqF16", "v_rsq_f16"},
         {"VRsqF32", "v_rsq_f32"},
         {"VMaxF16", "v_max_f16"},
+        {"VMaxPKF16", "v_pk_max_f16"},
         {"VMaxF32", "v_max_f32"},
         {"VMaxF64", "v_max_f64"},
         {"VMaxI32", "v_max_i32"},
@@ -392,8 +396,6 @@ inline void setConversionMap(GpuArch& registry) {
         {"SWaitTensorcnt", "lowerRocisaWaitTensorcnt"},
         {"SWaitAlu", "lowerRocisaWaitAlu"},
         {"SBarrier", "lowerRocisaSBarrier"},
-
-        // {"VMaxPKF16", "v_max_pk_f16"},
 
         /* mfma.hpp */
         {"MFMAInstruction", "lowerRocisaMFMA"},

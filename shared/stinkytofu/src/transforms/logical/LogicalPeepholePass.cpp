@@ -23,6 +23,7 @@
 
 #include "stinkytofu/transforms/logical/LogicalPeepholePass.hpp"
 
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -37,6 +38,33 @@
 
 namespace {
 using namespace stinkytofu;
+
+// Encode IEEE binary16 with round-to-nearest, ties-to-even. Work on the bits
+// so the host compiler doesn't need to emit a runtime call to convert to _Float16.
+uint16_t encodeF16Bits(float value) {
+    const uint32_t bits = std::bit_cast<uint32_t>(value);
+    const uint32_t sign = (bits >> 16) & 0x8000;
+    const uint32_t exponent = (bits >> 23) & 0xff;
+    const uint32_t fraction = bits & 0x7fffff;
+    if (exponent == 0xff) {
+        return static_cast<uint16_t>(sign | (fraction == 0 ? 0x7c00 : 0x7e00));
+    }
+
+    const int halfExponent = static_cast<int>(exponent) - 127 + 15;
+    if (halfExponent >= 31) return static_cast<uint16_t>(sign | 0x7c00);
+    // Below 2^-25 (half the smallest subnormal), rounding gives signed zero.
+    if (halfExponent < -10) return static_cast<uint16_t>(sign);
+
+    const bool normal = halfExponent > 0;
+    const int shift = normal ? 13 : 14 - halfExponent;
+    const uint32_t significand = normal ? fraction : (0x800000 | fraction);
+    const uint32_t exponentBits = normal ? static_cast<uint32_t>(halfExponent) << 10 : 0;
+    const uint32_t halfway = uint32_t{1} << (shift - 1);
+    const uint32_t lowKeptBit = (significand >> shift) & 1;
+    const uint32_t rounded = (significand + halfway - 1 + lowKeptBit) >> shift;
+    // Addition lets the carry advance the exponent, including subnormal -> normal.
+    return static_cast<uint16_t>(sign | (exponentBits + rounded));
+}
 
 /// Implementation of the LogicalPeepholePass using unified Pass infrastructure
 class LogicalPeepholePassImpl : public Pass {
@@ -224,28 +252,36 @@ class LogicalPeepholePassImpl : public Pass {
     }
 
     // Port of Python Activation.ConvertCoeffToHex for the logical pipeline. Python
-    // rewrites the first instruction (a v_mul) of every "Exp" module so its constant
-    // coefficient becomes the f32 bit-pattern hex literal getMagic() returns. The
-    // module boundary is gone at this stage, but the structural invariant survives:
-    // that v_mul is exactly the instruction whose result feeds a v_exp. For each
-    // v_exp_f32 we therefore find the nearest preceding writer of its source; if it
-    // is a v_mul_f32 with a literal coefficient in src0, we replace src0 with the
-    // f32-hex LiteralString, byte-identical to what the rocisa path emits.
+    // rewrites the constant coefficient of every "Exp" module's exp step so it becomes
+    // the type-correct bit-pattern hex literal getMagic() returns. The module boundary
+    // is gone at this stage, but the structural invariant survives: a flagged v_exp is
+    // fed by an exp-step v_mul that carries (f32) or references via s_mov_b32 (f16) the
+    // coefficient. Two shapes, matching Activation.getExpModule:
+    //   f32:  v_mul_f32 vR, <log2e literal>, vIn ; v_exp_f32 vR, vR
+    //         -> coefficient is the v_mul's src0 inline literal
+    //            (getMagic single = floatUnion.u, f32 bits).
+    //   f16:  s_mov_b32 sM, <log2e literal> ; v_mul[_pk]_f16 vR, sM, vIn ; v_exp_f16 vR, vR
+    //         -> coefficient is the s_mov_b32's src0 literal (getMagic half = f16 bits,
+    //            packed to (u<<16)|u for the v_mul_pk_f16 / isPack path).
+    // Both are byte-identical to what the rocisa/Python path emits.
     void rewriteExpCoeffToHex(const std::vector<LogicalInstruction*>& instructions) {
         for (size_t i = 0; i < instructions.size(); ++i) {
             LogicalInstruction* expInst = instructions[i];
-            if (expInst->getOpcode() != logical::VExpF32) continue;
+            const logical::Opcode expOp = expInst->getOpcode();
+            if (expOp != logical::VExpF32 && expOp != logical::VExpF16) continue;
             // gfx1250 logical-IR (stage-2): only convert exps Python marked, i.e. the
-            // nested Module("Exp") (sigmoid/tanh) exps that Activation.ConvertCoeffToHex
-            // hexes. A flattened silu/swish exp is unmarked and stays decimal, byte-
-            // identical to the Python path. Unmarked here also makes the pass a no-op on
-            // the lazy route (Python already ran ConvertCoeffToHex), so eager == lazy.
+            // nested Module("Exp") (sigmoid/tanh/gelu/...) exps that
+            // Activation.ConvertCoeffToHex hexes. A flattened silu/swish exp is unmarked
+            // and stays decimal, byte-identical to the Python path. Unmarked here also
+            // makes the pass a no-op on the lazy route (Python already ran
+            // ConvertCoeffToHex), so eager == lazy.
             if (!expInst->hexExpCoeff) continue;
             if (expInst->srcs.empty()) continue;
             const StinkyRegister& expSrc = expInst->srcs[0];
 
             // Nearest preceding writer of the exp source (the exp-step v_mul).
             LogicalInstruction* mul = nullptr;
+            size_t mulIdx = 0;
             for (long j = static_cast<long>(i) - 1; j >= 0; --j) {
                 LogicalInstruction* cand = instructions[static_cast<size_t>(j)];
                 bool writes = false;
@@ -257,15 +293,49 @@ class LogicalPeepholePassImpl : public Pass {
                 }
                 if (writes) {
                     mul = cand;
+                    mulIdx = static_cast<size_t>(j);
                     break;
                 }
             }
-            if (!mul || mul->getOpcode() != logical::VMulF32 || mul->srcs.empty()) continue;
+            if (!mul || mul->srcs.empty()) continue;
+
+            const logical::Opcode mulOp = mul->getOpcode();
+            const bool isF32 = (mulOp == logical::VMulF32);
+            const bool isF16 = (mulOp == logical::VMulF16);
+            const bool isPK16 = (mulOp == logical::VMulPKF16);
+            if (!isF32 && !isF16 && !isPK16) continue;
+
+            // Instruction holding the numeric coefficient literal in its src0.
+            // f32: the v_mul itself. f16: the s_mov_b32 that loads the v_mul's src0
+            // sgpr (the coefficient is not a foldable v_mul literal on the half path).
+            LogicalInstruction* coeffInst = mul;
+            if (isF16 || isPK16) {
+                const StinkyRegister& sgprCoeff = mul->srcs[0];
+                coeffInst = nullptr;
+                for (long j = static_cast<long>(mulIdx) - 1; j >= 0; --j) {
+                    LogicalInstruction* cand = instructions[static_cast<size_t>(j)];
+                    bool writes = false;
+                    for (const auto& d : cand->dests) {
+                        if (d == sgprCoeff) {
+                            writes = true;
+                            break;
+                        }
+                    }
+                    if (writes) {
+                        coeffInst = cand;
+                        break;
+                    }
+                }
+                if (!coeffInst || coeffInst->getOpcode() != logical::SMovB32 ||
+                    coeffInst->srcs.empty())
+                    continue;
+            }
 
             // The coefficient is src0. A LiteralString already means it has been
             // hex-converted (e.g. a non-fused exp whose Python ConvertCoeffToHex still
-            // ran), so leave it alone; only fold a numeric literal.
-            StinkyRegister& coeff = mul->srcs[0];
+            // ran, or a shared s_mov already rewritten by an earlier packed-exp lane),
+            // so leave it alone; only fold a numeric literal.
+            StinkyRegister& coeff = coeffInst->srcs[0];
             double value;
             if (coeff.dataType == StinkyRegister::Type::LiteralDouble) {
                 value = coeff.literalDouble;
@@ -275,13 +345,21 @@ class LogicalPeepholePassImpl : public Pass {
                 continue;
             }
 
-            // getMagic(cDataType=single): floatUnion(f=value).u, printed as hex().
-            float asF32 = static_cast<float>(value);
-            uint32_t bits = 0;
-            std::memcpy(&bits, &asF32, sizeof(bits));
             char buf[16];
-            std::snprintf(buf, sizeof(buf), "0x%x", bits);
-            mul->srcs[0] = StinkyRegister(std::string(buf));
+            if (isF32) {
+                // getMagic(single): floatUnion(f=value).u, printed as hex().
+                float asF32 = static_cast<float>(value);
+                uint32_t bits = 0;
+                std::memcpy(&bits, &asF32, sizeof(bits));
+                std::snprintf(buf, sizeof(buf), "0x%x", bits);
+            } else {
+                // getMagic(half) stores the coefficient in floatUnion.f before
+                // struct.pack('<e'). Keep that FP32 rounding step before encoding.
+                const uint32_t h = encodeF16Bits(static_cast<float>(value));
+                const uint32_t bits = isPK16 ? ((h << 16) | h) : h;
+                std::snprintf(buf, sizeof(buf), "0x%x", bits);
+            }
+            coeff = StinkyRegister(std::string(buf));
         }
     }
 };

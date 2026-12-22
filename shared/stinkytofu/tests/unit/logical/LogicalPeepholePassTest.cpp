@@ -23,6 +23,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "TestHelpers.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/ir/logical/LogicalInstructions.hpp"
@@ -204,4 +206,147 @@ TEST_F(LogicalPeepholePassTest, AddFMAFusion) {
     // - v3 should be v_fma_f32(v0, v1, v0)
     // For now, just verify no crashes and IR is still valid
     EXPECT_GT(countAfter, 0) << "IR should not be empty after pass";
+}
+
+// gfx1250 logical-IR (stage-2): rewriteExpCoeffToHex. Activation.getExpModule emits
+// the exp log2e coefficient in two shapes; the pass (convertExpCoeffToHex=true) must
+// rewrite each flagged v_exp's coefficient to the type-correct getMagic() hex. These
+// cover the half shapes (the previous gap) plus an f32 regression. math.log(math.e, 2)
+// = 1.4426950408889634; struct.pack('<e') -> 0x3dc5, struct.pack('<f') -> 0x3fb8aa3b.
+namespace {
+constexpr double kLog2e = 1.4426950408889634;
+
+// Run ONLY the exp-coeff-to-hex step: a non-existent allowlist entry disables every
+// fusion pattern, isolating rewriteExpCoeffToHex (whose chain is fusion-immune anyway:
+// the f16 coefficient lives in an s_mov_b32-loaded sgpr, which no pattern touches).
+std::unique_ptr<Pass> makeExpHexOnlyPass() {
+    return createLogicalPeepholePass({"__disable_all_patterns__"}, /*convertExpCoeffToHex=*/true);
+}
+}  // namespace
+
+// f16 packed shape: s_mov_b32 sM, log2e ; v_mul_pk_f16 vR, sM, vIn ; v_exp_f16 vR, vR
+// -> the s_mov_b32 coefficient becomes the packed f16 hex (0x3dc5 in both lanes).
+TEST_F(LogicalPeepholePassTest, HalfExpCoeffPackedToHex) {
+    StinkyRegister sMagic = sgpr(0);
+    StinkyRegister vIn = vgpr(10);
+    StinkyRegister vOut = vgpr(11);
+
+    LogicalInstruction* smov = SMovB32(sMagic, StinkyRegister(kLog2e));
+    bb->appendIR(static_cast<IRBase*>(smov));
+    bb->appendIR(static_cast<IRBase*>(VMulPKF16(vOut, sMagic, vIn)));
+    LogicalInstruction* exp = VExpF16(vOut, vOut);
+    exp->hexExpCoeff = true;
+    bb->appendIR(static_cast<IRBase*>(exp));
+
+    auto pass = makeExpHexOnlyPass();
+    pass->run(func, *passCtx, am);
+
+    ASSERT_FALSE(smov->srcs.empty());
+    EXPECT_EQ(smov->srcs[0].dataType, StinkyRegister::Type::LiteralString);
+    EXPECT_EQ(smov->srcs[0].getLiteralString(), "0x3dc53dc5")
+        << "packed f16 log2e: (0x3dc5 << 16) | 0x3dc5";
+}
+
+// f16 scalar shape: s_mov_b32 sM, log2e ; v_mul_f16 vR, sM, vIn ; v_exp_f16 vR, vR
+// -> the s_mov_b32 coefficient becomes the scalar f16 hex (0x3dc5).
+TEST_F(LogicalPeepholePassTest, HalfExpCoeffScalarToHex) {
+    StinkyRegister sMagic = sgpr(0);
+    StinkyRegister vIn = vgpr(10);
+    StinkyRegister vOut = vgpr(11);
+
+    LogicalInstruction* smov = SMovB32(sMagic, StinkyRegister(kLog2e));
+    bb->appendIR(static_cast<IRBase*>(smov));
+    bb->appendIR(static_cast<IRBase*>(VMulF16(vOut, sMagic, vIn)));
+    LogicalInstruction* exp = VExpF16(vOut, vOut);
+    exp->hexExpCoeff = true;
+    bb->appendIR(static_cast<IRBase*>(exp));
+
+    auto pass = makeExpHexOnlyPass();
+    pass->run(func, *passCtx, am);
+
+    ASSERT_FALSE(smov->srcs.empty());
+    EXPECT_EQ(smov->srcs[0].dataType, StinkyRegister::Type::LiteralString);
+    EXPECT_EQ(smov->srcs[0].getLiteralString(), "0x3dc5") << "scalar f16 log2e";
+}
+
+TEST_F(LogicalPeepholePassTest, HalfExpCoeffMatchesPythonRounding) {
+    constexpr struct {
+        double value;
+        const char* hex;
+    } cases[] = {
+        // Just above a half-precision midpoint. FP32 rounds onto the tie first,
+        // so getMagic() returns 0x3c00, not the direct double-to-half 0x3c01.
+        {1.0 + 0x1p-11 + 0x1p-30, "0x3c00"},
+        {1.0 + 0x1.8p-10, "0x3c02"},  // exact tie rounds up to the even significand
+        {1.0 - 0x1p-12, "0x3c00"},    // carry into the next exponent
+        {0x1p-25, "0x0"},             // tie between zero and the smallest subnormal
+        {0x1.000002p-25, "0x1"},
+        {0x1.ffcp-15, "0x400"},  // midpoint rounds up to the smallest normal
+        {-0x1p-26, "0x8000"},    // preserve the sign on underflow
+        {65519.0, "0x7bff"},
+        {-std::numeric_limits<double>::infinity(), "0xfc00"},
+        {std::numeric_limits<double>::quiet_NaN(), "0x7e00"},
+    };
+
+    for (const auto& [value, hex] : cases) {
+        SCOPED_TRACE(hex);
+        Function kernel{"half_exp"};
+        auto* block = kernel.createBasicBlock("entry");
+        StinkyRegister sMagic = sgpr(0);
+        StinkyRegister vIn = vgpr(10);
+        StinkyRegister vOut = vgpr(11);
+        auto* mov = SMovB32(sMagic, StinkyRegister(value));
+        block->appendIR(mov);
+        block->appendIR(VMulF16(vOut, sMagic, vIn));
+        auto* exp = VExpF16(vOut, vOut);
+        exp->hexExpCoeff = true;
+        block->appendIR(exp);
+
+        makeExpHexOnlyPass()->run(kernel, *passCtx, am);
+
+        ASSERT_EQ(mov->srcs[0].dataType, StinkyRegister::Type::LiteralString);
+        EXPECT_EQ(mov->srcs[0].getLiteralString(), hex);
+    }
+}
+
+// f32 regression: v_mul_f32 vR, log2e, vIn ; v_exp_f32 vR, vR -> the inline literal
+// coefficient becomes the f32 hex (0x3fb8aa3b). Guards the original single-hop path.
+TEST_F(LogicalPeepholePassTest, SingleExpCoeffToHex) {
+    StinkyRegister vIn = vgpr(10);
+    StinkyRegister vOut = vgpr(11);
+
+    LogicalInstruction* mul = VMulF32(vOut, StinkyRegister(kLog2e), vIn);
+    bb->appendIR(static_cast<IRBase*>(mul));
+    LogicalInstruction* exp = VExpF32(vOut, vOut);
+    exp->hexExpCoeff = true;
+    bb->appendIR(static_cast<IRBase*>(exp));
+
+    auto pass = makeExpHexOnlyPass();
+    pass->run(func, *passCtx, am);
+
+    ASSERT_FALSE(mul->srcs.empty());
+    EXPECT_EQ(mul->srcs[0].dataType, StinkyRegister::Type::LiteralString);
+    EXPECT_EQ(mul->srcs[0].getLiteralString(), "0x3fb8aa3b") << "f32 log2e bit pattern";
+}
+
+// An unflagged v_exp must be left untouched (byte-identical to the lazy route, where
+// Python's ConvertCoeffToHex already ran): the coefficient stays a numeric literal.
+TEST_F(LogicalPeepholePassTest, UnflaggedExpCoeffUnchanged) {
+    StinkyRegister sMagic = sgpr(0);
+    StinkyRegister vIn = vgpr(10);
+    StinkyRegister vOut = vgpr(11);
+
+    LogicalInstruction* smov = SMovB32(sMagic, StinkyRegister(kLog2e));
+    bb->appendIR(static_cast<IRBase*>(smov));
+    bb->appendIR(static_cast<IRBase*>(VMulPKF16(vOut, sMagic, vIn)));
+    LogicalInstruction* exp = VExpF16(vOut, vOut);
+    // hexExpCoeff deliberately left false.
+    bb->appendIR(static_cast<IRBase*>(exp));
+
+    auto pass = makeExpHexOnlyPass();
+    pass->run(func, *passCtx, am);
+
+    ASSERT_FALSE(smov->srcs.empty());
+    EXPECT_EQ(smov->srcs[0].dataType, StinkyRegister::Type::LiteralDouble);
+    EXPECT_DOUBLE_EQ(smov->srcs[0].getLiteralDouble(), kLog2e);
 }

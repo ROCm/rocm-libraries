@@ -681,18 +681,17 @@ class ActivationModule:
         if cDataType.isHalf():
             flt16GeluK1Str = HexToStr(cDataType, self.usePK, ActivationMagicNumbers["Float16GeluK1"])
             sgprMagicK1 = self.getSgpr(1)
-            sgprPKLiteral = self.getSgpr(1)
+            sgprMagicK0 = self.getSgpr(1)
             coef = floatUnion(u=ActivationMagicNumbers["FloatGeluK0"])
             module.add(SMovB32(dst=sgpr(Holder(idx=sgprMagicK1)), src=flt16GeluK1Str, comment="Float16GeluK1" ))
-            module.add(SMovB32(dst=sgpr(Holder(idx=sgprPKLiteral)), src=coef.f))
+            module.add(SMovB32(dst=sgpr(Holder(idx=sgprMagicK0)), src=getMagic(cDataType, coef, self.usePK), comment="Float16GeluK0"))
             vgprTemp = self.getVgpr(1)
             if self.usePK:
                 module.add(VMulPKF16(dst=vgpr(Holder(idx=vgprTemp)), src0=self.vgprPrefix(vgprIn), src1=self.vgprPrefix(vgprIn), comment="x * x" ))
                 module.add(VFmaPKF16(dst=vgpr(Holder(idx=vgprTemp)), src0=vgpr(Holder(idx=vgprTemp)), src1=sgpr(Holder(idx=sgprMagicK1)), src2=1.0, \
                                      vop3=VOP3PModifiers(op_sel_hi=[1,1,0,1]), comment="x^2 * k1 + 1"))
                 module.add(VMulPKF16(dst=vgpr(Holder(idx=vgprTemp)), src0=self.vgprPrefix(vgprIn), src1=vgpr(Holder(idx=vgprTemp)), comment="x * (x^2 * k1 + 1)"))
-                coef = floatUnion(u=ActivationMagicNumbers["FloatGeluK0"])
-                module.add(VMulPKF16(dst=vgpr(Holder(idx=vgprTemp)), src0=sgpr(Holder(idx=sgprPKLiteral)), src1=vgpr(Holder(idx=vgprTemp)), comment="k0 * x * (x^2 * k1 + 1)"))
+                module.add(VMulPKF16(dst=vgpr(Holder(idx=vgprTemp)), src0=sgpr(Holder(idx=sgprMagicK0)), src1=vgpr(Holder(idx=vgprTemp)), comment="k0 * x * (x^2 * k1 + 1)"))
                 module.add(self.getTanhModule(cDataType, Holder(idx=vgprTemp), Holder(idx=vgprTemp), "", ""))
                 module.add(VAddPKF16(dst=vgpr(Holder(idx=vgprTemp)), src0=1.0, src1=vgpr(Holder(idx=vgprTemp)), \
                                      vop3=VOP3PModifiers(op_sel_hi=[0,1,1]), comment="1 + tanh(...)" ))
@@ -714,8 +713,7 @@ class ActivationModule:
                 module.add(VMulF16(dst=t16(vgpr(Holder(idx=vgprTemp)), low), src0=t16(self.vgprPrefix(vgprIn), low), src1=t16(self.vgprPrefix(vgprIn), low), comment="x * x" ))
                 module.add(VFmaF16(dst=t16(vgpr(Holder(idx=vgprTemp)), low), src0=t16(vgpr(Holder(idx=vgprTemp)), low), src1=sgpr(Holder(idx=sgprMagicK1)), src2=1.0, comment="x^2 * k1 + 1"))
                 module.add(VMulF16(dst=t16(vgpr(Holder(idx=vgprTemp)), low), src0=t16(self.vgprPrefix(vgprIn), low), src1=t16(vgpr(Holder(idx=vgprTemp)), low), comment="x * (x^2 * k1 + 1)"))
-                coef = floatUnion(u=ActivationMagicNumbers["FloatGeluK0"])
-                module.add(VMulF16(dst=t16(vgpr(Holder(idx=vgprTemp)), low), src0=sgpr(Holder(idx=sgprPKLiteral)), src1=t16(vgpr(Holder(idx=vgprTemp)), low), comment="k0 * x * (x^2 * k1 + 1)"))
+                module.add(VMulF16(dst=t16(vgpr(Holder(idx=vgprTemp)), low), src0=sgpr(Holder(idx=sgprMagicK0)), src1=t16(vgpr(Holder(idx=vgprTemp)), low), comment="k0 * x * (x^2 * k1 + 1)"))
                 module.add(self.getTanhModule(cDataType, Holder(idx=vgprTemp), Holder(idx=vgprTemp), "", ""))
                 module.add(VAddF16(dst=t16(vgpr(Holder(idx=vgprTemp)), low), src0=1.0, src1=t16(vgpr(Holder(idx=vgprTemp)), low), comment="1 + tanh(...)" ))
                 module.add(VMulF16(dst=t16(vgpr(Holder(idx=vgprTemp)), low), src0=t16(self.vgprPrefix(vgprIn), low), src1=t16(vgpr(Holder(idx=vgprTemp)), low), comment="x * (1 + tanh(...))"))
@@ -829,11 +827,14 @@ class ActivationModule:
         if cDataType.isHalf():
             # We don't need s_pack_ll_b32_b16 cause the input is already duplicated
             if self.usePK:
+                x = self.vgprPrefix(vgprIn)
+                out = self.vgprPrefix(vgprOut)
                 if activationAlpha:
-                    module.add(VMulPKF16(dst=self.vgprPrefix(vgprOut), src0=sgpr(activationAlpha), src1=self.vgprPrefix(vgprIn), comment="x * alpha"))
-                    module.add(VMulPKF16(dst=self.vgprPrefix(vgprOut), src0=2, src1=self.vgprPrefix(vgprOut), comment=" x = 2 * x"))
-                else:
-                    module.add(VMulPKF16(dst=self.vgprPrefix(vgprOut), src0=2, src1=self.vgprPrefix(vgprIn), comment=" x = 2 * x"))
+                    module.add(VMulPKF16(dst=out, src0=sgpr(activationAlpha), src1=x, comment="x * alpha"))
+                    x = out
+                # Inline float constants occupy the low half; use it for both lanes.
+                module.add(VMulPKF16(dst=out, src0=2.0, src1=x,
+                                     vop3=VOP3PModifiers(op_sel_hi=[0,1,1]), comment=" x = 2 * x"))
                 module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
                 module.add(VAddPKF16(dst=self.vgprPrefix(vgprOut), src0=1.0, src1=self.vgprPrefix(vgprOut), \
                                      vop3=VOP3PModifiers(op_sel_hi=[0,1,1]), comment="e^2x + 1"))
@@ -847,9 +848,9 @@ class ActivationModule:
                 low = HighBitSel.LOW
                 if activationAlpha:
                     module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=sgpr(activationAlpha), src1=t16(self.vgprPrefix(vgprIn), low), comment="x * alpha"))
-                    module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=2, src1=t16(self.vgprPrefix(vgprOut), low), comment=" x = 2 * x"))
+                    module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=2.0, src1=t16(self.vgprPrefix(vgprOut), low), comment=" x = 2 * x"))
                 else:
-                    module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=2, src1=t16(self.vgprPrefix(vgprIn), low), comment=" x = 2 * x"))
+                    module.add(VMulF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=2.0, src1=t16(self.vgprPrefix(vgprIn), low), comment=" x = 2 * x"))
                 module.add(self.getExpModule(cDataType, vgprOut, vgprOut))
                 module.add(VAddF16(dst=t16(self.vgprPrefix(vgprOut), low), src0=1.0, src1=t16(self.vgprPrefix(vgprOut), low), comment="e^2x + 1"))
                 module.add(VRcpF16(dst=t16(self.vgprPrefix(vgprOut), low), src=t16(self.vgprPrefix(vgprOut), low), comment="1 / (1 + exp(-x))"))
@@ -1142,7 +1143,8 @@ def FuseInstruction(currentInst, moduleAndIndex, fuseDebug):
                     # Cannot fuse if the target instruction has any rvalue reassigned or its lvalue
                     # used before the current instruction
                     if not FindAssignAndUse(oldInst, currentInst, outVgpr, outVgpr):
-                        newInst = type(oldInst)(oldInst.dst, *oldInst.srcs, oldInst.sdwa)
+                        # The packed FMA needs its high lane to read the low half of the inline constants.
+                        newInst = type(oldInst)(oldInst.dst, *oldInst.srcs, vop3=oldInst.vop3)
                         newInst.setSrc(2, addConst + newInst.srcs[2])
                         newInst.comment += " ( + 1 (fused))"
                         replaceInst(currentInst, newInst, fuseDebug)
@@ -1366,16 +1368,20 @@ def MarkExpCoeffForPeephole(module):
     selection: a silu/swish Sigmoid is flattened into the parent via
     addModuleAsFlatItems, so its exp is NOT inside an "Exp" module and
     ConvertCoeffToHex leaves that coefficient decimal. Walk the SAME module tree
-    here (while it still exists) and flag the Module("Exp") exp (VExpF32); the
-    peephole finds each flagged v_exp's producing mul and hexes exactly the set
+    here (while it still exists) and flag the Module("Exp") exp (VExpF32/VExpF16);
+    the peephole finds each flagged v_exp's producing mul and hexes exactly the set
     ConvertCoeffToHex would -- byte-identical to the Python path, and a no-op for
     the flattened silu/swish exps that must stay decimal.
 
-    Only VExpF32 is flagged because the peephole's rewriteExpCoeffToHex handles
-    only the f32 mul->v_exp shape (the activation compute type is f32/HPA here)."""
+    Both VExpF32 and VExpF16 are flagged. getExpModule emits the coefficient in two
+    shapes (see rewriteExpCoeffToHex): f32 carries it as the exp-step v_mul_f32's
+    inline literal, while f16 loads it via s_mov_b32 into an sgpr read by
+    v_mul[_pk]_f16. The peephole handles both and emits the type-correct getMagic()
+    bits (f32, scalar f16, or packed f16), so a half-compute activation (e.g. gelu)
+    is no longer left with an un-hexed decimal coefficient on the defer path."""
     if (module.name == "Exp"):
         for item in module.items():
-            if isinstance(item, VExpF32):
+            if isinstance(item, (VExpF32, VExpF16)):
                 item.hexExpCoeff = True
         return module
     for item in module.items():
