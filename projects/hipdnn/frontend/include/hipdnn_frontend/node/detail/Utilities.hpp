@@ -22,6 +22,28 @@
 namespace hipdnn_frontend::detail
 {
 
+inline Error validateBatchnormPeerStats(
+    const std::vector<std::shared_ptr<graph::TensorAttributes>>& peerStats)
+{
+    for(size_t index = 0; index < peerStats.size(); ++index)
+    {
+        const auto& peerStat = peerStats[index];
+        if(!peerStat)
+        {
+            return {ErrorCode::ATTRIBUTE_NOT_SET,
+                    "Batchnorm peer_stats[" + std::to_string(index) + "] is null"};
+        }
+
+        const auto error = peerStat->validate();
+        if(error.is_bad())
+        {
+            return {error.code,
+                    "Batchnorm peer_stats[" + std::to_string(index) + "]: " + error.get_message()};
+        }
+    }
+    return {};
+}
+
 // Find the NumPy broadcast shape of the inputs.
 // Shapes are aligned on their trailing dimension, and a shape with fewer dimensions is treated as
 // having leading 1s. Two extents are compatible if they are equal or one of them is 1; the result
