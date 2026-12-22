@@ -1033,10 +1033,11 @@ rocblaslt_status rocblaslt_emulation_desc_set_attribute(hipblasLtEmulationDesc_t
 {
     if(desc == nullptr || buf == nullptr)
         return rocblaslt_status_invalid_value;
+    /* sizeInBytes must match the attribute's storage exactly. */
     switch(attr)
     {
     case HIPBLASLT_EMULATION_DESC_STRATEGY:
-        if(sizeInBytes < sizeof(int32_t))
+        if(sizeInBytes != sizeof(int32_t))
             return rocblaslt_status_invalid_value;
         {
             int32_t v = 0;
@@ -1047,15 +1048,16 @@ rocblaslt_status rocblaslt_emulation_desc_set_attribute(hipblasLtEmulationDesc_t
         }
         break;
     case HIPBLASLT_EMULATION_DESC_SPECIAL_VALUES_SUPPORT:
-        if(sizeInBytes < sizeof(int32_t))
+        if(sizeInBytes != sizeof(int32_t))
             return rocblaslt_status_invalid_value;
         {
             int32_t v = 0;
             memcpy(&v, buf, sizeof(int32_t));
-            /* Bitmask (bit 0 = Inf, bit 1 = NaN); DEFAULT = 0xFFFF inherits
-             * HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK. Accept any 16-bit
-             * mask like CUDA; bits beyond Inf/NaN are ignored by the emulation. */
-            if(v < 0 || v > 0xFFFF)
+            /* Bitmask (bit 0 = Inf, bit 1 = NaN): 0, 1, 2 or 3; DEFAULT (0xFFFF)
+             * inherits HIPBLAS_EMULATION_SPECIAL_VALUES_SUPPORT_MASK.  Other
+             * values have no meaning and are rejected. */
+            if(!((v >= 0 && v <= 3)
+                 || v == static_cast<int32_t>(HIPBLASLT_EMULATION_SV_SUPPORT_DEFAULT)))
                 return rocblaslt_status_invalid_value;
             desc->emulation_sv_support = static_cast<uint32_t>(v);
         }
@@ -1064,23 +1066,23 @@ rocblaslt_status rocblaslt_emulation_desc_set_attribute(hipblasLtEmulationDesc_t
      * stored (without range checks) so Get returns what was set, and so future
      * use does not change the API behaviour. */
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL:
-        if(sizeInBytes < sizeof(int32_t))
+        if(sizeInBytes != sizeof(int32_t))
             return rocblaslt_status_invalid_value;
         memcpy(&desc->emulation_fixedpoint_mantissa_control, buf, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_OFFSET:
-        if(sizeInBytes < sizeof(int32_t))
+        if(sizeInBytes != sizeof(int32_t))
             return rocblaslt_status_invalid_value;
         memcpy(&desc->emulation_fixedpoint_mantissa_bit_offset, buf, sizeof(int32_t));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER:
         /* The pointer value is stored as-is; it is never dereferenced. */
-        if(sizeInBytes < sizeof(int32_t*))
+        if(sizeInBytes != sizeof(int32_t*))
             return rocblaslt_status_invalid_value;
         memcpy(&desc->emulation_fixedpoint_mantissa_bit_count_pointer, buf, sizeof(int32_t*));
         break;
     case HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT:
-        if(sizeInBytes < sizeof(int32_t))
+        if(sizeInBytes != sizeof(int32_t))
             return rocblaslt_status_invalid_value;
         {
             int32_t v = 0;
