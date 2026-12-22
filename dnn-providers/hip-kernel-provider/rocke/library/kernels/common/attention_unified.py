@@ -3255,7 +3255,8 @@ def _enable_gfx942_2d_exp2_fast(problem: UnifiedAttentionProblem) -> bool:
     the measured value, for an explicit ``hipcc`` backend (every measured shape ran
     the LLVM backend), and for every cohort the 4-wave GQA builder takes: that
     builder shares the main spec's kernel name and emits ``exp2_fast`` on its own,
-    so a knob-on spec there would rename a kernel that does not change.
+    so a knob-on spec there would rename a kernel that does not change (the builder
+    refuses such a spec in both engines).
     """
     arch = "gfx942"
     if (

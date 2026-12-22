@@ -238,6 +238,36 @@ def test_4wave_gqa_cohorts_keep_the_knob_off():
         assert asb._tiled_spec_from_problem(problem, _ARCH).use_exp2_fast is False
 
 
+def test_no_request_routed_to_the_4wave_builder_resolves_the_knob():
+    """Over a grid of head sizes, block sizes, group sizes, windows and batches, every
+    request that routes to a 4-wave GQA builder resolves a knob-off spec and builds
+    on it. The builders refuse a knob-on spec (``test_attention_4warp_gqa_cpp_parity``
+    holds both engines to the same refusal), so no factory route reaches that
+    refusal; the 4-wave candidate of the tuning space reads no knob axis either."""
+    seen = set()
+    for dtype, head_size, block_size, (nq, nkv), window, n in itertools.product(
+        ("bf16", "fp16"),
+        (64, 128, 192, 256),
+        (16, 32, 64),
+        ((32, 8), (16, 2), (40, 8), (8, 8), (64, 8), (128, 8)),
+        (0, 128, 1024, 4096),
+        (1, 4),
+    ):
+        problem = _p(nq, nkv, head_size, block_size, dtype, 2048, n=n, window=window)
+        if not au._gfx942_4warp_fast(problem, _ARCH):
+            continue
+        assert au._enable_2d_exp2_fast(problem, _ARCH) is False, problem
+        spec = au._tiled_spec_from_problem(problem, _ARCH)
+        assert spec.use_exp2_fast is False, problem
+        key = repr(sorted(dataclasses.asdict(spec).items()))
+        if key in seen:
+            continue
+        seen.add(key)
+        kernel = au._tiled_2d_kernel(problem, _ARCH)
+        assert "e2f" not in kernel.name.split("_"), problem
+    assert len(seen) >= 6
+
+
 @pytest.mark.parametrize("arch", ["gfx1250", "gfx1201"])
 def test_other_arches_never_resolve_the_knob(arch):
     for problem in _ON.values():

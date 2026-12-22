@@ -252,7 +252,8 @@ body) and every unmeasured body stay guarded, as does any spec with softcap, ALi
 QQ bias, FP8 K/V storage, an LSE output, a non-default mask, 64-bit KV addressing,
 an explicit hipcc backend or a waves-per-EU pin other than the measured one, and
 every cohort the 4-wave GQA builder takes (it shares the main spec's kernel name and
-chooses its exponential itself).  `exp2_fast_2d_ab.py` in
+chooses its exponential itself; both engines' builders refuse a spec with the knob
+on).  `exp2_fast_2d_ab.py` in
 [benchmarks/gfx942/attention/prefill](../../benchmarks/gfx942/attention/prefill/exp2_fast_2d_ab.py)
 runs the sweep and prints the table entries (the Python table and the rows of the
 native one); its docstring has the decision rule and the steps. The measured gfx942

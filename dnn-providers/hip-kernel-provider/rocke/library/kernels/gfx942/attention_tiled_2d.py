@@ -6146,6 +6146,14 @@ def _online_softmax_rescale(
     return m_new, alpha, l_new, Bp
 
 
+# The 4-wave GQA builders name their kernels from the 2D spec but choose their
+# exponential themselves (both emit ``exp2_fast``), so a spec with the knob on would
+# carry the ``e2f`` name token on a kernel the knob does not change. The factory keeps
+# the knob off for these cohorts (``_gfx942_4warp_fast``), and the 4-wave candidate of
+# the tuning space has no knob axis; this refuses an explicit knob-on spec.
+_4WGQA_EXP2_FAST_REFUSAL = "the gfx942 4-wave GQA builders do not support use_exp2_fast"
+
+
 def _build_gfx942_4warp_gqa_lean(
     spec: UnifiedAttention2DTiledSpec,
     *,
@@ -6155,6 +6163,8 @@ def _build_gfx942_4warp_gqa_lean(
     from ..common.attention_arch import require_tiled_attention_arch
 
     require_tiled_attention_arch(arch)
+    if spec.use_exp2_fast:
+        raise NotImplementedError(_4WGQA_EXP2_FAST_REFUSAL)
     if spec.dtype != "bf16":
         raise NotImplementedError("4-warp GQA kernel is bf16-only")
     dtype = spec.dtype_ir
@@ -6432,6 +6442,8 @@ def build_gfx942_4warp_gqa(
     from ..common.attention_unified import _GFX942_4WARP_LSE_REFUSAL
 
     require_tiled_attention_arch(arch)
+    if spec.use_exp2_fast:
+        raise NotImplementedError(_4WGQA_EXP2_FAST_REFUSAL)
     if spec.emit_lse:
         # This body has no LSE store; refuse rather than build a kernel that
         # carries the "lse" name but takes no lse_ptr and writes nothing.
@@ -7062,6 +7074,8 @@ def supports_gfx942_4warp_gqa_spec(
 ) -> Tuple[bool, str]:
     """:func:`supports_tiled_2d_spec` for ``build_gfx942_4warp_gqa``, the
     ``use_d256_fast=True`` path."""
+    if spec.use_exp2_fast:
+        return False, _4WGQA_EXP2_FAST_REFUSAL
     return _supports_tiled_2d_spec(spec, arch=arch, use_d256_fast=True)
 
 
