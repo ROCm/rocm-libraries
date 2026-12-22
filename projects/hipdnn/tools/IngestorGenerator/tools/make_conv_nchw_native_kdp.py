@@ -19,10 +19,14 @@ listed. Output, in ``--bundle``'s ``artifacts/`` (the bundle's DVC output: run
 ``dvc add artifacts`` afterwards, see descriptors/README.md):
 
 * ``<bundle>_nchw_native[_<tag>]_<dtype>.kdp.json``: single-launch instances,
-  dispatched by the engine's main UDD;
+  dispatched by ``--single-udd`` (default: the engine's main UDD, as fwd and dgrad
+  do; wgrad's main UDD is its NHWC handler, so wgrad passes its own);
 * ``<bundle>_nchw_native[_<tag>]_split_c_<dtype>.kdp.json``: split-C forward
   instances (also the stride-1 dgrad through the forward kernel), whose
-  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``.
+  ``sources`` are ``conv`` and ``reduce``, dispatched by ``--split-c-udd``;
+* wgrad: ``<bundle>_nchw_native[_<tag>]_<pack>_<dtype>.kdp.json``, the
+  multi-launch packs (``fold``, ``ts``, ``pwts``, ``pwfts``, ``stemts``;
+  :data:`RECIPE_LAUNCHES`), each dispatched by ``--recipe-udd <pack>=<udd>``.
 
 ``--tag`` names a catalog of its own (for example the KCYX-filter twins), so a
 second run leaves the other catalogs of the bundle in place.
@@ -42,6 +46,18 @@ other native catalogs use.
     python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
         --bundle "$DESC"/rocKE/gfx950_conv_fwd_aot --direction fwd \\
         --labels fwd_native_labels.txt --labels extra.txt --mirror
+
+A wgrad run with the shipped catalogs' packs and dispatches
+(``W=$DESC/rocKE/gfx950_conv_wgrad_aot``, ``U=$W/gfx950_conv_wgrad_aot_nchw``;
+``--splits`` gives each label's split degrees, ``--default-splits`` the others')::
+
+    python tools/make_conv_nchw_native_kdp.py --rocke-root "$ROCKE" \\
+        --bundle "$W" --direction wgrad --labels wgrad_native_labels.txt --mirror \\
+        --splits wgrad_native_labels_meta.tsv --wgrad-two-stage \\
+        --ordinal-field q_tiles --single-udd "${U}_single.udd.json" \\
+        --recipe-udd fold="${U}_fold.udd.json" --recipe-udd ts="${U}_ts.udd.json" \\
+        --recipe-udd pwts="${U}_pw_ts.udd.json" --recipe-udd pwfts="${U}_pw_ts.udd.json" \\
+        --recipe-udd stemts="${U}_stem_ts.udd.json"
 """
 
 from __future__ import annotations
