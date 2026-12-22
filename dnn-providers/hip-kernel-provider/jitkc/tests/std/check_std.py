@@ -55,6 +55,13 @@ KERNELS = [
 SUPPORT = "tests/std/support.json"
 
 
+def descriptors(glob_fn=glob.glob, sep=os.sep):
+    """The descriptors KERNELS matches, sorted, by the "/"-separated path support.json names them by. glob joins
+    the matched name with os.sep: on Windows "tests/kernels/x/*.jitkcd.json" yields "tests/kernels/x\\y.jitkcd.json".
+    """
+    return sorted(p.replace(sep, "/") for p in sum((glob_fn(p) for p in KERNELS), []))
+
+
 def compile_(jitkc, desc, t):
     r = subprocess.run(
         [jitkc, "compile", desc, "--target", t, "-o", OUT],
@@ -74,7 +81,7 @@ def main():
     jitkc = sys.argv[1]
     write = "--write-support" in sys.argv[2:]
     bad = 0
-    descs = sorted(sum((glob.glob(p) for p in KERNELS), []))
+    descs = descriptors()
     if not descs:
         print(
             "FAIL: no descriptor under %s (run from the jitkc root)"
