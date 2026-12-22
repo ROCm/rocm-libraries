@@ -1092,7 +1092,14 @@ def _rdna_validate_and_collect(
     request, spec, tensors: Mapping[str, Any]
 ) -> Dict[str, Any]:
     """Validate one launch and collect the runtime arguments both RDNA kernels
-    share (pointers, shape, mask, strides, feature operands)."""
+    share (pointers, shape, mask, strides, feature operands).
+
+    ``attn_bias`` is the one operand whose size limit is a ``NotImplementedError``:
+    the shared layout rule (``additive_bias_layout_strides``) raises it past the
+    byte-offset limit, as it does in every binding of the rule and as the hipDNN
+    packs' size-limit refusal does. A q / k / v / out tensor past the same limit
+    stays the ``ValueError`` of ``_check_byte_extent_i32``; changing that would
+    change those operands' behaviour, which is not this rule's to do."""
     from kernels.common._attention_additive_bias import (
         additive_bias_layout_strides,
         byte_offset_bias_index_limit,
