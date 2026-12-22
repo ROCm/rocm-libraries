@@ -347,8 +347,10 @@ inline std::optional<SplitKValues> splitKLaunch(const Problem& problem,
     const auto elems = geometry.gemmM * problem.k;
     const auto wsBytes = 4 * degree * elems;
     const auto gridZ = static_cast<int64_t>(base.gridZ) * degree;
-    if(kGemm <= 0 || elems <= 0 || elems % SPLIT_REDUCE_VEC != 0 || wsBytes > INT32_MAX
-       || gridZ > 65535)
+    // A degree past the reduction's tile_k steps leaves trailing K slices empty (ks is
+    // rounded up to tile_k): refused, as no such launch is meant to run.
+    if(kGemm <= 0 || degree > ceilDiv(kGemm, tileK) || elems <= 0 || elems % SPLIT_REDUCE_VEC != 0
+       || wsBytes > INT32_MAX || gridZ > 65535)
     {
         return std::nullopt;
     }
@@ -505,20 +507,26 @@ inline std::optional<std::pair<Problem, LaunchGeometry>> patchInstanceLaunch(
 /// tile area that is real output (padding waste costs work), times how well the grid
 /// fills a device of CU_COUNT compute units, with wider vectors breaking ties. A
 /// placeholder until rocKE's dispatcher ranks instances; BenchmarkPlan replaces it.
+/// @p launch is the launch the instance runs (a split-K instance's Stage 1, whose z holds
+/// groups x degree K slices that each cover the whole output tile grid; a patch instance's
+/// grid over the width-folded problem, whose GEMM M and N are the problem's own).
 inline double aotInstanceScore(const Problem& problem,
                                const Geometry& geometry,
                                const AotInstance& instance,
                                const LaunchGeometry& launch)
 {
     constexpr double CU_COUNT = 256.0;
-    // Over every z slice: a merged instance's slice covers groupMerge groups.
+    // Over every z slice: a merged instance's slice covers groupMerge groups. The padding
+    // is the output tile grid's: a split-K launch's K slices tile the same output.
     const int64_t kPerGroup = problem.k / problem.groups;
     const auto kpg = static_cast<double>(kPerGroup);
     const auto useful
         = static_cast<double>(geometry.gemmM) * kpg * static_cast<double>(problem.groups);
+    const auto outputSlices = static_cast<double>(launch.gridZ)
+                              / static_cast<double>(instance.splitK > 1 ? instance.splitK : 1);
     const auto launched = static_cast<double>(launch.gridY) * static_cast<double>(instance.tileM)
                           * static_cast<double>(launch.gridX) * static_cast<double>(instance.tileN)
-                          * static_cast<double>(launch.gridZ);
+                          * outputSlices;
     const auto tiles = static_cast<double>(launch.gridX) * static_cast<double>(launch.gridY)
                        * static_cast<double>(launch.gridZ);
     const auto fill = tiles >= CU_COUNT ? 1.0 : tiles / CU_COUNT;

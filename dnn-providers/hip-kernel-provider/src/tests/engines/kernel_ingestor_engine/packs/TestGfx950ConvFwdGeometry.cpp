@@ -1428,6 +1428,58 @@ TEST(TestGfx950ConvFwdGeometry, AnImplicitLabelIsParsedIntoItsTileAndWholeTokenT
     }
 }
 
+TEST(TestGfx950ConvFwdGeometry, SplitKRefusesADegreePastTheReductionsTileKSteps)
+{
+    // K_gemm = 3 * 3 * 64 = 576: nine tile_k (64) steps, so a tenth slice would be empty.
+    const Problem problem{1, 64, 64, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1};
+    const auto geometry = deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    const AotInstance instance{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
+    const auto base = aotInstanceLaunch(problem, *geometry, instance);
+    ASSERT_TRUE(base);
+    const auto nine = splitKLaunch(problem, *geometry, 64, 9, *base);
+    ASSERT_TRUE(nine);
+    EXPECT_EQ(nine->ks, 64);
+    EXPECT_EQ(nine->stage1.gridZ, 9U);
+    EXPECT_FALSE(splitKLaunch(problem, *geometry, 64, 10, *base));
+    // A wider tile_k takes fewer steps: 576 / 128 -> five.
+    EXPECT_TRUE(splitKLaunch(problem, *geometry, 128, 5, *base));
+    EXPECT_FALSE(splitKLaunch(problem, *geometry, 128, 6, *base));
+}
+
+TEST(TestGfx950ConvFwdGeometry, ASplitKScoreJudgesTheOutputTileGridOnce)
+{
+    // The K slices of a split-K Stage 1 tile the same output: its padding is the base
+    // launch's, and only the device fill gains from the slices.
+    AotInstance base{64, 64, 2, 2, 8, 8, 8, false, 0, 0, false};
+    auto split = base;
+    split.tileK = 64;
+    split.splitK = 4;
+    // 2048 output tiles fill the device without the split: the scores are equal.
+    const Problem large{8, 64, 256, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1};
+    // 4 output tiles: the split fills the device better, so it scores higher.
+    const Problem small{1, 64, 64, 16, 16, 3, 3, 1, 1, 1, 1, 1, 1};
+    for(const auto& problem : {large, small})
+    {
+        const auto geometry = deriveGeometry(problem);
+        ASSERT_TRUE(geometry);
+        const auto launch = aotInstanceLaunch(problem, *geometry, base);
+        ASSERT_TRUE(launch);
+        const auto stages = splitKLaunch(problem, *geometry, 64, 4, *launch);
+        ASSERT_TRUE(stages);
+        const auto plain = aotInstanceScore(problem, *geometry, base, *launch);
+        const auto sliced = aotInstanceScore(problem, *geometry, split, stages->stage1);
+        if(problem.n == large.n)
+        {
+            EXPECT_DOUBLE_EQ(sliced, plain);
+        }
+        else
+        {
+            EXPECT_GT(sliced, plain);
+        }
+    }
+}
+
 } // namespace
 
 #endif // HIPDNN_ENABLE_KERNEL_INGESTOR
