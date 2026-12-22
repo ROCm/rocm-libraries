@@ -6777,6 +6777,9 @@ namespace TensileLite
             problem, hardware, tiles, sk.grid, &effectiveDynamic);
         const size_t itersPerTile
             = std::max(size_t{1}, problem.getItersPerTile(sizeMapping));
+        // Kept for the reservation below. A parallel launch that survives the fit
+        // check has not changed its grid, so this value is the size to store.
+        size_t idealWorkspace = 0;
         if(sk.grid > 0
            && (sk.reduction == origami::reduction_t::parallel
                || (StreamK::straddlesTiles(itersPerTile, sk.grid, tiles) && !streamKDP
@@ -6793,9 +6796,9 @@ namespace TensileLite
             // addresses, and would have made this launch-path threshold disagree
             // with the two workspace-size queries (requiredWorkspaceSize() and
             // computeStreamKDecisions()), which carry no such term.
-            size_t idealWorkspace = sk.reduction == origami::reduction_t::parallel
-                                        ? streamKParallelWorkspaceSize(problem, sk.grid, tiles)
-                                        : partialTileSize(sk.grid);
+            idealWorkspace = sk.reduction == origami::reduction_t::parallel
+                                 ? streamKParallelWorkspaceSize(problem, sk.grid, tiles)
+                                 : partialTileSize(sk.grid);
             // If given workspace is less than ideal, we can fall back to DP mode
             // Performance will likely be lower, but the kernel can run if workspace is unavailable.
             // (The non-power-of-two XCD case is handled earlier by explicit
@@ -6810,7 +6813,7 @@ namespace TensileLite
         if(sizeMapping.requiresPartialReduction() && sk.grid > 0)
         {
             if(sk.reduction == origami::reduction_t::parallel && tiles > 0)
-                sk.workspaceBytes = streamKParallelWorkspaceSize(problem, sk.grid, tiles);
+                sk.workspaceBytes = idealWorkspace;
             else if(StreamK::straddlesTiles(itersPerTile, sk.grid, tiles) && !streamKDP
                     && !uniformOrderDP)
                 sk.workspaceBytes = partialTileSize(sk.grid);
