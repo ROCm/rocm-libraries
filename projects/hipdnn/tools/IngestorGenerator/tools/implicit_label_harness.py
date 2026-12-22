@@ -213,6 +213,11 @@ def record(
             ws = 4 * degree * elems
             if elems % 4 or ws > 2**31 - 1:
                 return f"{tag} 0"
+            # The engine refuses a degree that leaves a trailing K slice empty: ks as
+            # ConvArgs._split_values rounds it (K_gemm over the degree, up to tile_k).
+            ks = -(-args.gemm_k // (ident.tile_k * degree)) * ident.tile_k
+            if (degree - 1) * ks >= args.gemm_k:
+                return f"{tag} 0"
             vals = args.to_launch_values(
                 0, 0, 0, 0, 0, 0, split_k=degree, ws_ptr=0, ws_bytes=ws
             )
