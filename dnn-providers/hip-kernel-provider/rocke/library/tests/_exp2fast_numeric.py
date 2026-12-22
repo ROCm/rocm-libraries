@@ -68,7 +68,12 @@ def contract_inputs() -> np.ndarray:
 
 def run_exp_pair(values: np.ndarray, arch: str) -> tuple[np.ndarray, np.ndarray]:
     """``(exp2(values), exp2_fast(values))`` from one kernel, so both see the
-    compiler and the denormal mode of the same launch."""
+    compiler and the denormal mode of the same launch.
+
+    The host-to-device copy reads ``nbytes`` from the array's data pointer, so the
+    input is made a contiguous f32 array first (a strided or f64 view would copy the
+    wrong bytes)."""
+    values = np.ascontiguousarray(values, np.float32)
     from rocke.core.ir import F32, IRBuilder, PtrType
     from rocke.helpers import compile_kernel
     from rocke.runtime.hip_module import Runtime

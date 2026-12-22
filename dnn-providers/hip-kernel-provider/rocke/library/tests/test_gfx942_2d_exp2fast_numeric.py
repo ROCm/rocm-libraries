@@ -21,6 +21,7 @@ so there are no fp8 cases.
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 from builders.gfx950.attention.prefill.unified_attention_cases import Scenario
 from rocke.tests.gpu import current_device_arch_in
@@ -32,6 +33,8 @@ from ._exp2fast_numeric import (
     check_large_v_within_bound,
     check_on_equals_off,
     check_within_ulp_floor,
+    contract_inputs,
+    run_exp_pair,
 )
 
 pytestmark = pytest.mark.gpu
@@ -51,6 +54,20 @@ def _gfx942():
 
 def test_exp2_fast_contract():
     check_exp2_fast_contract(_ARCH)
+
+
+def test_the_contract_launch_copies_any_view_of_its_input():
+    """The launch copies the input to the device byte for byte, so a strided view or
+    an f64 array must reach it as the contiguous f32 values it holds."""
+    values = contract_inputs()
+    want = run_exp_pair(values, _ARCH)
+    interleaved = np.zeros(2 * values.size, np.float32)
+    interleaved[::2] = values
+    for variant in (interleaved[::2], values.astype(np.float64)):
+        for got_one, want_one in zip(run_exp_pair(variant, _ARCH), want):
+            np.testing.assert_array_equal(
+                got_one.view(np.uint32), want_one.view(np.uint32)
+            )
 
 
 # ---------------------------------------------------------------------------
