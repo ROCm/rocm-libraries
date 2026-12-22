@@ -478,9 +478,13 @@ def main(argv=None) -> int:
     default_splits = [int(x) for x in args.default_splits.split(",") if x]
 
     def splits_of(instance_id, recipe, identity):
-        """The split degrees of a split instance ([None] for any other)."""
+        """The split degrees of a split instance ([None] for any other); [1] for a
+        non-atomic one, whose plain-store epilogue takes no split (the engine refuses
+        every other degree)."""
         if identity.algorithm != SPLIT_ALGORITHM:
             return [None]
+        if not getattr(native.probe_spec(instance_id), "atomic", True):
+            return [1]
         label = identity.label()
         seen = (
             split_table.get(label)
@@ -514,6 +518,9 @@ def main(argv=None) -> int:
             ):
                 twin = two_stage_twin(identity)
                 twin_id = f"{recipe}:{twin.label()}" if recipe else twin.label()
+                why = native.nchw_native_label_reason(twin_id)
+                if why is not None:
+                    raise SystemExit(f"{instance_id}: its two-stage twin {why}")
                 expanded.append((twin_id, recipe, twin, split_degree))
                 continue
             expanded.append((instance_id, recipe, identity, split_degree))

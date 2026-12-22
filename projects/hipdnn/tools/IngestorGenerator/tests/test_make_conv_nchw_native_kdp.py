@@ -555,6 +555,65 @@ def test_the_wgrad_fixture_reruns_in_place(make_bundle, tmp_path, capsys):
     capsys.readouterr()
 
 
+_WGRAD_DENSE = (
+    "wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-tile_c=32-tile_h=8-"
+    "tile_m=32-tile_w=16-waves_c=1-waves_m=1-waves_t=3-wave64-gfx950-llvm24"
+)
+_WGRAD_STORE = _WGRAD_DENSE.replace("c0k0-", "c0k0-atomic=false-epilogue=lds-")
+
+
+def test_a_non_atomic_wgrad_label_takes_split_one_only(make_bundle, tmp_path, capsys):
+    """The default splits (and --wgrad-two-stage) apply to the atomic labels only: a
+    plain-store label is one split-1 single-launch entry (the engine refuses any other
+    degree, and its two-stage twin is no valid label)."""
+    name = "gfx950_conv_wgrad_aot"
+    bundle = make_bundle(name, tmp_path / "w")
+    args = ["--ordinal-field", "q_tiles", "--single-udd"]
+    args += [str(bundle / f"{name}_nchw_single.udd.json")]
+    args += ["--recipe-udd", f"ts={bundle / f'{name}_nchw_ts.udd.json'}"]
+    labels = [_WGRAD_DENSE, _WGRAD_STORE]
+    assert run(bundle, labels, *args, direction="wgrad", split=False) == 0
+    splits = {
+        (d["metadata"]["instance_id"], d["metadata"]["split_k"])
+        for d in kdp(bundle, "_nchw_native_fp16")["kernelDescriptors"]
+    }
+    assert splits == {(_WGRAD_DENSE, s) for s in (8, 32, 128)} | {(_WGRAD_STORE, 1)}
+    assert (
+        run(bundle, labels, "--wgrad-two-stage", *args, direction="wgrad", split=False)
+        == 0
+    )
+    assert {
+        (d["metadata"]["instance_id"], d["metadata"]["split_k"])
+        for d in kdp(bundle, "_nchw_native_fp16")["kernelDescriptors"]
+    } == {(_WGRAD_STORE, 1)}
+    capsys.readouterr()
+
+
+def test_an_invalid_two_stage_twin_is_refused(
+    make_bundle, tmp_path, monkeypatch, capsys
+):
+    """A twin rocKE would refuse stops the run before any catalog is written."""
+    name = "gfx950_conv_wgrad_aot"
+    bundle = make_bundle(name, tmp_path / "w")
+    conv_aot_common.bind_rocke(_ROCKE)
+    from builders.common import convolution_nchw_native as native
+
+    real = native.nchw_native_label_reason
+    monkeypatch.setattr(
+        native,
+        "nchw_native_label_reason",
+        lambda label, *a: "is refused" if "two_stage" in label else real(label, *a),
+    )
+    args = ["--wgrad-two-stage", "--ordinal-field", "q_tiles", "--single-udd"]
+    args += [str(bundle / f"{name}_nchw_single.udd.json")]
+    args += ["--recipe-udd", f"ts={bundle / f'{name}_nchw_ts.udd.json'}"]
+    with pytest.raises(SystemExit) as info:
+        run(bundle, [_WGRAD_DENSE], *args, direction="wgrad", split=False)
+    assert "its two-stage twin is refused" in str(info.value.code)
+    assert not (bundle / "artifacts").exists() or not catalogs(bundle)
+    capsys.readouterr()
+
+
 def test_a_bad_ordinal_field_is_refused_before_any_rewrite(bundle, capsys):
     run(bundle, [_PLAIN_A], split=False)
     capsys.readouterr()
