@@ -31,6 +31,8 @@
 #include "rocblaslt_secure_env.hpp"
 #include "rocroller_host.hpp"
 
+#include <Tensile/Tensile.hpp>
+
 #include <hip/hip_runtime.h>
 #include <algorithm>
 #include <cctype>
@@ -261,6 +263,11 @@ _rocblaslt_handle::_rocblaslt_handle()
 
     adaptive_sm = rocblaslt::adaptive_sm::Controller::create(
         c_syncSkStreamSlots, uint32_t(properties.multiProcessorCount), device);
+}
+
+void _rocblaslt_handle::reset_pending_comm_wait(size_t channels)
+{
+    pending_comm_wait.assign(channels, std::nullopt);
 }
 
 _rocblaslt_handle::~_rocblaslt_handle() = default;
