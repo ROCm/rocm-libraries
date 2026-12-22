@@ -120,7 +120,7 @@ option(BUILD_WITH_ROCBLAS "Enable building rocSPARSE with rocBLAS" ON)
 option(BUILD_WITH_ROCTX "Enable building rocSPARSE with rocTX" ON)
 option(BUILD_WITH_OFFLOAD_COMPRESS
        "Enable offload compression during compilation" ON)
-option(BUILD_WITH_SPTRSV_CSC "Build the CSR and CSC algorithms of rocsparse_sptrsv and rocsparse_spsv" ON)
+option(BUILD_WITH_SPTRSV_CSC "Build the explicit CSR and CSC algorithms of rocsparse_sptrsv and rocsparse_spsv, including algorithm 2, the non-reproducible solve that does not build the transposed matrix" ON)
 
 # Clients utilize rocsparse fortran API and a fortran compiler
 if( NOT BUILD_FORTRAN_CLIENTS )
