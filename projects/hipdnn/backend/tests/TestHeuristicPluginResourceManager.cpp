@@ -13,9 +13,12 @@
 #include "plugin/HeuristicPluginManager.hpp"
 #include "plugin/HeuristicPluginResourceManager.hpp"
 
+#include <atomic>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <memory>
+#include <thread>
+#include <vector>
 
 using namespace hipdnn_backend;
 using namespace hipdnn_backend::plugin;
@@ -140,6 +143,49 @@ TEST_F(TestHeuristicPluginResourceManager, GetPolicyInfosCachesResult)
     const auto infos2 = rm->getHeuristicPolicyInfos();
 
     EXPECT_EQ(infos1.size(), infos2.size());
+}
+
+TEST_F(TestHeuristicPluginResourceManager, ConcurrentFirstPolicyInfosQueriesAgree)
+{
+    constexpr int THREAD_COUNT = 8;
+    constexpr int ROUNDS = 20;
+    const auto expected = builtInPolicyCount();
+
+    for(int round = 0; round < ROUNDS; ++round)
+    {
+        const auto pm = std::make_shared<HeuristicPluginManager>();
+        const auto rm = std::make_shared<HeuristicPluginResourceManager>(pm);
+
+        std::atomic<bool> start{false};
+        std::vector<std::vector<HeuristicPolicyInfo>> results(THREAD_COUNT);
+        std::vector<std::thread> threads;
+        threads.reserve(THREAD_COUNT);
+        for(int i = 0; i < THREAD_COUNT; ++i)
+        {
+            threads.emplace_back([&, i]() {
+                while(!start.load(std::memory_order_acquire))
+                {
+                    std::this_thread::yield();
+                }
+                results[static_cast<size_t>(i)] = rm->getHeuristicPolicyInfos();
+            });
+        }
+        start.store(true, std::memory_order_release);
+        for(auto& thread : threads)
+        {
+            thread.join();
+        }
+
+        for(const auto& infos : results)
+        {
+            ASSERT_EQ(infos.size(), expected);
+            for(size_t j = 0; j < infos.size(); ++j)
+            {
+                EXPECT_EQ(infos[j].policyId, results[0][j].policyId);
+                EXPECT_EQ(infos[j].policyName, results[0][j].policyName);
+            }
+        }
+    }
 }
 
 // ========== Device Properties Tests ==========
