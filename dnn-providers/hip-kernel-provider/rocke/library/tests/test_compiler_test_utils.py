@@ -344,7 +344,7 @@ def test_require_hip_compiler_applies_the_policy_without_hip_headers(
     message = "fatal error: hip/hip_runtime.h file not found"
     amdclang = tmp_path / ("amdclang++.bat" if os.name == "nt" else "amdclang++")
     amdclang.write_text(
-        f"@echo {message} 1>&2\n@exit /b 1\n"
+        f"@>&2 echo {message}\n@exit /b 1\n"
         if os.name == "nt"
         else f"#!/bin/sh\necho '{message}' >&2\nexit 1\n"
     )
@@ -364,7 +364,7 @@ def _fake_amdclang(tmp_path, *, stderr="", status=0):
     # Shell builtins only: the test's PATH holds nothing but this script.
     amdclang.write_text(
         f'@echo %* >> "{args}"\n'
-        + "".join(f"@echo {line} 1>&2\n" for line in stderr.splitlines())
+        + "".join(f"@>&2 echo {line}\n" for line in stderr.splitlines())
         + f"@exit /b {status}\n"
         if os.name == "nt"
         else f'#!/bin/sh\necho "$@" >> "{args}"\n'

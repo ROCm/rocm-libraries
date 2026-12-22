@@ -960,8 +960,10 @@ def test_fastkv_register_p_refuses_use_exp2_fast_with_one_text_in_both_engines(
 @pytest.mark.parametrize("entry_point", _ENTRY_POINTS)
 def test_gfx942_2d_entry_refuses_use_exp2_fast(rocke_engine, entry_point, arch):
     """The gfx942 2D body has no fast exponential. Its C++ entry refuses a spec
-    that asks for one, on every arch the builder admits; the Python gfx942 spec has
-    no such field, so Python cannot carry the request at all."""
+    that asks for one; the Python gfx942 spec has no such field, so Python cannot
+    carry the request at all. The gfx950 case shows that
+    ``rocke_attention_tiled_2d_spec_validate`` refuses ``use_exp2_fast`` before
+    the arch gate runs."""
     with pytest.raises(TypeError, match="unexpected keyword argument 'use_exp2_fast'"):
         Gfx942Spec2D(**_PROBLEM_64_8, use_exp2_fast=True)
     fields = dataclasses.asdict(Gfx942Spec2D(**_PROBLEM_64_8))
