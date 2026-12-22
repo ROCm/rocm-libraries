@@ -11,6 +11,7 @@ subclasses in the owning kernel modules.
 from __future__ import annotations
 
 import math
+import struct
 from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 
@@ -18,12 +19,14 @@ from rocke.core.ir import BF16, F16
 from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 
+from kernels.common._attention_additive_bias import validate_dense_additive_bias
 from kernels.common._attention_dense_paged import (
     paged_cache_bytes,
     paged_tile_check,
     validate_paged_launch,
 )
 from kernels.common._attention_dense_varlen import validate_varlen_offsets
+from kernels.common._launch_aliasing import refuse_output_aliasing
 from kernels.common._lse_store import validate_dense_lse
 from kernels.common.attention_dense_decode import (
     NONPERSIST_DECODES,
@@ -363,8 +366,8 @@ class AttentionDenseSpec:
         """Bytes per stored K/V element.
 
         2 on the shared spec: KV is stored at the compute dtype. A narrower KV
-        format is an arch-specific knob, so the arch whose loader implements one
-        overrides this (gfx950 fp8).
+        format is an arch-specific knob, so each arch whose loader implements
+        one overrides this. Both gfx942 and gfx950 dense do, under fp8 KV.
 
         Both the paged cache bound and the K/V extent in
         :func:`check_dense_spec_preflight` use the concrete spec's width.
@@ -587,14 +590,128 @@ class AttentionDenseSpec:
         return kernel_name_join(*parts)
 
 
-#: The one element type an fp8 KV loader decodes. The K/V pointers are declared
-#: OCP fp8e4m3, so a bf16 or FNUZ (``fp8e4m3fnuz``) array is read as OCP and
-#: silently produces wrong output.
+#: KV-cache storage formats a dense spec may declare. ``None`` (the default)
+#: keeps KV at the compute dtype. Shared by every arch's dense spec so the two
+#: ``__post_init__`` validations cannot admit different sets.
+KV_STORAGE_DTYPES = frozenset({"fp8e4m3"})
+
+
+@dataclass(frozen=True)
+class Fp8KvStorageSpecMixin:
+    """The fp8 KV-cache storage knob, shared by the arch dense specs.
+
+    ``None`` keeps K/V at the compute dtype. ``"fp8e4m3"`` reads 1-byte fp8 K/V
+    and dequantises to the compute dtype in the loader, leaving Q alone. The
+    *encoding* of that byte is the target's native e4m3, FNUZ on the
+    ``gfx9_mfma`` family and OCP on gfx950, and is checked on the host by
+    :func:`require_fp8_kv_dtype`.
+
+    Mixed into each arch spec rather than folded into the shared base, because
+    the base is the class the C++ engine mirrors and only an arch's own loader
+    decodes fp8. List it BEFORE the base in the bases so these definitions win,
+    and call :meth:`validate_kv_storage_dtype` from the arch's ``__post_init__``:
+    the mixin deliberately defines no ``__post_init__`` of its own, so it cannot
+    silently swallow or reorder an arch's validation.
+
+    Behaviour only: the ``kv_storage_dtype`` FIELD stays declared on each arch
+    spec, and this mixin must never declare one. ``attention_dense_cache_key``
+    builds an ORDERED tuple over ``dataclasses.fields``, so a field declared
+    here would sort ahead of the arch's own fields and move every gfx950
+    ``spec_hash`` -- including the non-fp8 ones -- while changing no value.
+    ``TestGfx950ScalarKnobGates`` pins those hashes and is what catches it.
+    """
+
+    @property
+    def kv_elem_bytes(self) -> int:
+        """1 byte per stored K/V element under fp8 KV, else the shared 2."""
+        return 1 if self.kv_storage_dtype == "fp8e4m3" else 2
+
+    def validate_kv_storage_dtype(self) -> None:
+        """Reject a storage format no loader implements."""
+        if (
+            self.kv_storage_dtype is not None
+            and self.kv_storage_dtype not in KV_STORAGE_DTYPES
+        ):
+            raise ValueError(
+                f"kv_storage_dtype must be None or one of "
+                f"{sorted(KV_STORAGE_DTYPES)}, got {self.kv_storage_dtype}"
+            )
+
+    def _kv_storage_name_parts(self) -> tuple[str, ...]:
+        # fp8 KV changes the emitted loader, so it must split the symbol:
+        # without this an fp8 and a bf16 spec at one shape share a kernel name.
+        return (f"kv{self.kv_storage_dtype}",) if self.kv_storage_dtype else ()
+
+
+#: The two e4m3 encodings an fp8 KV loader can be handed, in rocKE's own dtype
+#: names (``rocke.runtime.device_array.array_info`` reports these). gfx950
+#: decodes the byte as OCP, the gfx9_mfma family as FNUZ.
 OCP_FP8_KV_DTYPE = "fp8e4m3"
+FNUZ_FP8_KV_DTYPE = "fp8e4m3fnuz"
+
+#: ``str(torch.float8_e4m3fn)``. ``torch_interop._TORCH_ELEMENT_TYPE`` folds this
+#: onto :data:`OCP_FP8_KV_DTYPE`, the 8-bit storage name a rocKE device array also
+#: carries, so ``array_info`` alone cannot tell a positive OCP claim from encoding
+#: agnostic bytes. The raw torch dtype string can.
+OCP_FP8_TORCH_DTYPE = "torch.float8_e4m3fn"
 
 
-def require_ocp_fp8_kv(named_arrays) -> None:
-    """Raise unless every ``(name, array)`` is OCP fp8 K/V.
+def declares_ocp_fp8(array) -> bool:
+    """True when ``array`` NAMES the OCP e4m3 encoding, as only a torch tensor can.
+
+    A rocKE ``DeviceArray`` / ``HostArray`` of the same bytes is ``"fp8e4m3"``,
+    which says 8-bit e4m3 storage and nothing about the exponent bias, so it is
+    not a claim and this returns False for it.
+    """
+    return str(getattr(array, "dtype", "")) == OCP_FP8_TORCH_DTYPE
+
+
+def fp8_kv_dtypes_for_arch(arch: str) -> tuple[str, ...]:
+    """The e4m3 dtype names an fp8 KV loader accepts on ``arch``.
+
+    The dequant chain the loaders emit (``cvt_pk_f32_fp8x4``) is *identical IR*
+    on every target, but the hardware decodes the byte as its own native fp8
+    format: e4m3fnuz (bias 8, no inf, a single NaN at 0x80, no -0) on the
+    ``gfx9_mfma`` family, OCP e4m3fn (bias 7, no inf either -- the "fn" is
+    finite -- with NaN at 0x7f/0xff) on gfx950 and gfx11. Handing a kernel the
+    other encoding is not an error the kernel can detect -- it silently decodes
+    to different numbers -- so the dtype is checked on the host instead. The
+    max-magnitude byte makes the gap concrete: 0x7f is 240 under FNUZ and NaN
+    under OCP.
+
+    ``fmha_fwd_fp8.arch_fp8_is_fnuz`` is the derivation off
+    ``_FNUZ_FP8_TARGET_FAMILIES`` used here, by
+    ``attention_unified._reject_fp8_format_arch_mismatch``, by
+    ``dispatch.attention.tuning_specs.validate_explicit_fp8_encoding`` and by
+    the fp8 decode benchmarks, so those callers normalise the arch string the
+    same way. ``fmha_fwd_fp8.is_valid_spec`` is NOT yet among them: it needs an
+    ``ArchTarget`` for its other facts and still reads ``target_family`` off
+    that lookup, so a decorated or upper-case arch is refused there rather than
+    normalised. Routing it through the helper would change which arch strings
+    it accepts, and its C++ twin would have to move in the same change, so it
+    is left alone deliberately. See the G3 note in
+    ``kernels.common.fmha_fwd_fp8`` for the full statement.
+
+    Why a FNUZ arch takes *two* names and an OCP arch takes one: the encodings
+    share a bit layout, and rocKE only names the FNUZ one. ``"fp8e4m3"`` is the
+    8-bit e4m3 *storage* type -- what a ``DeviceArray`` carries, and what
+    ``torch.float8_e4m3fn`` maps to (``torch_interop._TORCH_ELEMENT_TYPE``) --
+    so it makes no claim about which bias the bytes were quantised with. A
+    FNUZ target therefore accepts it and decodes it as FNUZ, which is the only
+    thing the hardware can do. ``"fp8e4m3fnuz"`` is a *positive* claim of the
+    FNUZ encoding that only a torch tensor can make, so an OCP target refuses
+    it. The encoding the caller actually intends is gated a layer up, on the
+    request, by ``dispatch.attention.tuning_specs.validate_explicit_fp8_encoding``.
+    """
+    from .fmha_fwd_fp8 import arch_fp8_is_fnuz
+
+    if arch_fp8_is_fnuz(arch):
+        return (OCP_FP8_KV_DTYPE, FNUZ_FP8_KV_DTYPE)
+    return (OCP_FP8_KV_DTYPE,)
+
+
+def require_fp8_kv_dtype(named_arrays, *, arch: str) -> None:
+    """Raise unless every ``(name, array)`` carries ``arch``'s native fp8 e4m3.
 
     The single home of the fp8 K/V dtype rule. It lives beside
     :attr:`AttentionDenseSpec.kv_elem_bytes`, which is what makes the rule
@@ -602,17 +719,107 @@ def require_ocp_fp8_kv(named_arrays) -> None:
     instead of two. ``kernels`` may not import ``dispatch``, so a checker that
     both layers share has to live here. Each array is anything
     :func:`rocke.runtime.device_array.array_info` describes.
+
+    Parametrised by ``arch`` rather than pinned to OCP: gfx950 dense decodes
+    the byte as OCP and gfx942 dense decodes it as FNUZ, and a second copy of
+    the rule for the second arch is how the two wordings drift. What each arch
+    accepts, and why the FNUZ list is the longer one, is
+    :func:`fp8_kv_dtypes_for_arch`. A non-fp8 array (bf16, fp16) is refused
+    either way: its bytes would be read as fp8 codes and silently produce
+    wrong output.
+
+    A torch tensor NAMES its encoding even where ``array_info`` folds the OCP
+    spelling onto the storage name, so :func:`declares_ocp_fp8` reads it back
+    and a FNUZ target refuses it. Accepting it would halve every value, and
+    OCP ``-0`` (0x80) is the FNUZ NaN, so one such key poisons every row that
+    attends to it.
     """
     from rocke.runtime.device_array import array_info
 
+    accepted = fp8_kv_dtypes_for_arch(arch)
+    label = "FNUZ" if FNUZ_FP8_KV_DTYPE in accepted else "OCP"
     for name, array in named_arrays:
-        dtype = array_info(array).dtype
-        if dtype != OCP_FP8_KV_DTYPE:
+        if label == "FNUZ" and declares_ocp_fp8(array):
             raise ValueError(
-                f"fp8 dense expects OCP fp8 {name} ({OCP_FP8_KV_DTYPE}), got "
-                f"{dtype!r}; a bf16 or FNUZ array is read as OCP fp8 and "
-                "silently produces wrong output"
+                f"fp8 dense on {arch} expects FNUZ fp8 {name}, got a torch "
+                f"{OCP_FP8_TORCH_DTYPE!r} tensor, which names the OCP "
+                f"encoding; {arch} decodes the byte as FNUZ, which halves "
+                "every value and reads OCP -0 (0x80) as NaN. Quantise K/V on "
+                "the FNUZ grid, or pass the bytes as a rocKE device array, "
+                "which names the 8-bit storage and claims no encoding"
             )
+        dtype = array_info(array).dtype
+        if dtype not in accepted:
+            raise ValueError(
+                f"fp8 dense on {arch} expects {label} fp8 {name} "
+                f"({' or '.join(accepted)}), got {dtype!r}; {arch} decodes the "
+                f"fp8 byte as {label}, so a non-fp8 array or the other e4m3 "
+                f"encoding is read as {label} and silently produces wrong output"
+            )
+
+
+def refuse_kv_dtype_the_body_cannot_read(named_arrays, spec, *, kv=True) -> None:
+    """Raise when an operand's dtype is not the one the body reads.
+
+    The mirror of :func:`require_fp8_kv_dtype`, and the direction nothing else
+    caught. A body built for 2-byte operands has the width baked into every
+    load and stride it emits, so a narrower or wider array is not read as the
+    wrong numbers in the right places -- it walks the wrong part of the buffer.
+    fp8 K/V is the case that matters most (each PAIR of bytes becomes one
+    element, half the cache is read, nothing is dequantised) and it is named in
+    full below, but u8, bf8e5m2 and fp32 all fail the same way. The check is
+    on the WIDTH rather than on a list of e4m3 names for that reason: a
+    name-based guard lets every other mismatched dtype fall through to the
+    shape check, which compares element counts and cannot see a width.
+
+    ``kv=False`` checks Q and O, which have no storage knob at all: the spec's
+    dtype is the only width either can be, so the fp8 branch cannot apply and
+    the wording drops the KV-specific advice. They went unchecked for the same
+    reason K/V did, and a wrongly typed Q reaches the launch and reads the
+    wrong half of its own tensor rather than being refused.
+
+    The stray-scale refusal beside this one only fires when the caller also
+    passes ``k_scale``/``v_scale``, and a caller who believes the spec is fp8
+    passes neither and never finds out.
+
+    Only a DESCRIBABLE dtype is checked. The dense runners accept a raw device
+    address where the launch checks allow one, which carries no dtype at all,
+    so this never turns an undescribable operand into an error.
+    """
+    from rocke.runtime.device_array import array_info
+
+    fp8 = (OCP_FP8_KV_DTYPE, FNUZ_FP8_KV_DTYPE)
+    for name, array in named_arrays:
+        try:
+            dtype = array_info(array).dtype
+        except Exception:  # noqa: BLE001 - not describable, so not a claim
+            continue
+        if dtype == spec.dtype:
+            continue
+        if kv and dtype in fp8:
+            raise ValueError(
+                f"{name} is {dtype!r} but spec.kv_storage_dtype is None; the "
+                "body reads KV at the Q dtype's width, so it would take each "
+                "pair of fp8 bytes as one element, walk half the cache at the "
+                "wrong stride and dequantise nothing. Build the spec with "
+                "kv_storage_dtype='fp8e4m3' (and pass k_scale / v_scale), or "
+                "pass K/V in the spec's dtype"
+            )
+        if kv:
+            raise ValueError(
+                f"{name} is {dtype!r} but the spec reads KV as {spec.dtype!r} "
+                "(spec.kv_storage_dtype is None); the element width is baked "
+                "into every KV load and stride the body emits, so the kernel "
+                "would walk the wrong part of the cache rather than read the "
+                "right elements wrongly. Pass K/V in the spec's dtype"
+            )
+        raise ValueError(
+            f"{name} is {dtype!r} but the spec is built for {spec.dtype!r}; "
+            "the element width is baked into every load and store the body "
+            "emits, and Q and O have no storage knob to reinterpret them, so "
+            f"the kernel would walk the wrong part of {name}. Pass it in the "
+            "spec's dtype"
+        )
 
 
 def validate_dense_sinks(spec, q, sinks) -> None:
@@ -658,27 +865,46 @@ def validate_dense_launch(
     block_tables: object = None,
     kv_lens: object = None,
     sinks: object = None,
+    additive_bias: object = None,
     validate_paged: bool = True,
     validate_varlen: bool = True,
-) -> None:
+) -> tuple[int, int, int] | None:
     """Every host check of a dense launch's inputs, in the order both dense
     runners need: the paged metadata and caches
     (:func:`kernels.common._attention_dense_paged.validate_paged_launch`), the
-    sinks (:func:`validate_dense_sinks`), the LSE buffer
-    (:func:`kernels.common._lse_store.validate_dense_lse`, whose presence checks
-    must fail before any input is touched), the q/k/v/out shapes
-    (:func:`validate_dense_tensor_shapes`), and a packed launch's offsets
+    sinks (:func:`validate_dense_sinks`), the additive bias
+    (:func:`kernels.common._attention_additive_bias.validate_dense_additive_bias`),
+    the LSE buffer (:func:`kernels.common._lse_store.validate_dense_lse`, whose
+    presence checks must fail before any input is touched), the q/k/v/out
+    shapes (:func:`validate_dense_tensor_shapes`), out held apart from the sinks
+    and the bias the kernel reads while it writes out
+    (:func:`kernels.common._launch_aliasing.refuse_output_aliasing`; out against
+    q, k and v is the stride admission's), and a packed launch's offsets
     against those shapes
     (:func:`kernels.common._attention_dense_varlen.validate_varlen_offsets`).
 
     ``validate_paged=False`` skips the synchronized checks of the block-table
     contents; ``validate_varlen=False`` skips the offsets of a launch without
-    LSE (with LSE they always run). The arrays are anything
-    :func:`rocke.runtime.device_array.array_info` describes, or a raw device
-    address where the checks allow one.
+    LSE or an additive bias (with either they always run). The views' layout is
+    not checked here: each runner then admits the q/k/v/out strides
+    (:func:`kernels.common._attention_dense_strides.admit_dense_launch_strides`),
+    which refuses a layout the body cannot read, with its reason.
+    The arrays are anything :func:`rocke.runtime.device_array.array_info`
+    describes, or a raw device address where the checks allow one.
+
+    Returns the additive bias's launch strides (batch, head, query row), or
+    ``None`` when ``spec.use_additive_bias`` is off.
     """
+    from rocke.runtime.device_array import array_info
+
     validate_paged_launch(spec, k, v, block_tables, kv_lens, validate_paged)
     validate_dense_sinks(spec, q, sinks)
+    # q is read only for a bias launch: plain launches may pass placeholder operands.
+    bias_strides = validate_dense_additive_bias(
+        spec,
+        additive_bias,
+        device=array_info(q).device if spec.use_additive_bias else None,
+    )
     validate_dense_lse(
         spec,
         q,
@@ -691,28 +917,45 @@ def validate_dense_launch(
         block_tables=block_tables,
         kv_lens=kv_lens,
         sinks=sinks,
+        additive_bias=additive_bias,
     )
     validate_dense_tensor_shapes(spec, q=q, k=k, v=v, out=out)
-    if spec.varlen and (spec.emit_lse or validate_varlen):
+    refuse_output_aliasing(
+        "out",
+        out,
+        {"sinks": sinks, "additive_bias": additive_bias},
+    )
+    # The additive bias is sized by the spec maxima and loaded unmasked, by
+    # in-sequence position, so a bias launch checks its offsets even with
+    # validate_varlen=False.
+    biased = bias_strides is not None
+    if spec.varlen and (spec.emit_lse or biased or validate_varlen):
         validate_varlen_offsets(
             spec,
             cu_seqlens_q,
             cu_seqlens_kv,
             q_tokens=int(q.shape[0]),
             kv_tokens=int(k.shape[0]),
+            device=array_info(q).device,
         )
+    return bias_strides
 
 
 def validate_dense_tensor_shapes(
-    spec: AttentionDenseSpec, *, q: object, k: object, v: object, out: object
+    spec: AttentionDenseSpec,
+    *,
+    q: object,
+    k: object,
+    v: object,
+    out: object,
 ) -> None:
     """Hold q/k/v/out to the shapes the spec sizes the kernel for.
 
     The spec's batch, sequence lengths and head counts reach the kernel as
     strides, the GQA divide and the buffer-resource extents (runtime kernargs on
     the runtime-shape grid, baked constants elsewhere), and nothing on the
-    device checks them against the allocation, so a tensor of another shape or
-    a strided view is read out of range or mis-strided with no error. The rule
+    device checks them against the allocation, so a tensor of another shape is
+    read out of range with no error. The rule
     both dense runners enforce (through :func:`validate_dense_launch`):
 
     * dense (also ragged, whose spec carries the true lengths): q/out
@@ -722,10 +965,10 @@ def validate_dense_tensor_shapes(
     * paged: q/out as dense; the K/V caches are
       :func:`kernels.common._attention_dense_paged.validate_paged_launch`'s.
 
-    A described array (:func:`rocke.runtime.device_array.array_info`) must also
-    be contiguous. A raw device address (an int, as the SDPA replay passes)
-    carries no shape, so a dense launch skips it; a packed launch needs every
-    tensor described.
+    The views' strides are the runners' stride admission's
+    (:func:`kernels.common._attention_dense_strides.admit_dense_launch_strides`).
+    A raw device address (an int, as the SDPA replay passes) carries no shape,
+    so a dense launch skips it; a packed launch needs every tensor described.
     """
     tensors = {"q": q, "out": out}
     if not spec.paged:
@@ -781,9 +1024,8 @@ def _launch_shape(
     spec: AttentionDenseSpec, name: str, tensor: object
 ) -> tuple[int, ...] | None:
     """The shape of a launch tensor, or ``None`` for a raw device address on a
-    dense launch. A described array must be contiguous: the kernel strides its
-    rows by ``heads * head_size``. A packed launch reads its tensors' token
-    counts, so each of its tensors must be described."""
+    dense launch. A packed launch reads its tensors' token counts, so each of its
+    tensors must be described."""
     from rocke.runtime.device_array import array_info
 
     try:
@@ -793,34 +1035,101 @@ def _launch_shape(
             raise
         shape = getattr(tensor, "shape", None)
         return None if shape is None else tuple(shape)
-    if not info.is_contiguous():
-        raise ValueError(
-            f"attention_dense launch failed - {name}.strides={info.strides}, "
-            f"expected a contiguous array of shape {info.shape}"
-        )
     return tuple(info.shape)
 
 
 def require_fp8_kv_scale(name: str, value, label: str) -> float:
     """Return one per-tensor fp8 dequant scale as a float, or raise.
 
-    The companion of :func:`require_ocp_fp8_kv`, and the single home of the
+    The companion of :func:`require_fp8_kv_dtype`, and the single home of the
     missing-scale rule. Both the dispatch binding and the runner enforce it, so
     it lives here for the same reason the dtype rule does: ``kernels`` may not
     import ``dispatch``. Defaulting a missing scale to 1.0 would silently
     dequantize at unit scale and produce wrong output, so it is refused.
+
+    The same reasoning rules out the other values that cannot be a dequant
+    scale, which is why ``None`` is not the only refusal. The kernel multiplies
+    every decoded K/V element by this, unfused, so 0 zeroes the whole cache,
+    a negative flips its sign, and NaN or infinity poisons every row the tile
+    touches. None of those raise anywhere downstream: they come back as wrong
+    numbers, which is the failure this checker exists to prevent.
+
+    Anything with ``__float__`` is still accepted, since a caller may hold the
+    scale in a numpy scalar or a 0-d array. ``bool`` is not: ``True`` would
+    quietly mean 1.0. The value is converted ONCE and the result returned, so a
+    caller that converts again does not read a mutable source twice.
+
+    The checks run on the f32 the kernel actually receives, not on the float64
+    Python hands back. The scale is packed into an f32 kernarg, so a value that
+    is finite and positive in double can still reach the loader as 0.0 (any
+    magnitude below ~1e-45 flushes to zero) or as infinity (anything above
+    ~3.4e38 overflows). Those are the two outcomes this checker exists to
+    prevent, so validating the double and packing the float would let both
+    through the gate that is supposed to stop them. The f32 value is what is
+    returned, so the caller packs the number that was validated.
     """
     if value is None:
         raise ValueError(
             f"{label} requires {name!r} (per-tensor dequant scale); pass "
             f"{name}=1.0 explicitly for unit-scale KV"
         )
-    return float(value)
+    if isinstance(value, (bool, str, bytes)):
+        raise ValueError(
+            f"{label} {name!r} must be a real number, got {value!r}; a "
+            f"{type(value).__name__} is never a dequant scale"
+        )
+    try:
+        scale = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{label} {name!r} must be a real number, got "
+            f"{type(value).__name__}: {exc}"
+        ) from exc
+    if not math.isfinite(scale):
+        raise ValueError(
+            f"{label} {name!r} must be finite, got {scale}; the loader "
+            "multiplies every decoded K/V element by it, so this makes the "
+            "whole tile NaN or infinite"
+        )
+    # Sign first, while the value is still the double the caller passed, so a
+    # negative is reported as a negative whatever its magnitude: -1e300 is a
+    # sign mistake, and saying "overflows the f32 kernarg" would send the
+    # caller after the wrong thing.
+    if scale <= 0.0:
+        raise ValueError(
+            f"{label} {name!r} must be > 0, got {scale}; a dequant scale is a "
+            "magnitude, and 0 zeroes the K/V cache while a negative flips its "
+            "sign, in both cases silently"
+        )
+    # Then the f32 kernarg the loader actually multiplies by. Both of these
+    # are finite and positive in double and ruinous once packed, which is why
+    # checking the double alone let them through. struct RAISES for a
+    # magnitude f32 cannot hold rather than returning an infinity, so overflow
+    # arrives as OverflowError and is reworded into the same ValueError every
+    # other bad scale raises.
+    try:
+        packed = struct.unpack("<f", struct.pack("<f", scale))[0]
+    except OverflowError as exc:
+        raise ValueError(
+            f"{label} {name!r} is {scale!r}, which overflows the f32 kernarg it "
+            "is packed into and would reach the loader as infinity; the loader "
+            "multiplies every decoded K/V element by it, so this poisons every "
+            f"row the tile touches ({exc})"
+        ) from exc
+    if packed == 0.0:
+        raise ValueError(
+            f"{label} {name!r} is {scale!r}, which underflows the f32 kernarg it "
+            "is packed into and reaches the loader as 0.0; that zeroes the whole "
+            "K/V cache silently, so it is refused even though the value is "
+            "positive in double precision"
+        )
+    return packed
 
 
 # Default-off dense codegen flags omitted from cache keys and tuning defaults
 # fingerprints while False, so existing stored spec hashes and pins stay valid.
-DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key")
+# qk_lookahead is a gfx942 spec field; the others are gfx950's.
+DEFAULT_OFF_DENSE_OPTIONS = ("scalar_dma_offset", "scalar_mask_key", "qk_lookahead")
 
 
 def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
@@ -857,11 +1166,19 @@ def attention_dense_cache_key(spec: AttentionDenseSpec, *, arch: str) -> tuple:
             return spec.resolved_nonpersist_decode
         return getattr(spec, name)
 
+    # Fields the spec says to drop while unset. A field added to an arch that
+    # did not have it would otherwise append a pair to this ordered tuple and
+    # move every existing key on that arch, including the ones that never set
+    # it. An arch that already carries the field must NOT list it here, or its
+    # keys move instead: see Gfx942AttentionDenseSpec.cache_key_omitted_when_unset.
+    omit_unset = frozenset(getattr(spec, "cache_key_omitted_when_unset", ()))
+
     rest = tuple(
         (f.name, _value(f.name))
         for f in _dataclass_fields(spec)
         if f.name not in skip
         and not (f.name in DEFAULT_OFF_DENSE_OPTIONS and _value(f.name) is False)
+        and not (f.name in omit_unset and _value(f.name) is None)
     )
     return (arch, type(spec), rest)
 

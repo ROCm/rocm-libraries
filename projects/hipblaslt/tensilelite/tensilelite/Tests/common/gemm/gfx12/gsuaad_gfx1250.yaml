@@ -88,6 +88,7 @@ BenchmarkProblems:
         - GlobalSplitUCoalesced: [True]
         - GlobalSplitUWorkGroupMappingRoundRobin: [True]
         - GlobalSplitUAlgorithm: [AtomicDest]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:

@@ -18,6 +18,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -106,6 +107,8 @@ namespace
             in.setBeta(&beta);
             return in;
         }
+
+        void checkFp8FnuzRejection(bool forceRocRoller);
 
         hipblasStatus_t matmulWithUnknownIndex()
         {
@@ -290,6 +293,55 @@ namespace
                       handle, desc, layout, layout, layout, layout, pref, 0, &result, &returned),
                   HIPBLAS_STATUS_INVALID_VALUE);
         EXPECT_EQ(returned, 0);
+    }
+
+    // The search zeroes the results array before writing it, so a NULL one must be refused.
+    // As for the other NULL arguments, the call fails before it writes the count.
+    TEST_F(AlgoErrors, smoke_HeuristicRejectsNullResultsArray)
+    {
+        constexpr int kStale   = 3;
+        int           returned = kStale;
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 4, nullptr, &returned),
+                  HIPBLAS_STATUS_INVALID_VALUE);
+        EXPECT_EQ(returned, kStale);
+    }
+
+    // Only a NULL handle means the library was not initialized; any other NULL argument is an
+    // invalid value. Either way the call fails before it writes the count.
+    TEST_F(AlgoErrors, smoke_HeuristicRejectsNullArgumentsAsInvalidValue)
+    {
+        // Case i passes NULL for argument i.
+        const char* const names[]
+            = {"handle", "matmulDesc", "Adesc", "Bdesc", "Cdesc", "Ddesc", "pref"};
+        for(int i = 0; i < int(std::size(names)); ++i)
+        {
+            auto arg = [i](auto value, int position) {
+                return i == position ? decltype(value){} : value;
+            };
+            constexpr int                    kStale = 3;
+            hipblasLtMatmulHeuristicResult_t result{};
+            int                              returned = kStale;
+            EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(arg(handle, 0),
+                                                      arg(desc, 1),
+                                                      arg(layout, 2),
+                                                      arg(layout, 3),
+                                                      arg(layout, 4),
+                                                      arg(layout, 5),
+                                                      arg(pref, 6),
+                                                      1,
+                                                      &result,
+                                                      &returned),
+                      i == 0 ? HIPBLAS_STATUS_NOT_INITIALIZED : HIPBLAS_STATUS_INVALID_VALUE)
+                << names[i] << " = NULL";
+            EXPECT_EQ(returned, kStale) << names[i] << " = NULL";
+        }
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 1, &result, nullptr),
+                  HIPBLAS_STATUS_INVALID_VALUE)
+            << "returnAlgoCount = NULL";
     }
 
     // Kernels take batch strides as 32-bit values, so a strided batch whose stride does not fit
@@ -558,6 +610,112 @@ namespace
         EXPECT_NE(matmulWithUnknownIndex(), HIPBLAS_STATUS_SUCCESS);
     }
 
+    // As for the heuristic, only a NULL handle maps to HIPBLAS_STATUS_NOT_INITIALIZED. The algo
+    // is valid, so the descriptor alone decides the status.
+    TEST_F(AlgoErrors, smoke_MatmulRejectsNullArgumentsAsInvalidValue)
+    {
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              returned = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 1, &result, &returned),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_GT(returned, 0);
+
+        // Case i passes NULL for argument i. The header documents a NULL Cdesc as meaning Ddesc,
+        // so it is not tested here.
+        const char* const names[] = {"handle", "matmulDesc", "Adesc", "Bdesc", "Ddesc"};
+        for(int i = 0; i < int(std::size(names)); ++i)
+        {
+            auto arg = [i](auto value, int position) {
+                return i == position ? decltype(value){} : value;
+            };
+            EXPECT_EQ(hipblasLtMatmul(arg(handle, 0),
+                                      arg(desc, 1),
+                                      &alpha,
+                                      a,
+                                      arg(layout, 2),
+                                      b,
+                                      arg(layout, 3),
+                                      &beta,
+                                      c,
+                                      layout,
+                                      d,
+                                      arg(layout, 4),
+                                      &result.algo,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      i == 0 ? HIPBLAS_STATUS_NOT_INITIALIZED : HIPBLAS_STATUS_INVALID_VALUE)
+                << names[i] << " = NULL";
+        }
+    }
+
+    TEST_F(AlgoErrors, smoke_TracePrintsWideMatrixLayouts)
+    {
+        // The logger reads its environment once, so capture stderr in a fresh process.
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        ScopedEnv level("HIPBLASLT_LOG_LEVEL", nullptr);
+        ScopedEnv mask("HIPBLASLT_LOG_MASK", "2");
+        ScopedEnv file("HIPBLASLT_LOG_FILE", nullptr);
+
+        auto traceMatmul = [&] {
+            // Exercise both layout spellings in one trace. These intentionally invalid
+            // layouts are logged before validation; no large allocation or launch is needed.
+            constexpr uint64_t rows = uint64_t{1} << 31, cols = rows + 1;
+            constexpr int64_t  ld = (int64_t{1} << 32) + 2, stride = int64_t{1} << 31;
+            constexpr int32_t  batchCount = 2;
+            auto               makeLayout = [] {
+                hipblasLtMatrixLayout_t wide = nullptr;
+                if(hipblasLtMatrixLayoutCreate(&wide, kType, rows, cols, ld)
+                   != HIPBLAS_STATUS_SUCCESS)
+                    return LayoutPtr(nullptr, &hipblasLtMatrixLayoutDestroy);
+                return LayoutPtr(wide, &hipblasLtMatrixLayoutDestroy);
+            };
+            const auto batched = makeLayout(), single = makeLayout();
+            if(!batched || !single
+               || hipblasLtMatrixLayoutSetAttribute(batched.get(),
+                                                    HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT,
+                                                    &batchCount,
+                                                    sizeof(batchCount))
+                      != HIPBLAS_STATUS_SUCCESS
+               || hipblasLtMatrixLayoutSetAttribute(batched.get(),
+                                                    HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET,
+                                                    &stride,
+                                                    sizeof(stride))
+                      != HIPBLAS_STATUS_SUCCESS)
+                return false;
+
+            return hipblasLtMatmul(handle,
+                                   desc,
+                                   &alpha,
+                                   a,
+                                   batched.get(),
+                                   b,
+                                   single.get(),
+                                   &beta,
+                                   c,
+                                   batched.get(),
+                                   d,
+                                   batched.get(),
+                                   nullptr,
+                                   nullptr,
+                                   0,
+                                   nullptr)
+                   != HIPBLAS_STATUS_SUCCESS;
+        };
+        EXPECT_EXIT(
+            {
+                const bool rejected = traceMatmul();
+                // std::exit skips GoogleTest's fixture teardown.
+                TearDown();
+                std::exit(rejected ? EXIT_SUCCESS : EXIT_FAILURE);
+            },
+            ::testing::ExitedWithCode(EXIT_SUCCESS),
+            "Adesc=\\[type=R_16F rows=2147483648 cols=2147483649 ld=4294967298 "
+            "batch_count=2 batch_stride=2147483648 .*"
+            "Bdesc=\\[type=R_16F rows=2147483648 cols=2147483649 ld=4294967298\\]");
+    }
+
     // Extended-profile logging looks up the kernel and solution names of the unknown index
     // before the matmul rejects it. The logger reads its environment once per process, so
     // the call runs in a newly started copy of this binary.
@@ -614,8 +772,9 @@ namespace
         hipDeviceProp_t props{};
         ASSERT_EQ(hipGetDevice(&device), hipSuccess);
         ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
-        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
-            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos
+           || std::string(props.gcnArchName).find("gfx1251") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 and gfx1251 handles never use rocRoller";
 
         using HandlePtr = std::unique_ptr<void, decltype(&hipblasLtDestroy)>;
         auto createWith = [](const char* useRocRoller) {
@@ -700,8 +859,9 @@ namespace
         hipDeviceProp_t props{};
         ASSERT_EQ(hipGetDevice(&device), hipSuccess);
         ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
-        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
-            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos
+           || std::string(props.gcnArchName).find("gfx1251") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 and gfx1251 handles never use rocRoller";
 
         hipblasLtHandle_t rocroller = nullptr;
         {
@@ -800,8 +960,9 @@ namespace
         hipDeviceProp_t props{};
         ASSERT_EQ(hipGetDevice(&device), hipSuccess);
         ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
-        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos)
-            GTEST_SKIP() << "gfx1250 handles never use rocRoller";
+        if(std::string(props.gcnArchName).find("gfx1250") != std::string::npos
+           || std::string(props.gcnArchName).find("gfx1251") != std::string::npos)
+            GTEST_SKIP() << "gfx1250 and gfx1251 handles never use rocRoller";
 
         hipblasLtHandle_t rocroller = nullptr;
         {
@@ -870,6 +1031,200 @@ namespace
             HIPBLAS_STATUS_SUCCESS);
     }
 #endif
+
+    TEST_F(AlgoErrors, MxFnuz_pre_checkin)
+    {
+        checkFp8FnuzRejection(false);
+    }
+
+#ifdef HIPBLASLT_USE_ROCROLLER
+    TEST_F(AlgoErrors, ForcedRocRollerFnuz_pre_checkin)
+    {
+        checkFp8FnuzRejection(true);
+    }
+#endif
+
+    void AlgoErrors::checkFp8FnuzRejection(bool forceRocRoller)
+    {
+        int             device = 0;
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+        if(std::string(props.gcnArchName).compare(0, 6, "gfx950") != 0)
+            GTEST_SKIP() << "gfx950 OCP FP8 kernels";
+
+        // The handle reads the override at creation, not when selecting a kernel.
+        const ScopedEnv   rocRoller("HIPBLASLT_USE_ROCROLLER", forceRocRoller ? "1" : nullptr);
+        hipblasLtHandle_t fp8Handle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&fp8Handle), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<void, decltype(&hipblasLtDestroy)> ownHandle(fp8Handle,
+                                                                           &hipblasLtDestroy);
+
+        const auto opA = HIPBLAS_OP_T;
+        ASSERT_EQ(
+            hipblasLtMatmulDescSetAttribute(desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+            HIPBLAS_STATUS_SUCCESS);
+        hipblasLtMatmulDesc_t mxDesc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&mxDesc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>
+            ownDesc(mxDesc, &hipblasLtMatmulDescDestroy);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      mxDesc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        constexpr size_t workspaceSize = size_t(8) << 20;
+        void*            workspace     = nullptr;
+        ASSERT_EQ(hipMalloc(&workspace, workspaceSize), hipSuccess);
+        const std::unique_ptr<void, decltype(&hipFree)> ownWorkspace(workspace, &hipFree);
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &workspaceSize,
+                                                        sizeof(workspaceSize)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        void*        scales     = nullptr;
+        const size_t scaleBytes = kSize * (kSize / 32);
+        ASSERT_EQ(hipMalloc(&scales, scaleBytes), hipSuccess);
+        const std::unique_ptr<void, decltype(&hipFree)> ownScales(scales, &hipFree);
+        ASSERT_EQ(hipMemset(scales, 0x7f, scaleBytes), hipSuccess); // UE8M0 1.0
+        const auto mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+        for(auto attr : {HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE})
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(mxDesc, attr, &mode, sizeof(mode)),
+                      HIPBLAS_STATUS_SUCCESS);
+        for(auto attr :
+            {HIPBLASLT_MATMUL_DESC_A_SCALE_POINTER, HIPBLASLT_MATMUL_DESC_B_SCALE_POINTER})
+            ASSERT_EQ(hipblasLtMatmulDescSetAttribute(mxDesc, attr, &scales, sizeof(scales)),
+                      HIPBLAS_STATUS_SUCCESS);
+
+        const auto testedDesc = forceRocRoller ? desc : mxDesc;
+        // Both OCP inputs are 1.0, with unit block scales if used, so D must equal K.
+        for(const auto& [ocpType, fnuzType, one] :
+            {std::tuple{HIP_R_8F_E4M3, HIP_R_8F_E4M3_FNUZ, 0x38},
+             std::tuple{HIP_R_8F_E5M2, HIP_R_8F_E5M2_FNUZ, 0x3c}})
+        {
+            SCOPED_TRACE(int(fnuzType));
+            hipblasLtMatrixLayout_t ocp = nullptr, fnuz = nullptr;
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&ocp, ocpType, kSize, kSize, kSize),
+                      HIPBLAS_STATUS_SUCCESS);
+            const LayoutPtr ownOcp(ocp, &hipblasLtMatrixLayoutDestroy);
+            ASSERT_EQ(hipblasLtMatrixLayoutCreate(&fnuz, fnuzType, kSize, kSize, kSize),
+                      HIPBLAS_STATUS_SUCCESS);
+            const LayoutPtr ownFnuz(fnuz, &hipblasLtMatrixLayoutDestroy);
+            ASSERT_EQ(hipMemset(a, one, kSize * kSize), hipSuccess);
+            ASSERT_EQ(hipMemset(b, one, kSize * kSize), hipSuccess);
+
+            auto heuristic = [&](hipblasLtMatmulDesc_t             problem,
+                                 hipblasLtMatrixLayout_t           aLayout,
+                                 hipblasLtMatrixLayout_t           bLayout,
+                                 hipblasLtMatmulHeuristicResult_t& result,
+                                 int&                              count) {
+                return hipblasLtMatmulAlgoGetHeuristic(
+                    fp8Handle, problem, aLayout, bLayout, layout, layout, pref, 1, &result, &count);
+            };
+            auto matmul = [&](hipblasLtMatrixLayout_t      aLayout,
+                              hipblasLtMatrixLayout_t      bLayout,
+                              const hipblasLtMatmulAlgo_t* algo) {
+                return hipblasLtMatmul(fp8Handle,
+                                       testedDesc,
+                                       &alpha,
+                                       a,
+                                       aLayout,
+                                       b,
+                                       bLayout,
+                                       &beta,
+                                       c,
+                                       layout,
+                                       d,
+                                       layout,
+                                       algo,
+                                       workspace,
+                                       workspaceSize,
+                                       nullptr);
+            };
+
+            hipblasLtMatmulHeuristicResult_t control{}, rejected{};
+            int                              count = 0;
+            ASSERT_EQ(heuristic(testedDesc, ocp, ocp, control, count), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(count, 1);
+            ASSERT_EQ(hipMemset(d, 0, kSize * kSize * sizeof(uint16_t)), hipSuccess);
+            ASSERT_EQ(matmul(ocp, ocp, &control.algo), HIPBLAS_STATUS_SUCCESS);
+            std::vector<uint16_t> output(kSize * kSize);
+            ASSERT_EQ(
+                hipMemcpy(
+                    output.data(), d, output.size() * sizeof(output[0]), hipMemcpyDeviceToHost),
+                hipSuccess);
+            // 0x5800 is 128 in binary16.
+            EXPECT_TRUE(
+                std::all_of(output.begin(), output.end(), [](uint16_t v) { return v == 0x5800; }));
+
+            if(!forceRocRoller)
+            {
+                // Without MX or an override, gfx950 already reports no FNUZ algorithm.
+                EXPECT_EQ(heuristic(desc, fnuz, fnuz, rejected, count), HIPBLAS_STATUS_SUCCESS);
+                EXPECT_EQ(count, 0);
+            }
+
+            for(const auto& [aLayout, bLayout] :
+                {std::pair{fnuz, fnuz}, std::pair{fnuz, ocp}, std::pair{ocp, fnuz}})
+            {
+                SCOPED_TRACE(::testing::Message()
+                             << "FNUZ on A/B: " << (aLayout == fnuz) << '/' << (bLayout == fnuz));
+                count = -1;
+                EXPECT_EQ(heuristic(testedDesc, aLayout, bLayout, rejected, count),
+                          HIPBLAS_STATUS_NOT_SUPPORTED);
+                EXPECT_EQ(count, 0);
+
+                if(forceRocRoller)
+                {
+                    // This enumeration has no descriptor or scaling mode.
+                    std::vector<hipblasLtMatmulHeuristicResult_t> all;
+                    EXPECT_EQ(hipblaslt_ext::getAllAlgos(fp8Handle,
+                                                         hipblaslt_ext::GemmType::HIPBLASLT_GEMM,
+                                                         opA,
+                                                         HIPBLAS_OP_N,
+                                                         aLayout == fnuz ? fnuzType : ocpType,
+                                                         bLayout == fnuz ? fnuzType : ocpType,
+                                                         HIP_R_32F,
+                                                         HIP_R_32F,
+                                                         HIPBLAS_COMPUTE_32F,
+                                                         all),
+                              HIPBLAS_STATUS_NOT_SUPPORTED);
+                    EXPECT_TRUE(all.empty());
+                }
+
+                // Replay a valid OCP algorithm to exercise validation without a fresh heuristic.
+                auto   algo     = control.algo;
+                size_t required = 0;
+                EXPECT_EQ(hipblaslt_ext::matmulIsAlgoSupported(fp8Handle,
+                                                               testedDesc,
+                                                               &alpha,
+                                                               aLayout,
+                                                               bLayout,
+                                                               &beta,
+                                                               layout,
+                                                               layout,
+                                                               algo,
+                                                               required),
+                          HIPBLAS_STATUS_NOT_SUPPORTED);
+                EXPECT_EQ(matmul(aLayout, bLayout, &control.algo), HIPBLAS_STATUS_NOT_SUPPORTED);
+                EXPECT_EQ(matmul(aLayout, bLayout, nullptr), HIPBLAS_STATUS_NOT_SUPPORTED);
+
+                hipblaslt_ext::Gemm gemm(fp8Handle,
+                                         opA,
+                                         HIPBLAS_OP_N,
+                                         ocpType,
+                                         ocpType,
+                                         kType,
+                                         kType,
+                                         HIPBLAS_COMPUTE_32F);
+                EXPECT_EQ(
+                    gemm.setProblem(
+                        testedDesc, &alpha, a, aLayout, b, bLayout, &beta, c, layout, d, layout),
+                    HIPBLAS_STATUS_NOT_SUPPORTED);
+            }
+        }
+    }
 
     // No kernel applies an aux scale, so both APIs refuse a non-null one.
     TEST_F(AlgoErrors, smoke_AuxScaleIsRefused)
@@ -1793,7 +2148,13 @@ namespace
             if(gemm.isAlgoSupported(algo, required) != HIPBLAS_STATUS_SUCCESS || required == 0)
                 continue;
 
-            // The C API is the reference for which solutions need the full workspace.
+            // Use the C API's status without running the GEMM when it accepts the
+            // short workspace. Discard the captured graph without launching it.
+            const auto begin = hipStreamBeginCapture(stream, hipStreamCaptureModeRelaxed);
+            EXPECT_EQ(begin, hipSuccess);
+            if(begin != hipSuccess)
+                break;
+
             const hipblasStatus_t reference = hipblasLtMatmul(handle,
                                                               desc,
                                                               &alpha,
@@ -1810,6 +2171,15 @@ namespace
                                                               workspaceBuffer,
                                                               required - 1,
                                                               stream);
+
+            hipGraph_t graph = nullptr;
+            const auto end   = hipStreamEndCapture(stream, &graph);
+            EXPECT_EQ(end, hipSuccess);
+            if(graph != nullptr)
+                EXPECT_EQ(hipGraphDestroy(graph), hipSuccess);
+            if(end != hipSuccess)
+                break;
+
             if(reference == HIPBLAS_STATUS_INVALID_VALUE)
             {
                 rejected++;
@@ -1824,7 +2194,6 @@ namespace
                 << "algo " << i << ": " << hipblaslt_ext::getSolutionNameFromAlgo(handle, algo);
         }
 
-        static_cast<void>(hipStreamSynchronize(stream));
         static_cast<void>(hipStreamDestroy(stream));
         for(void* buffer : {a, b, d, workspaceBuffer, static_cast<void*>(scale)})
             static_cast<void>(hipFree(buffer));
@@ -1837,7 +2206,7 @@ namespace
     }
 
     // Wherever the C API rejects a workspace smaller than a solution requires, the ext API
-    // must too. Stream-K solutions run with a short workspace in both APIs.
+    // must too. Stream-K solutions can accept a short workspace.
     TEST(AlgoWorkspace, smoke_GemmInitializeRejectsUndersizedWorkspace)
     {
         int rejected = 0;
@@ -1923,7 +2292,7 @@ namespace
                   HIPBLAS_STATUS_SUCCESS);
         // Rank rejects bias before the architecture gate, so a routed problem
         // comes back invalid. The Windows library stubs the ranker, gfx1250
-        // forces rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
+        // and gfx1251 force rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
         // the same: the ranker is not called, and the heuristic reports no
         // algorithm.
         const hipblasStatus_t biasStatus = hipblasLtMatmulAlgoGetHeuristic(
@@ -1934,6 +2303,7 @@ namespace
         const bool routed = false;
 #else
         const bool routed = arch.find("gfx1250") == std::string::npos
+                            && arch.find("gfx1251") == std::string::npos
                             && !(rocRollerEnv != nullptr && rocRollerEnv[0] != '1');
 #endif
         EXPECT_EQ(biasStatus,
