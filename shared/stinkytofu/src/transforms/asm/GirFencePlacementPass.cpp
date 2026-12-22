@@ -172,6 +172,9 @@ bool publishes(const StinkyInstruction& inst, const Markers& markers) {
 /// \p perFrame narrows the class to the consumer's frame: placement asks whether SOME generation
 /// of a storage is fenced here, ownership asks which one, and a fence that answers for a storage
 /// in one frame does not discharge another frame's reader of the same storage.
+/// Nor does a fence placed for a later trip's reader discharge a nearer one: it also runs in the
+/// producer's own trip, but its wait there is for the older copy. The reverse holds, since a copy
+/// published for its nearest reader stays published for the farther ones.
 template <class OnPublish>
 void publishOwned(const StinkyInstruction& inst, Live& live,
                   const GirFrameHazardAnalysis::Result& hazards, const Markers& markers,
@@ -189,7 +192,7 @@ void publishOwned(const StinkyInstruction& inst, Live& live,
         const auto sameFrameClass = [&](const GirFrameHazard* covered) {
             return covered->kind == hazard.kind && covered->storage == hazard.storage &&
                    covered->producer == hazard.producer &&
-                   covered->producerFrame == hazard.producerFrame;
+                   covered->producerFrame == hazard.producerFrame && covered->gap <= hazard.gap;
         };
         // Kind alone is not ownership: publish only the storage class this marker protects.
         if (perFrame ? std::any_of(owned->second.begin(), owned->second.end(), sameFrameClass)
