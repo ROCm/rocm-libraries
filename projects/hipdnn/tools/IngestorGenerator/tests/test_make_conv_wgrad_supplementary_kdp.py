@@ -58,11 +58,34 @@ def _rocke():
             os.environ["ROCKE_LLVM_FLAVOR"] = flavor
 
 
+#: The bundle's DVC output (``artifacts.dvc``, nfiles: 12): the catalog packs
+#: (direct and implicit per dtype) plus every supplementary pack.
+_EXPECTED_PACKS = frozenset(
+    f"{_BUNDLE.name}_{part}.kdp.json"
+    for dt in _DTYPES
+    for part in (
+        f"{dt}_direct",
+        f"{dt}_implicit",
+        f"{dt}_implicit_wsst",
+        f"ig_{dt}",
+        f"fx_{dt}",
+        f"c2b_{dt}",
+    )
+)
+
+
 def _artifact(name: str) -> Path:
-    path = _BUNDLE / "artifacts" / name
-    if not path.is_file():
-        pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {path}")
-    return path
+    """A shipped pack. Skips only when ``artifacts/`` was never pulled (no KDP at
+    all); a partial pull is a failure, not a skip."""
+    directory = _BUNDLE / "artifacts"
+    present = {p.name for p in directory.glob("*.kdp.json")}
+    if not present:
+        pytest.skip(f"shipped KDPs not in this checkout (dvc pull): {directory}")
+    assert present == _EXPECTED_PACKS, (
+        f"missing {sorted(_EXPECTED_PACKS - present)}, "
+        f"unexpected {sorted(present - _EXPECTED_PACKS)}"
+    )
+    return directory / name
 
 
 @pytest.mark.parametrize("dtype", _DTYPES)
@@ -89,7 +112,6 @@ def test_the_c2b_packs_are_rebuilt_from_their_labels(tmp_path):
             str(tmp_path),
         ],
         check=True,
-        capture_output=True,
     )
     for target in targets:
         assert (tmp_path / target.name).read_text() == target.read_text(), target.name
@@ -102,6 +124,48 @@ def test_every_shipped_supplementary_kernel_is_listed():
             kdp = json.loads(_artifact(tool.pack_file(_BUNDLE, pack, dt)).read_text())
             entries, _ = tool.read_label_file(_LABELS / f"{pack}_{dt}.labels")
             assert len(entries) == len(kdp["kernelDescriptors"]), (pack, dt)
+
+
+def test_every_shipped_c2b_kernel_is_listed():
+    """The c2b counterpart: every label of c2b.labels is a kernel of its dtype's pack
+    (the tool exits non-zero on a dropped one), and the pack carries nothing else
+    but the helpers."""
+    labels, _, _ = label_tool.read_label_file([_LABELS / "c2b.labels"])
+    for dt in _DTYPES:
+        kdp = json.loads(_artifact(f"{_BUNDLE.name}_c2b_{dt}.kdp.json").read_text())
+        ids = {k["metadata"]["instance_id"] for k in kdp["kernelDescriptors"]}
+        want = {label for label in labels if f"-{dt}-" in label}
+        assert want and want <= ids, (dt, sorted(want - ids)[:5])
+        helpers = [
+            k
+            for k in kdp["kernelDescriptors"]
+            if k["metadata"]["instance_id"] not in want
+        ]
+        assert all(k["metadata"]["kernel_family"] != 0 for k in helpers), dt
+
+
+def test_the_c2b_tool_exits_non_zero_on_a_dropped_label(tmp_path):
+    _artifact(f"{_BUNDLE.name}_c2b_fp16.kdp.json")
+    labels = tmp_path / "bad.labels"
+    labels.write_text((_LABELS / "c2b.labels").read_text() + "\nnot-a-label\n")
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(_TOOLS / "make_conv_wgrad_label_kdp.py"),
+            "--bundle",
+            str(_BUNDLE),
+            "--rocke",
+            str(_ROCKE),
+            "--labels",
+            str(labels),
+            "--out-dir",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode != 0
+    assert "dropped not-a-label" in run.stderr
 
 
 def test_the_label_file_pins():

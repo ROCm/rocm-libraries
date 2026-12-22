@@ -57,9 +57,9 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import conv_aot_common as _common  # noqa: E402
+from make_conv_wgrad_aot_config import ATOMIC_16BIT_FIELD  # noqa: E402
 
 PACKS = ("ig", "fx", "wsst")
-ATOMIC_16BIT_FIELD = "atomic_16bit_split_k"
 #: Header keys placed after kernelDescriptors, per pack (the shipped packs' layout).
 _TRAILING_KEYS = {"ig": ("arch",), "fx": (), "wsst": ()}
 
