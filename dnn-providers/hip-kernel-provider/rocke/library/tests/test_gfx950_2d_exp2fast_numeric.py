@@ -32,7 +32,10 @@ from rocke.tests.gpu import current_device_arch_in
 from . import _attention_paged_cases as paged_cases
 from ._attention_paged_cases import case_problem, make_inputs
 from ._exp2fast_numeric import (
+    V_AT_BF16_MAX,
+    V_BOUND,
     check_exp2_fast_contract,
+    check_large_v_within_bound,
     check_on_equals_off,
     check_within_ulp_floor,
 )
@@ -44,7 +47,7 @@ _ARCH = "gfx950"
 
 @pytest.fixture(autouse=True)
 def _gfx950():
-    current_device_arch_in((_ARCH,), "the gfx950 tiled 2D exp2_fast knob")
+    current_device_arch_in(("gfx950",), "the gfx950 tiled 2D exp2_fast knob")
 
 
 # ---------------------------------------------------------------------------
@@ -237,5 +240,30 @@ def _stress_cases():
 @pytest.mark.parametrize(
     "scenario, query_scale", _stress_cases(), ids=lambda v: getattr(v, "name", None)
 )
-def test_knob_on_stress_within_ulp_floor(monkeypatch, scenario, query_scale):
+def test_knob_on_stress_within_one_ulp(monkeypatch, scenario, query_scale):
     check_within_ulp_floor(monkeypatch, scenario, query_scale, _ARCH)
+
+
+# ---------------------------------------------------------------------------
+# bf16 V of large magnitude: what the flush drops, and the bound it keeps
+# ---------------------------------------------------------------------------
+
+
+def _large_v_scenarios():
+    return [
+        # head size 64 transposed combo (block size 32, more than 256 query rows)
+        _scenario("d64-combo", hq=64, hkv=8, d=64, bs=32, seq_lens=[(512, 512)]),
+        # head size 128 softmax-MFMA interleave body
+        _scenario("d128-interleave", hq=32, hkv=8, d=128, bs=16, seq_lens=[(512, 512)]),
+        # register-resident P, one-token decode
+        _scenario("d64-decode", hq=64, hkv=8, d=64, bs=16, seq_lens=[(1, 256)]),
+    ]
+
+
+@pytest.mark.parametrize("v_big", [V_BOUND, V_AT_BF16_MAX], ids=["2^64", "2^127"])
+@pytest.mark.parametrize("site", ["alpha", "p"])
+@pytest.mark.parametrize("scenario", _large_v_scenarios(), ids=lambda s: s.name)
+def test_knob_on_large_bf16_v_stays_within_the_dropped_mass_bound(
+    monkeypatch, scenario, site, v_big
+):
+    check_large_v_within_bound(monkeypatch, scenario, v_big, site, _ARCH)

@@ -1265,6 +1265,7 @@ PENDING: tuple[PendingTest, ...] = (
         "test image does not have",
         _LIBRARY,
         "library/tests/test_attention_additive_bias_gfx950_numeric.py",
+        "library/tests/test_gfx950_2d_exp2fast_numeric.py",
     ),
     *_waiting(
         _BUILD_VARIANT_TOOLS,
@@ -1475,6 +1476,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_gdn_decode_fused_gfx950_numeric.py",
         "library/tests/test_gdn_decode_gfx950_numeric.py",
         "library/tests/test_gdn_decode_knobs_gfx950_numeric.py",
+        "library/tests/test_gfx950_2d_exp2fast_numeric.py",
         "library/tests/test_kda_chunkwise_gfx950_numeric.py",
         "library/tests/test_kda_decode_gfx950_numeric.py",
         "library/tests/test_kda_gdn_gfx950_numeric.py",
