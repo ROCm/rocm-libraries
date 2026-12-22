@@ -744,6 +744,29 @@ hipdnnPluginStatus_t tryLoad(const MatchContext& context,
     return HIPDNN_PLUGIN_STATUS_SUCCESS;
 }
 
+// A shipped object whose descriptor declares another digest is refused as an invalid descriptor
+// on its first load, before any code loads, so the case needs no GPU: the archive is read and
+// verified on the host.
+TEST(TestJitkcRmsNorm, ACorruptShippedObjectIsRefusedOnItsFirstLoad)
+{
+    std::vector<std::string> archs;
+    REQUIRE_INSTALLED_CATALOG_ARCHS(archs);
+    const std::string& arch = archs.front();
+    const auto shard = hip_kernel_provider::testing::descriptorSetRoot(
+                           HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR)
+                       / arch;
+    KernelDefinition kernel;
+    ASSERT_NO_FATAL_FAILURE(hip_kernel_provider::testing::readPackedKernelDefinition(
+        shard, "rmsnorm." + catalogTarget(arch) + ".kdp.json", kernel));
+    ASSERT_EQ(kernel.source.kind, KernelSourceKind::KPACK);
+    // An id no other case loads, so no memo answers for it.
+    kernel.kernelId[15] ^= 0xc0;
+    kernel.source.sha256 = std::string(64, '0');
+    const Context context(arch);
+    std::optional<JitkcLoadedKernel> loaded;
+    EXPECT_EQ(tryLoad(context.get(), kernel, nullptr, loaded), HIPDNN_PLUGIN_STATUS_INVALID_VALUE);
+}
+
 /// A JIT compile needs jitkc-worker. The device CTest entry requires hkp_jitkc_prerequisite_worker;
 /// run any other way, a missing worker fails here, naming it.
 void requireJit()

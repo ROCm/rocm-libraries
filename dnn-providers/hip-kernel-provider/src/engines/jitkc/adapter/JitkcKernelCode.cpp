@@ -856,9 +856,25 @@ JitkcLoadedKernel loadPrebuilt(const MatchContext& context,
         // The launch metadata is built over the code object's verified bytes; load() then
         // maps the same archive entry, verified against the same sha256. That is a second
         // read on a kernel's first load only: the artifact is memoized below.
-        std::string matched;
-        const compilation::KpackCodeObject codeObject = compilation::readVerifiedKpackCodeObject(
-            archive.string(), source.tocKey, deviceArch, source.sha256, matched);
+        // A failed read answers as load() does: a digest mismatch indicts the descriptor
+        // (INVALID_VALUE), any other stage the environment (INTERNAL_ERROR).
+        const compilation::KpackCodeObject codeObject = [&] {
+            std::string matched;
+            try
+            {
+                return compilation::readVerifiedKpackCodeObject(
+                    archive.string(), source.tocKey, deviceArch, source.sha256, matched);
+            }
+            catch(const compilation::KpackModuleLoadFailure& failure)
+            {
+                throw HipdnnPluginException(failure.stage()
+                                                    == compilation::KpackLoadStage::DIGEST_MISMATCH
+                                                ? HIPDNN_PLUGIN_STATUS_INVALID_VALUE
+                                                : HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                                            "prebuilt jitkc kernel " + name + ", symbol '"
+                                                + source.symbol + "': " + failure.what());
+            }
+        }();
         auto loadedProgram = loader.load(archive,
                                          source.tocKey,
                                          deviceArch,
