@@ -1313,9 +1313,9 @@ static const gfx942_2d_fast_body_t k_gfx942_2d_boundary_tile_mask_bodies[] = {
 #define G942_BTM_WIDE_WINDOW_MIN 512
 
 /* Python: _enable_gfx942_2d_boundary_tile_mask(problem). The same off-rules as the
- * exp2_fast selector above: 64-bit KV addressing, FP8 K/V, non-default masks, LSE,
- * softcap, bias terms, a waves-per-EU pin, an explicit hipcc pin and the 4-wave GQA
- * cohorts (those builders refuse the knob). */
+ * exp2_fast selector above (the shared exp2_fast_excluded list, a waves-per-EU pin,
+ * an explicit hipcc pin, the 4-wave GQA cohorts, whose builders refuse the knob) plus
+ * pure-decode batches (max_seqlen_q == 1): the A/B measured prefill shapes only. */
 static bool enable_gfx942_2d_boundary_tile_mask(const rocke_unified_attention_problem_t* p)
 {
     const char* arch = "gfx942";
@@ -1324,9 +1324,7 @@ static bool enable_gfx942_2d_boundary_tile_mask(const rocke_unified_attention_pr
     int wpe = 0;
     size_t i;
 
-    if(p->softcap > 0 || has_score_bias(p) || p->use_fp8
-       || rocke_unified_attn_kv_storage_dtype(p) != NULL || p->emit_lse || p->causal_top_left
-       || p->right_bound != 0 || enable_i64_kv_addr(p)
+    if(exp2_fast_excluded(p) || p->max_seqlen_q == 1
        || rocke_unified_attn_gfx942_4warp_fast(p, arch)
        || !rocke_unified_attn_select_2d_waves_per_eu(p, arch, &wpe)
        || wpe != G942_EXP2_FAST_WAVES_PER_EU

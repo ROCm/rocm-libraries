@@ -235,6 +235,35 @@ def test_other_arches_never_resolve_the_knob(arch):
         assert au._enable_2d_boundary_tile_mask(problem, arch) is False
 
 
+@pytest.mark.parametrize("name", sorted(_ON))
+def test_pure_decode_batches_keep_the_knob_off(name):
+    """The A/B measured prefill shapes only, and a decode problem resolves the same
+    body (one valid row per q-block): the knob stays off for ``max_seqlen_q == 1``,
+    which restores the stack base's selection for those shapes."""
+    prefill = _ON[name]
+    decode = dataclasses.replace(
+        prefill,
+        total_q=prefill.num_seqs,
+        max_seqlen_q=1,
+    )
+    assert _knob(prefill) is True
+    assert au._enable_2d_boundary_tile_mask(decode, _ARCH) is False
+    assert _knob(decode) is False
+
+
+def test_the_reviewed_decode_problem_resolves_the_knob_off():
+    """A one-token windowed fp16 head size 256 batch resolves the adopted windowed body
+    and must not take the knob."""
+    problem = _p(16, 16, 256, 16, "fp16", 1, n=8, k=4096, window=128)
+    assert au._gfx942_2d_body(problem, _ARCH) == au._gfx942_2d_body(
+        _ON["fp16-d256-b16-window-narrow-g1"], _ARCH
+    )
+    assert au._enable_2d_boundary_tile_mask(problem, _ARCH) is False
+    assert "btm" not in au._tiled_spec_from_problem(problem, _ARCH).kernel_name().split(
+        "_"
+    )
+
+
 def test_window_width_decides_only_between_the_measured_cohorts():
     """A narrow window (at most 256 keys) and a wide one (at least 512) were measured;
     a width in between was not."""
@@ -281,6 +310,7 @@ def test_knob_on_resolves_only_adopted_bodies():
     reached = set()
     seen_off_body = set()
     seen_off_window = False
+    seen_off_decode = False
     for (
         dtype,
         head_size,
@@ -317,23 +347,36 @@ def test_knob_on_resolves_only_adopted_bodies():
         try:
             spec = au._tiled_spec_from_problem(problem, _ARCH)
         except (ValueError, RuntimeError):
-            # A cell no kernel serves (the LDS budget resolver or the spec
-            # validator refuses it): the dispatcher never builds it either.
-            continue
+            # A cell no kernel serves (the LDS budget resolver or the spec validator
+            # refuses it): the dispatcher never builds it either. It is skipped only
+            # when it fails with the boundary-mask selector off too; a request the
+            # knob alone makes unbuildable fails this test.
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(au, "_enable_2d_boundary_tile_mask", lambda *_: False)
+                patch.setattr(asb, "_enable_2d_boundary_tile_mask", lambda *_: False)
+                try:
+                    au._tiled_spec_from_problem(problem, _ARCH)
+                except (ValueError, RuntimeError):
+                    continue
+            raise
         key = _spec_body(spec)
         assert key == au._gfx942_2d_body(problem, _ARCH), (problem, key)
         groups = table.get(key, ())
         in_gap = 256 < window < 512
-        expected = problem.num_queries_per_kv in groups and not in_gap
+        decode = q == 1
+        expected = problem.num_queries_per_kv in groups and not in_gap and not decode
         assert spec.use_boundary_tile_mask is expected, (problem, key, groups)
         if expected:
             reached.add(key)
         elif key in table:
-            if in_gap and problem.num_queries_per_kv in groups:
+            if decode and not in_gap and problem.num_queries_per_kv in groups:
+                seen_off_decode = True
+            elif in_gap and problem.num_queries_per_kv in groups:
                 seen_off_window = True
             else:
                 seen_off_body.add(key)
     assert reached == set(table)
+    assert seen_off_decode
     # The group lists and the window gap do bind: adopted bodies were also met at a
     # group size or window width they are not adopted at.
     assert seen_off_body

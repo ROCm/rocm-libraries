@@ -277,7 +277,8 @@ part of `_tiled_cache_key`; it turns the knob on only for the gfx942 bodies a pa
 A/B on silicon put ahead as a whole cohort (the wide transposed K-ring bodies of
 head size 64 and, in fp16, head size 128 for causal prefill, and the fp16 head size
 256 sliding-window body at the measured window widths), by resolved spec body, group
-size and window width, and never for gfx950.  While it is False the field stays out of
+size and window width, never for gfx950 and never for a pure-decode batch
+(`max_seqlen_q == 1`; the A/B timed prefill shapes only).  While it is False the field stays out of
 the tuning cache key and the config defaults fingerprint.  Both native engines carry
 the field and emit the same IR as the Python builders.  The measured scope and the
 bodies that did not qualify are in

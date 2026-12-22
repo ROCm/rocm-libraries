@@ -3327,18 +3327,18 @@ def _enable_gfx942_2d_boundary_tile_mask(problem: UnifiedAttentionProblem) -> bo
     non-default masks, an LSE output and any spec with softcap, ALiBi, QQ bias or
     additive bias (none of those was measured), for a waves-per-EU pin other than the
     measured value, for an explicit ``hipcc`` backend (every measured shape ran the
-    LLVM backend), and for every cohort the 4-wave GQA builder takes: those builders
-    keep their own mask structure and refuse the knob.
+    LLVM backend), for every cohort the 4-wave GQA builder takes (those builders
+    keep their own mask structure and refuse the knob), and for a pure-decode batch
+    (``max_seqlen_q == 1``): the A/B measured prefill shapes only, and a decode
+    problem resolves the same bodies with one valid row per q-block, so the saved
+    mask work against the per-tile branch was not measured there. The unmeasured
+    features are the ones ``_exp2_fast_excluded`` lists; every measured body ran
+    with ``use_exp2_fast`` on.
     """
     arch = "gfx942"
     if (
-        problem.softcap > 0
-        or _has_score_bias(problem)
-        or problem.use_fp8
-        or _kv_storage_dtype(problem) is not None
-        or problem.emit_lse
-        or not problem.default_mask
-        or _enable_i64_kv_addr(problem)
+        _exp2_fast_excluded(problem)
+        or problem.all_decode
         or _gfx942_4warp_fast(problem, arch)
         or _select_2d_waves_per_eu(problem, arch) != _GFX942_2D_EXP2_FAST_WAVES_PER_EU
         or _select_2d_compile_backend(problem, arch) != "llvm"
