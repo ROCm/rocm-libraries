@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Replay of an emitted subtile loop against its hazards (SyncCheck)."""
 
+import pytest
+
 from tensilelite.Components.Subtile.SyncCheck import (
     BARRIER, LOAD, READ, WAIT, Event, checkLoopSync, waitEvent,
 )
@@ -60,10 +62,23 @@ def test_previous_iteration_producer():
     assert check([BAR, read("lr", [("gr", -1)]), load("gr")])[0]
 
 
-def test_producer_outside_the_loop_is_counted_not_checked():
-    """A hazard on a placement the loop never issues is reported in stats."""
-    errors, stats = check([read("lr", [("preloop", 0)])])
-    assert errors == [] and stats["outside"] > 0 and stats["checked"] == 0
+def test_consumer_before_its_producer_is_a_hazard():
+    """A producer the loop issues, but after its consumer, covers nothing."""
+    assert check([read("lr", [("gr", 0)]), load("gr"), wait(vmcnt=0), BAR])[0]
+    assert check([load("gr", [("lr", 0)]), read("lr"), wait(lgkmcnt=0), BAR])[0]
+
+
+def test_partly_issued_producer_is_a_hazard():
+    """Every load or read of the producer's iteration must have retired."""
+    assert check([load("gr"), wait(vmcnt=0), BAR, read("lr", [("gr", 0)]), load("gr")])[0]
+    assert check([read("lr"), wait(lgkmcnt=0), BAR, load("gr", [("lr", 0)]), read("lr")])[0]
+    assert check([read("lr"), read("lr"), wait(lgkmcnt=0), BAR, load("gr", [("lr", 0)])])[0] == []
+
+
+def test_producer_the_loop_never_issues_raises():
+    """A hazard on a placement the loop never issues cannot be checked."""
+    with pytest.raises(RuntimeError, match="never issues"):
+        check([read("lr", [("preloop", 0)])])
 
 
 def test_wait_counts_add_up_per_counter():
