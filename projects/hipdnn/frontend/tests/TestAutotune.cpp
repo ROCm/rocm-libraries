@@ -480,6 +480,386 @@ TEST(TestAutotune, RunFixedAverageRejectsNaNElapsed)
 }
 
 // ============================================================================
+// RUN_UNTIL_STABLE with a timed floor.
+//
+// Once the stability loop ends without a failure or restart request, a nonzero floor keeps
+// the pass measuring until its timings add up to floor.minTimedMs or number
+// floor.maxTimedIterations. The loop keeps the plain negative-reading budget; the floor's
+// samples add an allowance scaled by the slots left to them, stalled or not. A zero floor
+// is the plain loop.
+// ============================================================================
+
+namespace
+{
+using autotune::detail::TimedFloor;
+using autotune::detail::timedTotalMs;
+
+TimingQuality passQuality(bool stalled)
+{
+    return stalled ? TimingQuality::DEVICE_ONLY : TimingQuality::UNSTALLED;
+}
+
+// Reads negative on every third call, the steady rate the Windows HIP runtime shows
+// (ROCm/rocm-systems#12925), and elapsedMs otherwise.
+struct EveryThirdNegativeTimer
+{
+    float elapsedMs;
+    TimingQuality quality;
+    int callCount = 0;
+
+    Error operator()(ExecutionTiming& timing)
+    {
+        ++callCount;
+        timing.elapsedMs = callCount % 3 == 0 ? -0.5f : elapsedMs;
+        timing.quality = quality;
+        return {ErrorCode::OK, ""};
+    }
+};
+
+// Reads elapsedMs on calls firstValidCall..lastValidCall (1-based, inclusive) and negative
+// on every other call.
+struct NegativeOutsideTimer
+{
+    float elapsedMs;
+    int firstValidCall;
+    int lastValidCall;
+    TimingQuality quality;
+    int callCount = 0;
+
+    Error operator()(ExecutionTiming& timing)
+    {
+        ++callCount;
+        const bool valid = callCount >= firstValidCall && callCount <= lastValidCall;
+        timing.elapsedMs = valid ? elapsedMs : -0.5f;
+        timing.quality = quality;
+        return {ErrorCode::OK, ""};
+    }
+};
+} // namespace
+
+TEST(TestAutotune, RunUntilStableWithAZeroFloorIsThePlainLoop)
+{
+    // Any cap: a zero floor neither extends the pass nor scales the stalled budget of two.
+    for(const auto& floor : {TimedFloor{}, TimedFloor{0.0, 1}})
+    {
+        ScriptedTimer steady{{10.0f}, -1, 0};
+        const auto converged = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                                WINDOW_SIZE,
+                                                                STABILITY_THRESHOLD,
+                                                                /*stalled=*/true,
+                                                                steady,
+                                                                noopRunUntilStableLog,
+                                                                floor);
+        EXPECT_TRUE(converged.converged);
+        EXPECT_EQ(converged.timings, (std::vector<float>{10.0f, 10.0f, 10.0f}));
+        EXPECT_EQ(steady.callCount, 3);
+
+        ScriptedTimer negative{{-1.0f, -2.0f, -3.0f, 5.0f}, -1, 0};
+        const auto restarted = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                                WINDOW_SIZE,
+                                                                STABILITY_THRESHOLD,
+                                                                /*stalled=*/true,
+                                                                negative,
+                                                                noopRunUntilStableLog,
+                                                                floor);
+        EXPECT_TRUE(restarted.restartUnstalled);
+        EXPECT_EQ(restarted.restartReason, StallRestartReason::NEGATIVE_BUDGET_EXHAUSTED);
+        EXPECT_EQ(restarted.discardedNegativeSamples, 2);
+        EXPECT_EQ(negative.callCount, 3);
+    }
+}
+
+TEST(TestAutotune, RunUntilStableTimesAShortKernelUntilItsTimingsReachTheFloor)
+{
+    ScriptedTimer timer{{0.25f}, -1, 0};
+    int loggedIterations = 0;
+    const auto outcome = autotune::detail::runUntilStable(
+        MAX_ITERATIONS,
+        WINDOW_SIZE,
+        STABILITY_THRESHOLD,
+        /*stalled=*/true,
+        timer,
+        [&loggedIterations](int, float, float, bool) { ++loggedIterations; },
+        TimedFloor{2.0, 10000});
+    // The loop converges on 3 samples (0.75 ms); 5 more reach 2 ms and no further one is taken.
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_EQ(outcome.timings.size(), 8u);
+    EXPECT_EQ(timer.callCount, 8);
+    EXPECT_DOUBLE_EQ(timedTotalMs(outcome.timings), 2.0);
+    EXPECT_EQ(outcome.finalQuality, TimingQuality::DEVICE_ONLY);
+    EXPECT_EQ(outcome.discardedNegativeSamples, 0);
+    // The floor's samples are not logged as stability iterations.
+    EXPECT_EQ(loggedIterations, 3);
+}
+
+TEST(TestAutotune, RunUntilStableTakesNoFloorSamplesPastTheFloor)
+{
+    ScriptedTimer timer{{5.0f}, -1, 0};
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog,
+                                                          TimedFloor{10.0, 10000});
+    EXPECT_EQ(outcome.timings.size(), 3u);
+    EXPECT_EQ(timer.callCount, 3);
+}
+
+TEST(TestAutotune, RunUntilStableFloorsAnUnconvergedLoopAndKeepsItsVerdict)
+{
+    // 10 alternating samples sum to 150 ms without converging; 4 more reach 200 ms.
+    ScriptedTimer timer{{10.0f, 20.0f}, -1, 0};
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog,
+                                                          TimedFloor{200.0, 10000});
+    EXPECT_FALSE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_EQ(outcome.timings.size(), 14u);
+    EXPECT_DOUBLE_EQ(timedTotalMs(outcome.timings), 210.0);
+}
+
+TEST(TestAutotune, RunUntilStableFloorStopsAtTheSampleCap)
+{
+    ScriptedTimer timer{{0.001f}, -1, 0};
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/true,
+                                                          timer,
+                                                          noopRunUntilStableLog,
+                                                          TimedFloor{1000.0, 50});
+    EXPECT_TRUE(outcome.converged);
+    EXPECT_FALSE(outcome.benchmarkFailed);
+    EXPECT_EQ(outcome.timings.size(), 50u);
+    EXPECT_EQ(timer.callCount, 50);
+}
+
+TEST(TestAutotune, RunUntilStableFloorCapBelowMaxIterationsBoundsOnlyTheFloor)
+{
+    // The loop is bounded by maxIterations alone; the floor measures only below the cap.
+    ScriptedTimer unconverging{{10.0f, 20.0f}, -1, 0};
+    const auto unconverged = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                              WINDOW_SIZE,
+                                                              STABILITY_THRESHOLD,
+                                                              /*stalled=*/true,
+                                                              unconverging,
+                                                              noopRunUntilStableLog,
+                                                              TimedFloor{1000.0, 4});
+    EXPECT_FALSE(unconverged.converged);
+    EXPECT_FALSE(unconverged.benchmarkFailed);
+    EXPECT_EQ(static_cast<int>(unconverged.timings.size()), MAX_ITERATIONS);
+    EXPECT_EQ(unconverging.callCount, MAX_ITERATIONS);
+
+    ScriptedTimer converging{{0.001f}, -1, 0};
+    const auto converged = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                            WINDOW_SIZE,
+                                                            STABILITY_THRESHOLD,
+                                                            /*stalled=*/true,
+                                                            converging,
+                                                            noopRunUntilStableLog,
+                                                            TimedFloor{1000.0, 4});
+    // The loop converges on 3 samples and the floor adds one, up to the cap of 4.
+    EXPECT_TRUE(converged.converged);
+    EXPECT_EQ(converged.timings.size(), 4u);
+    EXPECT_EQ(converging.callCount, 4);
+}
+
+TEST(TestAutotune, RunUntilStableFloorRetriesSteadyNegativeReadingsInBothPasses)
+{
+    // A stalled budget of two would restart this pass unstalled on its third negative reading.
+    for(const bool stalled : {true, false})
+    {
+        SCOPED_TRACE(stalled ? "stalled" : "unstalled");
+        EveryThirdNegativeTimer timer{0.25f, passQuality(stalled)};
+        const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                              WINDOW_SIZE,
+                                                              STABILITY_THRESHOLD,
+                                                              stalled,
+                                                              timer,
+                                                              noopRunUntilStableLog,
+                                                              TimedFloor{4.0, 10000});
+        // 16 timings of 0.25 reach 4 ms; calls 3, 6, ..., 21 read negative.
+        EXPECT_TRUE(outcome.converged);
+        EXPECT_FALSE(outcome.benchmarkFailed);
+        EXPECT_FALSE(outcome.restartUnstalled);
+        EXPECT_EQ(outcome.timings.size(), 16u);
+        EXPECT_EQ(timer.callCount, 23);
+        EXPECT_EQ(outcome.discardedNegativeSamples, 7);
+        EXPECT_DOUBLE_EQ(timedTotalMs(outcome.timings), 4.0);
+    }
+}
+
+TEST(TestAutotune, RunUntilStableFloorKeepsThePlainBudgetInTheStabilityLoop)
+{
+    // Negative readings before any valid one exhaust the plain budget, 2 stalled and
+    // MAX_ITERATIONS unstalled, whether or not the pass has a floor.
+    for(const bool stalled : {true, false})
+    {
+        const int budget = stalled ? 2 : MAX_ITERATIONS;
+        for(const auto& floor : {TimedFloor{}, TimedFloor{1.0, 10000}})
+        {
+            SCOPED_TRACE(std::string(stalled ? "stalled" : "unstalled")
+                         + (floor.minTimedMs > 0.0 ? ", floored" : ", plain"));
+            NegativeOutsideTimer timer{
+                0.25f, budget + 2, std::numeric_limits<int>::max(), passQuality(stalled)};
+            const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                                  WINDOW_SIZE,
+                                                                  STABILITY_THRESHOLD,
+                                                                  stalled,
+                                                                  timer,
+                                                                  noopRunUntilStableLog,
+                                                                  floor);
+            EXPECT_EQ(timer.callCount, budget + 1);
+            EXPECT_EQ(outcome.discardedNegativeSamples, budget);
+            EXPECT_TRUE(outcome.timings.empty());
+            EXPECT_FALSE(outcome.converged);
+            EXPECT_EQ(outcome.restartUnstalled, stalled);
+            EXPECT_EQ(outcome.benchmarkFailed, !stalled);
+            if(stalled)
+            {
+                EXPECT_EQ(outcome.restartReason, StallRestartReason::NEGATIVE_BUDGET_EXHAUSTED);
+            }
+        }
+    }
+}
+
+TEST(TestAutotune, RunUntilStableLongFloorRetriesSteadyNegativeReadingsBeyondMaxIterations)
+{
+    // maxIterations 10 against a cap of 1000: the floor's allowance follows its own slots.
+    for(const bool stalled : {true, false})
+    {
+        SCOPED_TRACE(stalled ? "stalled" : "unstalled");
+        EveryThirdNegativeTimer timer{0.25f, passQuality(stalled)};
+        const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                              WINDOW_SIZE,
+                                                              STABILITY_THRESHOLD,
+                                                              stalled,
+                                                              timer,
+                                                              noopRunUntilStableLog,
+                                                              TimedFloor{100.0, 1000});
+        // 400 timings of 0.25 reach 100 ms; calls 3, 6, ..., 597 read negative.
+        EXPECT_TRUE(outcome.converged);
+        EXPECT_FALSE(outcome.benchmarkFailed);
+        EXPECT_FALSE(outcome.restartUnstalled);
+        EXPECT_EQ(outcome.finalQuality, passQuality(stalled));
+        EXPECT_EQ(outcome.timings.size(), 400u);
+        EXPECT_EQ(timer.callCount, 599);
+        EXPECT_EQ(outcome.discardedNegativeSamples, 199);
+        EXPECT_DOUBLE_EQ(timedTotalMs(outcome.timings), 100.0);
+    }
+}
+
+TEST(TestAutotune, RunUntilStableFloorExhaustingItsBudgetRestartsStalledAndFailsUnstalled)
+{
+    for(const bool stalled : {true, false})
+    {
+        SCOPED_TRACE(stalled ? "stalled" : "unstalled");
+        // The loop converges on 3 valid readings; every floor reading is negative.
+        NegativeOutsideTimer timer{0.01f, 1, 3, passQuality(stalled)};
+        const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                              WINDOW_SIZE,
+                                                              STABILITY_THRESHOLD,
+                                                              stalled,
+                                                              timer,
+                                                              noopRunUntilStableLog,
+                                                              TimedFloor{1.0, 10});
+        // The floor's 7 slots under a cap of 10 add 7 retries to what the loop left of its
+        // budget (2 stalled, MAX_ITERATIONS unstalled); the next negative reading ends the pass.
+        const int retries = (stalled ? 2 : MAX_ITERATIONS) + 7;
+        EXPECT_EQ(timer.callCount, 3 + retries + 1);
+        EXPECT_EQ(outcome.timings.size(), 3u);
+        EXPECT_EQ(outcome.discardedNegativeSamples, retries);
+        EXPECT_FALSE(outcome.converged);
+        EXPECT_EQ(outcome.restartUnstalled, stalled);
+        EXPECT_EQ(outcome.benchmarkFailed, !stalled);
+        if(stalled)
+        {
+            EXPECT_EQ(outcome.restartReason, StallRestartReason::NEGATIVE_BUDGET_EXHAUSTED);
+        }
+    }
+}
+
+TEST(TestAutotune, RunUntilStableStallLostDuringTheFloorRequestsAnUnstalledRestart)
+{
+    // The loop converges on calls 0-2, call 3 is a floor sample, call 4 loses the stall.
+    for(const bool timeout : {false, true})
+    {
+        SCOPED_TRACE(timeout ? "watchdog timeout" : "stall declined");
+        ScriptedTimer timer{{0.01f}, -1, 0};
+        (timeout ? timer.timeoutOnIteration : timer.unstalledOnIteration) = 4;
+        const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                              WINDOW_SIZE,
+                                                              STABILITY_THRESHOLD,
+                                                              /*stalled=*/true,
+                                                              timer,
+                                                              noopRunUntilStableLog,
+                                                              TimedFloor{1.0, 10000});
+        EXPECT_TRUE(outcome.restartUnstalled);
+        EXPECT_EQ(outcome.restartReason,
+                  timeout ? StallRestartReason::WATCHDOG_TIMEOUT
+                          : StallRestartReason::STALL_DECLINED);
+        EXPECT_FALSE(outcome.benchmarkFailed);
+        EXPECT_FALSE(outcome.converged);
+        EXPECT_EQ(outcome.timings.size(), 4u);
+        EXPECT_EQ(timer.callCount, 5);
+    }
+}
+
+TEST(TestAutotune, RunUntilStableFailureDuringTheFloorFailsThePass)
+{
+    ScriptedTimer timer{{0.01f}, 4, 0};
+    timer.quality = TimingQuality::UNSTALLED;
+    const auto outcome = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                          WINDOW_SIZE,
+                                                          STABILITY_THRESHOLD,
+                                                          /*stalled=*/false,
+                                                          timer,
+                                                          noopRunUntilStableLog,
+                                                          TimedFloor{1.0, 10000});
+    EXPECT_TRUE(outcome.benchmarkFailed);
+    EXPECT_FALSE(outcome.restartUnstalled);
+    EXPECT_FALSE(outcome.converged);
+    EXPECT_EQ(outcome.timings.size(), 4u);
+    EXPECT_NE(outcome.errorMessage.find("iteration 4"), std::string::npos);
+    EXPECT_NE(outcome.errorMessage.find("scripted failure"), std::string::npos);
+}
+
+TEST(TestAutotune, RunUntilStableDoesNotFloorAFailedOrRestartingLoop)
+{
+    ScriptedTimer failing{{10.0f, 20.0f}, 1, 0};
+    const auto failed = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                         WINDOW_SIZE,
+                                                         STABILITY_THRESHOLD,
+                                                         /*stalled=*/true,
+                                                         failing,
+                                                         noopRunUntilStableLog,
+                                                         TimedFloor{1000.0, 10000});
+    EXPECT_TRUE(failed.benchmarkFailed);
+    EXPECT_EQ(failed.timings.size(), 1u);
+    EXPECT_EQ(failing.callCount, 2);
+
+    ScriptedTimer declining{{10.0f, 20.0f}, -1, 0};
+    declining.unstalledOnIteration = 1;
+    const auto restarted = autotune::detail::runUntilStable(MAX_ITERATIONS,
+                                                            WINDOW_SIZE,
+                                                            STABILITY_THRESHOLD,
+                                                            /*stalled=*/true,
+                                                            declining,
+                                                            noopRunUntilStableLog,
+                                                            TimedFloor{1000.0, 10000});
+    EXPECT_TRUE(restarted.restartUnstalled);
+    EXPECT_EQ(restarted.timings.size(), 1u);
+    EXPECT_EQ(declining.callCount, 2);
+}
+
+// ============================================================================
 // Comparison-local stall fallback: a stalled pass must stop immediately -- without
 // recording or logging the triggering sample -- on either a stall watchdog timeout or a
 // valid UNSTALLED measurement, and report restartUnstalled so the caller (Graph.hpp)

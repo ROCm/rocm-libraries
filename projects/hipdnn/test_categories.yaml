@@ -96,6 +96,9 @@ test_categories:
       # installed gtest binaries, so they are absent from the installed
       # CTestTestfile.cmake. See tools/CMakeLists.txt.
       - "hipdnn_list_engines_smoke"
+      # Build tree only, a CMake driver script like the smoke tests above; reports
+      # Skipped with no GPU visible. See tools/bench/CMakeLists.txt.
+      - "hipdnn_bench_gpu_collect_immediate_floor"
       - "hipdnn_validate_descriptors_smoke"
       - "hipdnn_validate_descriptors_smoke_multi_launch"
       - "hipdnn_validate_descriptors_l2_static_order"
