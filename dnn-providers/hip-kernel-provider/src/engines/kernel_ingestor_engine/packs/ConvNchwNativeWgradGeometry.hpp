@@ -246,6 +246,8 @@ constexpr const char* WGRAD_SPLIT_LAUNCH = "split";
 constexpr const char* WGRAD_GATHER_LAUNCH = "gather";
 constexpr const char* WGRAD_CAST_LAUNCH = "cast";
 
+/// PP_MAX_DEPTH (conv_direct_nchw_wgrad_pp.py): the deepest pp ring a label may name.
+constexpr int64_t PP_MAX_DEPTH = 8;
 /// MFMA atom of the dense wgrad (16x16x32).
 constexpr int64_t WGRAD_ATOM = 16;
 /// STEM_MAX_SPLIT (conv_direct_nchw_stem_wgrad.py).
@@ -325,7 +327,8 @@ inline std::optional<WgradInstance> parseWgradInstance(std::string_view instance
             read.compileOnly(name);
         }
         if(split < 1 || (!instance.atomic && split != 1) || (instance.twoStage && !instance.atomic)
-           || (instance.tileH < 1 && !instance.pp))
+           || (instance.tileH < 1 && !instance.pp)
+           || (instance.pp && (instance.ppDepth < 1 || instance.ppDepth > PP_MAX_DEPTH)))
         {
             return std::nullopt;
         }
@@ -401,7 +404,8 @@ inline bool denseWgradServes(const WgradInstance& s, const Problem& p, int64_t h
     const auto taps = p.kh * p.kw;
     if(s.pp)
     {
-        if(s.grouped || p.groups != 1 || p.h != ho || p.w != wo || p.w % ALIGN != 0 || p.c % 2 != 0)
+        if(s.grouped || p.groups != 1 || p.h != ho || p.w != wo || p.w % ALIGN != 0
+           || (p.c % 2 != 0 && !s.twoStage))
         {
             return false;
         }
@@ -513,7 +517,7 @@ inline std::optional<WgradStep> denseWgradStep(const WgradInstance& s,
     }
     const auto tiles = denseTilesHw(s, p, ho, wo);
     const auto nTiles = p.n * tiles[0] * tiles[1];
-    // dnat_splits / stem_splits / patch_splits: at most one spatial tile per split.
+    // dnat_splits / stem_splits: at most one spatial tile per split.
     if(s.split < 1 || s.split > nTiles)
     {
         return std::nullopt;

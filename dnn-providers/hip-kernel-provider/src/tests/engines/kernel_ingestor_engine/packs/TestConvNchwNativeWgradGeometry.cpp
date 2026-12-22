@@ -40,6 +40,11 @@ const std::string STEM
       "epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4"
       + TAIL;
 
+const std::string PP_TS = "wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-pp=true-"
+                          "tile_c=64-tile_h=0-tile_m=64-tile_w=32-two_stage=true-waves_c=2-"
+                          "waves_m=2"
+                          + TAIL;
+
 native::WgradInstance parsed(const std::string& label, int64_t split)
 {
     const auto instance = native::parseWgradInstance(label, split);
@@ -141,6 +146,25 @@ TEST(TestConvNchwNativeWgradGeometry, StemSplitsPhasesAndGathers)
     auto bf16 = STEM;
     bf16.replace(bf16.find("fp16"), 4, "bf16");
     EXPECT_FALSE(native::wgradPlan(parsed(bf16, 256), problem(128, 3, 64, 224, 7, 2, 3, 1)));
+}
+
+TEST(TestConvNchwNativeWgradGeometry, PpTakesOddChannelsOnlyTwoStageAndBoundsItsDepth)
+{
+    // The fp32 workspace takes an odd C (pp_validate); a half-precision dW does not.
+    EXPECT_TRUE(native::wgradPlan(parsed(PP_TS, 8), problem(4, 67, 64, 32, 3, 1, 1, 1)));
+    auto single = PP_TS;
+    single.erase(single.find("-two_stage=true"), 15);
+    EXPECT_TRUE(native::wgradPlan(parsed(single, 8), problem(4, 68, 64, 32, 3, 1, 1, 1)));
+    EXPECT_FALSE(native::wgradPlan(parsed(single, 8), problem(4, 67, 64, 32, 3, 1, 1, 1)));
+    // PP_MAX_DEPTH bounds the ring a label may name.
+    const auto depth = [](int depth_) {
+        auto label = PP_TS;
+        label.insert(label.find("-tile_c="), "-pp_depth=" + std::to_string(depth_));
+        return label;
+    };
+    EXPECT_TRUE(native::parseWgradInstance(depth(8), 8));
+    EXPECT_FALSE(native::parseWgradInstance(depth(9), 8));
+    EXPECT_FALSE(native::parseWgradInstance(depth(0), 8));
 }
 
 } // namespace
