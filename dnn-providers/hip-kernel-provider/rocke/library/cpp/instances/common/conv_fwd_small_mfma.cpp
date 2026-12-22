@@ -333,12 +333,12 @@ bool rocke_fwd_smallc_mfma_is_valid_spec(const rocke_fwd_smallc_mfma_spec_t* spe
             rocke_spec_set_reason(reason, reason_cap, msg);
             return false;
         }
-        if(spec->tiles_k % (spec->quad ? 4 : 2) || pp->kpg % (spec->quad ? 16 : 8))
+        /* K % 8 for quad too: each of its two 16-byte stores is masked on
+         * its own 8-channel run */
+        if(spec->tiles_k % (spec->quad ? 4 : 2) || pp->kpg % 8)
         {
             rocke_spec_set_reason(
-                reason,
-                reason_cap,
-                "patch mode needs tiles_k % 2 (quad: 4) == 0 and K % 8 (quad: 16) == 0");
+                reason, reason_cap, "patch mode needs tiles_k % 2 (quad: 4) == 0 and K % 8 == 0");
             return false;
         }
     }
@@ -383,7 +383,19 @@ bool rocke_fwd_smallc_mfma_is_valid_spec(const rocke_fwd_smallc_mfma_spec_t* spe
         return false;
     }
     steps = sc_steps(spec);
-    vgprs = 4 * spec->tiles_k * spec->tiles_p + 4 * spec->tiles_k * steps + 8 * steps + 4 * steps;
+    if(spec->patch)
+    {
+        /* no LDS window: the per-step offsets of a lane's two 4-element
+         * pieces, and a tile's B fragments loaded whole before its MFMAs (two
+         * 8-byte loads per pixel tile and step; prefetch: the next tile's too) */
+        vgprs = 4 * spec->tiles_k * spec->tiles_p + 4 * spec->tiles_k * steps + 2 * steps
+                + 4 * spec->tiles_p * steps * (spec->prefetch ? 2 : 1);
+    }
+    else
+    {
+        vgprs
+            = 4 * spec->tiles_k * spec->tiles_p + 4 * spec->tiles_k * steps + 8 * steps + 4 * steps;
+    }
     if(vgprs > FSM_SMALLC_VGPR_BUDGET)
     {
         snprintf(msg, sizeof msg, "~%d VGPRs of accumulators, weights and offsets", vgprs);

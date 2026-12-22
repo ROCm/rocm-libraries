@@ -242,7 +242,7 @@ static int make_cfg(int idx,
         c->patch = true;
         return 0;
     case 24:
-        c->problem = make_problem(4, 0, 4, 3, 72, "bf16", 64, 72);
+        c->problem = make_problem(4, 0, 4, 3, 68, "bf16", 64, 72);
         c->tiles_k = 4;
         c->patch = true;
         c->quad = true;
@@ -250,6 +250,30 @@ static int make_cfg(int idx,
     case 25:
         c->problem = make_problem(3, 0, 3, 4, 64, "bf16", 64, 72);
         c->tiles_k = 2;
+        c->patch = true;
+        return 0;
+    case 26:
+        c->problem = make_problem(4, 0, 4, 3, 64, "bf16", 64, 72);
+        c->tiles_k = 2;
+        c->patch = true;
+        c->quad = true;
+        return 0;
+    case 27:
+        c->problem = make_problem(4, 0, 4, 3, 72, "bf16", 37, 67);
+        c->tiles_k = 4;
+        c->patch = true;
+        c->quad = true;
+        return 0;
+    case 28:
+        c->problem = make_problem(4, 0, 4, 3, 128, "bf16", 64, 64);
+        c->waves_k = 1;
+        c->waves_p = 1;
+        c->tiles_k = 8;
+        c->tiles_p = 8;
+        c->out_h = 2;
+        c->out_w = 64;
+        c->tiles_per_block = 2;
+        c->prefetch = true;
         c->patch = true;
         return 0;
     default:
