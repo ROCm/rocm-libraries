@@ -48,9 +48,7 @@ auto invoke_merge_sort_block_merge(
     bool                                                       debug_synchronous,
     typename std::iterator_traits<KeysIterator>::value_type*   keys_buffer,
     typename std::iterator_traits<ValuesIterator>::value_type* values_buffer,
-    const bool                                                 no_allocate_tmp_buffer)
-    -> std::enable_if_t<is_integral<typename std::iterator_traits<KeysIterator>::value_type>::value,
-                        hipError_t>
+    const bool                                                 no_allocate_tmp_buffer) -> hipError_t
 {
     using key_type = typename std::iterator_traits<KeysIterator>::value_type;
     (void)decomposer;
@@ -78,51 +76,13 @@ auto invoke_merge_sort_block_merge(
             values_output,
             size,
             sort_items_per_block,
-            radix_merge_compare<Descending, true, key_type>(bit, current_radix_bits),
+            radix_bits_compare_t<Descending, key_type>(bit, current_radix_bits),
             stream,
             debug_synchronous,
             keys_buffer,
             values_buffer,
             no_allocate_tmp_buffer);
     }
-}
-
-template<class Config, bool Descending, class KeysIterator, class ValuesIterator, class OffsetT>
-auto invoke_merge_sort_block_merge(
-    void*                                                      temporary_storage,
-    size_t&                                                    storage_size,
-    KeysIterator                                               keys_output,
-    ValuesIterator                                             values_output,
-    const OffsetT                                              size,
-    unsigned int                                               sort_items_per_block,
-    identity_decomposer                                        decomposer,
-    unsigned int                                               bit,
-    unsigned int                                               current_radix_bits,
-    const hipStream_t                                          stream,
-    bool                                                       debug_synchronous,
-    typename std::iterator_traits<KeysIterator>::value_type*   keys_buffer,
-    typename std::iterator_traits<ValuesIterator>::value_type* values_buffer,
-    const bool                                                 no_allocate_tmp_buffer)
-    -> std::enable_if_t<
-        !is_integral<typename std::iterator_traits<KeysIterator>::value_type>::value,
-        hipError_t>
-{
-    using key_type = typename std::iterator_traits<KeysIterator>::value_type;
-    (void)decomposer;
-    (void)bit;
-    (void)current_radix_bits;
-    return merge_sort_block_merge<Config>(temporary_storage,
-                                          storage_size,
-                                          keys_output,
-                                          values_output,
-                                          size,
-                                          sort_items_per_block,
-                                          radix_merge_compare<Descending, false, key_type>(),
-                                          stream,
-                                          debug_synchronous,
-                                          keys_buffer,
-                                          values_buffer,
-                                          no_allocate_tmp_buffer);
 }
 
 template<class Config,
