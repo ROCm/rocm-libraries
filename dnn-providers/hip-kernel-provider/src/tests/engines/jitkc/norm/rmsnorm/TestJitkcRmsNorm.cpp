@@ -43,6 +43,7 @@
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
 #include <hipdnn_plugin_sdk/ingestor/NativeHooks.hpp>
 #include <hipdnn_test_sdk/utilities/MockEngineConfig.hpp>
+#include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <jitkc/jitkc.h>
 
@@ -440,52 +441,92 @@ std::optional<ValidatedSet<Handle>> loadStagedSet(const std::string& arch)
     return std::nullopt;
 }
 
-/// The arches the catalog compiled for whose shard the product root beside this binary carries.
-/// The build tree carries every one; an install split by GPU family (TheRock's per-family
-/// artifacts) carries its own family's shards only, so the absent ones are another family's
-/// content, not a defect. A present shard without the set fails in the test that loads it. Fails
-/// the calling test when the product root itself is missing.
-std::vector<std::string> installedCatalogArchs()
+/// The product root beside this binary.
+std::filesystem::path productRoot()
 {
-    const auto root = hip_kernel_provider::testing::descriptorSetRoot(
+    return hip_kernel_provider::testing::descriptorSetRoot(
         HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR);
+}
+
+/// The target of the prebuilt jitkc:rmsnorm KDP staged in @p arch's shard of @p root: the file
+/// jitkc/rmsnorm/rmsnorm.<target>.kdp.json whose target is @p arch itself or a generic target
+/// with @p arch as a member (an RDNA shard carries its generic target's objects). Empty when the
+/// shard stages no rmsnorm content usable on @p arch.
+std::string stagedTarget(const std::filesystem::path& root, const std::string& arch)
+{
+    const auto directory = root / arch / "jitkc" / "rmsnorm";
+    std::error_code ec;
+    if(!std::filesystem::is_directory(directory, ec))
+    {
+        return {};
+    }
+    const std::string prefix = "rmsnorm.";
+    const std::string suffix = ".kdp.json";
+    std::vector<std::string> targets;
+    for(const auto& entry : std::filesystem::directory_iterator(directory, ec))
+    {
+        const std::string name = entry.path().filename().string();
+        if(name.size() <= prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0
+           || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0)
+        {
+            continue;
+        }
+        // rmsnorm.<target>.kdp.json; the JIT KDPs (rmsnorm.kdp.json, rmsnorm.<generic>.jit.kdp.json)
+        // carry no single target.
+        const std::string target
+            = name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+        if(target.find('.') == std::string::npos
+           && (target == arch || hipdnn_plugin_sdk::genericTargetContains(target, arch)))
+        {
+            targets.push_back(target);
+        }
+    }
+    std::sort(targets.begin(), targets.end());
+    return targets.empty() ? std::string() : targets.front();
+}
+
+/// The processors whose shard of the product root stages jitkc:rmsnorm content usable on them,
+/// read from the root itself, not from the arch list of the build that compiled this binary: an
+/// install split by GPU family (TheRock's per-family artifacts) pairs one family's shards with a
+/// test binary another family's build may have compiled. Fails the calling test when the product
+/// root itself is missing.
+std::vector<std::string> stagedArchs()
+{
+    const auto root = productRoot();
     std::vector<std::string> out;
-    if(!std::filesystem::is_directory(root))
+    std::error_code ec;
+    if(!std::filesystem::is_directory(root, ec))
     {
         ADD_FAILURE() << "the product root beside this binary is missing: " << root;
         return out;
     }
-    for(const auto& arch : catalogArchs())
+    for(const auto& entry : std::filesystem::directory_iterator(root, ec))
     {
-        if(std::filesystem::is_directory(root / arch))
+        const std::string arch = entry.path().filename().string();
+        if(entry.is_directory() && !stagedTarget(root, arch).empty())
         {
             out.push_back(arch);
         }
     }
+    std::sort(out.begin(), out.end());
     return out;
 }
 
-/// Skips (testing-strategy.md S1) when the catalog compiles for no arch, or when this install
-/// carries none of the catalog's shards; otherwise sets @p archs to the installed ones.
-#define REQUIRE_INSTALLED_CATALOG_ARCHS(archs)                                           \
-    do                                                                                   \
-    {                                                                                    \
-        if(catalogArchs().empty())                                                       \
-        {                                                                                \
-            GTEST_SKIP() << "this build compiles jitkc:rmsnorm for no arch";             \
-        }                                                                                \
-        (archs) = installedCatalogArchs();                                               \
-        if(::testing::Test::HasFailure())                                                \
-        {                                                                                \
-            return;                                                                      \
-        }                                                                                \
-        if((archs).empty())                                                              \
-        {                                                                                \
-            GTEST_SKIP() << "this install carries no shard of the arches jitkc:rmsnorm " \
-                            "compiles for ("                                             \
-                         << ::testing::PrintToString(catalogArchs())                     \
-                         << "): another GPU family's content";                           \
-        }                                                                                \
+/// Skips (testing-strategy.md S1) when the product root stages jitkc:rmsnorm for no processor;
+/// otherwise sets @p archs to the processors it stages it for.
+#define REQUIRE_INSTALLED_CATALOG_ARCHS(archs)                                \
+    do                                                                        \
+    {                                                                         \
+        (archs) = stagedArchs();                                              \
+        if(::testing::Test::HasFailure())                                     \
+        {                                                                     \
+            return;                                                           \
+        }                                                                     \
+        if((archs).empty())                                                   \
+        {                                                                     \
+            GTEST_SKIP() << "the product root " << productRoot()              \
+                         << " stages jitkc:rmsnorm content for no processor"; \
+        }                                                                     \
     } while(false)
 
 DeviceProperties deviceFor(const std::string& arch)
@@ -494,6 +535,73 @@ DeviceProperties deviceFor(const std::string& arch)
     properties.gcnArchName = arch;
     properties.warpSize = arch.rfind("gfx1", 0) == 0 && arch.size() >= 6 ? 32 : 64;
     return properties;
+}
+
+// Whether a device has rmsnorm content is read from the shard staged for it, whatever arch list
+// the build that compiled this binary had: a gfx950 shard with its own object, an RDNA member's
+// shard with its generic target's object, and not a member of another generic target, a shard
+// with only JIT KDPs, or a missing shard.
+TEST(TestJitkcRmsNorm, ADevicesStagedContentIsReadFromItsShard)
+{
+    const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("jitkcrmsnormshard");
+    const auto& root = scratch.path();
+    const auto stage = [&](const std::string& arch, const std::vector<std::string>& files) {
+        const auto directory = root / arch / "jitkc" / "rmsnorm";
+        std::filesystem::create_directories(directory);
+        for(const auto& file : files)
+        {
+            std::ofstream(directory / file) << "{}\n";
+        }
+    };
+    stage("gfx950", {"rmsnorm.gfx950.kdp.json", "rmsnorm.kdp.json"});
+    stage("gfx1100", {"rmsnorm.gfx11-generic.kdp.json", "rmsnorm.gfx11-generic.jit.kdp.json"});
+    stage("gfx1201", {"rmsnorm.gfx11-generic.kdp.json"});
+    stage("gfx90a", {"rmsnorm.kdp.json"});
+    EXPECT_EQ(stagedTarget(root, "gfx950"), "gfx950");
+    EXPECT_EQ(stagedTarget(root, "gfx1100"), "gfx11-generic");
+    EXPECT_EQ(stagedTarget(root, "gfx1201"), "");
+    EXPECT_EQ(stagedTarget(root, "gfx90a"), "");
+    EXPECT_EQ(stagedTarget(root, "gfx942"), "");
+}
+
+// jitkc:rmsnorm is registered for every arch (ARCHS ALL), so every processor shard of the product
+// root that jitkc compiles for stages rmsnorm content usable on it, and so does the shard of every
+// arch the build that compiled this binary catalogued, when the root carries that shard (an install
+// split by GPU family carries its own family's only). A shard without it is a staging or arch
+// mapping regression, which would otherwise surface only as a skipped device case.
+TEST(TestJitkcRmsNorm, ItsStagedRootCarriesTheCatalogForEveryJitkcProcessor)
+{
+    const auto root = productRoot();
+    std::error_code ec;
+    ASSERT_TRUE(std::filesystem::is_directory(root, ec))
+        << "the product root beside this binary is missing: " << root;
+    std::vector<std::string> shards;
+    for(const auto& entry : std::filesystem::directory_iterator(root, ec))
+    {
+        const std::string arch = entry.path().filename().string();
+        if(entry.is_directory() && jitkcTargetFactsJson(arch.c_str()) != nullptr)
+        {
+            shards.push_back(arch);
+        }
+    }
+    for(const auto& arch : catalogArchs())
+    {
+        if(std::filesystem::is_directory(root / arch, ec)
+           && std::find(shards.begin(), shards.end(), arch) == shards.end())
+        {
+            shards.push_back(arch);
+        }
+    }
+    if(shards.empty())
+    {
+        GTEST_SKIP() << "the product root " << root << " carries no shard of a jitkc target";
+    }
+    for(const auto& arch : shards)
+    {
+        EXPECT_FALSE(stagedTarget(root, arch).empty())
+            << "the product root carries a " << arch << " shard, but no jitkc:rmsnorm content "
+            << "usable on " << arch << " under " << root / arch / "jitkc" / "rmsnorm";
+    }
 }
 
 // For every arch the catalog compiled for, the packed engine and dispatch descriptors name the
@@ -595,6 +703,7 @@ TEST(TestJitkcRmsNorm, ItsStagedCatalogShipsTheDefaultsPrebuiltAndTheRestAsJitEn
         // JIT KDP, compile for the generic target their `jitkc_target` names. Every pack in the
         // shard is stamped for the processor, never with a generic target's name.
         const std::string target = catalogTarget(arch);
+        EXPECT_EQ(stagedTarget(productRoot(), arch), target);
         const bool generic = target != arch;
         const std::string jitKdpFile
             = generic ? "rmsnorm." + target + ".jit.kdp.json" : std::string("rmsnorm.kdp.json");
@@ -776,12 +885,10 @@ TEST(TestJitkcRmsNorm, ACorruptShippedObjectIsRefusedOnItsFirstLoad)
     std::vector<std::string> archs;
     REQUIRE_INSTALLED_CATALOG_ARCHS(archs);
     const std::string& arch = archs.front();
-    const auto shard = hip_kernel_provider::testing::descriptorSetRoot(
-                           HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR)
-                       / arch;
+    const auto shard = productRoot() / arch;
     KernelDefinition kernel;
     ASSERT_NO_FATAL_FAILURE(hip_kernel_provider::testing::readPackedKernelDefinition(
-        shard, "rmsnorm." + catalogTarget(arch) + ".kdp.json", kernel));
+        shard, "rmsnorm." + stagedTarget(productRoot(), arch) + ".kdp.json", kernel));
     ASSERT_EQ(kernel.source.kind, KernelSourceKind::KPACK);
     // An id no other case loads, so no memo answers for it.
     kernel.kernelId[15] ^= 0xc0;
@@ -1022,20 +1129,19 @@ protected:
         _device.multiProcessorCount = properties.multiProcessorCount;
         _arch = std::string(hipdnn_plugin_sdk::stripArchFeatures(_device.gcnArchName));
 
-        const auto archs = catalogArchs();
-        if(std::find(archs.begin(), archs.end(), _arch) == archs.end())
+        // What the product root stages for this device decides, not the arch list of the build
+        // that compiled this binary: a per-family install may pair them across families. A
+        // missing shard for a processor the root carries fails
+        // ItsStagedRootCarriesTheCatalogForEveryJitkcProcessor.
+        const auto root = productRoot();
+        const std::string target = stagedTarget(root, _arch);
+        if(target.empty())
         {
-            GTEST_SKIP() << "this build compiles no jitkc:rmsnorm catalog for " << _arch;
+            GTEST_SKIP() << "the product root " << root
+                         << " stages no jitkc:rmsnorm content usable on " << _arch;
         }
-        const auto shard = hip_kernel_provider::testing::descriptorSetRoot(
-                               HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR)
-                           / _arch;
-        const std::string kdp = "rmsnorm." + catalogTarget(_arch) + ".kdp.json";
-        // An arch the catalog compiled for must have its staged objects: their absence is a
-        // staging regression.
-        ASSERT_TRUE(std::filesystem::is_regular_file(shard / "jitkc" / "rmsnorm" / kdp))
-            << "the rmsnorm catalog compiled for " << _arch << ", but " << kdp
-            << " is not staged in " << shard;
+        const auto shard = root / _arch;
+        const std::string kdp = "rmsnorm." + target + ".kdp.json";
         ASSERT_NO_FATAL_FAILURE(
             hip_kernel_provider::testing::readPackedKernelDefinition(shard, kdp, _kernel));
         _context.emplace(_device.gcnArchName);
