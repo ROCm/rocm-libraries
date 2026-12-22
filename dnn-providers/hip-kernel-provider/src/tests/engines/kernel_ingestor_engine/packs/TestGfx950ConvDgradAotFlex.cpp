@@ -217,6 +217,27 @@ TEST(TestGfx950ConvDgradAotFlex, AFlexKernelIsOfferedOnlyWithItsPlansLaunches)
     EXPECT_FALSE(offered(flexKernel(RTC, archive, SPLIT_C_LAUNCHES), strided));
 }
 
+// A split-C flex kernel without wt plans as its filter transpose, the conv and the fold, and
+// packaged with exactly those launches its pack agrees with its plan; but no handler of the
+// engine dispatches transpose, conv and reduce together, so the engine does not offer it.
+TEST(TestGfx950ConvDgradAotFlex, AFlexKernelWhoseLaunchesNoHandlerDispatchesIsNotOffered)
+{
+    const std::string archive = "test_gfx950_conv_dgrad_flex_no_handler.kpack";
+    fileHelpers(archive, 0x45, true);
+    // 128 dY channels: two 64-channel chunks to split.
+    auto shape = stridedShape();
+    shape.c = shape.k = 128;
+    const auto strided = fixtureOf(shape);
+    const std::string rtcSplit = "dgrad-direct_dgrad_flex_mfma-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-"
+                                 "bk=256-split_c=2-wave64-gfx950-llvm24";
+    EXPECT_TRUE(offered(flexKernel(RTC, archive, RTC_LAUNCHES), strided));
+    EXPECT_FALSE(offered(flexKernel(rtcSplit, archive, {"transpose", "conv", "reduce"}), strided));
+    // With wt it reads its own filter: conv and reduce, which the split-C handler takes.
+    const std::string wtSplit = "dgrad-direct_dgrad_flex_mfma-fp16-2d-f3x3-p1x1-s2x2-d1x1-c0k0-"
+                                "bk=256-split_c=2-wt=true-wave64-gfx950-llvm24";
+    EXPECT_TRUE(offered(flexKernel(wtSplit, archive, SPLIT_C_LAUNCHES), strided));
+}
+
 } // namespace
 
 #endif
